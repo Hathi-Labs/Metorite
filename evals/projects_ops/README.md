@@ -41,6 +41,12 @@ Since WS-46 P7 the member of the dataset has a zone, `Asia/Kolkata`, and
 `today` is the date in it. The stub answers `GET /projects/my/today` with
 both, so a guessed day in PO-2 is the member's own.
 
+A run reads the clock one time. `dataset.load()` sets the date of the run,
+and every part of the run uses that one dataset. A second read can come after
+the member's midnight, which is 18:30 UTC. Then two parts of the run name two
+different days. `tests/unit/test_projects_ops_eval.py` holds the fence,
+`test_one_clock_holds_across_the_members_midnight`.
+
 ## The files
 
 | File | What it holds |

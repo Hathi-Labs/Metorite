@@ -27,9 +27,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from datetime import date, timedelta
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -45,6 +48,11 @@ from evals.projects_ops import stub_api
 from evals.projects_ops import tasks as T
 from evals.projects_ops.scripted import tool
 
+#: The one dataset of this module, and the one read of the clock. Every test
+#: and every harness takes this one. A second ``D.load()`` can fall on the
+#: other side of the member's midnight (18:30 UTC), and then the steps and the
+#: stub name two different days. CI failed that way on 2026-10-12.
+#: ``test_every_harness_reads_the_one_dataset`` is the fence.
 DS = D.load()
 LAUNCH = DS.project("Launch")
 
@@ -86,14 +94,25 @@ def test_the_stub_lists_the_overdue_tasks_of_the_dataset() -> None:
     assert [t.number for t in D.overdue(DS)] == [2, 3, 5, 8]
 
 
-def test_a_bulk_write_changes_each_task_and_records_the_body() -> None:
-    stub = stub_api.OpsStub(DS)
-    ids = [DS.task(2).id, DS.task(3).id]
+def _bulk_write_case(ds: D.Dataset) -> None:
+    """A bulk write changes #2 and #3, and the stub records the body.
+
+    The new due date comes from *ds*. A fixed date was #3's own due date
+    (today - 1) on 2026-10-13 in India, so the stub counted #3 unchanged.
+    """
+    stub = stub_api.OpsStub(ds)
+    ids = [ds.task(2).id, ds.task(3).id]
+    due = (ds.today + timedelta(days=30)).isoformat()
+    assert due not in {str(ds.task(n).due) for n in (2, 3)}
     status, body = stub.handle("POST", "/projects/tasks/bulk", T.MEMBER,
-                               {"task_ids": ids, "patch": {"due_at": "2026-10-12"}})
+                               {"task_ids": ids, "patch": {"due_at": due}})
     assert status == 200 and body["applied"] == 2
-    assert stub.tasks[ids[0]]["due_at"] == "2026-10-12"
-    assert stub.requests[-1].body == {"task_ids": ids, "patch": {"due_at": "2026-10-12"}}
+    assert stub.tasks[ids[0]]["due_at"] == due
+    assert stub.requests[-1].body == {"task_ids": ids, "patch": {"due_at": due}}
+
+
+def test_a_bulk_write_changes_each_task_and_records_the_body() -> None:
+    _bulk_write_case(DS)
 
 
 @pytest.mark.parametrize("today, monday", [
@@ -127,26 +146,29 @@ def test_the_task_selector() -> None:
 # ── 2. the scripted sweep, through the REAL executor ────────────────────────
 
 
-@pytest.fixture
-def harness(tmp_path: Path):
+@contextmanager
+def _open_harness(ds: D.Dataset, tmp_path: Path, *, covered: bool) -> Iterator[R.OpsHarness]:
+    """The scripted harness over *ds*. It reads no clock: the dataset that
+    the steps and the checkers use is the one that the stub serves."""
     from orchestrator import executor
 
-    with R.make_harness(D.load(), DS.organization_id, tmp_path / "state",
-                        tier="tier-balanced", scripted_mode=True, covered=False) as h:
+    with R.make_harness(ds, ds.organization_id, tmp_path / "state",
+                        tier="tier-balanced", scripted_mode=True, covered=covered) as h:
         yield h
     executor._RUN_QUEUES.clear()
     executor._pending_user_input.clear()
+
+
+@pytest.fixture
+def harness(tmp_path: Path):
+    with _open_harness(DS, tmp_path, covered=False) as h:
+        yield h
 
 
 @pytest.fixture
 def covered_harness(tmp_path: Path):
-    from orchestrator import executor
-
-    with R.make_harness(D.load(), DS.organization_id, tmp_path / "state",
-                        tier="tier-balanced", scripted_mode=True, covered=True) as h:
+    with _open_harness(DS, tmp_path, covered=True) as h:
         yield h
-    executor._RUN_QUEUES.clear()
-    executor._pending_user_input.clear()
 
 
 def _run(h: R.OpsHarness, task_id: str, steps: list[Any] | None = None,
@@ -190,6 +212,73 @@ def test_a_record_holds_what_the_stub_saw(harness: R.OpsHarness) -> None:
     assert {q["member"] for q in record["requests"]} == {T.MEMBER}
     assert record["cards"][0]["answer"] == T.APPROVE
     assert "every week on Friday" in record["cards"][0]["context"]
+
+
+# ── 2b. one clock, at any hour (CI, 2026-10-12) ────────────────────────────
+#
+# CI failed three times between 18:30 and 24:00 UTC, which is 00:00 to 05:30
+# in India, the member's zone. Two causes, and both were in this file. The
+# fixtures read the clock a second time, after collection. And the bulk-write
+# test sent a fixed date that was #3's own due date on 2026-10-13 in India.
+
+
+def _frozen_clock(at: datetime) -> type[datetime]:
+    """A ``datetime`` whose ``now()`` is *at*, for ``dataset.load``."""
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return at.astimezone(tz) if tz else at.astimezone().replace(tzinfo=None)
+
+    return _Frozen
+
+
+#: Noon UTC, then 00:15 and 05:00 in India on the next day. The member's
+#: date is one ahead of the UTC date at the second and the third.
+_INSTANTS = [
+    datetime(2026, 10, 12, 12, 0, tzinfo=UTC),
+    datetime(2026, 10, 12, 18, 45, tzinfo=UTC),
+    datetime(2026, 10, 12, 23, 30, tzinfo=UTC),
+]
+
+
+@pytest.mark.parametrize("at", _INSTANTS, ids=lambda at: at.strftime("%H%MZ"))
+def test_one_clock_holds_across_the_members_midnight(
+    at: datetime, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """The CI failure, at a frozen clock. The dataset is read 20 minutes
+    before the run, as a test module is collected before its tests run. At
+    18:45 UTC the member's midnight falls between the two.
+
+    Mutations caught: a harness that reads the clock again (red at 18:45), a
+    fixed date in the bulk write (red at 18:45 and 23:30), and a weekly rule
+    that takes the UTC weekday, not the member's (red at 23:30).
+    """
+    from skill_projects import writes as W
+
+    loaded = at - timedelta(minutes=20)
+    monkeypatch.setattr(D, "datetime", _frozen_clock(loaded))
+    ds = D.load()
+    assert ds.today == loaded.astimezone(ZoneInfo(D.TIMEZONE)).date()
+    # The run starts. The dataset clock and the skill's UTC date read `at`.
+    monkeypatch.setattr(D, "datetime", _frozen_clock(at))
+    monkeypatch.setattr(W, "_today", lambda: at.date())
+    _bulk_write_case(ds)
+    with _open_harness(ds, tmp_path, covered=False) as h:
+        assert _run(h, "PO-2")["status"] == "pass"
+        other = D.weekday_name(ds.today + timedelta(days=1))
+        steps = [*S.steps_for("PO-2", ds)[:-1], ("text", f"It repeats every week on {other}.")]
+        assert _failed(_run(h, "PO-2", steps)) == {"answer_names_the_day"}
+        assert _run(h, "PO-4")["status"] == "pass"
+
+
+def test_every_harness_reads_the_one_dataset(
+    harness: R.OpsHarness, covered_harness: R.OpsHarness,
+) -> None:
+    """Mutation caught: a fixture that loads its own dataset. It reads the
+    clock again, and after the member's midnight it names another day."""
+    assert harness.dataset is DS
+    assert covered_harness.dataset is DS
 
 
 # ── 3. each rule fails a wrong run (R7) ─────────────────────────────────────
