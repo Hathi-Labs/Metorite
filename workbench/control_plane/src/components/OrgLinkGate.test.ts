@@ -1,5 +1,6 @@
 /**
- * OrgLinkGate's Suspense fallback is never the page (2026-10-12).
+ * OrgLinkGate's Suspense fallback is never the page (2026-10-12). R7 fence
+ * `org-link-gate-fallback` (MT-1k, org-aware links).
  *
  * The gate calls `useSearchParams`, so it needs a Suspense boundary. Until
  * 2026-10-12 the fallback was the page itself (`children`). On a cold load
