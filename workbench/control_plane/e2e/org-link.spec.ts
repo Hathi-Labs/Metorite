@@ -13,9 +13,12 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  *      the same path without `org`.
  *   2. A link to an org that no signed-in account holds: one notice, and no
  *      page. "Stay here" removes `org` and shows the page.
- *   3. A link to the active account's own org: the page shows, without `org`.
+ *   3. A link to the active account's own org: the page shows ONCE, without
+ *      `org`. This test also fails on the old page fallback, which mounted
+ *      /tasks twice (mutation run, 2026-10-12).
  * The rule itself is `src/lib/orgLink.test.ts`. The fallback's source fence
- * is `src/components/OrgLinkGate.test.ts`.
+ * is `src/components/OrgLinkGate.test.ts`. The page is /tasks, because the
+ * double mount showed there and not on /settings/appearance.
  */
 
 const ACTIVE_ORG = "11111111-1111-4111-8111-111111111111";
@@ -88,7 +91,7 @@ async function boot(page: Page) {
 }
 
 const mounts = (page: Page) => page.evaluate(() => (window as unknown as { __pageMounts: number }).__pageMounts);
-const PATH = "/settings/appearance";
+const PATH = "/tasks";
 const appBar = (page: Page) => page.locator("main [data-app-bar]");
 const notice = (page: Page) => page.getByRole("heading", { name: /This link is for a Metorite workspace you.re not signed in to/ });
 
