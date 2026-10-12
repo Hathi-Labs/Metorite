@@ -20,8 +20,15 @@
  * same-origin `POST /api/accounts/switch`, and the gateway re-authorizes every
  * request as the active session.
  *
- * `useSearchParams` needs a Suspense boundary at build. The fallback is the
- * page itself, which is what this gate rendered before it existed.
+ * `useSearchParams` needs a Suspense boundary at build. ⚠️ The fallback is
+ * `null`, and it must never be the page (`children`). A page fallback mounted
+ * every page TWICE on a cold load: React drew the fallback copy, then threw it
+ * away and drew the real one, so the title bar flickered and the first copy's
+ * state and requests were lost (measured 2026-10-12). A page fallback also
+ * drew the page before the gate had read `org`. With `null`, `<main>` is empty
+ * until the params resolve, and the shell bar and the sidebar stay drawn.
+ * Fences: `OrgLinkGate.test.ts` reads this source, and
+ * `e2e/shell-bar.spec.ts` counts the app bar's mounts on a cold load.
  */
 
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
@@ -165,7 +172,7 @@ function OrgLinkGateInner({ children }: { children: ReactNode }) {
 
 export default function OrgLinkGate({ children }: { children: ReactNode }) {
   return (
-    <Suspense fallback={<>{children}</>}>
+    <Suspense fallback={null}>
       <OrgLinkGateInner>{children}</OrgLinkGateInner>
     </Suspense>
   );

@@ -74,6 +74,24 @@ const commandBar = (page: Page) => page.getByRole("dialog", { name: "Search or a
 const field = (page: Page) => commandBar(page).getByRole("combobox", { name: "Search or ask anything" });
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 
+/** The root font size each density gives, as `globals.css` computes it. */
+const ROOT_PX: Record<string, string> = { "0.875": "14px", "1": "16px", "1.125": "18px" };
+const rootPx = (page: Page) => page.evaluate(() => getComputedStyle(document.documentElement).fontSize);
+
+/**
+ * Set the density AFTER the page loads. ⚠️ An `addInitScript` value does not
+ * hold: the appearance store writes `--ui-scale` again when it hydrates
+ * (`lib/theme/store.ts`). So the first version of the folded-rail loop below
+ * ran all three of its scales at scale 1 (2026-10-12). The poll proves the
+ * scale took. `e2e/shell-account.spec.ts` keeps the same helper.
+ */
+async function setScale(page: Page, scale: string) {
+  await page.evaluate((v) => document.documentElement.style.setProperty("--ui-scale", v), scale);
+  await expect.poll(() => rootPx(page)).toBe(ROOT_PX[scale]);
+  // Let the layout settle at the new size.
+  await page.waitForTimeout(150);
+}
+
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -457,17 +475,18 @@ test.describe("the full-width bar (owner, 2026-10-09)", () => {
   for (const density of ["1", "0.875", "1.125"]) {
     test(`both flags: the menu control is centred over the folded rail's icons (scale ${density})`, async ({ page }) => {
       await shellOn(page);
-      await page.addInitScript((d) => {
+      await page.addInitScript(() => {
         localStorage.setItem("cc-shell-nav", "1");
         localStorage.setItem("cc-sidebar-collapsed", "1");
-        document.documentElement.style.setProperty("--ui-scale", d);
-      }, density);
+      });
       await stub(page);
       await page.goto("/settings/appearance");
       await expect(aside(page)).toHaveAttribute("data-collapsed", "true");
       // The rail draws its skeleton until the layout read answers (the star
       // model, 2026-10-11), so wait for the real rows.
       await expect(aside(page).locator("nav a").first()).toBeVisible();
+      // After the load, never in `addInitScript` (`setScale` says why).
+      await setScale(page, density);
       const brand = bar(page).locator("[data-shell-brand]");
       const fold = await box(brand.getByRole("button", { name: "Expand sidebar" }));
       const foldCentre = fold.x + fold.width / 2;
@@ -519,8 +538,7 @@ test.describe("the full-width bar (owner, 2026-10-09)", () => {
     // cap was 76px, so a 90px logo proves the reserve is gone.
     expect(Math.round((await box(img)).width)).toBe(90);
     for (const scale of ["0.875", "1", "1.125"]) {
-      await page.evaluate((s) => document.documentElement.style.setProperty("--ui-scale", s), scale);
-      await page.waitForTimeout(200);
+      await setScale(page, scale);
       const zone = await box(brand);
       const l = await box(img);
       expect(l.x + l.width, `the logo stays in the zone at ${scale}`).toBeLessThanOrEqual(zone.x + zone.width);
@@ -545,12 +563,11 @@ test.describe("the full-width bar (owner, 2026-10-09)", () => {
       await page.goto(path);
       const row = appBar(page);
       await expect(row.getByRole("heading", { level: 1 })).toBeVisible();
-      // ⚠️ Measured as one block that may run again, with `toPass`. A cold
-      // load mounts the page TWICE: `OrgLinkGate`'s Suspense renders the page
-      // as its fallback, then swaps in the real copy (measured 2026-10-12, on
-      // main too, the `test.fixme` below). A measure that lands in the swap
-      // reads a detached row, and `boundingBox()` gives null. That failed CI
-      // twice on #918. A real overflow still fails every run of the block.
+      // Measured as one block that may run again, with `toPass`. Until
+      // 2026-10-12 a cold load mounted the page TWICE (`OrgLinkGate`'s old
+      // Suspense fallback, the cold-load test below). A measure that landed
+      // in the swap read a detached row, and that failed CI twice on #918.
+      // The block stays, because a real overflow still fails every run of it.
       await expect(async () => {
         const shell = await box(bar(page));
         const app = await box(row);
@@ -580,18 +597,17 @@ test.describe("the full-width bar (owner, 2026-10-09)", () => {
     expect(left).toBe(0);
   });
 
-  // ⚠️ KNOWN DEFECT, on main as well (measured 2026-10-12, #918). A cold
-  // load mounts each page twice. `OrgLinkGate` wraps the page in
-  // `<Suspense fallback={<>{children}</>}>` for `useSearchParams`, so the page
-  // renders as the fallback and is then replaced by the real copy, about
-  // 120 ms later (2 to 3 s at 6x CPU in dev). A member sees the title bar
-  // flicker, and the first copy's state and requests are thrown away.
-  // Without the Suspense, this count is 1. The fix trades one of two things,
-  // so it waits on a decision: `fallback={null}` (an empty main until the
-  // params resolve) or a param lifted into state (an in-app `?org=` link
-  // mounts the page as the wrong account for one commit). Remove `fixme`
-  // with that fix, and this fences it.
-  test.fixme("a cold load of /tasks mounts the app bar once", async ({ page }) => {
+  // Measured 2026-10-12 (#918): a cold load mounted each page twice.
+  // `OrgLinkGate` wrapped the page in `<Suspense fallback={<>{children}</>}>`
+  // for `useSearchParams`, so the page rendered as the fallback and was then
+  // replaced by the real copy, about 120 ms later (2 to 3 s at 6x CPU in
+  // dev). The title bar flickered, and the first copy's state and requests
+  // were lost. The fallback is `null` now (orchestrator, 2026-10-12), so
+  // `<main>` is empty until the params resolve. A param lifted into state
+  // was refused: an in-app `?org=` link would mount the page as the wrong
+  // account for one commit. This count fails on the old fallback.
+  // The source fence is `src/components/OrgLinkGate.test.ts`.
+  test("a cold load of /tasks mounts the app bar once", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await shellOn(page);
     await page.addInitScript(() => {
