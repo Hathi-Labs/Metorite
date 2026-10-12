@@ -250,9 +250,9 @@ def test_one_clock_holds_across_the_members_midnight(
     before the run, as a test module is collected before its tests run. At
     18:45 UTC the member's midnight falls between the two.
 
-    Mutations caught: a harness that reads the clock again (red at 18:45), a
-    fixed date in the bulk write (red at 18:45 and 23:30), and a weekly rule
-    that takes the UTC weekday, not the member's (red at 23:30).
+    Mutations caught: a harness that reads the clock again (red at 18:45),
+    the fixed date 2026-10-12 in the bulk write (red at 23:30), and a weekly
+    rule that takes the UTC weekday, not the member's (red at 23:30).
     """
     from skill_projects import writes as W
 
