@@ -41,7 +41,7 @@ arrives, because a silent assignment is the defect WS-27j closed.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
@@ -203,10 +203,7 @@ def notifiable(recipients: object, *, exclude: str) -> list[str]:
     return sorted(out)
 
 
-async def deliverable(
-    db: Any, recipients: list[str], task_id: str,
-    *, cache: dict[str, Any] | None = None,
-) -> list[str]:
+async def deliverable(db: Any, recipients: list[str], task_id: str) -> list[str]:
     """Of these people, the ones who can actually open this task (rule 3).
 
     Uses ``task_visibility_clause`` — the SAME predicate ``list_tasks`` and
@@ -223,19 +220,10 @@ async def deliverable(
     and it is the right trade: the alternative is a single clever join that
     re-implements the grant closure, and the closure already has exactly one
     implementation. Comments name two or three people, not two hundred.
-
-    ``cache`` holds one visibility for each person across one call site
-    (WS-27aq-1). A bulk status edit asks about the same few people for up to
-    500 tasks, and each answer is the same inside one transaction.
     """
     allowed: list[str] = []
     for who in recipients:
-        if cache is not None and who in cache:
-            vis = cache[who]
-        else:
-            vis = await resolve_visibility_for(db, who)
-            if cache is not None:
-                cache[who] = vis
+        vis = await resolve_visibility_for(db, who)
         row = (await db.execute(
             text(
                 "SELECT 1 FROM pm_tasks t "
@@ -300,7 +288,9 @@ async def notify(
 
 # ── Preferences: what a member chose not to hear (WS-27aq-1) ───────────────
 
-#: The members of ``:who`` who silenced ``:kind`` on this task.
+#: Each ``(member, task)`` pair where the member silenced ``:kind`` on the
+#: task. ONE statement for any count of people and tasks, so a bulk edit of
+#: 500 tasks asks once, and a single door asks with one task.
 #:
 #: A row matches when its project scope covers the task and its kind scope
 #: covers the kind. NULL is "every". So a global opt-out (`project_id` NULL)
@@ -314,23 +304,47 @@ async def notify(
 #: name would hand this read a list of watchers.
 _SILENCED_SQL = """
 WITH RECURSIVE prefs_chain AS (
-    SELECT p.id, p.parent_project_id, 1 AS depth
+    SELECT t.id AS task_id, p.id, p.parent_project_id, 1 AS depth
       FROM pm_tasks t
       JOIN pm_projects p ON p.id = t.project_id
-     WHERE t.id = CAST(:tid AS uuid)
+     WHERE t.id = ANY(CAST(:tids AS uuid[]))
     UNION ALL
-    SELECT p.id, p.parent_project_id, c.depth + 1
+    SELECT c.task_id, p.id, p.parent_project_id, c.depth + 1
       FROM pm_projects p
       JOIN prefs_chain c ON p.id = c.parent_project_id
      WHERE c.depth < :max_depth
 )
-SELECT DISTINCT np.member_email
+SELECT DISTINCT np.member_email, t.id::text AS task_id
   FROM pm_notification_prefs np
+  JOIN pm_tasks t ON t.id = ANY(CAST(:tids AS uuid[]))
  WHERE np.member_email = ANY(CAST(:who AS text[]))
    AND (np.kind IS NULL OR np.kind = :kind)
    AND (np.project_id IS NULL
-        OR np.project_id IN (SELECT id FROM prefs_chain))
+        OR np.project_id IN (
+            SELECT c.id FROM prefs_chain c WHERE c.task_id = t.id))
 """
+
+
+async def silenced_pairs(
+    db: Any, recipients: list[str], task_ids: list[str], kind: str,
+) -> set[tuple[str, str]]:
+    """The ``(member, task_id)`` pairs where the member silenced ``kind``.
+
+    Asks nothing for a kind outside :data:`SILENCEABLE_KINDS`, so an
+    assignment or a mention costs no extra query and can never be silenced,
+    whatever rows the table holds.
+    """
+    if kind not in SILENCEABLE_KINDS or not recipients or not task_ids:
+        return set()
+    rows = (await db.execute(
+        text(_SILENCED_SQL),
+        {"tids": list(task_ids), "who": list(recipients), "kind": kind,
+         "max_depth": MAX_DEPTH},
+    )).fetchall()
+    return {
+        (str(r.member_email), str(r.task_id)) for r in rows
+        if getattr(r, "member_email", None) and getattr(r, "task_id", None)
+    }
 
 
 async def silenced(
@@ -338,20 +352,10 @@ async def silenced(
 ) -> list[str]:
     """Of these people, the ones who silenced ``kind`` on this task (D-b).
 
-    Asks nothing for a kind outside :data:`SILENCEABLE_KINDS`, so an
-    assignment or a mention costs no extra query and can never be silenced,
-    whatever rows the table holds.
+    The one-task face of :func:`silenced_pairs`, so the rule has one SQL.
     """
-    if kind not in SILENCEABLE_KINDS or not recipients:
-        return []
-    rows = (await db.execute(
-        text(_SILENCED_SQL),
-        {"tid": task_id, "who": list(recipients), "kind": kind,
-         "max_depth": MAX_DEPTH},
-    )).fetchall()
-    return sorted(
-        r.member_email for r in rows if getattr(r, "member_email", None)
-    )
+    pairs = await silenced_pairs(db, recipients, [task_id], kind)
+    return sorted({who for who, _ in pairs})
 
 
 # ── The status move (WS-27aq-1, D-e) ────────────────────────────────────────
@@ -372,8 +376,92 @@ def status_excerpt(before: object, after: object) -> str:
     return f"{before} → {after}"
 
 
-#: One status move: ``(task_id, from_name, to_name)``.
-StatusMove = tuple[str, str, str]
+class StatusMove(NamedTuple):
+    """One lane move of one task. The ids decide whether it moved at all."""
+
+    task_id: str
+    from_id: str
+    to_id: str
+    from_name: str
+    to_name: str
+
+
+def status_move(task_id: object, moved: dict[str, Any]) -> StatusMove:
+    """The move that ``core.apply_status_transition`` reports, as a
+    :class:`StatusMove`. Every single-task door builds its move here.
+
+    A lane with no id reads as an empty id, and the producer never drops a
+    move for an empty id. A real lane row always has one.
+    """
+    def lane_id(row: Any) -> str:
+        return str(getattr(row, "id", "") or "")
+
+    return StatusMove(
+        str(task_id), lane_id(moved["from"]), lane_id(moved["to"]),
+        str(moved["from"].name), str(moved["to"].name),
+    )
+
+
+#: Every member of the audience of each task in ``:tids``, in ONE statement:
+#: task watchers ∪ assignees ∪ the watchers of each task's project chain.
+#: The same three sources as :func:`task_audience`, for a batch.
+#: `test_projects_notification_prefs_r8.py` holds the two equal.
+_AUDIENCES_SQL = """
+WITH RECURSIVE moves_chain AS (
+    SELECT t.id AS task_id, p.id, p.parent_project_id, 1 AS depth
+      FROM pm_tasks t
+      JOIN pm_projects p ON p.id = t.project_id
+     WHERE t.id = ANY(CAST(:tids AS uuid[]))
+    UNION ALL
+    SELECT c.task_id, p.id, p.parent_project_id, c.depth + 1
+      FROM pm_projects p
+      JOIN moves_chain c ON p.id = c.parent_project_id
+     WHERE c.depth < :max_depth
+)
+SELECT tw.task_id::text AS task_id, tw.watcher AS member
+  FROM pm_task_watchers tw WHERE tw.task_id = ANY(CAST(:tids AS uuid[]))
+UNION
+SELECT ta.task_id::text AS task_id, ta.assignee AS member
+  FROM pm_task_assignees ta WHERE ta.task_id = ANY(CAST(:tids AS uuid[]))
+UNION
+SELECT c.task_id::text AS task_id, pw.watcher AS member
+  FROM pm_project_watchers pw JOIN moves_chain c ON c.id = pw.project_id
+"""
+
+
+async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
+    """The audience of each task, for a batch. Unfiltered, as
+    :func:`task_audience` is: the caller still applies rules 1 to 4."""
+    rows = (await db.execute(
+        text(_AUDIENCES_SQL), {"tids": list(task_ids), "max_depth": MAX_DEPTH},
+    )).fetchall()
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        if getattr(r, "member", None) and getattr(r, "task_id", None):
+            out.setdefault(str(r.task_id), []).append(str(r.member))
+    return {tid: sorted(set(who)) for tid, who in out.items()}
+
+
+async def visible_tasks(
+    db: Any, who: str, task_ids: list[str], *, cache: dict[str, Any],
+) -> set[str]:
+    """Of these tasks, the ones ``who`` can open (rule 3), in ONE statement.
+
+    The same ``task_visibility_clause`` that :func:`deliverable` uses, so a
+    batch and a single door cannot disagree about who may see a task.
+    """
+    if who not in cache:
+        cache[who] = await resolve_visibility_for(db, who)
+    vis = cache[who]
+    rows = (await db.execute(
+        text(
+            "SELECT t.id::text AS id FROM pm_tasks t "
+            "WHERE t.id = ANY(CAST(:tids AS uuid[])) "
+            f"AND {task_visibility_clause(vis)}"
+        ),
+        {"tids": list(task_ids), **vis.params},
+    )).fetchall()
+    return {str(r.id) for r in rows if getattr(r, "id", None)}
 
 
 async def notify_status_moves(
@@ -385,42 +473,54 @@ async def notify_status_moves(
     inside its own transaction (D-e). A bus listener is wrong for the reason
     the module docstring gives: ``emit`` swallows a failure.
 
+    * A move into the lane the task already holds is no move, and rings
+      nobody. ``apply_status_transition`` does not refuse one: "Mark done"
+      on a done task moves Done to Done.
     * One move: one row for each member of :func:`task_audience` who may hear
       it (rules 1 to 4, through :func:`notify`).
     * Many moves (a bulk edit): ONE row for each person, on the first task
       they may hear about, and the excerpt names the count of the others.
       "Ring once and say fifty", the rule `bulk.py` applies to assignment.
+      The reads are batched: one audience read, one preference read, and a
+      visibility read for each PERSON, never one for each task.
 
     The doors that never call it — a cascade child, a workflow automation and
     the lifecycle sweep — are named in the structural fence of
     ``tests/unit/test_projects_notifications.py``.
     """
+    moves = [m for m in moves if not (m.from_id and m.from_id == m.to_id)]
     if not moves or not status_notifications_enabled():
         return []
     if len(moves) == 1:
-        task_id, before, after = moves[0]
+        move = moves[0]
         sent = await notify(
-            db, recipients=await task_audience(db, task_id),
-            kind="status_changed", task_id=task_id, actor_id=actor_id,
-            excerpt=excerpt_of(status_excerpt(before, after)),
+            db, recipients=await task_audience(db, move.task_id),
+            kind="status_changed", task_id=move.task_id, actor_id=actor_id,
+            excerpt=excerpt_of(status_excerpt(move.from_name, move.to_name)),
         )
         return list(sent["notified"])
 
     # Who may hear about which task, in the order of the batch. The same
-    # three filters `notify` applies, so the task each person is told about
-    # is one they can open and did not silence.
-    per_person: dict[str, list[tuple[str, str]]] = {}
+    # filters `notify` applies, so the task each person is told about is one
+    # they can open and did not silence.
+    task_ids = list(dict.fromkeys(m.task_id for m in moves))
+    audiences = await task_audiences(db, task_ids)
+    wanted = {
+        tid: notifiable(audiences.get(tid, []), exclude=actor_id) for tid in task_ids
+    }
+    people = sorted({who for names in wanted.values() for who in names})
+    if not people:
+        return []
     cache: dict[str, Any] = {}
-    for task_id, before, after in moves:
-        wanted = notifiable(await task_audience(db, task_id), exclude=actor_id)
-        if not wanted:
-            continue
-        allowed = await deliverable(db, wanted, task_id, cache=cache)
-        quiet = set(await silenced(db, allowed, task_id, "status_changed"))
-        for who in allowed:
-            if who not in quiet:
+    can_open = {who: await visible_tasks(db, who, task_ids, cache=cache) for who in people}
+    quiet = await silenced_pairs(db, people, task_ids, "status_changed")
+
+    per_person: dict[str, list[tuple[str, str]]] = {}
+    for move in moves:
+        for who in wanted.get(move.task_id, []):
+            if move.task_id in can_open[who] and (who, move.task_id) not in quiet:
                 per_person.setdefault(who, []).append(
-                    (task_id, status_excerpt(before, after)),
+                    (move.task_id, status_excerpt(move.from_name, move.to_name)),
                 )
 
     heard: list[str] = []

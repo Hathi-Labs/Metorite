@@ -837,7 +837,9 @@ def bulk_door(monkeypatch):
     async def apply_to_one(db, task, **kwargs):
         return {"task_id": str(task.id), "changed": ["status"]}, []
 
-    async def act_on_one(db, task, action, *, by, personal=None):
+    # `moves` is the WS-27aq-1 batch of lane moves that `bulk_edit` rings
+    # once per person. An archive moves no lane, so it appends nothing.
+    async def act_on_one(db, task, action, *, by, personal=None, moves=None):
         return "applied", "archived"
 
     async def current_category(db, task_id):

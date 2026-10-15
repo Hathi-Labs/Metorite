@@ -353,6 +353,45 @@ class TestTheStatusMove:
         assert w.w_email in {r.recipient for r in rows}
         assert {r.excerpt for r in rows} == {"To do → Done"}
 
+    async def test_completing_a_done_task_again_rings_nobody(self, promoted, flag_on):  # noqa: F811
+        """Fix round 1, P1. The transition runs again, Done to Done, and the
+        producer drops a move whose lane ids are equal."""
+        w = _world(promoted)
+        async with _client(promoted) as call:
+            for _ in range(2):
+                got = await call(w.a, "POST", f"/projects/tasks/{w.t2}/complete")
+                assert got.status_code == 200, got.text
+        rows = _notes(promoted, w, "status_changed")
+        assert sorted(r.recipient for r in rows) == sorted(
+            [w.w_email, w.s_email, w.pw_email],
+        ), "one set of rows, not two"
+        assert {r.excerpt for r in rows} == {"To do → Done"}
+
+    async def test_the_batch_audience_equals_the_single_audience(self, promoted):  # noqa: F811
+        """Fix round 1, perf. The bulk path reads the audience of every task
+        in ONE statement. It must name the same people `task_audience` names
+        for each task, or a bulk move and a single move ring different
+        people."""
+        from acb_common.db import bind_tenant, clear_tenant, release_tenant
+        from gateway.routes.projects.core import _tenant_session
+        from gateway.routes.projects.notifications import task_audience, task_audiences
+
+        w = _world(promoted)
+        tasks = [w.t1, w.t2, w.tc, w.sub]
+        scope = clear_tenant()
+        try:
+            bind_tenant(w.org)
+            async with (
+                tenant_engine_scope(promoted.app_url.render_as_string(hide_password=False)),
+                _tenant_session() as db,
+            ):
+                batch = await task_audiences(db, tasks)
+                single = {t: sorted(set(await task_audience(db, t))) for t in tasks}
+        finally:
+            release_tenant(scope)
+        assert batch == single
+        assert w.pw_email in batch[w.tc], "the chain watcher of the child's parent"
+
 
 # ── Items 7, 8 and 11: the preferences ─────────────────────────────────────
 

@@ -91,6 +91,7 @@ from gateway.routes.projects.notifications import (
     EXCERPT_CHARS,
     notify,
     notify_status_moves,
+    status_move,
 )
 from gateway.routes.projects.tasks import (
     _TRACKED_TASK_FIELDS,
@@ -403,7 +404,7 @@ async def reopen_if_closed(
     moved = await apply_status_transition(db, task, str(lane.id), created_by=email)
     if announce:
         await notify_status_moves(
-            db, [(str(task.id), moved["from"].name, moved["to"].name)],
+            db, [status_move(task.id, moved)],
             actor_id=email,
         )
     await emit("pm.task.status_changed", {
@@ -2615,7 +2616,7 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     )
     # WS-27aq-1 (D-e). Inside the caller's transaction, beside the move.
     await notify_status_moves(
-        db, [(str(task.id), moved["from"].name, moved["to"].name)],
+        db, [status_move(task.id, moved)],
         actor_id=email,
     )
     # And the member's own view of it follows, so a completed task does not

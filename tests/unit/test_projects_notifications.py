@@ -199,9 +199,20 @@ class FakeDB:
             return _Result([SimpleNamespace(id="n1")])
         if "FROM pm_notification_prefs np" in statement:
             return _Result([
-                SimpleNamespace(member_email=w)
+                SimpleNamespace(member_email=w, task_id=t)
                 for w in args.get("who", []) if w in self.silenced
+                for t in args.get("tids", [])
             ])
+        # WS-27aq-1's two batch reads, matched BEFORE the single-task ones.
+        if "AS member" in statement and "moves_chain" in statement:
+            return _Result([
+                SimpleNamespace(task_id=t, member=w)
+                for t in args.get("tids", []) for w in self.audience
+            ])
+        if statement.startswith("SELECT t.id::text AS id FROM pm_tasks t"):
+            who = args.get("vis_email")
+            seen = who is None or who in self.visible_to
+            return _Result([SimpleNamespace(id=t) for t in args.get("tids", [])] if seen else [])
         if "org_role_permission" in statement:
             rows = self.permissions.get(args.get("email", ""), [])
             return _Result([
@@ -826,6 +837,11 @@ def test_the_status_excerpt_is_the_activity_body():
     assert 'body=f"{old_status.name} → {new_status.name}"' in core_src
 
 
+def _move(task_id: str, before: str, after: str) -> Any:
+    """A StatusMove whose lane ids follow the lane names."""
+    return pm_notify.StatusMove(task_id, f"s-{before}", f"s-{after}", before, after)
+
+
 def _flag(monkeypatch, on: bool) -> None:
     from acb_common import get_settings
 
@@ -837,7 +853,7 @@ def test_with_the_flag_off_a_move_writes_nothing_and_asks_nothing(monkeypatch):
     _flag(monkeypatch, False)
     db = FakeDB(visible_to={"priya@fracktal.in"}, audience=["priya@fracktal.in"])
     heard = run(pm_notify.notify_status_moves(
-        db, [("t1", "To do", "Done")], actor_id="me@fracktal.in",
+        db, [_move("t1", "To do", "Done")], actor_id="me@fracktal.in",
     ))
     assert heard == []
     assert db.statements == []
@@ -850,7 +866,7 @@ def test_a_single_move_rings_the_audience_with_both_lanes(monkeypatch):
         audience=["priya@fracktal.in", "me@fracktal.in", "agent:builder"],
     )
     heard = run(pm_notify.notify_status_moves(
-        db, [("t1", "To do", "Done")], actor_id="me@fracktal.in",
+        db, [_move("t1", "To do", "Done")], actor_id="me@fracktal.in",
     ))
     assert heard == ["priya@fracktal.in"]
     assert [(r["recipient"], r["kind"], r["excerpt"]) for r in db.inserted] == [
@@ -862,12 +878,52 @@ def test_a_batch_rings_each_person_once_and_counts_the_others(monkeypatch):
     """Item 6 (D-e). "Ring once and say fifty": three moves, one row."""
     _flag(monkeypatch, True)
     db = FakeDB(visible_to={"priya@fracktal.in"}, audience=["priya@fracktal.in"])
-    moves = [("t1", "To do", "Done"), ("t2", "To do", "Done"), ("t3", "Doing", "Done")]
+    moves = [_move("t1", "To do", "Done"), _move("t2", "To do", "Done"),
+             _move("t3", "Doing", "Done")]
     heard = run(pm_notify.notify_status_moves(db, moves, actor_id="me@fracktal.in"))
     assert heard == ["priya@fracktal.in"]
     assert len(db.inserted) == 1
     assert db.inserted[0]["task_id"] == "t1"
     assert db.inserted[0]["excerpt"] == "To do → Done, and 2 other task(s)"
+
+
+def test_a_move_into_the_lane_it_holds_rings_nobody(monkeypatch):
+    """Fix round 1, P1. "Mark done" on a done task runs the transition again,
+    Done to Done. The producer drops a move whose two lane ids are equal, in
+    a single door and in a batch, and asks the database nothing for it."""
+    _flag(monkeypatch, True)
+    db = FakeDB(visible_to={"priya@fracktal.in"}, audience=["priya@fracktal.in"])
+    same = pm_notify.StatusMove("t1", "s-done", "s-done", "Done", "Done")
+    assert run(pm_notify.notify_status_moves(db, [same], actor_id="me@fracktal.in")) == []
+    assert run(pm_notify.notify_status_moves(
+        db, [same, same], actor_id="me@fracktal.in")) == []
+    assert db.statements == [] and db.inserted == []
+
+
+def test_status_move_reads_both_lane_ids():
+    moved = {"from": SimpleNamespace(id="s1", name="To do"),
+             "to": SimpleNamespace(id="s2", name="Done")}
+    assert pm_notify.status_move("t1", moved) == pm_notify.StatusMove(
+        "t1", "s1", "s2", "To do", "Done")
+
+
+@pytest.mark.parametrize("people", [1, 5])
+def test_a_batch_asks_a_count_of_queries_that_does_not_grow_with_its_tasks(
+    monkeypatch, people,
+):
+    """Fix round 1, perf. A bulk edit of 500 tasks must not pay a read for
+    each task. The count may grow with the PEOPLE, never with the tasks."""
+    _flag(monkeypatch, True)
+    audience = [f"p{i}@fracktal.in" for i in range(people)]
+
+    def count(tasks: int) -> int:
+        db = FakeDB(visible_to=set(audience), audience=audience)
+        moves = [_move(f"t{i}", "To do", "Done") for i in range(tasks)]
+        run(pm_notify.notify_status_moves(db, moves, actor_id="me@fracktal.in"))
+        assert len(db.inserted) == people
+        return len(db.statements)
+
+    assert count(3) == count(60)
 
 
 # ── Item 3: every word table names every kind ──────────────────────────────
@@ -1049,6 +1105,37 @@ def test_each_notifying_door_rings_and_each_excluded_door_does_not():
     # The bulk door collects, and the endpoint rings once for the batch.
     assert "notify_status_moves" not in _calls_inside(bulk, "_apply_to_one")
     assert "notify_status_moves" in _calls_inside(bulk, "bulk_edit")
+
+
+#: Every function that calls `personal.complete_for_member`. The helper rings
+#: by itself (it is in STATUS_DOORS), so each caller states that it accepts
+#: one ring for each completed task.
+COMPLETE_CALLERS: dict[tuple[str, str], str] = {
+    ("routes/projects/personal.py", "complete_task"): "rings: POST /tasks/{id}/complete",
+    ("routes/projects/personal.py", "_organize"): "rings: organize marks one task done",
+    ("routes/projects/item_lens.py", "mark_done_by_thread"):
+        "rings: a closed email thread completes its task",
+}
+
+#: Every function that calls `personal.reopen_if_closed`.
+REOPEN_CALLERS: dict[tuple[str, str], str] = {
+    ("routes/projects/personal.py", "set_personal"): "rings: one overlay write",
+    ("routes/projects/personal.py", "_organize"): "rings: organize reopens one task",
+    ("routes/projects/bulk.py", "_act_on_one"): "batched: announce=False, bulk_edit rings",
+}
+
+
+def test_every_caller_of_the_inner_doors_is_classified():
+    """Fix round 1, fence gap. `complete_for_member` and `reopen_if_closed`
+    ring from inside, so a new caller rings too. A bulk path that loops over
+    either one would ring once for each task, so a new caller fails here
+    until somebody decides."""
+    assert _callers("complete_for_member") == set(COMPLETE_CALLERS), (
+        "Classify the new caller in COMPLETE_CALLERS: one ring for each task?"
+    )
+    assert _callers("reopen_if_closed") == set(REOPEN_CALLERS), (
+        "Classify the new caller in REOPEN_CALLERS: one ring for each task?"
+    )
 
 
 def test_only_the_bulk_batch_reopens_without_ringing():

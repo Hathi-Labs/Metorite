@@ -68,6 +68,7 @@ from gateway.routes.projects.notifications import (
     notifiable,
     notify,
     notify_status_moves,
+    status_move,
 )
 from gateway.routes.projects.personal import (
     PersonalIn,
@@ -376,9 +377,10 @@ async def _apply_to_one(
         if moves is not None and "status" in result["changed"]:
             # WS-27aq-1 (D-e). Collected, never rung here: `bulk_edit` rings
             # once for each person for the whole batch.
-            moves.append(
-                (task_id, str(result.get("from_status")), str(result["status"])),
-            )
+            moves.append(StatusMove(
+                task_id, str(result["from_status_id"]), str(result["status_id"]),
+                str(result["from_status"]), str(result["status"]),
+            ))
 
     if add_people or drop_people:
         added, removed = await _apply_people(
@@ -443,9 +445,7 @@ async def _act_on_one(
             db, task, email, values.get("disposition"), announce=False,
         )
         if reopened is not None and moves is not None:
-            moves.append(
-                (task_id, str(reopened["from"].name), str(reopened["to"].name)),
-            )
+            moves.append(status_move(task_id, reopened))
         await _upsert_personal(db, task_id, email, values)
         return "applied", "personal"
 

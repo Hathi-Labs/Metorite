@@ -76,7 +76,7 @@ from gateway.routes.projects.core import (
     wire,
 )
 from gateway.routes.projects.filters import parse_when
-from gateway.routes.projects.notifications import notify_status_moves
+from gateway.routes.projects.notifications import notify_status_moves, status_move
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -430,7 +430,7 @@ async def accept_intake(
         # WS-27aq-1 (D-e). Accepting moves the task out of triage, and the
         # people who follow it hear that it moved.
         await notify_status_moves(
-            db, [(task_id, moved["from"].name, moved["to"].name)],
+            db, [status_move(task_id, moved)],
             actor_id=actor(user),
         )
         wrapper = await update_row(db, "pm_intake", str(wrapper.id), {

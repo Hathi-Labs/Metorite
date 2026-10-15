@@ -110,6 +110,7 @@ from gateway.routes.projects.notifications import (
     new_mentions,
     notify,
     notify_status_moves,
+    status_move,
 )
 from gateway.routes.projects.relations import (
     DIRECTED_TYPES,
@@ -728,7 +729,7 @@ async def patch_task(
             # rings nobody. The cascade below rings nobody: the parent's
             # move is the news.
             await notify_status_moves(
-                db, [(task_id, moved["from"].name, moved["to"].name)],
+                db, [status_move(task_id, moved)],
                 actor_id=actor(user),
             )
             # In the SAME transaction as the parent's own move, so a refused
@@ -1564,7 +1565,7 @@ async def claim_task(
             # WS-27aq-1 (D-e). The claimer is the actor, so a self claim
             # rings only the others who follow the task.
             await notify_status_moves(
-                db, [(task_id, moved["from"].name, moved["to"].name)],
+                db, [status_move(task_id, moved)],
                 actor_id=actor(user),
             )
 
