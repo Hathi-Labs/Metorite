@@ -9,7 +9,12 @@
  */
 
 import { clientName } from "./agentRuns";
-import type { NotificationRow } from "./api";
+import type {
+  NotificationPrefs,
+  NotificationRow,
+  ProjectMuteState,
+  SilenceableKind,
+} from "./api";
 
 /** Above this the badge stops counting and starts gesturing. */
 export const BADGE_MAX = 99;
@@ -68,13 +73,20 @@ export function afterRead(split: UnreadSplit, kind: string): UnreadSplit {
   };
 }
 
-/** The verb for each kind. */
-const VERB: Record<string, string> = {
+/**
+ * The verb for each kind. Every kind of the gateway's `NOTIFICATION_KINDS`
+ * has one here. `tests/unit/test_projects_notifications.py` reads this table
+ * and fails when it lacks a kind.
+ */
+const VERB: Record<NotificationRow["kind"], string> = {
   assigned: "assigned you",
   mention: "mentioned you on",
   comment: "commented on",
+  nudge: "nudged you about",
   // WS-55 EA-12c — an outside agent asks the member on a task (§12.1).
   agent_question: "asked you about",
+  // WS-27aq-1 — a lane move. The excerpt names both lanes.
+  status_changed: "moved",
 };
 
 /**
@@ -185,4 +197,81 @@ export function notDeliveredNotice(skipped: string[]): string | null {
   if (!skipped?.length) return null;
   const names = skipped.map(actorLabel).join(", ");
   return `Not notified: ${names} — they cannot see this project.`;
+}
+
+// ── Preferences (WS-27aq-1) ─────────────────────────────────────────────────
+
+/**
+ * The kinds a member may turn off, in the order the list shows them, with
+ * their words. The gateway's `SILENCEABLE_KINDS` is the authority. A kind it
+ * does not send is not drawn, so a switch never promises a setting that the
+ * server cannot keep.
+ */
+const SILENCEABLE: { kind: SilenceableKind; label: string; hint: string }[] = [
+  {
+    kind: "comment",
+    label: "Comments",
+    hint: "Somebody comments on a task you follow.",
+  },
+  {
+    kind: "status_changed",
+    label: "Status changes",
+    hint: "A task you follow moves to another status.",
+  },
+];
+
+/** The one sentence that says what a preference can never silence. */
+export const ALWAYS_ARRIVES =
+  "Assignments and mentions always arrive. So do nudges and questions from an agent.";
+
+export interface KindRow {
+  kind: SilenceableKind;
+  label: string;
+  hint: string;
+  /** True when this kind arrives. */
+  enabled: boolean;
+}
+
+/**
+ * The rows of the per-kind list, from `GET notifications/prefs`.
+ *
+ * Empty while nothing is loaded: the section draws nothing rather than a
+ * switch whose state it does not know (a switch that guesses "on" is a
+ * switch that lies to a member who turned it off).
+ */
+export function kindRows(prefs: NotificationPrefs | null): KindRow[] {
+  if (!prefs || typeof prefs !== "object" || !prefs.kinds) return [];
+  return SILENCEABLE.filter(({ kind }) => kind in prefs.kinds).map((row) => ({
+    ...row,
+    enabled: prefs.kinds[row.kind] !== false,
+  }));
+}
+
+/**
+ * The project menu's mute item, from `GET notifications/prefs/projects/{id}`.
+ *
+ * `null` means "not asked yet", and the item then reads neutrally rather than
+ * guessing. A parent's mute is stated in `note`, never implied by a disabled
+ * control, the same rule the watch item keeps.
+ */
+export function muteItem(state: ProjectMuteState | null): {
+  label: string;
+  icon: "BellOff" | "BellRing";
+  note: string | null;
+} {
+  if (state === null) return { label: "Mute project", icon: "BellOff", note: null };
+  if (state.muted) {
+    return {
+      label: "Unmute project",
+      icon: "BellRing",
+      note: "Muted. Comments and status changes here stop. Assignments and mentions still arrive.",
+    };
+  }
+  return {
+    label: "Mute project",
+    icon: "BellOff",
+    note: state.inherited
+      ? "A parent project is muted, so comments and status changes here stop."
+      : null,
+  };
 }

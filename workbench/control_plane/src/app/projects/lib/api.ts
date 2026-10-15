@@ -2522,8 +2522,19 @@ export const agentRunsApi = {
 
 export interface NotificationRow {
   id: string;
-  /** `agent_question`: an outside agent asks on a task (WS-55 EA-12c). */
-  kind: "assigned" | "mention" | "comment" | "agent_question";
+  /**
+   * `agent_question`: an outside agent asks on a task (WS-55 EA-12c).
+   * `status_changed`: the task moved lane (WS-27aq-1). The union holds every
+   * kind of the gateway's `NOTIFICATION_KINDS`, and
+   * `tests/unit/test_projects_notifications.py` fails when it lacks one.
+   */
+  kind:
+    | "assigned"
+    | "mention"
+    | "comment"
+    | "nudge"
+    | "agent_question"
+    | "status_changed";
   task_id: string;
   actor: string;
   excerpt?: string | null;
@@ -2562,6 +2573,51 @@ export const notificationsApi = {
       method: "POST",
       body: JSON.stringify({ all: true }),
     }),
+};
+
+/** The kinds a member may turn off (WS-27aq-1, D-c). */
+export type SilenceableKind = "comment" | "status_changed";
+
+/** `GET notifications/prefs` — which kinds I receive, everywhere. */
+export type NotificationPrefs = {
+  /** Each kind I may turn off, `true` when it arrives. */
+  kinds: Partial<Record<SilenceableKind, boolean>>;
+  /** The kinds that always arrive, whatever I set. */
+  always: NotificationRow["kind"][];
+};
+
+/** `GET notifications/prefs/projects/{id}` — is this project muted for me. */
+export type ProjectMuteState = {
+  project_id: string;
+  muted: boolean;
+  /** A parent project is muted, so this one is quiet already. */
+  inherited: boolean;
+};
+
+/**
+ * Notification preferences (WS-27aq-1).
+ *
+ * The member is always the session's identity, the same contract as the bell
+ * and the watchers above: no request shape reads or writes somebody else's
+ * settings. Both writes are idempotent, so a toggle can be optimistic.
+ */
+export const notificationPrefsApi = {
+  get: () => call<NotificationPrefs>("notifications/prefs"),
+
+  setKind: (kind: SilenceableKind, enabled: boolean) =>
+    call<{ kind: SilenceableKind; enabled: boolean }>(
+      `notifications/prefs/kinds/${kind}`,
+      { method: "PUT", body: JSON.stringify({ enabled }) }
+    ),
+
+  projectMute: (projectId: string) =>
+    call<ProjectMuteState>(`notifications/prefs/projects/${projectId}`),
+
+  setProjectMute: (projectId: string, muted: boolean) =>
+    call<{ project_id: string; muted: boolean }>(
+      `notifications/prefs/projects/${projectId}`,
+      { method: "PUT", body: JSON.stringify({ muted }) }
+    ),
 };
 
 /**

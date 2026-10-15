@@ -11,14 +11,17 @@ import { describe as suite, expect, it } from "vitest";
 
 import type { NotificationRow } from "./api";
 import {
+  ALWAYS_ARRIVES,
   BADGE_MAX,
   actorLabel,
   afterRead,
   badge,
   describe,
   insertMention,
+  kindRows,
   linkTo,
   mentionsIn,
+  muteItem,
   notDeliveredNotice,
   order,
   taskLabel,
@@ -265,5 +268,59 @@ suite("notDeliveredNotice", () => {
     const notice = notDeliveredNotice(["outsider@fracktal.in"]);
     expect(notice).toContain("outsider");
     expect(notice).toMatch(/cannot see/);
+  });
+});
+
+// ── WS-27aq-1: the status move and the preferences ─────────────────────────
+
+suite("status_changed", () => {
+  it("reads as a move, and the excerpt carries both lanes", () => {
+    const moved = row({ kind: "status_changed", actor: "priya@fracktal.in", excerpt: "To do → Done" });
+    expect(describe(moved)).toMatch(/^priya moved /);
+  });
+
+  it("a nudge has its own verb, not the fallback", () => {
+    expect(describe(row({ kind: "nudge" }))).not.toMatch(/ updated /);
+  });
+});
+
+suite("kindRows", () => {
+  it("draws nothing until the read answers", () => {
+    expect(kindRows(null)).toEqual([]);
+  });
+
+  it("shows only the kinds the server says a member may turn off", () => {
+    const rows = kindRows({ kinds: { comment: true, status_changed: false }, always: ["assigned"] });
+    expect(rows.map((r) => [r.kind, r.enabled])).toEqual([
+      ["comment", true],
+      ["status_changed", false],
+    ]);
+  });
+
+  it("never draws a switch the server did not send", () => {
+    const rows = kindRows({ kinds: { comment: true }, always: [] });
+    expect(rows.map((r) => r.kind)).toEqual(["comment"]);
+  });
+
+  it("says that assignments and mentions always arrive", () => {
+    expect(ALWAYS_ARRIVES).toMatch(/Assignments and mentions always arrive/);
+  });
+});
+
+suite("muteItem", () => {
+  it("reads neutrally before the read answers", () => {
+    expect(muteItem(null)).toEqual({ label: "Mute project", icon: "BellOff", note: null });
+  });
+
+  it("offers the unmute, and says what still arrives", () => {
+    const item = muteItem({ project_id: "p", muted: true, inherited: false });
+    expect(item.label).toBe("Unmute project");
+    expect(item.note).toMatch(/Assignments and mentions still arrive/);
+  });
+
+  it("states a parent's mute rather than hiding it", () => {
+    const item = muteItem({ project_id: "p", muted: false, inherited: true });
+    expect(item.label).toBe("Mute project");
+    expect(item.note).toMatch(/parent project is muted/);
   });
 });

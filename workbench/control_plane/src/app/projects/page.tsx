@@ -49,8 +49,11 @@ import {
   projectsKey,
   projectWatchersApi,
   type ProjectWatchState,
+  notificationPrefsApi,
+  type ProjectMuteState,
   PROJECTS_CACHE,
 } from "./lib/api";
+import { muteItem } from "./lib/notifications";
 import { FieldManager } from "./components/FieldManager";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { MoveDialog } from "./components/MoveDialog";
@@ -919,6 +922,49 @@ function ProjectsWorkspace() {
       setProjectWatch(await projectWatchersApi.get(id).catch(() => null));
     }
   }, [selected?.id, projectWatch]);
+  /**
+   * WS-27aq-1 (D-h) — whether the caller muted the SELECTED project. The same
+   * shape as `projectWatch` above: `null` is "not asked yet", and the item
+   * reads neutrally for it. A mute beats a watch, so both sit side by side.
+   */
+  const [projectMute, setProjectMute] = useState<ProjectMuteState | null>(null);
+
+  useEffect(() => {
+    const id = selected?.id;
+    if (!id) {
+      setProjectMute(null);
+      return;
+    }
+    let cancelled = false;
+    setProjectMute(null);
+    notificationPrefsApi
+      .projectMute(id)
+      .then((state) => {
+        if (!cancelled) setProjectMute(state);
+      })
+      .catch(() => {
+        if (!cancelled) setProjectMute(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selected?.id]);
+
+  /** Mute or unmute the selected project for the caller. */
+  const toggleProjectMute = useCallback(async () => {
+    const id = selected?.id;
+    if (!id || !projectMute) return;
+    const next = !projectMute.muted;
+    // Optimistic: both writes are idempotent, so a lost race costs nothing.
+    setProjectMute({ ...projectMute, muted: next });
+    try {
+      await notificationPrefsApi.setProjectMute(id, next);
+      setProjectMute(await notificationPrefsApi.projectMute(id));
+    } catch {
+      setProjectMute(await notificationPrefsApi.projectMute(id).catch(() => null));
+    }
+  }, [selected?.id, projectMute]);
+  const mute = muteItem(projectMute);
   const manageRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!manageOpen) return;
@@ -3549,6 +3595,28 @@ function ProjectsWorkspace() {
             {projectWatch?.inherited && !projectWatch.watching ? (
               <p className="px-2 pb-1 text-[11px] leading-snug text-muted-foreground">
                 You already follow this through a parent project.
+              </p>
+            ) : null}
+            {/* WS-27aq-1 (D-h). Beside the watch, because the two answer one
+                question: what do I hear about this project. A mute silences
+                comments and status changes here and below. It never silences
+                an assignment or a mention. */}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={projectMute === null}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted disabled:opacity-50"
+              onClick={() => {
+                setManageOpen(false);
+                void toggleProjectMute();
+              }}
+            >
+              <Icon name={mute.icon} className="h-3.5 w-3.5 text-muted-foreground" />
+              {mute.label}
+            </button>
+            {mute.note ? (
+              <p className="px-2 pb-1 text-[11px] leading-snug text-muted-foreground">
+                {mute.note}
               </p>
             ) : null}
             <div className="my-1 h-px bg-border" role="separator" />

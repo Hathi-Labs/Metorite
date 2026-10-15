@@ -470,6 +470,8 @@ def test_the_reader_finds_the_client_objects_and_their_routes() -> None:
         "projectsApi",
         "attachmentsApi",
         "notificationsApi",
+        # WS-27aq-1: what a member chose not to hear about.
+        "notificationPrefsApi",
         # WS-57 TR-2: a task's URL references.
         "refsApi",
         # WS-55 EA-12c: agent runs on a task.

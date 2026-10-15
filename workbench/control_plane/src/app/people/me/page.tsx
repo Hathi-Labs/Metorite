@@ -32,6 +32,7 @@ import { AvatarPicker } from "../components/AvatarPicker";
 import { ProfilePanels } from "../components/ProfilePanels";
 import { WhatsAppLinkSection } from "../components/WhatsAppLinkSection";
 import { ReachSection } from "../components/ReachSection";
+import { NotificationPrefsSection } from "../components/NotificationPrefsSection";
 import { type PersonDetail, type WorkRow, peopleApi } from "../lib/api";
 import { initials } from "../lib/directory";
 import { PAGE_FRAME } from "../lib/frame";
@@ -301,6 +302,9 @@ export default function MyProfilePage() {
       <WhatsAppLinkSection />
       {/* Messages Metorite starts (WS-59 RE-1a). Draws nothing while Reach is dark. */}
       <ReachSection />
+      {/* What I hear about (WS-27aq-1, D-h). Beside Reach, because both say
+          what reaches me. Draws nothing until the read answers. */}
+      <NotificationPrefsSection />
     </main>
   );
 }
