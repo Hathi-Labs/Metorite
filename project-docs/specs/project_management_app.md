@@ -3204,9 +3204,10 @@ their preference flags gate the **email channel only** — the in-app bell is un
 >   Eight mutations each turned a test red.
 > - **Fix round 1.** A move into the lane the task already holds rings nobody. "Mark done"
 >   on a done task moves Done to Done, and `notify_status_moves` drops a move whose lane ids
->   are equal. The bulk path reads audiences and preferences in one statement each, and
->   visibility once for each person. The fence also classifies each caller of
->   `complete_for_member` and `reopen_if_closed`.
+>   are equal. `task_audiences` is the one audience read, and `task_audience` is its
+>   one-task face. A bulk edit asks it once, with one chain walk for each distinct
+>   project. It reads the preferences once, and visibility once for each person. The
+>   fence also classifies each caller of `complete_for_member` and `reopen_if_closed`.
 
 **WS-27ar — favourites/pins and recent-visits.** 🟢 AGENT-SAFE, needs a migration (two
 small tables). §4 item 14 already asked for pinned projects/views and recently-viewed

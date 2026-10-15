@@ -499,8 +499,8 @@ async def notify_status_moves(
 
 
 async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
-    """Who an event on each task concerns: watchers ∪ assignees ∪ the
-    watchers of its project chain (WS-27v, WS-27bk). THE one audience read.
+    """Who an event on each task concerns: its watchers, its assignees and
+    the watchers of its project chain (WS-27v, WS-27bk). THE one audience read.
 
     One task or five hundred: the direct audience is ONE statement for the
     whole set, the projects are one more, and the chain is one walk for each
