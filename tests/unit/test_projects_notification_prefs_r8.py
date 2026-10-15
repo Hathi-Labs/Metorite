@@ -119,12 +119,12 @@ async def _client(p: Any):
         release_tenant(scope)
 
 
-def _exec(p: Any, sql: str, **params: Any) -> None:
+def _exec(p: Any, sql: str, /, **params: Any) -> None:
     with p.admin_engine.begin() as c:
         c.execute(text(sql), params)
 
 
-def _rows(p: Any, sql: str, **params: Any) -> list[Any]:
+def _rows(p: Any, sql: str, /, **params: Any) -> list[Any]:
     with p.admin_engine.connect() as c:
         return list(c.execute(text(sql), params))
 
