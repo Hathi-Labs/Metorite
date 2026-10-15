@@ -3063,7 +3063,9 @@ scope predicate reads that config, so the stored corpus only grows.
 
 **WS-27aq — notification preferences.** ✅ **WS-27aq-1 BUILT 2026-10-16** on branch
 `ws27aq-notify-prefs` (migration 272). It is not merged. It ships dark behind
-`PM_STATUS_NOTIFICATIONS_ENABLED`. See "As built" in the audit box below. 🟢 AGENT-SAFE, needs a migration. One preference
+`PM_STATUS_NOTIFICATIONS_ENABLED`. See "As built" in the audit box below.
+
+🟢 AGENT-SAFE, needs a migration. One preference
 row with **nullable** workspace and project keys, so global default, ~~per-Center override~~
 *(struck 2026-10-16: D49 withdrew Centers from the surface)* and per-project mute are one
 table. It adds `snoozed_till`/`archived_at` beside `read_at`.
@@ -3101,7 +3103,7 @@ their preference flags gate the **email channel only** — the in-app bell is un
 >   P, the same chain that project watchers use. A mute beats a watch.
 > - **D-e Which doors send `status_changed`.** One row for each audience member for each
 >   move: `patch_task`, `claim_task`, `complete_for_member`, `reopen_if_closed` and
->   `accept_intake`. A bulk status edit sends one row per person per batch, and its
+>   `accept_intake`. A bulk status edit sends one row per person per batch. Its
 >   excerpt names the count of the other tasks ("ring once and say fifty"). A cascade
 >   child, a workflow automation and the lifecycle sweep send nothing. Exclude a door by
 >   its name, never by the `automation` flag, because a member's bulk edit also sets that
@@ -3129,9 +3131,10 @@ their preference flags gate the **email channel only** — the in-app bell is un
 >    lower case and never an agent. `project_id` references `pm_projects` ON DELETE CASCADE.
 > 2. The same migration widens `pm_notifications_kind_check` to six values, and
 >    `test_the_kind_vocabulary_matches_the_module` passes.
-> 3. `NOTIFICATION_KINDS` holds `status_changed`. Every word table has a word for it: the
->    shell needs verb, the My Day note words, the Reach note verbs, the TypeScript `VERB`
->    and the `NotificationRow.kind` union. A fence fails when one of them lacks a kind.
+> 3. `NOTIFICATION_KINDS` holds `status_changed`. Every word table has a word for it.
+>    Three tables are in the gateway: the shell needs verb, the My Day note words and the
+>    Reach note verbs. Two are in the control plane: the TypeScript `VERB` and the
+>    `NotificationRow.kind` union. A fence fails when one of them lacks a kind.
 > 4. `status_changed` is not an asking notification and never interrupts on Reach.
 > 5. A PATCH that changes status writes one row for each watcher, assignee and project-chain
 >    watcher who can see the task. It writes none for the actor and none for an agent.
@@ -3150,21 +3153,27 @@ their preference flags gate the **email channel only** — the in-app bell is un
 > **Verify with.**
 >
 > - `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`.
-> - `uv run pytest tests/unit/test_projects_notifications.py tests/unit/test_projects_nudge.py tests/unit/test_agent_runs_r8.py tests/unit/test_shell_needs.py tests/unit/test_shell_needs_r8.py tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py tests/unit/test_projects_bulk.py tests/unit/test_projects_watchers.py tests/unit/test_project_watchers.py tests/unit/test_tenant_coverage.py tests/unit/test_projects_notification_prefs_r8.py -v`.
->   The last suite is new, and it needs `pytestmark = _DB_GATE`.
+> - `uv run pytest tests/unit/test_projects_notifications.py tests/unit/test_projects_nudge.py tests/unit/test_agent_runs_r8.py tests/unit/test_shell_needs.py tests/unit/test_shell_needs_r8.py tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py tests/unit/test_projects_bulk.py tests/unit/test_projects_watchers.py tests/unit/test_project_watchers.py tests/unit/test_tenant_coverage.py tests/unit/test_projects_notification_prefs_r8.py tests/unit/test_subtasks_s5.py -v`.
+>   The R8 suite is new, and it needs `pytestmark = _DB_GATE`. `test_subtasks_s5.py` fakes
+>   the bulk door, so a change to the signature of `bulk._act_on_one` breaks it.
 > - `uv run python scripts/gen_tenant_migration.py`, then `git diff --stat infra/postgres/generated/`.
+>   ⚠️ Compare only the `pm_notification_prefs` blocks, then restore the four files. See
+>   "As built" below for the reason.
 > - `uv run ruff check . --select F821,F601,F602,F502,F7,B006`.
 > - `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects src/lib/shell src/app/people`.
 >
-> **Files.** `routes/projects/notifications.py` (`NOTIFICATION_KINDS`, `deliverable`,
-> `notify`, `task_audience`), `core.py` (`apply_status_transition`), `tasks.py`,
-> `personal.py`, `intake.py`, `bulk.py`, `cascade.py`, `automation.py`,
-> `routes/shell/needs.py`, `routes/shell/feed.py`, `reach/classes.py`, `reach/plan.py`, a
-> new migration (the next free number at build time, R1), `infra/postgres/generated/`,
-> `tests/unit/test_tenant_coverage.py`, and in the control plane
-> `app/projects/lib/notifications.ts`, `app/projects/lib/api.ts`,
-> `app/projects/components/NotificationBell.tsx`, `app/projects/page.tsx` and
-> `app/people/me/page.tsx`.
+> **Files.**
+>
+> - `routes/projects/notifications.py`: `NOTIFICATION_KINDS`, `deliverable`, `notify` and
+>   `task_audience`.
+> - `routes/projects/`: `core.py` (`apply_status_transition`), `tasks.py`, `personal.py`,
+>   `intake.py`, `bulk.py`, `cascade.py` and `automation.py`.
+> - `routes/shell/needs.py`, `routes/shell/feed.py`, `reach/classes.py` and `reach/plan.py`.
+> - A new migration (the next free number at build time, R1), `infra/postgres/generated/`
+>   and `tests/unit/test_tenant_coverage.py`.
+> - The control plane: `app/projects/lib/notifications.ts`, `app/projects/lib/api.ts`,
+>   `app/projects/components/NotificationBell.tsx`, `app/projects/page.tsx` and
+>   `app/people/me/page.tsx`.
 >
 > ⚠️ **The shell bell is the one that counts.** The Projects bell mounts only when
 > `NEXT_PUBLIC_SHELL_DOCK` is off. With the dock on, the shell bell shows the sentence that
@@ -3191,8 +3200,13 @@ their preference flags gate the **email channel only** — the in-app bell is un
 >   generator also renames the `gtd_*` policy and constraint names that the tree keeps on
 >   purpose. Do not commit a full regeneration.
 > - **Fences.** `test_projects_notifications.py` holds the word tables, the classified doors
->   (item 12) and D-b on a fake. `test_projects_notification_prefs_r8.py` holds 17 R8 tests.
->   Six mutations each turned a test red.
+>   (item 12) and D-b on a fake. `test_projects_notification_prefs_r8.py` holds 19 R8 tests.
+>   Eight mutations each turned a test red.
+> - **Fix round 1.** A move into the lane the task already holds rings nobody. "Mark done"
+>   on a done task moves Done to Done, and `notify_status_moves` drops a move whose lane ids
+>   are equal. The bulk path reads audiences and preferences in one statement each, and
+>   visibility once for each person. The fence also classifies each caller of
+>   `complete_for_member` and `reopen_if_closed`.
 
 **WS-27ar — favourites/pins and recent-visits.** 🟢 AGENT-SAFE, needs a migration (two
 small tables). §4 item 14 already asked for pinned projects/views and recently-viewed

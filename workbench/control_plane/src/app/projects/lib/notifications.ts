@@ -252,24 +252,26 @@ export function kindRows(prefs: NotificationPrefs | null): KindRow[] {
  *
  * `null` means "not asked yet", and the item then reads neutrally rather than
  * guessing. A parent's mute is stated in `note`, never implied by a disabled
- * control, the same rule the watch item keeps.
+ * control, the same rule the watch item keeps. The glyph is a speaker, not a
+ * bell: "Stop watching" beside it already draws `BellOff`, and two items that
+ * do different things must not look the same.
  */
 export function muteItem(state: ProjectMuteState | null): {
   label: string;
-  icon: "BellOff" | "BellRing";
+  icon: "VolumeX" | "Volume2";
   note: string | null;
 } {
-  if (state === null) return { label: "Mute project", icon: "BellOff", note: null };
+  if (state === null) return { label: "Mute project", icon: "VolumeX", note: null };
   if (state.muted) {
     return {
       label: "Unmute project",
-      icon: "BellRing",
+      icon: "Volume2",
       note: "Muted. Comments and status changes here stop. Assignments and mentions still arrive.",
     };
   }
   return {
     label: "Mute project",
-    icon: "BellOff",
+    icon: "VolumeX",
     note: state.inherited
       ? "A parent project is muted, so comments and status changes here stop."
       : null,

@@ -309,13 +309,23 @@ suite("kindRows", () => {
 
 suite("muteItem", () => {
   it("reads neutrally before the read answers", () => {
-    expect(muteItem(null)).toEqual({ label: "Mute project", icon: "BellOff", note: null });
+    expect(muteItem(null)).toEqual({ label: "Mute project", icon: "VolumeX", note: null });
   });
 
   it("offers the unmute, and says what still arrives", () => {
     const item = muteItem({ project_id: "p", muted: true, inherited: false });
     expect(item.label).toBe("Unmute project");
     expect(item.note).toMatch(/Assignments and mentions still arrive/);
+  });
+
+  it("never shares a glyph with the watch item beside it", () => {
+    for (const state of [
+      null,
+      { project_id: "p", muted: true, inherited: false },
+      { project_id: "p", muted: false, inherited: true },
+    ]) {
+      expect(["Bell", "BellOff"]).not.toContain(muteItem(state).icon);
+    }
   });
 
   it("states a parent's mute rather than hiding it", () => {

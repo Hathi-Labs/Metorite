@@ -34,11 +34,14 @@ export function NotificationPrefsSection() {
   const [busy, setBusy] = useState<SilenceableKind | null>(null);
   const [failed, setFailed] = useState(false);
 
+  // A failed read keeps what the section already holds. Before the first
+  // answer that is nothing, so the section stays hidden. After it, the last
+  // state the server confirmed stays on screen with the alert below.
   const reload = useCallback(async () => {
     try {
       setPrefs(await notificationPrefsApi.get());
     } catch {
-      setPrefs(null);
+      // Keep the last confirmed state.
     }
   }, []);
 
@@ -47,19 +50,22 @@ export function NotificationPrefsSection() {
   }, [reload]);
 
   const rows = kindRows(prefs);
-  if (!rows.length) return null;
+  if (!rows.length && !failed) return null;
 
   async function onToggle(kind: SilenceableKind, enabled: boolean) {
+    const before = prefs;
     setBusy(kind);
     setFailed(false);
-    // Optimistic: the write is idempotent, and the reload below corrects it.
+    // Optimistic: the write is idempotent. A failure puts back the state the
+    // member had, so a switch never shows a setting that did not save.
     setPrefs((p) => (p ? { ...p, kinds: { ...p.kinds, [kind]: enabled } } : p));
     try {
       await notificationPrefsApi.setKind(kind, enabled);
+      await reload();
     } catch {
+      setPrefs(before);
       setFailed(true);
     } finally {
-      await reload();
       setBusy(null);
     }
   }
