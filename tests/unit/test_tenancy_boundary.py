@@ -152,6 +152,8 @@ EXPECTED_SCOPED = {
     "pm_task_refs",
     # WS-55 EA-12a (2026-10-14): agent runs on a task and their activities.
     "pm_agent_runs", "pm_agent_run_activities",
+    # WS-27aq-1 (2026-10-16): what a member chose not to hear about.
+    "pm_notification_prefs",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`

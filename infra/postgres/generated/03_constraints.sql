@@ -2066,3 +2066,15 @@ ALTER TABLE artifacts ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE artifacts ADD CONSTRAINT artifacts_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS artifacts_org_idx ON artifacts (organization_id);
+
+-- pm_notification_prefs
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_notification_prefs WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_notification_prefs still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_notification_prefs ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_notification_prefs ADD CONSTRAINT pm_notification_prefs_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_notification_prefs_org_idx ON pm_notification_prefs (organization_id);

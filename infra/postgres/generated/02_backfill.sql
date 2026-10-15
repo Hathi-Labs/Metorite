@@ -530,3 +530,6 @@ UPDATE artifact_shares SET organization_id = (SELECT id FROM organization WHERE 
 
 UPDATE artifacts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
+
+UPDATE pm_notification_prefs SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;

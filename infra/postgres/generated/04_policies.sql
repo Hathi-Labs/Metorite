@@ -1222,3 +1222,10 @@ DROP POLICY IF EXISTS artifacts_tenant_isolation ON artifacts;
 CREATE POLICY artifacts_tenant_isolation ON artifacts
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_notification_prefs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_notification_prefs FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_notification_prefs_tenant_isolation ON pm_notification_prefs;
+CREATE POLICY pm_notification_prefs_tenant_isolation ON pm_notification_prefs
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);

@@ -187,6 +187,21 @@ def test_the_agent_run_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_notification_prefs_table_is_tenant_scoped() -> None:
+    """WS-27aq-1 (``project_management_app.md``, the WS-27aq-1 audit box,
+    D-a). ``pm_notification_prefs`` holds what one member of one organization
+    chose not to hear about. It must never be exempt, and the committed policy
+    phase must carry it (R5)."""
+    gen = _generator()
+    assert "pm_notification_prefs" in gen.discover_tables()
+    assert "pm_notification_prefs" not in gen.EXEMPT
+    assert "pm_notification_prefs" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_notification_prefs FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_my_day_card_state_table_is_tenant_scoped() -> None:
     """WS-58 MD-2a (``my_day_feed.md`` §13.1). ``my_day_card_state`` holds what
     one member of one organization did with each card. It must never be
