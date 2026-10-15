@@ -3062,7 +3062,7 @@ migration to avoid. Every saved view, dashboard widget, agent query and the delt
 scope predicate reads that config, so the stored corpus only grows.
 
 **WS-27aq — notification preferences.** ✅ **WS-27aq-1 BUILT 2026-10-16** on branch
-`ws27aq-notify-prefs` (migration 271). It is not merged. It ships dark behind
+`ws27aq-notify-prefs` (migration 272). It is not merged. It ships dark behind
 `PM_STATUS_NOTIFICATIONS_ENABLED`. See "As built" in the audit box below. 🟢 AGENT-SAFE, needs a migration. One preference
 row with **nullable** workspace and project keys, so global default, ~~per-Center override~~
 *(struck 2026-10-16: D49 withdrew Centers from the surface)* and per-project mute are one
@@ -3172,7 +3172,7 @@ their preference flags gate the **email channel only** — the in-app bell is un
 >
 > **As built 2026-10-16 (branch `ws27aq-notify-prefs`, not merged, not deployed).**
 >
-> - **Schema.** Migration 271 creates `pm_notification_prefs` in the shape of 267. It
+> - **Schema.** Migration 272 creates `pm_notification_prefs` in the shape of 267. It
 >   widens `pm_notifications_kind_check` to six values. The key is
 >   `UNIQUE NULLS NOT DISTINCT`, and R8 proves it on Postgres 16.
 > - **Write path.** `notify()` reads the preferences after `deliverable()`, for `comment`

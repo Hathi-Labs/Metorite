@@ -1,5 +1,5 @@
 -- ============================================================================
--- 271_pm_notification_prefs.sql — what a member does not want to hear about,
+-- 272_pm_notification_prefs.sql — what a member does not want to hear about,
 -- and a sixth notification kind.
 --
 -- What: one new table and one wider CHECK.
@@ -44,7 +44,9 @@
 -- column default), and the member comes from the identity, never from
 -- request input.
 -- The number is taken at build time (R1). On 2026-10-16 origin/main held
--- 270, so this file takes 271. Check it again at merge.
+-- 270, so this file took 271. The R1 check before handover found
+-- `271_reach_requests.sql` merged on main the same day, so this file takes
+-- 272. Check it again at merge.
 -- Pinned by tests/unit/test_projects_notification_prefs_r8.py, which finds
 -- this file by CONTENT, never by number (R1).
 -- ============================================================================
