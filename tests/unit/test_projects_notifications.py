@@ -203,12 +203,7 @@ class FakeDB:
                 for w in args.get("who", []) if w in self.silenced
                 for t in args.get("tids", [])
             ])
-        # WS-27aq-1's two batch reads, matched BEFORE the single-task ones.
-        if "AS member" in statement and "moves_chain" in statement:
-            return _Result([
-                SimpleNamespace(task_id=t, member=w)
-                for t in args.get("tids", []) for w in self.audience
-            ])
+        # WS-27aq-1's batch visibility read, one statement for many tasks.
         if statement.startswith("SELECT t.id::text AS id FROM pm_tasks t"):
             who = args.get("vis_email")
             seen = who is None or who in self.visible_to
@@ -245,7 +240,12 @@ class FakeDB:
         if "FILTER (WHERE n.kind = 'mention')" in statement:
             return _Result([SimpleNamespace(total=3, mentions=1)])
         if "assignee AS who" in statement:
-            return _Result([SimpleNamespace(who=w) for w in self.audience])
+            # WS-27aq-1: the one audience read takes a SET of tasks, so each
+            # row names its task.
+            return _Result([
+                SimpleNamespace(task_id=t, who=w)
+                for t in args.get("tids", []) for w in self.audience
+            ])
         if "UPDATE pm_notifications" in statement:
             return _Result([], rowcount=2)
         return _Result([])

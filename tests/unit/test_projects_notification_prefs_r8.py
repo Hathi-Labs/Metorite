@@ -369,9 +369,9 @@ class TestTheStatusMove:
 
     async def test_the_batch_audience_equals_the_single_audience(self, promoted):  # noqa: F811
         """Fix round 1, perf. The bulk path reads the audience of every task
-        in ONE statement. It must name the same people `task_audience` names
-        for each task, or a bulk move and a single move ring different
-        people."""
+        at once. A batch must name, for each task, the same people that a
+        read of that task alone names, or a bulk move and a single move ring
+        different people. Proved on a real chain, a subtask and a child."""
         from acb_common.db import bind_tenant, clear_tenant, release_tenant
         from gateway.routes.projects.core import _tenant_session
         from gateway.routes.projects.notifications import task_audience, task_audiences
@@ -385,8 +385,8 @@ class TestTheStatusMove:
                 tenant_engine_scope(promoted.app_url.render_as_string(hide_password=False)),
                 _tenant_session() as db,
             ):
-                batch = await task_audiences(db, tasks)
-                single = {t: sorted(set(await task_audience(db, t))) for t in tasks}
+                batch = {t: set(who) for t, who in (await task_audiences(db, tasks)).items()}
+                single = {t: set(await task_audience(db, t)) for t in tasks}
         finally:
             release_tenant(scope)
         assert batch == single

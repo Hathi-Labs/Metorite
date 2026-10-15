@@ -402,46 +402,6 @@ def status_move(task_id: object, moved: dict[str, Any]) -> StatusMove:
     )
 
 
-#: Every member of the audience of each task in ``:tids``, in ONE statement:
-#: task watchers ∪ assignees ∪ the watchers of each task's project chain.
-#: The same three sources as :func:`task_audience`, for a batch.
-#: `test_projects_notification_prefs_r8.py` holds the two equal.
-_AUDIENCES_SQL = """
-WITH RECURSIVE moves_chain AS (
-    SELECT t.id AS task_id, p.id, p.parent_project_id, 1 AS depth
-      FROM pm_tasks t
-      JOIN pm_projects p ON p.id = t.project_id
-     WHERE t.id = ANY(CAST(:tids AS uuid[]))
-    UNION ALL
-    SELECT c.task_id, p.id, p.parent_project_id, c.depth + 1
-      FROM pm_projects p
-      JOIN moves_chain c ON p.id = c.parent_project_id
-     WHERE c.depth < :max_depth
-)
-SELECT tw.task_id::text AS task_id, tw.watcher AS member
-  FROM pm_task_watchers tw WHERE tw.task_id = ANY(CAST(:tids AS uuid[]))
-UNION
-SELECT ta.task_id::text AS task_id, ta.assignee AS member
-  FROM pm_task_assignees ta WHERE ta.task_id = ANY(CAST(:tids AS uuid[]))
-UNION
-SELECT c.task_id::text AS task_id, pw.watcher AS member
-  FROM pm_project_watchers pw JOIN moves_chain c ON c.id = pw.project_id
-"""
-
-
-async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
-    """The audience of each task, for a batch. Unfiltered, as
-    :func:`task_audience` is: the caller still applies rules 1 to 4."""
-    rows = (await db.execute(
-        text(_AUDIENCES_SQL), {"tids": list(task_ids), "max_depth": MAX_DEPTH},
-    )).fetchall()
-    out: dict[str, list[str]] = {}
-    for r in rows:
-        if getattr(r, "member", None) and getattr(r, "task_id", None):
-            out.setdefault(str(r.task_id), []).append(str(r.member))
-    return {tid: sorted(set(who)) for tid, who in out.items()}
-
-
 async def visible_tasks(
     db: Any, who: str, task_ids: list[str], *, cache: dict[str, Any],
 ) -> set[str]:
@@ -538,8 +498,15 @@ async def notify_status_moves(
     return heard
 
 
-async def task_audience(db: Any, task_id: str) -> list[str]:
-    """Who an event on this task concerns: watchers ∪ assignees (WS-27v).
+async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
+    """Who an event on each task concerns: watchers ∪ assignees ∪ the
+    watchers of its project chain (WS-27v, WS-27bk). THE one audience read.
+
+    One task or five hundred: the direct audience is ONE statement for the
+    whole set, the projects are one more, and the chain is one walk for each
+    DISTINCT project. A bulk edit of 500 tasks in two projects asks four
+    times, not a thousand (WS-27aq-1, fix round 1). :func:`task_audience`
+    is the one-task face of this function, so the two cannot disagree.
 
     The watcher table arrived exactly as WS-27j predicted, seeded from the
     audience it replaces (migration 165 subscribes every task's author), so the
@@ -553,19 +520,25 @@ async def task_audience(db: Any, task_id: str) -> list[str]:
     grant keeps their row and hears nothing, which is the deliberate divergence
     from Plane's membership-only check.
     """
+    ids = list(dict.fromkeys(str(t) for t in task_ids if t))
+    if not ids:
+        return {}
     rows = (await db.execute(
         text(
-            "SELECT watcher AS who FROM pm_task_watchers "
-            "WHERE task_id = CAST(:tid AS uuid) "
+            "SELECT task_id, watcher AS who FROM pm_task_watchers "
+            "WHERE task_id = ANY(CAST(:tids AS uuid[])) "
             "UNION "
-            "SELECT assignee AS who FROM pm_task_assignees "
-            "WHERE task_id = CAST(:tid AS uuid)"
+            "SELECT task_id, assignee AS who FROM pm_task_assignees "
+            "WHERE task_id = ANY(CAST(:tids AS uuid[]))"
         ),
-        {"tid": task_id},
+        {"tids": ids},
     )).fetchall()
-    direct = [r.who for r in rows if getattr(r, "who", None)]
+    direct: dict[str, list[str]] = {}
+    for r in rows:
+        if getattr(r, "who", None):
+            direct.setdefault(str(getattr(r, "task_id", ids[0])), []).append(r.who)
 
-    # ── WS-27bk §9.12.2(b): PLUS the watchers of the task's PROJECT CHAIN ──
+    # ── WS-27bk §9.12.2(b): PLUS the watchers of each task's PROJECT CHAIN ──
     #
     # Resolved HERE, per event, rather than expanded into task watcher rows
     # when somebody subscribes. That is the whole design of migration 203: a
@@ -575,21 +548,39 @@ async def task_audience(db: Any, task_id: str) -> list[str]:
     # A personal task has no project, and `project_chain_watchers` answers
     # empty for that rather than raising — a notification for a personal task
     # must still be delivered.
-    row = (await db.execute(
-        text("SELECT project_id FROM pm_tasks WHERE id = CAST(:tid AS uuid)"),
-        {"tid": task_id},
-    )).fetchone()
-    chain = await project_chain_watchers(db, getattr(row, "project_id", None))
+    homes = (await db.execute(
+        text(
+            "SELECT id, project_id FROM pm_tasks "
+            "WHERE id = ANY(CAST(:tids AS uuid[]))"
+        ),
+        {"tids": ids},
+    )).fetchall()
+    project_of = {
+        str(getattr(r, "id", "")): getattr(r, "project_id", None) for r in homes
+    }
+    chains: dict[str, list[str]] = {}
+    for pid in dict.fromkeys(str(p) for p in project_of.values() if p):
+        chains[pid] = await project_chain_watchers(db, pid)
 
     # Deduped, and the union is deliberately NOT filtered here: `notify` still
     # drops the actor and agents and runs every recipient through
     # `resolve_visibility_for`. A project watcher who cannot see the task hears
     # nothing, exactly like a task watcher who lost the grant.
-    seen: dict[str, None] = {}
-    for who in (*direct, *chain):
-        if who:
-            seen.setdefault(who, None)
-    return list(seen)
+    out: dict[str, list[str]] = {}
+    for tid in ids:
+        pid = project_of.get(tid)
+        chain = chains.get(str(pid), []) if pid else []
+        seen: dict[str, None] = {}
+        for who in (*direct.get(tid, []), *chain):
+            if who:
+                seen.setdefault(who, None)
+        out[tid] = list(seen)
+    return out
+
+
+async def task_audience(db: Any, task_id: str) -> list[str]:
+    """The audience of ONE task: :func:`task_audiences` for a set of one."""
+    return (await task_audiences(db, [task_id])).get(str(task_id), [])
 
 
 # ── Reading ─────────────────────────────────────────────────────────────────

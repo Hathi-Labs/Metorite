@@ -866,22 +866,27 @@ class FakeProjectsDB:
         # SELECT's predicates too). Each arm is honoured ONLY when the
         # statement carries it — the `_select` convention — so an audience that
         # loses either arm loses it here as well and the fan-out test goes red.
+        #
+        # WS-27aq-1 made it a read of a SET of tasks (`:tids`), so a bulk
+        # edit asks once. Each row names its task.
         if "AS who" in statement and "pm_task_watchers" in statement:
-            wanted = str(args.get("tid"))
-            people: set[str] = set()
+            wanted = {str(t) for t in args.get("tids") or [args.get("tid")]}
+            pairs: set[tuple[str, str]] = set()
             if "watcher AS who" in statement:
-                people |= {
-                    str(r.get("watcher"))
+                pairs |= {
+                    (str(r.get("task_id")), str(r.get("watcher")))
                     for r in self.rows("pm_task_watchers")
-                    if str(r.get("task_id")) == wanted
+                    if str(r.get("task_id")) in wanted
                 }
             if "assignee AS who" in statement:
-                people |= {
-                    str(r.get("assignee"))
+                pairs |= {
+                    (str(r.get("task_id")), str(r.get("assignee")))
                     for r in self.rows("pm_task_assignees")
-                    if str(r.get("task_id")) == wanted
+                    if str(r.get("task_id")) in wanted
                 }
-            return _Result([SimpleNamespace(who=w) for w in sorted(people)])
+            return _Result([
+                SimpleNamespace(task_id=t, who=w) for t, w in sorted(pairs)
+            ])
         # WS-27u's intake queue: a join the generic reader cannot parse, and an
         # OR over the wrapper's two queue states it must not try to. Answered
         # explicitly, every arm keyed off the statement like the inbox's.
