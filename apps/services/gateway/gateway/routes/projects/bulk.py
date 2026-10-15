@@ -63,7 +63,12 @@ from gateway.routes.projects.core import (
     touch_task,
     update_row,
 )
-from gateway.routes.projects.notifications import notifiable, notify
+from gateway.routes.projects.notifications import (
+    StatusMove,
+    notifiable,
+    notify,
+    notify_status_moves,
+)
 from gateway.routes.projects.personal import (
     PersonalIn,
     _reject_impossible_block,
@@ -338,6 +343,7 @@ async def _apply_to_one(
     add_tags: list[str],
     drop_tags: list[str],
     by: str,
+    moves: list[StatusMove] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Everything one task gets, and who was newly put on it.
 
@@ -367,6 +373,12 @@ async def _apply_to_one(
         result = await apply_task_patch(db, task_id, patch, actor=by)
         outcome["changed"] = list(result["changed"])
         outcome["status"] = result.get("status")
+        if moves is not None and "status" in result["changed"]:
+            # WS-27aq-1 (D-e). Collected, never rung here: `bulk_edit` rings
+            # once for each person for the whole batch.
+            moves.append(
+                (task_id, str(result.get("from_status")), str(result["status"])),
+            )
 
     if add_people or drop_people:
         added, removed = await _apply_people(
@@ -398,6 +410,7 @@ async def _apply_to_one(
 async def _act_on_one(
     db: Any, task: Any, action: str, *, by: str,
     personal: dict[str, Any] | None = None,
+    moves: list[StatusMove] | None = None,
 ) -> tuple[str, str]:
     """Put ONE task through a lifecycle verb. Returns ``(outcome, detail)``.
 
@@ -424,7 +437,15 @@ async def _act_on_one(
         values["clarified_at"] = now()
         # D77 — un-checking a closed task (the card, Focus mode, Undo all
         # arrive here) reopens it for the board, through the one reopen.
-        await reopen_if_closed(db, task, email, values.get("disposition"))
+        # WS-27aq-1 (D-e): `announce=False`, and the move joins the batch,
+        # so a reopen of fifty tasks rings each person once.
+        reopened = await reopen_if_closed(
+            db, task, email, values.get("disposition"), announce=False,
+        )
+        if reopened is not None and moves is not None:
+            moves.append(
+                (task_id, str(reopened["from"].name), str(reopened["to"].name)),
+            )
         await _upsert_personal(db, task_id, email, values)
         return "applied", "personal"
 
@@ -546,6 +567,8 @@ async def bulk_edit(
     failed: list[dict[str, str]] = []
     #: address → the tasks they were newly put on, for one notification each.
     newly_assigned: dict[str, list[str]] = {}
+    #: WS-27aq-1 — every lane move of the batch, rung once per person below.
+    moves: list[StatusMove] = []
     #: WS-57 TR-5 — each task's row before the patch, for its old text.
     before_rows: dict[str, Any] = {}
     changed_ids: list[str] = []
@@ -565,7 +588,7 @@ async def bulk_edit(
 
             if action is not None:
                 verdict, detail = await _act_on_one(
-                    db, task, action, by=who, personal=personal,
+                    db, task, action, by=who, personal=personal, moves=moves,
                 )
                 if verdict == "applied":
                     applied.append({"task_id": task_id, "changed": [detail]})
@@ -591,6 +614,7 @@ async def bulk_edit(
                     db, task,
                     patch=patch, add_people=add_people, drop_people=drop_people,
                     add_tags=add_tags, drop_tags=drop_tags, by=who,
+                    moves=moves,
                 )
             except TaskPatchError as exc:
                 # Per task, because a status name can exist in one project and
@@ -630,6 +654,10 @@ async def bulk_edit(
                     f"and {len(tasks) - 1} other task(s)" if len(tasks) > 1 else None
                 ),
             )
+        # WS-27aq-1 (D-e) — the same rule for a lane move: ONE row for each
+        # person, and the excerpt names the other tasks. A subtask that the
+        # cascade closed is not in `moves`: the parent's move is the news.
+        await notify_status_moves(db, moves, actor_id=who)
 
     # Emitted after the commit, and per task: `emit` is best-effort by
     # construction, so an automation that fails cannot roll back a re-triage.

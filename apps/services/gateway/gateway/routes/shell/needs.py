@@ -484,11 +484,13 @@ async def _tasks_handled(user: UserContext, since: datetime) -> list[Closed]:
 
 #: The bell's verbs (`app/projects/lib/notifications.ts` `VERB`).
 #: `agent_question` is the question an outside agent asks (WS-55 EA-12a,
-#: external_agent_access.md §12.1). Fence: every kind of
-#: `NOTIFICATION_KINDS` has a verb (`tests/unit/test_agent_runs_r8.py`).
+#: external_agent_access.md §12.1). `status_changed` is a lane move (WS-27aq-1,
+#: D-f), and its excerpt names both lanes. Fence: every kind of
+#: `NOTIFICATION_KINDS` has a verb (`tests/unit/test_agent_runs_r8.py` and the
+#: word-table fence of `tests/unit/test_projects_notifications.py`).
 _VERB = {"assigned": "assigned you", "mention": "mentioned you on",
          "comment": "commented on", "nudge": "nudged you about",
-         "agent_question": "asked you about"}
+         "agent_question": "asked you about", "status_changed": "moved"}
 
 
 def _who(actor: Any) -> str:
@@ -617,6 +619,8 @@ async def _projects(user: UserContext) -> Found:
 #: The notification kinds that ask the member for something. One of them
 #: sets the card's reason over a ``comment`` (§4.3, §14.1a).
 #: `agent_question` asks the member to answer an agent (EA-12a, §12.1).
+#: `status_changed` asks for nothing (WS-27aq-1, D-c): a lane move is a thing
+#: to know, so it stays out of this set and its card reads `fyi`.
 ASKING_NOTIFICATIONS = frozenset({"assigned", "mention", "nudge", "agent_question"})
 
 

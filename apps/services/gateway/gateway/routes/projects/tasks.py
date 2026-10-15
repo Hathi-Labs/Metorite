@@ -109,6 +109,7 @@ from gateway.routes.projects.notifications import (
     excerpt_of,
     new_mentions,
     notify,
+    notify_status_moves,
 )
 from gateway.routes.projects.relations import (
     DIRECTED_TYPES,
@@ -723,6 +724,13 @@ async def patch_task(
                                 refused=AGENT_MOVE_REFUSED,
                                 detail=AGENT_MOVE_REFUSAL)
             after = moved["row"]
+            # WS-27aq-1 (D-e). Inside the transaction, so a refused PATCH
+            # rings nobody. The cascade below rings nobody: the parent's
+            # move is the news.
+            await notify_status_moves(
+                db, [(task_id, moved["from"].name, moved["to"].name)],
+                actor_id=actor(user),
+            )
             # In the SAME transaction as the parent's own move, so a refused
             # cascade (a set with no Done status) leaves the parent open too.
             if include_subtasks and moved["to"].category == COMPLETED_CATEGORY:
@@ -1552,6 +1560,12 @@ async def claim_task(
         if lane is not None:
             moved = await apply_status_transition(
                 db, task, str(lane.id), created_by=actor(user),
+            )
+            # WS-27aq-1 (D-e). The claimer is the actor, so a self claim
+            # rings only the others who follow the task.
+            await notify_status_moves(
+                db, [(task_id, moved["from"].name, moved["to"].name)],
+                actor_id=actor(user),
             )
 
         notified = await notify(

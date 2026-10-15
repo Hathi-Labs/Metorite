@@ -165,8 +165,11 @@ def _age(since: datetime | None, now: datetime) -> str | None:
     return f"{hours // 24} d"
 
 
+#: Every kind of `NOTIFICATION_KINDS` has a verb here. The fence is the
+#: word-table test of ``tests/unit/test_projects_notifications.py``.
 _NOTE_VERBS = {"assigned": "gave you", "mention": "mentioned you on",
-               "nudge": "nudged you on"}
+               "nudge": "nudged you on", "comment": "commented on",
+               "agent_question": "asked you about", "status_changed": "moved"}
 
 
 def line(card: dict[str, Any], now: datetime, *, kind: str | None = None) -> str:

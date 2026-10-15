@@ -106,6 +106,13 @@ _GRANT_REASON = (
 )
 #: Per-client UI state and board order. The browser owns these.
 _UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no view to keep."
+#: What a member hears is the member's own setting (WS-27aq-1, D-h). They set
+#: it in My Profile and on the project menu, where the screen says which kinds
+#: always arrive. A chat that could silence the bell could hide its own work.
+_NOTIFY_PREFS_REASON = (
+    "The member's own notification settings (WS-27aq-1). They are set in My "
+    "Profile and on the project menu, never by the chat."
+)
 #: The day planner belongs to the Calendar app and the Tasks assistant
 #: (``calendar_ai_review.md`` §4). A second caller would be a second planner.
 _PLANNER_REASON = (
@@ -470,6 +477,13 @@ MANIFEST: tuple[Route, ...] = (
     Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
+    Route("GET", "/projects/notifications/prefs", "", "X", _NOTIFY_PREFS_REASON),
+    Route("PUT", "/projects/notifications/prefs/kinds/{kind}", "", "X",
+          _NOTIFY_PREFS_REASON),
+    Route("GET", "/projects/notifications/prefs/projects/{project_id}", "", "X",
+          _NOTIFY_PREFS_REASON),
+    Route("PUT", "/projects/notifications/prefs/projects/{project_id}", "", "X",
+          _NOTIFY_PREFS_REASON),
 )
 
 #: Tools the manifest names that no slice has built yet, with the slice that
@@ -1340,6 +1354,10 @@ UI_EXEMPT: dict[str, str] = {
     "importApi.list": _IMPORT_REASON,
     "importApi.discard": _IMPORT_REASON,
     "importApi.apply": _IMPORT_REASON,
+    "notificationPrefsApi.get": _NOTIFY_PREFS_REASON,
+    "notificationPrefsApi.setKind": _NOTIFY_PREFS_REASON,
+    "notificationPrefsApi.projectMute": _NOTIFY_PREFS_REASON,
+    "notificationPrefsApi.setProjectMute": _NOTIFY_PREFS_REASON,
 }
 
 #: A UI client method that a later slice gives the chat: method -> its gap id

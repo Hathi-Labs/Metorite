@@ -584,8 +584,12 @@ def _names(titles: list[str]) -> str:
 
 
 #: A notification's words, by its kind (``app/projects/lib/notifications.ts``).
+#: Every kind of `NOTIFICATION_KINDS` has words here. The fence is the
+#: word-table test of ``tests/unit/test_projects_notifications.py``.
 _NOTE_WORDS = {"assigned": "gave you this task", "mention": "mentioned you on this task",
-               "comment": "commented on this task", "nudge": "nudged you about this task"}
+               "comment": "commented on this task", "nudge": "nudged you about this task",
+               "agent_question": "asked you about this task",
+               "status_changed": "moved this task"}
 
 
 def _note_clause(facts: dict[str, Any], tz: ZoneInfo, today: date) -> tuple[str, str]:

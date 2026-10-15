@@ -174,8 +174,13 @@ class FakeDB:
     def __init__(self, *, visible_to: set[str] | None = None,
                  permissions: dict[str, list[tuple[str, str, bool]]] | None = None,
                  groups: dict[str, list[str]] | None = None,
-                 audience: list[str] | None = None):
+                 audience: list[str] | None = None,
+                 silenced: set[str] | None = None):
         self.visible_to = visible_to if visible_to is not None else set()
+        #: WS-27aq-1 — who the preference read answers as silenced. The SQL
+        #: that decides it (kind and project scope) is proven on a real
+        #: database in `test_projects_notification_prefs_r8.py`.
+        self.silenced = silenced or set()
         self.permissions = permissions or {}
         self.groups = groups or {}
         self.audience = audience or []
@@ -192,6 +197,11 @@ class FakeDB:
         if "INSERT INTO pm_notifications" in statement:
             self.inserted.append(args)
             return _Result([SimpleNamespace(id="n1")])
+        if "FROM pm_notification_prefs np" in statement:
+            return _Result([
+                SimpleNamespace(member_email=w)
+                for w in args.get("who", []) if w in self.silenced
+            ])
         if "org_role_permission" in statement:
             rows = self.permissions.get(args.get("email", ""), [])
             return _Result([
@@ -745,3 +755,306 @@ def test_the_shared_clause_really_carries_both_ways_in():
     )
     assert "pm_project_grants" in clause or "project_id IN" in clause
     assert "pm_task_assignees" in clause, "the assignee path is gone"
+
+
+# ── WS-27aq-1: preferences and `status_changed` ────────────────────────────
+#
+# Spec: `project_management_app.md`, the box "Audit outcome 2026-10-16 —
+# WS-27aq-1". The SQL that decides a preference (kind scope, project chain,
+# NULLS NOT DISTINCT) runs against a real database in
+# `test_projects_notification_prefs_r8.py`. These are the pure and structural
+# halves.
+
+_CONTROL_PLANE = REPO / "workbench" / "control_plane" / "src" / "app" / "projects" / "lib"
+
+
+def test_a_silenced_recipient_gets_no_row_and_is_not_skipped():
+    """Item 8 (D-b). `skipped` means "cannot see the task". A member who chose
+    not to hear can see it, and reporting them as skipped would tell the
+    author a colleague lost access."""
+    db = FakeDB(
+        visible_to={"priya@fracktal.in", "ravi@fracktal.in"},
+        silenced={"priya@fracktal.in"},
+    )
+    result = run(pm_notify.notify(
+        db, recipients=["priya@fracktal.in", "ravi@fracktal.in"],
+        kind="comment", task_id="t1", actor_id="me@fracktal.in",
+    ))
+    assert result == {"notified": ["ravi@fracktal.in"], "skipped": []}
+    assert [r["recipient"] for r in db.inserted] == ["ravi@fracktal.in"]
+
+
+def test_the_preference_is_read_after_the_visibility_check():
+    """D-b: AFTER rule 3, so an invisible person stays in `skipped` whatever
+    they silenced, and the preference read asks only about the deliverable."""
+    db = FakeDB(visible_to={"ravi@fracktal.in"}, silenced={"outsider@fracktal.in"})
+    result = run(pm_notify.notify(
+        db, recipients=["outsider@fracktal.in", "ravi@fracktal.in"],
+        kind="status_changed", task_id="t1", actor_id="me@fracktal.in",
+    ))
+    assert result == {
+        "notified": ["ravi@fracktal.in"], "skipped": ["outsider@fracktal.in"],
+    }
+    asked = [p for s, p in zip(db.statements, db.params, strict=True)
+             if "FROM pm_notification_prefs np" in s]
+    assert [p["who"] for p in asked] == [["ravi@fracktal.in"]]
+
+
+@pytest.mark.parametrize("kind", ["assigned", "mention", "nudge", "agent_question"])
+def test_an_unsilenceable_kind_never_reads_the_preferences(kind):
+    """D-c. An assignment or a mention always arrives, whatever rows the table
+    holds: the read is not even asked, so no row can silence one."""
+    db = FakeDB(visible_to={"priya@fracktal.in"}, silenced={"priya@fracktal.in"})
+    result = run(pm_notify.notify(
+        db, recipients=["priya@fracktal.in"], kind=kind,
+        task_id="t1", actor_id="me@fracktal.in",
+    ))
+    assert result["notified"] == ["priya@fracktal.in"]
+    assert not db.issued("pm_notification_prefs")
+
+
+def test_the_silenceable_kinds_are_comment_and_status_changed():
+    """D-c, written out by hand. Widening it is the owner's call."""
+    assert pm_notify.SILENCEABLE_KINDS == ("comment", "status_changed")
+    assert set(pm_notify.SILENCEABLE_KINDS) <= set(NOTIFICATION_KINDS)
+
+
+def test_the_status_excerpt_is_the_activity_body():
+    """D-f. The same text `apply_status_transition` writes as the activity."""
+    assert pm_notify.status_excerpt("To do", "Done") == "To do → Done"
+    core_src = Path(pm_core.__file__).read_text(encoding="utf-8")
+    assert 'body=f"{old_status.name} → {new_status.name}"' in core_src
+
+
+def _flag(monkeypatch, on: bool) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "pm_status_notifications_enabled", on)
+
+
+def test_with_the_flag_off_a_move_writes_nothing_and_asks_nothing(monkeypatch):
+    """Item 9 (D-g). The R8 suite proves it through the real PATCH route."""
+    _flag(monkeypatch, False)
+    db = FakeDB(visible_to={"priya@fracktal.in"}, audience=["priya@fracktal.in"])
+    heard = run(pm_notify.notify_status_moves(
+        db, [("t1", "To do", "Done")], actor_id="me@fracktal.in",
+    ))
+    assert heard == []
+    assert db.statements == []
+
+
+def test_a_single_move_rings_the_audience_with_both_lanes(monkeypatch):
+    _flag(monkeypatch, True)
+    db = FakeDB(
+        visible_to={"priya@fracktal.in"},
+        audience=["priya@fracktal.in", "me@fracktal.in", "agent:builder"],
+    )
+    heard = run(pm_notify.notify_status_moves(
+        db, [("t1", "To do", "Done")], actor_id="me@fracktal.in",
+    ))
+    assert heard == ["priya@fracktal.in"]
+    assert [(r["recipient"], r["kind"], r["excerpt"]) for r in db.inserted] == [
+        ("priya@fracktal.in", "status_changed", "To do → Done"),
+    ]
+
+
+def test_a_batch_rings_each_person_once_and_counts_the_others(monkeypatch):
+    """Item 6 (D-e). "Ring once and say fifty": three moves, one row."""
+    _flag(monkeypatch, True)
+    db = FakeDB(visible_to={"priya@fracktal.in"}, audience=["priya@fracktal.in"])
+    moves = [("t1", "To do", "Done"), ("t2", "To do", "Done"), ("t3", "Doing", "Done")]
+    heard = run(pm_notify.notify_status_moves(db, moves, actor_id="me@fracktal.in"))
+    assert heard == ["priya@fracktal.in"]
+    assert len(db.inserted) == 1
+    assert db.inserted[0]["task_id"] == "t1"
+    assert db.inserted[0]["excerpt"] == "To do → Done, and 2 other task(s)"
+
+
+# ── Item 3: every word table names every kind ──────────────────────────────
+
+def _ts_verb_keys() -> set[str]:
+    src = (_CONTROL_PLANE / "notifications.ts").read_text(encoding="utf-8")
+    body = src.split("const VERB", 1)[1].split("};", 1)[0]
+    return set(re.findall(r"^\s*([a-z_]+):", body, re.M))
+
+
+def _ts_kind_union() -> set[str]:
+    src = (_CONTROL_PLANE / "api.ts").read_text(encoding="utf-8")
+    block = src.split("export interface NotificationRow", 1)[1].split("task_id:", 1)[0]
+    return set(re.findall(r'"([a-z_]+)"', block))
+
+
+def test_every_word_table_names_every_kind():
+    """Item 3. A kind with no word in one table reads as "updated" or "changed
+    this task" in that surface, and nobody notices until a member asks what
+    happened. One fence for all five tables, so a seventh kind fails here."""
+    from gateway.reach import plan
+    from gateway.routes.shell import feed, needs
+
+    tables = {
+        "needs._VERB": set(needs._VERB),
+        "feed._NOTE_WORDS": set(feed._NOTE_WORDS),
+        "plan._NOTE_VERBS": set(plan._NOTE_VERBS),
+        "notifications.ts VERB": _ts_verb_keys(),
+        "api.ts NotificationRow.kind": _ts_kind_union(),
+    }
+    for name, words in tables.items():
+        missing = sorted(set(NOTIFICATION_KINDS) - words)
+        assert not missing, f"{name} has no word for {missing}"
+    # The two TypeScript readers found something. A reader that finds
+    # nothing would pass the check above for an empty kind tuple.
+    assert {"assigned", "status_changed"} <= _ts_verb_keys()
+    assert {"assigned", "status_changed"} <= _ts_kind_union()
+
+
+def test_a_status_move_asks_for_nothing_and_never_interrupts():
+    """Item 4. A lane move is a thing to know: `fyi` in My Day, and never an
+    interrupt on Reach."""
+    from datetime import UTC, date, datetime
+
+    from gateway.reach import classes
+    from gateway.routes.shell import feed_rank, needs
+
+    assert "status_changed" not in needs.ASKING_NOTIFICATIONS
+    assert "status_changed" not in classes.INTERRUPTING_NOTIFICATIONS
+    facts = {"notification": "status_changed"}
+    now = datetime(2026, 10, 16, 9, tzinfo=UTC)
+    assert feed_rank.group("notification", facts, now, date(2026, 10, 16)) == "fyi"
+    assert classes._kind_class("notification", facts) not in classes.REACHING
+
+
+# ── Item 12: every caller of a status move is classified ───────────────────
+
+_GATEWAY = REPO / "apps" / "services" / "gateway" / "gateway"
+
+#: Every function that calls `core.apply_status_transition`, with what it does
+#: about `status_changed` (D-e). A door is excluded BY NAME, never by the
+#: `automation` flag, because a member's bulk edit sets that flag too.
+STATUS_DOORS: dict[tuple[str, str], str] = {
+    ("routes/projects/tasks.py", "patch_task"): "notify",
+    ("routes/projects/tasks.py", "claim_task"): "notify",
+    ("routes/projects/personal.py", "complete_for_member"): "notify",
+    ("routes/projects/personal.py", "reopen_if_closed"): "notify",
+    ("routes/projects/intake.py", "accept_intake"): "notify",
+    # Its callers decide. They are classified in PATCH_DOORS.
+    ("routes/projects/automation.py", "apply_task_patch"): "delegate",
+    ("routes/projects/cascade.py", "complete_subtree"):
+        "excluded: a cascade child. The parent's own door rings.",
+    ("routes/projects/automation.py", "run_lifecycle_sweep"):
+        "excluded: the lifecycle sweep.",
+}
+
+#: Every function that calls `automation.apply_task_patch`.
+PATCH_DOORS: dict[tuple[str, str], str] = {
+    # It collects the move, and `bulk_edit` rings once per person.
+    ("routes/projects/bulk.py", "_apply_to_one"): "notify",
+    ("routes/workflows/service.py", "_update"): "excluded: a workflow automation.",
+}
+
+
+def _trees() -> dict[str, Any]:
+    import ast
+
+    out = {}
+    for path in sorted(_GATEWAY.rglob("*.py")):
+        rel = path.relative_to(_GATEWAY).as_posix()
+        # The CRM has its OWN `pipeline.apply_status_transition`, a different
+        # function with its own fence (`test_crm_pipeline.py`).
+        if rel.startswith("routes/crm/"):
+            continue
+        out[rel] = ast.parse(path.read_text(encoding="utf-8"))
+    return out
+
+
+def _called(node: Any) -> str | None:
+    import ast
+
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _callers(name: str, *, keyword: str | None = None) -> set[tuple[str, str]]:
+    """``(file, innermost function)`` of every call of ``name``. With
+    ``keyword``, only the calls that pass that keyword."""
+    import ast
+
+    found: set[tuple[str, str]] = set()
+
+    def walk(node: Any, rel: str, stack: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                walk(child, rel, [*stack, child.name])
+                continue
+            if (isinstance(child, ast.Call) and _called(child) == name
+                    and (keyword is None
+                         or any(kw.arg == keyword for kw in child.keywords))):
+                found.add((rel, stack[-1] if stack else "<module>"))
+            walk(child, rel, stack)
+
+    for rel, tree in _trees().items():
+        walk(tree, rel, [])
+    return found
+
+
+def _calls_inside(rel: str, function: str) -> set[str]:
+    """The names a function calls, nested functions included."""
+    import ast
+
+    tree = _trees()[rel]
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function:
+            return {
+                name for call in ast.walk(node)
+                if isinstance(call, ast.Call) and (name := _called(call))
+            }
+    raise AssertionError(f"{rel} has no function {function}")
+
+
+def test_no_import_hides_a_status_move_under_another_name():
+    """The walk matches the NAME of the call. An alias would hide a caller."""
+    import ast
+
+    for rel, tree in _trees().items():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name in ("apply_status_transition", "apply_task_patch"):
+                        assert alias.asname is None, f"{rel} renames {alias.name}"
+
+
+def test_every_caller_of_a_status_move_is_a_classified_door():
+    """Item 12. A new caller of `apply_status_transition` fails here until
+    somebody decides whether its move rings the task's audience."""
+    assert _callers("apply_status_transition") == set(STATUS_DOORS), (
+        "Classify the new caller in STATUS_DOORS: does its move notify?"
+    )
+    assert _callers("apply_task_patch") == set(PATCH_DOORS), (
+        "Classify the new caller in PATCH_DOORS: does its move notify?"
+    )
+
+
+def test_each_notifying_door_rings_and_each_excluded_door_does_not():
+    """The classification is checked against the code, both ways."""
+    bulk = "routes/projects/bulk.py"
+    for (rel, function), verdict in {**STATUS_DOORS, **PATCH_DOORS}.items():
+        calls = _calls_inside(rel, function)
+        if verdict.startswith("excluded"):
+            assert "notify_status_moves" not in calls, (rel, function)
+        elif verdict == "notify" and rel != bulk:
+            assert "notify_status_moves" in calls, (rel, function)
+    # The bulk door collects, and the endpoint rings once for the batch.
+    assert "notify_status_moves" not in _calls_inside(bulk, "_apply_to_one")
+    assert "notify_status_moves" in _calls_inside(bulk, "bulk_edit")
+
+
+def test_only_the_bulk_batch_reopens_without_ringing():
+    """`reopen_if_closed(..., announce=False)` is for the bulk `personal`
+    action, which rings once for the batch. Any other door that passes it
+    would reopen a task silently."""
+    assert _callers("reopen_if_closed", keyword="announce") == {
+        ("routes/projects/bulk.py", "_act_on_one"),
+    }

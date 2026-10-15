@@ -87,7 +87,11 @@ from gateway.routes.projects.filters import (
 # `notifications` imports only `core` and `watchers`, so this direction adds no
 # cycle — the same note `notifications` itself carries about `watchers`, and the
 # same import `tasks`, `bulk` and `activities` already take.
-from gateway.routes.projects.notifications import EXCERPT_CHARS, notify
+from gateway.routes.projects.notifications import (
+    EXCERPT_CHARS,
+    notify,
+    notify_status_moves,
+)
 from gateway.routes.projects.tasks import (
     _TRACKED_TASK_FIELDS,
     DeleteResponse,
@@ -360,6 +364,7 @@ OPEN_DISPOSITIONS: frozenset[str] = frozenset({"INBOX", "NEXT", "WAITING"})
 
 async def reopen_if_closed(
     db: Any, task: Any, email: str, disposition: str | None,
+    *, announce: bool = True,
 ) -> dict[str, Any] | None:
     """Move a CLOSED task back to its project's first to-do lane when a member
     states an open disposition on it (D77). ``None`` when nothing moved.
@@ -372,6 +377,11 @@ async def reopen_if_closed(
     The lane is the first ``todo`` lane of the task's OWN status set. A set
     with no ``todo`` lane falls back to the first lane by position, and when
     that lane closes too the task stays where it is: the lane decides.
+
+    WS-27aq-1 (D-e). The reopen rings the task's audience with a
+    ``status_changed`` row. ``announce=False`` is for the bulk ``personal``
+    action only: it collects the moves and rings once for each person for
+    the whole batch, so it must not ring for each task here too.
     """
     if disposition not in OPEN_DISPOSITIONS:
         return None
@@ -391,6 +401,11 @@ async def reopen_if_closed(
     if getattr(lane, "category", None) in CLOSING_CATEGORIES:
         return None
     moved = await apply_status_transition(db, task, str(lane.id), created_by=email)
+    if announce:
+        await notify_status_moves(
+            db, [(str(task.id), moved["from"].name, moved["to"].name)],
+            actor_id=email,
+        )
     await emit("pm.task.status_changed", {
         "task_id": str(task.id), "from": moved["from"].name,
         "to": moved["to"].name, "to_category": moved["to"].category,
@@ -2597,6 +2612,11 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     )
     moved = await apply_status_transition(
         db, task, str(done.id), created_by=email,
+    )
+    # WS-27aq-1 (D-e). Inside the caller's transaction, beside the move.
+    await notify_status_moves(
+        db, [(str(task.id), moved["from"].name, moved["to"].name)],
+        actor_id=email,
     )
     # And the member's own view of it follows, so a completed task does not
     # sit in their Next list contradicting the board.

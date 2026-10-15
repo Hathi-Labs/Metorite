@@ -181,6 +181,10 @@ async def apply_task_patch(
                 )
 
     status_name: str | None = None
+    #: The lane the task LEFT, when it moved. WS-27aq-1: the bulk edit names
+    #: it in the `status_changed` excerpt. A workflow ignores it, because an
+    #: automation's move rings nobody (D-e).
+    from_status: str | None = None
     if wanted_status is not None:
         target = await resolve_status(db, str(after.root_project_id), str(wanted_status))
         if str(target.id) != str(after.status_id):
@@ -190,6 +194,7 @@ async def apply_task_patch(
             after = moved["row"]
             changed.append("status")
             status_name = str(moved["to"].name)
+            from_status = str(moved["from"].name)
         else:
             status_name = str(target.name)
 
@@ -197,6 +202,7 @@ async def apply_task_patch(
         "task_id": task_id,
         "changed": changed,
         "status": status_name,
+        "from_status": from_status,
         "skipped": not changed,
     }
 

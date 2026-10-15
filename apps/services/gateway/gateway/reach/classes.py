@@ -50,6 +50,8 @@ REACH_CLASS: dict[str, str] = {
 }
 
 #: The notification reasons that interrupt. A comment or a change does not.
+#: `status_changed` (WS-27aq-1) never interrupts: a lane move goes in the
+#: brief at most. Fence: ``tests/unit/test_projects_notifications.py``.
 INTERRUPTING_NOTIFICATIONS = frozenset({"assigned", "mention"})
 
 REACHING = frozenset({"interrupt", "urgent"})

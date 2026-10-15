@@ -4,6 +4,10 @@ Spec: ``project-docs/specs/project_management_app.md`` §11.2 item 2.
 
     GET  /projects/notifications          → {rows, total, unread}
     POST /projects/notifications/read     → mark some, or all, read
+    GET  /projects/notifications/prefs    → which kinds I receive (WS-27aq-1)
+    PUT  /projects/notifications/prefs/kinds/{kind}          → receive it, or not
+    GET  /projects/notifications/prefs/projects/{project_id} → is it muted
+    PUT  /projects/notifications/prefs/projects/{project_id} → mute, or unmute
 
 Producers live at the write sites that cause them — ``set_assignees`` and
 ``add_comment`` call :func:`notify` — rather than in a listener over the event
@@ -24,6 +28,14 @@ missed run is recoverable; a missed notification is invisible.
    closure leaks that title — and lands them on a 404 if they click. The
    comment still posts; the response names who was skipped, because silently
    dropping a mention would let the author believe a colleague was pulled in.
+
+**A fourth rule, from WS-27aq-1: a member may silence some of it.** A row of
+``pm_notification_prefs`` (migration ``pm_notification_prefs``) stops a kind
+everywhere, or every silenceable kind on a project and the projects below it.
+``notify()`` applies it after rule 3, so a silenced person gets no row and is
+NOT in ``skipped``. ``skipped`` means "cannot see the task". Only the kinds in
+:data:`SILENCEABLE_KINDS` read the table: an assignment or a mention always
+arrives, because a silent assignment is the defect WS-27j closed.
 """
 
 from __future__ import annotations
@@ -32,12 +44,14 @@ import re
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, Query
+from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.core import (
+    MAX_DEPTH,
     Page,
     _tenant_session,
     actor,
     insert_row,
+    load_visible_project,
     resolve_visibility,
     resolve_visibility_for,
     router,
@@ -45,7 +59,7 @@ from gateway.routes.projects.core import (
 )
 
 # `watchers` imports only from `core`, so this direction adds no cycle.
-from gateway.routes.projects.watchers import project_chain_watchers
+from gateway.routes.projects.watchers import project_chain_watchers, watchable
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -67,9 +81,24 @@ from sqlalchemy import text
 #: question an outside agent asks on a task (`agent_runs.py`, spec
 #: external_agent_access.md §12.1). The actor is the run's `mcp:<slug>`, so
 #: the run's member hears it too.
+#:
+#: `status_changed` (WS-27aq-1, the `pm_notification_prefs` migration) tells
+#: the audience of a task that it moved lane. The excerpt is `<from> → <to>`,
+#: the body of the `status_change` activity. :func:`notify_status_moves` is its
+#: one producer, and `PM_STATUS_NOTIFICATIONS_ENABLED` gates it.
+#:
+#: ⚠️ Every word table names each kind: `needs._VERB`, `feed._NOTE_WORDS`,
+#: `plan._NOTE_VERBS`, the TypeScript `VERB` and the `NotificationRow.kind`
+#: union. `test_projects_notifications.py` fails when one lacks a kind.
 NOTIFICATION_KINDS: tuple[str, ...] = (
-    "assigned", "mention", "comment", "nudge", "agent_question",
+    "assigned", "mention", "comment", "nudge", "agent_question", "status_changed",
 )
+
+#: The kinds a member may silence (D-c). The others always arrive: an
+#: `assigned` you cannot hear is the silent assignment WS-27j closed, and a
+#: `mention`, a `nudge` or an `agent_question` is a person asking you for
+#: something. The owner may widen this later. Widening it needs no migration.
+SILENCEABLE_KINDS: tuple[str, ...] = ("comment", "status_changed")
 
 #: How much of a comment a notification quotes. Long enough to know whether it
 #: needs you, short enough that the bell is a list rather than a reading task.
@@ -174,7 +203,10 @@ def notifiable(recipients: object, *, exclude: str) -> list[str]:
     return sorted(out)
 
 
-async def deliverable(db: Any, recipients: list[str], task_id: str) -> list[str]:
+async def deliverable(
+    db: Any, recipients: list[str], task_id: str,
+    *, cache: dict[str, Any] | None = None,
+) -> list[str]:
     """Of these people, the ones who can actually open this task (rule 3).
 
     Uses ``task_visibility_clause`` — the SAME predicate ``list_tasks`` and
@@ -191,10 +223,19 @@ async def deliverable(db: Any, recipients: list[str], task_id: str) -> list[str]
     and it is the right trade: the alternative is a single clever join that
     re-implements the grant closure, and the closure already has exactly one
     implementation. Comments name two or three people, not two hundred.
+
+    ``cache`` holds one visibility for each person across one call site
+    (WS-27aq-1). A bulk status edit asks about the same few people for up to
+    500 tasks, and each answer is the same inside one transaction.
     """
     allowed: list[str] = []
     for who in recipients:
-        vis = await resolve_visibility_for(db, who)
+        if cache is not None and who in cache:
+            vis = cache[who]
+        else:
+            vis = await resolve_visibility_for(db, who)
+            if cache is not None:
+                cache[who] = vis
         row = (await db.execute(
             text(
                 "SELECT 1 FROM pm_tasks t "
@@ -236,7 +277,13 @@ async def notify(
     if not wanted:
         return {"notified": [], "skipped": []}
     allowed = await deliverable(db, wanted, task_id)
-    for who in allowed:
+    # WS-27aq-1 (D-b). AFTER rule 3, and a silenced person is NOT skipped:
+    # `skipped` tells the author who cannot see the task, and a member who
+    # chose not to hear can see it. Writing here, and in no reader, is what
+    # makes one preference quiet the two bells, My Day and Reach together.
+    quiet = set(await silenced(db, allowed, task_id, kind))
+    delivered = [who for who in allowed if who not in quiet]
+    for who in delivered:
         await insert_row(db, "pm_notifications", {
             "recipient": who,
             "kind": kind,
@@ -246,9 +293,149 @@ async def notify(
             "excerpt": excerpt,
         })
     return {
-        "notified": allowed,
+        "notified": delivered,
         "skipped": [w for w in wanted if w not in set(allowed)],
     }
+
+
+# ── Preferences: what a member chose not to hear (WS-27aq-1) ───────────────
+
+#: The members of ``:who`` who silenced ``:kind`` on this task.
+#:
+#: A row matches when its project scope covers the task and its kind scope
+#: covers the kind. NULL is "every". So a global opt-out (`project_id` NULL)
+#: matches any task, and a project mute (`kind` NULL) matches a task whose
+#: project CHAIN holds that project — the same upward walk the project
+#: watchers use (D-d). A mute beats a watch, because the fan-out unions the
+#: watchers first and this filter runs after.
+#:
+#: ⚠️ The CTE is `prefs_chain`, not `chain`. Hermetic fakes answer
+#: `project_chain_watchers` by the text `WITH RECURSIVE chain`, and a shared
+#: name would hand this read a list of watchers.
+_SILENCED_SQL = """
+WITH RECURSIVE prefs_chain AS (
+    SELECT p.id, p.parent_project_id, 1 AS depth
+      FROM pm_tasks t
+      JOIN pm_projects p ON p.id = t.project_id
+     WHERE t.id = CAST(:tid AS uuid)
+    UNION ALL
+    SELECT p.id, p.parent_project_id, c.depth + 1
+      FROM pm_projects p
+      JOIN prefs_chain c ON p.id = c.parent_project_id
+     WHERE c.depth < :max_depth
+)
+SELECT DISTINCT np.member_email
+  FROM pm_notification_prefs np
+ WHERE np.member_email = ANY(CAST(:who AS text[]))
+   AND (np.kind IS NULL OR np.kind = :kind)
+   AND (np.project_id IS NULL
+        OR np.project_id IN (SELECT id FROM prefs_chain))
+"""
+
+
+async def silenced(
+    db: Any, recipients: list[str], task_id: str, kind: str,
+) -> list[str]:
+    """Of these people, the ones who silenced ``kind`` on this task (D-b).
+
+    Asks nothing for a kind outside :data:`SILENCEABLE_KINDS`, so an
+    assignment or a mention costs no extra query and can never be silenced,
+    whatever rows the table holds.
+    """
+    if kind not in SILENCEABLE_KINDS or not recipients:
+        return []
+    rows = (await db.execute(
+        text(_SILENCED_SQL),
+        {"tid": task_id, "who": list(recipients), "kind": kind,
+         "max_depth": MAX_DEPTH},
+    )).fetchall()
+    return sorted(
+        r.member_email for r in rows if getattr(r, "member_email", None)
+    )
+
+
+# ── The status move (WS-27aq-1, D-e) ────────────────────────────────────────
+
+def status_notifications_enabled() -> bool:
+    """The flag ``PM_STATUS_NOTIFICATIONS_ENABLED`` (default OFF, D-g).
+
+    Its one reader. With it off, no door writes a ``status_changed`` row.
+    The preferences do not read it: a mute applies with the flag on or off.
+    """
+    from acb_common import get_settings
+
+    return bool(get_settings().pm_status_notifications_enabled)
+
+
+def status_excerpt(before: object, after: object) -> str:
+    """``<from> → <to>``, the body of the ``status_change`` activity (D-f)."""
+    return f"{before} → {after}"
+
+
+#: One status move: ``(task_id, from_name, to_name)``.
+StatusMove = tuple[str, str, str]
+
+
+async def notify_status_moves(
+    db: Any, moves: list[StatusMove], *, actor_id: str,
+) -> list[str]:
+    """Ring the audience of each task that moved lane. Returns who heard.
+
+    THE one producer of ``status_changed``, called by every notifying door
+    inside its own transaction (D-e). A bus listener is wrong for the reason
+    the module docstring gives: ``emit`` swallows a failure.
+
+    * One move: one row for each member of :func:`task_audience` who may hear
+      it (rules 1 to 4, through :func:`notify`).
+    * Many moves (a bulk edit): ONE row for each person, on the first task
+      they may hear about, and the excerpt names the count of the others.
+      "Ring once and say fifty", the rule `bulk.py` applies to assignment.
+
+    The doors that never call it — a cascade child, a workflow automation and
+    the lifecycle sweep — are named in the structural fence of
+    ``tests/unit/test_projects_notifications.py``.
+    """
+    if not moves or not status_notifications_enabled():
+        return []
+    if len(moves) == 1:
+        task_id, before, after = moves[0]
+        sent = await notify(
+            db, recipients=await task_audience(db, task_id),
+            kind="status_changed", task_id=task_id, actor_id=actor_id,
+            excerpt=excerpt_of(status_excerpt(before, after)),
+        )
+        return list(sent["notified"])
+
+    # Who may hear about which task, in the order of the batch. The same
+    # three filters `notify` applies, so the task each person is told about
+    # is one they can open and did not silence.
+    per_person: dict[str, list[tuple[str, str]]] = {}
+    cache: dict[str, Any] = {}
+    for task_id, before, after in moves:
+        wanted = notifiable(await task_audience(db, task_id), exclude=actor_id)
+        if not wanted:
+            continue
+        allowed = await deliverable(db, wanted, task_id, cache=cache)
+        quiet = set(await silenced(db, allowed, task_id, "status_changed"))
+        for who in allowed:
+            if who not in quiet:
+                per_person.setdefault(who, []).append(
+                    (task_id, status_excerpt(before, after)),
+                )
+
+    heard: list[str] = []
+    for who, items in sorted(per_person.items()):
+        task_id, words = items[0]
+        others = len(items) - 1
+        sent = await notify(
+            db, recipients=[who], kind="status_changed", task_id=task_id,
+            actor_id=actor_id,
+            excerpt=excerpt_of(
+                f"{words}, and {others} other task(s)" if others else words,
+            ),
+        )
+        heard.extend(sent["notified"])
+    return heard
 
 
 async def task_audience(db: Any, task_id: str) -> list[str]:
@@ -417,6 +604,223 @@ async def mark_read(
 
         await bump_my_day(user.organization_id, me)
     return {"marked": marked}
+
+
+# ── The preference routes (WS-27aq-1, D-h and D-i) ─────────────────────────
+#
+# ⚠️ **The member is the session's, never a parameter (R5, D-i).** No route
+# here takes an address, so there is no request shape that reads or writes
+# somebody else's preferences. Every statement filters on the caller's own
+# `member_email`, and RLS bounds it to the caller's organization.
+
+class KindPrefIn(BaseModel):
+    """Receive this kind (``true``), or not (``false``)."""
+    enabled: bool
+
+
+class ProjectMuteIn(BaseModel):
+    """Mute this project and every project below it (``true``), or not."""
+    muted: bool
+
+
+def _member(user: UserContext) -> str:
+    """The caller as a preference row stores them, or 422.
+
+    The row's CHECKs refuse an agent and a mixed-case address. A refusal
+    here is a clear 422 rather than an IntegrityError that reads as a 500.
+    """
+    clean = watchable([actor(user)])
+    if not clean:
+        raise HTTPException(
+            status_code=422,
+            detail="Only a member with an address has notification settings.",
+        )
+    return clean[0]
+
+
+def _silenceable_kind(kind: str) -> str:
+    """A kind a member may silence, or 422 (D-a, D-c)."""
+    clean = (kind or "").strip().lower()
+    if clean not in NOTIFICATION_KINDS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unknown notification kind '{kind}'. One of: "
+                f"{list(NOTIFICATION_KINDS)}."
+            ),
+        )
+    if clean not in SILENCEABLE_KINDS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"'{clean}' always arrives. You can turn off only: "
+                f"{list(SILENCEABLE_KINDS)}."
+            ),
+        )
+    return clean
+
+
+def _project_key(project_id: str) -> str:
+    """A project id, or 404. A malformed id is a project that does not
+    exist, and the cast in the query would otherwise answer 500."""
+    import uuid
+
+    try:
+        return str(uuid.UUID(str(project_id)))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Project not found") from None
+
+
+#: The mutes of the caller that cover ``:pid``: on it, or on an ancestor.
+_MUTES_SQL = """
+WITH RECURSIVE prefs_chain AS (
+    SELECT id, parent_project_id, 1 AS depth
+      FROM pm_projects
+     WHERE id = CAST(:pid AS uuid)
+    UNION ALL
+    SELECT p.id, p.parent_project_id, c.depth + 1
+      FROM pm_projects p
+      JOIN prefs_chain c ON p.id = c.parent_project_id
+     WHERE c.depth < :max_depth
+)
+SELECT np.project_id
+  FROM pm_notification_prefs np
+ WHERE np.member_email = :me
+   AND np.kind IS NULL
+   AND np.project_id IN (SELECT id FROM prefs_chain)
+"""
+
+
+@router.get("/notifications/prefs")
+async def get_notification_prefs(
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """Which kinds the caller receives, everywhere.
+
+    ``kinds`` names each kind a member may turn off, with ``true`` when it
+    arrives. ``always`` names the kinds that always arrive, so a surface can
+    say so rather than draw a switch that does nothing.
+    """
+    me = _member(user)
+    async with _tenant_session() as db:
+        rows = (await db.execute(
+            text(
+                "SELECT kind FROM pm_notification_prefs "
+                "WHERE member_email = :me AND project_id IS NULL "
+                "AND kind IS NOT NULL"
+            ),
+            {"me": me},
+        )).fetchall()
+    off = {str(r.kind) for r in rows if getattr(r, "kind", None)}
+    return {
+        "kinds": {kind: kind not in off for kind in SILENCEABLE_KINDS},
+        "always": [k for k in NOTIFICATION_KINDS if k not in SILENCEABLE_KINDS],
+    }
+
+
+@router.put("/notifications/prefs/kinds/{kind}")
+async def set_kind_pref(
+    kind: str, payload: KindPrefIn,
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """Turn one kind on or off, everywhere. Idempotent both ways.
+
+    Off writes the global row (``project_id`` NULL). The unique key is
+    NULLS NOT DISTINCT, so a second off is a conflict and writes nothing.
+    """
+    clean = _silenceable_kind(kind)
+    me = _member(user)
+    async with _tenant_session() as db:
+        if payload.enabled:
+            await db.execute(
+                text(
+                    "DELETE FROM pm_notification_prefs "
+                    "WHERE member_email = :me AND project_id IS NULL "
+                    "AND kind = :kind"
+                ),
+                {"me": me, "kind": clean},
+            )
+        else:
+            await db.execute(
+                text(
+                    "INSERT INTO pm_notification_prefs "
+                    "  (member_email, project_id, kind) "
+                    "VALUES (:me, NULL, :kind) "
+                    "ON CONFLICT ON CONSTRAINT pm_notification_prefs_one "
+                    "DO NOTHING"
+                ),
+                {"me": me, "kind": clean},
+            )
+    return {"kind": clean, "enabled": payload.enabled}
+
+
+@router.get("/notifications/prefs/projects/{project_id}")
+async def get_project_mute(
+    project_id: str, user: UserContext = Depends(get_current_user),
+) -> dict:
+    """Whether the caller muted this project, and whether a parent does.
+
+    ``inherited`` is what stops the toggle from lying, as it does for a
+    project watch: a mute on a parent already silences this project, and a
+    control that read "not muted" would invite a second mute that changes
+    nothing.
+    """
+    pid = _project_key(project_id)
+    me = _member(user)
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        # R5: an invisible project is 404, never 403.
+        await load_visible_project(db, vis, pid)
+        rows = (await db.execute(
+            text(_MUTES_SQL),
+            {"pid": pid, "me": me, "max_depth": MAX_DEPTH},
+        )).fetchall()
+    covering = {str(r.project_id) for r in rows if getattr(r, "project_id", None)}
+    return {
+        "project_id": pid,
+        "muted": pid in covering,
+        "inherited": bool(covering - {pid}),
+    }
+
+
+@router.put("/notifications/prefs/projects/{project_id}")
+async def set_project_mute(
+    project_id: str, payload: ProjectMuteIn,
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """Mute or unmute one project for the caller. Idempotent both ways.
+
+    A mute silences every kind in :data:`SILENCEABLE_KINDS` on each task
+    whose project chain holds this project (D-d). It never silences an
+    assignment or a mention (D-c). An unmute does not bring back the rows
+    that the mute stopped (D-b).
+    """
+    pid = _project_key(project_id)
+    me = _member(user)
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        await load_visible_project(db, vis, pid)
+        if payload.muted:
+            await db.execute(
+                text(
+                    "INSERT INTO pm_notification_prefs "
+                    "  (member_email, project_id, kind) "
+                    "VALUES (:me, CAST(:pid AS uuid), NULL) "
+                    "ON CONFLICT ON CONSTRAINT pm_notification_prefs_one "
+                    "DO NOTHING"
+                ),
+                {"me": me, "pid": pid},
+            )
+        else:
+            await db.execute(
+                text(
+                    "DELETE FROM pm_notification_prefs "
+                    "WHERE member_email = :me "
+                    "AND project_id = CAST(:pid AS uuid) AND kind IS NULL"
+                ),
+                {"me": me, "pid": pid},
+            )
+    return {"project_id": pid, "muted": payload.muted}
 
 
 def _row(row: Any) -> dict:

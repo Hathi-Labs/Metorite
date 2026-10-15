@@ -1310,6 +1310,18 @@ class Settings(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_my_day_cache.py.
     my_day_cache: bool = False
 
+    # ── A task's status move rings its watchers (WS-27aq-1, 2026-10-16) ─────
+    #
+    # `pm_status_notifications_enabled` gates the `status_changed`
+    # notification (`project-docs/specs/project_management_app.md`, the box
+    # "Audit outcome 2026-10-16 — WS-27aq-1", D-g). Default OFF: with it off,
+    # no door writes a `status_changed` row. The notification preferences
+    # apply with the flag on or off. The one reader is
+    # `gateway.routes.projects.notifications.status_notifications_enabled`.
+    # 🔴 A flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_projects_notification_prefs_r8.py.
+    pm_status_notifications_enabled: bool = False
+
     # ── My Day's new sources (WS-58 MD-3b, 2026-10-14) ──────────────────────
     #
     # `my_day_providers` lists the source ids of the gated feed-only
