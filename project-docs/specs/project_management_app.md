@@ -3062,14 +3062,111 @@ migration to avoid. Every saved view, dashboard widget, agent query and the delt
 scope predicate reads that config, so the stored corpus only grows.
 
 **WS-27aq — notification preferences.** 🟢 AGENT-SAFE, needs a migration. One preference
-row with **nullable** workspace and project keys, so global default, per-Center override
-and per-project mute are one table; plus `snoozed_till`/`archived_at` beside `read_at`.
+row with **nullable** workspace and project keys, so global default, ~~per-Center override~~
+*(struck 2026-10-16: D49 withdrew Centers from the surface)* and per-project mute are one
+table. It adds `snoozed_till`/`archived_at` beside `read_at`.
 **The argument for now rather than later: we already shipped watchers with
 auto-subscribe-on-touch**, which manufactures volume by design. Without a mute the next
 user action is turning the bell off, and the whole watcher feature becomes dead weight.
-Widening `pm_notifications.kind`'s three-value CHECK is also cheaper before three clients
-hard-code three values. ⚠️ **Their mistake, do not copy:** their preference flags gate the
-**email channel only** — the in-app bell is unmutable.
+Widening `pm_notifications.kind`'s ~~three-value~~ CHECK is also cheaper before three clients
+hard-code three values. *(Measured 2026-10-16: the CHECK holds five values after migrations
+214 and 267, and seven code sites hard-code the kinds.)* ⚠️ **Their mistake, do not copy:**
+their preference flags gate the **email channel only** — the in-app bell is unmutable.
+
+> ### ⚠️ Audit outcome 2026-10-16 — **WS-27aq-1: GO-NARROWED to preferences and `status_changed`**
+>
+> **Why now.** The owner pulled WS-27aq forward on 2026-10-16 as the first slice of the
+> task "Notification engine for projects". A spec audit on that date found the in-app core
+> built (`routes/projects/notifications.py`). It found two gaps. Watchers hear nothing when
+> a task changes status. Nothing can mute the bell.
+>
+> **Decisions.**
+>
+> - **D-a Shape.** One table, `pm_notification_prefs`. Its key is (`organization_id`,
+>   `member_email`, `project_id` NULL, `kind` NULL), unique with `NULLS NOT DISTINCT`. A row
+>   with `kind` set and `project_id` NULL is a global opt-out of that kind. A row with
+>   `project_id` set and `kind` NULL is a project mute. The table has no kind CHECK. The API
+>   validates a kind against `NOTIFICATION_KINDS` and answers 422 for an unknown kind.
+> - **D-b Where a preference applies.** In `notify()`, after `deliverable()`. A silenced
+>   recipient gets no row. A silenced recipient is NOT in `skipped`, because `skipped`
+>   means "cannot see the task". Write-time enforcement silences the Projects bell, the
+>   shell bell, My Day and Reach together, and no reader changes. An unmute does not bring
+>   back past rows.
+> - **D-c What a preference can silence.** `comment` and `status_changed` only. `assigned`,
+>   `mention`, `nudge` and `agent_question` always arrive, because a silent assignment is
+>   the defect WS-27j closed (§11.5). The owner can widen this later.
+> - **D-d Mute scope.** A mute on project P covers every task whose project chain contains
+>   P, the same chain that project watchers use. A mute beats a watch.
+> - **D-e Which doors send `status_changed`.** One row for each audience member for each
+>   move: `patch_task`, `claim_task`, `complete_for_member`, `reopen_if_closed` and
+>   `accept_intake`. A bulk status edit sends one row per person per batch, and its
+>   excerpt names the count of the other tasks ("ring once and say fifty"). A cascade
+>   child, a workflow automation and the lifecycle sweep send nothing. Exclude a door by
+>   its name, never by the `automation` flag, because a member's bulk edit also sets that
+>   flag. One helper in `notifications.py` does the work, inside the caller's transaction.
+>   A bus listener is wrong (§11.5).
+> - **D-f Words.** The verb is "moved". The excerpt is `<from> → <to>`, the same text as
+>   the activity body.
+> - **D-g Default and flag.** A member receives `status_changed` by default. The gateway
+>   flag `PM_STATUS_NOTIFICATIONS_ENABLED` defaults OFF, and with it OFF no door writes a
+>   `status_changed` row. The preferences apply with the flag ON or OFF.
+> - **D-h UI homes.** The project mute sits beside "Watch project" in the Projects app. The
+>   per-kind list sits in My Profile, beside the Reach section. It does NOT go in Projects
+>   settings, because D81 allows only the organization and space scopes there.
+> - **D-i API.** A member reads and writes only their own rows. The member comes from the
+>   identity, never from a parameter (R5).
+>
+> **Non-goals.** The per-Center override (D49). `snoozed_till` and `archived_at` (WS-27ai).
+> Email and every other channel. Coalescing repeated moves of one task. Notifications for
+> due dates and for other field changes.
+>
+> **Done when.**
+>
+> 1. A migration creates `pm_notification_prefs` with `organization_id` from the tenant
+>    setting, ENABLE and FORCE ROW LEVEL SECURITY, and the tenant policy. `member_email` is
+>    lower case and never an agent. `project_id` references `pm_projects` ON DELETE CASCADE.
+> 2. The same migration widens `pm_notifications_kind_check` to six values, and
+>    `test_the_kind_vocabulary_matches_the_module` passes.
+> 3. `NOTIFICATION_KINDS` holds `status_changed`. Every word table has a word for it: the
+>    shell needs verb, the My Day note words, the Reach note verbs, the TypeScript `VERB`
+>    and the `NotificationRow.kind` union. A fence fails when one of them lacks a kind.
+> 4. `status_changed` is not an asking notification and never interrupts on Reach.
+> 5. A PATCH that changes status writes one row for each watcher, assignee and project-chain
+>    watcher who can see the task. It writes none for the actor and none for an agent.
+> 6. A bulk status edit of N tasks writes one row per person, and the excerpt names N-1
+>    other tasks. A cascade writes rows for the parent only.
+> 7. A global opt-out of `status_changed` stops those rows. A mute on a project, or on an
+>    ancestor of it, stops `comment` and `status_changed` rows for its tasks. The member
+>    still gets `assigned` and `mention` rows.
+> 8. A silenced recipient is not in `skipped`.
+> 9. With the flag OFF, a status change writes no notification row.
+> 10. Under the non-owner role, org B cannot read or write org A's preferences (R8).
+> 11. Two upserts of the same row leave one row, including when `project_id` is NULL (R8).
+> 12. A structural fence names every caller of `apply_status_transition` as a notifying
+>     door or an excluded door. A new caller fails until somebody classifies it.
+>
+> **Verify with.**
+>
+> - `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`.
+> - `uv run pytest tests/unit/test_projects_notifications.py tests/unit/test_projects_nudge.py tests/unit/test_agent_runs_r8.py tests/unit/test_shell_needs.py tests/unit/test_shell_needs_r8.py tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py tests/unit/test_projects_bulk.py tests/unit/test_projects_watchers.py tests/unit/test_project_watchers.py tests/unit/test_tenant_coverage.py tests/unit/test_projects_notification_prefs_r8.py -v`.
+>   The last suite is new, and it needs `pytestmark = _DB_GATE`.
+> - `uv run python scripts/gen_tenant_migration.py`, then `git diff --stat infra/postgres/generated/`.
+> - `uv run ruff check . --select F821,F601,F602,F502,F7,B006`.
+> - `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects src/lib/shell src/app/people`.
+>
+> **Files.** `routes/projects/notifications.py` (`NOTIFICATION_KINDS`, `deliverable`,
+> `notify`, `task_audience`), `core.py` (`apply_status_transition`), `tasks.py`,
+> `personal.py`, `intake.py`, `bulk.py`, `cascade.py`, `automation.py`,
+> `routes/shell/needs.py`, `routes/shell/feed.py`, `reach/classes.py`, `reach/plan.py`, a
+> new migration (the next free number at build time, R1), `infra/postgres/generated/`,
+> `tests/unit/test_tenant_coverage.py`, and in the control plane
+> `app/projects/lib/notifications.ts`, `app/projects/lib/api.ts`,
+> `app/projects/components/NotificationBell.tsx`, `app/projects/page.tsx` and
+> `app/people/me/page.tsx`.
+>
+> ⚠️ **The shell bell is the one that counts.** The Projects bell mounts only when
+> `NEXT_PUBLIC_SHELL_DOCK` is off. With the dock on, the shell bell shows the sentence that
+> `needs.py` builds, so the shell needs verb is the word a member sees.
 
 **WS-27ar — favourites/pins and recent-visits.** 🟢 AGENT-SAFE, needs a migration (two
 small tables). §4 item 14 already asked for pinned projects/views and recently-viewed
@@ -3710,7 +3807,8 @@ timeline zoom/edge-drag, pins, recently-viewed, draft restore).
 #### 9.7.3 Deliberately not on this path
 
 Recorded so they do not read as forgotten: **WS-27ap** (boolean filter tree) ·
-**WS-27aq** (notification preferences) · **WS-27ai** (notifications inbox) · **WS-27az**
+~~**WS-27aq** (notification preferences)~~ *(the owner pulled it forward on 2026-10-16, see
+its audit box)* · **WS-27ai** (notifications inbox) · **WS-27az**
 (revert from timeline) · **WS-27ba** (non-rotting saved view) · **WS-27bb** (per-column
 board pagination) · the whole agent queue **WS-27au–ay**. All real; none on the shortest
 line to a clean, usable Projects app.

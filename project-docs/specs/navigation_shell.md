@@ -1246,6 +1246,8 @@ on to the sub-run.
 
 ### 7.2 One bell
 
+> **Pointer (2026-10-16).** WS-27aq adds one Projects notification kind, `status_changed`, with the verb "moved". `project_management_app.md` WS-27aq owns it.
+
 - **One feed, `GET /shell/needs`.** It merges each app's needs provider and
   returns one count and one list. My Day's "Needs you" card reads the same
   feed.

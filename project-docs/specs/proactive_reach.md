@@ -172,6 +172,8 @@ fails when a kind that a provider can give has no reach class.
 
 ### 4.2 Reach classes
 
+> **Pointer (2026-10-16).** The Projects kind `status_changed` (WS-27aq) is a brief and never an interrupt. `project_management_app.md` WS-27aq owns it.
+
 A reach class is the most a kind may ever do outside the app. Code sets it,
 and `decide` can lower it, never raise it.
 

@@ -780,6 +780,8 @@ all sees the page read-only with **no disabled-button theatre**; the controls ar
 
 ### 5.3 My profile — `/people/me` ✅ BUILT (WS-28g)
 
+> **Pointer (2026-10-16).** WS-27aq adds a notifications section to My profile, beside the Reach section. `project_management_app.md` WS-27aq owns it.
+
 The self-service surface, and the reason §4 exists. It is the **same person page**
 resolved through the self predicate rather than a second page with a second layout — one
 component, two entry points, so a field added to one cannot be missing from the other.

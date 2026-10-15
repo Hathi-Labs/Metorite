@@ -2092,6 +2092,8 @@ test above runs in code after the answer.
 
 ### 11.4 Classes, for reference
 
+> **Pointer (2026-10-16).** The Projects kind `status_changed` (WS-27aq) is a brief, and its note word is "moved". `project_management_app.md` WS-27aq owns it.
+
 | Class | What it is | Its way |
 |---|---|---|
 | **A** | It changes only the member's own data | `tap`, or `open` when §11.2 says so |
