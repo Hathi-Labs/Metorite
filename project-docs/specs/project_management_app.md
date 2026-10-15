@@ -3061,7 +3061,9 @@ their own late converter drops a record's filters silently on failure, which is 
 migration to avoid. Every saved view, dashboard widget, agent query and the delta feed's
 scope predicate reads that config, so the stored corpus only grows.
 
-**WS-27aq — notification preferences.** 🟢 AGENT-SAFE, needs a migration. One preference
+**WS-27aq — notification preferences.** ✅ **WS-27aq-1 BUILT 2026-10-16** on branch
+`ws27aq-notify-prefs` (migration 271). It is not merged. It ships dark behind
+`PM_STATUS_NOTIFICATIONS_ENABLED`. See "As built" in the audit box below. 🟢 AGENT-SAFE, needs a migration. One preference
 row with **nullable** workspace and project keys, so global default, ~~per-Center override~~
 *(struck 2026-10-16: D49 withdrew Centers from the surface)* and per-project mute are one
 table. It adds `snoozed_till`/`archived_at` beside `read_at`.
@@ -3167,6 +3169,30 @@ their preference flags gate the **email channel only** — the in-app bell is un
 > ⚠️ **The shell bell is the one that counts.** The Projects bell mounts only when
 > `NEXT_PUBLIC_SHELL_DOCK` is off. With the dock on, the shell bell shows the sentence that
 > `needs.py` builds, so the shell needs verb is the word a member sees.
+>
+> **As built 2026-10-16 (branch `ws27aq-notify-prefs`, not merged, not deployed).**
+>
+> - **Schema.** Migration 271 creates `pm_notification_prefs` in the shape of 267. It
+>   widens `pm_notifications_kind_check` to six values. The key is
+>   `UNIQUE NULLS NOT DISTINCT`, and R8 proves it on Postgres 16.
+> - **Write path.** `notify()` reads the preferences after `deliverable()`, for `comment`
+>   and `status_changed` only. `notify_status_moves()` is the one producer of
+>   `status_changed`. Each of the five doors calls it in its own transaction.
+> - **Bulk.** `bulk_edit` collects the moves of a batch and rings once for each person.
+>   The bulk `personal` action passes `announce=False` to `reopen_if_closed` for that
+>   reason. `apply_task_patch` now also returns `from_status`.
+> - **Routes.** `GET /projects/notifications/prefs`, `PUT /projects/notifications/prefs/kinds/{kind}`,
+>   and `GET` and `PUT /projects/notifications/prefs/projects/{project_id}`. The chat
+>   manifest marks all four class X, so the chat never changes what a member hears.
+> - **Words.** `feed._NOTE_WORDS` and `plan._NOTE_VERBS` also gained the kinds they lacked
+>   (`agent_question`, and `comment` in the Reach table). The TypeScript `VERB` and union
+>   gained `nudge`. The word-table fence needs every kind in every table.
+> - **Generated phases.** They carry the table as appended blocks. ⚠️ A full run of the
+>   generator also renames the `gtd_*` policy and constraint names that the tree keeps on
+>   purpose. Do not commit a full regeneration.
+> - **Fences.** `test_projects_notifications.py` holds the word tables, the classified doors
+>   (item 12) and D-b on a fake. `test_projects_notification_prefs_r8.py` holds 17 R8 tests.
+>   Six mutations each turned a test red.
 
 **WS-27ar — favourites/pins and recent-visits.** 🟢 AGENT-SAFE, needs a migration (two
 small tables). §4 item 14 already asked for pinned projects/views and recently-viewed
