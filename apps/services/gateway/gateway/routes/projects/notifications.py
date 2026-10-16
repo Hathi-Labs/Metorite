@@ -41,6 +41,7 @@ arrives, because a silent assignment is the defect WS-27j closed.
 from __future__ import annotations
 
 import re
+import uuid
 from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
@@ -376,6 +377,23 @@ def status_excerpt(before: object, after: object) -> str:
     return f"{before} → {after}"
 
 
+def task_key(task_id: object) -> str:
+    """A task id as Postgres prints it: lower case, with hyphens.
+
+    ⚠️ Every dict this module keys by task id is keyed by THIS. Postgres
+    accepts `9F1C…`, `{9f1c…}` and `9f1c…` with no hyphens as one uuid, and
+    answers each as the canonical text. A caller's raw path string read back
+    against that text misses, and an empty audience writes no row and raises
+    no error (fix round 2). A string that is no uuid stays as it is: the
+    query then refuses it, as `CAST(:tid AS uuid)` always did.
+    """
+    raw = str(task_id or "").strip()
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        return raw
+
+
 class StatusMove(NamedTuple):
     """One lane move of one task. The ids decide whether it moved at all."""
 
@@ -448,7 +466,10 @@ async def notify_status_moves(
     the lifecycle sweep — are named in the structural fence of
     ``tests/unit/test_projects_notifications.py``.
     """
-    moves = [m for m in moves if not (m.from_id and m.from_id == m.to_id)]
+    moves = [
+        m._replace(task_id=task_key(m.task_id)) for m in moves
+        if not (m.from_id and m.from_id == m.to_id)
+    ]
     if not moves or not status_notifications_enabled():
         return []
     if len(moves) == 1:
@@ -520,7 +541,8 @@ async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
     grant keeps their row and hears nothing, which is the deliberate divergence
     from Plane's membership-only check.
     """
-    ids = list(dict.fromkeys(str(t) for t in task_ids if t))
+    asked = [str(t) for t in task_ids if t]
+    ids = list(dict.fromkeys(task_key(t) for t in asked))
     if not ids:
         return {}
     rows = (await db.execute(
@@ -535,8 +557,9 @@ async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
     )).fetchall()
     direct: dict[str, list[str]] = {}
     for r in rows:
-        if getattr(r, "who", None):
-            direct.setdefault(str(getattr(r, "task_id", ids[0])), []).append(r.who)
+        # A row that names no task is attributed to NO task, never guessed.
+        if getattr(r, "who", None) and getattr(r, "task_id", None):
+            direct.setdefault(task_key(r.task_id), []).append(r.who)
 
     # ── WS-27bk §9.12.2(b): PLUS the watchers of each task's PROJECT CHAIN ──
     #
@@ -556,7 +579,8 @@ async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
         {"tids": ids},
     )).fetchall()
     project_of = {
-        str(getattr(r, "id", "")): getattr(r, "project_id", None) for r in homes
+        task_key(r.id): getattr(r, "project_id", None)
+        for r in homes if getattr(r, "id", None)
     }
     chains: dict[str, list[str]] = {}
     for pid in dict.fromkeys(str(p) for p in project_of.values() if p):
@@ -566,7 +590,7 @@ async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
     # drops the actor and agents and runs every recipient through
     # `resolve_visibility_for`. A project watcher who cannot see the task hears
     # nothing, exactly like a task watcher who lost the grant.
-    out: dict[str, list[str]] = {}
+    by_key: dict[str, list[str]] = {}
     for tid in ids:
         pid = project_of.get(tid)
         chain = chains.get(str(pid), []) if pid else []
@@ -574,7 +598,12 @@ async def task_audiences(db: Any, task_ids: list[str]) -> dict[str, list[str]]:
         for who in (*direct.get(tid, []), *chain):
             if who:
                 seen.setdefault(who, None)
-        out[tid] = list(seen)
+        by_key[tid] = list(seen)
+    # Each id the caller passed reads back its own audience, whatever its
+    # spelling, and so does the canonical key.
+    out = dict(by_key)
+    for raw in asked:
+        out[raw] = by_key.get(task_key(raw), [])
     return out
 
 

@@ -367,6 +367,42 @@ class TestTheStatusMove:
         ), "one set of rows, not two"
         assert {r.excerpt for r in rows} == {"To do → Done"}
 
+    async def test_an_upper_case_task_id_still_rings(self, promoted, flag_on):  # noqa: F811
+        """Fix round 2. Postgres accepts an UPPER-CASE uuid in the path and
+        answers with the lower-case text. The audience read must not miss it,
+        or a comment and a move write no row and raise no error."""
+        w = _world(promoted)
+        loud = w.t1.upper()
+        async with _client(promoted) as call:
+            said = await call(w.a, "POST", f"/projects/tasks/{loud}/comments",
+                              {"body": "no names here"})
+            assert said.status_code == 201, said.text
+            await _move(call, w, loud, "Doing")
+        expected = sorted([w.w_email, w.s_email, w.pw_email])
+        assert sorted(r.recipient for r in _notes(promoted, w, "comment")) == expected
+        assert sorted(r.recipient for r in _notes(promoted, w, "status_changed")) == expected
+
+    async def test_a_mute_covers_one_task_of_a_batch_and_not_the_other(
+        self, promoted, flag_on,  # noqa: F811
+    ):
+        """Fix round 2, the reviewer's case. `pw` mutes the CHILD project. A
+        bulk move of a task in the child and a task in the root rings `pw`
+        once, about the root task, and counts no other task."""
+        w = _world(promoted)
+        async with _client(promoted) as call:
+            mute = await call(w.pw, "PUT", f"/projects/notifications/prefs/projects/{w.child}",
+                              {"muted": True})
+            assert mute.status_code == 200, mute.text
+            got = await call(w.a, "POST", "/projects/tasks/bulk",
+                             {"task_ids": [w.tc.upper(), w.t2], "patch": {"status": "Done"}})
+            assert got.status_code == 200, got.text
+            assert got.json()["applied"] == 2
+        rows = _notes(promoted, w, "status_changed")
+        mine = [(r.task_id, r.excerpt) for r in rows if r.recipient == w.pw_email]
+        assert mine == [(w.t2, "To do → Done")]
+        theirs = {r.excerpt for r in rows if r.recipient == w.w_email}
+        assert theirs == {"To do → Done, and 1 other task(s)"}
+
     async def test_the_batch_audience_equals_the_single_audience(self, promoted):  # noqa: F811
         """Fix round 1, perf. The bulk path reads the audience of every task
         at once. A batch must name, for each task, the same people that a

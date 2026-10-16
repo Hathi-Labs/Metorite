@@ -163,6 +163,17 @@ class _Result:
         return self._rows[0] if self._rows else None
 
 
+def _pg_text(task_id: Any) -> str:
+    """A task id as Postgres answers it: a uuid comes back lower case with
+    hyphens, whatever spelling the query was handed (fix round 2)."""
+    import uuid as _uuid
+
+    try:
+        return str(_uuid.UUID(str(task_id)))
+    except ValueError:
+        return str(task_id)
+
+
 class FakeDB:
     """Answers by statement fingerprint and records every statement.
 
@@ -199,7 +210,7 @@ class FakeDB:
             return _Result([SimpleNamespace(id="n1")])
         if "FROM pm_notification_prefs np" in statement:
             return _Result([
-                SimpleNamespace(member_email=w, task_id=t)
+                SimpleNamespace(member_email=w, task_id=_pg_text(t))
                 for w in args.get("who", []) if w in self.silenced
                 for t in args.get("tids", [])
             ])
@@ -207,7 +218,9 @@ class FakeDB:
         if statement.startswith("SELECT t.id::text AS id FROM pm_tasks t"):
             who = args.get("vis_email")
             seen = who is None or who in self.visible_to
-            return _Result([SimpleNamespace(id=t) for t in args.get("tids", [])] if seen else [])
+            return _Result(
+                [SimpleNamespace(id=_pg_text(t)) for t in args.get("tids", [])] if seen else [],
+            )
         if "org_role_permission" in statement:
             rows = self.permissions.get(args.get("email", ""), [])
             return _Result([
@@ -243,7 +256,7 @@ class FakeDB:
             # WS-27aq-1: the one audience read takes a SET of tasks, so each
             # row names its task.
             return _Result([
-                SimpleNamespace(task_id=t, who=w)
+                SimpleNamespace(task_id=_pg_text(t), who=w)
                 for t in args.get("tids", []) for w in self.audience
             ])
         if "UPDATE pm_notifications" in statement:
@@ -1145,3 +1158,77 @@ def test_only_the_bulk_batch_reopens_without_ringing():
     assert _callers("reopen_if_closed", keyword="announce") == {
         ("routes/projects/bulk.py", "_act_on_one"),
     }
+
+
+# ── Fix round 2: a task id in any spelling Postgres accepts ────────────────
+
+_LOWER = "9f1c2d3e-4a5b-4c6d-8e7f-a0b1c2d3e4f5"
+_SPELLINGS = [
+    _LOWER,
+    _LOWER.upper(),
+    "{" + _LOWER + "}",
+    _LOWER.replace("-", ""),
+]
+
+
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_any_spelling_of_a_task_id_reads_the_same_audience(spelling):
+    """Postgres answers every spelling with the canonical text. Read back
+    with the caller's raw string, an upper-case id found an EMPTY audience,
+    and a comment rang nobody with no error."""
+    db = FakeDB(audience=["priya@fracktal.in", "ravi@fracktal.in"])
+    canonical = run(pm_notify.task_audience(db, _LOWER))
+    assert canonical == ["priya@fracktal.in", "ravi@fracktal.in"]
+    assert run(pm_notify.task_audience(db, spelling)) == canonical
+    batch = run(pm_notify.task_audiences(db, [spelling, _LOWER]))
+    assert batch[spelling] == batch[_LOWER] == canonical
+
+
+def test_a_row_that_names_no_task_is_given_to_no_task():
+    """The old fallback gave such a row to the FIRST task of the batch."""
+    class NoTask(FakeDB):
+        async def execute(self, sql: Any, params: dict | None = None) -> _Result:
+            if "assignee AS who" in " ".join(str(sql).split()):
+                return _Result([SimpleNamespace(who="stray@fracktal.in")])
+            return await super().execute(sql, params)
+
+    assert run(pm_notify.task_audience(NoTask(), _LOWER)) == []
+
+
+def test_an_upper_case_id_rings_the_comment_audience(monkeypatch):
+    """The comment door, end to end on the fake, with an UPPER-CASE id."""
+    rows = {}
+    for spelling in (_LOWER, _LOWER.upper()):
+        db = FakeDB(visible_to={"priya@fracktal.in"}, audience=["priya@fracktal.in"])
+        bind(monkeypatch, db, pm_activities, pm_notify, pm_core)
+        monkeypatch.setattr(pm_activities, "load_visible_task",
+                            _async(SimpleNamespace(id=spelling)))
+        monkeypatch.setattr(pm_activities, "resolve_visibility",
+                            _async(pm_core.Visibility(True, "", ())))
+        monkeypatch.setattr(pm_activities, "record_activity",
+                            _async(SimpleNamespace(id="a1", type="comment")))
+        monkeypatch.setattr(pm_activities, "row_to_dict", lambda row, model: {})
+        monkeypatch.setattr(pm_activities, "emit", _async(None))
+        run(pm_activities.add_comment(
+            spelling, pm_activities.CommentIn(body="no names here"), ACTOR,
+        ))
+        rows[spelling] = [(r["recipient"], r["kind"]) for r in db.inserted]
+    assert rows[_LOWER.upper()] == rows[_LOWER] == [("priya@fracktal.in", "comment")]
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_an_upper_case_id_rings_the_status_audience(monkeypatch, count):
+    """The status producer, on the single path and on the batch path."""
+    _flag(monkeypatch, True)
+    other = "0a1b2c3d-4e5f-4a6b-8c7d-e8f9a0b1c2d3"
+    ids = [_LOWER, other][:count]
+    heard = {}
+    for case in (str.lower, str.upper):
+        db = FakeDB(visible_to={"priya@fracktal.in"}, audience=["priya@fracktal.in"])
+        moves = [pm_notify.StatusMove(case(t), "s1", "s2", "To do", "Done") for t in ids]
+        heard[case] = (
+            run(pm_notify.notify_status_moves(db, moves, actor_id="me@fracktal.in")),
+            [(r["recipient"], r["kind"]) for r in db.inserted],
+        )
+    assert heard[str.upper] == heard[str.lower]
+    assert heard[str.upper][1] == [("priya@fracktal.in", "status_changed")]
