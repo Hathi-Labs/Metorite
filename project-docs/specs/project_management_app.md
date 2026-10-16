@@ -3200,7 +3200,7 @@ their preference flags gate the **email channel only** — the in-app bell is un
 >   generator also renames the `gtd_*` policy and constraint names that the tree keeps on
 >   purpose. Do not commit a full regeneration.
 > - **Fences.** `test_projects_notifications.py` holds the word tables, the classified doors
->   (item 12) and D-b on a fake. `test_projects_notification_prefs_r8.py` holds 19 R8 tests.
+>   (item 12) and D-b on a fake. `test_projects_notification_prefs_r8.py` holds 21 R8 tests.
 >   Eight mutations each turned a test red.
 > - **Fix round 1.** A move into the lane the task already holds rings nobody. "Mark done"
 >   on a done task moves Done to Done, and `notify_status_moves` drops a move whose lane ids
@@ -3208,6 +3208,9 @@ their preference flags gate the **email channel only** — the in-app bell is un
 >   one-task face. A bulk edit asks it once, with one chain walk for each distinct
 >   project. It reads the preferences once, and visibility once for each person. The
 >   fence also classifies each caller of `complete_for_member` and `reopen_if_closed`.
+> - **Fix round 2.** Postgres accepts an upper-case or braced uuid and answers with the
+>   canonical text. `task_key()` canonicalises each id that the module keys a dict by.
+>   Without it, an upper-case path id read an empty audience, and a comment rang nobody.
 
 **WS-27ar — favourites/pins and recent-visits.** 🟢 AGENT-SAFE, needs a migration (two
 small tables). §4 item 14 already asked for pinned projects/views and recently-viewed
