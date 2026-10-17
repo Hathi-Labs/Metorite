@@ -91,6 +91,16 @@ _EXEMPT = {
     # and it works in Mirror mode only. The sync applies a rule through the
     # field-rule door, which the raw-write fence below allows by name.
     "field_rules.py",
+    # CRM-Q18-1: the versions of the Field map. It writes `crm_mapping_plans`
+    # and `crm_field_rules` and no record table, and it works in Mirror mode
+    # only. The sync applies a rule through the field-rule door.
+    "mapping_plans.py",
+    # CRM-Q20-2: the suggestions of the mapping. An approve, an Undo and a
+    # dismiss write `crm_mapping_plans` through `mapping_plans.commit` and the
+    # cursor row `zoho:map_dismissed`, and no record table. They work in
+    # Mirror mode only. `test_every_raw_write_to_a_guarded_table_is_guarded`
+    # does not read this list, so a raw write to a record table there fails.
+    "suggestions.py",
 }
 
 

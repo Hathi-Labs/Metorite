@@ -105,6 +105,7 @@ from orchestrator._tool_injection import (
     _close_mcp_tools,
     _inject_mcp_servers,
     NoEgressRefused,
+    _run_covered,
     _run_no_egress,
     _tool_name,
     _withheld_shell_tools,
@@ -351,6 +352,18 @@ def _remember_no_egress_run(run_id: str | None) -> None:
     _NO_EGRESS_RUNS[run_id] = None
     while len(_NO_EGRESS_RUNS) > _NO_EGRESS_RUNS_MAX:
         _NO_EGRESS_RUNS.pop(next(iter(_NO_EGRESS_RUNS)))
+
+
+async def _mark_untrusted_session(agent_name: str, parent_ctx: Any) -> None:
+    """``acb_skills.egress.mark_untrusted_session`` for a run that starts now,
+    with the context of the run that started it. Never raises: the write
+    logs its own failure, and each reader fails closed on a fault."""
+    try:
+        from acb_skills.egress import mark_untrusted_session
+
+        await mark_untrusted_session(agent_name, parent_ctx)
+    except Exception:  # noqa: BLE001 — the mark must never kill the run
+        _log.warning("executor.untrusted_session_mark_failed", agent=agent_name)
 
 
 def run_was_no_egress(run_id: str | None) -> bool:
@@ -603,6 +616,123 @@ def _run_org_display_name() -> str:
     while len(_ORG_NAME_CACHE) > _ORG_NAME_CACHE_MAX:
         _ORG_NAME_CACHE.pop(next(iter(_ORG_NAME_CACHE)))
     return name
+
+
+# ── WS-61 KB-4a: the Knowledge index block (knowledge_base.md §6.5) ─────────
+
+#: The one agent whose per-turn context carries the block.
+_KB_INDEX_AGENT = "orchestrator"
+#: The block by ``(org, member)``, with the time it was read. Process-local,
+#: like ``_ORG_NAME_CACHE``. A new page shows within the TTL.
+_KB_INDEX_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
+_KB_INDEX_TTL_SECONDS = 300.0
+#: After a failed read, the next turn asks again after this many seconds.
+_KB_INDEX_RETRY_SECONDS = 30.0
+_KB_INDEX_CACHE_MAX = 1024
+#: The longest wait for the read. A slow gateway costs the block, never the turn.
+_KB_INDEX_TIMEOUT_SECONDS = 3.0
+
+
+def _knowledge_org_allowed(org: str) -> bool:
+    """``KNOWLEDGE_ENABLED`` and ``KNOWLEDGE_ORGS`` for *org*, through their ONE
+    reader (``gateway.routes.knowledge.flags``). Fails closed."""
+    try:
+        from gateway.routes.knowledge.flags import knowledge_org_allowed
+    except ImportError:
+        return False
+    try:
+        return knowledge_org_allowed(org) is True
+    except Exception:
+        return False
+
+
+def _kb_index_key(agent_name: str) -> tuple[str, str] | None:
+    """The cache key of the block for this run, or ``None`` for no block.
+
+    No block unless the agent is the orchestrator, ``COMPANY_SEARCH_ENABLED``
+    is on, and the run's org is on ``KNOWLEDGE_ENABLED`` and
+    ``KNOWLEDGE_ORGS``. The org is :func:`_current_run_org` and the member is
+    :func:`_verified_run_member`, both from the run boundary and never from
+    the payload or the model (R5).
+
+    The member must also be the identity the tools act as, the run's memory
+    id. In a shared room the chat route binds the member who typed as the
+    verified member, and the memory id is ``room:<thread>``. That member's
+    spaces must not reach the room, so a room gets no block (review of
+    KB-4a, P1-a).
+    """
+    if agent_name != _KB_INDEX_AGENT:
+        return None
+    try:
+        from acb_skills.company_search_tools import company_search_enabled
+    except ImportError:
+        return None
+    if not company_search_enabled():
+        return None
+    org = _current_run_org()
+    member = _verified_run_member()
+    if not org or not member:
+        return None
+    try:
+        from acb_skills.memory_tools import _get_memory_user_id
+
+        acting = str(_get_memory_user_id() or "").strip().lower()
+    except Exception:
+        return None
+    if acting != member:
+        return None
+    if not _knowledge_org_allowed(org):
+        return None
+    return (str(org).strip().lower(), member)
+
+
+async def _prime_knowledge_index(agent_name: str) -> None:
+    """Read the block of this run's member into the cache. Never raises.
+
+    ``run_agent_stream`` and the batch path (``_run_agent_inner``, which the
+    WhatsApp channel uses) each await it once, before the agent loads, so the
+    sync :func:`_context_preamble_parts` only reads the cache. The read is
+    ``GET /knowledge/spaces`` as the member (``knowledge_tools.index_block``),
+    at most once each ``_KB_INDEX_TTL_SECONDS`` for each org and member. A
+    failed read keeps the last block, or none, and asks again after
+    ``_KB_INDEX_RETRY_SECONDS``.
+    """
+    key = _kb_index_key(agent_name)
+    if key is None:
+        return
+    import time
+
+    now = time.monotonic()
+    hit = _KB_INDEX_CACHE.get(key)
+    if hit and now - hit[0] < _KB_INDEX_TTL_SECONDS:
+        return
+    try:
+        from acb_skills.knowledge_tools import index_block
+
+        block = await asyncio.wait_for(index_block(key[1]), timeout=_KB_INDEX_TIMEOUT_SECONDS)
+        stamp = now
+    except Exception as exc:
+        _log.warning("executor.knowledge_index_failed", error=type(exc).__name__)
+        block = hit[1] if hit else ""
+        stamp = now - _KB_INDEX_TTL_SECONDS + _KB_INDEX_RETRY_SECONDS
+    _KB_INDEX_CACHE.pop(key, None)
+    _KB_INDEX_CACHE[key] = (stamp, block)
+    while len(_KB_INDEX_CACHE) > _KB_INDEX_CACHE_MAX:
+        _KB_INDEX_CACHE.pop(next(iter(_KB_INDEX_CACHE)))
+
+
+def _knowledge_index_block(agent_name: str) -> str:
+    """The cached block of this run's org and member, or ``""``.
+
+    It reads no database and no gateway, so a turn pays nothing here. The
+    flags are checked again on each call, so a flag turned off drops the
+    block at once.
+    """
+    key = _kb_index_key(agent_name)
+    if key is None:
+        return ""
+    hit = _KB_INDEX_CACHE.get(key)
+    return hit[1] if hit else ""
 
 
 def _resolve_sub_agent_org() -> str | None:
@@ -1200,8 +1330,14 @@ async def _run_sub_agent_streaming(
     # H-236: no egress tool for this sub-run when its parent was no_egress,
     # or when its own agent is covered. Decided once, from the parent's
     # binding, and bound at once, so no later path reads the parent's frame.
-    _sub_no_egress = _run_no_egress(agent_name, artifact_context())
+    _parent_ctx_sub = artifact_context()
+    _sub_no_egress = _run_no_egress(agent_name, _parent_ctx_sub)
     derive_artifact_context(no_egress=_sub_no_egress)
+    # WS-17 EM-G11f3: a run of an agent that reads mail marks the CALLING
+    # session now, before it does any work, so a cancel or an error cannot
+    # skip the mark. After the no_egress decision, so the sub-run's tools do
+    # not change. The specialist tools and delegate_to_agent come here.
+    await _mark_untrusted_session(agent_name, _parent_ctx_sub)
 
     # ── Redis relay fallback for paths without _active_run_queue ──────
     # Tier 1 (MAF AG-UI) and Tier 1.5 (Copilot SDK) don't set
@@ -3034,8 +3170,19 @@ async def _run_agent_inner(
     # H-236: decide this run's no_egress once, from the parent's binding and
     # this agent's own cover, and bind it before anything can fail. A load
     # error then retries (self-anneal) with this answer, never the parent's.
-    _no_egress = _run_no_egress(agent_name, _parent_ctx, organization_id)
+    if _parent_ctx.get("run_id") and _parent_ctx.get("run_id") == run_id:
+        # The batch fallback of a streaming sub-run (_run_sub_agent_streaming)
+        # reads its OWN streaming frame as its parent. That frame decided
+        # this run's no_egress BEFORE it marked the session for a mail agent
+        # (WS-17 EM-G11f3), so keep its decision, plus this agent's own cover.
+        # Asking the mark again here would read the run's own mark.
+        _no_egress = (_parent_ctx.get("no_egress", False) is not False
+                      or _run_covered(agent_name, organization_id))
+    else:
+        _no_egress = _run_no_egress(agent_name, _parent_ctx, organization_id)
     derive_artifact_context(no_egress=_no_egress)
+    # WS-17 EM-G11f3: the batch twin of the mark in _run_sub_agent_streaming.
+    await _mark_untrusted_session(agent_name, _parent_ctx)
     # WS-45 S4: a covered batch run has its own tier policy (below). Its
     # effort is the payload's, else the parent run's, from the parent's
     # bound context (a sub-agent). Both are read for a covered agent only.
@@ -3174,6 +3321,9 @@ async def _run_agent_inner(
         # §15.4: refused as absent unless a first-party admin runs it. An
         # AgentLoadError, so no self-anneal and no self-mutation follow.
         await _assert_may_run_agent(agent_name)
+        # WS-61 KB-4a: the orchestrator's Knowledge index block, as the
+        # stream path reads it. The WhatsApp channel runs this path.
+        await _prime_knowledge_index(agent_name)
         with load_agent(
             agent_name,
             run_id=run_id,
@@ -3825,9 +3975,9 @@ async def run_agent_stream(
 
     The switch is a ContextVar, so it covers the tools of a MAF agent. A
     Copilot SDK tool that runs in a JSON-RPC thread reads a fresh context,
-    so it is NOT covered. Only the unused route ``/email/ai/chat`` passes
-    ``False`` today, and it runs MAF. The chat pane of the Email app does not
-    call it.
+    so it is NOT covered. The email chat route that passed ``False`` is
+    gone (WS-17 EM-G11f3). The chat pane of the Email app runs on
+    ``/agent/run/stream``.
 
     Strategy (two-tier with automatic fallback):
 
@@ -4097,6 +4247,9 @@ async def run_agent_stream(
         # §15.4: refused as absent unless a first-party admin runs it. The
         # RUN_ERROR then reads like an agent that cannot load.
         await _assert_may_run_agent(agent_name)
+        # WS-61 KB-4a: read the orchestrator's Knowledge index block here,
+        # because the per-turn context is built by sync code.
+        await _prime_knowledge_index(agent_name)
         with load_agent(
             agent_name,
             run_id=run_id,
@@ -6693,7 +6846,7 @@ def _compose_maf_run(
 
         from orchestrator._native_run_context import RunContextProvider
 
-        context_text = _run_context_text(event_payload, integrations).strip()
+        context_text = _run_context_text(event_payload, integrations, agent_name).strip()
         _model = _active_run_model.get() or ""
         # The context block goes in as the system context so the window fit
         # counts it. It then leaves the list and travels by the provider.
@@ -6762,7 +6915,7 @@ def _compose_session_run(
 
         from orchestrator._native_run_context import RunContextProvider
 
-        context_text = _run_context_text(event_payload, integrations).strip()
+        context_text = _run_context_text(event_payload, integrations, agent_name).strip()
         model = _active_run_model.get() or ""
         loader = event_payload.get("_history_loader")
         assembled = assemble_run_context(
@@ -6904,7 +7057,7 @@ async def _begin_native_session(
             event_payload.get("message") or event_payload.get("user_query") or ""
         )
         reserve = count_message_tokens([
-            {"role": "system", "content": _run_context_text(event_payload, integrations)},
+            {"role": "system", "content": _run_context_text(event_payload, integrations, agent_name)},
             {"role": "user", "content": current},
         ], model)
         return await native_session_store.begin_turn(
@@ -7347,12 +7500,14 @@ def _render_history_block(
 def _context_preamble_parts(
     event_payload: dict[str, Any],
     integrations: dict[str, Any],
+    agent_name: str = "",
 ) -> list[str]:
     """The per-turn context blocks, in the order the string prompt carries them.
 
     The run's organisation by name (:func:`_run_org_display_name`), the
-    connected and missing integrations, then ``memory_context``, then
-    ``system_context`` (which carries the persona). :func:`_build_event_message`
+    connected and missing integrations, the Knowledge index block of the
+    orchestrator (:func:`_knowledge_index_block`, WS-61 KB-4a), then
+    ``memory_context``, then ``system_context`` (which carries the persona). :func:`_build_event_message`
     puts the history and the current turn after them. The structured path of
     WS-43t1 sends the same blocks through its per-run context provider
     (:func:`_run_context_text`). One builder, so the two paths cannot drift.
@@ -7378,6 +7533,12 @@ def _context_preamble_parts(
             "When they do, output: <<<SETUP:service_name:ENV_VAR_NAME=value>>>"
         )
 
+    # WS-61 KB-4a (knowledge_base.md §6.5): what the company has written
+    # down, for the orchestrator only. Spaces and counts, never page text.
+    knowledge_index = _knowledge_index_block(agent_name)
+    if knowledge_index:
+        parts.append(knowledge_index)
+
     # Memory context (pre-enriched by the route handler from Mem0) —
     # inject as a system-level preamble so Tier 2 agents also benefit.
     memory_ctx = event_payload.get("memory_context") or ""
@@ -7396,6 +7557,7 @@ def _context_preamble_parts(
 def _run_context_text(
     event_payload: dict[str, Any],
     integrations: dict[str, Any],
+    agent_name: str = "",
 ) -> str:
     """The context block of a structured native run (WS-43t1, §15.9.5).
 
@@ -7403,7 +7565,7 @@ def _run_context_text(
     reaches the model through the per-run context provider, never as a
     message, so it never enters a stored session.
     """
-    return "\n".join(_context_preamble_parts(event_payload, integrations))
+    return "\n".join(_context_preamble_parts(event_payload, integrations, agent_name))
 
 
 def _build_event_message(
@@ -7421,7 +7583,7 @@ def _build_event_message(
     it is prepended as conversation context so the agent has full continuity
     regardless of which model/runtime processed previous turns.
     """
-    parts: list[str] = _context_preamble_parts(event_payload, integrations)
+    parts: list[str] = _context_preamble_parts(event_payload, integrations, agent_name)
 
     # Conversation history — prepend prior turns so model switching mid-chat
     # preserves full context even when switching between CLI / BYOK / MAF paths.

@@ -273,6 +273,26 @@ class Settings(BaseSettings):
     # `gateway.routes.crm.flags`. 🔴 A flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_field_studio_r8.py.
     crm_field_studio_orgs: str = ""
+    # `crm_fill_rank_orgs` (WS-53 CRM-Q17a-1, 2026-10-16) lists the
+    # organization ids that get the fill rank and the source labels of the
+    # mirror (`crm_platform.md` §18.9.3), in the grammar of `crm_orgs`.
+    # Default empty means NO organization (fail closed). An org outside the
+    # list gets no fill work in the sync, and the CRM routes serve it no
+    # `fill`, `distinct`, `empty_columns` or `labels`. The one reader is
+    # `gateway.routes.crm.flags`. 🔴 A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
+    crm_fill_rank_orgs: str = ""
+    # `crm_note_search_orgs` (WS-53 CRM-Q27, 2026-10-16) lists the
+    # organization ids that get search of CRM note text by meaning
+    # (`crm_platform.md` §18.11.2), in the grammar of `crm_orgs`. Default
+    # empty means NO organization (fail closed). An org outside the list gets
+    # no embed step after a sync run, and `GET /crm/notes/search` answers it
+    # `degraded` with no embed call. The one reader is
+    # `gateway.routes.crm.flags`. 🔴 OWNER-GATE on a box: each embed request
+    # costs vendor money that no credit row pays (`work_plan.md` §6). The
+    # grant `enforcement-flip` does not cover it. Fence:
+    # tests/unit/test_crm_note_vectors.py.
+    crm_note_search_orgs: str = ""
 
     # ── The My Day loop (WS-58 MD-5b, 2026-10-14) ───────────────────────────
     #
@@ -506,6 +526,20 @@ class Settings(BaseSettings):
     # billed to the org. Fence: tests/unit/test_feed_decide.py.
     my_day_decide_orgs: str = ""
     my_day_decide_org_daily_calls: int = 0
+
+    # ── The CRM's `decide` org list (WS-53 CRM-Q26) ─────────────────────────
+    #
+    # `crm_decide_orgs` lists the organization ids that may run a `crm.*`
+    # feature (today `crm.note_labels`) in a mode other than `off`, in the
+    # grammar of `decide_feature_orgs`. For a `crm.` feature, `mode_for` reads
+    # it and NOT `decide_feature_orgs`, so a mode change never starts every
+    # CRM org at once (`crm_platform.md` §18.11.2 item 2). Default empty: no
+    # organization. The one reader is `gateway/decide_features.py`.
+    #
+    # 🔴 OWNER-GATE on a box: a value in the list starts real Router calls,
+    # billed to the org (`work_plan.md` §6). Fence:
+    # tests/unit/test_crm_note_labels.py.
+    crm_decide_orgs: str = ""
 
     # ── AI tier routing (WS-45, D90) ────────────────────────────────────────
     #

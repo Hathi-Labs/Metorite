@@ -49,6 +49,27 @@ nothing; the thing nobody wrote down costs a session.
 ## The shape of an entry
 
 ```
+### H-335 · Finish the staging box: DNS, two OAuth clients, one sudo run · [OWNER]
+- **Check:** `curl -s https://api.dev.metorite.com/version` answers a `sha` equal
+  to `git rev-parse origin/staging`. If it does, delete this entry.
+- **Why:** WS-38 phase 4. The code that makes the dev box the staging box is on
+  `main` (`specs/staging_and_daily_release.md` §5.11). Four steps need the owner,
+  because they are outside accounts and root on the dev box.
+- **Do this (owner):** follow `project-docs/STAGING_SETUP_RUNBOOK.md` parts A
+  to E. A browser session on the owner's PC can run them. They are the DNS
+  records, a Google client, a Microsoft app, a second Router key on
+  `hathi-labs-llp`, and the setup run in the hPanel browser terminal.
+- **Then (agent):** part F of the runbook. Add the key line that the bootstrap prints to
+  `/home/acb/.ssh/authorized_keys` on the production box. Add
+  `Match User acb` / `AllowStreamLocalForwarding no` to its sshd_config, run
+  `sshd -t`, then reload ssh. Set
+  `STAGING_EXPORT_SLUGS=default,fracktalworks,hathi-labs-llp,smoke-chat` in the
+  production `.env`. Wait for one nightly backup, or run it, and then
+  `sudo systemctl start acb-staging-refresh.service` on the dev box. Report each
+  production act in the same message (CLAUDE.md §3a rule 2).
+- **Authority:** `specs/staging_and_daily_release.md` §5.10 and §5.11
+- **Added:** 2026-10-16 · WS-38 staging session
+
 ### H-283 · Prove the first `credit_draw` row on production · [AGENT]
 - **Check:** on the box, query the Console database:
   `SELECT count(*), max(created_at) FROM credit_draw;`. A count above zero
@@ -5302,28 +5323,6 @@ line — never reclaim a number by deleting the other entry.
   as-built block · PR-G8 fix round 1
 - **Added:** 2026-10-14 · PR-G8 (`gmail-purge-durable`), fix round 2
 
-### H-308 · Stop the copies of mail in the chat memory stores (EM-G11f3) · [AGENT]
-- **Check:** run the two commands. The entry stays while either one fails.
-  1. `git grep -n "add_episode" -- apps/services/gateway/gateway/routes/email`
-     must give no hit. A hit means that the email chat route still writes to Graphiti.
-  2. `git grep -c "run_holds_mail" -- apps/services/gateway/gateway/routes/agent.py apps/services/gateway/gateway/main.py`
-     must give a count for each of the two files. A file with no count still writes
-     a turn that holds mail to Mem0 or to Graphiti, under the member key.
-- **Why.** Nine writers copy mail text into stores under the member, the
-  agent or the organization (§12.3.13.9.1, W1 to W9). The writers are in
-  `routes/agent.py`, in `main.py`, in the email chat route, in the memory
-  tools and in the run trace. No mailbox purge reaches these stores. So a
-  disconnect leaves mail text there. Google Limited Use and the deletion
-  promise of §12.3.13.9 both need that text to go. Mem0 and Graphiti are off
-  on production (2026-10-16), so most of these writers are latent today.
-- **Do this:** build PR-G8b as §12.3.13.9.1 specifies. The section chose
-  path 2: Metorite stores no mail content there. Run the spec-auditor first.
-  The PR merges before WS-7 turns on Mem0 or Graphiti.
-- **Authority:** `specs/email_app_master_plan.md` §12.3.13.9.1 · PR-G8 review
-- **Added:** 2026-10-14 · PR-G8 (`gmail-purge-durable`), fix round 2
-- **Widened:** 2026-10-16 · the Check now reads `routes/agent.py` and
-  `main.py` too, after a spec-auditor finding
-
 ### H-309 · Create the WS-59 tasks in the Metorite project "Proactive Intelligence" · [AGENT]
 - **Check:** in a session with the Metorite MCP, run `search_tasks` with the
   query `RE-1`. A hit in the project "Proactive Intelligence" means the tasks
@@ -5748,6 +5747,49 @@ line — never reclaim a number by deleting the other entry.
      `test_feed_mail_kinds_r8.py::TestTheTenantUnderTheOwnerRole`.
 - **Authority:** R5 · `specs/my_day_feed.md` §16 MD-3d (what the build found)
 - **Added:** 2026-10-15 · MD-3d build · rewritten 2026-10-16, MD-3d review
+
+### H-336 · W10: the chat's unmount save can copy mail into Mem0, so WS-7 keeps Mem0 off · [AGENT]
+- **Check:** run the two commands. Either one closes this entry.
+  1. `git grep -c "run_holds_mail" -- apps/services/gateway/gateway/routes/memory.py`
+     gives a count: the save route asks the mail predicate.
+  2. `git grep -n "saveConversationOnUnmount" -- workbench/control_plane/src ":!*.test.ts" ":!*.test.tsx"`
+     gives no hit: the unmount save is gone.
+  While both fail, this is open. ⚠️ While it is open, WS-7 must not turn
+  Mem0 on for any organization. The WS-7 row of `work_plan.md` names it.
+- **Why.** `AgentChat` posts the turns of the default agent to
+  `/api/chat/memories` when its panel closes (`lib/chatMemorySave.ts`). The
+  BFF route calls the gateway's `POST /memory/{scope}/add`, and that route
+  calls the Mem0 client with the text of its caller (`routes/memory.py`).
+  An orchestrator turn that delegated to the email assistant can quote a
+  mail. No mailbox purge reaches the member key. PR-G8b (EM-G11f3) closed
+  W1 to W8 and left this writer, because the route has no session that the
+  server bound, so it cannot read the mail mark. It is latent while Mem0 is
+  off on production.
+- **Do this:** give the save a session that the server binds, and refuse the
+  write when `acb_skills.egress.run_holds_mail` holds for it. Or remove the
+  unmount save, because the gateway already extracts each turn at the run
+  end. Never take the session from the request body. Add a test to
+  `tests/unit/test_mail_copies_in_chat_stores.py`.
+- **Authority:** `specs/email_app_master_plan.md` §12.3.13.9.1 (W10) · PR-G8b review, fix round 1
+- **Added:** 2026-10-16 · PR-G8b (`gmail-chat-copies`), fix round 1
+
+### H-337 · A chat body can rebind the memory id in a shared room · [AGENT] · security
+- **Check:** `rg -n "user_email|user_id" apps/services/gateway/gateway/routes/agent.py`
+  near the call to `run_agent_stream` (~:3080). No strip of those two keys
+  from `req.payload` means this is open.
+- **Why.** In a shared room the chat route binds the memory id to
+  `room:<thread>`, so the Knowledge tools and the index block refuse there.
+  The route passes the client body on to `run_agent_stream`, and
+  `executor.py:2969` binds `_payload_user(payload)` over that scope. A member
+  who sends `payload.user_email` set to their own address rebinds the run
+  to themselves, and the room then sees that member's own space names and
+  pages. It reveals only the sender's own data, and it predates WS-61. Found
+  by the KB-4a re-review on 2026-10-16.
+- **Do this:** in the chat route, drop `user_email` and `user_id` from
+  `req.payload` before the call, because the session already names the
+  member. Add a test that a room run with those keys keeps the `room:` id.
+- **Authority:** `docs/multiplayer/memory-clearance.md`, `specs/knowledge_base.md` §6.5
+- **Added:** 2026-10-16 · WS-61 KB-4a review
 
 # DONE — deleted, not archived
 

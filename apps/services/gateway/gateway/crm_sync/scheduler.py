@@ -24,6 +24,29 @@ security, so the read does not go blind. It is a tenant-discovery site in
 **The first import.** A successful callback calls :func:`start_first_import`.
 It starts a run in the background when this loop is running, and does nothing
 when it is not. A failure to start is logged. The loop picks the org up.
+
+**The note labels** (WS-53 CRM-Q26, ``crm_platform.md`` §18.11.2). After a
+run ends, :func:`start_labels` starts ``note_labels.label_after_run`` as a
+background task: after ``engine.run_org`` in :func:`_run_one`, and after the
+run of :func:`spawn`. Both return after ``runs.finish`` released the run lock,
+so the step runs outside it. With the ``crm.note_labels`` mode ``off`` it
+starts no task. One step runs at a time for each org (``_labeling``), so two
+runs that end close together never ask twice about one note.
+
+**The mapping pipeline** (WS-53 CRM-Q20-1, ``crm_platform.md`` §18.9.6). At
+the same two points, :func:`start_mapping` starts
+``map_pipeline.map_after_run`` as a background task, outside the run lock.
+It starts no task while all three ``crm.map_*`` modes are ``off`` for the
+org. One run of it goes at a time for each org (``_mapping``).
+
+**The note vectors** (WS-53 CRM-Q27, ``crm_platform.md`` §18.11.2). After the
+same two points, :func:`start_vectors` starts ``note_vectors.embed_after_run``
+as a background task, outside the run lock. It waits for the label step of
+the org that runs now: the one that the run started, or one that an earlier
+run started and that has not ended. It runs by itself when the label mode is
+``off``. For an
+org outside ``CRM_NOTE_SEARCH_ORGS`` it starts no task. One step runs at a
+time for each org (``_embedding``).
 """
 
 from __future__ import annotations
@@ -37,7 +60,7 @@ from acb_common.db import get_db, tenant_session
 from sqlalchemy import text
 
 from gateway.connections import store
-from gateway.crm_sync import engine, profiles, runs
+from gateway.crm_sync import engine, map_pipeline, note_labels, note_vectors, profiles, runs
 from gateway.crm_sync.engine import NotConnected
 from gateway.crm_sync.runs import SyncRunning
 from gateway.routes.crm import access as crm_access
@@ -56,6 +79,16 @@ _stopping = asyncio.Event()
 #: Runs started by a request. Kept so the task is not collected, and so a stop
 #: can wait for it.
 _background: set[asyncio.Task[Any]] = set()
+#: The orgs whose label step runs now (CRM-Q26). The gateway is one process,
+#: so an in-process set is the whole state.
+_labeling: set[str] = set()
+#: The orgs whose mapping pipeline runs now (CRM-Q20-1).
+_mapping: set[str] = set()
+#: The running label task of each org in ``_labeling``, so the vector step
+#: waits for a label step that an earlier run started (CRM-Q27 fix round).
+_label_tasks: dict[str, asyncio.Task[Any]] = {}
+#: The orgs whose vector step runs now (CRM-Q27).
+_embedding: set[str] = set()
 
 
 async def _organization_ids() -> list[str]:
@@ -117,6 +150,9 @@ async def _run_one(org: str, gate: asyncio.Semaphore) -> int:
         except Exception as exc:
             _log.warning("crm.sync.tick_failed class=%s", type(exc).__name__)
             return 0
+        # `run_org` returns after `runs.finish` released the lock (CRM-Q26).
+        start_vectors(org, after=start_labels(org))
+        start_mapping(org)
         return 1
 
 
@@ -180,14 +216,127 @@ def loop_running() -> bool:
     return _task is not None and not _task.done()
 
 
-def spawn(handle: engine.RunHandle) -> asyncio.Task[Any]:
-    """Run a locked handle in the background. The request does not wait."""
-    task = asyncio.get_running_loop().create_task(
-        engine.execute(handle, should_stop=_stopping.is_set), name="crm-mirror-run",
-    )
+def _track(task: asyncio.Task[Any]) -> asyncio.Task[Any]:
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
+
+
+def _forget_label_task(org: str, task: asyncio.Task[Any]) -> None:
+    """Drop the label task of ``org`` when it ends, unless a newer one holds
+    the key."""
+    if _label_tasks.get(org) is task:
+        del _label_tasks[org]
+
+
+def start_labels(org: str) -> asyncio.Task[Any] | None:
+    """Start the label step of ``org`` in the background (CRM-Q26). Never raises.
+
+    It starts nothing when the loop stops, when the ``crm.note_labels`` mode
+    of the org is ``off``, or when a step of the org runs already.
+    """
+    try:
+        if _stopping.is_set() or org in _labeling or not note_labels.enabled_for(org):
+            return None
+        _labeling.add(org)
+        task = asyncio.get_running_loop().create_task(
+            note_labels.label_after_run(org, should_stop=_stopping.is_set),
+            name="crm-note-labels",
+        )
+        # A done-callback, not a `finally` in the coroutine: a task that is
+        # cancelled before its first step never runs that `finally`, and the
+        # org would stay in `_labeling` for the life of the process.
+        task.add_done_callback(lambda _t: _labeling.discard(org))
+        task.add_done_callback(lambda t: _forget_label_task(org, t))
+        _label_tasks[org] = task
+        return _track(task)
+    except Exception as exc:  # a label step never breaks a sync run
+        _labeling.discard(org)
+        _log.warning("crm.note_labels.not_started class=%s", type(exc).__name__)
+        return None
+
+
+def start_mapping(org: str) -> asyncio.Task[Any] | None:
+    """Start the mapping pipeline of ``org`` in the background (CRM-Q20-1).
+    Never raises.
+
+    It starts nothing when the loop stops, when each ``crm.map_*`` mode of the
+    org is ``off``, or when a run of it goes for the org already.
+    """
+    try:
+        if _stopping.is_set() or org in _mapping or not map_pipeline.enabled_for(org):
+            return None
+        _mapping.add(org)
+        task = asyncio.get_running_loop().create_task(
+            map_pipeline.map_after_run(org, should_stop=_stopping.is_set),
+            name="crm-map-pipeline",
+        )
+        # A done-callback, as `start_labels` does, so a cancelled task frees the org.
+        task.add_done_callback(lambda _t: _mapping.discard(org))
+        return _track(task)
+    except Exception as exc:  # the pipeline never breaks a sync run
+        _mapping.discard(org)
+        _log.warning("crm.map_pipeline.not_started class=%s", type(exc).__name__)
+
+
+async def _vectors_after(org: str, after: asyncio.Task[Any] | None) -> Any:
+    """Wait for the label step ``after`` of the run, then embed (CRM-Q27).
+
+    ``asyncio.wait`` never raises the label step's error, and a cancel of
+    this task still ends it."""
+    if after is not None:
+        await asyncio.wait({after})
+    return await note_vectors.embed_after_run(org, should_stop=_stopping.is_set)
+
+
+def start_vectors(org: str, *, after: asyncio.Task[Any] | None = None) -> asyncio.Task[Any] | None:
+    """Start the vector step of ``org`` in the background (CRM-Q27). Never raises.
+
+    It starts after ``after``, the label step of the same run. With no
+    ``after``, it starts after the label step of the org that an earlier run
+    started, while that step runs (fix round of 2026-10-17). Otherwise it
+    starts at once, as when the label mode is ``off``. It starts
+    nothing when the loop stops, when the org is not on
+    ``CRM_NOTE_SEARCH_ORGS``, or when a step of the org runs already.
+    """
+    try:
+        if _stopping.is_set() or org in _embedding or not note_vectors.enabled_for(org):
+            return None
+        _embedding.add(org)
+        if after is None:
+            # `start_labels` answers None while an earlier label step runs.
+            running = _label_tasks.get(org)
+            after = running if running is not None and not running.done() else None
+        task = asyncio.get_running_loop().create_task(
+            _vectors_after(org, after), name="crm-note-vectors",
+        )
+        # A done-callback, as for the label step: a task cancelled before its
+        # first step never runs a `finally`.
+        task.add_done_callback(lambda _t: _embedding.discard(org))
+        return _track(task)
+    except Exception as exc:  # a vector step never breaks a sync run
+        _embedding.discard(org)
+        _log.warning("crm.note_vectors.not_started class=%s", type(exc).__name__)
+        return None
+
+
+async def _execute_then_label(handle: engine.RunHandle) -> engine.RunResult:
+    """Run the handle, then start the label step, the vector step and the
+    mapping pipeline. The run's result is the task's result, as before CRM-Q26."""
+    result = await engine.execute(handle, should_stop=_stopping.is_set)
+    start_vectors(handle.org, after=start_labels(handle.org))
+    start_mapping(handle.org)
+    return result
+
+
+def spawn(handle: engine.RunHandle) -> asyncio.Task[Any]:
+    """Run a locked handle in the background. The request does not wait.
+
+    After the run, the label step (CRM-Q26), the vector step (CRM-Q27) and
+    the mapping pipeline (CRM-Q20-1, ``start_mapping``) of the org start."""
+    return _track(asyncio.get_running_loop().create_task(
+        _execute_then_label(handle), name="crm-mirror-run",
+    ))
 
 
 async def start_first_import(org: str) -> bool:
@@ -219,5 +368,8 @@ __all__ = [
     "spawn",
     "start_crm_mirror_sync",
     "start_first_import",
+    "start_labels",
+    "start_mapping",
+    "start_vectors",
     "stop_crm_mirror_sync",
 ]

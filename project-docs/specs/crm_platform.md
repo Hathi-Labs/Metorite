@@ -27,9 +27,21 @@
 > CRM-Q1 and CRM-Q2, discovery, the source profile and the deal pipelines
 > (2026-10-12, migration 247). The other slices are not built yet.
 >
-> **Built later:** CRM-Q3, the new layout of §18.4 (2026-10-12). CRM-Q4, field definitions in the UI (2026-10-12). CRM-Q9, the Sync health card (2026-10-12). CRM-Q8, filters and saved views (2026-10-12, migration 250). The Deals board stages fix (2026-10-12, §18.5). CRM-Q10, a reconnect never freezes the mirror (2026-10-13, §18, a production hotfix). CRM-Q15, a Zoho module that the account turned off no longer stops the sync (2026-10-15, §18, a production hotfix). CRM-Q16, hold a module and sync one module on its own (2026-10-15, §18.8, migration 269).
+> **Built later:** CRM-Q3, the new layout of §18.4 (2026-10-12). CRM-Q4, field definitions in the UI (2026-10-12). CRM-Q9, the Sync health card (2026-10-12). CRM-Q8, filters and saved views (2026-10-12, migration 250). The Deals board stages fix (2026-10-12, §18.5). CRM-Q10, a reconnect never freezes the mirror (2026-10-13, §18, a production hotfix). CRM-Q15, a Zoho module that the account turned off no longer stops the sync (2026-10-15, §18, a production hotfix). CRM-Q16, hold a module and sync one module on its own (2026-10-15, §18.8, migration 269). CRM-Q17a-1, the backend of the fill rank (2026-10-16, §18.9.3, migration 274). It is dark behind `CRM_FILL_RANK_ORGS`. CRM-Q23b, a dropped activity comes back once its module record is in (2026-10-16, §18.10, no migration).
 >
-> **Specified, not built:** CRM-Q17a to CRM-Q22, a custom CRM that reads well, and a mapping that the admin only approves (2026-10-16, §18.9).
+> **Specified, not built:** CRM-Q17b, CRM-Q20-3, CRM-Q21 and CRM-Q22, of a custom CRM that reads well, and a mapping that the admin only approves (2026-10-16, §18.9). Batch M builds the rest of CRM-Q17a to CRM-Q20 on the branch `crm-batch-m`, not merged (§18.12.1).
+>
+> **Built later, not merged (Batch M, `crm-batch-m`):** CRM-Q17a-1b, a "still empty" check of a stale entity (2026-10-16, §18.9.6, no migration). CRM-Q17a-2, the screens of the fill rank (2026-10-16, no migration). CRM-Q18-1b, two deadlocks of the plan lock (2026-10-16, no migration). CRM-Q19, the executor and the 200-record preview (2026-10-16, no migration).
+>
+> **Built later:** CRM-Q18-1, the backend of one plan (2026-10-16, §18.9.6, migration 277). The versions of the Field map live in `crm_mapping_plans`, and `crm_field_rules` stays the live set.
+>
+> **Built later:** CRM-Q18-2, the Field map screen of the plan (2026-10-16, §18.9.6, no migration, not merged). A pick by hand goes into a draft, and one press approves it.
+>
+> **Built later:** CRM-Q18-3, a column that is empty opens (2026-10-16, §18.9.6, migration 280, not merged). A fixed column with a fill of 0 takes a field rule, and the rule keeps the mark `opened_empty`. It is dark behind `CRM_FILL_RANK_ORGS`.
+>
+> **Built later:** CRM-Q20-1, the mapping pipeline on the decide tier (2026-10-16, §18.9.6, no migration, not merged). It writes a draft with the kinds `role`, `target` and `stage`, and never a live rule. It is dark: `CRM_DECIDE_ORGS` is empty and the three `crm.map_*` modes are `off`.
+>
+> **Built later:** CRM-Q20-2, the suggestion, the panel, the overlay and Undo (2026-10-17, §18.9.6, no migration, not merged). An approved `role` makes the rail row of its list open the module's own list. No record moves. The CRM-Q7b proposer is removed.
 >
 > **Built later:** CRM-Q5, the data the mirror loses (2026-10-12). Migration 249 adds `crm_deal_contacts.ext_source`.
 >
@@ -38,6 +50,18 @@
 > **Built later:** CRM-Q7a, the rule table and the Field map (2026-10-12, migration 253). See §18.7.
 >
 > **Built later:** CRM-Q7b, the proposer of field rules (2026-10-14). It adds no migration. See §18.7.
+>
+> **Built later:** CRM-Q25, the typed aggregate over every module and field, and its AI tool (2026-10-16). It adds no migration. See §18.11.
+>
+> **Built later:** CRM-Q26, labels on CRM notes on the decide tier, dark
+> (2026-10-16, migration 278). See §18.11.
+>
+> **Built later, merged (#1111, `d72f92184`):** Batch I, from the branch
+> `crm-batch-i` (2026-10-16, a fix round on 2026-10-17). CRM-Q24, a short read and the
+> lost activities on Sync health (§18.10, no migration). CRM-Q25b, one
+> time zone for each month and each date range (§18.11, no migration).
+> CRM-Q25c, a NUL byte answers 422 (§18.11, no migration). CRM-Q27, the
+> search of note text by meaning, dark (§18.11, migration 279).
 >
 > **Built from §19:** CRM-X4, the record page v2 (2026-10-12, §19.8).
 >
@@ -306,7 +330,7 @@ it blocks the tenant column (CR-2).
 |---|---|
 | table `crm_organizations` | `crm_companies` |
 | column `organization_id` on `crm_contacts`, `crm_deals`, `crm_activities` | `company_id` |
-| UI label "Organizations" | "Companies" |
+| UI label "Organizations" | "Companies". *In Mirror mode, the source's own label (amended 2026-10-15, §18.9.1)* |
 | tenant column | `organization_id` on every `crm_*` table, `REFERENCES organization(id)` |
 
 "Company" is the word HubSpot uses. Zoho and Salesforce say "Account", but
@@ -448,7 +472,7 @@ names the slice that measures it.
 | 3 | `If-Modified-Since` and `sort_by` | The header returns "recently modified records", so it filters on the modified time. The docs show ISO 8601 with seconds and an offset, `2019-07-25T15:26:49+05:30`, on v2 and v8. So the step is one second. The adapter sends RFC 1123, and a live v2 call honoured it on 2026-08-06 with a 304 (`crm_app.md` §7.1). A 304 means "not modified since the time in the header". **`sort_by`:** v2 takes any field API name. v3 and v8 take only `id`, `Created_Time` and `Modified_Time`, and the default is `id`. **v3 and v8 make `fields` mandatory** for a list read, with 50 field API names at most | [v2 records](https://www.zoho.com/crm/developer/docs/api/v2/get-records.html) · [v8 records](https://www.zoho.com/crm/developer/docs/api/v8/get-records.html) · [status codes](https://www.zoho.com/crm/developer/docs/api/v8/status-codes.html) |
 | 4 | The deleted list | `GET /crm/{version}/{module}/deleted`, the same path on v2 and v8. `type` is `all` (default), `recycle` or `permanent`. It pages by `page` and `per_page` (200 at most). The docs name no `page_token` and no sort. **Not confirmed:** the order of the rows. A row holds `id`, `display_name`, `type`, `deleted_by`, `created_by` and `deleted_time`. **Zoho keeps a recycle-bin row for 60 days and a permanent delete for 120 days.** One call costs 2 credits | [v8 deleted](https://www.zoho.com/crm/developer/docs/api/v8/get-deleted-records.html) · [v2 deleted](https://www.zoho.com/crm/developer/docs/api/v2/get-deleted-records.html) · [limits](https://www.zoho.com/crm/developer/docs/api/v8/api-limits.html) |
 | 5 | Bulk Read | `POST /crm/bulk/{version}/read`. Scopes `ZohoCRM.bulk.READ` and the READ scope of the module. One job exports 200,000 rows at most. The next batch comes through `page`, or `page_token` from `next_page_token`. A page token lives 24 hours at most. The file stays for one day. It reads every module except Notes, Attachments and Emails. A query takes 25 criteria at most. The answer is not immediate: a callback or a poll says when the file is ready. To start a job costs 50 credits. **Not confirmed:** a limit on jobs at one time, and the cost of the status and download calls | [bulk limits](https://www.zoho.com/crm/developer/docs/api/v8/bulk-read/limitations.html) · [create job](https://www.zoho.com/crm/developer/docs/api/v8/bulk-read/create-job.html) · [limits](https://www.zoho.com/crm/developer/docs/api/v8/api-limits.html) |
-| 6 | Credits and concurrency | **Credits per edition, rolling 24 hours:** Free 5,000. Standard 50,000 + 250 per licence, up to 100,000. Professional 50,000 + 500 per licence, up to 3,000,000. Enterprise 50,000 + 1,000 per licence, up to 5,000,000. Ultimate 50,000 + 2,000 per licence, with no cap. **Cost:** a page of records 1, or 3 with `cvid`. The deleted list 2. Users, field and module metadata 1. A COQL query 1 to 3. A Bulk Read job 50. **Not confirmed:** whether a refused call (429) costs a credit. **Concurrency for one org and app:** Free 5, Standard 10, Professional 15, Enterprise 20, Ultimate 25. **A sub-limit of 10** covers a record read with `cvid` or `sort_by`, COQL and some writes. Past it Zoho answers `TOO_MANY_REQUESTS`. HTTP 429 means that the org spent its daily credits, or that a call passed the concurrency limit. **`X-API-CREDITS-REMAINING`** comes in the response only when half or more of the daily credits are spent | [v8 limits](https://www.zoho.com/crm/developer/docs/api/v8/api-limits.html) · [v2 limits](https://www.zoho.com/crm/developer/docs/api/v2/api-limits.html) · [status codes](https://www.zoho.com/crm/developer/docs/api/v8/status-codes.html) |
+| 6 | Credits and concurrency | **Credits per edition, rolling 24 hours:** Free 5,000. Standard 50,000 + 250 per licence, up to 100,000. Professional 50,000 + 500 per licence, up to 3,000,000. Enterprise 50,000 + 1,000 per licence, up to 5,000,000. Ultimate 50,000 + 2,000 per licence, with no cap. **A suite plan** counts as the CRM edition it holds. Zoho One Enterprise (`paid_type` `zohooneenterprise`) counts as Enterprise, through `BUNDLE_EDITIONS` in the Zoho mapping (2026-10-16, found on DEWiN). Any other suite plan keeps the 500-credit floor. **Cost:** a page of records 1, or 3 with `cvid`. The deleted list 2. Users, field and module metadata 1. A COQL query 1 to 3. A Bulk Read job 50. **Not confirmed:** whether a refused call (429) costs a credit. **Concurrency for one org and app:** Free 5, Standard 10, Professional 15, Enterprise 20, Ultimate 25. **A sub-limit of 10** covers a record read with `cvid` or `sort_by`, COQL and some writes. Past it Zoho answers `TOO_MANY_REQUESTS`. HTTP 429 means that the org spent its daily credits, or that a call passed the concurrency limit. **`X-API-CREDITS-REMAINING`** comes in the response only when half or more of the daily credits are spent | [v8 limits](https://www.zoho.com/crm/developer/docs/api/v8/api-limits.html) · [v2 limits](https://www.zoho.com/crm/developer/docs/api/v2/api-limits.html) · [status codes](https://www.zoho.com/crm/developer/docs/api/v8/status-codes.html) |
 | 7 | The token endpoint | `POST {accounts-server}/oauth/v2/token`. An error comes as `{"error":"<code>"}`. **Measured:** a client id that does not exist gets HTTP 200 with `{"error":"invalid_client"}`, for the code grant and for the refresh grant. The codes are `invalid_client` (also a wrong secret for that data centre), `invalid_client_secret`, `invalid_redirect_uri` and `invalid_code`. `invalid_code` covers a code that expired or was used, and a revoked refresh token. Zoho does not document `invalid_grant`. **The throttle:** `{"error_description":"You have made too many requests continuously. Please try again after some time.","error":"Access Denied"}`, and Kaizen #43 says the status stays 200. **Limits:** 10 token requests in 10 minutes. 10 live access tokens for each refresh token, and the 11th removes the oldest. 20 live refresh tokens for each user and client, and the 21st removes the oldest. An access token lives 3600 seconds. A refresh token lives until someone revokes it. A code lives 2 minutes and works once | [token](https://www.zoho.com/accounts/protocol/oauth/web-apps/access-token.html) · [CRM tokens](https://www.zoho.com/crm/developer/docs/api/v8/access-refresh.html) · [refresh](https://www.zoho.com/crm/developer/docs/api/v8/refresh.html) · [token limits](https://www.zoho.com/accounts/protocol/oauth/token-limits.html) · [Kaizen #43](https://help.zoho.com/portal/en/community/topic/kaizen-43-tokens-and-limitations) |
 | 8 | The deep link to a record | **Not confirmed by a Zoho page.** A community post gives `https://crm.zoho.<tld>/crm/<org>/tab/<Tab>/<record id>`, with `Potentials` as the tab of Deals. `<org>` is most likely `domain_name` from `GET /crm/{version}/org`, which looks like `org808232144` and needs `ZohoCRM.org.READ`. **Measured:** the web host answers at `crm.zoho.com`, `.eu`, `.in`, `.com.au`, `.jp`, `.sa`, `.uk` and at `crm.zohocloud.ca`. `crm.zoho.ca` does not resolve. So the web host is the accounts host with `accounts.` changed to `crm.`. CRM-Z6 measures the full link on Fracktal's tenant | [record link post](https://help.zoho.com/portal/en/community/topic/sending-a-link-to-a-record-in-an-email-template) · [org](https://www.zoho.com/crm/developer/docs/api/v8/get-org-data.html) |
 | 9 | The data centres | `location` → accounts server → API host: `us` `accounts.zoho.com` `www.zohoapis.com`. `eu` `accounts.zoho.eu` `www.zohoapis.eu`. `in` `accounts.zoho.in` `www.zohoapis.in`. `au` `accounts.zoho.com.au` `www.zohoapis.com.au`. `jp` `accounts.zoho.jp` `www.zohoapis.jp`. `ca` `accounts.zohocloud.ca` `www.zohoapis.ca`. `sa` `accounts.zoho.sa` `www.zohoapis.sa`. `uk` `accounts.zoho.uk` `www.zohoapis.uk`. The token response gives the API host. **Measured:** `www.zohoapis.ca`, `.sa` and `.uk` answer. **CN is not on the multi-DC list.** The CRM page says a CN consent starts at `accounts.zoho.com.cn`, so one client on `accounts.zoho.com` cannot reach it. **Measured:** the live `oauth/serverinfo` also names `ae`, `sg` and `inec`, which no doc names. **By default each data centre gets its own client secret.** An option in the console gives one secret to all | [multi-DC](https://www.zoho.com/accounts/protocol/oauth/multi-dc.html) · [multi-DC (developer)](https://www.zoho.com/developer/oauth/multi-dc-support.html) · [CRM multi-DC](https://www.zoho.com/crm/developer/docs/api/v8/multi-dc.html) · [serverinfo](https://accounts.zoho.com/oauth/serverinfo) |
@@ -1132,7 +1156,7 @@ working note.
 | Fracktal's Zoho edition | Professional | Products and Quotes exist to mirror. Pipelines stay P0, because the mirror must not assume one edition |
 | Does Fracktal rely on Zoho sharing rules? | No. Everyone sees all | Per-owner visibility in the mirror stays P1 |
 | Deal currencies | INR only | Currency conversion in totals moves to P1 |
-| "Accounts" or "Companies" in Mirror mode | "Companies" everywhere | No label alias. D95.2 holds |
+| "Accounts" or "Companies" in Mirror mode | "Companies" everywhere | No label alias. D95.2 holds. *Amended 2026-10-15: Mirror mode shows the source's own labels (§18.9.1). Native keeps "Companies"* |
 
 ### 18.3 The adaptive mirror
 
@@ -1234,13 +1258,17 @@ has the tenant column and FORCE RLS (R5), and an R8 test on a real database.
 | **CRM-Q16** | ✅ built 2026-10-15. Hold a module, and sync one module on its own. The first import holds a module above 5,000 records and suggests a sync of it on its own. §18.8 | P0 |
 | **CRM-Q17a** | Lists and records by fill rank: default columns, empty columns hidden, owner names, Overview and Fields, Zoho labels in Mirror mode. No AI. §18.9 | P0 |
 | **CRM-Q17b** | Getting around: the rail group, the first screen, filters, the Columns picker, phone cards, and "Needs you" in Sync health. No AI. §18.9 | P0 |
-| **CRM-Q18** | One plan: a kind, a version and an approval state on the field rules. §18.9 | P1 |
+| **CRM-Q18** | One plan: the versions of the Field map in `crm_mapping_plans`, and `crm_field_rules` stays the live set. CRM-Q18-1 and CRM-Q18-2 are built. §18.9 | P1 |
 | **CRM-Q19** | The executor and the 200-record preview. §18.9 | P1 |
 | **CRM-Q20** | The mapping pipeline on the decide tier, the suggestion in an empty slot, the panel and Undo. Replaces the CRM-Q7b proposer. §18.9 | P1 |
 | **CRM-Q21** | Promote a module into a core entity. §18.9 | P1 |
 | **CRM-Q22** | Source changes as suggestions, then a CSV source, then HubSpot. §18.9 | P2 |
 | **CRM-Q23** | Link a Zoho activity to a custom-module record, and show it there, in three slices (Q23a, Q23b, Q23c). §18.10 | P0 |
-| **CRM-Q24** | A short read shows on the Sync health card. §18.10 | P1 |
+| **CRM-Q24** | 🔨 built 2026-10-16 on `crm-batch-i`, merged (#1111). A short read shows on the Sync health card. §18.10 | P1 |
+| **CRM-Q25** | The typed aggregate over every module and field, and its AI tool. §18.11 | P0 |
+| **CRM-Q26** | Labels on notes, on the decide tier, in shadow. §18.11 | P1 |
+| **CRM-Q27** | 🔨 built 2026-10-16 on `crm-batch-i`, merged (#1111), dark. Search of note text by meaning. §18.11 | P2 |
+| **CRM-Q28** | A weekly digest on the powerful tier. §18.11 | P2 |
 
 **Deals board stages built as (2026-10-12).** The owner reported the bug with a screenshot of the Fracktal mirror.
 
@@ -2047,8 +2075,34 @@ checkbox. H-321 is a generic module held past the 60 days of the deleted list.
 
 ### 18.9 A custom CRM that reads well, and a mapping that the admin only approves (CRM-Q17 to CRM-Q22, 2026-10-16)
 
-**Status (2026-10-16).** Specified, not built. Verified against code at
-`origin/main` `00fd30230`, after CRM-Q16 merged (#1053).
+**Status (2026-10-16).** CRM-Q17a-1 (#1093, migration 274) and CRM-Q18-1
+(#1094, migration 277) are merged, and both are dark. CRM-Q17a-1b,
+CRM-Q17a-2, CRM-Q18-1b and CRM-Q18-2 are built in the batch branch
+`crm-batch-m`, with no migration, and they are not merged. CRM-Q17a-2 and
+CRM-Q18-2 are dark behind the same flags as their backends. CRM-Q18-3,
+CRM-Q19, CRM-Q20-1 and CRM-Q20-2 have their own status lines below, and
+none of them is merged. CRM-Q17b, CRM-Q20-3, CRM-Q21 and CRM-Q22 are
+specified, not built. The batch branch `crm-batch-m` holds `origin/main`
+with Batch I (#1111) under it.
+
+**Status (2026-10-16, CRM-Q18-3).** The branch `crm-q18-3-fill` builds
+CRM-Q18-3, with migration 280. A fixed column opens only for an org on
+`CRM_FILL_RANK_ORGS`, so it is dark until that flip.
+
+**Status (2026-10-16, CRM-Q19).** The branch `crm-q19-executor` builds
+CRM-Q19 on `crm-batch-m`, with no migration and no flag. It is not merged.
+`CRM_MIRROR` keeps the route of the preview dark, as it keeps the plan
+routes dark.
+
+**Status (2026-10-16, CRM-Q20-1).** The branch `crm-q20-1-ai-mapping` builds
+CRM-Q20-1 on the Batch M branch, with no migration. It is not merged. It is
+dark: no org is in `CRM_DECIDE_ORGS`, and each `crm.map_*` mode is `off`.
+Both are owner flips. CRM-Q20-3 is not built.
+
+**Status (2026-10-17, CRM-Q20-2).** The branch `crm-q20-2-suggestions`
+builds CRM-Q20-2 on the Batch M branch, with no migration and no flag of its
+own. It is not merged. A suggestion shows only after the pipeline of
+CRM-Q20-1 writes one, so the owner flips of CRM-Q20-1 keep it dark.
 
 **Design record.** The owner's design page is "Source Mapping Studio" v4.
 Its link is https://claude.ai/artifact/QcBY3s2ATxo3Kb9QCpR3Zr. This section
@@ -2138,17 +2192,29 @@ screen ("value_map", "plan v1", "0.68").
 
 The fill rank is the one input of CRM-Q17. It needs no AI.
 
-1. After a run changes an entity or a module, the sync computes two numbers
-   for each field. They are the share of records with a value, and the
-   distinct count.
-   One SQL statement per entity does it. A field that the run did not touch
-   keeps its last numbers.
-2. The standard columns of the four core entities get the same numbers.
-3. Only the sync writes them, in the tenant session of the run (R5).
-4. `GET /crm/fields/{entity}` and `GET /crm/modules` serve them. No request
-   computes them.
-5. A Native CRM gets them too, so a Native list with empty columns gets the
-   same help.
+1. After a run changes an entity or a module, the sync computes `filled`,
+   `total` and `distinct_count` for each key. One SQL
+   statement per entity does it. A key of an entity that did not change keeps
+   its last numbers.
+2. The keys are the real columns behind the list columns. They also include
+   each standard field of the four core entities, each `custom` key, and each
+   key of a module's `fields`.
+3. Only the sync writes them, in its own tenant session after the module step
+   (R5). They live in one new tenant table with FORCE RLS. Not on
+   `crm_field_defs`, because a standard column has no row there. Not on the
+   source profile, because the profile is versioned and hashed.
+4. **Cost bound.** The sync computes an entity again at most once in 24
+   hours. An entity whose first import finished in the same run is the
+   exception. An R8 test measures the
+   statement on 30,000 module rows.
+5. `GET /crm/fields/{entity}` and the module list and record routes serve
+   them, on each field definition. No request computes them.
+6. **Ship dark.** The list `CRM_FILL_RANK_ORGS` names the orgs that get the
+   fill rank and the source labels. It ships empty, and `*` means every org.
+   An org outside the list gets no fill work and sees the CRM as before. A
+   flip is gate `enforcement-flip`.
+7. A Native CRM is not in this slice. It never runs a sync, so it needs its
+   own writer. A later ticket adds one.
 
 #### 18.9.4 The engine of the mapping: a fixed pipeline
 
@@ -2221,39 +2287,248 @@ with 16 questions, to learn whether the vendor bills the state once.
 
 | Ticket | Slice | Gate | Size | Waits for |
 |---|---|---|---|---|
-| CRM-Q17a | Lists and records by fill rank. No AI | AGENT-SAFE | M | — |
+| CRM-Q17a (Q17a-1 merged, #1093. Q17a-2 🔨 built 2026-10-16, not merged) | Lists and records by fill rank, in two slices (Q17a-1, Q17a-2). No AI | AGENT-SAFE | M | — |
+| CRM-Q17a-1b 🔨 built 2026-10-16, not merged | A "still empty" check of a stale entity, in each run. No AI | AGENT-SAFE | S | CRM-Q17a-1 |
 | CRM-Q17b | Getting around: rail, first screen, filters, Columns, phone, Sync health. No AI | AGENT-SAFE | M | CRM-Q17a |
-| CRM-Q18 | One plan: a kind, a version and an approval state | AGENT-SAFE | M | — |
-| CRM-Q19 | The executor and the 200-record preview | AGENT-SAFE | M | CRM-Q18 |
-| CRM-Q20 | The pipeline, the suggestion, the panel, Undo, and Settings → Suggestions | AGENT-SAFE | M + M | CRM-Q19 |
+| CRM-Q18 (Q18-1 merged, #1094. Q18-2 and Q18-3 🔨 built 2026-10-16, not merged) | One plan: a table of versions, and the live rule set | AGENT-SAFE | M | — |
+| CRM-Q18-1b 🔨 built 2026-10-16, not merged | Two deadlocks of the plan lock, found on a real database | AGENT-SAFE | S | CRM-Q18-1 |
+| CRM-Q19 🔨 built 2026-10-16, not merged | The executor and the 200-record preview | AGENT-SAFE | M | CRM-Q18 |
+| CRM-Q20 (CRM-Q20-1 🔨 built 2026-10-16, CRM-Q20-2 🔨 built 2026-10-17, neither merged) | The pipeline, the suggestion, the panel, Undo, and Settings → Suggestions | AGENT-SAFE | M + M | CRM-Q19 |
 | CRM-Q21 | Promote a module into a core entity | AGENT-SAFE | L | CRM-Q20 |
 | CRM-Q22 | Zoho changes as suggestions, then a CSV source, then HubSpot | AGENT-SAFE. The HubSpot app is OWNER-GATE | M + M | CRM-Q20 |
 
 A flag flip to `shadow` or `on` for an org is gate `enforcement-flip`.
 
-**CRM-Q17a · Lists and records by fill rank.** Done when:
+**CRM-Q17a · Lists and records by fill rank.** It ships in two slices. The
+spec audit of 2026-10-16 narrowed it.
 
-1. The sync writes the fill rank of §18.9.3, and the two routes serve it.
-2. The list hides a standard column with no value on any record of the
-   org. The CSV export of that list hides it too.
-3. With no saved choice, the list shows the custom fields with the highest
-   fill, up to the column limit. A saved view or a member's choice wins.
-4. A list cell does not wrap. Long text ends in an ellipsis, and the full
+**CRM-Q17a-1 · The backend.** Done when:
+
+1. A migration (next free number at build time) adds the tenant table of the
+   fill numbers, with FORCE RLS. It is expand-only and passes
+   `test_tenant_coverage.py`.
+2. The sync writes the numbers of §18.9.3 for each org in
+   `CRM_FILL_RANK_ORGS`, under its cost bound. An R8 test proves each case.
+3. `GET /crm/fields/{entity}` (also with `?layout=1`) and the module list and
+   record routes serve `fill` and `distinct` on each definition.
+4. `GET /crm/fields/{entity}` serves `empty_columns`: the standard keys of
+   the entity with `total > 0` and `filled = 0`. The name column and
+   `last_activity_at` never show in it. One gateway function gives the set.
+5. The CSV export leaves out each key of `empty_columns`, through the same
+   function. `test_crm_export.py` stays green, and its static parity test
+   does not change.
+6. In Mirror mode, one route serves the source's plural and singular labels
+   of the four core entities. In Native mode it serves none.
+7. An org outside `CRM_FILL_RANK_ORGS` gets none of items 2 to 6.
+
+**Built as** (2026-10-16, migration 274):
+
+- `crm_field_fill` holds one row for each `(organization_id, entity, key)`.
+  A custom field of a core entity has the key `custom.<key>`.
+- `crm_sync/fill.py` writes the numbers after the module step. The cursor
+  row `zoho:fill_rank` keeps the time of each entity, and the changes that
+  wait for the 24-hour bound. A field rule that a run applies or undoes also
+  changes its entity.
+- A value counts as filled unless it is NULL, empty, blank, `[]`, `{}` or
+  `false`. A Zoho checkbox sends `false` when nobody ticks it. The number 0
+  counts as filled.
+- `fill` is the share `filled / total`, from 0 to 1. Both numbers are `null`
+  outside the list.
+- `distinct` counts the different filled values in a sample of 2,000
+  records, the ones with the lowest ids. It is exact up to 2,000 records.
+  Above that it is a lower bound, and it never passes 2,000.
+- The layout carries `empty_columns`. The plain read is a bare list, so it
+  carries `fill` and `distinct` on each row, and no `empty_columns`. A joined
+  list column shows in both words, for example `company_id` and
+  `organization_name`.
+- Stale numbers give `empty_columns: []`. The numbers of an entity are stale
+  in four cases. It has no stamp. It is pending. One of its field rules
+  changed. A run that started after its stamp changed or re-linked one of
+  its rows. The run counts show that last case. They also show a run that
+  failed, and a run while the flag was off.
+- A run that finds no change moves the `checked` mark of the entity to its
+  own start, and the next scan starts there. So an entity that changes in
+  most runs often serves `[]`.
+- The CSV export drops a key of `empty_columns` only when each row of the
+  file has an empty cell for it.
+- `GET /crm/mode` carries `labels`, by API slug, in Mirror mode for a listed
+  org. In every other case the body has no `labels` key. The route reads only
+  `profile -> 'modules'`.
+- Cost: `filled` groups by key only. On 30,000 module rows with 236 fields of
+  unique values, the statement took 5.4 s in the R8 suite (35.5 s in the
+  first build). Each statement runs under a 30 s `statement_timeout`.
+- A run computes at most one entity above 5,000 records, and the others wait.
+  It commits the stamp first, then reads with no lock on `crm_settings`,
+  then writes the numbers in a short page. An entity that fails waits 24
+  hours, and the run goes on.
+
+**CRM-Q17a-1b · A "still empty" check of a stale entity (2026-10-16).** The
+diff review of CRM-Q17a-1 found the gap.
+
+**The gap.** `fill_rank.empty_columns` serves `[]` while the numbers of an
+entity are stale. An entity that changes in most runs waits in `pending` for
+the 24-hour bound, and `pending` is stale. So such an entity serves `[]` for
+most of the day, and CRM-Q17a-2 item 1 hides almost nothing.
+
+**The choice: in each run, not at read time.** §18.9.3 item 5 says that no
+request computes the numbers. A check at read time breaks that rule, and it
+scans a core table on each open of a list. So the sync makes the check, as
+the last part of `fill.refresh`.
+
+Done when:
+
+1. At the end of `fill.refresh`, the sync checks each core entity that is
+   still stale. It checks an entity only when its stored numbers give at
+   least one key of `fill_rank.empty_set`, and its first import is done.
+2. One statement for each such entity reads only those keys, in one scan of
+   the core table. It takes `(key, value)` pairs from
+   `jsonb_each(to_jsonb(t))` with a filter on the keys, as `fill._core_pairs`
+   does. So a NULL column gives the JSON `null`, which `fill.FILLED_SQL`
+   counts as empty. It then computes `bool_or` of `FILLED_SQL` by key. The
+   keys come from `fill_rank.standard_keys`, never from a request.
+   ⚠️ Do not use `to_jsonb(column)` alone. For a NULL it gives SQL NULL,
+   `FILLED_SQL` then falls to `ELSE true`, and no column is ever empty.
+3. The fill row (`zoho:fill_rank`) keeps the result under a new key
+   `still_empty`. For each entity, it holds the keys that stayed empty and
+   the database time of the statement. No migration: the cursor state is
+   `jsonb`.
+4. `fill_rank.empty_columns` serves the `still_empty` keys of a stale entity
+   when four conditions are true. Else it serves `[]`, as today.
+   - The entity has a stamp, and none of its field rules changed. That is
+     the rule test of `stale_entities`.
+   - The check has a time.
+   - No sync run that started after that time counted an `upserted`, a
+     `deleted` or a `relinked` row of the entity (`_CHANGED_SQL`).
+   - No rule of the entity has `backfilling` true in the cursor row
+     `zoho:field_rules` (`crm_sync/field_rules.applied_of`). A backfill can
+     take more than one run, and no run count records the rows it writes.
+5. The check never hides a filled column. A key that the stored numbers show
+   as filled is never checked, and never served as empty. A key that the
+   check finds filled leaves `still_empty`. A failed statement writes no
+   entry for its entity, so that entity serves `[]`.
+6. **Cost bound.** At most one statement for each core entity in a run, so 4
+   at most. The sync skips the statement when no run changed the entity
+   since its last check. The statement runs under a LOCAL
+   `statement_timeout` of 5 s.
+7. An R8 test measures the statement on 30,000 rows of `crm_contacts` with 10
+   empty keys. It asserts a bound that the build measures. If the time is
+   above 1 s, the builder limits the check to an entity of at most
+   `fill.LARGE_ROWS` records, and records the time here.
+8. A generic module gets no check. `empty_columns` serves the standard keys
+   of a core entity only.
+9. R8 tests in `test_crm_fill_rank_r8.py` prove six cases.
+   - A stale entity whose empty key stays empty serves that key.
+   - A key that a run filled before the check is not served.
+   - A rule with `backfilling` true makes the entity serve `[]`.
+   - A run that starts after the check and changes a row gives `[]` again.
+   - A failed statement gives `[]`.
+   - An org outside `CRM_FILL_RANK_ORGS` gets no check.
+
+Files: `crm_sync/fill.py`, `routes/crm/fill_rank.py`,
+`tests/unit/test_crm_fill_rank.py` and `tests/unit/test_crm_fill_rank_r8.py`.
+Gate: AGENT-SAFE. Size: S. Waits for: CRM-Q17a-1 (merged, #1093). Build it
+before CRM-Q17a-2, or with it. Verify with the backend command of §18.9.7.
+
+**Built as (2026-10-16).** No migration and no flag of its own.
+
+- `fill.check_statement` holds the one statement, and `fill.check` runs it.
+  A key stays empty only when the statement gives it `filled` false. A key
+  with no row is not served, because the entity then holds no record.
+- The fill row holds `still_empty`, as `{entity: {"keys": [...], "at":
+  ...}}`. The time `at` is `now()` of the transaction of the check.
+- `fill_rank.empty_columns` reads the two cursor rows once. For a stale
+  entity it asks `checked_keys`, which holds the stamp, the rule test and
+  the backfill test. Then it asks `changed_since`, which runs `_CHANGED_SQL`
+  from the time of the check.
+- `still_empty_set` serves a key only when `empty_set` also gives it from
+  the stored numbers. So the check can take a key away, and it can never
+  add one.
+- The sync keeps an entry only for a stale core entity whose first import
+  is done and whose stored numbers give an empty key. It also drops the
+  entry after a failed read or statement, a changed field rule, or new
+  numbers. `_due` drops the entry of a changed rule before the new rule
+  marks reach any write.
+- The sync skips the statement when the entity has an entry and no run
+  changed the entity after its time.
+- Cost. On 30,000 contacts with 236 custom fields of unique values and 10
+  empty keys, the statement took 0.53 s to 0.91 s in five runs on a
+  developer machine. That is below 1 s, so the check has no limit on the
+  size of the entity. The R8 test asserts 4 s, below the 5 s timeout.
+- A contact has 9 standard keys that can be empty. The cost test also reads
+  `last_activity_at`, so it reads 10 keys.
+- The check cannot see a write that no run count records, for example a
+  direct SQL update. CRM-Q17a-1 has the same limit, and the CSV export
+  still keeps a column that a row fills.
+- Fences: 6 unit tests in `test_crm_fill_rank.py` and 11 R8 tests in
+  `test_crm_fill_rank_r8.py`. Eleven mutations, one for each key rule, each
+  made a fence fail.
+
+**CRM-Q17a-2 · The screens.** It waits for CRM-Q17a-1. Done when:
+
+1. The list hides each key of `empty_columns`.
+2. With no saved choice, the list shows the custom fields with the highest
+   fill, up to the column limit. A saved view or a member's choice wins. The
+   code tells "nothing saved" from "saved empty".
+3. A list cell does not wrap. Long text ends in an ellipsis, and the full
    text is in its title.
-5. A record whose owner is not a member shows `custom._owner_name`, with
+4. A record whose owner is not a member shows `custom._owner_name`, with
    "Zoho only". The key `_owner_name` leaves the Fields tab.
-6. Overview shows the filled fields first, by fill rank. The Fields tab keeps
-   the Zoho sections and has a filter box. It folds the empty fields behind
-   "Show n empty fields".
-7. Zoho system keys (such as `Layout`, `Record_Image`, `Tag`) leave the
-   record page.
-8. In Mirror mode a core entity shows the source's plural label, for
-   example Contacts as "Existing Sites". The rail, the list and the record
-   show it. A Native CRM shows "Companies" as before.
+5. Overview shows the filled fields first, by fill rank. The Fields tab keeps
+   the sections it draws today and has a filter box. It folds the empty
+   fields behind "Show n empty fields".
+6. The record page leaves out the Zoho system keys `Layout`, `Record_Image`
+   and `Tag`. One named constant holds the list.
+7. In Mirror mode a core entity shows the source's plural label. For
+   example, Contacts shows as "Existing Sites". The rail, the list heading
+   and the record show it. A Native CRM shows "Companies" as before.
 
-Files: `crm_sync/engine.py` (or a module beside it), `routes/crm/fields.py`,
-`routes/crm/modules.py`, `src/app/crm/lib/columns.ts`, `lib/fields.ts`,
-`RecordList.tsx`, `FieldsPanel.tsx` and `ModuleRecordSheet.tsx`.
+Backend files: `crm_sync/engine.py` (or a module beside it),
+`routes/crm/fields.py`, `routes/crm/modules.py`, `routes/crm/export.py`,
+`routes/crm/core.py` and `tests/unit/test_crm_export.py`.
+
+Frontend files, under `src/app/crm/`: `lib/columns.ts`, `lib/fields.ts`,
+`lib/views.ts`, `RecordList.tsx`, `FieldsPanel.tsx`, `RecordSheet.tsx`,
+`ModuleRecordSheet.tsx` and `CrmRail.tsx`.
+
+**Built as** (2026-10-16, branch `crm-q17a-2-fill-ui`, no migration):
+
+- No gateway file changed. CRM-Q17a-1 already serves each number and label
+  that the screens read, so the backend files above needed no edit.
+- **The one switch.** Each surface that reads the fill rank draws as before
+  when no field definition carries a `fill` number (`fillRankOn`). The
+  gateway sends the numbers only for an org on `CRM_FILL_RANK_ORGS`, so the
+  flag stays the one switch. A Native CRM gets no numbers.
+- Item 1: `shownColumns` in `lib/columns.ts` leaves out each key of the
+  layout's `empty_columns`. The first column always shows.
+- Item 2: `defaultColumns` takes the pickable fields with the highest fill,
+  up to `MAX_COLUMNS` (5). A tie goes to more different values, then to the
+  position. A fill of 0, a hidden field and a key of `ZOHO_SYSTEM_KEYS` are
+  never a default. `readColumns` gives `null` for nothing saved and `[]` for
+  saved empty. A saved view keeps `null` and `[]` apart too. A view saved
+  with nothing chosen goes on following the fill rank.
+- Item 2 changes the meaning of an old view whose `columns` is `null`. It
+  showed no custom column, and now it shows the defaults, while the fill rank
+  is on.
+- Item 3: a list cell does not wrap. It ends in an ellipsis at `max-w-xs`,
+  and its title holds the full text. Chips in a cell stay on one line. This
+  item has no switch.
+- Item 4: `zohoOwnerName` reads `custom._owner_name` only when the record has
+  no `owner_email`. The list, the summary header, Overview and the layout's
+  Fields tab show "Name (Zoho only)". This item has no switch.
+- Item 5: Overview ranks the filled fixed fields with the custom fields that
+  the record fills, at most `OVERVIEW_FIELDS` (8) of them, by fill. The empty
+  fixed fields follow. The visual review found a Mirror contact whose
+  Overview showed one name and six dashes, so the filled custom fields joined
+  the rank. The Fields tab, the layout's Fields tab and the module record
+  page share `FoldedFields`. That part holds the filter box and "Show n empty
+  fields".
+- Item 6: `ZOHO_SYSTEM_KEYS` in `lib/fields.ts` is the one list, and
+  `hiddenOnRecordPage` reads it. The rows of each record page leave the keys
+  out. This item has no switch.
+- Item 7: `useSourceLabels` reads `GET /crm/mode` in Mirror mode only. The
+  rail, the list heading, the phone title and the record noun read it.
+- Fence: `src/app/crm/components/crmQ17a2.test.ts`, with 15 mutations, each
+  red. The golden file `c4b-flag-off/list.html` changed for item 3 only.
 
 **CRM-Q17b · Getting around.** Done when:
 
@@ -2275,16 +2550,303 @@ Files: `crm_sync/engine.py` (or a module beside it), `routes/crm/fields.py`,
 Each item is checked with the `visual-review` skill in light mode, compact
 density, a changed accent and 375 px.
 
-**CRM-Q18 · One plan.** Done when:
+**CRM-Q18 · One plan.** The spec audit of 2026-10-16 found that rows of
+versions do not fit the unique indexes of `crm_field_rules` under R6. So the
+versions live in a new table, and `crm_field_rules` stays the live set. It
+ships in three slices.
 
-1. A migration (next free number at build time) adds `kind`, `plan_version`
-   and an approval state to `crm_field_rules`. It is expand-only (R6).
-2. Each existing row reads as `kind = 'field'` in the approved version.
-3. The sync reads the approved version only. A draft changes nothing.
-4. An admin can approve a version, and go back to the one before.
-5. A fixed column also opens to a rule when its standard field is on a
-   layout and 0% filled. Today it opens only when the field is off every
-   layout (`crm_sources/zoho/mapping.py`).
+**Design (2026-10-16).**
+
+- A new tenant table `crm_mapping_plans` holds the versions of the plan of
+  each org. Each row has a version number, a state, a JSON snapshot of the
+  rules, and who made and approved it, and when.
+- The states are `draft`, `approved` and `superseded`. One version at most
+  is `approved` for each org.
+- `crm_field_rules` stays the live set, and its two indexes do not change.
+  A draft never writes a row with `status = 'approved'`.
+- An approve writes the snapshot into `crm_field_rules` in one transaction.
+  A rule that exists keeps its row and its id. A rule that leaves the plan
+  gets `status = 'rejected'`, so the sync undoes it through the path it has
+  today.
+- "Go back" rolls forward. It approves a new version N+1 with the content of
+  version N-1.
+- In this ticket each rule of a snapshot has the kind `field`. CRM-Q20 adds
+  the other kinds of §18.9.3 to the snapshot only.
+- The first read of the plan of an org builds version 1 from its approved
+  rules. The migration writes no data.
+- The rows with the status `proposed`, `rejected` or `stale` stay as they
+  are. They are not in a snapshot.
+- The approve and reject of one rule (`PATCH /crm/field-rules/{id}`) stay.
+  Each one also writes a new approved version, so the history stays whole.
+  The CRM-Q7b proposer still writes `proposed` rows.
+
+**CRM-Q18-1 · The backend.** Done when:
+
+1. A migration (276 on 2026-10-16, next free at build time) adds
+   `crm_mapping_plans`, with FORCE RLS. It is expand-only, and it passes
+   `test_tenant_coverage.py`. A partial unique index allows one `approved`
+   version for each org.
+2. `GET /crm/mapping/plans` lists the versions. The first call for an org
+   builds version 1 from its approved rules.
+3. `POST /crm/mapping/plans` makes a draft from the approved version and a
+   list of changes. A draft changes no row of `crm_field_rules`.
+4. `POST /crm/mapping/plans/{version}/approve` approves a draft, in one
+   transaction, as the design says.
+5. `POST /crm/mapping/plans/{version}/restore` approves a new version with
+   the content of an older one.
+6. A per-rule PATCH writes a new approved version.
+7. Each route is for an admin in Mirror mode. The org comes from the server.
+8. R8 tests prove each item. They prove that a draft changes nothing in the
+   sync. They prove that a restore undoes a rule through the existing path.
+   They
+   prove that the ids of kept rules do not change, and that orgs stay apart.
+
+Built as (2026-10-16): migration 277 adds `crm_mapping_plans`.
+`routes/crm/mapping_plans.py` holds the four routes, and its `commit` is the
+one approve. `POST /crm/field-rules` and the PATCH call it too. A reject of a
+rule that is not approved writes no version. A draft approves only while it
+is built on the approved version, else 409 `plan_moved`. When the sync makes a
+rule stale, the next plan read or change writes a new approved version by
+`system`. Fence: `tests/unit/test_crm_map_plan_r8.py`.
+
+Fix round (2026-10-16): `GET /crm/mapping/plans` lists the versions with
+`rule_count` and no snapshot. `GET /crm/mapping/plans/{version}` returns one
+snapshot, and CRM-Q18-2 reads it. The approve and the sync's `mark_stale` lock
+the rule rows through `core.FIELD_RULE_LOCK_SQL`, in one order. A PATCH takes
+that lock before it holds one row. `commit` locks the rows before it reads the
+profile. A deadlock is a 409 `plan_busy`, and a retry is safe.
+
+**CRM-Q18-1b · Two deadlocks of the plan lock (2026-10-16).** The
+re-verifier of CRM-Q18-1 made both happen on a real database. Each one is a
+40P01 that no route maps, so the member gets a 500.
+
+**(a) Two orders of one key.** `core.FIELD_RULE_LOCK_SQL` sorts by
+`entity, field_api_name` in the collation of the database. The proposer
+(`suggest_field_rules`, `routes/crm/field_rules.py` near line 951) writes in
+the order of Python `sorted(..., key=field_api_name)`. That is code-point
+order. The two orders differ: `Linked_Account` and `LinkedIn_URL` change
+places. So the proposer and an approve, or `mark_stale`, can wait in a cycle.
+
+**(b) The start over deletes in the reverse order.** An approve locks the
+plan rows first (`mapping_plans._LOCK_SQL`), then the rule rows.
+`core.RESET_TABLES` deletes `crm_field_rules` before `crm_mapping_plans`.
+`settings._RESET_DELETES` does the same.
+
+Done when:
+
+1. `core.FIELD_RULE_LOCK_ORDER` sorts each of its two columns with
+   `COLLATE "C"`. Python sorts a `str` by code point, and `"C"` sorts UTF-8
+   text in the same order. So the database and the code agree on each
+   collation.
+2. One helper in `routes/crm/core.py` gives the Python sort key of a rule,
+   `(entity, field_api_name)`. Each writer of more than one rule row in one
+   transaction uses it. Today that is the proposer, and the inserts of
+   `mapping_plans._write_live_set`.
+3. The proposer calls `mapping_plans.lock_rules(db)` first in its tenant
+   session, before its first write. The PATCH does the same today
+   (`field_rules.py` near line 526).
+4. The proposer maps a 40P01 or a 40001 to the 409 `plan_busy` through
+   `_db_conflict`, as the POST and the PATCH do.
+5. `core.RESET_TABLES` and `settings._RESET_DELETES` delete
+   `crm_mapping_plans` before `crm_field_rules`. A unit test asserts that
+   order in both tuples.
+6. R8 tests in `test_crm_map_plan_r8.py` show each deadlock red on the code
+   of today, and then green. The test of (a) first asserts that the database
+   sorts `Linked_Account` and `LinkedIn_URL` apart from Python, so it cannot
+   pass by luck. The test of (b) runs a start over beside an approve.
+7. No migration. The collation is in the query, not on the column.
+
+The proposer stays until CRM-Q20 item 9 removes it. Items 1 and 2 still bind
+each later writer of rule rows.
+
+Files: `routes/crm/core.py`, `routes/crm/field_rules.py`,
+`routes/crm/mapping_plans.py`, `routes/crm/settings.py`,
+`tests/unit/test_crm_map_plan_r8.py` and `tests/unit/test_crm_reset_r8.py`.
+Gate: AGENT-SAFE. Size: S. Waits for: CRM-Q18-1 (merged, #1094). Verify with
+the CRM-Q18 command below, with `tests/unit/test_crm_reset_r8.py` added to
+it.
+
+Built as (2026-10-16): `core.FIELD_RULE_LOCK_ORDER` is
+`entity COLLATE "C", field_api_name COLLATE "C"`. The helper is
+`core.field_rule_key(entity, field_api_name)`. The proposer and step 2 of
+`mapping_plans._write_live_set` sort by it. The proposer calls
+`mapping_plans.lock_rules` first in its write session, and `_db_conflict` maps
+its 40P01 or 40001. In both start-over lists, `crm_mapping_plans` now comes
+before `crm_field_rules`. The two deadlock tests of `test_crm_map_plan_r8.py`
+were red on the code before the fix. A second session takes the lock of the
+approve while the proposer or a start over is in its transaction. The order
+test of both lists is in `test_crm_reset_r8.py`. No migration.
+
+**CRM-Q18-2 · The Field map screen.** It waits for CRM-Q18-1. The Field map
+card shows the approved version and a draft. It approves a draft with one
+action, and it goes back to the version before.
+
+Done when (added 2026-10-16):
+
+1. `lib/api.ts` gets one call for each route of CRM-Q18-1: the list, one
+   version, a draft, the approve and the restore. `lib/fieldMap.ts` holds
+   their types.
+2. The card (`FieldMapCard.tsx`) names the approved version, who approved it
+   and when. It reads `GET /crm/mapping/plans`, which holds no snapshot.
+3. A change on the card makes a draft through `POST /crm/mapping/plans`. It
+   changes no live rule. The card marks the draft as not applied, and shows
+   its changes against the approved version.
+4. One button approves the draft. A 409 `plan_moved` says that the map
+   changed, reads the plan again, and drops the old draft. A 409
+   `plan_busy` tries once more, then asks the admin to try again.
+5. "Go back" approves the content of the version before, through
+   `POST /crm/mapping/plans/{version}/restore`. It asks the admin to
+   confirm, and it names the date of that version.
+6. A history lists the versions with `rule_count`, state and time. A version
+   opens its rules (`GET /crm/mapping/plans/{version}`), read only.
+7. The approve and the reject of one rule stay as today. The server writes
+   a new version for each one (CRM-Q18-1 item 6).
+8. No engine word shows: no "snapshot", no "superseded" and no version
+   number such as "v1". A member who is not an admin, and a Native CRM, see
+   no card.
+9. `vitest` tests cover items 3 to 6 and item 8, with the API faked. The
+   test of item 8 finds no engine word, and no card for a member who is not
+   an admin or for a Native CRM.
+10. The `visual-review` skill checks the card in light mode, compact density,
+    a changed accent and 375 px.
+
+Files: `components/FieldMapCard.tsx`, `lib/fieldMap.ts`, `lib/api.ts` and a
+new test file under `components/`. Gate: AGENT-SAFE. Size: S. Waits for:
+CRM-Q18-1 (merged). Build it after CRM-Q18-1b, so a 409 `plan_busy` is the
+answer that the card meets.
+
+**Built as (2026-10-16).** No migration and no flag. The card reads only the
+routes of CRM-Q18-1, and those routes stay behind `CRM_MIRROR`.
+
+- `lib/fieldMap.ts` holds the types and the rules. `openDraft` is the newest
+  draft whose base is the version in use. The card drops a draft on an older
+  base, because the gateway refuses its approve.
+- A pick by hand ("Map") calls `addToDraft`. It posts the changes of the open
+  draft and the new change, so one draft holds each pick. A pick of the column
+  in use sends no request. `POST /crm/field-rules` has no caller on the card
+  now.
+- The card finds the changes of a draft from the rules of two versions:
+  the version in use and the draft. So a reload shows the same draft.
+- `runPlanWrite` runs an approve or a restore. A 409 `plan_busy` waits 1 s and
+  runs it again one time. A second `plan_busy` and a `plan_moved` keep their
+  sentence on the card. `approveDraft` and `goBack` read the plan again after
+  each result.
+- "Go back" restores the newest version in the state `superseded`, by the time
+  of its approve. `ConfirmDialog` asks first and names that date.
+- The history lists each version. The card draws `approved` as "In use",
+  `superseded` as "Earlier", the open draft as "Draft, not applied", and an
+  older draft as "Draft, not used". "Show rules" reads one version.
+- A version that the sync approved names "the sync, after a change in Zoho".
+- The approve and the reject of one rule stay on `PATCH /crm/field-rules`.
+  Each write drops every key of the card, so the history reads again.
+- Fence: `components/fieldMapPlan.test.ts`, 41 tests. 12 mutations, one for
+  each key rule, each turned it red.
+- The `visual-review` rig captured the card with stubbed data. It covered
+  dark and light mode, compact and comfortable density, a violet accent, and
+  1920, 1440, 1280, 390 and 375 px, and also the Go back question. One defect
+  showed at 375 px: the rule count of a history row stood alone on a line. The
+  row is now one text run.
+
+Not in this slice:
+
+- The admin cannot discard a draft. No route deletes a draft. A later pick of the
+  same field replaces its change, but a new field stays in the draft until an
+  approve.
+- A per-rule approve or reject while a draft is open moves the version in
+  use. The card then drops the draft with no sentence.
+- The card still shows the confidence of a proposal ("62% sure").
+  §18.9.2 asks for no confidence number on screen. CRM-Q7a's fence holds the
+  label, so CRM-Q20 removes it with the proposer.
+
+**CRM-Q18-3 · A column that is empty opens.** It waits for migration 274
+(CRM-Q17a-1). Done when:
+
+1. At approve time, a fixed column also opens to a rule when its fill is 0.
+   The fill comes from `crm_field_fill`, with `total` above 0. No fill row keeps
+   the column closed.
+2. A rule that this opened never goes stale only because its standard field
+   is on a layout. The value of the fixed map still wins where Zoho fills
+   it.
+
+Items added after the code check of 2026-10-16. Item 2 needs a mark on the
+rule. Once the rule fills its column, the fill is no longer 0, so the code
+cannot find out later that a 0 fill opened it.
+
+3. "Fill is 0" means that the key is in `fill_rank.empty_columns` of the
+   entity, the one gateway function. Stale numbers give `[]`, so a stale
+   entity opens no fixed column. With CRM-Q17a-1b, a key that is still empty
+   counts. A fixed column with no fill row stays closed.
+4. The open rule has one home for the target list, the proposer and the
+   approve: `_targets` and `_check_legal` in `routes/crm/field_rules.py`,
+   and `mapping.rule_problem`. The empty columns go in as an argument, so
+   the functions of `mapping.py` stay pure.
+5. A migration (next free number at build time) adds
+   `crm_field_rules.opened_empty BOOLEAN NULL`. It is expand-only (R6). An
+   approve that opens a column by item 1 sets it on the row of that rule.
+6. `core.FIELD_RULE_LOCK_SQL` reads `opened_empty`. `mark_stale`
+   (`crm_sync/field_rules.py`) passes it to `mapping.rule_stale_reason`,
+   which then never gives `RULE_STANDARD_FIELD_USED` for that rule. The
+   other two reasons still apply.
+7. A restore, a draft approve or a park of an opened rule goes through
+   `mapping_plans.commit` and `_checked`. The fill of its column is no longer
+   0 then, so `_check_legal` would give a 422. So each `field` item of a
+   snapshot carries `opened_empty`, through `PlanRule.as_json` and
+   `_rule_of`. `_checked` skips the empty test for an item that carries it
+   as true. A `change_rule` put with a new `target_column` clears
+   `opened_empty`, on the item and on the row, so the empty test runs again
+   for the new column.
+8. `mapping.apply_field_rules` applies a rule only where the fixed map gives
+   NULL. A unit test proves that a value of the standard field from Zoho
+   still wins on an opened column.
+9. R8 tests in `tests/unit/test_crm_field_rules_r8.py` prove five cases. A
+   fixed column that is empty opens. A stale entity opens none. An opened
+   rule does not go stale for its layout. A restore of an opened rule gives
+   no 422. An org outside `CRM_FILL_RANK_ORGS` opens none.
+
+Files of CRM-Q18-3: a migration in `infra/postgres/`, `routes/crm/core.py`,
+`routes/crm/field_rules.py`, `routes/crm/mapping_plans.py`,
+`crm_sync/field_rules.py`, `crm_sources/zoho/mapping.py` and
+`tests/unit/test_crm_field_rules_r8.py`.
+
+Gate of CRM-Q18-3: AGENT-SAFE. Size: S. Waits for: CRM-Q17a-1 (merged) and
+CRM-Q18-1b, because both edit `core.FIELD_RULE_LOCK_SQL`. CRM-Q17a-1b makes
+it useful for an entity that is stale most of the day.
+
+Files: `infra/postgres/`, `routes/crm/field_rules.py`,
+`routes/crm/mapping_plans.py` (CRM-Q18-1 made it), `crm_sync/field_rules.py`,
+`crm_sources/zoho/mapping.py` (CRM-Q18-3 only), and
+`FieldMapCard.tsx` (CRM-Q18-2 only). CRM-Q18-3 also adds a migration and
+edits `routes/crm/core.py`.
+
+Verify CRM-Q18 with `uv run pytest tests/unit/test_crm_field_rules.py tests/unit/test_crm_field_rules_r8.py tests/unit/test_crm_field_map_ai.py tests/unit/test_crm_upsert_from_source_fence.py tests/unit/test_crm_map_plan*.py -q`
+on the R8 database, with no test skipped.
+
+**Built as (2026-10-16).** Branch `crm-q18-3-fill`, migration 280. No flag of
+its own: a fixed column opens only for an org on `CRM_FILL_RANK_ORGS`.
+
+- Migration 280 adds `crm_field_rules.opened_empty BOOLEAN NULL`, with no
+  default. NULL means false. It is expand-only and changes no row.
+- `mapping.rule_problem` and `mapping.legal_columns` take the empty keys as
+  the argument `empty`. A fixed column in `empty` opens, also when the layouts
+  are not read yet. The test of the type still applies. `mapping.opened_by_empty`
+  is true only when `empty` opens a column that the layouts keep closed.
+  `mapping.rule_stale_reason` takes `opened`.
+- `field_rules._empty` reads `fill_rank.empty_columns` in the tenant session
+  of the route. The GET, the POST, the approve of the PATCH, the proposer
+  and `mapping_plans.commit` call it. `_check_legal` returns the mark.
+- An item that carries the mark keeps it, also when the layouts open its
+  column later. The test of the type and "the field is gone" still apply.
+- `mapping_plans._put_rule` is the one rule of a put. On the same column the
+  item keeps its mark. A new column clears it, and `_checked` then runs the
+  empty test again. The draft route uses it too.
+- A reject leaves the mark on the rejected row. A later approve of that row
+  runs the empty test again, because the rule left the snapshot.
+- Fences: 9 unit tests in `test_crm_field_rules.py` and 7 R8 tests in
+  `test_crm_field_rules_r8.py`. 17 mutations, one for each key rule,
+  each made a fence fail.
+
+Not in this slice: the Field map card shows no sign that an empty fill
+opened a column. `FieldMapTarget` has no field for it.
 
 **CRM-Q19 · Executor.** Done when:
 
@@ -2296,6 +2858,104 @@ density, a changed accent and 375 px.
    in memory. It returns the records as the board would draw them, and the
    count of values that did not map. It writes nothing.
 4. A value that no rule maps is counted on the Sync health card.
+
+**CRM-Q19, the missing items (2026-10-16).** The list above is not
+dispatchable as it stands, for four reasons.
+
+- It has no Files line and no verification command.
+- Item 2 can mean that the fixed map (`mapping.map_record`) moves into the
+  executor. That is an L, and nothing asks for it.
+- A snapshot holds only the kind `field` until CRM-Q20 (CRM-Q18 design). So
+  five of the seven transforms have no rule that calls them.
+- Item 4 names no count key.
+
+The narrowed contract replaces items 1 to 4 above. Done when:
+
+1. A new module `crm_sync/executor.py` holds `copy` and `cast` as pure
+   functions, each with a unit test. They call
+   `mapping.coerce_target_value`, so no second rule of coercion exists.
+2. Item 2 means the value of a RULE. The fixed map stays in
+   `mapping.map_record`. `mapping.apply_field_rules` and
+   `field_rules.backfill_batch` call the executor for a `field` rule. A
+   source fence test proves that no other code coerces a rule value.
+3. `value_map`, `normalize`, `coalesce`, `link` and `owner` move to
+   CRM-Q20-1, which adds the kinds of rule that call them. CRM-Q19 does not
+   build them.
+4. `POST /crm/mapping/preview` takes the version of a draft. It reads up to
+   200 records of each entity of the draft, the lowest ids, in the tenant
+   session. It applies the draft in memory and returns the rows in the shape
+   of the list route of the entity.
+5. The preview writes nothing. An R8 test proves that no row of any table
+   changes.
+6. The preview counts each value that a rule could not cast, by entity and
+   target column. It names no value.
+7. Each run counts the same values under the count name `unmapped` of the
+   entity. Sync health passes it through `last_run`, so
+   `GET /crm/sync/health` keeps its shape. The card shows it on the entity
+   row.
+8. The route has the guards of `routes/crm/mapping_plans.py`: an admin, in
+   Mirror mode.
+
+Files: a new `crm_sync/executor.py`, `crm_sources/zoho/mapping.py`,
+`crm_sync/field_rules.py`, `crm_sync/engine.py`,
+`routes/crm/mapping_plans.py`, `routes/crm/sync.py`, `SyncHealthCard.tsx`,
+and the new tests `test_crm_executor.py` and `test_crm_map_preview_r8.py`.
+Gate: AGENT-SAFE. Size: M. Waits for: CRM-Q18-1b and CRM-Q18-3. CRM-Q18-3
+also edits `mapping.apply_field_rules` and `crm_sync/field_rules.py`. Verify
+with the CRM-Q18 command and the two new suites, with no test skipped.
+
+**Built as (2026-10-16).** Branch `crm-q19-executor`, on `crm-batch-m`. No
+migration and no flag.
+
+- `crm_sync/executor.py` holds `copy` and `cast`. Each one returns an
+  `Outcome`: the column value and an `unmapped` mark. Both call
+  `mapping.coerce_target_value`.
+- `copy` fills a `TEXT` column only, and it raises for any other type.
+  `cast` turns the value into the type of the column, inside its limits.
+- A `field` rule names no transform. `transform_of` gives `copy` for a
+  `TEXT` column and `cast` for each other type.
+- A value is `unmapped` when the source holds data and the transform gives
+  NULL. The test of data follows `fill.FILLED_SQL`, so a blank, `[]`, `{}`
+  and `false` are never `unmapped`.
+- `executor.apply_rules` holds the one rule "only where the fixed map gives
+  NULL". `mapping.apply_field_rules` calls it, and `map_record` keeps the
+  columns that did not map in `Mapped.unmapped`.
+- `field_rules.backfill_batch` runs `executor.run` on each value. It now
+  returns a `Batch`, which also counts the values that did not map.
+- The source fence reads each file of the gateway. Only the executor, and
+  `mapping.coerce_target_value` itself, may name the coercion.
+- Each run counts `unmapped` for each entity, from `map_record` and from
+  each backfill batch. Sync health passes the count through `last_run`, and
+  the card shows it in a "Not mapped" column.
+- `POST /crm/mapping/preview` takes `{"version": n}`. A version that is not a
+  draft is a 409 `not_draft`, and an unknown version is a 404.
+- The route reads the entities of the draft and of the live rules. For each
+  one, it reads up to `PREVIEW_ROWS` (200) mirrored rows, the lowest ids,
+  with the join of the list route.
+- `executor.preview_record` first sets each rule column back to the value of
+  the fixed map. A free column, and a fixed column that a live rule fills,
+  start at NULL. Then the draft applies through `apply_rules`.
+- The rows go through `row_to_dict` and the three attach steps of the list
+  route. Each entity carries `unmapped`: a count for each target column of
+  the draft, and no value.
+- The route runs `SET TRANSACTION READ ONLY` first, and it takes no plan
+  lock. So it builds no version and follows no live set.
+- Fences: 25 unit tests in `test_crm_executor.py`, 10 R8 tests in
+  `test_crm_map_preview_r8.py`, and 2 tests in `crmQ9.test.ts`. 20
+  mutations, one for each key rule, each made a fence fail.
+
+Not in this slice:
+
+- A live rule on a fixed column that an empty fill opened (CRM-Q18-3) can
+  share the column with a later value from Zoho. The stored row cannot tell
+  the two apart, so the preview shows the value of the draft there.
+- The preview does not compute `lead_name` again. The backfill does not
+  compute it either, so the board shows the same name after an approve.
+- No screen calls the preview yet. CRM-Q20-2 draws it on the panel.
+- `value_map`, `normalize`, `coalesce`, `link` and `owner` are CRM-Q20-1
+  (item 3). Each one joins `executor.TRANSFORMS` under its word.
+- The executor imports the Zoho mapping module. A second source (CRM-Q22)
+  moves `RuleTarget` and the coercion to a module that names no source.
 
 **CRM-Q20 · The pipeline and the suggestion.** Done when:
 
@@ -2316,6 +2976,321 @@ density, a changed accent and 375 px.
    Undo is exact, because no record moved.
 8. No confidence number and no engine word shows on a screen.
 9. The CRM-Q7b route and its proposer are removed.
+
+**CRM-Q20, the missing items (2026-10-16).** The list above is not
+dispatchable as it stands, for three reasons.
+
+- §18.9.5 says that the three `crm.map_*` features join `FEATURES`.
+  CRM-Q26 found that `FEATURES` is the email set, which two email suites pin,
+  and it made `CRM_FEATURES`. So the three features join `CRM_FEATURES`,
+  `REGISTERED` and `ON_FEATURES`, and `CRM_DECIDE_ORGS` gates them (CRM-Q26
+  items 1 and 2).
+- Its size is M + M with no split.
+- It has no Files line.
+
+**The three new kinds of rule (2026-10-16).** CRM-Q18 says that CRM-Q20 adds
+kinds to the snapshot. These are the kinds. Each one names a generic module
+(`module`, its API name) and an empty core slot (`slot`, one of `company`,
+`contact`, `lead` and `deal`). `mapping_plans.split_rules` keeps an item of
+another kind in `others` as it is. So the code of CRM-Q18-1 stores them with
+no change.
+
+| Kind | Feature | The snapshot item | Transform in `crm_sync/executor.py` |
+|---|---|---|---|
+| `role` | `crm.map_role` | `{"kind": "role", "slot": "deal", "module": "Commercials", "profile_version": 12}` | None. It names the module that plays the slot |
+| `target` | `crm.map_target` | `{"kind": "target", "slot": "deal", "module": "Commercials", "target": "amount", "fields": ["Value"], "transform": "cast"}` | One of `copy`, `cast`, `normalize` (email, phone), `coalesce` (two or more `fields`), `link` (a lookup to a parent) and `owner` (the owner email) |
+| `stage` | `crm.map_stage` | `{"kind": "stage", "slot": "deal", "module": "Commercials", "field_api_name": "Status", "values": {"Won": "won", "Lost": "lost", "Open": "open"}}` | `value_map` |
+
+Rules of the kinds:
+
+1. A `target` or a `stage` item is legal only beside an approved `role` item
+   of the same slot and module.
+2. `target` names a column of `FIELD_RULE_TARGETS` for the entity of the
+   slot, or `name`. `transform` is one word of the table.
+3. A `stage` value maps to `won`, `lost` or `open`. A value with no entry
+   gets no stage. CRM-Q20-1 item 9 counts those values, and CRM-Q20-3 shows
+   them in a lane of their own.
+
+**The read path of an approved overlay (option A of the re-audit,
+2026-10-16).** No record moves, and no core reader changes. For example,
+Commercials plays Deals.
+
+1. `GET /crm/mode` (`routes/crm/settings.py`) gains `overlays`, by slot: the
+   API name of the module of each approved `role`. Each member can read it.
+   With no approved `role`, the body has no `overlays` key.
+2. With an approved `role`, the rail row of the slot (`CrmRail.tsx`) opens
+   the `module` tab with `?module=<ApiName>`. It keeps the label of the
+   slot, for example "Deals".
+3. That tab is the list of the module as it is today: `ModuleList.tsx` and
+   the shared `RecordList`, through `GET /crm/modules/{module}/records`
+   (`list_module_records`, `routes/crm/modules.py`). A row opens
+   `ModuleRecordSheet.tsx`.
+4. There is no projection into the row shape of the core entity, no
+   overlaid board, no row bound and no filter in memory.
+5. Each core reader stays as it is: `records.list_query`, the export,
+   `GET /crm/aggregate`, the search of Cmd-K, the feed kinds, the
+   next-activity chips, the related lists and the agent tools. They read the
+   core table of the slot.
+6. Undo approves a version with no `role` item for the slot. The rail row
+   then opens the core list again.
+
+**CRM-Q20-3 · The overlaid board and the projection (stub, not
+dispatchable).** A later slice. It waits for CRM-Q20-2 and for CRM-Q25,
+because the projection builds its SQL over `fields` with
+`routes/crm/field_sql.py`. Its spec must cover these points before a
+dispatch.
+
+1. Each core reader of item 5 above: does it read the overlay, and how.
+2. The lanes of an overlaid board: one for each `stage` value of the
+   module's statuses, in Zoho's order, then `won` and `lost`.
+3. A stage value with no entry goes to a visible lane, "Unsorted", and is
+   never hidden.
+
+**Which mode gates the run.** Each kind has its own feature. The CRM-Q20-1
+run starts when at least one of the three is `shadow` or `on`, for an org in
+`CRM_DECIDE_ORGS`. It asks only the questions of a feature that is not
+`off`.
+
+- In `shadow`, a feature asks only questions whose answer the org already
+  holds (§18.9.5). It logs the agreement count and writes no draft.
+  `crm.map_target` asks which field fills a standard column that is filled.
+  `crm.map_stage` asks about the core statuses that Zoho marks won or lost.
+- `crm.map_role` has no `shadow` questions. In `shadow` it is a smoke check
+  only: it runs steps 1 to 3 of §18.9.4, logs the count of empty slots and
+  sure candidates, and makes no `ask` call.
+- In `on`, a feature writes its items into the one draft of the run. A draft
+  never holds an item of a feature in `shadow`.
+
+It ships in two slices.
+
+**CRM-Q20-1 · The pipeline, backend.** Done when items 1 to 4 above are
+true, and:
+
+1. A new module `crm_sync/map_pipeline.py` holds the six steps. It calls
+   `decide_features.ask()` once for each entity, with `module_slug="crm"`.
+   `ask()` does not check the mode. So the pipeline calls
+   `decide_features.mode_for` for each of the three features first, and
+   skips each question of a feature that is `off`. A test proves that an org
+   outside `CRM_DECIDE_ORGS` makes 0 `ask` calls.
+2. The payer is the `connected_by` member of the Zoho connection. That
+   member must be an active member of this org (`my_day_loop.departed`), as
+   CRM-Q26 item 7 says. Else the run skips, logs a count and spends nothing.
+3. The run writes a draft through `routes/crm/mapping_plans.py`, never a
+   live rule. The draft holds the new kinds of rule, beside `field`.
+4. The run starts after a sync run, outside the run lock, as
+   `scheduler.start_labels` does. It runs only for an org whose mode is
+   `shadow` or `on`.
+5. The token cap of item 2 above is a constant, and the estimate of each
+   state (`kb_index.chunk.estimate_tokens`) counts against it. The decide
+   client returns no `usage`.
+6. `crm_sync/executor.py` gains `value_map`, `normalize`, `coalesce`,
+   `link` and `owner`, each a pure function with a unit test. They come
+   from CRM-Q19. The three kinds above call them, and no other code does.
+7. The pipeline writes the three kinds as the table above shows. A test
+   with a scripted fake of `decide` proves each mode of each feature.
+8. `mapping_plans.commit` enforces rule 1 of the kinds. It gives a 422 for a
+   `target` or a `stage` item with no approved `role` item of the same slot
+   and module. A test proves it, also for a restore.
+9. The run counts the stage values with no entry, from the distinct values
+   of the module's stage field in `crm_module_records`. It stores the count
+   with the draft. The panel of CRM-Q20-2 shows it.
+10. The cursor row `zoho:map_pipeline` (`crm_sync_cursors`, no migration)
+    keeps the hash of the schema of each module, under `schema`. A run in
+    `shadow` writes it too. A test proves that a second run on the same
+    schema makes 0 `ask` calls.
+
+**Post-flip check (OWNER-GATE), not part of the build.** After the owner
+flips one org, the probe of §18.9.4 runs once on that org: 1 question
+against 16 questions on one state. Its result goes into this section. The
+probe spends the org's credits, so an agent prepares it and stops.
+
+Files: `gateway/decide_features.py`, a new `crm_sync/map_pipeline.py`,
+`crm_sync/executor.py`, `crm_sync/scheduler.py`,
+`routes/crm/mapping_plans.py`, a new `evals/crm_mapping/` and
+`tests/unit/`. Gate: AGENT-SAFE to build. Size: M. Waits for: CRM-Q19.
+
+**Built as (2026-10-16).** Branch `crm-q20-1-ai-mapping`, on the Batch M
+branch. No migration. Dark until the owner flips `CRM_DECIDE_ORGS` and a
+`crm.map_*` mode.
+
+- `crm.map_role`, `crm.map_target` and `crm.map_stage` join `CRM_FEATURES`,
+  `REGISTERED` and `ON_FEATURES`, and not the email `FEATURES`. Each starts
+  `off`.
+- `crm_sync/map_pipeline.py` holds the six steps. `modes_now` calls
+  `mode_for` for each feature. A feature that is `off` builds no question.
+- `Pipeline` is pure but for two callables: a `Source` that reads the
+  samples on demand, and an asker. The eval drives the same class with a
+  scripted asker.
+- One `decide_features.ask` goes out for each entity, with `module_slug="crm"`
+  and the `connected_by` member as a proven member. The payer check is the
+  one of CRM-Q26 (`note_labels._member` and `_member_left`), and it runs
+  before the first request only. A run with nothing to ask checks no payer.
+- Step 3 answers at 0 tokens: a module named like the slot, a display field,
+  one field of 90% email, phone or URL shape, an exact name, and the stage
+  names Won and Lost. A module with 0 records is never a candidate. A field
+  with 0% fill is never offered.
+- A first question offers at most 40 candidates (`MAX_CANDIDATES`), the most
+  filled first. A re-ask offers the top 4 options of the first answer and
+  `none` (`REASK_OPTIONS`). Its state holds only those candidates, with 5
+  masked samples each. A person's email, phone or name goes as its class.
+- An answer is sure at 0.75 or more, with its top two 0.15 apart or more.
+  An answer that stays unsure makes no item. One module that two answers
+  name plays neither slot.
+- The caps are constants: `TOKEN_CAP` 20,000 estimated input tokens for
+  each run (`kb_index.chunk.estimate_tokens`), `RUN_REQUESTS` 12, and
+  `DAILY_REQUESTS` 40 for each org and UTC day in Redis, counted before each
+  request goes out. Past a cap the run stops and keeps a draft of each key
+  it finished.
+- The cursor row `zoho:map_pipeline` keeps `schema` (a hash of each key:
+  `slots`, `module:<ApiName>` and `core:<slot>`) and `items` (the items
+  that each key found). The hash holds the mode of each feature, so a
+  change of mode asks once more. A key that did not finish keeps its old
+  hash. An approve changes no hash, so it costs no new question.
+- `executor.py` gains `value_map`, `normalize`, `coalesce`, `link` and
+  `owner`. `run_target` and `run_stage` run the items of the kinds, and no
+  other code names the five. `slot_target`, `target_problem` and
+  `stage_problem` hold rules 2 and 3.
+- `mapping_plans.check_kinds` holds rules 1 to 3 and a duplicate check.
+  `commit` calls it first, so a draft approve, a restore and a per-rule
+  change each give 422 `role_missing`, `bad_target` or `bad_stage`.
+  "Beside an approved `role`" reads as: the role is in the snapshot that
+  the commit approves.
+- `mapping_plans.write_draft` merges the items into the approved version
+  (`merge_kinds`), checks them, and writes one draft by `suggestion`. It
+  writes nothing when the items change nothing, or when the newest draft of
+  the pipeline on the approved version holds the same items.
+- A `target` item carries `unmapped`, the count of sampled values that the
+  executor could not map (step 6). A `stage` item carries `unsorted`, the
+  count of distinct stage values in the records with no entry (item 9).
+- An approved target or stage of a module asks nothing again. A new stage
+  value is CRM-Q22.
+- `scheduler.start_mapping` starts the run after `engine.run_org` and after
+  the run of `spawn`, outside the run lock, one at a time for each org.
+- Fences: 65 hermetic tests in `test_crm_map_pipeline.py`, 9 R8 tests in
+  `test_crm_map_pipeline_r8.py`, and 9 new tests in `test_crm_executor.py`.
+  27 mutations, one for each key rule, each made a fence fail.
+
+**The cost for DEWiN (estimated, `evals/crm_mapping --scripted`).** The eval
+has DEWiN's shape: 17 generic modules, Accounts and Deals turned off, and
+Commercials, Quotes and Sales Orders with 0 records. In `on`, the first
+setup asks 7 questions in 3 requests, about 2,700 estimated input tokens:
+1 role request with 2 questions, 1 target request with 4, and 1 re-ask. In
+`shadow`, it asks 6 target questions in 2 requests, about 900 tokens. A
+second run on the same schema asks nothing. The measured count needs the
+post-flip probe and a join of the request ids to `usage_event`.
+
+Not in this slice:
+
+- Rule 2 names no `amount`, no owner and no parent link. So the pipeline
+  writes no `link`, `owner` or `amount` item, and step 3 gives no "one
+  currency field fills `amount`". It writes no `coalesce` item either: no
+  step picks two fields. The executor runs each of them for an item that
+  names it. **Open (owner):** may rule 2 add `amount` for the Deals slot,
+  the owner and the parent link?
+- The pipeline draft is the open draft of the Field map card
+  (`lib/fieldMap.ts` `openDraft`). Since the CRM-Q20-2 fix round, each new
+  draft builds on the open draft (`mapping_plans.open_draft`), the one of
+  the pipeline and the one of a pick by hand. So a pick by hand joins the
+  suggestion, and a suggestion keeps the picks by hand. The card draws the
+  `role`, `target` and `stage` items of a draft.
+- An undo that approves a version with no role leaves the cached items of
+  the run. CRM-Q20-2 records each Undo and each dismiss in the cursor row
+  `zoho:map_dismissed`, so the next run with the same schema does not offer
+  the module again.
+
+**CRM-Q20-2 · The suggestion, the panel, the overlay and Undo.** Done when
+items 5 to 9 above are true, and the read path of an approved overlay works
+as written above (option A). Settings → Suggestions is one entry of
+`lib/settingsSections.ts`, the one list of CRM-C1. A test proves that each
+core reader of item 5 of the read path gives the same answer with and
+without an approved `role`.
+
+Files: `routes/crm/field_rules.py` (item 9 removes
+`POST /crm/field-rules/suggest`), `routes/crm/settings.py` (`overlays` on
+`GET /crm/mode`), `lib/fieldMap.ts`, `lib/api.ts`, `lib/modeContext.ts`,
+`lib/settingsSections.ts`, `CrmRail.tsx`, `FieldMapCard.tsx`, the empty
+state of `RecordList.tsx`, the Suggestions card in `SettingsCards.tsx`, and
+their tests. Gate: AGENT-SAFE. Size: M. Waits for: CRM-Q20-1.
+
+**Built as (2026-10-17).** Branch `crm-q20-2-suggestions`, on the Batch M
+branch. No migration and no flag of its own.
+
+- **The suggestion.** `routes/crm/suggestions.py` serves
+  `GET /crm/mapping/suggestions`, for an admin in Mirror mode. A suggestion
+  is a `role` of the open draft for a list with no approved role. Its
+  module must be mirrored, its list must hold no mirrored record
+  (`map_pipeline.slot_empty`), and the admin must not have dismissed it on
+  the schema of today.
+- **One slot at a time.** `POST /crm/mapping/suggestions/{slot}/approve`
+  takes the items of one slot and module from the draft, and approves them
+  through `mapping_plans.commit`. Undo (`.../undo`) approves the version in
+  use with no item of the slot. Each one then moves the open draft onto the
+  new version (`mapping_plans.carry_draft`), so a pick by hand stays.
+- **Dismiss.** `.../dismiss` and Undo record the slot, the module and the
+  schema hash of the roles in the cursor row `zoho:map_dismissed`. It is a
+  row of its own, because the run writes `zoho:map_pipeline` whole and
+  would drop an entry that an admin wrote while it ran. The run then offers
+  the module again only after the schema changes. A dismiss that leaves the
+  draft with nothing in it deletes that draft.
+- **The preview.** `POST /crm/mapping/preview` takes `slot`. It then reads
+  up to `PREVIEW_ROWS` records of the module, the lowest ids, through
+  `executor.run_target` and `executor.run_stage`. It runs in the same READ
+  ONLY transaction, and the body of CRM-Q19 has no `overlay` key.
+- **The overlay (option A).** `GET /crm/mode` serves `overlays` by slot.
+  `mapping_plans.approved_overlays` reads the approved version with the org
+  in the predicate and through RLS. It names only a module that the bound
+  org mirrors (`modules.mirrored_modules`). The rail row of the list keeps
+  its label and opens `?tab=module&module=<ApiName>`. The module's own row
+  leaves the group. No core reader changed.
+- **The screens.** An admin's empty list shows "Preview Commercials as
+  Deals" (`SlotSuggestion`). A member's empty list says that Zoho sent no
+  records, when no filter is on. The panel shows three facts, real records,
+  at most three checks and "What changes", with one action. A use shows
+  Undo in its toast. Settings → Suggestions is one entry of
+  `lib/settingsSections.ts`, with Undo for each list in use.
+- **Item 9.** `POST /crm/field-rules/suggest` and the proposer are gone. A
+  `proposed` row from before still takes an approve, and its line shows no
+  confidence number.
+- **Fixes of the Batch M reviews, in the same branch.** (1) Each new draft,
+  by hand or by the pipeline, builds on the open draft, and the Field map
+  card draws the `role`, `target` and `stage` items of a draft. (2)
+  `owner_email` joins `fill_rank.NEVER_EMPTY`, so the Owner column stays
+  when no Zoho owner is a member. (3) A key whose billed request fails 3
+  times in a row parks for 7 days or until its schema hash changes. (4) The
+  history names a draft of the pipeline "Suggested by Metorite". (5) The
+  preview keeps a Zoho value in a column that a live rule fills.
+- **Round 2 of the review (2026-10-17).** (1) A write of a suggestion
+  needs the open draft itself, not only its base. An older draft on the same
+  base gives 409 `plan_moved`, because its carry dropped the picks of the
+  newer draft. The Field map card reads the suggestions again after each
+  write, and the panel says in plain words that the map changed. (2) So a
+  dismiss of an older draft records nothing. (3) `write_draft` reads the
+  dismissals again under the plan lock, with the schema hash of the run, so
+  a dismiss during a run does not come back. (4) A NUMERIC rule value
+  compares as a `Decimal` (`executor.same_value`). (5) A draft built on an
+  open draft of the admin keeps the admin as its author.
+- Fences: 12 tests in `test_crm_map_suggest_r8.py` (11 of them R8), 3 in
+  `test_crm_field_map_ai.py`, 2 more in `test_crm_map_pipeline_r8.py`, 3 in
+  `test_crm_map_pipeline.py`, 3 in `test_crm_executor.py`, 1 in
+  `test_crm_fill_rank.py`, 20 in `components/crmQ20.test.ts`, and 4 new or changed in
+  `components/fieldMapPlan.test.ts`. One mutation for each key rule made a
+  fence fail.
+
+Not in this slice:
+
+- A per-rule approve or reject on the Field map card still moves the
+  version in use without carrying the open draft (CRM-Q18-2, "Not in this
+  slice").
+- The first screen of `/crm` still opens the Deals board, also when a
+  module plays Deals.
+- Settings → Suggestions has no list of dismissed suggestions.
+
+**Open (owner).** §18.9.6 says that a flip to `shadow` or `on` is the gate
+`enforcement-flip`. §18.11.2 made the same flip an owner flip for
+`crm.note_labels`, because each request spends the org's credits. The
+`crm.map_*` features spend credits too. Until the owner answers, read the
+stricter rule: a name in `CRM_DECIDE_ORGS` and a mode other than `off` are
+owner flips.
 
 **CRM-Q21 · Promote.** Done when:
 
@@ -2347,9 +3322,11 @@ density, a changed accent and 375 px.
 
 ### 18.10 Activities on a module record, and a short read that shows (CRM-Q23, CRM-Q24, 2026-10-16)
 
-**Status (2026-10-16).** CRM-Q23a: built, on the branch `crm-q23`. CRM-Q23b,
-CRM-Q23c and CRM-Q24: specified, not built. Verified against code at
-`origin/main` `0a14f7552`. Found on DEWiN's import (H-326, H-327).
+**Status (2026-10-16).** CRM-Q23a (#1086, migration 275) and CRM-Q23b
+(#1098, no migration) are merged. The batch branch `crm-batch-i` holds
+CRM-Q24, with no migration, and nobody has merged it yet. CRM-Q23c:
+specified, not built. Verified against code at `origin/main` `c4bef9ec0`.
+Found on DEWiN's import (H-326, H-327).
 
 #### 18.10.1 What the import found
 
@@ -2389,7 +3366,7 @@ that the user cannot see.
 | CRM-Q23a | Link an activity to a module record, and serve it. Backend | AGENT-SAFE | M | — |
 | CRM-Q23b | Recover an activity dropped before its module record landed | AGENT-SAFE | M | CRM-Q23a |
 | CRM-Q23c | The timeline on a module record page. Frontend | AGENT-SAFE | S | CRM-Q23a |
-| CRM-Q24 | A short read shows on the Sync health card | AGENT-SAFE | S | — |
+| CRM-Q24 | A short read shows on the Sync health card, with the lost and recovered activities | AGENT-SAFE | M (S until 2026-10-16) | — |
 
 **Not in scope of CRM-Q23.** A composer or any write on a module record. A
 push of a module activity to Zoho. A next-activity chip on a module card. The
@@ -2435,25 +3412,77 @@ their column. The mirror stamps `zoho_id`, so the push skips the row.
 `test_crm_module_activities_r8.py`, `test_crm_migration.py` and
 `test_crm_sync_engine.py`.
 
-**CRM-Q23b · Recover a dropped activity.** Done when:
+**CRM-Q23b · Recover a dropped activity.** The spec audit of 2026-10-16
+narrowed it. Done when:
 
-1. Take an activity whose `$se_module` is a mirrored module, but whose
-   record is not in yet. The sync keeps its Zoho id in the cursor state of
-   its entity. The list holds at most 5,000 ids for each entity.
-2. After the module pass, the sync reads the kept ids of each entity, 100
-   ids in each call. Check the `ids=` parameter against Zoho at build time. A
-   linked activity leaves the list. An id that stays unlinked for 7 days
-   leaves it too.
-3. A list that overflows marks its entity for one full read after the next
-   module pass. It respects a CRM-Q16 hold, and it never queues while the
-   first import of the activity entity is not done.
-4. An R8 test proves the case of a new record and a new task in one run.
-5. The sync queues one full read of note, call and meeting, through the
-   existing re-read list. It does so one time for each org with mirrored
-   module records.
-   The records that a run read before CRM-Q23a sit behind the cursor, so
-   only this read brings them back. It runs before an admin releases a
-   CRM-Q16 hold on `activities`, and it respects that hold.
+1. A dropped activity whose `$se_module` names a mirrored module is kept in
+   the cursor state of its entity. The entry is
+   `{id: [module, parent_ext_id, first_seen]}`, at most 5,000 for each entity.
+   The final-page state, the mid-read state and
+   `_KEPT_WHEN_UNAVAILABLE` keep it. A unit test proves each of the three.
+2. After `_module_records`, one tenant-session query selects the kept entries
+   whose parent now exists. Only those are read again, 100 ids in each call
+   (`GET /crm/v2/{Module}?ids=a,b,…`). The step skips a held key
+   (`_skip_held`) and stops at `MODULES_RESERVE`. A linked id leaves the list.
+   An id older than 7 days leaves it, and a later re-add keeps its first
+   `first_seen`. A test proves that 0 recoverable entries make 0 provider calls.
+3. An overflow queues one full read through the re-read list. It does so only
+   when the first import of the activity entity is done. Every mirrored module
+   named in the list must also have `initial_done_at`. It queues at most
+   one time in 7 days for each entity. A test proves that a second overflow
+   inside 7 days queues nothing.
+4. An R8 test proves a new module record and a new note in one run. The note
+   links in the same run's recovery step.
+5. Take an org with no `zoho:activity_backfill` cursor row, whose profile
+   mirrors at least one module. The sync queues one full read of note, call,
+   meeting and task. It writes that row in the same transaction. A second run queues
+   nothing. An R8 test proves that a hold on `activities` keeps the entry until
+   release.
+
+Files: `crm_sources/base.py`, `crm_sources/zoho/client.py`,
+`crm_sync/engine.py`, a new `crm_sync/recover.py`, and the tests
+`test_crm_activity_recover.py`, `test_crm_activity_recover_r8.py` and
+`test_crm_sources_zoho.py`. No migration: the cursor state is `jsonb`.
+
+**Built as (2026-10-16).** The kept list is the key `recover` of the activity
+cursor, and `recover_overflow` marks an overflow. `crm_sync/recover.py` holds
+the list rules. `engine._recover_activities` runs right after
+`_module_records`. `zoho:activity_backfill` holds `queued_at` and
+`overflow_at`.
+
+The one full read runs before the activity passes, so on a new org it is the
+first import and costs no second read. When an answer by ids lacks an id, the
+sync asks for it one more time, and then the id leaves the list. The probe of
+2026-10-16 proved the `ids=` read on 3 ids. The cap of 100 comes from Zoho's
+documents, and no probe tested it.
+
+Fix round 1 (review of 2026-10-16) stops three loops that spent credits:
+
+- An overflow queues no full read while a module that its list names is
+  unavailable. `_mark_unavailable` stamps `initial_done_at` too.
+- A refused read by ids pauses that entity for 24 hours
+  (`recover_paused_at`). A plain HTTP 401 or an untrusted host fails the run.
+- A kept id that a read returns, and that stays on the list, spends one try
+  (`recover_tries`). It leaves the list at `RETRY_LIMIT` tries.
+
+A recovery read takes the drop of the same run back out of
+`activity_drops`, so the count shows only what the run lost. The step takes
+an id that a read by ids cannot send off the list before the call. A source
+test fences the `organization_id` predicate of the recovery query. A kept
+entry on an unavailable module is still read when its parent row is here.
+That read goes to the activity module, not to the refused module, and the
+activity then links and leaves.
+
+Fix round 2 (review of fix round 1) closes one more loop. The kept list can
+expire in the run that the 7 days of the last overflow read lapse. An empty
+list names no module, so the guard let the full read through. Now
+`recover_overflow_modules` keeps the modules of the drops that overflowed,
+beside `recover_overflow`. The guard checks those modules too. A held module
+now holds the guard, as an unavailable module does.
+
+Fix round 3 (review of fix round 2): the guard also waits while a module
+that it checks is mid-read. A module that comes back can stop at
+`MODULES_RESERVE` before all its records are in.
 
 **CRM-Q23c · The timeline on a module record.** Done when:
 
@@ -2484,6 +3513,866 @@ their column. The mirror stamps `zoho_id`, so the push skips the row.
 4. Sync health shows the activities that have no parent: "1,145 Zoho tasks
    belong to no record. Metorite leaves them out." It reads the `(none)`
    count of `activity_drops`.
+
+**CRM-Q24, made concrete (2026-10-16).** Items 1 to 4 stay. The code check
+found three gaps. Each run counts only what THAT run dropped, so an
+incremental run after the import counts about 0. No count of the recovered
+activities exists. Item 1 names no rule for "fewer". Done when also:
+
+5. `short_by` is a key of the cursor state of each entity and each module,
+   with no migration. The sync writes it in the page that ends a full read
+   of that entity: Zoho's count minus the mirrored rows of the entity, when
+   above 0. Zoho's count is the count that the run read for the entity:
+   `_estimate` or `_safe_count` for a core entity, and `_module_estimate`
+   for a module. The activity entities get no `short_by`, because
+   items 8 to 10 explain their gap.
+6. `HealthEntityModel` gains `short_by: int | None`. The line of item 2 shows
+   for each row with `short_by`, with the numbers and the label of that row.
+7. Item 3 is a named error `ZohoTieTooWide`, a `SourceError` in
+   `crm_sources/zoho/client.py`. It applies when the offset read inside one
+   second passes 2,000 records and Zoho sends no `next_page_token`. The
+   engine counts it as `failed` on the entity, and does not set
+   `initial_done_at`.
+8. A new cursor row `zoho:activity_drops` keeps, for each activity entity,
+   the `activity_drops` of its last full read, by module. The sync writes it
+   in the page that ends that full read. So the numbers stay after the next
+   incremental run.
+9. `engine._recover_activities` counts each kept activity that it links,
+   under a new count key `activity_recovered`, by module. The key joins
+   `NOT_ENTITY_KEYS`, and a test pins it to a new constant
+   `engine.ACTIVITY_RECOVERED_KEY`,
+   as a test pins `activity_drops` today.
+10. `GET /crm/sync/health` gains one block `activities`, numbers only.
+    - `parentless`: the `(none)` count of item 8, by activity entity.
+    - `dropped`: the other counts of item 8, by module.
+    - `waiting`: the length of the `recover` list of each activity cursor.
+    - `recovered_7d`: the sum of `activity_recovered` over the runs that
+      started in the last 7 days.
+11. The card shows one line for each number above 0, with the label of the
+    module. Item 4 is the line of `parentless`. The lines of `waiting`,
+    `recovered_7d` and `dropped` say that the notes wait for their record,
+    came back, or belong to a module that Metorite does not sync.
+12. Tests. A unit test is the fence of item 7. R8 tests in
+    `test_crm_sync_health_r8.py` cover items 5, 8, 9 and 10, and show that a
+    health read of an org with no cursor rows still serves. `vitest` covers
+    the lines of the card.
+
+Files: `crm_sources/zoho/client.py`, `crm_sync/engine.py`,
+`routes/crm/sync.py`, `lib/syncHealth.ts`, `components/SyncHealthCard.tsx`,
+and the tests `test_crm_sources_zoho.py`, `test_crm_sync_engine.py` and
+`test_crm_sync_health_r8.py`. Gate: AGENT-SAFE. Size: M. Waits for: nothing.
+CRM-Q23a and CRM-Q23b merged on 2026-10-16. Verify with the CRM-Q23
+command, with `test_crm_sources_zoho.py` and `test_crm_sync_health_r8.py`
+added to it, and
+`npx tsc --noEmit && npx vitest run src/app/crm` in `workbench/control_plane`.
+
+**Built as (2026-10-16).** No migration. `short_by` is in the cursor state
+of each core entity and each generic module. A full read is a first import,
+a walk, a re-read of a module, a re-read for a field rule or the lead
+backfill. The last page of a full read writes `short_by`, and every other
+page keeps the old value. A full read with no provider count in its run
+keeps the old value too. So the value stays after a re-read for a field
+rule in an incremental run.
+
+A read over several runs keeps the mark `full_read` in its cursor. An
+activity read also keeps its drops so far under `read_drops`. The row
+`zoho:activity_drops` holds `drops` and `at` for each activity entity.
+
+`ZohoTieTooWide` has the code `tie_too_wide`. `engine.TIE_TOO_WIDE_CODE`
+names the same code, and a test pins the two, so the engine names no Zoho
+class. The client raises the error when the next page of a tie starts at
+`OFFSET_LIMIT` (2,000) or later and Zoho sent no page token. The engine
+counts `failed` on the entity and keeps the cursor. The next run reads the
+same tie again, so the tie costs about 10 credits in each run until a fix
+exists.
+
+The tie also STALLS the entity. No record after the tie syncs until Zoho
+changes those records, because each run stops at the same page. Fix round
+(2026-10-17): the engine sets `tie_too_wide` to 1 in the counts of the
+entity (`_Ctx.flag`), and Sync health passes it through in `last_run`. The
+card shows "Zoho changed more than 2,000 Deals records in the same second.
+Sync of Deals is paused until those records change." Fences:
+`test_item_7_a_tie_too_wide_counts_failed_and_never_ends_the_import` and
+`crmQ24.test.ts`.
+
+The recovery step counts a kept id that leaves the list after a read by
+ids. A resumed import does not carry `activity_recovered`, because the
+health read adds the count of each run row. `recovered_7d` also skips the
+runs before the last start over.
+
+The card shows a `dropped` line with the words "a module that Metorite does
+not sync" only for a module that the sync does not read. Fences:
+`test_crm_sources_zoho.py`, `test_crm_sync_engine.py`,
+`test_crm_sync_health_r8.py` and `crmQ24.test.ts`.
+
+Fix round (2026-10-17). The first build said that each drop on a synced
+module shows under `waiting`. That was false. `engine._note_dropped` keeps
+only a drop on a mirrored generic module, so a drop on Deals, Accounts,
+Contacts or Leads never reached `waiting`, and the card showed it nowhere.
+The overflow of a full wait list (`recover.CAP`, 5,000) showed nowhere too.
+The `activities` block now carries `unkept`, by module: each drop on a core
+module, and for a mirrored module with the overflow mark, its drops less its
+kept entries. The card shows a `dropped` line for each, for example "2 Zoho
+activities link to Deals records that are not in Metorite yet." The run
+that queues the overflow read clears the mark, and the read sets it again
+while the list is still full. So the overflow line can leave the card for
+one run. R8: `test_a_drop_on_a_core_module_is_unkept` and
+`test_the_overflow_of_a_full_wait_list_is_unkept`.
+
+### 18.11 Insights on the mirrored data (CRM-Q25 to CRM-Q28, 2026-10-16)
+
+**Status (2026-10-17).** CRM-Q25: merged (#1104), no migration. CRM-Q26:
+merged (#1100, migration 278), dark. CRM-Q25b, CRM-Q25c and CRM-Q27
+(migration 279, dark): built on 2026-10-16 in the batch branch
+`crm-batch-i`, with a fix round on 2026-10-17, and merged as #1111
+(`d72f92184`). CRM-Q28: specified, not built. Verified against code at
+`origin/main` `634cf54ee`.
+
+**Owner direction (2026-10-16, in chat).** Use the decide, balanced and
+powerful tiers to run inference on the CRM data and produce insights. Build
+as much as possible the same day.
+
+#### 18.11.1 The rule: numbers come from SQL
+
+A model never adds up records, and it never writes SQL. A number that a
+member reads comes from one typed aggregate route. The model chooses a
+module, a measure, a field to group by and filters, by name. The route
+checks each name against the field definitions of the org, and it binds
+each value. Embeddings help the model find text. They never make a number.
+
+| Need | Mechanism | Tier |
+|---|---|---|
+| Totals, trends, aging and top lists | CRM-Q25, the typed aggregate over every module and field | No model in the query. The chat agent calls it |
+| Labels on note text | CRM-Q26, decide questions when a note arrives | Decide |
+| Search of note text by meaning | CRM-Q27, embeddings through `kb_index.embed` | Embedding model |
+| A weekly digest | CRM-Q28, a scheduled run over CRM-Q25 numbers | Powerful |
+| Questions in chat | The CRM agent with its tools (CRM-C7) | Balanced |
+
+#### 18.11.2 Tickets
+
+| Ticket | Slice | Gate | Size | Waits for |
+|---|---|---|---|---|
+| CRM-Q25 | The typed aggregate over every module and field, and its AI tool | AGENT-SAFE | M | — |
+| CRM-Q26 | Labels on notes, on the decide tier, in shadow | AGENT-SAFE | M | CRM-Q23a |
+| CRM-Q27 | Search of note text by meaning | AGENT-SAFE | M | CRM-Q26 |
+| CRM-Q28 | A weekly digest on the powerful tier | AGENT-SAFE | M | CRM-Q25 |
+| CRM-Q25b | One time zone for each month bucket of the aggregate | AGENT-SAFE | S | CRM-Q25 |
+| CRM-Q25c | A NUL byte in a list query answers 422 | AGENT-SAFE | S | — |
+
+CRM-Q25b, CRM-Q27 and CRM-Q28 have their done-when lists after CRM-Q26
+(2026-10-16). To build each ticket is AGENT-SAFE. For CRM-Q26, a mode other than
+`off` for `crm.note_labels` is an owner flip, because each request spends the
+org's credits (CLAUDE.md §3a rule 3). So is a name in `CRM_DECIDE_ORGS`. The
+grant `enforcement-flip` does not cover them. `work_plan.md` §6 registers both.
+
+**Not in scope.** A write to the source. A model that writes SQL. A number
+that comes from a model. A per-member record scope (§18.5, CRM-Q12).
+
+**CRM-Q25 · The typed aggregate.** Done when:
+
+1. `GET /crm/aggregate` also takes a generic module (`module:<ApiName>`) as
+   the entity. A module that the profile does not mirror gives 404.
+2. The measure keeps `count`, `sum_amount` and `weighted`. It can also be
+   `sum`, `avg`, `min` or `max` of one field, given as `field=<key>`. A
+   field measure takes only a field of type number, decimal, currency or
+   percent.
+3. `group_by` keeps its fixed keys. A new `group_field=<key>` groups by one
+   field, and `bucket=month|quarter|year` sets the bucket of a date. A call
+   gives `group_by` or `group_field`, not both. A picklist (the stored type
+   `select`), a boolean and a lookup group by value. On a module,
+   `group_by=owner` groups by the owner email. A date or a datetime needs a
+   `bucket`. The types `multiselect`, `text` and `formula`, and each other
+   type, give 422.
+4. A filter on a module can name a field with one value
+   (`field.<key>=<value>`), or a date field with a range (`field.<key>.from`
+   and `field.<key>.to`). The core entities keep the list filters they have
+   today, and they get no new filter.
+5. The route checks each field name against the field definitions of the
+   org, or of the module. On a core entity, the field measure and the field group
+   read only a custom key that is not a system field and is not retired. A
+   name never reaches the SQL text unchecked. Each value is bound. A test
+   sends names that try to inject SQL, and each one gives 422. The field SQL
+   lives in its own module, `routes/crm/field_sql.py`. `aggregate.py` holds
+   no field SQL, and it builds the core filters through `records.list_query`
+   only. A fence in `test_crm_aggregate.py` checks both.
+6. An answer holds the 50 largest groups at most. `other` holds the measure
+   over the rest, and `omitted` holds their count. The order of the answer
+   stays as today. The status groups come in board order, the month and date
+   buckets in time order, and each other group comes largest first. The
+   statement runs under a LOCAL `statement_timeout` of 10 s.
+7. The AI tool `crm_aggregate` takes the new arguments, and its entity can
+   be `module:<ApiName>`. It shows INR only for a `currency` field and for
+   `sum_amount` and `weighted`. `crm_list_fields` and the module record
+   tools tell the model the legal names and types. The pinned contract in
+   `test_tool_schema_diet.py` changes with the tool.
+8. R8 tests cover a sum and a group on a module, a date bucket and a
+   filter. They also cover tenant isolation. A sum and a bucket group over
+   30,000 seeded module rows each give 200, with no skip, inside the 10 s
+   timeout. The test also asserts a tighter bound that the build measures.
+   The note "Built as" below records that bound.
+
+Files: `routes/crm/aggregate.py`, `routes/crm/field_sql.py`,
+`routes/crm/modules.py`, `routes/crm/fields.py`, the CRM tools module
+(`crm_tools.py`), `tests/unit/test_crm_aggregate.py`,
+`tests/unit/test_tool_schema_diet.py` and `tests/unit/`.
+
+**Built as (2026-10-16).** `routes/crm/field_sql.py` holds the field SQL.
+`aggregate.py` reads it, and `GET /crm/fields/module:<ApiName>` lists the
+fields of a module. A statement past the timeout gives 503
+`aggregate_timeout`. For `avg`, `min` and `max`, `other` holds that measure
+over the folded groups. R8: `tests/unit/test_crm_aggregate_fields_r8.py`.
+On the scratch database, one request on a warm engine took 0.10 to 0.18 s
+over 30,000 rows, and the test asserts 1 s.
+
+The fix round (2026-10-16) closed four inputs that gave 500. An empty
+`group_by`, `group_field`, `field` or `bucket` now counts as absent. A NUL
+character in a query name or value gives 422. A number filter takes at most
+60 digits and an exponent of at most 100, or it gives 422. A field value
+that is no real date, for example `2026-02-30`, counts as NULL. That check
+runs on each Postgres version, because `pg_input_is_valid` needs version 16.
+
+**Known difference, fixed by CRM-Q25b (2026-10-16).** On a module, `created_month` and
+`updated_month` take the month of the time in UTC. A Zoho time in IST just
+after midnight on the first day of a month falls in the month before. The
+date buckets of a field use the date that Zoho wrote, so they do not move.
+
+**CRM-Q26 · Labels on notes, in shadow.** Done when:
+
+1. The decide registry (`gateway/decide_features.py`) gains the feature
+   `crm.note_labels`, in a new tuple `CRM_FEATURES`. It joins `REGISTERED`
+   and `ON_FEATURES`, and it starts `off` for every org. It does not join
+   `FEATURES`. That tuple is the email set: two email suites pin it, and the
+   email start-up check `configured_on()` reads it.
+2. A new setting `crm_decide_orgs` (`CRM_DECIDE_ORGS`) lists the orgs that may
+   run a `crm.` feature. It is empty by default. For a `crm.` feature,
+   `mode_for` reads it and not `DECIDE_FEATURE_ORGS`. So a change of mode
+   never starts every CRM org at once.
+3. A migration (next free number at build time) adds the tenant table
+   `crm_note_labels`. It has FORCE RLS and an inline foreign key to the org. Its
+   `activity_id` is unique, and it references `crm_activities (id)` with ON
+   DELETE CASCADE. A row holds the kind, the probability of "needs action",
+   the urgency, and the confidence and probabilities of each. It also holds
+   `body_md5` of the labeled text, `labeled_at` and `request_id`.
+4. The CRM start over deletes the table (`core.RESET_TABLES` and
+   `settings._RESET_DELETES`). The generated phases carry it.
+5. After a sync run, a background step labels the new or changed notes. It
+   runs only for an org whose feature is `shadow` or `on`. It runs outside
+   the run lock: after `engine.run_org` in `scheduler._run_one`, and after the
+   run that `scheduler.spawn` starts for a request. It binds
+   `tenant_session(org)`.
+6. A note is new when it has no label row. It has changed when the md5 of its
+   subject and body differs from `body_md5`. The step takes the newest first
+   (`COALESCE(ext_modified_at, created_at)`). It takes at most 200 notes in one
+   step. Each org has a cap of requests for each UTC day, counted before each
+   request goes out, so a billed request that fails still counts. The cap is
+   1,000 notes over 5 notes a request (`DAILY_NOTES`). While more than 1,000
+   notes wait (`BACKLOG_THRESHOLD`), the cap is 5,000 notes
+   (`BACKLOG_DAILY_NOTES`, owner decision of 2026-10-16).
+6a. A batch that fails for a cause of its own counts one failure for each of
+   its notes. Such a cause is an invalid request, an answer that the step
+   cannot read, or a timeout. A failed note goes to the back of the queue.
+   After 3 failures it waits 7 days, or until its text changes, so one bad
+   note cannot block the queue.
+7. In `shadow` and in `on`, the step calls `decide_features.ask()`, because
+   no old path exists. It names `module_slug="crm"`. It names the
+   `connected_by` of the Zoho connection as a proven member, as email names
+   the mailbox owner. With no member, the step skips and logs a count. The
+   member must still be an active member of this org
+   (`my_day_loop.departed`). When not, the step skips, logs a count, and
+   spends nothing, because the Console bills the org of the member.
+8. One decide request holds up to 5 notes, and 3 questions for each note.
+   The first question is a choice of kind: payment, site issue, commercial,
+   follow-up, internal or other. The second is a boolean, "needs action". The
+   third is a score of urgency with 3 levels. The step clips the subject and
+   the body with `clip_fact`, and the body to 2,000 characters. A question
+   names its note by its id in `state.notes`.
+9. In `shadow` and in `on`, no route returns the labels, and a test proves
+   it. A later ticket reads them on the timeline and in CRM-Q25.
+10. Each step logs counts and request ids only, never note text. For a `crm.`
+    feature, only a 402 starts the cool-down of the registry, and the step
+    stops. A 403 starts no cool-down, so it never pauses email `on` for the
+    org.
+11. `evals/crm_note_labels/` holds synthetic notes with expected labels. It
+    passes with `uv run python -m evals.crm_note_labels.run --scripted`.
+12. R8 tests cover the table and its RLS, and a step that labels notes
+    through a fake decide. They also cover the 200 cap, the daily cap, a
+    changed note, the feature `off` path and tenant isolation.
+
+Files: `gateway/decide_features.py`, `acb_common/settings.py`, a new
+`gateway/crm_sync/note_labels.py`, `gateway/crm_sync/scheduler.py`,
+`routes/crm/core.py`, `routes/crm/settings.py`, the migration and
+`infra/postgres/generated/`, `evals/crm_note_labels/` and `tests/unit/`.
+
+**Built as (2026-10-16, branch `crm-q26`, not merged).** Migration 278 adds
+the table. `gateway/crm_sync/note_labels.py` holds the step, and
+`scheduler.start_labels` starts it. The mode ships `off`, and
+`CRM_DECIDE_ORGS` ships empty. A source fence and an R8 read of a company
+timeline prove item 9. The model sweep of the eval is not built.
+
+Fix round (2026-10-16). The cap counts requests in Redis, as My Day counts
+its calls, under the key of the UTC day, with a life of 26 hours. The
+constants are `DAILY_NOTES` 1,000, `BACKLOG_DAILY_NOTES` 5,000 and
+`BACKLOG_THRESHOLD` 1,000. With them DEWiN's 18,674 notes take about 4 to 5
+days, not 19. A failing batch counts `failures` on its rows, and
+`MAX_FAILURES` 3 and `PARK_DAYS` 7 park it. `decide_features.last_no_answer`
+names the cause of a failure. The step checks the member with
+`my_day_loop.departed`, and a failed read spends nothing.
+
+Round 2 (2026-10-16). A note that failed before goes out in a request of
+its own, so only a poison note parks and its batch-mates land. A failure
+row clears every label column and the request id, so it never pairs a new
+md5 with the label of an older text.
+
+**CRM-Q25b · One time zone for each month bucket (2026-10-16).** CRM-Q25
+records a known difference. On a module, `created_month` and `updated_month`
+run `date_trunc` on a `timestamptz`, so they take the month in the zone of
+the session, UTC. A `datetime` field with `bucket=month` reads the first 10
+characters of Zoho's text. That is the date on the clock of Zoho's offset,
++05:30 for DEWiN. So a record made at 00:30 IST on 1 November falls in
+October by the first rule and in November by the second.
+
+**The zone (code check of 2026-10-16).** Metorite keeps no time zone for an
+org. `org_settings` has no such key, and `user_settings.timezone` is one
+member's zone. The Zoho source profile keeps the zone of the Zoho org at
+`profile -> 'org' ->> 'time_zone'` (`mapping._org_summary`), for example
+`Asia/Kolkata`.
+
+So the CRM zone is that value in the newest profile. A Native
+CRM, a profile with no zone, and a name that is not an IANA zone use UTC.
+`routes/projects/personal.zone_name` is the one rule of a zone name, and
+`aggregate.my_day_rows` already imports it.
+
+Done when:
+
+1. One function, `crm_zone(db, org)`, gives the CRM zone. It lives in
+   `routes/crm/field_sql.py`, and each bucket of one answer uses it.
+2. `created_month` and `updated_month` of `MODULE_GROUPS`, and the core
+   `updated_month`, take the month of `<column> AT TIME ZONE :zone`. The
+   zone is a bound value, never SQL text. The core `created_month` stays
+   refused in Mirror mode, as today.
+3. A `datetime` field bucket reads the whole value as a time with its
+   offset, then takes its date `AT TIME ZONE :zone`. A value that is not a
+   real time is NULL, as a bad date is today. A `date` field keeps the date
+   that Zoho wrote, because a date has no time.
+4. A date range filter on a `datetime` field (`field.<key>.from` and
+   `field.<key>.to`) uses the rule of item 3. So a filter and a bucket agree.
+5. The answer carries `zone`. The tool `crm_aggregate` names it in one line,
+   so the chat agent can say which zone it counted in.
+6. R8 tests in `test_crm_aggregate_fields_r8.py` prove three cases.
+   - A record at `2026-10-31T19:00:00Z` falls in `2026-11` by
+     `created_month`, and by `group_field=Created_Time&bucket=month`, for a
+     profile that names `Asia/Kolkata`.
+   - The same record falls in `2026-10` for an org with no zone.
+   - A zone in the profile that is not a real zone gives UTC, not an error.
+7. `close_month` and each `date` column do not change.
+
+Files: `routes/crm/aggregate.py`, `routes/crm/field_sql.py`,
+`packages/acb_skills/acb_skills/crm_tools.py`,
+`tests/unit/test_crm_aggregate.py` and
+`tests/unit/test_crm_aggregate_fields_r8.py`. Gate: AGENT-SAFE. Size: S.
+Waits for: CRM-Q25, merged as #1104.
+Verify with the commands of §18.11.3.
+
+**Built as (2026-10-16).** No migration. `field_sql.crm_zone` reads the zone
+of the newest profile through `personal.zone_name`, and a Native CRM gets
+UTC. `field_sql.zoned` gives the time of a `timestamptz` on the clock of the
+zone. The zone is the bound value `agf_zone`. The month groups of a module
+and of a core entity use it.
+
+A `datetime` value must be a full datetime with an offset, or it counts as
+NULL. So a value with no offset, or a date alone, now counts as NULL. Before
+this slice it gave a month. The range filter of a `datetime` field uses the
+same day as the bucket. The tool adds the line "Months count in the CRM time
+zone, <zone>." when the answer counts months. R8: six new tests in
+`test_crm_aggregate_fields_r8.py`.
+
+Not changed: the filter of one value, `field.<key>=<date>`, on a `datetime`
+field still reads the first 10 characters of the value. Item 4 names the
+range only.
+
+Fix round (2026-10-17). The rule is now one rule everywhere: a day that a
+member picks in the CRM is a day in the CRM zone. Before, the core
+`updated_month` read the CRM zone, but `updated_from` and `updated_to` read
+UTC. So "the deals updated in October, by month" gave a November group for
+DEWiN, and October came out short. `core.extra_filters` now starts and ends
+each `created_*` and `updated_*` day at midnight in the CRM zone, through
+`field_sql.day_start` and the bound `agf_zone`. The list, the pipeline, the
+export and the aggregate all use that one function, so a list and a total
+agree. `close_*` reads a `date` column and does not change. R8:
+`test_an_updated_range_and_its_months_read_one_clock`.
+
+The same round closed a 500. Python's zone database and the one of
+Postgres can differ, so a name that only Python knew made `AT TIME ZONE`
+fail. `crm_zone` now also asks `pg_timezone_names`, and a name that Postgres
+does not know gives UTC. The process keeps each answer in a cache. R8:
+`test_a_zone_that_only_python_knows_gives_utc`.
+
+The tool said "Months count in the CRM time zone" for a `date` bucket too,
+and a date takes no zone. The answer now carries `group_field_type`, and the
+tool says the line only for `created_month`, `updated_month` and a
+`datetime` bucket. Fences: `test_the_tool_names_the_zone_only_for_a_datetime_bucket`
+and `test_the_answer_names_the_type_of_the_group_field`.
+
+**CRM-Q25c · A NUL byte in a list query answers 422 (2026-10-16).** The
+verifier of the CRM-Q25 fix round found this on `origin/main`.
+`GET /crm/deals?q=%00` raises `CharacterNotInRepertoireError` from asyncpg,
+and the route answers 500. CRM-Q25 refuses a NUL in the aggregate only.
+Done when:
+
+1. Each CRM route that takes a query string answers 422 when a name or a
+   value holds a NUL byte. The list, the search, the export and the module
+   record routes are in scope. One guard does this, beside the aggregate's
+   `_refuse_nul`. It is not a second copy.
+2. A test sends `q=%00` and a NUL in a filter value to each route, and gets
+   422. A mutation that removes the guard turns the test red.
+3. Added 2026-10-16, after a production check on DEWiN at 20:20 UTC. A
+   `sum`, `avg`, `min` or `max` of a field that holds no value in any row
+   gives `total` null and each group value null, not 0. The answer carries
+   `values`, the count of values that the measure read. A `count` stays a
+   number. `crm_aggregate` says "no values recorded for <field>" when
+   `values` is 0. An R8 test on a field that every row leaves empty, and one
+   mutation, prove it.
+
+Files: `routes/crm/records.py`, `routes/crm/aggregate.py` and
+`tests/unit/`. Gate: AGENT-SAFE. Size: S. Waits for: nothing.
+
+**Built as (2026-10-16).** No migration. `records.refuse_nul` is the one
+guard, and the `_refuse_nul` of `aggregate.py` moved there. `ListParams`
+calls it, so the four lists and the aggregate get it. `export.ExportParams`,
+the module list and `search_records` call it too. So the slice also changes
+`export.py` and `modules.py`, with one call in each. Those routes read their
+query string there.
+
+Fix round (2026-10-17). `GET /crm/pipeline` takes `owner`, `source` and
+`custom.<key>`, and it had no guard. `pipeline.get_pipeline` now calls
+`refuse_nul` before any SQL. The aggregate called the guard a second time,
+and `ListParams` already calls it, so that call is gone.
+
+`search_records` is no route. Its 422 makes the command bar leave the CRM
+group out, as a database error did before. The fence is
+`tests/unit/test_crm_nul_guard_r8.py`. Its first half reads the source, so
+it never skips. Verify with `uv run pytest tests/unit/test_crm_nul_guard_r8.py -q`,
+with no test skipped.
+
+Item 3 lives in `aggregate.py`. The route adds the count of values of each
+group. When the sum is 0, it sets each group value, `total` and `other` to
+null. A group with no value beside groups with values still gives 0 for
+`sum`, as CRM-Q25 item 2 says. `values` is null for `count`, `sum_amount`
+and `weighted`, because they read no field. The fence is
+`test_a_field_that_every_row_leaves_empty_has_no_total` in
+`test_crm_aggregate_fields_r8.py`.
+
+**CRM-Q27 · Search of note text by meaning.**
+
+**The facts (code check of 2026-10-16).**
+
+- `gateway/kb_index/embed.py` holds
+  `embed(texts, *, org=None, timeout=20.0)`. It returns one vector or
+  `None` for each text, in order.
+- It posts to the gateway's own `/v1/embeddings` with the model
+  `text-embedding-3-small`, at 1,536 dimensions. One request holds 64 texts
+  at most, and it clips each text to 8,000 characters.
+- It writes no `usage_event` row, so no org pays credits for it
+  (`knowledge_base.md` §6.4). Each call writes one log line with the org,
+  the count and a token estimate (`chunk.estimate_tokens`, 4 characters for
+  each token).
+- The vectors of Knowledge live in `kb_chunks` (migration 273), with
+  `pgvector` and a partial HNSW index. Its `source_kind` takes only `page`,
+  `file` and `document`, and each read must join `kb_pages`
+  (`test_kb_visibility_one_seam.py`). So CRM notes need a table of their
+  own.
+
+Done when:
+
+1. A migration (next free number at build time) adds the tenant table
+   `crm_note_vectors`, in the shape of migration 273. It has FORCE RLS and an
+   inline foreign key to the org. It is expand-only, and it passes
+   `test_tenant_coverage.py`.
+2. Its `activity_id` is unique, and it references `crm_activities (id)` with
+   ON DELETE CASCADE. A row holds `body_md5`, `embedding VECTOR(1536) NULL`,
+   `embedded_at`, `failures` and `failed_at`. A partial HNSW index covers
+   `embedding IS NOT NULL`.
+3. The start over deletes the table (`core.RESET_TABLES` and
+   `settings._RESET_DELETES`). The generated phases carry it.
+4. A new setting `crm_note_search_orgs` (`CRM_NOTE_SEARCH_ORGS`) names the
+   orgs, in the grammar of `crm_orgs`. It is empty by default, and
+   `routes/crm/flags.py` reads it.
+5. A name in `CRM_NOTE_SEARCH_ORGS` is an owner flip. Each request costs
+   vendor money that no credit row pays (CLAUDE.md §3a rule 3). The PR adds
+   the entry to `work_plan.md` §6, as CRM-Q26 did.
+6. After a sync run, a background step embeds the new and changed notes of a
+   listed org. The scheduler starts it after the CRM-Q26 step of the org,
+   or by itself when that mode is `off`. One step at a time runs for each
+   org, outside the run lock.
+7. The step binds `tenant_session(org)` for each read and each write. No
+   session stays open across an embed call.
+8. The rule of CRM-Q26 says which notes are new or changed. A note with no
+   row is new. A note whose md5 of subject and body differs from `body_md5`
+   has changed. The text is the
+   subject and the body, clipped to 2,000 characters (`BODY_CLIP`).
+9. The step takes the newest notes first, 640 at most (10 requests of 64).
+   The cap counts requests in Redis for each org and UTC day, before each
+   request goes out, as CRM-Q26 does. The cap is 80 requests, so 5,120
+   notes, in one day. A Redis failure embeds nothing.
+10. The payer check is the one of CRM-Q26 item 7: the `connected_by` member
+    of the Zoho connection, still an active member of this org
+    (`my_day_loop.departed`). With no such member, the step skips and logs a
+    count. The embed door bills nobody today, but the Router will (WS-45
+    S5), and then this check names the payer.
+11. A `None` vector counts one failure on the row. After 3 failures, the
+    note waits 7 days or until its text changes (`MAX_FAILURES` and
+    `PARK_DAYS` of CRM-Q26). The step never stores a zero vector.
+12. `GET /crm/notes/search?q=&limit=` first checks the org against
+    `CRM_NOTE_SEARCH_ORGS`. An org outside the list gets `degraded: true`,
+    no hits and no embed call. For a listed org, the route makes the vector
+    of the query with no session open, and stops at 0.8 s
+    (`QUERY_EMBED_TIMEOUT_S` of `kb_index/query.py`). It then reads the nearest notes by cosine distance
+    in a tenant session. `limit` is 20 at most.
+13. Each hit holds the activity id, its parent, the time of the note and a
+    snippet of 200 characters at most. The parent is the entity and the
+    record id, or the module and the module record id. A hit holds no vector
+    and no distance. With no vector, the answer is `degraded: true` with no
+    hits.
+14. The route has the guards of the timeline routes: the CRM switch,
+    `feature:crm` and `require_crm_access`. The org comes from the session
+    (R5).
+15. A new AI tool `crm_search_notes(query, limit=10)` in `crm_tools.py` calls
+    the route as the member. It returns note ids and snippets. It tells the
+    model that a number must come from `crm_aggregate` (§18.11.1). When the
+    answer is `degraded`, the tool says that search by meaning is off or not
+    available, and suggests `crm_list_records`.
+16. The tool joins `skill_families.py`, `tool_annotations.py` (read only)
+    and `addendum.py`. The pinned contract of `test_tool_schema_diet.py`
+    changes with it.
+17. Each step and each search logs counts, the org and the time only, never
+    note text and never a query.
+18. R8 tests cover the table and its RLS, and a step with a fake embed door.
+    They cover the cap of 640, the daily cap, a changed note and a failed
+    vector. They cover an org outside the list, tenant isolation of a search
+    and the start over.
+
+**The cost for DEWiN's 18,674 notes.** The clip limits a note to 2,000
+characters, about 500 tokens. So the first pass costs at most about 9.3
+million tokens. At the vendor's list price for `text-embedding-3-small`,
+USD 0.02 for each million tokens, that is at most about USD 0.19.
+
+The builder checks the price at build time. The real notes are shorter, and the
+log line of each call gives the estimate. The daily cap makes the first pass
+take about 4 days. One search costs one vector of the query, under 100
+tokens.
+
+**Open (owner).** D100 item 3 says that the customer pays for AI in credits.
+The embed door writes no usage row, so Metorite pays for these vectors, as
+it does for Knowledge. Bill CRM vectors in credits now, or wait for WS-45 S5
+as Knowledge does? Until the owner answers, the flip of item 5 stays with
+the owner.
+
+Files: the migration and `infra/postgres/generated/`,
+`acb_common/settings.py`, `routes/crm/flags.py`, a new
+`crm_sync/note_vectors.py` and `crm_sync/scheduler.py`. Also a new
+`routes/crm/note_search.py` and its router entry, `routes/crm/core.py`,
+`routes/crm/settings.py`, `crm_tools.py`, `skill_families.py`,
+`tool_annotations.py`, `addendum.py` and `tests/unit/`. Gate: AGENT-SAFE to
+build. A name in `CRM_NOTE_SEARCH_ORGS` is OWNER-GATE. Size: M. Waits for:
+CRM-Q26 (merged, #1100) and CRM-Q25. CRM-Q25 also edits `crm_tools.py`,
+`addendum.py` and `test_tool_schema_diet.py`. Verify with the commands of
+§18.11.3, with `tests/unit/test_tool_schema_diet.py`,
+`tests/unit/test_tenant_coverage.py` and
+`tests/unit/test_kb_visibility_one_seam.py` added.
+
+**Built as (2026-10-16, batch branch `crm-batch-i`, merged as #1111).**
+Migration 279 adds `crm_note_vectors`. `crm_sync/note_vectors.py` holds the
+step, and `scheduler.start_vectors` starts it. The step waits for the label
+step of the run, and it runs alone when the label mode is `off`. Fix round
+(2026-10-17): it also waits for a label step that an earlier run started and
+that still runs. `start_labels` answers None for that run, and the vector
+step started at once beside it. `scheduler._label_tasks` now holds the
+running label task of each org. Fence:
+`test_the_step_waits_for_a_label_step_of_an_earlier_run`.
+`routes/crm/note_search.py` holds the route, and `crm_search_notes` is the
+tool. `CRM_NOTE_SEARCH_ORGS` ships empty, so nothing runs for any org.
+
+The build made four choices that the list above does not name.
+
+- A request with no usable vector stops the step with the reason
+  `no_vectors`, because the door is down. Fix round (2026-10-17): such a
+  request of two or more notes writes NO failure row. Before, a one-day
+  outage parked about 1,700 notes for 7 days. A request of one note still
+  counts its failure, because it cannot tell an outage from a bad note. So
+  a bad note alone in the queue parks, and does not spend a request in each
+  run. Fence: `test_an_outage_parks_no_note`.
+- Fix round 2 (2026-10-17): a note with no text never goes out. The vendor
+  refuses an empty input for the whole request. So one note of whitespace
+  in a chunk gave no vector for the chunk, and the outage rule stopped the
+  step on the same chunk in each run, for ever. The SQL now leaves out a
+  note of ASCII whitespace only, as `note_text` strips it. The step marks
+  any other note whose `note_text` is empty with a row that has
+  `embedded_at` and no vector. An empty note is no error, so the mark
+  counts no failure. The note waits again only when its text changes, and
+  the search never finds it. Fence:
+  `test_a_note_with_no_text_never_blocks_a_chunk`.
+- A failure row clears the old vector, as a CRM-Q26 failure clears the old
+  label. So a row never pairs a new md5 with the vector of an older text.
+- The tool puts each snippet in the frame of `acb_skills/untrusted.py`,
+  because a person wrote the note.
+- Fix round (2026-10-17): the addendum names `crm_search_notes` in a
+  section of its own, gated on that one tool. The `crm` family section
+  renders for an agent that holds any CRM tool, and the orchestrator holds
+  12 of 13. Fence: `test_the_orchestrator_is_not_told_about_the_note_search`
+  in `test_crm_agent.py`, which renders the orchestrator's real scope.
+- A `limit` outside 1 to 20 gives 422, and so does a blank `q`. The query
+  goes to the embed door only and never to SQL, so the route needs no NUL
+  guard.
+
+A later slice can add a usage row at the call of the door in
+`note_vectors._embed`. That call already runs in `job_member_scope` with the
+payer of item 10. This build adds no usage row, because the billing
+question above is open.
+
+**The cost check.** This session had no web access, so the build did not
+read the vendor's price page again. The numbers below use the list price of
+record, USD 0.02 for each million tokens. The first pass of DEWiN's 18,674
+notes is at most 18,674 × 500 = 9.34 million tokens, so at most USD 0.19.
+At 5,120 notes a day, it takes 4 days (3.6 rounded up). One search costs
+one vector of the query, under 100 tokens. The log line `knowledge.embed`
+of each call gives the real estimate.
+
+R8: `tests/unit/test_crm_note_vectors_r8.py`, with the start over in
+`tests/unit/test_crm_reset_r8.py`. Hermetic: `tests/unit/test_crm_note_vectors.py`.
+
+**CRM-Q28 · A weekly digest on the powerful tier.**
+
+**The facts (code check of 2026-10-16).**
+
+- `tier-powerful` is a tier of the Router (`infra/litellm/config.yaml`).
+  The gateway calls it through `acb_llm.context.acompletion_with_fallback`.
+- A background job names its payer with `acb_common` `job_member_scope`
+  (H-152). The member must come from our tables.
+- The My Day feed has a gated `crm` provider (`routes/shell/feed.py`).
+  Code templates write its why lines, and no model text reaches a card
+  (`my_day_feed.md` §4.2).
+- The bell of `routes/projects/notifications.py` serves Projects tasks only.
+- The gateway has no platform mail sender. The sign-in mail lives in the
+  browser tier. The inbox digest (`routes/email/digest.py`) sends from the
+  member's own mailbox.
+- CRM-Q25 gives numbers through a route and an AI tool, and has no entry
+  for a job that has no request.
+
+Done when:
+
+1. A migration (next free number at build time) adds the tenant table
+   `crm_digests`, with FORCE RLS. A row holds `week_start`, the numbers as
+   `jsonb`, the text, `request_id`, `tries` and `created_at`. `week_start`
+   is a date in the CRM zone of CRM-Q25b.
+2. A unique index on `(organization_id, week_start)` allows one digest for
+   each week. The start over deletes the table.
+3. A new setting `crm_digest_orgs` (`CRM_DIGEST_ORGS`) names the orgs. It is
+   empty by default. A name in it is an owner flip, because each digest
+   spends the org's credits (CLAUDE.md §3a rule 3). The PR adds the entry to
+   `work_plan.md` §6.
+4. The scheduler starts the digest step of a listed org after a sync run.
+   It starts only when the week has no digest yet. The time must also be
+   after Monday 06:00 in the CRM zone. The step runs outside the run lock, as the CRM-Q26 step does.
+5. The numbers come from a fixed tuple `DIGEST_QUERIES` of 8 CRM-Q25 calls
+   at most, written in code. The model never chooses a query. Each call goes
+   through one function that the route also calls, with the org bound.
+6. A query that fails or passes its timeout leaves its numbers out, and the
+   digest says which part is missing.
+7. With `crm.note_labels` `on` for the org, the numbers also count the
+   notes of the week. They count them by kind and by "needs action". In `shadow`
+   they hold no label (CRM-Q26 item 9).
+8. One request goes to `tier-powerful`. The prompt holds the numbers as
+   JSON, and the rule to use only these numbers and add none. It holds no
+   record name, no note text and no email address. `max_tokens` is 800.
+9. One formatter writes each number for the prompt and for the check. The
+   code finds each number of the text in the input. A text with a number
+   that is not in the input is not stored, and the try counts.
+10. The payer is the `connected_by` member, checked with
+    `my_day_loop.departed`, and bound with
+    `job_member_scope(member, app="crm", agent="crm.digest")`. With no such
+    member, the step skips and logs a count.
+11. **Cost bound.** One request for each org and week, and 3 tries at most
+    in a week (`tries`). The input is 8,000 characters at most, about 2,000
+    tokens, and the output is 800 tokens at most. So an org spends 3
+    requests at most, about 8,400 tokens, in one week.
+12. A test with a fake model asserts the bound of item 11. The credits of a
+    real run are a post-flip check, below, not part of the build.
+13. **Delivery, in the app.** `GET /crm/digests?limit=4` serves the newest
+    digests, with the guards of the CRM read routes (`require_crm_access`).
+    The Reports page (`Reports.tsx`) shows the newest one, with its week, its
+    numbers as a table, and a line that says AI wrote the text from them.
+14. **Delivery, in My Day.** The gated `crm` provider gains the kind
+    `digest_ready`, for one day after a digest is stored. A code template
+    writes its why line, and its act opens Reports. It shows no model text.
+15. **Delivery by email is not in this ticket.** It sends mail to a real
+    person, so it is OWNER-GATE. The gateway has no platform sender, so the
+    owner chooses one first. CRM-Q28b holds it, dark behind
+    `CRM_DIGEST_EMAIL_ORGS`, empty by default, an owner flip.
+16. Each step logs counts, the org, the week and the request id, never the
+    text.
+17. R8 tests cover the table, its RLS, one digest each week, the Monday
+    rule in the CRM zone, the cap of 3 tries and the start over. Unit tests
+    with a fake model cover the number check, a prompt with no name and no
+    note text, and a payer who left. `vitest` covers the Reports card.
+
+**The queries.** Build with this list. The owner can change it in the PR.
+
+- The open deals by stage.
+- The amount by close month, for the next 3 months.
+- The new records of each module.
+- The deals won and lost.
+- The overdue activities.
+
+Files: the migration and `infra/postgres/generated/`,
+`acb_common/settings.py`, `routes/crm/flags.py`, a new `crm_sync/digest.py`,
+`crm_sync/scheduler.py`, `routes/crm/aggregate.py`, a new
+`routes/crm/digests.py`, `routes/crm/core.py`, `routes/crm/settings.py`,
+`routes/shell/feed.py`, `routes/shell/feed_rank.py`, `Reports.tsx`,
+`lib/reports.ts`, `lib/api.ts` and the tests. Gate: AGENT-SAFE to build. A
+name in `CRM_DIGEST_ORGS` is OWNER-GATE. Size: M, and item 14 can split off
+as an S. Waits for: CRM-Q25 and CRM-Q25b, and it runs after CRM-Q27. CRM-Q27
+also edits `acb_common/settings.py`, `routes/crm/flags.py`,
+`crm_sync/scheduler.py`, the two start-over tuples, the generated phases and
+`work_plan.md` §6. Item 7 also waits for the owner's flip of
+`crm.note_labels` to `on`.
+
+**Post-flip check (OWNER-GATE), not part of the build.** After the owner
+names one org in `CRM_DIGEST_ORGS`, the first digest of that org runs. Its
+credits come from `usage_event`, because the rate card of production lives
+in the Console database. The result goes into this section.
+
+#### 18.11.3 Verification
+
+- `bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"`
+- `uv run pytest tests/unit/test_crm_aggregate*.py tests/unit/test_crm_note_labels*.py tests/unit/test_crm_mirror_run_tools.py -q`,
+  with no test skipped.
+- `uv run pytest tests/unit/test_email_decide_shadow.py tests/unit/test_email_decide_questions.py tests/unit/test_feed_decide.py -q`.
+  The email and My Day features must behave as before.
+- `uv run python -m evals.crm_note_labels.run --scripted`
+- `uv run python scripts/affected_tests.py --run`
+- CRM-Q27 and CRM-Q28 add their new suites to the pytest line above, with no
+  test skipped. CRM-Q28 also runs
+  `npx tsc --noEmit && npx vitest run src/app/crm` in `workbench/control_plane`.
+
+### 18.12 Batches for 2026-10-17
+
+**Status (2026-10-17).** Batch I: CRM-Q25 merged (#1104). CRM-Q24,
+CRM-Q25b, CRM-Q25c and CRM-Q27 were built on the batch branch
+`crm-batch-i`, with a fix round on 2026-10-17, and merged as #1111
+(`d72f92184`). CRM-Q28 is not built. The owner flip of CRM-Q26 is not
+done. Batch M: CRM-Q17a-1b, CRM-Q17a-2, CRM-Q18-1b, CRM-Q18-2, CRM-Q18-3,
+CRM-Q19 and CRM-Q20-1 are built on the batch branch `crm-batch-m`, and
+CRM-Q20-2 on `crm-q20-2-suggestions` from it. None is merged. CRM-Q20-3 is
+a stub. The spec audit of 2026-10-16 gave GO-NARROWED for both batches, and
+this section carries its narrowings.
+
+Two batches run on 2026-10-17. Inside a batch, a slice starts when each slice
+that it waits for has merged. Slices of one order number can run at the same
+time. Each slice takes its migration number at build time and checks it
+again at merge (R1). CRM-Q18-3, CRM-Q27 and CRM-Q28 each need one.
+
+**A narrow reviewer.** A slice that touches money, credits, tenancy or the
+sync engine gets a reviewer of its own for that one risk. That reviewer runs
+beside the usual diff review, not in its place. The tables name the risk.
+
+#### 18.12.1 Batch M, the mapping
+
+| Order | Ticket | Waits for | Narrow reviewer |
+|---|---|---|---|
+| 1 | CRM-Q18-1b | CRM-Q18-1 (merged) | Locks and tenancy: the plan lock, the start over |
+| 1 | CRM-Q17a-1b | CRM-Q17a-1 (merged) | The sync engine: the fill step, its cost, and "never hide a filled column" |
+| 2 | CRM-Q17a-2 | CRM-Q17a-1. Best after CRM-Q17a-1b | The sync engine: it edits `crm_sync/engine.py` and `routes/crm/export.py` |
+| 2 | CRM-Q18-2 | CRM-Q18-1b | None. The `visual-review` skill |
+| 2 | CRM-Q18-3 | CRM-Q18-1b and CRM-Q17a-1b | The sync engine: what a rule writes into a fixed column |
+| 3 | CRM-Q19 | CRM-Q18-1b and CRM-Q18-3 | The sync engine: the one path of a rule value. Tenancy: the preview route |
+| 4 | CRM-Q20-1 | CRM-Q19 | Credits: the decide calls, the token cap and the payer |
+| 5 | CRM-Q20-2 | CRM-Q20-1 | Tenancy: `overlays` on `GET /crm/mode` names only the modules of the bound org. The overlay itself only changes where a rail row points |
+| Later | CRM-Q20-3 | CRM-Q20-2 and CRM-Q25 | A stub, not dispatchable. Not in this batch |
+
+**Why this order.**
+
+- CRM-Q18-1b and CRM-Q18-3 both edit `core.FIELD_RULE_LOCK_SQL`. CRM-Q18-1b
+  goes first, because it is the smaller change and a fix.
+- CRM-Q18-3 reads `empty_columns`, and CRM-Q17a-1b changes what that gives
+  for a stale entity.
+- CRM-Q18-3 and CRM-Q19 both edit `mapping.apply_field_rules` and
+  `crm_sync/field_rules.py`, so CRM-Q19 goes after CRM-Q18-3.
+- CRM-Q20 is the largest piece. If the day ends first, CRM-Q20 moves to the
+  next batch, and nothing else waits for it.
+- No slice of batch M flips a flag. A flip of `CRM_FILL_RANK_ORGS` is
+  `enforcement-flip`. A flip of a `crm.map_*` mode waits for the open
+  question of CRM-Q20.
+
+**Which slices were dispatchable (check of 2026-10-16).**
+
+| Ticket | Dispatchable before this edit? | What this edit added |
+|---|---|---|
+| CRM-Q17a-2 | Yes | Nothing. The column limit of item 2 is `MAX_COLUMNS` (5, `lib/fields.ts`). Item 1 hides little until CRM-Q17a-1b ships |
+| CRM-Q18-2 | No. One sentence, and no done-when list | Items 1 to 10, Files, gate and size |
+| CRM-Q18-3 | No. Item 2 needs a mark on the rule that the code cannot find later | Items 3 to 9, the gate, the size and the migration |
+| CRM-Q19 | No. No Files line and no verification. Item 2 can read as an L, and item 4 names no count | The narrowed items 1 to 8, Files and verification |
+| CRM-Q20 | No. The wrong feature tuple after CRM-Q26, no kinds of rule, M + M with no split, and no Files line | The three kinds, the overlay read path (option A), the modes, the gate by `mode_for`, the schema hash, the split into CRM-Q20-1, CRM-Q20-2 and the stub CRM-Q20-3, Files, and one open question |
+
+#### 18.12.2 Batch I, the insights
+
+| Order | Ticket | Waits for | Narrow reviewer |
+|---|---|---|---|
+| 0 | CRM-Q25 | Nothing. It merges first, from `crm-insights` | Its own reviews are done |
+| 1 | CRM-Q24 | Nothing | The sync engine: the drop tally, the recovered count and `ZohoTieTooWide` |
+| 1 | CRM-Q25b | CRM-Q25 | None |
+| 1 | CRM-Q25c | Nothing | None |
+| 1 | CRM-Q26 on | The owner | Credits. An owner act, not a build |
+| 2 | CRM-Q27 | CRM-Q26 (merged) and CRM-Q25 | Tenancy: the new table, RLS, and a search that never crosses orgs. Money: vendor spend with no credit row. The sync engine: the step after each run |
+| 3 | CRM-Q28 | CRM-Q25, CRM-Q25b and CRM-Q27 | Credits: the spend of the top tier. Tenancy: numbers for the whole org, read only behind `require_crm_access`. The number check of item 9 |
+
+**CRM-Q26 on.** This is an owner act. An agent prepares it and stops.
+
+1. The owner puts the org id in `CRM_DECIDE_ORGS`.
+2. The owner adds `crm.note_labels=shadow` or `crm.note_labels=on` to
+   `DECIDE_FEATURE_MODES`. That setting holds the mode for each org in the
+   list.
+3. The check: the next sync run of the org logs a `crm.note_labels` line
+   with counts, and `crm_note_labels` gains rows.
+
+`shadow` and `on` store the same rows, and no route reads them in either
+mode (CRM-Q26 item 9). So `on` changes one thing only: CRM-Q28 item 7 reads
+the labels in `on` and not in `shadow`. The `enforcement-flip` grant does not
+cover this flip (§18.11.2).
+
+**Why this order.**
+
+- CRM-Q25b and CRM-Q28 need the code of CRM-Q25, and CRM-Q28 needs the CRM
+  zone of CRM-Q25b.
+- CRM-Q27 needs only the code of CRM-Q26, which is on `main`. The CRM-Q26
+  step does NOT run while its mode is `off`, because `scheduler.start_labels`
+  then starts nothing. So CRM-Q27 item 6 starts its own step when the label
+  mode is `off`, and CRM-Q27 does not wait for the flip.
+- CRM-Q27 waits for CRM-Q25, and CRM-Q28 runs after CRM-Q27, because of the
+  files they share (below).
+
+#### 18.12.3 The files that two slices share
+
+A slice that merges second takes the first one's change of a shared file,
+and runs the verification of both slices again.
+
+| File | Slices |
+|---|---|
+| `crm_sync/engine.py` | CRM-Q17a-2, CRM-Q19, CRM-Q24 |
+| `routes/crm/sync.py` and `SyncHealthCard.tsx` | CRM-Q19, CRM-Q24 |
+| `routes/crm/fields.py` | CRM-Q17a-2, CRM-Q25 |
+| `core.FIELD_RULE_LOCK_SQL` in `routes/crm/core.py` | CRM-Q18-1b, CRM-Q18-3 |
+| `mapping.apply_field_rules` and `crm_sync/field_rules.py` | CRM-Q18-3, CRM-Q19 |
+| `core.RESET_TABLES` and `settings._RESET_DELETES` | CRM-Q18-1b reorders them. CRM-Q27 and CRM-Q28 each add a table |
+| `crm_sync/scheduler.py` | CRM-Q20-1, CRM-Q27, CRM-Q28 |
+| `routes/crm/settings.py` | CRM-Q18-1b (the reset tuple), CRM-Q20-2 (`GET /crm/mode`), CRM-Q27 and CRM-Q28 (the reset tuple) |
+| `routes/crm/mapping_plans.py` | CRM-Q18-1b, CRM-Q18-3, CRM-Q19, CRM-Q20-1 |
+| `acb_common/settings.py`, `routes/crm/flags.py`, the generated phases and `work_plan.md` §6 | CRM-Q27, CRM-Q28 |
+| `crm_tools.py`, `addendum.py` and `test_tool_schema_diet.py` | CRM-Q25, CRM-Q25b (`crm_tools.py` only), CRM-Q27 |
+
+**The flips that this batch leaves to the owner.** A name in
+`CRM_DECIDE_ORGS`, the mode of `crm.note_labels`, a name in
+`CRM_NOTE_SEARCH_ORGS`, a name in `CRM_DIGEST_ORGS` and, later, a name in
+`CRM_DIGEST_EMAIL_ORGS`. Each one spends money or reaches a person.
 
 ---
 

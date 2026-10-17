@@ -83,10 +83,11 @@ from gateway.routes.crm.core import (
     reset_crm_from_admin,
     router,
 )
+from gateway.routes.crm.fill_rank import EntityLabel, source_labels
 from gateway.routes.crm.flags import crm_mirror_allowed
 from gateway.routes.crm.seed import seed_native_pipeline
 from gateway.routes.projects.core import validate_grant_subject
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -113,7 +114,14 @@ _RECORD_TABLES: tuple[str, ...] = (
 
 #: Child first. Nothing references them with 0 records, but a status that a
 #: record names is ``ON DELETE RESTRICT``, so the order is the safe one.
+#: ⚠️ CRM-Q18-1b: ``crm_mapping_plans`` goes BEFORE ``crm_field_rules``, in
+#: the lock order of the plan approve, as in ``core.RESET_TABLES``.
 _RESET_DELETES: tuple[str, ...] = (
+    # CRM-Q26: the labels of the notes. With 0 records none can exist, and the
+    # list names every table of the start over.
+    "crm_note_labels",
+    # CRM-Q27: the vectors of the notes, on the same terms.
+    "crm_note_vectors",
     # CRM-Q6a: the reset deletes the module cursors below, so a generic record
     # that lands after the count must not stay without its cursor.
     "crm_module_records",
@@ -124,8 +132,13 @@ _RESET_DELETES: tuple[str, ...] = (
     # Zoho sync state. A cursor with ``initial_done_at`` set would make a later
     # reconnect skip the first import (engine.py reads it), so it goes too.
     "crm_sync_cursors", "crm_sync_runs",
+    # CRM-Q18-1: the versions of the plan name the field rules below. They go
+    # first, in the lock order of the plan approve (CRM-Q18-1b).
+    "crm_mapping_plans",
     # CRM-Q7a: the field rules name the fields of the old Zoho account.
     "crm_field_rules",
+    # CRM-Q17a-1: the fill rank names the fields of the old setup.
+    "crm_field_fill",
     # CRM-C4a: the sections of the field studio. The fields go below.
     "crm_field_sections",
     # CRM-C6a: the lead-conversion mapping names the fields that go below.
@@ -299,9 +312,26 @@ async def get_crm_settings(
 
 
 class CrmModeModel(BaseModel):
-    """The mode alone. It holds nothing else, so any member may read it."""
+    """The mode, and the source's names of the core entities. It holds no
+    access rule, so any member may read it."""
 
     mode: str | None = None
+    #: CRM-Q17a-1 (§18.9.1, D95.2 as amended 2026-10-15): in Mirror mode, the
+    #: source's plural and singular label of each core entity, by API slug
+    #: (``contacts`` → "Existing Sites"). Left OUT of the body in Native mode,
+    #: with no source profile, or outside ``CRM_FILL_RANK_ORGS``, so such an
+    #: org reads ``{"mode": …}`` as before (``test_crm_aggregate_r8.py``).
+    labels: dict[str, EntityLabel] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRM-Q20-2 (§18.9.6, option A): by core slot (``company``, ``contact``,
+    #: ``lead``, ``deal``), the API name of the generic module of each
+    #: approved ``role``. The rail row of the slot opens that module's list.
+    #: Each member may read it. Only a module that the bound org mirrors is
+    #: named. With no approved role, the body has no ``overlays`` key.
+    overlays: dict[str, str] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 @router.get("/mode", response_model=CrmModeModel)
@@ -312,12 +342,19 @@ async def get_crm_mode(
 
     ``GET /crm/settings`` stays admin only, because it names the access
     groups. An agent run reads this route as the member, to drop the record
-    write tools in Mirror mode. No row reads as mode NULL.
+    write tools in Mirror mode. No row reads as mode NULL. It is also the one
+    route of the source labels (CRM-Q17a-1 item 6), and of the overlays of
+    the approved roles (CRM-Q20-2), which only a Mirror CRM can hold.
     """
+    from gateway.routes.crm.mapping_plans import approved_overlays
+
     org = _organization(user)
     async with _tenant_session() as db:
         row = await read_settings(db, org)
-    return CrmModeModel(mode=getattr(row, "mode", None) if row is not None else None)
+        mode = getattr(row, "mode", None) if row is not None else None
+        labels = await source_labels(db, org)
+        overlays = await approved_overlays(db, org) if mode == "mirror" else {}
+    return CrmModeModel(mode=mode, labels=labels, overlays=overlays or None)
 
 
 @router.patch(

@@ -32,6 +32,7 @@ import httpx
 import structlog
 
 from gateway.crm_sources.base import (
+    IDS_PER_CALL,
     BudgetExhausted,
     NeedsReconnect,
     OAuthClientConfig,
@@ -44,6 +45,7 @@ from gateway.crm_sources.base import (
     SourceRecord,
     SourceScopeError,
     UntrustedHost,
+    is_plain_id,
 )
 from gateway.crm_sources.zoho import auth, links
 
@@ -56,6 +58,11 @@ RECORDS_API_VERSION = "v2"
 
 #: Zoho's largest page.
 PER_PAGE = 200
+
+#: The most records that Zoho serves to an offset read with no
+#: ``page_token`` (CRM-Q24). A tie at one second that is wider than this
+#: raises :class:`ZohoTieTooWide`, because a read past it ends early.
+OFFSET_LIMIT = 2_000
 
 #: Five tries in all, so four waits: 1, 2, 4 and 8 seconds.
 MAX_TRIES = 5
@@ -195,6 +202,26 @@ class ZohoApiVersionError(SourceError):
         self.version = version
         self.path = path
         self.detail = detail
+
+
+class ZohoTieTooWide(SourceError):
+    """More than :data:`OFFSET_LIMIT` records share one ``Modified_Time``
+    second, and Zoho sent no ``next_page_token`` (CRM-Q24).
+
+    The keyset cannot pass such a tie, so the read pages by offset inside it.
+    Zoho serves no offset past :data:`OFFSET_LIMIT`, so the next page would
+    end the read as if it were whole. This error stops the read first. The
+    engine counts it as ``failed`` on the entity, and keeps the cursor.
+    """
+
+    code = "tie_too_wide"
+
+    def __init__(self, read: int) -> None:
+        super().__init__(
+            f"More than {OFFSET_LIMIT} Zoho records share one second, "
+            f"and Zoho sent no page token ({read} read)"
+        )
+        self.read = read
 
 
 #: A failure that must stop a discovery. Any other :class:`SourceError` costs
@@ -360,6 +387,10 @@ def _keyset_next(
     rows all sit at or before ``since`` on a resume, which is a tie at one
     second wider than a page. Then the cursor pages by offset inside the
     same query, and adds the new ids to ``seen_ids``.
+
+    Zoho serves no offset past :data:`OFFSET_LIMIT` without a page token. So
+    when the next page of a tie would start past that limit and Zoho sent no
+    token, it raises :class:`ZohoTieTooWide` (CRM-Q24).
     """
     more, token = _more(body, count)
     if not more:
@@ -373,6 +404,8 @@ def _keyset_next(
     at_last = tuple(r.ext_id for r, k in zip(records, keys, strict=True) if k == last)
     resuming = cursor.since is not None and bool(cursor.seen_ids)
     if resuming and cursor.since is not None and last <= cursor.since:
+        if token is None and cursor.page * PER_PAGE >= OFFSET_LIMIT:
+            raise ZohoTieTooWide(cursor.page * PER_PAGE)
         seen = tuple(dict.fromkeys(cursor.seen_ids + at_last))
         return replace(cursor, page=cursor.page + 1, page_token=token, seen_ids=seen)
     return SourceCursor(since=last, page=1, page_token=None, seen_ids=at_last)
@@ -959,6 +992,44 @@ class ZohoSource:
             out.append((contact, str(role).strip() or None if role else None))
         return out
 
+    # ── 12. Records by id (CRM-Q23b) ────────────────────────────────────────
+
+    async def list_by_ids(
+        self, entity: str, ext_ids: Sequence[str],
+    ) -> tuple[SourceRecord, ...]:
+        """The records of these ids: ``GET /crm/v2/{module}?ids=a,b,c``.
+
+        One credit for each call, through :meth:`_get`. A probe on a live
+        tenant on 2026-10-16 returned exactly the three records it asked for.
+        Zoho's documents cap one call at :data:`IDS_PER_CALL` ids, and this
+        method refuses more. An id Zoho does not return is absent from the
+        answer, and so is any record that the call did not ask for. A 204 is
+        an empty answer. The refusals are the ones of :meth:`list_changed`.
+        """
+        ids = [str(i) for i in ext_ids]
+        if not ids:
+            return ()
+        if len(ids) > IDS_PER_CALL:
+            raise ValueError(f"A read by ids takes at most {IDS_PER_CALL} ids")
+        if not all(is_plain_id(i) for i in ids):
+            raise SourceError("An id is not a plain id")
+        module = _module(entity)
+        path = f"/crm/{RECORDS_API_VERSION}/{module}"
+        r = await self._get(path, params={"ids": ",".join(ids)})
+        if r.status_code in (204, 304):
+            return ()
+        if _is_scope_refusal(r):
+            raise ZohoScopeError(
+                _read_scope(entity), str(_error_body(r).get("message") or "")[:200],
+            )
+        code = str(_error_body(r).get("code") or "")
+        if r.status_code != 401 and not r.is_success and code in _MODULE_REFUSAL_CODES:
+            raise ZohoModuleUnavailable(module, code)
+        self._raise_for_status(r, path)
+        wanted = set(ids)
+        records = _records(entity, _error_body(r).get("data"), _CHANGED_TIME_KEYS)
+        return tuple(rec for rec in records if rec.ext_id in wanted)
+
     # ── 3b. Discovery (CRM-Q1) ──────────────────────────────────────────────
 
     async def read_org(self) -> dict[str, Any] | None:
@@ -1122,6 +1193,7 @@ __all__ = [
     "MAX_TRIES",
     "META_DOMAIN_NAME",
     "MODULES_SCOPE",
+    "OFFSET_LIMIT",
     "ORG_SCOPE",
     "PER_PAGE",
     "PIPELINE_SCOPE",
@@ -1132,4 +1204,5 @@ __all__ = [
     "ZohoModuleUnavailable",
     "ZohoScopeError",
     "ZohoSource",
+    "ZohoTieTooWide",
 ]
