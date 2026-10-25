@@ -23,6 +23,9 @@ Mutations this file catches (R7):
 * the email config gives back ``web_search`` or ``fetch_page`` (WS-17
   EM-G11d, UMCC, ``email_app_master_plan.md`` 12.3.13.8 scope 3). The email
   assistant reads mail that a stranger wrote, so it holds no network tool.
+* the WhatsApp config gives back a network, script or delegation tool. The
+  WhatsApp assistant reads messages that other people wrote, and its
+  instructions call none of those tools (chat speed review, 2026-10-25).
 """
 from __future__ import annotations
 
@@ -54,6 +57,17 @@ EMAIL_OPTED_OUT = frozenset({
     "web_search", "fetch_page",
 })
 
+#: 2026-10-25: a WhatsApp message could tell the model to fetch a URL that
+#: carries chat data, to run a script, or to ask another agent to do either.
+#: The instructions call none of these, so the agent holds none of them.
+WHATSAPP_OPTED_OUT = frozenset({
+    "call_agent", "call_agent_background", "call_agents_parallel", "code_task",
+    "fetch_page", "get_errors", "get_workflow_run", "list_integrations",
+    "list_workflows", "load_artifact_kit", "load_design_system",
+    "manage_todo_list", "recall_notes", "run_diagnostics", "run_script",
+    "run_workflow", "save_note", "web_search",
+})
+
 #: The platform tools each agent keeps, because it calls them.
 PROJECTS_KEEPS = frozenset({
     "ask_questions", "call_agent", "emit_generative_ui", "write_artifact",
@@ -67,6 +81,10 @@ EMAIL_KEEPS = frozenset({
     "ask_questions", "call_agent", "emit_generative_ui", "write_artifact",
     "remember", "recall_timeline",
     "share_artifact", "recall_notes",
+})
+WHATSAPP_KEEPS = frozenset({
+    "ask_questions", "emit_generative_ui", "write_artifact", "share_artifact",
+    "remember", "save_memory", "recall_timeline",
 })
 
 
@@ -223,6 +241,8 @@ def _built(agent_dir: str, agent_name: str, monkeypatch: pytest.MonkeyPatch) -> 
     [
         ("agent-projects", "projects-assistant", PROJECTS_OPTED_OUT, PROJECTS_KEEPS),
         ("agent-email-assistant", "email-assistant", EMAIL_OPTED_OUT, EMAIL_KEEPS),
+        ("agent-whatsapp-assistant", "whatsapp-assistant",
+         WHATSAPP_OPTED_OUT, WHATSAPP_KEEPS),
     ],
 )
 def test_each_agent_opts_out_of_what_it_never_calls(
@@ -258,6 +278,21 @@ def test_the_email_assistant_holds_no_network_tool(
     assert not names & HOST_NETWORK_TOOLS, sorted(names & HOST_NETWORK_TOOLS)
     assert ti._floor_opt_out(
         "email-assistant", _config("agent-email-assistant")) >= HOST_NETWORK_TOOLS
+
+
+def test_the_whatsapp_assistant_holds_no_way_to_send_data_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The built WhatsApp agent holds no network tool, no script tool and no
+    delegation tool. A delegation counts, because the agent it reaches holds
+    ``fetch_page``. The run keeps its draft tools, which send nothing."""
+    from acb_skills.egress import DELEGATION_TOOLS
+    from acb_skills.sandbox_tools import HOST_NETWORK_TOOLS
+
+    names = _names(_built("agent-whatsapp-assistant", "whatsapp-assistant", monkeypatch))
+    blocked = HOST_NETWORK_TOOLS | DELEGATION_TOOLS | {"code_task", "run_script"}
+    assert not names & blocked, sorted(names & blocked)
+    assert {"read_whatsapp_chat", "draft_whatsapp_reply"} <= names, "the fixture is wrong"
 
 
 # ── The registry block ─────────────────────────────────────────────────────

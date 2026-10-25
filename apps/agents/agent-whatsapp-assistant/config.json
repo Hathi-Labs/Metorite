@@ -28,8 +28,27 @@
     "recall_timeline",
     "save_memory",
     "emit_generative_ui",
-    "make_report",
-    "call_agent"
+    "make_report"
+  ],
+  "floor_opt_out": [
+    "call_agent",
+    "call_agent_background",
+    "call_agents_parallel",
+    "code_task",
+    "fetch_page",
+    "get_errors",
+    "get_workflow_run",
+    "list_integrations",
+    "list_workflows",
+    "load_artifact_kit",
+    "load_design_system",
+    "manage_todo_list",
+    "recall_notes",
+    "run_diagnostics",
+    "run_script",
+    "run_workflow",
+    "save_note",
+    "web_search"
   ],
   "own_tool_scope": [
     "list_whatsapp_accounts",

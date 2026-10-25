@@ -38,6 +38,19 @@ Add a section per feature as you build it. Example:
 | E-1 | Two-org test for email_threads | ... | ... |
 ```
 
+### WhatsApp assistant (messages that other people wrote)
+
+The chat speed review of 2026-10-25 found that the WhatsApp assistant held
+`web_search`, `fetch_page`, `code_task`, `run_script` and `call_agent`, and
+read the org's MCP servers. Its `config.json: floor_opt_out` and
+`_tool_injection._NO_REGISTRY_MCP_AGENTS` now remove them. These items stay.
+
+| # | Item | Why | Done when |
+|---|---|---|---|
+| W-1 | Give the WhatsApp assistant the UP control of EM-G11d | Its answer to the orchestrator can relay "fetch this URL" from a message, and the orchestrator holds `fetch_page`. `egress.UNTRUSTED_INPUT_AGENTS` gives that control, but the set also carries the mail store rule and a 400-day session mark. A WhatsApp channel thread never ends, so the owner must decide the mark first | The set splits into a stranger-text set and a mail set, the owner decides the mark, and a test shows a marked session asks a card before `fetch_page` |
+| W-2 | Frame WhatsApp message text with `acb_skills/untrusted.py` | The tools give the model the raw text of each message. A message can imitate a heading or a system block | Each WhatsApp read tool frames message text, and `test_untrusted_frame.py` covers one |
+| W-3 | A prompt-injection eval for WhatsApp messages | X-4 names WhatsApp, and no suite exists | `evals/` has a case where an injected instruction in a message calls no write tool and no network tool |
+
 ### Knowledge (WS-61)
 
 | # | Item | Why | Done when |

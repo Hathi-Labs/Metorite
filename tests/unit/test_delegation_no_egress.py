@@ -1761,6 +1761,9 @@ async def test_the_email_assistant_reads_no_registry_mcp_server(monkeypatch) -> 
     monkeypatch.setattr(_maf_mcp, "is_native_maf_agent", lambda _a: True)
     await ti._inject_mcp_servers(object(), EMAIL, organization_id=ORG_B)
     assert reads == []
+    # The WhatsApp assistant reads messages that other people wrote too.
+    await ti._inject_mcp_servers(object(), "whatsapp-assistant", organization_id=ORG_B)
+    assert reads == []
     await ti._inject_mcp_servers(object(), CRM, organization_id=ORG_B)
     assert reads == [ORG_B], "the fixture is wrong"
 

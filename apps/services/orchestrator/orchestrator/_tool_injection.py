@@ -385,6 +385,16 @@ except ImportError:  # pragma: no cover - acb_skills ships with the platform
         return True
 
 
+#: Agents that read text another person wrote, but that are NOT in
+#: :data:`UNTRUSTED_INPUT_AGENTS`. That set also carries the mail store rule and
+#: the 400-day session mark, and neither is decided for WhatsApp yet
+#: (``project-docs/hardening_backlog.md`` W-1). So these agents get only the
+#: MCP skip here. Their network, script and delegation tools leave through
+#: ``config.json: floor_opt_out``. Fences: ``tests/unit/test_floor_opt_out.py``
+#: and ``tests/unit/test_delegation_no_egress.py``.
+_NO_REGISTRY_MCP_AGENTS: frozenset[str] = frozenset({"whatsapp-assistant"})
+
+
 def _delegated_no_egress(parent_ctx: Any, child: str | None = None) -> bool:
     """True when the PARENT of a run that starts on this frame was no_egress.
 
@@ -2904,7 +2914,7 @@ async def _inject_mcp_servers(
     """
     from orchestrator import _maf_mcp
 
-    if agent_name in UNTRUSTED_INPUT_AGENTS:
+    if agent_name in UNTRUSTED_INPUT_AGENTS or agent_name in _NO_REGISTRY_MCP_AGENTS:
         # EM-G11d (UMCC): a mail could tell the model to send mailbox data to
         # a server, and no check here can prove that a server cannot fetch.
         _log.info("mcp.untrusted_input_agent_skipped", agent=agent_name)
