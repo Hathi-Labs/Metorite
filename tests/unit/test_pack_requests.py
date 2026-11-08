@@ -263,6 +263,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
         "the agent asked me which box to use. tell it the staging box.",
         "reply to the agent's question: use the staging box",
     ),
+    # -- projects-waiting (WS-AP AP-10a) --
+    "ask_person": ("ask priya about this task",),
+    "withdraw_ask": ("withdraw my ask to priya",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),

@@ -6,6 +6,8 @@
 
 **AP-9a BUILT, dark, not merged** (task 4370, branch `pro-ap9`, PR 1940). Task 4370 replaces task 1859. AP-9a holds the form "Wait on someone", the chip and the extended read of §7.2. Both `WAITING_ORGS` and `DECISIONS_ORGS` must hold the org. AP-9b (task 2225) is NO-GO until the spec answers §8 B7 to B9.
 
+**AP-10a BUILT, dark, not merged** (task 4371, PR 1944, on top of PR 1940). Task 4371 replaces task 1860. AP-10a holds the chat tools `ask_person` and `withdraw_ask`. AP-10b (task 2227: `my_waits` and `answer_wait`) is not built.
+
 **AP-2a BUILT, dark** (task 1617, branch `pro-ap2`, PR 1844): the page `/waiting` and its `preview` pane. **AP-BUG-1 and AP-BUG-2 are merged** (AP-BUG-2 is task 1896, the admin gate of `/actions`, PR 1811). The other slices are not built, except the parts that §2 names. The `/approvals` part of AP-2a is not built. It waits on AP-Q12, and the rule of its agent rows is AP-Q13 (§13).
 
 On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13). AP-Q9 has a working default. The owner answered AP-Q10, so AP-16 is open to build after AP-15.
@@ -399,7 +401,7 @@ Task card (side panel)                     Board card
 
 ### 5.6 The chat
 
-Every act on the page works in the chat (chat-first parity). AP-10 holds the tools.
+Every act on the page works in the chat (chat-first parity). AP-10a holds the tools to ask and to withdraw. AP-10b holds the tools to read the page and to answer.
 
 ```text
 You:   what's waiting on me?
@@ -543,7 +545,7 @@ Most asks start as a comment today: "@Priya can you confirm supplier X?" AP-11 a
 
 ### 6.7 The chat
 
-`ask_person`, `my_waits` and `answer_wait` (AP-10). The ask shows a card before it sends. A reply to a nudge, such as "tell her yes", answers the ask at its source (AP-6).
+`ask_person` and `withdraw_ask` are built (AP-10a). `my_waits` and `answer_wait` are planned (AP-10b). The ask shows a card before it sends. The card says that each reader of the task reads the question (AP-Q5), because the ask is also a comment. A reply to a nudge, such as "tell her yes", answers the ask at its source (AP-6).
 
 ---
 
@@ -649,7 +651,8 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | **AP-8b** | 1994 | The bell of the asker on an answer, the nudge route (once in 24 h), and the close with the task (`task_closed`) | R8 tests: the nudge once in 24 h, the close with the task, the bell of the asker. **NO-GO until the spec answers B4 to B6 below** | HIGH (identity) |
 | **AP-9a** | 4370 | "Wait on someone" on the task card (the form, the refusals of §6.5, "Withdraw", the key `W` and the menu entry), the chip "Needs you" or "Waiting for Priya", and the extended read of §7.2 | The chip reads right for the addressee ("Needs you"), for another reader ("Waiting for Priya") and for two asks ("Waiting for 2"). The wire never holds the question for a person who is not a party. Each refusal of §6.5 shows its text. A send writes one ask. A withdraw removes the chip. With either flag off, the form and the chip draw nothing. R8 tests of the read. UI gate. **Built, dark, not merged** | MEDIUM |
 | **AP-9b** | 2225 | The board chip, the filter "Waiting on me" with person asks (`agent_focus_clause`), and the section "Asks with no answer" of the panel | Each needs a decision first: whether the count of the agent strip holds person asks, which field per row feeds the board chip, and the scope rule of the panel. The filter lists a person ask. UI gate. **NO-GO until the spec answers B7 to B9 below** | MEDIUM |
-| **AP-10** | 1860 | The chat tools `ask_person`, `withdraw_ask`, `my_waits` and `answer_wait` | Each tool calls the AP-8 or AP-1 route. `ask_person` raises a card. The new-chat-tool fence set passes | STANDARD |
+| **AP-10a** | 4371 | The chat tools `ask_person` and `withdraw_ask` | `ask_person(task_id, addressee, question, choices?, due_at?)` refuses a run with no person present before any read and before the card. It raises one card that shows the addressee, the question and the task, and says that each reader of the task reads the question. A cancel writes nothing. A confirm posts one ask, and the body holds no author. Each refusal of §7.2 guards 2 to 5 gives one sentence and no number. `withdraw_ask(task_id, ask_id?)` reads the asks of the task. With no `ask_id` it takes the only open ask, or it lists them. It shows a card with the task and the addressee, and removes an open ask of the caller. Another member's ask or a closed ask gives a refusal and no change. With either flag off, both tools say that waits are off and write nothing. Both tools sit in the new pack `projects-waiting`, which follows `projects`, because the reminders pack was at its budget. A held chat does not hold them. The new-chat-tool fence set passes, and the projects ceiling reads CEIL. AGENT-SAFE. **Built, dark, not merged** (PR 1944) | HIGH (agent write tools) |
+| **AP-10b** | 2227 | The chat tools `my_waits` and `answer_wait` | **Not built.** `GET /shell/waiting` has no `person_ask` kind, and AP-1c is not built. `answer_wait` would duplicate `answer_decision`, which already answers a person ask. Check first that `my_decisions` lists a person ask with its `not_me` and `reply` options | STANDARD |
 | **AP-11** | 1861 | "Wait for Priya's reply" in the comment box | One Send writes the comment and the ask. A reply from Priya in the thread answers it | STANDARD |
 | **AP-12** | 1862 | The Team lens of §4.3 | R8 tests hold V7 and V6. The lens has no answer control. A reader without the right gets 403 | HIGH (visibility) |
 | **AP-13** | 1863 | A hand-off to a member can also send an ask "Tell me when it is done" | The delegate form shows the choice and the line "Priya will see that you wait". The ask closes when the task closes | STANDARD |
@@ -756,7 +759,7 @@ A run that SKIPS the R8 suites proves nothing (843 tests skip with no database).
 | Search provider | None. ⌘K finds the task |
 | Needs | The kinds of §3.2 that fill "For you". They come from the read seam of §7.3, which does not register in `needs.REGISTRY`. AP-3 decides how My Day reads them |
 | Home cards | My Day "Needs you", altitude `me` |
-| Agent | Mira, through the AP-10 tools |
+| Agent | Mira, through the AP-10a tools (ask and withdraw). The AP-10b tools are not built |
 
 No palette, bell, assistant rail or ⌘K listener of its own.
 
@@ -804,3 +807,4 @@ Each open question has a recommended answer. The build uses it as a working defa
 - 2026-11-08 — AP-9a built on branch `pro-ap9` (task 1859), dark behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8a merged as `f9b7969e2`. §8 splits AP-9 into AP-9a and AP-9b (task 2225). §7.2 holds the wire shape of the extended read. The anchor of `agent_focus_clause` was `filters.py:1487`.
 - 2026-11-08 — Fix round of AP-9a. The chip and the form draw only when `asks` is a list. A host with no form wiring (My Tasks) offers no form. Withdraw asks first. The flag probe reads the first loaded task once per page load, and stays advisory. B7 to B9 added for AP-9b.
 - 2026-11-29 — `main` merged into PR 1940 (task 4370, which replaces task 1859). The anchor of `agent_focus_clause` is now `filters.py:1819`. The menu holds "Start focus" (CC-4) and "Wait on someone…" together. AP-9a stays built and dark.
+- 2026-11-29 — AP-10a built for PR 1944 (task 4371, which replaces task 1860), on top of PR 1940. It is dark behind `WAITING_ORGS` and `DECISIONS_ORGS`. The tools `ask_person` and `withdraw_ask` close gap G25 and pay the two Projects debt rows of AP-9a. §8 splits AP-10 into AP-10a and AP-10b (task 2227).

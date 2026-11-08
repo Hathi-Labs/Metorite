@@ -883,6 +883,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle", "close_cycle",
     "set_epic_contract",
     "answer_decision", "my_decisions",
+    "ask_person", "withdraw_ask",  # WS-AP AP-10a
     "report_recipients", "add_report_recipient", "remove_report_recipient", "set_report_schedule",
     "waiting_agent_requests", "needs_attention", "agent_questions", "answer_agent_question",
     "change_agent_answer",

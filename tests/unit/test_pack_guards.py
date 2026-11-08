@@ -1244,6 +1244,8 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
         "notifications"}),
     "projects-authority": frozenset({"agent_questions", "list_project_updates", "project_authorities"}),
     "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a
+    # WS-AP AP-10a: both tools write, so a child holds none of them.
+    "projects-waiting": frozenset(),
     # STU-G1: STUDIO_ORGS holds no org here, so the pack builds no tool.
     "studio": frozenset(),
     # STU-J2b-3a: the dark approval pack of the studio owner. STUDIO_ORGS holds no org here either.
