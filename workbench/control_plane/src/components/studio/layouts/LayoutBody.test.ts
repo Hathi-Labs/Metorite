@@ -155,7 +155,7 @@ describe("the frame", () => {
   it("passes retryable to the shared state and draws no list bar over a dashboard", () => {
     expect(frame).toContain("retryable={canRetryRead(rows.error)}");
     expect(frame).toContain('forbidden={refusal === "forbidden"} signedOut={refusal === "sign-in"}');
-    expect(frame).toContain('if (built.page.layout === "dashboard") return null;');
+    expect(frame).toContain(`built.page.layout === "dashboard" || built.page.layout === "app_home"`);
   });
   it("draws a queue list as All clear when it is empty", () => {
     expect(frame).toContain('preset === "work_queue" || preset === "approval_queue"');
