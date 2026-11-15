@@ -1297,6 +1297,7 @@ LAYOUT_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("dashboard", ("overview", "kpi", "summary", "how are we doing", "dashboard")),
     ("list_detail", ("directory", "details beside", "browse")),
     ("table_workspace", ("spreadsheet", "bulk", "inventory", "track", "manage")),
+    ("app_home", ("home page", "first screen", "start page", "my day", "field staff")),
 )
 
 
