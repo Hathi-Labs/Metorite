@@ -1824,7 +1824,8 @@ async def _persist(build: ToolBuild, *, org: str, member: str, gap: str, need: s
     if refused is not None:
         return None, refused
     try:
-        known = await studio_catalog.load_catalog()
+        # A built tool's manifest names no action, so it needs no MCP row.
+        known = await studio_catalog.load_catalog(may_use=None)
     except studio_catalog.CatalogUnavailable:
         return None, CATALOG_UNAVAILABLE
     manifest = tool_manifest(gap, need, brief, pins)

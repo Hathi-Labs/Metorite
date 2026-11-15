@@ -399,7 +399,7 @@ class TestThePackageRows:
 
     def test_a_class_x_target_and_an_action_outside_the_catalog_are_left_out(
             self, monkeypatch, db):
-        async def _cat():
+        async def _cat(**_k):
             return [{"id": "knowledge.secret", "class": "X", "source": "manifest"},
                     {"id": "knowledge.list_pages", "class": "A", "source": "manifest"}]
 
@@ -449,7 +449,7 @@ class TestThePackageRows:
 
         db.packages = [_pkg(PKG_A, ["items"], [("peek", "object:items.get", None)])]
         _open(monkeypatch, "*")
-        rows = asyncio.run(actions.catalog_rows())
+        rows = asyncio.run(actions.catalog_rows(may_use=lambda _p: True))
         assert all(r["source"] != "package" for r in rows)
         assert db.package_calls == []
         body = inspect.getsource(actions.catalog_rows).split('"""')[2]
@@ -622,14 +622,14 @@ class TestTheChatToolSource:
         """With the flag on, ``catalog_rows`` holds each source, plus one row
         for each tool in scope, with no duplicate id. Mutation: leave
         ``_chat_tool_rows`` out of ``catalog_rows`` → red."""
-        async def _no_mcp():
+        async def _no_mcp(_may_use):
             return [], False
 
         monkeypatch.setattr(actions, "_mcp_rows", _no_mcp)
         _chat_tools_on(monkeypatch, ORG)
         db.rows = [_wf("One")]
         with _bound():
-            rows = asyncio.run(actions.catalog_rows())
+            rows = asyncio.run(actions.catalog_rows(may_use=lambda _p: True))
         doors = sum(len(door_ops(a)) for a in every_app() if a.door == "ops")
         tools = sum(1 for t in list_tools() if t.integration)
         scope = _in_scope()

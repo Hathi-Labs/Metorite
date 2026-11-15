@@ -1522,7 +1522,7 @@ def _persist_fakes(monkeypatch: pytest.MonkeyPatch, p: Any = None) -> Any:
         p.locks.append(dict(lock))
         return p.verdict
 
-    async def load_catalog() -> dict[str, str]:
+    async def load_catalog(**_k: Any) -> dict[str, str]:
         return {}
 
     async def persist_tool(db: Any, member: str, **kw: Any) -> Any:

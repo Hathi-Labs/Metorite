@@ -435,7 +435,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -454,7 +454,7 @@ from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_organization_id
-from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
+from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import catalog as studio_catalog
@@ -766,12 +766,14 @@ async def _require_owned(member: str, pid: str) -> None:
             raise _not_found()
 
 
-async def _catalog() -> dict[str, str]:
-    """The catalog as ``{id: class}``, for the publish check. It opens its own
-    session, so the caller runs it BEFORE the store session. A failure is 503.
-    The loader is ``gateway/studio/catalog.py`` (SBX-5b3, §12.6 decision 18)."""
+async def _catalog(user: UserContext) -> Mapping[str, str]:
+    """The catalog of the member *user* as ``{id: class}``, for the publish
+    check. It opens its own session, so the caller runs it BEFORE the store
+    session. A failure is 503. The loader is ``gateway/studio/catalog.py``
+    (SBX-5b3, §12.6 decision 18). STU-I11a-f1: the MCP rows hold only the
+    servers that the member may use (``actions.MemberClasses``)."""
     try:
-        return await studio_catalog.load_catalog()
+        return await studio_catalog.load_catalog(may_use=actions.member_check(user))
     except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
@@ -1008,7 +1010,7 @@ async def create_from_template(
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
     # The catalog first: a catalog that is down answers 503 and writes nothing.
-    known = await _catalog()
+    known = await _catalog(user)
     created = await _create_checked(user, manifest, resume=True)
     pid = created["package"]["id"]
     published = await _publish_draft(user, pid, "", None, ORIGIN_IDE, known=known,
@@ -1188,7 +1190,7 @@ async def save_draft_files(
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
-                         origin: str, *, known: dict[str, str] | None = None,
+                         origin: str, *, known: Mapping[str, str] | None = None,
                          first_of: str | None = None,
                          template_manifest: dict[str, Any] | None = None,
                          files_expected: str | None = None) -> dict[str, Any]:
@@ -1214,7 +1216,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     the read. A stale value is 409 ``draft_changed``, and a gate refusal is
     403 ``code_off`` or ``code_paused``. Each refusal writes nothing."""
     if known is None:
-        known = await _catalog()
+        known = await _catalog(user)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():

@@ -205,7 +205,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(store, "reject_version", fake.reject)
     monkeypatch.setattr(store, "list_pending_versions", fake.pending)
 
-    async def catalog_rows() -> Any:
+    async def catalog_rows(**_k: Any) -> Any:
         if fake.catalog is None:
             raise HTTPException(status_code=503, detail="down")
         return list(fake.catalog)
