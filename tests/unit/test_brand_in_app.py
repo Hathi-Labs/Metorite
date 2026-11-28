@@ -57,3 +57,10 @@ def test_no_brand_expression_runs_into_the_next_word(path):
         if re.search(r"(?<!=)\{productName\(\)\}\s*$", line) and re.match(r"\s*[\w.,;:!?]", lines[i + 1])
     ]
     assert bad == []
+
+
+@pytest.mark.parametrize("path", FILES, ids=_id)
+def test_no_fixed_article_before_the_brand(path):
+    # "a {productName()}" reads "a Aroh". Use `aProduct()` of `lib/brandArticle`.
+    code = _code_only(path.read_text(encoding="utf-8"), python=False)
+    assert re.findall(r"\b[Aa] \$?\{productName\(\)\}", code) == []
