@@ -97,6 +97,7 @@ export function refreshConnections(): void {
 export { isConnectionId, isProvider } from "./calendarIds";
 import { isConnectionId, isProvider } from "./calendarIds";
 import { productName } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -133,7 +134,7 @@ export function connectedLine(row: CalendarConnection): string {
     ? PUSH_OFF_LINE
     : row.metorite_calendar
       ? `Your tasks go to the '${productName()}' calendar.`
-      : `Your tasks go to a '${productName()}' calendar when you schedule one.`;
+      : `Your tasks go to ${aProduct().replace(productName(), `'${productName()}'`)} calendar when you schedule one.`;
   return `Connected as ${row.account_email}. ${reading} ${tasks}`;
 }
 
