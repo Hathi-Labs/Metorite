@@ -81,6 +81,13 @@ _SPREADSHEET = (
     "reads the records through the door's own ops."
 )
 
+#: Task 4139: the Excel file of a list is a download of the Export menu. The
+#: chat makes the same file with make_document (format spreadsheet).
+_EXCEL = (
+    "The Excel file of a list is a download of the app's Export menu. The chat "
+    "makes Excel with make_document (format spreadsheet, chat_parity.md DOC-6)."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -120,6 +127,7 @@ CRM = App(
         Route("DELETE", "/crm/leads/{record_id}", "", "C", planned="CRM-M2c", off_door=_DOOR_WRITE),
         Route("POST", "/crm/leads", "create_lead", "B", off_door=_DOOR_WRITE, sandbox_write=True),
         Route("GET", "/crm/export/leads.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/leads.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/deals", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/deals/{record_id}", "get_record", "A",
@@ -133,6 +141,7 @@ CRM = App(
         Route("POST", "/crm/deals", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
         Route("GET", "/crm/export/deals.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/deals.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/contacts", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/contacts/{record_id}", "get_record", "A",
@@ -148,6 +157,7 @@ CRM = App(
         Route("POST", "/crm/contacts", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
         Route("GET", "/crm/export/contacts.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/contacts.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/organizations", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/organizations/{record_id}", "get_record", "A",
@@ -163,6 +173,7 @@ CRM = App(
         Route("POST", "/crm/organizations", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
         Route("GET", "/crm/export/organizations.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/organizations.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/export/all.zip", "", "X", reason=_DOWNLOAD),
         Route("GET", "/crm/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         # ── package_fields.py (WS-PKG PKG-14a, dark behind PACKAGE_HOST_ORGS) ──

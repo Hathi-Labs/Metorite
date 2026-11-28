@@ -32,6 +32,12 @@
  * app's filename living in a shared module, silently naming the other app's
  * downloads after it the day a proxy dropped the header.
  */
+/**
+ * The two formats of a list export (task 4139). The gateway serves the same
+ * filter at `….csv` and `….xlsx`, with the same columns, cap and refusal.
+ */
+export type ExportFormat = "xlsx" | "csv";
+
 export function filenameFromDisposition(
   header: string | null,
   fallback: string

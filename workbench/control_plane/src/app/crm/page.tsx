@@ -992,14 +992,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
                 }
                 onExport={
-                  listEntity
-                    ? async () => {
+                  // Task 4139: the board exports too. The file holds every record
+                  // of the filter (the server reads them all), never a lane's page.
+                  filterEntity
+                    ? async (format) => {
                         // Fetched rather than navigated to (see lib/api.exportRecords).
                         // The endpoint REFUSES a filter wider than its row cap, naming
                         // the matched count, and a navigation would turn that refusal
                         // into a tab full of JSON instead of a sentence in the banner.
                         setExporting(true);
-                        await store.exportList(listEntity, loadView);
+                        await store.exportList(filterEntity, loadView, format);
                         setExporting(false);
                       }
                     : null

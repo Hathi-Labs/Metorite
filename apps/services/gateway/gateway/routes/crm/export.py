@@ -115,6 +115,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user, require_permission
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from gateway import xlsx_export
 from gateway.csv_export import csv_cell, csv_document, csv_lines
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -421,10 +422,12 @@ async def read_filtered(
 
 
 async def _export(
-    entity: Entity, params: ExportParams, user: Any = None,
+    entity: Entity, params: ExportParams, user: Any = None, fmt: str = "csv",
 ) -> Response:
-    """The caller's current filter, as a CSV file. One implementation, four
-    entities — the shape ``records._list`` uses for the same reason."""
+    """The caller's current filter, as a CSV file, or with *fmt* ``xlsx`` as
+    an Excel file (task 4139). One implementation, four entities — the shape
+    ``records._list`` uses for the same reason. Both formats hold the same
+    columns and the same rows."""
     async with _tenant_session() as db:
         exported = await read_filtered(db, entity, params, user)
         extra = await custom_columns(db, entity)
@@ -437,6 +440,18 @@ async def _export(
         c for c in COLUMNS[entity.slug]
         if c[0] not in empty or not _blank_in_each(entity, c[0], exported)
     )
+    if fmt == "xlsx":
+        # Task 4139: the same header and rows, through the one XLSX writer.
+        return xlsx_export.list_workbook(
+            [header for _, header in columns] + [c.label for c in extra],
+            [
+                [_cell(entity, key, row) for key, _ in columns]
+                + [custom_cell((row.get("custom") or {}).get(c.key), c.options)
+                   for c in extra]
+                for row in exported
+            ],
+            filename=f"crm-{entity.slug}.xlsx", sheet=entity.slug.capitalize(),
+        )
     return Response(
         content=csv_document(
             [header for _, header in columns] + [c.label for c in extra],
@@ -504,6 +519,42 @@ async def export_organizations_csv(
     user: UserContext = Depends(get_current_user),
 ) -> Response:
     return await _export(ORGANIZATIONS, params, user)
+
+
+# Task 4139: the same four exports as Excel files. The filters, the cap and
+# the refusal are the CSV's, because both call `_export`.
+
+
+@router.get("/export/leads.xlsx")
+async def export_leads_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(LEADS, params, user, fmt="xlsx")
+
+
+@router.get("/export/deals.xlsx")
+async def export_deals_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(DEALS, params, user, fmt="xlsx")
+
+
+@router.get("/export/contacts.xlsx")
+async def export_contacts_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(CONTACTS, params, user, fmt="xlsx")
+
+
+@router.get("/export/organizations.xlsx")
+async def export_organizations_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(ORGANIZATIONS, params, user, fmt="xlsx")
 
 
 # ── The whole CRM as one ZIP (CRM-X0) ───────────────────────────────────────
@@ -638,10 +689,19 @@ HANDLERS = {
     "organizations": export_organizations_csv,
 }
 
+#: Task 4139: slug → the Excel twin of each handler above.
+XLSX_HANDLERS = {
+    "leads": export_leads_xlsx,
+    "deals": export_deals_xlsx,
+    "contacts": export_contacts_xlsx,
+    "organizations": export_organizations_xlsx,
+}
+
 
 __all__ = [
     "COLUMNS",
     "HANDLERS",
+    "XLSX_HANDLERS",
     "MAX_EXPORT_ROWS",
     "ZIP_ENTITIES",
     "ZIP_PAGE_ROWS",

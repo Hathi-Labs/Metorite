@@ -279,7 +279,8 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import { SkeletonBoard, SkeletonTree } from "@/components/ui/Skeleton";
 import { useUndoScope } from "@/components/UndoProvider";
 import UndoControls from "@/components/UndoControls";
-import { EXPORT_FILENAME, exportPath } from "./lib/export";
+import { exportFilename, exportPath } from "./lib/export";
+import type { ExportFormat } from "@/lib/export";
 import { DEFAULT_SHOWN, sameFieldSet } from "./lib/shownFields";
 import { toggleLane } from "./lib/swimlanes";
 import type { TableSort } from "./lib/table";
@@ -2652,7 +2653,7 @@ function ProjectsWorkspace() {
   // partial file, and `window.location = …` would turn that refusal into a tab
   // full of JSON. Fetching is what lets the refusal arrive as a sentence on the
   // board — which is the whole reason the server refuses instead of truncating.
-  const exportCsv = useCallback(async () => {
+  const exportCsv = useCallback(async (format: ExportFormat = "csv") => {
     setError(null);
     try {
       const res = await fetch(
@@ -2667,7 +2668,7 @@ function ProjectsWorkspace() {
           waitingOnMe,
           agentFocus,
           agentWork,
-        })
+        }, format)
       );
       if (!res.ok) {
         const body = await res.text();
@@ -2687,7 +2688,7 @@ function ProjectsWorkspace() {
         await res.blob(),
         filenameFromDisposition(
           res.headers.get("content-disposition"),
-          EXPORT_FILENAME
+          exportFilename(format)
         )
       );
     } catch (err) {
