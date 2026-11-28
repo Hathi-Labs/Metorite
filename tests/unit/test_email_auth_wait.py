@@ -20,11 +20,16 @@ R7 fence named here: ``email-auth-wait``.
 * The loop: while the wait runs it calls no sync and no hook, logs one
   ``sync.auth_wait`` line for each tick and sleeps at most one interval. A
   manual sync (``_sync_account`` with no ``from_loop``) never reads the wait.
+  An error of the wait never ends the loop.
+* A fault of the sign-in check (review P1): a real Outlook provider whose
+  probe gets a 503, a DNS error or a timeout writes its own text. That text
+  gives no wait and no reconnect. A 429 is a soft delay, and a 403 still
+  writes ``Provider authentication failed``.
 
 **R8.** On the promoted two-org catalog as ``acb_app_h3rls``: a real failed
 sync writes the rows that the read turns into a wait of 1 hour, the read
 climbs the ladder, a success ends it, and the other organization reads no
-wait.
+wait. A fault of the check writes its own text, and the read gives no wait.
 
 Run (real Postgres)::
 
@@ -40,18 +45,28 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
 import email_ingestion.scheduler as sched
 from acb_common.db import clear_tenant, release_tenant
+
+# Imported before any test replaces ``httpx.AsyncClient``: ``acb_llm``
+# imports a client that subclasses it.
+from acb_llm import key_store
 from email_ingestion import auth_failure
 from email_ingestion.auth_failure import (
     auth_failures_in_a_row,
     auth_wait_left,
     auth_wait_secs,
     is_auth_failure,
+    needs_reconnect,
+)
+from email_ingestion.providers.base import (
+    ProviderSignInThrottled,
+    ProviderSignInUnchecked,
 )
 from sqlalchemy import text
 
@@ -91,9 +106,25 @@ def _left(rows, *, status="error", error=AUTH):
      "'https://oauth2.googleapis.com/token'", True),
     ("Missing OAuth credentials for token refresh", True),
     ("invalid_grant: AADSTS70008 the refresh token has expired", True),
+    ("Client error '401 Unauthorized' for url "
+     "'https://oauth2.googleapis.com/token'", True),
     ("Server error '503 Service Unavailable' for url "
      "'https://graph.microsoft.com/v1.0/me/messages'", False),
     ("Client error '429 Too Many Requests'", False),
+    # A fault of the token endpoint is no refusal (review P1).
+    ("Server error '503 Service Unavailable' for url "
+     "'https://login.microsoftonline.com/common/oauth2/v2.0/token'", False),
+    ("Client error '429 Too Many Requests' for url "
+     "'https://oauth2.googleapis.com/token'", False),
+    # The texts of a sign-in check that got no answer (ProviderSignInUnchecked).
+    (str(ProviderSignInUnchecked("Microsoft", "token endpoint", "HTTP 503")), False),
+    (str(ProviderSignInUnchecked(
+        "Microsoft", "profile check", "ConnectError: [Errno -3] Temporary "
+        "failure in name resolution")), False),
+    (str(ProviderSignInUnchecked("Gmail", "profile check", "ReadTimeout")), False),
+    (str(ProviderSignInThrottled("Gmail", "token endpoint")), False),
+    (str(ProviderSignInUnchecked(
+        "IMAP", "login", "OSError: imap.example.test did not answer in time")), False),
     (sched._RATE_LIMIT_ERROR, False),
     ("interrupted by scheduler restart", False),
     ("", False),
@@ -156,7 +187,7 @@ def test_a_success_starts_the_ladder_again() -> None:
     assert auth_failures_in_a_row(rows) == (1, rows[0].started_at)
     assert _left(rows) == HOUR - 600
     # A success as the newest row: the account shows no error any more.
-    assert _left([_log("success", None, 60)] + rows, status="idle",
+    assert _left([_log("success", None, 60), *rows], status="idle",
                  error=None) is None
 
 
@@ -220,7 +251,10 @@ def _drive(monkeypatch, *, waits, result, sleeps_before_stop):
 
     async def _wait(account_id, organization_id):
         seen["reads"] += 1
-        return waits.pop(0) if waits else None
+        item = waits.pop(0) if waits else None
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
     async def _sync(account_id, **kw):
         seen["syncs"].append(kw)
@@ -308,6 +342,130 @@ async def test_a_failed_read_syncs_as_before(monkeypatch, caplog):
     assert "sync.auth_wait_read_failed" in caplog.text
 
 
+async def test_an_error_of_the_wait_never_ends_the_loop(monkeypatch):
+    """Review fix: the wait runs inside the try of the loop. An error of the
+    wait backs off as a failure, and the next tick syncs."""
+    seen = _drive(monkeypatch, waits=[RuntimeError("the wait broke"), None],
+                  result={"synced": 0}, sleeps_before_stop=2)
+    with pytest.raises(_StopLoop):
+        await sched._account_sync_loop("acc-1", 300, organization_id="org-1")
+    assert seen["slept"] == [600, 300]
+    assert seen["reads"] == 2 and len(seen["syncs"]) == 1
+
+
+# ── a fault of the sign-in check (review P1) ────────────────────────────────
+
+
+class _CycleDb:
+    """A ``tenant_session`` double for one failed cycle. It logs each
+    statement and its parameters."""
+
+    def __init__(self, log: list) -> None:
+        self.log = log
+
+    async def execute(self, stmt, params=None, *_a, **_k):
+        self.log.append((" ".join(str(stmt).split()), dict(params or {})))
+        return SimpleNamespace(fetchone=lambda: SimpleNamespace(
+            id="log-1", provider="microsoft", credentials_encrypted="x",
+            last_history_id=None))
+
+
+def _cycle_sessions(log: list):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _ts(_org=None):
+        yield _CycleDb(log)
+
+    return _ts
+
+
+def _account_error(log: list) -> str | None:
+    """The ``sync_error`` that the failed cycle wrote, or None."""
+    for sql, params in log:
+        if "SET sync_status = 'error', sync_error = :error" in sql:
+            return params["error"]
+    return None
+
+
+def _wired_outlook(monkeypatch, probe) -> object:
+    """A real Outlook provider whose probe of ``/me`` gets *probe*."""
+    from email_ingestion.providers.app_credentials import OAuthApp
+    from email_ingestion.providers.outlook import GRAPH_API_BASE, OutlookProvider
+
+    real = httpx.AsyncClient
+
+    def _handle(request):
+        assert str(request.url) == f"{GRAPH_API_BASE}/me", request.url
+        return probe(request)
+
+    def _client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(_handle)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client)
+    return OutlookProvider({"access_token": "at", "refresh_token": "rt"},
+                           app=OAuthApp(client_id="cid", client_secret="s"))
+
+
+def _fail_cycle(monkeypatch, provider) -> list:
+    log: list = []
+    monkeypatch.setattr(sched, "tenant_session", _cycle_sessions(log))
+    monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
+    monkeypatch.setattr(sched, "build_provider", lambda name, creds: provider)
+    return log
+
+
+@pytest.mark.parametrize("probe", [
+    pytest.param(lambda r: httpx.Response(503), id="503"),
+    pytest.param(lambda r: (_ for _ in ()).throw(
+        httpx.ConnectError("[Errno -3] Temporary failure in name resolution",
+                           request=r)), id="dns"),
+    pytest.param(lambda r: (_ for _ in ()).throw(
+        httpx.ReadTimeout("timed out", request=r)), id="timeout"),
+])
+async def test_a_fault_of_the_check_gives_no_wait_and_no_reconnect(
+    monkeypatch, probe,
+):
+    """A real provider, a real cycle: the fault writes its own text. The
+    classifier does not match it, so the loop starts no sign-in wait, the
+    banner asks for no reconnect, and the exponential backoff applies."""
+    log = _fail_cycle(monkeypatch, _wired_outlook(monkeypatch, probe))
+    res = await sched._sync_account("acc-f", organization_id="org-1")
+
+    error = _account_error(log)
+    assert error is not None and res == {"error": error}
+    assert error.startswith("Microsoft did not answer the sign-in check"), error
+    assert error != AUTH and not is_auth_failure(error)
+    assert needs_reconnect("error", error) is False
+    rows = [_log("error", error, 60), _log("error", error, 7200)]
+    assert auth_wait_left("error", error, rows, NOW) is None
+
+
+async def test_a_429_of_the_check_is_a_soft_delay(monkeypatch):
+    """A 429 of the check is a rate limit: the cycle comes back soon, and the
+    account shows no error (``_raised_limit_is_soft``)."""
+    provider = _wired_outlook(monkeypatch, lambda r: httpx.Response(429))
+    log = _fail_cycle(monkeypatch, provider)
+    sched._rate_limit_since.clear()
+    res = await sched._sync_account("acc-429", organization_id="org-1")
+
+    assert res == {"synced": 0, "resume_soon": True}
+    assert _account_error(log) is None
+    assert any("sync_error = NULL" in sql for sql, _ in log)
+
+
+async def test_a_refusal_of_the_check_still_writes_the_old_text(monkeypatch):
+    """A 403 of the probe is a refusal: the scheduler writes ``Provider
+    authentication failed``, so the five production rows and the ladder
+    keep their meaning."""
+    provider = _wired_outlook(monkeypatch, lambda r: httpx.Response(403))
+    log = _fail_cycle(monkeypatch, provider)
+    res = await sched._sync_account("acc-r", organization_id="org-1")
+
+    assert res == {"error": AUTH} and _account_error(log) == AUTH
+
+
 # ── R8: the read against a real database ────────────────────────────────────
 
 
@@ -368,6 +526,19 @@ class _Store:
         return f"enc:{raw}"
 
 
+_FAULT_TEXT = str(ProviderSignInUnchecked("Microsoft", "profile check", "HTTP 503"))
+
+
+class _Faults:
+    quota_mailbox = None
+
+    async def authenticate(self) -> bool:
+        raise ProviderSignInUnchecked("Microsoft", "profile check", "HTTP 503")
+
+    def credentials_dirty(self) -> bool:
+        return False
+
+
 class _Refuses:
     quota_mailbox = None
 
@@ -393,8 +564,6 @@ class TestTheReadOfTheWait:
         p = promoted
         account_id = _seed_account(p.admin_engine, org=p.org_b,
                                    status="idle", error=None)
-        from acb_llm import key_store
-
         monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
         monkeypatch.setattr(sched, "build_provider",
                             lambda name, creds: _Refuses())
@@ -410,6 +579,37 @@ class TestTheReadOfTheWait:
                              HOUR)
                 # The other organization reads no row, so no wait.
                 assert await sched._auth_wait_left(account_id, p.org_a) is None
+        finally:
+            release_tenant(token)
+            _purge(p.admin_engine, account_id)
+
+    async def test_a_fault_of_the_check_writes_its_text_and_no_wait(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """Review P1: a check that got no answer writes its own text, and
+        the read of the database gives no wait."""
+        _assert_non_priv(app_engine)
+        p = promoted
+        account_id = _seed_account(p.admin_engine, org=p.org_b,
+                                   status="idle", error=None)
+        monkeypatch.setattr(key_store, "get_key_store", lambda: _Store())
+        monkeypatch.setattr(sched, "build_provider",
+                            lambda name, creds: _Faults())
+        app_dsn = p.app_url.render_as_string(hide_password=False)
+        token = clear_tenant()
+        try:
+            async with tenant_engine_scope(app_dsn):
+                for _ in range(3):
+                    res = await sched._sync_account(account_id,
+                                                    organization_id=p.org_b)
+                    assert res.get("error") == _FAULT_TEXT, res
+                assert await sched._auth_wait_left(account_id, p.org_b) is None
+            with p.admin_engine.connect() as c:
+                row = c.execute(text(
+                    "SELECT sync_status, sync_error FROM email_accounts "
+                    "WHERE id = CAST(:a AS uuid)"), {"a": account_id}).one()
+            assert (row.sync_status, row.sync_error) == ("error", _FAULT_TEXT)
+            assert needs_reconnect(row.sync_status, row.sync_error) is False
         finally:
             release_tenant(token)
             _purge(p.admin_engine, account_id)

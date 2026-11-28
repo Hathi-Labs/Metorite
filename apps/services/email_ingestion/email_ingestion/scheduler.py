@@ -506,7 +506,9 @@ def _next_backoff(current: int, interval: int, *, failed: bool) -> int:
 #: the database, and the newest finished sync-log rows. The log rows come only
 #: for an account in ``error``, so a healthy mailbox reads one row. The index
 #: ``idx_email_sync_log_account (account_id, started_at DESC)`` serves the
-#: inner read. RLS binds both tables to the tenant of the session.
+#: inner read. RLS binds both tables to the tenant of the session, and the
+#: filter on ``organization_id`` binds the account on a catalog without RLS.
+#: The log rows join on the account id, so they follow the account.
 _AUTH_WAIT_ROWS = text(
     """SELECT a.sync_status, a.sync_error, clock_timestamp() AS db_now,
               l.status, l.error_message, l.started_at
@@ -519,7 +521,7 @@ _AUTH_WAIT_ROWS = text(
            ORDER BY s.started_at DESC
            LIMIT :log_rows
        ) l ON true
-       WHERE a.id = :id
+       WHERE a.id = :id AND a.organization_id = CAST(:org AS uuid)
        ORDER BY l.started_at DESC NULLS LAST"""
 )
 
@@ -537,7 +539,8 @@ async def _auth_wait_left(account_id: str, organization_id: str) -> float | None
         async with tenant_session(organization_id) as db:
             rows = (await db.execute(
                 _AUTH_WAIT_ROWS,
-                {"id": account_id, "log_rows": AUTH_WAIT_LOG_ROWS},
+                {"id": account_id, "org": organization_id,
+                 "log_rows": AUTH_WAIT_LOG_ROWS},
             )).fetchall()
     except Exception as exc:  # noqa: BLE001
         logger.warning("sync.auth_wait_read_failed account_id=%s error=%s",
@@ -2162,12 +2165,14 @@ async def _account_sync_loop(
         backoff_secs = 0  # 0 = healthy, sleep the normal interval; >0 = failing
         last_pipeline_at: float | None = None  # monotonic; None = never ran
         while True:
-            # Task 4211: a mailbox whose sign-in failed waits on the ladder
-            # (1 h, 6 h, 24 h) before the sync.
-            await _wait_out_sign_in(account_id, organization_id, interval_secs)
             sync_failed = False
             resume_soon = False
             try:
+                # Task 4211: a mailbox whose sign-in failed waits on the
+                # ladder (1 h, 6 h, 24 h) before the sync. It runs inside
+                # the try, so an error of the wait cannot end this task.
+                await _wait_out_sign_in(
+                    account_id, organization_id, interval_secs)
                 result = await _sync_account(
                     account_id, organization_id=organization_id,
                     if_busy="skip", from_loop=True)

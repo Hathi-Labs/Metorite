@@ -21,11 +21,16 @@ from datetime import datetime, timedelta
 from typing import Any
 
 #: The texts of a sync error that mean the sign-in failed. The scheduler
-#: writes ``str(exc)``: a failed ``authenticate``, a refused refresh at the
+#: writes ``str(exc)``: a refusal of ``authenticate``, a 400 or a 401 of the
 #: token endpoint of Microsoft or Google, or a blob with no refresh token.
+#: A 5xx or a 429 of the token endpoint is no refusal, so the endpoint
+#: counts only with a 400 or a 401. A sign-in check that got no answer
+#: (``providers.base.ProviderSignInUnchecked``) writes no text of this list.
 AUTH_FAILURE = re.compile(
-    r"Provider authentication failed|oauth2/v2\.0/token|oauth2\.googleapis\.com/token"
-    r"|accounts\.google\.com/o/oauth2|Missing OAuth credentials|invalid_grant"
+    r"Provider authentication failed"
+    r"|Client error '40[01][^']*' for url '[^']*"
+    r"(?:oauth2/v2\.0/token|oauth2\.googleapis\.com/token|accounts\.google\.com/o/oauth2)"
+    r"|Missing OAuth credentials|invalid_grant"
     r"|AADSTS(?:50173|50076|50078|50079|700082|70008|54005|65001|500011)\b",
     re.IGNORECASE,
 )

@@ -152,6 +152,7 @@ persists them directly to `email_messages`. The gateway lifespan starts and stop
   - Before each sync, the loop reads the account and the newest sync-log rows in one query (`_auth_wait_left`). It waits 1 hour after the first sign-in failure since the last success, then 6 hours, then 24 hours.
   - The wait comes from the database, so a restart keeps it. A reconnect or a success clears `sync_error`, and the wait ends.
   - A tick in the wait calls no sync and no hook and writes no log row. A manual sync never reads the wait. Fence: `test_email_auth_wait.py` (R8 cases).
+  - `authenticate` gives False only for a refusal of the provider. A timeout, a network error, a 5xx or a 429 raises `ProviderSignInUnchecked` (`base.sign_in_fault`), and its text holds no URL. Do not catch it into False. Fence: `test_email_sign_in_check.py`.
 - Interval: `email_accounts.sync_interval_secs` (default 300s)
 - `refresh_account_sync(account_id, organization_id)` and `remove_account_sync()` serve the CRUD routes. The organization comes from the session or the verified OAuth state, never from request input.
 - ⚠️ **Call `remove_account_sync` with no session open**, because it waits for the loop task. Fence: `test_email_disconnect_order.py`.

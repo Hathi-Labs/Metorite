@@ -285,9 +285,13 @@ apply:
 4. A sync that the member starts never waits. A rate limit and the other failures keep the exponential backoff.
 5. The banner says who stopped the access, the mailbox and the day of the last sync
    (`app/email/lib/reconnectBanner.ts`). It does not show the raw error.
+6. Only a refusal of the provider makes `authenticate` give False. The token endpoint refuses
+   with a 400 or a 401 status. The probe refuses with a 401 or a 403 status, and an IMAP server
+   with a NO answer. A timeout, a network error, a 5xx or a 429 raises `ProviderSignInUnchecked`
+   with its own text. The ladder does not count that text, and the gateway answers with a 503 status.
 
-Fences: `tests/unit/test_email_auth_wait.py` (R8 cases) and
-`workbench/control_plane/src/app/email/lib/reconnectBanner.test.ts`.
+Fences: `tests/unit/test_email_auth_wait.py` (R8 cases), `tests/unit/test_email_sign_in_check.py`
+and `workbench/control_plane/src/app/email/lib/reconnectBanner.test.ts`.
 
 **Exit criterion:** no behavior-bearing logic exists in two places; every invariant has exactly
 one enforcement point.
