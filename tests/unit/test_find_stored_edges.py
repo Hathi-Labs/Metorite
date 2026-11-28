@@ -150,6 +150,30 @@ class TestTheStoredNeighbour:
         assert json.dumps(closed, sort_keys=True) == json.dumps(none, sort_keys=True)
         assert "t-2" not in json.dumps(closed) and TASKS["t-2"] not in json.dumps(closed)
 
+    def test_a_closed_neighbour_leaves_no_trace_in_explain(self, world, monkeypatch):
+        """Review P1: the trace rows of explain must not show that a source
+        ran an open for a hidden stored neighbour."""
+        graph_on(monkeypatch)
+        world.edges = [("deal", "d-1", "task", "t-2")]
+        world.closed.add("task:t-2")
+        closed = run("Neuropeak order", explain=True)
+        world.edges, world.closed = [], set()
+        none = run("Neuropeak order", explain=True)
+
+        def bare(answer: dict[str, Any]) -> str:
+            # The ms of each row is a time, so it differs run to run.
+            text = json.dumps(answer, sort_keys=True)
+            return __import__("re").sub(r'"ms": [0-9]+', '"ms": 0', text)
+
+        assert bare(closed) == bare(none)
+
+    def test_no_mail_kind_is_asked(self, world, monkeypatch):
+        """Review P2: the live mail lanes read the member's own mail. Org-wide
+        stored mail edges would fill the cap of a busy company."""
+        graph_on(monkeypatch)
+        run("Neuropeak order")
+        assert "email" not in world.edge_calls[0][1]
+
     def test_only_kinds_that_a_source_opens_for_the_member_are_asked(
             self, world, monkeypatch):
         graph_on(monkeypatch)

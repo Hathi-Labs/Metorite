@@ -805,8 +805,10 @@ async def remove_edge(db: Any, user: UserContext, edge_id: str) -> bool:
 
 #: The least confidence of an INFERRED edge that search uses (§4.2).
 INFERRED_FLOOR = 0.5
-#: The most edges that the read answers for one node. Find keeps 3 of them,
-#: after each app drops the ones that the member cannot open.
+#: The most edges that the read answers for one node and one kind of the other
+#: end. Find keeps 3 for each node, after each app drops the ones that the
+#: member cannot open. The cap counts each kind apart, so many edges of one
+#: kind cannot push out the others (review of 2026-11-28, P2).
 NEIGHBOUR_EDGES_PER_NODE = 30
 #: The most nodes that one read takes.
 MAX_NEIGHBOUR_NODES = 10
@@ -872,7 +874,7 @@ _NEIGHBOURS_SQL = (
     "WHERE l.organization_id = CAST(:org AS uuid) AND l.page_id IS NOT NULL"
     "), "
     "kept AS ("
-    "SELECT e.*, row_number() OVER (PARTITION BY e.node_kind, e.node_id ORDER BY "
+    "SELECT e.*, row_number() OVER (PARTITION BY e.node_kind, e.node_id, e.kind ORDER BY "
     "(e.provenance = 'EXTRACTED') DESC, e.confidence DESC, e.created_at DESC, e.id) AS k "
     "FROM e WHERE e.removed_at IS NULL "
     "AND e.kind = ANY(CAST(:open_kinds AS text[])) "

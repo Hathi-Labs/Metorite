@@ -395,7 +395,7 @@ async def test_a_hidden_record_never_appears_and_an_open_one_does(
     got = await _related(ns, me, ("person", w["anchor"]))
     keys = _keys(got)
     assert {
-        ("task", w["seen"]), ("email", w["my_mail"]), ("whatsapp", w["my_wa"]),
+        ("task", w["seen"]), ("whatsapp", w["my_wa"]),
         ("artifact", w["my_artifact"]), ("page", w["page"]), ("person", w["active"]),
     } <= keys
     shown = repr([h.as_dict(stamp=True, find=True) for h in got])
@@ -403,6 +403,8 @@ async def test_a_hidden_record_never_appears_and_an_open_one_does(
         assert w[hidden] not in shown, hidden
     for project in w["projects"]:
         assert project not in shown
+    # The live mail lanes own the mail: no stored edge gives one (review P2).
+    assert not [h for h in got if h.kind == "email"]
     by_id = {h.id: h for h in got}
     assert by_id[w["seen"]].edge == "task_of"
     assert by_id[w["seen"]].from_ == f"person:{w['anchor']}"
@@ -421,9 +423,8 @@ async def test_the_gates_are_the_reason_the_records_are_hidden(ns, world) -> Non
     other = _user(w["other"], w["org"])
     got = await _related(ns, other, ("person", w["anchor"]))
     assert {("task", w["group_task"]), ("task", w["private_task"]),
-            ("email", w["their_mail"]), ("whatsapp", w["their_wa"]),
+            ("whatsapp", w["their_wa"]),
             ("artifact", w["their_artifact"]), ("page", w["closed_page"])} <= _keys(got)
-    assert ("email", w["my_mail"]) not in _keys(got)
     assert ("artifact", w["my_artifact"]) not in _keys(got)
 
 

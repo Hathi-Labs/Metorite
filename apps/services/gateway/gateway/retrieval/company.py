@@ -1108,6 +1108,11 @@ def _stamp_related(
     ]
 
 
+#: The kinds that the stored edges never ask for (CI-R1b). See
+#: :func:`_stored_edges`.
+STORED_SKIP_KINDS = frozenset({"email"})
+
+
 async def _stored_edges(
     user: UserContext, chosen: list[str], until: float, *, verified: bool,
 ) -> list[tuple[str, str]]:
@@ -1118,15 +1123,26 @@ async def _stored_edges(
     to this member, so an edge to any other record takes no place. With
     *verified*, no page is asked. It never raises: a failed or late read gives
     ``[]``, and the log line holds the error type only.
+
+    No ``email`` is asked (:data:`STORED_SKIP_KINDS`). Every stored edge from a
+    hit of this step to a mail (``participant``, ``domain_company``) is an
+    address or a domain, and the live mail lanes read that same mail in the
+    member's own mailboxes. Org-wide mail edges would fill the cap of a busy
+    company with mail of other members (review of 2026-11-28, P2).
     """
     loop = asyncio.get_running_loop()
-    from gateway.kb_entities import graph
+    try:
+        from gateway.kb_entities import graph
 
-    if not graph.search_allowed(user.organization_id):
+        if not graph.search_allowed(user.organization_id):
+            return []
+    except Exception as exc:
+        logger.warning("search.company graph skipped", extra={"error": type(exc).__name__})
         return []
     kinds = [kind for source in REGISTRY.values()
              if source.open is not None and source.reaches(user)
-             for kind in source.kinds if not (verified and kind == "page")]
+             for kind in source.kinds
+             if kind not in STORED_SKIP_KINDS and not (verified and kind == "page")]
     nodes = [parts for ref in chosen if (parts := find.split_ref(ref)) is not None]
     left = until - loop.time()
     if not kinds or not nodes or left <= 0.05:
@@ -1179,9 +1195,18 @@ async def _related_step(
         _ask_sources(user, chosen, until, opening=False, notes=notes),
         _stored_edges(user, chosen, until, verified=verified))
     links, keys = find.sort_links(chosen, triples)
+    live = {ref for owner in chosen for _e, ref in links[owner]}
     find.add_stored(chosen, links, stored)
     linked = list(dict.fromkeys(ref for owner in chosen for _e, ref in links[owner]))
-    records = await _ask_sources(user, linked, until, opening=True, notes=notes)
+    # A ref that only a stored edge gives opens with no note, so the trace of
+    # explain never shows that a hidden record exists (review P1). A record
+    # that survives still gets its "ok" note below.
+    records = [
+        *await _ask_sources(user, [r for r in linked if r in live], until,
+                            opening=True, notes=notes),
+        *await _ask_sources(user, [r for r in linked if r not in live], until,
+                            opening=True, notes=None),
+    ]
     links, keys = find.only_opened(chosen, links, keys, {find.ref_of(h) for h in records})
     asked_keys = find.key_refs(chosen, links, keys)
     mail = find.sort_mail(asked_keys, await _ask_sources(
