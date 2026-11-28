@@ -210,7 +210,8 @@ export interface OpenSubs {
  */
 export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 1240 } as const;
 /** AMR-7: the columns of the whole map. The machine column stands between the person and the orchestrator. */
-export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 852, sub: 1148, rail: 1420 } as const;
+/** The rail stands clear of the sub-agent column (1148 + 230), with room for the trunk nodes. */
+export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 852, sub: 1148, rail: 1490 } as const;
 export const GRAPH_W = {
   root: 142,
   person: 206,
@@ -610,6 +611,11 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     kids.length > 0 ? Math.max(Math.min((Math.min(...kids) + Math.max(...kids)) / 2 - tall / 2, from + ROOT_LOWEST * u), from) : from;
   let y = 0;
 
+  /**
+   * The last sub-agent row of each session whose rows draw. A baton to the rail
+   * starts at its right edge, so no baton crosses the sub-agent column.
+   */
+  const lastSub = new Map<string, string>();
   /** The sub-agent rows of a session, from `top` in the sub-agent column. Returns the bottom. */
   const subRows = (s: LensSession, top: number): number => {
     if (s.subs.total === 0 || folded(subsNodeId(s.id))) return top;
@@ -620,6 +626,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       const fade = path && !path.matches.has(s.id) ? "miss" : undefined;
       nodes.push({ ...node, id, x: TREE_X.sub * u, y: at, w: GRAPH_W.sub * u, h, ...(fade ? { fade } : {}) } as GraphNode);
       link(from, id, "tree");
+      lastSub.set(s.id, id);
       at += h + 6 * u;
     };
     if (input.failed || !input.subs) {
@@ -797,7 +804,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
 
   const reach = new Set(rep.keys());
   graph.reach = reach;
-  if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed, reach, x: TREE_X.rail });
+  if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed, reach, x: TREE_X.rail, batonFrom: lastSub });
   if (path) graph.matches = [...path.matches].filter((id) => own.has(id)).map(sessionNodeId);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (const edge of edges) edge.side = byId.get(edge.to)!.x <= byId.get(edge.from)!.x;
@@ -821,6 +828,11 @@ function placeRail(
     reach: ReadonlySet<string>;
     /** The column of the rail: right of the sub-agent column of the map. */
     x: number;
+    /**
+     * AMR-7: on the whole map, the node that a baton to a station or a People
+     * row starts from: the last sub-agent row of the card, when its rows draw.
+     */
+    batonFrom?: ReadonlyMap<string, string>;
   },
 ): void {
   const { nodes, edges } = graph;
@@ -850,9 +862,10 @@ function placeRail(
   for (const id of at.own) {
     const baton = rail.board.batons.get(id);
     if (!baton) continue;
-    const from = sessionNodeId(id);
+    const card = sessionNodeId(id);
     const h = baton.holder;
     if (h.kind === "agent") {
+      const from = card;
       // The same rule as the card words: `waitedAgent` over what this map draws.
       const session = model.byId.get(id);
       const end = session ? waitedAgent(session, at.reach) : null;
@@ -862,6 +875,8 @@ function placeRail(
     }
     const target = h.kind === "station" ? stationNodeId(h.station) : h.kind === "person" ? personRowId(h.person) : null;
     if (!target || !has.has(target)) continue;
+    // One baton for each card. It leaves from the right edge of its sub-agent column, when that draws.
+    const from = at.batonFrom?.get(id) ?? card;
     into.set(target, [...(into.get(target) ?? []), { from, tone: baton.tone }]);
   }
   for (const [target, list] of into) {

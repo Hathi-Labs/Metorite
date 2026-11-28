@@ -39,7 +39,8 @@ async function drive(want: MapDetail, read: Read, ticks: number, { fresh = true 
     const first = i === 0;
     if (!first && !tickReads(state.kind, true)) continue;
     const got = await runMapRefresh(want, { projectId: PID }, read, { fresh: first && fresh, treeFailed: state.treeFailed });
-    state = { treeFailed: got.treeFailed, kind: got.read.kind };
+    // As the hook does: a failed refresh keeps a ready read on screen, and its state.
+    if (!(got.read.kind === "error" && state.kind === "ready")) state = { treeFailed: got.treeFailed, kind: got.read.kind };
     results.push(got);
   }
   return results;
@@ -128,5 +129,28 @@ describe("the read that the hook returns", () => {
     expect(hook).toContain("load(alive, true);");
     expect(hook).toContain("if (tickReads(kindRef.current, document.visibilityState === \"visible\")) load(alive, false);");
     expect(hook).not.toContain("agentMapApi.read(");
+  });
+});
+
+describe("a failed tick keeps a good tree (AMR-7 re-review)", () => {
+  it("does not fall back on a tick: it keeps the tree, and the next tick reads the tree again", async () => {
+    let n = 0;
+    const read = vi.fn<Read>(async (q) => {
+      n += 1;
+      if (n === 2 && agentMapQuery(q).includes("detail=tree")) throw new Error("500");
+      return fleet();
+    });
+    const results = await drive("tree", read, 2);
+    const queries = read.mock.calls.map((c) => agentMapQuery(c[0]));
+    // Load, the failed tick, the next tick: three tree reads, and no summary.
+    expect(queries).toEqual([0, 1, 2].map(() => `shape=map&project_id=${PID}&detail=tree`));
+    expect(results.map((r) => r.read.kind)).toEqual(["ready", "error", "ready"]);
+    expect(results.every((r) => !r.treeFailed)).toBe(true);
+  });
+  it("still falls back on a fresh load", async () => {
+    const { read, queries } = seam(new Set(["tree"]));
+    const got = await runMapRefresh("tree", { projectId: PID }, read, { fresh: true, treeFailed: false });
+    expect(got.treeFailed).toBe(true);
+    expect(queries()).toEqual([`shape=map&project_id=${PID}&detail=tree`, `shape=map&project_id=${PID}&detail=summary`]);
   });
 });

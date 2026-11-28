@@ -473,6 +473,9 @@ describe("a failed or a changing read keeps the switch (AMR-7)", () => {
     const out = lenses({ read: { kind: "ready", map: fleet(), stale: true }, initialMode: "all" });
     expect(out).toContain('data-agent-loading-cue=""');
     expect(out).toContain('role="toolbar"');
+    // The cue sits inline in the toolbar, beside the switch: it adds no row above the canvas.
+    expect(toolbar(out)).toContain('data-agent-loading-cue=""');
+    expect(out).not.toContain("data-agent-read-note");
     expect(out).toContain('data-agent-graph=""');
     expect(out).not.toContain('data-agent-lenses="loading"');
     expect(lenses()).not.toContain("data-agent-loading-cue");

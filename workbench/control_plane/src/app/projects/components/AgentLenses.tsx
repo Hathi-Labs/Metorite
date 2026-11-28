@@ -731,22 +731,25 @@ export function AgentLenses({
     </Modal>
   );
   // AMR-7: the cue of a stale map, and the note of a failed tree with its "Read again".
-  const notes =
-    treeFailed || stale ? (
-      <div aria-live="polite" data-agent-read-note="" className="flex shrink-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
-        {stale ? <span data-agent-loading-cue="">{LOADING_CUE}</span> : null}
-        {treeFailed ? (
-          <>
-            <span data-agent-tree-failed="">{TREE_FAILED_COPY}</span>
-            {onRefresh ? (
-              <Button variant="text" size="sm" onClick={onRefresh}>
-                {READ_AGAIN}
-              </Button>
-            ) : null}
-          </>
-        ) : null}
-      </div>
-    ) : null;
+  // AMR-7: the note of a failed tree takes its own row, because it stays until
+  // the member acts. The cue of a stale map sits inline beside the switch, so
+  // a switch of Active or All moves no row of the canvas.
+  const notes = treeFailed ? (
+    <div aria-live="polite" data-agent-read-note="" className="flex shrink-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+      <span data-agent-tree-failed="">{TREE_FAILED_COPY}</span>
+      {onRefresh ? (
+        <Button variant="text" size="sm" onClick={onRefresh}>
+          {READ_AGAIN}
+        </Button>
+      ) : null}
+    </div>
+  ) : null;
+  /** The live slot of the cue: always there and empty, so it never moves a control. */
+  const cue = (
+    <span aria-live="polite" data-agent-loading-cue={stale ? "" : undefined} className="text-xs text-muted-foreground">
+      {stale ? LOADING_CUE : null}
+    </span>
+  );
   const truncated = (shown ?? map).truncated ? <p className="px-3 py-2 text-xs text-muted-foreground">{MAP_TRUNCATED_COPY}</p> : null;
 
   if (phone) {
@@ -759,6 +762,7 @@ export function AgentLenses({
           onPick={(next) => keep({ person, mode: next })}
           label={MODE_SWITCH_LABEL}
         />
+        {cue}
       </div>
     );
     if (shape) {
@@ -869,6 +873,7 @@ export function AgentLenses({
               label={MODE_SWITCH_LABEL}
               labelClass={MODE_WORD}
             />
+            {cue}
             {whole ? (
               <div role="group" aria-label="Folds of the map" className="flex items-center gap-0.5" data-agent-tree-folds="">
                 <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>

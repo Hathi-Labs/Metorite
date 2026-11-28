@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { type Graph, type GraphNode, type GraphOptions, ROOT_ID, TREE_X, drawnContextIds, layoutGraph } from "./agentGraph";
 import { parseAgentMap } from "./agentMap";
+import { batonBoard } from "./agentBaton";
 import { type SubRow, buildLensModel } from "./agentLenses";
 import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
 import { scaleFacts } from "./agentProgram";
@@ -483,5 +484,43 @@ describe("Collapse all under a find (AMR-7 re-review)", () => {
     expect(drawn.has("lane-1")).toBe(true);
     expect(drawn.has("b-1")).toBe(false);
     expect(drawnSessionIds(tree, FOLDED_TREE).has("lane-1")).toBe(false);
+  });
+});
+
+describe("the batons of the whole map stay clear of the sub-agent column (AMR-7 capture)", () => {
+  const NOW = Date.parse("2026-11-26T12:00:00Z");
+  const ci = (id: string, subsN: number) =>
+    session(id, { state: "waiting", host: "box", host_kind: "server", host_source: "reported", subagents: subs(subsN, subsN) });
+  const waitRun = (id: string) =>
+    run(`r-${id}`, id, { state: "waiting", waiting_on: "ci", waiting_until: "2026-11-26T12:25:00Z" });
+  const m = buildLensModel(
+    mapOf([ci("w1", 2), ci("w2", 1), ci("w3", 0)], [waitRun("w1"), waitRun("w2"), waitRun("w3")]),
+    new Map(),
+    { email: ANA },
+  );
+  const subsOf = new Map<string, SubRow[]>([
+    ["w1", rows(2, "w1")],
+    ["w2", rows(1, "w2")],
+  ]);
+  const g = layoutGraph(
+    m,
+    options({ whole: { folds: OPEN_TREE, subs: subsOf }, rail: { board: batonBoard(m.sessions, NOW), picked: null } }),
+  );
+  const batons = g.edges.filter((e) => e.kind === "baton");
+  it("keeps one baton for each card, from the right edge of its last sub-agent row", () => {
+    expect(batons.map((e) => e.from).sort()).toEqual(["s:w3", "u:w1:w1-c1", "u:w2:w2-c0"]);
+  });
+  it("draws no baton line that starts left of the sub-agent column of a card with rows", () => {
+    for (const e of batons) {
+      const from = node(g, e.from)!;
+      if (e.from.startsWith("s:")) expect(["w3"]).toContain(e.from.slice(2));
+      else expect(from.x).toBe(TREE_X.sub);
+    }
+  });
+  it("puts the rail and its trunk node right of the sub-agent column", () => {
+    const subRight = TREE_X.sub + 230;
+    for (const t of kind(g, "trunk")) expect(t.x).toBeGreaterThan(subRight);
+    for (const st of kind(g, "station")) expect(st.x).toBe(TREE_X.rail);
+    expectNoOverlap(g);
   });
 });

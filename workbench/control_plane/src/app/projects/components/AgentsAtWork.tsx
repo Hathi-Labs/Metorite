@@ -101,8 +101,11 @@ export interface MapRefresh {
  * `useAgentMap`, so a test runs it with a mock `read` and counts the calls.
  *
  * - One call for each refresh: the summary under Active, the tree under All.
- * - A tree read that fails (an error, never a dark answer) makes ONE summary
- *   read, which stands in for it (`treeFailed`).
+ * - A tree read that fails (an error, never a dark answer) on a FRESH load makes
+ *   ONE summary read, which stands in for it (`treeFailed`).
+ * - A tick whose tree read fails while a good tree is on screen does not fall
+ *   back: it answers an error, so the hook keeps the good tree, and the next
+ *   tick reads the tree again.
  * - While the tree failed, a tick reads the summary only. A load that is not a
  *   tick (`fresh`: the first read, a new choice, or "Read again") tries the
  *   tree again.
@@ -118,7 +121,8 @@ export async function runMapRefresh(
     const map = await refreshMap(first, opts, read);
     return { read: map ? { kind: "ready", map } : { kind: "dark" }, treeFailed: first !== want };
   } catch {
-    if (first !== "tree") return { read: { kind: "error" }, treeFailed: false };
+    // Only a fresh load falls back. A failed tick keeps the tree on screen.
+    if (first !== "tree" || !fresh) return { read: { kind: "error" }, treeFailed: false };
   }
   try {
     const map = await refreshMap("summary", opts, read);
