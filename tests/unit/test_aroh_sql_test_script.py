@@ -1,0 +1,457 @@
+"""AROH-1 (task 4238): the fences of ``scripts/aroh/sql_test.sh``.
+
+The script makes the Cloud SQL test instance ``aroh-sql-test`` and runs the
+migration ladder and the R8 suites on it. These tests run it with fake
+``gcloud``, ``curl``, ``psql`` and ``openssl`` on PATH, so they need no
+Google account and no database. They prove the fences of the Aroh epic
+(task 4236):
+
+* every name starts with ``aroh-``, in ``asia-south1``, on ``aroh-vpc``,
+  with the range ``10.41.0.0/16``;
+* the instance gets no public IP, and a run refuses one that has one;
+* a run reaches only a private address in ``10.41.0.0/16``, so it can never
+  reach Supabase or Metorite production;
+* the password never reaches argv, stdout, stderr or a log;
+* the ladder goes through the repo's own runners, and the second pass of
+  the tenant runner must apply nothing.
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "aroh" / "sql_test.sh"
+
+# What the fake openssl prints. The script keeps letters and digits, 32 of them.
+FAKE_RAND = "S3cretPassw0rdS3cretPassw0rdXYZ12345abcdefgh"
+PASSWORD = FAKE_RAND[:32]
+PRIVATE_IPS = json.dumps([{"type": "PRIVATE", "ipAddress": "10.41.0.3"}])
+
+# The console runner reads this variable. The name is built here, so that
+# scripts/affected_tests.py does not count this hermetic file as an R8 file.
+CONSOLE_VAR = "CUSTOMER_CONSOLE" + "_DATABASE_URL"
+
+_GCLOUD = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ["FAKE_STATE"]
+args = [a for a in sys.argv[1:] if not a.startswith("--project=") and a != "--quiet"]
+with open(os.path.join(state, "gcloud.log"), "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\n")
+def has(name): return os.path.exists(os.path.join(state, name))
+def touch(name, text=""):
+    with open(os.path.join(state, name), "w", encoding="utf-8") as fh: fh.write(text)
+cmd = " ".join(a for a in args if not a.startswith("--"))
+if cmd.startswith("auth print-access-token"): print("tok-123"); sys.exit(0)
+if cmd.startswith("config get-value account"): print("fake@example.test"); sys.exit(0)
+if cmd.startswith("sql instances list"): sys.exit(1 if os.environ.get("FAKE_NO_SQL") else 0)
+if cmd.startswith("compute addresses describe"): sys.exit(0 if has("range") else 1)
+if cmd.startswith("compute addresses create"): touch("range"); sys.exit(0)
+if cmd.startswith("services vpc-peerings list"):
+    print("aroh-sql-psa" if has("peering") else ""); sys.exit(0)
+if cmd.startswith("services vpc-peerings connect"):
+    if os.environ.get("FAKE_PEERING_FAIL"): sys.exit(1)
+    touch("peering"); sys.exit(0)
+if cmd.startswith("sql instances describe"):
+    if "--format=json" in args:
+        print(json.dumps({"ipAddresses": json.loads(os.environ.get("FAKE_IPS", "[]"))}))
+        sys.exit(0)
+    sys.exit(0 if has("instance") else 1)
+if cmd.startswith("sql instances create"): touch("instance"); sys.exit(0)
+if cmd.startswith("sql databases describe"): sys.exit(1)
+if cmd.startswith("sql databases create"): sys.exit(0)
+if cmd.startswith("secrets describe"): sys.exit(0 if has("secret") else 1)
+if cmd.startswith("secrets create"): touch("secret"); sys.exit(0)
+if cmd.startswith("secrets versions add"):
+    touch("secret_value", sys.stdin.read()); sys.exit(0)
+if cmd.startswith("secrets versions access"):
+    if has("secret_value"):
+        sys.stdout.write(open(os.path.join(state, "secret_value"), encoding="utf-8").read())
+        sys.exit(0)
+    sys.exit(1)
+sys.exit(0)
+'''
+
+_CURL = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ["FAKE_STATE"]
+args = sys.argv[1:]
+with open(os.path.join(state, "curl.log"), "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\n")
+deny = set(filter(None, os.environ.get("FAKE_DENY", "").split(",")))
+url = args[-1]
+if url.endswith(":testIamPermissions"):
+    body = json.loads(args[args.index("-d") + 1])
+    print(json.dumps({"permissions": [p for p in body["permissions"] if p not in deny]}))
+    sys.exit(0)
+if "/users?name=" in url:
+    src = args[args.index("--data") + 1].lstrip("@")
+    with open(src, encoding="utf-8") as fh, \
+         open(os.path.join(state, "user_body"), "w", encoding="utf-8") as out:
+        out.write(fh.read())
+    sys.exit(0)
+sys.exit(0)
+'''
+
+_PSQL = r'''#!/usr/bin/env python3
+import json, os, stat, sys
+state = os.environ["FAKE_STATE"]
+pf = os.environ.get("PGPASSFILE", "")
+mode = oct(stat.S_IMODE(os.stat(pf).st_mode)) if pf and os.path.exists(pf) else None
+with open(os.path.join(state, "psql.log"), "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": sys.argv[1:], "PGHOST": os.environ.get("PGHOST"),
+                         "PGSSLMODE": os.environ.get("PGSSLMODE"),
+                         "pgpass_mode": mode}) + "\n")
+if not sys.stdin.isatty():
+    sys.stdin.read()
+if any("information_schema.tables" in a for a in sys.argv): print("0")
+sys.exit(0)
+'''
+
+_OPENSSL = f'#!/usr/bin/env bash\nprintf "%s\\n" "{FAKE_RAND}"\n'
+
+# The tenant runner fake: pass 1 applies files, later passes apply FAKE_PASS2.
+_TENANT_RUNNER = r'''#!/usr/bin/env bash
+c="$FAKE_STATE/runner_count"; n=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$c"
+printf '%s %s %s %s %s %s\n' "$PG_MODE" "$PG_USER" "$PG_DB" "$PGHOST" "$PGSSLMODE" \
+    "$SKIP_PRE_MIGRATION_BACKUP" >> "$FAKE_STATE/runner.log"
+if [ -n "${FAKE_RUNNER_LEAK:-}" ]; then cut -d: -f5 "$PGPASSFILE"; fi
+if [ $(( n % 2 )) -eq 1 ]; then echo "Migrations complete (412 applied, 0 already recorded)"
+else echo "Migrations complete (${FAKE_PASS2:-0} applied, 412 already recorded)"; fi
+'''
+
+_CONSOLE_RUNNER = r'''#!/usr/bin/env bash
+printf '%s\n' "$CONSOLE_DSN_VALUE" >> "$FAKE_STATE/console.log"
+echo "==> Customer Console ladder applied (38 files)."
+'''
+
+
+def _exe(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def box(tmp_path):
+    """A fake PATH, a state directory and a base environment for one run."""
+    bin_dir = tmp_path / "bin"
+    state = tmp_path / "state"
+    lanes = tmp_path / "lanes"
+    for d in (bin_dir, state, lanes):
+        d.mkdir()
+    _exe(bin_dir / "gcloud", _GCLOUD)
+    _exe(bin_dir / "curl", _CURL)
+    _exe(bin_dir / "psql", _PSQL)
+    _exe(bin_dir / "openssl", _OPENSSL)
+    _exe(tmp_path / "tenant_runner.sh", _TENANT_RUNNER)
+    _exe(tmp_path / "console_runner.sh",
+         _CONSOLE_RUNNER.replace("$CONSOLE_DSN_VALUE", "$" + CONSOLE_VAR))
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "FAKE_STATE": str(state),
+        "FAKE_IPS": PRIVATE_IPS,
+        "AROH_SQL_LANES": str(lanes),
+        "AROH_SQL_TENANT_RUNNER": str(tmp_path / "tenant_runner.sh"),
+        "AROH_SQL_CONSOLE_RUNNER": str(tmp_path / "console_runner.sh"),
+        "AROH_SQL_SHARDS": "2",
+    }
+
+    class Box:
+        def __init__(self):
+            self.state, self.lanes, self.env = state, lanes, env
+
+        def run(self, *args, **extra):
+            return subprocess.run(
+                ["bash", str(SCRIPT), *args], env={**self.env, **extra},
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+
+        def log(self, name):
+            p = self.state / name
+            return p.read_text(encoding="utf-8") if p.exists() else ""
+
+        def calls(self, name="gcloud.log"):
+            return [json.loads(line) for line in self.log(name).splitlines() if line]
+
+    return Box()
+
+
+# ── The fences of the configuration ─────────────────────────────────────────
+
+@pytest.mark.parametrize("var,value,needle", [
+    ("AROH_SQL_INSTANCE", "metorite-sql", "does not start with 'aroh-'"),
+    ("AROH_SQL_RANGE_NAME", "sql-range", "does not start with 'aroh-'"),
+    ("AROH_SQL_SECRET", "pg-password", "does not start with 'aroh-'"),
+    ("AROH_REGION", "us-central1", "asia-south1 only"),
+    ("AROH_ZONE", "us-central1-a", "not in asia-south1"),
+    ("AROH_VPC", "default", "aroh-vpc only"),
+    ("AROH_SQL_RANGE", "10.0.0.0/16", "10.41.0.0/16"),
+    ("AROH_SQL_SHARDS", "12", "1 to 8"),
+])
+def test_a_value_outside_the_fences_stops_before_any_google_call(box, var, value, needle):
+    r = box.run("create", **{var: value})
+    assert r.returncode == 2, r.stderr
+    assert needle in r.stderr
+    assert box.calls() == [], "the script called gcloud before it checked the fences"
+
+
+def test_the_defaults_pass_the_fences(box):
+    r = box.run("guard")
+    assert r.returncode == 0, r.stderr
+
+
+# ── create ──────────────────────────────────────────────────────────────────
+
+def _create_args(box):
+    return next(c for c in box.calls() if c[2:5] == ["sql", "instances", "create"])
+
+
+def test_create_makes_a_private_zonal_instance_with_the_aroh_labels(box):
+    r = box.run("create")
+    assert r.returncode == 0, r.stderr
+    args = _create_args(box)
+    assert args[5] == "aroh-sql-test"
+    for want in (
+        "--no-assign-ip",
+        "--network=projects/metorite-513907/global/networks/aroh-vpc",
+        "--allocated-ip-range-name=aroh-sql-psa",
+        "--region=asia-south1",
+        "--zone=asia-south1-a",
+        "--availability-type=zonal",
+        "--database-version=POSTGRES_16",
+        "--edition=enterprise",
+        "--tier=db-custom-1-3840",
+        "--labels=app=aroh,env=test",
+        "--ssl-mode=ENCRYPTED_ONLY",
+        "--deletion-protection",
+    ):
+        assert want in args, f"{want} missing from {args}"
+    joined = " ".join(" ".join(c) for c in box.calls())
+    assert "--assign-ip" not in joined.replace("--no-assign-ip", "")
+    assert "authorized-networks" not in joined
+
+
+def test_create_reserves_the_kept_range_and_peers_it(box):
+    r = box.run("create")
+    assert r.returncode == 0, r.stderr
+    addr = next(c for c in box.calls() if c[2:5] == ["compute", "addresses", "create"])
+    for want in ("aroh-sql-psa", "--global", "--purpose=VPC_PEERING",
+                 "--addresses=10.41.0.0", "--prefix-length=16", "--network=aroh-vpc"):
+        assert want in addr
+    peer = next(c for c in box.calls() if c[2:5] == ["services", "vpc-peerings", "connect"])
+    assert "--ranges=aroh-sql-psa" in peer and "--network=aroh-vpc" in peer
+
+
+def test_create_makes_the_main_pair_and_one_pair_for_each_shard(box):
+    r = box.run("create")
+    assert r.returncode == 0, r.stderr
+    made = [c[5] for c in box.calls() if c[2:5] == ["sql", "databases", "create"]]
+    assert made == ["acb_tenant", "acb_tenant_s1", "acb_tenant_s2",
+                    "cc_platform", "cc_platform_s1", "cc_platform_s2"]
+
+
+def test_a_failed_peering_stops_before_the_instance(box):
+    r = box.run("create", FAKE_PEERING_FAIL="1")
+    assert r.returncode == 1
+    assert "servicenetworking.services.addPeering" in r.stderr
+    assert not any(c[2:5] == ["sql", "instances", "create"] for c in box.calls())
+
+
+def test_a_missing_permission_stops_preflight_and_creates_nothing(box):
+    r = box.run("create", FAKE_DENY="compute.globalAddresses.create")
+    assert r.returncode == 1
+    assert "MISSING  compute.globalAddresses.create" in r.stderr
+    assert not any("create" in c for c in box.calls())
+
+
+def test_preflight_stops_when_this_account_cannot_list_instances(box):
+    r = box.run("preflight", FAKE_NO_SQL="1")
+    assert r.returncode == 1
+    assert "Create nothing" in r.stderr
+
+
+# ── The password ────────────────────────────────────────────────────────────
+
+def test_the_password_never_reaches_argv_stdout_stderr_or_a_log(box):
+    r = box.run("create")
+    assert r.returncode == 0, r.stderr
+    assert PASSWORD not in r.stdout + r.stderr
+    for name in ("gcloud.log", "curl.log", "psql.log"):
+        assert PASSWORD not in box.log(name), f"the password is in the argv of {name}"
+    # It went to Cloud SQL in a request body file, and to Secret Manager on stdin.
+    assert json.loads(box.log("user_body")) == {"name": "postgres", "password": PASSWORD}
+    assert box.log("secret_value") == PASSWORD
+    assert not (box.lanes / "aroh-sql-test.pgpass").exists()
+
+
+def test_the_access_token_goes_in_a_header_file_not_in_argv(box):
+    box.run("preflight")
+    assert box.calls("curl.log"), "preflight made no permission check"
+    for call in box.calls("curl.log"):
+        assert not any("tok-123" in a for a in call)
+        assert any(a.startswith("@") for a in call), call
+
+
+def test_without_secret_manager_the_password_goes_in_a_0600_file(box):
+    r = box.run("create", FAKE_DENY="secretmanager.secrets.create")
+    assert r.returncode == 0, r.stderr
+    f = box.lanes / "aroh-sql-test.pgpass"
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert f.read_text(encoding="utf-8") == f"10.41.0.3:5432:*:postgres:{PASSWORD}\n"
+    assert not any(c[2:4] == ["secrets", "create"] for c in box.calls())
+
+
+def test_a_second_create_keeps_the_password(box):
+    assert box.run("create").returncode == 0
+    first = box.log("user_body")
+    (box.state / "user_body").unlink()
+    r = box.run("create")
+    assert r.returncode == 0, r.stderr
+    assert "kept (it exists)" in r.stderr
+    assert box.log("user_body") == "" and first
+
+
+# ── The host ────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("ips", [
+    [{"type": "PRIVATE", "ipAddress": "10.41.0.3"}, {"type": "PRIMARY", "ipAddress": "34.1.2.3"}],
+])
+def test_an_instance_with_a_public_ip_is_refused(box, ips):
+    r = box.run("probe", FAKE_IPS=json.dumps(ips))
+    assert r.returncode == 2
+    assert "public IP" in r.stderr
+    assert box.log("psql.log") == ""
+
+
+@pytest.mark.parametrize("host", ["10.0.1.5", "34.47.154.167", "db.abcd.supabase.co",
+                                  "aws-0-ap-south-1.pooler.supabase.com"])
+def test_a_host_outside_the_private_range_is_refused(box, host):
+    r = box.run("probe", AROH_SQL_HOST=host)
+    assert r.returncode == 2
+    assert "10.41.0.0/16" in r.stderr
+    assert box.log("psql.log") == ""
+
+
+# ── The ladders ─────────────────────────────────────────────────────────────
+
+def _created(box, **extra):
+    r = box.run("create", **extra)
+    assert r.returncode == 0, r.stderr
+
+
+def test_the_ladder_goes_through_the_repo_runner_over_libpq(box):
+    _created(box)
+    r = box.run("ladder")
+    assert r.returncode == 0, r.stderr
+    lines = box.log("runner.log").splitlines()
+    # Two passes on each of 3 tenant databases (main + 2 shards).
+    assert len(lines) == 6
+    for line in lines:
+        mode, user, db, host, ssl, skip = line.split()
+        assert (mode, user, host, ssl, skip) == ("local", "postgres", "10.41.0.3", "require", "1")
+    assert [ln.split()[2] for ln in lines[::2]] == ["acb_tenant", "acb_tenant_s1", "acb_tenant_s2"]
+    for call in box.calls("psql.log"):
+        assert call["PGHOST"] == "10.41.0.3" and call["PGSSLMODE"] == "require"
+        assert call["pgpass_mode"] == "0o600"
+
+
+def test_the_console_dsn_carries_no_password(box):
+    _created(box)
+    assert box.run("ladder").returncode == 0
+    dsns = box.log("console.log").splitlines()
+    assert dsns == [f"postgresql://postgres@10.41.0.3:5432/{db}"
+                    for db in ("cc_platform", "cc_platform_s1", "cc_platform_s2")]
+
+
+def test_a_second_pass_that_applies_files_fails_the_ladder(box):
+    _created(box)
+    r = box.run("ladder", FAKE_PASS2="3")
+    assert r.returncode == 1
+    assert "not idempotent" in r.stderr
+
+
+def test_a_log_that_holds_the_password_is_emptied_and_fails(box):
+    _created(box)
+    r = box.run("ladder", FAKE_RUNNER_LEAK="1")
+    assert r.returncode == 1
+    assert "the password reached" in r.stderr
+    assert PASSWORD not in r.stdout + r.stderr
+    log = box.lanes / "aroh-sql-test" / "ladder" / "acb_tenant.log"
+    assert PASSWORD not in log.read_text(encoding="utf-8")
+
+
+def test_the_default_runners_are_the_repo_runners():
+    """No second ladder applier: the script uses the two that the repo has."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert '$REPO_ROOT/scripts/apply_migrations.sh' in text
+    assert '$REPO_ROOT/scripts/apply_customer_console_migrations.sh' in text
+
+
+# ── summary ─────────────────────────────────────────────────────────────────
+
+def _junit(path: Path, passed=0, failed=(), skipped=0):
+    cases = ['<testcase classname="t" name="ok%d" file="tests/unit/test_a.py"/>' % i
+             for i in range(passed)]
+    cases += ['<testcase classname="t" name="bad%d" file="tests/unit/test_b.py">'
+              '<failure message="%s"/></testcase>' % (i, m) for i, m in enumerate(failed)]
+    cases += ['<testcase classname="t" name="sk%d"><skipped message="R8"/></testcase>' % i
+              for i in range(skipped)]
+    path.write_text('<testsuites><testsuite name="pytest">%s</testsuite></testsuites>'
+                    % "".join(cases), encoding="utf-8")
+
+
+def test_summary_counts_and_names_the_cause_of_each_failure(box):
+    out = box.lanes / "aroh-sql-test" / "r8"
+    out.mkdir(parents=True)
+    _junit(out / "shard-1.xml", passed=5, failed=[
+        "permission denied to set parameter &quot;session_replication_role&quot;"])
+    _junit(out / "shard-2.xml", passed=4, failed=["must be superuser to create this"], skipped=1)
+    r = box.run("summary")
+    assert r.returncode == 1
+    assert "total 12: passed 9, failed 2, error 0, skipped 1" in r.stdout
+    assert "superuser or REPLICATION (session_replication_role): 1" in r.stdout
+    assert "superuser needed: 1" in r.stdout
+    failing = (out / "failing.txt").read_text(encoding="utf-8")
+    assert "tests/unit/test_b.py::bad0" in failing
+
+
+def test_a_run_of_mostly_skips_is_not_a_pass(box):
+    out = box.lanes / "aroh-sql-test" / "r8"
+    out.mkdir(parents=True)
+    _junit(out / "shard-1.xml", passed=1, skipped=9)
+    r = box.run("summary")
+    assert r.returncode != 0
+    assert "did not reach the database" in r.stderr
+
+
+def test_a_clean_run_passes(box):
+    out = box.lanes / "aroh-sql-test" / "r8"
+    out.mkdir(parents=True)
+    _junit(out / "shard-1.xml", passed=7)
+    r = box.run("summary")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_this_file_is_not_an_r8_file():
+    """It runs with no database. affected_tests.py must not count it as R8."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import affected_tests
+    finally:
+        sys.path.pop(0)
+    assert "tests/unit/test_aroh_sql_test_script.py" not in affected_tests.r8_files()
+
+
+def test_the_cost_estimate_names_a_day_figure(box):
+    r = box.run("cost")
+    assert r.returncode == 0, r.stderr
+    assert "a day" in r.stdout and "db-custom" not in r.stderr
+    assert textwrap.dedent(r.stdout).startswith("estimate: USD")

@@ -1,0 +1,545 @@
+#!/usr/bin/env bash
+# AROH-1 (task 4238): the Cloud SQL test instance `aroh-sql-test`.
+#
+# It makes the instance, applies the whole migration ladder with the repo's
+# own runners, and runs the R8 suites against it from `aroh-dev-1`.
+# `docs/gcp_aroh.md` §4b holds the facts. This script holds no secret.
+#
+# Usage:
+#   bash scripts/aroh/sql_test.sh preflight   # can this account do it?
+#   bash scripts/aroh/sql_test.sh create      # range, peering, instance, databases, password
+#   bash scripts/aroh/sql_test.sh probe       # roles, extensions, limits
+#   bash scripts/aroh/sql_test.sh ladder      # tenant and console ladders, on each pair
+#   bash scripts/aroh/sql_test.sh r8          # the R8 suites, one shard on each pair
+#   bash scripts/aroh/sql_test.sh summary     # count the junit of the last r8 run
+#   bash scripts/aroh/sql_test.sh status      # state, tier, address, labels
+#   bash scripts/aroh/sql_test.sh cost        # the list-price estimate of the tier
+#
+# The fences of the Aroh epic (task 4236), and the check that holds each one:
+#   * Every name starts with `aroh-`, the region is asia-south1, the network
+#     is aroh-vpc, and the range is 10.41.0.0/16.            -> guard_config
+#   * No public IP: create passes --no-assign-ip, and a run refuses an
+#     instance with a PRIMARY (public) address.               -> instance_host
+#   * A run reaches only a private address in 10.41.0.0/16, so it can never
+#     reach Supabase or Metorite production.                  -> guard_host
+#   * The password never goes in argv, a DSN, a log or stdout. It goes to
+#     Cloud SQL in a request body file, to Secret Manager on stdin, and to
+#     each client through PGPASSFILE.                          -> set_password,
+#                                                                 check_no_secret
+# Fence: tests/unit/test_aroh_sql_test_script.py.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+PROJECT="${AROH_PROJECT:-metorite-513907}"
+REGION="${AROH_REGION:-asia-south1}"
+ZONE="${AROH_ZONE:-asia-south1-a}"
+INSTANCE="${AROH_SQL_INSTANCE:-aroh-sql-test}"
+NETWORK="${AROH_VPC:-aroh-vpc}"
+RANGE_NAME="${AROH_SQL_RANGE_NAME:-aroh-sql-psa}"
+RANGE="${AROH_SQL_RANGE:-10.41.0.0/16}"
+TIER="${AROH_SQL_TIER:-db-custom-1-3840}"
+DISK_GB="${AROH_SQL_DISK_GB:-10}"
+SHARDS="${AROH_SQL_SHARDS:-4}"
+SECRET="${AROH_SQL_SECRET:-aroh-sql-test-postgres}"
+LANES="${AROH_SQL_LANES:-$HOME/lanes}"
+PGPASS_FILE="${AROH_SQL_PGPASS:-$LANES/aroh-sql-test.pgpass}"
+LOCK_FILE="${AROH_SQL_LOCK:-$LANES/aroh-sql-test.lock}"
+OUT="${AROH_SQL_OUT:-$LANES/aroh-sql-test}"
+SHARD_TIMEOUT="${AROH_SQL_SHARD_TIMEOUT:-5400}"
+TENANT_RUNNER="${AROH_SQL_TENANT_RUNNER:-$REPO_ROOT/scripts/apply_migrations.sh}"
+CONSOLE_RUNNER="${AROH_SQL_CONSOLE_RUNNER:-$REPO_ROOT/scripts/apply_customer_console_migrations.sh}"
+SQLADMIN="${AROH_SQLADMIN_URL:-https://sqladmin.googleapis.com/v1}"
+CRM="${AROH_CRM_URL:-https://cloudresourcemanager.googleapis.com/v1}"
+ADMIN_USER="postgres"
+
+say() { printf '%s\n' "$*" >&2; }
+die() { say "ERROR: $1"; exit "${2:-1}"; }
+
+# ── The fences ──────────────────────────────────────────────────────────────
+
+# Each refusal exits 2, before any call to Google. A wrong value here would
+# make a resource outside the Aroh fences, and Google cannot rename one.
+guard_config() {
+    local n
+    for n in "$INSTANCE" "$RANGE_NAME" "$SECRET"; do
+        case "$n" in
+            aroh-*) ;;
+            *) die "the name '$n' does not start with 'aroh-' (D229)." 2 ;;
+        esac
+    done
+    [ "$REGION" = "asia-south1" ] || die "the region is '$REGION'. Aroh uses asia-south1 only." 2
+    case "$ZONE" in asia-south1-*) ;; *) die "the zone '$ZONE' is not in asia-south1." 2 ;; esac
+    [ "$NETWORK" = "aroh-vpc" ] || die "the network is '$NETWORK'. Aroh uses aroh-vpc only." 2
+    [ "$RANGE" = "10.41.0.0/16" ] \
+        || die "the range is '$RANGE'. docs/gcp_aroh.md §3 keeps 10.41.0.0/16 for Cloud SQL." 2
+    case "$SHARDS" in [1-8]) ;; *) die "AROH_SQL_SHARDS must be 1 to 8, not '$SHARDS'." 2 ;; esac
+}
+
+# A run reaches only a private address of the Cloud SQL range. A Supabase
+# host, a public address or a typo all stop here.
+guard_host() {
+    local h="$1"
+    if ! printf '%s' "$h" | grep -Eq '^10\.41\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+        die "the database host '$h' is not a private address in 10.41.0.0/16. This script reaches aroh-sql-test only." 2
+    fi
+}
+
+# The password must not be in a file that we print or keep as a log.
+check_no_secret() {
+    local file="$1"
+    [ -n "$_AROH_PW" ] || return 0
+    if [ -f "$file" ] && grep -qF -- "$_AROH_PW" "$file"; then
+        : > "$file"
+        die "the password reached $file. The script emptied the file. Find the leak before the next run."
+    fi
+}
+
+# ── Google calls ────────────────────────────────────────────────────────────
+
+gc() { gcloud --project="$PROJECT" --quiet "$@"; }
+
+# A private temporary directory for the token, request bodies and pgpass.
+# Made once, before the dispatch at the end, so that a function that runs in
+# a command substitution writes into the same directory.
+TMP=""
+cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; }
+trap cleanup EXIT
+
+# The access token goes in a header FILE (`curl -H @file`), never in argv.
+auth_header() {
+    local tok
+    tok="$(gcloud auth print-access-token 2>/dev/null)" || die "gcloud cannot print an access token. Sign gcloud in first."
+    ( umask 077; printf 'Authorization: Bearer %s\n' "$tok" > "$TMP/auth" )
+    printf '%s' "$TMP/auth"
+}
+
+# One permission for each call. One bad name rejects a whole list, and the
+# answer then looks like "no access" (docs/gcp_aroh.md §2).
+has_permission() {
+    local perm="$1" hdr out
+    hdr="$(auth_header)"
+    out="$(curl -s -X POST -H @"$hdr" -H 'Content-Type: application/json' \
+        -d "{\"permissions\":[\"$perm\"]}" \
+        "$CRM/projects/$PROJECT:testIamPermissions")" || return 1
+    printf '%s' "$out" | grep -q "\"$perm\""
+}
+
+cmd_preflight() {
+    guard_config
+    say "Account: $(gcloud config get-value account 2>/dev/null || echo unknown)"
+    if ! gc sql instances list --format='value(name)' >/dev/null 2>&1; then
+        die "'gcloud sql instances list' fails for this account. Sign gcloud in with an account that has Cloud SQL rights. Create nothing."
+    fi
+    local missing=0 p
+    for p in cloudsql.instances.create cloudsql.instances.update cloudsql.databases.create \
+             cloudsql.users.update compute.globalAddresses.create \
+             servicenetworking.services.addPeering compute.networks.get; do
+        if has_permission "$p"; then say "  ok       $p"
+        else say "  MISSING  $p"; missing=$((missing + 1)); fi
+    done
+    if has_permission secretmanager.secrets.create; then
+        say "  ok       secretmanager.secrets.create (the password goes to Secret Manager)"
+    else
+        say "  absent   secretmanager.secrets.create (the password goes to $PGPASS_FILE, mode 0600)"
+    fi
+    [ "$missing" -eq 0 ] || die "$missing permission(s) missing. Ask for them. Create nothing."
+    say "preflight passed"
+}
+
+# ── The password ────────────────────────────────────────────────────────────
+
+use_secret_manager() {
+    gc secrets describe "$SECRET" --format='value(name)' >/dev/null 2>&1
+}
+
+# Load the password once into _AROH_PW. Call it in the main shell, never in
+# a command substitution, so that the value stays for the next caller.
+_AROH_PW=""
+_AROH_PW_LOADED=""
+load_password() {
+    [ -z "$_AROH_PW_LOADED" ] || return 0
+    _AROH_PW_LOADED=1
+    if use_secret_manager; then
+        _AROH_PW="$(gc secrets versions access latest --secret="$SECRET" 2>/dev/null)" || _AROH_PW=""
+    elif [ -f "$PGPASS_FILE" ]; then
+        _AROH_PW="$(cut -d: -f5- < "$PGPASS_FILE" | head -1)"
+    fi
+}
+
+# Letters and digits only: no ':' or '\', which the pgpass format escapes.
+new_password() {
+    openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32
+}
+
+# Set the password of `postgres` through the Admin API, with the body in a
+# 0600 file. `gcloud sql users set-password --password=...` puts it in argv,
+# and every user of the box can read argv with `ps`.
+set_password() {
+    local pw="$1" hdr
+    ( umask 077; printf '{"name":"%s","password":"%s"}' "$ADMIN_USER" "$pw" > "$TMP/user.json" )
+    hdr="$(auth_header)"
+    curl -sf -X PUT -H @"$hdr" -H 'Content-Type: application/json' \
+        --data @"$TMP/user.json" \
+        "$SQLADMIN/projects/$PROJECT/instances/$INSTANCE/users?name=$ADMIN_USER" >/dev/null \
+        || die "the Admin API refused the password of $ADMIN_USER."
+    rm -f "$TMP/user.json"
+}
+
+store_password() {
+    local pw="$1" host="$2"
+    if has_permission secretmanager.secrets.create; then
+        if ! use_secret_manager; then
+            gc secrets create "$SECRET" --replication-policy=user-managed \
+                --locations="$REGION" --labels=app=aroh,env=test >/dev/null
+        fi
+        printf '%s' "$pw" | gc secrets versions add "$SECRET" --data-file=- >/dev/null
+        say "  password: Secret Manager '$SECRET'"
+    else
+        mkdir -p "$(dirname "$PGPASS_FILE")"
+        ( umask 077; printf '%s:5432:*:%s:%s\n' "$host" "$ADMIN_USER" "$pw" > "$PGPASS_FILE" )
+        chmod 600 "$PGPASS_FILE"
+        say "  password: $PGPASS_FILE (mode 0600). Secret Manager is not open to this account."
+    fi
+    _AROH_PW="$pw"
+}
+
+# A pgpass file for one run, in the private temporary directory.
+run_pgpass() {
+    local host="$1"
+    load_password
+    [ -n "$_AROH_PW" ] || die "no password found in Secret Manager '$SECRET' or in $PGPASS_FILE. Run 'create' first."
+    ( umask 077; printf '%s:5432:*:%s:%s\n' "$host" "$ADMIN_USER" "$_AROH_PW" > "$TMP/pgpass" )
+}
+
+# ── The instance ────────────────────────────────────────────────────────────
+
+# The private address. It refuses an instance that has a public one.
+instance_host() {
+    if [ -n "${AROH_SQL_HOST:-}" ]; then guard_host "$AROH_SQL_HOST"; printf '%s' "$AROH_SQL_HOST"; return; fi
+    local json host
+    json="$(gc sql instances describe "$INSTANCE" --format=json 2>/dev/null)" \
+        || die "the instance '$INSTANCE' does not exist, or this account cannot read it."
+    host="$(printf '%s' "$json" | python3 -c '
+import json, sys
+ips = json.load(sys.stdin).get("ipAddresses") or []
+if any(i.get("type") == "PRIMARY" for i in ips):
+    print("PUBLIC")
+else:
+    print(next((i["ipAddress"] for i in ips if i.get("type") == "PRIVATE"), ""))
+')"
+    [ "$host" != "PUBLIC" ] || die "the instance '$INSTANCE' has a public IP. Aroh allows no public IP on Cloud SQL. Remove it first." 2
+    [ -n "$host" ] || die "the instance '$INSTANCE' has no private IP yet."
+    guard_host "$host"
+    printf '%s' "$host"
+}
+
+# The database pairs: the main pair, then one pair for each R8 shard.
+tenant_dbs() { printf 'acb_tenant\n'; for i in $(seq 1 "$SHARDS"); do printf 'acb_tenant_s%s\n' "$i"; done; }
+console_dbs() { printf 'cc_platform\n'; for i in $(seq 1 "$SHARDS"); do printf 'cc_platform_s%s\n' "$i"; done; }
+
+cmd_create() {
+    guard_config
+    cmd_preflight
+
+    say "1. The private services range $RANGE_NAME ($RANGE)"
+    if gc compute addresses describe "$RANGE_NAME" --global --format='value(name)' >/dev/null 2>&1; then
+        say "   exists"
+    else
+        gc compute addresses create "$RANGE_NAME" --global --purpose=VPC_PEERING \
+            --addresses="${RANGE%/*}" --prefix-length="${RANGE#*/}" \
+            --network="$NETWORK" --description="Cloud SQL private IP for aroh (task 4238)"
+    fi
+
+    say "2. The peering of servicenetworking to $NETWORK"
+    if gc services vpc-peerings list --network="$NETWORK" --format='value(reservedPeeringRanges)' 2>/dev/null \
+            | grep -qw "$RANGE_NAME"; then
+        say "   exists"
+    elif ! gc services vpc-peerings connect --service=servicenetworking.googleapis.com \
+            --ranges="$RANGE_NAME" --network="$NETWORK"; then
+        die "the peering failed. It needs servicenetworking.services.addPeering and the API servicenetworking.googleapis.com. Stop here and ask for that role (task 4238 step 1)."
+    fi
+
+    say "3. The instance $INSTANCE ($TIER, zonal, private IP only)"
+    if gc sql instances describe "$INSTANCE" --format='value(name)' >/dev/null 2>&1; then
+        say "   exists"
+    else
+        # --no-assign-ip: no public IP (the Aroh fence). --edition=enterprise:
+        # PG16 defaults to Enterprise Plus, which has no custom tier.
+        gc sql instances create "$INSTANCE" \
+            --database-version=POSTGRES_16 --edition=enterprise --tier="$TIER" \
+            --region="$REGION" --zone="$ZONE" --availability-type=zonal \
+            --storage-type=SSD --storage-size="${DISK_GB}GB" --storage-auto-increase \
+            --network="projects/$PROJECT/global/networks/$NETWORK" --no-assign-ip \
+            --allocated-ip-range-name="$RANGE_NAME" \
+            --ssl-mode=ENCRYPTED_ONLY --deletion-protection \
+            --backup-start-time=20:00 --labels=app=aroh,env=test
+    fi
+    local host
+    host="$(instance_host)"
+    say "   private address $host"
+
+    say "4. The password of $ADMIN_USER"
+    load_password
+    if [ -n "$_AROH_PW" ]; then
+        say "   kept (it exists)"
+    else
+        local pw
+        pw="$(new_password)"
+        set_password "$pw"
+        store_password "$pw" "$host"
+    fi
+
+    say "5. The databases"
+    local db
+    for db in $(tenant_dbs) $(console_dbs); do
+        if gc sql databases describe "$db" --instance="$INSTANCE" --format='value(name)' >/dev/null 2>&1; then
+            say "   $db exists"
+        else
+            gc sql databases create "$db" --instance="$INSTANCE" >/dev/null
+            say "   $db created"
+        fi
+    done
+    say "created. Next: bash scripts/aroh/sql_test.sh probe"
+}
+
+# The libpq environment of a run. No DSN carries the password.
+pg_env() {
+    local host="$1"
+    run_pgpass "$host"
+    export PGHOST="$host" PGPORT=5432 PGUSER="$ADMIN_USER" PGSSLMODE=require
+    export PGPASSFILE="$TMP/pgpass"
+}
+
+cmd_probe() {
+    guard_config
+    local host
+    host="$(instance_host)"
+    pg_env "$host"
+    psql -d acb_tenant -v ON_ERROR_STOP=1 -X -q <<'SQL'
+\echo '== server'
+SELECT version();
+SHOW max_connections;
+\echo '== the admin role (CI runs as a superuser, Cloud SQL gives none)'
+SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication
+  FROM pg_roles WHERE rolname = current_user;
+SELECT string_agg(b.rolname, ', ') AS member_of
+  FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid
+ WHERE m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user);
+\echo '== the extensions of the ladder'
+SELECT name, default_version, installed_version FROM pg_available_extensions
+ WHERE name IN ('vector', 'uuid-ossp', 'pgcrypto', 'pg_trgm', 'citext', 'age')
+ ORDER BY name;
+\echo '== the Supabase and app roles that the migrations name'
+SELECT r AS role, EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) AS present
+  FROM unnest(ARRAY['anon', 'authenticated', 'service_role', 'acb_app']) AS r;
+SQL
+    say "== SET LOCAL session_replication_role (14 R8 files use it)"
+    if psql -d acb_tenant -X -q -c 'BEGIN; SET LOCAL session_replication_role = replica; ROLLBACK;' >/dev/null 2>"$TMP/srr.err"; then
+        say "   allowed"
+    else
+        say "   refused: $(head -1 "$TMP/srr.err")"
+    fi
+}
+
+# ── The ladders ─────────────────────────────────────────────────────────────
+
+# The tenant ladder on one database, by the same three steps as dev_db.sh:
+# the extensions, 01_schema.sql on an empty database, then the runner. The
+# runner goes a second time and must apply nothing (idempotency).
+tenant_ladder() {
+    local db="$1" log="$2" tables note
+    psql -d "$db" -X -q -v ON_ERROR_STOP=1 \
+        -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; CREATE EXTENSION IF NOT EXISTS pgcrypto;' \
+        >>"$log" 2>&1 || { say "  FAILED the extensions on $db"; return 1; }
+    tables="$(psql -d "$db" -X -tAc \
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" 2>>"$log" | tr -d '[:space:]')"
+    if [ "${tables:-0}" = "0" ]; then
+        psql -d "$db" -X -q -v ON_ERROR_STOP=1 -f "$REPO_ROOT/infra/postgres/01_schema.sql" >>"$log" 2>&1 \
+            || { say "  FAILED 01_schema.sql on $db"; return 1; }
+    fi
+    local pass
+    for pass in 1 2; do
+        APP_DIR="$REPO_ROOT" PG_MODE=local PG_USER="$ADMIN_USER" PG_DB="$db" \
+            SKIP_PRE_MIGRATION_BACKUP=1 bash "$TENANT_RUNNER" >>"$log" 2>&1 \
+            || { say "  FAILED the tenant runner on $db (pass $pass)"; return 1; }
+        note="$(grep -oE '\([0-9]+ applied, [0-9]+ already recorded\)' "$log" | tail -1)"
+        say "  $db pass $pass: ${note:-no count line}"
+    done
+    case "$note" in
+        "(0 applied,"*) ;;
+        *) say "  FAILED $db: the second pass applied files, so the ladder is not idempotent here"; return 1 ;;
+    esac
+}
+
+console_ladder() {
+    local db="$1" log="$2" host="$3"
+    CUSTOMER_CONSOLE_DATABASE_URL="postgresql://$ADMIN_USER@$host:5432/$db" \
+        bash "$CONSOLE_RUNNER" >>"$log" 2>&1 \
+        || { say "  FAILED the console ladder on $db"; return 1; }
+    say "  $db: $(grep -oE 'ladder applied \([0-9]+ files\)' "$log" | tail -1)"
+}
+
+cmd_ladder() {
+    guard_config
+    local host rc=0 db log
+    host="$(instance_host)"
+    pg_env "$host"
+    mkdir -p "$OUT/ladder"
+    say "Tenant ladder ($(ls "$REPO_ROOT"/infra/postgres/[0-9]*_*.sql | wc -l | tr -d ' ') files):"
+    for db in $(tenant_dbs); do
+        log="$OUT/ladder/$db.log"; : > "$log"
+        tenant_ladder "$db" "$log" || { rc=1; tail -20 "$log" >&2; }
+        check_no_secret "$log"
+    done
+    say "Console ladder:"
+    for db in $(console_dbs); do
+        log="$OUT/ladder/$db.log"; : > "$log"
+        console_ladder "$db" "$log" "$host" || { rc=1; tail -20 "$log" >&2; }
+        check_no_secret "$log"
+    done
+    [ "$rc" -eq 0 ] && say "both ladders applied on every pair" || say "a ladder failed. The logs are in $OUT/ladder/"
+    return "$rc"
+}
+
+# ── The R8 suites ───────────────────────────────────────────────────────────
+
+cmd_r8() {
+    guard_config
+    mkdir -p "$(dirname "$LOCK_FILE")"
+    exec 8>>"$LOCK_FILE"
+    flock -n 8 || die "another run holds $LOCK_FILE. One run at a time uses aroh-sql-test." 75
+    local host
+    host="$(instance_host)"
+    pg_env "$host"
+    mkdir -p "$OUT/r8"
+    rm -f "$OUT"/r8/*.xml "$OUT"/r8/*.log
+    ( cd "$REPO_ROOT" && python3 scripts/affected_tests.py --r8 ) > "$OUT/r8/files.txt"
+    local count
+    count="$(wc -l < "$OUT/r8/files.txt" | tr -d ' ')"
+    [ "$count" -ge 100 ] || die "affected_tests.py --r8 found $count files. The gate expects over 400."
+    say "R8 files: $count, in $SHARDS shards"
+
+    local pids=() i
+    for i in $(seq 1 "$SHARDS"); do
+        (
+            cd "$REPO_ROOT"
+            export TENANT_LADDER_DATABASE_URL="postgresql+psycopg://$ADMIN_USER@$host:5432/acb_tenant_s$i"
+            export CUSTOMER_CONSOLE_DATABASE_URL="postgresql+psycopg://$ADMIN_USER@$host:5432/cc_platform_s$i"
+            export DATABASE_URL="postgresql+asyncpg://$ADMIN_USER@$host:5432/acb_tenant_s$i"
+            # shellcheck disable=SC2046
+            timeout "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
+                -q -rs --reruns 1 -p no:cacheprovider \
+                --splits "$SHARDS" --group "$i" --splitting-algorithm duration_based_chunks \
+                -o junit_family=xunit1 --junitxml="$OUT/r8/shard-$i.xml"
+        ) > "$OUT/r8/shard-$i.log" 2>&1 &
+        pids+=("$!")
+        say "  shard $i: pid $! (log $OUT/r8/shard-$i.log)"
+    done
+    for i in "${!pids[@]}"; do
+        wait "${pids[$i]}" || say "  shard $((i + 1)) ended with a failure"
+        check_no_secret "$OUT/r8/shard-$((i + 1)).log"
+        check_no_secret "$OUT/r8/shard-$((i + 1)).xml"
+    done
+    cmd_summary
+}
+
+# Count the junit files. A skip count near the total means the run did not
+# reach the database, and that is a failure, not a pass (843 once read green).
+cmd_summary() {
+    python3 - "$OUT/r8" <<'PY'
+import collections, glob, os, re, sys
+import xml.etree.ElementTree as ET
+
+out = sys.argv[1]
+files = sorted(glob.glob(os.path.join(out, "shard-*.xml")))
+if not files:
+    sys.exit(f"no junit file in {out}. Run 'r8' first.")
+
+CAUSES = (
+    ("superuser or REPLICATION (session_replication_role)", r"session_replication_role"),
+    ("superuser needed", r"must be superuser|superuser"),
+    ("BYPASSRLS missing", r"bypassrls|row-level security|row level security"),
+    ("permission denied", r"permission denied|insufficient privilege|42501"),
+    ("extension", r"extension .* (is not|not available)|could not open extension"),
+    ("connections", r"too many clients|remaining connection slots|53300"),
+    ("timeout", r"timeout|timed out|canceling statement"),
+)
+counts = collections.Counter()
+failing = collections.defaultdict(list)
+causes = collections.Counter()
+for path in files:
+    for case in ET.parse(path).getroot().iter("testcase"):
+        counts["total"] += 1
+        bad = case.find("failure")
+        if bad is None:
+            bad = case.find("error")
+        if bad is not None:
+            counts["failed" if bad.tag == "failure" else "error"] += 1
+            text = (bad.get("message") or "") + "\n" + (bad.text or "")
+            cause = next((name for name, rx in CAUSES if re.search(rx, text, re.I)), "other")
+            causes[cause] += 1
+            name = case.get("file") or case.get("classname") or "?"
+            failing[name].append((case.get("name"), cause))
+        elif case.find("skipped") is not None:
+            counts["skipped"] += 1
+        else:
+            counts["passed"] += 1
+
+t = counts["total"]
+print(f"total {t}: passed {counts['passed']}, failed {counts['failed']}, "
+      f"error {counts['error']}, skipped {counts['skipped']}")
+for cause, n in causes.most_common():
+    print(f"  cause {cause}: {n}")
+with open(os.path.join(out, "failing.txt"), "w", encoding="utf-8") as fh:
+    for name in sorted(failing):
+        for test, cause in failing[name]:
+            fh.write(f"{name}::{test}\t{cause}\n")
+print(f"failing tests: {os.path.join(out, 'failing.txt')} ({len(failing)} files)")
+if t == 0 or counts["skipped"] >= 0.8 * t:
+    sys.exit("the skips are most of the run, so it did not reach the database. This is not a pass.")
+sys.exit(1 if counts["failed"] or counts["error"] else 0)
+PY
+}
+
+cmd_status() {
+    guard_config
+    gc sql instances describe "$INSTANCE" \
+        --format='yaml(state,databaseVersion,settings.tier,settings.edition,settings.availabilityType,settings.ipConfiguration.ipv4Enabled,ipAddresses,settings.userLabels)'
+}
+
+# The list price, read from cloud.google.com/sql/pricing for asia-south1 on
+# 2026-11-28 is an ESTIMATE. Read the real figure in the billing report.
+cmd_cost() {
+    local vcpu mem
+    case "$TIER" in
+        db-custom-*-*) vcpu="$(printf '%s' "$TIER" | cut -d- -f3)"; mem="$(printf '%s' "$TIER" | cut -d- -f4)" ;;
+        *) die "no estimate for the tier '$TIER'." ;;
+    esac
+    python3 - "$vcpu" "$mem" "$DISK_GB" <<'PY'
+import sys
+vcpu, mem_mb, disk = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+# Enterprise edition, asia-south1, list price per hour (estimate).
+VCPU_H, GB_H, SSD_GB_MONTH = 0.0496, 0.0084, 0.204
+hour = vcpu * VCPU_H + (mem_mb / 1024) * GB_H
+day = hour * 24 + disk * SSD_GB_MONTH / 30
+print(f"estimate: USD {hour:.3f} an hour for {vcpu} vCPU and {mem_mb / 1024:.2f} GB, "
+      f"USD {day:.2f} a day with {disk} GB SSD, USD {day * 30:.0f} a month")
+PY
+}
+
+TMP="$(mktemp -d)"
+chmod 700 "$TMP"
+
+case "${1:-}" in
+    preflight) cmd_preflight ;;
+    create) cmd_create ;;
+    probe) cmd_probe ;;
+    ladder) cmd_ladder ;;
+    r8) cmd_r8 ;;
+    summary) cmd_summary ;;
+    status) cmd_status ;;
+    cost) cmd_cost ;;
+    guard) guard_config; say "the configuration passes the Aroh fences" ;;
+    *) say "usage: $0 preflight|create|probe|ladder|r8|summary|status|cost|guard"; exit 2 ;;
+esac
