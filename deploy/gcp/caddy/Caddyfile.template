@@ -1,0 +1,72 @@
+# The Caddy config of the Aroh test VM (AROH-2, task 4239).
+#
+# deploy/gcp/bootstrap.sh step 9 renders this file and installs it as
+# /etc/caddy/Caddyfile. It puts the base host in place of each {{BASE}}, and
+# `tls internal` (or nothing) in place of each {{TLS}}. The default base host
+# is the sslip.io name of the VM's external IP, because there is no domain yet.
+#
+# It follows deploy/hostinger/caddy/Caddyfile, and changes only the hosts:
+#   app.{{BASE}}       the workbench, 127.0.0.1:3001
+#   api.{{BASE}}       the gateway, 127.0.0.1:8080
+#   operator.{{BASE}}  the operator console, 127.0.0.1:3002
+# No marketing site and no MCP edge on this box.
+#
+# 🔴 The api host strips the same identity headers as production (WS-55
+# EA-10b, gate (a)). A request from the internet must not name a member or an
+# agent connection. Fence: tests/unit/test_gcp_deploy.py compares this list
+# with the list of deploy/hostinger/caddy/Caddyfile.
+#
+# No ACME email: Let's Encrypt does not need one, and it would mail a person.
+{
+	admin off
+}
+
+# --- Gateway API (FastAPI) ---
+api.{{BASE}} {
+	{{TLS}}
+	@internal path /internal/*
+	respond @internal 404
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up -X-User-Email
+		header_up -X-User-Role
+		header_up -X-Actor-Via
+		header_up -X-Agent-Connection
+		header_up -X-Agent-Timestamp
+		header_up -X-Agent-Signature
+		lb_try_duration 30s
+		lb_try_interval 250ms
+	}
+}
+
+# --- The app (Next.js workbench) ---
+app.{{BASE}} {
+	{{TLS}}
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3001 {
+		lb_try_duration 30s
+		lb_try_interval 250ms
+	}
+	# The same "updating" page as production, served from the checkout.
+	handle_errors 502 503 504 {
+		root * /opt/acb/app/deploy/hostinger/caddy/updating
+		rewrite * /index.html
+		header Cache-Control "no-store"
+		header Retry-After "10"
+		file_server {
+			status 503
+		}
+	}
+}
+
+# --- The operator console (staff) ---
+# Its own login gates it (OPERATOR_CONSOLE_STAFF_SECRET, constant-time,
+# httpOnly Secure cookie), as on production.
+operator.{{BASE}} {
+	{{TLS}}
+	reverse_proxy 127.0.0.1:3002 {
+		lb_try_duration 30s
+		lb_try_interval 250ms
+	}
+}
