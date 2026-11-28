@@ -4,8 +4,10 @@
  * The rule of this screen: an approver sees everything that they approve. So
  * the heading wraps and is never cut. Each action names what it uses. Each
  * connection names its account and its scopes. A list that the summary cuts
- * says so and points at the raw manifest. The raw manifest shows whole, and
- * Approve turns off if the page ever has to cut it.
+ * says so and points at the raw manifest, and so does a cut name. The raw
+ * manifest shows whole, in a left-to-right block with isolated bidi. Approve
+ * turns off when the page cannot show the manifest whole and exactly
+ * (`approveBlock`).
  *
  * ⚠️ The manifest is untrusted text. It draws as plain text in a `<pre>` and
  * `<span>`. It never goes through HTML or markdown.
@@ -17,9 +19,9 @@ import { PageHeader } from "@/components/PageHeader";
 import Button from "@/components/ui/Button";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import {
-  CUT_BLOCKS_APPROVE,
   accountWords,
-  clip,
+  approveBlock,
+  clipSummary,
   manifestText,
   moreLine,
   standing,
@@ -66,26 +68,27 @@ export function ApprovalDetail({ row, me, onAct }: {
   const sum = summarizeManifest(row.manifest);
   const raw = manifestText(row.manifest);
   const who = standing(row, me);
+  const block = approveBlock(row.manifest, raw);
   return (
     <section aria-label="Pending version" className="flex flex-col gap-3 p-3 sm:p-4">
       <PageHeader
         wrapTitle
-        title={clip(row.name) || "An app"}
-        subtitle={`Version ${row.version}. Asked by ${clip(row.requested_by) || "unknown"} on ${when(row.requested_at)}.`}
+        title={clipSummary(row.name) || "An app"}
+        subtitle={`Version ${row.version}. Asked by ${clipSummary(row.requested_by) || "unknown"} on ${when(row.requested_at)}.`}
         actions={
           who.act ? (
             <>
               <Button variant="secondary" size="sm" icon="X" onClick={() => onAct("reject")}>Reject</Button>
-              <Button variant="primary" size="sm" icon="Check" disabled={raw.cut} onClick={() => onAct("approve")}>Approve</Button>
+              <Button variant="primary" size="sm" icon="Check" disabled={block !== null} onClick={() => onAct("approve")}>Approve</Button>
             </>
           ) : null
         }
       />
       {!who.act ? <p className="text-xs text-muted-foreground">{who.reason}</p> : null}
-      {who.act && raw.cut ? <p role="note" className="text-xs text-muted-foreground">{CUT_BLOCKS_APPROVE}</p> : null}
+      {who.act && block ? <p role="note" className="text-xs text-muted-foreground">{block}</p> : null}
       <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
-        <div><dt className="text-muted-foreground">Owner</dt><dd className="break-words text-foreground">{clip(row.owner_email)}</dd></div>
-        <div><dt className="text-muted-foreground">Published by</dt><dd className="break-words text-foreground">{clip(row.published_by) || "unknown"}</dd></div>
+        <div><dt className="text-muted-foreground">Owner</dt><dd className="break-words text-foreground">{clipSummary(row.owner_email)}</dd></div>
+        <div><dt className="text-muted-foreground">Published by</dt><dd className="break-words text-foreground">{clipSummary(row.published_by) || "unknown"}</dd></div>
       </dl>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <div className="flex flex-col gap-2">
@@ -114,7 +117,7 @@ export function ApprovalDetail({ row, me, onAct }: {
       </div>
       <CollapsibleSection label="Raw manifest" icon="FileText" defaultOpen={false} keepMounted>
         {raw.note ? <p role="note" className="pb-1 text-xs text-muted-foreground">{raw.note}</p> : null}
-        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-secondary/50 p-2 text-xs text-foreground">
+        <pre dir="ltr" className="max-h-96 overflow-auto whitespace-pre-wrap break-words [unicode-bidi:isolate] rounded-md border border-border bg-secondary/50 p-2 text-xs text-foreground">
           {raw.text}
         </pre>
       </CollapsibleSection>

@@ -6,14 +6,25 @@
 //  - `manifestText` skips `showInvisible`           -> "an invisible character shows as an escape" fails.
 //  - `clip` keeps control characters                -> "a control character becomes a space" fails.
 //  - `clip` keeps U+2060 or U+FEFF                  -> "every invisible character becomes a space" fails.
+//  - a class drops out of `INVISIBLE_SOURCE`         -> "no code point of the classes survives" fails.
+//  - `showInvisible` escapes one unit of an astral   -> "an astral mark shows as two escapes" fails.
+//  - `approveBlock` lets an unsafe number through    -> "a number past MAX_SAFE_INTEGER turns Approve off" fails.
+//  - the summary uses `clip` and not `clipSummary`   -> "a cut name points at the raw manifest" fails.
 //  - the summary drops `uses`, `as` or `scopes`     -> "names what each action uses" fails.
 //  - `reloadsAfter` answers false for a 409         -> "a 409 loads the list again" fails.
 //  - `scrollsToDetail` ignores the screen width     -> "a narrow screen brings the detail into view" fails.
 import { describe, expect, it } from "vitest";
 
 import {
+  CLIP_MARK,
   COMPACT_NOTE,
+  CUT_BLOCKS_APPROVE,
   CUT_NOTE,
+  NUMBER_BLOCKS_APPROVE,
+  SHAPE_BLOCKS_APPROVE,
+  WORST_GROWTH,
+  approveBlock,
+  showInvisible,
   MAX_MANIFEST_CHARS,
   SERVER_MANIFEST_BYTES,
   accountWords,
@@ -154,7 +165,8 @@ describe("the raw manifest", () => {
   });
   it("the page cap is above the server cap", () => {
     expect(SERVER_MANIFEST_BYTES).toBe(256 * 1024);
-    expect(MAX_MANIFEST_CHARS).toBeGreaterThanOrEqual(3 * SERVER_MANIFEST_BYTES);
+    expect(WORST_GROWTH).toBe(6);
+    expect(MAX_MANIFEST_CHARS).toBeGreaterThanOrEqual(WORST_GROWTH * SERVER_MANIFEST_BYTES);
   });
   it("a manifest at the server cap shows whole", () => {
     // About 256 KiB of compact JSON, in many short values, so the indents add a lot.
@@ -168,16 +180,23 @@ describe("the raw manifest", () => {
     expect(t.cut).toBe(false);
     expect(JSON.parse(t.text)).toEqual(manifest);
   });
-  it("a manifest of C1 controls at the server cap shows whole, and each control as an escape", () => {
-    // U+0085 is two bytes as UTF-8 and six characters as an escape: the worst growth.
+  it("a manifest of U+007F at the server cap shows whole, and each one as an escape", () => {
+    // U+007F is one byte as UTF-8 and six characters as an escape: the worst growth.
+    const manifest = { purpose: "\u007f".repeat(SERVER_MANIFEST_BYTES - 20) };
+    expect(new TextEncoder().encode(JSON.stringify(manifest)).length).toBeLessThanOrEqual(SERVER_MANIFEST_BYTES);
+    const t = manifestText(manifest);
+    expect(t.cut).toBe(false);
+    expect(t.text).not.toContain("\u007f");
+    expect(JSON.parse(t.text)).toEqual(manifest);
+  });
+  it("a manifest of C1 controls at the server cap shows whole", () => {
     const manifest = { purpose: "\u0085".repeat((SERVER_MANIFEST_BYTES - 20) / 2) };
     const t = manifestText(manifest);
     expect(t.cut).toBe(false);
-    expect(t.text).not.toContain("\u0085");
     expect(JSON.parse(t.text)).toEqual(manifest);
   });
   it("a long manifest drops its indents, and says so", () => {
-    const manifest = { objects: Array.from({ length: 30_000 }, (_, i) => ({ k: i })) };
+    const manifest = { objects: Array.from({ length: 80_000 }, (_, i) => ({ k: i })) };
     const t = manifestText(manifest);
     expect(t.cut).toBe(false);
     expect(t.note).toBe(COMPACT_NOTE);
@@ -227,5 +246,88 @@ describe("the words of the dialogs", () => {
   it("name the app and the version, and each act", () => {
     expect(confirmCopy("approve", { name: "Orders", version: 2 }).confirmLabel).toBe("Approve");
     expect(confirmCopy("reject", { name: "Orders", version: 2 }).body).toContain("version 2");
+  });
+});
+
+// The classes, written here once more, so a class that drops out of the model turns red.
+const CLASSES = new RegExp(
+  "[\\p{Default_Ignorable_Code_Point}\\p{Cc}\\p{Cf}\\p{Cs}\\p{Co}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Zs}\\u2800\\uFFFC]",
+  "u",
+);
+const inClasses = (cp: number) => cp !== 0x20 && CLASSES.test(String.fromCodePoint(cp));
+const allInClasses = (): number[] => {
+  const out: number[] = [];
+  for (let cp = 0; cp <= 0x10ffff; cp++) if (inClasses(cp)) out.push(cp);
+  return out;
+};
+
+describe("every code point of the invisible classes", () => {
+  const points = allInClasses();
+  // An "a" between each one, so two lone surrogates never join into a pair.
+  const text = points.map((cp) => `a${String.fromCodePoint(cp)}`).join("");
+  const survives = (out: string) => {
+    for (const c of out) if (c !== " " && c !== "\n" && CLASSES.test(c)) return c.codePointAt(0)!.toString(16);
+    return null;
+  };
+
+  it("holds the code points that the verifier named", () => {
+    for (const cp of [0xe0041, 0xe0100, 0x2800, 0x1d173, 0x180b, 0x1bca0, 0x13430, 0xfff0, 0x0600, 0x06dd,
+      0x070f, 0x08e2, 0x110bd, 0xe000, 0xfffc, 0x00a0, 0x3000, 0x007f]) {
+      expect(inClasses(cp), cp.toString(16)).toBe(true);
+    }
+    expect(points.length).toBeGreaterThan(900_000);
+  });
+  it("no code point of the classes survives clip", () => {
+    const out = clip(text, Number.MAX_SAFE_INTEGER);
+    expect(survives(out)).toBeNull();
+    expect(out).toBe("a ".repeat(points.length));
+  });
+  it("no code point of the classes survives showInvisible, and the JSON keeps its value", () => {
+    const json = JSON.stringify({ [`k${text.slice(0, 2000)}`]: text });
+    const out = showInvisible(json);
+    expect(survives(out)).toBeNull();
+    expect(JSON.parse(out)).toEqual(JSON.parse(json));
+  });
+  it("no code point of the classes survives the raw block, in a key or a value", () => {
+    const manifest = { [`k${String.fromCodePoint(0xe0041)}`]: `v${String.fromCodePoint(0xe0041, 0x2800, 0xfffc, 0x3000)}` };
+    const t = manifestText(manifest);
+    expect(survives(t.text)).toBeNull();
+    expect(t.text).toContain('"k\\udb40\\udc41": "v\\udb40\\udc41\\u2800\\ufffc\\u3000"');
+    expect(JSON.parse(t.text)).toEqual(manifest);
+  });
+  it("an astral mark shows as two escapes", () => {
+    expect(showInvisible(`"${String.fromCodePoint(0xe0041)}"`)).toBe('"\\udb40\\udc41"');
+  });
+  it("a plain space and a line break stay", () => {
+    expect(showInvisible('{\n  "a": "b c"\n}')).toBe('{\n  "a": "b c"\n}');
+  });
+});
+
+describe("what turns Approve off", () => {
+  it("a missing or non-object manifest turns Approve off", () => {
+    for (const m of [null, undefined, "x", 4, [1]]) {
+      expect(approveBlock(m, manifestText(m))).toBe(SHAPE_BLOCKS_APPROVE);
+    }
+    expect(approveBlock({}, manifestText({}))).toBeNull();
+  });
+  it("a cut turns Approve off", () => {
+    expect(approveBlock({ a: 1 }, { cut: true })).toBe(CUT_BLOCKS_APPROVE);
+  });
+  it("a number past MAX_SAFE_INTEGER turns Approve off", () => {
+    const m = JSON.parse('{"objects":[{"fields":[{"max":9007199254740993}]}]}');
+    expect(approveBlock(m, manifestText(m))).toBe(NUMBER_BLOCKS_APPROVE);
+    expect(approveBlock({ n: Number.MAX_SAFE_INTEGER, f: 1.5 }, { cut: false })).toBeNull();
+  });
+});
+
+describe("a cut in the summary", () => {
+  it("a cut name points at the raw manifest", () => {
+    const s = summarizeManifest({
+      actions: [{ id: "x".repeat(300) }],
+      connections: [{ name: "c", scopes: ["s".repeat(300)] }],
+    });
+    expect(s.actions[0].id.endsWith(CLIP_MARK)).toBe(true);
+    expect(s.connections[0].scopes[0].endsWith(CLIP_MARK)).toBe(true);
+    expect(CLIP_MARK).toContain("See the raw manifest.");
   });
 });

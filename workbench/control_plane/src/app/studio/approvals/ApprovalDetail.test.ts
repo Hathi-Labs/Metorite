@@ -5,12 +5,21 @@
  * Mutation 2: drop `uses` or the account of a connection. "names what each action uses" turns red.
  * Mutation 3: drop `disabled={raw.cut}` on Approve. "a cut manifest turns Approve off" turns red.
  * Mutation 4: drop the line of a cut list. "a cut list points at the raw manifest" turns red.
+ * Mutation 5: draw Approve on for a null manifest. "a missing manifest turns Approve off" turns red.
+ * Mutation 6: drop `dir="ltr"` or the bidi isolate of the block. "isolates bidi" turns red.
+ * Mutation 7: put `truncate` back on the dialog subject. "the dialog wraps a long name" turns red.
  */
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { CUT_BLOCKS_APPROVE, MAX_MANIFEST_CHARS, type PendingApproval } from "@/lib/studio/approvalsModel";
+import {
+  CUT_BLOCKS_APPROVE,
+  MAX_MANIFEST_CHARS,
+  SHAPE_BLOCKS_APPROVE,
+  type PendingApproval,
+} from "@/lib/studio/approvalsModel";
 
 import { ApprovalDetail } from "./ApprovalDetail";
 
@@ -56,5 +65,21 @@ describe("ApprovalDetail", () => {
     const html = draw(row({ manifest: { purpose: "p".repeat(MAX_MANIFEST_CHARS + 10) } }));
     expect(approveTag(html)).toContain(" disabled=\"\"");
     expect(html).toContain(CUT_BLOCKS_APPROVE);
+  });
+  it("a missing manifest turns Approve off, and says why", () => {
+    const html = draw(row({ manifest: null }));
+    expect(approveTag(html)).toContain(" disabled=\"\"");
+    expect(html).toContain(SHAPE_BLOCKS_APPROVE);
+  });
+  it("isolates bidi in the raw block", () => {
+    const pre = draw(row()).match(/<pre[^>]*>/)?.[0] ?? "";
+    expect(pre).toContain('dir="ltr"');
+    expect(pre).toContain("[unicode-bidi:isolate]");
+  });
+  it("the dialog wraps a long name, and cuts nothing", () => {
+    const src = readFileSync(new URL("../../../components/ui/ConfirmDialog.tsx", import.meta.url), "utf8");
+    const subject = src.match(/<p className="([^"]*)">\s*&ldquo;\{words\.subject\}/)?.[1] ?? "";
+    expect(subject).toContain("[overflow-wrap:anywhere]");
+    expect(subject).not.toContain("truncate");
   });
 });
