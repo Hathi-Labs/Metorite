@@ -66,6 +66,58 @@ export interface EmailOtpEnv {
   EMAIL_OTP_ENABLED?: string;
   RESEND_API_KEY?: string;
   EMAIL_OTP_FROM?: string;
+  /** `resend` (the default) or `smtp` (AROH-6, the Aroh deployment). */
+  MAIL_TRANSPORT?: string;
+  MAIL_SMTP_HOST?: string;
+  /** Default 587. */
+  MAIL_SMTP_PORT?: string;
+  /** The name the SMTP greeting gives. Default: the domain of the sender. */
+  MAIL_SMTP_HELO_NAME?: string;
+}
+
+/** The two ways this deployment can send transactional mail. */
+export type MailTransportKind = "resend" | "smtp";
+
+/**
+ * Which transport the deployment chose. Unset means Resend, so Metorite is
+ * unchanged. A value that is neither is `null`, and then no mail path is ready:
+ * a typing error must not fall back to a transport nobody chose.
+ *
+ * The senders are built in `lib/mailTransport.ts`. This module stays free of
+ * the SMTP library, because client components import it.
+ */
+export function mailTransportKind(env: EmailOtpEnv): MailTransportKind | null {
+  const chosen = (env.MAIL_TRANSPORT ?? "").trim().toLowerCase();
+  if (chosen === "" || chosen === "resend") return "resend";
+  return chosen === "smtp" ? "smtp" : null;
+}
+
+/** The SMTP port, 587 when unset, or `null` for a value that is not a port. */
+export function smtpPort(env: EmailOtpEnv): number | null {
+  const raw = (env.MAIL_SMTP_PORT ?? "").trim();
+  if (!raw) return 587;
+  if (!/^[0-9]{1,5}$/.test(raw)) return null;
+  const port = Number(raw);
+  return port >= 1 && port <= 65535 ? port : null;
+}
+
+/**
+ * Whether the chosen transport has what it needs.
+ *
+ * SMTP also needs `EMAIL_OTP_FROM`: the default sender is a metorite.com
+ * address, and a relay of another company refuses it.
+ */
+export function isMailTransportConfigured(env: EmailOtpEnv): boolean {
+  const kind = mailTransportKind(env);
+  if (kind === "resend") return Boolean(env.RESEND_API_KEY);
+  if (kind === "smtp") {
+    return (
+      Boolean((env.MAIL_SMTP_HOST ?? "").trim()) &&
+      smtpPort(env) !== null &&
+      Boolean((env.EMAIL_OTP_FROM ?? "").trim())
+    );
+  }
+  return false;
 }
 
 /**
@@ -74,9 +126,10 @@ export interface EmailOtpEnv {
  * Ships **DARK**: the flag is compared to the exact string `"true"` — the
  * `auth.ts:163` idiom — never truthiness, so an operator who writes
  * `EMAIL_OTP_ENABLED=false` while debugging a sign-in outage gets OFF. The
- * Resend key must ALSO be present, or the provider would register with nothing
- * to send through. Anything but both ⇒ the provider is never registered and
- * behaviour is byte-identical to today (no send, no crash).
+ * chosen mail transport must ALSO be configured (the Resend key, or the SMTP
+ * host and sender), or the provider would register with nothing to send
+ * through. Anything but both ⇒ the provider is never registered and behaviour
+ * is byte-identical to today (no send, no crash).
  *
  * This is the **environment half** of the gate. It is NOT sufficient on its own
  * to register the provider — see {@link isEmailOtpProviderReady}, which ANDs the
@@ -85,7 +138,7 @@ export interface EmailOtpEnv {
  * gate, so the button and the provider can never disagree.
  */
 export function isEmailOtpConfigured(env: EmailOtpEnv): boolean {
-  return env.EMAIL_OTP_ENABLED === "true" && Boolean(env.RESEND_API_KEY);
+  return env.EMAIL_OTP_ENABLED === "true" && isMailTransportConfigured(env);
 }
 
 /**
