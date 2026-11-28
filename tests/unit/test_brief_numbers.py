@@ -129,7 +129,8 @@ def test_the_snapshot_names_the_cut_sources(monkeypatch):
 
     async def cards(user, now=None, **kw):
         return SimpleNamespace(cards=[], now=now, found=found, capped=["tasks"],
-                               sources={}, joined=SimpleNamespace(day=day, ok=True))
+                               sources={},
+                               joined=SimpleNamespace(day=day, ok=True, lowered=frozenset({"overdue"})))
 
     async def working(user, d):
         return True
@@ -139,6 +140,7 @@ def test_the_snapshot_names_the_cut_sources(monkeypatch):
     monkeypatch.setattr(my_day_loop, "_read_day", None)
     snap = asyncio.run(loop.snapshot("o", object(), datetime(2026, 10, 15, tzinfo=UTC)))
     assert snap.capped == frozenset({"email", "tasks"}) and snap.complete
+    assert snap.lowered == frozenset({"overdue"}), "the two fields keep their own values"
 
 
 def _stored(position, section, text):
@@ -195,7 +197,7 @@ def gather_run(monkeypatch, cards, *, capped=frozenset(), compose=False, answer=
     seen = SimpleNamespace(claims=[], prompts=[], model_lead=None)
 
     async def snapshot(org, user, now=None):
-        return loop.Snapshot(list(cards), now, None, True, True, capped)
+        return loop.Snapshot(list(cards), now, None, True, True, capped=capped)
 
     @contextlib.asynccontextmanager
     async def session(org):
