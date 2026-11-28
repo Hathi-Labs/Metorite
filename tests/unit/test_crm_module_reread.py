@@ -154,6 +154,12 @@ class _Zoho:
     async def list_users(self) -> tuple[SourceRecord, ...]:
         return ()
 
+    async def count_records(self, entity: str) -> int | None:
+        """Task 3870: a weekly read is also a delete walk, and the walk counts
+        the module at its start. One credit, as in Zoho."""
+        self.credits_used += 1
+        return len(self.world.zoho.get(entity.split(":", 1)[1], []))
+
     async def list_changed(self, entity: str, cursor: SourceCursor) -> SourcePage:
         self.credits_used += 1
         self.world.reads.append((entity, cursor))
@@ -421,8 +427,10 @@ async def test_the_full_read_stops_at_the_reserve_and_goes_on_in_the_next_run(
     world.zoho["Invoices"].append({"id": "i3", "Status": "Sent", "Modified_Time": T2})
     world.page_size = 1
     row = _module_row(INVOICES, full_days=8)
+    # Task 3870: the delete walk of the weekly read counts at its start, for
+    # 1 credit. Then two pages, and the reserve.
     await engine._changed_pass(
-        _ctx({row.module: row}, budget=engine.MODULES_RESERVE + 2), INVOICES,
+        _ctx({row.module: row}, budget=engine.MODULES_RESERVE + 3), INVOICES,
     )
     assert len(world.reads) == 2, "two pages, then the reserve"
     paused = world.saved[row.module]
