@@ -582,6 +582,11 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # key, the Supabase sign-in and the bucket name, so a tenant that set it
     # could read or write every org's objects.
     "OBJECT_STORE_",
+    # AROH-6: the mail transport of the platform (MAIL_TRANSPORT,
+    # MAIL_SMTP_*). A tenant that set it could send every sign-in code of every
+    # org through a host that it names. The `SMTP_*` names stay the tenant's
+    # own integration and are not the platform's transport.
+    "MAIL_",
     # WS-38 T-9: STAGING_EXPORT_SLUGS names the organizations whose data the
     # nightly backup copies to the staging box. A tenant that set it could
     # send its neighbours' data there.
