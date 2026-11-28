@@ -125,6 +125,13 @@ meaning model holds the second (`building_blocks.md` §10.1).
 3 (task 4164). The migration is expand only. It widens `NODE_KINDS` and both
 CHECKs of `kb_links` (`source_kind` and `target_kind`).
 
+**Built (CI-R1c, task 4172, dark by construction).** Migration 521 widens
+both CHECKs, and `NODE_KINDS` in `acb_common/edge_vocabulary.py` holds the
+five kinds, each with one stored edge code. No source of `REGISTRY` opens a
+new kind yet, so CI-R1b never asks for one, and a neighbour of a new kind
+never shows. Fences: `test_kg_node_kinds.py`, `test_kg_node_kinds_r8.py` and
+`test_kg_links_writer.py`.
+
 | New kind | The id | The record |
 |---|---|---|
 | `project` | `pm_projects.id` | A project. The target CHECK already takes it |
