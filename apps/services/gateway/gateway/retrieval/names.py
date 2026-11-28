@@ -678,6 +678,28 @@ CARD_VERDICTS = ("one", "partial")
 #: Why a card has no record (closed list): the verdict is not one sure record,
 #: or the one record is a kind with no card (a saved name, a member).
 CARD_REASONS = ("verdict", "kind")
+#: The most records of one kind on a card. The rest of that kind is a count in
+#: ``more``, so a big customer does not flood the turn (metorite-78 review).
+CARD_PER_KIND = 4
+
+
+def card_order(hits: list[Any]) -> tuple[list[Any], dict[str, int]]:
+    """The records of a card, newest first, at most :data:`CARD_PER_KIND` of
+    each kind, and the count of the rest of each kind. Only records that the
+    member opened are counted, so a count tells nothing of a hidden record.
+    A record with no stamp comes last. Pure."""
+    ordered = sorted(hits, key=lambda h: str(getattr(h, "stamp", None) or ""), reverse=True)
+    kept: list[Any] = []
+    seen: dict[str, int] = {}
+    more: dict[str, int] = {}
+    for hit in ordered:
+        n = seen.get(hit.kind, 0)
+        seen[hit.kind] = n + 1
+        if n < CARD_PER_KIND:
+            kept.append(hit)
+        else:
+            more[hit.kind] = more.get(hit.kind, 0) + 1
+    return kept, more
 
 
 async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict[str, Any]:
@@ -706,8 +728,13 @@ async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict
     except Exception as exc:
         logger.info("search.names card failed", extra={"error": type(exc).__name__})
         related, loaded = [], False
-    return {"of": find.ref_of(anchor),
-            "related": [h.as_dict(stamp=True, find=True) for h in related], "loaded": loaded}
+    shown, more = card_order(related)
+    card: dict[str, Any] = {"of": find.ref_of(anchor),
+                            "related": [h.as_dict(stamp=True, find=True) for h in shown],
+                            "loaded": loaded}
+    if more:
+        card["more"] = more
+    return card
 
 
 async def saved_name_only(user: UserContext, name: Any, kinds: str | None) -> dict[str, Any] | None:

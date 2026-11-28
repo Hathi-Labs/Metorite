@@ -131,8 +131,9 @@ class TestTheText:
         text = cst.format_card(ask("Gitanjali Rao", card=True))
         lines = text.splitlines()
         at = lines.index(cst.CARD_HEADER)
-        assert lines[at + 1].startswith("- «Ship the unit»")
-        assert lines[at + 1].endswith(f"[related: a task of person:{PERSON[:8]}…]")
+        assert lines[at + 1] == "Linked: 1 task."
+        assert lines[at + 2].startswith("- «Ship the unit»")
+        assert lines[at + 2].endswith(f"[related: a task of person:{PERSON[:8]}…]")
 
     def test_no_card_tells_the_model_to_ask(self):
         def text(card: Any) -> str:
@@ -221,6 +222,47 @@ class TestTheRealStep:
         anchor = Hit(app="crm", kind="deal", id="d-1", title="", hint="", href="")
         _got, loaded = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
         assert loaded is False
+
+
+
+class TestTheOrderAndTheCap:
+    """metorite-78 review: newest first, a count for each kind, a cap for each
+    kind and an "N more" line, so a big customer does not flood the turn."""
+
+    def test_newest_first_and_a_cap_for_each_kind(self):
+        def hit(kind: str, n: int) -> Hit:
+            return Hit(app="x", kind=kind, id=f"{kind}-{n}", title="", hint="", href="",
+                       stamp=f"2026-11-{10 + n:02d}T00:00:00+00:00")
+
+        hits = [hit("email", n) for n in range(6)] + [hit("deal", 9), hit("task", 1)]
+        kept, more = names.card_order(hits)
+        assert [h.id for h in kept][:2] == ["deal-9", "email-5"]
+        assert sum(1 for h in kept if h.kind == "email") == names.CARD_PER_KIND
+        assert more == {"email": 6 - names.CARD_PER_KIND}
+
+    def test_the_text_counts_each_kind_and_names_the_rest(self):
+        hit = {"kind": "email", "id": "e-1", "title": "T", "hint": "Email", "href": "/",
+               "from": "company:c-1", "edge": "mail_domain", "matched_by": "related"}
+        text = cst.format_card({"verdict": "one", "rows": [], "card": {
+            "of": "company:c-1", "related": [hit, {**hit, "id": "e-2"}],
+            "loaded": True, "more": {"email": 3}}})
+        assert "Linked: 5 emails." in text
+        assert "3 emails more, not shown. Use search_company to list them." in text
+
+
+class TestPublicMailDomains:
+    """metorite-78 review: the domain link never uses a public mail domain. A
+    company whose website is gmail.com links no mail by domain."""
+
+    @pytest.mark.parametrize("host", ["gmail.com", "outlook.com", "yahoo.com",
+                                      "hotmail.com", "icloud.com"])
+    def test_a_public_mail_domain_is_never_a_domain_key(self, host):
+        from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
+        from gateway.routes.email.transport.search import _clean_keys
+
+        assert host in CONSUMER_DOMAINS
+        addrs, hosts = _clean_keys([], [host, "acme-robotics.test"])
+        assert hosts == ["acme-robotics.test"] and addrs == []
 
 
 from tests.unit.test_company_search_recency import recency  # noqa: E402, F401

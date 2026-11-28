@@ -1488,6 +1488,44 @@ CARD_PARTIAL = ("Some linked records did not load in time. Do not say that nothi
                 "links to it. Call again, or use search_company.")
 
 
+#: The words of each kind of a card record, one and many. A closed list: a
+#: kind that is not here prints as "record".
+CARD_KIND_WORDS: dict[str, tuple[str, str]] = {
+    "deal": ("deal", "deals"), "lead": ("lead", "leads"), "contact": ("contact", "contacts"),
+    "company": ("company", "companies"), "person": ("person", "people"),
+    "email": ("email", "emails"), "task": ("task", "tasks"),
+    "whatsapp": ("WhatsApp message", "WhatsApp messages"), "page": ("page", "pages"),
+    "artifact": ("artifact", "artifacts"),
+}
+
+
+def _kind_count(kind: str, n: int) -> str:
+    one, many = CARD_KIND_WORDS.get(kind, ("record", "records"))
+    return f"{n} {one if n == 1 else many}"
+
+
+def _card_counts(related: list[dict[str, Any]], more: Any) -> str:
+    """ "Linked: 2 deals, 1 task." The counts of the shown records and the
+    ``more`` of the route, in the order of the first record of each kind."""
+    counts: dict[str, int] = {}
+    for hit in related:
+        kind = str(hit.get("kind") or "")
+        counts[kind] = counts.get(kind, 0) + 1
+    extra = more if isinstance(more, dict) else {}
+    for kind, n in extra.items():
+        if isinstance(n, int) and n > 0:
+            counts[str(kind)] = counts.get(str(kind), 0) + n
+    return "Linked: " + ", ".join(_kind_count(k, n) for k, n in counts.items()) + "."
+
+
+def _card_more(more: Any) -> list[str]:
+    """One line for each kind with records past the cap of a kind."""
+    if not isinstance(more, dict):
+        return []
+    return [f"{_kind_count(str(k), n)} more, not shown. Use search_company to list them."
+            for k, n in more.items() if isinstance(n, int) and n > 0]
+
+
 def format_card(data: Any) -> str:
     """The text of the card of :data:`resolve_name_card` (KG-7): the lines of
     :func:`format_names`, then the card. A value that is not a card prints the
@@ -1502,9 +1540,10 @@ def format_card(data: Any) -> str:
     loaded = card.get("loaded") is True
     if not related:
         return f"{text}\n{CARD_EMPTY if loaded else CARD_PARTIAL}"
-    lines = [text, CARD_HEADER]
+    lines = [text, CARD_HEADER, _card_counts(related, card.get("more"))]
     for hit in related:
         lines += _hit_lines(hit, dated=True)
+    lines += _card_more(card.get("more"))
     if not loaded:
         lines.append(CARD_PARTIAL)
     return "\n".join(lines)
