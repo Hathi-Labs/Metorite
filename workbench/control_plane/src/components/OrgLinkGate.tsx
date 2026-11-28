@@ -33,6 +33,7 @@ import { SwitchingCover } from "@/components/AccountSwitcher";
 import { addAccount, fetchAccounts, switchTo, type Accounts } from "@/lib/accountSwitch";
 import { ORG_PARAM, decideOrgLink, signInUrl, withoutOrg } from "@/lib/orgLink";
 import { productName } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 /** The link in the address bar: path, query and hash. */
 function here(): string {
@@ -77,7 +78,7 @@ function OrgLinkNotice({ canAdd, onStay }: { canAdd: boolean; onStay: () => void
         </div>
         {/* A second-level heading, because the app bar holds the first (`pageHeading.test.ts`). */}
         <h2 className="text-base font-semibold text-foreground">
-          This link is for a {productName()} workspace you&apos;re not signed in to.
+          This link is for {aProduct()} workspace you&apos;re not signed in to.
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">
           {canAdd
