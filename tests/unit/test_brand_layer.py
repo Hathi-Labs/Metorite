@@ -26,7 +26,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from acb_common import brand as brand_mod
 from acb_common.brand import BRANDS, brand_for, brand_key
 
