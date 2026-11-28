@@ -293,7 +293,7 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 8. A large program: `hierarchical`, with few levels.
 9. Peer hand-offs with no single owner: `swarm`, and rarely.
 
-**Where it ships.** The kit page `patterns/topologies` holds the product text of this section. The prompt `choose_topology` reads it, and the resource `metorite://playbook/topologies` serves it. The page follows the rule of §4, so it holds no rule of this repository. The record of the topology on a run is in `agent_coordination.md` §3.12.11. A default topology for each project is not built (task 4138, item 4).
+**Where it ships.** The kit page `patterns/topologies` holds the product text of this section. The prompt `choose_topology` reads it, and the resource `metorite://playbook/patterns/topologies` serves it. The page follows the rule of §4, so it holds no rule of this repository. The record of the topology on a run is in `agent_coordination.md` §3.12.11. A default topology for each project is not built (task 4138, item 4).
 
 **Fence.** `tests/unit/test_playbook_topologies.py` proves that the kit page names each of the eight values and that the prompt lists them. `test_playbook_org_neutral.py` covers the neutral text. Neither test proves that a topology measurably helps. That stays advisory (R7).
 
