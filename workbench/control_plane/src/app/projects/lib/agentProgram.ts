@@ -26,7 +26,7 @@
  */
 import { NOT_REPORTED } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
-import { NO_DATA, OLDEST_WORD } from "./agentMap";
+import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
 import { type LensSession } from "./agentLenses";
 import { type ScaleCounts, type ScaleLevel } from "./agentTree";
 
@@ -234,6 +234,8 @@ export type ScaleFilter = { kind: "level"; level: ScaleLevel } | { kind: "workin
 
 export interface ScaleFact {
   key: string;
+  /** The tip of the fact, when its number needs one. */
+  title?: string;
   /** "3 people", "14 working now", or the note of the done fold. */
   text: string;
   /** `null`: plain text, as the note of the done fold. */
@@ -256,20 +258,48 @@ const SCALE_ORDER: readonly ScaleLevel[] = ["people", "machines", "orchestrators
 
 /**
  * The scale group of the strip, on the whole map only: "3 people · 4 machines
- * · 9 orchestrators · 72 agents · 31 subagents · 14 working now". A truncated
- * read holds the first sessions only, so each count reads "N+". With
- * `doneFolded`, the done sessions stay folded, and the last fact says so.
+ * · 9 orchestrators · 72 agents · 31 subagents · 14 working now".
+ *
+ * A count reads "N+" only when the read left out what it counts. `cut` is the
+ * `truncated_counts` of the tree read: the sessions, the agents, the people,
+ * the machines and the working agents take "+" when `cut.sessions` > 0, and the
+ * sub-agents when `cut.subagents` > 0. With no `cut` (not a tree read),
+ * `truncated` sets "+" on each count. With `doneFolded`, the last fact says
+ * that the done sessions stay folded.
  */
 export function scaleFacts(
   counts: ScaleCounts,
-  read: { truncated?: boolean; doneFolded?: boolean } = {},
+  read: { cut?: MapCut | null; truncated?: boolean; doneFolded?: boolean } = {},
 ): ScaleFact[] {
-  const n = (v: number) => (read.truncated ? `${v}+` : String(v));
+  const sessionsCut = read.cut ? read.cut.sessions > 0 : Boolean(read.truncated);
+  const subsCut = read.cut ? read.cut.subagents > 0 : Boolean(read.truncated);
+  const n = (v: number, cut: boolean) => (cut ? `${v}+` : String(v));
   const facts: ScaleFact[] = SCALE_ORDER.map((level) => {
     const [one, many] = SCALE_WORDS[level];
-    return { key: level, text: `${n(counts[level])} ${counts[level] === 1 ? one : many}`, filter: { kind: "level", level } };
+    const v = counts[level];
+    const fact: ScaleFact = {
+      key: level,
+      text: `${n(v, level === "subagents" ? subsCut : sessionsCut)} ${v === 1 ? one : many}`,
+      filter: { kind: "level", level },
+    };
+    if (level === "machines" && counts.unnamed > 0) fact.title = unnamedTitle(counts.unnamed);
+    return fact;
   });
-  facts.push({ key: "working", text: `${n(counts.working)} ${WORKING_NOW}`, filter: { kind: "working" } });
+  facts.push({ key: "working", text: `${n(counts.working, sessionsCut)} ${WORKING_NOW}`, filter: { kind: "working" } });
   if (read.doneFolded) facts.push({ key: "done-folded", text: DONE_FOLDED_NOTE, filter: null });
   return facts;
+}
+
+/** The title of the machine count: the groups of "Machine not named" are not machines. */
+export function unnamedTitle(groups: number): string {
+  return `Not counted: ${groups} ${groups === 1 ? "group" : "groups"} of "Machine not named"`;
+}
+
+/**
+ * The `truncated` of the program strip and the scale group. A tree read says
+ * what it cut: its Now counts take "+" only when it left out sessions, never
+ * for the sub-agent cap alone. Any other read keeps its `truncated`.
+ */
+export function sessionsCut(map: { truncated: boolean; cut?: MapCut }): boolean {
+  return map.cut ? map.cut.sessions > 0 : map.truncated;
 }

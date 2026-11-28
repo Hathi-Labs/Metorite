@@ -58,7 +58,10 @@ import {
   PROJECTS_CACHE,
   ProjectsApiError,
   templatesApi,
+  mapDetail,
 } from "./lib/api";
+import { readPrefs } from "./lib/agentMapPrefs";
+import type { MapMode } from "./lib/agentScale";
 import {
   appliedMessage,
   newApplyKey,
@@ -1246,6 +1249,11 @@ function ProjectsWorkspace() {
   const [mapRetry, setMapRetry] = useState(0);
   // AMR-1: the lenses count idle sessions with their task, so they read the quiet runs.
   const agentLenses = useAgentLensesOn();
+  // AMR-7: All reads the tree and Active the summary, one read for each refresh.
+  // The kept choice of the member comes first, so the first read is the right one.
+  const lensEmail = useAccess().access.email;
+  const [lensPick, setLensPick] = useState<MapMode | null>(null);
+  const lensKept = useMemo(() => (lensEmail ? readPrefs(lensEmail.trim().toLowerCase()).mode : "active"), [lensEmail]);
   const agentMapRead = useAgentMap(
     Boolean(selected) && !isMyTasksApp(app),
     chosenMode === "agents",
@@ -1253,7 +1261,7 @@ function ProjectsWorkspace() {
     selected?.id,
     mapRetry,
     // AMR-4: the lenses read the summary, and one session's rows when it opens.
-    agentLenses,
+    mapDetail(agentLenses, lensPick ?? lensKept),
   );
   // The last read that settled, for this organization. A load after a ready
   // read keeps the tab and the canvas, so a switch of project does not flash them.
@@ -5633,6 +5641,7 @@ function ProjectsWorkspace() {
           ) : mode === "agents" ? (
             <AgentsCanvas
               read={agentMapRead}
+              onModeChange={setLensPick}
               showQuiet={mapQuiet}
               onShowQuiet={setMapQuiet}
               onOpenTask={(id) => void openTaskById(id)}

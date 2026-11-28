@@ -31,6 +31,8 @@ export const OUTLINE_LABEL = "Outline of the whole map";
 export const OUTLINE_FIND_LABEL = "Find a session, task or subagent";
 export const OUTLINE_COLLAPSE = "Collapse all";
 export const OUTLINE_EXPAND = "Expand all";
+/** The words of a sub-agent row that the tree read did not load. The canvas note says the same. */
+export const OUTLINE_SUBS_FAILED = "The subagents did not load. Open the session.";
 
 /** The indent of each level, in the spacing scale. */
 const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
@@ -40,6 +42,8 @@ export interface AgentsOutlineProps {
   folds: TreeFolds;
   /** The sub-agent rows of the tree read. `null` while it loads. */
   subs: ReadonlyMap<string, readonly SubRow[]> | null;
+  /** The answer is not a tree: each sub-agent row says it did not load. */
+  failed?: boolean;
   find: string;
   onFind: (text: string) => void;
   /** A chevron: the fold id of its row, and `deep` for Shift and a tap. */
@@ -122,7 +126,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
   }
   return (
     <span className="truncate text-muted-foreground">
-      {row.count === null ? "Loading the subagents…" : `+${row.count} more · open the session`}
+      {row.failed ? OUTLINE_SUBS_FAILED : row.count === null ? "Loading the subagents…" : `+${row.count} more · open the session`}
     </span>
   );
 }
@@ -137,8 +141,8 @@ function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
 }
 
 export function AgentsOutline(props: AgentsOutlineProps) {
-  const { tree, folds, subs, find, onFind, onFold, onOpenSession, nameOf } = props;
-  const rows = outlineRows(tree, folds, { find, nameOf, subs });
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf } = props;
+  const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
   return (
     <section aria-label={OUTLINE_LABEL} data-agent-outline="" className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-2">
       <div className="flex items-center gap-1 pb-2">

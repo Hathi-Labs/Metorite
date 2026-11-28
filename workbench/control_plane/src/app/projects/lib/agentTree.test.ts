@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { type Graph, type GraphNode, type GraphOptions, ROOT_ID, TREE_X, layoutGraph } from "./agentGraph";
+import { type Graph, type GraphNode, type GraphOptions, ROOT_ID, TREE_X, drawnContextIds, layoutGraph } from "./agentGraph";
+import { parseAgentMap } from "./agentMap";
 import { type SubRow, buildLensModel } from "./agentLenses";
 import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
 import { scaleFacts } from "./agentProgram";
@@ -11,6 +12,9 @@ import {
   OPEN_TREE,
   type TreeFolds,
   branchIds,
+  drawnSessionIds,
+  pruneFolds,
+  treeFoldIds,
   findPath,
   foldsToLevel,
   hiddenBy,
@@ -258,18 +262,20 @@ describe("the rollups and the scale counts", () => {
     expect(orch.kind === "orch" && orch.subsOpen).toBe(false);
   });
   it("counts the people, machines, orchestrators, agents, sub-agents and working agents", () => {
-    expect(scaleCounts(tree)).toEqual({ people: 2, machines: 4, orchestrators: 2, agents: 8, subagents: 5, working: 5 });
+    // "Machine not named" is not a machine: it counts apart, in `unnamed`.
+    expect(scaleCounts(tree)).toEqual({ people: 2, machines: 3, unnamed: 1, orchestrators: 2, agents: 8, subagents: 5, working: 5 });
     const facts = scaleFacts(scaleCounts(tree));
     expect(facts.map((f) => f.text)).toEqual([
       "2 people",
-      "4 machines",
+      "3 machines",
       "2 orchestrators",
       "8 agents",
       "5 subagents",
       "5 working now",
     ]);
     expect(facts.every((f) => f.filter !== null)).toBe(true);
-    const cut = scaleFacts({ people: 1, machines: 1, orchestrators: 0, agents: 1, subagents: 0, working: 0 }, { truncated: true, doneFolded: true });
+    expect(facts.find((f) => f.key === "machines")!.title).toBe('Not counted: 1 group of "Machine not named"');
+    const cut = scaleFacts({ people: 1, machines: 1, unnamed: 0, orchestrators: 0, agents: 1, subagents: 0, working: 0 }, { truncated: true, doneFolded: true });
     expect(cut.map((f) => f.text)).toEqual([
       "1+ person",
       "1+ machine",
@@ -370,5 +376,102 @@ describe("the phone outline (item 10)", () => {
     expect(rows.find((r) => r.id === `p:${ANA}`)!.fade).toBeUndefined();
     expect(rows.find((r) => r.id === "s:b-2")!.fade).toBe("miss");
     expect(rows.find((r) => r.id === `p:${BEN}`)!.fade).toBe("miss");
+  });
+});
+
+describe("the review repairs (AMR-7)", () => {
+  it("P1: a failed tree read ends: the canvas note and the outline say the rows did not load", () => {
+    const g = layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: null, failed: true } }));
+    const notes = kind(g, "subnote");
+    expect(notes.length).toBe(2);
+    expect(notes.every((n) => n.failed)).toBe(true);
+    const rows = outlineRows(tree, OPEN_TREE, { subs: null, failed: true }).filter((r) => r.kind === "subrest");
+    expect(rows.length).toBe(2);
+    expect(rows.every((r) => r.kind === "subrest" && r.failed === true)).toBe(true);
+  });
+  it("P1: a good read that the node cap cut to no row reads '+N more', never loading", () => {
+    const good = new Map([["lane-1", rows(2, "lane-1")]]);
+    const g = layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: good } }));
+    expect(kind(g, "subnote")).toHaveLength(0);
+    expect(kind(g, "submore").find((n) => n.sessionId === "b-2")!.count).toBe(3);
+    const rest = outlineRows(tree, OPEN_TREE, { subs: good }).find((r) => r.kind === "subrest" && r.session.id === "b-2")!;
+    expect(rest.kind === "subrest" && rest.count).toBe(3);
+  });
+  it("P2: counts one machine for each (person, machine), as the canvas draws, and never 'Machine not named'", () => {
+    const two = buildLensModel(
+      mapOf([
+        session("a1", { subagents: subs(0) }),
+        session("b1", { person: BEN, subagents: subs(0) }),
+        session("a2", { host: "shared-box", host_kind: "server", host_source: "reported", subagents: subs(0) }),
+        session("b2", { person: BEN, host: "shared-box", host_kind: "server", host_source: "reported", subagents: subs(0) }),
+      ]),
+      new Map(),
+      { email: ANA },
+    );
+    const t = wholeTree(two, { person: "" });
+    const counts = scaleCounts(t);
+    const drawn = layoutGraph(two, options({ whole: { folds: OPEN_TREE, subs: new Map() } }));
+    const machineNodes = kind(drawn, "machine");
+    expect(machineNodes).toHaveLength(4);
+    // Two people on one shared box are two machine nodes. The two unnamed groups count apart.
+    expect(counts.machines).toBe(machineNodes.filter((m) => m.machineKey !== "none").length);
+    expect(counts.machines).toBe(2);
+    expect(counts.unnamed).toBe(2);
+    expect(scaleFacts(counts).find((f) => f.key === "machines")!.text).toBe("2 machines");
+  });
+  it("P2: '+' follows the cut: the sessions or the sub-agents, each alone", () => {
+    const counts = scaleCounts(tree);
+    const text = (cut: { sessions: number; subagents: number }) =>
+      Object.fromEntries(scaleFacts(counts, { cut, truncated: true }).map((f) => [f.key, f.text]));
+    const subsOnly = text({ sessions: 0, subagents: 9 });
+    expect(subsOnly.agents).toBe("8 agents");
+    expect(subsOnly.people).toBe("2 people");
+    expect(subsOnly.subagents).toBe("5+ subagents");
+    const sessionsOnly = text({ sessions: 2, subagents: 0 });
+    expect(sessionsOnly.agents).toBe("8+ agents");
+    expect(sessionsOnly.machines).toBe("3+ machines");
+    expect(sessionsOnly.working).toBe("5+ working now");
+    expect(sessionsOnly.subagents).toBe("5 subagents");
+  });
+  it("P3: Collapse all and a scale level hide sessions, so the details of a hidden one close", () => {
+    expect(drawnSessionIds(tree, FOLDED_TREE).size).toBe(0);
+    expect(drawnSessionIds(tree, foldsToLevel(tree, "machines")).size).toBe(0);
+    const toOrch = drawnSessionIds(tree, foldsToLevel(tree, "orchestrators"));
+    expect(toOrch.has("boss")).toBe(true);
+    expect(toOrch.has("lane-1")).toBe(false);
+    expect(drawnSessionIds(tree, OPEN_TREE).size).toBe(8);
+  });
+  it("P3: the folds keep the NEWEST ids and drop the ids of nodes that are gone", () => {
+    let folds = OPEN_TREE;
+    for (const id of [`p:${ANA}`, `p:${BEN}`, "s:boss"]) folds = toggleFold(folds, tree, id, false);
+    // A fold made again moves to the end.
+    folds = toggleFold(toggleFold(folds, tree, `p:${ANA}`, false), tree, `p:${ANA}`, false);
+    expect([...folds.flip]).toEqual([`p:${BEN}`, "s:boss", `p:${ANA}`]);
+    expect([...pruneFolds(folds, null, 2).flip]).toEqual(["s:boss", `p:${ANA}`]);
+    const gone = { ...folds, flip: new Set([...folds.flip, "s:no-such-session"]) };
+    expect([...pruneFolds(gone, treeFoldIds(model), 10).flip]).toEqual([`p:${BEN}`, "s:boss", `p:${ANA}`]);
+  });
+  it("P3: a context card follows the one fold rule: a find opens a folded root for it too", () => {
+    const withContext = buildLensModel(
+      parseAgentMap({
+        sessions: [
+          { id: "lane", person: ANA, name: "lane", client: "C", state: "working" },
+          { id: "ctx", name: "outside-orch", person: BEN, context: true, context_project: null },
+        ],
+        runs: [],
+        lines: [{ from: "ctx", to: "lane" }],
+        count: 0,
+        truncated: false,
+        viewer: "admin",
+      })!,
+      new Map(),
+      { email: ANA },
+    );
+    const rootFolded = toggleFold(OPEN_TREE, wholeTree(withContext, { person: "" }), ROOT_ID, false);
+    const plain = options({ whole: { folds: rootFolded, subs: new Map() } });
+    expect(drawnContextIds(withContext, plain).size).toBe(0);
+    const found = options({ find: "lane", whole: { folds: rootFolded, subs: new Map() } });
+    expect([...drawnContextIds(withContext, found)]).toEqual(["ctx"]);
+    expect(node(layoutGraph(withContext, found), "c:ctx")).toBeDefined();
   });
 });

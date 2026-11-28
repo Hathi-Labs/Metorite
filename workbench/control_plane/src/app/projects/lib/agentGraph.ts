@@ -170,8 +170,14 @@ export interface Graph {
 /** AMR-7. The whole map: the folds of the member, and the sub-agent rows of the tree read. */
 export interface WholeInput {
   folds: TreeFolds;
-  /** The sub-agent rows by session. `null` while the tree read loads. */
+  /**
+   * The sub-agent rows by session, from a good tree read. A session with no
+   * entry got no row from the caps, so it reads "+N more". `null` while the
+   * tree read loads.
+   */
   subs: ReadonlyMap<string, readonly SubRow[]> | null;
+  /** The answer is not a tree: the rows did not load, and each note says so. */
+  failed?: boolean;
 }
 
 export interface GraphOptions extends PlanOptions {
@@ -290,8 +296,10 @@ export function drawnContextIds(
 ): Set<string> {
   if (options.whole) {
     // AMR-7: on the whole map a context draws while a lane of it is in the tree.
-    if (options.whole.folds.flip.has(ROOT_ID)) return new Set();
-    const inTree = new Set(wholeTree(model, treeOptions(options)).sessions.map((s) => s.id));
+    // The one fold rule of `placeWhole`: a fold, unless a find opens the way.
+    const tree = wholeTree(model, treeOptions(options));
+    if (foldedOnMap(options.whole.folds, findPath(tree, options.find, options.nameOf), ROOT_ID)) return new Set();
+    const inTree = new Set(tree.sessions.map((s) => s.id));
     return new Set(model.contexts.filter((c) => c.lanes.some((id) => inTree.has(id))).map((c) => c.id));
   }
   plans ??= planMap(model, options);
@@ -614,11 +622,12 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       link(from, id, "tree");
       at += h + 6 * u;
     };
-    const rows = input.subs?.get(s.id);
-    if (!rows) {
-      row(`u:${s.id}:note`, { kind: "subnote", sessionId: s.id, failed: false });
+    if (input.failed || !input.subs) {
+      row(`u:${s.id}:note`, { kind: "subnote", sessionId: s.id, failed: input.failed === true });
       return at;
     }
+    // A good read that the caps cut to no row for this session: "+N more".
+    const rows = input.subs.get(s.id) ?? [];
     for (const r of rows) row(`u:${s.id}:${r.id}`, { kind: "sub", sessionId: s.id, row: r });
     const more = Math.max(s.subs.total - rows.length, 0);
     if (more > 0) row(`u:${s.id}:more`, { kind: "submore", sessionId: s.id, count: more });

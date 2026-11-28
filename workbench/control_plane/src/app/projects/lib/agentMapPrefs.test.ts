@@ -70,7 +70,22 @@ describe("the folds of the whole map (AMR-7)", () => {
       expect(got.flip.size).toBe(0);
     }
     const many = JSON.stringify({ base: "open", flip: Array.from({ length: FOLDS_KEPT_MAX + 5 }, (_, i) => `p:${i}`) });
-    expect(readTreeFolds("a@x.test", store({ [foldsKey("a@x.test")]: many })).flip.size).toBe(FOLDS_KEPT_MAX);
+    const kept = readTreeFolds("a@x.test", store({ [foldsKey("a@x.test")]: many }));
+    expect(kept.flip.size).toBe(FOLDS_KEPT_MAX);
+    // The newest folds stay: the store keeps them at the end.
+    expect(kept.flip.has(`p:${FOLDS_KEPT_MAX + 4}`)).toBe(true);
+    expect(kept.flip.has("p:0")).toBe(false);
+  });
+  it("drops the folds of nodes that are gone on each write, and keeps the newest past the cap", () => {
+    const s = store();
+    const flip = new Set(["p:gone@x.test", ...Array.from({ length: FOLDS_KEPT_MAX + 3 }, (_, i) => `p:${i}`)]);
+    const valid = new Set(Array.from({ length: FOLDS_KEPT_MAX + 3 }, (_, i) => `p:${i}`));
+    writeTreeFolds("a@x.test", { base: "open", flip }, s, valid);
+    const got = readTreeFolds("a@x.test", s);
+    expect(got.flip.has("p:gone@x.test")).toBe(false);
+    expect(got.flip.size).toBe(FOLDS_KEPT_MAX);
+    expect(got.flip.has(`p:${FOLDS_KEPT_MAX + 2}`)).toBe(true);
+    expect(got.flip.has("p:0")).toBe(false);
   });
   it("works with a store that the browser blocks", () => {
     expect(readTreeFolds("a@x.test", blocked)).toEqual(OPEN_TREE);

@@ -27,8 +27,8 @@ import { ModeSwitch, type ModeOption } from "@/components/ModeSwitch";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 
-import { agentMapApi, agentRecentRunsApi, agentsOverviewApi } from "../lib/api";
-import { type AgentMapRead, LIST_LABEL, MAP_LABEL, MAP_RESPONSE_MARK, SWITCH_LABEL } from "../lib/agentMap";
+import { type AgentMapQuery, type MapDetail, agentMapApi, agentRecentRunsApi, agentsOverviewApi, mapReadQuery } from "../lib/api";
+import { type AgentMap, type AgentMapRead, LIST_LABEL, MAP_LABEL, MAP_RESPONSE_MARK, SWITCH_LABEL } from "../lib/agentMap";
 import { AgentMapView } from "./AgentMapView";
 import {
   type AgentAtWork,
@@ -78,6 +78,19 @@ export function useAgentsAtWork(): AgentsAtWorkRead {
 export const MAP_REFRESH_MS = 30_000;
 
 /**
+ * One refresh of the map read: exactly ONE call (AMR-7). Active reads the
+ * summary and All reads the tree, never both. `read` is the seam, so a test
+ * counts the calls.
+ */
+export function refreshMap(
+  detail: MapDetail,
+  opts: { showQuiet?: boolean; projectId?: string },
+  read: (query: AgentMapQuery) => Promise<AgentMap | null> = agentMapApi.read,
+): Promise<AgentMap | null> {
+  return read(mapReadQuery(detail, opts));
+}
+
+/**
  * The map read (WS-MCP SW-103). It reads once when `enabled` turns on, so the
  * switch knows if the map is dark. It re-reads each 30 s and on focus only
  * while `live` is on and the document is visible. No event stream.
@@ -88,13 +101,17 @@ export function useAgentMap(
   showQuiet: boolean,
   projectId?: string,
   retry = 0,
-  /** AMR-4: the lenses read the summary, so a large fleet stays small on the wire. */
-  summary = false,
+  /**
+   * AMR-4: the lenses read the summary, so a large fleet stays small on the wire.
+   * AMR-7: under All they read the tree instead (`"tree"`), and never both.
+   */
+  summary: boolean | MapDetail = false,
 ): AgentMapRead {
   // The read carries the project it answers for. A read of another project, or
   // a read while `enabled` is off, counts as loading on the same render. No
   // effect resets it, so a project never shows under the map of the last one.
-  const key = `${projectId ?? ""}${summary ? "|summary" : ""}`;
+  const detail: MapDetail = summary === true ? "summary" : summary === false ? "plain" : summary;
+  const key = `${projectId ?? ""}${detail === "plain" ? "" : `|${detail}`}`;
   const [state, setState] = useState<{ key: string; read: AgentMapRead }>({
     key,
     read: { kind: "loading" },
@@ -106,11 +123,10 @@ export function useAgentMap(
   kindRef.current = read.kind;
   const load = useCallback(
     (alive: () => boolean) => {
-      agentMapApi
-        .read({ showQuiet, projectId, summary })
+      refreshMap(detail, { showQuiet, projectId })
         .then((map) => {
           // The mark of the AMR-4 timing: from the answer to the first drawn overview.
-          if (summary && map) {
+          if (detail !== "plain" && map) {
             performance.clearMarks(MAP_RESPONSE_MARK);
             performance.mark(MAP_RESPONSE_MARK);
           }
@@ -125,7 +141,7 @@ export function useAgentMap(
           }
         });
     },
-    [showQuiet, projectId, summary, key],
+    [showQuiet, projectId, detail, key],
   );
   useEffect(() => {
     if (!enabled) return;

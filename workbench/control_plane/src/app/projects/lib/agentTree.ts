@@ -142,8 +142,9 @@ export function isFolded(folds: TreeFolds, id: string): boolean {
 /** Sets one node to `folded`, and keeps `flip` as short as it can be. */
 function setFold(flip: Set<string>, base: TreeFolds["base"], id: string, folded: boolean): void {
   const differs = id === TREE_ROOT_ID ? folded : (base === "folded") !== folded;
+  // Delete first, so a fold made again moves to the end: the newest come last.
+  flip.delete(id);
   if (differs) flip.add(id);
-  else flip.delete(id);
 }
 
 /** The fold ids of the parent nodes of the tree under `id`, `id` first. */
@@ -217,26 +218,27 @@ export function machineLabel(m: Pick<TreeMachine, "key" | "place">): string {
   return m.key === NO_MACHINE_KEY || !m.place.host ? NO_MACHINE_WORD : m.place.host;
 }
 
-/** The six counts of the scale strip. */
+/** The counts of the scale strip. */
 export interface ScaleCounts {
   people: number;
+  /** One for each machine node that the canvas draws, one for each (person, machine). Never "Machine not named". */
   machines: number;
+  /** The "Machine not named" groups, one for each person who has one. They are not machines. */
+  unnamed: number;
   orchestrators: number;
   agents: number;
   subagents: number;
   working: number;
 }
 
-/** The counts of the scale strip, of the tree as the member scoped it. */
+/** The counts of the scale strip, of the tree as the member scoped it: what the canvas draws. */
 export function scaleCounts(tree: WholeTree): ScaleCounts {
-  const machines = new Set(tree.people.flatMap((p) => p.machines.map((m) => m.key)));
+  const groups = tree.people.flatMap((p) => p.machines);
   return {
     people: tree.people.length,
-    machines: machines.size,
-    orchestrators: tree.people.reduce(
-      (n, p) => n + p.machines.reduce((k, m) => k + m.units.filter((u) => u.kind === "group").length, 0),
-      0,
-    ),
+    machines: groups.filter((m) => m.key !== NO_MACHINE_KEY).length,
+    unnamed: groups.filter((m) => m.key === NO_MACHINE_KEY).length,
+    orchestrators: groups.reduce((k, m) => k + m.units.filter((u) => u.kind === "group").length, 0),
     agents: tree.sessions.length,
     subagents: tree.sessions.reduce((n, s) => n + s.subs.total, 0),
     working: tree.sessions.filter((s) => s.state === "working").length,
@@ -356,8 +358,11 @@ export type OutlineRow = {
   /** `folded`: its sub-agent rows. `null` when it has none, so it has no chevron. */
   | { kind: "agent"; session: LensSession; folded: boolean | null }
   | { kind: "sub"; session: LensSession; row: SubRow }
-  /** The sub-agent rows that are still loading, or that the read did not send. */
-  | { kind: "subrest"; session: LensSession; count: number | null }
+  /**
+   * The sub-agent rows that the read did not send: `count` of them past the
+   * caps, `null` while the read loads. `failed`: the read did not load them.
+   */
+  | { kind: "subrest"; session: LensSession; count: number | null; failed?: boolean }
 );
 
 /**
@@ -369,7 +374,14 @@ export type OutlineRow = {
 export function outlineRows(
   tree: WholeTree,
   folds: TreeFolds,
-  options: { find?: string; nameOf?: (email: string) => string; subs?: ReadonlyMap<string, readonly SubRow[]> | null } = {},
+  options: {
+    find?: string;
+    nameOf?: (email: string) => string;
+    /** The rows of a good tree read. A session with no entry got none from the caps. `null`: loading. */
+    subs?: ReadonlyMap<string, readonly SubRow[]> | null;
+    /** The answer is not a tree: the rows did not load. */
+    failed?: boolean;
+  } = {},
 ): OutlineRow[] {
   const path = findPath(tree, options.find ?? "", options.nameOf ?? ((e) => e));
   const folded = (id: string) => foldedOnMap(folds, path, id);
@@ -383,10 +395,14 @@ export function outlineRows(
     const subsFolded = s.subs.total > 0 ? folded(sid) : null;
     out.push(withFade({ id: sessionNodeId(s.id), depth, kind: "agent", session: s, folded: subsFolded }, fadeOf(s)));
     if (subsFolded !== false) return;
-    const rows = options.subs?.get(s.id);
-    for (const r of rows ?? []) out.push(withFade({ id: `u:${s.id}:${r.id}`, depth: depth + 1, kind: "sub", session: s, row: r }, fadeOf(s)));
-    const rest = rows ? s.subs.total - rows.length : null;
-    if (rest === null || rest > 0) out.push({ id: `u:${s.id}:rest`, depth: depth + 1, kind: "subrest", session: s, count: rest });
+    if (options.failed || !options.subs) {
+      out.push({ id: `u:${s.id}:rest`, depth: depth + 1, kind: "subrest", session: s, count: null, ...(options.failed ? { failed: true } : {}) });
+      return;
+    }
+    const rows = options.subs.get(s.id) ?? [];
+    for (const r of rows) out.push(withFade({ id: `u:${s.id}:${r.id}`, depth: depth + 1, kind: "sub", session: s, row: r }, fadeOf(s)));
+    const rest = s.subs.total - rows.length;
+    if (rest > 0) out.push({ id: `u:${s.id}:rest`, depth: depth + 1, kind: "subrest", session: s, count: rest });
   };
   for (const p of tree.people) {
     const pFolded = folded(p.id);
@@ -410,4 +426,40 @@ export function outlineRows(
     }
   }
   return out;
+}
+
+/** The sessions that draw a card under `folds`, with no find: each one whose way is open. */
+export function drawnSessionIds(tree: WholeTree, folds: TreeFolds): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (isFolded(folds, TREE_ROOT_ID)) return out;
+  for (const p of tree.people) {
+    if (isFolded(folds, p.id)) continue;
+    for (const m of p.machines) {
+      if (isFolded(folds, m.id)) continue;
+      for (const u of m.units) {
+        if (u.kind === "lane") {
+          out.add(u.session.id);
+          continue;
+        }
+        out.add(u.orch.id);
+        if (!isFolded(folds, sessionNodeId(u.orch.id))) for (const s of u.lanes) out.add(s.id);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The folds to keep: only the ids of nodes that `valid` holds (the nodes of
+ * the whole tree of the read), and at most `max` of them, the NEWEST first.
+ * `flip` keeps the order in which the member made the folds.
+ */
+export function pruneFolds(folds: TreeFolds, valid: ReadonlySet<string> | null, max: number): TreeFolds {
+  const kept = [...folds.flip].filter((id) => !valid || valid.has(id));
+  return { base: folds.base, flip: new Set(kept.slice(Math.max(kept.length - max, 0))) };
+}
+
+/** Every fold id of the whole tree of a model, whatever the scope and the ended fold. */
+export function treeFoldIds(model: LensModel): ReadonlySet<string> {
+  return new Set(branchIds(wholeTree(model, { person: "", ended: { ids: new Set(), open: true } }), TREE_ROOT_ID));
 }

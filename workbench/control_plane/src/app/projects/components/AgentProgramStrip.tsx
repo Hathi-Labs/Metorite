@@ -93,6 +93,7 @@ function ScaleGroup({
                 layout="inline-flex items-center gap-1 whitespace-nowrap rounded px-1 text-xs"
                 selected={filter.kind === "working" && workingOn}
                 data-agent-scale-fact={fact.key}
+                title={fact.title}
                 onClick={() => onScale(filter)}
               >
                 {fact.text}

@@ -16,7 +16,9 @@ import {
   NO_AGENT_WORKS,
   endedPillText,
 } from "./AgentLenses";
+import { type AgentMapQuery, agentMapQuery, mapDetail } from "../lib/api";
 import { Legend, panToShow, startViewport } from "./AgentGraphLens";
+import { refreshMap } from "./AgentsAtWork";
 import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
@@ -386,11 +388,27 @@ describe("the whole map (AMR-7)", () => {
     expect(pick).toContain("setSelection");
     expect(pick).not.toMatch(/setPerson|keep\(|setMode|setFind/);
   });
-  it("reads no tree on the first draw, and under Active never", () => {
-    const readTree = vi.fn();
-    lenses({ readTree });
-    lenses({ readTree, initialMode: "all" });
-    expect(readTree).not.toHaveBeenCalled();
+  it("makes exactly one read for each refresh: the tree under All, the summary under Active", async () => {
+    const read = vi.fn(async (q: AgentMapQuery) => (agentMapQuery(q) ? fleet() : null));
+    const pid = "0b1c2d3e-0000-4000-8000-000000000001";
+    await refreshMap(mapDetail(true, "all"), { projectId: pid }, read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(agentMapQuery(read.mock.calls[0][0])).toBe(`shape=map&project_id=${pid}&detail=tree`);
+    await refreshMap(mapDetail(true, "active"), { projectId: pid }, read);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(agentMapQuery(read.mock.calls[1][0])).toBe(`shape=map&project_id=${pid}&detail=summary`);
+    await refreshMap(mapDetail(false, "all"), { showQuiet: true }, read);
+    expect(agentMapQuery(read.mock.calls[2][0])).toBe("shape=map&show_quiet=true");
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+  it("reads nothing of its own: the page makes the one read, and a pick of the switch tells it", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).not.toMatch(/tree: true|useTreeRead|readTree\b|ReadTree/);
+    expect(source).toContain("onModeChange?.(next.mode)");
+    const hook = readFileSync(new URL("./AgentsAtWork.tsx", import.meta.url), "utf-8");
+    const load = hook.slice(hook.indexOf("const load = useCallback"), hook.indexOf("useEffect(", hook.indexOf("const load = useCallback")));
+    expect(load.match(/refreshMap\(/g)).toHaveLength(1);
+    expect(load).not.toContain("agentMapApi");
   });
 });
 
@@ -417,5 +435,25 @@ describe("the phone outline (AMR-7 item 10)", () => {
     const map = fleet();
     map.sessions[0].name = "<img src=x onerror=1>";
     expect(lenses({ read: { kind: "ready", map }, phone: true, initialMode: "all" })).not.toContain("<img src=x");
+  });
+});
+
+describe("the + marks follow the cut of the tree read (AMR-7)", () => {
+  const scaleLine = (out: string) => out.slice(out.indexOf("data-agent-program-scale"), out.indexOf('data-agent-program-group="now"'));
+  it("puts no + on any count when the per-session cap cut only sub-agents", () => {
+    const map = { ...fleet(), truncated: true, cut: { sessions: 0, subagents: 4 } };
+    const out = lenses({ read: { kind: "ready", map }, initialMode: "all" });
+    const line = scaleLine(out);
+    expect(line).not.toMatch(/\d\+ (people|person|machines?|orchestrators?|agents?)\b/);
+    expect(line).toMatch(/\d\+ subagents?/);
+    // The Now counts of the program strip read no + either.
+    const now = out.slice(out.indexOf('data-agent-program-group="now"'));
+    expect(now.slice(0, now.indexOf("</div>"))).not.toContain("+");
+  });
+  it("puts + on the session counts when the read left out sessions", () => {
+    const map = { ...fleet(), truncated: true, cut: { sessions: 3, subagents: 0 } };
+    const line = scaleLine(lenses({ read: { kind: "ready", map }, initialMode: "all" }));
+    expect(line).toMatch(/\d\+ agents/);
+    expect(line).not.toMatch(/\d\+ subagents?/);
   });
 });

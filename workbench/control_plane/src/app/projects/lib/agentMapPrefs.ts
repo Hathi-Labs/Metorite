@@ -9,7 +9,7 @@
  * try and catch. An empty or a bad store gives the defaults.
  */
 import type { MapMode } from "./agentScale";
-import { OPEN_TREE, type TreeFolds } from "./agentTree";
+import { OPEN_TREE, type TreeFolds, pruneFolds } from "./agentTree";
 
 export interface MapPrefs {
   /** "", "me" or an address. */
@@ -70,15 +70,22 @@ export function readTreeFolds(email: string, store?: Store): TreeFolds {
     if (!body || typeof body !== "object") return OPEN_TREE;
     const { base, flip } = body as { base?: unknown; flip?: unknown };
     const ids = Array.isArray(flip) ? flip.filter((id): id is string => typeof id === "string") : [];
-    return { base: base === "folded" ? "folded" : "open", flip: new Set(ids.slice(0, FOLDS_KEPT_MAX)) };
+    // The store keeps the oldest first, so the newest are at the end.
+    return pruneFolds({ base: base === "folded" ? "folded" : "open", flip: new Set(ids) }, null, FOLDS_KEPT_MAX);
   } catch {
     return OPEN_TREE;
   }
 }
 
-export function writeTreeFolds(email: string, folds: TreeFolds, store?: Store): void {
+/**
+ * Keeps the folds of one member. `valid` holds the node ids of the whole tree
+ * now: a fold of a node that is gone leaves the store. Past `FOLDS_KEPT_MAX`
+ * the NEWEST folds stay.
+ */
+export function writeTreeFolds(email: string, folds: TreeFolds, store?: Store, valid: ReadonlySet<string> | null = null): void {
   try {
-    const body = { base: folds.base, flip: [...folds.flip].slice(0, FOLDS_KEPT_MAX) };
+    const kept = pruneFolds(folds, valid, FOLDS_KEPT_MAX);
+    const body = { base: kept.base, flip: [...kept.flip] };
     storeOf(store)?.setItem(foldsKey(email), JSON.stringify(body));
   } catch {
     // A full or a blocked store: the folds last for this page only.
