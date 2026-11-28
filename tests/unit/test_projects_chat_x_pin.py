@@ -63,6 +63,9 @@ STAYS_X: dict[str, str] = {
     "GET /projects/attachments/{attachment_id}/{filename}": "plumbing",
     # WS-64 OP-11: the Overview counts. my_work and list_tasks read the set.
     "GET /projects/my/summary": "plumbing",
+    # DOC-6 (task 4144): the Excel file of a task query. make_document
+    # (format spreadsheet) calls it as the member. list_tasks reads the set.
+    "GET /projects/export/workbook.xlsx": "plumbing",
     # the import wizard needs the review grid
     "POST /projects/import/runs": "import",
     "GET /projects/import/runs": "import",
@@ -169,11 +172,12 @@ def test_the_counts_the_spec_states() -> None:
     added the sequence reserve door, for an agent: 31. SW-27c1 (task 3938)
     added the mark door, for an agent: 32. The two PKG-14a routes wait for a
     chat tool (PKG-14b): 32 + 2 = 34. WS-MDC CC-5a added three routes that
-    wait for the tools of CC-10: 37."""
-    assert len(STAYS_X) == 32
+    wait for the tools of CC-10: 37. DOC-6 (task 4144) added the Excel file
+    of a task query, a second door to a read the chat has: 38."""
+    assert len(STAYS_X) == 33
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 37
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 38
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

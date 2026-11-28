@@ -92,8 +92,8 @@ def test_a_group_gives_subtotals_and_a_total_row() -> None:
     grid = _grid(book["Customers"])
     assert grid[0] == ["Name", "City", "Revenue"]
     assert [r[0] for r in grid[1:]] == [
-        "Beta", "Delhi: 1 records", "Acme", "Core", "Pune: 2 records",
-        "Dune", "(blank): 1 records", "Total: 4 records"]
+        "Beta", "Delhi: 1 record", "Acme", "Core", "Pune: 2 records",
+        "Dune", "(blank): 1 record", "Total: 4 records"]
     assert grid[5][2] == 150.5
     assert grid[-1][2] == 350.5
     assert built.rows == 4
@@ -233,3 +233,13 @@ def test_a_huge_number_text_and_an_old_date_stay_text() -> None:
     _, book = _make(_sheet(columns=[{"field": "n", "type": "number"},
                                     {"field": "d", "type": "date"}]), table)
     assert _grid(book.worksheets[0])[1] == ["1e999999999", "1850-01-02"]
+
+
+def test_the_group_and_total_rows_use_the_noun_of_the_source() -> None:
+    """metorite-78, preview of 2026-11-28: "4 customers", not "4 records"."""
+    table = xe.Table(fields=_fields("name", "city"), noun=("customer", "customers"),
+                     rows=[{"name": "A", "city": "Pune"}, {"name": "B", "city": "Pune"},
+                           {"name": "C", "city": "Goa"}])
+    _, book = _make(_sheet(group_by="city", totals=True), table)
+    labels = [r[0] for r in _grid(book.worksheets[0]) if r[0] and ":" in str(r[0])]
+    assert labels == ["Goa: 1 customer", "Pune: 2 customers", "Total: 3 customers"]

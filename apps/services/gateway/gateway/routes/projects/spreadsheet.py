@@ -113,7 +113,7 @@ async def _table(plan: xe.SheetPlan, user: UserContext) -> xe.Table:
             if str(row.get(key, "")).isdigit():
                 row[key] = int(row[key])
         rows.append(row)
-    return xe.Table(fields=fields, rows=rows)
+    return xe.Table(fields=fields, rows=rows, noun=("task", "tasks"))
 
 
 @router.get("/export/workbook.xlsx")

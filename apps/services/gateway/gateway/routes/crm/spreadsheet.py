@@ -45,7 +45,7 @@ from gateway.routes.crm.export import (
     read_filtered,
 )
 from gateway.routes.crm.field_studio import attach_lookup_names
-from gateway.routes.crm.modules import list_module_records
+from gateway.routes.crm.modules import list_module_records, mirrored_modules
 from sqlalchemy import text
 from starlette.requests import Request
 
@@ -178,6 +178,8 @@ async def _core_table(entity: Entity, args: dict[str, Any], user: UserContext) -
     return xe.Table(
         fields=[xe.Field(k, labels.get(k) or _label(k, known)) for k in _ordered(list(keys), known)],
         rows=rows,
+        # The noun of the entity: "Pune: 2 contacts".
+        noun=(entity.slug[:-1], entity.slug),
     )
 
 
@@ -211,6 +213,7 @@ async def _module_table(
         if total > xe.MAX_EXPORT_ROWS:
             raise xe.too_many(total)
         if page == 1:
+            module_name = str(found.module or module)
             definitions = list(found.field_defs)
             known = {d.key for d in definitions}
             # The list route drops a custom key that no field has. Here that
@@ -252,7 +255,12 @@ async def _module_table(
         for raw, key in custom_keys.items():
             row[key] = custom_cell(stored.get(raw), options.get(raw))
         rows.append(row)
-    return xe.Table(fields=fields, rows=rows)
+    async with _tenant_session() as db:
+        found_row = (await mirrored_modules(db)).get(module_name) or {}
+    plural = str(found_row.get("label") or module_name.replace("_", " ")).strip()
+    single = str(found_row.get("singular_label") or plural).strip()
+    # The noun of the module, as the app names it: "Pune: 2 Installations".
+    return xe.Table(fields=fields, rows=rows, noun=(single, plural))
 
 
 async def _table(plan: xe.SheetPlan, user: UserContext) -> xe.Table:

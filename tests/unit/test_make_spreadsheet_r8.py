@@ -217,8 +217,8 @@ async def test_contacts_by_city_with_totals_hold_this_org_only(ns, chat) -> None
     assert out["rows"] == 3 and out["sheets"][0]["groups"] == 2
     assert out["path"].endswith("Customers.xlsx")
     names = _column(book)
-    assert names == ["Meena", "Delhi: 1 records", "Asha", "Ravi", "Pune: 2 records",
-                     "Total: 3 records"]
+    assert names == ["Meena", "Delhi: 1 contact", "Asha", "Ravi", "Pune: 2 contacts",
+                     "Total: 3 contacts"]
     assert "Other Org Person" not in names
 
 
@@ -275,7 +275,7 @@ async def test_a_mirrored_module_exports_every_page_grouped(ns, chat) -> None:
     assert out["rows"] == 205
     names = _column(book)
     assert "Other Org Pump" not in names
-    assert "Total: 205 records" in names and len(names) == 205 + 2 + 1
+    assert "Total: 205 Installations" in names and len(names) == 205 + 2 + 1
 
 
 async def test_a_module_filter_on_no_field_is_refused_and_not_dropped(ns, chat) -> None:
@@ -324,7 +324,7 @@ async def test_a_task_of_a_project_the_member_cannot_see_is_not_in_the_file(ns, 
 
     out, book = await chat.export(mine, spec)
     assert out["ok"] is True, out
-    assert _column(book) == ["=Mine to see", "Total: 1 records"]
+    assert _column(book) == ["=Mine to see", "Total: 1 task"]
     cell = book.worksheets[0]["A2"]
     assert cell.data_type == "s" and cell.quotePrefix
 

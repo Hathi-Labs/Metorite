@@ -118,6 +118,14 @@ class Table:
 
     fields: list[Field]
     rows: list[dict[str, Any]] = field(default_factory=list)
+    #: The noun of one row and of many, for the group and total rows
+    #: ("Pune: 2 contacts"). "record" is for a table whose rows mix kinds.
+    noun: tuple[str, str] = ("record", "records")
+
+
+def counted(n: int, noun: tuple[str, str]) -> str:
+    """``1 contact`` or ``4 contacts``."""
+    return f"{n} {noun[0] if n == 1 else noun[1]}"
 
 
 @dataclass
@@ -561,12 +569,12 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
             name = part[0].get(group)
             shown = "(blank)" if _blank(name) else str(name)
             lines.extend(plain(part))
-            lines.append((total_line(part, f"{shown}: {len(part)} records"), True))
+            lines.append((total_line(part, f"{shown}: {counted(len(part), table.noun)}"), True))
         groups = len(buckets)
     else:
         lines.extend(plain(ordered))
     if plan.totals:
-        lines.append((total_line(ordered, f"Total: {len(ordered)} records"), True))
+        lines.append((total_line(ordered, f"Total: {counted(len(ordered), table.noun)}"), True))
     return _Shaped(headers, types, currencies, lines, len(ordered), groups, bool(plan.where))
 
 
