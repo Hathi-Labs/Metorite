@@ -1121,6 +1121,7 @@ STORED_SKIP_KINDS = frozenset({"email"})
 
 async def _stored_edges(
     user: UserContext, chosen: list[str], until: float, *, verified: bool,
+    failed: list[str] | None = None,
 ) -> list[tuple[str, str]]:
     """``(ref, neighbour ref)`` of the stored edges of *chosen* (CI-R1b).
 
@@ -1162,6 +1163,10 @@ async def _stored_edges(
                 graph.neighbour_edges(user, nodes, kinds=kinds), left)
         except Exception as exc:
             logger.warning("search.company graph skipped", extra={"error": type(exc).__name__})
+            # The card says that it did not load (KG-7 review). The read runs on
+            # each call, edges or none, so the mark tells nothing of a record.
+            if failed is not None:
+                failed.append("graph")
             return []
     return [(f"{e.node_kind}:{e.node_id}", f"{e.kind}:{e.id}") for e in edges]
 
@@ -1170,7 +1175,7 @@ async def _related_step(
     user: UserContext, shown: list[Hit], words_of: list[str], *,
     since: datetime | None, until: float,
     notes: dict[str, dict[str, Any]] | None = None, verified: bool = False,
-    per_hit: int = 0,
+    per_hit: int = 0, failed: list[str] | None = None,
 ) -> list[Hit]:
     """Rung 4 (FIND-3, ``find_engine.md`` §3.1, §3.2, §4.3 and §6).
 
@@ -1200,7 +1205,7 @@ async def _related_step(
         return []
     triples, stored = await asyncio.gather(
         _ask_sources(user, chosen, until, opening=False, notes=notes),
-        _stored_edges(user, chosen, until, verified=verified))
+        _stored_edges(user, chosen, until, verified=verified, failed=failed))
     links, keys = find.sort_links(chosen, triples)
     live = {ref for owner in chosen for _e, ref in links[owner]}
     find.add_stored(chosen, links, stored)
@@ -1253,11 +1258,12 @@ async def card_related(
     loop = asyncio.get_running_loop()
     until = loop.time() + CARD_BUDGET_S
     notes: dict[str, dict[str, Any]] = {}
+    graph_failed: list[str] = []
     hits = await _related_step(user, [anchor], words_of, since=None, until=until,
-                               notes=notes, per_hit=CARD_PER_HIT)
+                               notes=notes, per_hit=CARD_PER_HIT, failed=graph_failed)
     late = loop.time() >= until - BROADEN_FLOOR_S
     failed = any(n.get("outcome") in ("timed_out", "failed") for n in notes.values())
-    return hits, not (late or failed)
+    return hits, not (late or failed or graph_failed)
 
 
 async def _add_related(

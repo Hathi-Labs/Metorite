@@ -183,4 +183,24 @@ class TestTheRealStep:
         assert all(h.from_ == "deal:d-1" for h in got)
 
 
+    def test_a_failed_edge_read_marks_the_card_not_loaded(self, monkeypatch, recency):  # noqa: F811
+        """KG-7 delta review: a stored read that fails at once must not read as
+        a full answer."""
+        from gateway.kb_entities import graph
+
+        from tests.unit.test_find_stored_edges import Stored, _setup
+
+        recency(True)
+        _setup(monkeypatch, Stored())
+        graph_on(monkeypatch)
+
+        async def boom(*_a: Any, **_k: Any) -> list[Any]:
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(graph, "neighbour_edges", boom)
+        anchor = Hit(app="crm", kind="deal", id="d-1", title="", hint="", href="")
+        _got, loaded = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+        assert loaded is False
+
+
 from tests.unit.test_company_search_recency import recency  # noqa: E402, F401

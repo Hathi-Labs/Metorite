@@ -1481,7 +1481,7 @@ CARD_KIND = ("No card for this kind of record. Use search_company with the name 
 #: The route gave no card: the card mode is not open for this company now.
 CARD_OFF = "No card here. Use search_company with the name for its linked records."
 #: The card loaded in full and holds no linked record.
-CARD_EMPTY = "The linked records loaded, and none of them is open to you."
+CARD_EMPTY = "The card loaded and found no linked record that you can open."
 #: A source failed or ran late, so the card may lack records (FIND-4: no line
 #: says that a record does not exist).
 CARD_PARTIAL = ("Some linked records did not load in time. Do not say that nothing "
