@@ -20,7 +20,16 @@ import {
   stationText,
   toneKey,
 } from "./agentBaton";
-import { type Graph, type GraphOptions, layoutGraph, personRowId, stationNodeId, trunkNodeId } from "./agentGraph";
+import {
+  type Graph,
+  type GraphEdge,
+  type GraphOptions,
+  batonToAgent,
+  layoutGraph,
+  personRowId,
+  stationNodeId,
+  trunkNodeId,
+} from "./agentGraph";
 import { type LensModel, buildLensModel, cardFact, sessionLine, waitNow } from "./agentLenses";
 import { linesWord, rightClipped } from "../components/AgentGraphLens";
 import { BATON_NOW, batonFleet, mapOf, run, session } from "./agentLensesFixtures";
@@ -95,10 +104,27 @@ describe("the lines of the map", () => {
         `s:lane-ci2>${trunkNodeId(stationNodeId("ci"))}`,
         `s:lane-dp>${stationNodeId("release")}`,
         `s:lane-pe>${personRowId("ben@x.test")}`,
-        "s:lane-ag>s:boss",
-        "s:ctx-lane>c:ctx",
       ].sort(),
     );
+  });
+  it("draws no second line to the card's own dispatcher, and gives its dispatch line the baton style", () => {
+    const into = (id: string) => graph.edges.filter((e) => e.from === id || e.to === id);
+    expect(graph.edges.find((e) => e.id === "s:boss>s:lane-ag")).toMatchObject({ kind: "dispatch", waits: true, tone: "ok" });
+    // A lane hangs from its context card by a tree line. That line takes the baton style too.
+    expect(graph.edges.find((e) => e.id === "c:ctx>s:ctx-lane")).toMatchObject({ kind: "tree", waits: true });
+    expect(into("s:lane-ag").filter((e) => e.kind === "baton")).toEqual([]);
+    // A lane that does not wait on its dispatcher keeps a plain dispatch line.
+    expect(graph.edges.find((e) => e.id === "s:boss>s:lane-rv")?.waits).toBeUndefined();
+  });
+  it("gives a baton to an agent card that is not its dispatcher its own line", () => {
+    const edges: GraphEdge[] = [{ id: "s:boss>s:a", from: "s:boss", to: "s:a", kind: "dispatch", side: false }];
+    const drawn: string[] = [];
+    batonToAgent({ edges }, "s:a", "s:other", "late", (from, to, kind, tone) => drawn.push(`${from}>${to}:${kind}:${tone}`));
+    expect(drawn).toEqual(["s:a>s:other:baton:late"]);
+    expect(edges[0].waits).toBeUndefined();
+    batonToAgent({ edges }, "s:a", "s:boss", "late", () => drawn.push("second line"));
+    expect(drawn).toHaveLength(1);
+    expect(edges[0]).toMatchObject({ waits: true, tone: "late" });
   });
   it("bundles the lines to one station into one trunk with a count", () => {
     const trunk = graph.nodes.find((n) => n.id === trunkNodeId(stationNodeId("ci")));
@@ -266,7 +292,8 @@ describe("one run for the card words and the line", () => {
     expect(cardFact(s, NOW, g.reach)).toBe(WAITS_ON_ANOTHER_AGENT);
     // With everyone in scope, the line and the words name the dispatcher's card.
     const all = layoutGraph(m, options({ rail: { board: batonBoard(m.sessions, NOW), picked: null } }));
-    expect(batonLines(all)).toEqual(["s:s>s:boss"]);
+    expect(batonLines(all)).toEqual([]);
+    expect(all.edges.find((e) => e.id === "s:boss>s:s")).toMatchObject({ waits: true });
     expect(cardFact(s, NOW, all.reach)).toBe("Waiting · An agent · 10 min");
   });
 });

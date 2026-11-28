@@ -100,8 +100,13 @@ export interface GraphEdge {
   kind: GraphEdgeKind;
   /** The target is not right of the source, so the line bends out to the right. */
   side: boolean;
-  /** AMR-9: the tone of a `baton` or `trunk` line. */
+  /** AMR-9: the tone of a `baton` or `trunk` line, or of a line that `waits`. */
   tone?: BatonTone;
+  /**
+   * AMR-9: a `dispatch` or `tree` line into a card whose baton its own
+   * dispatcher holds. It draws in the baton style, so no second line loops back.
+   */
+  waits?: boolean;
 }
 
 export interface Graph {
@@ -525,7 +530,7 @@ function placeRail(
       const session = model.byId.get(id);
       const end = session ? waitedAgent(session, at.reach) : null;
       const to = end?.sessionId ? at.rep.get(end.sessionId) : end?.contextId && at.placed.has(end.contextId) ? contextNodeId(end.contextId) : undefined;
-      if (to) line(from, to, "baton", baton.tone);
+      if (to) batonToAgent(graph, from, to, baton.tone, line);
       continue;
     }
     const target = h.kind === "station" ? stationNodeId(h.station) : h.kind === "person" ? personRowId(h.person) : null;
@@ -556,6 +561,28 @@ function placeRail(
     for (const l of list) line(l.from, id, "baton", l.tone);
     line(id, target, "trunk", tone);
   }
+}
+
+/**
+ * AMR-9. The baton of a card to another agent node. When a line already joins
+ * that node to the card (the card's own dispatcher, or what stands for it), the
+ * line takes the baton style and no second line draws. Any other agent node
+ * gets its own baton line from the card. Fence: `agentBaton.test.ts`.
+ */
+export function batonToAgent(
+  graph: Pick<Graph, "edges">,
+  from: string,
+  to: string,
+  tone: BatonTone,
+  line: (from: string, to: string, kind: "baton", tone: BatonTone) => void,
+): void {
+  const joined = graph.edges.find((e) => e.from === to && e.to === from && (e.kind === "dispatch" || e.kind === "tree"));
+  if (joined) {
+    joined.waits = true;
+    joined.tone = tone;
+    return;
+  }
+  line(from, to, "baton", tone);
 }
 
 /**

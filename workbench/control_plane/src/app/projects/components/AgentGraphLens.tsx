@@ -907,7 +907,9 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
     () =>
       graph.edges.map((edge) => {
         const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
-        const toned = edge.kind === "baton" || edge.kind === "trunk";
+        // A dispatch line into a card that waits on that dispatcher takes the baton style.
+        const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
+        const dashed = edge.kind === "baton" || edge.waits === true;
         const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
         // A baton into a trunk node has no arrow: the trunk carries it on.
         const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
@@ -923,7 +925,7 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
             stroke,
             strokeWidth: (on ? 2.25 : 1.4) + (edge.kind === "trunk" ? 0.8 : 0),
             opacity: lit !== null && !on ? 0.2 : 1,
-            ...(edge.kind === "baton" ? { strokeDasharray: BATON_DASH } : {}),
+            ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
           },
           ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke } } : {}),
         };
