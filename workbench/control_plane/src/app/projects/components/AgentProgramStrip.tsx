@@ -8,8 +8,10 @@
  * Health, Plan). A number that a filter exists for is a text button. A click
  * on "On CI" sets the AMR-9 station filter, and a second click clears it. A
  * click on "Waits on people" goes to the People row of the oldest wait. A group
- * with no data today reads its label and a muted "—". On a phone the same
- * groups draw as a compact list, like the AMR-9 "Who holds the work" list.
+ * with no data today reads its label and a muted "—". The map line drops the
+ * other "—" facts and never wraps, so it stays one row. On a phone the same
+ * groups draw as a compact list with every fact, like the AMR-9 "Who holds the
+ * work" list.
  *
  * ⚠️ It reads nothing. `lib/agentProgram.ts` builds each fact.
  */
@@ -25,6 +27,7 @@ import {
   factText,
   filterOn,
   groupEmpty,
+  lineFacts,
 } from "../lib/agentProgram";
 
 /** What a screen reader says for "—". */
@@ -65,13 +68,28 @@ function Fact({ fact, station, onFilter }: { fact: ProgramFact; station: Station
     );
   }
   return (
-    <span data-agent-program-fact={fact.key} className="whitespace-nowrap text-foreground">
+    <span
+      data-agent-program-fact={fact.key}
+      data-agent-program-tone={fact.tone}
+      className={`whitespace-nowrap ${fact.tone === "warn" ? "text-warning" : "text-foreground"}`}
+    >
       {factText(fact)}
     </span>
   );
 }
 
-function GroupBody({ group, station, onFilter }: { group: ProgramGroup; station: StationKey | null; onFilter?: (f: ProgramFilter) => void }) {
+function GroupBody({
+  group,
+  station,
+  onFilter,
+  line = false,
+}: {
+  group: ProgramGroup;
+  station: StationKey | null;
+  onFilter?: (f: ProgramFilter) => void;
+  /** The map line: only the facts with data, so the line fits one row. */
+  line?: boolean;
+}) {
   if (groupEmpty(group)) {
     return (
       <span className="text-muted-foreground">
@@ -82,14 +100,23 @@ function GroupBody({ group, station, onFilter }: { group: ProgramGroup; station:
   }
   return (
     <>
-      {group.facts.map((fact) => (
-        <Fact key={fact.key} fact={fact} station={station} onFilter={onFilter} />
+      {(line ? lineFacts(group) : group.facts).map((fact, i) => (
+        <span key={fact.key} className="inline-flex items-center gap-x-1.5">
+          {i > 0 ? (
+            <span aria-hidden className="text-muted-foreground">
+              ·
+            </span>
+          ) : null}
+          <Fact fact={fact} station={station} onFilter={onFilter} />
+        </span>
       ))}
     </>
   );
 }
 
 export function AgentProgramStrip({ groups, station = null, onFilter, compact = false }: AgentProgramStripProps) {
+  // No read, no strip: never an empty bordered line.
+  if (groups.length === 0) return null;
   if (compact) {
     return (
       <section aria-label={PROGRAM_LABEL} data-agent-program="phone" className="flex flex-col gap-1.5">
@@ -114,12 +141,13 @@ export function AgentProgramStrip({ groups, station = null, onFilter, compact = 
       role="group"
       aria-label={PROGRAM_LABEL}
       data-agent-program="map"
-      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border px-3 py-1.5 text-xs"
+      // One row at every width: a narrow pane scrolls the line, it never wraps.
+      className="flex shrink-0 flex-nowrap items-center gap-x-5 overflow-x-auto whitespace-nowrap border-b border-border px-3 py-1.5 text-xs"
     >
       {groups.map((group) => (
-        <div key={group.key} data-agent-program-group={group.key} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <div key={group.key} data-agent-program-group={group.key} className="flex shrink-0 flex-nowrap items-center gap-x-1.5">
           <span className="font-medium text-muted-foreground">{group.label}</span>
-          <GroupBody group={group} station={station} onFilter={onFilter} />
+          <GroupBody group={group} station={station} onFilter={onFilter} line />
         </div>
       ))}
     </div>

@@ -464,8 +464,12 @@ export function AgentLenses({
     setEndedOpen((old) => !old);
   }, [endedOpen, endedSet, dropSelection]);
   const program = useMemo(
-    () => (model && board ? programStrip(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, board) : []),
-    [model, board, scope],
+    () => {
+      if (!model || !board) return [];
+      const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
+      return programStrip(inScope, board, { nowMs, truncated: map?.truncated ?? false });
+    },
+    [model, board, scope, nowMs, map],
   );
   const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
     () => ({
@@ -532,6 +536,7 @@ export function AgentLenses({
       <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
         <AgentsPhone
           model={model}
+          truncated={map.truncated}
           nowMs={nowMs}
           nameOf={nameOf}
           onOpenSession={openSession}

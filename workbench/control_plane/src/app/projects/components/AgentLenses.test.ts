@@ -261,6 +261,22 @@ describe("the program strip and the ended fold (AMR-10)", () => {
     expect(strip).toBeLessThan(out.indexOf('data-agent-graph=""'));
     for (const key of ["flow", "now", "health", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
   });
+  it("keeps the map line to one row, with a dot between the facts of a group", () => {
+    const out = ended();
+    const tag = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf(">", out.indexOf('data-agent-program="map"')));
+    expect(tag).toContain("flex-nowrap");
+    expect(tag).toContain("overflow-x-auto");
+    expect(tag).not.toContain("flex-wrap ");
+    const now = out.slice(out.indexOf('data-agent-program-group="now"'), out.indexOf('data-agent-program-group="health"'));
+    expect(now).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span>');
+    // The map line drops the "—" facts of a group with data. The phone keeps them.
+    expect(now).not.toContain('data-agent-program-fact="merge"');
+  });
+  it("draws no strip while the read loads, fails or is dark", () => {
+    for (const read of [{ kind: "loading" }, { kind: "error" }, { kind: "dark" }] as const) {
+      expect(lenses({ read })).not.toContain("data-agent-program");
+    }
+  });
   it("puts the pill in the toolbar, folded, with the count", () => {
     const bar = toolbar(ended());
     expect(bar).toContain('data-agent-ended-fold="folded"');
@@ -277,5 +293,6 @@ describe("the program strip and the ended fold (AMR-10)", () => {
     // The phone has no map to filter, so no number is a button.
     const list = out.slice(out.indexOf('data-agent-program="phone"'), out.indexOf("data-agent-phone-rail"));
     expect(list).not.toContain("<button");
+    expect(list).toContain('data-agent-program-fact="merge"');
   });
 });

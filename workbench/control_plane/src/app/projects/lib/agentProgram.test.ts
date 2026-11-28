@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { batonBoard, heldBy, personStop } from "./agentBaton";
 import { buildLensModel } from "./agentLenses";
-import { BATON_NOW, BEN, batonFleet, bigFleet, endedFleet } from "./agentLensesFixtures";
+import { BATON_NOW, BEN, batonFleet, bigFleet, endedFleet, quietBossFleet } from "./agentLensesFixtures";
 import { NO_DATA } from "./agentMap";
 import {
   FACT_WORDS,
@@ -19,6 +19,9 @@ import {
   filterOn,
   groupEmpty,
   groupText,
+  isLive,
+  LIVE_WITHIN_MS,
+  lineFacts,
   programStrip,
 } from "./agentProgram";
 import {
@@ -109,7 +112,7 @@ describe("the ended fold", () => {
 describe("the program strip with data", () => {
   const model = buildLensModel(batonFleet(), new Map(), BEN);
   const board = batonBoard(model.sessions, NOW);
-  const groups = programStrip(model.sessions, board);
+  const groups = programStrip(model.sessions, board, { nowMs: NOW });
 
   it("has the four groups in order", () => {
     expect(groups.map((g) => g.label)).toEqual([PROGRAM_WORDS.flow, PROGRAM_WORDS.now, PROGRAM_WORDS.health, PROGRAM_WORDS.plan]);
@@ -125,39 +128,64 @@ describe("the program strip with data", () => {
     expect(groupText(now)).toBe("Now: Working 3 · On CI 2 · Merge queue — · Waits on people 1 · oldest 5 h");
   });
 
-  it("names each machine with its live lanes, and the orchestrator", () => {
+  it("reads each count of a truncated read as a floor, N+", () => {
+    const cut = group(programStrip(model.sessions, board, { nowMs: NOW, truncated: true }), "now");
+    expect(groupText(cut)).toBe("Now: Working 3+ · On CI 2+ · Merge queue — · Waits on people 1+ · oldest 5 h");
+    expect(fact(cut, "ci")!.filter).toEqual({ kind: "station", station: "ci" });
+    // A 0 stays a 0: no session of the read holds it.
+    const empty = group(programStrip([], batonBoard([], NOW), { nowMs: NOW, truncated: true }), "now");
+    expect(fact(empty, "working")!.value).toBe("0");
+  });
+
+  it("names each machine with a live session, and the orchestrator", () => {
     const fleet = buildLensModel(endedFleet(), new Map(), BEN);
-    const health = group(programStrip(fleet.sessions, batonBoard(fleet.sessions, NOW)), "health");
+    const health = group(programStrip(fleet.sessions, batonBoard(fleet.sessions, NOW), { nowMs: NOW }), "health");
+    // The quiet, ended and failed sessions hold no machine: "Not reported" is left out.
     expect(health.facts.map(factText)).toEqual([
       "Main —",
       "metorite-home 1 live",
       "Vijay PC 1 live",
-      "Not reported 0 live",
       "Quota —",
       "Disk —",
       "Orchestrator live",
     ]);
+    expect(fact(health, "orch")!.tone).toBeUndefined();
     expect(groupEmpty(health)).toBe(false);
+    // The map line drops the "—" facts of a group with data.
+    expect(lineFacts(health).map(factText)).toEqual(["metorite-home 1 live", "Vijay PC 1 live", "Orchestrator live"]);
   });
 
-  it("says not live when no orchestrator works", () => {
-    const quiet = buildLensModel(endedFleet(), new Map(), BEN);
-    const sessions = quiet.sessions.map((s) => ({ ...s, state: "idle" as const }));
-    const health = group(programStrip(sessions, batonBoard(sessions, NOW)), "health");
-    expect(fact(health, "orch")!.value).toBe("not live");
+  it("judges the orchestrator by its own state: a boss quiet for 3 days reads quiet", () => {
+    const quiet = buildLensModel(quietBossFleet(), new Map(), BEN);
+    const boss = quiet.byId.get("boss")!;
+    // SW-109 maps the quiet boss with a working lane to Waiting. The strip does not.
+    expect(boss.state).toBe("waiting");
+    expect(boss.ownState).toBe("quiet");
+    expect(isLive(boss, NOW)).toBe(false);
+    const health = group(programStrip(quiet.sessions, batonBoard(quiet.sessions, NOW), { nowMs: NOW }), "health");
+    expect(fact(health, "orch")).toMatchObject({ value: "quiet · 3 d", tone: "warn" });
+    // The quiet boss is no live session of its machine.
+    expect(lineFacts(health).map(factText)).toEqual(["metorite-home 1 live", "Orchestrator quiet · 3 d"]);
+  });
+
+  it("reads a working session with an old event as not live", () => {
+    const s = { ownState: "working" as const, lastAt: new Date(NOW - LIVE_WITHIN_MS - 1).toISOString() };
+    expect(isLive(s, NOW)).toBe(false);
+    expect(isLive({ ...s, lastAt: new Date(NOW - LIVE_WITHIN_MS).toISOString() }, NOW)).toBe(true);
+    expect(isLive({ ownState: "waiting_on_person", lastAt: null }, NOW)).toBe(true);
   });
 
   it("caps the machines and says how many more", () => {
     const base = model.sessions[0];
     const sessions = Array.from({ length: MACHINES_MAX + 2 }, (_, i) => ({ ...base, id: `m${i}`, host: `box-${i}` }));
-    const health = group(programStrip(sessions, batonBoard(sessions, NOW)), "health");
+    const health = group(programStrip(sessions, batonBoard(sessions, NOW), { nowMs: NOW }), "health");
     expect(health.facts.filter((f) => f.key.startsWith("machine:"))).toHaveLength(MACHINES_MAX);
     expect(fact(health, "machines:more")!.label).toBe("+2");
   });
 });
 
 describe("the program strip with no data", () => {
-  const groups = programStrip([], batonBoard([], NOW));
+  const groups = programStrip([], batonBoard([], NOW), { nowMs: NOW });
 
   it("reads each empty group as its label and a muted —", () => {
     for (const key of ["flow", "health", "plan"] as const) {
@@ -176,7 +204,7 @@ describe("the program strip with no data", () => {
     }
     // Merge queue has no data, with sessions or not.
     const full = buildLensModel(batonFleet(), new Map(), BEN);
-    const now = group(programStrip(full.sessions, batonBoard(full.sessions, NOW)), "now");
+    const now = group(programStrip(full.sessions, batonBoard(full.sessions, NOW), { nowMs: NOW }), "now");
     expect(factText(fact(now, "merge")!)).toBe(`${FACT_WORDS.merge} ${NO_DATA}`);
   });
 
@@ -191,7 +219,7 @@ describe("the program strip with no data", () => {
 describe("the numbers that filter", () => {
   const model = buildLensModel(batonFleet(), new Map(), BEN);
   const board = batonBoard(model.sessions, NOW);
-  const now = group(programStrip(model.sessions, board), "now");
+  const now = group(programStrip(model.sessions, board, { nowMs: NOW }), "now");
 
   it("On CI sets the AMR-9 station filter", () => {
     const filter = fact(now, "ci")!.filter!;

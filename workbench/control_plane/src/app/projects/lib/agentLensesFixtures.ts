@@ -243,3 +243,20 @@ export function endedFleet(): AgentMap {
     ],
   );
 }
+
+/**
+ * AMR-10, the case of 2026-11-28. `boss` (on "Vijay PC") has been quiet for 3
+ * days, and its lane `lane` (on "metorite-home") works. SW-109 reads the boss
+ * as Waiting, but its own state from the read is `quiet`.
+ */
+export function quietBossFleet(): AgentMap {
+  const days3 = ago(3 * 24 * 60);
+  return mapOf(
+    [
+      session("boss", { host: "Vijay PC", state: "quiet", last_at: days3, quiet_last_at: days3, quiet_count: 1 }),
+      session("lane", { host: "metorite-home", last_at: ago(2) }),
+    ],
+    [run("r-boss", "boss", { state: "stale", quiet: true, last_at: days3 }), run("r-lane", "lane", { last_at: ago(2) })],
+    [{ from: "boss", to: "lane" }],
+  );
+}

@@ -73,6 +73,8 @@ export const PHONE_FIND_LABEL = "Find a session, task or subagent";
 export interface AgentsPhoneProps {
   model: LensModel;
   nowMs: number;
+  /** AMR-10: the read holds only the first sessions, so the strip counts read "N+". */
+  truncated?: boolean;
   nameOf: (email: string) => string;
   onOpenSession: (session: LensSession) => void;
   onOpenTask: (taskId: string) => void;
@@ -186,7 +188,7 @@ export function AgentsPhone(props: AgentsPhoneProps) {
   const all = match(model.sessions);
   const counts = countStates(all);
   const board = batonBoard(model.sessions, nowMs);
-  const program = programStrip(model.sessions, board);
+  const program = programStrip(model.sessions, board, { nowMs, truncated: props.truncated ?? false });
 
   /** Ten cards, then "Show more". */
   const paged = (sessions: readonly LensSession[], key: string) => {

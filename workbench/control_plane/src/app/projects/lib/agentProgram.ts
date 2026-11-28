@@ -41,6 +41,8 @@ export interface ProgramFact {
   value: string | null;
   /** `null`: the number is plain text. */
   filter: ProgramFilter | null;
+  /** `warn`: the fact draws in the warning tone (a quiet orchestrator). */
+  tone?: "warn";
 }
 
 export interface ProgramGroup {
@@ -71,17 +73,39 @@ export const FACT_WORDS = {
   rung: "Rung",
 } as const;
 export const LIVE_WORD = "live";
-export const NOT_LIVE_WORD = "not live";
+export const QUIET_WORD = "quiet";
 /** The most machines that the strip names. The rest read "+N". */
 export const MACHINES_MAX = 4;
 
-/** A session that works now: it needs a person, works or waits. */
-const isLive = (s: Pick<LensSession, "state">): boolean =>
-  s.state === "you" || s.state === "working" || s.state === "waiting";
+/**
+ * A session with no event for this long is not live, whatever its state. It
+ * mirrors `MAP_QUIET_AFTER_S` of the summary read (2 hours).
+ */
+export const LIVE_WITHIN_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * A session that works now, by its OWN state from the read (`ownState`): it
+ * works, waits or asks a person, and its last event is recent. The lens state
+ * will not do: SW-109 maps a quiet orchestrator with a live lane to Waiting.
+ * A session with no time trusts its state.
+ */
+export function isLive(s: Pick<LensSession, "ownState" | "lastAt">, nowMs: number): boolean {
+  if (s.ownState !== "working" && s.ownState !== "waiting" && s.ownState !== "waiting_on_person") return false;
+  const at = Date.parse(s.lastAt ?? "");
+  return Number.isNaN(at) || nowMs - at <= LIVE_WITHIN_MS;
+}
+
+/** The read options of the strip. `truncated`: the read holds only the first sessions. */
+export interface ProgramRead {
+  nowMs: number;
+  truncated?: boolean;
+}
 
 const blank = (key: string, label: string): ProgramFact => ({ key, label, value: null, filter: null });
 
-function nowGroup(sessions: readonly LensSession[], board: BatonBoard): ProgramGroup {
+function nowGroup(sessions: readonly LensSession[], board: BatonBoard, truncated: boolean): ProgramGroup {
+  // A truncated read holds the first sessions only, so each count is a floor.
+  const count = (n: number): string => (truncated && n > 0 ? `${n}+` : String(n));
   const ci = board.stations.find((r) => r.key === "ci")!;
   const merge = board.stations.find((r) => r.key === "merge")!;
   const waits = board.people.reduce((n, r) => n + r.count, 0);
@@ -91,19 +115,19 @@ function nowGroup(sessions: readonly LensSession[], board: BatonBoard): ProgramG
   );
   const station = (key: StationKey, label: string, row: typeof ci): ProgramFact =>
     row.data
-      ? { key, label, value: String(row.count), filter: row.count > 0 ? { kind: "station", station: key } : null }
+      ? { key, label, value: count(row.count), filter: row.count > 0 ? { kind: "station", station: key } : null }
       : blank(key, label);
   return {
     key: "now",
     label: PROGRAM_WORDS.now,
     facts: [
-      { key: "working", label: FACT_WORDS.working, value: String(sessions.filter((s) => s.state === "working").length), filter: null },
+      { key: "working", label: FACT_WORDS.working, value: count(sessions.filter((s) => s.state === "working").length), filter: null },
       station("ci", FACT_WORDS.ci, ci),
       station("merge", FACT_WORDS.merge, merge),
       {
         key: "people",
         label: FACT_WORDS.people,
-        value: waits > 0 && oldest !== null ? `${waits} · ${OLDEST_WORD} ${ageWords(oldest)}` : String(waits),
+        value: waits > 0 && oldest !== null ? `${count(waits)} · ${OLDEST_WORD} ${ageWords(oldest)}` : count(waits),
         // The People rows are sorted oldest first (`batonBoard`).
         filter: board.people[0] ? { kind: "people", person: board.people[0].person } : null,
       },
@@ -111,12 +135,14 @@ function nowGroup(sessions: readonly LensSession[], board: BatonBoard): ProgramG
   };
 }
 
-function healthGroup(sessions: readonly LensSession[]): ProgramGroup {
+function healthGroup(sessions: readonly LensSession[], nowMs: number): ProgramGroup {
   const lanes = new Map<string, number>();
   for (const s of sessions) {
+    if (!isLive(s, nowMs)) continue;
     const host = s.host ?? NOT_REPORTED;
-    lanes.set(host, (lanes.get(host) ?? 0) + Number(isLive(s)));
+    lanes.set(host, (lanes.get(host) ?? 0) + 1);
   }
+  // Only a machine with a live session. A machine whose sessions are quiet is left out.
   const machines = [...lanes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const facts: ProgramFact[] = [blank("main", FACT_WORDS.main)];
   for (const [host, live] of machines.slice(0, MACHINES_MAX)) {
@@ -126,14 +152,23 @@ function healthGroup(sessions: readonly LensSession[]): ProgramGroup {
     facts.push({ key: "machines:more", label: `+${machines.length - MACHINES_MAX}`, value: "", filter: null });
   }
   facts.push(blank("quota", FACT_WORDS.quota), blank("disk", FACT_WORDS.disk));
-  // An orchestrator: a session that dispatched a lane, with no dispatcher on the map.
-  const orchs = sessions.filter((s) => s.dispatchers.length === 0 && s.dispatched.length > 0);
-  facts.push(
-    orchs.length === 0
-      ? blank("orch", FACT_WORDS.orch)
-      : { key: "orch", label: FACT_WORDS.orch, value: orchs.some(isLive) ? LIVE_WORD : NOT_LIVE_WORD, filter: null },
-  );
+  facts.push(orchFact(sessions, nowMs));
   return { key: "health", label: PROGRAM_WORDS.health, facts };
+}
+
+/**
+ * The orchestrator: a session that dispatched a lane, with no dispatcher on the
+ * map. "live" when one of them is live by its own state. "quiet · 3 d" in the
+ * warning tone when each is quiet: the age is that of the newest event of any
+ * of them. "—" when the map holds none.
+ */
+function orchFact(sessions: readonly LensSession[], nowMs: number): ProgramFact {
+  const orchs = sessions.filter((s) => s.dispatchers.length === 0 && s.dispatched.length > 0);
+  if (orchs.length === 0) return blank("orch", FACT_WORDS.orch);
+  if (orchs.some((s) => isLive(s, nowMs))) return { key: "orch", label: FACT_WORDS.orch, value: LIVE_WORD, filter: null };
+  const newest = Math.max(...orchs.map((s) => Date.parse(s.lastAt ?? "")).filter((at) => !Number.isNaN(at)));
+  const value = Number.isFinite(newest) ? `${QUIET_WORD} · ${ageWords(Math.max(0, (nowMs - newest) / 1000))}` : QUIET_WORD;
+  return { key: "orch", label: FACT_WORDS.orch, value, filter: null, tone: "warn" };
 }
 
 /**
@@ -141,15 +176,15 @@ function healthGroup(sessions: readonly LensSession[]): ProgramGroup {
  * and their `batonBoard`. The board is the one count of the rail, so "On CI"
  * and the CI station never disagree.
  */
-export function programStrip(sessions: readonly LensSession[], board: BatonBoard): ProgramGroup[] {
+export function programStrip(sessions: readonly LensSession[], board: BatonBoard, read: ProgramRead): ProgramGroup[] {
   return [
     {
       key: "flow",
       label: PROGRAM_WORDS.flow,
       facts: [blank("merged", FACT_WORDS.merged), blank("released", FACT_WORDS.released), blank("next", FACT_WORDS.next)],
     },
-    nowGroup(sessions, board),
-    healthGroup(sessions),
+    nowGroup(sessions, board, read.truncated ?? false),
+    healthGroup(sessions, read.nowMs),
     { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },
   ];
 }
@@ -157,6 +192,15 @@ export function programStrip(sessions: readonly LensSession[], board: BatonBoard
 /** True when no fact of the group has data today. The group then reads its label and one "—". */
 export function groupEmpty(group: ProgramGroup): boolean {
   return group.facts.every((f) => f.value === null);
+}
+
+/**
+ * The facts that the map line draws. A group with data drops its "—" facts, so
+ * the line fits one row. A group with none reads its label and one "—". The
+ * phone list keeps every fact.
+ */
+export function lineFacts(group: ProgramGroup): ProgramFact[] {
+  return group.facts.filter((f) => f.value !== null);
 }
 
 /** "On CI 2", "Merge queue —", "metorite-home 3 live", "+2". */
