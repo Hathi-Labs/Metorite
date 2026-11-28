@@ -55,8 +55,22 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("HOME", "~")).expanduser()
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "packages" / "acb_common"))
-from acb_common.secret_shapes import looks_like_secret  # noqa: E402 - the one credential list
+
+
+def _load_secret_shapes():
+    """The one credential list, loaded by its path. ``secret_shapes.py`` is stdlib
+    only, and this skips the package ``__init__`` (structlog), so the script runs
+    on plain Python (§7b.11.5)."""
+    import importlib.util
+    path = HERE.parent / "packages" / "acb_common" / "acb_common" / "secret_shapes.py"
+    spec = importlib.util.spec_from_file_location("_idle_secret_shapes", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod.looks_like_secret
+
+
+looks_like_secret = _load_secret_shapes()
 
 REPO = Path(os.environ.get("IDLE_WORK_REPO", str(HOME / "Metorite")))
 LANES_DIR = Path(os.environ.get("KEEPER_LANES_DIR", str(HOME / "lanes")))
@@ -80,7 +94,7 @@ RESCUE_PREFIX = "refs/heads/rescue/"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 #: File names that hold a credential by their name alone. A rescue stops on them.
 SECRET_NAME_RE = re.compile(
-    r"(?:^|/)(?:\.env(?:\.[^/]*)?|[^/]*\.pem|[^/]*\.key|id_(?:rsa|ed25519|ecdsa)|"
+    r"(?:^|/)(?:\.env(?:\.[^/]*)?|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|ed25519|ecdsa)|"
     r"credentials\.json|\.netrc|\.npmrc|\.pypirc)$")
 
 Runner = Callable[..., tuple[int, str]]
@@ -480,8 +494,8 @@ class Rescuer:
         branch = wt.get("branch") or ""
         if wt.get("primary"):
             return self.note(idx, "not saved: the primary checkout is report only")
-        if branch and PERSON_HEAD_RE.match(branch):
-            return self.note(idx, "not saved: another person's branch (rule 3)")
+        if branch and (PERSON_HEAD_RE.match(branch) or PROTECTED_HEAD_RE.match(branch)):
+            return self.note(idx, "not saved: another person's or a protected branch (rule 3)")
         facts = self.f.tree_facts(wt)  # read again just before the save
         if not facts or "error" in facts:
             return self.note(idx, "not saved: the worktree cannot be read now")
@@ -536,26 +550,31 @@ class Rescuer:
         return (sha.strip(), "") if rc == 0 and sha.strip() else (None, "git commit-tree failed")
 
     def secret_check(self, cwd: Path, sha: str) -> str | None:
-        """The first file whose name or added line has a credential shape, else None."""
-        rc, oldest = self.f.git("rev-list", "--reverse", sha, "--not", "--remotes", cwd=cwd)
-        first = oldest.split()[0] if rc == 0 and oldest.split() else None
-        if first is None:
-            return None  # every commit is on a remote already
-        rc, parent = self.f.git("rev-parse", "--verify", "-q", f"{first}^", cwd=cwd)
-        base = parent.strip() if rc == 0 and parent.strip() else EMPTY_TREE
-        rc, names = self.f.git("diff", "--name-only", "--no-renames", base, sha, cwd=cwd, timeout=600)
+        """The first file whose name or added line has a credential shape, else None.
+
+        It reads EVERY commit that the push sends (``sha --not --remotes``), one
+        by one, not the net diff: a line that one commit adds and a later one
+        removes still goes to origin. ``--text`` reads a binary file as lines."""
+        span = (sha, "--not", "--remotes")
+        rc, names = self.f.git("log", "--format=", "--name-only", "--no-renames", *span, cwd=cwd, timeout=600)
         if rc != 0:
-            return "the diff (it cannot be read)"
+            return "the history (it cannot be read)"
         for name in names.splitlines():
-            if SECRET_NAME_RE.search(name) or looks_like_secret(name):
+            if name and (SECRET_NAME_RE.search(name) or looks_like_secret(name)):
                 return name
-        rc, diff = self.f.git("diff", "-U0", "--no-renames", "--no-color", base, sha, cwd=cwd, timeout=600)
+        rc, diff = self.f.git("log", "--format=", "-p", "-U0", "--text", "--no-renames", "--no-color",
+                              "--no-ext-diff", "--no-textconv", *span, cwd=cwd, timeout=600)
         if rc != 0:
-            return "the diff (it cannot be read)"
-        current = "?"
+            return "the history (it cannot be read)"
+        current, header = "?", False
         for line in diff.splitlines():
-            if line.startswith("+++ "):
-                current = line[4:].removeprefix("b/")
+            if line.startswith("diff --git "):
+                header, current = True, "?"
+            elif header:
+                if line.startswith("+++ "):
+                    current = line[4:].removeprefix("b/")
+                elif line.startswith("@@"):
+                    header = False
             elif line.startswith("+") and looks_like_secret(line[1:]):
                 return current
         return None
@@ -571,9 +590,24 @@ class Rescuer:
             have = out.split()[0] if out.split() else ""
             if not have:
                 return ref, ""
-            if have == sha:
+            if have == sha or self.same_save(have, sha, ref):
                 return "already", ""
         return None, "no free rescue ref name"
+
+    def same_save(self, have: str, sha: str, ref: str) -> bool:
+        """True when the ref already holds this save: the same tree on the same parent.
+
+        A new run makes a new commit (a new time, new idle hours) for the same
+        content. Without this, each 2 h run pushes one more ref."""
+        if self.f.git("cat-file", "-e", f"{have}^{{commit}}")[0] != 0:
+            self.f.git("fetch", "-q", "--no-tags", "origin", ref, timeout=300)
+        pairs = []
+        for c in (have, sha):
+            rc, out = self.f.git("rev-parse", f"{c}^{{tree}}", f"{c}^@")
+            if rc != 0:
+                return False
+            pairs.append(out.split())
+        return pairs[0] == pairs[1]
 
 
 def metorite_runs() -> list[dict] | None:

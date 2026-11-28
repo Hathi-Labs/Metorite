@@ -405,7 +405,9 @@ def test_rescue_takes_the_next_name_when_the_ref_holds_other_content(machine):
     rescue(machine)
     refs = origin_refs(machine)
     assert f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}-2" in refs
-    # A second run finds its own save and pushes nothing new.
+    # A second run finds its own save and pushes nothing new, though it makes
+    # a new commit (a new time) for the same content.
+    time.sleep(1.1)
     f = rescue(machine)
     assert origin_refs(machine) == refs
     assert "saved to an existing rescue ref" in rows(f, machine.dirty)[0]
@@ -495,7 +497,7 @@ def test_another_persons_branch_is_never_saved(machine):
     os.utime(wt / "p.txt", (OLD, OLD))
     f = rescue(machine)
     assert not any("ishaan" in r for r in origin_refs(machine))
-    assert "another person's branch" in rows(f, wt)[0]
+    assert "another person's or a protected branch" in rows(f, wt)[0]
 
 
 def test_a_change_after_the_scan_stops_the_save(machine):
@@ -535,3 +537,95 @@ def test_s3_reads_every_pr_head_not_a_capped_list(machine):
     finder(machine, runner=runner).scan()
     [gh] = [a for a in calls if a[0] == machine.gh]
     assert "--paginate" in gh and not any("--limit" in x for x in gh)
+
+
+def test_a_third_save_name_takes_dash_3(machine):
+    for n in ("", "-2"):
+        git(machine.repo, "push", "-q", "origin", f"main:refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}{n}")
+    rescue(machine)
+    assert f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}-3" in origin_refs(machine)
+
+
+def test_a_protected_branch_is_never_saved(machine):
+    wt = machine.tree("green", "green/batch-1")
+    (wt / "g.txt").write_text("batch", encoding="utf-8")
+    os.utime(wt / "g.txt", (OLD, OLD))
+    f = rescue(machine)
+    assert not any("green" in r for r in origin_refs(machine))
+    assert "protected branch" in rows(f, wt)[0]
+
+
+def test_an_ignored_file_stays_out_of_the_rescue(machine):
+    (machine.dirty / ".gitignore").write_text("secret.log\nbuild/\n", encoding="utf-8")
+    (machine.dirty / "secret.log").write_text("ignored", encoding="utf-8")
+    (machine.dirty / "build").mkdir()
+    (machine.dirty / "build" / "o.bin").write_bytes(b"\0\1")
+    for f in (".gitignore", "secret.log", "build/o.bin"):
+        os.utime(machine.dirty / f, (OLD, OLD))
+    rescue(machine)
+    sha = origin_refs(machine)[f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}"]
+    files = git(machine.origin, "ls-tree", "-r", "--name-only", sha).split()
+    assert "wip.txt" in files and ".gitignore" in files
+    assert "secret.log" not in files and "build/o.bin" not in files
+
+
+def test_a_deleted_file_is_absent_from_the_rescue(machine):
+    (machine.dirty / "README").unlink()
+    rescue(machine)
+    sha = origin_refs(machine)[f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}"]
+    assert "README" not in git(machine.origin, "ls-tree", "-r", "--name-only", sha).split()
+    assert not (machine.dirty / "README").exists()  # and the worktree keeps the deletion
+
+
+def test_a_secret_added_then_removed_in_unpushed_commits_stops_the_save(machine):
+    """The push sends every commit, so each commit is read, not the net diff."""
+    leak = machine.unpushed / "leak.cfg"
+    leak.write_text("GITHUB_TOKEN=ghp_" + "B" * 36 + "\n", encoding="utf-8")
+    git(machine.unpushed, "add", "leak.cfg")
+    git(machine.unpushed, "commit", "-q", "-m", "add", when=OLD)
+    git(machine.unpushed, "rm", "-q", "leak.cfg")
+    git(machine.unpushed, "commit", "-q", "-m", "remove", when=OLD)
+    f = rescue(machine)
+    assert not any("devx-unpushed" in r for r in origin_refs(machine))
+    assert "secret-shaped content in leak.cfg" in rows(f, machine.unpushed)[0]
+
+
+def test_a_secret_in_a_binary_file_stops_the_save(machine):
+    (machine.dirty / "cache.bin").write_bytes(b"k\0token: ghp_" + b"C" * 36 + b"\n")
+    os.utime(machine.dirty / "cache.bin", (OLD, OLD))
+    f = rescue(machine)
+    assert not any("devx-dirty" in r for r in origin_refs(machine))
+    assert "secret-shaped content in cache.bin" in rows(f, machine.dirty)[0]
+
+
+def test_a_line_that_starts_with_plus_plus_is_still_read(machine):
+    """With -U0, an added '++ x' line prints as '+++ x', the shape of a file header."""
+    (machine.dirty / "plus.txt").write_text("++ token=ghp_" + "D" * 36 + "\n", encoding="utf-8")
+    os.utime(machine.dirty / "plus.txt", (OLD, OLD))
+    f = rescue(machine)
+    assert not any("devx-dirty" in r for r in origin_refs(machine))
+    assert "secret-shaped content in plus.txt" in rows(f, machine.dirty)[0]
+
+
+def test_a_worktree_that_changes_during_the_save_gets_an_error_line(machine):
+    def runner(argv, cwd, **kw):
+        res = iw.run(argv, cwd, **kw)
+        if "push" in argv and str(cwd) == str(machine.dirty):
+            git(machine.dirty, "add", "wip.txt")  # someone writes the real index now
+        return res
+
+    f = rescue(machine, runner=runner)
+    assert ("ERROR", str(machine.dirty)) in [(s, t) for s, t, _, _ in f.lines]
+
+
+def test_the_script_runs_on_plain_python(tmp_path):
+    """§7b.11.5: standard library only. The tests run under uv, so run a bare python."""
+    plain = next((p for p in ("/usr/bin/python3", "/usr/local/bin/python3") if Path(p).exists()), None)
+    if plain is None:
+        pytest.skip("no system python3 on this machine")
+    env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
+    env["IDLE_WORK_MODE"] = "off"
+    res = subprocess.run([plain, "-I", str(REPO / "scripts" / "idle_work.py")], cwd=tmp_path, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    assert "Nothing runs" in res.stdout
