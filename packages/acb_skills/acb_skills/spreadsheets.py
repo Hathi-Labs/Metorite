@@ -211,15 +211,18 @@ async def make_file(spec: dict[str, Any]) -> dict[str, Any]:
         if kind == "rows":
             data, rows, sheets = await asyncio.to_thread(_build_inline, checked)
         else:
-            from acb_skills.crm_tools import _current_user_email
+            from acb_skills.memory_tools import run_member_address
 
             if not _source_open(kind):
                 return _error(
                     f"This assistant cannot read {_APPS[kind]}, so it cannot export it. "
                     f"Ask the {_APPS[kind]} assistant, or an admin can turn on its "
                     f"{_APPS[kind]} skill.")
-            if "@" not in _current_user_email():
-                # A shared room runs as the room, which is no member.
+            if run_member_address() is None:
+                # A shared room runs as the room (memory id ``room:<thread>``),
+                # which is no member. The one test is run_member_address (task
+                # 4017, fence test_run_member_address.py): a bare "@" test reads
+                # ``room:team@x`` as a member.
                 return _error(f"This chat has no one member to act as, so it cannot read "
                               f"{_APPS[kind]}. Ask in your own chat.")
             data, rows, sheets = await _fetch(kind, checked)
