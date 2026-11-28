@@ -501,5 +501,22 @@ def test_an_unknown_kid_during_a_fetch_is_refused_at_once(key, server):
     _verify(g.mint(key, g.claims()), server)
     operator_google.KEYS._fetching = True
     operator_google.KEYS._tried_at = None
-    _refused(g.mint(key, g.claims(), kid="other"), server, "kid-unknown")
+    _refused(g.mint(key, g.claims(), kid="other"), server, "keys-busy")
     assert len(server.calls) == 1
+
+
+@pytest.mark.parametrize("bad", [
+    {"kty": "RSA", "kid": "no-n", "e": "AQAB"},
+    {"kty": "RSA", "kid": "bad-n", "n": "!!!", "e": "AQAB"},
+    {"kty": "RSA", "kid": 7},
+    "not-a-dict",
+])
+def test_a_malformed_key_entry_is_skipped_and_the_good_ones_kept(key, bad):
+    """One bad entry in Google's document must not answer 500."""
+    server = g.KeyServer(bad, g.jwk_of(key))
+    _verify(g.mint(key, g.claims()), server)
+
+
+def test_a_document_of_only_malformed_entries_is_a_refusal():
+    server = g.KeyServer({"kty": "RSA", "kid": "no-n", "e": "AQAB"})
+    _refused(g.mint(g.new_key(), g.claims()), server, "keys-empty")

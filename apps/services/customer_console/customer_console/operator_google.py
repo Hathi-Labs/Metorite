@@ -188,6 +188,10 @@ class _KeyCache:
                 held = self._cached(kid, now)
                 if held is not None:
                     return held
+                # ⚠️ The log reason names the true cause. A fetch in flight
+                # is not an outage: the person can try again in a moment.
+                if self._fetching:
+                    raise GoogleTokenRejected("keys-busy")
                 if self._fetched_at is None or (
                     self._tried_at is not None and self._tried_at > self._fetched_at
                 ):
@@ -243,9 +247,13 @@ def _fetch_keys(get: Getter) -> dict[str, Any]:
         kid = entry.get("kid")
         if not isinstance(kid, str) or not kid or entry.get("kty") != "RSA":
             continue
+        # ⚠️ Skip a malformed entry, and keep the good ones. PyJWT raises
+        # `InvalidKeyError` for an RSA entry with no `n`, and that is not a
+        # `PyJWKError`, so catching only that let one bad entry answer 500
+        # (verifier finding, 2026-11-28).
         try:
             keys[kid] = jwt.PyJWK(entry, algorithm="RS256").key
-        except jwt.exceptions.PyJWKError:
+        except (jwt.exceptions.PyJWTError, ValueError, TypeError, KeyError):
             continue
     if not keys:
         raise GoogleTokenRejected("keys-empty")
