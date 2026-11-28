@@ -21,9 +21,7 @@ import {
   groupText,
   isLive,
   LIVE_WITHIN_MS,
-  lineFacts,
-  missingText,
-  programLine,
+  PROGRAM_ORDER,
   programStrip,
 } from "./agentProgram";
 import {
@@ -116,8 +114,10 @@ describe("the program strip with data", () => {
   const board = batonBoard(model.sessions, NOW);
   const groups = programStrip(model.sessions, board, { nowMs: NOW });
 
-  it("has the four groups in order", () => {
-    expect(groups.map((g) => g.label)).toEqual([PROGRAM_WORDS.flow, PROGRAM_WORDS.now, PROGRAM_WORDS.health, PROGRAM_WORDS.plan]);
+  it("has the four groups in order, Now first", () => {
+    expect(PROGRAM_ORDER).toEqual(["now", "health", "flow", "plan"]);
+    expect(groups.map((g) => g.key)).toEqual(["now", "health", "flow", "plan"]);
+    expect(groups.map((g) => g.label)).toEqual([PROGRAM_WORDS.now, PROGRAM_WORDS.health, PROGRAM_WORDS.flow, PROGRAM_WORDS.plan]);
   });
 
   it("counts Now from the one batonBoard", () => {
@@ -155,8 +155,6 @@ describe("the program strip with data", () => {
     ]);
     expect(fact(health, "orch")!.tone).toBeUndefined();
     expect(groupEmpty(health)).toBe(false);
-    // The map line drops the "—" facts of a group with data.
-    expect(lineFacts(health).map(factText)).toEqual(["metorite-home 1 live", "Vijay PC 1 live", "Orchestrator live"]);
   });
 
   it("judges the orchestrator by its own state: a boss quiet for 3 days reads quiet", () => {
@@ -169,7 +167,7 @@ describe("the program strip with data", () => {
     const health = group(programStrip(quiet.sessions, batonBoard(quiet.sessions, NOW), { nowMs: NOW }), "health");
     expect(fact(health, "orch")).toMatchObject({ value: "quiet · 3 d", tone: "warn" });
     // The quiet boss is no live session of its machine.
-    expect(lineFacts(health).map(factText)).toEqual(["metorite-home 1 live", "Orchestrator quiet · 3 d"]);
+    expect(health.facts.map(factText)).toEqual(["Main —", "metorite-home 1 live", "Quota —", "Disk —", "Orchestrator quiet · 3 d"]);
   });
 
   it("reads a working session with an old event as not live", () => {
@@ -247,26 +245,13 @@ describe("the program strip with no data", () => {
   });
 });
 
-describe("the map line of the strip", () => {
-  const model = buildLensModel(endedFleet(), new Map(), BEN);
-  const groups = programStrip(model.sessions, batonBoard(model.sessions, NOW), { nowMs: NOW });
-
-  it("puts Health before Now, and leaves out each group and fact with no data", () => {
-    const line = programLine(groups);
-    expect(line.groups.map((g) => g.key)).toEqual(["health", "now"]);
-    expect(line.missing).toEqual(["Flow", "Merge queue", "Main", "Quota", "Disk", "Plan"]);
-    expect(missingText(line.missing)).toBe("No data yet: Flow, Merge queue, Main, Quota, Disk, Plan");
-    // The tail and the drawn facts together hold every fact of the phone list.
-    const drawn = line.groups.flatMap((g) => lineFacts(g)).length;
-    const blanks = groups.flatMap((g) => g.facts).filter((f) => f.value === null).length;
-    expect(drawn + blanks).toBe(groups.flatMap((g) => g.facts).length);
-  });
-
-  it("leaves Health out too when no session is on the map, and has no tail when all has data", () => {
-    const empty = programLine(programStrip([], batonBoard([], NOW), { nowMs: NOW }));
-    expect(empty.groups.map((g) => g.key)).toEqual(["now"]);
-    expect(empty.missing).toEqual(["Flow", "Merge queue", "Health", "Plan"]);
-    expect(missingText([])).toBe("");
+describe("the order of the strip", () => {
+  it("keeps Now first with every session set, and with none", () => {
+    const model = buildLensModel(endedFleet(), new Map(), BEN);
+    for (const sessions of [model.sessions, []]) {
+      const groups = programStrip(sessions, batonBoard(sessions, NOW), { nowMs: NOW });
+      expect(groups.map((g) => g.key)).toEqual(["now", "health", "flow", "plan"]);
+    }
   });
 });
 
