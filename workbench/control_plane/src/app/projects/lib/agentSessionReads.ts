@@ -15,7 +15,8 @@ import type { AgentMap, MapChild, MapRun } from "./agentMap";
 export type SessionRead =
   | { kind: "loading" }
   | { kind: "error" }
-  | { kind: "ready"; runs: MapRun[]; children: MapChild[] };
+  /** `canRelease`: SW-62 item 4, the release of a session is on for the org. */
+  | { kind: "ready"; runs: MapRun[]; children: MapChild[]; canRelease?: boolean };
 
 /** Reads one session. `null` means the caller may not read it. */
 export type ReadSession = (sessionId: string) => Promise<AgentMap | null>;
@@ -32,6 +33,7 @@ export function sessionRead(map: AgentMap | null, sessionId: string): SessionRea
     kind: "ready",
     runs: map.runs.filter((r) => r.session_id === sessionId),
     children: map.children.filter((c) => c.session_id === sessionId),
+    ...(map.canRelease ? { canRelease: true } : {}),
   };
 }
 
