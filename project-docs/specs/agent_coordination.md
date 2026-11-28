@@ -8,7 +8,7 @@
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
 
-**SW-119 (where the work is, task 4226) is built, not merged, 2026-11-28. It adds no migration. `released` and `live` wait for SW-72.**
+**SW-119 (where the work is, task 4226) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-28. It adds no migration. `released` and `live` wait for SW-72.**
 
 **SW-27a (the project sequences: migration 477 and the reserve route) is merged, 2026-11-22 (`14972af16`). SW-27b (the MCP tool `reserve_number`, task 3893) is merged, 2026-11-24 (`eca634ead`). SW-27c2 (a merge marks the numbers used, task 3894) is merged, 2026-11-25 (`c61dc98d6`). SW-27c1 (`mark_number`, task 3938) is built and dark, 2026-11-25. SW-27c3 and SW-27d are open.**
 
@@ -2577,7 +2577,8 @@ They keep their own gates.
 - **The stage words.** The path is `building`, `verifying`, `reviewing`, `pr_open`, `ci`, `merge_queue`, `merged`, `released` and `live`. Two holds cover any stage: `waiting_on_person`, then `failed`. These words tell where the work is now. The SW-71 stages (`audit` to `live`) are a checklist with a state for each stage. They are a separate thing, and SW-119 writes none of them. The map is `building` for `build`, `verifying` for `verify`, `reviewing` for `review`, `ci` for `ci`, `merged` for `merge`, `released` for `release` and `live` for `live`. SW-119 has no `audit` and no `preview` word. It adds `pr_open` and `merge_queue`, and SW-71 has neither.
 - **Not built.** The SW-72 release record has no store on main. So `released` and `live` never show yet, and `work_stage.release_records` is the hook. The MCP map tool drops the three fields (`AGENT_MAP_RUN_KEYS`). That is a follow-up.
 - **Fence.** `tests/unit/test_work_stage.py` (the table), `tests/unit/test_work_stage_r8.py` (R8), `tests/unit/test_agent_label_fence.py` (the new reader), `tests/unit/test_mcp_edge_protocol.py`.
-- **Risk.** STANDARD. **Gate.** AGENT-SAFE. **Depends on.** SW-116, and SW-72 for `released` and `live`.
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. The map read and `get_task` both read that flag through `agent_summary.agent_map_allowed`. With the org off, `get_task` gives no stage and sends no query. **Depends on.** SW-116, and SW-72 for `released` and `live`.
+- **Fold.** PR 2983 writes a planned SW-119 row in §5. When the second of the two pull requests merges, fold this row into that row. Use the built names: the function `work_stage` and the test file `test_work_stage.py`.
 
 #### SW-116 · Agents report their external jobs
 

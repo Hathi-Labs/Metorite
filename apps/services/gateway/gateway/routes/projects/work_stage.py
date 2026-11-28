@@ -58,6 +58,9 @@ table test pins the order. When SW-72 lands, fill :func:`release_records`
 from its store and change nothing else here. Do not call GitHub or read the
 deployed commit of this process instead: a read must not reach outside.
 
+**Dark.** ``get_task`` gives the three fields only while ``AGENT_MAP_ORGS``
+holds the org, the flag of the map read. The map read is behind the same flag.
+
 **Visibility (D12).** The callers pass only tasks that the member already sees
 (``load_visible_task`` for ``get_task``, the ONE ``seen`` text for the map).
 Every record that this module reads is a record of such a task: its runs and
@@ -378,9 +381,19 @@ async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, A
     }
 
 
-async def attach_work_stage(db: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def attach_work_stage(
+    db: Any, rows: list[dict[str, Any]], *, organization_id: str | None,
+) -> list[dict[str, Any]]:
     """Fill :data:`STAGE_KEYS` on each task row (``id``), in place. The call
-    site of ``GET /projects/tasks/{id}``, inside its session."""
+    site of ``GET /projects/tasks/{id}``, inside its session.
+
+    Dark: while ``AGENT_MAP_ORGS`` does not hold *organization_id* (the one
+    reader ``agent_summary.agent_map_allowed``), the rows get no key and the
+    read sends no statement. The org comes from the session (R5)."""
+    from gateway.routes.projects.agent_summary import agent_map_allowed
+
+    if not agent_map_allowed(organization_id):
+        return rows
     stages = await task_stages(db, [str(r["id"]) for r in rows if r.get("id")])
     empty = dict.fromkeys(STAGE_KEYS)
     for row in rows:

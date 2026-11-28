@@ -267,6 +267,43 @@ def test_the_runs_flag_off_keeps_merged_and_drops_run_stages(monkeypatch) -> Non
     assert asyncio.run(ws.task_stages(_NoRefs("t1"), ["t1"]))["t1"] == want(None, None, None)
 
 
+class _NoDB:
+    """A session that refuses each statement."""
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+        raise AssertionError(f"a statement ran: {stmt}")
+
+
+def test_get_task_is_dark_while_the_map_flag_is_off(monkeypatch) -> None:
+    """With ``AGENT_MAP_ORGS`` off for the org, ``attach_work_stage`` adds no
+    key and sends no statement. Mutation: drop the flag test."""
+    import asyncio
+
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "agent_map_orgs", "")
+    rows = [{"id": "t1"}]
+    asyncio.run(ws.attach_work_stage(_NoDB(), rows, organization_id="org-1"))
+    assert rows == [{"id": "t1"}]
+    monkeypatch.setattr(get_settings(), "agent_map_orgs", "org-2")
+    asyncio.run(ws.attach_work_stage(_NoDB(), rows, organization_id="org-1"))
+    assert rows == [{"id": "t1"}]
+
+
+def test_get_task_reads_the_stage_while_the_map_flag_is_on(monkeypatch) -> None:
+    import asyncio
+
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "agent_map_orgs", "org-1")
+    monkeypatch.setattr(ws, "agent_runs_enabled", lambda: True)
+    db = _FakeDB("t1")
+    rows = [{"id": "t1"}]
+    asyncio.run(ws.attach_work_stage(db, rows, organization_id="org-1"))
+    assert rows[0]["stage"] == "pr_open" and ws._REFS_SQL in db.ran
+    assert set(ws.STAGE_KEYS) <= set(rows[0])
+
+
 def test_the_children_cap_holds_per_task() -> None:
     """The child read caps the children of each task, not of the whole read,
     so a busy task never pushes another task out. Mutation: go back to one
