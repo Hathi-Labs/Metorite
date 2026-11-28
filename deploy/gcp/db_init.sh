@@ -28,10 +28,9 @@ note() { printf '    %s\n' "$*"; }
 fail() { printf '\n!! [aroh-db] %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -un)" = acb ] || fail "run as acb"
-set -a
-# shellcheck disable=SC1091
-. "$APP/.env"
-set +a
+# shellcheck source=deploy/gcp/envfile.sh
+. "$(dirname "${BASH_SOURCE[0]}")/envfile.sh"
+export_names "$APP/.env" "${DB_ENV_NAMES[@]}"
 : "${PGHOST:?}" "${PGUSER:?}" "${PGPASSWORD:?}" "${POSTGRES_DB:?}" "${DATABASE_URL:?}"
 owner="$PGUSER"; db="$POSTGRES_DB"
 # The app role and its password, from DATABASE_URL (role:password@host).
@@ -39,7 +38,7 @@ app_role="$(printf '%s' "$DATABASE_URL" | sed -E 's#^[^:]+://([^:]+):.*#\1#')"
 APP_PW="$(printf '%s' "$DATABASE_URL" | sed -E 's#^[^:]+://[^:]+:([^@]+)@.*#\1#')"
 export APP_PW
 [[ "$app_role" =~ ^[a-z_][a-z0-9_]*$ ]] || fail "DATABASE_URL names no plain app role"
-[ "$app_role" != "$owner" ] || fail "the app role must not be the owner role. FORCE RLS binds only a non-owner."
+[ "$app_role" != "$owner" ] || fail "the app role must not be the owner role, which runs the migrations and may hold BYPASSRLS."
 cc_env="$APP/apps/services/customer_console/.env"
 cc_db="$(sed -nE 's#^CUSTOMER_CONSOLE_DATABASE_URL=[^/]+//[^/]+/([A-Za-z0-9_]+).*#\1#p' "$cc_env" | tail -1)"
 [ -n "$cc_db" ] || fail "$cc_env names no Console database"
@@ -132,10 +131,7 @@ say "7. The Console ladder"
 # The runner gives the DSN to psql on its command line. So the DSN here holds
 # no password, and libpq takes it from PGPASSWORD (the owner's, from .env).
 (
-  set -a
-  # shellcheck disable=SC1090
-  . "$cc_env"
-  set +a
+  export_names "$cc_env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT
   CUSTOMER_CONSOLE_DATABASE_URL="$(printf '%s' "$CUSTOMER_CONSOLE_DATABASE_URL" | sed -E 's#^([^:]+://[^:@/]+):[^@]*@#\1@#')"
   case "$CUSTOMER_CONSOLE_DATABASE_URL" in *"$PGPASSWORD"*) fail "the Console DSN still holds the password" ;; esac
   export CUSTOMER_CONSOLE_DATABASE_URL

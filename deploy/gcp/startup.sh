@@ -66,8 +66,11 @@ acb_git() { sudo -u acb -H git -C "$app" "$@"; }
 [ -d "$app/.git" ] || sudo -u acb -H git clone -q "$repo" "$app"
 acb_git remote set-url origin "$repo"
 acb_git fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*'
-# The checkout holds no change of its own: every file the box writes is
-# untracked or ignored (.env, .env.local, .next, node_modules, data).
+# The box writes untracked or ignored files (.env, .env.local, .next,
+# node_modules, data), and they stay. The gateway also writes two TRACKED
+# files, apps/services/gateway/agents.json and infra/provider_models_cache.json.
+# The forced checkout resets them to the commit at each boot. On this test
+# box that loses nothing that matters: no agent is registered here.
 acb_git checkout -q --detach --force "$sha"
 [ "$(acb_git rev-parse HEAD)" = "$sha" ] || fail "the app clone is not at ${sha:0:12}"
 say "App clone at ${sha:0:12}"

@@ -23,6 +23,10 @@ set -euo pipefail
 # shellcheck source=deploy/gcp/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_aroh_vm
+# shellcheck source=deploy/gcp/envfile.sh
+. "$GCP_DIR/envfile.sh"
+# The public facts that render_env.sh wrote (root-owned, no secret).
+export_names "$AROH_ETC/stack.conf" APP_URL API_URL OPERATOR_URL DEMO_EMAIL
 cd "$APP"
 sha="$(src_sha)"
 [ "$(as_acb git -C "$APP" rev-parse HEAD)" = "$sha" ] || fail "the app clone is not at the commit of the root clone (${sha:0:12})"
@@ -33,6 +37,19 @@ wait_ready() {  # NAME URL SECONDS
   for _ in $(seq 1 "$3"); do
     curl -fsS -o /dev/null -m 5 "$2" 2>/dev/null && { note "$1 answers on $2"; return 0; }
     sleep 1
+  done
+  journalctl -u "$1" --no-pager -n 40 >&2 || true
+  fail "$1 did not answer on $2 in $3 s"
+}
+
+# wait_up NAME URL SECONDS: the server answers with ANY HTTP status. The app
+# answers 503 on every path while it has no sign-in provider (proxy.ts fails
+# closed), and that is a running server, not a failed one.
+wait_up() {
+  local _ c
+  for _ in $(seq 1 "$3"); do
+    c="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$2" 2>/dev/null || true)"
+    case "$c" in 000|502|504|"") sleep 1 ;; *) note "$1 answers $c on $2"; printf '%s' "$c" > "$AROH_RUN/$1.code"; return 0 ;; esac
   done
   journalctl -u "$1" --no-pager -n 40 >&2 || true
   fail "$1 did not answer on $2 in $3 s"
@@ -108,7 +125,11 @@ wait_ready acb-customer-console http://127.0.0.1:8090/health 90
 systemctl restart acb-gateway.service
 wait_ready acb-gateway http://127.0.0.1:8080/health 120
 systemctl restart acb-workbench.service
-wait_ready acb-workbench http://127.0.0.1:3001/ 90
+wait_up acb-workbench http://127.0.0.1:3001/ 90
+if [ "$(cat "$AROH_RUN/acb-workbench.code")" = 503 ]; then
+  note "The app answers 503: it has no sign-in provider. Add the secrets"
+  note "aroh-test-auth-google-id and aroh-test-auth-google-secret (README.md §6), then redeploy."
+fi
 systemctl restart acb-operator-console.service
 wait_ready acb-operator-console http://127.0.0.1:3002/ 90
 
@@ -124,16 +145,17 @@ say "8. The demo seed"
 # RLS). With no Northwind org, nothing binds and the count is 0.
 seeded_count() {
   # shellcheck disable=SC2016  # $1 and $POSTGRES_DB expand in the acb shell
-  as_acb bash -c 'set -a; . "$1/.env"; set +a; psql -X -tA -q -v ON_ERROR_STOP=1 -d "$POSTGRES_DB"' sh "$APP" <<'SQL' | tr -d '\r' | tail -1
+  as_acb bash -c '. "$2"; export_names "$1/.env" "${DB_ENV_NAMES[@]}"; psql -X -tA -q -v ON_ERROR_STOP=1 -d "$POSTGRES_DB"' sh "$APP" "$GCP_DIR/envfile.sh" <<'SQL' | tr -d '\r' | tail -1
 SELECT set_config('app.tenant_id', id::text, false) FROM organization WHERE slug = 'northwind-demo';
 SELECT count(*) FROM pm_projects WHERE name = 'Northwind Warehouse Move';
 SQL
 }
-if [ "$(seeded_count)" != 0 ]; then
+# A failed read must stop the deploy, not read as "seeded".
+count="$(seeded_count)" || fail "the seed check could not read the database"
+[[ "$count" =~ ^[0-9]+$ ]] || fail "the seed check gave no count"
+if [ "$count" != 0 ]; then
   note "seeded before, kept"
 else
-  # shellcheck disable=SC1091
-  . "$AROH_ETC/stack.env"
   fwd_port=15432
   socat "TCP-LISTEN:$fwd_port,bind=127.0.0.1,reuseaddr,fork" "TCP:$(sql_host):5432" &
   fwd_pid=$!
@@ -143,7 +165,7 @@ else
   # command line. The script text holds names only, never a value.
   # shellcheck disable=SC2016  # each $ expands in the acb shell
   as_acb bash -c '
-    set -a; . "$1/.env"; set +a
+    . "$4"; export_names "$1/.env" "${DB_ENV_NAMES[@]}"
     app_user=$(printf "%s" "$DATABASE_URL" | sed -E "s#^[^:]+://([^:]+):.*#\\1#")
     app_pw=$(printf "%s" "$DATABASE_URL" | sed -E "s#^[^:]+://[^:]+:([^@]+)@.*#\\1#")
     export PATH=/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin PYTHONUTF8=1 PYTHONIOENCODING=utf-8
@@ -151,7 +173,7 @@ else
     export DEMO_APP_DATABASE_URL="postgresql://$app_user:$app_pw@127.0.0.1:$2/$POSTGRES_DB?sslmode=$PGSSLMODE"
     export DEMO_GATEWAY_URL=http://127.0.0.1:8080 DEMO_GATEWAY_TOKEN="$GATEWAY_INTERNAL_TOKEN" DEMO_SIGNED_IN_EMAIL="$3"
     cd "$1" && exec /home/acb/.local/bin/uv run python scripts/demo_seed/seed_demo.py' \
-    sh "$APP" "$fwd_port" "$DEMO_EMAIL" \
+    sh "$APP" "$fwd_port" "$DEMO_EMAIL" "$GCP_DIR/envfile.sh" \
     || { kill "$fwd_pid" 2>/dev/null || true; fail "the demo seed failed"; }
   kill "$fwd_pid" 2>/dev/null || true
   trap - EXIT
@@ -162,8 +184,6 @@ fi
 # Each public host, through Caddy on this VM, so the line proves the TLS
 # setup and the routes. --resolve keeps the check on this VM.
 say "9. Evidence"
-# shellcheck disable=SC1091
-. "$AROH_ETC/stack.env"
 codes=""
 insecure=()
 # A certificate that Caddy signed itself (aroh-tls=internal) is not in the

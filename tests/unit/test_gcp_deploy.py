@@ -225,7 +225,7 @@ def test_caddy_api_host_strips_the_production_identity_headers():
 
 
 def _gcp_env() -> dict[str, str]:
-    return _names(_read(GCP / "gcp.env"), commented=False)
+    return _names(_read(GCP / "gcp.conf"), commented=False)
 
 
 def test_every_resource_is_aroh_in_asia_south1():
@@ -315,6 +315,23 @@ def test_the_console_dsn_reaches_psql_without_its_password():
     assert 'fail "the Console DSN still holds the password"' in db
 
 
+def test_the_workbench_counts_as_up_on_its_fail_closed_503():
+    deploy = _read(GCP / "deploy.sh")
+    assert "wait_up acb-workbench http://127.0.0.1:3001/ 90" in deploy
+    assert "wait_ready acb-workbench" not in deploy, "curl -f fails on the 503 of an app with no sign-in provider"
+
+
+def test_the_boot_disk_gets_the_labels():
+    text = _read(GCP / "infra.sh")
+    assert 'gcloud compute disks add-labels "$AROH_VM"' in text and '--labels="$AROH_LABELS"' in text
+
+
+def test_the_seed_check_fails_closed():
+    deploy = _read(GCP / "deploy.sh")
+    assert 'count="$(seeded_count)" || fail' in deploy
+    assert "[[ \"$count\" =~ ^[0-9]+$ ]] || fail" in deploy
+
+
 def test_the_seed_check_binds_the_tenant():
     deploy = _read(GCP / "deploy.sh")
     assert "SELECT set_config('app.tenant_id', id::text, false) FROM organization WHERE slug = 'northwind-demo';" in deploy
@@ -397,8 +414,8 @@ def test_plan_calls_no_gcloud(tmp_path: Path):
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_a_name_that_is_not_aroh_stops_infra(tmp_path: Path):
     shutil.copy(GCP / "infra.sh", tmp_path / "infra.sh")
-    env_text = _read(GCP / "gcp.env").replace("AROH_VM=aroh-app-test", "AROH_VM=metorite-app")
-    (tmp_path / "gcp.env").write_text(env_text, encoding="utf-8")
+    env_text = _read(GCP / "gcp.conf").replace("AROH_VM=aroh-app-test", "AROH_VM=metorite-app")
+    (tmp_path / "gcp.conf").write_text(env_text, encoding="utf-8")
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     r = subprocess.run(["bash", str(tmp_path / "infra.sh"), "plan"], capture_output=True, text=True,

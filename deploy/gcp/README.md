@@ -29,7 +29,8 @@ meeting bot, Reach and the workflow scheduler are OFF.
 
 | File | Where it runs | What it does |
 |---|---|---|
-| `gcp.env` | The operator's machine | The public settings: names, sizes, ranges, labels |
+| `gcp.conf` | The operator's machine, and root on the VM | The public settings: names, sizes, ranges, labels |
+| `envfile.sh` | The VM | Reads named values from an env file. No script sources an env file |
 | `infra.sh` | The operator's machine | The gcloud commands. `plan` runs none of them |
 | `startup.sh` | The VM, as root, at each boot | Makes two clones at `aroh-ref`: a root clone in `/usr/local/lib/aroh/src` and the app clone in `/opt/acb/app`. Runs the three scripts below from the root clone |
 | `bootstrap.sh` | The VM, as root | Firewall, swap, Docker, Caddy, Node, the user `acb`, the units |
@@ -148,10 +149,13 @@ gcloud secrets versions access latest --secret=aroh-test-operator-staff-secret -
 ```
 
 **The app:** open `https://app.<base>/`. With no sign-in provider, the app
-shows its sign-in page only. A production build ignores `DEV_SIGNED_IN_EMAIL`.
-To sign in, add a Google OAuth client for the app as the two `auth-google-*`
-secrets, with the redirect URL `https://app.<base>/api/auth/callback/google`.
-Then run `infra.sh redeploy`. AROH-5 (task 4242) owns Google sign-in.
+answers HTTP 503 on every path, with the text "Authentication is not configured
+on this deployment". That is correct: the app fails closed (`proxy.ts`). A
+production build ignores `DEV_SIGNED_IN_EMAIL`.
+
+So the app demo needs a Google OAuth client. Add it as the two `auth-google-*` secrets, with the redirect URL
+`https://app.<base>/api/auth/callback/google`. Then run `infra.sh redeploy`.
+AROH-5 (task 4242) owns Google sign-in for real members.
 
 ## 7. Security on the VM
 
@@ -182,7 +186,7 @@ Then run `infra.sh redeploy`. AROH-5 (task 4242) owns Google sign-in.
 | B2 | `aroh-sql-test` does not exist | AROH-1, task 4238 | The private IP shows in `gcloud sql instances describe` |
 | B3 | The VM's account cannot read its secrets | The Google admin, through Vijay | Step 5 of §3 is done. The render stops with HTTP 403 until then |
 | B4 | The owner role on Cloud SQL may not have `BYPASSRLS` | AROH-1, task 4238 | `db_init.sh` prints `bypassrls=` for the owner. AROH-1 records the fix |
-| B5 | Nobody can sign in to the app | AROH-5, task 4242, or a test OAuth client | The two `auth-google-*` secrets |
+| B5 | The app answers 503 until it has a sign-in provider, so the app demo waits | Ishaan (a test OAuth client), or AROH-5, task 4242 | The two `auth-google-*` secrets |
 
 ## 9. The cost, at list price
 

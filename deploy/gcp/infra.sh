@@ -32,8 +32,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=deploy/gcp/gcp.env
-. "$here/gcp.env"
+# shellcheck source=deploy/gcp/gcp.conf
+. "$here/gcp.conf"
 
 say()  { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -171,6 +171,8 @@ vm() {
       --service-account="$SA_EMAIL" --scopes=cloud-platform \
       --metadata="block-project-ssh-keys=TRUE,aroh-repo=$AROH_REPO,aroh-ref=$AROH_REF,aroh-sql-host=$sql_ip,aroh-project=$AROH_PROJECT,aroh-secret-prefix=$AROH_SECRET_PREFIX" \
       --metadata-from-file=startup-script="$here/startup.sh"
+    # --labels labels the instance only. The boot disk takes the same name.
+    run gcloud compute disks add-labels "$AROH_VM" "${P[@]}" --zone="$AROH_ZONE" --labels="$AROH_LABELS"
   fi
 }
 

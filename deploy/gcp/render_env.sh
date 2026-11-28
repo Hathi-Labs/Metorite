@@ -18,8 +18,8 @@
 set -euo pipefail
 # shellcheck source=deploy/gcp/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-# shellcheck source=deploy/gcp/gcp.env
-. "$GCP_DIR/gcp.env"
+# shellcheck source=deploy/gcp/gcp.conf
+. "$GCP_DIR/gcp.conf"
 umask 077
 
 require_aroh_vm
@@ -153,8 +153,8 @@ fi
 {
   printf 'APP_URL=%s\nAPI_URL=%s\nOPERATOR_URL=%s\nDEMO_EMAIL=%s\n' \
     "${var[APP_URL]}" "${var[API_URL]}" "${var[OPERATOR_URL]}" "${var[DEMO_EMAIL]}"
-} > "$AROH_ETC/stack.env"
-chmod 0644 "$AROH_ETC/stack.env"
+} > "$AROH_ETC/stack.conf"
+chmod 0644 "$AROH_ETC/stack.conf"
 
 if [ -n "$missing" ]; then
   fail "these secrets are missing, or the VM may not read them:$missing
