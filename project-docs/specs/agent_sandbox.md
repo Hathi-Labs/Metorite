@@ -4684,6 +4684,19 @@ audit:
 - **G4.** `build_tool(gap_id, read_scopes, brief)` takes no member inputs,
   and the first run of decision 2 needs them. SBX-5b defines the inputs
   argument and its fence.
+- **G6 (review of SBX-5a).** A plain publish in Studio
+  (`routes/studio/packages.py:954`) calls `publish_version` with no files. So
+  a new version of a stored tool would hold no files. SBX-5b decides it:
+  refuse that publish, or copy the files of the live version.
+- **G7 (review of SBX-5a).** The no-change trigger guards UPDATE only. A
+  DELETE and then an INSERT of the same `(app_id, version)` could change the
+  files. No code deletes `app_versions` rows today. SBX-5b adds a fence that
+  no code deletes a version row, or a trigger on DELETE.
+- **G8 (review of SBX-5a).** The hash of `files_sha256` is the sha256 of
+  `json.dumps(files, sort_keys=True, separators=(",", ":"),
+  ensure_ascii=False)` in UTF-8: keys in code-point order, no ASCII escape.
+  It is not the hash of `files::text`. A later reader that checks the hash
+  uses this rule.
 
  Each names its test, and the run needs
 `sandbox_docker`, R8 and the dev stack.
