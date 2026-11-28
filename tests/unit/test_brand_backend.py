@@ -37,7 +37,6 @@ SKILLS = ROOT / "packages" / "acb_skills" / "acb_skills"
 #: The files outside the gateway whose words a member reads.
 SKILL_FILES = [
     *(SKILLS / n for n in ("whatsapp_engine.py", "whatsapp_render.py", "whatsapp_ui.py")),
-    ROOT / "packages/acb_auth/acb_auth/deps.py",
     ROOT / "apps/services/email_ingestion/email_ingestion/providers/imap.py",
     ROOT / "apps/services/whatsapp_ingestion/whatsapp_ingestion/persist.py",
 ]
