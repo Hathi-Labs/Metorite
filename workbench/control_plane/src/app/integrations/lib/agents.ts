@@ -16,6 +16,7 @@
 
 import { SCOPE_COPY } from "@/app/connect/authorize/consent";
 import { productName, brand } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 /** The one address of the MCP server (spec §5.5). */
 // AROH-3b: a brand with no domain yet gets a placeholder. A member of another
@@ -60,7 +61,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     steps: [
       { text: "In a terminal, run this command:", code: CLAUDE_CODE_COMMAND },
       { text: "In Claude Code, run /mcp, choose metorite, then Authenticate." },
-      { text: `Your browser opens a ${productName()} page. Check what the agent asks for, then approve.` },
+      { text: `Your browser opens ${aProduct()} page. Check what the agent asks for, then approve.` },
     ],
   },
   {
