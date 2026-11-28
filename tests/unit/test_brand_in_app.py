@@ -63,4 +63,4 @@ def test_no_brand_expression_runs_into_the_next_word(path):
 def test_no_fixed_article_before_the_brand(path):
     # "a {productName()}" reads "a Aroh". Use `aProduct()` of `lib/brandArticle`.
     code = _code_only(path.read_text(encoding="utf-8"), python=False)
-    assert re.findall(r"\b[Aa] \$?\{productName\(\)\}", code) == []
+    assert re.findall(r"\b[Aa] ['\"]?\$?\{productName\(\)\}", code) == []
