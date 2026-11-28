@@ -113,6 +113,11 @@ _CHILD_RUN_REASON = (
     "A child run is a sub-agent of an open run. Only a signed agent starts one, "
     "through its hook, and the parent run shows it (SW-39). The chat starts no sub-agent."
 )
+#: SW-116. A job of a run is a child run with a job kind. A lane hook reports it.
+_JOB_REASON = (
+    "A job is an external job of an open run, such as CI or the merge queue. Only a "
+    "signed agent reports one, through its hook (SW-116). The chat runs no job."
+)
 #: Per-client UI state and board order. The browser owns these.
 _UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no view to keep."
 #: The day planner belongs to the Calendar app and the Tasks assistant
@@ -634,6 +639,9 @@ MANIFEST: tuple[Route, ...] = (
     # and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
     Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", _CHILD_RUN_REASON),
     Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", _CHILD_RUN_REASON),
+    # SW-116: the jobs of a run. A pair of MCP_WRITE_ROUTES, the route of
+    # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
+    Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", _JOB_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).
@@ -1995,11 +2003,22 @@ FIELD_GAPS: dict[str, str] = {
     # WS-39 SP-1: the cycle routes. SP-5a sent the fields of the plan, the
     # start and the close. The edit fields and the capacity wait.
     "G26": "SP-5",
+    # WS-39 WM-5: the Goal of an epic and the Goal type. `get_task` reads the
+    # roll-up of a Goal now. A later slice gives the chat and the MCP a tool
+    # argument for each field.
+    "G27": "WM-5 follow-up",
 }
 
 #: A field that a later slice gives the chat: field -> its gap id. The slice
 #: that closes a gap moves its rows to ``SENDS``, so this table only shrinks.
 FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
+    # G27 (WS-39 WM-5, Metorite task 984): the Goal fields. Dark behind
+    # PROJECTS_GOALS_ORGS. A signed agent cannot send them yet either
+    # (`tasks.AGENT_CREATE_FIELDS` and `AGENT_PATCH_FIELDS` leave them out).
+    ("POST", "/projects/tasks"): {"goal_task_id": "G27"},
+    ("PATCH", "/projects/tasks/{task_id}"): {"goal_task_id": "G27"},
+    ("POST", "/projects/nodes/{project_id}/types"): {"is_goal": "G27"},
+    ("PATCH", "/projects/types/{type_id}"): {"is_goal": "G27"},
     # G26 (WS-39 SP-1): the cycle routes. SP-5a (Metorite task 964) sends the
     # fields of the plan, the add, the start and the close. The edit and the
     # two optional fields of a plan stay planned.
