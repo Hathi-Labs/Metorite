@@ -563,12 +563,14 @@ class _ReachWorld:
         self.phone_z = "92" + str(uuid.uuid4().int)[:10]
         self.allowed: Callable[[str, str], bool] = lambda org, email: True
 
-    def send(self, who: str) -> dict[str, Any]:
-        """``reach_send_brief`` as the VERIFIED member *who* of the run."""
+    def send(self, who: str, memory: str | None = None) -> dict[str, Any]:
+        """``reach_send_brief`` as the VERIFIED member *who* of the run. The
+        memory id is *memory*, or *who* when it is None. A shared web room binds
+        ``room:<thread>`` there and the typer's address as *who* (task 4017)."""
         from acb_common import bind_run_context, run_context_scope
         from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 
-        self.w.member = who
+        self.w.member = who if memory is None else memory
 
         async def go() -> dict[str, Any]:
             async with tenant_engine_scope(self.w.url):
@@ -761,3 +763,18 @@ def test_f_a_room_id_with_an_at_sign_changes_no_people_record(world, approve) ->
         assert out == {"ok": False, "error": pt._W_SHARED}, (tool.__name__, out)
     assert w.hits == [] and approve == []
     assert _state(w) == before
+
+
+def test_f_a_room_id_with_an_at_sign_sends_no_brief(reach_world) -> None:
+    """A shared web room binds the memory id ``room:<thread>``, and the verified
+    run user is the typer's real address. Before the fix, ``room:team@...``
+    passed the bare ``"@" not in`` test of ``_sender``: the card showed in the
+    room, and the brief went to the typer's WhatsApp. Now the tool refuses
+    before the card and before any request, and no outbox row is written."""
+    rw = reach_world
+    w = rw.w
+    out = rw.send(w.mel, memory=ROOM)
+    assert out == {"ok": False, "error": pt._SHARED_ROOM + " Nothing was sent.",
+                   "sent": False}, out
+    assert rw.cards == [] and rw.provider.sends == [] and rw.records == []
+    assert w.hits == [] and _outbox(w.p, w.mel) == []

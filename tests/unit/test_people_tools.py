@@ -205,6 +205,22 @@ async def test_a_shared_room_gets_the_refusal_and_no_request(gw, monkeypatch, ca
     assert gw.calls == []
 
 
+async def test_a_room_id_with_an_at_sign_gets_no_card_and_sends_no_brief(
+        gw, cards, monkeypatch) -> None:
+    """Task 4017. A shared web room binds the memory id ``room:<thread>``, and
+    the thread id is the client's chosen chat id. The verified run user is the
+    typer's real address, so the real ``_run_member`` passes. Mutation: put back
+    ``"@" not in memory`` in ``_sender`` -> ``room:team@x`` passes -> a card
+    shows and the brief is posted -> red."""
+    monkeypatch.setattr(pt, "_current_user_email", lambda: "room:team@x")
+    with _run():
+        assert pt._run_member() == MEMBER, "non-vacuity: the verified member passes"
+        out = await pt.reach_send_brief()
+    assert out == {"ok": False, "error": pt._SHARED_ROOM + " Nothing was sent.",
+                   "sent": False}
+    assert cards.shown == [] and gw.calls == []
+
+
 async def test_a_run_with_no_member_sends_nothing(gw, monkeypatch) -> None:
     monkeypatch.setattr(pt, "_current_user_email", lambda: "")
     out = await pt.people_directory()

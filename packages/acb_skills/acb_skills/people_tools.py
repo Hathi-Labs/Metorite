@@ -770,9 +770,14 @@ def _run_member() -> str:
 
 def _sender() -> tuple[str, str | None]:
     """``(member, None)`` for the send, or ``("", the refusal)``. A shared
-    room and a run with no verified member get their own sentence."""
+    room and a run with no verified member get their own sentence.
+
+    A shared room binds the memory id ``room:<thread>``, and the thread id is
+    the client's chosen chat id, so ``room:team@x`` is a real id. The one test
+    is ``memory_tools.run_member_address`` (task 4017). An empty memory id
+    falls to the verified member, as before."""
     memory = _current_user_email()
-    if memory and "@" not in memory:
+    if memory and run_member_address(memory) is None:
         return "", _SHARED_ROOM
     member = _run_member()
     if not member:
