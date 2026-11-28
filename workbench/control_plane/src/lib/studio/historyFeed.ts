@@ -17,7 +17,7 @@
  * record, so a hidden field shows no line, not even a blank one.
  *
  * **A boundary change has no `old`.** The first value of a record, and the first change after a
- * viewer's scope start, carry only `new`. The line then shows the new value and no "from".
+ * viewer's scope start, carry only `new`. The line then shows the new value, with no old value before it.
  *
  * **The words of a value** come from `displayValue` (`blocks.ts`), the one formatter that the Table
  * and the Detail block use. So money, dates and selects read as they read there. A value is never
