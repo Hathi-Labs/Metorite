@@ -276,17 +276,56 @@ GitHub and the Metorite MCP as `dev` (`docs/home_box.md` §5).
 - OpenAI shape: `https://aiplatform.googleapis.com/v1/projects/metorite-513907/locations/global/endpoints/openapi/chat/completions`, with model `google/<model>`
 
 **A fixed API key does not work on Vertex.** The OpenAI endpoint answers 401,
-"Expected OAuth 2 access token". The AI Router keeps one secret per provider
-(`customer_console/router.py`, `provider_credential`). So the Router cannot
-call Vertex today. H-449 holds the two ways forward.
+"Expected OAuth 2 access token". So the AI Router signs each Vertex call with
+a Google identity (§7a).
 
 **LiteLLM reaches Vertex** as `vertex_ai/<model>`, with `vertex_project` and
-`vertex_location`, when the `google-auth` package is present. The repo's
-`.venv` does not hold `google-auth` today.
+`vertex_location`, when the `google-auth` package is present.
 
 **Trap: zsh changes `$m:generateContent`.** In zsh, `$var:g...` and
 `$var:r...` are modifiers, so the URL breaks and Google answers with an HTML
 404. Write `${m}:generateContent`, or run the loop under bash.
+
+## 7a. The AI Router and Vertex (AROH-4, task 4241)
+
+The AI Router can call a `vertex_ai/<model>` step with the identity of the
+machine. The code is `customer_console/vertex_identity.py`. The fence is
+`tests/unit/test_router_vertex_identity.py`. No live call ran yet.
+
+**The setting.** Set it in the environment of the Console unit, then restart
+the unit. Metorite sets neither line, so Metorite does not change.
+
+| Variable | Value for aroh | When it is not set |
+|---|---|---|
+| `CUSTOMER_CONSOLE_VERTEX_PROJECT` | `metorite-513907` | Vertex is off |
+| `CUSTOMER_CONSOLE_VERTEX_LOCATION` | `global` | `global` |
+
+**The identity.** `google-auth` reads Application Default Credentials. On a
+Google Cloud VM that is the attached service account. On a dev box it is the
+account of `gcloud auth application-default login`. Make no key file, and set
+no `VERTEXAI_CREDENTIALS`. The organization blocks key files (§2).
+
+The service account of the VM needs the role `roles/aiplatform.user`. We
+cannot give a role to a service account (§2), so the admin must give it.
+
+**What the setting changes.**
+
+- The Router needs no stored key for `vertex_ai`, and it reads none.
+- The Router drops `api_key` and `api_base` from the call, so the token goes
+  to Google only.
+- The catalog health view counts `vertex_ai` as a vendor that can serve.
+- The usage of a Vertex call bills as a platform key does.
+
+**What a Vertex step refuses, with HTTP 400.** All tenants share one machine
+identity, so a request must not choose what that identity reads.
+
+- A `gs://` link in a picture, a file, an audio part or an embedding input.
+  Plain text that mentions `gs://` passes.
+- A Vertex built-in tool, such as search, retrieval or URL context. A plain
+  function tool passes.
+
+**To serve a model**, an operator declares it in the operator console, gives
+it a price, and binds it to a tier. Do those steps before the first call.
 
 ## 8. The coding eval of 2026-11-18 and 19
 
@@ -319,4 +358,4 @@ Each one has a HANDOFF entry with the recommendation.
   on 2026-11-23, and that approval replaces "only when production moves here".
   The patch route is Cloud NAT `aroh-nat` on `aroh-sandbox` only, chosen on
   2026-11-25 (§4a).
-- **The Router and Vertex** (H-449).
+- **The first live Vertex call** (H-449). The code is in place (§7a).

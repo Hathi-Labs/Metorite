@@ -40,6 +40,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from customer_console import vertex_identity
 from customer_console.credits import RateCard, TierRate, UnpricedModel
 
 _log = logging.getLogger(__name__)
@@ -593,7 +594,13 @@ def provider_credential(
     (§3.4): a customer insisting on their own provider account is metered but
     not charged for tokens, which also caps our exposure on the largest
     accounts. Falls back to the platform's account (``organization_id IS NULL``).
+
+    ⚠️ **Vertex has no key** (AROH-4). While its setting is on, the machine's
+    Google identity signs the call, so the answer holds an empty secret, the
+    table is not read, and the account is ours.
     """
+    if provider in vertex_identity.machine_identity_vendors():
+        return Credential("", None, False)
     row = conn.execute(
         text(
             """
@@ -699,6 +706,9 @@ async def _litellm_call(**kwargs: Any) -> Any:
             f"no serving route calls {invocation!r}; this Router serves "
             f"{', '.join(sorted(SERVING_INVOCATIONS))}"
         )
+    # AROH-4: a Vertex step is signed with the machine's identity. Every
+    # other vendor's kwargs come back unchanged.
+    kwargs = vertex_identity.signed_call(kwargs)
     return await getattr(litellm, invocation)(**kwargs)
 
 

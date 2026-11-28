@@ -103,6 +103,7 @@ from customer_console import (
     provider_registry,
     store,
     try_media,
+    vertex_identity,
 )
 from customer_console import router as router_mod
 from customer_console.auth import (
@@ -3465,6 +3466,13 @@ def catalog_providers(staff: Operator) -> dict[str, Any]:
     }
 
 
+def _serving_vendors(conn) -> frozenset[str]:
+    """The vendors that the platform can call: each live PLATFORM key, and each
+    vendor that the machine's identity signs (AROH-4, empty while it is off)."""
+    labels = store.platform_credential_labels(conn)
+    return frozenset(labels) | vertex_identity.machine_identity_vendors()
+
+
 def _health_report(
     conn,
     chains: dict[tuple[str, str], list[str]],
@@ -3475,7 +3483,7 @@ def _health_report(
     customers use) and today's date (rule H7).
     """
     caps = store.capability_rows(conn)
-    keys = frozenset(store.platform_credential_labels(conn))
+    keys = _serving_vendors(conn)
     verbs = {pair: row[0] for pair, row in caps.items()}
     report = catalog_health.assess(
         chains, verbs, keys,
@@ -3817,7 +3825,7 @@ def _working_window(conn, *, tier: str, task: str, models: list[str]) -> tuple[s
     """The steps of one chain that work, and the steps the door tries."""
     report, caps = _health_report(conn, {(tier, task): models})
     broken = {e.model for e in report.entries if not e.works}
-    keys = frozenset(store.platform_credential_labels(conn))
+    keys = _serving_vendors(conn)
     capable = {m for m in models if (m, task) in caps}
     return (
         {m for m in models if m not in broken},

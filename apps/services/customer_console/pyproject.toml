@@ -18,6 +18,10 @@ dependencies = [
     # decision rather than a convenience (customer_console.md §6 CP-9 §9.4).
     # Same pin as `packages/acb_auth`, which took httpx for CP-2b's client.
     "httpx>=0.27",
+    # AROH-4: litellm signs a Vertex call with Application Default Credentials
+    # through google-auth, and its token refresh uses the requests transport.
+    # Used only while CUSTOMER_CONSOLE_VERTEX_PROJECT is set.
+    "google-auth[requests]>=2.40",
 ]
 
 [build-system]
