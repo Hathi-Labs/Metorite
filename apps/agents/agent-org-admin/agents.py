@@ -14,7 +14,7 @@ The tools are in ``acb_skills.org_admin_tools`` (PAR-2a),
 name of the org. PAR-4c: the removal and the purge of a member. PAR-4d: the
 seats), ``acb_skills.integrations_admin_tools`` (PAR-6a) and
 ``acb_skills.people_tools`` (P-5b-1, the pack ``people``) and
-``acb_skills.notes_read_tools`` (task 3963, the pack ``notes``), with its four
+``acb_skills.notes_read_tools`` (tasks 3963 and 4271, the pack ``notes``), with its four
 writes in ``acb_skills.notes_write_tools`` (task 4117). The one act of
 the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
 ``my_tasks_calendar_connection`` (P-1c, task 3923). The three tools of the

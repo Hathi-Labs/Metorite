@@ -16,6 +16,11 @@ each app, for an act that has no chat tool yet. `None` marks an app with no
 live pane (notes, memory, agents). PAR-1c (task 3677, Done) gave the chat and
 the sidebar one admin right for the page: `admin:members:read`.
 
+**Task 4271 (the meeting and live reads of Notes) is BUILT, 2026-11-28, with no
+flag and no migration.** Eight read tools of the dark pack `notes` pay eight
+Notes GET rows (41 to 33). Five GET rows stay for their side effects. §6.2
+names them.
+
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
@@ -723,15 +728,15 @@ library over the route cap says "at least" and never says "last page". The
 pack is not in `FOLLOWS`. A run loads it where the owner lists `notes` in
 `TOOL_PACKS`, or where `TOOL_PACKS` is `*`.
 
-After task 4117, 28 Notes write rows stay debt. Thirteen read rows wait for task
-3966. Twelve
-gateway routes read a meeting by its id with no owner check, or they refresh a
-bot and write rows. They are `/note`, `/actions`, `/agenda`, `/agenda/progress`,
-`/context`, `/bot`, `/bot/diagnostics`, `/live/session`, `/live/roster`,
-`/bots/active`, `/bots/status` and `/live/sessions`.
+After task 4117, 28 Notes write rows stay debt. Thirteen read rows waited for
+task 3966. Twelve gateway routes read a meeting by its id with no owner check,
+or they refreshed a bot and wrote rows. They were `/note`, `/actions`, `/agenda`,
+`/agenda/progress`, `/context`, `/bot`, `/bot/diagnostics`, `/live/session`,
+`/live/roster`, `/bots/active`, `/bots/status` and `/live/sessions`.
 
 The thirteenth route is `/bot/identity`. Its status check starts a browser on
-the profile of the bot, and a bot join at the same time can fail.
+the profile of the bot, and a bot join at the same time can fail. Task 4271
+built eight of the thirteen.
 
 **Task 3966 is BUILT (2026-11-27).** Each meeting route of `/notes` now checks
 the owner with `core.load_owned_meeting`, the rule of the meetings list and
@@ -774,6 +779,48 @@ change in the Notes app. The other three writes do not need that change.
 Fences: `tests/unit/test_notes_write_tools.py` and
 `tests/unit/test_notes_write_tools_r8.py`.
 
+**Task 4271 is BUILT, 2026-11-28, with no flag, in the dark pack `notes`.**
+Eight read tools pay the eight Notes GET rows that have no side effect (41 to
+33). Each meeting route checks the owner with `core.load_owned_meeting`. Each
+list reads the meetings of the member only.
+
+| Tool | Gateway route |
+|---|---|
+| `notes_meeting_note` | `GET /notes/meetings/{}/note` |
+| `notes_meeting_actions` | `GET /notes/meetings/{}/actions` |
+| `notes_meeting_agenda` | `GET /notes/meetings/{}/agenda` |
+| `notes_agenda_progress` | `GET /notes/meetings/{}/agenda/progress` |
+| `notes_bot_diagnostics` | `GET /notes/meetings/{}/bot/diagnostics` |
+| `notes_live_session` | `GET /notes/meetings/{}/live/session` |
+| `notes_live_sessions` | `GET /notes/live/sessions` |
+| `notes_bot_status` | `GET /notes/bots/status` |
+
+Each tool shows only the fields that it names. A failed dispatch and a failed
+bot show a fixed text, and the tool never shows the error of a provider or of the
+worker. The diagnostics show the tag, the title and the controls of the page
+that the bot saw. They never show its URL or its body text.
+
+`/agenda/progress` updates the coverage latch in the memory of the gateway
+for a live meeting, as each poll of the Notes page does. No write path reads
+that latch, and the session end drops it. `/bot/diagnostics` sends one GET to
+the bot worker, and that GET changes nothing.
+
+Five GET rows stay debt, each for its side effect on current `main`:
+
+- `/bot/identity`. The status check opens Chromium on the bot profile
+  (`meeting_bot.py` line 1145, `google_login.py` line 163).
+- `/bots/active` and `/meetings/{}/bot`. Each GET refreshes a bot with
+  `_refresh_bot`. That writes `meeting_bot` and `meeting` rows and can start
+  an ingest (`meeting_bot.py` lines 931, 964 and 583 to 618).
+- `/meetings/{}/context`. The read fills the context cache, and the copilot
+  then uses that pack with no deep lookups (`copilot_context.py` line 365,
+  `copilot.py` line 315).
+- `/meetings/{}/live/roster`. The read makes a speaker registry that no path
+  drops after the pipeline ran (`live_speakers.py` lines 294 and 295).
+
+Fences: `tests/unit/test_notes_read_tools.py` and
+`tests/unit/test_notes_meeting_read_tools_r8.py`.
+
 **Later than this reading (2026-11-25).** The table does not change after its
 date. For the debt of today, read `DEBT_CEILING`.
 
@@ -786,10 +833,10 @@ took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and t
 to 52. Task 3955 took crm from 52 to 46. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
-3963 took notes to 45, and task 4117 took it to 41. PAR-11 part a took chat
-to 19.
+3963 took notes to 45, task 4117 took it to 41, and task 4271 took it to 33.
+PAR-11 part a took chat to 19.
 
-The total of `DEBT_CEILING` is 222. The "Today" column above does not show
+The total of `DEBT_CEILING` is 214. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
 3951, 3954, 3953 and 3955.
 
