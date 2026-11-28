@@ -565,6 +565,15 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
+of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
+the related step reads the edges of the best hits, and each app opens a
+neighbour as the member. `*` lists every org, and the default is empty. Empty
+reads no edge, and the answer is the one of FIND-3. It acts only with
+`FIND_ORGS` and `CONTEXT_RECENCY` on. Its one reader is
+`gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
+in the list spends nothing, so the flip is `enforcement-flip`.
+
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
 you, the brief, the quick find and the Home settings. They change a Home card,
@@ -756,7 +765,9 @@ Since I9a, an `org` need also fails closed with a connected row in four cases. A
 
 An `org` need fails in an org with no approved org install. It fails in a private install and in a group install. It fails in an org install of a version with `review_status` `auto`, which migration 114 sets by default. It fails for the owner of the app, who runs the draft.
 
-Before a flip, count three things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows.
+Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
+
+Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`
