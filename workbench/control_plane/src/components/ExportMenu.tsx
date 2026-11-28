@@ -11,9 +11,15 @@
  *
  * It is built from the house `Button` and `AnchoredPanel`, the same panel as
  * "Board options" of the CRM, so it adds no control of its own.
+ *
+ * The keyboard (verifier, task 4139): the old Export was one button, so the
+ * menu must stay usable with no pointer. On open the focus moves to the first
+ * choice, ArrowDown and ArrowUp move between choices, and Escape closes the
+ * menu and puts the focus back on "Export". The panel draws one frame after it
+ * opens, so the focus moves on the next frame.
  */
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import AnchoredPanel from "@/components/ui/AnchoredPanel";
 import Button, { type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
@@ -49,8 +55,36 @@ export default function ExportMenu({
   const [running, setRunning] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
-  useDismiss(open, () => setOpen(false), root);
+  const menuId = useId();
+  // The house `Button` takes no ref, so the menu finds its buttons by DOM.
+  const items = useCallback(
+    () => Array.from(document.getElementById(menuId)?.querySelectorAll<HTMLButtonElement>(
+      "[data-export-format]") ?? []),
+    [menuId],
+  );
+  const close = useCallback(() => setOpen(false), []);
+  const escape = useCallback(() => {
+    setOpen(false);
+    root.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, []);
+  useDismiss(open, close, root, escape);
   const loading = busy || running;
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => items()[0]?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [open, items]);
+
+  function onMenuKey(event: React.KeyboardEvent) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const list = items();
+    const at = list.findIndex((el) => el === document.activeElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    const next = (((at < 0 ? 0 : at + step) % list.length) + list.length) % list.length;
+    list[next]?.focus();
+  }
 
   return (
     <div ref={root} className="inline-flex">
@@ -79,7 +113,7 @@ export default function ExportMenu({
         className="w-52"
         panelProps={{ role: "menu", "aria-label": "Export format" }}
       >
-        <div className="flex flex-col p-1">
+        <div id={menuId} className="flex flex-col p-1" onKeyDown={onMenuKey}>
           {CHOICES.map((choice) => (
             <Button
               key={choice.format}

@@ -21,17 +21,16 @@ from gateway.routes.crm import export as crm_export
 from gateway.routes.projects import export as pm_export
 from openpyxl import load_workbook
 
+from tests.unit._crm_fakes import FakeCrmDB
+from tests.unit._crm_fakes import bind_db as bind_crm
+from tests.unit._projects_fakes import FakeProjectsDB, silence_events
+from tests.unit._projects_fakes import bind_db as bind_pm
 from tests.unit.test_crm_export import MODULES as CRM_MODULES
 from tests.unit.test_crm_export import USER as CRM_USER
 from tests.unit.test_crm_export import _params
 from tests.unit.test_projects_export import MEMBER, _workspace
 from tests.unit.test_projects_export import MODULES as PM_MODULES
 from tests.unit.test_projects_export import USER as PM_USER
-
-from tests.unit._crm_fakes import FakeCrmDB
-from tests.unit._crm_fakes import bind_db as bind_crm
-from tests.unit._projects_fakes import FakeProjectsDB, silence_events
-from tests.unit._projects_fakes import bind_db as bind_pm
 
 
 @pytest.fixture
@@ -84,6 +83,19 @@ async def test_a_crm_formula_is_text_and_an_amount_is_a_number(crm_db) -> None:
     cell = sheet["A2"]
     assert cell.value == "=cmd|'/c calc'!A0"
     assert cell.data_type == "s" and cell.quotePrefix is True
+
+
+def test_the_writer_types_amounts_and_dates() -> None:
+    """Typed columns: a stored amount is a number cell and a day a date cell."""
+    from datetime import date
+    from decimal import Decimal
+
+    response = xlsx_export.list_workbook(
+        ["Amount", "Closing"], [[Decimal("120000.50"), date(2026, 12, 1)]],
+        filename="crm-deals.xlsx")
+    sheet = _sheet(response)
+    assert sheet["A2"].data_type == "n" and sheet["A2"].number_format == "#,##0.00"
+    assert sheet["B2"].is_date and sheet["B2"].number_format == "yyyy-mm-dd"
 
 
 @pytest.mark.asyncio

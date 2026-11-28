@@ -701,8 +701,8 @@ XLSX_HANDLERS = {
 __all__ = [
     "COLUMNS",
     "HANDLERS",
-    "XLSX_HANDLERS",
     "MAX_EXPORT_ROWS",
+    "XLSX_HANDLERS",
     "ZIP_ENTITIES",
     "ZIP_PAGE_ROWS",
     "ExportParams",
