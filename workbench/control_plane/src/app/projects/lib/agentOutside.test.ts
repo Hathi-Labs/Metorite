@@ -12,7 +12,7 @@ import { GraphCard } from "../components/AgentGraphLens";
 import { type Graph, type GraphNode, type GraphOptions, GRAPH_X, ROOT_ID, drawnContextIds, layoutGraph } from "./agentGraph";
 import { buildLensModel, personSessions } from "./agentLenses";
 import { contextRow, mapOf, outsideFleet, run, session } from "./agentLensesFixtures";
-import { OUTSIDE_PROJECT, parseAgentMap } from "./agentMap";
+import { OUTSIDE_PROJECT, contextPlace, parseAgentMap } from "./agentMap";
 import { CARDS_MAX, NEW_VIEW, foldView, planMap } from "./agentScale";
 import { wantedSessions } from "./agentSessionReads";
 
@@ -180,10 +180,15 @@ describe("the bound counts a context card", () => {
 describe("the context card and its details", () => {
   it("reads the name, the mark and the project, with no chevron", () => {
     const out = draw(node("c:ctx-ana")!);
-    for (const part of ["ctx-ana", OUTSIDE_PROJECT, "Platform"]) expect(text(out)).toContain(part);
+    for (const part of ["ctx-ana", "Now in Platform"]) expect(text(out)).toContain(part);
     expect(out).not.toContain("data-agent-chevron");
     expect(out).toContain('data-agent-graph-context="ctx-ana"');
     expect(text(draw(node("c:ctx-zed")!))).not.toContain("Platform");
+    expect(text(draw(node("c:ctx-zed")!))).toContain(OUTSIDE_PROJECT);
+    // Never "outside" and a project name together (metorite-78, 2026-11-28).
+    expect(contextPlace("Platform")).toBe("Now in Platform");
+    expect(contextPlace(null)).toBe("Now outside this project");
+    expect(text(out)).not.toContain("Outside this project");
   });
   it("draws untrusted names as text", () => {
     const evil = outsideFleet();
@@ -206,7 +211,7 @@ describe("the context card and its details", () => {
       }),
     );
     expect(out).toContain('data-agent-details="context"');
-    for (const part of ["ctx-ana", OUTSIDE_PROJECT, "Platform"]) expect(text(out)).toContain(part);
+    for (const part of ["ctx-ana", "Now in Platform"]) expect(text(out)).toContain(part);
   });
   it("closes the details of a context that left the map", () => {
     expect(selectionTitle(model, { kind: "context", id: "gone" }, (e) => e)).toBeNull();

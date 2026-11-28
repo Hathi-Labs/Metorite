@@ -925,7 +925,7 @@ This replaces some rules of 2026-11-26. They are the Board, Graph and List switc
   - **Under a person.** When its person is on the map, open and in the People choice, it draws under that person. The lanes of that person that it dispatched, with no orchestrator of their own, hang from it.
   - **After the people.** Else it draws after the people, with a plain line from the scope. It brings no person card. The lanes of other people keep the dispatch line from it.
   - **No chevron.** A context node does not fold. This is the one exception to "One chevron".
-  - **The card.** It reads the name, "Outside this project" and the project name when the read gives one. A click opens the details with the same three facts. The details never read `session=` for it.
+  - **The card.** It reads the name and where the orchestrator works now: "Now in <project>" when the read names that project, else "Now outside this project". It never names this project (metorite-78, 2026-11-28). A click opens the details with the same facts. The details never read `session=` for it.
 
 #### 3.12.9 The Agents view at scale (AMR-4 and AMR-5)
 

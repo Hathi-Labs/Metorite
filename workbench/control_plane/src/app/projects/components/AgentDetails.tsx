@@ -25,7 +25,7 @@ import {
   DISPATCHED_BY_LABEL,
   DISPATCHED_LABEL,
   OPEN_TASK_LABEL,
-  OUTSIDE_PROJECT,
+  contextPlace,
   sessionPlace,
 } from "../lib/agentMap";
 import {
@@ -403,14 +403,13 @@ function PersonDetails({ person, ...props }: DetailsProps & { person: LensPerson
   );
 }
 
-/** AMR-5b: the same three facts as the card: the name, the mark and the project when the read gives one. */
+/** AMR-5b: the same facts as the card: the name, and where it works now. */
 function ContextDetails({ context }: { context: LensContext }) {
   return (
     <div className="flex flex-col gap-3" data-agent-details="context">
-      <p className="text-xs text-muted-foreground">{OUTSIDE_PROJECT}</p>
+      <p className="text-xs text-muted-foreground">{contextPlace(context.project)}</p>
       <dl className="flex flex-col gap-1.5">
         <Fact term="Orchestrator">{context.name}</Fact>
-        {context.project ? <Fact term="Project">{context.project}</Fact> : null}
       </dl>
     </div>
   );

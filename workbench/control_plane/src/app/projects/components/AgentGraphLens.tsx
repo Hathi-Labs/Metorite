@@ -58,7 +58,7 @@ import {
   subWords,
   workLine,
 } from "../lib/agentLenses";
-import { OUTSIDE_PROJECT } from "../lib/agentMap";
+import { contextPlace } from "../lib/agentMap";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { EVERYONE } from "./AgentDetails";
 import { CARD_FACE, CHIP, CardFact, CountLine, SessionCard, SubShort, pressKeys } from "./AgentSessionCard";
@@ -297,7 +297,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         role="button"
         tabIndex={0}
         aria-pressed={selected}
-        aria-label={`Orchestrator ${c.name}. ${OUTSIDE_PROJECT}.${c.project ? ` ${c.project}.` : ""}`}
+        aria-label={`Orchestrator ${c.name}. ${contextPlace(c.project)}.`}
         onClick={pick}
         onKeyDown={pressKeys(pick)}
         data-agent-graph-context={c.id}
@@ -309,8 +309,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         </span>
         {namesOnly ? null : (
           <>
-            <span className="truncate text-[11px] text-muted-foreground">{OUTSIDE_PROJECT}</span>
-            {c.project ? <span className="truncate text-xs text-muted-foreground">{c.project}</span> : null}
+            <span className="truncate text-xs text-muted-foreground">{contextPlace(c.project)}</span>
           </>
         )}
       </div>

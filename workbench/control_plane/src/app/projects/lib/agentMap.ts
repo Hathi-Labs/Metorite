@@ -165,8 +165,16 @@ export const GROUP_BY_MACHINE_LABEL = "Group by machine";
 export const DISPATCHED_BY_LABEL = "Dispatched by";
 export const DISPATCHED_LABEL = "Dispatched";
 export const OPEN_TASK_LABEL = "Open task";
-/** AMR-5b. The mark of an orchestrator whose run is outside the project. */
-export const OUTSIDE_PROJECT = "Outside this project";
+/** AMR-5b. The mark of an orchestrator outside the project, when the viewer may not see where it works now. */
+export const OUTSIDE_PROJECT = "Now outside this project";
+
+/**
+ * AMR-5b: where an orchestrator outside the project works now. The read names
+ * a project only when the viewer may see it, and never this project.
+ */
+export function contextPlace(project: string | null | undefined): string {
+  return project ? `Now in ${project}` : OUTSIDE_PROJECT;
+}
 /** SW-110. The name of a sub-agent that reported no name. */
 export const UNNAMED_CHILD = "Sub-agent";
 
