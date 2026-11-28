@@ -768,7 +768,10 @@ class TestTheChildGrantsNothing:
         """One writer and one reader of a child: ``agent_runs.py``. The edge
         tool is SW-114's. SW-110 adds the second reader: the map read of
         ``agent_summary.py``, which names them in ``_MAP_CHILDREN_SQL`` only
-        (:meth:`test_the_map_reads_the_child_columns_in_one_statement`)."""
+        (:meth:`test_the_map_reads_the_child_columns_in_one_statement`).
+        SW-119 adds the third reader: ``work_stage.py`` reads the children of
+        the runs of tasks that the caller already sees, for the stage only.
+        ``test_work_stage.py`` fences that no arm of it reads the label."""
         found = []
         for top in ("apps", "packages"):
             for path in sorted((_REPO / top).rglob("*.py")):
@@ -777,7 +780,8 @@ class TestTheChildGrantsNothing:
                 if _CHILD.search(_read(path)):
                     found.append(path.relative_to(_REPO).as_posix())
         assert found == ["apps/services/gateway/gateway/routes/projects/agent_runs.py",
-                         "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+                         "apps/services/gateway/gateway/routes/projects/agent_summary.py",
+                         "apps/services/gateway/gateway/routes/projects/work_stage.py"], found
 
     def test_the_map_reads_the_child_columns_in_one_statement(self) -> None:
         """SW-110 (§3.12.4 rules 1 and 2). In ``agent_summary.py``, only the
@@ -882,6 +886,9 @@ class TestTheJobGrantsNothing:
                 assert not _JOB.search(found.group(0)), (path.name, found.group(0))
 
     def test_only_the_job_code_names_the_job_kind(self) -> None:
+        """SW-119: ``work_stage.py`` reads ``job_kind`` to give a stage, a
+        display value. No arm of it filters on the kind
+        (``test_work_stage.py``)."""
         found = []
         for top in ("apps", "packages"):
             for path in sorted((_REPO / top).rglob("*.py")):
@@ -891,7 +898,8 @@ class TestTheJobGrantsNothing:
                     found.append(path.relative_to(_REPO).as_posix())
         assert found == ["apps/services/agent_edge/agent_edge/tools.py",
                          "apps/services/gateway/gateway/routes/projects/agent_runs.py",
-                         "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+                         "apps/services/gateway/gateway/routes/projects/agent_summary.py",
+                         "apps/services/gateway/gateway/routes/projects/work_stage.py"], found
 
     def test_the_map_reads_the_job_kind_only_to_split_the_counts(self) -> None:
         """In ``agent_summary.py`` only the two count reads name ``job_kind``

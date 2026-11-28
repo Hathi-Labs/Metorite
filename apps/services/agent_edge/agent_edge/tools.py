@@ -4024,6 +4024,35 @@ def cycle_of(raw: Any) -> dict[str, Any] | None:
     }
 
 
+# ── SW-119: where the work of the task is ─────────────────────────────────
+
+#: SW-119. The keys of ``work_stage`` of ``get_task``. The gateway derives them
+#: (``gateway/routes/projects/work_stage.py``), and the edge holds a copy of
+#: the stage words, as it does for the job kinds.
+WORK_STAGE_KEYS: tuple[str, ...] = ("stage", "stage_since", "stage_link")
+WORK_STAGES: tuple[str, ...] = (
+    "building", "verifying", "reviewing", "pr_open", "ci", "merge_queue",
+    "merged", "released", "live", "waiting_on_person", "failed",
+)
+_WORK_STAGE_SCHEMA = _object({
+    "stage": {"anyOf": [{"enum": list(WORK_STAGES)}, {"type": "null"}]},
+    "stage_since": _NULLABLE_STRING,
+    "stage_link": _SHAPED_OR_NULL,
+})
+
+
+def work_stage(row: Mapping[str, Any]) -> dict[str, Any]:
+    """SW-119. The stage of a task row of the gateway, its start and the link
+    that proves it. A word that is not in :data:`WORK_STAGES` reads null, and
+    the link is shaped as a reference URL is (:func:`reference`)."""
+    stage = row.get("stage")
+    return {
+        "stage": stage if stage in WORK_STAGES else None,
+        "stage_since": _str_or_none(row.get("stage_since")),
+        "stage_link": _capped(row.get("stage_link"), _URL_RE, MAX_LINK_CHARS),
+    }
+
+
 _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "task": _TASK_SCHEMA,
     "subtasks": {"type": "array", "items": _SUBTASK_SCHEMA},
@@ -4033,6 +4062,8 @@ _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "cycle": _CYCLE_SCHEMA,
     # SP-8a: the contract of an epic, or null.
     "epic_contract": _EPIC_CONTRACT_SCHEMA,
+    # SW-119: where the work is.
+    "work_stage": _WORK_STAGE_SCHEMA,
     "rollup": _ROLLUP_SCHEMA,
 })
 # `rollup` is present for an epic only, so it is the one key that is not required.
@@ -4164,6 +4195,8 @@ async def _get_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "cycle": cycle_of(row.get("cycle")),
         # SP-8a: from the task row itself, so no request more.
         "epic_contract": epic_contract(row.get("epic_contract")),
+        # SW-119: where the work is, from the same task read.
+        "work_stage": work_stage(row),
     }
     # SP-9. The same read, the same visibility: the gateway counted for this
     # member, and a pin of the agent narrowed it there.
@@ -4199,7 +4232,11 @@ GET_TASK = Tool(
         " links itself to the task. epic_contract is the contract of an epic:"
         " the outcome, 3 to 7 acceptance checks, what is out of scope, the risk"
         " tier, the appetite in credits and review hours, the workstream and the"
-        " spec link. It is null for a task that is not an epic." + _UNTRUSTED_NOTE
+        " spec link. It is null for a task that is not an epic. work_stage says"
+        " where the work is: building, verifying, reviewing, pr_open, ci,"
+        " merge_queue, merged, released or live, or waiting_on_person or failed,"
+        " with the time it began and the link that proves it. Each is null when"
+        " no record proves a stage." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_TASK_ID_INPUT,

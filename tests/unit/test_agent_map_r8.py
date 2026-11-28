@@ -442,7 +442,10 @@ class TestTheMap:
 
         assert tuple(body) == m.MAP_KEYS
         assert all(tuple(s) == m.MAP_SESSION_KEYS for s in body["sessions"])
-        assert all(tuple(r) == m.MAP_RUN_KEYS for r in body["runs"])
+        # SW-119: the route adds the stage of the task of each run.
+        from gateway.routes.projects.work_stage import STAGE_KEYS
+
+        assert all(tuple(r) == m.MAP_RUN_KEYS + STAGE_KEYS for r in body["runs"])
         assert all(tuple(x) == m.MAP_LINE_KEYS for x in body["lines"])
         assert all(tuple(c) == m.MAP_CHILD_KEYS for c in body["children"])
 
