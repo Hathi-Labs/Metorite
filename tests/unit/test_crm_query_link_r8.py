@@ -176,6 +176,21 @@ async def test_a_label_gives_the_same_total_as_its_key(lk, app_engine) -> None:
     assert "resolved" not in worded and "linked_as" not in keyed
 
 
+async def test_a_worded_date_range_keeps_its_baseline(lk, app_engine, monkeypatch) -> None:
+    """NUM-2 reads the pairs again after the filters, so each reader must take
+    the linked pairs. With the asked pairs, the worded range has no day field
+    and no baseline."""
+    from acb_common import get_settings
+
+    lk.flag(lk.org_a)
+    monkeypatch.setattr(get_settings(), "crm_answer_first_orgs", lk.org_a, raising=False)
+    keyed = await _ok(lk, lk.org_a, **BY_KEY)
+    worded = await _ok(lk, lk.org_a, **BY_WORD)
+    assert keyed["baseline"], keyed
+    assert worded["baseline"] == keyed["baseline"]
+    assert worded.get("coverage") == keyed.get("coverage")
+
+
 async def test_the_alias_fact_is_seeded_under_the_key(lk, app_engine) -> None:
     lk.flag(lk.org_a)
     await _ok(lk, lk.org_a, **BY_WORD)
