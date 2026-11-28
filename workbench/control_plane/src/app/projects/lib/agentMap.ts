@@ -169,7 +169,17 @@ export type AgentMapRead =
   | { kind: "loading" }
   | { kind: "dark" }
   | { kind: "error" }
-  | { kind: "ready"; map: AgentMap };
+  | {
+      kind: "ready";
+      map: AgentMap;
+      /**
+       * AMR-7: the map of the last settled read, drawn while the read of a new
+       * choice of Active or All loads. Only ever a map of the same project.
+       */
+      stale?: boolean;
+      /** AMR-7: the tree read failed, so this is the one summary read that stands in for it. */
+      treeFailed?: boolean;
+    };
 
 /** The performance mark of a summary answer (AMR-4). */
 export const MAP_RESPONSE_MARK = "agents-view:map-response";

@@ -1251,11 +1251,13 @@ function ProjectsWorkspace() {
   const agentLenses = useAgentLensesOn();
   // AMR-7: All reads the tree and Active the summary, one read for each refresh.
   // The kept choice of the member comes first, so the first read is the right one.
-  const lensEmail = useAccess().access.email;
+  // The first read waits until access settles, so a kept "all" never reads the summary first.
+  const { access: lensAccess, loading: lensAccessLoading } = useAccess();
+  const lensEmail = lensAccess.email;
   const [lensPick, setLensPick] = useState<MapMode | null>(null);
   const lensKept = useMemo(() => (lensEmail ? readPrefs(lensEmail.trim().toLowerCase()).mode : "active"), [lensEmail]);
   const agentMapRead = useAgentMap(
-    Boolean(selected) && !isMyTasksApp(app),
+    Boolean(selected) && !isMyTasksApp(app) && !(agentLenses && lensAccessLoading),
     chosenMode === "agents",
     agentLenses || mapQuiet,
     selected?.id,

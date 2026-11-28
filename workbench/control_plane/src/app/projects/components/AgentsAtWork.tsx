@@ -85,9 +85,73 @@ export const MAP_REFRESH_MS = 30_000;
 export function refreshMap(
   detail: MapDetail,
   opts: { showQuiet?: boolean; projectId?: string },
-  read: (query: AgentMapQuery) => Promise<AgentMap | null> = agentMapApi.read,
+  read: MapReader = agentMapApi.read,
 ): Promise<AgentMap | null> {
   return read(mapReadQuery(detail, opts));
+}
+
+/** The answer of one refresh: the read, and whether the tree failed and the summary stands in. */
+export interface MapRefresh {
+  read: Extract<AgentMapRead, { kind: "ready" | "dark" | "error" }>;
+  treeFailed: boolean;
+}
+
+/**
+ * One refresh of the map read (AMR-7). The pure decision of the effect of
+ * `useAgentMap`, so a test runs it with a mock `read` and counts the calls.
+ *
+ * - One call for each refresh: the summary under Active, the tree under All.
+ * - A tree read that fails (an error, never a dark answer) makes ONE summary
+ *   read, which stands in for it (`treeFailed`).
+ * - While the tree failed, a tick reads the summary only. A load that is not a
+ *   tick (`fresh`: the first read, a new choice, or "Read again") tries the
+ *   tree again.
+ */
+export async function runMapRefresh(
+  want: MapDetail,
+  opts: { showQuiet?: boolean; projectId?: string },
+  read: MapReader,
+  { fresh, treeFailed }: { fresh: boolean; treeFailed: boolean },
+): Promise<MapRefresh> {
+  const first: MapDetail = want === "tree" && !fresh && treeFailed ? "summary" : want;
+  try {
+    const map = await refreshMap(first, opts, read);
+    return { read: map ? { kind: "ready", map } : { kind: "dark" }, treeFailed: first !== want };
+  } catch {
+    if (first !== "tree") return { read: { kind: "error" }, treeFailed: false };
+  }
+  try {
+    const map = await refreshMap("summary", opts, read);
+    return { read: map ? { kind: "ready", map } : { kind: "dark" }, treeFailed: map !== null };
+  } catch {
+    return { read: { kind: "error" }, treeFailed: false };
+  }
+}
+
+/** One read of the map seam. A test gives a mock. */
+export type MapReader = (query: AgentMapQuery) => Promise<AgentMap | null>;
+
+/** True when a tick of the poll reads: the page shows, and the read is not dark or failed. */
+export function tickReads(kind: AgentMapRead["kind"], visible: boolean): boolean {
+  return visible && kind !== "dark" && kind !== "error";
+}
+
+/**
+ * The read that the hook returns for the state it holds. A read of another
+ * project is loading, so a project never shows under the map of the last one.
+ * AMR-7: a read of the same project for another choice of Active or All keeps
+ * the last settled map, marked `stale`, until the new answer lands.
+ */
+export function shownRead(
+  state: { project: string; detail: MapDetail; read: AgentMapRead; treeFailed: boolean },
+  want: { enabled: boolean; project: string; detail: MapDetail },
+): AgentMapRead {
+  if (!want.enabled || state.project !== want.project) return { kind: "loading" };
+  if (state.detail !== want.detail) {
+    return state.read.kind === "ready" ? { kind: "ready", map: state.read.map, stale: true } : { kind: "loading" };
+  }
+  if (state.read.kind === "ready" && state.treeFailed) return { ...state.read, treeFailed: true };
+  return state.read;
 }
 
 /**
@@ -106,56 +170,58 @@ export function useAgentMap(
    * AMR-7: under All they read the tree instead (`"tree"`), and never both.
    */
   summary: boolean | MapDetail = false,
+  /** AMR-7: a mock of the seam, for a test. */
+  reader: MapReader = agentMapApi.read,
 ): AgentMapRead {
-  // The read carries the project it answers for. A read of another project, or
-  // a read while `enabled` is off, counts as loading on the same render. No
-  // effect resets it, so a project never shows under the map of the last one.
   const detail: MapDetail = summary === true ? "summary" : summary === false ? "plain" : summary;
-  const key = `${projectId ?? ""}${detail === "plain" ? "" : `|${detail}`}`;
-  const [state, setState] = useState<{ key: string; read: AgentMapRead }>({
-    key,
+  const project = projectId ?? "";
+  const [state, setState] = useState<{ project: string; detail: MapDetail; read: AgentMapRead; treeFailed: boolean }>({
+    project,
+    detail,
     read: { kind: "loading" },
+    treeFailed: false,
   });
-  const read: AgentMapRead =
-    enabled && state.key === key ? state.read : { kind: "loading" };
+  const read = shownRead(state, { enabled, project, detail });
   // Polls stop once the read is dark or failed: nothing is drawn, so nothing refreshes.
   const kindRef = useRef<AgentMapRead["kind"]>("loading");
   kindRef.current = read.kind;
+  // Whether the tree of this read failed, so a tick reads the summary in its place.
+  const failedRef = useRef(false);
+  const failedNow = state.project === project && state.detail === detail && state.treeFailed;
+  useEffect(() => {
+    failedRef.current = failedNow;
+  }, [failedNow]);
   const load = useCallback(
-    (alive: () => boolean) => {
-      refreshMap(detail, { showQuiet, projectId })
-        .then((map) => {
-          // The mark of the AMR-4 timing: from the answer to the first drawn overview.
-          if (detail !== "plain" && map) {
-            performance.clearMarks(MAP_RESPONSE_MARK);
-            performance.mark(MAP_RESPONSE_MARK);
-          }
-          if (alive()) setState({ key, read: map ? { kind: "ready", map } : { kind: "dark" } });
-        })
-        .catch(() => {
-          // A failed refresh keeps the map on screen.
-          if (alive()) {
-            setState((old) =>
-              old.key === key && old.read.kind === "ready" ? old : { key, read: { kind: "error" } },
-            );
-          }
-        });
+    (alive: () => boolean, fresh: boolean) => {
+      void runMapRefresh(detail, { showQuiet, projectId }, reader, { fresh, treeFailed: failedRef.current }).then((got) => {
+        // The mark of the AMR-4 timing: from the answer to the first drawn overview.
+        if (detail !== "plain" && got.read.kind === "ready") {
+          performance.clearMarks(MAP_RESPONSE_MARK);
+          performance.mark(MAP_RESPONSE_MARK);
+        }
+        if (!alive()) return;
+        setState((old) =>
+          // A failed refresh keeps the map of this read on screen.
+          got.read.kind === "error" && old.project === project && old.detail === detail && old.read.kind === "ready"
+            ? old
+            : { project, detail, read: got.read, treeFailed: got.treeFailed },
+        );
+      });
     },
-    [showQuiet, projectId, detail, key],
+    [showQuiet, projectId, project, detail, reader],
   );
   useEffect(() => {
     if (!enabled) return;
     let on = true;
     const alive = () => on;
-    load(alive);
+    load(alive, true);
     if (!live) {
       return () => {
         on = false;
       };
     }
     const refresh = () => {
-      const kind = kindRef.current;
-      if (document.visibilityState === "visible" && kind !== "dark" && kind !== "error") load(alive);
+      if (tickReads(kindRef.current, document.visibilityState === "visible")) load(alive, false);
     };
     const timer = window.setInterval(refresh, MAP_REFRESH_MS);
     document.addEventListener("visibilitychange", refresh);

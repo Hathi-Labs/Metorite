@@ -428,21 +428,25 @@ export function outlineRows(
   return out;
 }
 
-/** The sessions that draw a card under `folds`, with no find: each one whose way is open. */
-export function drawnSessionIds(tree: WholeTree, folds: TreeFolds): ReadonlySet<string> {
+/**
+ * The sessions that draw a card under `folds`: each one whose way is open. The
+ * one rule of the map (`foldedOnMap`): a find opens the way to each match.
+ */
+export function drawnSessionIds(tree: WholeTree, folds: TreeFolds, path: FindPath | null = null): ReadonlySet<string> {
   const out = new Set<string>();
-  if (isFolded(folds, TREE_ROOT_ID)) return out;
+  const folded = (id: string) => foldedOnMap(folds, path, id);
+  if (folded(TREE_ROOT_ID)) return out;
   for (const p of tree.people) {
-    if (isFolded(folds, p.id)) continue;
+    if (folded(p.id)) continue;
     for (const m of p.machines) {
-      if (isFolded(folds, m.id)) continue;
+      if (folded(m.id)) continue;
       for (const u of m.units) {
         if (u.kind === "lane") {
           out.add(u.session.id);
           continue;
         }
         out.add(u.orch.id);
-        if (!isFolded(folds, sessionNodeId(u.orch.id))) for (const s of u.lanes) out.add(s.id);
+        if (!folded(sessionNodeId(u.orch.id))) for (const s of u.lanes) out.add(s.id);
       }
     }
   }

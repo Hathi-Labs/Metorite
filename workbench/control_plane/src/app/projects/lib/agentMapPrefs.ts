@@ -56,16 +56,21 @@ export function writePrefs(email: string, prefs: MapPrefs, store?: Store): void 
 /** The most fold ids that the store keeps. A longer list keeps the first ones. */
 export const FOLDS_KEPT_MAX = 2000;
 
-/** A key of its own, so the People choice and the switch never write over the folds. */
-export const foldsKey = (email: string): string => `metorite.agents-map-folds:${email.trim().toLowerCase()}`;
+/**
+ * A key of its own, so the People choice and the switch never write over the
+ * folds. It holds the member AND the scope (the project id, or "" for the
+ * whole organization), so the folds of one project never erase another's.
+ */
+export const foldsKey = (email: string, scope: string): string =>
+  `metorite.agents-map-folds:${email.trim().toLowerCase()}:${scope}`;
 
 /**
- * The folds of the whole map of one member (AMR-7, task 4208). An empty or a
+ * The folds of the whole map of one member in one scope (AMR-7, task 4208). An empty or a
  * bad store gives every node open.
  */
-export function readTreeFolds(email: string, store?: Store): TreeFolds {
+export function readTreeFolds(email: string, scope: string, store?: Store): TreeFolds {
   try {
-    const text = storeOf(store)?.getItem(foldsKey(email));
+    const text = storeOf(store)?.getItem(foldsKey(email, scope));
     const body: unknown = text ? JSON.parse(text) : null;
     if (!body || typeof body !== "object") return OPEN_TREE;
     const { base, flip } = body as { base?: unknown; flip?: unknown };
@@ -82,11 +87,17 @@ export function readTreeFolds(email: string, store?: Store): TreeFolds {
  * now: a fold of a node that is gone leaves the store. Past `FOLDS_KEPT_MAX`
  * the NEWEST folds stay.
  */
-export function writeTreeFolds(email: string, folds: TreeFolds, store?: Store, valid: ReadonlySet<string> | null = null): void {
+export function writeTreeFolds(
+  email: string,
+  scope: string,
+  folds: TreeFolds,
+  store?: Store,
+  valid: ReadonlySet<string> | null = null,
+): void {
   try {
     const kept = pruneFolds(folds, valid, FOLDS_KEPT_MAX);
     const body = { base: kept.base, flip: [...kept.flip] };
-    storeOf(store)?.setItem(foldsKey(email), JSON.stringify(body));
+    storeOf(store)?.setItem(foldsKey(email, scope), JSON.stringify(body));
   } catch {
     // A full or a blocked store: the folds last for this page only.
   }

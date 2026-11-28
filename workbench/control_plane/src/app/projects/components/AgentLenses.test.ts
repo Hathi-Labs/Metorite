@@ -14,6 +14,7 @@ import {
   EXPAND_ALL,
   NO_AGENT_OF_YOURS,
   NO_AGENT_WORKS,
+  TREE_FAILED_COPY,
   endedPillText,
 } from "./AgentLenses";
 import { type AgentMapQuery, agentMapQuery, mapDetail } from "../lib/api";
@@ -401,15 +402,6 @@ describe("the whole map (AMR-7)", () => {
     expect(agentMapQuery(read.mock.calls[2][0])).toBe("shape=map&show_quiet=true");
     expect(read).toHaveBeenCalledTimes(3);
   });
-  it("reads nothing of its own: the page makes the one read, and a pick of the switch tells it", () => {
-    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
-    expect(source).not.toMatch(/tree: true|useTreeRead|readTree\b|ReadTree/);
-    expect(source).toContain("onModeChange?.(next.mode)");
-    const hook = readFileSync(new URL("./AgentsAtWork.tsx", import.meta.url), "utf-8");
-    const load = hook.slice(hook.indexOf("const load = useCallback"), hook.indexOf("useEffect(", hook.indexOf("const load = useCallback")));
-    expect(load.match(/refreshMap\(/g)).toHaveLength(1);
-    expect(load).not.toContain("agentMapApi");
-  });
 });
 
 describe("the phone outline (AMR-7 item 10)", () => {
@@ -455,5 +447,39 @@ describe("the + marks follow the cut of the tree read (AMR-7)", () => {
     const line = scaleLine(lenses({ read: { kind: "ready", map }, initialMode: "all" }));
     expect(line).toMatch(/\d\+ agents/);
     expect(line).not.toMatch(/\d\+ subagents?/);
+  });
+});
+
+describe("a failed or a changing read keeps the switch (AMR-7)", () => {
+  it("keeps the switch and Read again on the error view", () => {
+    const onRefresh = vi.fn();
+    const out = lenses({ read: { kind: "error" }, initialMode: "all", onRefresh });
+    expect(out).toContain('data-agent-lenses="error"');
+    expect(out).toContain('aria-label="Agents shown"');
+    expect(out).toContain("The map did not load.");
+    expect(out).toContain(">Read again<");
+  });
+  it("draws the summary that stands in for a failed tree, with the switch, the note and Read again", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), treeFailed: true }, initialMode: "all", onRefresh: () => {} });
+    expect(out).toContain('data-agent-tree-failed=""');
+    expect(out).toContain(TREE_FAILED_COPY);
+    expect(out).toContain(">Read again<");
+    expect(out).toContain('aria-label="Agents shown"');
+    expect(out).toContain('data-agent-graph=""');
+    // The whole map draws: its fold buttons are there.
+    expect(out).toContain('aria-label="Collapse all"');
+  });
+  it("keeps the last map, the toolbar and the switch while a new choice loads, with a small cue", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), stale: true }, initialMode: "all" });
+    expect(out).toContain('data-agent-loading-cue=""');
+    expect(out).toContain('role="toolbar"');
+    expect(out).toContain('data-agent-graph=""');
+    expect(out).not.toContain('data-agent-lenses="loading"');
+    expect(lenses()).not.toContain("data-agent-loading-cue");
+  });
+  it("says the tree did not load on the phone outline too", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), treeFailed: true }, initialMode: "all", phone: true, onRefresh: () => {} });
+    expect(out).toContain('data-agent-outline=""');
+    expect(out).toContain(TREE_FAILED_COPY);
   });
 });

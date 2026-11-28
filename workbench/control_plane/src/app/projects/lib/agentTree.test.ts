@@ -475,3 +475,13 @@ describe("the review repairs (AMR-7)", () => {
     expect(node(layoutGraph(withContext, found), "c:ctx")).toBeDefined();
   });
 });
+
+describe("Collapse all under a find (AMR-7 re-review)", () => {
+  it("keeps the matches drawn, so their details stay open", () => {
+    const path = findPath(tree, "lane-1", (e) => e);
+    const drawn = drawnSessionIds(tree, FOLDED_TREE, path);
+    expect(drawn.has("lane-1")).toBe(true);
+    expect(drawn.has("b-1")).toBe(false);
+    expect(drawnSessionIds(tree, FOLDED_TREE).has("lane-1")).toBe(false);
+  });
+});

@@ -54,6 +54,7 @@ import {
   hiddenBy,
   isFolded,
   drawnSessionIds,
+  findPath,
   openAll,
   pathTo,
   pruneFolds,
@@ -68,6 +69,7 @@ import {
   type AgentMap,
   type AgentMapRead,
   CLEAR_STATION_LABEL,
+  MAP_ERROR_COPY,
   MAP_RESPONSE_MARK,
   MAP_TRUNCATED_COPY,
   STATION_WORDS,
@@ -124,6 +126,11 @@ export const NO_AGENT_WORKS = "No agent works now.";
 /** AMR-7. The two buttons beside the switch, on the whole map only. */
 export const COLLAPSE_ALL = "Collapse all";
 export const EXPAND_ALL = "Expand all";
+/** AMR-7. The note when the tree read failed and the summary stands in for it. */
+export const TREE_FAILED_COPY = "The whole tree did not load.";
+export const READ_AGAIN = "Read again";
+/** AMR-7. The cue while the read of a new choice of Active or All loads. */
+export const LOADING_CUE = "Loading…";
 /** The performance mark and measure of the first drawn map (AMR-4, AMR-5). */
 export const MAP_DRAWN_MARK = "agents-view:map-drawn";
 export const MAP_MEASURE = "agents-view:first-map";
@@ -304,7 +311,11 @@ export function AgentLenses({
   // AMR-7: under All the page reads only the tree (`detail=tree`), which holds the
   // whole summary. An answer with no `cut` is not a tree: the tree did not load.
   const shown = map;
-  const treeFailed = treeOn && map !== null && !map.cut;
+  // The tree read failed, and the one summary read stands in for it. The rows
+  // of the sub-agents did not load, so each note says so.
+  const treeFailed = treeOn && read.kind === "ready" && read.treeFailed === true;
+  /** The map of the last choice, drawn while the read of the new one loads. */
+  const stale = read.kind === "ready" && read.stale === true;
   const model = useMemo(
     () => (shown ? buildLensModel(shown, questions.byRun, { email: me, labels: personLabels }) : null),
     [shown, questions.byRun, me, personLabels],
@@ -349,8 +360,16 @@ export function AgentLenses({
     const prefs = readPrefs(mine);
     setPerson(prefs.person);
     setMode(prefs.mode);
-    setTreeFolds(readTreeFolds(mine));
   }, [mine]);
+  // The folds are kept for each member and each scope, so a new project reads its own.
+  const foldScope = projectId ?? "";
+  const foldsKeyNow = `${mine}|${foldScope}`;
+  const [foldsRead, setFoldsRead] = useState<string | null>(null);
+  if (mine && foldsRead !== foldsKeyNow) {
+    // A new member or scope reads its own folds, on this render.
+    setFoldsRead(foldsKeyNow);
+    setTreeFolds(readTreeFolds(mine, foldScope));
+  }
   /** AMR-7: a new fold of the whole map, kept for the member. */
   /** Every node id of the whole tree of this read: a fold of a node that is gone is dropped. */
   const foldIds = useMemo(() => (model && treeOn ? treeFoldIds(model) : null), [model, treeOn]);
@@ -358,9 +377,9 @@ export function AgentLenses({
     (next: TreeFolds) => {
       const kept = pruneFolds(next, foldIds, FOLDS_KEPT_MAX);
       setTreeFolds(kept);
-      if (mine) writeTreeFolds(mine, kept, undefined, foldIds);
+      if (mine) writeTreeFolds(mine, foldScope, kept, undefined, foldIds);
     },
-    [mine, foldIds],
+    [mine, foldScope, foldIds],
   );
   const keep = useCallback(
     (next: MapPrefs) => {
@@ -586,9 +605,10 @@ export function AgentLenses({
   const foldTo = useCallback(
     (next: TreeFolds) => {
       keepFolds(next);
-      if (shape && selected !== null && !drawnSessionIds(shape, next).has(selected)) setSelection(null);
+      const path = shape ? findPath(shape, find, nameOf) : null;
+      if (shape && selected !== null && !drawnSessionIds(shape, next, path).has(selected)) setSelection(null);
     },
-    [keepFolds, shape, selected],
+    [keepFolds, shape, selected, find, nameOf],
   );
   /** AMR-7: a number of the scale group opens the map to its level, or narrows it to the working agents. */
   const onScale = useCallback(
@@ -658,6 +678,22 @@ export function AgentLenses({
       </div>
     );
   }
+  if (read.kind === "error") {
+    // AMR-7: the error view keeps the switch, so a failed read never traps the member.
+    return (
+      <div data-agent-lenses="error" className="flex flex-col items-start gap-2 p-3">
+        <ModeSwitch modes={MODES} mode={mode} onPick={(next) => keep({ person, mode: next })} label={MODE_SWITCH_LABEL} />
+        <p role="alert" data-agent-map-error="" className="text-sm text-foreground">
+          {MAP_ERROR_COPY}
+        </p>
+        {onRefresh ? (
+          <Button size="sm" variant="ghost" onClick={onRefresh}>
+            {READ_AGAIN}
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
   if (!map || !model) return null;
   if (map.sessions.length === 0) {
     return (
@@ -694,6 +730,23 @@ export function AgentLenses({
       <div className="min-h-0 flex-1 overflow-y-auto p-3">{details}</div>
     </Modal>
   );
+  // AMR-7: the cue of a stale map, and the note of a failed tree with its "Read again".
+  const notes =
+    treeFailed || stale ? (
+      <div aria-live="polite" data-agent-read-note="" className="flex shrink-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+        {stale ? <span data-agent-loading-cue="">{LOADING_CUE}</span> : null}
+        {treeFailed ? (
+          <>
+            <span data-agent-tree-failed="">{TREE_FAILED_COPY}</span>
+            {onRefresh ? (
+              <Button variant="text" size="sm" onClick={onRefresh}>
+                {READ_AGAIN}
+              </Button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    ) : null;
   const truncated = (shown ?? map).truncated ? <p className="px-3 py-2 text-xs text-muted-foreground">{MAP_TRUNCATED_COPY}</p> : null;
 
   if (phone) {
@@ -712,6 +765,7 @@ export function AgentLenses({
       return (
         <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
           {modes}
+          {notes}
           <AgentsOutline
             tree={shape}
             folds={treeFolds}
@@ -733,6 +787,7 @@ export function AgentLenses({
     return (
       <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
         {modes}
+        {notes}
         <AgentsPhone
           model={model}
           truncated={sessionsCut(map)}
@@ -884,6 +939,7 @@ export function AgentLenses({
             ) : null}
           </div>
         </div>
+        {notes}
         <AgentProgramStrip
           groups={program}
           station={only ? station : null}
