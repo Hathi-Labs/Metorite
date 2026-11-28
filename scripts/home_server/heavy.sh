@@ -4,7 +4,7 @@
 #   bash scripts/home_server/heavy.sh -- <command> [args...]
 #
 # A heavy job is an R8 suite, `affected_tests.py --run`, a full vitest or tsc,
-# a next build, a dev_up start, or a `ci_local.sh` run. Lane rule 16
+# a next build, a dev_up start, or a `ci_local.sh` run. Lane rule 19
 # (`lanes/lane-rules.md`) requires this wrapper for each one.
 #
 # What it does:
