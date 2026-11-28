@@ -477,7 +477,7 @@ Each flag names orgs. Empty is off, and a star is every org.
 | Flag | Default | Opens | Gate |
 |---|---|---|---|
 | `GRAPH_SWEEP_ORGS` | empty | The KG-4 and KG-5 sweeps, and the code half of KG-10. They spend nothing | AGENT-SAFE. Flip under the `enforcement-flip` grant, staging first |
-| `GRAPH_SEARCH_ORGS` | empty | The graph step (KG-6) and `get_entity` (KG-7) | AGENT-SAFE. Same rule |
+| `GRAPH_SEARCH_ORGS` | empty | The stored edges in the related step (CI-R1b, §9.1) and `get_entity` (KG-7) | AGENT-SAFE. Same rule |
 | `GRAPH_EXTRACT_ORGS` | empty | The model half of KG-10. It spends credits, with a cap for each org and a usage row (D-KC-9) | **OWNER-GATE** |
 
 ---
@@ -535,8 +535,20 @@ the table above, on the same read.
 | Slice | Scope | Done when | Fences | Tier |
 |---|---|---|---|---|
 | **CI-R1a** (task 4170) | Built. One edge vocabulary in `acb_common/edge_vocabulary.py`: node kinds, relations, the edge codes of find and their words | `graph.py`, `find.py` and the chat tool hold no list of their own. Each end of each relation has an edge code. The answers do not change | `test_edge_vocabulary.py`, `test_kg_links_writer.py`, `test_find_related.py` | STANDARD |
-| **CI-R1b** (task 4171) | Open. The FIND-3 step adds the `kb_links` neighbours to the live joins, behind a flag | No AMBIGUOUS edge, no removed edge and no INFERRED edge under 0.5. The owning app opens each neighbour as the member. A private record never shows. With the flag off, the answer is byte-identical | An R8 test on a real database, written by this slice | HIGH |
+| **CI-R1b** (task 4171) | Built, dark. The FIND-3 step adds the `kb_links` neighbours to the live joins, behind a flag | No AMBIGUOUS edge, no removed edge and no INFERRED edge under 0.5. The owning app opens each neighbour as the member. A private record never shows. With the flag off, the answer is byte-identical | `test_find_stored_edges.py`, `test_find_stored_edges_r8.py` | HIGH |
 | **CI-R1c** (task 4172) | ✅ BUILT 2026-11-28, dark, migration 521 (§3.1a). An expand migration adds the node kinds project, calendar event, Drive document and outside-connection record | R6, and the number is checked again at merge. A kind with no `open` reader never shows | An R8 test, written by this slice | HIGH |
+
+**As built (CI-R1b).** The stored edges ask for no `email` neighbour. A
+stored edge from a hit of the step to a mail is an address or a domain. The
+live mail lanes read that mail in the member's own mailboxes.
+
+A neighbour that only a stored edge gives opens with no note in the explain
+trace. So the trace never shows that a hidden record exists.
+
+The read keeps 30 edges for each hit and each kind, before the apps open
+them. So within one kind, 30 newer edges to hidden records can hide an older
+record that the member can open. That is a known limit, and it shows no
+hidden record.
 
 ---
 
