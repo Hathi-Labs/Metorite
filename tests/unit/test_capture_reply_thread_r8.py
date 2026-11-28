@@ -57,7 +57,8 @@ from tests.unit.test_email_keep_separate import (  # noqa: F401  (fixtures by na
 
 pytestmark = _DB_GATE
 
-NOW = datetime.now(UTC)
+#: A fixed instant. Only the order of the mail times matters here.
+NOW = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 THREAD = "<th-4015@mail.test>"
 
 
