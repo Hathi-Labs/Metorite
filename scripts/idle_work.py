@@ -176,6 +176,9 @@ class Finder:
         #: Branches that a worktree on this machine has checked out, with the
         #: seconds since that worktree last changed (None: unknown, so busy).
         self.checked_out: dict[str, float | None] = {}
+        #: False when ``git worktree list`` failed: then no draft opens (the
+        #: live-worktree guard of IDLE-3 has nothing to read).
+        self.trees_ok = True
 
     def add(self, state: str, target: str, task: str | None, reason: str) -> None:
         clean = lambda v: re.sub(r"[\t\r\n]", " ", v)  # noqa: E731 - one line, one field
@@ -192,6 +195,7 @@ class Finder:
     def worktrees(self) -> list[dict]:
         rc, out = self.git("worktree", "list", "--porcelain")
         if rc != 0:
+            self.trees_ok = False
             self.add("ERROR", str(self.repo), None, "git worktree list failed")
             return []
         trees, cur = [], {}
@@ -526,6 +530,8 @@ class Drafter:
         if not LINKED_BRANCH_RE.search(name):
             return self.note(item, "no draft: the task is not in the branch name, so a draft "
                                    "would not link to it (report only)")
+        if not self.f.trees_ok:
+            return self.note(item, "no draft: the worktree list cannot be read")
         if name in self.f.checked_out:
             idle = self.f.checked_out[name]
             if idle is None or idle <= BRANCH_IDLE_S:

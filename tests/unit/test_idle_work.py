@@ -839,3 +839,16 @@ def test_a_branch_that_moved_since_the_scan_gets_no_draft(machine, monkeypatch):
     f.apply({"S3"})
     assert "devx-nopr-mt-dddd4444" not in heads(machine)
     assert "the branch moved since the scan" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_no_draft_opens_when_the_worktree_list_cannot_be_read(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+
+    def runner(argv, cwd, **kw):
+        if argv[2:4] == ["worktree", "list"]:
+            return 128, ""
+        return iw.run(argv, cwd, **kw)
+
+    f = drafts(machine, runner=runner)
+    assert creates(machine) == []
+    assert "the worktree list cannot be read" in s3_row(f, "devx-nopr-mt-dddd4444")
