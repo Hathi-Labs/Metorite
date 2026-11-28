@@ -4,7 +4,8 @@
 
 **Status:** the dev box `aroh-dev-1` runs, and its setup is finished
 (2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
-only) to H-449 hold the open work.
+only) to H-449 hold the open work. The Cloud SQL test instance (§4b, task
+4238) has a script, and the instance does not exist yet (2026-11-28).
 **Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
 `project-docs/work_plan.md` §3.

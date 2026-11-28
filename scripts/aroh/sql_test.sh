@@ -146,6 +146,10 @@ cmd_preflight() {
     if ! gc sql instances list --format='value(name)' >/dev/null 2>&1; then
         die "'gcloud sql instances list' fails for this account. Sign gcloud in with an account that has Cloud SQL rights. Create nothing."
     fi
+    # create uses the beta track (sql instances create). Check it before any
+    # step makes a resource.
+    gcloud beta --help >/dev/null 2>&1 \
+        || die "the gcloud beta component is missing. Install it first: gcloud components install beta, or apt install google-cloud-cli."
     local missing=0 p
     for p in cloudsql.instances.create cloudsql.instances.update cloudsql.databases.create \
              cloudsql.users.update compute.globalAddresses.create \
@@ -306,7 +310,10 @@ cmd_create() {
     say "4. The password of $ADMIN_USER"
     load_password
     if [ -n "$_AROH_PW" ]; then
-        say "   kept (it exists)"
+        # Set it again: the PUT is safe to repeat, and a set that failed after
+        # the store would otherwise leave the store and the instance apart.
+        set_password "$_AROH_PW"
+        say "   kept (it exists), and set on the instance again"
     else
         local pw
         pw="$(new_password)"

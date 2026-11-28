@@ -49,6 +49,8 @@ def touch(name, text=""):
     with open(os.path.join(state, name), "w", encoding="utf-8") as fh: fh.write(text)
 cmd = " ".join(a for a in args if not a.startswith("--"))
 if cmd.startswith("beta "): cmd = cmd[5:]
+if cmd == "beta" or cmd.startswith("beta --help") or args == ["beta", "--help"]:
+    sys.exit(1 if os.environ.get("FAKE_NO_BETA") else 0)
 if cmd.startswith("auth print-access-token"): print("tok-123"); sys.exit(0)
 if cmd.startswith("config get-value account"): print("fake@example.test"); sys.exit(0)
 if cmd.startswith("sql instances list"): sys.exit(1 if os.environ.get("FAKE_NO_SQL") else 0)
@@ -348,7 +350,15 @@ def test_a_second_create_keeps_the_password(box):
     r = box.run("create")
     assert r.returncode == 0, r.stderr
     assert "kept (it exists)" in r.stderr
-    assert box.log("user_body") == "" and first
+    # The kept password is set on the instance again, not a new one.
+    assert box.log("user_body") == first
+
+
+def test_preflight_stops_without_the_beta_component(box):
+    r = box.run("create", FAKE_NO_BETA="1")
+    assert r.returncode == 1
+    assert "beta component is missing" in r.stderr
+    assert not any("create" in c for c in box.calls())
 
 
 def test_create_labels_the_range(box):
