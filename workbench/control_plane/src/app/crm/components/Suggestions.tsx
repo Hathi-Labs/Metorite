@@ -57,6 +57,7 @@ import type { EntitySlug } from "../lib/types";
 import { useSourceLabels } from "../lib/useCrmMode";
 import { viewLabel } from "../lib/views";
 import { SuggestionsCardView } from "./SettingsCards";
+import { productName } from "@/lib/brand";
 
 
 /** The open suggestions, for an admin in Mirror mode. A failure reads as none. */
@@ -256,7 +257,7 @@ export function SuggestionPanelBody({
   const shown = preview ? Math.min(preview.rows.length, PREVIEW_SHOWN) : 0;
   return (
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-      <Lines title="What Metorite found" lines={facts(suggestion, listLabel)} />
+      <Lines title={`What ${productName()} found`} lines={facts(suggestion, listLabel)} />
       <section className="space-y-1.5">
         <h3 className="text-[10px] uppercase tracking-wide text-muted-foreground">
           {preview
