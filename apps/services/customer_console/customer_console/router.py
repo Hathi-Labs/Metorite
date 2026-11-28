@@ -596,10 +596,21 @@ def provider_credential(
     accounts. Falls back to the platform's account (``organization_id IS NULL``).
 
     ⚠️ **Vertex has no key** (AROH-4). While its setting is on, the machine's
-    Google identity signs the call, so the answer holds an empty secret, the
-    table is not read, and the account is ours.
+    Google identity signs the call, so the answer holds an empty secret and
+    the account is ours. A platform row is not read.
+
+    🔴 **An organization's own row stops the machine's identity.** That
+    organization chose to pay Google itself, so the call must not bill our
+    project. The answer is None, so the chain skips the step, and one warning
+    names the vendor and the organization. It never names a secret.
     """
     if provider in vertex_identity.machine_identity_vendors():
+        if org_id is not None and _has_own_credential(conn, provider=provider, org_id=org_id):
+            _log.warning(
+                "router.vertex_byok_skipped",
+                extra={"vendor": provider, "organization_id": org_id},
+            )
+            return None
         return Credential("", None, False)
     row = conn.execute(
         text(
@@ -617,6 +628,23 @@ def provider_credential(
     if row is None:
         return None
     return Credential(decrypt_secret(row[0]), row[1], bool(row[2]))
+
+
+def _has_own_credential(conn: Connection, *, provider: str, org_id: str) -> bool:
+    """True when the organization holds a live row of its own for *provider*."""
+    row = conn.execute(
+        text(
+            """
+            SELECT 1
+            FROM provider_credential
+            WHERE provider = :provider AND revoked_at IS NULL
+              AND organization_id = CAST(:org AS uuid)
+            LIMIT 1
+            """
+        ),
+        {"provider": provider, "org": org_id},
+    ).first()
+    return row is not None
 
 
 # ── The provider call, behind a seam ────────────────────────────────────────
@@ -707,8 +735,10 @@ async def _litellm_call(**kwargs: Any) -> Any:
             f"{', '.join(sorted(SERVING_INVOCATIONS))}"
         )
     # AROH-4: a Vertex step is signed with the machine's identity. Every
-    # other vendor's kwargs come back unchanged.
+    # other vendor's kwargs come back unchanged. The token is made fresh on a
+    # thread first, so litellm never takes its loop-bound lock (review P1).
     kwargs = vertex_identity.signed_call(kwargs, invocation)
+    await vertex_identity.fresh_token(kwargs)
     return await getattr(litellm, invocation)(**kwargs)
 
 
@@ -1578,7 +1608,12 @@ async def walk_chain(
                 # failure on a call that is already failing.
                 with contextlib.suppress(Exception):
                     on_refusal(step, status)
-            if status in CREDENTIAL_STATUSES:
+            # 🔴 **An error may declare that its whole VENDOR cannot serve
+            # the request** (AROH-4, ``VertexRefused``). The walk strikes
+            # the vendor and goes on, whatever the status says. Read here
+            # and in no other function, like ``terminal``.
+            skip_vendor = getattr(exc, "skip_vendor", False) is True
+            if status in CREDENTIAL_STATUSES or skip_vendor:
                 dead_vendors.add(vendor)
             remaining = [
                 s for s in attempts[position + 1 :] if s.model.split("/", 1)[0] not in dead_vendors
@@ -1588,7 +1623,11 @@ async def walk_chain(
             # already been PAID. A second step would pay a second vendor for
             # the same request, so the walk stops here. The flag is read in
             # this function and in no other, like every other failover rule.
-            if not is_retryable(status) or not remaining or getattr(exc, "terminal", False) is True:
+            if (
+                (not is_retryable(status) and not skip_vendor)
+                or not remaining
+                or getattr(exc, "terminal", False) is True
+            ):
                 raise UpstreamFailed(status, vendor=vendor) from exc
             if on_failover is not None:
                 on_failover(step, remaining[0], status)

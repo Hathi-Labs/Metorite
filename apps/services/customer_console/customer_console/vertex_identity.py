@@ -40,17 +40,32 @@ The rules of the rebuilt request:
   retrieval or URL context.
 * A message keeps its role, text, inline media, tool calls and tool call id.
   A thought signature travels inside the tool call id, as litellm writes it.
-* A schema may point inside itself only (``#/...``). A ``$ref`` with a URL or
-  a ``gs://`` link is refused, because no test shows what Vertex does with it.
+* A schema is built again by :func:`_schema`. A pointer keyword must hold
+  ``#...``, a pointer inside the schema. Any other pointer is refused,
+  because no test shows what Vertex does with it. ``$schema`` and ``$id`` go.
+* ``response_format`` keeps the keys litellm reads for Vertex, and no more.
 
 A field that is not on the list is dropped. A part, role or tool that is not
 on the list refuses the request with 400.
+
+**A refusal ends the Vertex steps only.** :class:`VertexRefused` is a 400
+with ``skip_vendor`` set, so ``walk_chain`` strikes the vendor and tries the
+next step of another vendor.
+
+**The token comes first, on its own thread** (:func:`fresh_token`). litellm
+keeps ONE token cache for the process, and its async refresh holds an
+``asyncio.Lock``. The Console calls from many event loops, and that lock
+raises or hangs on a second loop. So the Router refreshes the token with the
+SYNC call first, which holds a thread lock. litellm then finds a fresh token
+and does not take its async lock.
 
 **The process too.** litellm reads a key file and a base URL from the process
 environment. Vertex is not served while one is set (``_FORBIDDEN_ENV``).
 """
 from __future__ import annotations
 
+import asyncio
+import copy
 import logging
 import os
 import re
@@ -63,6 +78,7 @@ __all__ = [
     "PROJECT_ENV",
     "VertexRefused",
     "VertexUnserved",
+    "fresh_token",
     "is_vertex",
     "machine_identity_vendors",
     "signed_call",
@@ -115,8 +131,19 @@ _FORBIDDEN_ENV = (
     "VERTEXAI_API_BASE", "VERTEX_API_BASE",
 )
 
-#: The schema keywords that point at another schema.
-_POINTER_KEYS = frozenset({"$ref", "$dynamicRef", "$recursiveRef", "$id", "ref"})
+#: The schema keywords that point at another schema. Each one must hold ``#...``.
+_POINTER_KEYS = frozenset({"$ref", "$dynamicRef", "$recursiveRef", "ref"})
+#: The schema keywords whose value maps a NAME to a schema. A name is never a
+#: keyword, so ``{"properties": {"$ref": {...}}}`` names a property.
+_NAMED_SCHEMAS = frozenset({
+    "properties", "patternProperties", "$defs", "definitions", "defs", "dependentSchemas",
+})
+#: The schema keywords whose value is data, kept as it is and never walked.
+_SCHEMA_DATA = frozenset({"default", "const", "enum", "examples", "example"})
+#: The schema keywords that go. Each one names a location outside the schema.
+_SCHEMA_DROPPED = frozenset({"$schema", "$id"})
+#: The ``response_format`` types that litellm 1.103.0 maps for Vertex.
+_RESPONSE_TYPES = frozenset({"text", "json_object", "json_schema"})
 
 
 class VertexUnserved(Exception):
@@ -130,12 +157,15 @@ class VertexUnserved(Exception):
 class VertexRefused(Exception):
     """A request that the shared identity does not send.
 
-    ``status_code`` 400 is terminal in ``walk_chain``: the request is wrong
-    for every Vertex step. The message names the rule and quotes nothing from
+    ``status_code`` is 400, and ``skip_vendor`` is True. ``walk_chain``
+    reads the flag: the request is wrong for every Vertex step, so it skips
+    them and tries the next step of another vendor. With no such step left,
+    the caller gets 400. The message names the rule and quotes nothing from
     the request.
     """
 
     status_code = 400
+    skip_vendor = True
 
 
 def _project() -> str:
@@ -238,16 +268,62 @@ def _part(part: Any) -> dict[str, Any]:
     raise _refuse("this content part type is not allowed")
 
 
-def _check_pointers(node: Any) -> None:
-    """Refuse a schema that points at a URL or a Cloud Storage object."""
+def _schema(node: Any) -> Any:
+    """One JSON schema, built again. A pointer may point inside it only.
+
+    * The value of a :data:`_NAMED_SCHEMAS` key maps a name to a schema.
+    * The value of a :data:`_SCHEMA_DATA` key is data, kept as it is.
+    * A :data:`_SCHEMA_DROPPED` key goes.
+    * A :data:`_POINTER_KEYS` key must hold a text that starts with ``#``.
+    * Every other key is walked, and so is each item of a list.
+    """
     if isinstance(node, Mapping):
+        out: dict[str, Any] = {}
         for key, value in node.items():
-            if key in _POINTER_KEYS and isinstance(value, str) and "://" in value:
-                raise _refuse("a schema may not point outside itself")
-            _check_pointers(value)
-    elif isinstance(node, (list, tuple)):
-        for value in node:
-            _check_pointers(value)
+            if key in _SCHEMA_DROPPED:
+                continue
+            if key in _POINTER_KEYS:
+                if not (isinstance(value, str) and value.startswith("#")):
+                    raise _refuse("a schema may not point outside itself")
+                out[key] = value
+            elif key in _SCHEMA_DATA:
+                out[key] = copy.deepcopy(value)
+            elif key in _NAMED_SCHEMAS and isinstance(value, Mapping):
+                out[key] = {name: _schema(sub) for name, sub in value.items()}
+            else:
+                out[key] = _schema(value)
+        return out
+    if isinstance(node, (list, tuple)):
+        return [_schema(value) for value in node]
+    return node
+
+
+def _response_format(value: Any) -> dict[str, Any]:
+    """``response_format``, built from the keys litellm 1.103.0 reads for Vertex.
+
+    ``type``, ``response_schema`` and ``json_schema.schema``. litellm reads
+    ``enforce_validation`` too, for a check on our side only, so it goes.
+    """
+    if not isinstance(value, Mapping):
+        raise _refuse("response_format must be an object")
+    kind = value.get("type")
+    if kind is not None and kind not in _RESPONSE_TYPES:
+        raise _refuse("this response_format type is not allowed")
+    out: dict[str, Any] = {} if kind is None else {"type": kind}
+    if "response_schema" in value:
+        if not isinstance(value["response_schema"], Mapping):
+            raise _refuse("a response schema must be an object")
+        out["response_schema"] = _schema(value["response_schema"])
+    wrapper = value.get("json_schema")
+    if wrapper is not None:
+        if not isinstance(wrapper, Mapping):
+            raise _refuse("json_schema must be an object")
+        out["json_schema"] = {}
+        if "schema" in wrapper:
+            if not isinstance(wrapper["schema"], Mapping):
+                raise _refuse("a response schema must be an object")
+            out["json_schema"]["schema"] = _schema(wrapper["schema"])
+    return out
 
 
 def _content(content: Any) -> Any:
@@ -301,8 +377,7 @@ def _tool(tool: Any) -> dict[str, Any]:
     if isinstance(function.get("description"), str):
         out["description"] = function["description"]
     if isinstance(function.get("parameters"), Mapping):
-        _check_pointers(function["parameters"])
-        out["parameters"] = dict(function["parameters"])
+        out["parameters"] = _schema(function["parameters"])
     return {"type": "function", "function": out}
 
 
@@ -331,11 +406,50 @@ def signed_call(kwargs: dict[str, Any], invocation: str = _SERVED_VERB) -> dict[
     messages = kwargs.get("messages")
     if not isinstance(messages, (list, tuple)) or not messages:
         raise _refuse("messages are required")
-    _check_pointers(kwargs.get("response_format"))
     out = {k: kwargs[k] for k in _ARGUMENTS if k in kwargs}
+    if out.get("response_format") is not None:
+        out["response_format"] = _response_format(out["response_format"])
     out["messages"] = [_message(m) for m in messages]
     if kwargs.get("tools"):
         out["tools"] = [_tool(t) for t in kwargs["tools"]]
     out["vertex_project"] = project
     out["vertex_location"] = _location()
     return out
+
+
+async def fresh_token(kwargs: Mapping[str, Any]) -> None:
+    """Make the machine's token fresh before litellm makes a Vertex call.
+
+    Does nothing for another vendor. *kwargs* is the answer of
+    :func:`signed_call`.
+
+    🔴 **Why it exists (review P1).** litellm keeps ONE
+    ``vertex_chat_completion`` for the process. Its async token path takes an
+    ``asyncio.Lock`` for each key when the cached token is not usable. The
+    Console calls from many event loops: ``asyncio.run`` in worker threads,
+    and the serving loop for a stream. A lock that one loop holds raises in a
+    second loop, and a waiter can hang with its credit hold.
+
+    The SYNC ``get_access_token`` holds a ``threading.RLock``. It refreshes
+    when ``.expired`` is True, which is 3 min 45 s before the expiry, the
+    same edge as the STALE state of google-auth. Its key is
+    ``(None, project)``, the key litellm's async path reads. So the async
+    path then finds a FRESH token and takes its fast path, with no lock.
+
+    ⚠️ **A failure is retryable.** :class:`VertexUnserved` has no status, so
+    ``walk_chain`` tries the next step. The log names the type of the error,
+    and never its text.
+    """
+    if not is_vertex(str(kwargs.get("model") or "")):
+        return
+    from litellm.main import vertex_chat_completion
+
+    try:
+        await asyncio.to_thread(
+            vertex_chat_completion.get_access_token,
+            credentials=None,
+            project_id=kwargs.get("vertex_project"),
+        )
+    except Exception as exc:
+        _log.warning("router.vertex_token_failed", extra={"vx_error": type(exc).__name__})
+        raise VertexUnserved("Vertex got no token for the machine identity") from exc

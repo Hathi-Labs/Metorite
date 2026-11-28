@@ -7,8 +7,11 @@ Vertex path builds the URL and the ``Authorization`` header.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
-from typing import Any
+import threading
+import time
+from typing import Any, ClassVar
 
 import google.auth
 import google.auth.credentials
@@ -21,6 +24,7 @@ from customer_console.reasoning import messages_for_step
 from customer_console.router import ResolvedTier, UpstreamFailed, provider_credential, walk_chain
 
 MODEL = "vertex_ai/gemini-3.1-pro-preview"
+_ORG = "0b7a8a52-8f1e-4c3e-9a51-6f0f7c1d2e3a"
 PROJECT = "aroh-test-project"
 TOKEN = "fake-machine-token"
 
@@ -40,17 +44,28 @@ class _NoTable:
 
 
 class _EmptyTable:
+    row: Any = None
+
     def __init__(self) -> None:
         self.reads = 0
+        self.params: list[dict[str, Any]] = []
 
-    def execute(self, *args: Any, **kwargs: Any) -> Any:
+    def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
         self.reads += 1
+        self.params.append(dict(params or {}))
+        row = self.row
 
         class _Result:
-            def first(self) -> None:
-                return None
+            def first(self) -> Any:
+                return row
 
         return _Result()
+
+
+class _OwnRowTable(_EmptyTable):
+    """The organization holds a live row of its own."""
+
+    row = (1,)
 
 
 @pytest.fixture(autouse=True)
@@ -72,14 +87,13 @@ def vertex_on(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def vendor(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The fake token source and the fake Vertex. Returns the requests sent."""
-    import litellm
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
     monkeypatch.setattr(
         google.auth, "default", lambda scopes=None, **_: (_FakeToken(), "not-this-project")
     )
     # litellm caches a token for each project on one shared object.
-    litellm.main.vertex_chat_completion._credentials_project_mapping.clear()
+    _clear_token_cache()
     sent: list[dict[str, Any]] = []
     answer = {
         "candidates": [
@@ -102,7 +116,18 @@ def vendor(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(AsyncHTTPHandler, "post", _post)
     yield sent
-    litellm.main.vertex_chat_completion._credentials_project_mapping.clear()
+    _clear_token_cache()
+
+
+def _clear_token_cache() -> None:
+    """Empty litellm's one token cache, and its locks and refresh tasks."""
+    import litellm
+
+    shared = litellm.main.vertex_chat_completion
+    shared._credentials_project_mapping.clear()
+    shared._async_refresh_locks.clear()
+    shared._async_refresh_lock_refcounts.clear()
+    shared._background_refresh_tasks.clear()
 
 
 def _chat(**extra: Any) -> dict[str, Any]:
@@ -167,6 +192,22 @@ class TestCredential:
     def test_vertex_needs_no_row_and_reads_none(self, vertex_on: None) -> None:
         cred = provider_credential(_NoTable(), provider="vertex_ai", org_id=None)
         assert cred == router_mod.Credential("", None, False)
+
+    def test_an_organization_with_no_own_row_gets_the_machine_identity(
+        self, vertex_on: None
+    ) -> None:
+        conn = _EmptyTable()
+        cred = provider_credential(conn, provider="vertex_ai", org_id=_ORG)
+        assert cred == router_mod.Credential("", None, False)
+        assert conn.params == [{"provider": "vertex_ai", "org": _ORG}]
+
+    def test_an_organization_with_its_own_row_skips_the_step(
+        self, vertex_on: None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level("WARNING", logger=router_mod.__name__)
+        assert provider_credential(_OwnRowTable(), provider="vertex_ai", org_id=_ORG) is None
+        (record,) = [r for r in caplog.records if r.getMessage() == "router.vertex_byok_skipped"]
+        assert (record.vendor, record.organization_id) == ("vertex_ai", _ORG)
 
     def test_another_vendor_still_reads_the_table(self, vertex_on: None) -> None:
         conn = _EmptyTable()
@@ -292,6 +333,105 @@ class TestTheSignedCall:
         assert not vertex_identity.is_vertex("anthropic/claude-sonnet-5-5")
 
 
+# ── One token, many event loops ─────────────────────────────────────────────
+
+
+class _SlowToken(google.auth.credentials.Credentials):
+    """A token source whose refresh takes a while, as a metadata server can."""
+
+    refreshes: ClassVar[list[str]] = []
+
+    def __init__(self, expiry: datetime.datetime | None = None) -> None:
+        super().__init__()
+        if expiry is not None:
+            self.token, self.expiry = "an-old-token", expiry
+
+    def refresh(self, request: Any) -> None:
+        _SlowToken.refreshes.append(threading.current_thread().name)
+        time.sleep(0.4)
+        self.token = TOKEN
+        self.expiry = _utc_now() + datetime.timedelta(hours=1)
+
+
+def _utc_now() -> datetime.datetime:
+    # google-auth compares naive UTC datetimes.
+    return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+
+
+class TestTokenAcrossLoops:
+    """P1 of the review. The Console runs a buffered call with ``asyncio.run``
+    in a worker thread, and a stream on the serving loop. litellm keeps ONE
+    token cache with one ``asyncio.Lock`` for each key. A lock that is bound to
+    one loop raises in a second loop, and a waiter in a third loop can hang."""
+
+    @pytest.mark.parametrize("cached", ["nothing", "an expired token"])
+    def test_calls_on_many_loops_at_once_all_answer(
+        self, vertex_on: None, vendor: list, monkeypatch: pytest.MonkeyPatch, cached: str
+    ) -> None:
+        import litellm
+
+        _SlowToken.refreshes = []
+        monkeypatch.setattr(
+            google.auth, "default", lambda scopes=None, **_: (_SlowToken(), PROJECT)
+        )
+        cache = litellm.main.vertex_chat_completion._credentials_project_mapping
+        if cached != "nothing":
+            stale = _SlowToken(expiry=_utc_now() - datetime.timedelta(minutes=1))
+            cache[(None, PROJECT)] = (stale, PROJECT)
+
+        results: dict[int, Any] = {}
+
+        def _one(n: int) -> None:
+            try:
+                answer = asyncio.run(router_mod._litellm_call(**_chat()))
+                results[n] = answer.choices[0].message.content
+            except BaseException as exc:  # the result names the failure
+                results[n] = f"{type(exc).__name__}: {exc}"
+
+        threads = [threading.Thread(target=_one, args=(n,), daemon=True) for n in range(4)]
+        threads[0].start()
+        time.sleep(0.15)  # the first call now holds the refresh
+        for thread in threads[1:]:
+            thread.start()
+        # 🔴 Our own deadline. A waiter that hangs fails here, and the suite
+        # goes on (the thread is a daemon).
+        deadline = time.monotonic() + 15
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        hung = [n for n, t in enumerate(threads) if t.is_alive()]
+
+        assert hung == [], f"calls {hung} hung, results {results}"
+        assert results == {n: "OK" for n in range(4)}
+        assert {r["headers"]["Authorization"] for r in vendor} == {f"Bearer {TOKEN}"}
+        # litellm's async path took no loop-bound lock.
+        shared = litellm.main.vertex_chat_completion
+        assert shared._async_refresh_locks == {}
+        if cached != "nothing":
+            assert len(_SlowToken.refreshes) == 1, "one refresh serves every call"
+
+    def test_no_token_is_retryable_and_the_next_vendor_answers(
+        self, vertex_on: None, vendor: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import google.auth.exceptions
+
+        def _no_identity(scopes: Any = None, **_: Any) -> Any:
+            raise google.auth.exceptions.DefaultCredentialsError("no identity on this box")
+
+        monkeypatch.setattr(google.auth, "default", _no_identity)
+        with pytest.raises(vertex_identity.VertexUnserved) as unserved:
+            asyncio.run(router_mod._litellm_call(**_chat()))
+        assert not hasattr(unserved.value, "status_code")
+        assert vendor == []
+
+        async def _attempt(step: ResolvedTier) -> str:
+            if vertex_identity.is_vertex(step.model):
+                await router_mod._litellm_call(**_chat(model=step.model))
+            return "answered"
+
+        answer, step = asyncio.run(walk_chain(_steps(MODEL, "deepseek/deepseek-chat"), _attempt))
+        assert (answer, step.model) == ("answered", "deepseek/deepseek-chat")
+
+
 # ── What the shared identity must not read ──────────────────────────────────
 
 
@@ -411,21 +551,87 @@ class TestNoLinkLeavesTheRouter:
         with pytest.raises(vertex_identity.VertexRefused):
             vertex_identity.signed_call(_chat(tools=[tool]))
 
-    def test_a_refusal_stops_the_chain_with_400(self, vertex_on: None) -> None:
-        steps = [
-            ResolvedTier(tier="tier-fast", model=MODEL, task="chat", rank=1),
-            ResolvedTier(tier="tier-fast", model="deepseek/deepseek-chat", task="chat", rank=2),
-        ]
+
+
+# ── A refusal ends the Vertex steps, and only those (review P2) ─────────────
+
+_FLASH = "vertex_ai/gemini-3.6-flash"
+_DEEPSEEK = "deepseek/deepseek-chat"
+
+
+def _steps(*models: str) -> list[ResolvedTier]:
+    return [
+        ResolvedTier(tier="tier-fast", model=m, task="chat", rank=n)
+        for n, m in enumerate(models, start=1)
+    ]
+
+
+class _Shape:
+    """One fake vendor answer for the buffered and the stream path."""
+
+    def __init__(self, stream: bool) -> None:
+        self.stream = stream
+        self.tried: list[str] = []
+
+    async def __call__(self, **kwargs: Any) -> Any:
+        self.tried.append(kwargs["model"])
+        if vertex_identity.is_vertex(kwargs["model"]):
+            # The real seam: a Vertex step goes through the rebuild.
+            await router_mod._litellm_call(**kwargs)
+        if not self.stream:
+            return "answered"
+
+        async def _chunks() -> Any:
+            yield "answered"
+
+        return _chunks()
+
+    def walk(self, steps: list[ResolvedTier]) -> tuple[Any, ResolvedTier]:
+        def _kwargs(step: ResolvedTier) -> dict[str, Any]:
+            return _chat(model=step.model, tools=[{"googleSearch": {}}], stream=self.stream)
+
+        if not self.stream:
+            return asyncio.run(router_mod.call_chain(steps, _kwargs))
+        head, _source, step = asyncio.run(router_mod.open_stream_chain(steps, _kwargs))
+        return head[0], step
+
+
+@pytest.fixture(params=[False, True], ids=["buffered", "stream"])
+def shape(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _Shape:
+    fake = _Shape(stream=request.param)
+    monkeypatch.setattr(router_mod, "_PROVIDER_CALL", [fake])
+    return fake
+
+
+class TestARefusalSkipsVertexOnly:
+    def test_the_next_vendor_answers(self, vertex_on: None, shape: _Shape) -> None:
+        answer, step = shape.walk(_steps(MODEL, _FLASH, _DEEPSEEK))
+        assert (answer, step.model) == ("answered", _DEEPSEEK)
+        # The second Vertex step is never tried.
+        assert shape.tried == [MODEL, _DEEPSEEK]
+
+    def test_with_no_other_vendor_the_caller_gets_400(
+        self, vertex_on: None, shape: _Shape
+    ) -> None:
+        with pytest.raises(UpstreamFailed) as failed:
+            shape.walk(_steps(MODEL, _FLASH))
+        assert (failed.value.status, failed.value.vendor) == (400, "vertex_ai")
+        assert shape.tried == [MODEL]
+
+    def test_another_400_still_ends_the_chain(self) -> None:
+        class _VendorBadRequest(Exception):
+            status_code = 400
+
         tried: list[str] = []
 
         async def _attempt(step: ResolvedTier) -> None:
             tried.append(step.model)
-            vertex_identity.signed_call(_chat(tools=[{"googleSearch": {}}]))
+            raise _VendorBadRequest
 
         with pytest.raises(UpstreamFailed) as failed:
-            asyncio.run(walk_chain(steps, _attempt))
+            asyncio.run(walk_chain(_steps("anthropic/claude-sonnet-5-5", _DEEPSEEK), _attempt))
         assert failed.value.status == 400
-        assert tried == [MODEL]
+        assert tried == ["anthropic/claude-sonnet-5-5"]
 
 
 class TestTheRebuiltShape:
@@ -481,26 +687,178 @@ class TestTheRebuiltShape:
                 {"role": "tool", "tool_call_id": call_id, "content": "x"},
             ]})
 
-    @pytest.mark.parametrize("pointer", ["$ref", "$dynamicRef", "$id", "ref"])
+    @pytest.mark.parametrize("pointer", ["$ref", "$dynamicRef", "$recursiveRef", "ref"])
+    @pytest.mark.parametrize("value", [
+        _GS, _HTTPS, "other.json#/a", "/etc/schema.json", "", 7, None, {"$ref": "#/a"},
+    ])
+    @pytest.mark.parametrize("where", ["top", "in a property", "in a list", "in $defs"])
     def test_a_schema_cannot_point_outside_itself(
-        self, vertex_on: None, pointer: str
+        self, vertex_on: None, pointer: str, value: Any, where: str
     ) -> None:
-        schema = {"type": "object", "properties": {"default": {pointer: _GS}}}
-        response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
-        tool = {"type": "function", "function": {"name": "f", "parameters": schema}}
-        for extra in ({"response_format": response_format}, {"tools": [tool]}):
+        bad = {pointer: value}
+        schema = {
+            "top": {"type": "object", **bad},
+            "in a property": {"type": "object", "properties": {"default": bad}},
+            "in a list": {"anyOf": [{"type": "string"}, bad]},
+            "in $defs": {"$defs": {"enum": bad}, "$ref": "#/$defs/enum"},
+        }[where]
+        for extra in _schema_positions(schema):
             with pytest.raises(vertex_identity.VertexRefused):
                 vertex_identity.signed_call(_chat(**extra))
 
-    def test_a_schema_that_points_inside_itself_passes(self, vertex_on: None) -> None:
+    def test_a_schema_is_built_again_whole(self, vertex_on: None) -> None:
+        """Names are names, data is data, and the two location keys go."""
         schema = {
             "$schema": "http://json-schema.org/draft-07/schema#",
-            "$defs": {"a": {"type": "string"}},
-            "properties": {"ref": {"type": "string"}, "x": {"$ref": "#/$defs/a"}},
+            "$id": _HTTPS,
+            "title": "Lookup",
+            "type": "object",
+            "$defs": {
+                "$ref": {"type": "string", "$id": "#inner"},
+                "ref": {"type": "integer"},
+            },
+            "definitions": {"$schema": {"type": "boolean"}},
+            "properties": {
+                "$ref": {"$ref": "#/$defs/$ref"},
+                "ref": {"ref": "#/$defs/ref"},
+                "$id": {"type": "string", "default": {"$ref": _GS, "$id": _HTTPS}},
+                "const": {"const": {"$schema": _GS}},
+                "kind": {"enum": [{"$ref": _GS}, "a"], "examples": [{"ref": _HTTPS}]},
+                "old": {"type": "string", "example": {"$dynamicRef": _GS}},
+                "list": {"type": "array", "items": {"$dynamicRef": "#node"}},
+                "either": {"anyOf": [{"type": "string"}, {"$recursiveRef": "#"}]},
+            },
+            "patternProperties": {"^x-": {"$id": _GS, "type": "string"}},
+            "dependentSchemas": {"properties": {"required": ["$ref"]}},
+            "defs": {"properties": {"type": "null"}},
+            "required": ["$ref", "ref"],
+            "additionalProperties": False,
         }
-        vertex_identity.signed_call(_chat(
+        rebuilt = {
+            "title": "Lookup",
+            "type": "object",
+            "$defs": {"$ref": {"type": "string"}, "ref": {"type": "integer"}},
+            "definitions": {"$schema": {"type": "boolean"}},
+            "properties": {
+                "$ref": {"$ref": "#/$defs/$ref"},
+                "ref": {"ref": "#/$defs/ref"},
+                "$id": {"type": "string", "default": {"$ref": _GS, "$id": _HTTPS}},
+                "const": {"const": {"$schema": _GS}},
+                "kind": {"enum": [{"$ref": _GS}, "a"], "examples": [{"ref": _HTTPS}]},
+                "old": {"type": "string", "example": {"$dynamicRef": _GS}},
+                "list": {"type": "array", "items": {"$dynamicRef": "#node"}},
+                "either": {"anyOf": [{"type": "string"}, {"$recursiveRef": "#"}]},
+            },
+            "patternProperties": {"^x-": {"type": "string"}},
+            "dependentSchemas": {"properties": {"required": ["$ref"]}},
+            "defs": {"properties": {"type": "null"}},
+            "required": ["$ref", "ref"],
+            "additionalProperties": False,
+        }
+        tool = {"type": "function", "function": {"name": "f", "parameters": schema}}
+        out = vertex_identity.signed_call(_chat(
+            tools=[tool],
             response_format={"type": "json_schema", "json_schema": {"schema": schema}},
         ))
+        assert out["tools"] == [{"type": "function", "function": {
+            "name": "f", "parameters": rebuilt,
+        }}]
+        assert out["response_format"] == {"type": "json_schema", "json_schema": {"schema": rebuilt}}
+
+    def test_response_format_keeps_the_keys_litellm_reads(self, vertex_on: None) -> None:
+        schema = {"type": "object", "properties": {"a": {"type": "string"}}}
+        out = vertex_identity.signed_call(_chat(response_format={
+            "type": "json_object", "response_schema": schema, "enforce_validation": True,
+            "json_schema": {"name": "n", "strict": True, "schema": schema, "extra": "x"},
+            "cache_control": {"type": "ephemeral"}, "extra": "x",
+        }))
+        assert out["response_format"] == {
+            "type": "json_object", "response_schema": schema, "json_schema": {"schema": schema},
+        }
+        plain = vertex_identity.signed_call(_chat(response_format={"type": "text"}))
+        assert plain["response_format"] == {"type": "text"}
+
+    @pytest.mark.parametrize("response_format", [
+        "json", ["json_object"], {"type": "json_schema", "json_schema": "x"},
+        {"type": "json_schema", "json_schema": {"schema": [{"type": "string"}]}},
+        {"type": "json_object", "response_schema": "x"}, {"type": "grammar"},
+    ])
+    def test_a_response_format_of_another_shape_is_refused(
+        self, vertex_on: None, response_format: Any
+    ) -> None:
+        with pytest.raises(vertex_identity.VertexRefused):
+            vertex_identity.signed_call(_chat(response_format=response_format))
+
+    @pytest.mark.parametrize("name", ["pydantic", "zod", "mcp"])
+    def test_a_normal_schema_passes_whole(self, vertex_on: None, name: str) -> None:
+        schema, rebuilt = _NORMAL_SCHEMAS[name]
+        for extra in _schema_positions(schema):
+            out = vertex_identity.signed_call(_chat(**extra))
+            if "tools" in extra:
+                assert out["tools"][0]["function"]["parameters"] == rebuilt
+            elif "response_schema" in extra["response_format"]:
+                assert out["response_format"] == {
+                    "type": "json_object", "response_schema": rebuilt,
+                }
+            else:
+                assert out["response_format"] == {
+                    "type": "json_schema", "json_schema": {"schema": rebuilt},
+                }
+
+
+def _schema_positions(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """The three places a schema rides in a request."""
+    return [
+        {"tools": [{"type": "function", "function": {"name": "f", "parameters": schema}}]},
+        {"response_format": {"type": "json_schema", "json_schema": {"schema": schema}}},
+        {"response_format": {"type": "json_object", "response_schema": schema}},
+    ]
+
+
+def _pydantic_schema() -> dict[str, Any]:
+    import pydantic
+
+    class Address(pydantic.BaseModel):
+        city: str
+        pin: str | None = None
+
+    class Lookup(pydantic.BaseModel):
+        ref: str = pydantic.Field(default="#", description="A name, not a pointer")
+        home: Address
+        others: list[Address] = []
+
+    return Lookup.model_json_schema()
+
+
+_ZOD = {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "minLength": 1},
+        "filter": {"$ref": "#/definitions/Filter"},
+    },
+    "required": ["query"],
+    "additionalProperties": False,
+    "definitions": {
+        "Filter": {"type": "object", "properties": {"tag": {"type": "string"}}},
+    },
+}
+_ZOD_REBUILT = {k: v for k, v in _ZOD.items() if k != "$schema"}
+
+_MCP = {
+    "type": "object",
+    "properties": {
+        "path": {"type": "string", "description": "A file path"},
+        "mode": {"type": "string", "enum": ["read", "write"], "default": "read"},
+    },
+    "required": ["path"],
+}
+
+_NORMAL_SCHEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "pydantic": (_pydantic_schema(), _pydantic_schema()),
+    "zod": (_ZOD, _ZOD_REBUILT),
+    "mcp": (_MCP, _MCP),
+}
 
 
 # ── A real agent turn still works ───────────────────────────────────────────

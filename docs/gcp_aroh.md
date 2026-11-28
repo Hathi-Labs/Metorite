@@ -306,6 +306,17 @@ Google Cloud VM that is the attached service account. On a dev box it is the
 account of `gcloud auth application-default login`. Make no key file. The
 organization blocks key files (§2).
 
+⚠️ **Advisory, with no test.** The Router refuses a key file that a setting
+names. It does not read the gcloud ADC file. If that file holds a service
+account key, `google-auth` signs with the key, and Vertex still runs.
+
+**The token comes first.** litellm keeps one token cache for the process. Its
+async refresh holds a lock that works on one event loop only. The Console
+calls from many loops, so that lock failed or hung under load. The Router
+now gets the token on a thread before each Vertex call, with a thread lock.
+Then litellm finds a fresh token and takes no lock. If no token comes, the
+Router skips the step, and the chain tries the next one.
+
 **Settings that stop Vertex.** Set none of these in the Console unit. Each one
 names a key file or sends the token to another host. While one is set, the
 Router skips each Vertex step.
@@ -324,24 +335,37 @@ tries the next one.
 
 **What the setting changes.**
 
-- The Router needs no stored key for `vertex_ai`, and it reads none.
+- The Router needs no stored key for `vertex_ai`. It ignores a platform row.
+- An organization with a live `vertex_ai` row of its own chose to pay Google
+  itself. The Router skips the Vertex steps for it, so its calls never bill
+  our project. One warning names the vendor and the organization id.
 - The Router drops `api_key` and `api_base`, so the token goes to Google only.
 - The catalog health view counts `vertex_ai` as a vendor that can serve.
 - The usage of a Vertex call bills as a platform key does.
 
 **What a Vertex request holds.** All tenants share one machine identity. So
 the Router builds each request again from a short list of fields. It drops
-every other field, for example `cache_control` and `thinking_blocks`.
+every other field, for example `cache_control` and `thinking_blocks`. A
+request that breaks a rule below is refused.
 
 - A picture, file or audio part holds inline base64 data only. A `gs://`
-  link, a web link or a file id gets HTTP 400.
+  link, a web link or a file id is refused.
 - A tool is a plain function. A Vertex built-in tool, such as search or URL
-  context, gets HTTP 400.
-- A JSON schema points inside itself only. A `$ref` with a web link or a
-  `gs://` link gets HTTP 400.
+  context, is refused.
+- The Router builds each JSON schema again, in a tool and in
+  `response_format`. A pointer such as `$ref` must start with `#`, so it
+  points inside the schema. Any other pointer is refused.
+- In a schema, the keys of `properties`, `$defs` and `definitions` are names
+  and never keywords. `default`, `const`, `enum` and `examples` hold data,
+  and the Router keeps them as they are. It drops `$schema` and `$id`.
+- `response_format` keeps `type`, `response_schema` and `json_schema.schema`
+  only. These are the keys that litellm reads for Vertex.
 - Plain text that mentions a link passes.
 - `presence_penalty`, `frequency_penalty` and `logit_bias` do not reach
   Vertex.
+
+**A refusal skips the Vertex steps only.** The chain tries the next step of
+another vendor. When no such step is left, the caller gets HTTP 400.
 
 To add a field or a model family, an engineer must change the list and its
 test. Treat that change as HIGH.
@@ -357,6 +381,8 @@ it a price, and binds it to a tier. Do those steps before the first call.
 - Provider health shows no Vertex outage.
 - Catalog health shows a Vertex step as working for every task. The Router
   serves chat only, so do not bind Vertex to another task.
+- ⚠️ The gateway has a direct litellm arm for a dev box. `google-auth` lets
+  that arm sign a `vertex_ai` model too, and that call skips this allow list.
 
 ## 8. The coding eval of 2026-11-18 and 19
 
