@@ -25,6 +25,7 @@ Fences (R7):
 from __future__ import annotations
 
 import ast
+import itertools
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -372,14 +373,45 @@ def _check_values(body: str, name: str) -> set[str]:
     return set(re.findall(r"'([a-zA-Z_]+)'", clause))
 
 
+def _numbered() -> list[Path]:
+    """The migrations in number order. A sort by name puts 99_ after 521_."""
+    paths = [p for p in (_ROOT / "infra/postgres").glob("*.sql") if p.name[0].isdigit()]
+    return sorted(paths, key=lambda p: int(re.match(r"\d+", p.name).group()))
+
+
+def _setters(name: str) -> list[str]:
+    """The body of each migration that adds the CHECK *name*, in number order."""
+    out = [p.read_text(encoding="utf-8") for p in _numbered()]
+    return [body for body in out if f"ADD CONSTRAINT {name}" in body]
+
+
+def _last_check(name: str) -> set[str]:
+    """The values of the CHECK *name* as the last migration that adds it sets them."""
+    setters = _setters(name)
+    assert setters, f"no migration adds {name}"
+    return _check_values(setters[-1], name)
+
+
 def test_the_migration_mirrors_the_node_kinds_and_provenance() -> None:
     body = _migration()
     old = {"page", "task", "project", "crm_record", "email_thread", "meeting",
            "artifact", "url"}
-    assert _check_values(body, "kb_links_target_kind_check") == old | set(graph.NODE_KINDS)
-    assert _check_values(body, "kb_links_source_kind_check") == set(graph.NODE_KINDS)
-    assert _check_values(body, "kb_links_provenance_check") == set(graph.PROVENANCES)
+    # The last migration that sets each kind CHECK mirrors NODE_KINDS (CI-R1c
+    # widened both, migration 521).
+    assert _last_check("kb_links_target_kind_check") == old | set(graph.NODE_KINDS)
+    assert _last_check("kb_links_source_kind_check") == set(graph.NODE_KINDS)
+    assert _last_check("kb_links_provenance_check") == set(graph.PROVENANCES)
     assert "relation_check" not in body  # the code list is the list (§3.2)
+
+
+def test_each_kind_check_only_grows() -> None:
+    # R6: a later migration keeps every value that an earlier one took, so the
+    # old code meets the new schema (CI-R1c).
+    for name in ("kb_links_target_kind_check", "kb_links_source_kind_check"):
+        values = [_check_values(body, name) for body in _setters(name)]
+        assert len(values) >= 2, f"{name}: expected the KG-4 and the CI-R1c migration"
+        for before, after in itertools.pairwise(values):
+            assert before <= after, f"{name} dropped {sorted(before - after)}"
 
 
 def test_the_migration_is_expand_only() -> None:
