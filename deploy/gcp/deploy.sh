@@ -42,14 +42,19 @@ wait_ready() {  # NAME URL SECONDS
   fail "$1 did not answer on $2 in $3 s"
 }
 
-# wait_up NAME URL SECONDS: the server answers with ANY HTTP status. The app
+# wait_up NAME URL SECONDS: the server answers 2xx, 3xx, 4xx or 503. The app
 # answers 503 on every path while it has no sign-in provider (proxy.ts fails
-# closed), and that is a running server, not a failed one.
+# closed), and that is a running server, not a failed one. Any other 5xx is a
+# failed server, and it stops the deploy.
 wait_up() {
   local _ c
   for _ in $(seq 1 "$3"); do
     c="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$2" 2>/dev/null || true)"
-    case "$c" in 000|502|504|"") sleep 1 ;; *) note "$1 answers $c on $2"; printf '%s' "$c" > "$AROH_RUN/$1.code"; return 0 ;; esac
+    case "$c" in
+      [234][0-9][0-9]|503) note "$1 answers $c on $2"; printf '%s' "$c" > "$AROH_RUN/$1.code"; return 0 ;;
+      000|502|504|"") sleep 1 ;;
+      *) journalctl -u "$1" --no-pager -n 40 >&2 || true; fail "$1 answers $c on $2" ;;
+    esac
   done
   journalctl -u "$1" --no-pager -n 40 >&2 || true
   fail "$1 did not answer on $2 in $3 s"

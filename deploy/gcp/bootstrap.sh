@@ -116,9 +116,10 @@ note "node $(/usr/local/bin/node -v)"
 say "6. The user acb"
 id acb >/dev/null 2>&1 || useradd -m -s /bin/bash acb
 rm -f /etc/sudoers.d/acb /etc/sudoers.d/acb-aroh
-# acb must be in no group that gives root: sudo, admin, docker, lxd.
+# acb must be in no group that gives root: sudo, admin, docker, lxd, and
+# google-sudoers (the guest agent adds a user with an instance SSH key to it).
 for g in $(id -nG acb); do
-  case "$g" in sudo|admin|wheel|docker|lxd) fail "acb is in the group $g, which gives root. Remove it." ;; esac
+  case "$g" in sudo|admin|wheel|docker|lxd|google-sudoers) fail "acb is in the group $g, which gives root. Remove it." ;; esac
 done
 install -d -m 0755 -o acb -g acb /home/acb/.local /home/acb/.local/bin /opt/acb
 [ -x /home/acb/.local/bin/uv ] || as_acb bash -c 'curl -LsSf https://astral.sh/uv/install.sh | sh' >/dev/null

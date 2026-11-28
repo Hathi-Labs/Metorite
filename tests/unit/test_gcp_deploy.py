@@ -279,7 +279,7 @@ def test_startup_and_lib_refuse_a_machine_that_is_not_an_aroh_vm():
 def test_the_vm_holds_no_sudo_for_acb():
     boot = _read(GCP / "bootstrap.sh")
     assert "rm -f /etc/sudoers.d/acb /etc/sudoers.d/acb-aroh" in boot
-    assert "sudo|admin|wheel|docker|lxd) fail" in boot
+    assert "sudo|admin|wheel|docker|lxd|google-sudoers) fail" in boot
     for p in sorted(GCP.rglob("*")):
         if p.is_file():
             t = _read(p)
@@ -330,6 +330,22 @@ def test_the_seed_check_fails_closed():
     deploy = _read(GCP / "deploy.sh")
     assert 'count="$(seeded_count)" || fail' in deploy
     assert "[[ \"$count\" =~ ^[0-9]+$ ]] || fail" in deploy
+
+
+def test_the_seed_check_names_the_seed_slug_and_project():
+    seed = _read(ROOT / "scripts" / "demo_seed" / "seed_demo.py")
+    slug = re.search(r'^ORG2_SLUG = "([^"]+)"', seed, flags=re.M)
+    project = re.search(r'^ORG2_PROJECT = "([^"]+)"', seed, flags=re.M)
+    assert slug and project
+    deploy = _read(GCP / "deploy.sh")
+    # A changed slug would make the count 0 at each boot, and the seed would run again.
+    assert f"WHERE slug = '{slug.group(1)}'" in deploy
+    assert f"WHERE name = '{project.group(1)}'" in deploy
+
+
+def test_the_workbench_wait_refuses_a_server_error():
+    deploy = _read(GCP / "deploy.sh")
+    assert "[234][0-9][0-9]|503)" in deploy
 
 
 def test_the_seed_check_binds_the_tenant():
