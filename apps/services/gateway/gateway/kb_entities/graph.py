@@ -443,8 +443,8 @@ _CODES_TWO = frozenset({
     "92", "93", "94", "95", "98",
 })
 
-#: The national digits of a number with no code, when the org has no
-#: default: then such a number links nothing.
+#: The national length when the org has no default. Such a number then
+#: gives only its digits as written, the KG-5 key (:func:`e164_keys`).
 NATIONAL_DIGITS = 10
 
 #: A phone key that this many candidate records of the org or more hold
@@ -476,20 +476,46 @@ class DefaultCode:
     national: int
 
 
+#: The leading white space that both twins trim: the six ASCII spaces only.
+#: Python and Postgres read this class the same way. A non-breaking space
+#: stays, in both.
+_LEAD_SPACE = r"^[ \t\n\r\f\v]+"
+
+
+def _trimmed(raw: str | None) -> str:
+    """*raw* with no leading :data:`_LEAD_SPACE`, as :func:`_e164_keys_sql`
+    trims it."""
+    return re.sub(_LEAD_SPACE, "", str(raw or ""))
+
+
+def _digits(raw: str) -> str:
+    """The ASCII digits of *raw*, as :func:`_phone_key` keeps them."""
+    return re.sub(r"[^0-9]", "", raw)
+
+
 def default_code(numbers: list[str]) -> DefaultCode | None:
     """The default calling code of an org, from its own WhatsApp numbers.
 
-    The source is ``wa_accounts.phone_number``, the E.164 number of each
-    WhatsApp account of the org. No org setting holds a country, and these
-    numbers are data that the org owns. Each number must give the same code
-    and the same national length, or there is no default. No number, or a
-    number that is not international, gives no default too.
+    The source is ``wa_accounts.phone_number``, the number of each WhatsApp
+    account of the org. No org setting holds a country, and these numbers
+    are data that the org owns. The field is free text, so only a number
+    that starts with ``+`` or ``00`` counts. An empty value is skipped: a
+    pairing row of the bridge holds ``''`` until the pairing ends. Any other
+    value with no ``+`` or ``00`` gives no default (fail closed). Each number
+    must give the same code and the same national length, or there is no
+    default. No number gives no default too.
     """
     found: set[tuple[str, int]] = set()
     for raw in numbers:
-        digits = re.sub(r"[^0-9]", "", str(raw or ""))
-        if digits.startswith("00"):
-            digits = digits[2:]
+        text_ = _trimmed(raw).rstrip()
+        if not text_:
+            continue
+        if text_.startswith("+"):
+            digits = _digits(text_)
+        elif text_.startswith("00"):
+            digits = _digits(text_)[2:]
+        else:
+            return None
         code = calling_code(digits)
         if code is None:
             return None
@@ -500,55 +526,81 @@ def default_code(numbers: list[str]) -> DefaultCode | None:
     return DefaultCode(code, national)
 
 
-def e164_digits(raw: str | None, default: DefaultCode | None) -> str | None:
-    """The E.164 digits of one phone, or None. The Python twin of
-    :func:`_e164_key`, so a test pins the rule with no database.
+def e164_keys(raw: str | None, default: DefaultCode | None) -> frozenset[str]:
+    """The E.164 keys of one phone. The Python twin of
+    :func:`_e164_keys_sql`, so a test pins the rule with no database.
 
-    A number with ``+`` or ``00`` stays. A national number (a trunk ``0``,
-    or the national length with no code) takes the default code, and with
-    no default it is None. Each other number stays as it is.
+    A number with ``+`` or ``00`` gives its digits. A number with a trunk
+    ``0`` takes the default code, and with no default it gives no key.
+
+    A number of the national length with no ``+`` and no ``0`` is read two
+    ways, and gives both keys. One is the digits as written, the KG-5 key,
+    so ``65 9123 4567`` still meets the Singapore sender ``6591234567``. The
+    other is the default code and the digits. The match counts candidates
+    for each key, so a sender that two contacts meet, by either reading,
+    gives AMBIGUOUS rows, and the shared rule holds.
+
+    Each other number gives its digits. A key outside 8 to 15 digits is
+    dropped.
     """
-    text_ = str(raw or "").strip()
-    digits = re.sub(r"[^0-9]", "", text_)
+    text_ = _trimmed(raw)
+    digits = _digits(text_)
+    nsn = default.national if default else NATIONAL_DIGITS
+    cc = default.code if default else None
+    keys: list[str | None]
     if text_.startswith("+"):
-        key: str | None = digits
+        keys = [digits]
     elif digits.startswith("00"):
-        key = digits[2:]
+        keys = [digits[2:]]
     elif digits.startswith("0"):
-        key = default.code + digits[1:] if default else None
-    elif len(digits) == (default.national if default else NATIONAL_DIGITS):
-        key = default.code + digits if default else None
+        keys = [cc + digits[1:] if cc else None]
+    elif len(digits) == nsn:
+        keys = [cc + digits if cc else None, digits]
     else:
-        key = digits
-    return key if key is not None and 8 <= len(key) <= 15 else None
+        keys = [digits]
+    return frozenset(k for k in keys if k is not None and 8 <= len(k) <= 15)
 
 
-def _e164_key(raw: str, digits: str) -> str:
-    """The SQL of :func:`e164_digits`. *raw* is the stored phone and
-    *digits* its :func:`_phone_key`. It binds ``:cc`` (NULL with no default)
-    and ``:nsn``. A NULL code gives a NULL key, which matches nothing."""
+def _e164_keys_sql(raw: str, digits: str) -> tuple[str, str]:
+    """The SQL of :func:`e164_keys`: the main key and the second key of a
+    number of the national length, each NULL when it does not exist. *raw*
+    is the stored phone and *digits* its :func:`_phone_key`. It binds
+    ``:cc`` (NULL with no default) and ``:nsn``. A NULL key matches
+    nothing."""
     cc = "CAST(:cc AS text)"
-    return (
-        f"CASE WHEN btrim(coalesce({raw}, '')) LIKE '+%' THEN {digits} "
+    nsn = "CAST(:nsn AS integer)"
+    plus = f"regexp_replace(coalesce({raw}, ''), '{_LEAD_SPACE}', '') LIKE '+%'"
+    main = (
+        f"CASE WHEN {plus} THEN {digits} "
         f"WHEN {digits} LIKE '00%' THEN substr({digits}, 3) "
         f"WHEN {digits} LIKE '0%' THEN {cc} || substr({digits}, 2) "
-        f"WHEN length({digits}) = CAST(:nsn AS integer) THEN {cc} || {digits} "
+        f"WHEN length({digits}) = {nsn} THEN {cc} || {digits} "
         f"ELSE {digits} END"
     )
+    second = (
+        f"CASE WHEN NOT ({plus}) AND {digits} NOT LIKE '0%' "
+        f"AND length({digits}) = {nsn} THEN {digits} END"
+    )
+    return main, second
 
+
+_MAIN_KEY, _SECOND_KEY = _e164_keys_sql("y.raw", "y.d")
 
 #: The phone candidates of KG-21: CRM contacts by phone and by mobile, in
-#: E.164 digits. One contact with two numbers that give one key is one
-#: candidate. ``people.phone`` is private, so it is never a candidate.
+#: E.164 digits. ``DISTINCT`` makes one row for each contact and key. So a
+#: contact with two numbers that give one key is one candidate of that key,
+#: and a contact is never its own second candidate. The two keys of one
+#: number differ in length, so they never meet one sender together.
+#: ``people.phone`` is private, so it is never a candidate.
 _E164_CANDIDATES = (
-    "SELECT DISTINCT x.tk, x.t, x.k FROM (SELECT y.tk, y.t, "
-    + _e164_key("y.raw", "y.d") + " AS k FROM ("
+    "SELECT DISTINCT x.tk, x.t, x.k FROM (SELECT y.tk, y.t, kk.k FROM ("
     "SELECT 'contact' AS tk, c.id::text AS t, c.phone AS raw, "
     + _phone_key("c.phone") + " AS d "
     "FROM crm_contacts c WHERE c.organization_id = CAST(:org AS uuid) "
     "UNION ALL SELECT 'contact', c.id::text, c.mobile, " + _phone_key("c.mobile") + " "
     "FROM crm_contacts c WHERE c.organization_id = CAST(:org AS uuid)"
-    f") AS y) AS x WHERE length(x.k) {_PHONE_OK}"
+    f") AS y CROSS JOIN LATERAL (VALUES ({_MAIN_KEY}), ({_SECOND_KEY})) AS kk(k)"
+    f") AS x WHERE length(x.k) {_PHONE_OK}"
 )
 
 #: The KG-21 forms. Each one takes the place of the KG-5 form with the same
@@ -1014,7 +1066,7 @@ __all__ = [
     "calling_code",
     "check_form",
     "default_code",
-    "e164_digits",
+    "e164_keys",
     "keys_allowed",
     "read_edges",
     "remove_edge",

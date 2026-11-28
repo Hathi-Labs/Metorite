@@ -516,32 +516,60 @@ def test_the_sweep_is_the_only_writer_of_company_aliases() -> None:
 _IN = graph.DefaultCode("91", 10)
 
 
+_SG = graph.DefaultCode("65", 8)
+_SAME = "919876543210"
+
+
 @pytest.mark.parametrize(("raw", "default", "want"), [
-    # A national number takes the default code: a trunk 0, or 10 digits.
-    ("098765 43210", _IN, "919876543210"),
-    ("98765-43210", _IN, "919876543210"),
-    ("(0)98765 43210", _IN, "919876543210"),
+    # A trunk 0 takes the default code.
+    ("098765 43210", _IN, {_SAME}),
+    ("(0)98765 43210", _IN, {_SAME}),
+    # The national length with no + is read both ways: the digits as
+    # written (the KG-5 key) and the default code with the digits.
+    ("98765-43210", _IN, {_SAME, "9876543210"}),
+    # A Singapore contact with no + still gives its KG-5 key.
+    ("65 9123 4567", _IN, {"6591234567", "916591234567"}),
+    ("65 9123 4567", None, {"6591234567"}),
     # A number with + or 00 stays, with or without a default.
-    ("+91 98765 43210", _IN, "919876543210"),
-    ("+91 98765 43210", None, "919876543210"),
-    ("0091 98765 43210", None, "919876543210"),
-    ("+1 (415) 555-0100", _IN, "14155550100"),
+    ("+91 98765 43210", _IN, {_SAME}),
+    ("+91 98765 43210", None, {_SAME}),
+    ("0091 98765 43210", None, {_SAME}),
+    ("+1 (415) 555-0100", _IN, {"14155550100"}),
+    ("+65 9123 4567", _IN, {"6591234567"}),
     # A number that already holds a code stays.
-    ("919876543210", _IN, "919876543210"),
-    ("14155550100", None, "14155550100"),
-    # With no default, a national number links nothing.
-    ("098765 43210", None, None),
-    ("9876543210", None, None),
+    ("919876543210", _IN, {_SAME}),
+    ("14155550100", None, {"14155550100"}),
+    # With no default, a trunk 0 links nothing, and 10 digits give the
+    # KG-5 key only.
+    ("098765 43210", None, set()),
+    ("9876543210", None, {"9876543210"}),
     # The national length comes from the default, so a short one works.
-    ("9123 4567", graph.DefaultCode("65", 8), "6591234567"),
+    ("9123 4567", _SG, {"6591234567", "91234567"}),
+    # Leading white space: both twins trim the six ASCII spaces, so a tab
+    # before + keeps the +. A non-breaking space stays in both, so the +
+    # is lost and the number reads as national.
+    ("\t+65 9123 4567", _IN, {"6591234567"}),
+    (" \n +65 9123 4567", _IN, {"6591234567"}),
+    ("\u00a0+65 9123 4567", _IN, {"6591234567", "916591234567"}),
     # Too short or too long is no phone.
-    ("12345", _IN, None),
-    ("+1234567890123456", _IN, None),
-    ("", _IN, None),
-    (None, _IN, None),
+    ("12345", _IN, set()),
+    ("+1234567890123456", _IN, set()),
+    ("", _IN, set()),
+    (None, _IN, set()),
 ])
 def test_the_e164_normaliser(raw: Any, default: Any, want: Any) -> None:
-    assert graph.e164_digits(raw, default) == want
+    assert graph.e164_keys(raw, default) == frozenset(want)
+
+
+def test_the_sql_twin_trims_the_same_space_as_python() -> None:
+    main, second = graph._e164_keys_sql("y.raw", "y.d")
+    trim = f"regexp_replace(coalesce(y.raw, ''), '{graph._LEAD_SPACE}', '') LIKE '+%'"
+    assert trim in main and trim in second
+    assert graph._LEAD_SPACE == r"^[ \t\n\r\f\v]+"
+    assert "btrim" not in main + second
+    # Both keys go into the candidates, and each contact counts once a key.
+    assert "SELECT DISTINCT x.tk, x.t, x.k" in graph._E164_CANDIDATES
+    assert f"(VALUES ({main}), ({second})) AS kk(k)" in graph._E164_CANDIDATES
 
 
 def test_the_calling_code_of_an_international_number() -> None:
@@ -564,6 +592,17 @@ def test_the_default_code_needs_one_code_from_the_org_numbers() -> None:
     # No account, or a number that is not international, gives no default.
     assert graph.default_code([]) is None
     assert graph.default_code(["080123 44420"]) is None
+    # A number with no + or 00 is free text: no default (fail closed). It
+    # never reads as international (`98` would be Iran).
+    assert graph.default_code(["9876543210"]) is None
+    assert graph.default_code(["919876543210"]) is None
+    assert graph.default_code(["9876543210", "+919876543210"]) is None
+    # An empty value (a pairing row of the bridge) is skipped.
+    assert graph.default_code(["", "+919876543210"]) == _IN
+    assert graph.default_code(["  ", "0091 98765 43210"]) == _IN
+    assert graph.default_code([""]) is None
+    # A + number of India and a + number of the US give no default.
+    assert graph.default_code(["+919876543210", "+1 415 555 0100"]) is None
 
 
 async def test_the_calling_params_read_the_org_numbers_only() -> None:
@@ -611,7 +650,7 @@ def test_the_key_form_holds_no_third_record_and_no_private_field() -> None:
 
     (form,) = graph.KEY_FORMS
     named = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+)\b", form.select))
-    assert named - {"ids", "cand", "counted"} == {"wa_messages", "crm_contacts"}
+    assert named - {"ids", "cand", "counted", "LATERAL"} == {"wa_messages", "crm_contacts"}
     assert "organization_id = CAST(:org AS uuid)" in form.select
     for name in PRIVATE_FIELDS:
         assert not re.search(rf"\bp\.{name}\b", form.select), name

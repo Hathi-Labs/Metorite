@@ -732,3 +732,34 @@ async def test_kg21_two_calling_codes_give_no_default(keyed, monkeypatch) -> Non
     await _sweep(kg, o)
     assert _rows(kg, o) == _expected(a) | {
         ("whatsapp", wa2, "participant", "contact", plus): ONE}
+
+
+#: A Singapore number with 10 digits, unique to this run.
+SG = "659" + f"{int(TAG, 16) % 10**7:07d}"
+
+
+@_DB_GATE
+async def test_kg21_a_foreign_number_with_no_plus_keeps_its_kg5_link(
+        keyed, monkeypatch) -> None:
+    """The org is Indian (91, 10 digits). A Singapore contact stored as
+    `65 9123 4567`, with no +, has the national length too. It gives both
+    keys, so the KG-5 link to the Singapore sender never drops."""
+    kg = keyed
+    a, o = kg.seeded["a"], kg.org_a
+    sg, wa4 = _id(), _id()
+    kg.made["contacts"].append(sg)
+    kg.made["messages"].append(wa4)
+    with kg.admin_engine.begin() as c:
+        _contact(c, o, sg, phone=f"{SG[:2]} {SG[2:6]} {SG[6:]}")
+        _wa_message(c, o, a, wa4, SG)
+    key = ("whatsapp", wa4, "participant", "contact", sg)
+
+    _keys(monkeypatch, "")
+    await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {key: ONE}
+
+    # The flag on: the same row stays, with no update and no delete.
+    _keys(monkeypatch, "*")
+    r = await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {key: ONE}
+    assert r.changes == 0, r
