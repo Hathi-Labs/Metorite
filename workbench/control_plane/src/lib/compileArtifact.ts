@@ -54,7 +54,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { build, stop, type BuildOptions, type BuildResult, type Plugin } from "esbuild";
-import { productName } from "@/lib/brand";
+// A relative path: a browser spec imports this file, and it has no "@/" alias.
+import { productName } from "./brand";
 
 /** The bare specifier artifacts import the design kit from. */
 const UI_PACKAGE = "@cc/ui";

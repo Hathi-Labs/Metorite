@@ -17,7 +17,8 @@
  */
 
 import type { Theme } from "./types";
-import { productName } from "@/lib/brand";
+// A relative path: a browser spec imports this file, and it has no "@/" alias.
+import { productName } from "../brand";
 
 const GEIST = "var(--font-geist-sans)";
 const GEIST_MONO = "var(--font-geist-mono)";
