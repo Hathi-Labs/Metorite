@@ -2309,3 +2309,25 @@ async def test_only_a_holder_of_studio_publish_reads_the_gaps(lgw) -> None:
     lgw.find_on = False
     out = await st.studio_list_actions(gaps=True)
     assert out["ok"] is False and out["status"] == 404 and _msg(out) == st._GAPS_OFF
+
+
+async def test_a_gap_page_with_rows_marks_the_chat_and_an_empty_one_does_not(
+        lgw, monkeypatch) -> None:
+    """A need can hold text that an outside sender planted, so a page that
+    shows a row marks the chat, and later held-only cards show. Mutation:
+    drop the mark from ``_tool_gaps`` -> red."""
+    marked: list[int] = []
+
+    async def mark(ctx=None) -> bool:
+        marked.append(1)
+        return True
+
+    monkeypatch.setattr(egress, "mark_untrusted_answer", mark)
+    lgw.rights.add(packages.SHARE_RIGHT)
+    out = await st.studio_list_actions(gaps=True)
+    assert out["ok"] and out["shown"] == 0 and marked == []
+    lgw.gaps = [_gap(PLANTED_NEED)]
+    out = await st.studio_list_actions(gaps=True)
+    assert out["ok"] and out["shown"] == 1 and marked == [1]
+    out = await st.studio_list_actions(gaps=True, offset=5)
+    assert out["shown"] == 0 and marked == [1]

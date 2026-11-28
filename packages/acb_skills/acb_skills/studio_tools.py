@@ -1130,6 +1130,14 @@ async def _tool_gaps(offset: int, limit: int) -> dict[str, Any]:
     rows = [g for g in data["gaps"] if isinstance(g, dict)]
     page = paged(rows, offset, limit, default=MAX_ACTION_ROWS, maximum=MAX_ACTION_ROWS,
                  noun="gaps")
+    if page.items:
+        # A need is the words of a chat query, so an outside sender can plant it.
+        # A page that shows a row marks the chat, as ``home_tools._mark_read``
+        # does. Then each write that asks in a held chat shows its card. The
+        # session comes from the run binding only.
+        from acb_skills.egress import mark_untrusted_answer
+
+        await mark_untrusted_answer()
     from acb_skills.untrusted import UntrustedFrame
 
     frame = UntrustedFrame.new()
@@ -4846,9 +4854,9 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
     pid = _skill_path(package_id) if str(package_id or "").strip() else ""
     if pid is None:
         return _refusal(_NO_PACKAGE_ID)
-    if version != 0:
+    if version:
         return await _version_read(pid, version) if pid else _refusal(_VERSION_NEEDS_ID)
-    org =str(scope or "").strip() == "org" and not pid
+    org = str(scope or "").strip() == "org" and not pid
     if str(scope or "").strip() not in ("", "org"):
         return _refusal(_BAD_SCOPE)
     try:
