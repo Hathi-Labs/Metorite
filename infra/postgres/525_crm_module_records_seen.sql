@@ -1,11 +1,11 @@
 -- ============================================================================
--- 519_crm_module_records_seen.sql - the seen stamp of a generic mirror record
+-- 525_crm_module_records_seen.sql - the seen stamp of a generic mirror record
 -- (WS-53 CRM-Q6a, Metorite task 3870)
 -- ============================================================================
 -- Spec: project-docs/specs/crm_platform.md §18.7 (the delete walk of a
 --   generic module) · R1 · R5 · R6.
 --
--- R1: task 3870 booked 477, then 499, then 516, then 519 (2026-11-28). Check the
+-- R1: task 3870 booked 477, then 499, then 516, then 519, then 525 (2026-11-28, main took 519). Check the
 --   number again at merge (scripts/premerge.sh).
 --
 -- Why: a generic module of the Zoho mirror (Invoices, Quotes, a custom
