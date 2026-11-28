@@ -20,7 +20,7 @@
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
-**AMR-7 (task 4208, the whole Agents map, §3.12.13) is built in part, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds and the scale group are in. The phone outline is open. The visual review and the owner preview are open.**
+**AMR-7 (task 4208, the whole Agents map, §3.12.13) is built, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds, the scale group and the phone outline are in. The visual review and the owner preview are open.**
 
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
@@ -1091,7 +1091,14 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 7. **No bound of 40 cards on the whole map.** Under 60 % zoom, the cards show their names only (`NAMES_ONLY_BELOW`). Only the nodes on screen draw (`onlyRenderVisibleElements`). A minimap shows where the view is. Fit stays. Past 1,500 nodes with all ended sessions open (`WHOLE_NODES_MAX`), done sessions stay folded in the "Ended (N)" pill of AMR-10. The scale group then says "Done folded: over 1,500 nodes".
 8. **Waits.** AMR-9 replaced G1. The whole map keeps the baton lines, the delivery rail and the People station of AMR-9. It draws no "You" or "A person" wait node. A waiting card keeps its chip.
 9. **Find.** Find opens the path to each match, and dims each node off that path. It removes no node. Fit centres on the matches.
-10. **The phone.** An outline list with the same chevrons and levels. It is not built yet.
+10. **The phone.** The phone keeps Active or All. Under All, it draws the whole map as an outline list (`components/AgentsOutline.tsx`).
+    - The levels and the chevrons are those of the canvas: person, machine, orchestrator, agent and sub-agent. The rows come from `outlineRows` in `lib/agentTree.ts`.
+    - The folds are the one `TreeFolds` with `toggleFold`, so a fold on the canvas holds on the phone too. Shift and a tap folds the whole branch. "Collapse all" and "Expand all" sit at the top.
+    - A tap on a person or a machine folds it. A tap on an orchestrator, an agent or a sub-agent row opens the agent in the bottom sheet.
+    - Find opens the path to each match and dims the rest.
+    - An orchestrator's own sub-agents are a count on its row. Its sheet lists them.
+    - The ended fold stays folded on the phone, because the phone has no "Ended (N)" pill.
+    - Under Active, the level view of §3.12.9 does not change.
 11. **One pure layout function.** `layoutGraph` places the whole map too, with no layout library (§3.12.4 rule 6). `lib/agentTree.ts` holds the tree, the folds, the rollups, the counts and the find path.
 
 **The ended fold.** The "Ended (N)" pill of AMR-10 applies on the whole map too, and it starts folded. So a done session draws only when the member opens the pill. An idle session of the last 24 hours draws at once.
@@ -2574,9 +2581,9 @@ They keep their own gates.
 - **Scope.** §3.12.13. Under All, the canvas draws the whole tree: the person, the machine, the orchestrator, the agent and the sub-agent. One new read, `detail=tree`, on the visibility seam of the summary.
 - **Non-goals.** No migration. "Agents at work" (AGA-8) does not change. Active keeps the summary view. The baton, the rail and the People station of AMR-9 do not change.
 - **Done when.** R8: `detail=tree` gives each viewer the sessions of the summary and only the sub-agents of the runs that the viewer sees. The project scope holds, the caps set `truncated_counts`, and no hidden project name leaks. The map test draws the machine level, folds in place, folds a whole branch with Shift, and keeps every branch on a click.
-- **Fence.** `tests/unit/test_agent_map_r8.py` (`TestTheWholeTree`), `tests/unit/test_agent_label_fence.py`, `lib/agentTree.test.ts`, the AMR-7 blocks of `components/AgentLenses.test.ts` and `components/AgentMapNodes.test.ts`, `lib/agentMapPrefs.test.ts` and `lib/agentMap.test.ts`.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (`TestTheWholeTree`), `tests/unit/test_agent_label_fence.py`, `lib/agentTree.test.ts`, the AMR-7 and phone outline blocks of `components/AgentLenses.test.ts` and `components/AgentMapNodes.test.ts`, `lib/agentMapPrefs.test.ts` and `lib/agentMap.test.ts`.
 - **Risk.** STANDARD (UI, and one read on an existing visibility seam). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-10.
-- **Built in part, 2026-11-28.** Items 1 to 9 and 11 of §3.12.13 are built. Item 10, the phone outline, is open.
+- **Built, 2026-11-28.** Items 1 to 11 of §3.12.13 are built. The phone outline (item 10) came in a second commit.
 
 #### SW-39 · Child runs
 
@@ -3121,7 +3128,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the orchestrator outside the project.** Task 4111, decision G8. It adds one bullet to §3.12.8 and one sentence to §3.12.9, points §3.12.7 rule 4 to them, and adds the row AMR-5b.
 - **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
-- **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built in part and dark. The phone outline is open.
+- **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-28, afternoon.** The data side of AMR-6 and AMR-8, for task 4206. It adds §3.12.11, the rows SW-116 and SW-114c, and their verify rows. It amends SW-115, which is no longer later work. It adds no code.
 - **2026-11-28.** ORCH-0 for task 4145. It adds §3.12.10, the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115, Q23 and their verify rows. It amends §3.10.10, §3.12.3, SW-59, SW-62, SW-107, SW-108, SW-114 and Q20. It adds no code.

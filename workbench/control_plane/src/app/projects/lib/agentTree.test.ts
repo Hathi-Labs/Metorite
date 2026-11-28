@@ -17,6 +17,7 @@ import {
   isFolded,
   machineNodeId,
   openAll,
+  outlineRows,
   pathTo,
   rollupText,
   scaleCounts,
@@ -310,5 +311,64 @@ describe("find on the whole map", () => {
     expect(path.matches.has("b-2")).toBe(true);
     expect(path.open.has(subsNodeId("b-2"))).toBe(true);
     expect(findPath(tree, "  ", (e) => e)).toBeNull();
+  });
+});
+
+describe("the phone outline (item 10)", () => {
+  const kinds = (rows: ReturnType<typeof outlineRows>) => rows.map((r) => `${r.depth}:${r.kind}:${r.id}`);
+  it("lists the same levels as the whole map: person > machine > orchestrator > agent > sub-agent", () => {
+    const rows = outlineRows(tree, OPEN_TREE, { subs: SUBS });
+    const ben = kinds(rows).filter((k) => k.includes("b-") || k.includes(BEN));
+    expect(ben).toEqual([
+      `0:person:p:${BEN}`,
+      `1:machine:${machineNodeId(BEN, "cloud|web|reported")}`,
+      "2:orch:s:b-orch",
+      "3:agent:s:b-1",
+      "3:agent:s:b-2",
+      "4:sub:u:b-2:b-2-c0",
+      "4:sub:u:b-2:b-2-c1",
+      "4:sub:u:b-2:b-2-c2",
+    ]);
+    // A lane with no orchestrator sits at the orchestrator level, under its machine.
+    expect(kinds(rows)).toContain("2:agent:s:lone");
+    expect(rows.find((r) => r.id === "s:old")!.fade).toBe("quiet");
+  });
+  it("folds with the one TreeFolds of the whole map, and Shift folds the branch", () => {
+    const one = toggleFold(OPEN_TREE, tree, "s:b-orch", false);
+    const rows = outlineRows(tree, one, { subs: SUBS });
+    const orch = rows.find((r) => r.id === "s:b-orch")!;
+    expect(orch.kind === "orch" && orch.folded).toBe(true);
+    expect(rows.some((r) => r.id === "s:b-1")).toBe(false);
+    // The other branches stay.
+    expect(rows.some((r) => r.id === "s:lane-1")).toBe(true);
+    const deep = toggleFold(OPEN_TREE, tree, `p:${BEN}`, true);
+    const ben = outlineRows(tree, deep, { subs: SUBS }).filter((r) => r.id.includes(BEN) || r.id.includes("b-"));
+    expect(ben.map((r) => r.id)).toEqual([`p:${BEN}`]);
+    // Collapse all: one row for each person.
+    expect(outlineRows(tree, FOLDED_TREE).map((r) => r.kind)).toEqual(["person", "person"]);
+  });
+  it("folds the sub-agent rows of one agent with its own chevron", () => {
+    const folds = toggleFold(OPEN_TREE, tree, subsNodeId("b-2"), false);
+    const rows = outlineRows(tree, folds, { subs: SUBS });
+    const agent = rows.find((r) => r.id === "s:b-2")!;
+    expect(agent.kind === "agent" && agent.folded).toBe(true);
+    expect(rows.some((r) => r.kind === "sub" && r.session.id === "b-2")).toBe(false);
+    const solo = rows.find((r) => r.id === "s:b-1")!;
+    expect(solo.kind === "agent" && solo.folded).toBeNull();
+  });
+  it("shows a loading row, then '+N more' past the rows the read sent", () => {
+    const loading = outlineRows(tree, OPEN_TREE, { subs: null });
+    expect(loading.filter((r) => r.kind === "subrest").every((r) => r.kind === "subrest" && r.count === null)).toBe(true);
+    const cut = outlineRows(tree, OPEN_TREE, { subs: new Map([["b-2", rows(1, "b-2")]]) });
+    const rest = cut.find((r) => r.kind === "subrest" && r.session.id === "b-2")!;
+    expect(rest.kind === "subrest" && rest.count).toBe(2);
+  });
+  it("find opens the path to each match and dims the rest", () => {
+    const folded = toggleFold(OPEN_TREE, tree, `p:${ANA}`, false);
+    const rows = outlineRows(tree, folded, { find: "lane-1", subs: SUBS });
+    expect(rows.find((r) => r.id === "s:lane-1")!.fade).toBeUndefined();
+    expect(rows.find((r) => r.id === `p:${ANA}`)!.fade).toBeUndefined();
+    expect(rows.find((r) => r.id === "s:b-2")!.fade).toBe("miss");
+    expect(rows.find((r) => r.id === `p:${BEN}`)!.fade).toBe("miss");
   });
 });

@@ -393,3 +393,29 @@ describe("the whole map (AMR-7)", () => {
     expect(readTree).not.toHaveBeenCalled();
   });
 });
+
+describe("the phone outline (AMR-7 item 10)", () => {
+  it("draws the outline under All on a phone, with chevrons and the fold buttons", () => {
+    const out = lenses({ phone: true, initialMode: "all" });
+    expect(out).toContain('data-agent-outline=""');
+    expect(out).toContain('role="tree"');
+    expect(out).toContain('data-agent-outline-row="person"');
+    expect(out).toContain('data-agent-outline-row="machine"');
+    expect(out).toContain('data-agent-outline-row="orch"');
+    expect(out).toContain("data-agent-outline-chevron");
+    expect(out).toContain('aria-label="Collapse all"');
+    expect(out).toContain('aria-label="Expand all"');
+    expect(out).not.toContain("data-agent-graph");
+    expect(out).not.toContain('role="toolbar"');
+  });
+  it("keeps the level view under Active, with the switch to reach the outline", () => {
+    const out = lenses({ phone: true });
+    expect(out).not.toContain("data-agent-outline");
+    expect(out).toContain('aria-label="Agents shown"');
+  });
+  it("draws untrusted names as text in the outline", () => {
+    const map = fleet();
+    map.sessions[0].name = "<img src=x onerror=1>";
+    expect(lenses({ read: { kind: "ready", map }, phone: true, initialMode: "all" })).not.toContain("<img src=x");
+  });
+});

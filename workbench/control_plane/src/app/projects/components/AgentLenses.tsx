@@ -98,6 +98,7 @@ import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentS
 import { AgentDetails, type LensSelection, selectedSessionId, selectionNodeId, selectionTitle } from "./AgentDetails";
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
+import { AgentsOutline } from "./AgentsOutline";
 import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 
@@ -329,25 +330,27 @@ export function AgentLenses({
   const signedIn = useAccess().access.email;
   const me = viewerEmail ?? signedIn;
   // AMR-7: All on the canvas is the whole map, from the tree read. Active keeps the summary.
-  const whole = mode === "all" && !phone;
+  const treeOn = mode === "all";
+  // The canvas draws the whole map. The phone draws it as the outline (AMR-7 item 10).
+  const whole = treeOn && !phone;
   const treeReader = useCallback<ReadTree>(
     () => (readTree ? readTree() : agentMapApi.read({ tree: true, projectId })),
     [readTree, projectId],
   );
-  const tree = useTreeRead(whole, projectId ?? "", map, treeReader);
-  const shown = whole && tree.map ? tree.map : map;
+  const tree = useTreeRead(treeOn, projectId ?? "", map, treeReader);
+  const shown = treeOn && tree.map ? tree.map : map;
   const model = useMemo(
     () => (shown ? buildLensModel(shown, questions.byRun, { email: me, labels: personLabels }) : null),
     [shown, questions.byRun, me, personLabels],
   );
   /** AMR-7: the sub-agent rows of the tree read, by session. `null` while it loads. */
   const treeSubs = useMemo(() => {
-    if (!whole) return null;
+    if (!treeOn) return null;
     if (!tree.map) return tree.failed ? new Map<string, SubRow[]>() : null;
     const by = new Map<string, typeof tree.map.children>();
     for (const c of tree.map.children) by.set(c.session_id, [...(by.get(c.session_id) ?? []), c]);
     return new Map([...by].map(([id, list]) => [id, subRows(list)]));
-  }, [whole, tree]);
+  }, [treeOn, tree]);
   const nameOf = useCallback(
     (email: string) => personLabels?.get(email) ?? personLabels?.get(email.toLowerCase()) ?? email,
     [personLabels],
@@ -431,14 +434,14 @@ export function AgentLenses({
   // sessions stay folded, and the strip says so.
   const doneFolded = useMemo(
     () =>
-      whole &&
+      treeOn &&
       model !== null &&
       endedSet.size > 0 &&
       treeNodeCount(
         wholeTree(model, { person: scope, only, ended: { ids: endedSet, open: true }, pin: selected, me: mine }),
         treeSubs,
       ) > WHOLE_NODES_MAX,
-    [whole, model, scope, only, endedSet, selected, mine, treeSubs],
+    [treeOn, model, scope, only, endedSet, selected, mine, treeSubs],
   );
   const ended = useMemo(() => ({ ids: endedSet, open: endedOpen && !doneFolded }), [endedSet, endedOpen, doneFolded]);
   /** AMR-7: "working now" of the scale group narrows the map, with the station filter. */
@@ -470,8 +473,8 @@ export function AgentLenses({
   );
   /** AMR-7: the tree of the whole map as the member scoped it, for the folds and the counts. */
   const shape = useMemo(
-    () => (whole && model ? wholeTree(model, { person: scope, only: narrowed, ended, pin: selected, starts: seenStarts, me: mine }) : null),
-    [whole, model, scope, narrowed, ended, selected, seenStarts, mine],
+    () => (treeOn && model ? wholeTree(model, { person: scope, only: narrowed, ended, pin: selected, starts: seenStarts, me: mine }) : null),
+    [treeOn, model, scope, narrowed, ended, selected, seenStarts, mine],
   );
 
   // AMR-5b: a context node draws only with a lane that it dispatched. When its
@@ -711,8 +714,41 @@ export function AgentLenses({
   const truncated = (shown ?? map).truncated ? <p className="px-3 py-2 text-xs text-muted-foreground">{MAP_TRUNCATED_COPY}</p> : null;
 
   if (phone) {
+    // AMR-7: the phone keeps Active or All. All draws the whole map as an outline.
+    const modes = (
+      <div className="flex shrink-0 items-center px-3 pt-2">
+        <ModeSwitch
+          modes={MODES}
+          mode={mode}
+          onPick={(next) => keep({ person, mode: next })}
+          label={MODE_SWITCH_LABEL}
+        />
+      </div>
+    );
+    if (shape) {
+      return (
+        <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
+          {modes}
+          <AgentsOutline
+            tree={shape}
+            folds={treeFolds}
+            subs={treeSubs}
+            find={find}
+            onFind={setFind}
+            onFold={(id, deep) => keepFolds(toggleFold(treeFolds, shape, id, deep))}
+            onCollapseAll={() => keepFolds(FOLDED_TREE)}
+            onExpandAll={() => keepFolds(OPEN_TREE)}
+            onOpenSession={openSession}
+            nameOf={nameOf}
+          />
+          {truncated}
+          {sheet}
+        </div>
+      );
+    }
     return (
       <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
+        {modes}
         <AgentsPhone
           model={model}
           truncated={map.truncated}

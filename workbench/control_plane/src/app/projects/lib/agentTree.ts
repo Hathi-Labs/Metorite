@@ -338,3 +338,76 @@ export function openAll(folds: TreeFolds, ids: readonly string[]): TreeFolds {
   for (const id of ids) setFold(flip, folds.base, id, false);
   return { base: folds.base, flip };
 }
+
+/* ── The phone outline (§3.12.13 item 10) ───────────────────────────────── */
+
+/** One row of the phone outline. `depth` 0 is a person, 4 is a sub-agent. */
+export type OutlineRow = {
+  /** The fold id of the row, or the row id of a sub-agent. */
+  id: string;
+  depth: number;
+  /** `quiet` for an idle or done agent, `miss` for a row that a find dims. */
+  fade?: "quiet" | "miss";
+} & (
+  | { kind: "person"; person: string; sessions: LensSession[]; folded: boolean }
+  | { kind: "machine"; label: string; place: Place; sessions: LensSession[]; folded: boolean }
+  /** The chevron folds its lanes. Its own sub-agents are a count on the row; its sheet lists them. */
+  | { kind: "orch"; session: LensSession; lanes: LensSession[]; folded: boolean }
+  /** `folded`: its sub-agent rows. `null` when it has none, so it has no chevron. */
+  | { kind: "agent"; session: LensSession; folded: boolean | null }
+  | { kind: "sub"; session: LensSession; row: SubRow }
+  /** The sub-agent rows that are still loading, or that the read did not send. */
+  | { kind: "subrest"; session: LensSession; count: number | null }
+);
+
+/**
+ * The rows of the phone outline: the same levels as the whole map (person,
+ * machine, orchestrator, agent, sub-agent), the same folds (`TreeFolds`) and
+ * the same find path. A folded row keeps its place and hides what is under it.
+ * A find opens the path to each match and dims the rest.
+ */
+export function outlineRows(
+  tree: WholeTree,
+  folds: TreeFolds,
+  options: { find?: string; nameOf?: (email: string) => string; subs?: ReadonlyMap<string, readonly SubRow[]> | null } = {},
+): OutlineRow[] {
+  const path = findPath(tree, options.find ?? "", options.nameOf ?? ((e) => e));
+  const folded = (id: string) => foldedOnMap(folds, path, id);
+  const miss = (id: string) => (path && !path.open.has(id) && !path.matches.has(id) ? ("miss" as const) : undefined);
+  const fadeOf = (s: LensSession) =>
+    path ? (path.matches.has(s.id) ? undefined : ("miss" as const)) : s.state === "idle" || s.state === "done" ? ("quiet" as const) : undefined;
+  const out: OutlineRow[] = [];
+  const withFade = <R extends OutlineRow>(row: R, fade: OutlineRow["fade"]): R => (fade ? { ...row, fade } : row);
+  const agentRows = (s: LensSession, depth: number) => {
+    const sid = subsNodeId(s.id);
+    const subsFolded = s.subs.total > 0 ? folded(sid) : null;
+    out.push(withFade({ id: sessionNodeId(s.id), depth, kind: "agent", session: s, folded: subsFolded }, fadeOf(s)));
+    if (subsFolded !== false) return;
+    const rows = options.subs?.get(s.id);
+    for (const r of rows ?? []) out.push(withFade({ id: `u:${s.id}:${r.id}`, depth: depth + 1, kind: "sub", session: s, row: r }, fadeOf(s)));
+    const rest = rows ? s.subs.total - rows.length : null;
+    if (rest === null || rest > 0) out.push({ id: `u:${s.id}:rest`, depth: depth + 1, kind: "subrest", session: s, count: rest });
+  };
+  for (const p of tree.people) {
+    const pFolded = folded(p.id);
+    out.push(withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, folded: pFolded }, miss(p.id)));
+    if (pFolded) continue;
+    for (const m of p.machines) {
+      const mFolded = folded(m.id);
+      out.push(withFade({ id: m.id, depth: 1, kind: "machine", label: machineLabel(m), place: m.place, sessions: m.sessions, folded: mFolded }, miss(m.id)));
+      if (mFolded) continue;
+      for (const u of m.units) {
+        if (u.kind === "lane") {
+          agentRows(u.session, 2);
+          continue;
+        }
+        const oid = sessionNodeId(u.orch.id);
+        const oFolded = u.lanes.length > 0 && folded(oid);
+        out.push(withFade({ id: oid, depth: 2, kind: "orch", session: u.orch, lanes: u.lanes, folded: oFolded }, fadeOf(u.orch)));
+        if (oFolded) continue;
+        for (const s of u.lanes) agentRows(s, 3);
+      }
+    }
+  }
+  return out;
+}
