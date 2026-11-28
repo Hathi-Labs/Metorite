@@ -55,6 +55,7 @@ import contextlib
 import json
 import os
 import re
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -1304,6 +1305,12 @@ NO_ASSIGNEE = (
     "This tool keeps no assignee, so nothing changed. Make the task without "
     "assignee_name, then assign it with the Projects task tools."
 )
+#: Task 3973. No mail tool gives the model this id, and the route matches it in
+#: the whole mailbox. So a value could only link the task to another mail.
+NO_REPLY_ID = (
+    "This tool takes no reply_to_message_id, so nothing changed. Call it once "
+    "more without that value."
+)
 #: The card line of the AI path: who the task belongs to after the write.
 _MAIL_AI_OWNER_LINE = (
     "owner: the task stays yours. This tool keeps no assignee. A WAITING task "
@@ -1311,10 +1318,15 @@ _MAIL_AI_OWNER_LINE = (
 )
 
 
-async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]]) -> str | None:
+async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]],
+                     mail: dict[str, str] | None = None) -> str | None:
     """Show ONE card and wait. None when the member approved. Else the words
-    of the tool: the card did not fit, a held chat got a cut card, or the card
-    did nothing (HRD-7).
+    of the tool: the source mail gave no true row (:func:`_source_row`), the
+    card did not fit, a held chat got a cut card, or the card did nothing
+    (HRD-7).
+
+    *mail* is the ids of the mail that the write sends. With them, the first
+    row names that mail (task 3973).
 
     The first line is the mailbox line of RX-1. The card binds the run's own
     member (PZ-32), never an input. A held chat keeps this card (D169). A run
@@ -1328,6 +1340,11 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]]) -> st
     except ImportError:
         return ("This card needs the Projects skill, and it is not installed. "
                 "Nothing changed.")
+    if mail:
+        source = await _source_row(mail)
+        if isinstance(source, str):
+            return source
+        rows = [source, *rows]
     try:
         context = str(card_body(mailbox_line(_MAIL_PLACE), rows))
     except CardWontFit as exc:
@@ -1345,14 +1362,88 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]]) -> st
 #: The subject that the reply path stores on the task's origin. The card shows
 #: the same text, so one cap serves both.
 MAIL_REPLY_SUBJECT_MAX = 120
+#: Task 3973. The cap of a thread id. An IMAP thread id is the Message-ID of a
+#: mail, and one header line holds at most 998 characters (RFC 5322). Gmail and
+#: Outlook ids are shorter, and the column is `text`. A longer id is refused,
+#: never cut.
+MAIL_THREAD_ID_MAX = 998
+#: The answer for a thread id that the card cannot show byte for byte.
+MAIL_BAD_THREAD = (
+    "thread_id holds no text, extra space or a character that a card cannot show. "
+    "Pass the exact id from the mail tools. Nothing changed."
+)
+#: The cap of the sender name and of the subject of the source mail on the card.
+MAIL_SOURCE_MAX = 120
+#: The longest legal sender address (RFC 5321). A longer one is refused, never
+#: cut, because a cut can hide the domain.
+MAIL_ADDRESS_MAX = 254
+#: The answer for a sender address that a card cannot show as it is. It does
+#: not repeat the address.
+MAIL_BAD_ADDRESS = (
+    "The sender address of this mail cannot be shown truly on a card, so nothing "
+    "changed. The member can add the task in the app."
+)
+#: The answer when the read of the source mail fails. No card shows.
+MAIL_NO_SOURCE = (
+    "I could not read that mail, so no card showed. Check account_id and "
+    "email_id with the mail tools. Nothing changed."
+)
+
+
+def _card_text(value: str) -> str:
+    """*value* as a card can show it: one line, with no guillemet and no
+    invisible character. It is never cut."""
+    return _stranger_text(_same_text(value), len(value))
+
+
+def _true_address(address: str) -> bool:
+    """True when a card can show *address* as it is. A card never shows a
+    changed or a cut address as the real one (task 3973)."""
+    return (_card_text(address) == address
+            and address.isprintable()
+            and not any(ch.isspace() for ch in address)
+            and len(address) <= MAIL_ADDRESS_MAX
+            and address.count("@") <= 1)
+
+
+async def _source_row(mail: dict[str, str]) -> tuple[str, str] | str:
+    """The card row of the source mail (D169, task 3973): the sender name, the
+    sender address and the subject that the gateway gives for *mail*, the ids
+    that the write sends. A name that equals the address shows once. A string
+    is a refusal: the read failed, or the address cannot show as it is. The
+    values go to the card only and into no answer, so this read marks no
+    chat."""
+    from acb_common.card_body import one_line
+
+    try:
+        p = await _request("POST", _CAPTURE_EMAIL_PREVIEW, json=mail)
+    except (_GatewayError, httpx.HTTPError, ValueError):
+        return MAIL_NO_SOURCE
+    got = [p.get(k) for k in ("from_name", "subject")] if isinstance(p, dict) else [None]
+    if not all(isinstance(v, str) for v in got):
+        return MAIL_NO_SOURCE
+    name, subject = (_card_text(v) for v in got)
+    raw = p.get("from_email")
+    address = raw if isinstance(raw, str) else ""
+    if address and not _true_address(address):
+        return MAIL_BAD_ADDRESS
+    # "(no address)" has no fence, so a sender cannot write it as a value.
+    shown = _data(address) if address else "(no address)"
+    who = shown if address and name.casefold() == address.casefold() else (
+        f"{_data(_mail_text(name, MAIL_SOURCE_MAX) or '(unknown)')}, address {shown}")
+    return ("source", one_line(
+        f"source mail: from {who}, "
+        f"subject: {_data(_mail_text(subject, MAIL_SOURCE_MAX) or '(none)')}"))
 
 
 def _reply_row(thread_id: str, subject: str) -> tuple[str, str]:
     """The card row of the reply path: the thread that gets the label, and the
-    subject that the task's origin keeps (D169: the card shows the change)."""
+    subject that the task's origin keeps (D169: the card shows the change). The
+    tool does not read that subject from the mail, so the row says who gave it."""
     from acb_common.card_body import one_line
 
-    return ("thread", one_line(f"thread: {_data(thread_id)}, subject: {_data(subject or '(none)')}"))
+    return ("thread", one_line(f"thread: {_data(thread_id)}, "
+                               f"subject from the assistant: {_data(subject or '(none)')}"))
 
 
 async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1390,6 +1481,31 @@ async def _made(p: dict[str, Any], asked: dict[str, Any] | None = None) -> str:
     act_ran()
     return await _mail_answer("Made one task from the mail:", lines,
                               "\n".join(_drift_lines(asked, p)))
+
+
+async def _capture_reply(
+    ids: dict[str, str], draft: dict[str, Any], thread_id: str, reply_subject: str,
+) -> str:
+    """The reply path of ``my_tasks_capture_from_mail``: one card, then one
+    write. A thread id that the card cannot show as it came is refused, so the
+    card, the write and the stored id hold the same bytes (task 3973)."""
+    if not thread_id.isprintable() or _card_text(thread_id) != thread_id:
+        return MAIL_BAD_THREAD
+    if len(thread_id) > MAIL_THREAD_ID_MAX:
+        return (f"thread_id holds at most {MAIL_THREAD_ID_MAX} characters. "
+                "Nothing changed.")
+    # One line, cut with "…" (`_stranger_text`), and no guillemet, so the card
+    # and the write carry the same subject.
+    subject = _mail_text(_same_text(reply_subject), MAIL_REPLY_SUBJECT_MAX)
+    stop = await _mail_card("Make a task from your reply?", _data(draft["title"]),
+                            [*_card_rows(draft, reply=True), _reply_row(thread_id, subject),
+                             ("label", MAIL_LABEL_LINE)])
+    if stop:
+        return stop
+    p = await _post(_CAPTURE_REPLY_CREATE, {
+        **ids, "thread_id": thread_id, "subject": subject,
+        "reply_to_message_id": None, "draft": draft})
+    return await _made(p, draft)
 
 
 #: `open_world=True`: the reply path labels the thread at the mail provider.
@@ -1433,7 +1549,7 @@ async def my_tasks_capture_from_mail(
         time_estimate_mins: The estimate in minutes, 0 for none (NEXT or CALENDAR only).
         steps: The steps of the task, one a line (NEXT or CALENDAR only).
         reply_subject: The subject of the reply (a reply only).
-        reply_to_message_id: The provider id of the mail that the reply answers.
+        reply_to_message_id: Leave it empty. This tool refuses a value.
     """
     refusal = _uuid_refusal(account_id, "account_id")
     if refusal:
@@ -1447,6 +1563,8 @@ async def my_tasks_capture_from_mail(
             return refusal
     if assignee_name.strip():
         return NO_ASSIGNEE
+    if reply_to_message_id.strip():
+        return NO_REPLY_ID
     ids = {"account_id": account_id.strip()}
     if email_id.strip() and not title.strip():
         given = [name for name, value in (
@@ -1461,15 +1579,16 @@ async def my_tasks_capture_from_mail(
 
         if await chat_is_held():
             return MAIL_HELD_AI
+        mail = {**ids, "email_id": email_id.strip()}
         stop = await _mail_card(
             "Make a task from this mail with AI?",
             "The AI reads the mail and picks every field.",
             [("how", "fields: the AI picks the title, the disposition, the dates "
                      "and the steps from the mail."),
-             ("owner", _MAIL_AI_OWNER_LINE)])
+             ("owner", _MAIL_AI_OWNER_LINE)], mail)
         if stop:
             return stop
-        p = await _post(_CAPTURE_EMAIL, {**ids, "email_id": email_id.strip()})
+        p = await _post(_CAPTURE_EMAIL, mail)
         return await _made(p)
     if not title.strip():
         return "Pass the title of the task. Nothing changed."
@@ -1479,25 +1598,14 @@ async def my_tasks_capture_from_mail(
     if refusal or draft is None:
         return refusal or "Nothing changed."
     if email_id.strip():
+        mail = {**ids, "email_id": email_id.strip()}
         stop = await _mail_card("Make a task from this mail?", _data(draft["title"]),
-                                _card_rows(draft))
+                                _card_rows(draft), mail)
         if stop:
             return stop
-        p = await _post(_CAPTURE_EMAIL_CREATE,
-                        {**ids, "email_id": email_id.strip(), "draft": draft})
+        p = await _post(_CAPTURE_EMAIL_CREATE, {**mail, "draft": draft})
         return await _made(p, draft)
-    # One line, cut with "…" (`_stranger_text`), and no guillemet, so the card
-    # and the write carry the same subject.
-    subject = _mail_text(_same_text(reply_subject), MAIL_REPLY_SUBJECT_MAX)
-    stop = await _mail_card("Make a task from your reply?", _data(draft["title"]),
-                            [*_card_rows(draft, reply=True), _reply_row(thread_id.strip(), subject),
-                             ("label", MAIL_LABEL_LINE)])
-    if stop:
-        return stop
-    p = await _post(_CAPTURE_REPLY_CREATE, {
-        **ids, "thread_id": thread_id.strip(), "subject": subject,
-        "reply_to_message_id": reply_to_message_id.strip() or None, "draft": draft})
-    return await _made(p, draft)
+    return await _capture_reply(ids, draft, thread_id, reply_subject)
 
 
 @_annotate_risk(idempotent=True, open_world=False)
@@ -2606,7 +2714,8 @@ async def my_tasks_get_calendar_settings() -> str:
 # The route answers the member's own rows only, and 404 unless
 # ``CALENDAR_SYNC_READ`` names the org. The tool shows ONLY the fields of
 # :data:`_CONNECTION_FIELDS`, so a token or a secret never shows, whatever the
-# body holds. Sync now, the switch and Disconnect are task 3923 (P-1c). The day
+# body holds. Sync now and the switch are task 3923 (P-1c). Disconnect stays
+# out of the chat (C-04). The day
 # acts of My Day (capture, focus, plan and close the day) are CC-10's (task
 # 1978): this module builds no day flow for them. Fence:
 # tests/unit/test_my_tasks_p1a_tools.py.
@@ -2616,6 +2725,17 @@ _CAL_CONNECTIONS_PATH = "/tasks/calendar/connections"
 CONNECTIONS_OFF = "Calendar sync is not available in your organization yet."
 #: The cut of the last error of a connection, in characters.
 CONNECTION_ERROR_MAX = 120
+
+
+async def _read_connections() -> dict[str, Any] | None:
+    """The one read of the connections route (P-1a), or None on its 404."""
+    try:
+        d = await _request("GET", _CAL_CONNECTIONS_PATH) or {}
+    except _GatewayError as exc:
+        if exc.status == 404:
+            return None
+        raise
+    return d if isinstance(d, dict) else {}
 
 
 def _connection_line(c: dict[str, Any]) -> str:
@@ -2640,12 +2760,9 @@ async def my_tasks_list_calendar_connections() -> str:
     switch. It also lists the own mailboxes that can connect. Read only. It
     shows no token and no secret. Connect happens in Calendar settings.
     """
-    try:
-        d = await _request("GET", _CAL_CONNECTIONS_PATH) or {}
-    except _GatewayError as exc:
-        if exc.status == 404:
-            return CONNECTIONS_OFF
-        raise
+    d = await _read_connections()
+    if d is None:
+        return CONNECTIONS_OFF
     rows = [c for c in d.get("connections") or () if isinstance(c, dict)]
     offers = [o for o in d.get("mailbox_offers") or () if isinstance(o, dict)]
     out = ([f"Connected calendars ({len(rows)}):", *map(_connection_line, rows)]
@@ -2654,6 +2771,177 @@ async def my_tasks_list_calendar_connections() -> str:
         out.append("Mailboxes that can connect their calendar in Calendar settings: "
                    + ", ".join(f"{o.get('provider')} {o.get('address')}" for o in offers))
     return "\n".join(out)
+
+
+# ── Sync now and the task switch (P-1c, task 3923) ───────────────────────────
+#
+# Two acts of the Connected calendars section (CE-10c and CE-13d). The tool
+# takes the provider and no id: it reads the list of P-1a, takes the own row that
+# is not disconnected, shows ONE card, and sends one write after an approve. A
+# deny, a closed card or a run with no person sends nothing. The gateway takes
+# the org and the member from the session, and answers 404 for a row of another
+# member. The tool is ``open_world=True``, so a held chat drops it
+# (``egress.is_egress_tool``), and ``HELD_OFF_PACK_WRITES`` names it too.
+# Disconnect stays out of the chat: the C-04 eval allows no destructive My
+# Tasks tool, and only the owner may amend it (task 3923). The tool is in the
+# dark pack ``calendar-connections``. Fence: tests/unit/test_my_tasks_p1c_tools.py.
+
+#: The provider word of the route -> the name that the member reads.
+_CAL_PROVIDERS = {"google": "Google", "outlook": "Outlook"}
+#: The acts of :func:`my_tasks_calendar_connection`.
+_CAL_ACTIONS = ("sync", "show_tasks", "hide_tasks")
+_BAD_PROVIDER = "Name the calendar as google or outlook. Nothing changed."
+_BAD_ACTION = "Name the act as sync, show_tasks or hide_tasks. Nothing changed."
+#: The answer of a write route that found no row, or found the flag off.
+_WRITE_GONE = ("That calendar is no longer connected, or calendar sync is off. "
+               "Nothing changed. Look at Calendar settings.")
+#: What the sync route answers for each state, in the member's words.
+_SYNC_LINES = {
+    "busy": "A sync of this calendar runs now, so no new sync started. Try again in a minute.",
+    "needs_reconnect": ("This calendar needs you to connect it again, in "
+                        "Calendar settings. The sync did not read new events."),
+}
+_SYNC_FAILED = ("The sync did not finish. Try it again. If it keeps failing, "
+                "connect the calendar again in Calendar settings.")
+
+
+def _no_connection(name: str) -> str:
+    return f"No {name} calendar is connected. Nothing changed. Connect happens in Calendar settings."
+
+
+async def _own_connection(provider: str) -> tuple[dict[str, Any] | None, str]:
+    """``(the row, "")`` of the member's own connection of *provider*, or
+    ``(None, the one line)``. Only a row that is not disconnected, and only
+    with an id of the UUID form, because the id goes in the path."""
+    d = await _read_connections()
+    if d is None:
+        return None, CONNECTIONS_OFF
+    for c in d.get("connections") or ():
+        if (isinstance(c, dict) and c.get("provider") == provider
+                and c.get("status") != "disconnected"):
+            try:
+                c = {**c, "id": str(uuid.UUID(str(c.get("id"))))}
+            except ValueError:
+                continue
+            return c, ""
+    return None, _no_connection(_CAL_PROVIDERS[provider])
+
+
+async def _card(title: str, detail: str, context: str = "") -> str:
+    """One card for the run's own member (PZ-32). ``""`` on an approve, else
+    the line of what happened. It fails closed: a missing card door is a
+    deny. A run with no person, and a run inside ``refuse_cards``, deny in
+    ``request_confirmation`` (AUTO-7a)."""
+    try:
+        from acb_skills.ask_tools import (
+            CLOSED_BY_YOUR_MESSAGE,
+            card_not_done_text,
+            card_outcome_text,
+            is_revised,
+            request_confirmation,
+        )
+    except ImportError:  # pragma: no cover - platform package absent in isolation
+        return "No card could show, so nothing changed."
+    answer = await request_confirmation(
+        title=title, detail=detail, context=context, fenced=True,
+        close_on_steer=True, responder=_current_user_email() or None)
+    if is_revised(answer):
+        return card_outcome_text(CLOSED_BY_YOUR_MESSAGE)
+    if answer is not True:
+        return card_not_done_text()
+    return ""
+
+
+async def _send_connection_act(cid: str, action: str) -> Any:
+    """The one write request of an act, or None when the route answered 404."""
+    try:
+        if action == "sync":
+            return await _request("POST", f"/tasks/calendar/connections/{cid}/sync") or {}
+        return await _request("PATCH", f"/tasks/calendar/connections/{cid}",
+                              json={"push_tasks": action == "show_tasks"}) or {}
+    except _GatewayError as exc:
+        if exc.status == 404:
+            return None
+        raise
+
+
+def _sync_result(name: str, address: str, d: dict[str, Any]) -> str:
+    status = str(d.get("status") or "")
+    if status == "ok":
+        counts = ", ".join(f"{int(d.get(k) or 0)} {k}" for k in ("added", "updated", "removed"))
+        return f"Synced {name} Calendar {_data(address)}: {counts} events."
+    return _SYNC_LINES.get(status, _SYNC_FAILED)
+
+
+def _switch_result(name: str, address: str, want: bool, d: dict[str, Any]) -> str:
+    if bool(d.get("push_tasks")) is not want:
+        return ("The switch did not change. It is still "
+                f"{'on' if d.get('push_tasks') else 'off'}. Look at Calendar settings.")
+    if want:
+        return (f"The switch is on. Your timed task blocks go to the Metorite calendar "
+                f"of {_data(address)} in {name} when calendar write-out is on.")
+    return (f"The switch is off. Your tasks no longer go to {name} Calendar "
+            f"{_data(address)}. The events already there stay.")
+
+
+@_annotate_risk(idempotent=True, open_world=True)
+async def my_tasks_calendar_connection(provider: str, action: str) -> str:
+    """Act on the member's own connected calendar, after the member approves
+    one card. action "sync" reads the new events now (Sync now). "show_tasks"
+    turns on the switch that shows the member's timed Metorite tasks in that
+    calendar, and "hide_tasks" turns it off. Nothing changes without the
+    approve. Connect and reconnect happen in Calendar settings.
+
+    Args:
+        provider: "google" or "outlook".
+        action: "sync", "show_tasks" or "hide_tasks".
+    """
+    provider = str(provider or "").strip().lower()
+    action = str(action or "").strip().lower()
+    if provider not in _CAL_PROVIDERS:
+        return _BAD_PROVIDER
+    if action not in _CAL_ACTIONS:
+        return _BAD_ACTION
+    c, line = await _own_connection(provider)
+    if c is None:
+        return line
+    name, address = _CAL_PROVIDERS[provider], str(c.get("account_email") or "")
+    if action == "sync":
+        if c.get("status") == "needs_reconnect":
+            # The engine answers needs_reconnect at once, so no card and no write.
+            return _SYNC_LINES["needs_reconnect"]
+        title = f"Sync {name} Calendar now?"
+        detail = (f"Metorite reads your events from {_data(address)}. "
+                  "No data leaves Metorite.")
+    else:
+        want = action == "show_tasks"
+        if bool(c.get("push_tasks")) is want:
+            return (f"The switch for {name} Calendar {_data(address)} is already "
+                    f"{'on' if want else 'off'}. Nothing changed.")
+        if want:
+            title = f"Show your Metorite tasks in {name} Calendar?"
+            detail = (f"Your timed task blocks go to the Metorite calendar of "
+                      f"{_data(address)} when calendar write-out is on.")
+        else:
+            title = f"Stop showing your Metorite tasks in {name} Calendar?"
+            detail = (f"Your tasks no longer go to {_data(address)}. "
+                      "The events already there stay.")
+    refused = await _card(title, detail)
+    if refused:
+        return refused
+    try:
+        d = await _send_connection_act(c["id"], action)
+    except _GatewayError as exc:
+        if exc.status == 503:
+            return (f"Metorite cannot reach {name} Calendar now, so nothing changed. "
+                    "Try again later.")
+        raise
+    if d is None:
+        return _WRITE_GONE
+    d = d if isinstance(d, dict) else {}
+    if action == "sync":
+        return _sync_result(name, address, d)
+    return _switch_result(name, address, action == "show_tasks", d)
 
 
 def _cal_patch(

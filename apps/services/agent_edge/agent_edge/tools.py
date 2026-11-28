@@ -88,7 +88,7 @@ import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -122,6 +122,7 @@ from agent_edge.gateway_client import (
     GatewayUnreachable,
     RouteRefused,
     actor_via,
+    new_batch_key,
     send_call,
 )
 from agent_edge.gateway_client import get as gateway_get
@@ -170,6 +171,19 @@ TEXT_BAD_CURSOR = "The cursor is not valid. List again with no cursor."
 TEXT_WRITE_FORBIDDEN = "This member cannot change that."
 TEXT_STALE = "The task changed. Read it again."
 TEXT_CAP = "Too many changes. Wait a few minutes."
+#: MCP-G28a (D209). The texts of the two counters of the cap. Each one names
+#: the counter that refused. A 429 with any other detail keeps
+#: :data:`TEXT_CAP`.
+TEXT_CALL_CAP = (
+    "Too many changes. This connection used all of its write calls for now."
+    " Wait a few minutes.")
+TEXT_ROW_CAP = (
+    "Too many changes. This connection changed all of the rows that it may"
+    " change for now. Wait a few minutes.")
+#: The three texts of a 429 of a write. A caller that must know "the cap
+#: refused this" checks this set, never one text, so a new counter text
+#: cannot slip past it (``_BULK_STOP_TEXTS``, ``_refused``).
+_CAP_TEXTS: frozenset[str] = frozenset({TEXT_CAP, TEXT_CALL_CAP, TEXT_ROW_CAP})
 #: MCP-G10. The seconds of a wait that an agent sees, at most. A header value
 #: beyond it is a fault, and the edge does not pass it on.
 MAX_RETRY_AFTER_S = 3600
@@ -188,13 +202,28 @@ def write_limit_line() -> str:
     MCP-G20: it names the LIVE limit, ``agent_oauth.write_cap`` and
     ``agent_oauth.write_window_s``, when ``tools/list`` runs. So the text
     follows ``AGENT_WRITE_CAP`` and ``AGENT_WRITE_WINDOW_S``.
+    MCP-G28a (D209): it names both counters, the calls and the rows
+    (``agent_oauth.write_row_cap``, ``AGENT_WRITE_ROW_CAP``).
     ``test_mcp_edge_write_clarity.py`` pins the text of the defaults.
     """
     return (
-        f" Limit: a connection makes at most {agent_oauth.write_cap()} changes in"
+        f" Limit: a connection makes at most {agent_oauth.write_cap()} write calls"
+        f" and {agent_oauth.write_row_cap()} changed rows in"
         f" {_span(agent_oauth.write_window_s())}, counted from its first change."
-        " Past it, a refusal holds retry_after, the seconds to wait."
+        " Past a limit, a refusal holds retry_after, the seconds to wait."
     )
+
+
+def _cap_text(answer: Answer) -> str:
+    """The text of a 429 of a write (MCP-G28a): the text of the counter that
+    the gateway names in its detail, else :data:`TEXT_CAP`. The edge reads
+    the detail to choose the text, and never sends the detail."""
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    if detail == agent_oauth.WRITE_ROW_CAP_DETAIL:
+        return TEXT_ROW_CAP
+    if detail == agent_oauth.WRITE_CAP_DETAIL:
+        return TEXT_CALL_CAP
+    return TEXT_CAP
 #: EA-6f (EA3-32). An agent may move a task to done. A cancel stays a human
 #: step, and a new task may not start closed.
 TEXT_CANCEL_STEP = "Cancelling a task stays a human step."
@@ -631,7 +660,7 @@ def _body_of(answer: Answer, not_found: str, *, write: bool = False) -> Any:
     if write and status == 412:
         raise ToolError(TEXT_STALE)
     if write and status == 429:
-        raise ToolError(TEXT_CAP, answer.retry_after)
+        raise ToolError(_cap_text(answer), answer.retry_after)
     if 400 <= status < 500:
         raise ToolError(TEXT_BAD_REQUEST)
     raise ToolError(TEXT_BUSY, answer.retry_after)
@@ -692,7 +721,7 @@ async def _write(ctx: Context, method: str, template: str, not_found: str, *,
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
             path_params=path_params, query=query or [], if_match=if_match,
-            session=ctx.session)
+            session=ctx.session, batch=ctx.batch)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
@@ -1142,11 +1171,18 @@ class Context:
 
     SW-7: *session* is the MCP session key that ``mcp.py`` read from a
     verified ``Mcp-Session-Id``, or ``None``. Every gateway call of the
-    tool signs it in as ``X-Agent-Session``."""
+    tool signs it in as ``X-Agent-Session``.
+
+    MCP-G28a (D209): *batch* is the batch key of one bulk call, or ``None``.
+    Only ``update_tasks`` sets it, with a fresh key for each call
+    (``gateway_client.new_batch_key``). Each write of the call signs it in as
+    ``X-Agent-Batch``, so branch 0 counts the call once and each row once.
+    No tool input sets it."""
 
     caller: Caller
     key: str
     session: str | None = None
+    batch: str | None = None
 
 
 #: SW-7 (spec §12.5). The sentences of a tool description that follow
@@ -1448,6 +1484,8 @@ LIST_LIMIT_DEFAULT = 50
 #: MCP-G19a. The page cap of ``list_tasks`` with ``compact`` true. The gateway
 #: holds the same number (``COMPACT_MAX_PAGE_SIZE``), and a pin test compares.
 LIST_COMPACT_LIMIT_MAX = 500
+#: MCP-G19c. ``task_number`` is a BIGINT. The gateway holds the same bound.
+TASK_NUMBER_MAX = 9_223_372_036_854_775_807
 STATS_ROUTE = "/projects/tasks/stats"
 #: The group axes of ``board_stats``, as the gateway names them.
 STATS_GROUP_BY: tuple[str, ...] = (
@@ -1521,10 +1559,23 @@ _LIST_TASKS_INPUT: dict[str, Any] = {
                            " direct subtask. A subtask that this member cannot"
                            " see, and the tasks under it, are not in the list."},
         **_AUDIT_FILTER_PROPERTIES,
+        "type_id": {"type": "string", "pattern": _UUID_PATTERN,
+                    "description": "Only tasks of this type. An id from get_project."},
+        "type_name": {"type": "string", "minLength": 1, "maxLength": 100,
+                      "description": "Only tasks of a type with this name, such as Bug,"
+                                     " not case sensitive. Each project has its own"
+                                     " types, so the name matches the type of each one."},
+        "task_number": {"type": "integer", "minimum": 1, "maximum": TASK_NUMBER_MAX,
+                        "description": "Only the task with this number, such as 2315."
+                                       " One number can name one task in each top-level"
+                                       " project, so add project_id to read one of them."
+                                       " A task that this member cannot see is not in"
+                                       " the list."},
         "compact": {"type": "boolean",
                     "description": "True: small rows (id, number, title, project, status"
-                                   " stage and name, parent, updated, due) and a page of"
-                                   " up to 500. Use it to audit a large board."},
+                                   " stage and name, parent, updated, due, type, tags and"
+                                   " created) and a page of up to 500. Use it to audit a"
+                                   " large board."},
         "limit": {"type": "integer", "minimum": 1, "maximum": LIST_COMPACT_LIMIT_MAX,
                   "default": LIST_LIMIT_DEFAULT,
                   "description": "Rows on one page. At most 100, or 500 with compact."
@@ -1535,11 +1586,19 @@ _LIST_TASKS_INPUT: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-#: MCP-G19a. The keys of one ``compact`` row.
+#: MCP-G19a. The keys of one ``compact`` row. MCP-G19c adds ``type``, ``tags``
+#: and ``created_at``.
 COMPACT_TASK_KEYS: tuple[str, ...] = (
     "id", "task_number", "title", "project_id", "status_category", "status_name",
-    "parent_task_id", "updated_at", "due_at",
+    "parent_task_id", "updated_at", "due_at", "type", "tags", "created_at",
 )
+#: MCP-G19c. The type of a compact row: its id and name, or null for no type.
+_COMPACT_TYPE_SCHEMA: dict[str, Any] = {"anyOf": [{"type": "null"}, {
+    "type": "object",
+    "properties": {"id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL},
+    "required": ["id", "name"],
+    "additionalProperties": False,
+}]}
 _COMPACT_TASK_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -1552,6 +1611,9 @@ _COMPACT_TASK_SCHEMA: dict[str, Any] = {
         "parent_task_id": _NULLABLE_STRING,
         "updated_at": _NULLABLE_STRING,
         "due_at": _NULLABLE_STRING,
+        "type": _COMPACT_TYPE_SCHEMA,
+        "tags": {"type": "array", "items": _UNTRUSTED_SCHEMA},
+        "created_at": _NULLABLE_STRING,
     },
     "required": list(COMPACT_TASK_KEYS),
     "additionalProperties": False,
@@ -1608,6 +1670,9 @@ _LIST_TASKS_PARAMS: dict[str, str] = {
     "is_epic": "is_epic",
     "assigned": "assigned",
     "title_prefix": "title_prefix",
+    "type_id": "type_id",
+    "type_name": "type_name",
+    "task_number": "task_number",
     "compact": "compact",
     "limit": "page_size",
     "cursor": "page",
@@ -1709,7 +1774,20 @@ def _compact_row(
             str(row["parent_task_id"]) if row.get("parent_task_id") is not None else None),
         "updated_at": row.get("updated_at"),
         "due_at": row.get("due_at"),
+        "type": _compact_type(row),
+        "tags": [untrusted(t) for t in row.get("tags") or () if isinstance(t, str)],
+        "created_at": _str_or_none(row.get("created_at")),
     }
+
+
+def _compact_type(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """MCP-G19c. ``{id, name}`` of the type of a compact row, or ``None``.
+    A type name is free text, so it is (U)."""
+    type_id = row.get("type_id")
+    if type_id is None:
+        return None
+    name = row.get("type_name")
+    return {"id": str(type_id), "name": untrusted(name) if isinstance(name, str) else None}
 
 
 def _audit_query(args: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -1736,7 +1814,8 @@ async def _list_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(f"The input 'limit' must be at most {cap}.")
 
     query: list[tuple[str, str]] = []
-    for name in ("project_id", "status_id", "tag", "assignee", "text", "parent_task_id"):
+    for name in ("project_id", "status_id", "tag", "assignee", "text", "parent_task_id",
+                 "type_id", "type_name", "task_number"):
         if name in args:
             query.append((_LIST_TASKS_PARAMS[name], str(args[name])))
     if "project_id" in args:
@@ -1783,8 +1862,10 @@ LIST_TASKS = Tool(
     description=(
         "List the tasks this member can see, newest first, one page at a time."
         " Filter by project, status, status stage, tag, assignee, text, title"
-        " prefix, dates (updated, created, due), parent, epic type or assigned."
-        " Send compact true for small rows and a page of up to 500. A project_id reads"
+        " prefix, dates (updated, created, due), parent, epic type, type (type_id"
+        " or type_name), task number or assigned. Send task_number to read one task"
+        " by its number in one call. Send compact true for small rows with the"
+        " type, tags and created date, and a page of up to 500. A project_id reads"
         " the project and every project under it, unless include_subtree is"
         " false. Send unheld true to"
         " see only tasks that no AI session holds. Send parent_task_id to get"
@@ -2694,13 +2775,31 @@ _PROJECT_ID_INPUT: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_GET_PROJECT_OUTPUT: dict[str, Any] = _object({
-    "project": _PROJECT_SCHEMA,
-    "statuses": {"type": "array", "items": _PROJECT_STATUS_SCHEMA},
-    "types": {"type": "array", "items": _TYPE_SCHEMA},
-    "fields": {"type": "array", "items": _FIELD_SCHEMA},
-    "tags": {"type": "array", "items": _TAG_SCHEMA},
-})
+_GET_PROJECT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **_PROJECT_ID_INPUT["properties"],
+        "compact": {"type": "boolean",
+                    "description": "True: the project, its statuses and its task types"
+                                   " only, with no field definitions and no tags. Use it"
+                                   " to get the status and type ids for list_tasks."},
+    },
+    "required": ["project_id"],
+    "additionalProperties": False,
+}
+
+#: MCP-G19c. A compact answer leaves out ``fields`` and ``tags``, so the two
+#: are not required. A full answer holds all five.
+_GET_PROJECT_OUTPUT: dict[str, Any] = {
+    **_object({
+        "project": _PROJECT_SCHEMA,
+        "statuses": {"type": "array", "items": _PROJECT_STATUS_SCHEMA},
+        "types": {"type": "array", "items": _TYPE_SCHEMA},
+        "fields": {"type": "array", "items": _FIELD_SCHEMA},
+        "tags": {"type": "array", "items": _TAG_SCHEMA},
+    }),
+    "required": ["project", "statuses", "types"],
+}
 
 
 def _project(node: Mapping[str, Any]) -> dict[str, Any]:
@@ -2757,6 +2856,17 @@ async def _get_project(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     node = await _get(ctx, NODE_ROUTE, TEXT_PROJECT_NOT_FOUND, path_params=where)
     if not isinstance(node, dict):
         raise ToolError(TEXT_BUSY)
+    if args.get("compact") is True:
+        # MCP-G19c. The ids that list_tasks takes, and not the field
+        # definitions or the tag list of the organization.
+        statuses, types_ = await _together(*(
+            _get(ctx, route, TEXT_PROJECT_NOT_FOUND, path_params=where)
+            for route in (STATUSES_ROUTE, TYPES_ROUTE)))
+        return {
+            "project": _project(node),
+            "statuses": [_project_status(r) for r in _rows_of(statuses)],
+            "types": [_task_type(r) for r in _rows_of(types_)],
+        }
     statuses, types_, fields, tags = await _together(*(
         _get(ctx, route, TEXT_PROJECT_NOT_FOUND, path_params=where)
         for route in (STATUSES_ROUTE, TYPES_ROUTE, FIELDS_ROUTE, TAGS_ROUTE)))
@@ -2776,16 +2886,19 @@ GET_PROJECT = Tool(
         "Read one project this member can see: its name, description, parent,"
         " kind, level, task prefix, status, time zone and dates, with its statuses,"
         " task types, custom field definitions and tags. Use the status ids"
-        " and tags to filter list_tasks. An archived project still answers,"
-        " with archived_at set." + _UNTRUSTED_NOTE
+        " and tags to filter list_tasks. Send compact true to get only the"
+        " project, its statuses and its task types, with no fields and no tags."
+        " An archived project still answers, with archived_at set." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
-    input_schema=_PROJECT_ID_INPUT,
+    input_schema=_GET_PROJECT_INPUT,
     output_schema=_GET_PROJECT_OUTPUT,
     route=NODE_ROUTE,
     params={"project_id": "project_id"},
     not_found=TEXT_PROJECT_NOT_FOUND,
     run=_get_project,
+    # MCP-G19c. The edge applies `compact` itself: it leaves out two reads.
+    edge_inputs=frozenset({"compact"}),
     routes=(NODE_ROUTE, STATUSES_ROUTE, TYPES_ROUTE, FIELDS_ROUTE, TAGS_ROUTE),
 )
 
@@ -3766,6 +3879,25 @@ _WAIT_SCHEMA = _object({
     "task_number": _NULLABLE_INTEGER, "title": _UNTRUSTED_SCHEMA,
     "person": _NULLABLE_STRING, "since": _NULLABLE_STRING,
 })
+#: WS-39 WM-5. A Goal rolls up its linked epics (``rollup.goal_rollup`` of the
+#: gateway). Its roll-up has the epic keys, then these four. ``health`` of a
+#: Goal is the worst health of its epics, one of :data:`HEALTH_VALUES`.
+GOAL_KEYS: tuple[str, ...] = ("kind", "epics", "epics_total", "truncated")
+GOAL_EPIC_KEYS: tuple[str, ...] = (
+    "id", "project_id", "task_number", "title", "slices", "estimate_mins",
+    "waits", "hidden", "health",
+)
+HEALTH_VALUES: tuple[str, ...] = ("on_track", "at_risk", "off_track")
+_HEALTH_SCHEMA: dict[str, Any] = {
+    "type": ["string", "null"], "enum": [*HEALTH_VALUES, None],
+}
+_GOAL_EPIC_SCHEMA = _object({
+    "id": {"type": "string"}, "project_id": _NULLABLE_STRING,
+    "task_number": _NULLABLE_INTEGER, "title": _UNTRUSTED_SCHEMA,
+    "slices": _DONE_TOTAL_SCHEMA, "estimate_mins": _DONE_TOTAL_SCHEMA,
+    "waits": {"type": "integer"}, "hidden": {"type": "integer"},
+    "health": _HEALTH_SCHEMA,
+})
 _ROLLUP_SCHEMA = _object({
     "slices": _DONE_TOTAL_SCHEMA,
     "estimate_mins": _DONE_TOTAL_SCHEMA,
@@ -3773,8 +3905,15 @@ _ROLLUP_SCHEMA = _object({
                       "items": {"type": "array", "items": _WAIT_SCHEMA}}),
     "hidden": {"type": "integer"},
     "spend": {"type": "null"}, "forecast": {"type": "null"},
-    "health": {"type": "null"}, "hill": {"type": "null"},
+    # Always null for an epic. A Goal carries the worst health of its epics.
+    "health": _HEALTH_SCHEMA, "hill": {"type": "null"},
+    "kind": {"type": "string", "enum": ["goal"]},
+    "epics": {"type": "array", "items": _GOAL_EPIC_SCHEMA},
+    "epics_total": {"type": "integer"},
+    "truncated": {"type": "boolean"},
 })
+# The four Goal keys are present for a Goal only.
+_ROLLUP_SCHEMA["required"] = list(ROLLUP_KEYS)
 
 
 def _rollup_count(value: Any) -> int:
@@ -3786,13 +3925,51 @@ def _done_total(value: Any) -> dict[str, int]:
     return {"done": _rollup_count(raw.get("done")), "total": _rollup_count(raw.get("total"))}
 
 
+def _health(value: Any) -> str | None:
+    return value if isinstance(value, str) and value in HEALTH_VALUES else None
+
+
+def _goal_epic(row: dict[str, Any]) -> dict[str, Any]:
+    """One epic of a Goal (WM-5), the pinned keys and no other. The title is
+    text from other people, so it is (U)."""
+    return {
+        "id": str(row.get("id")),
+        "project_id": _str_or_none(row.get("project_id")),
+        "task_number": _int_or_none(row.get("task_number")),
+        "title": untrusted(row.get("title") or ""),
+        "slices": _done_total(row.get("slices")),
+        "estimate_mins": _done_total(row.get("estimate_mins")),
+        "waits": _rollup_count(row.get("waits")),
+        "hidden": _rollup_count(row.get("hidden")),
+        "health": _health(row.get("health")),
+    }
+
+
 def rollup(raw: Any) -> dict[str, Any] | None:
-    """The roll-up of an epic (SP-9), the pinned keys and no other. ``None``
-    when the gateway sent none (the task is not an epic). The title of a task
-    that waits is text from other people, so it is (U). The four keys that wait
-    for their source stay ``None``, whatever the gateway sends."""
+    """The roll-up of an epic (SP-9) or of a Goal (WM-5), the pinned keys and
+    no other. ``None`` when the gateway sent none (the task is neither). The
+    title of a task that waits, and of an epic of a Goal, is text from other
+    people, so it is (U). The four keys that wait for their source stay
+    ``None`` for an epic, whatever the gateway sends. A Goal keeps its
+    ``health``, the worst of its epics, and adds :data:`GOAL_KEYS`."""
     if not isinstance(raw, dict):
         return None
+    shaped_rollup = _epic_rollup(raw)
+    if raw.get("kind") != "goal":
+        return shaped_rollup
+    epics = raw.get("epics")
+    shaped_rollup["health"] = _health(raw.get("health"))
+    shaped_rollup["kind"] = "goal"
+    shaped_rollup["epics"] = [
+        _goal_epic(e) for e in epics if isinstance(e, dict)
+    ] if isinstance(epics, list) else []
+    shaped_rollup["epics_total"] = _rollup_count(raw.get("epics_total"))
+    shaped_rollup["truncated"] = raw.get("truncated") is True
+    return shaped_rollup
+
+
+def _epic_rollup(raw: dict[str, Any]) -> dict[str, Any]:
+    """The :data:`ROLLUP_KEYS` of a roll-up, in that order."""
     waits = raw.get("waits") if isinstance(raw.get("waits"), dict) else {}
     items = waits.get("items")
     return {
@@ -5590,8 +5767,38 @@ REASON_ASSIGNED = "assigned"
 #: answered work, and above the other assigned tasks. Only while the Check
 #: flag is on, because the gateway marks ``due`` then only.
 REASON_CHECK_DUE = "check_due"
+#: SW-45 (agent_coordination.md §3.10.1). A free task of the member's own
+#: apps: no assignee, and no open run holds it. Its rows come after every
+#: assigned row, so the assigned rows keep their order.
+REASON_OWN_APP_FREE = "own_app_free"
+#: LBB-2 (``engineering_practice.md`` §7b.2). An open pull request of this
+#: member and label that is older than 24 hours and that no merger queued.
+#: Its rows come after the waiting runs and before ``held_by_you``. The
+#: gateway answers none while both flags of the claim gate are off.
+REASON_LAND = "land_your_pr"
 MY_WORK_REASONS: tuple[str, ...] = (
-    *WAITING_REASONS.values(), REASON_HELD, REASON_CHECK_DUE, REASON_ASSIGNED)
+    *WAITING_REASONS.values(), REASON_LAND, REASON_HELD, REASON_CHECK_DUE,
+    REASON_ASSIGNED, REASON_OWN_APP_FREE)
+#: LBB-2. The route of the PRs to land (``claim_gate.agent_work_landing``).
+LANDING_ROUTE = "/projects/agent-work/landing"
+#: The most ``land_your_pr`` rows (the route's own cap).
+LANDING_MAX = 5
+#: The seconds that the read of the PRs to land may take. Over it,
+#: ``my_work`` answers with no ``land_your_pr`` row.
+LANDING_BUDGET_S = 2.0
+#: The keys that a ``land_your_pr`` row adds, and only that row.
+LANDING_ROW_KEYS: tuple[str, ...] = ("pr_number", "pr_url", "age_hours")
+#: SW-45. The route of the free tasks of the own apps. It answers no rows while
+#: ``AGENT_CLAIM_SCOPE_MODES`` is off for the org, and the edge reads no flag.
+OWN_APP_FREE_ROUTE = "/projects/my/own-app-free"
+#: The most ``own_app_free`` rows (the route's own cap).
+OWN_APP_FREE_MAX = 5
+#: The seconds that the read of the free tasks may take. Over it, ``my_work``
+#: answers with no ``own_app_free`` row.
+OWN_APP_FREE_BUDGET_S = 2.0
+#: The key of an ``own_app_free`` row that names its app: ``{id, name}``. The
+#: name ``app`` is taken by migration 342 (the door app).
+APP_PROJECT_KEY = "app_project"
 #: SW-68a. The route that ranks the assigned rows by the plan engine, and the
 #: key of the row that it adds: ``{epic_id, ready, slack_mins, blocked_by,
 #: blocked_by_hidden}``. Ids and counts only. The key is absent on a row that
@@ -5615,13 +5822,36 @@ MY_WORK_ROW_KEYS: tuple[str, ...] = (
 _WORK_RUN_KEYS: tuple[str, ...] = (
     "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id")
 
+#: SW-7b (``agent_coordination.md`` §3.7 item 2). The most characters of
+#: ``agent_label``. The gateway cleans the value and caps it at the same
+#: number (``agent_runs.AGENT_LABEL_MAX``), and a pin test compares the two.
+AGENT_LABEL_MAX = 40
+
+#: SW-7b. The optional display name of this session, on a claim and a start.
+#: LBB-2: and on ``my_work``, which lists the PRs to land of this label.
+#: It holds no control character. The guidance lives here only, because the
+#: server instructions are at their budget (task 1803).
+_LABEL_INPUT: dict[str, Any] = {
+    "type": "string", "minLength": 1, "maxLength": AGENT_LABEL_MAX,
+    "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+    "description": (
+        "A short name for this session, such as backend-worker-3. People see"
+        " it beside the client name on the task card and in the run panel. It"
+        " is display data only. It changes no access, no hold and no session."
+        " Send the same name on each claim, each start and each my_work. A new"
+        " name replaces the old one.")}
+
 _MY_WORK_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "limit": {"type": "integer", "minimum": 1, "maximum": MY_WORK_LIMIT_MAX,
                   "default": MY_WORK_LIMIT_DEFAULT,
                   "description": "The most rows to return."},
+        # LBB-2: the label of this session, as claim_task takes it. The PRs
+        # to land are the PRs of this label.
+        "agent_label": _LABEL_INPUT,
     },
+    "required": [],
     "additionalProperties": False,
 }
 _MY_WORK_ROW_SCHEMA = _optional(_object({
@@ -5646,6 +5876,14 @@ _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, PLAN_KEY, _object({
 }))
 # SW-23: the Check of the row's task, with no evidence. Only while the flag is on.
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, CHECK_KEY, _CHECK_ROW_SCHEMA)
+# SW-45: the app of an `own_app_free` row. Only on those rows.
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, APP_PROJECT_KEY, _object({
+    "id": {"type": "string"}, "name": _UNTRUSTED_OR_NULL,
+}))
+# LBB-2: the PR of a `land_your_pr` row. Only on those rows.
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "pr_number", _NULLABLE_INTEGER)
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "pr_url", _NULLABLE_STRING)
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "age_hours", _NULLABLE_INTEGER)
 _MY_WORK_OUTPUT: dict[str, Any] = _optional(_object({
     "rows": {"type": "array", "items": _MY_WORK_ROW_SCHEMA},
 }), PROTOCOL_KEY, _PROTOCOL_SCHEMA)
@@ -5689,6 +5927,97 @@ async def _plan_of(ctx: Context, ids: list[str]) -> tuple[list[str], dict[str, d
             "blocked_by": blockers, "blocked_by_hidden": max(hidden, 0),
         }
     return order, shaped
+
+
+async def _own_app_free(ctx: Context) -> list[dict[str, Any]]:
+    """SW-45: the free tasks of the member's own apps, best priority first.
+
+    The gateway reads the flag, so the edge reads none. A failed read, an old
+    gateway (404) and an answer of the wrong shape give no row, and a read
+    that hangs ends at :data:`OWN_APP_FREE_BUDGET_S`. The rows are an aid, so
+    they never turn ``my_work`` into "busy"."""
+    try:
+        async with asyncio.timeout(OWN_APP_FREE_BUDGET_S):
+            found = await _get(ctx, OWN_APP_FREE_ROUTE, TEXT_TASK_NOT_FOUND,
+                               timeout_s=OWN_APP_FREE_BUDGET_S)
+    except (ToolError, GatewayUnauthorized, TimeoutError):
+        return []
+    rows = found.get("rows") if isinstance(found, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows[:OWN_APP_FREE_MAX]
+            if isinstance(r, dict) and _id(r.get("id")) is not None]
+
+
+async def _landing(ctx: Context, label: str | None) -> list[dict[str, Any]]:
+    """LBB-2: the task rows of the PRs to land, oldest PR first.
+
+    The gateway reads the flags, so the edge reads none. A failed read, an
+    old gateway (404) and an answer of the wrong shape give no row, and a
+    read that hangs ends at :data:`LANDING_BUDGET_S`. The rows are an aid, so
+    they never turn ``my_work`` into "busy"."""
+    query = [("agent_label", label)] if label is not None else []
+    try:
+        async with asyncio.timeout(LANDING_BUDGET_S):
+            found = await _get(ctx, LANDING_ROUTE, TEXT_TASK_NOT_FOUND, query=query,
+                               timeout_s=LANDING_BUDGET_S)
+    except (ToolError, GatewayUnauthorized, TimeoutError):
+        return []
+    rows = found.get("rows") if isinstance(found, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows[:LANDING_MAX]
+            if isinstance(r, dict) and _id(r.get("id")) is not None]
+
+
+def _landing_keys(row: Mapping[str, Any] | None) -> dict[str, Any]:
+    """LBB-2: the ``pr_number``, ``pr_url`` and ``age_hours`` of a
+    ``land_your_pr`` row. A number only as a whole number, and the URL only
+    in the shape of a GitHub pull request URL, else null."""
+    landing = row.get("landing") if isinstance(row, Mapping) else None
+    landing = landing if isinstance(landing, Mapping) else {}
+    return {"pr_number": _land_int(landing.get("pr_number")),
+            "pr_url": land_url(landing.get("pr_url")),
+            "age_hours": _land_int(landing.get("age_hours"))}
+
+
+def _app_project(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The ``app_project`` of an ``own_app_free`` row: the id only in the shape
+    of an id, and the name as ``untrusted_text``. ``None`` for any other shape."""
+    app = row.get(APP_PROJECT_KEY) if isinstance(row, Mapping) else None
+    if not isinstance(app, Mapping) or _id(app.get("id")) is None:
+        return None
+    name = app.get("name")
+    return {"id": _id(app.get("id")),
+            "name": untrusted(name) if isinstance(name, str) and name else None}
+
+
+async def _list_own_app_free(
+    ctx: Context, listed: list[tuple[str, str, str | None, bool]], seen: set[str],
+    limit: int,
+) -> dict[str, dict[str, Any]]:
+    """SW-45: append the ``own_app_free`` rows to *listed*, after every other
+    row, and return the gateway row of each one by task id. A task that an
+    earlier row already lists keeps that row. No read while *listed* is full."""
+    free = await _own_app_free(ctx) if len(listed) < limit else []
+    found: dict[str, dict[str, Any]] = {}
+    for row in free:
+        task_id = _id(row.get("id"))
+        if task_id is None or task_id in seen:
+            continue
+        seen.add(task_id)
+        found[task_id] = row
+        listed.append((task_id, REASON_OWN_APP_FREE, None, False))
+    return found
+
+
+def _add_app_project(item: dict[str, Any], free_rows: Mapping[str, Any]) -> None:
+    """SW-45: put ``app_project`` on an ``own_app_free`` row only."""
+    if item.get("reason") != REASON_OWN_APP_FREE:
+        return
+    app = _app_project(free_rows.get(item["task_id"]))
+    if app is not None:
+        item[APP_PROJECT_KEY] = app
 
 
 async def _my_runs(ctx: Context, via: str, *, needs_agent: bool = False,
@@ -5844,6 +6173,43 @@ def _work_row(task_id: str, row: Mapping[str, Any] | None, reason: str,
     }
 
 
+@dataclass
+class _WorkList:
+    """The rows of ``my_work`` in their order, and what each row needs.
+    A task that an earlier row lists keeps that row."""
+
+    listed: list[tuple[str, str, str | None, bool]] = field(default_factory=list)
+    links: dict[str, Any] = field(default_factory=dict)
+    runs: dict[str, Mapping[str, Any]] = field(default_factory=dict)
+    seen: set[str] = field(default_factory=set)
+
+    def add_runs(self, group: list[tuple[Mapping[str, Any], str]],
+                 session: str | None) -> None:
+        """One row for each run of *group*, with the run's link."""
+        for run, reason in group:
+            task_id = _id(run.get("task_id"))
+            if task_id is None or task_id in self.seen:
+                continue
+            self.seen.add(task_id)
+            self.links[task_id] = run.get("external_link")
+            self.runs[task_id] = run
+            self.listed.append((task_id, reason, _id(run.get("id")),
+                                _yours(run, session)))
+
+    def add_landing(self, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """LBB-2: one ``land_your_pr`` row for each task row of *rows*.
+        Return the gateway row of each one by task id."""
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            task_id = _id(row.get("id"))
+            if task_id is None or task_id in self.seen:
+                continue
+            self.seen.add(task_id)
+            found[task_id] = row
+            self.listed.append((task_id, REASON_LAND, None, False))
+        return found
+
+
 async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """The next work of this client, in one call (§12.4).
 
@@ -5891,20 +6257,14 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         ("page", "1"), ("page_size", str(MY_WORK_TASK_PAGE))])
     assigned = _rows_of(body)
 
-    listed: list[tuple[str, str, str | None, bool]] = []
-    links: dict[str, Any] = {}
-    runs: dict[str, Mapping[str, Any]] = {}
-    seen: set[str] = set()
-    for run, reason in [*((r, WAITING_REASONS[_waiting_reason(r)]) for r in waiting),
-                        *((r, REASON_HELD) for r in holding)]:
-        task_id = _id(run.get("task_id"))
-        if task_id is None or task_id in seen:
-            continue
-        seen.add(task_id)
-        links[task_id] = run.get("external_link")
-        runs[task_id] = run
-        listed.append((task_id, reason, _id(run.get("id")),
-                       _yours(run, ctx.session)))
+    work = _WorkList()
+    listed, links, runs, seen = work.listed, work.links, work.runs, work.seen
+    work.add_runs([(r, WAITING_REASONS[_waiting_reason(r)]) for r in waiting], ctx.session)
+    # LBB-2: the PRs to land come after the waiting runs and before the quiet
+    # runs. The gateway answers none while both flags are off for the org.
+    land_rows = work.add_landing(
+        await _landing(ctx, _str_or_none(args.get("agent_label"))))
+    work.add_runs([(r, REASON_HELD) for r in holding], ctx.session)
 
     # SW-68a: the plan ranks the WHOLE assigned list of this tool, before any
     # row is hidden. Then this tool hides the rows that it never offers. So a
@@ -5931,10 +6291,14 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                 continue
             seen.add(task_id)
             listed.append((task_id, wanted, None, False))
+    # SW-45: the free tasks of the own apps come after every assigned row, so
+    # the assigned rows keep their order. The gateway answers none while the
+    # org's claim scope is off.
+    free_rows = await _list_own_app_free(ctx, listed, seen, limit)
     # P3c: every read below runs on the rows that are shown, after the cut.
     listed = listed[:limit]
 
-    rows = {str(r.get("id")): r for r in assigned}
+    rows = {**free_rows, **land_rows, **{str(r.get("id")): r for r in assigned}}
     missing = [task_id for task_id, _, _, _ in listed if task_id not in rows]
     rows.update(await _tasks_by_id(ctx, missing))
     shown = [rows[t] for t, _, _, _ in listed if t in rows]
@@ -5949,6 +6313,9 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         task_row = rows.get(item["task_id"])
         if isinstance(task_row, dict) and CHECK_KEY in task_row:
             item[CHECK_KEY] = check_of(task_row.get(CHECK_KEY), evidence=False)
+        _add_app_project(item, free_rows)
+        if item["reason"] == REASON_LAND:
+            item.update(_landing_keys(land_rows.get(item["task_id"])))
     # SW-31a: one read of the refs for all rows. No body: the agent reads the
     # blocks with get_task_context.
     refs = await _guidance_refs(
@@ -5976,7 +6343,10 @@ MY_WORK = Tool(
         " connection that wait: reason run_queued (a member queued work for"
         " you), run_answered (a member answered a question, and the answer is"
         " yours only when yours is true) or run_stopping"
-        " (a member asked you to stop).[[QUIET]] Third, the tasks assigned to"
+        " (a member asked you to stop). Then, when the organization turned on"
+        " the land rule, your open pull requests older than 24 hours"
+        " (land_your_pr), with pr_number, pr_url and age_hours: land each one"
+        " before new work.[[QUIET]] Third, the tasks assigned to"
         " this member that no AI session holds and that no open task blocks"
         " (assigned).[[CHECK_DUE]] When the organization has plan order on, a task under an"
         " epic is ranked by the plan: a ready slice before a held one, then the least slack. Its plan field then says"
@@ -5985,7 +6355,10 @@ MY_WORK = Tool(
         " Take the top row. For a waiting run, read it with"
         " get_agent_run and its run_id. For a task, with projects:write, claim"
         " the task with claim_task, the task_id and the version.[[ROWS]]"
-        "[[ANSWER]] The"
+        "[[ANSWER]] Last, when the organization turned on app scope, up to 5"
+        " free tasks of the apps that this member leads (own_app_free): no"
+        " assignee and no AI session holds them, best priority first. Their"
+        " app_project names the app. Outside those rows, the"
         " list never holds a task that is not assigned to this member and that"
         " this connection does not hold." + _UNTRUSTED_NOTE
     ),
@@ -5993,11 +6366,13 @@ MY_WORK = Tool(
     input_schema=_MY_WORK_INPUT,
     output_schema=_MY_WORK_OUTPUT,
     route=LIST_TASKS_ROUTE,
-    params={},
+    params={"agent_label": "agent_label"},
     not_found=TEXT_PROJECT_NOT_FOUND,
     run=_my_work,
     routes=(LIST_TASKS_ROUTE, ME_ROUTE, MY_RUNS_ROUTE, TASK_ROUTE, STATUSES_ROUTE,
-            GUIDANCE_REFS_ROUTE, PLAN_ORDER_ROUTE),
+            GUIDANCE_REFS_ROUTE, PLAN_ORDER_ROUTE, OWN_APP_FREE_ROUTE, LANDING_ROUTE),
+    # LBB-2: `agent_label` fills the query of the landing read.
+    param_routes=(LANDING_ROUTE,),
     edge_inputs=frozenset({"limit"}),
 )
 
@@ -6225,6 +6600,12 @@ _ADD_REF_INPUT: dict[str, Any] = {
                                " a branch or a document, with http or https."},
         "title": {"type": "string", "minLength": 1, "maxLength": 300,
                   "description": "A short title for the link."},
+        # LBB-2 (engineering_practice.md §7b.2): the landing mark of a PR.
+        "landing": {"type": "string", "enum": ["queued", "parked", "gone"],
+                    "description": "For a pull request only. queued: you handed it to"
+                                   " a merger. parked: it waits on purpose. gone: it"
+                                   " is merged or closed. Send it again on the same"
+                                   " link to change the mark."},
     },
     "required": ["task_id", "url"],
     "additionalProperties": False,
@@ -6245,6 +6626,9 @@ async def _add_task_reference(ctx: Context, args: dict[str, Any]) -> dict[str, A
     payload: dict[str, Any] = {"url": str(args["url"])}
     if "title" in args:
         payload["title"] = str(args["title"])
+    # LBB-2: the landing mark goes in the body only, one of three codes.
+    if args.get("landing") in ("queued", "parked", "gone"):
+        payload["landing"] = str(args["landing"])
     status, row = await _write(
         ctx, "POST", REFS_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])}, json_body=payload,
@@ -6262,14 +6646,16 @@ ADD_TASK_REFERENCE = Tool(
         "Attach one link to a task this member can see: a pull request, an"
         " issue, a commit, a branch or a document. The same link twice keeps"
         " one row, and created is false the second time. Metorite reads no"
-        " outside site for this call. Returns the reference with its kind,"
-        " provider, short label and title." + _UNTRUSTED_NOTE
+        " outside site for this call. For a pull request, landing marks it"
+        " queued, parked or gone: an open PR older than 48 hours with no mark"
+        " can block your next claim where the claim gate is on. Returns the"
+        " reference with its kind, provider, short label and title." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_ADD_REF_INPUT,
     output_schema=_ADD_REF_OUTPUT,
     route=REFS_ROUTE,
-    params={"task_id": "task_id", "url": "url", "title": "title"},
+    params={"task_id": "task_id", "url": "url", "title": "title", "landing": "landing"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_add_task_reference,
     routes=(),
@@ -7266,8 +7652,10 @@ UPDATE_TASK = Tool(
 
 # ── update_tasks (MCP-G20, §9.2) ────────────────────────────────────────────
 
-#: MCP-G20. The most items of one ``update_tasks`` call.
-MAX_BULK_UPDATES = 50
+#: MCP-G20. The most items of one ``update_tasks`` call. MCP-G28a: it is the
+#: most rows of one write call, ``agent_oauth.WRITE_ROWS_PER_CALL``, so branch
+#: 0 counts one call for each full call of this tool.
+MAX_BULK_UPDATES = agent_oauth.WRITE_ROWS_PER_CALL
 #: ``update_tasks`` starts no new item after this many seconds of its call.
 #: The items after it come back with ``tried`` false and
 #: :data:`TEXT_BULK_TIME`, so a long call never ends as busy after its
@@ -7288,7 +7676,7 @@ TEXT_BULK_STOPPED = (
     "Metorite refused this connection, so it did not try this item. Nothing"
     " changed for this task.")
 #: The texts after which no later item can land, so the call sends no more.
-_BULK_STOP_TEXTS: frozenset[str] = frozenset({TEXT_CAP, TEXT_WRITES_OFF})
+_BULK_STOP_TEXTS: frozenset[str] = _CAP_TEXTS | {TEXT_WRITES_OFF}
 
 _BULK_UPDATE_INPUT: dict[str, Any] = {
     "type": "object",
@@ -7366,6 +7754,10 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     others. After the cap or the writes switch refuses an item, no later item
     can land, so the call sends no more and marks them ``tried`` false.
 
+    MCP-G28a (D209): the call mints ONE batch key, and each item signs it in.
+    So branch 0 counts the whole call as 1 call and each item as 1 row. The
+    key is new for each call and never comes from a tool input.
+
     Each item is checked again against the input of ``update_task``, so a
     null means the same here. A ``task_id`` twice is refused before any
     request.
@@ -7374,6 +7766,7 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     ids = [str(item.get("task_id")).lower() for item in raw]
     if len(set(ids)) != len(ids):
         raise ToolError(TEXT_BULK_DUPLICATE)
+    ctx = replace(ctx, batch=new_batch_key())
     loop = asyncio.get_running_loop()
     started = loop.time()
     results: list[dict[str, Any]] = []
@@ -7420,9 +7813,10 @@ UPDATE_TASKS = Tool(
         " lists each item: ok true with the task and its new version, or ok"
         " false with the error. tried false means that Metorite stopped before"
         " the item, so nothing changed for that task. A task_id may be in one call"
-        " only once. Send parent_task_id in an item with no other field. Each"
-        " item counts as one change in the limit, and after the limit the items"
-        " that were not tried hold retry_after." + _UNTRUSTED_NOTE
+        " only once. Send parent_task_id in an item with no other field. One"
+        " call counts as 1 write call in the limit, and each item counts as 1"
+        " changed row. After a limit, the items that were not tried hold"
+        " retry_after." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_BULK_UPDATE_INPUT,
@@ -8143,24 +8537,6 @@ _LINK_INPUT: dict[str, Any] = {
     "type": "string", "minLength": 9, "maxLength": 2048, "pattern": r"^https://\S+$",
     "description": "An https link to your session or its log."}
 
-#: SW-7b (``agent_coordination.md`` §3.7 item 2). The most characters of
-#: ``agent_label``. The gateway cleans the value and caps it at the same
-#: number (``agent_runs.AGENT_LABEL_MAX``), and a pin test compares the two.
-AGENT_LABEL_MAX = 40
-
-#: SW-7b. The optional display name of this session, on a claim and a start.
-#: It holds no control character. The guidance lives here only, because the
-#: server instructions are at their budget (task 1803).
-_LABEL_INPUT: dict[str, Any] = {
-    "type": "string", "minLength": 1, "maxLength": AGENT_LABEL_MAX,
-    "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
-    "description": (
-        "A short name for this session, such as backend-worker-3. People see"
-        " it beside the client name on the task card and in the run panel. It"
-        " is display data only. It changes no access, no hold and no session."
-        " Send the same name on each claim and each start. A new name replaces"
-        " the old one.")}
-
 #: SW-104 (``agent_coordination.md`` §3.12.3). The most characters of
 #: ``host`` and ``model``. The gateway cleans each value and caps it at the
 #: same number (``agent_runs.AGENT_PLACE_MAX``), and a pin test compares them.
@@ -8239,6 +8615,130 @@ CLAIM_TEXTS: Mapping[str, str] = {
         "The project of this task has no in progress status. Ask a person to add one."),
 }
 
+#: SW-45. The code of the 403 of a claim outside the member's own apps
+#: (``claim_scope.OUTSIDE_APPS``), apart from :data:`CLAIM_TEXTS`, which
+#: mirrors the 422 codes. ``test_agent_claim_scope_edge.py`` pins it equal.
+CLAIM_OUTSIDE_APPS = "outside_apps"
+
+
+def _lead_of(value: Any) -> str | None:
+    """A lead address of the gateway, only in the shape of an address."""
+    if isinstance(value, str) and len(value) <= MAX_ADDRESS_CHARS and _EMAIL_RE.fullmatch(value):
+        return value
+    return None
+
+
+def outside_apps_warning(lead: str | None) -> str:
+    """The edge's own words for a claim outside the own apps in mode ``warn``.
+    The one value in it is the lead, and only in the shape of an address."""
+    if lead is not None:
+        return (f"This task is outside your apps. Its app lead is {lead}."
+                " The task timeline records this claim.")
+    return ("This task is outside your apps, and its app has no lead."
+            " The task timeline records this claim.")
+
+
+def outside_apps_refusal(detail: Mapping[str, Any]) -> str:
+    """The edge's own words for the 403 ``outside_apps`` (mode ``refuse``)."""
+    lead = _lead_of(detail.get("lead"))
+    who = f"its app lead, {lead}," if lead is not None else "a person"
+    return (f"This task is outside your apps. Ask {who} to assign it to you,"
+            " or take a task from my_work.")
+
+
+#: LBB-2 (``engineering_practice.md`` §7b.2). The code of the 422 of the
+#: claim gate (``claim_gate.LAND_YOUR_PR``), apart from :data:`CLAIM_TEXTS`,
+#: which mirrors the codes of ``tasks.CLAIM_REFUSALS``.
+#: ``test_claim_gate_edge.py`` pins it equal.
+CLAIM_LAND_YOUR_PR = "land_your_pr"
+#: The most PRs that a refusal of the claim gate names (``claim_gate.PRS_MAX``).
+LAND_PRS_MAX = 5
+#: The only shape of a PR URL that leaves (``claim_gate.PR_URL_RE``).
+_LAND_URL_RE = re.compile(r"^https://github\.com/[^/]+/[^/]+/pull/[0-9]+$")
+#: The largest PR number, age or task number that the edge names.
+_LAND_INT_MAX = 10**10
+
+
+def _land_int(value: Any) -> int | None:
+    """A whole number of the gateway, 0 or more and below a bound, or None."""
+    found = _int_or_none(value)
+    return found if found is not None and 0 <= found < _LAND_INT_MAX else None
+
+
+def land_url(value: Any) -> str | None:
+    """A PR URL of the gateway, only in the shape of :data:`_LAND_URL_RE`."""
+    return value if isinstance(value, str) and _LAND_URL_RE.fullmatch(value) else None
+
+
+def _land_entry_text(entry: Mapping[str, Any]) -> str | None:
+    """The edge's own words for one PR of the refusal, or None for an entry
+    of the wrong shape. Each value is a number, an id or a fixed code."""
+    task_id = _id(entry.get("task_id"))
+    hours = _land_int(entry.get("age_hours"))
+    nxt = entry.get("next")
+    if task_id is None or hours is None or nxt not in ("answer", "land"):
+        return None
+    number = _land_int(entry.get("pr_number"))
+    task_number = _land_int(entry.get("task_number"))
+    pr = f"PR {number}" if number is not None else "a pull request"
+    task = f"task {task_number}" if task_number is not None else f"task {task_id}"
+    url = land_url(entry.get("url"))
+    head = (f"{pr[0].upper()}{pr[1:]} of {task} (task_id {task_id}) is {hours} hours old"
+            + (f": {url}." if url is not None else "."))
+    if nxt == "answer":
+        step = f"A person answered on {task}. Read the answer and act on it."
+    else:
+        step = (f"Merge main into {pr}, verify it, and queue it. Then call"
+                f" add_task_reference on {task} with landing queued.")
+    gone = (f"If {pr} is merged or closed, call add_task_reference on {task}"
+            " with landing gone.")
+    return f"{head} {step} {gone}"
+
+
+def land_your_pr_refusal(detail: Mapping[str, Any]) -> str:
+    """The edge's own words for the 422 ``land_your_pr`` of the claim gate.
+
+    It names up to :data:`LAND_PRS_MAX` PRs, oldest first, each with its age
+    in hours, its task and one next step. It builds the text from numbers,
+    ids, fixed codes and a URL of one shape, never from text that a person
+    wrote, and the gateway's message never reaches the agent."""
+    prs = detail.get("prs")
+    lines = [text for entry in (prs if isinstance(prs, list) else [])[:LAND_PRS_MAX]
+             if isinstance(entry, Mapping) and (text := _land_entry_text(entry))]
+    head = ("You have open pull requests to land before you claim new work."
+            " Land them first, or claim the task of one of them.")
+    if not lines:
+        return f"{head} Call my_work to see them."
+    return " ".join([head, *lines])
+
+
+#: The coded refusals of the claim: the 422 codes, the 403 of SW-45 and the
+#: 422 of the claim gate (LBB-2).
+_CLAIM_CODED: Mapping[str, str | Callable[[Mapping[str, Any]], str]] = {
+    **CLAIM_TEXTS, CLAIM_OUTSIDE_APPS: outside_apps_refusal,
+    CLAIM_LAND_YOUR_PR: land_your_pr_refusal}
+#: SW-45 (review P2). The 403 of the two second doors, ``set_assignees`` and
+#: the start of a run. The text is the claim's text. LBB-2: and the 422 of
+#: the claim gate, so the three doors say the same.
+_OUTSIDE_CODED: Mapping[str, str | Callable[[Mapping[str, Any]], str]] = {
+    CLAIM_OUTSIDE_APPS: outside_apps_refusal, CLAIM_LAND_YOUR_PR: land_your_pr_refusal}
+
+
+def outside_apps_note(written: Any) -> str | None:
+    """The edge's warning for a write that the gateway let go in mode
+    ``warn`` (SW-45), or ``None``. The lead leaves only in the shape of an
+    address. The gateway's own text never reaches the agent."""
+    outside = written.get("outside_apps") if isinstance(written, dict) else None
+    if not isinstance(outside, dict):
+        return None
+    return outside_apps_warning(_lead_of(outside.get("lead")))
+
+#: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
+#: space or at the end of the text (SW-107 matches it so on main).
+_SUBTASKS_WARNING_RE = re.compile(
+    r"This task has [0-9]{1,9} open subtasks\. Claim the slice, not"
+    r" the epic\.(?= |$)")
+
 _CLAIM_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -8306,7 +8806,8 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         ctx, "POST", CLAIM_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])},
         json_body=body,
-        if_match=str(args["expected_version"]), coded=CLAIM_TEXTS)
+        if_match=str(args["expected_version"]), coded=_CLAIM_CODED,
+        coded_statuses=(422, 403))
     if not isinstance(after, dict) or _id(after.get("id")) is None:
         raise ToolError(TEXT_BUSY)
     written: dict[str, Any] = after
@@ -8328,14 +8829,17 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     ids = [i for i in (_id(v) for v in
                        (written.get("open_subtasks") or [])[:5]) if i]
     said = written.get("warning")
-    subtasks = re.match(
-        r"This task has [0-9]{1,9} open subtasks\. Claim the slice, not"
-        r" the epic\.(?= |$)", said) if isinstance(said, str) else None
+    subtasks = _SUBTASKS_WARNING_RE.match(said) if isinstance(said, str) else None
     warnings: list[str] = []
     if ids and subtasks is not None:
         warnings.append(subtasks.group(0))
         result["open_subtasks"] = ids
-    # SW-107: the fixed text of a dropped dispatcher, after that warning.
+    # SW-45: a claim outside the member's own apps, in mode warn. The edge
+    # builds its own text, and the lead leaves only in the shape of an address.
+    outside = outside_apps_note(written)
+    if outside is not None:
+        warnings.append(outside)
+    # SW-107: the fixed text of a dropped dispatcher, after those warnings.
     dropped = _dispatch_warning(written)
     if dropped is not None:
         warnings.append(dropped)
@@ -8369,7 +8873,12 @@ CLAIM_TASK = Tool(
         " [[OWN]] that it found, or null when agent"
         " runs are off. A task with open subtasks still claims, and the result"
         " also has warning and open_subtasks, up to 5 ids: claim the slice,"
-        " not the epic. Only one AI session may hold a task. A 409 means"
+        " not the epic. When the organization turned on app scope, a claim of a"
+        " task with no assignee outside the apps that this member leads"
+        " returns warning, which names the app lead, and the task timeline"
+        " records the claim. Where the organization refuses such a claim, the"
+        " tool refuses it: take a task from my_work. A task assigned to this"
+        " member always claims. Only one AI session may hold a task. A 409 means"
         " another agent holds this task. Do not retry. Pick another"
         " task.[[SHARED]] Send external_link, an https link to"
         " your session, when you have one. The run then shows it. A new link"
@@ -8403,8 +8912,9 @@ CLAIM_TASK = Tool(
 
 ASSIGNEES_ROUTE = "/projects/tasks/{task_id}/assignees"
 
-#: The keys of the result of ``set_assignees`` (§9.2).
-SET_ASSIGNEES_KEYS: tuple[str, ...] = ("id", "assignees", "version")
+#: The keys of the result of ``set_assignees`` (§9.2). ``warning`` (SW-45) is
+#: there only for a self-add outside the member's own apps in mode ``warn``.
+SET_ASSIGNEES_KEYS: tuple[str, ...] = ("id", "assignees", "version", "warning")
 
 _SET_ASSIGNEES_INPUT: dict[str, Any] = {
     "type": "object",
@@ -8419,15 +8929,18 @@ _SET_ASSIGNEES_INPUT: dict[str, Any] = {
         "expected_version": {
             "type": "string", "pattern": _VERSION_PATTERN,
             "description": "The version that get_task returned for this task."},
+        # LBB-2c (engineering_practice.md §7b.10): the label of this session,
+        # as claim_task takes it. The claim gate of a self-add reads it.
+        "agent_label": _LABEL_INPUT,
     },
     "required": ["task_id", "assignees", "expected_version"],
     "additionalProperties": False,
 }
 
-_SET_ASSIGNEES_OUTPUT: dict[str, Any] = _object({
+_SET_ASSIGNEES_OUTPUT: dict[str, Any] = _optional(_object({
     "id": {"type": "string"}, "assignees": _ASSIGNEES_SCHEMA,
     "version": _NULLABLE_STRING,
-})
+}), "warning", {"type": "string"})
 
 
 async def _set_assignees(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -8445,22 +8958,39 @@ async def _set_assignees(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     answered, and a null version.
 
     It needs no ``_refuse_nul``: each input must match a pattern.
+
+    SW-45 (review P2). A self-add outside the member's own apps gets the
+    claim's text for the 403 ``outside_apps`` (mode ``refuse``), and the
+    claim's ``warning`` in mode ``warn``.
+
+    LBB-2c (``engineering_practice.md`` §7b.10). ``agent_label`` goes in the
+    body only when the agent sent it, as ``claim_task`` sends it. The claim
+    gate of a self-add checks the PRs of that label.
     """
     task_id = str(args["task_id"])
     sent = list(args["assignees"])
+    body: dict[str, Any] = {"assignees": sent}
+    label = _str_or_none(args.get("agent_label"))
+    if label is not None:
+        body["agent_label"] = label
     _, after = await _write(
         ctx, "PUT", ASSIGNEES_ROUTE, TEXT_TASK_NOT_FOUND,
-        path_params={"task_id": task_id}, json_body={"assignees": sent},
-        if_match=str(args["expected_version"]), coded=_assignee_codes(sent))
+        path_params={"task_id": task_id}, json_body=body,
+        if_match=str(args["expected_version"]),
+        coded={**_assignee_codes(sent), **_OUTSIDE_CODED}, coded_statuses=(422, 403))
     if not isinstance(after, dict):
         raise ToolError(TEXT_BUSY)
     written: dict[str, Any] = {"id": task_id, "assignees": after.get("assignees")}
     current = await _after_write(lambda: _reread(ctx, written), written)
-    return {
+    result: dict[str, Any] = {
         "id": task_id,
         "assignees": _assignees(current.get("assignees")),
         "version": _str_or_none(current.get("updated_at")),
     }
+    warning = outside_apps_note(after)
+    if warning is not None:
+        result["warning"] = warning
+    return result
 
 
 SET_ASSIGNEES = Tool(
@@ -8481,6 +9011,7 @@ SET_ASSIGNEES = Tool(
         " task after your read, a comment too, refuses the call. Read it again"
         " and resend the full set. Removing a person does not stop an agent run"
         " that holds the task. To give back your own task, call release_task."
+        " When you add yourself, send agent_label as you send it on claim_task."
         " Returns the task id, its assignees and its new version." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
@@ -8488,7 +9019,7 @@ SET_ASSIGNEES = Tool(
     output_schema=_SET_ASSIGNEES_OUTPUT,
     route=ASSIGNEES_ROUTE,
     params={"task_id": "task_id", "assignees": "assignees",
-            "expected_version": "If-Match"},
+            "expected_version": "If-Match", "agent_label": "agent_label"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_set_assignees,
     routes=(TASK_ROUTE,),
@@ -9656,7 +10187,7 @@ AGENT_MAP_SESSION_KEYS: tuple[str, ...] = (
 )
 AGENT_MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
-    "last_at",
+    "last_at", "waiting_on", "waiting_until",
 )
 
 #: The keys of one line of who dispatched whom: the node id of the
@@ -9666,8 +10197,10 @@ AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
 
 #: SW-110. The keys of one child run (a sub-agent) of a listed run. A copy of
 #: ``MAP_CHILD_KEYS`` of the gateway. Any other key of a child never leaves.
+#: SW-116 adds ``job_kind`` and ``link``: a job is a child too.
 AGENT_MAP_CHILD_KEYS: tuple[str, ...] = (
     "child_id", "run_id", "session_id", "name", "state", "model", "age", "last_at",
+    "job_kind", "link",
 )
 
 #: The id of a session node: the first 24 hex characters of a sha256
@@ -9712,6 +10245,8 @@ _MAP_RUN_SCHEMA = _object({
     "task_number": _NULLABLE_INTEGER, "title": _UNTRUSTED_OR_NULL,
     "state": _NULLABLE_STRING, "quiet": {"type": "boolean"}, "age": _NULLABLE_INTEGER,
     "last_at": _NULLABLE_STRING,
+    # AMR-1: what a waiting run waits on (a fixed word), and until when.
+    "waiting_on": _NULLABLE_STRING, "waiting_until": _NULLABLE_STRING,
 })
 _MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING})
 # SW-110: a sub-agent. Its name and its model are text that an agent wrote.
@@ -9719,6 +10254,9 @@ _MAP_CHILD_SCHEMA = _object({
     "child_id": _NULLABLE_STRING, "run_id": _NULLABLE_STRING, "session_id": _NULLABLE_STRING,
     "name": _UNTRUSTED_OR_NULL, "state": _NULLABLE_STRING, "model": _UNTRUSTED_OR_NULL,
     "age": _NULLABLE_INTEGER, "last_at": _NULLABLE_STRING,
+    # SW-116: the kind of a job is a fixed word. Its link is text that an
+    # agent wrote. Both are null for a sub-agent.
+    "job_kind": _NULLABLE_STRING, "link": _UNTRUSTED_OR_NULL,
 })
 _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "people": {"type": "array", "items": _MAP_PERSON_SCHEMA},
@@ -9747,6 +10285,9 @@ def _map_count(value: Any) -> int:
 #: A copy of ``AGENT_HOST_KINDS`` of the gateway, which the edge may not import.
 _MAP_HOST_KINDS = frozenset({"computer", "server", "cloud"})
 _MAP_HOST_SOURCES = frozenset({"checked", "reported"})
+#: SW-116. The five kinds of a job. :data:`JOB_KINDS` is defined further down,
+#: so the map holds the same list here, and a pin test holds the two equal.
+_MAP_JOB_KINDS = frozenset({"github_action", "ci_local", "merge_queue", "release", "review"})
 
 
 def _map_word(value: Any, allowed: frozenset[str]) -> str | None:
@@ -9794,6 +10335,8 @@ def map_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "quiet": _bool(row.get("quiet")),
         "age": _int_or_none(row.get("age")),
         "last_at": _map_time(row.get("last_at")),
+        "waiting_on": _map_word(row.get("waiting_on"), frozenset(agent_oauth.RUN_WAITING_ON)),
+        "waiting_until": _map_time(row.get("waiting_until")),
     }
 
 
@@ -9818,6 +10361,9 @@ def map_child(row: Mapping[str, Any]) -> dict[str, Any]:
         "model": untrusted(row.get("model")),
         "age": _int_or_none(row.get("age")),
         "last_at": _map_time(row.get("last_at")),
+        # SW-116: the kind of a job, one of five fixed words, and its link.
+        "job_kind": _map_word(row.get("job_kind"), _MAP_JOB_KINDS),
+        "link": untrusted(row.get("link")),
     }
 
 
@@ -9976,7 +10522,8 @@ async def _start_answer(ctx: Context, task_id: str, key: str,
                         place: Mapping[str, str] | None = None,
                         ) -> tuple[bool, dict[str, Any], dict[str, Any]]:
     """:func:`_start`, and the whole answer of the gateway. SW-107: *place*
-    may also hold ``dispatched_by``, and the answer then may name a drop."""
+    may also hold ``dispatched_by``, and the answer then may name a drop.
+    SW-45 (review P2): the 403 ``outside_apps`` gets the claim's text."""
     payload: dict[str, Any] = {"idempotency_key": key}
     if link is not None:
         payload["external_link"] = link
@@ -9986,7 +10533,7 @@ async def _start_answer(ctx: Context, task_id: str, key: str,
     status, body = await _write(
         ctx, "POST", TASK_RUNS_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": task_id}, json_body=payload,
-        texts={409: TEXT_KEY_USED})
+        texts={409: TEXT_KEY_USED}, coded=_OUTSIDE_CODED, coded_statuses=(403, 422))
     return status == 201, _run_body(body), body
 
 
@@ -10031,9 +10578,10 @@ _START_INPUT: dict[str, Any] = {
     "required": ["task_id", "idempotency_key"],
     "additionalProperties": False,
 }
+#: SW-45: ``warning`` is there for a start outside the member's own apps in
+#: mode ``warn``. SW-107: and when the gateway dropped ``dispatched_by``.
 _START_OUTPUT: dict[str, Any] = _optional(
     _object({"run": _RUN_SCHEMA, "created": {"type": "boolean"}}),
-    # SW-107: set only when the gateway dropped `dispatched_by`.
     "warning", {"type": "string"})
 
 
@@ -10044,10 +10592,12 @@ async def _start_agent_run(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
         _str_or_none(args.get("agent_label")),
         {**_place_body(args), **_dispatch_body(args)})
     result: dict[str, Any] = {"run": agent_run(run), "created": created}
-    # SW-107: a fixed text for a dropped dispatcher. The start still worked.
-    dropped = _dispatch_warning(answer)
-    if dropped is not None:
-        result["warning"] = dropped
+    # SW-45: a start outside the member's own apps in mode warn. SW-107: then
+    # the fixed text of a dropped dispatcher. The start still worked.
+    warnings = [w for w in (outside_apps_note(answer), _dispatch_warning(answer))
+                if w is not None]
+    if warnings:
+        result["warning"] = " ".join(warnings)
     return result
 
 
@@ -10291,16 +10841,18 @@ async def _question_images(ctx: Context, task_id: str, ids: list[str]) -> None:
 
 def _refused(error: ToolError) -> bool:
     """True when the gateway refused a write and a release can follow: a
-    write that never left the edge, and every tool error but two texts.
+    write that never left the edge, and every tool error but the busy text
+    and the cap texts.
 
     * The busy text. A busy answer can come after the write landed (CIV-14b
       fix round 2).
-    * The cap text (fix round 3). The cap counts each write, so the release
+    * The cap texts (fix round 3). The cap counts each write, so the release
       gets 429 too. The run stays, and after the wait a retry with the same
-      key asks on that run."""
+      key asks on that run. MCP-G28a: a 429 of the gateway names its
+      counter, so each text of :data:`_CAP_TEXTS` keeps the run."""
     if isinstance(error, _NotSent):
         return True
-    return error.text not in (TEXT_BUSY, TEXT_CAP)
+    return error.text != TEXT_BUSY and error.text not in _CAP_TEXTS
 
 
 async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -11264,6 +11816,165 @@ REPORT_SUBAGENT = Tool(
 )
 
 
+# ── report_job (WS-MCP SW-116, agent_coordination.md §3.12.11) ──────────────
+
+#: SW-116. The jobs of one run. The first report of a job writes a child run
+#: with a job kind, and a later report moves it forward only.
+RUN_JOBS_ROUTE = "/projects/agent-runs/{run_id}/jobs"
+#: The five kinds of a job and the four states, in their order. Copies of
+#: ``agent_runs.JOB_KINDS`` and ``JOB_STATES``, because the edge may not
+#: import the gateway. A pin test holds each copy equal.
+JOB_KINDS: tuple[str, ...] = ("github_action", "ci_local", "merge_queue", "release", "review")
+JOB_STATES: tuple[str, ...] = ("queued", "running", "passed", "failed")
+#: The shape of ``job_id``: the rule of ``agent_id`` (SW-114).
+JOB_ID_MAX = SUBAGENT_ID_MAX
+JOB_ID_PATTERN = SUBAGENT_ID_PATTERN
+#: The longest link, as the CHECK of migration 267 holds it.
+JOB_LINK_MAX = 2048
+#: The body keys of the POST, and no other (agent edge rule 18).
+JOB_BODY_KEYS: tuple[str, ...] = ("job_id", "kind", "name", "state", "link")
+#: Copies of the gateway's fixed details, read to choose a text and never
+#: sent on. A pin test holds each copy equal.
+JOB_CAP_DETAIL = (
+    "This run already has 20 open jobs. Report the end of one before you report another.")
+JOB_KEY_USED_DETAIL = "That job_id is the key of another run of yours."
+JOB_LINK_DETAIL = "link must be an https link with no user name and no password."
+#: The one text of every gateway 404 of the route, as for ``report_subagent``.
+TEXT_JOB_RUN_NOT_FOUND = (
+    "No open run of this session holds a task with that run_id, or job reports"
+    " are off for this organization. Send the run_id of your own open run.")
+TEXT_JOB_OTHER_CONNECTION = (
+    "That run belongs to another connection of this member. Report a job only"
+    " under a run of this connection.")
+TEXT_JOB_CAP = (
+    "This run already has 20 open jobs. Report the end of one before you report"
+    " another.")
+TEXT_JOB_KEY_USED = (
+    "That job_id is the key of another run of this member. Send the id of the job.")
+TEXT_JOB_LINK = (
+    "The link must be an https link with no user name and no password.")
+_JOB_DETAILS: Mapping[tuple[int, str], str] = {
+    (403, CHILD_OTHER_CONNECTION_DETAIL): TEXT_JOB_OTHER_CONNECTION,
+    (429, JOB_CAP_DETAIL): TEXT_JOB_CAP,
+    (409, JOB_KEY_USED_DETAIL): TEXT_JOB_KEY_USED,
+    (422, JOB_LINK_DETAIL): TEXT_JOB_LINK,
+}
+
+_JOB_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {**_RUN_ID_INPUT,
+                   "description": "Your open run that the job works for. The run_id"
+                                  " from claim_task or start_agent_run."},
+        "job_id": {"type": "string", "minLength": 1, "maxLength": JOB_ID_MAX,
+                   "pattern": JOB_ID_PATTERN,
+                   "description": (
+                       "The id of the job in its own system, such as the id of a"
+                       " GitHub Actions run. It is the key: a second report with the"
+                       " same job_id moves the same job.")},
+        "kind": {"type": "string", "enum": list(JOB_KINDS), "description": (
+            "github_action, ci_local, merge_queue, release or review.")},
+        "name": {**_LABEL_INPUT, "description": (
+            "The name of the job, such as pr-check. People see it under your"
+            " run. It is display data only.")},
+        "state": {"type": "string", "enum": list(JOB_STATES), "description": (
+            "queued, running, passed or failed. A job moves only forward, and"
+            " passed and failed are final. A lower state, or a report after the"
+            " end, changes nothing. Report each change of state, not each poll.")},
+        "link": {"type": "string", "minLength": 1, "maxLength": JOB_LINK_MAX,
+                 "pattern": "^https://[^\\s]+$",
+                 "description": (
+                     "An https link to the job. Metorite drops the query and the"
+                     " fragment. It is display data only.")},
+    },
+    "required": ["run_id", "job_id", "kind", "name", "state"],
+    "additionalProperties": False,
+}
+
+#: One job, as the edge shows it. The id, the times, the status and the kind
+#: are plain. The name and the link are text that an agent wrote, so (U).
+JOB_ROW_KEYS: tuple[str, ...] = (
+    "id", "status", "kind", "name", "link", "started_at", "ended_at")
+_JOB_ROW_SCHEMA = _object({
+    "id": {"type": "string"}, "status": _NULLABLE_STRING, "kind": _NULLABLE_STRING,
+    "name": _UNTRUSTED_OR_NULL, "link": _UNTRUSTED_OR_NULL,
+    "started_at": _NULLABLE_STRING, "ended_at": _NULLABLE_STRING,
+})
+_JOB_OUTPUT: dict[str, Any] = _object({
+    "job": {"anyOf": [_JOB_ROW_SCHEMA, {"type": "null"}]},
+    "created": {"type": "boolean"},
+    "moved": {"type": "boolean"},
+})
+
+
+def job_row(raw: Any) -> dict[str, Any] | None:
+    """The pinned keys of one job, or ``None``. The id leaves only in the
+    shape of an id, the status only as a status of :data:`RUN_STATUSES`, and
+    the kind only as one of :data:`JOB_KINDS`. The name and the link leave as
+    ``untrusted_text``."""
+    if not isinstance(raw, dict) or _id(raw.get("id")) is None:
+        return None
+    name, link = raw.get("agent_label"), raw.get("external_link")
+    status, kind = raw.get("status"), raw.get("job_kind")
+    return {
+        "id": str(raw["id"]),
+        "status": status if status in RUN_STATUSES else None,
+        "kind": kind if kind in JOB_KINDS else None,
+        "name": untrusted(name) if isinstance(name, str) else None,
+        "link": untrusted(link) if isinstance(link, str) else None,
+        "started_at": _str_or_none(raw.get("started_at")),
+        "ended_at": _str_or_none(raw.get("ended_at")),
+    }
+
+
+async def _report_job(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """POST one report of a job (SW-116). The body holds the keys of
+    :data:`JOB_BODY_KEYS` only. The gateway takes the member, the connection
+    and the organization from the signed context. Each refusal maps to a
+    fixed text."""
+    _refuse_nul(args, ("name", "link"))
+    payload: dict[str, Any] = {"job_id": str(args["job_id"]), "kind": str(args["kind"]),
+                               "name": str(args["name"]), "state": str(args["state"])}
+    if args.get("link") is not None:
+        payload["link"] = str(args["link"])
+    _, body = await _write(
+        ctx, "POST", RUN_JOBS_ROUTE, TEXT_JOB_RUN_NOT_FOUND,
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
+        details=_JOB_DETAILS)
+    found = body if isinstance(body, dict) else {}
+    return {"job": job_row(found.get("run")),
+            "created": found.get("created") is True,
+            "moved": found.get("moved") is True}
+
+
+REPORT_JOB = Tool(
+    name="report_job",
+    title="Report a job",
+    description=(
+        "Report the state of an external job of your own open run: a GitHub"
+        " Actions run, local CI, the merge queue, a release or a review."
+        " People then see the job under your run. A lane hook usually calls"
+        " it. Report each change of state, not each poll. A job moves only"
+        " forward. The run must be of this connection, and it must hold its"
+        " task for the first report. A run holds at most 20 open jobs. A job"
+        " holds no task and no claim, and no merge gate reads it. It works"
+        " only where the agent map is on for the organization, and elsewhere"
+        " it answers not found." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_WRITE,
+    input_schema=_JOB_INPUT,
+    output_schema=_JOB_OUTPUT,
+    route=RUN_JOBS_ROUTE,
+    params={"run_id": "run_id", "job_id": "job_id", "kind": "kind", "name": "name",
+            "state": "state", "link": "link"},
+    not_found=TEXT_JOB_RUN_NOT_FOUND,
+    run=_report_job,
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    runs=True,
+)
+
+
 # ── The app door (MCP-P1a, spec §19.4) ──────────────────────────────────────
 #
 # Four fixed tools serve each app of ``acb_common.app_manifests``. The
@@ -11556,7 +12267,8 @@ def _door_body(answer: Answer, door: app_manifests.DoorOp, *, write: bool) -> An
         raise ToolError(TEXT_DOOR_INPUT.format(names=", ".join(names)) if names
                         else TEXT_DOOR_INPUT_ANY)
     if status == 429:
-        raise ToolError(TEXT_CAP if write else TEXT_DOOR_READ_CAP, answer.retry_after)
+        raise ToolError(_cap_text(answer) if write else TEXT_DOOR_READ_CAP,
+                        answer.retry_after)
     if 400 <= status < 500:
         raise ToolError(TEXT_BAD_REQUEST)
     raise ToolError(TEXT_BUSY, answer.retry_after)
@@ -12374,6 +13086,8 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     RELEASE_TASK, SET_RUN_PLAN,
     # WS-MCP SW-114: a hook reports a sub-agent. On the runs flag, as RELEASE_TASK.
     REPORT_SUBAGENT,
+    # WS-MCP SW-116: a lane hook reports an external job. On the runs flag too.
+    REPORT_JOB,
     DELETE_TASK,
     LIST_APPS, DESCRIBE_APP, APP_READ, APP_WRITE,
     READ_PLAYBOOK,
@@ -12669,6 +13383,10 @@ __all__ = [
     "IMAGE_MAX_BYTES",
     "IMAGE_TEXTS",
     "IMPORTANCE_VALUES",
+    "JOB_BODY_KEYS",
+    "JOB_KINDS",
+    "JOB_ROW_KEYS",
+    "JOB_STATES",
     "LINKS_ROUTE",
     "LINK_CHAIN_DETAIL",
     "LINK_CYCLE_DETAIL",
@@ -12746,6 +13464,7 @@ __all__ = [
     "REMOVE_TASK_LINK",
     "REPORT_CHECK",
     "REPORT_CHECK_KEYS",
+    "REPORT_JOB",
     "REPORT_SUBAGENT",
     "REQUEST_ASK_ROUTE",
     "REQUEST_READ_ROUTE",
@@ -12755,6 +13474,7 @@ __all__ = [
     "RESERVE_ROUTE",
     "RUN_ACTIVITY_KEYS",
     "RUN_CHILDREN_ROUTE",
+    "RUN_JOBS_ROUTE",
     "RUN_KEYS",
     "RUN_STATES",
     "RUN_STATUSES",
@@ -12794,6 +13514,7 @@ __all__ = [
     "TEXT_BULK_STOPPED",
     "TEXT_BULK_TIME",
     "TEXT_BUSY",
+    "TEXT_CALL_CAP",
     "TEXT_CANCEL_STEP",
     "TEXT_CAP",
     "TEXT_CHECKS_OFF",
@@ -12902,6 +13623,7 @@ __all__ = [
     "TEXT_REQUEST_STALE",
     "TEXT_REQUEST_TOO_LARGE",
     "TEXT_REQUEST_UNSHOWABLE",
+    "TEXT_ROW_CAP",
     "TEXT_RUNS_OFF",
     "TEXT_RUN_CONFLICT",
     "TEXT_RUN_NOT_FOUND",

@@ -117,6 +117,35 @@ column. The R8 half is ``test_agent_run_dispatch_index_r8.py``.
   ``test_it_sets_the_lock_timeout_and_builds_one_plain_index``.
 * L24. The migration: add ``CONCURRENTLY``.
   ``test_it_sets_the_lock_timeout_and_builds_one_plain_index``.
+
+**LBB-2 makes one decision reader** (``agent_coordination.md`` §3.7, the
+amendment of 2026-11-26, and ``engineering_practice.md`` §7b.2). The claim
+gate, ``gateway/routes/projects/claim_gate.py``, may read ``agent_label`` to
+refuse an agent's own new claim. It opens, grants and shows nothing. No other
+SQL text of ``apps/`` or ``packages/`` names ``agent_label`` after a
+``WHERE``. The two writes of the label itself (:data:`_LABEL_WRITES`) guard
+their own UPDATE with it, and they choose no run. ``my_work`` takes the label
+too (:data:`_TAKES_LABEL`), and sends it to the read of the gate only.
+
+* L25. ``G`` ``_HOLDER_SQL``: add ``AND r.agent_label IS NOT DISTINCT FROM
+  :label``. ``test_the_claim_gate_is_the_one_decision_reader_of_the_label``.
+* L26. ``claim_gate.py`` ``_counted_sql``: drop the label test.
+  ``test_the_claim_gate_is_the_one_decision_reader_of_the_label``.
+
+**SW-116 extends the fence to ``job_kind``** (§3.12.11). A job is a child run
+with a job kind. It is display data: no authorization check, visibility seam,
+run slot, merge gate or session key reads it. The intended readers are the
+job code of ``agent_runs.py`` and the map read of ``agent_summary.py``, which
+splits the sub-agent count from the job count.
+
+* L27. ``F`` ``unheld_clause``: add ``AND h.job_kind IS NULL``.
+  ``test_no_visibility_seam_reads_the_job_kind``.
+* L28. ``G`` ``_HOLDER_SQL``: add ``AND r.job_kind IS NULL``.
+  ``test_no_run_slot_rule_reads_the_job_kind``.
+* L29. A migration: ``CREATE INDEX ... ON pm_agent_runs (job_kind)``.
+  ``test_no_index_names_the_job_kind``.
+* L30. ``claim_gate.py``: read ``job_kind``.
+  ``test_no_gate_reads_the_job_kind``.
 """
 
 from __future__ import annotations
@@ -202,6 +231,15 @@ def _squash(sql: str) -> str:
 _CHILD = re.compile(r"\bparent_run_id\b|\bkind\s*(?:=|<>|!=)\s*'(?:run|child)'")
 
 
+#: The statements of ``agent_summary.py`` that read a child run, sorted. Each
+#: reaches a child only through a run of the one ``seen`` text.
+_CHILD_READS = ["_MAP_CHILDREN_SQL", "_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
+                "_MAP_NODE_CHILDREN_SQL"]
+
+#: SW-116. The column of the kind of a job, as code reads it.
+_JOB = re.compile(r"\bjob_kind\b")
+
+
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -251,6 +289,79 @@ def _named_sources(path: Path, names: tuple[str, ...]) -> dict[str, str]:
         f"{path.relative_to(_REPO).as_posix()} no longer defines {missing}. Update the"
         " SW-7b fence in tests/unit/test_agent_label_fence.py to name the new seam.")
     return found
+
+
+#: LBB-2. The keyword that starts a ``WHERE`` clause, and the tokens that
+#: :func:`_where_clauses` reads after it. The match is case-sensitive,
+#: because SQL here is in capitals and a docstring that says "where" is no
+#: query.
+_WHERE = re.compile(r"\bWHERE\b")
+_CLAUSE_TOKEN = re.compile(
+    r"\(|\)|\b(?:SELECT|GROUP\s+BY|ORDER\s+BY|LIMIT|RETURNING|HAVING|UNION)\b"
+    r"|(?<!DISTINCT )\bFROM\b")
+_LABEL_WORD = re.compile(r"\bagent_label\b")
+
+
+def _where_clauses(sql: str) -> list[str]:
+    """Each ``WHERE`` clause of *sql*: from the keyword to the next clause
+    keyword at its own depth, or to the ``)`` that closes its subquery. So a
+    label in a select list after the ``WHERE`` of a subquery is not in it,
+    and ``IS [NOT] DISTINCT FROM`` stays inside the clause."""
+    clauses = []
+    for start in _WHERE.finditer(sql):
+        depth, end = 0, len(sql)
+        for token in _CLAUSE_TOKEN.finditer(sql, start.end()):
+            word = token.group(0)
+            if word == "(":
+                depth += 1
+                continue
+            if word == ")":
+                depth -= 1
+                if depth < 0:
+                    end = token.start()
+                    break
+                continue
+            if depth == 0:
+                end = token.start()
+                break
+        clauses.append(sql[start.end():end])
+    return clauses
+#: LBB-2. The ONE module that may read the label for a decision.
+_DECISION_READER = "apps/services/gateway/gateway/routes/projects/claim_gate.py"
+#: The two writes of the label itself. Each guards its own UPDATE with the
+#: label (write only on a change), and neither chooses a run, a holder or a
+#: session.
+_LABEL_WRITES = frozenset({
+    ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "_SET_LABEL_SQL"),
+    ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "_CLEAR_LABEL_SQL"),
+})
+
+#: A display read, named word for word: the map of SW-113/AMR-4 lists the labels
+#: of the child runs of a node (``FILTER (WHERE c.agent_label IS NOT NULL)`` inside
+#: an ``array_agg``). It shows names, and it chooses no run, holder or session.
+_LABEL_DISPLAY = frozenset({
+    ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_CHILD_COUNTS_SQL"),
+})
+
+
+def _label_where_readers(source: str) -> list[str]:
+    """Each top-level statement of *source* whose string constants, joined,
+    name ``agent_label`` after a ``WHERE``, sorted."""
+    found = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        else:
+            name = f"<line {node.lineno}>"
+        joined = " ".join(sub.value for sub in ast.walk(node)
+                          if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+        if any(_LABEL_WORD.search(clause) for clause in _where_clauses(joined)):
+            found.append(name)
+    return sorted(found)
 
 
 def _offenders(path: Path, names: tuple[str, ...]) -> list[str]:
@@ -358,6 +469,55 @@ class TestTheLabelGrantsNothing:
                  if re.search(r"agent-(?:label|host|model)|dispatched-by", _read(p),
                               re.IGNORECASE)]
         assert not heads, f"agent_label must not travel as a header: {heads}"
+
+    def test_the_claim_gate_is_the_one_decision_reader_of_the_label(self) -> None:
+        """LBB-2 (§3.7 amendment of 2026-11-26). Only ``claim_gate.py`` names
+        ``agent_label`` after a ``WHERE``. The two writes of the label itself
+        are named, word for word. The gate's own read holds the label test, so
+        the fence cannot pass on a gate that no longer reads it."""
+        bad, writes, displays, gate = [], set(), set(), []
+        for base in ("apps", "packages"):
+            for path in sorted((_REPO / base).rglob("*.py")):
+                if ".venv" in path.parts or "node_modules" in path.parts:
+                    continue
+                source = _read(path)
+                if "agent_label" not in source:
+                    continue
+                rel = path.relative_to(_REPO).as_posix()
+                for owner in _label_where_readers(source):
+                    if rel == _DECISION_READER:
+                        gate.append(owner)
+                    elif (rel, owner) in _LABEL_WRITES:
+                        writes.add((rel, owner))
+                    elif (rel, owner) in _LABEL_DISPLAY:
+                        displays.add((rel, owner))
+                    else:
+                        bad.append(f"{rel}::{owner}")
+        assert not bad, (
+            "LBB-2 (agent_coordination.md §3.7): only claim_gate.py may read agent_label"
+            f" for a decision. Remove it from: {bad}")
+        assert writes == set(_LABEL_WRITES), sorted(set(_LABEL_WRITES) - writes)
+        assert displays == set(_LABEL_DISPLAY), sorted(set(_LABEL_DISPLAY) - displays)
+        assert gate == ["_counted_sql"], gate
+        assert "nr.agent_label IS NOT DISTINCT FROM CAST(:label AS text)" in _read(
+            _REPO / _DECISION_READER)
+
+    def test_the_label_reader_fence_sees_a_read(self) -> None:
+        """The control of the fence above: a read after a ``WHERE`` is found,
+        across the parts of one f-string, and a docstring that says where
+        is not. A label in the select list after the ``WHERE`` of a subquery
+        is not a read, and ``IS DISTINCT FROM`` does not end the clause."""
+        source = (
+            '"""Read where the agent_label is."""\n'
+            'GOOD = "SELECT agent_label FROM pm_agent_runs WHERE id = :rid"\n'
+            'SUB = ("SELECT EXISTS (SELECT 1 FROM c WHERE c.id = r.cid), r.agent_label"\n'
+            '       " FROM pm_agent_runs r WHERE r.task_id IS NOT NULL")\n'
+            'BAD = (f"SELECT 1 FROM pm_agent_runs r WHERE r.task_id IS NOT NULL"\n'
+            '       " AND r.agent_label = :label")\n'
+            'ALSO = ("SELECT 1 FROM pm_agent_runs r WHERE r.a IS DISTINCT FROM r.b"\n'
+            '        " AND r.agent_label = :label")\n'
+        )
+        assert _label_where_readers(source) == ["ALSO", "BAD"]
 
     def test_no_index_of_the_runs_table_names_the_label(self) -> None:
         """The run slot is ``pm_agent_runs_one_open_per_task`` and
@@ -620,15 +780,16 @@ class TestTheChildGrantsNothing:
                          "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
 
     def test_the_map_reads_the_child_columns_in_one_statement(self) -> None:
-        """SW-110 (§3.12.4 rules 1 and 2). In ``agent_summary.py``, only
-        ``_MAP_CHILDREN_SQL`` names the two child columns. The reach rule, the
-        ``seen`` text and the other map reads never do. The name, the machine
+        """SW-110 (§3.12.4 rules 1 and 2). In ``agent_summary.py``, only the
+        child reads of :data:`_CHILD_READS` name the two child columns:
+        ``_MAP_CHILDREN_SQL``, and the count and the one-node read of AMR-4.
+        The reach rule, the ``seen`` text and the other map reads never do. The name, the machine
         and the model of a child are display data: no ``WHERE`` or ``JOIN``
         arm of the child read names them. Mutation: add ``AND
         c.agent_model IS NOT NULL`` to the read."""
         path = _GATEWAY / "agent_summary.py"
         readers = _child_namers(_read(path))
-        assert readers == ["_MAP_CHILDREN_SQL"], readers
+        assert readers == _CHILD_READS, readers
         for admin in (True, False):
             assert not _CHILD.search(agent_summary._reach_sql(admin)), admin
         # The label guard reads the tail of the child read after its first
@@ -636,24 +797,174 @@ class TestTheChildGrantsNothing:
         assert "FROM live" not in agent_summary._MAP_CTE
         guarded = agent_summary._MAP_CHILDREN_SQL.split("FROM live", 1)[1]
         assert not _LABEL.search(guarded), guarded
+        # AMR-4: the two reads over ``cur`` hold the same rule after ``FROM cur``.
+        assert "FROM cur" not in agent_summary._MAP_CUR_CTE
+        for sql in (agent_summary._MAP_CHILD_COUNTS_SQL, agent_summary._MAP_JOB_COUNTS_SQL,
+                    agent_summary._MAP_NODE_CHILDREN_SQL):
+            tail = sql.split("FROM cur", 1)[1]
+            assert not _LABEL.search(tail), tail
 
     def test_the_whole_file_check_rejects_a_second_reader(self) -> None:
         """Mutation, on a copy of the text and never on the file: a second
         constant that names ``kind = 'child'`` must fail the check, and a
         comment that names it must not."""
         source = _read(_GATEWAY / "agent_summary.py")
-        assert _child_namers(source) == ["_MAP_CHILDREN_SQL"]
+        assert _child_namers(source) == _CHILD_READS
         mutated = source + "\n_LATER_SQL = \"SELECT 1 WHERE kind = 'child'\"\n"
-        assert _child_namers(mutated) == ["_LATER_SQL", "_MAP_CHILDREN_SQL"]
+        assert _child_namers(mutated) == ["_LATER_SQL", *_CHILD_READS]
         in_code = source + "\ndef later(db):\n    return db.execute('SELECT parent_run_id FROM t')\n"
-        assert _child_namers(in_code) == ["_MAP_CHILDREN_SQL", "later"]
+        assert _child_namers(in_code) == [*_CHILD_READS, "later"]
         commented = source + "\n# kind = 'child' and parent_run_id: a comment only\n"
-        assert _child_namers(commented) == ["_MAP_CHILDREN_SQL"]
+        assert _child_namers(commented) == _CHILD_READS
 
     def test_the_session_key_never_meets_the_child_columns(self) -> None:
         files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py"]
         bad = [p.relative_to(_REPO).as_posix() for p in files if _CHILD.search(_read(p))]
         assert not bad, bad
+
+
+class TestTheJobGrantsNothing:
+    """SW-116 (``agent_coordination.md`` §3.12.11). A job is display data. No
+    seam that decides access, a holder, a run slot, a merge or a session reads
+    ``job_kind``. The intended readers are the job code of ``agent_runs.py``
+    and the map read of ``agent_summary.py``. The edge carries it as a wire
+    key only."""
+
+    def _job_offenders(self, path: Path, names: tuple[str, ...]) -> list[str]:
+        rel = path.relative_to(_REPO).as_posix()
+        return [f"{rel}::{name}" for name, body in _named_sources(path, names).items()
+                if _JOB.search(body)]
+
+    def test_no_visibility_seam_reads_the_job_kind(self) -> None:
+        whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _JOB.search(_read(p))]
+        bad += self._job_offenders(_GATEWAY / "core.py", (
+            "resolve_visibility", "resolve_visibility_for", "load_visible_task",
+            "task_visibility_clause", "_AGENT_REACH_SQL"))
+        bad += self._job_offenders(_GATEWAY / "filters.py", (
+            "unheld_clause", "holder_sql", "holder_free", "holder_free_sql",
+            "connection_gone_sql", "lease_held_sql", "lease_expired",
+            "agent_run_lease_s", "agent_run_hold_s", "held_by_of"))
+        assert not bad, f"SW-116: a job grants nothing. Remove job_kind from: {bad}"
+        rendered = (filters.unheld_clause(), filters.holder_sql(),
+                    filters.holder_free_sql("r"), filters.connection_gone_sql("r"))
+        assert not [s for s in rendered if _JOB.search(s)], rendered
+
+    def test_no_run_slot_rule_reads_the_job_kind(self) -> None:
+        bad = self._job_offenders(_GATEWAY / "agent_runs.py", (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_RUN_SELECT",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "start_agent_run", "_parent_for_child",
+            "_check_open_parent", "_child_writes_on"))
+        assert not bad, (
+            "SW-116: a job never chooses a run, a holder or a session. Remove"
+            f" job_kind from: {bad}")
+        # The intended readers do name it.
+        for sql in (agent_runs._END_CHILDREN_SQL, agent_runs._OPEN_CHILDREN_SQL,
+                    agent_runs._OPEN_JOBS_SQL, agent_runs._MOVE_JOB_SQL,
+                    agent_runs._INSERT_CHILD_SQL, agent_runs.CHILD_COLUMNS):
+            assert _JOB.search(sql), sql
+
+    def test_no_gate_reads_the_job_kind(self) -> None:
+        """The claim gate and the reference writer decide on GitHub and on
+        the references, never on a job row (§3.12.11, "It grants nothing")."""
+        for name in ("claim_gate.py", "claim_scope.py", "refs.py", "tasks.py"):
+            assert not _JOB.search(_read(_GATEWAY / name)), name
+
+    def test_no_index_names_the_job_kind(self) -> None:
+        for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
+            for found in _RUNS_INDEX.finditer(_read(path)):
+                assert not _JOB.search(found.group(0)), (path.name, found.group(0))
+
+    def test_only_the_job_code_names_the_job_kind(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _JOB.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == ["apps/services/agent_edge/agent_edge/tools.py",
+                         "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+                         "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+
+    def test_the_map_reads_the_job_kind_only_to_split_the_counts(self) -> None:
+        """In ``agent_summary.py`` only the two count reads name ``job_kind``
+        in SQL. The reach rule and the ``seen`` text never do. The other
+        names are the Python of the answer rows."""
+        source = _read(_GATEWAY / "agent_summary.py")
+        in_sql = []
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                joined = " ".join(sub.value for sub in ast.walk(node)
+                                  if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+                if _JOB.search(joined):
+                    in_sql.append(node.targets[0].id)
+        assert sorted(in_sql) == ["_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL"], in_sql
+        for admin in (True, False):
+            assert not _JOB.search(agent_summary._reach_sql(admin)), admin
+        assert "job_kind IS NULL" in agent_summary._MAP_CHILD_COUNTS_SQL
+        assert "job_kind IS NOT NULL" in agent_summary._MAP_JOB_COUNTS_SQL
+
+    def test_the_session_key_never_meets_the_job_kind(self) -> None:
+        files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py"]
+        bad = [p.relative_to(_REPO).as_posix() for p in files if _JOB.search(_read(p))]
+        assert not bad, bad
+
+    def test_the_name_of_a_job_takes_the_label_rule(self) -> None:
+        """The gateway caps the name with the label bound and cleans it with
+        ``clean_agent_label``. The edge takes it with the label rule, and its
+        description says display data only."""
+        field = agent_runs.JobIn.model_fields["name"]
+        bound = [m.max_length for m in field.metadata if hasattr(m, "max_length")]
+        assert bound == [agent_runs.AGENT_LABEL_INPUT_MAX]
+        got = tools.TOOLS["report_job"].input_schema["properties"]["name"]
+        assert {k: v for k, v in got.items() if k != "description"} == {
+            k: v for k, v in tools._LABEL_INPUT.items() if k != "description"}
+        assert "display data only" in got["description"]
+        assert not re.search(r"projects:|scope|admin|permission", got["description"])
+
+
+class TestTheJobMigration:
+    """SW-116. Found by CONTENT, never by number (R1)."""
+
+    def _file(self) -> Path:
+        found = [p for p in _MIGRATIONS.glob("[0-9]*_*.sql")
+                 if "ADD COLUMN IF NOT EXISTS job_kind TEXT NULL" in _read(p)]
+        assert len(found) == 1, found
+        return found[0]
+
+    def test_it_adds_one_nullable_column_and_two_checks(self) -> None:
+        sql = self._file().read_text(encoding="utf-8")
+        body = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
+        assert "ALTER TABLE pm_agent_runs ADD COLUMN IF NOT EXISTS job_kind TEXT NULL;" in body
+        assert ("job_kind IN ('github_action', 'ci_local', 'merge_queue', 'release',"
+                " 'review')") in _squash(body)
+        assert "CHECK (job_kind IS NULL OR kind = 'child')" in body
+        assert body.count("NOT VALID") == 2
+        for name in ("pm_agent_runs_job_kind_check", "pm_agent_runs_job_on_child"):
+            assert f"VALIDATE CONSTRAINT {name}" in body, name
+        assert "SET lock_timeout = '5s';" in body
+        # Expand only (R6): no index, no policy, no drop, no default, no backfill.
+        for word in ("INDEX", "POLICY", "DROP", "DEFAULT", "UPDATE"):
+            assert word not in body, word
+
+    def test_the_number_is_unique(self) -> None:
+        number = self._file().name.split("_", 1)[0]
+        assert [p.name for p in _MIGRATIONS.glob(f"{number}_*.sql")] == [self._file().name]
+
+    def test_the_kinds_are_one_list(self) -> None:
+        kinds = ("github_action", "ci_local", "merge_queue", "release", "review")
+        assert agent_runs.JOB_KINDS == kinds == tools.JOB_KINDS
+        assert agent_runs.JOB_STATES == tools.JOB_STATES
+        assert (agent_runs.JOB_ID_MAX, agent_runs.JOB_ID_PATTERN) == (
+            tools.JOB_ID_MAX, tools.JOB_ID_PATTERN)
+        assert agent_runs.JOB_LINK_MAX == tools.JOB_LINK_MAX == 2048
 
 
 class TestTheChildMigration:
@@ -802,9 +1113,10 @@ class TestTheClean:
             assert get_args(literal) == agent_runs.AGENT_HOST_KINDS, model
 
     def test_the_body_models_take_the_label_with_one_bound(self) -> None:
-        from gateway.routes.projects.tasks import ClaimIn
+        from gateway.routes.projects.tasks import AssigneesIn, ClaimIn
 
-        for model in (ClaimIn, agent_runs.StartIn):
+        # LBB-2c (§7b.10): the PUT of the assignees takes it too.
+        for model in (ClaimIn, agent_runs.StartIn, AssigneesIn):
             field = model.model_fields["agent_label"]
             assert field.default is None and not field.is_required()
             bound = [m.max_length for m in field.metadata if hasattr(m, "max_length")]
@@ -816,14 +1128,17 @@ class TestTheClean:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-_TAKES_LABEL = ("claim_task", "start_agent_run")
+#: LBB-2c (§7b.10): ``set_assignees`` sends it to the claim gate of a self-add.
+_TAKES_LABEL = ("claim_task", "start_agent_run", "my_work", "set_assignees")
+#: SW-104. The two tools that take the machine, its kind and the model.
+_TAKES_PLACE = ("claim_task", "start_agent_run")
 #: SW-114. The one tool that takes a model and no host: a sub-agent's model.
 _TAKES_MODEL_ONLY = ("report_subagent",)
 
 
 class TestTheEdgeArgument:
 
-    def test_the_two_tools_take_the_optional_argument(self) -> None:
+    def test_the_three_tools_take_the_optional_argument(self) -> None:
         for name in _TAKES_LABEL:
             tool = tools.TOOLS[name]
             assert tool.input_schema["properties"]["agent_label"] is tools._LABEL_INPUT, name
@@ -871,7 +1186,7 @@ class TestTheEdgeArgument:
     def test_the_two_tools_take_the_place_and_no_other_tool_does(self) -> None:
         rules = {"host": tools._HOST_INPUT, "model": tools._MODEL_INPUT,
                  "host_kind": tools._HOST_KIND_INPUT}
-        for name in _TAKES_LABEL:
+        for name in _TAKES_PLACE:
             tool = tools.TOOLS[name]
             for key, rule in rules.items():
                 assert tool.input_schema["properties"][key] is rule, (name, key)
@@ -880,7 +1195,7 @@ class TestTheEdgeArgument:
         others = sorted(name for name, tool in tools.TOOLS.items()
                         if {"host", "model", "host_kind"} & set(
                             (tool.input_schema or {}).get("properties", {}))
-                        and name not in _TAKES_LABEL and name not in _TAKES_MODEL_ONLY)
+                        and name not in _TAKES_PLACE and name not in _TAKES_MODEL_ONLY)
         assert not others, others
 
     def test_report_subagent_takes_the_type_and_the_model_in_the_same_shape(self) -> None:
@@ -969,14 +1284,14 @@ class TestTheEdgeArgument:
         assert started["structuredContent"]["run"]["agent_host_kind"] == "computer"
 
     def test_the_two_tools_take_dispatched_by_and_no_other_tool_does(self) -> None:
-        for name in _TAKES_LABEL:
+        for name in _TAKES_PLACE:
             tool = tools.TOOLS[name]
             assert tool.input_schema["properties"]["dispatched_by"] is tools._DISPATCHED_BY_INPUT
             assert "dispatched_by" not in tool.input_schema["required"], name
             assert tool.params["dispatched_by"] == "dispatched_by", name
         others = sorted(name for name, tool in tools.TOOLS.items()
                         if "dispatched_by" in (tool.input_schema or {}).get("properties", {})
-                        and name not in _TAKES_LABEL)
+                        and name not in _TAKES_PLACE)
         assert not others, others
         rule = tools._DISPATCHED_BY_INPUT
         tools._check_value("dispatched_by", rule, str(uuid.uuid4()))

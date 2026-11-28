@@ -50,6 +50,7 @@ import { announceHelloOnce, isHelloRow } from "@/lib/shell/buddyHello";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { requestFollowUps, useFollowUps } from "@/lib/followUpPref";
 import ConfirmationQueue, { type ConfirmationAnswer } from "@/components/ConfirmationQueue";
+import { DELETE_EARLIER_ANSWER } from "@/lib/replyCard";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import AskPin from "@/components/AskPin";
 import { scrollToEnd } from "@/lib/scrollWithin";
@@ -68,6 +69,8 @@ import { DraftPinContext, draftPin, draftsOf } from "@/lib/pinnedDraft";
 import { withEmailSteps } from "@/lib/delegatedSteps";
 import { mailboxMarksOf } from "@/lib/mailboxMark";
 import MailboxMark from "@/components/MailboxMark";
+import PackSwitchMark from "@/components/PackSwitchMark";
+import { packSwitchesOf } from "@/lib/packSwitch";
 import ContinueOffer from "@/components/ContinueOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
 import { ANSWER_CAPTION, typedAnswers, typedAnswerTarget } from "@/lib/typedAnswer";
@@ -76,6 +79,7 @@ import { attachStickToBottom, nearAfterScroll, showJumpToBottom } from "@/lib/st
 import { segmentsForCache } from "@/lib/chatPlacement";
 import {
   CONFIRMATION_NOT_DONE,
+  CONFIRMATION_ROW_RESULTS,
   CONFIRMATION_RESOLVED,
   EMPTY_CONFIRMATIONS,
   NO_EDITS,
@@ -84,7 +88,9 @@ import {
   liveCards,
   closedEdits,
   heldKeys,
+  answerReceiptLabel,
   receiptLabel,
+  rowResultsFromEvent,
   settleAnswer,
   type FormEdit,
   type FormEdits,
@@ -98,7 +104,7 @@ import {
   type KeptDraft,
   type SentVersion,
 } from "@/lib/redraftCard";
-import { sendRespondInputResult } from "@/lib/respondInput";
+import { answeredGivesBack, resendsAnswer, sendRespondInputResult, type AnsweredBy } from "@/lib/respondInput";
 import { createRejectHold } from "@/lib/rejectHold";
 import {
   CONFIRMATION_UNDO,
@@ -161,6 +167,7 @@ import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
+import { hydrateRows } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
@@ -849,17 +856,15 @@ export default function AgentChat({
       const cur = getSessionState(sessionId);
       const local = cur.messages;
       // The reply of a live run is the stream's own: the saved row lags it.
+      // The load may have read before the gateway saved the prompt of that
+      // run. The prompt then stays, before its reply (task 4146): dropping
+      // it let the poll append it after the reply. `lib/chatOrder.ts` is
+      // the one merge of server rows.
       const liveId = isLivePhase(cur.run.phase) ? cur.run.messageId : null;
-      const mine = liveId ? local.find((m) => m.id === liveId) : undefined;
-      const withLive = (rows: ChatMessage[]): ChatMessage[] => {
-        if (!mine) return rows;
-        return rows.some((m) => m.id === mine.id)
-          ? rows.map((m) => (m.id === mine.id ? mine : m))
-          : [...rows, mine];
-      };
+      const hydrated = () => hydrateRows(local, remote as ChatMessage[], liveId);
       // Quick check: more messages → definitely use DB.
       if (remote.length > local.length) {
-        setMessages(withLive(remote as ChatMessage[]));
+        setMessages(hydrated());
         return;
       }
       // Same count but maybe richer content?  Compare total content length,
@@ -879,7 +884,7 @@ export default function AgentChat({
         remoteToolCount > localToolCount ||
         remoteCustomCount > localCustomCount
       ) {
-        setMessages(withLive(remote as ChatMessage[]));
+        setMessages(hydrated());
       }
     }).catch(() => {}).finally(() => {
       if (!cancelled) setLoadingHistory(false);
@@ -1338,6 +1343,12 @@ export default function AgentChat({
         const rid = (value as Record<string, unknown>).request_id;
         if (rid) dispatchConfirmation({ type: "notDone", requestId: String(rid) });
       }
+      // SBX-3b: the result of each row of a held sandbox card goes on the
+      // receipt line of that card.
+      if (name === CONFIRMATION_ROW_RESULTS) {
+        const results = rowResultsFromEvent(value);
+        if (results) dispatchConfirmation({ type: "rowResults", ...results });
+      }
       if (name === CONFIRMATION_RESOLVED && value && typeof value === "object") {
         const rid = (value as Record<string, unknown>).request_id;
         const answer = (value as Record<string, unknown>).answer;
@@ -1430,8 +1441,9 @@ export default function AgentChat({
           postRespondInput(
             { request_id: reqId, answer: message, was_freeform: true },
             () => submitText(message, HOLD_WORDS),
-            // Any failure sends the answer as a message, so it is never lost.
-            (outcome) => { if (outcome === "drop") submitText(message, HOLD_WORDS); },
+            // A "drop" sends the answer as a message, so it is never lost.
+            // "answered" (HRD-16) sends nothing: someone answered it first.
+            (outcome) => { if (resendsAnswer(outcome)) submitText(message, HOLD_WORDS); },
           );
         } else {
           submitText(message, HOLD_WORDS);
@@ -1646,19 +1658,28 @@ export default function AgentChat({
   // with an app update. The gateway hands back the question and the answer
   // as ONE message, and this sends it, with a notice that says why. The
   // caller then hears "resent" and sends nothing of its own.
+  //
+  // A 409 `answered_once` (HRD-16, owner decision 2026-11-23): a run already
+  // took an answer for this card, from another device or a double tap. The
+  // caller hears "answered" and sends NOTHING: no message, no run. A notice
+  // says that someone answered it, unless the card's own line says so
+  // (`answeredLine`, the confirmation receipt). Task 4036: when the member's
+  // own answer was taken, the notice says so, and `settle` hears `answeredBy`.
   const postRespondInput = useCallback(
     (
       payload: { request_id: string; answer: string; was_freeform: boolean; declined?: boolean },
       restoreCard: (reason?: string) => void,
-      settle?: (outcome: "ok" | "drop" | "resent", reason?: string) => void,
+      settle?: (outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy) => void,
       /** A held Reject sends for the session that held it (`lib/rejectHold.ts`). */
       sessionOverride?: string,
+      /** The card draws its own "someone answered it" line, so no notice. */
+      answeredLine?: boolean,
     ) => {
       const forSession = sessionOverride ?? sessionIdRef.current;
       // The account this tab drew the card for. The route refuses the answer
       // when the browser is signed in to another account now (WS-51 S2).
       const drawnFor = boundIdentity();
-      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed }) => {
+      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy }) => {
         // RESUME-3a: the late Approve started a continuation run. The run
         // state of its thread hears it, and the run list is asked at once, so
         // the attach starts. No envelope goes and no notice draws.
@@ -1684,6 +1705,20 @@ export default function AgentChat({
         // The card says why, beside its buttons (UXD-3). An other-account
         // refusal has its own notice above.
         if (outcome === "retry") { restoreCard(otherAccount ? undefined : reason); return; }
+        if (outcome === "answered") {
+          if (!answeredLine) {
+            setMessages((prev) => [...prev.filter((m) => m.id !== `answered-once-${payload.request_id}`), {
+              id: `answered-once-${payload.request_id}`,
+              role: "system",
+              content: `__ERROR__${JSON.stringify(answeredBy === "you"
+                ? { code: "answered_by_you", ref: null, raw: "" }
+                : { code: "answered_once", ref: null, raw: "" })}`,
+              timestamp: Date.now(),
+            }]);
+          }
+          settle?.("answered", reason, answeredBy);
+          return;
+        }
         if (resend) {
           // The model reads the envelope. The member reads the answered
           // card (owner report, 2026-10-13, `lib/cardAnswer.ts`). An old
@@ -2274,7 +2309,8 @@ export default function AgentChat({
       postRespondInput(
         { request_id: requestId, answer, was_freeform: true },
         () => submitText(answer, hold),
-        (outcome) => { if (outcome === "drop") submitText(answer, hold); },
+        // HRD-16: only a "drop" sends the answer. "answered" sends nothing.
+        (outcome) => { if (resendsAnswer(outcome)) submitText(answer, hold); },
       );
     },
     [postRespondInput, submitText]
@@ -2432,13 +2468,17 @@ export default function AgentChat({
       return;
     }
     const requestId = card.requestId;
-    const rejecting = answer === "REJECT";
+    // Task 3978: a Discard that also deletes the earlier draft is a REJECT, with
+    // the same Undo, so a slip of the finger trashes nothing.
+    const rejecting = answer === "REJECT" || answer === DELETE_EARLIER_ANSWER;
     // The card leaves with a word: one line says "Applying", then what
     // became of the answer (UXD-3). It draws under the newest message.
     dispatchConfirmation({
       type: "answering",
       key: card.key,
       label: receiptLabel(card),
+      // Task 3978: "Delete it" says that the member asked for the delete.
+      ...(answer === DELETE_EARLIER_ANSWER ? { label: answerReceiptLabel(card, answer) } : {}),
       intent: rejecting ? "rejected" : "approved",
       afterId: visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : null,
       ...(rejecting ? { undo: true } : {}),
@@ -2456,6 +2496,8 @@ export default function AgentChat({
         (outcome, reason) => dispatchConfirmation(
           outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason)),
         heldFor,
+        // HRD-16: the receipt line says "someone answered it" for this card.
+        true,
       );
     };
     if (!rejecting) { send(); return; }
@@ -2518,13 +2560,16 @@ export default function AgentChat({
         // The answer goes out as a message, as the genUI path
         // does, so it is never lost (2026-10-09). The message
         // carries the answer, so the card leaves.
-        (outcome) => {
+        (outcome, _reason, answeredBy) => {
           if (outcome === "ok") return;
           setElicitation((prev) => (prev?.requestId === reqId ? null : prev));
           // A card redrawn from the log may be one the run already
           // took an answer for: a refusal then is no lost answer,
           // and a steer would send it twice (review of #1171, P1).
-          if (outcome !== "drop") return;
+          // HRD-16: "answered" sends nothing. Task 4036: the words go back
+          // only when another member answered, so they never act twice.
+          if (outcome === "answered") { if (answeredGivesBack(answeredBy)) giveBack?.(); return; }
+          if (!resendsAnswer(outcome)) return;
           if (!redrawnRef.current.all.has(reqId)) submitText(answer, heldBack(giveBack));
           else giveBack?.();
         },
@@ -2543,10 +2588,13 @@ export default function AgentChat({
     postRespondInput(
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
       () => { setUserInput(card); giveBack?.(); },
-      (outcome) => {
+      (outcome, _reason, answeredBy) => {
         if (outcome === "ok") return;
         setUserInput((prev) => (prev?.requestId === card.requestId ? null : prev));
-        if (outcome !== "drop" || !answer) return;
+        // HRD-16: "answered" sends nothing. Task 4036: the words go back
+        // only when another member answered, so they never act twice.
+        if (outcome === "answered") { if (answeredGivesBack(answeredBy)) giveBack?.(); return; }
+        if (!resendsAnswer(outcome) || !answer) return;
         if (!redrawnRef.current.all.has(card.requestId)) submitText(answer, heldBack(giveBack));
         else giveBack?.();
       },
@@ -2953,6 +3001,12 @@ export default function AgentChat({
                 {msg.role === "assistant" &&
                   mailboxMarksOf(msg.customEvents).map((label, k) => (
                     <MailboxMark key={`mbx-run-${msg.id}-${k}`} label={label} />
+                  ))}
+                {/* WT-4: this turn loaded a tool pack that the last turn did not
+                    hold. One plain line, no tap. Saved with the turn. */}
+                {msg.role === "assistant" &&
+                  packSwitchesOf(msg.customEvents).map((label, k) => (
+                    <PackSwitchMark key={`psw-${msg.id}-${k}`} label={label} />
                   ))}
                 <MessageBubble message={msg} sessionId={sessionId} onChoice={handleChoice}
                   onHitlRespond={handleGenUiHitl}
