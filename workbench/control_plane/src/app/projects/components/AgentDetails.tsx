@@ -42,6 +42,7 @@ import {
   personSessions,
   sessionLine,
   subRows,
+  waitNow,
 } from "../lib/agentLenses";
 import { MODEL_ICON, NOT_REPORTED, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { waitingText } from "../lib/agentRuns";
@@ -298,6 +299,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   const subs =
     read?.kind === "ready" ? subRows(read.children) : session.children.length > 0 ? subRows(session.children) : null;
   const names = (ids: readonly string[]) => ids.flatMap((id) => model.byId.get(id) ?? []);
+  const wait = waitNow(session, nowMs);
   const place = sessionPlace({
     host: session.host,
     host_kind: session.hostKind,
@@ -326,7 +328,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
           </span>
         </Fact>
         <Fact term="Last event">{relativeTime(session.lastAt, nowMs) || "Unknown"}</Fact>
-        {session.wait ? <Fact term="Waits on">{waitingText(session.wait, nowMs).replace(/^waiting on /, "")}</Fact> : null}
+        {wait ? <Fact term="Waits on">{waitingText(wait, nowMs).replace(/^waiting on /, "")}</Fact> : null}
         {session.dispatchers.length > 0 ? (
           <Fact term={DISPATCHED_BY_LABEL}>
             {names(session.dispatchers)

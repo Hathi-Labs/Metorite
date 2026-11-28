@@ -16,6 +16,8 @@
 
 **AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, the orchestrator outside the project, §3.12.8) is built, 2026-11-28, on branch `amr5b-mt-d7ef1c56-context-orchestrator`. The visual review and the owner preview are open.**
 
+**AMR-9 (task 4227, the delivery rail and the baton) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr9-mt-605b1df1-baton-rail`. The visual review and the owner preview are open.**
+
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
 **SW-104 (the machine and the model on each run) is built, 2026-11-21 (task 3625). migration 470.**
@@ -2491,6 +2493,23 @@ They keep their own gates.
 - **Risk.** HIGH (a visibility read). **Gate.** AGENT-SAFE. `AGENT_LENSES_ORGS` is on for one org, so the next release shows it there. D145 owner preview before the merge. **Depends on.** AMR-5.
 - **Built, 2026-11-28.** The read runs at most four more statements, and only in the scope of a project. Step 1 finds the dispatcher runs that the lines of the scope do not resolve. Step 2 runs only when step 1 finds one, and the cap counts what step 2 resolves. Step 3 runs only when step 2 finds a node that is not listed. Step 4 reads the projects of the context nodes that step 3 keeps. A lane that a context node dispatched is still in no orchestrator group, so the phone view and the details of the lane do not name it.
 
+#### AMR-9 · The delivery rail and the baton
+
+- **Metorite task.** 4227. Epic c3dd6993 (the orchestrator brief, comment 315078ad, rules 1 to 4 and 8).
+- **Scope.** The project Agents map says, for each agent card, who holds its work now. A fixed column at the right of the canvas holds the delivery rail, in delivery order: Review, CI, Merge queue, Release and Live. Each station shows its count, the age of its oldest wait and its state. The People station under the rail has one row for each person who holds a question or an approval. Each card draws at most one baton line to its holder.
+- **Non-goals.** No server change and no new read. "Agents at work" (AGA-8) does not change. The phone view gets a compact list of the stations and the People rows, with no line.
+- **The data of today.** The summary read gives each run `waiting_on`, `waiting_until`, `state`, `age` and `last_at`. `review` goes to Review, `ci` to CI and `deploy` to Release. `member`, and a run that waits for an answer, go to the People row of the person of the session. `agent` goes to the card of the dispatcher, or to the AMR-5b context card. With no dispatcher on the map, the card reads "Waits on another agent" and draws no line. A working sub-agent holds the work of a card with no wait, and it draws no line. Merge queue and Live have no data today. They draw their name and a muted "—", with no count. A 0 would claim that nothing waits.
+- **The one holder function.** `stationOf` in `lib/agentBaton.ts` is the one place where a wait becomes a station. SW-117, SW-118 and SW-119 add the data of Merge queue and Live. They extend that function behind a feature check of the read, and add no second path.
+- **The baton rule.** `batonRun` in `lib/agentLenses.ts` takes one run for each card, the most urgent first. The order is a wait past its `waiting_until`, a person, the delivery order and another agent. A tie takes the oldest wait. The card words (`cardFact`, `sessionLine`, the details) and the baton line read this one pick. The age of a wait comes from the run's `last_at`, because a later activity clears a wait. `age` is the fallback.
+- **Stuck colours.** The server sends a wait only while its time holds. A wait whose time passed reads `stale`, with no `waiting_on`, and a stale run draws no baton. So amber "past due" lasts only until the next read: the clock passes `waiting_until` of a `waiting` run. A lasting past-due line waits for SW-117. A person wait is amber after 4 hours and red after 24 hours, and both read "late". A session with a failed job (SW-116 `jobs.failed`) draws its baton red, and only that reads "failed". The tones come from `statusAccent.ts` (`agentLineStroke`, `agentStateChip`, `agentMarkFill`).
+- **Another agent.** `waitedAgent` gives the end of an agent wait: a dispatcher that the map draws, else the context card. With no such end, the card reads "Waits on another agent" and draws no line. A dispatcher outside the People choice has no end. When the end is the card's own dispatcher, the map draws no second line. The line from the dispatcher into the card takes the baton style instead: dashed, in the tone of the baton. Any other agent card gets its own baton line.
+- **The lines.** Two or more lines to one station or one People row join in one trunk node. A station counts every session in scope that it holds, folded or not. The trunk chip counts only the lines that the map draws, and its label says "N lines drawn". The dispatch lines do not change. The rail rows have fixed places, so a new read moves no station. Stations are not cards, and the bound of 40 cards does not count them.
+- **The station filter.** A click on a station narrows the map to the cards it holds. A second click, Escape or the toolbar chip clears it. A read that empties the station, or a change of the People choice, ends it, and it does not come back by itself. It composes with the find, the People choice, the folds and the selection. A click on a People row goes to the "Needs you" stop of that person, else to the oldest wait.
+- **Visibility.** A holder that the read does not name reads "another agent" or "a person". The map names no person, project or task that the read did not give.
+- **Fence.** `lib/agentBaton.test.ts`.
+- **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-5b.
+- **Built, 2026-11-28.** The rail is a column of graph nodes at x 1240. It stands right of the sub-agent column and the trunk room. So an open sub-agent column does not move it. When the box narrows and cuts the rail, the view fits the width again. A station and a People row show their count at every zoom.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -2824,6 +2843,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-1 to AMR-3 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_auth_me_shell.py tests/unit/test_auth_me_shell_r8.py`, `npx vitest run src/app/projects src/lib/shell/shellPrefs.test.ts src/lib/theme` in `workbench/control_plane`, then `visual-review` |
 | AMR-5 | `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | AMR-5b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
+| AMR-9 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -3029,6 +3049,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-26.** The lenses and the phone view of the Agents view, from the owner's mockup. It adds §3.12.8 and the rows AMR-1 to AMR-3.
 - **2026-11-27, one map.** The owner's ask of that day. It rewrites §3.12.8 and §3.12.9, and adds the row AMR-5.
 - **2026-11-28, the orchestrator outside the project.** Task 4111, decision G8. It adds one bullet to §3.12.8 and one sentence to §3.12.9, points §3.12.7 rule 4 to them, and adds the row AMR-5b.
+- **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-28, afternoon.** The data side of AMR-6 and AMR-8, for task 4206. It adds §3.12.11, the rows SW-116 and SW-114c, and their verify rows. It amends SW-115, which is no longer later work. It adds no code.
 - **2026-11-28.** ORCH-0 for task 4145. It adds §3.12.10, the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115, Q23 and their verify rows. It amends §3.10.10, §3.12.3, SW-59, SW-62, SW-107, SW-108, SW-114 and Q20. It adds no code.
