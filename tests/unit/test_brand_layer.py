@@ -240,3 +240,13 @@ def test_brand_site_refuses_a_folder_it_did_not_write(tmp_path):
     keep.unlink()
     assert _run_site(tmp_path, "metorite").returncode == 0
     assert _run_site(tmp_path, "metorite").returncode == 0
+
+
+def test_the_brand_table_names_one_org_word_only_as_a_legal_name():
+    # test_crm_answer_consistency.py exempts brand.py from its one-org word
+    # fence (BRAND_TABLE), so this test holds the rest of the file to it.
+    from tests.unit.test_crm_answer_consistency import ORG_WORDS
+
+    text = (ROOT / "packages" / "acb_common" / "acb_common" / "brand.py").read_text(encoding="utf-8")
+    hits = [line.strip() for line in text.splitlines() if ORG_WORDS.search(line)]
+    assert hits == ['legal_name="Dewin",']
