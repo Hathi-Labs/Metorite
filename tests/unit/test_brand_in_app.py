@@ -64,3 +64,12 @@ def test_no_fixed_article_before_the_brand(path):
     # "a {productName()}" reads "a Aroh". Use `aProduct()` of `lib/brandArticle`.
     code = _code_only(path.read_text(encoding="utf-8"), python=False)
     assert re.findall(r"\b[Aa] ['\"]?\$?\{productName\(\)\}", code) == []
+
+
+@pytest.mark.parametrize("path", [p for p in FILES if p.suffix == ".tsx"], ids=_id)
+def test_no_jsx_entity_text_right_after_a_brand_expression(path):
+    # Next's compiler (SWC) drops the space before JSX text that holds an
+    # entity: "{aProduct()} workspace you&apos;re" renders "Metoriteworkspace".
+    # Write the space as {" "}.
+    code = _code_only(path.read_text(encoding="utf-8"), python=False)
+    assert re.findall(r"(?:productName|aProduct)\(\)\} [^<{}`]*&[a-z]+;", code) == []
