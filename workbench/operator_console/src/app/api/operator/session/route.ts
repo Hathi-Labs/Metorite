@@ -13,6 +13,7 @@ import {
   revokeSession,
 } from "@/lib/console";
 import { proxyToConsole } from "@/lib/route";
+import { tokenSource } from "@/lib/googleSignin";
 import {
   COOKIE_OPTIONS,
   type IssuedSession,
@@ -57,6 +58,15 @@ export async function POST(request: Request): Promise<Response> {
         return interimSignIn(body, jar);
       }
       return json(400, { error: "access_token is required" });
+    }
+
+    // ⚠️ **AROH-5: on a box that is not on Supabase, the browser never holds
+    // a sign-in token** (review finding P3, 2026-11-28). The Google door swaps
+    // its code for the ID token on this server (`api/operator/google`). So a
+    // token posted here by a browser is a replay or a mistake, and the Console
+    // must never see it.
+    if (tokenSource() !== "supabase") {
+      return json(400, { error: "this deployment signs in with Google" });
     }
 
     let result;

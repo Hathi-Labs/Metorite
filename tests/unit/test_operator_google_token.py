@@ -424,3 +424,82 @@ def test_the_route_reads_the_switch_not_introspect():
     src = inspect.getsource(main.operator_sign_in)
     assert "operator_signin.verify_signin_token(req.access_token)" in src
     assert "operator_signin.introspect(" not in src
+
+
+# ── Review finding P2 (2026-11-28): an outage at Google cannot stall sign-in ──
+
+
+def test_a_failed_fetch_counts_toward_the_gap(key, server, monkeypatch):
+    """An outage must not turn every request into a fresh fetch."""
+    server.fail = OSError("no route")
+    start = time.monotonic()
+    monkeypatch.setattr(operator_google.KEYS, "_now", lambda: start)
+    for _ in range(5):
+        _refused(g.mint(key, g.claims()), server, "keys-unreachable")
+    assert len(server.calls) == 1
+
+    server.fail = None
+    monkeypatch.setattr(operator_google.KEYS, "_now", lambda: start + 61)
+    _verify(g.mint(key, g.claims()), server)
+    assert len(server.calls) == 2
+
+
+def test_a_stale_set_stops_after_the_ceiling(key, server, monkeypatch):
+    """A key that Google may have retired is not used for ever."""
+    _verify(g.mint(key, g.claims()), server)
+    server.fail = OSError("no route")
+    start = time.monotonic()
+    ceiling = operator_google._KEYS_MAX_STALE_SECONDS
+    monkeypatch.setattr(operator_google.KEYS, "_now", lambda: start + ceiling + 1)
+    _refused(g.mint(key, g.claims()), server, "keys-unreachable")
+
+
+def test_the_fetch_runs_outside_the_lock(key, server):
+    """While one caller waits on Google, another with a held key goes on."""
+    import threading
+
+    _verify(g.mint(key, g.claims()), server)
+    operator_google.KEYS._fetched_at -= operator_google._KEYS_TTL_SECONDS + 1
+    operator_google.KEYS._tried_at = operator_google.KEYS._fetched_at
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow(url, **kwargs):
+        entered.set()
+        release.wait(10)
+        return server(url, **kwargs)
+
+    first = threading.Thread(
+        target=lambda: operator_google.verify(
+            g.mint(key, g.claims()), env=ENV, get=slow
+        )
+    )
+    first.start()
+    try:
+        assert entered.wait(5)
+        # The first caller is inside the fetch. A second caller must not wait
+        # for it: it uses the set it holds, and asks Google nothing.
+        done = threading.Event()
+        result = {}
+
+        def second():
+            result["claims"] = operator_google.verify(
+                g.mint(key, g.claims()), env=ENV, get=server
+            )
+            done.set()
+
+        threading.Thread(target=second).start()
+        assert done.wait(5), "the second sign-in waited behind the fetch"
+        assert result["claims"]["aud"] == g.CLIENT_ID
+    finally:
+        release.set()
+        first.join(10)
+
+
+def test_an_unknown_kid_during_a_fetch_is_refused_at_once(key, server):
+    _verify(g.mint(key, g.claims()), server)
+    operator_google.KEYS._fetching = True
+    operator_google.KEYS._tried_at = None
+    _refused(g.mint(key, g.claims(), kid="other"), server, "kid-unknown")
+    assert len(server.calls) == 1

@@ -167,6 +167,8 @@ describe("callback", () => {
 
   it.each([
     ["a wrong state", (s: string) => `code=c&state=${s}x`],
+    // The same length as the real state, so a compare of lengths alone fails.
+    ["a wrong state of the same length", () => `code=c&state=${newFlow().state}`],
     ["no state", () => "code=c"],
   ])("refuses %s before it calls Google", async (_, query) => {
     const flow = withFlow();

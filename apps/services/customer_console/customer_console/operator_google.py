@@ -84,6 +84,11 @@ MAX_TOKEN_AGE_SECONDS = 600
 #: How long a fetched key set stays fresh.
 _KEYS_TTL_SECONDS = 3600
 
+#: The oldest key set that a failed refresh may keep in use. After this, a
+#: box that cannot reach Google refuses every token, because Google may have
+#: retired the key (review finding P3, 2026-11-28).
+_KEYS_MAX_STALE_SECONDS = 24 * 3600
+
 #: The shortest gap between two fetches that an unknown ``kid`` forces.
 #: ⚠️ Without it, a stranger who sends a random ``kid`` on every request makes
 #: this box fetch Google's keys on every request.
@@ -126,14 +131,24 @@ Getter = Callable[..., Any]
 class _KeyCache:
     """Google's signing keys by ``kid``, fetched at most once an hour.
 
-    ⚠️ A sync FastAPI route runs in a thread pool, so two sign-ins can reach
-    this at once. The lock keeps one fetch and one dict.
+    ⚠️ **The fetch runs OUTSIDE the lock, and only one caller fetches at a
+    time** (review finding P2, 2026-11-28). A sync FastAPI route runs in a
+    thread pool. With the fetch inside the lock, a key server that hangs for
+    10 s held every other sign-in behind it, and a stranger with random
+    ``kid`` values could fill the pool. Now a caller who finds a fetch in
+    flight uses the set that it has, or is refused at once.
+
+    ⚠️ **A failed fetch counts toward the gap too.** The once-a-minute limit
+    reads the last TRY, not the last success. Without that, an outage at
+    Google turned every request into a fresh fetch.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._keys: dict[str, Any] = {}
         self._fetched_at: float | None = None
+        self._tried_at: float | None = None
+        self._fetching = False
         #: A monotonic clock, so a change of the wall clock cannot age the set.
         #: Tests replace it to move the cache forward in time.
         self._now: Callable[[], float] = time.monotonic
@@ -142,6 +157,18 @@ class _KeyCache:
         with self._lock:
             self._keys = {}
             self._fetched_at = None
+            self._tried_at = None
+            self._fetching = False
+
+    def _cached(self, kid: str, now: float) -> Any | None:
+        """A key from the set we hold, while the set is young enough to use.
+
+        ⚠️ **A stale set has a ceiling** (review finding P3). Without one, a
+        box cut off from Google kept a key that Google had retired, for ever.
+        """
+        if self._fetched_at is None or now - self._fetched_at >= _KEYS_MAX_STALE_SECONDS:
+            return None
+        return self._keys.get(kid)
 
     def key(self, kid: str, *, get: Getter) -> Any | None:
         with self._lock:
@@ -152,26 +179,41 @@ class _KeyCache:
             )
             if fresh and kid in self._keys:
                 return self._keys[kid]
-            # A stale set, or a key that Google may have added since the last
-            # fetch. An unknown kid forces a fetch only once a minute.
             recent = (
-                self._fetched_at is not None
-                and now - self._fetched_at < _FORCED_REFETCH_GAP_SECONDS
+                self._tried_at is not None
+                and now - self._tried_at < _FORCED_REFETCH_GAP_SECONDS
             )
-            if fresh and recent:
+            if recent or self._fetching:
+                # No fetch now. Use what we hold, or refuse at once.
+                held = self._cached(kid, now)
+                if held is not None:
+                    return held
+                if self._fetched_at is None or (
+                    self._tried_at is not None and self._tried_at > self._fetched_at
+                ):
+                    raise GoogleTokenRejected("keys-unreachable")
                 return None
-            try:
-                self._keys = _fetch_keys(get)
-            except GoogleTokenRejected:
-                # A key that we fetched from Google before is still a Google
-                # key when the key server does not answer now, so the set
-                # stays in use until a fetch works. A kid that we never saw is
-                # still a refusal.
-                if kid in self._keys:
-                    return self._keys[kid]
-                raise
-            self._fetched_at = now
-            return self._keys.get(kid)
+            self._fetching = True
+            self._tried_at = now
+
+        fetched: dict[str, Any] | None = None
+        try:
+            fetched = _fetch_keys(get)
+        except GoogleTokenRejected:
+            with self._lock:
+                held = self._cached(kid, self._now())
+            # A key that we fetched from Google before is still a Google key
+            # when the key server does not answer now, until the ceiling.
+            if held is not None:
+                return held
+            raise
+        finally:
+            with self._lock:
+                self._fetching = False
+                if fetched is not None:
+                    self._keys = fetched
+                    self._fetched_at = now
+        return fetched.get(kid)
 
 
 #: The one key cache of this process. Tests call ``KEYS.clear()``.
@@ -257,7 +299,9 @@ def verify(
             key=key,
             algorithms=_ALGORITHMS,
             audience=audience,
-            issuer=GOOGLE_ISSUERS,
+            # A list, not the tuple: PyJWT before 2.10 accepted only a str or
+            # a list here (review finding P3). The pin is >=2.10.1 as well.
+            issuer=list(GOOGLE_ISSUERS),
             leeway=LEEWAY_SECONDS,
             # PyJWT verifies the signature, `exp`, `iat`, `aud` and `iss` by
             # default. `require` makes an ABSENT claim a refusal too.

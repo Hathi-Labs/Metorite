@@ -94,6 +94,11 @@ describe("the flow values", () => {
     const { state } = newFlow();
     expect(stateMatches(state, state)).toBe(true);
     expect(stateMatches(state, `${state}x`)).toBe(false);
+    // ⚠️ A wrong state of the SAME length. Without it, a compare of the
+    // lengths alone passes every case here (verifier finding, 2026-11-28).
+    expect(stateMatches(state, newFlow().state)).toBe(false);
+    const flipped = (state[0] === "A" ? "B" : "A") + state.slice(1);
+    expect(stateMatches(state, flipped)).toBe(false);
     expect(stateMatches(state, null)).toBe(false);
     expect(stateMatches(state, "")).toBe(false);
   });

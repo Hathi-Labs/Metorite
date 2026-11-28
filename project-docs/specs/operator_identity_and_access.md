@@ -4,6 +4,10 @@
 after CP-12j.** Done-whens 1, 5 and 30 to 41 are MET, and 2 to 29 stay true.
 🔴 The owner still owes H-54, and no sign-in works until they finish it.
 
+⛔ **AROH-5 added a SECOND token source on 2026-11-28 (task 4242).** Aroh has
+no Supabase, so a box can check a Google ID token against Google's keys. §4.1a
+holds it. It ships dark: `OPERATOR_TOKEN_SOURCE` defaults to `supabase`.
+
 ⛔ **CP-12i added a SECOND admission mode on 2026-09-02 (D71).** The owner
 assigns operators Gmail and outside addresses, so the Workspace directory
 cannot describe the staff. §4.1b holds the mode, the email fallback and the
@@ -439,8 +443,10 @@ An unknown value is a 503. The variable lives in BOTH containers, as
 1. PyJWT checks the signature. It accepts RS256 only, so `alg=none` and the
    HS256 key-confusion attack fail.
 2. The key comes from `https://www.googleapis.com/oauth2/v3/certs`, by `kid`.
-   The Console keeps the keys for one hour. An unknown `kid` forces a new
-   fetch at most once a minute.
+   The Console keeps the keys for one hour. The Console tries a fetch at most
+   once a minute, and the gap also starts at a fetch that fails. Only one caller fetches at a
+   time, outside the lock. When a fetch fails, the old keys stay in use for
+   24 hours at most.
 3. `iss` is `https://accounts.google.com` or `accounts.google.com`.
 4. `aud` is exactly `OPERATOR_GOOGLE_CLIENT_ID`, and `azp` is the same client
    when it is present. A token of the member app never opens this console.
@@ -469,7 +475,8 @@ The OAuth authorization-code flow runs on the console's server:
    `access_token`.
 
 The ID token never reaches browser JavaScript. Both routes answer 404 unless
-`OPERATOR_TOKEN_SOURCE=google`.
+`OPERATOR_TOKEN_SOURCE=google`. On a box that is not on `supabase`, the old route
+`POST /api/operator/session` refuses a token from the browser with a 400.
 
 **The settings of an Aroh box.** Console: `OPERATOR_TOKEN_SOURCE=google`,
 `OPERATOR_GOOGLE_CLIENT_ID`, `OPERATOR_SIGNIN_PROVIDER=google`,
