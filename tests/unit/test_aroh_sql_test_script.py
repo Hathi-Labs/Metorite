@@ -48,6 +48,7 @@ def has(name): return os.path.exists(os.path.join(state, name))
 def touch(name, text=""):
     with open(os.path.join(state, name), "w", encoding="utf-8") as fh: fh.write(text)
 cmd = " ".join(a for a in args if not a.startswith("--"))
+if cmd.startswith("beta "): cmd = cmd[5:]
 if cmd.startswith("auth print-access-token"): print("tok-123"); sys.exit(0)
 if cmd.startswith("config get-value account"): print("fake@example.test"); sys.exit(0)
 if cmd.startswith("sql instances list"): sys.exit(1 if os.environ.get("FAKE_NO_SQL") else 0)
@@ -69,7 +70,9 @@ if cmd.startswith("sql instances create"): touch("instance"); sys.exit(0)
 if cmd.startswith("sql databases describe"): sys.exit(1)
 if cmd.startswith("sql databases create"): sys.exit(0)
 if cmd.startswith("secrets describe"): sys.exit(0 if has("secret") else 1)
-if cmd.startswith("secrets create"): touch("secret"); sys.exit(0)
+if cmd.startswith("secrets create"):
+    if os.environ.get("FAKE_SM_FAIL"): sys.exit(1)
+    touch("secret"); sys.exit(0)
 if cmd.startswith("secrets versions add"):
     touch("secret_value", sys.stdin.read()); sys.exit(0)
 if cmd.startswith("secrets versions access"):
@@ -203,6 +206,7 @@ def box(tmp_path):
     ("AROH_VPC", "default", "aroh-vpc only"),
     ("AROH_SQL_RANGE", "10.0.0.0/16", "10.41.0.0/16"),
     ("AROH_SQL_SHARDS", "12", "1 to 8"),
+    ("AROH_PROJECT", "other-project-1", "metorite-513907 only"),
 ])
 def test_a_value_outside_the_fences_stops_before_any_google_call(box, var, value, needle):
     r = box.run("create", **{var: value})
@@ -219,14 +223,14 @@ def test_the_defaults_pass_the_fences(box):
 # ── create ──────────────────────────────────────────────────────────────────
 
 def _create_args(box):
-    return next(c for c in box.calls() if c[2:5] == ["sql", "instances", "create"])
+    return next(c for c in box.calls() if c[2:6] == ["beta", "sql", "instances", "create"])
 
 
 def test_create_makes_a_private_zonal_instance_with_the_aroh_labels(box):
     r = box.run("create")
     assert r.returncode == 0, r.stderr
     args = _create_args(box)
-    assert args[5] == "aroh-sql-test"
+    assert args[6] == "aroh-sql-test"
     for want in (
         "--no-assign-ip",
         "--network=projects/metorite-513907/global/networks/aroh-vpc",
@@ -245,6 +249,15 @@ def test_create_makes_a_private_zonal_instance_with_the_aroh_labels(box):
     joined = " ".join(" ".join(c) for c in box.calls())
     assert "--assign-ip" not in joined.replace("--no-assign-ip", "")
     assert "authorized-networks" not in joined
+
+
+def test_create_uses_the_beta_track_for_the_instance(box):
+    """In SDK 594 the GA command has no --labels and no
+    --allocated-ip-range-name. The fake accepts any flag, so this pins the
+    track that has both."""
+    assert box.run("create").returncode == 0
+    assert any(c[2:6] == ["beta", "sql", "instances", "create"] for c in box.calls())
+    assert not any(c[2:5] == ["sql", "instances", "create"] for c in box.calls())
 
 
 def test_create_reserves_the_kept_range_and_peers_it(box):
@@ -270,7 +283,7 @@ def test_a_failed_peering_stops_before_the_instance(box):
     r = box.run("create", FAKE_PEERING_FAIL="1")
     assert r.returncode == 1
     assert "servicenetworking.services.addPeering" in r.stderr
-    assert not any(c[2:5] == ["sql", "instances", "create"] for c in box.calls())
+    assert not any(c[3:6] == ["sql", "instances", "create"] for c in box.calls())
 
 
 def test_a_missing_permission_stops_preflight_and_creates_nothing(box):
@@ -317,6 +330,17 @@ def test_without_secret_manager_the_password_goes_in_a_0600_file(box):
     assert not any(c[2:4] == ["secrets", "create"] for c in box.calls())
 
 
+def test_a_failed_secret_store_falls_back_to_the_file_and_then_sets(box):
+    """Store first, then set: a store that fails never leaves the instance
+    with a password that no store holds."""
+    r = box.run("create", FAKE_SM_FAIL="1")
+    assert r.returncode == 0, r.stderr
+    f = box.lanes / "aroh-sql-test.pgpass"
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert json.loads(box.log("user_body"))["password"] == PASSWORD
+    assert f.read_text(encoding="utf-8").endswith(f":{PASSWORD}\n")
+
+
 def test_a_second_create_keeps_the_password(box):
     assert box.run("create").returncode == 0
     first = box.log("user_body")
@@ -338,7 +362,7 @@ def test_an_old_range_with_another_cidr_is_refused(box):
     r = box.run("create", FAKE_RANGE="10.99.0.0\t20\taroh-vpc")
     assert r.returncode == 1
     assert "not '10.41.0.0/16' on aroh-vpc" in r.stderr
-    assert not any(c[2:5] == ["sql", "instances", "create"] for c in box.calls())
+    assert not any(c[3:6] == ["sql", "instances", "create"] for c in box.calls())
 
 
 # ── The host ────────────────────────────────────────────────────────────────
@@ -354,9 +378,10 @@ def test_an_instance_with_a_public_ip_is_refused(box, ips):
 
 
 @pytest.mark.parametrize("host", ["10.0.1.5", "34.47.154.167", "db.abcd.supabase.co",
-                                  "aws-0-ap-south-1.pooler.supabase.com"])
+                                  "aws-0-ap-south-1.pooler.supabase.com",
+                                  "10.41.0.3\nevil.example.com"])
 def test_a_host_outside_the_private_range_is_refused(box, host):
-    r = box.run("probe", AROH_SQL_HOST=host)
+    r = box.run("probe", FAKE_IPS=json.dumps([{"type": "PRIVATE", "ipAddress": host}]))
     assert r.returncode == 2
     assert "10.41.0.0/16" in r.stderr
     assert box.log("psql.log") == ""
@@ -377,7 +402,7 @@ def test_the_ladder_goes_through_the_repo_runner_over_libpq(box):
     # Two passes on each of 3 tenant databases (main + 2 shards).
     assert len(lines) == 6
     for line in lines:
-        mode, user, db, host, ssl, skip = line.split()
+        mode, user, _db, host, ssl, skip = line.split()
         assert (mode, user, host, ssl, skip) == ("local", "postgres", "10.41.0.3", "require", "1")
     assert [ln.split()[2] for ln in lines[::2]] == ["acb_tenant", "acb_tenant_s1", "acb_tenant_s2"]
     for call in box.calls("psql.log"):
@@ -444,14 +469,15 @@ def test_the_default_runners_are_the_repo_runners():
 # ── summary ─────────────────────────────────────────────────────────────────
 
 def _junit(path: Path, passed=0, failed=(), skipped=0):
-    cases = ['<testcase classname="t" name="ok%d" file="tests/unit/test_a.py"/>' % i
+    cases = [f'<testcase classname="t" name="ok{i}" file="tests/unit/test_a.py"/>'
              for i in range(passed)]
-    cases += ['<testcase classname="t" name="bad%d" file="tests/unit/test_b.py">'
-              '<failure message="%s"/></testcase>' % (i, m) for i, m in enumerate(failed)]
-    cases += ['<testcase classname="t" name="sk%d"><skipped message="R8"/></testcase>' % i
+    cases += [f'<testcase classname="t" name="bad{i}" file="tests/unit/test_b.py">'
+              f'<failure message="{m}"/></testcase>' for i, m in enumerate(failed)]
+    cases += [f'<testcase classname="t" name="sk{i}"><skipped message="R8"/></testcase>'
               for i in range(skipped)]
-    path.write_text('<testsuites><testsuite name="pytest">%s</testsuite></testsuites>'
-                    % "".join(cases), encoding="utf-8")
+    body = "".join(cases)
+    path.write_text(f'<testsuites><testsuite name="pytest">{body}</testsuite></testsuites>',
+                    encoding="utf-8")
 
 
 def test_summary_counts_and_names_the_cause_of_each_failure(box):
@@ -491,7 +517,7 @@ def test_the_cause_comes_from_the_message_not_the_test_source(box):
 def test_a_run_of_mostly_skips_is_not_a_pass(box):
     out = box.lanes / "aroh-sql-test" / "r8"
     out.mkdir(parents=True)
-    _junit(out / "shard-1.xml", passed=1, skipped=9)
+    _junit(out / "shard-1.xml", passed=4, skipped=6)
     r = box.run("summary")
     assert r.returncode != 0
     assert "did not reach the database" in r.stderr
@@ -521,3 +547,39 @@ def test_the_cost_estimate_names_a_day_figure(box):
     assert r.returncode == 0, r.stderr
     assert "a day" in r.stdout and "db-custom" not in r.stderr
     assert textwrap.dedent(r.stdout).startswith("estimate: USD")
+
+
+def _running(pid: int) -> bool:
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "zombie" not in status.lower()
+
+
+def test_a_stopped_r8_run_stops_its_own_shards(box, tmp_path):
+    """SIGTERM to the run stops each shard by its PID (CIV-16 clean-up)."""
+    import signal
+    import time
+
+    _created(box)
+    _exe(tmp_path / "bin" / "uv",
+         '#!/usr/bin/env bash\necho $$ >> "$FAKE_STATE/uv.pids"\nexec sleep 60\n')
+    p = subprocess.Popen(["bash", str(SCRIPT), "r8"], env=box.env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    pids_file = box.state / "uv.pids"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if pids_file.exists() and len(pids_file.read_text().split()) == 2:
+            break
+        time.sleep(0.2)
+    shard_pids = [int(x) for x in pids_file.read_text().split()]
+    assert len(shard_pids) == 2, "the two shards did not start"
+    p.send_signal(signal.SIGTERM)
+    p.communicate(timeout=20)
+    deadline = time.monotonic() + 10
+    alive = shard_pids
+    while alive and time.monotonic() < deadline:
+        alive = [pid for pid in shard_pids if _running(pid)]
+        time.sleep(0.2)
+    assert not alive, f"the shards {alive} still run after the stop"

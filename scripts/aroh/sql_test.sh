@@ -49,8 +49,9 @@ OUT="${AROH_SQL_OUT:-$LANES/aroh-sql-test}"
 SHARD_TIMEOUT="${AROH_SQL_SHARD_TIMEOUT:-5400}"
 TENANT_RUNNER="${AROH_SQL_TENANT_RUNNER:-$REPO_ROOT/scripts/apply_migrations.sh}"
 CONSOLE_RUNNER="${AROH_SQL_CONSOLE_RUNNER:-$REPO_ROOT/scripts/apply_customer_console_migrations.sh}"
-SQLADMIN="${AROH_SQLADMIN_URL:-https://sqladmin.googleapis.com/v1}"
-CRM="${AROH_CRM_URL:-https://cloudresourcemanager.googleapis.com/v1}"
+# Fixed on purpose: the token and the password body go to Google only.
+SQLADMIN="https://sqladmin.googleapis.com/v1"
+CRM="https://cloudresourcemanager.googleapis.com/v1"
 ADMIN_USER="postgres"
 
 say() { printf '%s\n' "$*" >&2; }
@@ -62,6 +63,8 @@ die() { say "ERROR: $1"; exit "${2:-1}"; }
 # make a resource outside the Aroh fences, and Google cannot rename one.
 guard_config() {
     local n
+    [ "$PROJECT" = "metorite-513907" ] \
+        || die "the project is '$PROJECT'. The aroh resources live in metorite-513907 only (docs/gcp_aroh.md §2)." 2
     for n in "$INSTANCE" "$RANGE_NAME" "$SECRET"; do
         case "$n" in
             aroh-*) ;;
@@ -80,7 +83,9 @@ guard_config() {
 # host, a public address or a typo all stop here.
 guard_host() {
     local h="$1"
-    if ! printf '%s' "$h" | grep -Eq '^10\.41\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+    # [[ =~ ]] tests the WHOLE value. grep tests each line, so a value with a
+    # second line would pass it.
+    if ! [[ "$h" =~ ^10\.41\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
         die "the database host '$h' is not a private address in 10.41.0.0/16. This script reaches aroh-sql-test only." 2
     fi
 }
@@ -172,7 +177,8 @@ load_password() {
     _AROH_PW_LOADED=1
     if use_secret_manager; then
         _AROH_PW="$(gc secrets versions access latest --secret="$SECRET" 2>/dev/null)" || _AROH_PW=""
-    elif [ -f "$PGPASS_FILE" ]; then
+    fi
+    if [ -z "$_AROH_PW" ] && [ -f "$PGPASS_FILE" ]; then
         _AROH_PW="$(cut -d: -f5- < "$PGPASS_FILE" | head -1)"
     fi
 }
@@ -198,12 +204,12 @@ set_password() {
 
 store_password() {
     local pw="$1" host="$2"
-    if has_permission secretmanager.secrets.create; then
-        if ! use_secret_manager; then
-            gc secrets create "$SECRET" --replication-policy=user-managed \
-                --locations="$REGION" --labels=app=aroh,env=test >/dev/null
-        fi
-        printf '%s' "$pw" | gc secrets versions add "$SECRET" --data-file=- >/dev/null
+    # testIamPermissions can say yes while the Secret Manager API is off. So a
+    # failed store falls back to the 0600 file.
+    if has_permission secretmanager.secrets.create \
+        && { use_secret_manager || gc secrets create "$SECRET" --replication-policy=user-managed \
+                --locations="$REGION" --labels=app=aroh,env=test >/dev/null; } \
+        && printf '%s' "$pw" | gc secrets versions add "$SECRET" --data-file=- >/dev/null; then
         say "  password: Secret Manager '$SECRET'"
     else
         mkdir -p "$(dirname "$PGPASS_FILE")"
@@ -226,7 +232,6 @@ run_pgpass() {
 
 # The private address. It refuses an instance that has a public one.
 instance_host() {
-    if [ -n "${AROH_SQL_HOST:-}" ]; then guard_host "$AROH_SQL_HOST"; printf '%s' "$AROH_SQL_HOST"; return; fi
     local json host
     json="$(gc sql instances describe "$INSTANCE" --format=json 2>/dev/null)" \
         || die "the instance '$INSTANCE' does not exist, or this account cannot read it."
@@ -283,7 +288,9 @@ cmd_create() {
     else
         # --no-assign-ip: no public IP (the Aroh fence). --edition=enterprise:
         # PG16 defaults to Enterprise Plus, which has no custom tier.
-        gc sql instances create "$INSTANCE" \
+        # The BETA track: in SDK 594 the GA command has no --labels and no
+        # --allocated-ip-range-name, and it refuses both.
+        gc beta sql instances create "$INSTANCE" \
             --database-version=POSTGRES_16 --edition=enterprise --tier="$TIER" \
             --region="$REGION" --zone="$ZONE" --availability-type=zonal \
             --storage-type=SSD --storage-size="${DISK_GB}GB" --storage-auto-increase \
@@ -303,8 +310,10 @@ cmd_create() {
     else
         local pw
         pw="$(new_password)"
-        set_password "$pw"
+        # Store first, then set. A store that fails then leaves the instance
+        # password as it was, and never leaves a password that no store holds.
         store_password "$pw" "$host"
+        set_password "$pw"
     fi
 
     say "5. The databases"
@@ -445,6 +454,8 @@ cmd_r8() {
     say "R8 files: $count, in $SHARDS shards"
 
     local pids=() i
+    # SIGINT or SIGTERM stops the shards that THIS run started, by PID.
+    trap 'say "stopping the shards"; kill -TERM "${pids[@]}" 2>/dev/null; exit 130' INT TERM
     for i in $(seq 1 "$SHARDS"); do
         (
             cd "$REPO_ROOT"
@@ -456,7 +467,9 @@ cmd_r8() {
             # and PGPASSFILE, so TLS and the password reach it too.
             unset DATABASE_URL
             # shellcheck disable=SC2046
-            timeout "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
+            # exec: the shard PID IS timeout, and timeout passes a TERM on to
+            # pytest. So the trap below stops a shard by its own PID.
+            exec timeout "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
                 -q -rs --reruns 1 -p no:cacheprovider \
                 --splits "$SHARDS" --group "$i" --splitting-algorithm duration_based_chunks \
                 -o junit_family=xunit1 --junitxml="$OUT/r8/shard-$i.xml"
@@ -501,6 +514,7 @@ CAUSES = (
 counts = collections.Counter()
 failing = collections.defaultdict(list)
 causes = collections.Counter()
+skips = collections.Counter()
 for path in files:
     for case in ET.parse(path).getroot().iter("testcase"):
         counts["total"] += 1
@@ -520,6 +534,7 @@ for path in files:
             failing[name].append((case.get("name"), cause))
         elif case.find("skipped") is not None:
             counts["skipped"] += 1
+            skips[(case.find("skipped").get("message") or "?")[:120]] += 1
         else:
             counts["passed"] += 1
 
@@ -528,13 +543,17 @@ print(f"total {t}: passed {counts['passed']}, failed {counts['failed']}, "
       f"error {counts['error']}, skipped {counts['skipped']}")
 for cause, n in causes.most_common():
     print(f"  cause {cause}: {n}")
+for reason, n in skips.most_common(5):
+    print(f"  skip {n}: {reason}")
 with open(os.path.join(out, "failing.txt"), "w", encoding="utf-8") as fh:
     for name in sorted(failing):
         for test, cause in failing[name]:
             fh.write(f"{name}::{test}\t{cause}\n")
 print(f"failing tests: {os.path.join(out, 'failing.txt')} ({len(failing)} files)")
-if t == 0 or counts["skipped"] >= 0.8 * t:
-    sys.exit("the skips are most of the run, so it did not reach the database. This is not a pass.")
+# Every file here is an R8 file, so a skip is rare when the run reaches the
+# database. Half the run skipped means a database of the pair was not reached.
+if t == 0 or counts["skipped"] >= 0.5 * t:
+    sys.exit("the skips are half the run or more, so it did not reach the database. This is not a pass.")
 sys.exit(1 if counts["failed"] or counts["error"] else 0)
 PY
 }
