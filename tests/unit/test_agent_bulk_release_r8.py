@@ -368,7 +368,16 @@ async def test_another_orgs_node_and_an_unknown_node_are_404(w) -> None:
     assert unknown.status_code == 404
     bad = await _release(w, w.owner, "not-a-node")
     assert bad.status_code == 404
+    long_project = await _release(w, w.owner, s.node, {"project_id": "x" * 100})
+    assert long_project.status_code == 404
+    # Another project scope holds no run of this node.
+    other = _board(w.p, w.org, w.email, STANDARD)
+    scoped = await _release(w, w.owner, s.node, {"project_id": other.project})
+    assert scoped.status_code == 404
     assert _open_runs(w, s.runs) == 1
+    # The project of the runs keeps them in scope.
+    inside = await _release(w, w.owner, s.node, {"project_id": s.board.project})
+    assert inside.json() == {"released": 1, "skipped": 0, "waiting": 0}
 
 
 @_DB_GATE

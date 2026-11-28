@@ -489,7 +489,7 @@ class SessionReleaseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirm: bool = False
-    project_id: str | None = Field(default=None, max_length=64)
+    project_id: str | None = None
 
 
 class ResumeIn(BaseModel):
@@ -4284,7 +4284,7 @@ async def release_session_runs(
 
     * Dark: ``agent_runs_enabled``, ``AGENTS_VIEW_ORGS``, ``AGENT_MAP_ORGS``
       and ``AGENT_BULK_RELEASE_ORGS`` must hold the org, or it is 404, as the
-      dark map is. A bad node id is the same 404.
+      dark map is. A bad node id and a bad ``project_id`` are the same 404.
     * A person only. A signed agent gets 403: it releases its own run.
     * The node resolves to its open runs through the ONE ``seen`` text of the
       map (``agent_summary.session_open_runs``, D12). A node that the caller
