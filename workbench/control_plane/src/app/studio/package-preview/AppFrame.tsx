@@ -147,7 +147,7 @@ function QueuePane({ fields, source, door, selected, choice }: {
     // The scroll margins keep the item clear of the page edge and of the phone bar (`--phone-nav-h`).
     <div ref={box} className={`${PANEL} scroll-mt-3 scroll-mb-[var(--phone-nav-h)]`} data-queue-item={shownId ?? undefined}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold text-foreground outline-none">
+        <h2 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
           {recordTitle(fields, pane.row)}
         </h2>
         <span className="@4xl:hidden">

@@ -101,7 +101,7 @@ function Queue({ layout, regions, renderView, titleOf }: Pick<LayoutBodyProps, "
     const node = id ? renderView(id) : null;
     return id && node ? (
       <section aria-label={titleOf(id)} data-queue-region={region} tabIndex={region === "list" ? -1 : undefined}
-        className="min-w-0 outline-none">{node}</section>
+        className="min-w-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">{node}</section>
     ) : null;
   };
   const list = pane(regions.list?.[0], "list");
