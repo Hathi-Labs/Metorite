@@ -473,6 +473,10 @@ function RailCard({ data }: { data: NodeData }) {
         {!namesOnly && row.oldestS !== null ? (
           <span className="shrink-0 text-muted-foreground">{ageWords(row.oldestS)}</span>
         ) : null}
+        {/* The word, not only the colour: in light mode the amber and red tokens look alike. */}
+        {!namesOnly && row.tone !== "ok" ? (
+          <span data-agent-row-word="" className={`${STATE_PILL} shrink-0 ${toneChip(row.tone)}`}>{toneWord(row.tone)}</span>
+        ) : null}
       </div>
     );
   }
