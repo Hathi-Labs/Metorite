@@ -314,6 +314,9 @@ ALLOWED: dict[str, str] = {
     "apps/skills/skill-my-tasks/skill_my_tasks/core.py::_reply_rows::to[:MAIL_RECIPIENTS_SHOWN]":
         "No recipient is lost in silence: the reply card names three addresses, gives the "
         "count of all, and says 'and N more'. The write takes no recipient (task 4015).",
+    "packages/acb_skills/acb_skills/chat_thread_tools.py::edit_chat::' '.join(str(name or '').split())[:TITLE_MAX]":
+        "One string, not rows: the new name of a chat, cut to 120 characters as the dock "
+        "cuts it (SESSION_TITLE_MAX). No row is behind the cut (PAR-11).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -346,8 +349,11 @@ ALLOWED: dict[str, str] = {
 #: EAC-1b added two: the note of an edited card names ten people and says 'and N more',
 #: and cuts one text of the member to 120 characters (94).
 #: Task 3977 added two: the shared cut of card lines ends with '+N more', and the
-#: draft pick card counts the drafts that it does not list (96). Task 4015 added
-#: one: the reply card names three recipient addresses and counts the rest (97).
+#: draft pick card counts the drafts that it does not list (96). PAR-11 part a
+#: added one: the new name of a chat, cut as the dock cuts it. The real count
+#: of ALLOWED was then 96.
+#: Task 4015 added one: the reply card names three recipient addresses and
+#: counts the rest.
 ALLOWED_CEILING = 97
 
 
