@@ -303,9 +303,15 @@ the unit. Metorite sets neither line, so Metorite does not change.
 **The identity.** `google-auth` reads Application Default Credentials. On a
 Google Cloud VM that is the attached service account. On a dev box it is the
 account of `gcloud auth application-default login`. Make no key file. The
-organization blocks key files (§2). The Router refuses Vertex while
-`VERTEXAI_CREDENTIALS` is set. Do not set `GOOGLE_APPLICATION_CREDENTIALS`
-either. No test checks that second rule.
+organization blocks key files (§2).
+
+**Settings that stop Vertex.** Set none of these in the Console unit. Each one
+names a key file or sends the token to another host. While one is set, the
+Router skips each Vertex step.
+
+- `VERTEXAI_CREDENTIALS`, `VERTEX_CREDENTIALS`,
+  `GOOGLE_APPLICATION_CREDENTIALS`
+- `VERTEXAI_API_BASE`, `VERTEX_API_BASE`
 
 The service account of the VM needs the role `roles/aiplatform.user`. We
 cannot give a role to a service account (§2), so the admin must give it.
@@ -330,6 +336,8 @@ every other field, for example `cache_control` and `thinking_blocks`.
   link, a web link or a file id gets HTTP 400.
 - A tool is a plain function. A Vertex built-in tool, such as search or URL
   context, gets HTTP 400.
+- A JSON schema points inside itself only. A `$ref` with a web link or a
+  `gs://` link gets HTTP 400.
 - Plain text that mentions a link passes.
 - `presence_penalty`, `frequency_penalty` and `logit_bias` do not reach
   Vertex.
@@ -340,9 +348,14 @@ test. Treat that change as HIGH.
 **To serve a model**, an operator declares it in the operator console, gives
 it a price, and binds it to a tier. Do those steps before the first call.
 
-**Not done yet.** The operator console Tiers page still shows "no key
-installed" for a Vertex step. The model picker offers no Vertex model, so the
-operator types its id. Provider health shows no Vertex outage.
+**Not done yet.**
+
+- The operator console Tiers page still shows "no key installed" for a Vertex
+  step.
+- The model picker offers no Vertex model, so the operator types its id.
+- Provider health shows no Vertex outage.
+- Catalog health shows a Vertex step as working for every task. The Router
+  serves chat only, so do not bind Vertex to another task.
 
 ## 8. The coding eval of 2026-11-18 and 19
 

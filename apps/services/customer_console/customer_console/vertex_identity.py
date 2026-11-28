@@ -40,9 +40,14 @@ The rules of the rebuilt request:
   retrieval or URL context.
 * A message keeps its role, text, inline media, tool calls and tool call id.
   A thought signature travels inside the tool call id, as litellm writes it.
+* A schema may point inside itself only (``#/...``). A ``$ref`` with a URL or
+  a ``gs://`` link is refused, because no test shows what Vertex does with it.
 
 A field that is not on the list is dropped. A part, role or tool that is not
 on the list refuses the request with 400.
+
+**The process too.** litellm reads a key file and a base URL from the process
+environment. Vertex is not served while one is set (``_FORBIDDEN_ENV``).
 """
 from __future__ import annotations
 
@@ -103,6 +108,16 @@ _AUDIO_FORMAT = re.compile(r"[A-Za-z0-9.+-]+(?:/[A-Za-z0-9.+-]+)?")
 _MEDIA_TYPE = re.compile(_MIME)
 _DETAILS = frozenset({"auto", "low", "medium", "high", "ultra_high"})
 
+#: A key file (the first three) or another host for the machine's token (the
+#: last two). litellm and google-auth read each one from the environment.
+_FORBIDDEN_ENV = (
+    "VERTEXAI_CREDENTIALS", "VERTEX_CREDENTIALS", "GOOGLE_APPLICATION_CREDENTIALS",
+    "VERTEXAI_API_BASE", "VERTEX_API_BASE",
+)
+
+#: The schema keywords that point at another schema.
+_POINTER_KEYS = frozenset({"$ref", "$dynamicRef", "$recursiveRef", "$id", "ref"})
+
 
 class VertexUnserved(Exception):
     """A Vertex step that this Router does not serve.
@@ -129,6 +144,16 @@ def _project() -> str:
 
 def _location() -> str:
     return os.environ.get(LOCATION_ENV, "").strip() or DEFAULT_LOCATION
+
+
+def _unsafe_process_setting() -> str | None:
+    """The name of a process setting that stops Vertex, or None."""
+    name = next((n for n in _FORBIDDEN_ENV if os.environ.get(n)), None)
+    if name is not None:
+        return name
+    import litellm
+
+    return "litellm.api_base" if litellm.api_base else None
 
 
 def machine_identity_vendors() -> frozenset[str]:
@@ -213,6 +238,18 @@ def _part(part: Any) -> dict[str, Any]:
     raise _refuse("this content part type is not allowed")
 
 
+def _check_pointers(node: Any) -> None:
+    """Refuse a schema that points at a URL or a Cloud Storage object."""
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            if key in _POINTER_KEYS and isinstance(value, str) and "://" in value:
+                raise _refuse("a schema may not point outside itself")
+            _check_pointers(value)
+    elif isinstance(node, (list, tuple)):
+        for value in node:
+            _check_pointers(value)
+
+
 def _content(content: Any) -> Any:
     if content is None or isinstance(content, str):
         return content
@@ -264,6 +301,7 @@ def _tool(tool: Any) -> dict[str, Any]:
     if isinstance(function.get("description"), str):
         out["description"] = function["description"]
     if isinstance(function.get("parameters"), Mapping):
+        _check_pointers(function["parameters"])
         out["parameters"] = dict(function["parameters"])
     return {"type": "function", "function": out}
 
@@ -286,11 +324,14 @@ def signed_call(kwargs: dict[str, Any], invocation: str = _SERVED_VERB) -> dict[
         raise VertexUnserved(f"Vertex is off: {PROJECT_ENV} is not set")
     if invocation != _SERVED_VERB or not _SERVED_MODEL.fullmatch(model):
         raise VertexUnserved("Vertex serves chat on vertex_ai/gemini-* only")
-    if os.environ.get("VERTEXAI_CREDENTIALS"):
-        raise VertexUnserved("VERTEXAI_CREDENTIALS names a key. Remove it from the unit")
+    setting = _unsafe_process_setting()
+    if setting is not None:
+        _log.warning("router.vertex_unsafe_setting", extra={"vx_setting": setting})
+        raise VertexUnserved(f"Vertex is not served while {setting} is set")
     messages = kwargs.get("messages")
     if not isinstance(messages, (list, tuple)) or not messages:
         raise _refuse("messages are required")
+    _check_pointers(kwargs.get("response_format"))
     out = {k: kwargs[k] for k in _ARGUMENTS if k in kwargs}
     out["messages"] = [_message(m) for m in messages]
     if kwargs.get("tools"):

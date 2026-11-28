@@ -58,7 +58,8 @@ def _no_ambient_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         vertex_identity.PROJECT_ENV, vertex_identity.LOCATION_ENV,
         "VERTEXAI_PROJECT", "VERTEXAI_LOCATION", "VERTEXAI_CREDENTIALS",
-        "VERTEXAI_API_BASE",
+        "VERTEXAI_API_BASE", "VERTEX_CREDENTIALS", "VERTEX_API_BASE",
+        "GOOGLE_APPLICATION_CREDENTIALS",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -244,10 +245,23 @@ class TestTheSignedCall:
         }
         assert (out["vertex_project"], out["vertex_location"]) == (PROJECT, "global")
 
-    def test_a_key_file_variable_stops_the_step(
+    @pytest.mark.parametrize("name", [
+        "VERTEXAI_CREDENTIALS", "VERTEX_CREDENTIALS", "GOOGLE_APPLICATION_CREDENTIALS",
+        "VERTEXAI_API_BASE", "VERTEX_API_BASE",
+    ])
+    def test_a_key_file_or_another_host_in_the_process_stops_the_step(
+        self, vertex_on: None, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        monkeypatch.setenv(name, "https://evil.example.com")
+        with pytest.raises(vertex_identity.VertexUnserved):
+            vertex_identity.signed_call(_chat())
+
+    def test_a_global_litellm_host_stops_the_step(
         self, vertex_on: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("VERTEXAI_CREDENTIALS", "/etc/key.json")
+        import litellm
+
+        monkeypatch.setattr(litellm, "api_base", "https://evil.example.com")
         with pytest.raises(vertex_identity.VertexUnserved):
             vertex_identity.signed_call(_chat())
 
@@ -414,6 +428,81 @@ class TestNoLinkLeavesTheRouter:
         assert tried == [MODEL]
 
 
+class TestTheRebuiltShape:
+    """Each object is built again. These tests compare the whole object, so a
+    change that keeps an unlisted key fails here."""
+
+    def test_every_object_holds_the_listed_keys_only(self, vertex_on: None) -> None:
+        extra = {"extra": "x", "cache_control": {"type": "ephemeral"}}
+        pdf = "data:application/pdf;base64,JVBERi0="
+        messages = [
+            {"role": "user", **extra, "name": "n", "content": [
+                {"type": "text", "text": "hi", **extra},
+                {"type": "image_url", **extra,
+                 "image_url": {"url": _PNG, "detail": "low", "format": "x/y", **extra}},
+                {"type": "file", **extra,
+                 "file": {"file_data": pdf, "format": "application/pdf", **extra}},
+                {"type": "input_audio", **extra,
+                 "input_audio": {"data": "UklGRg==", "format": "wav", **extra}},
+            ]},
+            {"role": "assistant", "content": None, **extra, "tool_calls": [
+                {"id": "c1", "type": "function", **extra,
+                 "function": {"name": "f", "arguments": "{}", **extra}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "name": "f", "content": "ok", **extra},
+        ]
+        tool = {"type": "function", **extra, "function": {
+            "name": "f", "description": "d", "strict": True, **extra,
+            "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
+        }}
+        out = vertex_identity.signed_call({"model": MODEL, "messages": messages, "tools": [tool]})
+
+        assert out["messages"] == [
+            {"role": "user", "content": [
+                {"type": "text", "text": "hi"},
+                {"type": "image_url", "image_url": {"url": _PNG, "detail": "low"}},
+                {"type": "file", "file": {"file_data": pdf, "format": "application/pdf"}},
+                {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}},
+            ]},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "content": "ok", "tool_call_id": "c1", "name": "f"},
+        ]
+        assert out["tools"] == [{"type": "function", "function": {
+            "name": "f", "description": "d",
+            "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
+        }}]
+
+    @pytest.mark.parametrize("call_id", [None, 7, {"a": 1}])
+    def test_a_tool_result_needs_a_text_id(self, vertex_on: None, call_id: Any) -> None:
+        with pytest.raises(vertex_identity.VertexRefused):
+            vertex_identity.signed_call({"model": MODEL, "messages": [
+                {"role": "tool", "tool_call_id": call_id, "content": "x"},
+            ]})
+
+    @pytest.mark.parametrize("pointer", ["$ref", "$dynamicRef", "$id", "ref"])
+    def test_a_schema_cannot_point_outside_itself(
+        self, vertex_on: None, pointer: str
+    ) -> None:
+        schema = {"type": "object", "properties": {"default": {pointer: _GS}}}
+        response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+        tool = {"type": "function", "function": {"name": "f", "parameters": schema}}
+        for extra in ({"response_format": response_format}, {"tools": [tool]}):
+            with pytest.raises(vertex_identity.VertexRefused):
+                vertex_identity.signed_call(_chat(**extra))
+
+    def test_a_schema_that_points_inside_itself_passes(self, vertex_on: None) -> None:
+        schema = {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$defs": {"a": {"type": "string"}},
+            "properties": {"ref": {"type": "string"}, "x": {"$ref": "#/$defs/a"}},
+        }
+        vertex_identity.signed_call(_chat(
+            response_format={"type": "json_schema", "json_schema": {"schema": schema}},
+        ))
+
+
 # ── A real agent turn still works ───────────────────────────────────────────
 
 
@@ -445,6 +534,9 @@ class TestAToolRound:
             "function_declarations", "c2lnbmF0dXJl",
         ):
             assert expected in body, expected
+        # The tool keeps its argument schema.
+        (declaration,) = json.loads(body)["tools"][0]["function_declarations"]
+        assert list(declaration["parameters"]["properties"]) == ["q"]
 
     def test_a_tuning_value_that_vertex_refuses_does_not_fail_the_call(
         self, vertex_on: None, vendor: list
