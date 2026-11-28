@@ -22,11 +22,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-#: The node kinds of kg §3.1. The CHECK ``kb_links_source_kind_check`` of the
-#: KG-4 migration mirrors this tuple (fence: test_kg_links_writer.py).
+#: The node kinds of kg §3.1, then the five of kg §3.1a (CI-R1c, task 4172).
+#: The CHECK ``kb_links_source_kind_check`` of the last migration that sets it
+#: (521) mirrors this tuple (fence: test_kg_links_writer.py). A kind is a
+#: pointer to an app record. Its object type lives in the meaning model.
 NODE_KINDS: tuple[str, ...] = (
     "task", "email", "person", "lead", "deal", "contact", "company",
     "artifact", "whatsapp", "page", "entity", "meeting",
+    "project", "calendar_event", "document", "studio_record", "connection_record",
 )
 
 #: The provenance values of kg §4.2, and the confidence of an EXTRACTED edge.
@@ -117,6 +120,12 @@ CODES: tuple[EdgeCode, ...] = (
     EdgeCode("page_of", "page", "a page", live=False),
     EdgeCode("entity_of", "entity", "an entity", live=False),
     EdgeCode("meeting_of", "meeting", "a meeting", live=False),
+    EdgeCode("project_of", "project", "a project", live=False),
+    EdgeCode("calendar_event_of", "calendar_event", "a calendar event", live=False),
+    EdgeCode("document_of", "document", "a Drive document", live=False),
+    EdgeCode("studio_record_of", "studio_record", "a Studio record", live=False),
+    EdgeCode("connection_record_of", "connection_record", "an outside record",
+             live=False),
 )
 
 #: The closed list of the edge codes.
