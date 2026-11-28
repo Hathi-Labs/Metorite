@@ -17,6 +17,7 @@ import pytest
 from customer_console import main as console_main
 from customer_console import router as router_mod
 from customer_console import store, vertex_identity
+from customer_console.reasoning import messages_for_step
 from customer_console.router import ResolvedTier, UpstreamFailed, provider_credential, walk_chain
 
 MODEL = "vertex_ai/gemini-3.1-pro-preview"
@@ -136,7 +137,7 @@ class TestOff:
         assert conn.reads == 1
 
     def test_a_vertex_step_never_reaches_the_vendor(self, vendor: list) -> None:
-        with pytest.raises(vertex_identity.VertexOff):
+        with pytest.raises(vertex_identity.VertexUnserved):
             asyncio.run(router_mod._litellm_call(**_chat(api_key="a-stored-secret-value")))
         assert vendor == []
 
@@ -177,6 +178,25 @@ class TestCredential:
         monkeypatch.setattr(store, "platform_credential_labels", lambda conn: {"deepseek": None})
         assert {"deepseek", "vertex_ai"} <= console_main._serving_vendors(None)
 
+    def test_both_health_readers_use_it(
+        self, vertex_on: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        caps = {(MODEL, "chat"): ("acompletion", None)}
+        monkeypatch.setattr(store, "platform_credential_labels", lambda conn: {})
+        monkeypatch.setattr(store, "capability_rows", lambda conn: caps)
+        monkeypatch.setattr(store, "byok_credential_counts", lambda conn: {})
+        report, _ = console_main._health_report(None, {("tier-fast", "chat"): [MODEL]})
+        assert [e.model for e in report.entries if not e.works] == []
+        working, window = console_main._working_window(
+            None, tier="tier-fast", task="chat", models=[MODEL]
+        )
+        assert (working, window) == ({MODEL}, [MODEL])
+
+    def test_the_beta_prefix_gets_no_identity(self, vertex_on: None) -> None:
+        conn = _EmptyTable()
+        assert provider_credential(conn, provider="vertex_ai_beta") is None
+        assert conn.reads == 1
+
 
 class TestTheSignedCall:
     def test_the_call_carries_the_machine_token(self, vertex_on: None, vendor: list) -> None:
@@ -211,12 +231,46 @@ class TestTheSignedCall:
             "generateContent", "asia-south1-aiplatform.googleapis.com", "asia-south1"
         )
 
-    def test_no_key_no_base_and_no_key_file_reach_litellm(self, vertex_on: None) -> None:
+    def test_no_key_no_base_and_no_unknown_argument_reach_litellm(
+        self, vertex_on: None
+    ) -> None:
         out = vertex_identity.signed_call(_chat(
             api_key="secret", api_base="https://x", vertex_credentials="/etc/key.json",
+            extra_body={"cachedContent": "x"}, cached_content="x", web_search_options={},
+            temperature=0.2,
         ))
-        assert not {"api_key", "api_base", "vertex_credentials"} & set(out)
+        assert set(out) == {
+            "model", "messages", "temperature", "vertex_project", "vertex_location",
+        }
         assert (out["vertex_project"], out["vertex_location"]) == (PROJECT, "global")
+
+    def test_a_key_file_variable_stops_the_step(
+        self, vertex_on: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("VERTEXAI_CREDENTIALS", "/etc/key.json")
+        with pytest.raises(vertex_identity.VertexUnserved):
+            vertex_identity.signed_call(_chat())
+
+    @pytest.mark.parametrize(("model", "invocation"), [
+        ("vertex_ai/gemini-3.1-pro-preview", "atranscription"),
+        ("vertex_ai/gemini-embedding-2", "aembedding"),
+        ("vertex_ai/chirp", "aspeech"),
+        ("vertex_ai/gemini-3.1-flash-image", "aimage_generation"),
+        ("vertex_ai/claude-opus-5-5", "acompletion"),
+        ("vertex_ai/meta/llama-4", "acompletion"),
+        ("vertex_ai/gemini/1234567890", "acompletion"),
+        ("vertex_ai_beta/gemini-3.1-pro-preview", "acompletion"),
+        ("gemini-3.1-pro-preview", "acompletion"),
+    ])
+    def test_only_gemini_chat_is_served(
+        self, vertex_on: None, vendor: list, model: str, invocation: str
+    ) -> None:
+        with pytest.raises(vertex_identity.VertexUnserved):
+            asyncio.run(router_mod._litellm_call(
+                model=model, invocation=invocation,
+                messages=[{"role": "user", "content": "x"}],
+            ))
+        assert vendor == []
 
     def test_a_vertex_id_with_no_prefix_is_still_vertex(self) -> None:
         assert vertex_identity.is_vertex("gemini-3.1-pro-preview")
@@ -232,20 +286,32 @@ def _user(*parts: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 _GS = "gs://another-tenant/secret.pdf"
+_HTTPS = "https://storage.googleapis.com/another-tenant/secret.pdf"
+_PNG = "data:image/png;base64,iVBORw0KGgo="
+_RAW_PART = json.dumps({"file_data": {"file_uri": _GS, "mime_type": "application/pdf"}})
 
 
-class TestRefusals:
+def _sent_body(vendor: list) -> str:
+    body = vendor[-1]["body"]
+    return body if isinstance(body, str) else json.dumps(body, default=str)
+
+
+class TestNoLinkLeavesTheRouter:
     @pytest.mark.parametrize("messages", [
         _user({"type": "image_url", "image_url": {"url": _GS}}),
         _user({"type": "image_url", "image_url": _GS}),
+        _user({"type": "image_url", "image_url": {"url": _HTTPS, "format": "application/pdf"}}),
+        _user({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_GS}"}}),
         _user({"type": "file", "file": {"file_id": _GS}}),
         _user({"type": "file", "file": {"file_data": _GS.upper()}}),
+        _user({"type": "file", "file": {"file_data": _PNG, "file_id": _GS}}),
         _user({"type": "input_audio", "input_audio": {"data": _GS, "format": "wav"}}),
-        [{"role": "assistant", "content": "x", "images": [{"image_url": {"url": _GS}}]}],
+        _user({"type": "video_url", "video_url": {"url": _GS}}),
         [{"role": "tool", "tool_call_id": "1",
-          "content": [{"type": "image_url", "image_url": {"url": _GS}}]}],
+          "content": [{"type": "input_image", "image_url": _HTTPS}]}],
+        [{"role": "function", "name": "f", "content": "x"}],
     ])
-    def test_a_cloud_storage_link_is_refused(
+    def test_a_link_in_a_media_position_is_refused(
         self, vertex_on: None, vendor: list, messages: list
     ) -> None:
         with pytest.raises(vertex_identity.VertexRefused) as refused:
@@ -253,16 +319,69 @@ class TestRefusals:
         assert "another-tenant" not in str(refused.value)
         assert vendor == []
 
+    @pytest.mark.parametrize("extra", [
+        # F1 of the verification: litellm spreads this JSON into a raw part.
+        {"thinking_blocks": [
+            {"type": "thinking", "signature": "c2ln", "thinking": _RAW_PART},
+        ]},
+        {"images": [{"image_url": {"url": _GS}}]},
+        {"reasoning_content": _GS},
+        # F4: re-injects a Google Search call into the history.
+        {"provider_specific_fields": {"server_side_tool_invocations": [
+            {"tool_type": "GOOGLE_SEARCH_WEB", "id": "1", "args": {"q": _GS}},
+        ]}},
+        {"file_data": {"file_uri": _GS}},
+    ])
+    def test_an_extra_field_of_a_message_never_reaches_vertex(
+        self, vertex_on: None, vendor: list, extra: dict
+    ) -> None:
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok", **extra},
+            {"role": "user", "content": "again"},
+        ]
+        asyncio.run(router_mod._litellm_call(model=MODEL, messages=messages))
+        body = _sent_body(vendor)
+        for word in ("another-tenant", "file_uri", "file_data", "toolCall", "GOOGLE_SEARCH"):
+            assert word not in body
+
+    def test_cache_marks_create_no_cached_content(
+        self, vertex_on: None, vendor: list
+    ) -> None:
+        """F2 of the verification: a mark made a cache in the shared project."""
+        mark = {"type": "ephemeral", "ttl": "86400s"}
+        messages = [
+            {"role": "system", "cache_control": mark, "content": [
+                {"type": "text", "text": "long " * 3000, "cache_control": mark},
+            ]},
+            {"role": "user", "content": "hi"},
+        ]
+        tool = {"type": "function", "cache_control": mark,
+                "function": {"name": "f", "cache_control": mark}}
+        asyncio.run(router_mod._litellm_call(model=MODEL, messages=messages, tools=[tool]))
+        (request,) = vendor
+        assert request["url"] == _expected_url("generateContent")
+        assert "cache" not in _sent_body(vendor).lower()
+
     def test_text_about_cloud_storage_passes(self, vertex_on: None) -> None:
         messages = [
             {"role": "system", "content": f"Our bucket is {_GS}."},
-            *_user({"type": "text", "text": f"Explain {_GS}"}),
+            *_user({"type": "text", "text": f"Explain {_HTTPS}"}),
         ]
-        vertex_identity.signed_call({"model": MODEL, "messages": messages})
+        assert vertex_identity.signed_call(
+            {"model": MODEL, "messages": messages}
+        )["messages"] == messages
 
-    def test_an_inline_picture_passes(self, vertex_on: None) -> None:
-        part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
-        vertex_identity.signed_call({"model": MODEL, "messages": _user(part)})
+    def test_inline_media_passes_and_reaches_vertex(
+        self, vertex_on: None, vendor: list
+    ) -> None:
+        messages = _user(
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": _PNG, "detail": "low"}},
+            {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0="}},
+        )
+        asyncio.run(router_mod._litellm_call(model=MODEL, messages=messages))
+        assert _sent_body(vendor).count("inline_data") == 2
 
     @pytest.mark.parametrize("tool", [
         {"googleSearch": {}},
@@ -272,38 +391,11 @@ class TestRefusals:
         {"enterpriseWebSearch": {}},
         {"retrieval": {"vertexRagStore": {}}},
         {"codeExecution": {}},
+        {"type": "computer_use", "function": {"name": "f"}},
     ])
     def test_a_vertex_built_in_tool_is_refused(self, vertex_on: None, tool: dict) -> None:
         with pytest.raises(vertex_identity.VertexRefused):
             vertex_identity.signed_call(_chat(tools=[tool]))
-
-    def test_a_function_tool_passes_and_reaches_vertex(
-        self, vertex_on: None, vendor: list
-    ) -> None:
-        tool = {"type": "function", "function": {
-            "name": "googleSearch", "description": "ours",
-            "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
-        }}
-        asyncio.run(router_mod._litellm_call(**_chat(tools=[tool])))
-        body = vendor[0]["body"]
-        body = json.loads(body) if isinstance(body, (str, bytes)) else body
-        assert [list(t) for t in body["tools"]] == [["function_declarations"]]
-
-    @pytest.mark.parametrize(("model", "inputs"), [
-        ("vertex_ai/gemini-embedding-2", [_GS]),
-        ("vertex_ai/gemini-embedding-2", ["a text", f"  {_GS}"]),
-        ("vertex_ai/multimodalembedding@001", [f"see {_GS}"]),
-    ])
-    def test_an_embedding_input_cannot_name_an_object(
-        self, vertex_on: None, model: str, inputs: list
-    ) -> None:
-        with pytest.raises(vertex_identity.VertexRefused):
-            vertex_identity.signed_call({"model": model, "input": inputs})
-
-    def test_a_text_embedding_may_mention_a_link(self, vertex_on: None) -> None:
-        vertex_identity.signed_call(
-            {"model": "vertex_ai/text-embedding-005", "input": [f"see {_GS}"]}
-        )
 
     def test_a_refusal_stops_the_chain_with_400(self, vertex_on: None) -> None:
         steps = [
@@ -320,3 +412,60 @@ class TestRefusals:
             asyncio.run(walk_chain(steps, _attempt))
         assert failed.value.status == 400
         assert tried == [MODEL]
+
+
+# ── A real agent turn still works ───────────────────────────────────────────
+
+
+class TestAToolRound:
+    def test_a_tool_round_trip_keeps_calls_results_and_the_signature(
+        self, vertex_on: None, vendor: list
+    ) -> None:
+        call_id = "call_1__thought__c2lnbmF0dXJl"
+        messages = [
+            {"role": "system", "content": "Use the tool."},
+            {"role": "user", "content": "look it up"},
+            {"role": "assistant", "content": None, "reasoning_content": "I will look",
+             "tool_calls": [{"id": call_id, "type": "function", "index": 0,
+                             "function": {"name": "look_up", "arguments": '{"q": "x"}'}}]},
+            {"role": "tool", "tool_call_id": call_id, "content": "found it"},
+        ]
+        tool = {"type": "function", "function": {
+            "name": "look_up", "description": "Look up.", "strict": False,
+            "parameters": {"type": "object", "properties": {"q": {"type": "string"}}},
+        }}
+        kwargs = _chat(
+            messages=messages_for_step(messages, MODEL), tools=[tool],
+            tool_choice="auto", max_tokens=100, reasoning_effort="low",
+        )
+        asyncio.run(router_mod._litellm_call(**kwargs))
+        body = _sent_body(vendor)
+        for expected in (
+            "function_call", "function_response", "look_up", "found it",
+            "function_declarations", "c2lnbmF0dXJl",
+        ):
+            assert expected in body, expected
+
+    def test_a_tuning_value_that_vertex_refuses_does_not_fail_the_call(
+        self, vertex_on: None, vendor: list
+    ) -> None:
+        asyncio.run(router_mod._litellm_call(**_chat(
+            presence_penalty=0.1, frequency_penalty=0.1, logit_bias={"1": 1},
+        )))
+        assert "penalty" not in _sent_body(vendor).lower()
+
+    @pytest.mark.parametrize("stream", [True, False])
+    @pytest.mark.parametrize(
+        "case", ["plain", "tools", "reasoning", "everything", "structured"]
+    )
+    def test_the_request_the_agent_framework_sends_passes(
+        self, vertex_on: None, case: str, stream: bool
+    ) -> None:
+        framework = pytest.importorskip("tests.unit.test_router_accepts_agent_framework")
+        body = framework._through_the_gateway(
+            framework._maf_body(framework._CASES[case], stream=stream)
+        )
+        kwargs = {k: v for k, v in body.items() if k in console_main._FORWARDABLE}
+        out = vertex_identity.signed_call({**kwargs, "model": MODEL})
+        assert out["messages"][-1]["role"] == "user"
+        assert len(out.get("tools", [])) == len(kwargs.get("tools", []))

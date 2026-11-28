@@ -19,21 +19,36 @@ Console unit.
 :func:`signed_call`. Every door of the Router goes through both, so there is
 no second client path.
 
-🔴 **The machine's identity is shared by every tenant**, so a request must not
-choose what that identity reads. Two things in an OpenAI-shaped request would
-make Vertex read data of the project:
+**What it serves:** chat (``acompletion``) on ``vertex_ai/gemini-*``. Every
+other verb and Vertex model is refused, and the chain tries its next step.
 
-* a ``gs://`` link in a media part (Vertex reads the object with the
-  project's own rights), and
-* a Vertex built-in tool, for example search, retrieval or URL context
-  (it reads outside the request, and nothing meters it).
+🔴 **The machine's identity is shared by every tenant, so this is an ALLOW
+LIST.** :func:`signed_call` builds each Vertex request again from the fields
+named here. It does not look for bad fields, because litellm reads an
+OpenAI-shaped message in many places. Two found in review:
 
-:func:`signed_call` refuses both with a 400. A plain function tool and an
-inline (base64) or public ``https://`` media part pass.
+* ``thinking_blocks[].thinking`` is parsed as JSON and spread into a raw
+  Gemini part, so it can name any ``file_data`` object of the project.
+* ``cache_control`` creates cached content in the shared project, with a
+  lifetime that the caller chooses and nothing meters.
+
+The rules of the rebuilt request:
+
+* A media part holds inline base64 data only. No ``gs://`` link, no
+  ``https://`` link and no file id, so nothing is fetched for a caller.
+* A tool is a plain function. No Vertex built-in, such as search,
+  retrieval or URL context.
+* A message keeps its role, text, inline media, tool calls and tool call id.
+  A thought signature travels inside the tool call id, as litellm writes it.
+
+A field that is not on the list is dropped. A part, role or tool that is not
+on the list refuses the request with 400.
 """
 from __future__ import annotations
 
+import logging
 import os
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -41,35 +56,64 @@ __all__ = [
     "DEFAULT_LOCATION",
     "LOCATION_ENV",
     "PROJECT_ENV",
-    "VERTEX_VENDORS",
-    "VertexOff",
     "VertexRefused",
+    "VertexUnserved",
     "is_vertex",
     "machine_identity_vendors",
     "signed_call",
 ]
 
+_log = logging.getLogger(__name__)
+
 PROJECT_ENV = "CUSTOMER_CONSOLE_VERTEX_PROJECT"
 LOCATION_ENV = "CUSTOMER_CONSOLE_VERTEX_LOCATION"
 DEFAULT_LOCATION = "global"
 
-#: The litellm providers that sign with a Google identity.
-VERTEX_VENDORS = frozenset({"vertex_ai", "vertex_ai_beta"})
+#: The one provider prefix that signs with the machine's identity.
+_VENDOR = "vertex_ai"
 
-_GCS_SCHEME = "gs://"
+#: The litellm providers that would sign with a Google identity. The extra one
+#: is never served. It is named so that it is refused and not sent.
+_GOOGLE_PROVIDERS = frozenset({_VENDOR, "vertex_ai_beta"})
+
+#: The models served. A Gemini id and nothing after it, so no tuned endpoint
+#: path and no partner model.
+_SERVED_MODEL = re.compile(r"vertex_ai/gemini-[A-Za-z0-9._-]+")
+
+_SERVED_VERB = "acompletion"
+
+#: The litellm arguments a Vertex step keeps. ``api_key``, ``api_base``,
+#: ``extra_body``, ``vertex_credentials`` and every new key are dropped.
+#: ⚠️ ``presence_penalty``, ``frequency_penalty`` and ``logit_bias`` are not
+#: here: litellm 1.103.0 answers 400 for them on Vertex, and a 400 stops the
+#: chain. They only tune the words, so the step runs without them.
+_ARGUMENTS = (
+    "model", "stream", "stream_options", "temperature", "top_p", "n", "stop",
+    "max_tokens", "user", "response_format", "seed", "tool_choice",
+    "parallel_tool_calls", "reasoning_effort", "thinking", "num_retries",
+    "timeout",
+)
+
+_MIME = r"[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+"
+#: The head of an inline data URI. No ``:`` after ``data:``, so no URL fits.
+_DATA_HEAD = re.compile(rf"data:{_MIME}(?:;[A-Za-z0-9-]+=[A-Za-z0-9.+-]+)*;base64,")
+#: Base64, plain or URL-safe. It holds no ``:``, so it can hold no link.
+_BASE64 = re.compile(r"[A-Za-z0-9+/_\s-]*={0,2}\s*")
+_AUDIO_FORMAT = re.compile(r"[A-Za-z0-9.+-]+(?:/[A-Za-z0-9.+-]+)?")
+_MEDIA_TYPE = re.compile(_MIME)
+_DETAILS = frozenset({"auto", "low", "medium", "high", "ultra_high"})
 
 
-class VertexOff(Exception):
-    """A Vertex step while the setting is off.
+class VertexUnserved(Exception):
+    """A Vertex step that this Router does not serve.
 
-    No ``status_code``, so ``walk_chain`` tries the next step of the chain.
-    The Router never signs with the machine's identity unless a deployment
-    turned that on.
+    The setting is off, the verb or model is not served, or the process names
+    a key file. No ``status_code``, so ``walk_chain`` tries the next step.
     """
 
 
 class VertexRefused(Exception):
-    """A request that would make the machine's identity read project data.
+    """A request that the shared identity does not send.
 
     ``status_code`` 400 is terminal in ``walk_chain``: the request is wrong
     for every Vertex step. The message names the rule and quotes nothing from
@@ -89,7 +133,7 @@ def _location() -> str:
 
 def machine_identity_vendors() -> frozenset[str]:
     """The vendors that need no stored key. Empty while the setting is off."""
-    return VERTEX_VENDORS if _project() else frozenset()
+    return frozenset({_VENDOR}) if _project() else frozenset()
 
 
 def is_vertex(model: str) -> bool:
@@ -101,84 +145,135 @@ def is_vertex(model: str) -> bool:
     """
     prefix, slash, _ = model.partition("/")
     if slash:
-        return prefix in VERTEX_VENDORS
+        return prefix in _GOOGLE_PROVIDERS
     try:
         import litellm
 
-        return litellm.get_llm_provider(model)[1] in VERTEX_VENDORS
+        return litellm.get_llm_provider(model)[1] in _GOOGLE_PROVIDERS
     except Exception:  # a model that litellm cannot place is not Vertex
         return False
 
 
-def _holds_gcs_link(value: Any) -> bool:
-    """True when any string inside *value* holds a ``gs://`` link.
-
-    A substring test, as litellm's own: it treats ``gs://`` anywhere in a
-    media string as a Cloud Storage object.
-    """
-    if isinstance(value, str):
-        return _GCS_SCHEME in value.lower()
-    if isinstance(value, Mapping):
-        return any(_holds_gcs_link(v) for v in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_holds_gcs_link(v) for v in value)
-    return False
+# ── The rebuild ─────────────────────────────────────────────────────────────
 
 
-def _check_messages(messages: Any) -> None:
-    """Refuse a ``gs://`` link in a media position.
-
-    ⚠️ **Text stays free.** A string ``content`` and a ``text`` part are sent
-    as words and never fetched, so a member may write about ``gs://``.
-    """
-    for message in messages or []:
-        if not isinstance(message, Mapping):
-            continue
-        # The assistant's own `images` list is read like a user's media.
-        media: list[Any] = [message.get("images")]
-        content = message.get("content")
-        if isinstance(content, (list, tuple)):
-            media += [
-                part for part in content
-                if not (isinstance(part, Mapping) and part.get("type") == "text")
-            ]
-        if _holds_gcs_link(media):
-            raise VertexRefused("a Cloud Storage link is not allowed in a Vertex request")
+def _refuse(rule: str) -> VertexRefused:
+    _log.warning("router.vertex_refused", extra={"vx_rule": rule})
+    return VertexRefused(f"Vertex does not take this request: {rule}")
 
 
-def _check_tools(tools: Any) -> None:
-    """Allow plain function tools only.
+def _text(value: Any, rule: str) -> str:
+    if not isinstance(value, str):
+        raise _refuse(rule)
+    return value
 
-    litellm turns a tool such as ``{"googleSearch": {}}`` or
-    ``{"type": "web_search"}`` into a Vertex built-in. A tool that carries a
-    ``function`` object and the type ``function`` is always a plain function.
-    """
-    for tool in tools or []:
+
+def _data_uri(value: Any) -> str:
+    """An inline base64 data URI, or a refusal. Never a link."""
+    head = _DATA_HEAD.match(value) if isinstance(value, str) else None
+    if head is None or _BASE64.fullmatch(value, head.end()) is None:
+        raise _refuse("media must be inline base64 data")
+    return value
+
+
+def _part(part: Any) -> dict[str, Any]:
+    """One content part, built from the fields of its type."""
+    if not isinstance(part, Mapping):
+        raise _refuse("a content part must be an object")
+    kind = part.get("type")
+    if kind == "text":
+        return {"type": "text", "text": _text(part.get("text"), "a text part needs text")}
+    if kind == "image_url":
+        raw = part.get("image_url")
+        source = raw if isinstance(raw, Mapping) else {"url": raw}
+        image: dict[str, Any] = {"url": _data_uri(source.get("url"))}
+        if source.get("detail") in _DETAILS:
+            image["detail"] = source["detail"]
+        return {"type": "image_url", "image_url": image}
+    if kind == "input_audio":
+        audio = part.get("input_audio")
+        audio = audio if isinstance(audio, Mapping) else {}
+        data, form = audio.get("data"), audio.get("format")
         if not (
-            isinstance(tool, Mapping)
-            and tool.get("type", "function") == "function"
-            and isinstance(tool.get("function"), Mapping)
+            isinstance(data, str) and _BASE64.fullmatch(data)
+            and isinstance(form, str) and _AUDIO_FORMAT.fullmatch(form)
         ):
-            raise VertexRefused("only function tools are allowed in a Vertex request")
+            raise _refuse("audio must be inline base64 data")
+        return {"type": "input_audio", "input_audio": {"data": data, "format": form}}
+    if kind == "file":
+        file = part.get("file")
+        file = file if isinstance(file, Mapping) else {}
+        if file.get("file_id") is not None:
+            raise _refuse("a file id is not allowed")
+        out: dict[str, Any] = {"file_data": _data_uri(file.get("file_data"))}
+        form = file.get("format")
+        if isinstance(form, str) and _MEDIA_TYPE.fullmatch(form):
+            out["format"] = form
+        return {"type": "file", "file": out}
+    raise _refuse("this content part type is not allowed")
 
 
-def _check_embedding_input(model: str, inputs: Any) -> None:
-    """A multimodal embedding model reads a ``gs://`` input as an object."""
-    items = inputs if isinstance(inputs, (list, tuple)) else [inputs]
-    multimodal = "multimodal" in model.lower()
-    for item in items:
-        if not isinstance(item, str):
-            continue
-        low = item.strip().lower()
-        if low.startswith(_GCS_SCHEME) or (multimodal and _GCS_SCHEME in low):
-            raise VertexRefused("a Cloud Storage link is not allowed in a Vertex request")
+def _content(content: Any) -> Any:
+    if content is None or isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        return [_part(p) for p in content]
+    raise _refuse("content must be text or a list of parts")
 
 
-def signed_call(kwargs: dict[str, Any]) -> dict[str, Any]:
+def _tool_call(call: Any) -> dict[str, Any]:
+    function = call.get("function") if isinstance(call, Mapping) else None
+    if not isinstance(function, Mapping):
+        raise _refuse("a tool call must name a function")
+    return {
+        "id": _text(call.get("id"), "a tool call needs an id"),
+        "type": "function",
+        "function": {
+            "name": _text(function.get("name"), "a tool call needs a name"),
+            "arguments": _text(function.get("arguments") or "", "arguments must be text"),
+        },
+    }
+
+
+def _message(message: Any) -> dict[str, Any]:
+    """One message, built from the fields of its role."""
+    if not isinstance(message, Mapping):
+        raise _refuse("a message must be an object")
+    role = message.get("role")
+    if role not in ("system", "developer", "user", "assistant", "tool"):
+        raise _refuse("this message role is not allowed")
+    out: dict[str, Any] = {"role": role, "content": _content(message.get("content"))}
+    if role == "assistant" and message.get("tool_calls"):
+        calls = message["tool_calls"]
+        if not isinstance(calls, (list, tuple)):
+            raise _refuse("tool_calls must be a list")
+        out["tool_calls"] = [_tool_call(c) for c in calls]
+    if role == "tool":
+        out["tool_call_id"] = _text(message.get("tool_call_id"), "a tool result needs an id")
+        if isinstance(message.get("name"), str):
+            out["name"] = message["name"]
+    return out
+
+
+def _tool(tool: Any) -> dict[str, Any]:
+    """A plain function tool. litellm turns other keys into Vertex built-ins."""
+    function = tool.get("function") if isinstance(tool, Mapping) else None
+    if not isinstance(function, Mapping) or tool.get("type", "function") != "function":
+        raise _refuse("only function tools are allowed")
+    out: dict[str, Any] = {"name": _text(function.get("name"), "a tool needs a name")}
+    if isinstance(function.get("description"), str):
+        out["description"] = function["description"]
+    if isinstance(function.get("parameters"), Mapping):
+        out["parameters"] = dict(function["parameters"])
+    return {"type": "function", "function": out}
+
+
+def signed_call(kwargs: dict[str, Any], invocation: str = _SERVED_VERB) -> dict[str, Any]:
     """The litellm kwargs of one step, set up for the machine's identity.
 
-    Returns *kwargs* itself for every other vendor. For Vertex it removes
-    ``api_key`` and ``api_base`` and adds the project and the location.
+    Returns *kwargs* itself for every other vendor. For Vertex it returns a
+    NEW dict that holds only the allowed arguments, the rebuilt messages and
+    tools, the project and the location.
 
     🔴 **``api_base`` goes, always.** The call carries a Google OAuth token of
     the machine, and a stored base URL would send that token to its host.
@@ -188,15 +283,18 @@ def signed_call(kwargs: dict[str, Any]) -> dict[str, Any]:
         return kwargs
     project = _project()
     if not project:
-        raise VertexOff(f"Vertex is off: {PROJECT_ENV} is not set")
-    _check_messages(kwargs.get("messages"))
-    _check_tools(kwargs.get("tools"))
-    if "input" in kwargs:
-        _check_embedding_input(model, kwargs["input"])
-    out = {
-        k: v for k, v in kwargs.items()
-        if k not in ("api_key", "api_base", "vertex_credentials")
-    }
+        raise VertexUnserved(f"Vertex is off: {PROJECT_ENV} is not set")
+    if invocation != _SERVED_VERB or not _SERVED_MODEL.fullmatch(model):
+        raise VertexUnserved("Vertex serves chat on vertex_ai/gemini-* only")
+    if os.environ.get("VERTEXAI_CREDENTIALS"):
+        raise VertexUnserved("VERTEXAI_CREDENTIALS names a key. Remove it from the unit")
+    messages = kwargs.get("messages")
+    if not isinstance(messages, (list, tuple)) or not messages:
+        raise _refuse("messages are required")
+    out = {k: kwargs[k] for k in _ARGUMENTS if k in kwargs}
+    out["messages"] = [_message(m) for m in messages]
+    if kwargs.get("tools"):
+        out["tools"] = [_tool(t) for t in kwargs["tools"]]
     out["vertex_project"] = project
     out["vertex_location"] = _location()
     return out

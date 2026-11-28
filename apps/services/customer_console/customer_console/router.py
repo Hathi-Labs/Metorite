@@ -708,7 +708,7 @@ async def _litellm_call(**kwargs: Any) -> Any:
         )
     # AROH-4: a Vertex step is signed with the machine's identity. Every
     # other vendor's kwargs come back unchanged.
-    kwargs = vertex_identity.signed_call(kwargs)
+    kwargs = vertex_identity.signed_call(kwargs, invocation)
     return await getattr(litellm, invocation)(**kwargs)
 
 
