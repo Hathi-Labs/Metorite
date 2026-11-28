@@ -113,12 +113,21 @@ _CHILD_RUN_REASON = (
     "A child run is a sub-agent of an open run. Only a signed agent starts one, "
     "through its hook, and the parent run shows it (SW-39). The chat starts no sub-agent."
 )
+#: SW-116. A job of a run is a child run with a job kind. A lane hook reports it.
+_JOB_REASON = (
+    "A job is an external job of an open run, such as CI or the merge queue. Only a "
+    "signed agent reports one, through its hook (SW-116). The chat runs no job."
+)
 #: Per-client UI state and board order. The browser owns these.
 _UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no view to keep."
 #: The day planner belongs to the Calendar app and the Tasks assistant
 #: (``calendar_ai_review.md`` §4). A second caller would be a second planner.
 #: CAL-1a (task 1675): the main chat reaches it through the ``calendar-day``
 #: pack, which holds the My Tasks planner tools. No Projects tool calls these routes.
+_SPREADSHEET_REASON = (
+    "The Excel file of a task query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6). It reads the tasks through the CSV export as the member."
+)
 _PLANNER_REASON = (
     "The day planner is the Calendar app's and the Tasks assistant's (calendar_ai_review.md §4). "
     "The chat reaches it through the calendar-day pack (my_tasks_plan_day and its siblings)."
@@ -429,6 +438,9 @@ MANIFEST: tuple[Route, ...] = (
     ),
     # WS-64 OP-6c: the CSV comes back as a document of the chat. A read, so no card.
     Route("GET", "/projects/export/tasks.csv", "export_tasks", "A"),
+    # DOC-6 (chat_parity.md): the Excel file of a task query. The platform tool
+    # make_document (format spreadsheet) calls it. No tool of this skill does.
+    Route("GET", "/projects/export/workbook.xlsx", "", "X", _SPREADSHEET_REASON),
     Route(
         "GET",
         "/projects/delta/tasks",
@@ -634,6 +646,9 @@ MANIFEST: tuple[Route, ...] = (
     # and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
     Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", _CHILD_RUN_REASON),
     Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", _CHILD_RUN_REASON),
+    # SW-116: the jobs of a run. A pair of MCP_WRITE_ROUTES, the route of
+    # `report_job`, and `test_mcp_edge_coverage.py` names it in CLASS_X_WRITES.
+    Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", _JOB_REASON),
     # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
     # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
     # names it as the one class X pair that the edge may hold (§9.5).

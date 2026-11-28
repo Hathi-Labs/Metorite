@@ -4315,6 +4315,17 @@ asked. Board: **WS-61**. Owning spec: **`specs/knowledge_base.md` §20**.
 **The owner may overrule it.** It is an engineering shape under the
 owner's directive, as D96 was. It changes no price and no product surface.
 
+**Amended 2026-11-28 by D235 and D236 item 1 (owner answer `920e399b` on
+task 4150).** Item 2 has one exception. The timeline of the company memory
+layer may keep small typed signals in `kb_facts`. A signal holds an event
+type from a closed list, a date and a state. It holds an amount only where
+a rule needs it. It holds no free text and no content of a record.
+
+Metorite rebuilds each signal from its app, keeps it for a limited time, and
+isolates it per org under RLS. Every other row stays federated: a record's content
+lives only in its app. `specs/knowledge_graph.md` §13 and row KG-30 hold the
+shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
+
 ### D106 — Context stays current: a stamp, recency, a digest and healthy connectors (2026-10-18)
 
 Owner directive, 2026-10-18, in chat. The owner pointed at a talk on AI
@@ -6854,8 +6865,13 @@ and one thing that cannot be written until a second person exists.
 >
 > The reach loop, the briefs and the chat brief read the same learned feed.
 > So a kind that the member mutes leaves them too. A muted needs card in Later
-> is no interrupt, and it is in no brief. LOOP-5 owns the rest of the effect
-> on reach, so the preview must show the brief too.
+> is no interrupt, and it is in no brief. The preview must show the brief too.
+>
+> The flag also lowers a reach class for one member (LOOP-5, built
+> 2026-11-26). Three "Not useful" on a kind in 30 days move that kind one
+> class lower for that member, so an interrupt waits for the brief. The
+> preview must show `GET /reach/preview` for that member and for a second
+> member of the org.
 >
 > **WS-53 — the CRM note labels.** *(Registered 2026-10-16 with CRM-Q26.)* To
 > build CRM-Q26 is AGENT-SAFE, and it ships dark. A mode other than `off` for
