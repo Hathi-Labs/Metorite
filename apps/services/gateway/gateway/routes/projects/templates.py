@@ -55,6 +55,9 @@ activity. Text in it leaves the MCP edge as ``untrusted_text``.
    two sets match, else the caller's right decides), adds each missing task
    type, field and tag to the space, makes the task tree through
    ``tasks.create_task_in``, and marks the claim settled as its last write.
+   After the last task, it share-locks the chain above the project
+   (``tree.hold_ancestor_chain``) and reads the root and the status owner
+   again. When either changed during the fill, the apply answers 409.
 
 A replay of the key during a fill waits for the fill, then returns its
 project. A fill that fails removes the empty project and gives the key back,
@@ -130,7 +133,7 @@ from gateway.routes.projects.tree import (
     check_new_child,
     check_node_values,
     create_node_in,
-    hold_ancestor_keys,
+    hold_ancestor_chain,
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
@@ -969,8 +972,10 @@ async def _replay(db: Any, vis: Visibility, claim: Any) -> dict:
 
 async def _apply_statuses(
     db: Any, user: UserContext, project_id: str, payload: PayloadV1,
-) -> tuple[dict[str, str | None], bool, int]:
-    """``(lane id by lower name, owns, lanes made)`` of the new project.
+) -> tuple[dict[str, str | None], bool, int, str]:
+    """``(lane id by lower name, owns, lanes made, status owner)`` of the new
+    project. The status owner is the node whose lanes the tasks take. The fill
+    reads it again at its end (task 2454).
 
     The project inherits its parent's set, as each new child does. When the
     template's set is the same set (the names and the stages), it keeps it.
@@ -994,7 +999,7 @@ async def _apply_statuses(
     have = {(str(r.name).strip().lower(), str(r.category)) for r in lanes}
     want = {(s.name.strip().lower(), s.category) for s in payload.statuses}
     if have == want:
-        return {str(r.name).strip().lower(): str(r.id) for r in lanes}, False, 0
+        return {str(r.name).strip().lower(): str(r.id) for r in lanes}, False, 0, str(owner)
     if not can_manage_settings(user):
         mapped: dict[str, str | None] = {}
         for spec in payload.statuses:
@@ -1003,7 +1008,7 @@ async def _apply_statuses(
                          and str(r.category) == spec.category), None)
             stage = same or next((r for r in lanes if str(r.category) == spec.category), None)
             mapped[name] = str(stage.id) if stage is not None else None
-        return mapped, False, 0
+        return mapped, False, 0, str(owner)
     ids: dict[str, str | None] = {}
     for spec in payload.statuses:
         row = await insert_row(db, "pm_task_statuses", {
@@ -1017,7 +1022,7 @@ async def _apply_statuses(
         {"id": project_id},
     )
     await require_done_status(db, project_id)
-    return ids, True, len(ids)
+    return ids, True, len(ids), project_id
 
 
 #: The insert of one task type of a space. ``ON CONFLICT DO NOTHING`` on the
@@ -1338,20 +1343,28 @@ async def _fill_project(
 ) -> dict:
     """The writes of the fill, in order. :func:`_fill` holds the claim."""
     spec, root = prepared.spec, prepared.root
-    # A move or an archive of the new project waits for the fill.
+    # A move or an archive of the new project waits for the fill. So does an
+    # archive of a node above it, because the archive stamps the subtree.
     await load_visible_project(db, vis, project_id, lock_share=True)
-    lanes, owns, lanes_made = await _apply_statuses(db, user, project_id, spec)
+    lanes, owns, lanes_made, owner = await _apply_statuses(db, user, project_id, spec)
     types, types_made = await _apply_types(db, root, org, spec)
     fields_made = await _apply_fields(db, root, org, by, spec)
     tags_made = await _apply_tags(db, root, by, spec)
     tasks_made = await _apply_tasks(
         db, user, vis, project_id, prepared.start, spec, lanes, types, prepared.numbers)
-    # No lock held the chain during the fill. Lock it now with the weakest row
-    # lock, then read the root again: a move above the project that committed
-    # during the fill took it to another space, and the numbers and the
-    # vocabulary belong to the old one.
-    await hold_ancestor_keys(db, project_id)
+    # No lock held the chain during the fill. Lock it now, after the last
+    # task insert, then read the root and the status owner again. A write of
+    # the chain that committed during the fill shows here, and a later one
+    # waits for the commit and then sees the new tasks.
+    await hold_ancestor_chain(db, project_id)
+    # A move to another space: the numbers and the vocabulary belong to the
+    # old space.
     if await root_project_id(db, project_id) != root:
+        raise HTTPException(status_code=409, detail=TREE_RACE_DETAIL)
+    # A status-set switch above the project, or a move under a node with
+    # another set. Its remap did not see the new tasks, so their lanes belong
+    # to the old set.
+    if await status_owner_id(db, project_id) != owner:
         raise HTTPException(status_code=409, detail=TREE_RACE_DETAIL)
     await db.execute(text(_SETTLE_SQL), {"tid": tid, "id": claim_id})
     await record_activity(
@@ -1387,8 +1400,11 @@ async def _fill(
     raises the error again. So a refused apply leaves nothing, and the same
     key works again. A fill that dies with its process leaves the claim with
     no mark, and a replay of the key fills the same project.
+
+    A cancel of the request is a ``BaseException``. The fill gives the key
+    back for it too, then raises it again.
     """
-    failed: Exception | None = None
+    failed: BaseException | None = None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         org = require_organization(vis)
@@ -1405,7 +1421,8 @@ async def _fill(
             async with db.begin_nested():
                 result = await _fill_project(
                     db, user, vis, org, by, tid, prepared, project_id, str(claim.id))
-        except Exception as exc:
+        except BaseException as exc:
+            # Also a cancel, so a stopped request leaves no empty project.
             failed = exc
             await _discard(db, project_id, str(claim.id))
     if failed is not None:

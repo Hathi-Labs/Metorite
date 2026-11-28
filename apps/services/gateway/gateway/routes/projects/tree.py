@@ -300,25 +300,25 @@ async def _lock_ancestor_chain(db, node_id: str) -> None:
     await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
 
 
-#: The same chain as :data:`_LOCK_ANCESTORS_SQL`, with the weakest row lock.
-_KEY_SHARE_ANCESTORS_SQL = _LOCK_ANCESTORS_SQL.replace(" FOR SHARE", " FOR KEY SHARE")
+async def hold_ancestor_chain(db: Any, node_id: str) -> None:
+    """Hold a share lock on *node_id* and every node above it, LATE.
 
+    The lock of :func:`_lock_ancestor_chain`, for a long writer that must not
+    hold it for its whole transaction. The apply of a template (task 2454)
+    takes it at the END of its fill, after its last task insert. Then it reads
+    the root and the status owner again.
 
-async def hold_ancestor_keys(db: Any, node_id: str) -> None:
-    """Hold a key share lock on *node_id* and every node above it.
+    * A move, a status-set switch or a rename above the new project that
+      committed during the fill shows in that read. The apply answers 409.
+    * A write of a node of the chain that starts after the lock waits for
+      the commit. Then it sees the new tasks: a status-set switch remaps them.
 
-    A key share lock blocks only ``FOR UPDATE``: the moved row of
-    ``move_node``, the folder of ``convert_node`` and a delete. A rename, an
-    archive and every other plain edit of a node never wait for it.
-
-    The apply of a template (task 2454) takes it at the END of its long fill,
-    then reads the root again. A move above the new project that committed
-    during the fill shows in that read, and a later move waits for the
-    commit. Before that the fill takes no lock of its own on the chain. Its
-    inserts hold only this weakest lock on the space, through their foreign
-    keys. So a rename of the parent never waits for the fill.
+    Before the lock, the fill holds no lock on the chain. Its inserts hold
+    only a key share lock on the space, through their foreign keys. So a
+    rename of the parent waits only for the end of the fill, never for the
+    whole fill.
     """
-    await db.execute(text(_KEY_SHARE_ANCESTORS_SQL), {"pid": node_id})
+    await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
 
 
 async def check_new_child(db: Any, parent_row: Any, kind: str) -> None:

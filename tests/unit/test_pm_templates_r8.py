@@ -33,6 +33,10 @@ whole ladder and two organizations. It proves:
   fill leaves nothing and the same key works again, a replay fills the
   project of a fill that died, and a refused apply spends no task number
   (task 2454);
+* a status-set switch of the parent, and a move of the parent under another
+  set, during the fill make the apply answer 409. A stopped fill leaves
+  nothing, a failed fill keeps a task of another member, and the save clamps
+  a far offset (task 2454, repair 1);
 * two applies of the same moment into a space that lacks a type and a field
   both land, with one row of each (review P2-b);
 * a caller without ``projects:settings:write`` keeps the parent's status set,
@@ -74,6 +78,15 @@ whole ladder and two organizations. It proves:
   ``test_a_refused_apply_spends_no_task_number``.
 * M19. ``_fill_project``: drop the root check at its end ->
   ``test_a_move_above_the_project_during_the_fill_answers_409``.
+* M20. ``_fill_project``: drop the status owner check at its end ->
+  ``test_a_status_set_switch_above_the_project_during_the_fill_answers_409``
+  and ``test_a_move_under_another_set_during_the_fill_answers_409``.
+* M21. ``_fill``: catch ``Exception`` only ->
+  ``test_a_stopped_fill_leaves_nothing_and_the_key_works_again``.
+* M22. ``_DISCARD_SQL``: drop the task test ->
+  ``test_a_failed_fill_keeps_the_work_of_another_member``.
+* M23. ``build_payload``: no clamp ->
+  ``test_the_payload_of_a_save_clamps_a_far_offset``.
 
 Run::
 
@@ -360,13 +373,60 @@ def test_the_fill_never_makes_the_project() -> None:
         assert names.isdisjoint({"create_node_in", "check_node_values", "_lock_ancestor_chain",
                                  "_make_node"}), (fill, names)
     assert "_tenant_session" in {n for _, n in calls["_fill"]}
-    # The fill holds the chain only at its end, with the weakest lock.
+    # The fill locks the chain only at its end, after its last task, and it
+    # reads the root and the status owner again under that lock.
     fill_order = [n for _, n in calls["_fill_project"]]
-    assert fill_order.index("hold_ancestor_keys") > fill_order.index("_apply_tasks")
+    held = fill_order.index("hold_ancestor_chain")
+    assert held > fill_order.index("_apply_tasks")
+    assert "root_project_id" in fill_order[held:] and "status_owner_id" in fill_order[held:]
     # The route makes the project first, then fills it, in two sessions.
     route = [n for _, n in calls["apply_template"]]
     assert route.index("_reserve") < route.index("_make_node") < route.index("_fill")
     assert "_tenant_session" not in route
+
+
+async def test_the_payload_of_a_save_clamps_a_far_offset(monkeypatch) -> None:
+    """``build_payload`` clamps each offset to ``MAX_OFFSET_DAYS`` (task 2454
+    P3). A source date far from the anchor gives the farthest offset, and the
+    payload passes ``parse_payload``, so the save never refuses it."""
+    from datetime import date, timedelta
+
+    anchor = date(2026, 1, 1)
+    far = templates.MAX_OFFSET_DAYS + 1500
+
+    def row(title: str, start: date) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=uuid.uuid4(), title=title, description=None, category="todo",
+            status_name="To do", type_id=None, tags=[], custom_fields=None,
+            importance=None, leveraged=False, estimate_mins=None,
+            start_date=start, due_at=None, parent_task_id=None,
+        )
+
+    rows = [row("Late", anchor + timedelta(days=far)),
+            row("Early", anchor - timedelta(days=far)),
+            row("Near", anchor + timedelta(days=7))]
+
+    class _Db:
+        async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(fetchall=lambda: rows)
+
+    lanes = [SimpleNamespace(name="To do", category="todo", color="gray", position=10),
+             SimpleNamespace(name="Done", category="done", color="green", position=20)]
+
+    async def vocabulary(_db: Any, _source: str) -> dict[str, list[Any]]:
+        return {"all_types": [], "types": [], "fields": [], "tags": [], "statuses": lanes}
+
+    async def zone(_db: Any, _who: str) -> str:
+        return "UTC"
+
+    monkeypatch.setattr(templates, "_source_vocabulary", vocabulary)
+    monkeypatch.setattr(templates, "stored_zone", zone)
+    built = await templates.build_payload(_Db(), str(uuid.uuid4()), str(uuid.uuid4()),
+                                          "a@b.test", anchor)
+    offsets = {t["title"]: t["start_offset_days"] for t in built["tasks"]}
+    assert offsets == {"Late": templates.MAX_OFFSET_DAYS,
+                       "Early": -templates.MAX_OFFSET_DAYS, "Near": 7}
+    templates.parse_payload(built)
 
 
 # ── R8: the helpers ─────────────────────────────────────────────────────────
@@ -608,6 +668,51 @@ def _fail_first_fill(monkeypatch: Any) -> None:
         return made
 
     monkeypatch.setattr(templates, "_apply_tasks", failing)
+
+
+def _hold_then_fail_fill(monkeypatch: Any) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the fill after its tasks are made, as :func:`_hold_fill` does.
+    After *release*, a statement of the fill fails, and the fill raises an
+    injected 409."""
+    reached, release = asyncio.Event(), asyncio.Event()
+    real = templates._apply_tasks
+
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        await real(*args, **kwargs)
+        reached.set()
+        await release.wait()
+        try:
+            await args[0].execute(text("SELECT 1 / 0"))
+        except DBAPIError as exc:
+            raise HTTPException(status_code=409, detail={
+                "error": "injected", "message": "The test failed this fill."}) from exc
+
+    monkeypatch.setattr(templates, "_apply_tasks", held)
+    return reached, release
+
+
+class _Stopped(BaseException):
+    """Not an ``Exception``, as a cancel of the request is not."""
+
+
+def _stop_first_fill(monkeypatch: Any) -> None:
+    """The first fill makes its tasks, then stops with :class:`_Stopped`."""
+    real = templates._apply_tasks
+    seen = {"fills": 0}
+
+    async def stopping(*args: Any, **kwargs: Any) -> Any:
+        seen["fills"] += 1
+        made = await real(*args, **kwargs)
+        if seen["fills"] == 1:
+            raise _Stopped("the test stopped this fill")
+        return made
+
+    monkeypatch.setattr(templates, "_apply_tasks", stopping)
+
+
+def _task_lanes(p: Any, project: str) -> list[str]:
+    return [str(r.status_id) for r in _all(
+        p, "SELECT status_id FROM pm_tasks WHERE project_id = CAST(:n AS uuid)", n=project)]
 
 
 def _children(p: Any, parent: str) -> list[Any]:
@@ -1344,3 +1449,144 @@ class TestTheTemplateStoreOnARealDatabase:
             for key in (f"spend-a-{tag}", f"spend-b-{tag}", f"spend-c-{tag}"):
                 assert _claims(w.p, key) == []
             assert _children(w.p, sub) == [] and _children(w.p, filed) == []
+
+    # ── The status set at the end of the fill (task 2454, repair 1) ─────
+
+    async def test_a_status_set_switch_above_the_project_during_the_fill_answers_409(
+        self, w, monkeypatch,
+    ):
+        """The parent inherits its set. A switch of the parent to a set of
+        its own commits during the fill. Its remap cannot see the new tasks,
+        so their lanes belong to the old set. The status owner check at the
+        end of the fill sees the switch: the apply answers 409 and leaves
+        nothing. The same key then puts each task in a lane of the parent."""
+        reached, release = _hold_fill(monkeypatch)
+        count = 3
+        async with _session(w.p) as call:
+            tag = _tag()
+            space = await _space(call, w.u_alice, f"Switch {tag}")
+            parent = await _project(call, w.u_alice, space, f"Switch parent {tag}")
+            tid = _store(w.p, w.p.org_a, w.alice, f"Switch {tag}", _payload(_flat(count)))
+            key = f"switch-{tag}"
+            applying = asyncio.ensure_future(_apply(call, w.u_alice, tid, parent, key))
+            switching = None
+            try:
+                await _until_held(reached, applying)
+                switching = asyncio.ensure_future(call(
+                    w.u_lead, "POST", f"/projects/nodes/{parent}/status-set", {"mode": "own"}))
+                await asyncio.wait({switching}, timeout=_PROBE)
+                switched_first = switching.done()
+            finally:
+                release.set()
+                await _settle(applying, switching)
+            assert switched_first, f"the switch waited more than {_PROBE} s for the fill"
+            assert switching.result().status_code == 200, switching.result().text
+            refused = applying.result()
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["detail"] == templates.TREE_RACE_DETAIL
+            assert _children(w.p, parent) == []
+            assert _claims(w.p, key) == []
+            again = await _apply(call, w.u_alice, tid, parent, key)
+            assert again.status_code == 201, again.text
+            lanes = _task_lanes(w.p, again.json()["project"]["id"])
+            assert len(lanes) == count
+            assert set(lanes) <= set(_lanes(w.p, parent).values()), lanes
+
+    async def test_a_move_under_another_set_during_the_fill_answers_409(self, w, monkeypatch):
+        """The parent sits in a folder with a set of its own. A move of the
+        parent to the space commits during the fill. The root stays the same,
+        but the status owner changes, and the move's remap cannot see the new
+        tasks. The apply answers 409 and leaves nothing. The same key then
+        puts each task in a lane of the space."""
+        reached, release = _hold_fill(monkeypatch)
+        count = 3
+        async with _session(w.p) as call:
+            tag = _tag()
+            space = await _space(call, w.u_alice, f"Folder move {tag}")
+            made = await call(w.u_alice, "POST", "/projects/nodes", {
+                "name": f"Folder {tag}", "parent_project_id": space, "kind": "folder"})
+            assert made.status_code == 201, made.text
+            folder = made.json()["id"]
+            owned = await call(w.u_lead, "POST", f"/projects/nodes/{folder}/status-set",
+                               {"mode": "own"})
+            assert owned.status_code == 200, owned.text
+            parent = await _project(call, w.u_alice, folder, f"Folder parent {tag}")
+            tid = _store(w.p, w.p.org_a, w.alice, f"Folder move {tag}", _payload(_flat(count)))
+            key = f"folder-move-{tag}"
+            applying = asyncio.ensure_future(_apply(call, w.u_alice, tid, parent, key))
+            moving = None
+            try:
+                await _until_held(reached, applying)
+                moving = asyncio.ensure_future(call(
+                    w.u_lead, "POST", f"/projects/nodes/{parent}/move",
+                    {"parent_project_id": space}))
+                await asyncio.wait({moving}, timeout=_PROBE)
+                moved_first = moving.done()
+            finally:
+                release.set()
+                await _settle(applying, moving)
+            assert moved_first, f"the move waited more than {_PROBE} s for the open fill"
+            assert moving.result().status_code == 200, moving.result().text
+            refused = applying.result()
+            assert refused.status_code == 409, refused.text
+            assert _children(w.p, parent) == []
+            assert _claims(w.p, key) == []
+            again = await _apply(call, w.u_alice, tid, parent, key)
+            assert again.status_code == 201, again.text
+            lanes = _task_lanes(w.p, again.json()["project"]["id"])
+            assert len(lanes) == count
+            assert set(lanes) <= set(_lanes(w.p, space).values()), lanes
+
+    async def test_a_stopped_fill_leaves_nothing_and_the_key_works_again(self, w, monkeypatch):
+        """A cancel of the request is a ``BaseException``, not an
+        ``Exception``. The fill gives the key back for it too, so a stopped
+        apply leaves no empty project, and the same key works again."""
+        _stop_first_fill(monkeypatch)
+        count = 2
+        async with _session(w.p) as call:
+            tag = _tag()
+            space = await _space(call, w.u_alice, f"Stop {tag}")
+            tid = _store(w.p, w.p.org_a, w.alice, f"Stop {tag}", _payload(_flat(count)))
+            key = f"stop-{tag}"
+            caught: BaseException | None = None
+            try:
+                await _apply(call, w.u_alice, tid, space, key)
+            except BaseException as exc:  # the stop is the point
+                caught = exc
+            assert caught is not None, "the stop did not reach the caller"
+            assert _children(w.p, space) == []
+            assert _claims(w.p, key) == []
+            again = await _apply(call, w.u_alice, tid, space, key)
+            assert again.status_code == 201, again.text
+            assert _tasks_of(w.p, again.json()["project"]["id"]) == count
+
+    async def test_a_failed_fill_keeps_the_work_of_another_member(self, w, monkeypatch):
+        """The empty project is committed before the fill, so another member
+        can add a task to it during the fill. When the fill then fails, the
+        fill gives the key back and keeps the project with that task."""
+        reached, release = _hold_then_fail_fill(monkeypatch)
+        count = 2
+        async with _session(w.p) as call:
+            tag = _tag()
+            space = await _space(call, w.u_alice, f"Keep {tag}")
+            tid = _store(w.p, w.p.org_a, w.alice, f"Keep {tag}", _payload(_flat(count)))
+            key = f"keep-{tag}"
+            applying = asyncio.ensure_future(_apply(call, w.u_alice, tid, space, key))
+            adding = None
+            try:
+                await _until_held(reached, applying)
+                [made] = _children(w.p, space)
+                adding = asyncio.ensure_future(call(w.u_bob, "POST", "/projects/tasks", {
+                    "project_id": str(made.id), "title": f"Bob's work {tag}"}))
+                await asyncio.wait({adding}, timeout=_PROBE)
+                added_first = adding.done()
+            finally:
+                release.set()
+                await _settle(applying, adding)
+            assert added_first, f"the task create waited more than {_PROBE} s for the fill"
+            assert adding.result().status_code == 201, adding.result().text
+            failed = applying.result()
+            assert failed.status_code == 409 and _error(failed) == "injected", failed.text
+            assert [str(r.id) for r in _children(w.p, space)] == [str(made.id)]
+            assert _tasks_of(w.p, str(made.id)) == 1
+            assert _claims(w.p, key) == []
