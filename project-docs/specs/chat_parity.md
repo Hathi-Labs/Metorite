@@ -1007,9 +1007,13 @@ P-1 does not take all 14. The table names the owner of each row.
     subject that `/preview` gives for the ids of the write. A failed read
     writes nothing. The reply path refuses a thread id that a card cannot
     show as it came, or one over 998 characters. The tool refuses
-    `reply_to_message_id`. The reply card says that the assistant gave the
-    subject. The tool shows no card and writes nothing when a card cannot show
+    `reply_to_message_id`. The tool shows no card and writes nothing when a card cannot show
     the sender address as it is.
+  - Task 4015: the reply card reads the sent mail of the thread in the
+    member's own mailbox (`/from-reply/preview`). The write shares that read,
+    so the card shows the stored subject and the first three recipient
+    addresses with their count. The tool refuses `reply_subject`, and the write
+    refuses with a 409 when the thread resolves to another sent mail.
   - Accepted in review: `open_world=True` takes the write out of a covered
     run (H-236), so a covered run makes no task from a mail.
   - The write joins the kind `task.create` of `tool_packs._KIND_TOOLS`, so a
@@ -1026,7 +1030,7 @@ P-1 does not take all 14. The table names the owner of each row.
 - **Verify P-1b.** Run these commands in the worktree.
 
 ```bash
-timeout 900 uv run pytest tests/unit/test_my_tasks_p1b_tools.py tests/unit/test_chat_parity.py tests/unit/test_calendar_day_pack.py tests/unit/test_calendar_day_held.py tests/unit/test_pack_requests.py tests/unit/test_pack_no_double_write.py tests/unit/test_skill_task_lens.py tests/unit/test_studio_split_matrix.py tests/unit/test_projects_packs.py tests/unit/test_park_made_line.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_tool_packs_registry.py tests/unit/test_answer_claims.py -q -p no:cacheprovider
+timeout 900 uv run pytest tests/unit/test_my_tasks_p1b_tools.py tests/unit/test_capture_reply_thread.py tests/unit/test_chat_parity.py tests/unit/test_calendar_day_pack.py tests/unit/test_calendar_day_held.py tests/unit/test_pack_requests.py tests/unit/test_pack_no_double_write.py tests/unit/test_skill_task_lens.py tests/unit/test_studio_split_matrix.py tests/unit/test_projects_packs.py tests/unit/test_park_made_line.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_tool_packs_registry.py tests/unit/test_answer_claims.py -q -p no:cacheprovider
 uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills tests/unit/test_my_tasks_p1b_tools.py
 ```
 
@@ -1400,6 +1404,7 @@ owner and the board set its order (D118), and a customer waits for it.
 | 3 | DOC-3: `edit_document`. Cell values and formulas of a `.xlsx`, and text of a `.docx` | 4029 | HIGH | DOC-1 | Not built |
 | 4 | DOC-4: the result goes on an email draft in the same turn | 4030 | STANDARD | DOC-2 | Not built |
 | 5 | The demo of the rung, on production | 4031 | none | DOC-2 to DOC-4 | Not built |
+| 6 | DOC-6: `make_document` format `spreadsheet`. The chat makes an Excel file from a query | 4144 | STANDARD | none | Built |
 
 #### Acceptance
 
@@ -1425,6 +1430,52 @@ owner and the board set its order (D118), and a customer waits for it.
   the draft card.
 - **Verify.** Each slice names its test file in its pull request. DOC-1 runs its
   container tests with the marker `sandbox_docker`.
+
+#### DOC-6: the chat makes an Excel file (task 4144, owner 2026-11-28)
+
+A customer team could not export its CRM customers to Excel from the chat on
+2026-11-27. The owner asked for the Excel skill as a core tool, in whatever
+shape the member needs. DOC-6 needs none of the rules 1 to 3 above, because it
+opens no file of a member. It writes a new file from Metorite's own records.
+
+**Decision (D-number at merge, `work_plan.md` §3).** The chat may export
+records as a file. This reverses the manifest note "A CSV file is a download of
+the app" (`app_manifests/crm.py`). An outside agent still may not: the two new
+routes stay off the door. The owner decided it on task 4128 (activity
+0f67eb81).
+
+**The shape of the seam.**
+
+- The Excel file is a third format of `make_document`: `"format":
+  "spreadsheet"`, beside `deck` and `report`. It is no tool of its own, so
+  the tool count of a request does not change. The orchestrator base stays
+  at 56, under the cap of 110 tools (option D, metorite-78, 2026-11-28).
+- A run reads an app in bulk only when it already holds a read tool of that
+  app (`spreadsheets.SOURCE_READS`). Access stays an intersection.
+- A WhatsApp run gets no spreadsheet yet. The answer says so.
+- **The rows never pass through the model.** The model sends a query and a
+  shape. The tool asks the gateway to build the file from the query, as the
+  member, and gets back an artifact:
+  `GET /crm/export/workbook.xlsx` or `GET /projects/export/workbook.xlsx`.
+  Each route sits on the router of its app, so the access rules of that app
+  hold.
+- A `rows` source (at most 500 rows) holds a small table that the model already
+  has. One file takes CRM sources, or task sources, or rows.
+- There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
+  Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
+- **The cap.** A CRM file holds at most 10,000 rows. A task file holds at most
+  5,000 rows, the cap of the Projects export route. Over the cap, the answer
+  says so and gives no partial file.
+- A filter or a field that does not exist is refused by name. A filter is never
+  dropped.
+
+**Fences (R7).** Each test file holds one part.
+
+- `tests/unit/test_xlsx_export.py`: the cell rule parity, the formula guard,
+  the shape and the cap.
+- `tests/unit/test_make_spreadsheet.py`: the tool.
+- `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
+  never gets it.
 
 #### Where the converter runs (DECIDED 2026-11-26, §7 item 14)
 

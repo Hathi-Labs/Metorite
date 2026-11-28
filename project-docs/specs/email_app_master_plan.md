@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-11-28, a dead mailbox waits (task 4211, §5 row 2.10).** Built on branch `mail-reconnect`, not merged. No flag and no migration. A mailbox whose sign-in failed waits 1 hour, then 6 hours, then 24 hours, and a restart keeps the wait. The banner says who stopped the access and since when.
+
 > **Dated 2026-11-27, the IMAP trash moves the right mail (task 4025, §18.13.3).** Merged in #2923. Task 4095 adds a check of the Message-ID, so a stale UID moves no mail. It is built on branch `imap4095`, not merged. No flag, because it fixes a data loss.
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
@@ -267,6 +269,29 @@ confirm — see memory note on verifying-after-a-cycle).
 | ~~2.10~~ | ~~Sync-loop exponential backoff + orphaned-`running` sweep; cache `masterCategories`; Graph 429 `Retry-After`~~ ✅ **`scheduler.py::_next_backoff`(cap 3600s)+`_close_orphaned_syncs`; `outlook.py` per-instance `_master_categories` cache + `_MAX_RETRY_AFTER_SECS` 429 handling** | Stops hammering a revoked account every 300s; cuts every Outlook label apply from 3 Graph calls to 2 | S-M | review §2.1, §3.2 |
 | 2.11 ✅ | `provider_session()` context helper (instantiate → authenticate → persist rotated creds on exit) replacing the boilerplate copies. **DONE (#139 + #144 + #150):** `core.provider_session` async CM (persists rotated creds in a `finally` only on clean exit; `user_email=None` = unscoped background mode via `_provider_for_account_any`). Converged: hydrate, both draft-create handlers, digest test-send + scheduled-send, mailto-unsubscribe, `/send`, drafts upsert/send, cleaner sweep, senders background jobs, and (#150, found in review) `download_attachment` — which had been the one site with NO persist *and* no `authenticate()` at all. **Scope honesty:** ~20 hand-rolled instantiate+persist PAIRS remain (`messages.py` ×5, `folders.py`, `cleanup.py` ×4, `replyzero.py` ×5, `runner.py` ×8, `sync.py::_ensure_subscription`, `followups.py` ×2) — each spot-checked to pair its persist correctly, so no dropped-token defect today; converge them opportunistically when touching those files, not as a dedicated pass. | Credential-rotation safety by construction | S | review §3.1 |
 | ~~2.12~~ | ~~Promote the repair script's damaged-threads SQL to a maintained health metric~~ ✅ **`analytics.py::count_damaged_conversation_threads` (shared w/ the repair script) → `data_health.damaged_threads`** | The #110 invariant gets a permanent regression alarm instead of a one-off script | S | review §3.1 |
+
+**Row 2.10 addendum: the wait after a sign-in failure (task 4211, 2026-11-28).**
+In production, five mailboxes showed "Provider authentication failed" for 1 to 3 weeks. The loop
+tried each one once an hour, and each gateway restart started the backoff again. These rules now
+apply:
+
+1. `email_ingestion/auth_failure.py` holds the one classifier of a sign-in failure
+   (`is_auth_failure`, `needs_reconnect`). The Email app and the scheduler both read it.
+2. Before each sync of the loop, the scheduler reads the account and the newest sync-log rows in one
+   query. It counts the sign-in failures since the last success. It waits 1 hour after the first
+   failure, 6 hours after the second, and 24 hours after each later one.
+3. A tick in the wait calls no sync and no hook. It writes no log row, keeps `sync_error`, and logs
+   `sync.auth_wait`. A reconnect or a success clears `sync_error`, so the wait ends at the next tick.
+4. A sync that the member starts never waits. A rate limit and the other failures keep the exponential backoff.
+5. The banner says who stopped the access, the mailbox and the day of the last sync
+   (`app/email/lib/reconnectBanner.ts`). It does not show the raw error.
+6. Only a refusal of the provider makes `authenticate` give False. The token endpoint refuses
+   with a 400 or a 401 status. The probe refuses with a 401 or a 403 status, and an IMAP server
+   with a NO answer. A timeout, a network error, a 5xx or a 429 raises `ProviderSignInUnchecked`
+   with its own text. The ladder does not count that text, and the gateway answers with a 503 status.
+
+Fences: `tests/unit/test_email_auth_wait.py` (R8 cases), `tests/unit/test_email_sign_in_check.py`
+and `workbench/control_plane/src/app/email/lib/reconnectBanner.test.ts`.
 
 **Exit criterion:** no behavior-bearing logic exists in two places; every invariant has exactly
 one enforcement point.

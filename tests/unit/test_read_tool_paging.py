@@ -311,6 +311,9 @@ ALLOWED: dict[str, str] = {
     "apps/agents/agent-email-assistant/agents.py::_pick_drafts::plan.ordered[:rule.MAX_DRAFTS]":
         "The card says 'The card lists N of M matching drafts'. A draft that it does not "
         "list has no tick, so it stays in Drafts (task 3977).",
+    "apps/skills/skill-my-tasks/skill_my_tasks/core.py::_reply_rows::to[:MAIL_RECIPIENTS_SHOWN]":
+        "No recipient is lost in silence: the reply card names three addresses, gives the "
+        "count of all, and says 'and N more'. The write takes no recipient (task 4015).",
     "packages/acb_skills/acb_skills/chat_thread_tools.py::edit_chat::' '.join(str(name or '').split())[:TITLE_MAX]":
         "One string, not rows: the new name of a chat, cut to 120 characters as the dock "
         "cuts it (SESSION_TITLE_MAX). No row is behind the cut (PAR-11).",
@@ -348,8 +351,10 @@ ALLOWED: dict[str, str] = {
 #: Task 3977 added two: the shared cut of card lines ends with '+N more', and the
 #: draft pick card counts the drafts that it does not list (96). PAR-11 part a
 #: added one: the new name of a chat, cut as the dock cuts it. The real count
-#: of ALLOWED is then 96, so the ceiling stays at 96.
-ALLOWED_CEILING = 96
+#: of ALLOWED was then 96.
+#: Task 4015 added one: the reply card names three recipient addresses and
+#: counts the rest.
+ALLOWED_CEILING = 97
 
 
 def _stringy(node: ast.AST) -> bool:
