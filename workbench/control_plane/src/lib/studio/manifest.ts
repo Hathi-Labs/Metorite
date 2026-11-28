@@ -29,7 +29,8 @@ export type FieldType =
   | "quantity"
   | "percent"
   | "barcode"
-  | "autonumber";
+  | "autonumber"
+  | "coded";
 
 export type BlockName =
   | "table"
@@ -174,6 +175,8 @@ export interface FieldDef {
   prefix?: string | null;
   pad?: number | null;
   reset?: string | null;
+  // C23a. The code system of a `coded` field.
+  system?: string | null;
 }
 
 export interface RecordDef {
@@ -227,6 +230,10 @@ export interface ViewDef {
   sort?: string | null;
   actions?: string[];
   text?: string | null;
+  // STU-LOOK-2: an icon of the icon list before the title of a stat tile. A stat view only.
+  icon?: NavIcon | null;
+  // STU-LOOK-2b: a target for a stat tile (above 0). The tile draws the share of it as a bar. A stat view only.
+  target?: number | null;
 }
 
 // STU-D11a: how the views sit on a page. A view stays one block.

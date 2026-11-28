@@ -234,7 +234,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 |---|---|---|---|---|
 | WS-0 | Documentation remediation (the old §5) | ✅ done | none | now in WS-DOC |
 | WS-1 | Action Broker truth and completion (BO-1) | 🟢 open | none, the BO checklist is in git | now in WS-TO (WS-1e) |
-| WS-2 | Secrets (BO-8): rotate, purge, fail closed | 🟢 open | none, the BO checklist is in git | now in WS-TS (WS-2d) |
+| WS-2 | Secrets (BO-8): rotate, purge, fail closed | 🟢 open | `docs/secrets_drop.md` §6 (the startup check) | now in WS-TS (WS-2d) · 574: shadow |
 | WS-3 | Isolation ladder (BO-7, HH-6, T0 to T2) | 🟢 open | `specs/permissions_sandbox_b6.md` §P5 | now in WS-TO (WS-3a, WS-3b) |
 | WS-4 | Event-bus consumer and durable queue (BO-20) | 🟢 open | none, the BO checklist is in git | now in WS-BRIEF (BR-1a) |
 | WS-5 | CI gates real (BO-17, BO-18) | 🟢 open | none, the BO checklist is in git | now in WS-PL (WS-5a) |
@@ -4315,6 +4315,17 @@ asked. Board: **WS-61**. Owning spec: **`specs/knowledge_base.md` §20**.
 **The owner may overrule it.** It is an engineering shape under the
 owner's directive, as D96 was. It changes no price and no product surface.
 
+**Amended 2026-11-28 by D235 and D236 item 1 (owner answer `920e399b` on
+task 4150).** Item 2 has one exception. The timeline of the company memory
+layer may keep small typed signals in `kb_facts`. A signal holds an event
+type from a closed list, a date and a state. It holds an amount only where
+a rule needs it. It holds no free text and no content of a record.
+
+Metorite rebuilds each signal from its app, keeps it for a limited time, and
+isolates it per org under RLS. Every other row stays federated: a record's content
+lives only in its app. `specs/knowledge_graph.md` §13 and row KG-30 hold the
+shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
+
 ### D106 — Context stays current: a stamp, recency, a digest and healthy connectors (2026-10-18)
 
 Owner directive, 2026-10-18, in chat. The owner pointed at a talk on AI
@@ -6095,6 +6106,21 @@ Fence: `tests/unit/test_projects_door_coverage.py`. MCP-G25 adds `tests/unit/tes
 
 Re-check this number at merge. The first merge wins a D-number.
 
+### D209 — The write cap of an agent connection counts calls and rows (2026-11-11)
+
+The replan of 2026-11-09 (Metorite tasks 2518 and 2546) specified two counters for the write cap. Task 2541 point 6 holds them, and MCP-G28a builds them. `external_agent_access.md` §9.2, "The write limit", holds the design.
+
+1. **Two counters, per connection.** The call counter reads `AGENT_WRITE_CAP`, default 120. The row counter reads the new setting `AGENT_WRITE_ROW_CAP`, default 5000. Both use the window `AGENT_WRITE_WINDOW_S`, default 600 seconds.
+2. **The cost.** A single write costs 1 call and 1 row. A batch of 50 rows costs 1 call and 50 rows. So a plain single-write agent meets the same limit as before.
+3. **The edge signs the batch key.** The edge mints one key for each call of `update_tasks`, and each item signs it in as `X-Agent-Batch` (§10.1). Branch 0 takes the key only from that signed header, and only on a write. This adds one optional line to the one canonical string, as SW-7 did.
+4. **One number for the rows of a call.** Each further 50 rows of one key cost one more call. The 50 is `agent_oauth.WRITE_ROWS_PER_CALL`, and `tools.MAX_BULK_UPDATES` is that value. No second number exists.
+5. **The refusal.** Each counter answers 429 with its own detail and `Retry-After`. The text of the edge names the counter and holds `retry_after` (task 844).
+6. **Not in D209.** The batch path, the approved bulk job, the queued answer and the key of a call stay later slices of MCP-G28.
+
+Fence: `tests/unit/test_mcp_write_limit.py`. `tests/unit/test_tenant_request_binding.py` pins the digest of branch 0 and the one new header.
+
+Re-check this number at merge. The first merge wins a D-number.
+
 ### D210 — Sound cues: a few tasteful sounds for the moments that matter (2026-11-11)
 
 The owner asked in chat on 2026-11-11 for tasteful sound effects. The clear chimes are for an email sent or received, the agent with something for me, a new item in My Day, and a reminder. The owner's standing word applies to the details: the product manager's recommendation, when it fits the philosophy. Epic: task 2862 (WS-SND, project My Day).
@@ -6512,6 +6538,49 @@ The owner approved the design on 2026-11-27, in chat to metorite-78, after the m
 
 Fence: the fences that `projects_ai_chat.md` §24.11 names for each slice, advisory until its slice builds them. `tests/unit/test_decision_ids.py` fails when two D234 entries merge. **Re-check this number at merge.**
 
+### D235 — Company intelligence: member concerns, nudges routed by role, the blocks Memory and Roles and reporting lines, a connect-time map that a person certifies, and the rung order (DECIDED, 2026-11-28)
+
+The owner asked for company intelligence on 2026-11-28, in chat to metorite-78 (task 4150). Metorite must graph and search every source, and find causes and risks across silos. It must remember what each member cares about, and nudge the right person by role.
+
+Vijay Varada ticked all five options on task 4150 (answer `d8c22baa`). Owner spec: `specs/building_blocks.md` §10 (the cohesion map). Epic: task 4150. Design: CI-0, task 4163. Research: `research/company_intelligence_2026-11.md`.
+
+```text
+"I just want to ensure that across these AI systems, there is some sort of cohesion instead of overlap and competing features that might get in each other's way."
+```
+
+1. **Member concerns.** The member profile may hold what a member worries about, or asks Metorite to watch, as the kind `concern`. Only that member sees it, and the member can edit or delete it. It is kept only after the member says yes. Managers never read it. It changes ranking and tone, never access. `personalization.md` §20 holds it.
+2. **Nudges routed by role.** A risk nudge goes to the record owner first. After 2 days with no act it goes to the team lead, then to an admin. Each step is re-checked against what that person may open. This amends a non-goal of `proactive_reach.md` §2.2, for a routed recipient only (RE-11). The non-goal is "no message to anyone but the member". A message to a person outside the org stays an Action Broker act.
+3. **Two new blocks.** "Memory" (member and org) and "Roles and reporting lines" join `building_blocks.md` §2. The second is used only to route a nudge. It opens no read and adds no subject (D12).
+4. **A model proposes the map of an outside source, once, at connect time.** An admin certifies it. Retrieval stays free of models (D128). Metorite borrows the method of NVIDIA auto-ontology and does not install it. Model calls go through the Router.
+5. **The rung order** is 1, 2, 4, 3, 6, then 5.
+
+   | Rung | Task | The demo |
+   |---|---|---|
+   | 1 | 4164 | Ask across apps |
+   | 2 | 4165 | The same customer everywhere |
+   | 4 | 4167 | Memory |
+   | 3 | 4166 | Outside data understood |
+   | 6 | 4169 | Risks reach the right person |
+   | 5 | 4168 | Correlate and explain |
+
+The binding rules stay: D105, D128, D132, D12, no score for a person, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
+
+The owner answered D-A, D-B and D-C of the same task later that day. D236 records them.
+
+Fence: `tests/unit/test_cohesion_map.py` for the map. The fences of each row of `building_blocks.md` §10.3, advisory until their slices build them. `tests/unit/test_decision_ids.py` fails when two D235 entries merge. **Re-check this number at merge.**
+
+### D236 — The company memory layer: typed signals on the timeline, strict visibility of what exists, and writes driven by events (DECIDED, 2026-11-28)
+
+Vijay Varada ticked all three options on task 4150 on 2026-11-28, 14:01 UTC (answer `920e399b`). Owner spec: `knowledge_graph.md` §13. Epic: task 4150. Design: CI-0, task 4163.
+
+1. **D-A: typed signals on the timeline.** `kb_facts` may keep small typed signals. Each signal holds an event type from a closed list, a date and a state. It holds an amount only where a rule needs it. It holds no free text. Metorite rebuilds each signal from its app, keeps it for a limited time, and isolates it per org under RLS. This bends D105 for signals only, and never for content. Rows KG-24, KG-30 and LOOP-29.
+2. **D-B: strict visibility of what exists.** A member sees an entity only when the member can open at least one of its source records. A member sees a link only when the member can open both ends. A name, an alias or a merge reason from a hidden record never shows. Row KG-31.
+3. **D-C: writes driven by events.** A record change puts one job on the job queue or the workflow engine. The graph is then fresh within minutes. The nightly `graph.sweep` stays as the repair pass. No new bus. Rows KG-29 and LOOP-29.
+
+The binding rules of D235 stay. This decision flips no flag and opens no owner gate. Each row keeps its own risk tier and fence in `knowledge_graph.md` §9 and `proactive_loop.md`.
+
+Fence: the fences of KG-24, KG-29, KG-30, KG-31 and LOOP-29, advisory until their slices build them. `tests/unit/test_decision_ids.py` fails when two D236 entries merge. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -6796,8 +6865,13 @@ and one thing that cannot be written until a second person exists.
 >
 > The reach loop, the briefs and the chat brief read the same learned feed.
 > So a kind that the member mutes leaves them too. A muted needs card in Later
-> is no interrupt, and it is in no brief. LOOP-5 owns the rest of the effect
-> on reach, so the preview must show the brief too.
+> is no interrupt, and it is in no brief. The preview must show the brief too.
+>
+> The flag also lowers a reach class for one member (LOOP-5, built
+> 2026-11-26). Three "Not useful" on a kind in 30 days move that kind one
+> class lower for that member, so an interrupt waits for the brief. The
+> preview must show `GET /reach/preview` for that member and for a second
+> member of the org.
 >
 > **WS-53 — the CRM note labels.** *(Registered 2026-10-16 with CRM-Q26.)* To
 > build CRM-Q26 is AGENT-SAFE, and it ships dark. A mode other than `off` for

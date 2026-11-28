@@ -34,8 +34,9 @@ op sends.
   whole space.
 * Import stays class X. Its routes need ``admin:access:manage``, the right
   of an admin (§19.11), and its upload is a file, not JSON.
-* Goals and teams have no route in the Projects router. A goal object is
-  later work (task 977), and a team is a filter (D87).
+* Goals have no route in the Projects router. A goal object is later work
+  (task 977). A team is a filter (D87). Its one read, ``GET /projects/teams``,
+  stays off the door until T-6 (task 2537).
 
 **What never gets an op (§19.11).** A grant or a pin that acts as one, the
 answer of a person, a bulk export, and an act that reaches another person.
@@ -85,6 +86,12 @@ GRANT = (
 DECISION = (
     "§19.11: the person whom a decision asks answers it in Projects. An agent "
     "never answers for that person."
+)
+
+#: WS-39 T-1: the read of the teams of a member waits for its own slice.
+TEAMS_READ = (
+    "T-6 (task 2537) builds the chat and MCP read of the teams of a member. It "
+    "decides the door op of this row."
 )
 
 #: The door never deletes a record for good.
@@ -146,6 +153,14 @@ REACHES_PERSON = (
 EXPORT = (
     "§19.11: a bulk export is a file of the app. The typed tool list_tasks "
     "reads the tasks."
+)
+
+#: DOC-6: the Excel export of a task query. The platform tool, not a tool of
+#: this skill, calls it as the member.
+_SPREADSHEET = (
+    "The Excel file of a task query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6), which calls it as the member. The tools of this "
+    "skill read the tasks through their own routes."
 )
 
 #: §19.3: a door read is a GET.
@@ -227,6 +242,11 @@ _FOCUS_LOG = (
     "(my_day_command_centre.md §9.3). No chat tool reaches it yet. CC-10 adds "
     "the tools, and the door adds nothing before then."
 )
+_JOB_REPORT = (
+    "The typed tool report_job of §9 serves this route (SW-116). Only a "
+    "signed agent reports an external job under its run, through its hook. "
+    "MCP_ROUTES stays its allowlist."
+)
 _AGENT_DELETE = (
     "The typed tool delete_task of §9 serves this route, after the yes of the "
     "member (EA3-51). MCP_ROUTES stays its allowlist."
@@ -251,6 +271,8 @@ PROJECTS_DOOR = App(
     feature="projects",
     router="gateway.routes.projects",
     routes=(
+        # ── teams.py (WS-39 T-1, task 2532), dark behind TEAMS_ORGS ──
+        Route("GET", "/projects/teams", "list_teams", "A", off_door=TEAMS_READ),
         # ── tree.py ──
         Route("GET", "/projects/tree", "projects_tree", "A", off_door=TYPED, sandbox=True),
         Route("GET", "/projects/nodes", "", "X", reason=_FLAT_TREE),
@@ -491,6 +513,7 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
         Route("GET", "/projects/search/refs", "", "X", reason=_REFS),
         Route("GET", "/projects/export/tasks.csv", "export_tasks", "A", off_door=EXPORT),
+        Route("GET", "/projects/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/delta/tasks", "", "X", reason=_DELTA),
         # ── imports.py (§19.16, act 3): class X by §19.11 ──
         Route("POST", "/projects/import/runs", "", "X", reason=_IMPORT),
@@ -615,6 +638,7 @@ PROJECTS_DOOR = App(
               reason=_ARCHIVE_ANSWER),
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
+        Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),
         # ── agent_summary.py · needs_attention.py · agent_questions.py ──
         Route("GET", "/projects/{project_id}/agent-summary", "agent_summary", "A",

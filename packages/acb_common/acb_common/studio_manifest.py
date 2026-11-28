@@ -79,15 +79,16 @@ BLOCKS: tuple[str, ...] = (
 #: adds an action for each of them, and ``manifestDiff.ts`` folds them.
 RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
 
-#: Each verb of an ``object:<name>.<op>`` action: the record verbs, and the
-#: aggregate of C2b (STU-D4b), and the tree read of C18 (STU-D18-2a). No action
-#: is added for the aggregate or the tree by itself, so a package declares it.
-OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree")
+#: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
+#: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a) and the change
+#: history of one record (C4a-2). No action is added for the aggregate, the tree
+#: or the history by itself, so a package declares it.
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history")
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
 #: (``catalog_rows``) gives the class of each other source. A read is A, and an
-#: aggregate and a tree are reads. A create or an update is B, because the app can undo
+#: aggregate, a tree and a history are reads. A create or an update is B, because the app can undo
 #: it. A delete is C. ``test_studio_action_door.py`` holds these keys equal to
 #: :data:`OBJECT_OPS`.
 OBJECT_OP_CLASSES: dict[str, str] = {
@@ -98,6 +99,7 @@ OBJECT_OP_CLASSES: dict[str, str] = {
     "delete": "C",
     "aggregate": "A",
     "tree": "A",
+    "history": "A",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).
@@ -339,6 +341,8 @@ class FieldDef(_Strict):
     prefix: str | None = None
     pad: int | None = None
     reset: str | None = None
+    #: C23a. The code system of a `coded` field, as `ICD-10`.
+    system: str | None = None
 
 
 #: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
@@ -387,6 +391,18 @@ class Card(_Strict):
     meta: list[str] = Field(default_factory=list)
 
 
+#: The icon names of the icon list as a type (the same 42 names as `NAV_ICONS`, which is the tuple that the tests read).
+NavIconName = Literal[
+    "Home", "LayoutDashboard", "LayoutGrid", "List", "ListChecks", "Table",
+    "Kanban", "Calendar", "CalendarDays", "Clock", "Users", "User",
+    "Briefcase", "Handshake", "Inbox", "Mail", "Phone", "MessageCircle",
+    "FileText", "Files", "FolderOpen", "Tag", "Star", "Flag",
+    "Bell", "Bookmark", "Wallet", "Receipt", "Package", "Truck",
+    "MapPin", "Wrench", "Settings", "ClipboardList", "CheckSquare", "Target",
+    "Trophy", "Lightbulb", "BookOpen", "Layers", "Activity", "Sparkles",
+]  # fmt: skip
+
+
 class ViewDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     block: Literal[
@@ -406,6 +422,10 @@ class ViewDef(_Strict):
     sort: str | None = None
     actions: list[str] = Field(default_factory=list)
     text: str | None = None
+    #: STU-LOOK-2: an icon of the icon list before the title of a stat tile. `_check_view` allows it on a stat view only.
+    icon: NavIconName | None = None
+    #: STU-LOOK-2b: a target for a stat tile. The tile draws the share of it as a bar. A stat view only.
+    target: float | None = Field(default=None, gt=0, le=1_000_000_000_000, strict=True)
 
 
 #: The caps of the page shape (STU-D11a). `pageModel.ts` holds the same numbers, and
@@ -498,15 +518,7 @@ NAV_ICONS: tuple[str, ...] = (
 class NavRow(_Strict):
     #: A page of `pages`. The check that it exists is `_check_nav`.
     page: str = Field(pattern=rf"^{_DASHED}$")
-    icon: Literal[
-        "Home", "LayoutDashboard", "LayoutGrid", "List", "ListChecks", "Table",
-        "Kanban", "Calendar", "CalendarDays", "Clock", "Users", "User",
-        "Briefcase", "Handshake", "Inbox", "Mail", "Phone", "MessageCircle",
-        "FileText", "Files", "FolderOpen", "Tag", "Star", "Flag",
-        "Bell", "Bookmark", "Wallet", "Receipt", "Package", "Truck",
-        "MapPin", "Wrench", "Settings", "ClipboardList", "CheckSquare", "Target",
-        "Trophy", "Lightbulb", "BookOpen", "Layers", "Activity", "Sparkles",
-    ] | None = None  # fmt: skip
+    icon: NavIconName | None = None
     label: str | None = Field(default=None, min_length=1, pattern=r"\S")
     #: `true` asks the client to show a count of the rows of the page. `_check_nav` needs a
     #: table or board view on the page. The filter and the sort stay on that view, never here.
@@ -929,6 +941,10 @@ def _check_view(
     out: list[ManifestError],
 ) -> None:
     p = f"$.views[{vi}]"
+    if v.icon is not None and v.block != "stat":
+        out.append(_err(f"{p}.icon", "An icon sits on a stat view. Remove it, or use a stat view."))
+    if v.target is not None and v.block != "stat":
+        out.append(_err(f"{p}.target", "A target sits on a stat view. Remove it, or use a stat view."))
     src_obj = v.source.object if v.source else None
     obj = v.object or src_obj
     if v.source and v.source.action and v.source.action not in action_ids:
@@ -1392,6 +1408,20 @@ def connection_item(raw: Any) -> tuple[str, str] | None:
             return None  # a stored `as` that the schema refuses fails closed
         return raw["name"], connection_as(raw["name"], declared)
     return None
+
+
+def connection_scopes(raw: Any) -> tuple[str, ...] | None:
+    """STU-I9b-1. The scopes that one item of ``connections`` asks, as written
+    in a stored manifest, in order. A text or an object with no ``scopes`` gives
+    ``()``. A ``scopes`` that is not a list of text, or is ``null``, gives None,
+    and a caller treats None as unmet (fail closed). The strings are kept exactly: no folding of case and
+    no trimming. Pure."""
+    if not isinstance(raw, Mapping) or "scopes" not in raw:
+        return ()
+    found = raw["scopes"]
+    if not isinstance(found, list) or not all(isinstance(x, str) for x in found):
+        return None
+    return tuple(found)
 
 
 def _check_connection_scopes(path: str, scopes: list[str], out: list[ManifestError]) -> None:

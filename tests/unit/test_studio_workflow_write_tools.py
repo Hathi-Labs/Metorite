@@ -853,7 +853,8 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # notes pack of that owner comes next. Task 3970: the agent-registry pack of
     # that owner comes last of all.
     # PAR-9: the Custom Apps pack of the studio owner comes before the share pack.
-    assert sf.pack_slugs()[-11:-5] == ("studio", "studio-more", PACK, "studio-repair",
+    # PAR-11 part a (task 4012): the chat-threads pack of org-admin comes before it.
+    assert sf.pack_slugs()[-12:-6] == ("studio", "studio-more", PACK, "studio-repair",
                                        "studio-apps", "studio-share"), (
         "after studio, so the cap drops it first")
     assert tp.owner_packs(STUDIO) == ("studio", "studio-more", PACK, "studio-repair",
