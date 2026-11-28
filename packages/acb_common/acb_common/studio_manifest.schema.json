@@ -322,6 +322,18 @@
           "default": null,
           "title": "Reset"
         },
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        },
         "to": {
           "anyOf": [
             {
@@ -358,7 +370,8 @@
             "quantity",
             "percent",
             "barcode",
-            "autonumber"
+            "autonumber",
+            "coded"
           ],
           "title": "Type",
           "type": "string"
@@ -1214,6 +1227,20 @@
           ],
           "default": null,
           "title": "Submit"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
         },
         "text": {
           "anyOf": [

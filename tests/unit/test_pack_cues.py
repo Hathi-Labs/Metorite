@@ -101,6 +101,10 @@ WHEN = {
     "notes": (
         "Load for your meetings or a transcript, or to read or change Note Taker "
         "settings, copilot instructions or glossary."),
+    # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
+    "chat-threads": (
+        "Load to list, rename, archive, restore, delete or move a chat of your chat list, "
+        "or to make a topic."),
 }
 
 

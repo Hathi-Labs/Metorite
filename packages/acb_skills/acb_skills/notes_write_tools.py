@@ -23,8 +23,8 @@ raises: on a fault, and on a session that sees no row, it answers with the
 defaults. A write built on that answer would erase the saved row. So the tool
 writes nothing when every value that it read is a default. A member who never
 changed a setting makes the first change in the Notes app. Task 3966
-(PR 2940) binds that read to the tenant. Until it merges, a deployment that
-enforces row security answers with defaults, and this tool writes nothing.
+(PR 2940, now on main) binds that read to the tenant. Before it, a deployment
+that enforced row security answered with defaults, and this tool wrote nothing.
 
 **The server decides each right.** Each tool calls the gateway over HTTP as the
 member of the run. No tool takes an org, a caller or an address argument (R5).
@@ -52,6 +52,7 @@ from acb_common.settings import internal_auth_headers
 
 from acb_skills import notes_read_tools as reads
 from acb_skills.hidden_text import hidden_problem, strip_hidden
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import annotate
 
 __all__ = [
@@ -151,7 +152,7 @@ def _headers() -> dict[str, str]:
     user = reads._current_user_email()
     if not user:
         raise _Refused(_NO_MEMBER)
-    if "@" not in user:
+    if run_member_address(user) is None:
         raise _Refused(_SHARED_ROOM)
     return {**internal_auth_headers(), "X-User-Email": user}
 
