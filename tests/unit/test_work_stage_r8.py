@@ -1,14 +1,15 @@
 """WS-MCP SW-119 — where the work is, on the map read and on ``get_task`` (R8).
 
-``GET /projects/agents/overview?shape=map`` gives each listed run the three
-fields of its task (``stage``, ``stage_since``, ``stage_link``), and so does
-``GET /projects/tasks/{id}``. ONE pure function orders the stages
+``GET /projects/agents/overview?shape=map`` gives each listed run the SW-71
+system stages of its task (``stages``, the current ``stage`` and the flag
+``waiting_on_person``), and so does ``GET /projects/tasks/{id}``. ONE pure
+function reads the stages
 (``work_stage.work_stage``, pinned by ``test_work_stage.py``). This file proves
 that the two reads fill the fields from a real database.
 
 **R8**, a real Postgres, through the real ``/projects`` router as the
-non-privileged role (FORCE RLS). The world: one task at each stage that a
-record on main can prove, in org A. Org B has a task with a merged pull
+non-privileged role (FORCE RLS). The world: one task for each state that a
+record on main can give, in org A. Org B has a task with a merged pull
 request of the same URL, and it never reaches org A.
 
 R7, the mutations:
@@ -169,17 +170,37 @@ async def _get(w: Any, user: Any, path: str) -> tuple[int, Any]:
     return got.status_code, got.json()
 
 
-#: The stage and the link that each seeded task must show.
-WANT: dict[str, tuple[str, str | None]] = {
-    "building": ("building", None),
-    "verifying": ("verifying", None),
-    "pr_open": ("pr_open", "https://github.com/acme/widgets/pull/101"),
-    "ci": ("ci", CI_LINK),
-    "merge_queue": ("merge_queue", MQ_LINK),
-    "merged": ("merged", "https://github.com/acme/widgets/pull/104"),
-    "failed": ("failed", FAIL_LINK),
-    "waiting_on_person": ("waiting_on_person", None),
+PR101 = "https://github.com/acme/widgets/pull/101"
+PR104 = "https://github.com/acme/widgets/pull/104"
+
+#: For each seeded task: the current stage, then one stage with its state,
+#: its link and its detail.
+WANT: dict[str, tuple[str, str, str, str | None, str | None]] = {
+    "building": ("build", "build", "pending", None, "run open"),
+    "verifying": ("build", "verify", "pending", None, "running"),
+    "pr_open": ("verify", "build", "passed", PR101, None),
+    "ci": ("verify", "ci", "pending", CI_LINK, "running"),
+    "merge_queue": ("verify", "merge", "pending", MQ_LINK, "in queue"),
+    "merged": ("verify", "merge", "passed", PR104, None),
+    "failed": ("verify", "ci", "failed", FAIL_LINK, None),
+    "waiting_on_person": ("build", "build", "pending", None, "run open"),
 }
+
+
+def _check(name: str, row: dict[str, Any]) -> None:
+    from gateway.routes.projects.work_stage import STAGES
+
+    current, stage, state, link, detail = WANT[name]
+    assert [i["stage"] for i in row["stages"]] == list(STAGES), name
+    found = {i["stage"]: i for i in row["stages"]}
+    assert row["stage"] == current, (name, row["stage"])
+    assert (row["stage_since"], row["stage_link"]) == (
+        found[current]["since"], found[current]["link"]), name
+    got = found[stage]
+    assert (got["state"], got["link"], got["detail"]) == (state, link, detail), (name, got)
+    assert got["since"], name
+    assert row["waiting_on_person"] is (name == "waiting_on_person"), name
+
 
 _SAMPLE: dict[str, Any] = {}
 
@@ -197,21 +218,20 @@ class TestWorkStageR8:
         status, body = await _get(w, w.admin_a, MAP)
         assert status == 200, body
         by_task = {r["task_id"]: r for r in body["runs"]}
-        for name, (stage, link) in WANT.items():
-            row = by_task[w.tasks[name]]
-            assert (row["stage"], row["stage_link"]) == (stage, link), name
-            assert row["stage_since"], name
+        for name in WANT:
+            _check(name, by_task[w.tasks[name]])
         _SAMPLE["map_admin"] = body
         _write_sample()
 
     async def test_get_task_gives_the_three_fields(self, w) -> None:
-        for name, (stage, link) in WANT.items():
+        from gateway.routes.projects.work_stage import STAGE_KEYS
+
+        for name in WANT:
             status, row = await _get(w, w.admin_a, f"/projects/tasks/{w.tasks[name]}")
             assert status == 200, row
-            assert (row["stage"], row["stage_link"]) == (stage, link), name
-            assert row["stage_since"], name
+            _check(name, row)
             _SAMPLE.setdefault("get_task", {})[name] = {
-                k: row[k] for k in ("id", "title", "stage", "stage_since", "stage_link")}
+                k: row[k] for k in ("id", "title", *STAGE_KEYS)}
         _write_sample()
 
     async def test_the_person_wait_starts_at_the_open_ask(self, w) -> None:
@@ -227,14 +247,17 @@ class TestWorkStageR8:
         assert status == 200
         from datetime import datetime
 
-        assert datetime.fromisoformat(row["stage_since"]) == asked
+        assert row["waiting_on_person"] is True
+        assert datetime.fromisoformat(row["waiting_since"]) == asked
+        assert row["waiting_link"] == f"/projects?task={w.tasks['waiting_on_person']}"
 
     async def test_another_org_never_moves_a_stage(self, w) -> None:
         """Org B holds a merged pull request with the URL of the ci task of org
-        A. Org A still reads ``ci``."""
+        A. Org A still reads ``merge`` as pending."""
         status, row = await _get(w, w.admin_a, f"/projects/tasks/{w.tasks['ci']}")
         assert status == 200
-        assert row["stage"] == "ci"
+        merge = next(i for i in row["stages"] if i["stage"] == "merge")
+        assert (merge["state"], merge["link"]) == ("pending", None)
 
     async def test_a_member_sees_no_stage_of_a_hidden_task(self, w) -> None:
         """D12: the member reaches a run on a visible task and one on a hidden
@@ -245,8 +268,9 @@ class TestWorkStageR8:
         assert status == 200
         by_task = {r["task_id"]: r for r in body["runs"]}
         mine = by_task[w.tasks["member"]]
-        assert (mine["stage"], mine["stage_link"]) == ("pr_open", MEMBER_PR)
-        assert mine["stage_since"]
+        build = next(i for i in mine["stages"] if i["stage"] == "build")
+        assert (build["state"], build["link"]) == ("passed", MEMBER_PR)
+        assert mine["stage"] == "verify"
         assert w.tasks["hidden"] not in by_task
         assert HIDDEN_LINK not in json.dumps(body)
         status, _ = await _get(w, w.member_a, f"/projects/tasks/{w.tasks['hidden']}")
@@ -272,9 +296,7 @@ class TestTheLensShapesR8:
             name = names.get(row["task_id"])
             assert set(ws_keys()) <= set(row), row
             if name in WANT:
-                stage, link = WANT[name]
-                assert (row["stage"], row["stage_link"]) == (stage, link), name
-                assert row["stage_since"], name
+                _check(name, row)
                 checked += 1
         return checked
 
@@ -317,6 +339,4 @@ class TestTheChildCapR8:
         assert status == 200
         by_task = {r["task_id"]: r for r in body["runs"]}
         for name in ("verifying", "ci", "merge_queue", "failed"):
-            stage, link = WANT[name]
-            row = by_task[w.tasks[name]]
-            assert (row["stage"], row["stage_link"]) == (stage, link), name
+            _check(name, by_task[w.tasks[name]])

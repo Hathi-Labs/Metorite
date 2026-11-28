@@ -8,7 +8,7 @@
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
 
-**SW-119 (where the work is, task 4226) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-28. It adds no migration. `released` and `live` wait for SW-72.**
+**SW-119 (the read of the SW-71 system stages, task 4226) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-28. It adds no migration and no store. `release` and `live` wait for SW-72 (task 4251).**
 
 **SW-27a (the project sequences: migration 477 and the reserve route) is merged, 2026-11-22 (`14972af16`). SW-27b (the MCP tool `reserve_number`, task 3893) is merged, 2026-11-24 (`eca634ead`). SW-27c2 (a merge marks the numbers used, task 3894) is merged, 2026-11-25 (`c61dc98d6`). SW-27c1 (`mark_number`, task 3938) is built and dark, 2026-11-25. SW-27c3 and SW-27d are open.**
 
@@ -2570,14 +2570,16 @@ They keep their own gates.
 - **Fence.** `tests/unit/test_agent_map_r8.py` (a new class `TestTheLineKinds`), `tests/unit/test_agent_label_fence.py` (extended to `topology`), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a migration, and a visibility read of the map). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-59 (the roles), SW-107. `dispatch_task` gets the input when SW-108b builds it.
 
-#### SW-119 · Where the work is (as built)
+#### SW-119 · The system stages of SW-71, read (as built)
 
 - **Metorite task.** 4226. Brief 315078ad, "SW-119: where the work is".
-- **As built, 2026-11-28, branch `sw119-stage`.** A read with no migration. The pure function `work_stage.work_stage` in `routes/projects/work_stage.py` is the one owner of the stage order. It reads the runs of the task and their children, the pull request references and the status category. The map read (`shape=map`, with `detail=summary` and `session=`) gives `stage`, `stage_since` and `stage_link` on each run. `GET /projects/tasks/{id}` gives them on the task, and the MCP tool `get_task` gives them as `work_stage`.
-- **The stage words.** The path is `building`, `verifying`, `reviewing`, `pr_open`, `ci`, `merge_queue`, `merged`, `released` and `live`. Two holds cover any stage: `waiting_on_person`, then `failed`. These words tell where the work is now. The SW-71 stages (`audit` to `live`) are a checklist with a state for each stage. They are a separate thing, and SW-119 writes none of them. The map is `building` for `build`, `verifying` for `verify`, `reviewing` for `review`, `ci` for `ci`, `merged` for `merge`, `released` for `release` and `live` for `live`. SW-119 has no `audit` and no `preview` word. It adds `pr_open` and `merge_queue`, and SW-71 has neither.
-- **Not built.** The SW-72 release record has no store on main. So `released` and `live` never show yet, and `work_stage.release_records` is the hook. The MCP map tool drops the three fields (`AGENT_MAP_RUN_KEYS`). That is a follow-up.
+- **What it is.** SW-119 is the read half of SW-71: the system stages, computed when the task is read. It has no store. It does not write `pm_task_stages` and it adds no `report_stage`. Both stay in SW-71.
+- **As built, 2026-11-28, branch `sw119-stage`.** A read with no migration. The pure function `work_stage.work_stage` in `routes/projects/work_stage.py` gives the nine SW-71 stages in order, each with a state, a time, a link and a fixed detail. `stage` is the first stage that is not `passed`, `waived` or `na`. `waiting_on_person` is a flag beside the stage, with the in-app link of the task.
+- **Where it shows.** The map read (`shape=map`, with `detail=summary` and `session=`) gives the fields on each run. `GET /projects/tasks/{id}` gives them on the task. The MCP tool `get_task` gives them as `work_stage`.
+- **What each stage reads.** `audit` is `na`. `build` passes on a pull request reference that is not closed. `verify` and `review` read the verifier and reviewer sub-agents and the `review` job. `ci` reads the `github_action` and `ci_local` jobs. `merge` passes on a merged reference, and a `merge_queue` job gives `pending` with the detail "in queue".
+- **Not read yet.** `preview` stays `pending`, because a question has no `purpose` on main. `release` and `live` stay `pending` until SW-72 (task 4251) builds the release record. `work_stage.release_records` is the hook. The MCP map tool drops the fields (`AGENT_MAP_RUN_KEYS`). That is a follow-up.
 - **Fence.** `tests/unit/test_work_stage.py` (the table), `tests/unit/test_work_stage_r8.py` (R8), `tests/unit/test_agent_label_fence.py` (the new reader), `tests/unit/test_mcp_edge_protocol.py`.
-- **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. The map read and `get_task` both read that flag through `agent_summary.agent_map_allowed`. With the org off, `get_task` gives no stage and sends no query. **Depends on.** SW-116, and SW-72 for `released` and `live`.
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. The map read and `get_task` both read that flag through `agent_summary.agent_map_allowed`. With the org off, `get_task` gives no stage and sends no query. **Depends on.** SW-116, and SW-72 (task 4251) for `release` and `live`.
 - **Fold.** PR 2983 writes a planned SW-119 row in §5. When the second of the two pull requests merges, fold this row into that row. Use the built names: the function `work_stage` and the test file `test_work_stage.py`.
 
 #### SW-116 · Agents report their external jobs
@@ -3045,4 +3047,4 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, afternoon.** The data side of AMR-6 and AMR-8, for task 4206. It adds §3.12.11, the rows SW-116 and SW-114c, and their verify rows. It amends SW-115, which is no longer later work. It adds no code.
 - **2026-11-28.** ORCH-0 for task 4145. It adds §3.12.10, the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115, Q23 and their verify rows. It amends §3.10.10, §3.12.3, SW-59, SW-62, SW-107, SW-108, SW-114 and Q20. It adds no code.
 - **2026-11-21.** The agent-autoloop research for task 2506 (SW-0d). It adds §3.13, a hop limit in SW-95, retry in SW-78 and the row SW-38. It adds no code.
-- **2026-11-28, night.** SW-119 for task 4226. It adds the row "SW-119 · Where the work is (as built)" and one status line. It adds the read `work_stage.py`.
+- **2026-11-28, night.** SW-119 for task 4226. It adds the row "SW-119 · The system stages of SW-71, read (as built)" and one status line. It adds the read `work_stage.py`.

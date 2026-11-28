@@ -1630,12 +1630,13 @@ class TestGetTask:
         body = _structured(await _tool("get_task", {"task_id": T_ONE}))
         # WS-39 SP-5a: `cycle` is always there, and null while the flag is off.
         # SP-8a: `epic_contract`, null for a task that is not an epic.
-        # SW-119: `work_stage`, each key null while no record proves a stage.
+        # SW-119: `work_stage`, empty while the gateway keeps the read dark.
         assert set(body) == {"task", "subtasks", "links", "refs", "agent_runs", "cycle",
                              "epic_contract", "work_stage"}
         assert body["cycle"] is None
         assert body["epic_contract"] is None
-        assert body["work_stage"] == dict.fromkeys(tools.WORK_STAGE_KEYS)
+        assert body["work_stage"] == {
+            **dict.fromkeys(tools.WORK_STAGE_KEYS), "stages": [], "waiting_on_person": False}
         assert tuple(body["task"]) == tools.GET_TASK_KEYS
         assert [tuple(s) for s in body["subtasks"]] == [tools.SUBTASK_KEYS]
         assert [tuple(link) for link in body["links"]] == [tools.LINK_KEYS]

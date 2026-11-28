@@ -1,72 +1,71 @@
-"""Projects · where the work of a task is (WS-MCP SW-119).
+"""Projects · the system stages of a task (WS-MCP SW-119, the read half of SW-71).
 
-Spec: the binding brief of metorite-78 (2026-11-28), "SW-119: where the work
-is", and ``agent_coordination.md`` SW-72 (the release record).
+Spec: ``agent_coordination.md`` "The stages (SW-71)" and its table, the row
+SW-119, and the binding brief of metorite-78 (2026-11-28), "SW-119: where the
+work is".
 
-A READ, never a write. Each task gets three fields:
+A READ, never a write. It stores nothing in ``pm_task_stages`` and it adds no
+``report_stage``. Both belong to the write half of SW-71.
 
-* ``stage``: one of :data:`STAGES` (the delivery path, in order), or one of
-  :data:`HOLDS` (a state that can hold at any stage), or ``None`` when no
-  record proves a stage.
-* ``stage_since``: when the stage began, from the record that proves it.
-* ``stage_link``: the URL that proves it (a pull request, a job page, a
-  release), or ``None``.
+Each task gets these fields (:data:`STAGE_KEYS`):
 
-**ONE function owns the order** (:func:`work_stage`). It is pure: it opens no
-session, reads no clock and calls no outside service. :func:`task_stages`
-reads the records, and :func:`attach_work_stage` and
-:func:`attach_map_stages` are the two call sites.
+* ``stages``: the nine SW-71 stages in order (:data:`STAGES`), each as
+  ``{stage, state, since, link, detail}``. The state is one of
+  :data:`STATES`.
+* ``stage``: the current stage, the first stage whose state is not
+  ``passed``, ``waived`` or ``na`` (:func:`current_of`). ``stage_since`` and
+  ``stage_link`` are the ``since`` and the ``link`` of that stage.
+* ``waiting_on_person``: a FLAG beside the stage, not a stage. True while an
+  open run awaits an answer to an open ask, or waits on a member now, and the
+  task is not finished (``filters.CLOSED_CATEGORIES``). ``waiting_since`` is
+  the time of the open ask (else the last event of the run). ``waiting_link``
+  is the in-app link of the task, ``/projects?task=<id>``. That is the link
+  that the bell gives for an agent question (``app/projects/lib/notifications.ts``
+  ``linkTo``, ``shell/needs.py`` ``task_href``). The question has no URL of
+  its own.
 
-The records, and what each proves:
+**ONE function owns the stages** (:func:`work_stage`). It is pure: it opens no
+session, reads no clock and calls no outside service.
 
-* An open run of the task: ``building``.
-* A sub-agent child with a word in its name that starts with "verif":
-  ``verifying``. One with a word that starts with "review", or a ``review``
-  job: ``reviewing``. The name is display data
-  (``test_agent_label_fence.py``), so the stage that it gives is display data
-  too. It grants nothing.
-* A pull request reference that is open, a draft, or not read yet:
-  ``pr_open``. A closed one proves nothing.
-* A ``github_action`` or ``ci_local`` job: ``ci``. A ``merge_queue`` job:
-  ``merge_queue``.
-* A merged pull request reference (``state = 'merged'`` or ``merged_at``):
-  ``merged``. A task in Done with a merged pull request is the same record, so
-  the status adds no proof of its own.
-* The SW-72 release record that lists the merged pull request: ``released``,
-  and ``live`` when the deployed commit holds the merge.
+What each stage reads, from the records on main:
 
-The furthest stage that a record proves wins. ``stage_since`` is the earliest
-record of that stage, and ``stage_link`` is the link of the newest record of
-that stage that has one. A tie of times goes to the highest link text.
+* ``audit``: ``na``. No record reads it. Only ``report_stage`` reports it,
+  and that is a later slice.
+* ``build``: ``passed`` when a pull request reference exists (open, draft,
+  merged, or not read yet). A closed one does not count. Else ``pending``,
+  with the detail ``run open`` while a run of the task is open.
+* ``verify``: a sub-agent with a word in its name that starts with "verif".
+  ``review``: a sub-agent with a word that starts with "review", or a
+  ``review`` job. The name is display data (``test_agent_label_fence.py``),
+  so the state that it gives is display data too. It grants nothing.
+* ``preview``: ``pending``. SW-71 reads an answered question with
+  ``purpose: preview`` (SW-46). A question has no ``purpose`` on main, so
+  nothing can pass it yet (detail ``no preview record``).
+* ``ci``: the ``github_action`` and ``ci_local`` jobs (SW-116).
+* ``merge``: ``passed`` by a merged pull request reference (``state =
+  'merged'`` or ``merged_at``). Else a ``merge_queue`` job gives ``pending``
+  with the detail ``in queue``, or ``failed`` when it failed.
+* ``release`` and ``live``: the SW-72 release record (task 4251). It has no
+  store on main, so :func:`release_records` returns no record, and both read
+  ``pending`` (detail ``no release record``). A ``release`` job is a lane
+  claim and passes nothing.
 
-Two holds can cover the stage, while the task is not finished
-(``filters.CLOSED_CATEGORIES``):
+**The newest record decides a stage that jobs or sub-agents read.** It is the
+one with the latest ``created_at``. A tie goes to the latest ``ended_at``, then
+to the highest id. ``completed`` is ``passed`` and ``failed`` is ``failed``.
+Any other status is ``pending``, with the detail ``running`` while it is open,
+else ``unknown``. A failed record is the STATE of its stage. No separate
+``failed`` stage exists.
 
-1. ``waiting_on_person``: an open run awaits an answer to an open ask, or
-   waits on a member now (``waiting_on = 'member'``). It wins over ``failed``,
-   because the person has the ball.
-2. ``failed``: the newest job of the task failed, and the path is not yet at
-   ``merged``. A failed job after the merge does not hold the work.
-   The newest job has the latest ``created_at``. A tie goes to the latest
-   ``ended_at``, then to the highest id.
-
-⚠️ **The SW-72 release record does not exist on main** (2026-11-28). No table
-``pm_release_events`` and no route ``POST /releases`` are in the tree. So
-:func:`release_records` returns no record, and ``released`` and ``live`` never
-show. :func:`work_stage` already takes the records (``releases``), and the
-table test pins the order. When SW-72 lands, fill :func:`release_records`
-from its store and change nothing else here. Do not call GitHub or read the
-deployed commit of this process instead: a read must not reach outside.
-
-**Dark.** ``get_task`` gives the three fields only while ``AGENT_MAP_ORGS``
-holds the org, the flag of the map read. The map read is behind the same flag.
+**Dark.** ``get_task`` gives the fields only while ``AGENT_MAP_ORGS`` holds the
+org, the flag of the map read. The map read is behind the same flag.
 
 **Visibility (D12).** The callers pass only tasks that the member already sees
 (``load_visible_task`` for ``get_task``, the ONE ``seen`` text for the map).
 Every record that this module reads is a record of such a task: its runs and
 their children (``GET /projects/tasks/{id}/agent-runs`` lists them to each
 member who sees the task) and its references (``GET .../refs``, the same
-rule). So no stage, time or link names a row that the member cannot see.
+rule). So no state, time or link names a row that the member cannot see.
 """
 
 from __future__ import annotations
@@ -75,6 +74,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from gateway.routes.projects.core import _tenant_session
 from gateway.routes.projects.filters import (
@@ -85,24 +85,37 @@ from gateway.routes.projects.filters import (
 )
 from sqlalchemy import text
 
-#: The stages of the delivery path, in order. A later stage wins.
+#: The SW-71 stages, in order.
 STAGES: tuple[str, ...] = (
-    "building", "verifying", "reviewing", "pr_open", "ci", "merge_queue",
-    "merged", "released", "live",
+    "audit", "build", "verify", "review", "preview", "ci", "merge", "release", "live",
 )
-#: The two states that can hold at any stage. The first wins.
-HOLDS: tuple[str, ...] = ("waiting_on_person", "failed")
-#: The three keys that each task row and each map run gets.
-STAGE_KEYS: tuple[str, ...] = ("stage", "stage_since", "stage_link")
+#: The SW-71 states of one stage.
+STATES: tuple[str, ...] = ("pending", "passed", "failed", "waived", "na")
+#: The states that a stage leaves behind. The current stage is the first one
+#: whose state is not in this set.
+DONE_STATES: frozenset[str] = frozenset({"passed", "waived", "na"})
+#: The keys of one stage.
+STAGE_ITEM_KEYS: tuple[str, ...] = ("stage", "state", "since", "link", "detail")
+#: The keys that each task row and each map run gets.
+STAGE_KEYS: tuple[str, ...] = (
+    "stages", "stage", "stage_since", "stage_link",
+    "waiting_on_person", "waiting_since", "waiting_link",
+)
+#: The fixed details. No agent text reaches a detail.
+DETAILS: tuple[str, ...] = (
+    "not read", "run open", "running", "unknown", "in queue",
+    "no preview record", "no release record",
+)
 
 #: The job kinds of SW-116 (``agent_runs.JOB_KINDS``) and the stage of each.
-#: A ``release`` job is a claim of the lane, not the SW-72 record, so it proves
-#: no stage. It still counts as the newest job for ``failed``.
+#: A ``release`` job is a lane claim, not the SW-72 record, so it reads no
+#: stage. A ``merge_queue`` job reads ``merge`` only while no merged
+#: reference exists.
 JOB_STAGE: dict[str, str | None] = {
-    "review": "reviewing",
+    "review": "review",
     "github_action": "ci",
     "ci_local": "ci",
-    "merge_queue": "merge_queue",
+    "merge_queue": "merge",
     "release": None,
 }
 
@@ -111,9 +124,6 @@ JOB_STAGE: dict[str, str | None] = {
 #: ``unverified-fix`` is not a verifier.
 VERIFY_WORD = re.compile(r"\bverif")
 REVIEW_WORD = re.compile(r"\breview")
-
-#: The first stage that a failed job does not hold (see the module text).
-_FAILED_UNTIL = STAGES.index("merged")
 
 #: The most runs of one task, and the most children of the runs of one task,
 #: that :func:`task_stages` reads. Newest first. Each cap holds per task, so a
@@ -153,88 +163,94 @@ def _first(*values: Any) -> Any:
     return None
 
 
+def _item(stage: str, state: str, since: Any = None, link: Any = None,
+          detail: str | None = None) -> dict[str, Any]:
+    return {"stage": stage, "state": state, "since": _iso(since),
+            "link": link or None, "detail": detail}
+
+
 def _child_stage(child: Any) -> str | None:
     kind = _get(child, "job_kind")
     if kind is not None:
         return JOB_STAGE.get(str(kind))
     name = str(_get(child, "agent_label") or "").lower()
     if VERIFY_WORD.search(name):
-        return "verifying"
+        return "verify"
     if REVIEW_WORD.search(name):
-        return "reviewing"
+        return "review"
     return None
 
 
-def _proofs(
-    runs: Sequence[Any], children: Sequence[Any], refs: Sequence[Any],
-    releases: Sequence[Any],
-) -> list[tuple[str, Any, str | None]]:
-    """Each ``(stage, since, link)`` that a record proves."""
-    found: list[tuple[str, Any, str | None]] = []
-    for run in runs:
-        if _get(run, "status") in AGENT_RUN_OPEN_STATUSES:
-            found.append(("building", _first(_get(run, "started_at"),
-                                             _get(run, "created_at")), None))
-    for child in children:
-        stage = _child_stage(child)
-        if stage is not None:
-            link = _get(child, "external_link") if _get(child, "job_kind") else None
-            found.append((stage, _first(_get(child, "started_at"),
-                                        _get(child, "created_at")), link))
-    merged_urls: set[str] = set()
+def _newest(records: Sequence[Any]) -> Any:
+    """The newest record: the latest ``created_at``, then the latest
+    ``ended_at``, then the highest id. One input gives one answer."""
+    return max(records, key=lambda c: (_sort_key(_get(c, "created_at")),
+                                       _sort_key(_get(c, "ended_at")),
+                                       str(_get(c, "id") or "")))
+
+
+def _from_children(stage: str, records: Sequence[Any]) -> dict[str, Any]:
+    """The state of a stage that jobs or sub-agents read, by the newest one."""
+    if not records:
+        return _item(stage, "pending")
+    newest = _newest(records)
+    status = _get(newest, "status")
+    link = _get(newest, "external_link") if _get(newest, "job_kind") else None
+    ended = _first(_get(newest, "ended_at"), _get(newest, "created_at"))
+    if status == "completed":
+        return _item(stage, "passed", ended, link)
+    if status == "failed":
+        return _item(stage, "failed", ended, link)
+    is_open = status in AGENT_RUN_OPEN_STATUSES
+    return _item(stage, "pending", _first(_get(newest, "started_at"), _get(newest, "created_at")),
+                 link, "running" if is_open else "unknown")
+
+
+def _pull_requests(refs: Sequence[Any]) -> tuple[list[Any], list[Any]]:
+    """``(live, merged)``: the pull request references that count for
+    ``build`` (not closed), and the merged ones."""
+    live, merged = [], []
     for ref in refs:
         if _get(ref, "kind") not in (None, "pull_request"):
             continue
-        state, url = _get(ref, "state"), _get(ref, "url")
+        state = _get(ref, "state")
         if state == "merged" or _get(ref, "merged_at") is not None:
-            found.append(("merged", _first(_get(ref, "merged_at"), _get(ref, "updated_at"),
-                                           _get(ref, "created_at")), url))
-            if url:
-                merged_urls.add(str(url))
+            live.append(ref)
+            merged.append(ref)
         elif state in (None, "open", "draft"):
-            found.append(("pr_open", _get(ref, "created_at"), url))
-    for record in releases:
-        listed = {str(u) for u in (_get(record, "pull_requests") or ())}
-        if not listed & merged_urls:
-            continue
-        found.append(("released", _get(record, "released_at"), _get(record, "link")))
-        if _get(record, "live_at") is not None:
-            found.append(("live", _get(record, "live_at"), _get(record, "link")))
-    return found
+            live.append(ref)
+    return live, merged
 
 
-def _held(runs: Sequence[Any], children: Sequence[Any], path_at: int) -> dict[str, Any] | None:
-    """The hold of :data:`HOLDS` that covers the stage, or ``None``."""
-    asks = [
-        _first(_get(r, "ask_at"), _get(r, "last_activity_at"))
-        for r in runs
-        if _get(r, "status") in AGENT_RUN_OPEN_STATUSES
-        and (_get(r, "status") == "awaiting" or _get(r, "waits_on_member") is True)
-    ]
-    if asks:
-        known = [a for a in asks if a is not None]
-        since = min(known, key=_sort_key) if known else None
-        return {"stage": "waiting_on_person", "stage_since": _iso(since), "stage_link": None}
-    jobs = [c for c in children if _get(c, "job_kind") is not None]
-    if not jobs or path_at >= _FAILED_UNTIL:
+def _newest_link(refs: Sequence[Any], when: str) -> Any:
+    """The URL of the newest reference by *when*. A tie goes to the highest
+    URL text."""
+    linked = [r for r in refs if _get(r, "url")]
+    if not linked:
         return None
-    # The newest job: the latest ``created_at``. A tie goes to the latest
-    # ``ended_at``, then to the highest id, so one input gives one answer.
-    newest = max(jobs, key=lambda c: (_sort_key(_get(c, "created_at")),
-                                      _sort_key(_get(c, "ended_at")),
-                                      str(_get(c, "id") or "")))
-    if _get(newest, "status") != "failed":
-        return None
-    return {"stage": "failed",
-            "stage_since": _iso(_first(_get(newest, "ended_at"), _get(newest, "created_at"))),
-            "stage_link": _get(newest, "external_link")}
+    return _get(max(linked, key=lambda r: (_sort_key(_get(r, when)), str(_get(r, "url")))),
+                "url")
+
+
+def _earliest(values: Iterable[Any]) -> Any:
+    known = [v for v in values if v is not None]
+    return min(known, key=_sort_key) if known else None
+
+
+def current_of(stages: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """The current stage: the first one whose state is not ``passed``,
+    ``waived`` or ``na``. ``None`` when every stage is done."""
+    for item in stages:
+        if item.get("state") not in DONE_STATES:
+            return item
+    return None
 
 
 def work_stage(
     *, runs: Sequence[Any] = (), children: Sequence[Any] = (), refs: Sequence[Any] = (),
-    category: str | None = None, releases: Sequence[Any] = (),
+    category: str | None = None, releases: Sequence[Any] = (), task_id: str | None = None,
 ) -> dict[str, Any]:
-    """THE order of the stages of one task (see the module text). Pure.
+    """THE system stages of one task (see the module text). Pure.
 
     *runs* are the task runs (``status``, ``created_at``, ``started_at``,
     ``last_activity_at``, ``ask_at``, ``waits_on_member``). *children* are
@@ -243,24 +259,74 @@ def work_stage(
     are the references (``kind``, ``url``, ``state``, ``created_at``,
     ``merged_at``, ``updated_at``). *category* is the status category of the
     task. *releases* are SW-72 records (``pull_requests``, ``released_at``,
-    ``live_at``, ``link``). Each item is a dict or a row."""
-    found = _proofs(runs, children, refs, releases)
-    path_at = max((STAGES.index(s) for s, _, _ in found), default=-1)
-    if category not in CLOSED_CATEGORIES:
-        hold = _held(runs, children, path_at)
-        if hold is not None:
-            return hold
-    if path_at < 0:
-        return {"stage": None, "stage_since": None, "stage_link": None}
-    stage = STAGES[path_at]
-    mine = [(since, link) for s, since, link in found if s == stage]
-    times = [since for since, _ in mine if since is not None]
-    linked = [(since, link) for since, link in mine if link]
-    # The newest record with a link. A tie goes to the highest link text.
-    link = max(linked, key=lambda x: (_sort_key(x[0]), str(x[1])))[1] if linked else None
-    return {"stage": stage,
-            "stage_since": _iso(min(times, key=_sort_key)) if times else None,
-            "stage_link": link}
+    ``live_at``, ``link``). *task_id* makes ``waiting_link``. Each item is a
+    dict or a row."""
+    by_stage: dict[str, list[Any]] = {"verify": [], "review": [], "ci": [], "merge": []}
+    for child in children:
+        stage = _child_stage(child)
+        if stage is not None:
+            by_stage[stage].append(child)
+    live_prs, merged_prs = _pull_requests(refs)
+    open_runs = [r for r in runs if _get(r, "status") in AGENT_RUN_OPEN_STATUSES]
+
+    out = [_item("audit", "na", detail="not read")]
+    if live_prs:
+        out.append(_item("build", "passed", _earliest(_get(r, "created_at") for r in live_prs),
+                         _newest_link(live_prs, "created_at")))
+    elif open_runs:
+        out.append(_item("build", "pending",
+                         _earliest(_first(_get(r, "started_at"), _get(r, "created_at"))
+                                   for r in open_runs), detail="run open"))
+    else:
+        out.append(_item("build", "pending"))
+    out.append(_from_children("verify", by_stage["verify"]))
+    out.append(_from_children("review", by_stage["review"]))
+    out.append(_item("preview", "pending", detail="no preview record"))
+    out.append(_from_children("ci", by_stage["ci"]))
+    if merged_prs:
+        out.append(_item("merge", "passed",
+                         _earliest(_first(_get(r, "merged_at"), _get(r, "updated_at"),
+                                          _get(r, "created_at")) for r in merged_prs),
+                         _newest_link(merged_prs, "merged_at")))
+    elif by_stage["merge"]:
+        queued = _from_children("merge", by_stage["merge"])
+        if queued["state"] != "failed":
+            queued.update(state="pending", detail="in queue")
+        out.append(queued)
+    else:
+        out.append(_item("merge", "pending"))
+    merged_urls = {str(_get(r, "url")) for r in merged_prs if _get(r, "url")}
+    record = next((r for r in releases
+                   if {str(u) for u in (_get(r, "pull_requests") or ())} & merged_urls), None)
+    if record is None:
+        out.append(_item("release", "pending", detail="no release record"))
+        out.append(_item("live", "pending", detail="no release record"))
+    else:
+        out.append(_item("release", "passed", _get(record, "released_at"), _get(record, "link")))
+        live_at = _get(record, "live_at")
+        out.append(_item("live", "passed", live_at, _get(record, "link")) if live_at is not None
+                   else _item("live", "pending"))
+
+    asks = [_first(_get(r, "ask_at"), _get(r, "last_activity_at")) for r in open_runs
+            if _get(r, "status") == "awaiting" or _get(r, "waits_on_member") is True]
+    waiting = bool(asks) and category not in CLOSED_CATEGORIES
+    now = current_of(out)
+    return {
+        "stages": out,
+        "stage": now["stage"] if now else None,
+        "stage_since": now["since"] if now else None,
+        "stage_link": now["link"] if now else None,
+        "waiting_on_person": waiting,
+        "waiting_since": _iso(_earliest(asks)) if waiting else None,
+        "waiting_link": (f"/projects?task={quote(str(task_id))}"
+                         if waiting and task_id else None),
+    }
+
+
+def empty_stage() -> dict[str, Any]:
+    """The fields of a task with no answer from the read."""
+    return {"stages": [], "stage": None, "stage_since": None, "stage_link": None,
+            "waiting_on_person": False, "waiting_since": None, "waiting_link": None}
 
 
 # ── The read ────────────────────────────────────────────────────────────────
@@ -333,7 +399,7 @@ SELECT t.id, s.category
 async def release_records(db: Any, task_ids: Sequence[str]) -> dict[str, list[Any]]:
     """The SW-72 release records of each task. None today.
 
-    TODO(SW-72, task 1918): read ``pm_release_events`` when it lands. Return
+    TODO(SW-72, task 4251): read ``pm_release_events`` when it lands. Return
     each record as ``{pull_requests, released_at, live_at, link}``, where
     ``pull_requests`` holds the URLs of the merged pull requests that the
     record lists. Never call GitHub or a deploy host here."""
@@ -342,7 +408,7 @@ async def release_records(db: Any, task_ids: Sequence[str]) -> dict[str, list[An
 
 
 async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
-    """The three fields of each task in *task_ids*, through the session *db*
+    """The fields of :data:`STAGE_KEYS` of each task in *task_ids*, through the session *db*
     of the bound tenant. The caller passes only tasks that the member sees.
     The runs and their children are read only while the runs flag is on."""
     ids = sorted({str(t) for t in task_ids if t})
@@ -376,7 +442,7 @@ async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, A
         by_task.get(str(_get(ref, "task_id")), {"refs": []})["refs"].append(ref)
     return {
         t: work_stage(runs=got["runs"], children=got["children"], refs=got["refs"],
-                      category=categories.get(t), releases=releases.get(t, []))
+                      category=categories.get(t), releases=releases.get(t, []), task_id=t)
         for t, got in by_task.items()
     }
 
@@ -395,9 +461,8 @@ async def attach_work_stage(
     if not agent_map_allowed(organization_id):
         return rows
     stages = await task_stages(db, [str(r["id"]) for r in rows if r.get("id")])
-    empty = dict.fromkeys(STAGE_KEYS)
     for row in rows:
-        row.update(stages.get(str(row.get("id")), empty))
+        row.update(stages.get(str(row.get("id"))) or empty_stage())
     return rows
 
 
@@ -411,7 +476,6 @@ async def attach_map_stages(answer: dict[str, Any]) -> dict[str, Any]:
     if ids:
         async with _tenant_session() as db:
             stages = await task_stages(db, ids)
-    empty = dict.fromkeys(STAGE_KEYS)
     for run in runs:
-        run.update(stages.get(str(run.get("task_id")), empty))
+        run.update(stages.get(str(run.get("task_id"))) or empty_stage())
     return answer
