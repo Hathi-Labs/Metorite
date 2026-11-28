@@ -1291,6 +1291,31 @@ async def _provider_did_not_answer(request: Request, exc: ProviderDidNotAnswer):
     )
 
 
+# ── A sign-in check that got no answer is a 503, not a 500 ───────────────────
+# Task 4211. `authenticate()` gives False only for a refusal. A timeout, a 5xx
+# or a 429 of the check raises `ProviderSignInUnchecked`, so a route that
+# calls it with no handler of its own answers 503 with the words of
+# `provider_errors.sign_in_unchecked`, and not a 500.
+# Fence: tests/unit/test_email_sign_in_check.py.
+from email_ingestion.providers.base import ProviderSignInUnchecked  # noqa: E402
+
+
+@app.exception_handler(ProviderSignInUnchecked)
+async def _provider_sign_in_unchecked(request: Request, exc: ProviderSignInUnchecked):
+    from gateway.routes.email.provider_errors import (
+        SIGN_IN_RETRY_AFTER_SECS,
+        SIGN_IN_UNCHECKED_DETAIL,
+    )
+    _log.warning(
+        "email.sign_in_unchecked",
+        extra={"mail_path": request.url.path, "mail_step": exc.step},
+    )
+    return JSONResponse(
+        status_code=503, headers={"Retry-After": str(SIGN_IN_RETRY_AFTER_SECS)},
+        content={"detail": SIGN_IN_UNCHECKED_DETAIL, "code": "sign_in_unchecked"},
+    )
+
+
 # ── Tenant scope (MT-1c / H2) ── every HTTP request runs inside its own tenant
 # scope: opened empty here, filled in by `_with_resolved_access` when the auth
 # dependency resolves the caller's organization, released after the response.
