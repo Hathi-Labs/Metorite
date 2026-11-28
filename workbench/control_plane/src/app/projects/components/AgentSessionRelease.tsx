@@ -7,13 +7,16 @@
  * The member presses the button, and the shared `ConfirmDialog` says how many
  * runs it releases. On a yes, the route releases them. When some runs wait on
  * a person, the route answers 409 and the same dialog asks again with their
- * count. After a release, the line says what happened and the map reads again.
+ * count. After a release, a success toast says what happened and the map reads
+ * again. A released session leaves the map, so its details close, and the
+ * toast keeps the result in view. A failure stays as a line under the button.
  * The rules and the words are in `lib/sessionRelease.ts`.
  */
 import { useState } from "react";
 
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { useToast } from "@/components/ui/Toast";
 
 import { agentRunsApi } from "../lib/api";
 import {
@@ -29,6 +32,9 @@ import {
 import type { SessionRead } from "../lib/agentSessionReads";
 
 type Step = { kind: "idle" } | { kind: "ask" } | { kind: "wait"; waiting: number };
+
+/** One toast for each release of a session: a second release replaces it. */
+const RELEASE_TOAST_KEY = "projects:agents:release-session";
 
 export function AgentSessionRelease({
   sessionId,
@@ -46,10 +52,11 @@ export function AgentSessionRelease({
   onReleased?: () => void;
   call?: ReleaseCall;
 }) {
+  const toast = useToast();
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const [busy, setBusy] = useState(false);
-  const [line, setLine] = useState<{ text: string; failed: boolean } | null>(null);
-  if (!releaseOffered(read) && !line) return null;
+  const [failure, setFailure] = useState<string | null>(null);
+  if (!releaseOffered(read) && !failure) return null;
   const open = read?.kind === "ready" ? openRuns(read.runs).length : 0;
   const ask = releaseAsk(open, name);
 
@@ -64,10 +71,11 @@ export function AgentSessionRelease({
     }
     setStep({ kind: "idle" });
     if (outcome.kind === "done") {
-      setLine({ text: releaseDone(outcome.result), failed: false });
+      setFailure(null);
+      toast.show({ key: RELEASE_TOAST_KEY, variant: "success", title: releaseDone(outcome.result) });
       onReleased?.();
     } else {
-      setLine({ text: outcome.message, failed: true });
+      setFailure(outcome.message);
     }
   }
 
@@ -81,7 +89,7 @@ export function AgentSessionRelease({
             icon={SESSION_RELEASE_COPY.icon}
             disabled={busy}
             onClick={() => {
-              setLine(null);
+              setFailure(null);
               setStep({ kind: "ask" });
             }}
           >
@@ -89,9 +97,9 @@ export function AgentSessionRelease({
           </Button>
         </div>
       ) : null}
-      {line ? (
-        <p role="status" className={`text-xs ${line.failed ? "text-destructive" : "text-muted-foreground"}`}>
-          {line.text}
+      {failure ? (
+        <p role="alert" className="text-xs text-destructive">
+          {failure}
         </p>
       ) : null}
       <ConfirmDialog

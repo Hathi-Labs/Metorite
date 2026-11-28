@@ -63,7 +63,7 @@ export function releaseWaitBody(waiting: number): string {
   return `${runs(waiting)} of this session ${verb} on a person or on a wait. Release ${waiting === 1 ? "it" : "them"} too?`;
 }
 
-/** The line after a release. */
+/** The title of the success toast after a release. */
 export function releaseDone(result: SessionReleaseResult): string {
   const head = `Released ${runs(result.released)}.`;
   return result.skipped > 0 ? `${head} ${runs(result.skipped)} stayed open.` : head;
