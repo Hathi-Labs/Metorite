@@ -78,7 +78,8 @@ function OrgLinkNotice({ canAdd, onStay }: { canAdd: boolean; onStay: () => void
         </div>
         {/* A second-level heading, because the app bar holds the first (`pageHeading.test.ts`). */}
         <h2 className="text-base font-semibold text-foreground">
-          This link is for {aProduct()} workspace you&apos;re not signed in to.
+          This link is for {aProduct()}{" "}
+          workspace you&apos;re not signed in to.
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">
           {canAdd
