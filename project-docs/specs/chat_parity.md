@@ -28,6 +28,20 @@ from 13 to 6. §6.2 names the tools and the open row. Fence:
 A WhatsApp read marks no chat (task 4010). So for injected WhatsApp text, the
 approval card is the only guard of these seven writes.
 
+**P-3, task 3955 (the CRM setup questions, CRM-M2h) is BUILT, 2026-11-27, in
+review, with no flag and no migration.** The CRM agent gets six tools.
+`crm_list_questions`, `crm_my_question_picks` and `crm_check_question_sum`
+read. `crm_answer_setup_question`, `crm_dismiss_question` and
+`crm_accept_best_guesses` write, each on one card. They pay six CRM rows, so
+the CRM ceiling goes from 52 to 46. Fence: `tests/unit/test_crm_question_tools.py`.
+
+A held chat drops `crm_accept_best_guesses`, because a batch is a bulk act
+(D169.3). Its card comes from the route's own dry run.
+
+Three question rows stay planned: the Undo of a dismissal, the clear of a
+member's own pick and the PUT of the catalogue. The CRM agent sends no
+`DELETE` and no `PUT`.
+
 **Task 3979 (2026-11-26): §6.6 specifies the documents rung.** The chat edits
 an uploaded `.xlsx` or `.docx`, converts it to PDF and attaches it to a draft.
 Spec only, and nothing is built. The owner put the converter on `aroh-sandbox-1`
@@ -615,7 +629,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
 | email | 13 | 5 | P-2 | 3111 (P-2a built), 3919 (P-2c built) |
-| crm | 74 | 52 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8) |
+| crm | 74 | 46 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 6) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
 | people | 19 | 19 | P-5 | 3114 |
@@ -735,16 +749,16 @@ PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
 took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
-to 52. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
+to 52. Task 3955 took crm from 52 to 46. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
 3963 took notes to 45. PAR-11 part a took chat to 19.
 
-The total of `DEBT_CEILING` is 232. The "Today" column above does not show
+The total of `DEBT_CEILING` is 226. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
-3951, 3954 and 3953.
+3951, 3954, 3953 and 3955.
 
-The rows of the table add up to 412 in the P-0 column and to 370 in the
+The rows of the table add up to 412 in the P-0 column and to 364 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
 they do not change.
 
@@ -920,7 +934,7 @@ at build. Each of these rungs ends in a demo task, and the table names it.
 | 4 | Email, then Calendar and Tasks | P-2, P-1 | 3111, then 3112, 3922 and 3923 | 3904 | 5 and 5 (email 14 before P-2a and P-2c. Calendar and Tasks 14 before P-1a, 11 before P-1b) | Production said "I can't" on 2026-11-09. Three most-used actions are here. |
 | 5 | The shell, then Workflows | P-7, P-6 | 3903 (cut from 3115) | 3905 | 7 (PAR-8b built) and 0 (PAR-8a built) | Four most-used actions are here. |
 | 6 | WhatsApp, then Notes | P-4 | 3113 | 3906 | 25 and 51 | Two most-used actions are here. |
-| 7 | People and Memory, then CRM | P-5b, P-3 | 3114, 3678 | 3907 | 10 (24 before P-5b-1) and 52 (72 before tasks 3951, 3954 and 3953) | People and CRM each hold one of the most-used actions. |
+| 7 | People and Memory, then CRM | P-5b, P-3 | 3114, 3678 | 3907 | 10 (24 before P-5b-1) and 46 (72 before tasks 3951, 3954, 3953 and 3955) | People and CRM each hold one of the most-used actions. |
 | 8 | Chat threads, Custom Apps, Agent Registry, AI Studio | P-7, P-6, P-9 | 3115 | 3908 | 79 | No evidence of demand yet. |
 
 - **Rung 4.** The three actions are mail search, a task from an email and the
@@ -979,9 +993,13 @@ P-1 does not take all 14. The table names the owner of each row.
     subject that `/preview` gives for the ids of the write. A failed read
     writes nothing. The reply path refuses a thread id that a card cannot
     show as it came, or one over 998 characters. The tool refuses
-    `reply_to_message_id`. The reply card says that the assistant gave the
-    subject. The tool shows no card and writes nothing when a card cannot show
+    `reply_to_message_id`. The tool shows no card and writes nothing when a card cannot show
     the sender address as it is.
+  - Task 4015: the reply card reads the sent mail of the thread in the
+    member's own mailbox (`/from-reply/preview`). The write shares that read,
+    so the card shows the stored subject and the first three recipient
+    addresses with their count. The tool refuses `reply_subject`, and the write
+    refuses with a 409 when the thread resolves to another sent mail.
   - Accepted in review: `open_world=True` takes the write out of a covered
     run (H-236), so a covered run makes no task from a mail.
   - The write joins the kind `task.create` of `tool_packs._KIND_TOOLS`, so a
@@ -998,7 +1016,7 @@ P-1 does not take all 14. The table names the owner of each row.
 - **Verify P-1b.** Run these commands in the worktree.
 
 ```bash
-timeout 900 uv run pytest tests/unit/test_my_tasks_p1b_tools.py tests/unit/test_chat_parity.py tests/unit/test_calendar_day_pack.py tests/unit/test_calendar_day_held.py tests/unit/test_pack_requests.py tests/unit/test_pack_no_double_write.py tests/unit/test_skill_task_lens.py tests/unit/test_studio_split_matrix.py tests/unit/test_projects_packs.py tests/unit/test_park_made_line.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_tool_packs_registry.py tests/unit/test_answer_claims.py -q -p no:cacheprovider
+timeout 900 uv run pytest tests/unit/test_my_tasks_p1b_tools.py tests/unit/test_capture_reply_thread.py tests/unit/test_chat_parity.py tests/unit/test_calendar_day_pack.py tests/unit/test_calendar_day_held.py tests/unit/test_pack_requests.py tests/unit/test_pack_no_double_write.py tests/unit/test_skill_task_lens.py tests/unit/test_studio_split_matrix.py tests/unit/test_projects_packs.py tests/unit/test_park_made_line.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_tool_packs_registry.py tests/unit/test_answer_claims.py -q -p no:cacheprovider
 uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills tests/unit/test_my_tasks_p1b_tools.py
 ```
 
@@ -1309,6 +1327,7 @@ owner and the board set its order (D118), and a customer waits for it.
 | 3 | DOC-3: `edit_document`. Cell values and formulas of a `.xlsx`, and text of a `.docx` | 4029 | HIGH | DOC-1 | Not built |
 | 4 | DOC-4: the result goes on an email draft in the same turn | 4030 | STANDARD | DOC-2 | Not built |
 | 5 | The demo of the rung, on production | 4031 | none | DOC-2 to DOC-4 | Not built |
+| 6 | DOC-6: `make_document` format `spreadsheet`. The chat makes an Excel file from a query | 4144 | STANDARD | none | Built |
 
 #### Acceptance
 
@@ -1334,6 +1353,52 @@ owner and the board set its order (D118), and a customer waits for it.
   the draft card.
 - **Verify.** Each slice names its test file in its pull request. DOC-1 runs its
   container tests with the marker `sandbox_docker`.
+
+#### DOC-6: the chat makes an Excel file (task 4144, owner 2026-11-28)
+
+A customer team could not export its CRM customers to Excel from the chat on
+2026-11-27. The owner asked for the Excel skill as a core tool, in whatever
+shape the member needs. DOC-6 needs none of the rules 1 to 3 above, because it
+opens no file of a member. It writes a new file from Metorite's own records.
+
+**Decision (D-number at merge, `work_plan.md` §3).** The chat may export
+records as a file. This reverses the manifest note "A CSV file is a download of
+the app" (`app_manifests/crm.py`). An outside agent still may not: the two new
+routes stay off the door. The owner decided it on task 4128 (activity
+0f67eb81).
+
+**The shape of the seam.**
+
+- The Excel file is a third format of `make_document`: `"format":
+  "spreadsheet"`, beside `deck` and `report`. It is no tool of its own, so
+  the tool count of a request does not change. The orchestrator base stays
+  at 56, under the cap of 110 tools (option D, metorite-78, 2026-11-28).
+- A run reads an app in bulk only when it already holds a read tool of that
+  app (`spreadsheets.SOURCE_READS`). Access stays an intersection.
+- A WhatsApp run gets no spreadsheet yet. The answer says so.
+- **The rows never pass through the model.** The model sends a query and a
+  shape. The tool asks the gateway to build the file from the query, as the
+  member, and gets back an artifact:
+  `GET /crm/export/workbook.xlsx` or `GET /projects/export/workbook.xlsx`.
+  Each route sits on the router of its app, so the access rules of that app
+  hold.
+- A `rows` source (at most 500 rows) holds a small table that the model already
+  has. One file takes CRM sources, or task sources, or rows.
+- There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
+  Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
+- **The cap.** A CRM file holds at most 10,000 rows. A task file holds at most
+  5,000 rows, the cap of the Projects export route. Over the cap, the answer
+  says so and gives no partial file.
+- A filter or a field that does not exist is refused by name. A filter is never
+  dropped.
+
+**Fences (R7).** Each test file holds one part.
+
+- `tests/unit/test_xlsx_export.py`: the cell rule parity, the formula guard,
+  the shape and the cap.
+- `tests/unit/test_make_spreadsheet.py`: the tool.
+- `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
+  never gets it.
 
 #### Where the converter runs (DECIDED 2026-11-26, §7 item 14)
 

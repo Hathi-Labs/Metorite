@@ -11,11 +11,11 @@ import {
   generateOtp,
   isEmailOtpProviderReady,
   otpWireHash,
-  resendSender,
   sendOtpEmail,
 } from "@/lib/emailOtp";
 import { emailOtpAdapter, reserveOtpSend } from "@/lib/emailOtpAdapter";
 import { refusesUnverifiedGoogleEmail } from "@/lib/googleEmailVerified";
+import { mailSender } from "@/lib/mailTransport";
 
 /**
  * Sign-in for Metorite — **a platform, not one company's app** (WS-31 CP-0,
@@ -176,7 +176,10 @@ const emailOtpArmed = isEmailOtpProviderReady(process.env as EmailOtpEnv);
 if (emailOtpArmed) {
   const apiKey = process.env.RESEND_API_KEY as string;
   const from = emailOtpFrom(process.env as EmailOtpEnv);
-  const send = resendSender(apiKey);
+  // Resend by default, or the SMTP relay when `MAIL_TRANSPORT=smtp`. The
+  // provider keeps the id and the `apiKey` slot of Auth.js's Resend provider,
+  // and our `sendVerificationRequest` below is what sends.
+  const send = mailSender(process.env as EmailOtpEnv);
   providers.push(
     Resend({
       apiKey,
