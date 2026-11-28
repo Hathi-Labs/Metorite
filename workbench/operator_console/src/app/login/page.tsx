@@ -8,7 +8,7 @@ import {
 import { directorySigninEnabled, emailCodeConfig } from "@/lib/otp";
 import EmailCodeForm from "./EmailCodeForm";
 import InterimForm from "./InterimForm";
-import { productName } from "@/lib/brand";
+import { productName, signInPlace } from "@/lib/brand";
 
 export const dynamic = "force-dynamic";
 
@@ -93,7 +93,7 @@ export default async function LoginPage({
         </h1>
         <p className="muted">
           Customer management for platform staff. Not for customers — they sign
-          in at app.metorite.com.
+          in at {signInPlace()}.
         </p>
 
         {params.error && <div className="result err">{params.error}</div>}

@@ -17,7 +17,7 @@ import CustomerTable from "./CustomerTable";
 import { goLiveSteps, railSummary } from "@/lib/golive";
 import NewCustomer from "./NewCustomer";
 import Header from "./Header";
-import { productName } from "@/lib/brand";
+import { productName, signInPlace } from "@/lib/brand";
 
 export const dynamic = "force-dynamic";
 
@@ -175,7 +175,7 @@ export default async function CustomersPage() {
               seats they get — a free trial starts immediately.
             </li>
             <li>
-              The owner signs in at <strong>app.metorite.com</strong> with
+              The owner signs in at <strong>{signInPlace()}</strong> with
               Google using that email — no invite link needed.
             </li>
             <li>

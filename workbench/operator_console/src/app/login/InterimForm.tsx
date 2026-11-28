@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { productName } from "@/lib/brand";
+import { productName, signInPlace } from "@/lib/brand";
 
 // The INTERIM staff sign-in. Posts the shared secret to the server, which
 // validates it and sets an httpOnly cookie.
@@ -52,7 +52,7 @@ export default function InterimForm() {
         </h1>
         <p className="muted">
           Customer management for platform staff. Not for customers — they sign
-          in at app.metorite.com.
+          in at {signInPlace()}.
         </p>
         <label htmlFor="secret">Staff passphrase</label>
         <input

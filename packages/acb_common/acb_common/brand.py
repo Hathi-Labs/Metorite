@@ -41,8 +41,12 @@ class Brand:
     description: str
     #: The title of the staff console.
     console_name: str
-    #: The display name on mail that the product sends as itself (AROH-6).
+    #: The display name on mail that the product sends as itself. Nothing
+    #: sends such mail yet. AROH-6 reads it when it adds Google mail.
     mail_from_name: str
+    #: The host where members sign in, or "" while the brand has no domain.
+    #: A screen names the host only when it is set.
+    app_host: str
 
 
 #: The master table. Keep the copies in the two ``brand.ts`` files equal.
@@ -54,6 +58,7 @@ BRANDS: dict[BrandKey, Brand] = {
         description="Metorite, the AI company operating system.",
         console_name="Metorite Operator Console",
         mail_from_name="Metorite",
+        app_host="app.metorite.com",
     ),
     "aroh": Brand(
         key="aroh",
@@ -62,6 +67,7 @@ BRANDS: dict[BrandKey, Brand] = {
         description="Aroh, the AI company operating system.",
         console_name="Aroh Operator Console",
         mail_from_name="Aroh",
+        app_host="",
     ),
 }
 

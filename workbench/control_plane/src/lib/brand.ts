@@ -29,6 +29,8 @@ export type Brand = {
   description: string;
   console_name: string;
   mail_from_name: string;
+  /** The host where members sign in, or "" while the brand has no domain. */
+  app_host: string;
 };
 
 // BRANDS-TABLE-START
@@ -39,7 +41,8 @@ const BRANDS: Record<BrandKey, Brand> = {
     "legal_name": "Hathi Labs",
     "description": "Metorite, the AI company operating system.",
     "console_name": "Metorite Operator Console",
-    "mail_from_name": "Metorite"
+    "mail_from_name": "Metorite",
+    "app_host": "app.metorite.com"
   },
   "aroh": {
     "key": "aroh",
@@ -47,7 +50,8 @@ const BRANDS: Record<BrandKey, Brand> = {
     "legal_name": "Dewin",
     "description": "Aroh, the AI company operating system.",
     "console_name": "Aroh Operator Console",
-    "mail_from_name": "Aroh"
+    "mail_from_name": "Aroh",
+    "app_host": ""
   }
 };
 // BRANDS-TABLE-END
@@ -70,6 +74,15 @@ export function brandFor(raw: string | undefined | null): Brand {
  */
 export function brand(): Brand {
   return brandFor(process.env.NEXT_PUBLIC_BRAND);
+}
+
+/**
+ * Where members sign in, as a staff screen names it: the host when the brand
+ * has one ("app.metorite.com"), or "the Aroh app" while it has none.
+ */
+export function signInPlace(): string {
+  const b = brand();
+  return b.app_host || `the ${b.product_name} app`;
 }
 
 /** The product name of this build: "Metorite" by default. */

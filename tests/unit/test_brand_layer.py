@@ -59,6 +59,8 @@ PUBLIC_FILES = [
     OC / "app" / "Header.tsx",
     OC / "app" / "page.tsx",
     OC / "lib" / "format.ts",
+    OC / "app" / "NewCustomer.tsx",
+    OC / "app" / "customers" / "[slug]" / "Actions.tsx",
     ROOT / "apps" / "services" / "orchestrator" / "orchestrator" / "declarative.py",
 ]
 
@@ -70,6 +72,7 @@ METORITE_BEFORE = {
     "description": "Metorite, the AI company operating system.",
     "console_name": "Metorite Operator Console",
     "mail_from_name": "Metorite",
+    "app_host": "app.metorite.com",
 }
 
 
@@ -140,7 +143,11 @@ def test_next_config_copies_brand(path):
 @pytest.mark.parametrize("path", PUBLIC_FILES, ids=lambda p: str(p.relative_to(ROOT)))
 def test_public_screen_has_no_literal_metorite(path):
     code = _code_only(path.read_text(encoding="utf-8"), python=path.suffix == ".py")
-    hits = [line.strip() for line in code.splitlines() if re.search(r"\bMetorite\b", line)]
+    # Case-insensitive, so the host `app.metorite.com` counts too (verifier
+    # finding, 2026-11-28). Identifiers are not words: `MetoriteMark`,
+    # `METORITE_PERSONA`, `data-metorite-mark` and the brand key `"metorite"`.
+    ident = re.compile(r"MetoriteMark|METORITE_\w+|data-metorite-\w+|[\"']metorite[\"']")
+    hits = [line.strip() for line in code.splitlines() if re.search(r"metorite", ident.sub("", line), re.I)]
     assert hits == [], f"{path.name} names Metorite outside the brand: {hits}"
 
 
