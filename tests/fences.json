@@ -21,6 +21,7 @@
       "tests/unit/test_api_no_env_credentials.py",
       "tests/unit/test_api_routes_mounted.py",
       "tests/unit/test_api_templates.py",
+      "tests/unit/test_aroh_sql_test_script.py",
       "tests/unit/test_brand_layer.py",
       "tests/unit/test_byok_disabled.py",
       "tests/unit/test_caddy_auth_gate.py",
@@ -146,7 +147,8 @@
       "tests/unit/test_tenancy_boundary.py",
       "tests/unit/test_tenancy_insert_fence.py",
       "tests/unit/test_tenant_coverage.py",
-      "tests/unit/test_worktree_remove.py"
+      "tests/unit/test_worktree_remove.py",
+      "tests/unit/test_xlsx_export.py"
     ],
     "process": [
       "tests/unit/test_chat_placement_classes.py",
@@ -361,6 +363,7 @@
       "tests/unit/test_integration_access_r8.py",
       "tests/unit/test_invite_console_mirror.py",
       "tests/unit/test_invited_member_promotion.py",
+      "tests/unit/test_kg_node_kinds_r8.py",
       "tests/unit/test_late_approve_twin_r8.py",
       "tests/unit/test_mcp_edge_attachment_r8.py",
       "tests/unit/test_mcp_edge_comment_edit_r8.py",
@@ -473,6 +476,7 @@
       "tests/unit/test_studio_publish_install_r8.py",
       "tests/unit/test_studio_publish_seed_r8.py",
       "tests/unit/test_studio_query_r8.py",
+      "tests/unit/test_studio_record_files_r8.py",
       "tests/unit/test_studio_record_history_r8.py",
       "tests/unit/test_studio_record_history_read_r8.py",
       "tests/unit/test_studio_rollup_r8.py",
@@ -480,6 +484,7 @@
       "tests/unit/test_studio_row_rules_r8.py",
       "tests/unit/test_studio_run_as_r8.py",
       "tests/unit/test_studio_saved_views_r8.py",
+      "tests/unit/test_studio_scope_match_r8.py",
       "tests/unit/test_studio_search_r8.py",
       "tests/unit/test_studio_skill_runs_r8.py",
       "tests/unit/test_studio_skill_share_chat_r8.py",
