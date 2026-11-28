@@ -1,13 +1,13 @@
 -- ============================================================================
--- 525_agent_run_role.sql - the role of an agent session on its run
+-- 528_agent_run_role.sql - the role of an agent session on its run
 -- (WS-MCP SW-59a, Metorite task 4135)
 -- ============================================================================
 -- Spec: project-docs/specs/agent_coordination.md SW-59 (amended 2026-11-28),
 --   §3.10.10 and §3.12.10 · R1 · R5 · R6 · R7.
 --
 -- R1: the lane booked 518 on 2026-11-28, and main held 516. Main then
---   reached 521, so the lane booked 523, and then 525 after main took 523
---   (studio_record_files). This file takes 525. Check the number again at merge (scripts/premerge.sh).
+--   reached 521, so the lane booked 523, then 525, then 528, because main took
+--   523 and 525 first. This file takes 528. Check the number again at merge (scripts/premerge.sh).
 --
 -- Why: the orchestration map shows the topology of agent work. Each session
 --   says what it does: it orchestrates, builds, verifies, reviews or merges.
