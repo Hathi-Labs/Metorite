@@ -22,6 +22,7 @@
       "tests/unit/test_api_routes_mounted.py",
       "tests/unit/test_api_templates.py",
       "tests/unit/test_aroh_sql_test_script.py",
+      "tests/unit/test_brand_backend.py",
       "tests/unit/test_brand_layer.py",
       "tests/unit/test_byok_disabled.py",
       "tests/unit/test_caddy_auth_gate.py",

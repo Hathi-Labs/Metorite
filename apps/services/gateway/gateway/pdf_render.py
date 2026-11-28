@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from acb_common.brand import branded
 from acb_common.child_env import child_env
 
 #: The largest source a caller may convert, in bytes. A report is a few KB and a
@@ -777,7 +778,7 @@ class _Writer:
             return
         png = base64.b64decode(str(visual.get("png") or ""), validate=True)
         if not png.startswith(b"\x89PNG"):
-            raise PdfRenderError("A visual is not an image that Metorite drew.")
+            raise PdfRenderError(branded("A visual is not an image that Metorite drew."))
         page.insert_image(rect, stream=png, keep_proportion=True)
 
     def visual_size(self, visual: dict[str, Any]) -> tuple[float, float]:

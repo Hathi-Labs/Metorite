@@ -38,6 +38,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded, product_name
 from acb_skills.held_card import (
     CLASS_NEW,
     CLASS_ORG,
@@ -564,7 +565,7 @@ def metorite_file_rows(files: Sequence[Any], start: int, mail_bytes: int) -> lis
         "metorite_ref": f.ref,
         "digest": f.digest,
         "label": file_label(f.name, _size_text(f.size)),
-        "hint": f"From {SOURCE_TEXT.get(f.source, 'Metorite')}, a file that you can see.",
+        "hint": f"From {SOURCE_TEXT.get(f.source, branded('Metorite'))}, a file that you can see.",
         "checked": True,
     } for i, f in enumerate(files)]
 
@@ -1150,7 +1151,7 @@ async def _one_target(
 def _unsubscribe_label(t: dict[str, Any]) -> str:
     if t["act"] == "one-click":
         return f"Unsubscribe from {t['sender']}: a one-click request goes to host {t['host']}."
-    return f"Block {t['sender']}: their new mail is archived. No request leaves Metorite."
+    return f"Block {t['sender']}: their new mail is archived. No request leaves {product_name()}."
 
 
 async def _unsubscribe_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]:

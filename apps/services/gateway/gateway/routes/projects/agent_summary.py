@@ -138,6 +138,7 @@ from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common import active_runs, get_settings
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
 from gateway.routes.projects.agent_runs import AGENT_HOST_KINDS, CHILD_COLUMNS
@@ -264,7 +265,7 @@ def agent_map_allowed(organization_id: str | None) -> bool:
 
 
 #: The label of an agent that Metorite ships to each organization (§4).
-SHARED_LABEL = "shared by Metorite"
+SHARED_LABEL = branded("shared by Metorite")
 
 #: The three sources of an agent (AGA-7).
 SOURCES: tuple[str, ...] = ("built_in", "org", "external")

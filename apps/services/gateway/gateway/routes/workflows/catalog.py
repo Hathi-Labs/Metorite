@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends
 from gateway.routes.workflows.core import _log, _tenant_session, iso, router
 from gateway.routes.workflows.tools import list_tools
@@ -28,7 +29,7 @@ NODE_TYPE_META = [
         "type": "agent",
         "category": "agent",
         "label": "Agent",
-        "description": "Run a registered Metorite agent with a message.",
+        "description": branded("Run a registered Metorite agent with a message."),
     },
     {
         "type": "tool",

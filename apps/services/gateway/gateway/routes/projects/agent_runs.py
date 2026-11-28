@@ -123,6 +123,7 @@ from urllib.parse import urlsplit, urlunsplit
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, actor_via_for
 from acb_common import get_logger
+from acb_common.brand import branded, product_name
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
@@ -260,10 +261,10 @@ DISPATCH_LOOP_STEPS = 5
 #: so the answer tells nothing about another organization. The edge holds the
 #: same codes (``tools.DISPATCH_TEXTS``), and a pin test compares them.
 DISPATCH_DROPS: dict[str, str] = {
-    "unknown": "Metorite kept no dispatcher: your organization has no run with that id.",
-    "self": "Metorite kept no dispatcher: a run cannot dispatch itself.",
-    "loop": "Metorite kept no dispatcher: that run would make a loop of dispatchers.",
-    "no_run": "Metorite kept no dispatcher, because the claim opened no run.",
+    "unknown": branded("Metorite kept no dispatcher: your organization has no run with that id."),
+    "self": branded("Metorite kept no dispatcher: a run cannot dispatch itself."),
+    "loop": branded("Metorite kept no dispatcher: that run would make a loop of dispatchers."),
+    "no_run": branded("Metorite kept no dispatcher, because the claim opened no run."),
 }
 #: ``wait_s`` of the long poll, at most.
 MAX_WAIT_S = 20
@@ -5239,7 +5240,7 @@ def outside_comment(where: str, decision: str, labels: list[str]) -> str:
     """The timeline text: "Decided outside Metorite (Claude Code chat):
     Approve. <note>". The labels lead. When the decision already starts with
     them, the decision stands alone, so the text never says a label twice."""
-    head = f"Decided outside Metorite ({where}): "
+    head = f"Decided outside {product_name()} ({where}): "
     picked = ", ".join(labels)
     if not labels or decision.casefold().startswith(picked.casefold()):
         return head + decision
@@ -5300,8 +5301,8 @@ async def record_outside_decision(
     if via is None:
         raise HTTPException(
             status_code=403,
-            detail="Only an agent records a decision made outside Metorite. "
-                   "Answer the question on the task.",
+            detail=branded("Only an agent records a decision made outside Metorite. "
+                   "Answer the question on the task."),
         )
     decision = _clean_body(payload.decision)
     where = " ".join((payload.where or "").replace("\x00", "").split())
@@ -5329,7 +5330,7 @@ async def record_outside_decision(
             raise _refusal(409, OUTSIDE_NO_QUESTION, "This agent run has no open question.")
         if typed_question(question):
             raise _refusal(409, OUTSIDE_TYPED,
-                           "Only the member answers this request, on the task in Metorite.")
+                           branded("Only the member answers this request, on the task in Metorite."))
         labels = _outside_labels(question, payload.selected)
         record: dict[str, Any] = {
             "where": where, "question_id": str(question.id), "decision": decision,

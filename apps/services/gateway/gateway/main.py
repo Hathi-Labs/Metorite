@@ -7,19 +7,24 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from acb_auth import (UserContext, UserRole, get_current_user,
-                      identity_read_failed, require_authenticated,
-                      require_role)
+from acb_auth import (
+    UserContext,
+    UserRole,
+    get_current_user,
+    identity_read_failed,
+    require_authenticated,
+    require_role,
+)
 from acb_auth.secret_check import check_startup_secrets
-from acb_common import configure_logging, get_logger, get_settings
-from acb_common import db_busy
+from acb_common import configure_logging, db_busy, get_logger, get_settings
+from acb_common.brand import branded
 from acb_common.db import TenantUnbound, clear_tenant, release_tenant
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from gateway.build_info import applied_marker, build_sha
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, field_validator
+
+from gateway.build_info import applied_marker, build_sha
 
 _log = get_logger("gateway")
 
@@ -1261,8 +1266,8 @@ async def _db_unavailable(request: Request, exc: Exception):
             headers={"Retry-After": "3"},
             content={
                 "detail": (
-                    "Metorite is busy for a moment, often during an update."
-                    " Try again in a moment."
+                    branded("Metorite is busy for a moment, often during an update."
+                    " Try again in a moment.")
                 ),
                 "code": "db_busy",
             },
@@ -1837,10 +1842,10 @@ if _HAS_MAF:
                 import json as _json
 
                 from orchestrator.stream_relay import (
+                    SupersedeRefused,
                     get_detached_task,
                     run_detached,
                 )
-                from orchestrator.stream_relay import SupersedeRefused
                 try:
                     # `actor` is not decoration: run_detached's reset DELETES the
                     # thread's event log, and without a recorded owner this
@@ -2385,8 +2390,9 @@ try:
 
     register_handlers()
     try:
-        from gateway.routes.workflows.triggers import dispatch_event as _wf_dispatch
         from ingestion.event_hooks import register_event_sink
+
+        from gateway.routes.workflows.triggers import dispatch_event as _wf_dispatch
 
         register_event_sink(_wf_dispatch)
         # WS-27f: assignment IS dispatch. A SECOND sink beside the workflows

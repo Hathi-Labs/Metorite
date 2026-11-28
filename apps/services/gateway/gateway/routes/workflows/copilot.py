@@ -26,6 +26,7 @@ import json
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from acb_llm.voice import voice_prompt
 from fastapi import Depends, HTTPException
 from gateway.routes.workflows.core import (
@@ -49,7 +50,7 @@ COPILOT_FALLBACK_TIER = "tier-fast"
 COPILOT_MAX_TOKENS = 6000
 SHORTLIST_LIMIT = 12
 
-COPILOT_SYSTEM_PROMPT = """\
+COPILOT_SYSTEM_PROMPT = branded("""\
 You are the Workflow Copilot for Metorite's visual workflow editor. The
 maker chats; you edit their automation graph. You receive the current graph,
 a shortlist of relevant capabilities (found by semantic search over the org's
@@ -110,7 +111,7 @@ New-module rules (a mechanical validator rejects violations):
 
 If the request is unclear or needs a capability that does not exist and is not
 a pure transform, say so in "reply" and return "graph": null.
-"""
+""")
 
 
 class CopilotRequest(BaseModel):

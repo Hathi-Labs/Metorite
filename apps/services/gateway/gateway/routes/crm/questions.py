@@ -63,6 +63,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Query
 from gateway.crm_sync import questions as qs
 from gateway.routes.crm import access
@@ -1958,7 +1959,7 @@ async def reply_as(user: Any, question_id: str, raw_choice: str) -> ReplyOut:
                     raise _bad_choice()
                 await hold(org, member, q.id)
                 out = ReplyOut(id=q.id, kind=q.kind, result="default",
-                               line="Metorite uses the default for you for 24 hours.")
+                               line=branded("Metorite uses the default for you for 24 hours."))
             else:
                 ok, value = qs.chat_choice(q, choice)
                 if not ok:

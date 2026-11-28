@@ -48,6 +48,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from acb_common.brand import branded
+
 from acb_skills import whatsapp_cards as cards
 from acb_skills import whatsapp_engine as engine
 from acb_skills import whatsapp_render as render
@@ -396,7 +398,7 @@ def _list(data: dict[str, Any]) -> OutMessage:
 
 def _link(data: dict[str, Any]) -> OutMessage:
     body = _text(data, "body", limit=BODY_MAX)
-    label = _short(data.get("label") or "Open in Metorite", BUTTON_TITLE_MAX, "link")
+    label = _short(data.get("label") or branded("Open in Metorite"), BUTTON_TITLE_MAX, "link")
     raw = data.get("url")
     if not isinstance(raw, str) or not raw.strip():
         raise _Refused('"url" is required')

@@ -23,16 +23,17 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.core import (
     ActivityModel,
     Page,
     _tenant_session,
     actor,
+    assert_task_id_project_open,
     emit,
     from_jsonb,
     is_transient,
-    assert_task_id_project_open,
     load_visible_task,
     lock_task,
     now,
@@ -112,7 +113,7 @@ AGENT_MAX_COMMENT_CHARS = 20_000
 #: sends its own copy (``agent_edge.tools.COMMENT_NOT_OWN_DETAIL``), and
 #: ``test_mcp_edge_comment_edit_r8.py`` pins the two equal. Rules 1 to 3 of
 #: ``_load_agent_comment`` (fix rounds 1 to 3) send the same detail.
-AGENT_COMMENT_NOT_OWN = "Only its author can change this comment in Metorite."
+AGENT_COMMENT_NOT_OWN = branded("Only its author can change this comment in Metorite.")
 
 #: MCP-G9 fix round 4. The ``detail`` of the 409 when a signed agent's edit or
 #: delete of a comment meets a transient SQLSTATE (``_agent_comment_race_as_409``).

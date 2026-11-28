@@ -89,6 +89,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_skills.whatsapp_acts import egress_tool, is_egress_act
 from gateway.db import tenant_session
 from sqlalchemy import text
@@ -113,13 +114,13 @@ REPLY_CHANGED = ("Something changed since I asked, so nothing was changed. Ask "
                  "again, and check the new summary.")
 REPLY_LINK = ("Your WhatsApp link changed since I asked, so nothing was changed. "
               "Ask again.")
-REPLY_FAILED = "Metorite could not make that change, so nothing was changed."
-REPLY_UNSURE = ("Metorite could not confirm that the change was made. Check in "
-                "the web app before you ask again.")
+REPLY_FAILED = branded("Metorite could not make that change, so nothing was changed.")
+REPLY_UNSURE = (branded("Metorite could not confirm that the change was made. Check in "
+                "the web app before you ask again."))
 REPLY_STALE = ("That Confirm does not match the latest request, so nothing was "
                "changed. Tap Confirm or Cancel on the latest summary.")
-REPLY_NOT_HELD = ("Metorite could not hold that change for your Confirm, so "
-                  "nothing was changed. Make it in the Metorite web app.")
+REPLY_NOT_HELD = (branded("Metorite could not hold that change for your Confirm, so "
+                  "nothing was changed. Make it in the Metorite web app."))
 
 # ── H-391: the replies of an email act that a code approves (spec §18) ──────
 #
@@ -505,11 +506,11 @@ APPROVED_TURN = (
 #: own text holds the code and the numbers, and code already applied them,
 #: so the turn does not carry that text.
 EMAIL_APPROVED_TURN = (
-    "[Metorite: the member approved one email change with the code of its "
+    branded("[Metorite: the member approved one email change with the code of its "
     "summary. Ask the Email assistant to make this call once now, with "
     "exactly these arguments, and to change none of them. Metorite already "
     "applied the member's choice of people. Then tell the member in one line "
-    "what was done.]\n{tool} {arguments}"
+    "what was done.]\n{tool} {arguments}")
 )
 
 

@@ -36,6 +36,7 @@ from acb_auth import (
 )
 from acb_common import env_guard, get_logger, get_settings
 from acb_common.api_connections_flag import api_connections_allowed
+from acb_common.brand import branded, product_name
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
@@ -248,19 +249,19 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
         # `PUT /keys` refuse `GITHUB_TOKEN` with 422: its one writer is
         # `PUT /integrations/github/token`.
         "description": (
-            "Pull requests and checks on your tasks, through the Metorite "
+            branded("Pull requests and checks on your tasks, through the Metorite "
             "GitHub App. A personal access token is the advanced path, for "
-            "private agent repositories."
+            "private agent repositories.")
         ),
         "uses": ["Pull requests", "Checks", "Repo access"],
         # No "Get credentials" link: the GitHub card is the way in (GH-7).
         "setup_url": "",
         "docs_url": "https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party",
         "instructions": (
-            "Press Connect GitHub, pick the GitHub account and the "
+            branded("Press Connect GitHub, pick the GitHub account and the "
             "repositories, and confirm in Metorite.\n\n"
             "Advanced: paste a personal access token with the `repo` scope "
-            "when an agent must read a private repository."
+            "when an agent must read a private repository.")
         ),
         "env_vars": [
             {"key": "GITHUB_TOKEN", "label": "Personal access token (Advanced)", "sensitive": True},
@@ -324,8 +325,8 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
         # keys read-only under `operator_env_vars`, because layer B refuses
         # each one. Fence: `tests/unit/test_integrations_mail_app_keys.py`.
         "description": (
-            "Outlook and Microsoft 365 mail. Metorite owns this app, and the "
-            "operator sets it on the server."
+            branded("Outlook and Microsoft 365 mail. Metorite owns this app, and the "
+            "operator sets it on the server.")
         ),
         "setup_url": "",
         "docs_url": "",
@@ -763,8 +764,10 @@ async def integration_status(
 
     # Determine which services to check
     if agent:
-        from gateway.routes.agent import _AGENT_REGISTRY  # noqa: PLC0415
-        from gateway.routes.agent import _load_dynamic_agents
+        from gateway.routes.agent import (
+            _AGENT_REGISTRY,  # noqa: PLC0415
+            _load_dynamic_agents,
+        )
 
         # Search static registry first, then dynamic agents from agents.json
         entry = next((e for e in _AGENT_REGISTRY if e["name"] == agent), None)
@@ -1724,7 +1727,7 @@ async def _test_github_app(row: Any, user: UserContext) -> dict[str, Any]:
               ok=answer.status == 200, actor=user.email)
     if answer.status == 200:
         login = row.provider_meta.get("account_login") or "?"
-        return {"ok": True, "detail": f"The Metorite GitHub App is installed on '{login}'."}
+        return {"ok": True, "detail": f"The {product_name()} GitHub App is installed on '{login}'."}
     return {"ok": False, "detail": f"GitHub answered status {answer.status}."}
 
 
@@ -2152,7 +2155,7 @@ async def read_mcp_use(
 
 #: D85: an MCP server over stdio starts a process on the host.
 _MCP_STDIO_REFUSED = (
-    "Metorite does not run MCP servers over stdio. Use an http-sse server."
+    branded("Metorite does not run MCP servers over stdio. Use an http-sse server.")
 )
 
 
@@ -2206,7 +2209,7 @@ async def register_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Metorite does not connect to this URL: {exc.reason}.",
+                detail=f"{product_name()} does not connect to this URL: {exc.reason}.",
             ) from None
 
     try:
@@ -2389,7 +2392,7 @@ async def test_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Metorite does not connect to this URL: {exc.reason}.",
+                detail=f"{product_name()} does not connect to this URL: {exc.reason}.",
             ) from None
         except httpx.ConnectError:
             return {"ok": False, "detail": f"Could not connect to {req.url}."}
@@ -2518,7 +2521,7 @@ async def install_plugin(
             "plugins.manifest_refused", host=exc.host, reason=exc.reason, actor=user.email,
         )
         raise HTTPException(
-            422, f"Metorite does not fetch from this URL: {exc.reason}.",
+            422, f"{product_name()} does not fetch from this URL: {exc.reason}.",
         ) from None
     except Exception as exc:
         raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
@@ -2808,9 +2811,9 @@ async def github_disconnect(
             "revoked_at_github": False,
             "installation_url": summary.get("installation_url"),
             "note": (
-                "Metorite no longer reads this GitHub account. The Metorite App "
+                branded("Metorite no longer reads this GitHub account. The Metorite App "
                 "stays installed at GitHub. To remove it, open the installation "
-                "page and uninstall it there."
+                "page and uninstall it there.")
             ),
         }
     removed = await github_connection.disconnect(org)
@@ -2820,9 +2823,9 @@ async def github_disconnect(
         "removed": removed,
         "revoked_at_github": False,
         "note": (
-            "The token is deleted from Metorite. Metorite cannot revoke a "
+            branded("The token is deleted from Metorite. Metorite cannot revoke a "
             "personal access token at GitHub, so revoke it at "
-            "https://github.com/settings/tokens."
+            "https://github.com/settings/tokens.")
         ),
     }
 
