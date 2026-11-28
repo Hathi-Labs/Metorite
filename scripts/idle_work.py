@@ -18,9 +18,11 @@ Spec: ``project-docs/specs/engineering_practice.md`` §7b.11 (IDLE-0, task 4204)
   IDLE-5 decides S6 (a person) or S7 (a box lane).
 - LBB-3 and REAPER: one summary line each, for the states those tools own.
 
-**The one action (IDLE-2).** S1 and S2 save the worktree to a rescue ref
+**The actions.** S1 and S2 (IDLE-2) save the worktree to a rescue ref
 (§7b.11.3) and change nothing in it: no file, no index, no branch. See
-``Rescuer``. ``IDLE_WORK_MODE`` is ``off`` (the default: it exits 0 and runs
+``Rescuer``. S3 (IDLE-3) opens a draft PR for the branch, with a ``Task:``
+line and a ``Rescue: no review`` line, at most ``MAX_DRAFTS`` in one run. It
+pushes nothing. See ``Drafter``. ``IDLE_WORK_MODE`` is ``off`` (the default: it exits 0 and runs
 nothing), ``dry``, or ``apply:<states>``. ``--apply S1,S2`` does the same as
 the mode. A state whose slice is not built stays dry, and the run says so.
 ``--dry-run`` runs dry whatever the mode is.
@@ -89,7 +91,12 @@ PERSON_HEAD_RE = re.compile(r"^(ishaan-|auto-revert/)")
 PROTECTED_HEAD_RE = re.compile(r"^(main|master|release|release/.*|green/.*|HEAD)$")
 SHORT_ID_RE = re.compile(r"\bmt-([0-9a-f]{8})\b")
 #: The states whose action is built. IDLE-3 to IDLE-5 add the others.
-BUILT_ACTIONS = frozenset({"S1", "S2"})
+BUILT_ACTIONS = frozenset({"S1", "S2", "S3"})
+#: The most draft PRs one run opens (IDLE-3). A backlog drains over several
+#: runs, so one pass never floods the repo or the reviewers' lists.
+MAX_DRAFTS = int(os.environ.get("IDLE_WORK_MAX_DRAFTS", "5"))
+#: 7b.11.4 rule 3, for a branch with no PR: a commit author who is another person.
+PERSON_AUTHOR_RE = re.compile(os.environ.get("IDLE_WORK_PERSON_AUTHORS", r"ishaan"), re.I)
 RESCUE_PREFIX = "refs/heads/rescue/"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 #: File names that hold a credential by their name alone. A rescue stops on them.
@@ -155,6 +162,8 @@ class Finder:
         self.did: set[int] = set()
         #: S1 and S2 worktrees, by path: the worktree, its task and its line indexes.
         self.tree_items: dict[str, dict] = {}
+        #: S3 branches, by name: the tip on origin, its task and its line index.
+        self.branch_items: dict[str, dict] = {}
 
     def add(self, state: str, target: str, task: str | None, reason: str) -> None:
         clean = lambda v: re.sub(r"[\t\r\n]", " ", v)  # noqa: E731 - one line, one field
@@ -297,8 +306,9 @@ class Finder:
                 continue
             age = self.now - float(t)
             if age > BRANCH_IDLE_S:
-                self.add("S3", name, self.task_of(name, rev=f"refs/heads/{name}"),
-                         f"pushed, no PR, last commit {_h(age)} ago")
+                task = self.task_of(name, rev=f"refs/heads/{name}")
+                self.branch_items[name] = {"sha": on_origin[name], "task": task, "line": len(self.lines)}
+                self.add("S3", name, task, f"pushed, no PR, last commit {_h(age)} ago")
 
     # ── sessions: S4 ────────────────────────────────────────────────────────
 
@@ -453,6 +463,70 @@ class Finder:
                 mine = [i for i in item["lines"] if self.lines[i][0] in states]
                 if mine:
                     rescuer.save(path, item, mine)
+        if "S3" in states:
+            drafter = Drafter(self)
+            for name, item in sorted(self.branch_items.items()):
+                drafter.open(name, item)
+
+
+class Drafter:
+    """IDLE-3: a draft PR for a pushed branch with no PR (S3), linked to its task.
+
+    It pushes nothing: the branch is on origin already, and ``gh pr create
+    --head`` only names it. The body carries a ``Task:`` line and a ``Rescue:
+    no review`` line. It skips a branch with no task, another person's branch
+    (7b.11.4 rule 3: the head name or a commit author), a branch whose tip moved
+    since the scan, and a branch that got a PR since the scan. It opens at most
+    ``MAX_DRAFTS`` in one run. Fence: ``tests/unit/test_idle_work.py``."""
+
+    def __init__(self, finder: Finder):
+        self.f = finder
+        self.opened = 0
+
+    def note(self, item: dict, text: str, *, did: bool = False) -> None:
+        i = item["line"]
+        s, t, k, r = self.f.lines[i]
+        self.f.lines[i] = (s, t, k, f"{r}; {text}")
+        if did:
+            self.f.did.add(i)
+
+    def open(self, name: str, item: dict) -> None:
+        task = item["task"]
+        if not task:
+            return self.note(item, "no draft: no task (report only)")
+        if PERSON_HEAD_RE.match(name) or PROTECTED_HEAD_RE.match(name):
+            return self.note(item, "no draft: another person's or a protected branch (rule 3)")
+        rc, authors = self.f.git("log", "--format=%an <%ae>", f"origin/main..refs/heads/{name}", "--")
+        if rc != 0:
+            return self.note(item, "no draft: its commits cannot be read")
+        if any(PERSON_AUTHOR_RE.search(a) for a in authors.splitlines()):
+            return self.note(item, "no draft: another person's commits (rule 3)")
+        if self.opened >= MAX_DRAFTS:
+            return self.note(item, f"no draft this run: the cap of {MAX_DRAFTS} is reached")
+        # Read again just before the write: the tip on origin, and any PR.
+        rc, tip = self.f.git("ls-remote", "origin", f"refs/heads/{name}")
+        if rc != 0 or tip.split()[:1] != [item["sha"]]:
+            return self.note(item, "no draft: the branch moved since the scan")
+        rc, prs = self.f.run([self.f.gh, "pr", "list", "--head", name, "--state", "all",
+                              "--json", "number"], self.f.repo, timeout=120)
+        try:
+            has_pr = rc != 0 or bool(json.loads(prs or "[]"))
+        except ValueError:
+            has_pr = True
+        if has_pr:
+            return self.note(item, "no draft: it has a PR now, or the PR list cannot be read")
+        title = f"Rescue: {name} ({task})"
+        body = (f"Task: {task}\nRescue: no review\n\n"
+                f"An idle pushed branch with no PR, found by scripts/idle_work.py (IDLE-3) on "
+                f"{self.f.machine}. It is a draft so that the work is visible on its task. "
+                f"Do not merge it as it is: its owner takes it over or closes it.\n")
+        rc, out = self.f.run([self.f.gh, "pr", "create", "--draft", "--base", "main", "--head", name,
+                              "--title", title, "--body", body], self.f.repo, timeout=120)
+        url = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
+        if not url.startswith("https://"):
+            return self.note(item, "no draft: gh pr create failed")
+        self.opened += 1
+        self.note(item, f"draft PR {url}", did=True)
 
 
 class Rescuer:
