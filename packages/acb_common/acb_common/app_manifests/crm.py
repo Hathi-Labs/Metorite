@@ -65,10 +65,20 @@ _CONNECTION = (
     "agent. The door stays off."
 )
 
-#: A CSV file is a download of the app. The door gives the records.
+#: An export file is a download of the app. The door gives the records. The
+#: chat may export records as a file (DOC-6, owner 2026-11-28), and an outside
+#: agent may not.
 _EXPORT = (
-    "A CSV file is a download of the app. The door reads the records through "
+    "An export file is a download of the app. The door reads the records through "
     "its own ops."
+)
+
+#: DOC-6: the Excel file of a CRM query. No UI action sends it. The platform
+#: tool make_document (format spreadsheet) calls it, and the door does not.
+_SPREADSHEET = (
+    "The Excel file of a CRM query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6), which calls it as the member. An outside agent "
+    "reads the records through the door's own ops."
 )
 
 #: The exempt kind ``download`` of the chat parity table.
@@ -154,6 +164,7 @@ CRM = App(
               sandbox_write=True),
         Route("GET", "/crm/export/organizations.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
         Route("GET", "/crm/export/all.zip", "", "X", reason=_DOWNLOAD),
+        Route("GET", "/crm/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         # ── package_fields.py (WS-PKG PKG-14a, dark behind PACKAGE_HOST_ORGS) ──
         Route("GET", "/crm/leads/{record_id}/package-fields", "", "X", reason=_PACKAGE_FIELDS),
         Route("PUT", "/crm/leads/{record_id}/package-fields/{install_id}/{field_key}", "",

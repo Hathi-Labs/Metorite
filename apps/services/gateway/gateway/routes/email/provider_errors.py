@@ -17,8 +17,9 @@ status:
 * anything else: 500. The log line names the route.
 
 A sign-in probe that gives False (``authenticate()``) is a 503 with
-:data:`SIGN_IN_UNCHECKED_DETAIL`. The probe gives False for a throttle or an
-outage too, so the route does not say "reconnect" (:func:`sign_in_unchecked`).
+:data:`SIGN_IN_UNCHECKED_DETAIL` (:func:`sign_in_unchecked`). Since task 4211
+the probe raises ``ProviderSignInUnchecked`` for a throttle or an outage, and
+:func:`provider_http_error` maps that error to the same 503.
 
 The provider clients make the one bounded retry (``OutlookProvider``
 ``_graph_read`` when the caller sets ``read_retry_429``, and ``GmailBearer``
@@ -31,7 +32,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from email_ingestion.providers.base import ProviderRateLimited
+from email_ingestion.providers.base import ProviderRateLimited, ProviderSignInUnchecked
 from fastapi import HTTPException
 from gateway.routes.email.core import _log
 
@@ -193,6 +194,10 @@ def provider_http_error(
         _log.warning("email.provider_throttled", route=route,
                      retry_after=wait, **log_fields)
         return throttled(wait)
+    if isinstance(exc, ProviderSignInUnchecked):
+        _log.warning("email.sign_in_unchecked", route=route, step=exc.step,
+                     **log_fields)
+        return sign_in_unchecked()
     if is_message_gone(exc):
         _log.info("email.provider_message_gone", route=route, **log_fields)
         return HTTPException(status_code=404, detail=MESSAGE_GONE_DETAIL)

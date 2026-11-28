@@ -24,7 +24,7 @@ from acb_common import get_logger
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
-from email_ingestion.providers.base import trash_checks_message_id
+from email_ingestion.providers.base import ProviderSignInUnchecked, trash_checks_message_id
 from fastapi import APIRouter, HTTPException
 
 # The shared gateway engine (BO-10) — see the DB section below.
@@ -446,7 +446,15 @@ async def provider_session(
     else:
         raise ValueError("provider_session needs account_id or message_id")
 
-    sess.authed = await provider.authenticate()
+    try:
+        sess.authed = await provider.authenticate()
+    except ProviderSignInUnchecked:
+        # Task 4211: the check got no answer. A route that needs the sign-in
+        # lets it go up (the gateway answers 503). A best-effort reader gets
+        # ``authed=False``, as before.
+        if require_auth:
+            raise
+        sess.authed = False
     if require_auth and not sess.authed:
         raise HTTPException(
             status_code=401, detail="Email account authentication failed",
