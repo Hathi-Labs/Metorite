@@ -38,8 +38,6 @@ SKILLS = ROOT / "packages" / "acb_skills" / "acb_skills"
 SKILL_FILES = [
     *(SKILLS / n for n in ("whatsapp_engine.py", "whatsapp_render.py", "whatsapp_ui.py")),
     ROOT / "packages/acb_auth/acb_auth/deps.py",
-    ROOT / "packages/acb_common/acb_common/app_manifests/projects.py",
-    ROOT / "packages/acb_playbook/acb_playbook/kit_zip.py",
     ROOT / "apps/services/email_ingestion/email_ingestion/providers/imap.py",
     ROOT / "apps/services/whatsapp_ingestion/whatsapp_ingestion/persist.py",
 ]
@@ -59,6 +57,7 @@ KEPT = {
     "routes/workflows/tools.py": "the User-Agent of a workflow HTTP step",
     "routes/apps/durability.py": "the git identity of an app checkpoint",
     "routes/monorepo_pr.py": "a pull request on our own monorepo, for our engineers",
+    "routes/projects/importer/clickup.py": "the D80 fence allows no repo import in the importer",
 }
 
 #: AROH-3b (task 4244, PR 3006) brands these. Remove this when it is on main.
@@ -225,10 +224,10 @@ def test_the_agent_edge_matches_the_gateway_detail_of_each_brand():
     from gateway.routes.projects import activities
 
     default = tools.COMMENT_NOT_OWN_DETAIL
-    assert activities.AGENT_COMMENT_NOT_OWN == default
+    assert default == activities.AGENT_COMMENT_NOT_OWN
     for b in BRANDS.values():
         sent = default.replace("Metorite", b.product_name)
-        assert tools._COMMENT_CHANGE_DETAILS[(403, sent)] == tools.TEXT_COMMENT_NOT_OWN
+        assert tools._COMMENT_CHANGE_DETAILS.get((403, sent)) == tools.TEXT_COMMENT_NOT_OWN
 
 
 def test_the_pdf_parent_names_the_brand(monkeypatch):

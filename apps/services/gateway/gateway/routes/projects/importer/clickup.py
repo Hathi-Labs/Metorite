@@ -15,7 +15,6 @@ import json
 import re
 from collections import Counter
 
-from acb_common.brand import branded
 from gateway.routes.projects.importer.bundle import (
     BundleWarning,
     Checklist,
@@ -114,7 +113,7 @@ LOSSES = (
     Loss(what="watchers", why="the workspace export has no watcher column"),
     Loss(
         what="comment assignment",
-        why=branded("a comment's assigned and resolved flags have no place on a Metorite comment"),
+        why="a comment's assigned and resolved flags have no place on a Metorite comment",
     ),
 )
 

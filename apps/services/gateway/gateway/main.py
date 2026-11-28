@@ -1,7 +1,6 @@
 """FastAPI entry point. Run with: uv run uvicorn gateway.main:app --reload"""
 from __future__ import annotations
 
-from acb_common.brand import branded
 import os
 import time
 from collections.abc import AsyncIterator
@@ -14,6 +13,7 @@ from acb_auth import (UserContext, UserRole, get_current_user,
 from acb_auth.secret_check import check_startup_secrets
 from acb_common import configure_logging, get_logger, get_settings
 from acb_common import db_busy
+from acb_common.brand import branded
 from acb_common.db import TenantUnbound, clear_tenant, release_tenant
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
