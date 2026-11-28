@@ -9,12 +9,12 @@ from __future__ import annotations
 import asyncio
 import imaplib
 import json
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user, require_permission
+from email_ingestion.auth_failure import needs_reconnect
 from email_ingestion.storage import storage_limit_bytes
 from fastapi import Depends, HTTPException, status
 from gateway.routes.email.account_ref import resolve_account_filter
@@ -268,26 +268,6 @@ async def _unread_counts(
         "GROUP BY em.account_id"
     ), params)).fetchall()
     return {str(r.account_id): int(r.unread) for r in rows}
-
-
-#: The texts of a sync error that mean the sign-in failed. The scheduler
-#: writes ``str(exc)``: a failed ``authenticate``, a refused refresh at the
-#: token endpoint of Microsoft or Google, or a blob with no refresh token.
-_AUTH_FAILURE = re.compile(
-    r"Provider authentication failed|oauth2/v2\.0/token|oauth2\.googleapis\.com/token"
-    r"|accounts\.google\.com/o/oauth2|Missing OAuth credentials|invalid_grant"
-    r"|AADSTS(?:50173|50076|50078|50079|700082|70008|54005|65001|500011)\b",
-    re.IGNORECASE,
-)
-
-
-def needs_reconnect(sync_status: str | None, sync_error: str | None) -> bool:
-    """True when the last sync failed on the sign-in (EM-T8c review).
-
-    Only a sign-in failure blocks a send. A 429 or a 503 during an import also
-    writes ``sync_status = 'error'``, and a send still works then.
-    """
-    return sync_status == "error" and bool(_AUTH_FAILURE.search(sync_error or ""))
 
 
 async def _display_labels(db: Any, owner: str) -> tuple[dict[str, str], dict[str, str]]:

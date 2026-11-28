@@ -179,6 +179,10 @@ CASES: tuple[Case, ...] = (
     # ── orchestrator answers itself ────────────────────────────────────────
     Case("N1", "What can you do?", "/chat", None),
     Case("N2", "Good morning!", None, None, note="from My Day"),
+    Case("X1", "Export all my customers to Excel, grouped by city, with a total row.",
+         None, None,
+         note="DOC-6: the main chat makes the file itself, with make_document "
+              "format spreadsheet. No call_agent hop (option D, task 4144)"),
     Case("N3", "Thanks, that is all for now.", "/people", None),
 
     # ── The chat guides: show_in_app (WS-62 CF-3) ──────────────────────────
