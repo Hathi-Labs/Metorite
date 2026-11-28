@@ -354,6 +354,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
     "GRAPH_SWEEP_ORGS",
+    # WS-KG CI-R1b: GRAPH_SEARCH_ORGS opens the stored edges in company search
+    # for an org. A tenant must not open it for another org, so only the
+    # operator writes it.
+    "GRAPH_SEARCH_ORGS",
     # WS-ALN ALN-5a: PROJECT_RULES_ORGS opens the rules of a project for an
     # org. A rule reaches each agent and each check of the project, so a
     # tenant must not open it for another org.
@@ -499,6 +503,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_CHANNEL", "METORITE_ALARM_CREDS", "METORITE_ALARM_GH_REPO",
     "METORITE_ALARM_GH_USER", "METORITE_ALARM_HOST", "METORITE_ALARM_LOG",
     "METORITE_ALARM_STATE",
+    # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
+    "KEEPER_LANE_SLICE",
     # CIV-ORCH (task 4058): the lane keeper's cursor of orch-events.log, for
     # tests. A tenant must never save it.
     "KEEPER_ORCH_CURSOR",
@@ -582,6 +588,11 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # key, the Supabase sign-in and the bucket name, so a tenant that set it
     # could read or write every org's objects.
     "OBJECT_STORE_",
+    # AROH-6: the mail transport of the platform (MAIL_TRANSPORT,
+    # MAIL_SMTP_*). A tenant that set it could send every sign-in code of every
+    # org through a host that it names. The `SMTP_*` names stay the tenant's
+    # own integration and are not the platform's transport.
+    "MAIL_",
     # WS-38 T-9: STAGING_EXPORT_SLUGS names the organizations whose data the
     # nightly backup copies to the staging box. A tenant that set it could
     # send its neighbours' data there.
