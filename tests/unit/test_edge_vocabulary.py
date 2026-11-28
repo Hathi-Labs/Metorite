@@ -96,6 +96,9 @@ def test_each_end_of_each_relation_has_a_code() -> None:
 
 
 def test_every_live_code_has_a_lane() -> None:
-    # `find.lanes` puts each candidate in the lane of its code. A live code with
-    # no lane would raise KeyError there (verifier finding, CI-R1a).
-    assert set(find.LANES) == set(vocab.RECORD_EDGES) | set(vocab.MAIL_EDGES)
+    # `find.lanes` puts each candidate in the lane of its code. A code with no
+    # lane would raise KeyError there (verifier finding, CI-R1a). CI-R1b gives
+    # the stored codes their lanes too, after the live ones.
+    assert set(find.LANES) == set(vocab.EDGES)
+    live = [c for c in find.LANES if c in vocab.RECORD_EDGES or c in vocab.MAIL_EDGES]
+    assert find.LANES[:len(live)] == tuple(live)
