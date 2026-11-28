@@ -2010,12 +2010,12 @@ the A2 model.
 | **SBX-3** (task 3802) | (2026-11-27) SBX-3a is built dark and merged (`8b249bbb7`, PR 2926). SBX-3b (task 4084, rung 6c) is merged dark (PR 2935, `be49e45e9`). Writes held for a card (§5.3), the batch card, `meta.via`. **§12.5 holds the full slice** and the owner answers of 2026-11-27. Two PRs. **SBX-3a (task 3802), the write door:** the rule of `Route.sandbox_write` and the 29 write rows, the write scopes of `mint`, the held store in tenant Redis, `POST /sandbox/v1/batch` that holds and answers each row, the one-use ticket, the stamp and `sandbox_approval_timeout_seconds`. Tests only, no demo. **SBX-3b (task 4084), the card:** the batch card through the held-card seam, approve, refuse and timeout, and card text from the held wire only. HIGH. **Done when:** the list of §12.5 | SBX-2. SBX-3b needs SBX-3a | AGENT-SAFE. Dark |
 | **SBX-4a** (task 3803) | (D227) **The `tools` target, inert** (§0c item 4). `TOOLS_TARGET` and the broker agent name `user-tool` join `MAF_CODING_TARGETS`, so a `tools:` entry of `MAF_CODING_SCOPE` parses and every other target stays on. `acquire()` refuses the target, and `docker-remote` refuses it too, because `REMOTE_TARGETS` still holds `code_task` only. A `tools` agent is never covered, so the D85 seam keeps its host shell withheld. 🔨 **Built dark on PR 2862, not merged** (2026-11-26). **Done when:** SBX-F24 (part) in `tests/unit/test_sandbox_scope_all_orgs.py`, `tests/unit/test_sandbox_broker_tools.py`, and the SBX-F11 test `test_the_tools_target_never_falls_back_to_the_host` pass, and each fails before the change | None | AGENT-SAFE. Dark |
 | **SBX-4b** (tasks 3986 and 4049) | `build_tool`, the build session and the smoke test (§6.2, §6.3), on the Docker backend. (§12.1 decision 9) The table `user_tool_runs` (§7.3). The gap id in the answer of the no-match path. The reserved agent names `user-tool` and `compute`. **§12.4 holds the full slice.** Two PRs: SBX-4b1 (task 3986), the step engine with a fixture package, and SBX-4b2 (task 4049), the chat tool and the build session. SBX-4a merged (PR 2862, `527025658`). WS-43g2a (task 4070) is merged dark a95d58d09, PR 2924. PR 2887 merged (`d2bffe963`). HIGH. **Done when:** the list of §12.4. 🔨 **Parts (a), (b) and (c) BUILT dark** (2026-11-26, task 3986, branch `mt-d0a57ed5-sbx4b1-abc`): the door refusal counter and `door_counts`, `user_tool_runs` (migration 506) with its store, and the reserved names. Done-when 1 to 7 pass. Merged 2026-11-27 (`ae5b37cde`, PR 2896). ✅ **The step engine MERGED dark** (2026-11-28, task 3986, PR 2961, `c3b6b6141`): decisions 1 to 8, done-when 8 to 27, 8b, 14b and 18b. No production module calls it until SBX-4b2 | SBX-4a, SBX-1a (a gap id, SBX-F8), SBX-2, SBX-13 (D187), WS-43g1 (task 4009, PR 2887, merged `d2bffe963`) for the proxy and the door name, WS-43g2a (task 4070, merged dark a95d58d09, PR 2924) for the network of each run | AGENT-SAFE. Dark. No production container (task 3786) |
-| **SBX-5** (task 3804) | **§12.6 holds the full slice, in three PRs: SBX-5a, SBX-5b and SBX-5c.** (D187) `run_tool`, persist on success as a Studio package, and reuse (§6.4 to §6.6). The `app_versions.files` columns, the CHECK and the trigger (§7.2). `publish_version` writes the files, and `rollback` copies them. (SBX-4b) SBX-5 is the single owner of the package rules of `ai_studio.md` §19.5 (age, advisory, licence and layer), and it closes the residual of §12.4 decision 9. (SBX-Q2, decided 2026-11-27, task 3986, answer `fd97a2bd`) The run step opens one host at a time, as the smoke round does: a reinstall runs with the package hosts only, and the run command runs with the door host only. (§12.5) `run_tool` mints the write scopes of `tool.json` and runs the held-card watcher of SBX-3b beside the run command. **Open decision of SBX-5:** one run command has 300 s (§5.6), the same as the default card wait of §12.5 decision 6. SBX-5 decides whether a run command gets more time. **Done when** (part): a tool whose lock breaks a §19.5 rule does not persist, and a test proves it | SBX-3, SBX-4, `ai_studio.md` B7 | AGENT-SAFE. Dark |
+| **SBX-5** (task 3804) | **§12.6 holds the full slice, in three PRs: SBX-5a, SBX-5b and SBX-5c.** (D187) `run_tool`, persist on success as a Studio package, and reuse (§6.4 to §6.6). The `app_versions.files` columns, the CHECK and the trigger (§7.2). `publish_version` writes the files, and `rollback` copies them. (SBX-4b) SBX-5 is the single owner of the package rules of `ai_studio.md` §19.5 (age, advisory, licence and layer), and it closes the residual of §12.4 decision 9. (SBX-Q2, decided 2026-11-27, task 3986, answer `fd97a2bd`) The run step opens one host at a time, as the smoke round does: a reinstall runs with the package hosts only, and the run command runs with the door host only. (§12.5) `run_tool` mints the write scopes of `tool.json` and runs the held-card watcher of SBX-3b beside the run command. (§12.6 decision 6) A run command has 600 s (`user_tool_run_command_seconds`), and the run step has 900 s. **Done when** (part): a tool whose lock breaks a §19.5 rule does not persist, and a test proves it | SBX-3, SBX-4, `ai_studio.md` B7 | AGENT-SAFE. Dark |
 | **SBX-22** (task 4173) | (cohesion rule 3, owner request 2026-11-28, task 4163) A need that the sandbox fills twice becomes a core-tool candidate. When two sandbox-built tools that SBX-5 persisted answer gaps of the same need, the gap rows get a core-tool candidate mark. The Tool gaps view of SBX-1b (`ToolGaps.tsx`, `GET /api/studio/tool-gaps`) shows the mark and the count. The signal goes to the core-tool path (for example `make_document` and `make_spreadsheet`, task 4144), and it never builds a core tool by itself. "The same need" is matched on the `need` of the gap row only, never on the words of the model. A sandbox tool never stores what a field means: that belongs to `connection_semantic_models` (WS-SEM, cohesion rule 1). The view stays read-only and tenant-scoped (R5). **Fence:** `tests/unit/test_tool_gap_detection.py::test_a_need_filled_twice_is_a_core_tool_candidate`: two persisted builds for one need set the mark, one build does not, and the builds of another org never count (R8). **Done when** that test passes with zero skips | SBX-5, SBX-1b | AGENT-SAFE. Dark |
 | **SBX-6** (task 3805) | (D187) (D227) The setting `user_tool_disabled_orgs`, which takes `*` (§0c, Gap A). The review controls through the package host: share, approve with `studio:publish`, pin, pause, archive and audit (§8) | SBX-5, `package_host.md` PKG-11, `ai_studio.md` J2 | AGENT-SAFE. Dark |
 | **SBX-7** (task 3806) | Metering (§10). (D227) A step is refused when the `sandbox` price row is missing (SBX-F16) | SBX-5, SBX-Q4 | AGENT-SAFE. Dark |
 | **SBX-8** (task 3807) | `sandbox_runtime=runsc` in the broker, and a measured cost of gVisor on a local stack. 🔨 **BUILT dark** (2026-11-19, branch `mt-97db21a4-sbx15-remote-runsc`): the setting `sandbox_runtime`, default `runc`. `runsc` adds `--runtime=runsc` to `docker run`, and an unknown value refuses each start. Fences: WS43-F2 and SBX-F21. **Not measured:** no local daemon has `runsc`, so the cost of gVisor waits for a box with it | the broker (D227), not SBX-4 | AGENT-SAFE. The install on a box is WS43-G5, **OWNER-GATE** |
-| **SBX-9** (task 3808) | (D187) (D227) Turn it on: `tools:<org>` on production for each beta org of an explicit list, not Fracktal only, on the dedicated box of §4.6. The checklist of §0c binds it: the deployed SHA holds SBX-4, and `*` is allowed only while self-serve signup is off. D144 retired staging, so the local staging gate of D145 comes first | SBX-1 to SBX-8, SBX-12, SBX-13, SBX-15a, SBX-15b, WS43-G1, WS43-G2, WS43-G4, WS43-G5, BH-3, SBX-G6 (D227), SBX-G9, SBX-G10, SBX-G11 | **OWNER-GATE** |
+| **SBX-9** (task 3808) | (D187) (D227) Turn it on: `tools:<org>` on production for each beta org of an explicit list, not Fracktal only, on the dedicated box of §4.6. The checklist of §0c binds it: the deployed SHA holds SBX-4, and `*` is allowed only while self-serve signup is off. D144 retired staging, so the local staging gate of D145 comes first. The production host list of SBX-G8 also names `pypi.org` and `api.osv.dev` for the host package checks (§12.6 decision 7) | SBX-1 to SBX-8, SBX-12, SBX-13, SBX-15a, SBX-15b, WS43-G1, WS43-G2, WS43-G4, WS43-G5, BH-3, SBX-G6 (D227), SBX-G9, SBX-G10, SBX-G11 | **OWNER-GATE** |
 | **SBX-10** (task 3809) | The `e2b` backend (§4.4) and the public door name. (D187) The alternative to the box of §4.6 | SBX-5, SBX-Q1 | AGENT-SAFE to build on a free test account. The account, the key and the DNS record are **OWNER-GATE** |
 | **SBX-11** (task 3810) | The SPACE check through ECW (§4.5) | SBX-10, the three triggers of §4.5 | **OWNER-GATE**. A new host costs money |
 | **SBX-12** (task 3427) | (D187) **Repair, levels (a) and (b)** (§6.7): the three signals, the cap of 1, the contract check, the card that names the writes that landed, and the repair version of the store with its private pin (§8.2). **Done when:** a fixture tool that exits 1 gets one repair, and the fixed version runs and persists. A second failure stops with no second build. A level (b) version runs for its author only, and the org pin does not move | SBX-5. SBX-6 for level (b) | AGENT-SAFE. Dark |
@@ -4603,12 +4603,18 @@ So a full card wait leaves 300 seconds of work.
 
 - **Age and advisory.** The host reads the PyPI JSON API and OSV for each
   locked package, before persist. This is egress of the host, not of the
-  sandbox. A package younger than the age rule, or one with an advisory,
-  stops the persist.
-- **Licence.** SBX-6 has no reviewer yet. So a licence outside the allowed
-  list refuses the persist. It does not hold for review.
-- **Layer.** The layer rule needs a layer store. It moves to `ai_studio.md`
-  B8.
+  sandbox. A version younger than 14 days, or one with a high or critical
+  advisory, stops the persist, as §19.5 says.
+- **No answer.** When PyPI or OSV does not answer, the persist refuses. It
+  fails closed (audit G2).
+- **Licence.** SBX-6 has no reviewer yet. So, until SBX-6, a licence outside
+  the allowed list of §19.5 refuses the persist. §19.5 records this interim
+  rule.
+- **Layer.** The layer rule needs a layer store. It stays with
+  `ai_studio.md` B8 (row 2 of its rule table, "New with B8").
+- **The hosts.** `pypi.org` (the JSON API) and `api.osv.dev` join the host
+  list of SBX-G8 and the checklist of SBX-9. The owner approves them once,
+  at the flip. On the dev stack no gate applies.
 
 **8. The residual of §12.4 decision 9 (audit D6).** When the door cannot
 count a refusal (the INCR fails), it marks the capability row of the
@@ -4669,7 +4675,17 @@ SBX-5a:
    `tests/unit/test_studio_packages_store.py::test_publish_writes_the_files`.
 
 SBX-5b and SBX-5c get their numbered done-when in the docs pre-work of
-SBX-5b, before their build. Each names its test, and the run needs
+SBX-5b, before their build. That pre-work also closes two gaps of the delta
+audit:
+
+- **G1.** The mark of decision 8 needs a column on `sandbox_capabilities`
+  (migration 503). So SBX-5b adds a second migration, with its own booked
+  number.
+- **G4.** `build_tool(gap_id, read_scopes, brief)` takes no member inputs,
+  and the first run of decision 2 needs them. SBX-5b defines the inputs
+  argument and its fence.
+
+ Each names its test, and the run needs
 `sandbox_docker`, R8 and the dev stack.
 
 #### Verification commands
@@ -4711,7 +4727,7 @@ dev-phase window does not open the WS-43 gates, and the same holds here.
 | SBX-G5 | Buy or rent a host for SPACE |
 | SBX-G6 | Set a credit price for sandbox time |
 | SBX-G7 | Turn on org sharing of tools |
-| SBX-G8 | Set the `web:` profile policy on production, or the production package-host list (WS43-G4) |
+| SBX-G8 | Set the `web:` profile policy on production, or the production package-host list (WS43-G4). The list also names `pypi.org` (the JSON API) and `api.osv.dev` for the host package checks of §12.6 decision 7 |
 | SBX-G9 | (D187) Buy or rent the dedicated sandbox box of §4.6, and pick its plan. **Done** (D231, task 3912): `aroh-sandbox-1` on GCP |
 | SBX-G10 | (D187) Set up the private network between the gateway box and the sandbox box, and each DNS record or firewall rule of either box |
 | SBX-G11 | (D187) Set `sandbox_backend=docker-remote` on production, or put the key that reaches the sandbox box on a box |
@@ -4932,3 +4948,7 @@ here, and each needs its own check before anyone acts on it.
   slice. §12.6 closes D1 to D9. It splits SBX-5 into SBX-5a (migration 520),
   SBX-5b (a read-only tool) and SBX-5c (a tool that writes). The lane decided the time of a run command (600 s), the host
   package checks, the licence refusal and the layer rule's move to B8.
+- 2026-11-28 — §12.6 follows the delta audit. Decision 7 keeps the rules of
+  `ai_studio.md` §19.5 and adds the fail-closed rule. The interim licence
+  refusal is recorded in §19.5. The two package-check hosts join SBX-G8 and
+  SBX-9. Gaps G1 and G4 go to the SBX-5b pre-work.
