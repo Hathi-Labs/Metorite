@@ -94,7 +94,16 @@ SHORT_ID_RE = re.compile(r"\bmt-([0-9a-f]{8})\b")
 BUILT_ACTIONS = frozenset({"S1", "S2", "S3"})
 #: The most draft PRs one run opens (IDLE-3). A backlog drains over several
 #: runs, so one pass never floods the repo or the reviewers' lists.
-MAX_DRAFTS = int(os.environ.get("IDLE_WORK_MAX_DRAFTS", "5"))
+#: Each draft starts a pr-check run, so the default is small.
+try:
+    MAX_DRAFTS = max(0, int(os.environ.get("IDLE_WORK_MAX_DRAFTS", "2")))
+except ValueError:
+    MAX_DRAFTS = 0  # a bad value opens nothing
+#: Two failed creates in a row stop the drafts of this run (gh is down, or a token lacks scope).
+MAX_DRAFT_FAILURES = 2
+#: The branch name form the GitHub App links to a task (``github_autolink._BRANCH_SHORT_RE``).
+#: A draft opens only for such a name, so it is linked to its task on creation.
+LINKED_BRANCH_RE = re.compile(r"(?:^|[/_-])mt-[0-9a-f]{8}(?=$|[/_-])")
 #: 7b.11.4 rule 3, for a branch with no PR: a commit author who is another person.
 PERSON_AUTHOR_RE = re.compile(os.environ.get("IDLE_WORK_PERSON_AUTHORS", r"ishaan"), re.I)
 RESCUE_PREFIX = "refs/heads/rescue/"
@@ -164,6 +173,9 @@ class Finder:
         self.tree_items: dict[str, dict] = {}
         #: S3 branches, by name: the tip on origin, its task and its line index.
         self.branch_items: dict[str, dict] = {}
+        #: Branches that a worktree on this machine has checked out, with the
+        #: seconds since that worktree last changed (None: unknown, so busy).
+        self.checked_out: dict[str, float | None] = {}
 
     def add(self, state: str, target: str, task: str | None, reason: str) -> None:
         clean = lambda v: re.sub(r"[\t\r\n]", " ", v)  # noqa: E731 - one line, one field
@@ -237,6 +249,9 @@ class Finder:
         with ThreadPoolExecutor(max_workers=max(1, JOBS)) as pool:
             all_facts = list(pool.map(self.tree_facts, trees))
         for wt, facts in zip(trees, all_facts, strict=True):
+            if wt.get("branch"):
+                self.checked_out[wt["branch"]] = (
+                    facts["idle"] if facts and "error" not in facts else None)
             if facts is None:
                 continue
             if "error" in facts:
@@ -297,16 +312,19 @@ class Finder:
         # A branch that main already holds needs no PR (a direct merge).
         rc, merged_out = self.git("for-each-ref", "--merged=origin/main", "--format=%(refname:short)", "refs/heads")
         merged = set(merged_out.split()) if rc == 0 else set()
-        rc, local = self.git("for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads")
-        for ln in local.splitlines() if rc == 0 else []:
-            name, _, t = ln.partition("\t")
+        rc, local = self.git("for-each-ref", "--format=%(refname:short)", "refs/heads")
+        for name in local.split() if rc == 0 else []:
             if (name not in on_origin or name in with_pr or name in merged or name.startswith("rescue/")
-                    or PROTECTED_HEAD_RE.match(name) or PERSON_HEAD_RE.match(name)
-                    or not t.strip().isdigit()):
+                    or PROTECTED_HEAD_RE.match(name) or PERSON_HEAD_RE.match(name)):
                 continue
+            # The age of the ORIGIN tip, never of the local ref: another machine
+            # may go on with the branch, and a fetch moves only origin/<name>.
+            rc, t = self.git("log", "-1", "--format=%ct", on_origin[name], "--")
+            if rc != 0 or not t.strip().isdigit():
+                continue  # the origin tip is not fetched here: unknown, so no item
             age = self.now - float(t)
             if age > BRANCH_IDLE_S:
-                task = self.task_of(name, rev=f"refs/heads/{name}")
+                task = self.task_of(name, rev=on_origin[name])
                 self.branch_items[name] = {"sha": on_origin[name], "task": task, "line": len(self.lines)}
                 self.add("S3", name, task, f"pushed, no PR, last commit {_h(age)} ago")
 
@@ -474,14 +492,23 @@ class Drafter:
 
     It pushes nothing: the branch is on origin already, and ``gh pr create
     --head`` only names it. The body carries a ``Task:`` line and a ``Rescue:
-    no review`` line. It skips a branch with no task, another person's branch
-    (7b.11.4 rule 3: the head name or a commit author), a branch whose tip moved
-    since the scan, and a branch that got a PR since the scan. It opens at most
-    ``MAX_DRAFTS`` in one run. Fence: ``tests/unit/test_idle_work.py``."""
+    no review`` line, and the ``mt-`` id in the branch name links the draft to
+    its task through the GitHub App. It skips:
+
+    - a branch with no task, or whose name does not carry the id (no link);
+    - another person's branch (7b.11.4 rule 3: the head name, or an author or
+      committer of any commit on the ORIGIN tip);
+    - a branch that a worktree here has checked out and changed lately;
+    - a branch whose tip moved, or that got a PR, since the scan.
+
+    It opens at most ``MAX_DRAFTS`` in one run (each draft starts a pr-check
+    run) and stops after ``MAX_DRAFT_FAILURES`` failed creates in a row.
+    Fence: ``tests/unit/test_idle_work.py``."""
 
     def __init__(self, finder: Finder):
         self.f = finder
         self.opened = 0
+        self.failures = 0
 
     def note(self, item: dict, text: str, *, did: bool = False) -> None:
         i = item["line"]
@@ -496,7 +523,18 @@ class Drafter:
             return self.note(item, "no draft: no task (report only)")
         if PERSON_HEAD_RE.match(name) or PROTECTED_HEAD_RE.match(name):
             return self.note(item, "no draft: another person's or a protected branch (rule 3)")
-        rc, authors = self.f.git("log", "--format=%an <%ae>", f"origin/main..refs/heads/{name}", "--")
+        if not LINKED_BRANCH_RE.search(name):
+            return self.note(item, "no draft: the task is not in the branch name, so a draft "
+                                   "would not link to it (report only)")
+        if name in self.f.checked_out:
+            idle = self.f.checked_out[name]
+            if idle is None or idle <= BRANCH_IDLE_S:
+                return self.note(item, "no draft: a worktree here has it checked out and changed it lately")
+        if self.failures >= MAX_DRAFT_FAILURES:
+            return self.note(item, "no draft: gh pr create failed twice in this run")
+        # Authors and committers of every commit the draft would show, read
+        # from the ORIGIN tip. Rule 3: any commit by another person stops it.
+        rc, authors = self.f.git("log", "--format=%an <%ae>%n%cn <%ce>", f"origin/main..{item['sha']}", "--")
         if rc != 0:
             return self.note(item, "no draft: its commits cannot be read")
         if any(PERSON_AUTHOR_RE.search(a) for a in authors.splitlines()):
@@ -521,10 +559,13 @@ class Drafter:
                 f"{self.f.machine}. It is a draft so that the work is visible on its task. "
                 f"Do not merge it as it is: its owner takes it over or closes it.\n")
         rc, out = self.f.run([self.f.gh, "pr", "create", "--draft", "--base", "main", "--head", name,
-                              "--title", title, "--body", body], self.f.repo, timeout=120)
+                              "--title", title, "--body", body], self.f.repo, timeout=120,
+                             env={"GH_PROMPT_DISABLED": "1"})
         url = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
         if not url.startswith("https://"):
+            self.failures += 1
             return self.note(item, "no draft: gh pr create failed")
+        self.failures = 0
         self.opened += 1
         self.note(item, f"draft PR {url}", did=True)
 

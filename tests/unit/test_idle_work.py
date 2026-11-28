@@ -698,30 +698,48 @@ def s3_row(f, name) -> str:
     return next(ln for ln in f.report() if ln.split("\t")[2] == "S3" and ln.split("\t")[4] == name)
 
 
-def test_a_draft_pr_carries_the_task_and_rescue_lines(machine):
+LINKED = {"devx-nopr-mt-dddd4444", "devx-boxsave-mt-77778888", "devx-aaa-later-mt-12121212"}
+
+
+def heads(m) -> list[str]:
+    return [c[c.index("--head") + 1] for c in creates(m)]
+
+
+def test_a_draft_pr_carries_the_task_and_rescue_lines(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
     f = drafts(machine)
     made = {c[c.index("--head") + 1]: c for c in creates(machine)}
-    assert set(made) == {"devx-nopr-mt-dddd4444", "devx-plain",
-                         "devx-boxsave-mt-77778888", "devx-aaa-later-mt-12121212"}
-    c = made["devx-plain"]
+    assert set(made) == LINKED
+    c = made["devx-nopr-mt-dddd4444"]
     assert "--draft" in c and c[c.index("--base") + 1] == "main"
     body = c[c.index("--body") + 1]
-    assert body.splitlines()[:2] == ["Task: mt-1234abcd", "Rescue: no review"]
-    row = s3_row(f, "devx-plain")
+    assert body.splitlines()[:2] == ["Task: mt-dddd4444", "Rescue: no review"]
+    row = s3_row(f, "devx-nopr-mt-dddd4444")
     assert row.split("\t")[3] == "did" and "draft PR https://github.com/example/repo/pull/" in row
 
 
-def test_a_draft_never_pushes_and_never_touches_a_branch_with_a_pr(machine):
+def test_a_task_only_in_a_commit_message_gets_no_draft(machine, monkeypatch):
+    """The App links a draft by the mt- id in its head name. With the id only in
+    a commit message, the draft would not be linked to its task."""
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = drafts(machine)
+    assert "devx-plain" not in heads(machine)
+    assert "the task is not in the branch name" in s3_row(f, "devx-plain")
+
+
+def test_a_draft_never_pushes_and_never_touches_a_branch_with_a_pr(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
     calls = []
 
     def runner(argv, cwd, **kw):
-        calls.append(argv)
+        calls.append((argv, kw))
         return iw.run(argv, cwd, **kw)
 
     drafts(machine, runner=runner)
-    assert not any("push" in a for a in calls)
-    heads = [c[c.index("--head") + 1] for c in creates(machine)]
-    assert "devx-haspr-mt-eeee5555" not in heads and "ishaan-feature" not in heads
+    assert not any("push" in a for a, _ in calls)
+    assert "devx-haspr-mt-eeee5555" not in heads(machine) and "ishaan-feature" not in heads(machine)
+    made = [kw for a, kw in calls if a[1:3] == ["pr", "create"]]
+    assert made and all(kw.get("env", {}).get("GH_PROMPT_DISABLED") == "1" for kw in made)
 
 
 def test_a_branch_with_no_task_gets_no_draft(machine):
@@ -730,49 +748,94 @@ def test_a_branch_with_no_task_gets_no_draft(machine):
     git(machine.repo, "push", "-q", "origin", "devx-notask")
     git(machine.repo, "checkout", "-q", "main")
     f = drafts(machine)
-    assert "devx-notask" not in [c[c.index("--head") + 1] for c in creates(machine)]
+    assert "devx-notask" not in heads(machine)
     assert "no draft: no task (report only)" in s3_row(f, "devx-notask")
+
+
+def _their_commit(cwd, name):
+    (cwd / name).write_text("theirs", encoding="utf-8")
+    git(cwd, "add", name)
+    subprocess.run(["git", "commit", "-q", "-m", "their work"], cwd=cwd, check=True,
+                   env={**ENV, "GIT_AUTHOR_NAME": "Ishaan P", "GIT_AUTHOR_EMAIL": "i@example.com",
+                        "GIT_AUTHOR_DATE": f"@{int(OLD)} +0000", "GIT_COMMITTER_DATE": f"@{int(OLD)} +0000"})
 
 
 def test_another_persons_commits_get_no_draft(machine):
     """Rule 3 for a branch with no PR: its head name is plain, its author is not ours."""
     git(machine.repo, "checkout", "-q", "-b", "devx-pair-mt-abcd0001", "main")
-    (machine.repo / "p.txt").write_text("theirs", encoding="utf-8")
-    git(machine.repo, "add", "p.txt")
-    subprocess.run(["git", "commit", "-q", "-m", "their work"], cwd=machine.repo, check=True,
-                   env={**ENV, "GIT_AUTHOR_NAME": "Ishaan P", "GIT_AUTHOR_EMAIL": "i@example.com",
-                        "GIT_AUTHOR_DATE": f"@{int(OLD)} +0000", "GIT_COMMITTER_DATE": f"@{int(OLD)} +0000"})
+    _their_commit(machine.repo, "p.txt")
     git(machine.repo, "push", "-q", "origin", "devx-pair-mt-abcd0001")
     git(machine.repo, "checkout", "-q", "main")
     f = drafts(machine)
-    assert "devx-pair-mt-abcd0001" not in [c[c.index("--head") + 1] for c in creates(machine)]
+    assert "devx-pair-mt-abcd0001" not in heads(machine)
     assert "another person's commits (rule 3)" in s3_row(f, "devx-pair-mt-abcd0001")
+
+
+def test_a_persons_commit_that_only_origin_holds_still_stops_the_draft(machine, tmp_path):
+    """The local ref is stale: another clone pushed a person's commit to origin.
+    The check reads the ORIGIN tip, not the local ref."""
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(machine.origin), str(other))
+    git(other, "checkout", "-q", "devx-nopr-mt-dddd4444")
+    _their_commit(other, "q.txt")
+    git(other, "push", "-q", "origin", "devx-nopr-mt-dddd4444")
+    git(machine.repo, "fetch", "-q", "origin")  # moves origin/<name>, never refs/heads/<name>
+    f = drafts(machine)
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "another person's commits (rule 3)" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_a_branch_checked_out_in_a_live_worktree_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    wt = machine.repo.parent / "wt-live"
+    git(machine.repo, "worktree", "add", "-q", str(wt), "devx-nopr-mt-dddd4444")
+    (wt / "edit.txt").write_text("typed an hour ago", encoding="utf-8")
+    age(wt / "edit.txt", NOW - 2 * 3600)
+    f = drafts(machine)
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "checked out and changed it lately" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_two_failed_creates_stop_the_drafts_of_the_run(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    seen = []
+
+    def runner(argv, cwd, **kw):
+        if argv[1:3] == ["pr", "create"]:
+            seen.append(argv)
+            return 1, ""
+        return iw.run(argv, cwd, **kw)
+
+    f = drafts(machine, runner=runner)
+    assert len(seen) == 2
+    assert sum("gh pr create failed twice" in ln for ln in f.report()) == 1
 
 
 def test_a_run_opens_at_most_the_cap(machine, monkeypatch):
     monkeypatch.setattr(iw, "MAX_DRAFTS", 2)
     f = drafts(machine)
     assert len(creates(machine)) == 2
-    capped = [ln for ln in f.report() if "the cap of 2 is reached" in ln]
-    assert len(capped) == 2
+    assert sum("the cap of 2 is reached" in ln for ln in f.report()) == 1
 
 
-def test_a_branch_that_got_a_pr_since_the_scan_gets_no_draft(machine):
+def test_a_branch_that_got_a_pr_since_the_scan_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
     f = finder(machine)
     f.scan()
-    machine.haspr.write_text("devx-plain\n", encoding="utf-8")
+    machine.haspr.write_text("devx-nopr-mt-dddd4444\n", encoding="utf-8")
     f.apply({"S3"})
-    assert "devx-plain" not in [c[c.index("--head") + 1] for c in creates(machine)]
-    assert "it has a PR now" in s3_row(f, "devx-plain")
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "it has a PR now" in s3_row(f, "devx-nopr-mt-dddd4444")
 
 
-def test_a_branch_that_moved_since_the_scan_gets_no_draft(machine):
+def test_a_branch_that_moved_since_the_scan_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
     f = finder(machine)
     f.scan()
-    git(machine.repo, "checkout", "-q", "devx-plain")
-    commit(machine.repo, "more.txt", "more work for mt-1234abcd", when=NOW)
-    git(machine.repo, "push", "-q", "origin", "devx-plain")
+    git(machine.repo, "checkout", "-q", "devx-nopr-mt-dddd4444")
+    commit(machine.repo, "more.txt", "more work", when=NOW)
+    git(machine.repo, "push", "-q", "origin", "devx-nopr-mt-dddd4444")
     git(machine.repo, "checkout", "-q", "main")
     f.apply({"S3"})
-    assert "devx-plain" not in [c[c.index("--head") + 1] for c in creates(machine)]
-    assert "the branch moved since the scan" in s3_row(f, "devx-plain")
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "the branch moved since the scan" in s3_row(f, "devx-nopr-mt-dddd4444")
