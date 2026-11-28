@@ -233,9 +233,13 @@ def _ci(live_prs: Sequence[Any], jobs: Sequence[Any]) -> dict[str, Any]:
     if not checked:
         return _claim("ci", jobs)
     ref = max(checked, key=lambda r: (_sort_key(_get(r, "created_at")), str(_get(r, "url"))))
-    return _item("ci", CHECKS_STATE[str(_get(ref, "checks_state"))],
+    state = CHECKS_STATE[str(_get(ref, "checks_state"))]
+    # A GitHub record exists, so a pending check reads "running", never
+    # "skipped" (Opus review P2 of 5e57d58370).
+    return _item("ci", state,
                  _first(_get(ref, "checks_fetched_at"), _get(ref, "updated_at"),
-                        _get(ref, "created_at")), _get(ref, "url"))
+                        _get(ref, "created_at")), _get(ref, "url"),
+                 "running" if state == "pending" else None)
 
 
 def _pull_requests(refs: Sequence[Any]) -> tuple[list[Any], list[Any]]:
@@ -394,7 +398,8 @@ WITH ranked AS (
            row_number() OVER (PARTITION BY r.task_id
                               ORDER BY r.created_at DESC, r.id DESC) AS n
       FROM pm_agent_runs r
-     WHERE r.task_id = ANY(CAST(:ids AS uuid[]))
+     WHERE r.task_id IS NOT NULL
+       AND r.task_id = ANY(CAST(:ids AS uuid[]))
        AND r.organization_id = {BOUND_ORG_SQL}
 )
 SELECT ranked.*,
