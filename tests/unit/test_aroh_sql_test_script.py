@@ -51,7 +51,9 @@ cmd = " ".join(a for a in args if not a.startswith("--"))
 if cmd.startswith("auth print-access-token"): print("tok-123"); sys.exit(0)
 if cmd.startswith("config get-value account"): print("fake@example.test"); sys.exit(0)
 if cmd.startswith("sql instances list"): sys.exit(1 if os.environ.get("FAKE_NO_SQL") else 0)
-if cmd.startswith("compute addresses describe"): sys.exit(0 if has("range") else 1)
+if cmd.startswith("compute addresses describe"):
+    if not has("range"): sys.exit(1)
+    print(os.environ.get("FAKE_RANGE", "10.41.0.0\t16\taroh-vpc")); sys.exit(0)
 if cmd.startswith("compute addresses create"): touch("range"); sys.exit(0)
 if cmd.startswith("services vpc-peerings list"):
     print("aroh-sql-psa" if has("peering") else ""); sys.exit(0)
@@ -114,6 +116,11 @@ if any("information_schema.tables" in a for a in sys.argv): print("0")
 sys.exit(0)
 '''
 
+_GREP = r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_STATE/grep.log"
+exec /usr/bin/grep "$@"
+'''
+
 _OPENSSL = f'#!/usr/bin/env bash\nprintf "%s\\n" "{FAKE_RAND}"\n'
 
 # The tenant runner fake: pass 1 applies files, later passes apply FAKE_PASS2.
@@ -122,6 +129,7 @@ c="$FAKE_STATE/runner_count"; n=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); ec
 printf '%s %s %s %s %s %s\n' "$PG_MODE" "$PG_USER" "$PG_DB" "$PGHOST" "$PGSSLMODE" \
     "$SKIP_PRE_MIGRATION_BACKUP" >> "$FAKE_STATE/runner.log"
 if [ -n "${FAKE_RUNNER_LEAK:-}" ]; then cut -d: -f5 "$PGPASSFILE"; fi
+if [ -n "${FAKE_RUNNER_FAIL:-}" ]; then echo "ERROR: boom"; exit 1; fi
 if [ $(( n % 2 )) -eq 1 ]; then echo "Migrations complete (412 applied, 0 already recorded)"
 else echo "Migrations complete (${FAKE_PASS2:-0} applied, 412 already recorded)"; fi
 '''
@@ -149,6 +157,7 @@ def box(tmp_path):
     _exe(bin_dir / "curl", _CURL)
     _exe(bin_dir / "psql", _PSQL)
     _exe(bin_dir / "openssl", _OPENSSL)
+    _exe(bin_dir / "grep", _GREP)
     _exe(tmp_path / "tenant_runner.sh", _TENANT_RUNNER)
     _exe(tmp_path / "console_runner.sh",
          _CONSOLE_RUNNER.replace("$CONSOLE_DSN_VALUE", "$" + CONSOLE_VAR))
@@ -318,6 +327,20 @@ def test_a_second_create_keeps_the_password(box):
     assert box.log("user_body") == "" and first
 
 
+def test_create_labels_the_range(box):
+    assert box.run("create").returncode == 0
+    upd = next(c for c in box.calls() if c[2:5] == ["compute", "addresses", "update"])
+    assert "--update-labels=app=aroh,env=test" in upd
+
+
+def test_an_old_range_with_another_cidr_is_refused(box):
+    (box.state / "range").write_text("", encoding="utf-8")
+    r = box.run("create", FAKE_RANGE="10.99.0.0\t20\taroh-vpc")
+    assert r.returncode == 1
+    assert "not '10.41.0.0/16' on aroh-vpc" in r.stderr
+    assert not any(c[2:5] == ["sql", "instances", "create"] for c in box.calls())
+
+
 # ── The host ────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("ips", [
@@ -387,6 +410,30 @@ def test_a_log_that_holds_the_password_is_emptied_and_fails(box):
     assert PASSWORD not in log.read_text(encoding="utf-8")
 
 
+def test_the_password_never_reaches_the_argv_of_grep(box):
+    """The leak check reads its pattern from a 0600 file, not from argv."""
+    _created(box)
+    assert box.run("ladder").returncode == 0
+    assert "-qFf" in box.log("grep.log"), "the leak check did not run"
+    assert PASSWORD not in box.log("grep.log")
+
+
+def test_a_failed_runner_that_leaks_prints_no_password(box):
+    """The leak check runs BEFORE the tail of a failed log."""
+    _created(box)
+    r = box.run("ladder", FAKE_RUNNER_LEAK="1", FAKE_RUNNER_FAIL="1")
+    assert r.returncode == 1
+    assert PASSWORD not in r.stdout + r.stderr
+    assert "the password reached" in r.stderr
+
+
+def test_the_r8_shards_set_no_database_url():
+    """CI sets no DATABASE_URL (pr-check.yml, deploy.yml). Neither does this run."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "export DATABASE_URL" not in text
+    assert "unset DATABASE_URL" in text
+
+
 def test_the_default_runners_are_the_repo_runners():
     """No second ladder applier: the script uses the two that the repo has."""
     text = SCRIPT.read_text(encoding="utf-8")
@@ -420,6 +467,25 @@ def test_summary_counts_and_names_the_cause_of_each_failure(box):
     assert "superuser needed: 1" in r.stdout
     failing = (out / "failing.txt").read_text(encoding="utf-8")
     assert "tests/unit/test_b.py::bad0" in failing
+
+
+def test_the_cause_comes_from_the_message_not_the_test_source(box):
+    """A traceback prints the fixture source, such as NOSUPERUSER. The cause
+    must come from the error, here too many clients."""
+    out = box.lanes / "aroh-sql-test" / "r8"
+    out.mkdir(parents=True)
+    (out / "shard-1.xml").write_text(
+        '<testsuites><testsuite name="pytest">'
+        '<testcase classname="t" name="ok" file="tests/unit/test_a.py"/>'
+        '<testcase classname="t" name="bad" file="tests/unit/test_c.py">'
+        '<error message="psycopg.OperationalError: FATAL: sorry, too many clients already">'
+        '    c.execute(text("ALTER ROLE r NOSUPERUSER NOBYPASSRLS"))\n'
+        '    """row level security binds the owner"""\n'
+        'E   psycopg.OperationalError: FATAL: sorry, too many clients already'
+        '</error></testcase></testsuite></testsuites>', encoding="utf-8")
+    r = box.run("summary")
+    assert "cause connections: 1" in r.stdout, r.stdout
+    assert "superuser" not in r.stdout and "BYPASSRLS" not in r.stdout
 
 
 def test_a_run_of_mostly_skips_is_not_a_pass(box):

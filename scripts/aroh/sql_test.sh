@@ -25,7 +25,7 @@
 #   * The password never goes in argv, a DSN, a log or stdout. It goes to
 #     Cloud SQL in a request body file, to Secret Manager on stdin, and to
 #     each client through PGPASSFILE.                          -> set_password,
-#                                                                 check_no_secret
+#                                                                 leaked
 # Fence: tests/unit/test_aroh_sql_test_script.py.
 set -euo pipefail
 
@@ -86,13 +86,23 @@ guard_host() {
 }
 
 # The password must not be in a file that we print or keep as a log.
-check_no_secret() {
+# `leaked FILE` empties FILE and returns 0 when FILE holds the password. The
+# pattern goes to grep in a 0600 FILE (`-f`), never in argv: other users of
+# the box read argv with `ps`. The builtin printf writes it, so no command
+# starts with the password in its argv either.
+leaked() {
     local file="$1"
-    [ -n "$_AROH_PW" ] || return 0
-    if [ -f "$file" ] && grep -qF -- "$_AROH_PW" "$file"; then
-        : > "$file"
-        die "the password reached $file. The script emptied the file. Find the leak before the next run."
+    [ -n "$_AROH_PW" ] || return 1
+    [ -f "$file" ] || return 1
+    if [ ! -s "$TMP/pwpat" ]; then
+        ( umask 077; printf '%s\n' "$_AROH_PW" > "$TMP/pwpat" )
     fi
+    if grep -qFf "$TMP/pwpat" -- "$file"; then
+        : > "$file"
+        say "  !! the password reached $file. The script emptied the file."
+        return 0
+    fi
+    return 1
 }
 
 # ── Google calls ────────────────────────────────────────────────────────────
@@ -243,12 +253,19 @@ cmd_create() {
     cmd_preflight
 
     say "1. The private services range $RANGE_NAME ($RANGE)"
-    if gc compute addresses describe "$RANGE_NAME" --global --format='value(name)' >/dev/null 2>&1; then
+    local have
+    if have="$(gc compute addresses describe "$RANGE_NAME" --global \
+            --format='value(address,prefixLength,network.basename())' 2>/dev/null)"; then
+        # An old range of the same name with another CIDR or network is not ours.
+        [ "$(printf '%s' "$have" | tr -s '[:space:]' ' ' | sed 's/ $//')" = "${RANGE%/*} ${RANGE#*/} $NETWORK" ] \
+            || die "the range $RANGE_NAME exists as '$have', not '$RANGE' on $NETWORK. Stop and check it."
         say "   exists"
     else
         gc compute addresses create "$RANGE_NAME" --global --purpose=VPC_PEERING \
             --addresses="${RANGE%/*}" --prefix-length="${RANGE#*/}" \
             --network="$NETWORK" --description="Cloud SQL private IP for aroh (task 4238)"
+        gc compute addresses update "$RANGE_NAME" --global --update-labels=app=aroh,env=test \
+            || say "   !! the range has no app=aroh label. Add it by hand: gcloud compute addresses update $RANGE_NAME --global --update-labels=app=aroh,env=test"
     fi
 
     say "2. The peering of servicenetworking to $NETWORK"
@@ -387,18 +404,25 @@ cmd_ladder() {
     pg_env "$host"
     mkdir -p "$OUT/ladder"
     say "Tenant ladder ($(ls "$REPO_ROOT"/infra/postgres/[0-9]*_*.sql | wc -l | tr -d ' ') files):"
+    local leak=0 ok
+    # The leak check comes BEFORE the tail of a failed log, so a log that
+    # holds the password is emptied before any line of it is printed.
     for db in $(tenant_dbs); do
         log="$OUT/ladder/$db.log"; : > "$log"
-        tenant_ladder "$db" "$log" || { rc=1; tail -20 "$log" >&2; }
-        check_no_secret "$log"
+        ok=1; tenant_ladder "$db" "$log" || { ok=0; rc=1; }
+        if leaked "$log"; then leak=1; rc=1
+        elif [ "$ok" -eq 0 ]; then tail -20 "$log" >&2; fi
     done
     say "Console ladder:"
     for db in $(console_dbs); do
         log="$OUT/ladder/$db.log"; : > "$log"
-        console_ladder "$db" "$log" "$host" || { rc=1; tail -20 "$log" >&2; }
-        check_no_secret "$log"
+        ok=1; console_ladder "$db" "$log" "$host" || { ok=0; rc=1; }
+        if leaked "$log"; then leak=1; rc=1
+        elif [ "$ok" -eq 0 ]; then tail -20 "$log" >&2; fi
     done
-    [ "$rc" -eq 0 ] && say "both ladders applied on every pair" || say "a ladder failed. The logs are in $OUT/ladder/"
+    [ "$leak" -eq 0 ] || die "the password reached a ladder log. Find the leak before the next run."
+    if [ "$rc" -eq 0 ]; then say "both ladders applied on every pair"
+    else say "a ladder failed. The logs are in $OUT/ladder/"; fi
     return "$rc"
 }
 
@@ -426,7 +450,11 @@ cmd_r8() {
             cd "$REPO_ROOT"
             export TENANT_LADDER_DATABASE_URL="postgresql+psycopg://$ADMIN_USER@$host:5432/acb_tenant_s$i"
             export CUSTOMER_CONSOLE_DATABASE_URL="postgresql+psycopg://$ADMIN_USER@$host:5432/cc_platform_s$i"
-            export DATABASE_URL="postgresql+asyncpg://$ADMIN_USER@$host:5432/acb_tenant_s$i"
+            # No DATABASE_URL, as in CI (pr-check.yml and deploy.yml say why,
+            # and tests/conftest.py). _tenant_ladder.tenant_engine_scope sets
+            # it for each test from the tenant DSN. asyncpg reads PGSSLMODE
+            # and PGPASSFILE, so TLS and the password reach it too.
+            unset DATABASE_URL
             # shellcheck disable=SC2046
             timeout "$SHARD_TIMEOUT" uv run python -m pytest $(cat "$OUT/r8/files.txt") \
                 -q -rs --reruns 1 -p no:cacheprovider \
@@ -436,11 +464,16 @@ cmd_r8() {
         pids+=("$!")
         say "  shard $i: pid $! (log $OUT/r8/shard-$i.log)"
     done
+    # Wait for EVERY shard first, then check every file. A stop at the first
+    # leak would leave the other shards running and their files unchecked.
     for i in "${!pids[@]}"; do
         wait "${pids[$i]}" || say "  shard $((i + 1)) ended with a failure"
-        check_no_secret "$OUT/r8/shard-$((i + 1)).log"
-        check_no_secret "$OUT/r8/shard-$((i + 1)).xml"
     done
+    local leak=0 f
+    for f in "$OUT"/r8/shard-*.log "$OUT"/r8/shard-*.xml; do
+        if leaked "$f"; then leak=1; fi
+    done
+    [ "$leak" -eq 0 ] || die "the password reached an R8 log or junit file. Find the leak before the next run."
     cmd_summary
 }
 
@@ -476,8 +509,12 @@ for path in files:
             bad = case.find("error")
         if bad is not None:
             counts["failed" if bad.tag == "failure" else "error"] += 1
-            text = (bad.get("message") or "") + "\n" + (bad.text or "")
-            cause = next((name for name, rx in CAUSES if re.search(rx, text, re.I)), "other")
+            # The message first. The traceback holds the test SOURCE too (for
+            # example "NOSUPERUSER" in a fixture), so read only its "E " lines.
+            msg = bad.get("message") or ""
+            err = "\n".join(l for l in (bad.text or "").splitlines() if l.startswith("E "))
+            cause = next((name for t in (msg, err) for name, rx in CAUSES
+                          if re.search(rx, t, re.I)), "other")
             causes[cause] += 1
             name = case.get("file") or case.get("classname") or "?"
             failing[name].append((case.get("name"), cause))
