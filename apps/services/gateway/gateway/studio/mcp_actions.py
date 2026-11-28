@@ -18,13 +18,16 @@ The CALLER gives it two things:
 **The one class rule** (:func:`mcp_tool_class`). A tool is class A when
 ``acb_skills.permission_policy.mcp_needs_confirmation`` says that it needs no
 confirmation AND its server has no ``always_confirm``. Each other tool is
-class B. The gate of a run (``orchestrator._maf_mcp``) calls the same seam
-on the same hints, so the catalog and the gate agree. A ``destructiveHint``
-tool is a write, so it is B, and no MCP tool is class C. ⚠️ The admin's
-read-only key (``read_only_key``) lets a run skip the card, but it never
-makes a catalog row class A. The class of a row comes from the hints and
-"always confirm" only, so the catalog can be stricter than the gate and
-never looser.
+class B. A ``destructiveHint`` tool is a write, so it is B, and no MCP tool
+is class C. The class is a read test, and the preview reads class A only, so
+a preview sends nothing (I11). ⚠️ MCP-NC1 (owner directive, 2026-11-16, task
+3603): the gate of a verified member's run in Metorite
+(``orchestrator._maf_mcp``) runs a class B tool with no card, unless its
+server is set to always confirm. WhatsApp still refuses it. The admin's
+read-only key (``read_only_key``) lets such a refused run use the tool, but
+it never makes a catalog row class A. The class of a row comes from the
+hints and "always confirm" only, so the catalog can be stricter than the gate
+and never looser.
 
 **Data only.** A row holds the server key, the tool name, the description
 and the hints, and nothing else of the server: no url, no header, no scope.
@@ -90,8 +93,10 @@ def mcp_tool_class(hints: Any, *, always_confirm: bool) -> str:
     """The ONE class rule of an MCP tool: ``A`` or ``B``.
 
     ``A`` only when the server has no "always confirm" and the live seam
-    ``mcp_needs_confirmation`` says the tool needs no confirmation. Each
-    other case, a missing hint and a damaged value too, is ``B``."""
+    ``mcp_needs_confirmation`` says the hints show a read. Each other case,
+    a missing hint and a damaged value too, is ``B``. MCP-NC1 leaves this
+    rule as it was: a member's run calls a ``B`` tool with no card, and a
+    preview still never calls one."""
     if always_confirm is not False or mcp_needs_confirmation(hints):
         return "B"
     return "A"
@@ -157,6 +162,47 @@ def tool_changed(approved: Mapping[tuple[str, str], str] | None, server: str,
     name = tool.get("name")
     want = approved.get((server, name)) if isinstance(name, str) else None
     return not isinstance(want, str) or want != tool_text_hash(tool)
+
+
+def skill_tool_map(ids: Iterable[str], tools: Mapping[str, Sequence[Mapping[str, Any]]], *,
+                   approved: Mapping[tuple[str, str], str] | None,
+                   ) -> tuple[dict[str, str], frozenset[str]]:
+    """TOF-5a-1. The MCP tools that a skill may name, and the ids not approved.
+
+    Pure. *ids* are the ``mcp:<server>.<tool>`` ids that the skills of ONE
+    turn name. *tools* holds the cached ``tools/list`` of each server that the
+    member can reach, and only of those servers. *approved* is the read of
+    ``mcp_approvals.approved_hashes`` for the bound org.
+
+    Returns ``(served, unapproved)``. *served* maps an id to its local name
+    (``skill_packs.mcp_local_name``). An id is served when its tool is in the
+    cached list AND :func:`tool_changed` says False: a row alone is not
+    enough. An id whose server is in *tools* but whose tool has no approval,
+    has another hash, or is not in the list is in *unapproved*. An id of a
+    server that *tools* does not hold is in neither, so it gives
+    ``action_unserved``. ``None`` for *approved* (a failed read) gives
+    nothing at all, so no ``mcp:`` action is served (fail closed)."""
+    from acb_skills.skill_packs import mcp_local_name
+
+    served: dict[str, str] = {}
+    refused: set[str] = set()
+    if approved is None:
+        return served, frozenset()
+    for raw in ids:
+        uses = str(raw).strip()
+        ref = parse_uses(uses)
+        local = mcp_local_name(uses)
+        if ref is None or ref.source != MCP_SOURCE or local is None:
+            continue
+        server, tool = str(ref.server), str(ref.tool)
+        if server not in tools:
+            continue
+        item = next((t for t in unique_tools(tools[server]) if t.get("name") == tool), None)
+        if item is None or tool_changed(approved, server, item):
+            refused.add(uses)
+            continue
+        served[uses] = local[1]
+    return served, frozenset(refused)
 
 
 def _needs_card(item: Mapping[str, Any]) -> bool:
@@ -225,7 +271,9 @@ def mcp_rows(servers: Iterable[Server],
                 "output_schema": None,
                 "connection": f"{MCP_SOURCE}:{server.name}",
                 "app": None,
-                # The ONE map from an action to a chat tool. It gives None today.
+                # The ONE map from an action to a chat tool. It gives None for
+                # an ``mcp:`` id. TOF-5a-1 serves a skill through the map of
+                # :func:`skill_tool_map`, never through this column.
                 "tool": action_tool(uses),
                 "server": server.name,
                 "mcp_tool": name,

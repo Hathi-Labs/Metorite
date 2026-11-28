@@ -1,7 +1,7 @@
 """The one store of the approved text of each MCP tool of an org (WS-STU B1b-3).
 
 Spec: ``project-docs/specs/ai_studio.md`` §14 B1b-3. Migration: the file that
-adds ``studio_mcp_tool_approvals`` (447 at build). The callers are
+adds ``studio_mcp_tool_approvals`` (455 at build). The callers are
 ``gateway.connections.mcp_tools`` (the catalog read, the live read and the
 approval). ``tests/unit/test_studio_mcp_approvals_r8.py`` runs this SQL on a
 real Postgres.
