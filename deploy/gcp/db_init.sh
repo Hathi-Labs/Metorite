@@ -60,16 +60,38 @@ done
 note "owner $owner: $(qv -c "SELECT 'bypassrls=' || rolbypassrls || ', createrole=' || rolcreaterole FROM pg_roles WHERE rolname = current_user")"
 
 say "2. The app role $app_role"
-# The password comes from the environment (\getenv), never from the command line.
+# Cloud SQL gives the owner no SUPERUSER, and only a superuser may name the
+# SUPERUSER or BYPASSRLS attribute in ALTER ROLE. A new role has neither, so
+# the statement names neither, and the SELECT after it proves it.
+# The password goes as a SCRAM-SHA-256 verifier, made here. So no plain
+# password reaches the server, its log (a failed statement is logged) or a
+# command line. psql reads the verifier from the environment (\getenv).
+# shellcheck disable=SC2016  # Python text, not shell
+APP_PW_SCRAM="$(python3 -I -c '
+import base64, hashlib, hmac, os
+pw = os.environ["APP_PW"].encode()
+salt, n = os.urandom(16), 4096
+salted = hashlib.pbkdf2_hmac("sha256", pw, salt, n)
+stored = hashlib.sha256(hmac.new(salted, b"Client Key", "sha256").digest()).digest()
+server = hmac.new(salted, b"Server Key", "sha256").digest()
+b = lambda x: base64.b64encode(x).decode()
+print(f"SCRAM-SHA-256${n}:{b(salt)}${b(stored)}:{b(server)}")
+')"
+export APP_PW_SCRAM
 q <<SQL
 DO \$\$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$app_role') THEN CREATE ROLE "$app_role"; END IF;
 END \$\$;
-\getenv app_pw APP_PW
-ALTER ROLE "$app_role" WITH LOGIN PASSWORD :'app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT;
+\\getenv app_pw_scram APP_PW_SCRAM
+ALTER ROLE "$app_role" WITH LOGIN PASSWORD :'app_pw_scram' NOCREATEDB NOCREATEROLE INHERIT;
 GRANT CONNECT ON DATABASE "$db" TO "$app_role";
 GRANT USAGE ON SCHEMA public TO "$app_role";
 SQL
+unset APP_PW_SCRAM
+# FORCE RLS binds only a role that is not SUPERUSER and not BYPASSRLS.
+[ "$(qv -c "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = '$app_role'")" = f ] \
+  || fail "$app_role is SUPERUSER or BYPASSRLS, so RLS would not bind the gateway. Stop."
+note "$app_role: not SUPERUSER, not BYPASSRLS. OK."
 
 say "3. The base schema"
 tables="$(qv -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")"
@@ -107,11 +129,16 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "$owner" IN SCHEMA public GRANT USAGE, SELECT 
 SQL
 
 say "7. The Console ladder"
+# The runner gives the DSN to psql on its command line. So the DSN here holds
+# no password, and libpq takes it from PGPASSWORD (the owner's, from .env).
 (
   set -a
   # shellcheck disable=SC1090
   . "$cc_env"
   set +a
+  CUSTOMER_CONSOLE_DATABASE_URL="$(printf '%s' "$CUSTOMER_CONSOLE_DATABASE_URL" | sed -E 's#^([^:]+://[^:@/]+):[^@]*@#\1@#')"
+  case "$CUSTOMER_CONSOLE_DATABASE_URL" in *"$PGPASSWORD"*) fail "the Console DSN still holds the password" ;; esac
+  export CUSTOMER_CONSOLE_DATABASE_URL
   bash scripts/apply_customer_console_migrations.sh < /dev/null
 )
 say "Databases ready"

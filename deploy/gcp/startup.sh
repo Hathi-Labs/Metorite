@@ -6,13 +6,15 @@
 # guest agent runs it as root at EACH boot. Its output goes to the serial port
 # and to the journal (`journalctl -u google-startup-scripts`).
 #
-# It does three things, and then the target commit's own files do the rest:
+# It does four things, and then the target commit's own files do the rest:
 #   1. read the settings from the instance metadata (aroh-repo, aroh-ref),
-#   2. clone the repo to /opt/acb/app as the user acb, and check out aroh-ref,
-#   3. run the target's own deploy/gcp/bootstrap.sh, render_env.sh and
-#      deploy.sh, as root. Each one runs a build step as acb with `sudo -u`.
-#      So a change to those files takes effect with the commit that carries
-#      it, and this copy stays small. acb gets NO sudo on this box.
+#   2. clone the repo to /usr/local/lib/aroh/src as ROOT, and check out
+#      aroh-ref. Root runs code from this clone only,
+#   3. clone the repo to /opt/acb/app as acb, at the same commit. The app
+#      runs from this clone. Root runs no file of it, because acb can change
+#      it (its files and its .git),
+#   4. run bootstrap.sh, render_env.sh and deploy.sh from the root clone.
+#      Each one runs a build step as acb with `sudo -u`. acb gets NO sudo.
 #
 # It refuses to run on a machine that is not a Google Compute Engine VM with a
 # name that starts with aroh-. So a copy on the Hostinger box does nothing.
@@ -37,29 +39,40 @@ ref="$(md instance/attributes/aroh-ref)"
 [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "aroh-ref holds a character that is not allowed"
 case "$repo" in https://github.com/*) ;; *) fail "aroh-repo must be an https://github.com/ address" ;; esac
 
+src=/usr/local/lib/aroh/src
 app=/opt/acb/app
 say "VM $name, repo $repo, ref $ref"
 
 command -v git >/dev/null || { apt-get update -qq; apt-get install -y -qq git ca-certificates curl >/dev/null; }
+
+# ── The root clone ──────────────────────────────────────────────────────────
+install -d -m 0755 -o root -g root /usr/local/lib/aroh
+[ -d "$src/.git" ] || git clone -q "$repo" "$src"
+git -C "$src" remote set-url origin "$repo"
+git -C "$src" fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*'
+# A branch name resolves through origin/, and a SHA resolves as it is.
+sha="$(git -C "$src" rev-parse --verify -q "origin/$ref^{commit}" \
+  || git -C "$src" rev-parse --verify -q "$ref^{commit}" || true)"
+[ -n "$sha" ] || fail "the ref $ref is not in $repo"
+git -C "$src" checkout -q --detach --force "$sha"
+git -C "$src" clean -q -fdx
+chown -R root:root "$src"
+say "Root clone at ${sha:0:12}"
+
+# ── The app clone, as acb ───────────────────────────────────────────────────
 id acb >/dev/null 2>&1 || useradd -m -s /bin/bash acb
 install -d -m 0755 -o acb -g acb /opt/acb
-
-if [ ! -d "$app/.git" ]; then
-  say "Cloning to $app"
-  sudo -u acb -H git clone -q "$repo" "$app"
-fi
-sudo -u acb -H git -C "$app" remote set-url origin "$repo"
-sudo -u acb -H git -C "$app" fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*'
-# A branch name resolves through origin/, and a SHA resolves as it is.
-target="$(sudo -u acb -H git -C "$app" rev-parse --verify -q "origin/$ref^{commit}" \
-  || sudo -u acb -H git -C "$app" rev-parse --verify -q "$ref^{commit}" || true)"
-[ -n "$target" ] || fail "the ref $ref is not in $repo"
+acb_git() { sudo -u acb -H git -C "$app" "$@"; }
+[ -d "$app/.git" ] || sudo -u acb -H git clone -q "$repo" "$app"
+acb_git remote set-url origin "$repo"
+acb_git fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*'
 # The checkout holds no change of its own: every file the box writes is
 # untracked or ignored (.env, .env.local, .next, node_modules, data).
-sudo -u acb -H git -C "$app" checkout -q --detach --force "$target"
-say "At $(sudo -u acb -H git -C "$app" rev-parse --short HEAD)"
+acb_git checkout -q --detach --force "$sha"
+[ "$(acb_git rev-parse HEAD)" = "$sha" ] || fail "the app clone is not at ${sha:0:12}"
+say "App clone at ${sha:0:12}"
 
-bash "$app/deploy/gcp/bootstrap.sh"
-bash "$app/deploy/gcp/render_env.sh"
-bash "$app/deploy/gcp/deploy.sh"
-say "Done at $(sudo -u acb -H git -C "$app" rev-parse --short HEAD)"
+bash "$src/deploy/gcp/bootstrap.sh"
+bash "$src/deploy/gcp/render_env.sh"
+bash "$src/deploy/gcp/deploy.sh"
+say "Done at ${sha:0:12}"

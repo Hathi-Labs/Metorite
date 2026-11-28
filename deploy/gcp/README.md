@@ -31,7 +31,7 @@ meeting bot, Reach and the workflow scheduler are OFF.
 |---|---|---|
 | `gcp.env` | The operator's machine | The public settings: names, sizes, ranges, labels |
 | `infra.sh` | The operator's machine | The gcloud commands. `plan` runs none of them |
-| `startup.sh` | The VM, as root, at each boot | Clones the repo, checks out `aroh-ref`, runs the three scripts below |
+| `startup.sh` | The VM, as root, at each boot | Makes two clones at `aroh-ref`: a root clone in `/usr/local/lib/aroh/src` and the app clone in `/opt/acb/app`. Runs the three scripts below from the root clone |
 | `bootstrap.sh` | The VM, as root | Firewall, swap, Docker, Caddy, Node, the user `acb`, the units |
 | `render_env.sh` | The VM, as root | Writes the four env files from `env/*.template` and Secret Manager |
 | `deploy.sh` | The VM, as root | Redis, `uv sync`, the databases, the builds, the services, the seed |
@@ -54,7 +54,8 @@ Do the steps in this order. Each step names who does it.
    `bash deploy/gcp/infra.sh check`. It must print `gcloud can read the project. OK.`
 2. **AROH-1 (task 4238):** make `aroh-sql-test`, with a private IP and no
    public IP. Make the user `acb`, and put its password in the secret
-   `aroh-test-db-owner-password`. Set `--ssl-mode=ENCRYPTED_ONLY`.
+   `aroh-test-db-owner-password`. Use only the characters `A-Z a-z 0-9 . _ ~ -`,
+   because the password goes into a URL. Set `--ssl-mode=ENCRYPTED_ONLY`.
 3. **Ishaan:** run `bash deploy/gcp/infra.sh apply`. It makes the subnet
    `aroh-prod`, the firewall rule and the service account `sa-aroh-app-test`.
    The account has no role.
@@ -162,7 +163,13 @@ Then run `infra.sh redeploy`. AROH-5 (task 4242) owns Google sign-in.
 - **The metadata guard.** The user `acb` cannot reach `169.254.169.254`, so an
   agent child of the gateway cannot take the VM's Google token. Root reads
   Secret Manager, and `acb` only reads the env files.
-- **No sudo for `acb`.** The root scripts do each root step.
+- **No sudo for `acb`.** The root scripts do each root step. `acb` is in no group
+  that gives root (sudo, docker, lxd), and the bootstrap stops if it is.
+- **Root runs no file that `acb` can change.** Root runs the scripts, the units
+  and the root copy from its own clone. `acb` writes its own env files, so a
+  symlink in its tree cannot point a root write at another file.
+- **No secret on a command line.** The token goes to `curl` on stdin. The app
+  role gets a SCRAM verifier, so no plain password reaches the server log.
 - **The identity headers.** The `api.` host strips the same six headers as
   production. The fence compares the two lists.
 - **No key file.** The VM uses its attached service account.

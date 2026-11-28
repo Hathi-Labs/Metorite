@@ -38,9 +38,13 @@ token="$(md instance/service-accounts/default/token \
 # is missing or the VM may not read it. The value goes to stdout only.
 fetch() {
   local name="$prefix-$1" body code
-  body="$(mktemp)"
-  code="$(curl -sS -o "$body" -w '%{http_code}' -H "Authorization: Bearer $token" \
-    "https://secretmanager.googleapis.com/v1/projects/$project/secrets/$name/versions/latest:access" || true)"
+  body="$(mktemp -p "$AROH_RUN")"
+  # The token goes to curl on stdin (-K -), never on the command line, where
+  # any local user could read it in /proc (deploy/hostinger/gateway-drain.sh
+  # keeps its bearer off the command line the same way).
+  code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+    | curl -sS -K - -o "$body" -w '%{http_code}' \
+      "https://secretmanager.googleapis.com/v1/projects/$project/secrets/$name/versions/latest:access" || true)"
   if [ "$code" != 200 ]; then
     rm -f "$body"
     printf '%s' "$code" > "$err_file"
@@ -49,7 +53,7 @@ fetch() {
   python3 -I -c 'import base64,json,sys; sys.stdout.write(base64.b64decode(json.load(open(sys.argv[1]))["payload"]["data"]).decode())' "$body"
   rm -f "$body"
 }
-err_file="$(mktemp)"
+err_file="$(mktemp -p "$AROH_RUN")"
 trap 'rm -f "$err_file"' EXIT
 
 declare -A cache=()
@@ -62,8 +66,9 @@ load() {
   [ -n "${cache[$id]+x}" ] && return 0
   if v="$(fetch "$id")"; then
     # A value goes into a systemd env file, a compose env file and a URL.
-    # So it may hold no space, quote, $, # or newline.
-    [[ "$v" =~ ^[A-Za-z0-9._~+/=:-]+$ ]] || fail "the secret $prefix-$id holds a character that is not allowed"
+    # So it holds only the unreserved characters of a URL (RFC 3986): no
+    # space, quote, $, #, /, :, @ or newline.
+    [[ "$v" =~ ^[A-Za-z0-9._~-]+$ ]] || fail "the secret $prefix-$id holds a character that is not allowed (use A-Z a-z 0-9 . _ ~ -)"
     cache[$id]="$v"
   else
     cache[$id]=""
@@ -95,7 +100,7 @@ declare -A var=(
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
 render() {
   local tpl="$1" target="$2" out line pre kind arg rest val
-  out="$(mktemp)"
+  out="$(mktemp -p "$AROH_RUN")"
   while IFS= read -r line || [ -n "$line" ]; do
     # A comment passes as it is. The header of each template names the
     # placeholder forms, and they must not resolve.
@@ -116,10 +121,13 @@ render() {
     printf '%s\n' "$rest$line" >> "$out"
   done < "$tpl"
   if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
-  [ -f "$target" ] || install -m 0600 -o acb -g acb /dev/null "$target"
-  # In place: the inode stays (see the header).
-  cat "$out" > "$target"
-  chown acb:acb "$target"; chmod 0600 "$target"
+  # acb writes the file, not root. The target is in a tree that acb owns, so
+  # a symlink there could point root at any file. As acb, it can reach only
+  # what acb can write already. `cat >` writes in place: the inode stays (see
+  # the header). The bytes go on stdin, never on a command line.
+  # shellcheck disable=SC2016  # $1 expands in the acb shell
+  as_acb sh -c 'umask 077; cat > "$1" && chmod 0600 "$1"' sh "$target" < "$out" \
+    || { rm -f "$out"; fail "acb could not write $target"; }
   rm -f "$out"
   note "wrote $target"
 }

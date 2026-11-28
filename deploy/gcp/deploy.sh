@@ -24,7 +24,8 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_aroh_vm
 cd "$APP"
-sha="$(as_acb git -C "$APP" rev-parse HEAD)"
+sha="$(src_sha)"
+[ "$(as_acb git -C "$APP" rev-parse HEAD)" = "$sha" ] || fail "the app clone is not at the commit of the root clone (${sha:0:12})"
 say "Deploying ${sha:0:12}"
 
 wait_ready() {  # NAME URL SECONDS
@@ -51,10 +52,10 @@ as_acb mkdir -p "$APP/data" /home/acb/.acb/agents /home/acb/.copilot /home/acb/.
 # acb.service runs compose from /usr/local/lib/acb/infra with
 # /etc/acb/root.env, never from the checkout (WS-49 BH-6). This VM needs only
 # three files of deploy/hostinger/root_lib_files.txt. They come from
-# `git archive` of the commit, never from the working tree.
+# `git archive` of the ROOT clone, never from the app clone, which acb owns.
 say "2. The root copy /usr/local/lib/acb"
-stage="$(mktemp -d)"
-as_acb git -C "$APP" archive "$sha" scripts/root_env.sh deploy/hostinger/root_env_names.txt infra/docker-compose.yml \
+stage="$(mktemp -d -p "$AROH_RUN")"
+git -C "$SRC" archive "$sha" scripts/root_env.sh deploy/hostinger/root_env_names.txt infra/docker-compose.yml \
   | tar -x -C "$stage"
 install -d -m 0755 -o root -g root /usr/local/lib/acb /usr/local/lib/acb/infra
 install -m 0755 -o root -g root "$stage/scripts/root_env.sh" /usr/local/lib/acb/root_env.sh
@@ -117,8 +118,18 @@ wait_ready acb-operator-console http://127.0.0.1:3002/ 90
 # SQL runs for the seed only, and stops by its PID after. TLS still goes end
 # to end, through the forward.
 say "8. The demo seed"
-pg() { as_acb bash -c "set -a; . '$APP/.env'; set +a; psql -X -tA -d \"\$POSTGRES_DB\" -c \"$1\"" | tr -d '\r'; }
-if [ "$(pg "SELECT count(*) FROM pm_projects WHERE name = 'Northwind Warehouse Move'")" != 0 ]; then
+# The seed writes the Northwind project last, so it marks a whole seed.
+# pm_projects forces RLS, and the owner has no BYPASSRLS on Cloud SQL, so the
+# count binds app.tenant_id to the Northwind org first (organization has no
+# RLS). With no Northwind org, nothing binds and the count is 0.
+seeded_count() {
+  # shellcheck disable=SC2016  # $1 and $POSTGRES_DB expand in the acb shell
+  as_acb bash -c 'set -a; . "$1/.env"; set +a; psql -X -tA -q -v ON_ERROR_STOP=1 -d "$POSTGRES_DB"' sh "$APP" <<'SQL' | tr -d '\r' | tail -1
+SELECT set_config('app.tenant_id', id::text, false) FROM organization WHERE slug = 'northwind-demo';
+SELECT count(*) FROM pm_projects WHERE name = 'Northwind Warehouse Move';
+SQL
+}
+if [ "$(seeded_count)" != 0 ]; then
   note "seeded before, kept"
 else
   # shellcheck disable=SC1091
@@ -128,18 +139,19 @@ else
   fwd_pid=$!
   trap 'kill "$fwd_pid" 2>/dev/null || true' EXIT
   sleep 1
-  as_acb bash -c "
-    set -a; . '$APP/.env'; set +a
-    app_user=\$(printf '%s' \"\$DATABASE_URL\" | sed -E 's#^[^:]+://([^:]+):.*#\1#')
-    app_pw=\$(printf '%s' \"\$DATABASE_URL\" | sed -E 's#^[^:]+://[^:]+:([^@]+)@.*#\1#')
-    cd '$APP' && env -i PATH=/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin HOME=/home/acb LANG=C.UTF-8 \
-      PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PGSSLROOTCERT=\"\$PGSSLROOTCERT\" \
-      DEMO_DATABASE_URL=\"postgresql://\$PGUSER:\$PGPASSWORD@127.0.0.1:$fwd_port/\$POSTGRES_DB?sslmode=\$PGSSLMODE\" \
-      DEMO_APP_DATABASE_URL=\"postgresql://\$app_user:\$app_pw@127.0.0.1:$fwd_port/\$POSTGRES_DB?sslmode=\$PGSSLMODE\" \
-      DEMO_GATEWAY_URL=http://127.0.0.1:8080 \
-      DEMO_GATEWAY_TOKEN=\"\$GATEWAY_INTERNAL_TOKEN\" \
-      DEMO_SIGNED_IN_EMAIL='$DEMO_EMAIL' \
-      /home/acb/.local/bin/uv run python scripts/demo_seed/seed_demo.py" \
+  # Each value goes in with `export`, a shell builtin, so no password is on a
+  # command line. The script text holds names only, never a value.
+  # shellcheck disable=SC2016  # each $ expands in the acb shell
+  as_acb bash -c '
+    set -a; . "$1/.env"; set +a
+    app_user=$(printf "%s" "$DATABASE_URL" | sed -E "s#^[^:]+://([^:]+):.*#\\1#")
+    app_pw=$(printf "%s" "$DATABASE_URL" | sed -E "s#^[^:]+://[^:]+:([^@]+)@.*#\\1#")
+    export PATH=/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+    export DEMO_DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@127.0.0.1:$2/$POSTGRES_DB?sslmode=$PGSSLMODE"
+    export DEMO_APP_DATABASE_URL="postgresql://$app_user:$app_pw@127.0.0.1:$2/$POSTGRES_DB?sslmode=$PGSSLMODE"
+    export DEMO_GATEWAY_URL=http://127.0.0.1:8080 DEMO_GATEWAY_TOKEN="$GATEWAY_INTERNAL_TOKEN" DEMO_SIGNED_IN_EMAIL="$3"
+    cd "$1" && exec /home/acb/.local/bin/uv run python scripts/demo_seed/seed_demo.py' \
+    sh "$APP" "$fwd_port" "$DEMO_EMAIL" \
     || { kill "$fwd_pid" 2>/dev/null || true; fail "the demo seed failed"; }
   kill "$fwd_pid" 2>/dev/null || true
   trap - EXIT

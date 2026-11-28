@@ -20,7 +20,11 @@ After=network-pre.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh -c 'iptables -C OUTPUT -d 169.254.169.254/32 -m owner --uid-owner acb -j REJECT 2>/dev/null || iptables -I OUTPUT 1 -d 169.254.169.254/32 -m owner --uid-owner acb -j REJECT'
+# Google serves the metadata on fd20:ce::254 too, on a subnet with IPv6.
+# aroh-prod is IPv4 only today, so a box with no IPv6 skips this line.
+ExecStart=/bin/sh -c 'ip6tables -C OUTPUT -d fd20:ce::254/128 -m owner --uid-owner acb -j REJECT 2>/dev/null || ip6tables -I OUTPUT 1 -d fd20:ce::254/128 -m owner --uid-owner acb -j REJECT 2>/dev/null || true'
 ExecStop=/bin/sh -c 'iptables -D OUTPUT -d 169.254.169.254/32 -m owner --uid-owner acb -j REJECT 2>/dev/null || true'
+ExecStop=/bin/sh -c 'ip6tables -D OUTPUT -d fd20:ce::254/128 -m owner --uid-owner acb -j REJECT 2>/dev/null || true'
 
 [Install]
 WantedBy=multi-user.target

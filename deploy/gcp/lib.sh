@@ -3,10 +3,14 @@
 # on the VM aroh-app-test only. Nothing here runs on the Hostinger box.
 # shellcheck shell=bash disable=SC2034
 
+# Two clones of one commit (startup.sh). Root runs code from SRC only. The app
+# runs from APP, which acb owns, so root runs no file of APP.
+SRC=/usr/local/lib/aroh/src
 APP=/opt/acb/app
-GCP_DIR="$APP/deploy/gcp"
-HOSTINGER_DIR="$APP/deploy/hostinger"
+GCP_DIR="$SRC/deploy/gcp"
+HOSTINGER_DIR="$SRC/deploy/hostinger"
 AROH_ETC=/etc/aroh
+AROH_RUN=/run/aroh
 
 MD=http://metadata.google.internal/computeMetadata/v1
 md() { curl -fsS -H 'Metadata-Flavor: Google' "$MD/$1" 2>/dev/null || true; }
@@ -23,7 +27,19 @@ require_aroh_vm() {
   name="$(md instance/name)"
   case "$name" in aroh-*) ;; *) fail "this is not an aroh-* VM on Google Cloud (name '${name:-none}'). Refusing." ;; esac
   [ -d "$APP/.git" ] || fail "$APP is not a checkout. startup.sh makes it."
+  [ -d "$SRC/.git" ] || fail "$SRC is not a checkout. startup.sh makes it."
+  if [ "$(stat -c %u "$SRC")" != 0 ] || [ "$(stat -c %u "$SRC/.git")" != 0 ]; then
+    fail "$SRC is not owned by root"
+  fi
+  case "$(readlink -f "${BASH_SOURCE[1]:-$0}")" in
+    "$SRC"/*) ;;
+    *) fail "run the root scripts from $SRC, the root clone, never from $APP" ;;
+  esac
+  install -d -m 0700 -o root -g root "$AROH_RUN"
 }
+
+# The commit of the root clone. The app clone must be at the same one.
+src_sha() { git -C "$SRC" rev-parse HEAD; }
 
 # The base host name of the stack. There is no domain yet (task 4239), so the
 # default is the sslip.io name of the external IP: 34.1.2.3 -> 34-1-2-3.sslip.io.

@@ -180,10 +180,18 @@ def test_every_placeholder_resolves():
     assert "sql-server-ca" in secrets
 
 
-def test_render_keeps_the_inode_of_each_env_file():
+def test_render_writes_each_env_file_as_acb_in_place():
     text = _read(GCP / "render_env.sh")
-    assert 'cat "$out" > "$target"' in text
+    # acb writes it: a symlink in acb's tree then reaches only acb's own files.
+    assert "as_acb sh -c 'umask 077; cat > \"$1\" && chmod 0600 \"$1\"' sh \"$target\" < \"$out\"" in text
     assert not re.search(r'\bmv\b[^\n]*"\$target"', text), "a rename onto an env file breaks the gateway sandbox"
+    assert 'chown acb:acb "$target"' not in text
+
+
+def test_no_bearer_token_on_a_command_line():
+    for p in sorted(GCP.glob("*.sh")):
+        assert not re.search(r'-H "Authorization', _read(p)), p.name
+    assert "curl -sS -K -" in _read(GCP / "render_env.sh")
 
 
 def test_render_reads_secrets_as_root_only():
@@ -271,8 +279,46 @@ def test_startup_and_lib_refuse_a_machine_that_is_not_an_aroh_vm():
 def test_the_vm_holds_no_sudo_for_acb():
     boot = _read(GCP / "bootstrap.sh")
     assert "rm -f /etc/sudoers.d/acb /etc/sudoers.d/acb-aroh" in boot
-    assert "NOPASSWD" not in boot
-    assert "usermod -aG docker acb" not in boot
+    assert "sudo|admin|wheel|docker|lxd) fail" in boot
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file():
+            t = _read(p)
+            assert "NOPASSWD" not in t, p.name
+            assert not re.search(r"(usermod|gpasswd|adduser)\b[^\n]*\b(sudo|docker|admin|wheel|lxd)\b", t), p.name
+
+
+def test_root_runs_code_from_the_root_clone_only():
+    lib = _read(GCP / "lib.sh")
+    assert "SRC=/usr/local/lib/aroh/src" in lib
+    assert 'GCP_DIR="$SRC/deploy/gcp"' in lib and 'HOSTINGER_DIR="$SRC/deploy/hostinger"' in lib
+    assert "run the root scripts from $SRC" in lib
+    start = _read(GCP / "startup.sh")
+    for f in ("bootstrap.sh", "render_env.sh", "deploy.sh"):
+        assert f'bash "$src/deploy/gcp/{f}"' in start
+        assert f'bash "$app/deploy/gcp/{f}"' not in start
+    assert 'git -C "$SRC" archive "$sha"' in _read(GCP / "deploy.sh")
+
+
+def test_the_app_role_statement_works_for_a_non_superuser_owner():
+    db = _read(GCP / "db_init.sh")
+    alter = [ln for ln in db.splitlines() if ln.startswith("ALTER ROLE")]
+    assert len(alter) == 1
+    # Only a superuser may name these, and the Cloud SQL owner is not one.
+    assert "SUPERUSER" not in alter[0] and "BYPASSRLS" not in alter[0]
+    assert ":'app_pw_scram'" in alter[0], "a SCRAM verifier, so no plain password reaches the server log"
+    assert "SELECT rolsuper OR rolbypassrls FROM pg_roles" in db
+
+
+def test_the_console_dsn_reaches_psql_without_its_password():
+    db = _read(GCP / "db_init.sh")
+    assert "s#^([^:]+://[^:@/]+):[^@]*@#\\1@#" in db
+    assert 'fail "the Console DSN still holds the password"' in db
+
+
+def test_the_seed_check_binds_the_tenant():
+    deploy = _read(GCP / "deploy.sh")
+    assert "SELECT set_config('app.tenant_id', id::text, false) FROM organization WHERE slug = 'northwind-demo';" in deploy
+    assert "env -i" not in deploy, "env -i puts each value on a command line"
 
 
 # ── 6. The units ─────────────────────────────────────────────────────────────
