@@ -60,6 +60,79 @@ class ProviderDidNotAnswer(Exception):
         super().__init__(self.detail)
 
 
+class ProviderSignInUnchecked(Exception):
+    """The provider did not answer the sign-in check (task 4211).
+
+    A timeout, a network error, a 5xx or a 429 at the token endpoint or at
+    the probe of ``authenticate``. Such a check proves nothing, so
+    ``authenticate`` raises this and does not give False. False means that
+    the provider refused the sign-in.
+
+    The text names the provider, the step and the fault. It holds no URL
+    and no token, so ``auth_failure.is_auth_failure`` does not match it. The
+    sync loop then keeps its exponential backoff and starts no sign-in wait.
+    The gateway answers 503 (``main._provider_sign_in_unchecked``)."""
+
+    def __init__(self, provider: str, step: str, fault: str) -> None:
+        self.provider = provider
+        self.step = step
+        self.fault = fault
+        self.detail = (f"{provider} did not answer the sign-in check at the "
+                       f"{step} ({fault}). The sync tries again.")
+        super().__init__(self.detail)
+
+
+class ProviderSignInThrottled(ProviderSignInUnchecked, ProviderRateLimited):
+    """A 429 of the sign-in check (task 4211).
+
+    It is a ``ProviderRateLimited``, so the scheduler takes it as a delay
+    (``_raised_limit_is_soft``) and the gateway as a throttle. ``response``
+    is the 429, for its ``Retry-After``."""
+
+    def __init__(self, provider: str, step: str,
+                 response: httpx.Response | None = None) -> None:
+        super().__init__(provider, step, "HTTP 429")
+        self.response = response
+
+
+#: The statuses of a probe of the mail API that refuse the access token. The
+#: token endpoint refuses with a 400 or a 401 (``_refresh_refused``).
+PROBE_REFUSED = frozenset({401, 403})
+
+
+def sign_in_fault(provider: str, step: str, exc: BaseException) -> ProviderSignInUnchecked:
+    """The error that ``authenticate`` raises for *exc*, a fault of *step*.
+
+    *exc* is an ``httpx.HTTPError`` that is no refusal. A 429 gives
+    :class:`ProviderSignInThrottled`. Another status gives ``HTTP <n>``. A
+    transport error gives its class and its text. The text never holds the
+    URL, because ``str`` of an ``HTTPStatusError`` names the token endpoint,
+    and the sign-in classifier matches that endpoint."""
+    response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+    if response is not None:
+        if response.status_code == 429:
+            return ProviderSignInThrottled(provider, step, response)
+        return ProviderSignInUnchecked(provider, step, f"HTTP {response.status_code}")
+    detail = str(exc).strip()
+    fault = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    return ProviderSignInUnchecked(provider, step, fault[:200])
+
+
+def probe_answer(provider: str, step: str, response: httpx.Response) -> bool:
+    """The answer of ``authenticate`` for the probe *response* (task 4211).
+
+    True for a 2xx, and False for a refusal (:data:`PROBE_REFUSED`). Any
+    other status raises :func:`sign_in_fault`, because it proves nothing
+    about the sign-in."""
+    if response.is_success:
+        return True
+    if response.status_code in PROBE_REFUSED:
+        return False
+    raise sign_in_fault(provider, step, httpx.HTTPStatusError(
+        f"HTTP {response.status_code}", request=response.request,
+        response=response))
+
+
 #: A gateway fault of a mail API. A read that gets one is tried again. A write
 #: that gets one is not, because the write may have landed (HRD-20).
 GATEWAY_FAULTS = frozenset({502, 503, 504})
@@ -192,6 +265,23 @@ def _refresh_refused(exc: BaseException) -> bool:
                 and exc.request.url.path.endswith("/token"))
     return (isinstance(exc, ValueError)
             and not isinstance(exc, json.JSONDecodeError))
+
+
+async def refresh_for_sign_in(provider: _RefreshableProvider, name: str) -> bool:
+    """The refresh of ``authenticate`` (task 4211).
+
+    True when the token endpoint gave a new token. False when it refused the
+    refresh with a 400 or a 401 (:func:`_refresh_refused`). A timeout, a
+    network error, a 5xx or a 429 raises :func:`sign_in_fault`, with no URL
+    in its text. A ``ValueError`` (no refresh token, or no app credentials)
+    goes up as it is, so its own text names the cause."""
+    try:
+        await provider._refresh_access_token()
+    except httpx.HTTPError as exc:
+        if _refresh_refused(exc):
+            return False
+        raise sign_in_fault(name, "token endpoint", exc) from None
+    return True
 
 
 class RefreshingBearer(httpx.Auth):
