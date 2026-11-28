@@ -44,12 +44,14 @@ OWNER-GATE (`enforcement-flip`), after the owner preview.
 it does not change who may flip it. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
-`AGENT_WRITE_CAP` and `AGENT_WRITE_WINDOW_S` set the write cap of each agent
-connection (`external_agent_access.md` §9.2, MCP-G20). The defaults are 120
-writes in 600 s. They are not `*_ORGS` or `*_MODES` keys, so a reload does
-NOT apply them. The gateway counts the writes, and the agent edge names the
-numbers in each write tool. Set both units to the same value. Then restart
-`acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
+`AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP` and `AGENT_WRITE_WINDOW_S` set the
+write cap of each agent connection (`external_agent_access.md` §9.2, MCP-G20
+and MCP-G28a, D209). The cap has two counters. The defaults are 120 write
+calls and 5000 changed rows in 600 s. One call of `update_tasks` is 1 call
+and 1 row for each item. They are not `*_ORGS` or `*_MODES` keys, so a reload
+does NOT apply them. The gateway counts the writes, and the agent edge names
+the numbers in each write tool. Set both units to the same values. Then
+restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
 `AI_TURN_KIND_NOWAIT_ORGS` stops the turn-kind wait of a delegated run
@@ -68,6 +70,12 @@ API connection in the chat. Its one reader is
 `acb_common.api_connections_flag.api_connections_allowed`. A reload applies a
 change. The flip waits for the rung 1 demo, and it stays OWNER-GATE
 (`enforcement-flip`).
+
+`APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
+Release and Resume an agent run on that project (`agent_coordination.md`
+§3.10.2, SW-48). Its one reader is
+`gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
@@ -634,8 +642,14 @@ seeing this". A failed state read or learned read gives no `why_seen`.
 
 The reach loop, the briefs and the chat brief read the same learned feed. So
 a kind that the member mutes leaves them too. A muted needs card in Later is
-no interrupt, and it is in no brief. LOOP-5 owns the rest of the effect on
-reach.
+no interrupt, and it is in no brief.
+
+The flag also lowers a reach class for one member (LOOP-5,
+`proactive_loop.md` §7.3). When the member marks 3 cards of a kind "Not
+useful" in 30 days, that kind goes one class lower for that member only. So
+an `interrupt` kind waits for the brief. The member's own requests and the
+reminder kinds never move, and no path raises a class. The card stays in
+the feed and in the brief.
 
 Its one reader is `gateway.routes.shell.state.learn_allowed`, and each feed
 read asks it. The read cache keys on the flag, so a flip misses at once. A
@@ -648,6 +662,12 @@ also selects the orgs where the daily expiry tick may delete installs
 the next tick. The owner must treat a change of this list as part of the
 expiry decision. `PACKAGE_EXPIRY_ENABLED` does not reload. Only a restart
 changes it.
+
+`PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
+§13.6a row WM-5). Its one reader is
+`gateway.routes.projects.core.goals_allowed`. While the list does not hold the
+org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of
@@ -736,7 +756,9 @@ Since I9a, an `org` need also fails closed with a connected row in four cases. A
 
 An `org` need fails in an org with no approved org install. It fails in a private install and in a group install. It fails in an org install of a version with `review_status` `auto`, which migration 114 sets by default. It fails for the owner of the app, who runs the draft.
 
-Before a flip, count three things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows.
+Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
+
+Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`

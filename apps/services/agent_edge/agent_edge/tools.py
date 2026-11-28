@@ -88,7 +88,7 @@ import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -122,6 +122,7 @@ from agent_edge.gateway_client import (
     GatewayUnreachable,
     RouteRefused,
     actor_via,
+    new_batch_key,
     send_call,
 )
 from agent_edge.gateway_client import get as gateway_get
@@ -170,6 +171,19 @@ TEXT_BAD_CURSOR = "The cursor is not valid. List again with no cursor."
 TEXT_WRITE_FORBIDDEN = "This member cannot change that."
 TEXT_STALE = "The task changed. Read it again."
 TEXT_CAP = "Too many changes. Wait a few minutes."
+#: MCP-G28a (D209). The texts of the two counters of the cap. Each one names
+#: the counter that refused. A 429 with any other detail keeps
+#: :data:`TEXT_CAP`.
+TEXT_CALL_CAP = (
+    "Too many changes. This connection used all of its write calls for now."
+    " Wait a few minutes.")
+TEXT_ROW_CAP = (
+    "Too many changes. This connection changed all of the rows that it may"
+    " change for now. Wait a few minutes.")
+#: The three texts of a 429 of a write. A caller that must know "the cap
+#: refused this" checks this set, never one text, so a new counter text
+#: cannot slip past it (``_BULK_STOP_TEXTS``, ``_refused``).
+_CAP_TEXTS: frozenset[str] = frozenset({TEXT_CAP, TEXT_CALL_CAP, TEXT_ROW_CAP})
 #: MCP-G10. The seconds of a wait that an agent sees, at most. A header value
 #: beyond it is a fault, and the edge does not pass it on.
 MAX_RETRY_AFTER_S = 3600
@@ -188,13 +202,28 @@ def write_limit_line() -> str:
     MCP-G20: it names the LIVE limit, ``agent_oauth.write_cap`` and
     ``agent_oauth.write_window_s``, when ``tools/list`` runs. So the text
     follows ``AGENT_WRITE_CAP`` and ``AGENT_WRITE_WINDOW_S``.
+    MCP-G28a (D209): it names both counters, the calls and the rows
+    (``agent_oauth.write_row_cap``, ``AGENT_WRITE_ROW_CAP``).
     ``test_mcp_edge_write_clarity.py`` pins the text of the defaults.
     """
     return (
-        f" Limit: a connection makes at most {agent_oauth.write_cap()} changes in"
+        f" Limit: a connection makes at most {agent_oauth.write_cap()} write calls"
+        f" and {agent_oauth.write_row_cap()} changed rows in"
         f" {_span(agent_oauth.write_window_s())}, counted from its first change."
-        " Past it, a refusal holds retry_after, the seconds to wait."
+        " Past a limit, a refusal holds retry_after, the seconds to wait."
     )
+
+
+def _cap_text(answer: Answer) -> str:
+    """The text of a 429 of a write (MCP-G28a): the text of the counter that
+    the gateway names in its detail, else :data:`TEXT_CAP`. The edge reads
+    the detail to choose the text, and never sends the detail."""
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    if detail == agent_oauth.WRITE_ROW_CAP_DETAIL:
+        return TEXT_ROW_CAP
+    if detail == agent_oauth.WRITE_CAP_DETAIL:
+        return TEXT_CALL_CAP
+    return TEXT_CAP
 #: EA-6f (EA3-32). An agent may move a task to done. A cancel stays a human
 #: step, and a new task may not start closed.
 TEXT_CANCEL_STEP = "Cancelling a task stays a human step."
@@ -631,7 +660,7 @@ def _body_of(answer: Answer, not_found: str, *, write: bool = False) -> Any:
     if write and status == 412:
         raise ToolError(TEXT_STALE)
     if write and status == 429:
-        raise ToolError(TEXT_CAP, answer.retry_after)
+        raise ToolError(_cap_text(answer), answer.retry_after)
     if 400 <= status < 500:
         raise ToolError(TEXT_BAD_REQUEST)
     raise ToolError(TEXT_BUSY, answer.retry_after)
@@ -692,7 +721,7 @@ async def _write(ctx: Context, method: str, template: str, not_found: str, *,
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
             path_params=path_params, query=query or [], if_match=if_match,
-            session=ctx.session)
+            session=ctx.session, batch=ctx.batch)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
@@ -1142,11 +1171,18 @@ class Context:
 
     SW-7: *session* is the MCP session key that ``mcp.py`` read from a
     verified ``Mcp-Session-Id``, or ``None``. Every gateway call of the
-    tool signs it in as ``X-Agent-Session``."""
+    tool signs it in as ``X-Agent-Session``.
+
+    MCP-G28a (D209): *batch* is the batch key of one bulk call, or ``None``.
+    Only ``update_tasks`` sets it, with a fresh key for each call
+    (``gateway_client.new_batch_key``). Each write of the call signs it in as
+    ``X-Agent-Batch``, so branch 0 counts the call once and each row once.
+    No tool input sets it."""
 
     caller: Caller
     key: str
     session: str | None = None
+    batch: str | None = None
 
 
 #: SW-7 (spec §12.5). The sentences of a tool description that follow
@@ -3843,6 +3879,25 @@ _WAIT_SCHEMA = _object({
     "task_number": _NULLABLE_INTEGER, "title": _UNTRUSTED_SCHEMA,
     "person": _NULLABLE_STRING, "since": _NULLABLE_STRING,
 })
+#: WS-39 WM-5. A Goal rolls up its linked epics (``rollup.goal_rollup`` of the
+#: gateway). Its roll-up has the epic keys, then these four. ``health`` of a
+#: Goal is the worst health of its epics, one of :data:`HEALTH_VALUES`.
+GOAL_KEYS: tuple[str, ...] = ("kind", "epics", "epics_total", "truncated")
+GOAL_EPIC_KEYS: tuple[str, ...] = (
+    "id", "project_id", "task_number", "title", "slices", "estimate_mins",
+    "waits", "hidden", "health",
+)
+HEALTH_VALUES: tuple[str, ...] = ("on_track", "at_risk", "off_track")
+_HEALTH_SCHEMA: dict[str, Any] = {
+    "type": ["string", "null"], "enum": [*HEALTH_VALUES, None],
+}
+_GOAL_EPIC_SCHEMA = _object({
+    "id": {"type": "string"}, "project_id": _NULLABLE_STRING,
+    "task_number": _NULLABLE_INTEGER, "title": _UNTRUSTED_SCHEMA,
+    "slices": _DONE_TOTAL_SCHEMA, "estimate_mins": _DONE_TOTAL_SCHEMA,
+    "waits": {"type": "integer"}, "hidden": {"type": "integer"},
+    "health": _HEALTH_SCHEMA,
+})
 _ROLLUP_SCHEMA = _object({
     "slices": _DONE_TOTAL_SCHEMA,
     "estimate_mins": _DONE_TOTAL_SCHEMA,
@@ -3850,8 +3905,15 @@ _ROLLUP_SCHEMA = _object({
                       "items": {"type": "array", "items": _WAIT_SCHEMA}}),
     "hidden": {"type": "integer"},
     "spend": {"type": "null"}, "forecast": {"type": "null"},
-    "health": {"type": "null"}, "hill": {"type": "null"},
+    # Always null for an epic. A Goal carries the worst health of its epics.
+    "health": _HEALTH_SCHEMA, "hill": {"type": "null"},
+    "kind": {"type": "string", "enum": ["goal"]},
+    "epics": {"type": "array", "items": _GOAL_EPIC_SCHEMA},
+    "epics_total": {"type": "integer"},
+    "truncated": {"type": "boolean"},
 })
+# The four Goal keys are present for a Goal only.
+_ROLLUP_SCHEMA["required"] = list(ROLLUP_KEYS)
 
 
 def _rollup_count(value: Any) -> int:
@@ -3863,13 +3925,51 @@ def _done_total(value: Any) -> dict[str, int]:
     return {"done": _rollup_count(raw.get("done")), "total": _rollup_count(raw.get("total"))}
 
 
+def _health(value: Any) -> str | None:
+    return value if isinstance(value, str) and value in HEALTH_VALUES else None
+
+
+def _goal_epic(row: dict[str, Any]) -> dict[str, Any]:
+    """One epic of a Goal (WM-5), the pinned keys and no other. The title is
+    text from other people, so it is (U)."""
+    return {
+        "id": str(row.get("id")),
+        "project_id": _str_or_none(row.get("project_id")),
+        "task_number": _int_or_none(row.get("task_number")),
+        "title": untrusted(row.get("title") or ""),
+        "slices": _done_total(row.get("slices")),
+        "estimate_mins": _done_total(row.get("estimate_mins")),
+        "waits": _rollup_count(row.get("waits")),
+        "hidden": _rollup_count(row.get("hidden")),
+        "health": _health(row.get("health")),
+    }
+
+
 def rollup(raw: Any) -> dict[str, Any] | None:
-    """The roll-up of an epic (SP-9), the pinned keys and no other. ``None``
-    when the gateway sent none (the task is not an epic). The title of a task
-    that waits is text from other people, so it is (U). The four keys that wait
-    for their source stay ``None``, whatever the gateway sends."""
+    """The roll-up of an epic (SP-9) or of a Goal (WM-5), the pinned keys and
+    no other. ``None`` when the gateway sent none (the task is neither). The
+    title of a task that waits, and of an epic of a Goal, is text from other
+    people, so it is (U). The four keys that wait for their source stay
+    ``None`` for an epic, whatever the gateway sends. A Goal keeps its
+    ``health``, the worst of its epics, and adds :data:`GOAL_KEYS`."""
     if not isinstance(raw, dict):
         return None
+    shaped_rollup = _epic_rollup(raw)
+    if raw.get("kind") != "goal":
+        return shaped_rollup
+    epics = raw.get("epics")
+    shaped_rollup["health"] = _health(raw.get("health"))
+    shaped_rollup["kind"] = "goal"
+    shaped_rollup["epics"] = [
+        _goal_epic(e) for e in epics if isinstance(e, dict)
+    ] if isinstance(epics, list) else []
+    shaped_rollup["epics_total"] = _rollup_count(raw.get("epics_total"))
+    shaped_rollup["truncated"] = raw.get("truncated") is True
+    return shaped_rollup
+
+
+def _epic_rollup(raw: dict[str, Any]) -> dict[str, Any]:
+    """The :data:`ROLLUP_KEYS` of a roll-up, in that order."""
     waits = raw.get("waits") if isinstance(raw.get("waits"), dict) else {}
     items = waits.get("items")
     return {
@@ -7552,8 +7652,10 @@ UPDATE_TASK = Tool(
 
 # ── update_tasks (MCP-G20, §9.2) ────────────────────────────────────────────
 
-#: MCP-G20. The most items of one ``update_tasks`` call.
-MAX_BULK_UPDATES = 50
+#: MCP-G20. The most items of one ``update_tasks`` call. MCP-G28a: it is the
+#: most rows of one write call, ``agent_oauth.WRITE_ROWS_PER_CALL``, so branch
+#: 0 counts one call for each full call of this tool.
+MAX_BULK_UPDATES = agent_oauth.WRITE_ROWS_PER_CALL
 #: ``update_tasks`` starts no new item after this many seconds of its call.
 #: The items after it come back with ``tried`` false and
 #: :data:`TEXT_BULK_TIME`, so a long call never ends as busy after its
@@ -7574,7 +7676,7 @@ TEXT_BULK_STOPPED = (
     "Metorite refused this connection, so it did not try this item. Nothing"
     " changed for this task.")
 #: The texts after which no later item can land, so the call sends no more.
-_BULK_STOP_TEXTS: frozenset[str] = frozenset({TEXT_CAP, TEXT_WRITES_OFF})
+_BULK_STOP_TEXTS: frozenset[str] = _CAP_TEXTS | {TEXT_WRITES_OFF}
 
 _BULK_UPDATE_INPUT: dict[str, Any] = {
     "type": "object",
@@ -7652,6 +7754,10 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     others. After the cap or the writes switch refuses an item, no later item
     can land, so the call sends no more and marks them ``tried`` false.
 
+    MCP-G28a (D209): the call mints ONE batch key, and each item signs it in.
+    So branch 0 counts the whole call as 1 call and each item as 1 row. The
+    key is new for each call and never comes from a tool input.
+
     Each item is checked again against the input of ``update_task``, so a
     null means the same here. A ``task_id`` twice is refused before any
     request.
@@ -7660,6 +7766,7 @@ async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     ids = [str(item.get("task_id")).lower() for item in raw]
     if len(set(ids)) != len(ids):
         raise ToolError(TEXT_BULK_DUPLICATE)
+    ctx = replace(ctx, batch=new_batch_key())
     loop = asyncio.get_running_loop()
     started = loop.time()
     results: list[dict[str, Any]] = []
@@ -7706,9 +7813,10 @@ UPDATE_TASKS = Tool(
         " lists each item: ok true with the task and its new version, or ok"
         " false with the error. tried false means that Metorite stopped before"
         " the item, so nothing changed for that task. A task_id may be in one call"
-        " only once. Send parent_task_id in an item with no other field. Each"
-        " item counts as one change in the limit, and after the limit the items"
-        " that were not tried hold retry_after." + _UNTRUSTED_NOTE
+        " only once. Send parent_task_id in an item with no other field. One"
+        " call counts as 1 write call in the limit, and each item counts as 1"
+        " changed row. After a limit, the items that were not tried hold"
+        " retry_after." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_BULK_UPDATE_INPUT,
@@ -10089,8 +10197,10 @@ AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
 
 #: SW-110. The keys of one child run (a sub-agent) of a listed run. A copy of
 #: ``MAP_CHILD_KEYS`` of the gateway. Any other key of a child never leaves.
+#: SW-116 adds ``job_kind`` and ``link``: a job is a child too.
 AGENT_MAP_CHILD_KEYS: tuple[str, ...] = (
     "child_id", "run_id", "session_id", "name", "state", "model", "age", "last_at",
+    "job_kind", "link",
 )
 
 #: The id of a session node: the first 24 hex characters of a sha256
@@ -10144,6 +10254,9 @@ _MAP_CHILD_SCHEMA = _object({
     "child_id": _NULLABLE_STRING, "run_id": _NULLABLE_STRING, "session_id": _NULLABLE_STRING,
     "name": _UNTRUSTED_OR_NULL, "state": _NULLABLE_STRING, "model": _UNTRUSTED_OR_NULL,
     "age": _NULLABLE_INTEGER, "last_at": _NULLABLE_STRING,
+    # SW-116: the kind of a job is a fixed word. Its link is text that an
+    # agent wrote. Both are null for a sub-agent.
+    "job_kind": _NULLABLE_STRING, "link": _UNTRUSTED_OR_NULL,
 })
 _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "people": {"type": "array", "items": _MAP_PERSON_SCHEMA},
@@ -10172,6 +10285,9 @@ def _map_count(value: Any) -> int:
 #: A copy of ``AGENT_HOST_KINDS`` of the gateway, which the edge may not import.
 _MAP_HOST_KINDS = frozenset({"computer", "server", "cloud"})
 _MAP_HOST_SOURCES = frozenset({"checked", "reported"})
+#: SW-116. The five kinds of a job. :data:`JOB_KINDS` is defined further down,
+#: so the map holds the same list here, and a pin test holds the two equal.
+_MAP_JOB_KINDS = frozenset({"github_action", "ci_local", "merge_queue", "release", "review"})
 
 
 def _map_word(value: Any, allowed: frozenset[str]) -> str | None:
@@ -10245,6 +10361,9 @@ def map_child(row: Mapping[str, Any]) -> dict[str, Any]:
         "model": untrusted(row.get("model")),
         "age": _int_or_none(row.get("age")),
         "last_at": _map_time(row.get("last_at")),
+        # SW-116: the kind of a job, one of five fixed words, and its link.
+        "job_kind": _map_word(row.get("job_kind"), _MAP_JOB_KINDS),
+        "link": untrusted(row.get("link")),
     }
 
 
@@ -10722,16 +10841,18 @@ async def _question_images(ctx: Context, task_id: str, ids: list[str]) -> None:
 
 def _refused(error: ToolError) -> bool:
     """True when the gateway refused a write and a release can follow: a
-    write that never left the edge, and every tool error but two texts.
+    write that never left the edge, and every tool error but the busy text
+    and the cap texts.
 
     * The busy text. A busy answer can come after the write landed (CIV-14b
       fix round 2).
-    * The cap text (fix round 3). The cap counts each write, so the release
+    * The cap texts (fix round 3). The cap counts each write, so the release
       gets 429 too. The run stays, and after the wait a retry with the same
-      key asks on that run."""
+      key asks on that run. MCP-G28a: a 429 of the gateway names its
+      counter, so each text of :data:`_CAP_TEXTS` keeps the run."""
     if isinstance(error, _NotSent):
         return True
-    return error.text not in (TEXT_BUSY, TEXT_CAP)
+    return error.text != TEXT_BUSY and error.text not in _CAP_TEXTS
 
 
 async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -11695,6 +11816,165 @@ REPORT_SUBAGENT = Tool(
 )
 
 
+# ── report_job (WS-MCP SW-116, agent_coordination.md §3.12.11) ──────────────
+
+#: SW-116. The jobs of one run. The first report of a job writes a child run
+#: with a job kind, and a later report moves it forward only.
+RUN_JOBS_ROUTE = "/projects/agent-runs/{run_id}/jobs"
+#: The five kinds of a job and the four states, in their order. Copies of
+#: ``agent_runs.JOB_KINDS`` and ``JOB_STATES``, because the edge may not
+#: import the gateway. A pin test holds each copy equal.
+JOB_KINDS: tuple[str, ...] = ("github_action", "ci_local", "merge_queue", "release", "review")
+JOB_STATES: tuple[str, ...] = ("queued", "running", "passed", "failed")
+#: The shape of ``job_id``: the rule of ``agent_id`` (SW-114).
+JOB_ID_MAX = SUBAGENT_ID_MAX
+JOB_ID_PATTERN = SUBAGENT_ID_PATTERN
+#: The longest link, as the CHECK of migration 267 holds it.
+JOB_LINK_MAX = 2048
+#: The body keys of the POST, and no other (agent edge rule 18).
+JOB_BODY_KEYS: tuple[str, ...] = ("job_id", "kind", "name", "state", "link")
+#: Copies of the gateway's fixed details, read to choose a text and never
+#: sent on. A pin test holds each copy equal.
+JOB_CAP_DETAIL = (
+    "This run already has 20 open jobs. Report the end of one before you report another.")
+JOB_KEY_USED_DETAIL = "That job_id is the key of another run of yours."
+JOB_LINK_DETAIL = "link must be an https link with no user name and no password."
+#: The one text of every gateway 404 of the route, as for ``report_subagent``.
+TEXT_JOB_RUN_NOT_FOUND = (
+    "No open run of this session holds a task with that run_id, or job reports"
+    " are off for this organization. Send the run_id of your own open run.")
+TEXT_JOB_OTHER_CONNECTION = (
+    "That run belongs to another connection of this member. Report a job only"
+    " under a run of this connection.")
+TEXT_JOB_CAP = (
+    "This run already has 20 open jobs. Report the end of one before you report"
+    " another.")
+TEXT_JOB_KEY_USED = (
+    "That job_id is the key of another run of this member. Send the id of the job.")
+TEXT_JOB_LINK = (
+    "The link must be an https link with no user name and no password.")
+_JOB_DETAILS: Mapping[tuple[int, str], str] = {
+    (403, CHILD_OTHER_CONNECTION_DETAIL): TEXT_JOB_OTHER_CONNECTION,
+    (429, JOB_CAP_DETAIL): TEXT_JOB_CAP,
+    (409, JOB_KEY_USED_DETAIL): TEXT_JOB_KEY_USED,
+    (422, JOB_LINK_DETAIL): TEXT_JOB_LINK,
+}
+
+_JOB_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {**_RUN_ID_INPUT,
+                   "description": "Your open run that the job works for. The run_id"
+                                  " from claim_task or start_agent_run."},
+        "job_id": {"type": "string", "minLength": 1, "maxLength": JOB_ID_MAX,
+                   "pattern": JOB_ID_PATTERN,
+                   "description": (
+                       "The id of the job in its own system, such as the id of a"
+                       " GitHub Actions run. It is the key: a second report with the"
+                       " same job_id moves the same job.")},
+        "kind": {"type": "string", "enum": list(JOB_KINDS), "description": (
+            "github_action, ci_local, merge_queue, release or review.")},
+        "name": {**_LABEL_INPUT, "description": (
+            "The name of the job, such as pr-check. People see it under your"
+            " run. It is display data only.")},
+        "state": {"type": "string", "enum": list(JOB_STATES), "description": (
+            "queued, running, passed or failed. A job moves only forward, and"
+            " passed and failed are final. A lower state, or a report after the"
+            " end, changes nothing. Report each change of state, not each poll.")},
+        "link": {"type": "string", "minLength": 1, "maxLength": JOB_LINK_MAX,
+                 "pattern": "^https://[^\\s]+$",
+                 "description": (
+                     "An https link to the job. Metorite drops the query and the"
+                     " fragment. It is display data only.")},
+    },
+    "required": ["run_id", "job_id", "kind", "name", "state"],
+    "additionalProperties": False,
+}
+
+#: One job, as the edge shows it. The id, the times, the status and the kind
+#: are plain. The name and the link are text that an agent wrote, so (U).
+JOB_ROW_KEYS: tuple[str, ...] = (
+    "id", "status", "kind", "name", "link", "started_at", "ended_at")
+_JOB_ROW_SCHEMA = _object({
+    "id": {"type": "string"}, "status": _NULLABLE_STRING, "kind": _NULLABLE_STRING,
+    "name": _UNTRUSTED_OR_NULL, "link": _UNTRUSTED_OR_NULL,
+    "started_at": _NULLABLE_STRING, "ended_at": _NULLABLE_STRING,
+})
+_JOB_OUTPUT: dict[str, Any] = _object({
+    "job": {"anyOf": [_JOB_ROW_SCHEMA, {"type": "null"}]},
+    "created": {"type": "boolean"},
+    "moved": {"type": "boolean"},
+})
+
+
+def job_row(raw: Any) -> dict[str, Any] | None:
+    """The pinned keys of one job, or ``None``. The id leaves only in the
+    shape of an id, the status only as a status of :data:`RUN_STATUSES`, and
+    the kind only as one of :data:`JOB_KINDS`. The name and the link leave as
+    ``untrusted_text``."""
+    if not isinstance(raw, dict) or _id(raw.get("id")) is None:
+        return None
+    name, link = raw.get("agent_label"), raw.get("external_link")
+    status, kind = raw.get("status"), raw.get("job_kind")
+    return {
+        "id": str(raw["id"]),
+        "status": status if status in RUN_STATUSES else None,
+        "kind": kind if kind in JOB_KINDS else None,
+        "name": untrusted(name) if isinstance(name, str) else None,
+        "link": untrusted(link) if isinstance(link, str) else None,
+        "started_at": _str_or_none(raw.get("started_at")),
+        "ended_at": _str_or_none(raw.get("ended_at")),
+    }
+
+
+async def _report_job(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """POST one report of a job (SW-116). The body holds the keys of
+    :data:`JOB_BODY_KEYS` only. The gateway takes the member, the connection
+    and the organization from the signed context. Each refusal maps to a
+    fixed text."""
+    _refuse_nul(args, ("name", "link"))
+    payload: dict[str, Any] = {"job_id": str(args["job_id"]), "kind": str(args["kind"]),
+                               "name": str(args["name"]), "state": str(args["state"])}
+    if args.get("link") is not None:
+        payload["link"] = str(args["link"])
+    _, body = await _write(
+        ctx, "POST", RUN_JOBS_ROUTE, TEXT_JOB_RUN_NOT_FOUND,
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
+        details=_JOB_DETAILS)
+    found = body if isinstance(body, dict) else {}
+    return {"job": job_row(found.get("run")),
+            "created": found.get("created") is True,
+            "moved": found.get("moved") is True}
+
+
+REPORT_JOB = Tool(
+    name="report_job",
+    title="Report a job",
+    description=(
+        "Report the state of an external job of your own open run: a GitHub"
+        " Actions run, local CI, the merge queue, a release or a review."
+        " People then see the job under your run. A lane hook usually calls"
+        " it. Report each change of state, not each poll. A job moves only"
+        " forward. The run must be of this connection, and it must hold its"
+        " task for the first report. A run holds at most 20 open jobs. A job"
+        " holds no task and no claim, and no merge gate reads it. It works"
+        " only where the agent map is on for the organization, and elsewhere"
+        " it answers not found." + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_WRITE,
+    input_schema=_JOB_INPUT,
+    output_schema=_JOB_OUTPUT,
+    route=RUN_JOBS_ROUTE,
+    params={"run_id": "run_id", "job_id": "job_id", "kind": "kind", "name": "name",
+            "state": "state", "link": "link"},
+    not_found=TEXT_JOB_RUN_NOT_FOUND,
+    run=_report_job,
+    method="POST",
+    annotations=dict(WRITE_ANNOTATIONS),
+    runs=True,
+)
+
+
 # ── The app door (MCP-P1a, spec §19.4) ──────────────────────────────────────
 #
 # Four fixed tools serve each app of ``acb_common.app_manifests``. The
@@ -11987,7 +12267,8 @@ def _door_body(answer: Answer, door: app_manifests.DoorOp, *, write: bool) -> An
         raise ToolError(TEXT_DOOR_INPUT.format(names=", ".join(names)) if names
                         else TEXT_DOOR_INPUT_ANY)
     if status == 429:
-        raise ToolError(TEXT_CAP if write else TEXT_DOOR_READ_CAP, answer.retry_after)
+        raise ToolError(_cap_text(answer) if write else TEXT_DOOR_READ_CAP,
+                        answer.retry_after)
     if 400 <= status < 500:
         raise ToolError(TEXT_BAD_REQUEST)
     raise ToolError(TEXT_BUSY, answer.retry_after)
@@ -12805,6 +13086,8 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     RELEASE_TASK, SET_RUN_PLAN,
     # WS-MCP SW-114: a hook reports a sub-agent. On the runs flag, as RELEASE_TASK.
     REPORT_SUBAGENT,
+    # WS-MCP SW-116: a lane hook reports an external job. On the runs flag too.
+    REPORT_JOB,
     DELETE_TASK,
     LIST_APPS, DESCRIBE_APP, APP_READ, APP_WRITE,
     READ_PLAYBOOK,
@@ -13100,6 +13383,10 @@ __all__ = [
     "IMAGE_MAX_BYTES",
     "IMAGE_TEXTS",
     "IMPORTANCE_VALUES",
+    "JOB_BODY_KEYS",
+    "JOB_KINDS",
+    "JOB_ROW_KEYS",
+    "JOB_STATES",
     "LINKS_ROUTE",
     "LINK_CHAIN_DETAIL",
     "LINK_CYCLE_DETAIL",
@@ -13177,6 +13464,7 @@ __all__ = [
     "REMOVE_TASK_LINK",
     "REPORT_CHECK",
     "REPORT_CHECK_KEYS",
+    "REPORT_JOB",
     "REPORT_SUBAGENT",
     "REQUEST_ASK_ROUTE",
     "REQUEST_READ_ROUTE",
@@ -13186,6 +13474,7 @@ __all__ = [
     "RESERVE_ROUTE",
     "RUN_ACTIVITY_KEYS",
     "RUN_CHILDREN_ROUTE",
+    "RUN_JOBS_ROUTE",
     "RUN_KEYS",
     "RUN_STATES",
     "RUN_STATUSES",
@@ -13225,6 +13514,7 @@ __all__ = [
     "TEXT_BULK_STOPPED",
     "TEXT_BULK_TIME",
     "TEXT_BUSY",
+    "TEXT_CALL_CAP",
     "TEXT_CANCEL_STEP",
     "TEXT_CAP",
     "TEXT_CHECKS_OFF",
@@ -13333,6 +13623,7 @@ __all__ = [
     "TEXT_REQUEST_STALE",
     "TEXT_REQUEST_TOO_LARGE",
     "TEXT_REQUEST_UNSHOWABLE",
+    "TEXT_ROW_CAP",
     "TEXT_RUNS_OFF",
     "TEXT_RUN_CONFLICT",
     "TEXT_RUN_NOT_FOUND",
