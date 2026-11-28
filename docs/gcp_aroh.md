@@ -109,7 +109,7 @@ H-447 asks the admin.
 | Setting | Value |
 |---|---|
 | Zone | `asia-south1-a` |
-| Machine | `n2d-standard-16`: 16 vCPU, 64 GB, Standard provisioning |
+| Machine | `c2d-highcpu-32`: 32 vCPU, 64 GB, since the resize of 2026-11-28 06:25 UTC (read from the metadata server). It was `n2d-standard-16` before. |
 | OS | Ubuntu 24.04 LTS (image family `ubuntu-2404-lts-amd64`) |
 | Disk | `aroh-dev-1`, 300 GB `pd-balanced`, kept when the VM goes |
 | Snapshots | `aroh-dev-daily`: 20:30 UTC each day, kept 7 days |
@@ -140,7 +140,8 @@ gcloud compute instances describe aroh-dev-1 --project=metorite-513907 --zone=as
 Eight vCPU is too few. The home server ran its unit shards in 36 minutes,
 against 14 on GitHub, when lanes and runners shared its CPU (2026-11-08).
 
-**Cost, list price.** About USD 326 a month for the machine. The console
+**Cost, list price.** About USD 578 a month for `c2d-highcpu-32`
+(`docs/aroh_gcp_plan.md` §2.5). Before the resize: about USD 326 a month. The console
 showed `n2d-standard-4` at USD 81.42, and the 16-vCPU type costs four times
 that. The disk adds about USD 36. A stopped VM pays for its disk only.
 
@@ -308,6 +309,10 @@ Vertex and an OpenAI-compatible agent config, and nobody has tested it here.
 ## 9. Open decisions
 
 Each one has a HANDOFF entry with the recommendation.
+
+**The plan to run Aroh here** is `docs/aroh_gcp_plan.md` (task 4237). It holds
+the cost per month, the Supabase ties, the Cloud SQL fit, sign-in, mail, the
+IAM blockers and the region.
 
 - **The production database** (H-448). Recommendation: Cloud SQL, apart from
   the app box, as Supabase is today. First test the migration ladder and RLS
