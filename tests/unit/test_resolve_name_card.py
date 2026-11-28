@@ -41,11 +41,11 @@ def ask(name: str, card: bool = False) -> dict[str, Any]:
 def spy(monkeypatch) -> list[tuple[str, list[str]]]:
     calls: list[tuple[str, list[str]]] = []
 
-    async def related(user: Any, anchor: Hit, words: list[str]) -> tuple[list[Hit], bool]:
+    async def related(user: Any, anchor: Hit, words: list[str]) -> tuple[list[Hit], bool, bool]:
         calls.append((f"{anchor.kind}:{anchor.id}", words))
         return [Hit(app="tasks", kind="task", id="t-1", title="Ship the unit", hint="Task · Ops",
                     href="/projects?task=t-1", matched_by="related", from_=f"person:{anchor.id}",
-                    edge="task_of", covers=0, of=1)], True
+                    edge="task_of", covers=0, of=1)], True, False
 
     monkeypatch.setattr(company, "card_related", related)
     return calls
@@ -188,7 +188,7 @@ class TestTheRealStep:
         g.edges = [("deal", "d-1", "task", "t-1"), ("deal", "d-1", "task", "t-2")]
         g.closed.add("task:t-2")
         anchor = Hit(app="crm", kind="deal", id="d-1", title="", hint="", href="")
-        got, loaded = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+        got, loaded, _cut = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
         assert loaded is True
         ids = [h.id for h in got]
         assert "t-1" in ids and "t-2" not in ids
@@ -199,8 +199,9 @@ class TestTheRealStep:
         for n in range(40):
             monkeypatch.setitem(fse.TASKS, f"t-x{n}", f"Task {n}")
         g.edges = [("deal", "d-1", "task", f"t-x{n}") for n in range(40)]
-        many, _loaded = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+        many, _loaded, many_cut = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
         assert len(many) == company.CARD_PER_HIT == 12
+        assert many_cut is True
         assert all(h.from_ == "deal:d-1" for h in got)
 
 
@@ -220,7 +221,7 @@ class TestTheRealStep:
 
         monkeypatch.setattr(graph, "neighbour_edges", boom)
         anchor = Hit(app="crm", kind="deal", id="d-1", title="", hint="", href="")
-        _got, loaded = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+        _got, loaded, _cut = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
         assert loaded is False
 
 
@@ -281,12 +282,31 @@ def test_a_card_at_its_cap_says_that_more_may_exist():
 def test_the_route_marks_a_card_at_its_cap(apps, monkeypatch):  # noqa: F811
     graph_on(monkeypatch)
 
-    async def full(user: Any, anchor: Hit, words: list[str]) -> tuple[list[Hit], bool]:
+    async def full(user: Any, anchor: Hit, words: list[str]) -> tuple[list[Hit], bool, bool]:
         return [Hit(app="tasks", kind="task", id=f"t-{n}", title="", hint="", href="")
-                for n in range(company.CARD_PER_HIT)], True
+                for n in range(3)], True, True
 
     monkeypatch.setattr(company, "card_related", full)
     assert ask("Gitanjali Rao", card=True)["card"]["cut"] is True
+
+
+
+def test_the_token_budget_cut_marks_the_card(monkeypatch, recency):  # noqa: F811
+    """Verifier P2: long snippets fill the token budget before the cap. The
+    card then has fewer than 12 records and still says that more may exist."""
+    from tests.unit import test_find_stored_edges as fse
+    from tests.unit.test_find_stored_edges import Stored, _setup
+
+    recency(True)
+    g = _setup(monkeypatch, Stored())
+    graph_on(monkeypatch)
+    monkeypatch.setattr(company, "RELATED_TOKENS", 100)
+    for n in range(6):
+        monkeypatch.setitem(fse.TASKS, f"t-y{n}", f"Task {n} " + "x" * 200)
+    g.edges = [("deal", "d-1", "task", f"t-y{n}") for n in range(6)]
+    anchor = Hit(app="crm", kind="deal", id="d-1", title="", hint="", href="")
+    got, _loaded, cut = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+    assert len(got) < company.CARD_PER_HIT and cut is True
 
 
 from tests.unit.test_company_search_recency import recency  # noqa: E402, F401

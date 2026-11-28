@@ -713,7 +713,7 @@ async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict
     the time ran out, so the tool never says that nothing links (review P1).
     It adds no alias and no name: the record's own row is in ``rows``
     already. Its counts (``more``) count opened records only, and ``cut`` is
-    True when the step stopped at ``company.CARD_PER_HIT``, so more may exist. The log line holds the error type only.
+    True when the cap or the token budget cut the records, so more may exist. The log line holds the error type only.
     """
     if answer.get("verdict") not in CARD_VERDICTS:
         return {"of": None, "reason": "verdict"}
@@ -725,17 +725,18 @@ async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict
     anchor = sources.Hit(app=str(row["app"]), kind=str(row["kind"]), id=str(row["id"]),
                          title=str(row.get("name") or ""), hint="", href=str(row.get("href") or ""))
     try:
-        related, loaded = await company.card_related(user, anchor, find.content_words(typed))
+        related, loaded, cut = await company.card_related(
+            user, anchor, find.content_words(typed))
     except Exception as exc:
         logger.info("search.names card failed", extra={"error": type(exc).__name__})
-        related, loaded = [], False
+        related, loaded, cut = [], False, False
     shown, more = card_order(related)
     card: dict[str, Any] = {"of": find.ref_of(anchor),
                             "related": [h.as_dict(stamp=True, find=True) for h in shown],
                             "loaded": loaded}
     if more:
         card["more"] = more
-    if len(related) >= company.CARD_PER_HIT:
+    if cut:
         card["cut"] = True
     return card
 
