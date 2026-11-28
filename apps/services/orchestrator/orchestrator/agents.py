@@ -1330,11 +1330,15 @@ def build_orchestrator_agent(
         # name, the docstring and the signature, so the schema does not change.
         # Fence: tests/unit/test_find_tools.py.
         if find_on:
-            from acb_skills.company_search_tools import resolve_name
+            from acb_skills.company_search_tools import card_on, resolve_name, resolve_name_card
             from acb_skills.pack_tool_guard import guard
 
+            # KG-7 (D-FIND-3): the card form of `resolve_name`, of the same
+            # name, only for an org of GRAPH_SEARCH_ORGS. Every other org keeps
+            # its tool list byte for byte. Fence: tests/unit/test_resolve_name_card.py.
+            name_tool = resolve_name_card if card_on(organization_id) else resolve_name
             retrieval_tools = [guard(company_tool, name="search_company"),
-                               guard(resolve_name, name="resolve_name"),
+                               guard(name_tool, name="resolve_name"),
                                read_page, list_spaces]
         if proposals:
             retrieval_tools += [propose_page, propose_edit]
