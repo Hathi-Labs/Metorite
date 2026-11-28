@@ -2,7 +2,7 @@
  * The Agents view · the program strip (WS-MCP AMR-10, task 4228,
  * `agent_coordination.md` §5.12).
  *
- * One line above the map, in four groups: Flow today, Now, Health and Plan.
+ * One strip above the map, in four groups: Now, Health, Flow today and Plan.
  * This file draws nothing and reads nothing, so a vitest proves each rule
  * (fence: `agentProgram.test.ts`).
  *
@@ -176,72 +176,33 @@ function orchFact(sessions: readonly LensSession[], nowMs: number): ProgramFact 
 }
 
 /**
- * The four groups of the strip, for the sessions in scope (the People choice)
- * and their `batonBoard`. The board is the one count of the rail, so "On CI"
- * and the CI station never disagree.
+ * The order of the strip, on the map line and on the phone. Now comes first:
+ * the first question of a PM is what moves now. Then Health, Flow today and Plan.
+ */
+export const PROGRAM_ORDER: readonly ProgramGroupKey[] = ["now", "health", "flow", "plan"];
+
+/**
+ * The four groups of the strip in `PROGRAM_ORDER`, for the sessions in scope
+ * (the People choice) and their `batonBoard`. The board is the one count of
+ * the rail, so "On CI" and the CI station never disagree.
  */
 export function programStrip(sessions: readonly LensSession[], board: BatonBoard, read: ProgramRead): ProgramGroup[] {
-  return [
-    {
+  const groups: Record<ProgramGroupKey, ProgramGroup> = {
+    now: nowGroup(sessions, board, read.truncated ?? false),
+    health: healthGroup(sessions, read.nowMs),
+    flow: {
       key: "flow",
       label: PROGRAM_WORDS.flow,
       facts: [blank("merged", FACT_WORDS.merged), blank("released", FACT_WORDS.released), blank("next", FACT_WORDS.next)],
     },
-    nowGroup(sessions, board, read.truncated ?? false),
-    healthGroup(sessions, read.nowMs),
-    { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },
-  ];
+    plan: { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },
+  };
+  return PROGRAM_ORDER.map((key) => groups[key]);
 }
 
 /** True when no fact of the group has data today. The group then reads its label and one "—". */
 export function groupEmpty(group: ProgramGroup): boolean {
   return group.facts.every((f) => f.value === null);
-}
-
-/**
- * The facts that the map line draws: only the facts with data, so the line
- * stays short. The phone list keeps every fact.
- */
-export function lineFacts(group: ProgramGroup): ProgramFact[] {
-  return group.facts.filter((f) => f.value !== null);
-}
-
-/**
- * The order of the map line. Health comes first, so the state of the
- * orchestrator stays in view in a narrow pane.
- */
-export const LINE_ORDER: readonly ProgramGroupKey[] = ["health", "now", "flow", "plan"];
-/** The short name of a group with no data, in the tail of the map line. */
-export const SHORT_WORDS: Record<ProgramGroupKey, string> = { flow: "Flow", now: "Now", health: "Health", plan: "Plan" };
-export const NO_DATA_YET = "No data yet";
-
-/** The map line: the groups with data in `LINE_ORDER`, and the tail of what it leaves out. */
-export interface ProgramLine {
-  groups: ProgramGroup[];
-  /** The names that the line leaves out, in the order of the strip: a whole group, or one fact. */
-  missing: string[];
-}
-
-/**
- * The map line of the strip. It leaves out each group with no data, and each
- * "—" fact of the other groups. The tail names them all, so no fact is lost.
- */
-export function programLine(groups: readonly ProgramGroup[]): ProgramLine {
-  // The tail keeps the order of the strip (Flow, Now, Health, Plan), as the phone list does.
-  const missing: string[] = [];
-  for (const g of groups) {
-    if (groupEmpty(g)) missing.push(SHORT_WORDS[g.key]);
-    else for (const f of g.facts) if (f.value === null) missing.push(f.label);
-  }
-  const shown = LINE_ORDER.map((key) => groups.find((g) => g.key === key)).filter(
-    (g): g is ProgramGroup => !!g && !groupEmpty(g),
-  );
-  return { groups: shown, missing };
-}
-
-/** "No data yet: Flow, Main, Quota, Disk, Plan", or "" when nothing is left out. */
-export function missingText(missing: readonly string[]): string {
-  return missing.length ? `${NO_DATA_YET}: ${missing.join(", ")}` : "";
 }
 
 /** "On CI 2", "Merge queue —", "metorite-home 3 live", "+2". */

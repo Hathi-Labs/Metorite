@@ -254,39 +254,56 @@ describe("the view of the graph", () => {
 describe("the program strip and the ended fold (AMR-10)", () => {
   const ended = (over: Partial<AgentLensesProps> = {}) =>
     lenses({ read: { kind: "ready", map: endedFleet() }, nowMs: BATON_NOW, initialMode: "all", ...over });
-  it("draws the strip between the toolbar and the map", () => {
+  /** The two forms of the map line: the wrapping row (md and wider) and the ScrollStrip (under md). */
+  const forms = (out: string) => {
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    const scroll = line.indexOf('data-agent-program-line="scroll"');
+    return { wrap: line.slice(line.indexOf('data-agent-program-line="wrap"'), scroll), scroll: line.slice(scroll) };
+  };
+  const ALL_FACTS = ["working", "ci", "merge", "people", "main", "quota", "disk", "orch"];
+  it("draws the strip between the toolbar and the map, with every group", () => {
     const out = ended();
     const strip = out.indexOf('data-agent-program="map"');
     expect(strip).toBeGreaterThan(out.indexOf('role="toolbar"'));
     expect(strip).toBeLessThan(out.indexOf('data-agent-graph=""'));
-    // Flow today and Plan have no data today, so the map line leaves them out.
-    for (const key of ["now", "health"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+    // Flow today and Plan have no data today. The map line still draws them, with a dim "—".
+    for (const key of ["now", "health", "flow", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
   });
-  it("keeps the map line to one row, with a dot between the facts of a group", () => {
+  it("wraps the map line at md and wider, and scrolls it under md", () => {
+    const { wrap, scroll } = forms(ended());
+    // At md and wider: a row that wraps, with no ScrollStrip, so no fact hides behind an arrow.
     const out = ended();
-    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
-    // The line is the one ScrollStrip: it never wraps, and an edge with facts behind it fades.
-    expect(line).toContain('role="group" aria-label="Delivery and health"');
-    expect(line).toContain("overflow-x-auto");
-    expect(line).toContain("flex-nowrap");
-    expect(line).not.toContain("flex-wrap ");
-    const now = line.slice(line.indexOf('data-agent-program-group="now"'));
-    expect(now).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span>');
-    // The map line drops the "—" facts of a group with data. The phone keeps them.
-    expect(now).not.toContain('data-agent-program-fact="merge"');
+    expect(out).toContain(
+      '<div role="group" aria-label="Delivery and health" data-agent-program-line="wrap" class="hidden flex-wrap items-center gap-x-5 gap-y-1 md:flex">',
+    );
+    expect(wrap).not.toContain("overflow-x-auto");
+    // Under md: the one ScrollStrip, which never wraps.
+    expect(scroll).toContain('class="flex md:hidden"');
+    expect(scroll).toContain("overflow-x-auto");
+    expect(scroll).toContain("flex-nowrap");
+    // A dot ends the span of its fact, so a wrapped line never starts with a dot.
+    const now = wrap.slice(wrap.indexOf('data-agent-program-group="now"'));
+    expect(now).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span></span>');
+    expect(now).not.toContain('gap-x-1.5"><span aria-hidden="true" class="text-muted-foreground">·');
   });
-  it("puts Health before Now, and names what it leaves out in one muted tail", () => {
+  it("puts Now first, as the phone does, and draws each \"—\" fact dim in its place with no tail", () => {
     const out = ended();
-    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
-    const order = [...line.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]);
-    expect(order).toEqual(["health", "now"]);
-    for (const key of ["main", "quota", "disk", "merge", "merged", "rung"]) {
-      expect(line).not.toContain(`data-agent-program-fact="${key}"`);
+    for (const form of Object.values(forms(out))) {
+      const order = [...form.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]);
+      expect(order).toEqual(["now", "health", "flow", "plan"]);
+      for (const key of ALL_FACTS) expect(form).toContain(`data-agent-program-fact="${key}"`);
+      // Merge queue has no data: it reads a dim "—" between On CI and Waits on people.
+      expect(form).toContain(
+        'data-agent-program-fact="merge" class="whitespace-nowrap text-muted-foreground">Merge queue <span aria-hidden="true">—</span>',
+      );
+      expect(form.indexOf('data-agent-program-fact="ci"')).toBeLessThan(form.indexOf('data-agent-program-fact="merge"'));
+      expect(form.indexOf('data-agent-program-fact="merge"')).toBeLessThan(form.indexOf('data-agent-program-fact="people"'));
+      expect(form).not.toContain("data-agent-program-missing");
+      expect(form).not.toContain("No data yet:");
     }
-    const tail = "No data yet: Flow, Merge queue, Main, Quota, Disk, Plan";
-    expect(line).toContain(`data-agent-program-missing="" title="${tail}" class="shrink-0 text-muted-foreground">${tail}</span>`);
-    // The orchestrator is in the first group of the line.
-    expect(line.indexOf('data-agent-program-fact="orch"')).toBeLessThan(line.indexOf('data-agent-program-group="now"'));
+    const phoneOut = phone({ model: buildLensModel(endedFleet(), new Map(), BEN), nowMs: BATON_NOW });
+    const list = phoneOut.slice(phoneOut.indexOf('data-agent-program="phone"'));
+    expect([...list.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]).slice(0, 4)).toEqual(["now", "health", "flow", "plan"]);
   });
   it("draws no strip while the read loads, fails or is dark", () => {
     for (const read of [{ kind: "loading" }, { kind: "error" }, { kind: "dark" }] as const) {

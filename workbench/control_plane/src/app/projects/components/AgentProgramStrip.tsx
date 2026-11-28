@@ -4,19 +4,19 @@
  * Projects · the program strip of the Agents view (WS-MCP AMR-10, task 4228,
  * `agent_coordination.md` §5.12, dark behind `AGENT_LENSES_ORGS`).
  *
- * Reading this as: one line above the map, in four groups (Flow today, Now,
- * Health, Plan). A number that a filter exists for is a text button. A click
- * on "On CI" sets the AMR-9 station filter, and a second click clears it. A
- * click on "Waits on people" goes to the People row of the oldest wait.
+ * Reading this as: one strip above the map, in four groups (Now, Health,
+ * Flow today, Plan). A number that a filter exists for is a text button. A
+ * click on "On CI" sets the AMR-9 station filter, and a second click clears it.
+ * A click on "Waits on people" goes to the People row of the oldest wait.
  *
- * The map line puts Health first, so the orchestrator stays in view. It leaves
- * out each group with no data and each "—" fact, and one muted tail names
- * them: "No data yet: Flow, Main, …". The line never wraps. It is a
- * `ScrollStrip`, so an edge with facts behind it fades and gets an arrow.
+ * Now comes first, because the first question of a PM is what moves now. The
+ * map line and the phone list draw every group and every fact, in the same
+ * order. A fact with no data reads a dim "—" in its place.
  *
- * On a phone the same groups draw as a compact list with every group and
- * every fact, like the AMR-9 "Who holds the work" list. Each dot ends the span
- * of its fact, so a wrapped line never starts with a dot.
+ * At `md` and wider the map line is a row that wraps to a second line, so no
+ * fact hides behind a scroll arrow. Under `md` it is a `ScrollStrip`, so an
+ * edge with facts behind it fades and gets an arrow. Each dot ends the span of
+ * its fact, so a wrapped line never starts with a dot.
  *
  * ⚠️ It reads nothing. `lib/agentProgram.ts` builds each fact.
  */
@@ -33,9 +33,6 @@ import {
   factText,
   filterOn,
   groupEmpty,
-  lineFacts,
-  missingText,
-  programLine,
 } from "../lib/agentProgram";
 
 /** What a screen reader says for "—". */
@@ -90,13 +87,10 @@ function GroupBody({
   group,
   station,
   onFilter,
-  line = false,
 }: {
   group: ProgramGroup;
   station: StationKey | null;
   onFilter?: (f: ProgramFilter) => void;
-  /** The map line: only the facts with data, so the line fits one row. */
-  line?: boolean;
 }) {
   if (groupEmpty(group)) {
     return (
@@ -106,7 +100,7 @@ function GroupBody({
       </span>
     );
   }
-  const facts = line ? lineFacts(group) : group.facts;
+  const facts = group.facts;
   return (
     <>
       {facts.map((fact, i) => (
@@ -146,24 +140,33 @@ export function AgentProgramStrip({ groups, station = null, onFilter, compact = 
       </section>
     );
   }
-  const line = programLine(groups);
-  const tail = missingText(line.missing);
+  const groupOf = (group: ProgramGroup, wrap: boolean) => (
+    <div
+      key={group.key}
+      data-agent-program-group={group.key}
+      className={`flex items-center gap-x-1.5 ${wrap ? "flex-wrap gap-y-1" : "shrink-0 flex-nowrap"}`}
+    >
+      <span className="whitespace-nowrap font-medium text-muted-foreground">{group.label}</span>
+      <GroupBody group={group} station={station} onFilter={onFilter} />
+    </div>
+  );
   return (
-    // One row at every width: a narrow pane scrolls the line, it never wraps.
-    <div data-agent-program="map" className="flex shrink-0 border-b border-border px-3 py-1.5 text-xs">
-      <ScrollStrip label={PROGRAM_LABEL} className="flex-nowrap gap-x-5 whitespace-nowrap">
-        {line.groups.map((group) => (
-          <div key={group.key} data-agent-program-group={group.key} className="flex shrink-0 flex-nowrap items-center gap-x-1.5">
-            <span className="font-medium text-muted-foreground">{group.label}</span>
-            <GroupBody group={group} station={station} onFilter={onFilter} line />
-          </div>
-        ))}
-        {tail ? (
-          <span data-agent-program-missing="" title={tail} className="shrink-0 text-muted-foreground">
-            {tail}
-          </span>
-        ) : null}
-      </ScrollStrip>
+    <div data-agent-program="map" className="shrink-0 border-b border-border px-3 py-1.5 text-xs">
+      {/* At md and wider: a row that wraps, so no fact hides behind an arrow. */}
+      <div
+        role="group"
+        aria-label={PROGRAM_LABEL}
+        data-agent-program-line="wrap"
+        className="hidden flex-wrap items-center gap-x-5 gap-y-1 md:flex"
+      >
+        {groups.map((group) => groupOf(group, true))}
+      </div>
+      {/* Under md: one ScrollStrip row, with a fade and an arrow at an edge with facts behind it. */}
+      <div data-agent-program-line="scroll" className="flex md:hidden">
+        <ScrollStrip label={PROGRAM_LABEL} className="flex-nowrap gap-x-5 whitespace-nowrap">
+          {groups.map((group) => groupOf(group, false))}
+        </ScrollStrip>
+      </div>
     </div>
   );
 }
