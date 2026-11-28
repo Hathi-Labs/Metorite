@@ -6,7 +6,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  type BatonBoard,
   PERSON_LATE_S,
   PERSON_STUCK_S,
   STATION_ORDER,
