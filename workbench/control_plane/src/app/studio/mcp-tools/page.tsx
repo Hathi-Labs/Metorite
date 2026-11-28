@@ -31,10 +31,12 @@ import {
   NO_MANAGE,
   NO_SERVERS,
   STALE_NOTE,
+  afterReread,
   approveOutcome,
   canApprove,
   clip,
   confirmCopy,
+  descriptionNotes,
   groupByServer,
   hintWords,
   stateWords,
@@ -58,11 +60,13 @@ export default function McpToolsPage() {
   const [refusal, setRefusal] = useState<string | null>(null);
   const [offerRefresh, setOfferRefresh] = useState<string | null>(null);
 
-  const read = useCallback(async () => {
+  // True when the list was read again.
+  const read = useCallback(async (): Promise<boolean> => {
     const r = await listMcpTools();
     if (r.ok) setLoad({ kind: "ready", tools: r.data.tools, stale: r.data.stale });
     else if (r.status === 403 || r.status === 404) setLoad({ kind: "refused", detail: r.detail });
     else setLoad({ kind: "error", detail: r.detail });
+    return r.ok;
   }, []);
 
   useEffect(() => {
@@ -107,7 +111,8 @@ export default function McpToolsPage() {
     const out = approveOutcome(r.status, r.code, r.detail);
     setRefusal(out.message);
     if (out.kind === "refresh") setOfferRefresh(tool.server);
-    if (out.kind === "reread") await read();
+    // The sentence says what really happened to the read again.
+    if (out.kind === "reread") setRefusal(afterReread(await read()));
   }
 
   const copy = asking ? confirmCopy(asking) : null;
@@ -160,8 +165,11 @@ export default function McpToolsPage() {
                     <Badge tone={t.changed ? "warning" : "success"} size="xs">{stateWords(t)}</Badge>
                     <Badge tone="neutral" size="xs">{`Class ${t.klass}`}</Badge>
                   </div>
-                  <p className="break-words text-xs text-muted-foreground">{clip(t.description, 280) || "No description."}</p>
+                  <p dir="ltr" className="whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{t.preview || "No description."}</p>
                   <p className="break-words text-xs text-muted-foreground">{hintWords(t.hints).join(". ")}.</p>
+                  {descriptionNotes(t).map((n) => (
+                    <p key={n} className="break-words text-xs text-muted-foreground">{n}</p>
+                  ))}
                   {canApprove(t, access.capabilities) ? (
                     <div>
                       <Button variant="primary" size="sm" icon="Check" onClick={() => { setRefusal(null); setNotice(null); setOfferRefresh(null); setAsking(t); }}>
@@ -179,7 +187,6 @@ export default function McpToolsPage() {
         <ConfirmDialog
           open
           title={copy.title}
-          subject={copy.subject}
           body={copy.body}
           confirmLabel={copy.confirmLabel}
           confirmVariant="primary"
@@ -188,9 +195,26 @@ export default function McpToolsPage() {
           onConfirm={() => void confirm()}
           onCancel={() => setAsking(null)}
         >
-          <p className="whitespace-pre-line break-words rounded-md border border-border bg-secondary/50 p-2 text-xs text-foreground">
-            {copy.description}
-          </p>
+          <div className="space-y-2">
+            <p className="break-all text-xs font-medium text-foreground">{copy.server}</p>
+            <p className="break-all text-xs font-medium text-foreground">{copy.tool}</p>
+            <p className="break-words text-xs text-foreground">{copy.hints}</p>
+            {copy.notes.map((n) => (
+              <p key={n} className="break-words text-xs text-muted-foreground">{n}</p>
+            ))}
+            {/* The Modal popup clips its overflow. So the text has its own bounded scroll area. The
+                title, the names and the hints stay in view, and focus on Approve scrolls nothing. */}
+            <div
+              role="region"
+              aria-label="The text to approve"
+              tabIndex={0}
+              className="max-h-[15vh] overflow-y-auto sm:max-h-[25vh] rounded-md border border-border bg-secondary/50 p-2"
+            >
+              <p dir="ltr" className="whitespace-pre-wrap break-words text-xs text-foreground [overflow-wrap:anywhere]">
+                {copy.description}
+              </p>
+            </div>
+          </div>
         </ConfirmDialog>
       ) : null}
     </div>

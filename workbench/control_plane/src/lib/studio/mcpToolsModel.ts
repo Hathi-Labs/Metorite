@@ -2,12 +2,19 @@
  * The pure half of `/studio/mcp-tools` (WS-STU B1b-4).
  *
  * An admin reads the MCP tools of the connected servers and approves the text
- * of each one. This file reads the catalog rows, cuts their text, builds the
- * path-safe URLs and holds the words. It draws nothing.
+ * of each one. This file reads the catalog rows, makes their text visible,
+ * builds the path-safe URLs and holds the words. It draws nothing.
  *
- * ⚠️ The description of a tool comes from a server that the org does not own.
- * It is untrusted text. Each string here is cut and cleaned of control, bidi
- * and zero-width marks, and the page draws it as plain text. It is never HTML
+ * ⚠️ The rule of this screen: the admin sees ALL of the text that the hash
+ * covers, or cannot approve. The hash covers the tool name, the description
+ * and the four hints. So the description that the dialog shows is never cut
+ * here. The gateway already cuts it at 1,000 code points. A description that
+ * is longer than that bound shows cut, and then Approve is off.
+ *
+ * ⚠️ The description comes from a server that the org does not own. It is
+ * untrusted text. Each character that a reader cannot see, and each space
+ * other than U+0020, shows as a visible mark such as `[U+200B]`
+ * (`visibleText`). The page draws the result as plain text. It is never HTML
  * and never markdown.
  *
  * ⚠️ `textHash` is the hash that the catalog row SHOWED. The browser never
@@ -16,8 +23,13 @@
  * Fences: `mcpToolsModel.test.ts`.
  */
 
-/** The most characters of one description that the page shows. The gateway cuts at 1,000. */
+/**
+ * The most code points of one description. The gateway cuts at this bound
+ * (`mcp_actions.DESCRIPTION_CHARS`), and it counts code points, not UTF-16 units.
+ */
 export const MAX_DESCRIPTION_CHARS = 1_000;
+/** The most code points of the short text of a list row. The dialog shows the whole text. */
+export const PREVIEW_CHARS = 280;
 /** The most characters of one name. */
 export const MAX_NAME_CHARS = 120;
 /** The grammar of a server key (`MCP_SERVER_NAME` of the gateway). */
@@ -45,9 +57,23 @@ export const NO_MANAGE =
   "Only a member with the right to manage integrations approves a tool. Ask the owner of your organization.";
 export const CHANGED_AFTER_LOOK =
   "This tool changed after you looked at it. The page read it again. Read the new text, then approve it.";
+export const CHANGED_READ_FAILED =
+  "This tool changed after you looked at it. The page could not read the list again. Try again, then read the new text.";
 export const LIST_STALE_SENTENCE =
   "The list of this server is out of date. Refresh the server, then approve the tool.";
 export const NOT_AN_ACTION = "This tool has a name that the page cannot send. It cannot be approved here.";
+/** Always on the page and in the dialog: what the approval does NOT cover. */
+export const SCHEMA_NOTE =
+  "The page does not show the input schema or the parameter descriptions. The approval does not cover them.";
+/** A description at the bound of the server. */
+export const AT_LIMIT_NOTE =
+  "This text has 1,000 characters, the limit of the server. The server may have cut the text.";
+/** A description over the bound of the server. Approve is off. */
+export const OVER_LIMIT_NOTE =
+  "This text is longer than the server sends. The page cannot show all of it, so you cannot approve it here.";
+/** A description with a visible mark. */
+export const MARK_NOTE =
+  "A mark such as [U+200B] is a character that you cannot see, or a space that is not a plain space.";
 
 /** One MCP row of `GET /studio/actions`, as the page keeps it. */
 export interface McpTool {
@@ -57,23 +83,96 @@ export interface McpTool {
   klass: "A" | "B";
   changed: boolean;
   textHash: string;
+  /** The whole description, with each hidden character as a visible mark. Never cut, unless `whole` is false. */
   description: string;
+  /** The short text of the list row. It is cut, and the dialog never shows it. */
+  preview: string;
+  /** The code points of the description that the server sent. */
+  chars: number;
+  /** True when the description has `MAX_DESCRIPTION_CHARS` code points or more: the server may have cut it. */
+  atLimit: boolean;
+  /** False when the description is longer than the bound, so the page shows it cut. Approve is then off. */
+  whole: boolean;
+  /** The count of visible marks in the description. */
+  marks: number;
   hints: Record<string, boolean | null>;
 }
 
-/** A text cut to *limit* characters. Control, bidi and zero-width marks become spaces. A cut ends with `...`. */
-export function clip(value: unknown, limit: number = MAX_NAME_CHARS): string {
-  const raw = typeof value === "string" ? value : value == null ? "" : String(value);
-  const clean = raw.replace(
-    /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200b-\u200f\u2028\u2029\ufeff]/g,
-    " ",
-  );
-  return clean.length > limit ? `${clean.slice(0, Math.max(0, limit - 3))}...` : clean;
+/**
+ * The characters that show as a mark (`visibleText`). They are decided by
+ * Unicode property, over code points (the `u` flag): each default ignorable
+ * code point, each control except the newline, each format, surrogate,
+ * private use and unassigned code point, the line and paragraph separators,
+ * each space other than U+0020, U+2800 and U+FFFC.
+ */
+const MARKED = new RegExp(
+  "^[\\p{Default_Ignorable_Code_Point}\\p{Cc}\\p{Cf}\\p{Cs}\\p{Co}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Zs}\\u2800\\uFFFC]$",
+  "u",
+);
+
+/** True when the code point *ch* shows as a mark. U+0020 and the newline never do. */
+export function isMarked(ch: string): boolean {
+  return ch !== " " && ch !== "\n" && MARKED.test(ch);
 }
 
-/** A description for display: the cut text, one line of spaces for each break. */
-export function clipDescription(value: unknown): string {
-  return clip(value, MAX_DESCRIPTION_CHARS).replace(/ {2,}/g, " ").trim();
+/** The mark of one code point: `[U+200B]`, `[U+1F600]`. */
+export function markOf(ch: string): string {
+  const cp = ch.codePointAt(0) ?? 0;
+  return `[U+${cp.toString(16).toUpperCase().padStart(4, "0")}]`;
+}
+
+/**
+ * *raw* with each marked code point as its mark. It walks code points, so a
+ * lone surrogate is one code point, and it is marked. Nothing is cut, and no
+ * character becomes a space.
+ */
+export function visibleText(raw: string): { text: string; marks: number } {
+  let text = "";
+  let marks = 0;
+  for (const ch of raw) {
+    if (isMarked(ch)) {
+      text += markOf(ch);
+      marks += 1;
+    } else {
+      text += ch;
+    }
+  }
+  return { text, marks };
+}
+
+/** A text cut to *limit* code points. Control, bidi and zero-width marks become spaces. A cut ends with `...`. For names and sentences only, never for a text that is approved. */
+export function clip(value: unknown, limit: number = MAX_NAME_CHARS): string {
+  const raw = typeof value === "string" ? value : value == null ? "" : String(value);
+  const points = Array.from(raw, (ch) => (isMarked(ch) ? " " : ch));
+  return points.length > limit ? `${points.slice(0, Math.max(0, limit - 3)).join("")}...` : points.join("");
+}
+
+/** The description of a row as the page keeps it. */
+export function readDescription(value: unknown): Pick<McpTool, "description" | "preview" | "chars" | "atLimit" | "whole" | "marks"> {
+  const raw = typeof value === "string" ? value : "";
+  const points = Array.from(raw);
+  const chars = points.length;
+  const whole = chars <= MAX_DESCRIPTION_CHARS;
+  const shown = visibleText(whole ? raw : points.slice(0, MAX_DESCRIPTION_CHARS).join(""));
+  const short = visibleText(points.slice(0, PREVIEW_CHARS).join("")).text;
+  return {
+    description: shown.text,
+    preview: chars > PREVIEW_CHARS ? `${short}...` : short,
+    chars,
+    atLimit: chars >= MAX_DESCRIPTION_CHARS,
+    whole,
+    marks: shown.marks,
+  };
+}
+
+/** The notes of a description, in the order that the page draws them. The schema note is always there. */
+export function descriptionNotes(t: Pick<McpTool, "atLimit" | "whole" | "marks">): string[] {
+  const out: string[] = [];
+  if (!t.whole) out.push(OVER_LIMIT_NOTE);
+  else if (t.atLimit) out.push(AT_LIMIT_NOTE);
+  if (t.marks > 0) out.push(MARK_NOTE);
+  out.push(SCHEMA_NOTE);
+  return out;
 }
 
 export const validServer = (s: unknown): s is string => typeof s === "string" && SERVER_RE.test(s);
@@ -97,7 +196,7 @@ const asRec = (v: unknown): Record<string, unknown> =>
 /**
  * The MCP rows of the catalog answer. A row of another source, and a row
  * whose server, tool or hash the grammar refuses, give nothing. The text is
- * cut here, once, so no caller draws a raw one.
+ * read here, once, so no caller draws a raw one.
  */
 export function mcpTools(actions: unknown): McpTool[] {
   if (!Array.isArray(actions)) return [];
@@ -119,7 +218,7 @@ export function mcpTools(actions: unknown): McpTool[] {
       // Anything but a plain `false` is "waits": fail closed.
       changed: r.changed !== false,
       textHash: validHash(r.text_hash) ? r.text_hash : "",
-      description: clipDescription(r.description),
+      ...readDescription(r.description),
       hints,
     });
   }
@@ -151,15 +250,18 @@ export function hintWords(hints: Record<string, boolean | null>): string[] {
 
 /**
  * Who sees the Approve button. A tool that is approved, a tool with no shown
- * hash and a member without `integrations:manage` get none. The server
+ * hash, a tool whose text shows cut and a member without
+ * `integrations:manage` get none. The server
  * refuses the rest, so this is a courtesy and not the boundary.
  */
 export function canApprove(
-  tool: Pick<McpTool, "changed" | "textHash" | "server" | "tool">,
+  tool: Pick<McpTool, "changed" | "textHash" | "server" | "tool" | "whole">,
   capabilities: readonly string[] | null | undefined,
 ): boolean {
   return (
     tool.changed &&
+    // The admin sees all of the text that the hash covers, or cannot approve.
+    tool.whole === true &&
     validHash(tool.textHash) &&
     validServer(tool.server) &&
     validTool(tool.tool) &&
@@ -168,12 +270,19 @@ export function canApprove(
   );
 }
 
-/** The words of the confirm dialog. The text of the tool and its hints are in them. */
+/**
+ * The words of the confirm dialog. The server key, the tool name, the four
+ * hints, the whole description and its notes are in them. The names are
+ * never cut: the grammar bounds them, and the page wraps them.
+ */
 export function confirmCopy(tool: McpTool) {
   return {
     title: "Approve this tool?",
-    subject: `${clip(tool.server, 60)} / ${clip(tool.tool, 64)}`,
-    body: `This approves the text below. An app or a workflow may then run the tool.\n${hintWords(tool.hints).join("\n")}`,
+    body: "This approves the name, the hints and the text below. An app or a workflow may then run the tool.",
+    server: `Server: ${tool.server}`,
+    tool: `Tool: ${tool.tool}`,
+    hints: `${hintWords(tool.hints).join(". ")}.`,
+    notes: descriptionNotes(tool),
     description: tool.description || "The tool has no description.",
     confirmLabel: "Approve",
   };
@@ -191,3 +300,6 @@ export function approveOutcome(status: number, code: string | undefined, detail:
   if (status === 409 && code === "mcp_list_stale") return { kind: "refresh", message: LIST_STALE_SENTENCE };
   return { kind: "show", message: clip(detail, 400) };
 }
+
+/** The sentence after a 409 `mcp_tool_text_changed`, from the result of the read again. */
+export const afterReread = (readOk: boolean): string => (readOk ? CHANGED_AFTER_LOOK : CHANGED_READ_FAILED);
