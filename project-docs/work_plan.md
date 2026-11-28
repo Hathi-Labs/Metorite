@@ -4319,9 +4319,10 @@ owner's directive, as D96 was. It changes no price and no product surface.
 task 4150).** Item 2 has one exception. The timeline of the company memory
 layer may keep small typed signals in `kb_facts`. A signal holds an event
 type from a closed list, a date and a state. It holds an amount only where
-a rule needs it. It holds no free text and no content of a record. Metorite
-rebuilds each signal from its app, keeps it for a limited time, and isolates
-it per org under RLS. Every other row stays federated: a record's content
+a rule needs it. It holds no free text and no content of a record.
+
+Metorite rebuilds each signal from its app, keeps it for a limited time, and
+isolates it per org under RLS. Every other row stays federated: a record's content
 lives only in its app. `specs/knowledge_graph.md` §13 and row KG-30 hold the
 shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
 
