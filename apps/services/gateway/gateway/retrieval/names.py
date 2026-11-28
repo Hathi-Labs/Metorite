@@ -612,9 +612,14 @@ async def resolve_names(
     # gets 404 before any check of the input.
     name: str = "",
     kinds: str | None = None,
+    card: bool = False,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """The records that hold one name, in every app this member reaches."""
+    """The records that hold one name, in every app this member reaches.
+
+    *card* (KG-7, D-FIND-3): with ``GRAPH_SEARCH_ORGS`` naming the org, the
+    answer also gets ``card``, the related records of the one sure record
+    (:func:`card_of`). Off, *card* changes nothing, byte for byte."""
     if not user.email:
         raise HTTPException(status_code=401, detail="Authentication required")
     if not find_allowed(user):
@@ -648,8 +653,54 @@ async def resolve_names(
     # FIND-11: a record of a mirrored module is no kind of the closed list, so
     # the tool text and the 422 stay as they were. With no `kinds` it joins the
     # rows. Only a CRM that the two flags open gives one.
-    return answer_of(typed, wanted, answers,
-                     (*wanted, sources.MODULE_KIND) if not kinds else wanted, began)
+    answer = answer_of(typed, wanted, answers,
+                       (*wanted, sources.MODULE_KIND) if not kinds else wanted, began)
+    if card is True and card_allowed(user):
+        answer["card"] = await card_of(user, answer, typed)
+    return answer
+
+
+def card_allowed(user: UserContext) -> bool:
+    """True when ``GRAPH_SEARCH_ORGS`` names the member's org. Fails closed."""
+    try:
+        from gateway.kb_entities import graph
+
+        return bool(graph.search_allowed(user.organization_id))
+    except Exception:
+        return False
+
+
+#: The verdicts of a card: one sure record, or one record that an app did not
+#: answer in full. Any other verdict gives no card, so the model asks first.
+CARD_VERDICTS = ("one", "partial")
+
+
+async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict[str, Any] | None:
+    """The card of the one sure record of *answer*, or ``None`` (KG-7).
+
+    ``None`` unless the verdict is in :data:`CARD_VERDICTS` and the record is a
+    kind that rung 4 follows (``find.RELATED_KINDS``). The card holds the ref
+    of the record and its related records, each opened as the member
+    (``company.card_related``). It adds no alias, no name and no count: the
+    record's own row is in ``rows`` already. A failed step gives an empty
+    card, and the log line holds the error type only.
+    """
+    if answer.get("verdict") not in CARD_VERDICTS:
+        return None
+    sure = [r for r in answer.get("rows") or []
+            if r.get("match") in EXACT_MATCHES and r.get("kind") in find.RELATED_KINDS]
+    if len(sure) != 1:
+        return None
+    row = sure[0]
+    anchor = sources.Hit(app=str(row["app"]), kind=str(row["kind"]), id=str(row["id"]),
+                         title=str(row.get("name") or ""), hint="", href=str(row.get("href") or ""))
+    try:
+        related = await company.card_related(user, anchor, find.content_words(typed))
+    except Exception as exc:
+        logger.info("search.names card failed", extra={"error": type(exc).__name__})
+        related = []
+    return {"of": find.ref_of(anchor),
+            "related": [h.as_dict(stamp=True, find=True) for h in related]}
 
 
 async def saved_name_only(user: UserContext, name: Any, kinds: str | None) -> dict[str, Any] | None:

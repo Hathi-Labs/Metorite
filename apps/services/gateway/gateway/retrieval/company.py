@@ -244,6 +244,11 @@ RELATED_HITS = 5
 #: The most related records of one hit, and of one answer.
 RELATED_PER_HIT = 3
 RELATED_MAX = 15
+#: The card of one record (KG-7, the card mode of ``resolve_name``, D-FIND-3):
+#: the most related records of the one record, in the same token budget.
+CARD_PER_HIT = 12
+#: The most seconds of the card's related step.
+CARD_BUDGET_S = 1.5
 #: The tokens of the related block (``knowledge_graph.md`` §7.1). The count is
 #: the characters of the printed lines divided by 4. No tokenizer runs.
 RELATED_TOKENS = 1500
@@ -1071,7 +1076,7 @@ def _printed_chars(hit: Hit) -> int:
 
 def _within_budget(
     chosen: list[str], picked: dict[str, list[tuple[Hit, str, str | None]]],
-    words_of: list[str],
+    words_of: list[str], *, per_hit: int = 0, most: int = 0,
 ) -> list[Hit]:
     """The related hits that fit :data:`RELATED_MAX` and
     :data:`RELATED_TOKENS`, each stamped with ``from``, ``edge`` and ``via``.
@@ -1082,13 +1087,14 @@ def _within_budget(
     """
     kept: set[tuple[str, int]] = set()
     chars = 0
-    for rank in range(RELATED_PER_HIT):
+    per_hit, most = per_hit or RELATED_PER_HIT, most or RELATED_MAX
+    for rank in range(per_hit):
         for ref in chosen:
             mine = picked.get(ref, [])
             if rank >= len(mine):
                 continue
             cost = _printed_chars(mine[rank][0])
-            if len(kept) >= RELATED_MAX or chars + cost > RELATED_TOKENS * 4:
+            if len(kept) >= most or chars + cost > RELATED_TOKENS * 4:
                 return _stamp_related(chosen, picked, kept, words_of)
             kept.add((ref, rank))
             chars += cost
@@ -1164,6 +1170,7 @@ async def _related_step(
     user: UserContext, shown: list[Hit], words_of: list[str], *,
     since: datetime | None, until: float,
     notes: dict[str, dict[str, Any]] | None = None, verified: bool = False,
+    per_hit: int = 0,
 ) -> list[Hit]:
     """Rung 4 (FIND-3, ``find_engine.md`` §3.1, §3.2, §4.3 and §6).
 
@@ -1216,15 +1223,30 @@ async def _related_step(
         *records, *await _ask_sources(user, mails, until, opening=True, notes=notes)]}
     picked = find.pick_related(
         chosen, {ref: find.lanes(ref, links, keys, mail) for ref in chosen}, opened,
-        {find.ref_of(h) for h in shown}, RELATED_PER_HIT,
+        {find.ref_of(h) for h in shown}, per_hit or RELATED_PER_HIT,
         lambda hit: since is None or _kept(hit, since),
     )
-    related = _within_budget(chosen, picked, words_of)
+    related = _within_budget(chosen, picked, words_of, per_hit=per_hit, most=per_hit)
     for app in dict.fromkeys(h.app for h in related):
         find.add_note(notes, app, "ok", hits=sum(1 for h in related if h.app == app))
     _events.info("search.company.related", hits=len(chosen), related=len(related),
                  ms=round((loop.time() - started) * 1000))
     return related
+
+
+async def card_related(user: UserContext, anchor: Hit, words_of: list[str]) -> list[Hit]:
+    """The related records of one record, for the card of ``resolve_name``
+    (KG-7, D-FIND-3, ``knowledge_graph.md`` §9.1).
+
+    It is rung 4 on the one record: the live joins and, with
+    ``GRAPH_SEARCH_ORGS``, the stored edges. Each record is opened through
+    its app as the member, as in the search, so a hidden record leaves no
+    trace. At most :data:`CARD_PER_HIT`, inside :data:`RELATED_TOKENS` and
+    :data:`CARD_BUDGET_S`. No chat model runs.
+    """
+    loop = asyncio.get_running_loop()
+    return await _related_step(user, [anchor], words_of, since=None,
+                               until=loop.time() + CARD_BUDGET_S, per_hit=CARD_PER_HIT)
 
 
 async def _add_related(
