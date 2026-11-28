@@ -629,3 +629,32 @@ def test_the_script_runs_on_plain_python(tmp_path):
                          capture_output=True, text=True, timeout=60)
     assert res.returncode == 0, res.stderr
     assert "Nothing runs" in res.stdout
+
+
+def test_a_secret_in_a_merge_resolution_stops_the_save(machine):
+    """A merge commit's own lines (a conflict resolution) are read too (--cc)."""
+    w = machine.unpushed
+    git(w, "checkout", "-q", "-b", "side")
+    (w / "x.txt").write_text("side\n", encoding="utf-8")
+    git(w, "add", "x.txt")
+    git(w, "commit", "-q", "-m", "side", when=OLD)
+    git(w, "checkout", "-q", "devx-unpushed-mt-bbbb2222")
+    (w / "x.txt").write_text("ours\n", encoding="utf-8")
+    git(w, "add", "x.txt")
+    git(w, "commit", "-q", "-m", "ours", when=OLD)
+    subprocess.run(["git", "merge", "-q", "side"], cwd=w, env=ENV, capture_output=True)
+    (w / "x.txt").write_text("token=ghp_" + "E" * 36 + "\n", encoding="utf-8")
+    git(w, "add", "x.txt")
+    git(w, "commit", "-q", "--no-edit", when=OLD)
+    assert len(git(w, "rev-parse", "HEAD^@").split()) == 2
+    f = rescue(machine)
+    assert not any("devx-unpushed" in r for r in origin_refs(machine))
+    assert "secret-shaped content in x.txt" in rows(f, w)[0]
+
+
+def test_a_found_save_reports_the_sha_origin_holds(machine):
+    rescue(machine)
+    held = origin_refs(machine)[f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}"]
+    time.sleep(1.1)
+    f = rescue(machine)
+    assert f"saved to an existing rescue ref at {held[:10]}" in rows(f, machine.dirty)[0]

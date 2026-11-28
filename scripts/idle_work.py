@@ -467,6 +467,7 @@ class Rescuer:
     def __init__(self, finder: Finder):
         self.f = finder
         self.day = dt.datetime.fromtimestamp(finder.now, dt.UTC).strftime("%Y%m%d")
+        self.held = ""  # the sha origin holds when free_ref finds this save there
 
     def note(self, idx: list[int], text: str, *, did: bool = False) -> None:
         for i in idx:
@@ -523,7 +524,10 @@ class Rescuer:
         after = self.state_of(cwd)
         if after != before:
             self.f.add("ERROR", path, task, "the worktree changed during the save: look at it")
-        name = ref.removeprefix("refs/heads/") if ref != "already" else "an existing rescue ref"
+        if ref == "already":
+            sha, name = self.held, "an existing rescue ref"
+        else:
+            name = ref.removeprefix("refs/heads/")
         self.note(idx, f"saved to {name} at {sha[:10]}", did=True)
 
     def build(self, cwd: Path, head: str, facts: dict, task: str | None,
@@ -554,21 +558,23 @@ class Rescuer:
 
         It reads EVERY commit that the push sends (``sha --not --remotes``), one
         by one, not the net diff: a line that one commit adds and a later one
-        removes still goes to origin. ``--text`` reads a binary file as lines."""
+        removes still goes to origin. ``--text`` reads a binary file as lines.
+        ``--cc`` reads what a merge commit adds itself, such as a conflict
+        resolution: its lines that start with ``++`` are new in the result."""
         span = (sha, "--not", "--remotes")
-        rc, names = self.f.git("log", "--format=", "--name-only", "--no-renames", *span, cwd=cwd, timeout=600)
+        rc, names = self.f.git("log", "--format=", "--name-only", "--cc", "--no-renames", *span, cwd=cwd, timeout=600)
         if rc != 0:
             return "the history (it cannot be read)"
         for name in names.splitlines():
             if name and (SECRET_NAME_RE.search(name) or looks_like_secret(name)):
                 return name
-        rc, diff = self.f.git("log", "--format=", "-p", "-U0", "--text", "--no-renames", "--no-color",
+        rc, diff = self.f.git("log", "--format=", "-p", "--cc", "-U0", "--text", "--no-renames", "--no-color",
                               "--no-ext-diff", "--no-textconv", *span, cwd=cwd, timeout=600)
         if rc != 0:
             return "the history (it cannot be read)"
         current, header = "?", False
         for line in diff.splitlines():
-            if line.startswith("diff --git "):
+            if line.startswith(("diff --git ", "diff --cc ", "diff --combined ")):
                 header, current = True, "?"
             elif header:
                 if line.startswith("+++ "):
@@ -591,6 +597,7 @@ class Rescuer:
             if not have:
                 return ref, ""
             if have == sha or self.same_save(have, sha, ref):
+                self.held = have
                 return "already", ""
         return None, "no free rescue ref name"
 
