@@ -17,6 +17,7 @@ import CustomerTable from "./CustomerTable";
 import { goLiveSteps, railSummary } from "@/lib/golive";
 import NewCustomer from "./NewCustomer";
 import Header from "./Header";
+import { productName } from "@/lib/brand";
 
 export const dynamic = "force-dynamic";
 
@@ -105,7 +106,7 @@ export default async function CustomersPage() {
         <div>
           <h1>Customers</h1>
           <p className="muted">
-            Every customer organization on Metorite. Click one to manage its
+            Every customer organization on {productName()}. Click one to manage its
             plan, seats and AI credits.
           </p>
         </div>

@@ -8,6 +8,7 @@ import {
 import { directorySigninEnabled, emailCodeConfig } from "@/lib/otp";
 import EmailCodeForm from "./EmailCodeForm";
 import InterimForm from "./InterimForm";
+import { productName } from "@/lib/brand";
 
 export const dynamic = "force-dynamic";
 
@@ -88,7 +89,7 @@ export default async function LoginPage({
     <main className="login-center">
       <div className="panel login-card">
         <h1 style={{ marginBottom: 4 }}>
-          Metorite <span className="muted">Operator Console</span>
+          {productName()} <span className="muted">Operator Console</span>
         </h1>
         <p className="muted">
           Customer management for platform staff. Not for customers — they sign
