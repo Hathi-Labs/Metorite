@@ -1201,12 +1201,12 @@ async def _related_step(
     # A ref that only a stored edge gives opens with no note, so the trace of
     # explain never shows that a hidden record exists (review P1). A record
     # that survives still gets its "ok" note below.
-    records = [
-        *await _ask_sources(user, [r for r in linked if r in live], until,
-                            opening=True, notes=notes),
-        *await _ask_sources(user, [r for r in linked if r not in live], until,
-                            opening=True, notes=None),
-    ]
+    shown_live, stored_only = await asyncio.gather(
+        _ask_sources(user, [r for r in linked if r in live], until, opening=True, notes=notes),
+        _ask_sources(user, [r for r in linked if r not in live], until,
+                     opening=True, notes=None),
+    )
+    records = [*shown_live, *stored_only]
     links, keys = find.only_opened(chosen, links, keys, {find.ref_of(h) for h in records})
     asked_keys = find.key_refs(chosen, links, keys)
     mail = find.sort_mail(asked_keys, await _ask_sources(
