@@ -35,6 +35,9 @@ sys.path.insert(0, str(ROOT / "packages" / "acb_common"))
 
 from acb_common.brand import brand_for  # noqa: E402
 
+#: The file that marks an output folder as written by this script.
+_MARKER = ".brand_site"
+
 #: The Metorite contact lines in ``site/contact.html`` that name a person.
 _PERSON_MAIL = re.compile(r"[A-Za-z0-9._%+-]+@hathilabs\.com")
 _PHONE_HREF = re.compile(r'href="tel:\+?[0-9]+"')
@@ -69,6 +72,11 @@ def main(argv: list[str] | None = None) -> int:
     out: Path = args.out.resolve()
     if out == SITE.resolve() or SITE.resolve() in out.parents:
         ap.error("--out must be outside site/")
+    # The script deletes --out before it writes. It deletes only a folder that
+    # it wrote itself (the marker file), or an empty one. So `--out .` or
+    # `--out ~` refuses and deletes nothing.
+    if out.exists() and any(out.iterdir()) and not (out / _MARKER).is_file():
+        ap.error(f"--out {out} is not empty and was not written by this script")
     key = brand_for(args.brand).key
     if key == "aroh" and not (args.domain and args.contact_email and args.phone):
         ap.error("--brand aroh needs --domain, --contact-email and --phone")
@@ -76,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(SITE, out, ignore=shutil.ignore_patterns("AGENTS.md"))
+    (out / _MARKER).write_text(f"brand_site.py --brand {key}\n", encoding="utf-8")
     if key == "metorite":
         return 0
     for page in out.rglob("*.html"):

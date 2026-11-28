@@ -48,7 +48,8 @@ class Settings(FlagRegistry):
 
     # The brand (AROH-3, task 4240): `metorite` (the default) or `aroh`. An
     # empty or unknown value reads as Metorite. Read it through
-    # `acb_common.brand.current_brand()`, never here. Fence:
+    # `acb_common.brand.current_brand()`, never here. A change needs a
+    # restart: the flag reload does not re-read it. Fence:
     # tests/unit/test_brand_layer.py.
     brand: str = "metorite"
 

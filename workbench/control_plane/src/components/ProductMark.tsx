@@ -11,7 +11,7 @@
  * row and adds no colour of its own, so the design system stays one seam.
  *
  * ⚠️ Do not paste the comet path here. `MetoriteMark` is its one holder
- * (`metoriteMark.test.ts`). Fence: `productMark.test.ts`.
+ * (`metoriteMark.test.ts`). Fence: `src/lib/brand.test.ts`.
  */
 import { MetoriteMark } from "@/components/MetoriteMark";
 import { brand } from "@/lib/brand";

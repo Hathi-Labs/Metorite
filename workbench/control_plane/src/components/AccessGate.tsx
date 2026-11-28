@@ -79,8 +79,8 @@ function RouteGate({ children }: { children: React.ReactNode }) {
           <p className="mt-2 text-center text-sm text-muted-foreground">
             You&apos;re signed in as{" "}
             <span className="font-medium text-foreground">{access.email}</span>,
-            but that address isn&apos;t a member of any organization on {productName()}
-            yet.
+            but that address isn&apos;t a member of any organization on{" "}
+            {productName()} yet.
           </p>
           <div className="mt-6 space-y-3">
             <div className="rounded-lg border border-border bg-secondary p-4">

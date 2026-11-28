@@ -213,3 +213,31 @@ def test_brand_site_aroh_names_no_metorite(tmp_path):
         text = page.read_text(encoding="utf-8")
         assert not re.search(r"metorite|hathi ?labs|9035061090|90350 61090", text, re.I), page.name
         assert "Aroh" in text, page.name
+
+
+@pytest.mark.parametrize("path", [p for p in PUBLIC_FILES if p.suffix == ".tsx"], ids=lambda p: str(p.relative_to(ROOT)))
+def test_no_brand_expression_runs_into_the_next_word(path):
+    # JSX drops the line break after an expression, so `on {productName()}`
+    # at a line end and `yet.` on the next line render "on Metoriteyet."
+    # (reviewer finding, 2026-11-28).
+    lines = path.read_text(encoding="utf-8").splitlines()
+    bad = [
+        f"{i + 1}: {line.strip()} / {lines[i + 1].strip()}"
+        for i, line in enumerate(lines[:-1])
+        # A prop (`displayName={productName()}`) is not text, so it is skipped.
+        if re.search(r"(?<!=)\{(?:productName|signInPlace)\(\)\}\s*$", line)
+        and re.match(r"\s*[\w.,;:!?]", lines[i + 1])
+    ]
+    assert bad == []
+
+
+def test_brand_site_refuses_a_folder_it_did_not_write(tmp_path):
+    keep = tmp_path / "metorite" / "keep.txt"
+    keep.parent.mkdir()
+    keep.write_text("mine", encoding="utf-8")
+    assert _run_site(tmp_path, "metorite").returncode != 0
+    assert keep.read_text(encoding="utf-8") == "mine"
+    # A folder that the script wrote is fine to write again.
+    keep.unlink()
+    assert _run_site(tmp_path, "metorite").returncode == 0
+    assert _run_site(tmp_path, "metorite").returncode == 0

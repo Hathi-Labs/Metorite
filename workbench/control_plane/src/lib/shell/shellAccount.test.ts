@@ -104,7 +104,7 @@ describe("the bar holds no account", () => {
     expect(src).not.toMatch(/BarSignature|data-shell-signature|MetoriteFoot|data-metorite|ourMarkLeads/);
     // AROH-3: the row draws the brand's mark and word (`ProductMark`,
     // `productName()`). With the default brand they are the comet and
-    // "Metorite" (`productMark.test.ts`).
+    // "Metorite" (`src/lib/brand.test.ts`).
     expect(src.match(/<(?:MetoriteMark|ProductMark)\b/g) ?? []).toHaveLength(1);
     expect(src).toMatch(/case "brand":\s*return \(\s*<div data-account-brand=""[^>]*>\s*(?:\{\/\*[^*]*\*\/\}\s*)?<ProductMark size=\{14\} \/>\s*<span>\{productName\(\)\}<\/span>\s*<\/div>\s*\);/);
     // The trigger, the classic foot and the phone draw no comet.
