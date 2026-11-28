@@ -752,6 +752,116 @@ async def test_a_cut_manifest_gets_the_too_long_sentence(world: _World) -> None:
     assert world.card.shown == [] and _APPROVE not in _sent(world)
 
 
+# ── 6b. A character that no person sees (merge of 2026-11-28) ─────────────
+#
+# A sibling screen failed review: the approver did not see tag characters,
+# bidi controls and zero-width characters in publisher text. The list leaves
+# each one out and counts it in the key ``hidden``. The approve refuses such
+# a row with no card and no POST. A reject shows its card with a count row.
+
+#: Each character is built with ``chr``, so no line of this file hides one.
+_TAG_A, _RLO, _ZWSP, _LRI = chr(0xE0041), chr(0x202E), chr(0x200B), chr(0x2066)
+_HIDDEN_CASES = {
+    "tag": ("manifest", _manifest("Track visits." + "".join(chr(0xE0020 + i) for i in range(60)))),
+    "bidi": ("manifest", _manifest(f"Track {_RLO}stisiv{_LRI} the site.")),
+    "zero_width": ("manifest", _manifest(f"Track{_ZWSP}visits.")),
+    "a_key": ("manifest", {**_manifest(), f"no{_ZWSP}te": "x"}),
+    "padding": ("manifest", _manifest(_TAG_A * 30_000)),
+}
+
+
+def _invisible_in(text: str) -> list[str]:
+    from acb_skills.untrusted import is_invisible
+
+    return [f"U+{ord(ch):04X}" for ch in text if is_invisible(ch)]
+
+
+@pytest.mark.parametrize("case", sorted(_HIDDEN_CASES))
+async def test_the_list_counts_each_hidden_character_and_leaves_it_out(
+        world: _World, case: str) -> None:
+    """Mutation: drop the ``hidden`` key, or show the raw text -> red."""
+    pid = world.store.pid
+    field, world.store.manifest = _HIDDEN_CASES[case]
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.as_(ADA)
+    out = await st.studio_list_approvals()
+    [row] = _rows(out)
+    assert row["hidden"][field] >= 1, row
+    assert _invisible_in(json.dumps(out, ensure_ascii=False)) == []
+    assert st._APV_LIST_HIDDEN.strip() in out["note"]
+
+
+async def test_a_hidden_character_in_the_name_is_counted_and_left_out(world: _World) -> None:
+    pid = world.store.pid
+    world.store.meta = {pid: (f"Site{_TAG_A} visits{_RLO}", OWEN)}
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.as_(ADA)
+    out = await st.studio_list_approvals()
+    [row] = _rows(out)
+    assert row["hidden"] == {"name": 2} and row["name"] == "«Site visits»", row
+    assert _invisible_in(json.dumps(out, ensure_ascii=False)) == []
+
+
+@pytest.mark.parametrize("held_chat", [False, True])
+@pytest.mark.parametrize("case", [*sorted(_HIDDEN_CASES), "name"])
+async def test_an_approve_of_a_row_with_a_hidden_character_is_refused_with_no_card(
+        world: _World, case: str, held_chat: bool) -> None:
+    """The approver cannot see the character, so the approve shows no card
+    and sends nothing. Mutation: drop the refusal in ``_move_card`` -> red."""
+    pid = world.store.pid
+    if case == "name":
+        world.store.meta = {pid: (f"Site{_TAG_A} visits", OWEN)}
+        where = "the name"
+    else:
+        world.store.manifest = _HIDDEN_CASES[case][1]
+        where = "the manifest"
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.mark.held = held_chat
+    world.as_(ADA)
+    out = await st.studio_approve(pid, 1)
+    assert out["ok"] is False and _msg(out) == st._APV_HIDDEN.format(where=where), out
+    assert world.card.shown == [] and _APPROVE not in _sent(world)
+    assert world.store.state[(pid, 1)] == "pending"
+
+
+async def test_a_reject_of_a_row_with_a_hidden_character_names_the_count_on_its_card(
+        world: _World) -> None:
+    """A reject is safe, so it still asks. Its card says what it cannot show.
+    Mutation: drop the count row -> red."""
+    pid = world.store.pid
+    world.store.manifest = _HIDDEN_CASES["zero_width"][1]
+    world.store.meta = {pid: (f"Site{_TAG_A} visits", OWEN)}
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.as_(ADA)
+    out = await st.studio_reject(pid, 1)
+    assert out["ok"] is True and out["review_status"] == "rejected", out
+    [shown] = world.card.shown
+    assert ("Hidden characters: 1 in the manifest, 1 in the name. No person sees them."
+            in shown["context"]), shown["context"]
+    assert _invisible_in(shown["title"] + shown["context"]) == []
+
+
+async def test_a_legal_joiner_is_not_hidden(world: _World) -> None:
+    """``hidden_text`` (WS-STU F1b) is the one rule: a ZWJ inside a Hindi word
+    is legal, so the row has no ``hidden`` key and the approve shows its card."""
+    pid = world.store.pid
+    world.store.manifest = _manifest("\u0915\u094d\u200d\u0937 visits")
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.as_(ADA)
+    [row] = _rows(await st.studio_list_approvals())
+    assert "hidden" not in row
+    out = await st.studio_approve(pid, 1)
+    assert out["ok"] is True and len(world.card.shown) == 1, out
+
+
+def test_the_hidden_count_reads_keys_and_depth() -> None:
+    deep: Any = "x"
+    for _ in range(3000):
+        deep = [deep]
+    assert st._hidden_in({f"a{_ZWSP}": [{"b": f"c{_RLO}"}], "d": deep}) == 2
+    assert st._hidden_in(None) == 0 and st._hidden_in(7) == 0
+
+
 # ── 7. The copies match the route ─────────────────────────────────────────
 
 
