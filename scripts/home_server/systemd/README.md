@@ -51,6 +51,7 @@ it works as on the box.
 The owner keeps CPU, RAM and disk in reserve for tests on this box. Install
 the two pools and the health line once:
 
+    install -D -m 0755 scripts/home_server/box_health.sh ~/.local/lib/metorite/box_health.sh
     cp scripts/home_server/systemd/metorite-{tests,lanes}.slice \
        scripts/home_server/systemd/metorite-box-health.* ~/.config/systemd/user/
     systemctl --user daemon-reload

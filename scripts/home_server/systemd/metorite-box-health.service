@@ -3,5 +3,5 @@ Description=Metorite box health: one line each minute in ~/lanes/box-health.tsv 
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/Metorite
-ExecStart=/bin/bash %h/Metorite/scripts/home_server/box_health.sh
+WorkingDirectory=%h
+ExecStart=/bin/bash %h/.local/lib/metorite/box_health.sh
