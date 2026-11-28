@@ -4505,8 +4505,9 @@ mutation testing (`engineering_practice.md` §4).
 
 **Status (2026-11-28).** SBX-5a is built dark on the branch
 `mt-a9d3ce83-sbx5` (task 3804), and it is not merged. Done-when 1 to 6
-pass. SBX-5b and SBX-5c are not built. The audit of 2026-11-28 (Opus) gave
-NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
+pass. SBX-5b and SBX-5c are not built.
+
+The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
 
 **Board.** SBX-5a is Metorite task 3804. SBX-5b is task 4231. SBX-5c is
