@@ -380,7 +380,7 @@ create_psc() {
     else
         # A subnet takes no labels. Its name carries aroh- (D229).
         gc compute networks subnets create "$SUBNET" --network="$NETWORK" --region="$REGION" \
-            --range="$SUBNET_RANGE" --enable-private-ip-google-access
+            --range="$SUBNET_RANGE"
     fi
 
     say "2. The instance $INSTANCE ($TIER, zonal, PSC only, no IP of its own)"
@@ -720,7 +720,13 @@ print(f"estimate: USD {hour:.3f} an hour for {vcpu} vCPU and {mem_mb / 1024:.2f}
 PY
 }
 
-if [ "${1:-}" = "--psc" ]; then PSC=1; shift; fi
+# --psc counts in any place: `--psc create` and `create --psc` are the same.
+# A flag that only counted first would build the peering route silently.
+_args=()
+for _a in "$@"; do
+    if [ "$_a" = "--psc" ]; then PSC=1; else _args+=("$_a"); fi
+done
+set -- "${_args[@]+"${_args[@]}"}"
 
 TMP="$(mktemp -d)"
 chmod 700 "$TMP"

@@ -776,3 +776,39 @@ def test_without_psc_the_peering_route_makes_no_subnet_or_endpoint(box):
     assert box.run("create").returncode == 0
     joined = [" ".join(c) for c in box.calls()]
     assert not any("subnets" in c or "forwarding-rules" in c for c in joined)
+
+
+def test_psc_counts_in_any_place(box):
+    r = box.run("preflight", "--psc", **PSC)
+    assert "Route: Private Service Connect" in r.stderr, r.stderr
+    r = box.run("create", "--psc", **PSC)
+    assert r.returncode == 0, r.stderr
+    assert not any("vpc-peerings" in " ".join(c) for c in box.calls())
+
+
+def test_psc_create_changes_nothing_else(box):
+    """Every call that changes a resource, and no other one."""
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    writes = []
+    for v in _verbs(box):
+        verb = next((w for w in v if w in ("create", "update", "connect", "delete", "patch", "add")), None)
+        if verb and v[0] in ("compute", "sql", "services", "secrets"):
+            writes.append(" ".join(v[: v.index(verb) + 2]))
+    dbs = [w for w in writes if w.startswith("sql databases create")]
+    assert [w for w in writes if w not in dbs] == [
+        "compute networks subnets create aroh-sql",
+        "sql instances create aroh-sql-test",
+        "compute addresses create aroh-sql-test-psc",
+        "compute addresses update aroh-sql-test-psc",
+        "compute forwarding-rules create aroh-sql-test-psc",
+        "compute forwarding-rules update aroh-sql-test-psc",
+        "secrets create aroh-sql-test-postgres",
+        "secrets versions add aroh-sql-test-postgres",
+    ], writes
+    assert len(dbs) == 6
+
+
+def test_psc_subnet_has_no_extra_settings(box):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    sub = _find(box, "compute", "networks", "subnets", "create")
+    assert not any(a.startswith("--enable-private-ip-google-access") for a in sub)
