@@ -124,6 +124,8 @@ interface NodeData extends Record<string, unknown>, NodeActions {
   nameOf: (email: string) => string;
   subsOpen: boolean;
   namesOnly: boolean;
+  /** AMR-9: the sessions that a baton line can reach (`Graph.reach`). */
+  reach: ReadonlySet<string> | null;
 }
 
 /** "47 agents · 4 active". */
@@ -178,6 +180,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         onToggleSubs={() => onToggleSubs(node.session.id)}
         namesOnly={namesOnly}
         onMap
+        inScope={data.reach}
       />
     );
   }
@@ -346,7 +349,7 @@ export function GraphCard({ data }: { data: NodeData }) {
   if (node.kind !== "orch") return null;
   const s = node.session;
   const place = `${machineWord(s)}${s.model ? ` · ${s.model}` : ""}`;
-  const fact = cardFact(s, nowMs);
+  const fact = cardFact(s, nowMs, data.reach);
   const folded = `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
   const age = relativeTime(s.lastAt, nowMs);
   return (
@@ -382,7 +385,7 @@ export function GraphCard({ data }: { data: NodeData }) {
                 <CountLine counts={countStates(node.members)} />
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-                <CardFact session={s} nowMs={nowMs} />
+                <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
                 {/* Holds the room of the count button, which sits above the card. */}
                 {s.subs.total > 0 ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
@@ -414,13 +417,20 @@ export function GraphCard({ data }: { data: NodeData }) {
   );
 }
 
+/** "3 lines drawn": the words of a trunk chip. */
+export const linesWord = (n: number): string => `${n} ${n === 1 ? "line" : "lines"} drawn`;
+
 /** AMR-9. A station, the People head, a People row or a trunk node of the rail. */
 function RailCard({ data }: { data: NodeData }) {
   const { node, namesOnly, nameOf } = data;
   if (node.kind === "trunk") {
     return (
+      // The chip counts the lines that the map draws. The station counts every
+      // session in scope that it holds, folded or not (`batonBoard`).
       <span
-        aria-hidden
+        role="img"
+        aria-label={linesWord(node.count)}
+        title={linesWord(node.count)}
         data-agent-trunk={node.target}
         data-agent-tone={node.tone}
         className={`${STATE_PILL} h-full w-full justify-center ${toneChip(node.tone)}`}
@@ -455,9 +465,11 @@ function RailCard({ data }: { data: NodeData }) {
         className="flex h-full w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-2 text-left text-xs shadow-sm hover:shadow-md"
       >
         <span aria-hidden className={`size-2 shrink-0 rounded-full ${toneMark(row.tone)}`} />
-        <PersonAvatar email={row.person} displayName={name} size={20} />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{name}</span>
-        <span className="shrink-0 font-semibold text-foreground">{row.count}</span>
+        {namesOnly ? null : <PersonAvatar email={row.person} displayName={name} size={20} />}
+        <span className={`min-w-0 flex-1 truncate font-medium text-foreground ${namesOnly ? "text-xl" : ""}`}>{name}</span>
+        <span aria-hidden data-agent-rail-count="" className={`shrink-0 font-semibold text-foreground ${namesOnly ? "text-xl" : ""}`}>
+          {row.count}
+        </span>
         {!namesOnly && row.oldestS !== null ? (
           <span className="shrink-0 text-muted-foreground">{ageWords(row.oldestS)}</span>
         ) : null}
@@ -483,8 +495,17 @@ function RailCard({ data }: { data: NodeData }) {
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <span aria-hidden className={`size-2 shrink-0 rounded-full ${row.data && can ? toneMark(row.tone) : NO_DATA_MARK}`} />
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{STATION_WORDS[row.key]}</span>
-        <span className={`shrink-0 text-sm font-semibold ${can ? "text-foreground" : "text-muted-foreground"}`}>{row.count}</span>
+        <span className={`min-w-0 flex-1 truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>
+          {STATION_WORDS[row.key]}
+        </span>
+        {/* The count shows at every zoom, names-only too. */}
+        <span
+          aria-hidden
+          data-agent-rail-count=""
+          className={`shrink-0 font-semibold ${namesOnly ? "text-xl" : "text-sm"} ${can ? "text-foreground" : "text-muted-foreground"}`}
+        >
+          {row.count}
+        </span>
       </span>
       {namesOnly ? null : (
         <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -609,6 +630,57 @@ function StartView({ box, graph, resetKey }: { box: React.RefObject<HTMLDivEleme
     const timer = window.setTimeout(apply, 60);
     return () => window.clearTimeout(timer);
   }, [box, graph, resetKey, setViewport]);
+  return null;
+}
+
+/**
+ * AMR-9. True when the right edge of the map (the rail and its text) is past
+ * the right edge of the box, so the view must fit again.
+ */
+export function rightClipped(
+  nodes: ReadonlyArray<{ x: number; w: number }>,
+  view: { x: number; zoom: number },
+  width: number,
+): boolean {
+  if (nodes.length === 0 || width <= 0) return false;
+  const right = Math.max(...nodes.map((n) => n.x + n.w));
+  return right * view.zoom + view.x > width - PAD / 2;
+}
+
+/**
+ * AMR-9. The box narrows when the dock opens or the window shrinks. If the rail
+ * is then cut at the right, the view fits again, with the full rail. A change
+ * that cuts nothing moves nothing.
+ */
+function KeepRail({ box, graph }: { box: React.RefObject<HTMLDivElement | null>; graph: Graph }) {
+  const { getViewport, setViewport } = useReactFlow();
+  const latest = useRef(graph);
+  useEffect(() => {
+    latest.current = graph;
+  }, [graph]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    let timer = 0;
+    const watch = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const size = el.getBoundingClientRect();
+        const nodes = latest.current.nodes;
+        if (!nodes.some((n) => n.kind === "station")) return;
+        const view = getViewport();
+        if (!rightClipped(nodes, view, size.width)) return;
+        // Fit the width, and keep the rows that the member looks at near the same place.
+        const fit = startViewport(nodes, size);
+        void setViewport({ x: fit.x, zoom: fit.zoom, y: view.y * (fit.zoom / view.zoom) });
+      }, 120);
+    });
+    watch.observe(el);
+    return () => {
+      window.clearTimeout(timer);
+      watch.disconnect();
+    };
+  }, [box, getViewport, setViewport]);
   return null;
 }
 
@@ -822,6 +894,7 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
           onPickId: pickId,
           onStation,
           onPersonRow,
+          reach: graph.reach ?? null,
         },
         draggable: false,
         connectable: false,
@@ -898,6 +971,7 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
           <ZoomWatch onChange={setNamesOnly} />
           <CenterOn graph={graph} focus={focus} />
           <KeepSelected box={box} graph={graph} selectedId={selectedId} />
+          <KeepRail box={box} graph={graph} />
           <ShowSubs box={box} graph={graph} sessionId={subs?.sessionId ?? null} />
           {legend ? <Legend /> : null}
           <Controls legend={legend} onLegend={() => setLegend((v) => !v)} />

@@ -9,23 +9,21 @@
  * reads nothing, so a vitest proves each rule (fence: `agentBaton.test.ts`).
  *
  * ⚠️ It adds no fact. A holder comes from the summary read only: `waiting_on`,
- * `waiting_until`, the run state, the dispatcher lines and the AMR-5b context
- * rows. A holder that the read does not name reads "another agent" or "a
- * person", with no name.
+ * `waiting_until`, the run state, the dispatcher lines, the AMR-5b context
+ * rows and the SW-116 job counts. The card words and the line read the one
+ * run that `batonRun` (`agentLenses.ts`) picks. A holder that the map does not
+ * draw reads "another agent" or "a person", with no name.
  */
 import { agentMarkFill, agentStateChip } from "@/lib/statusAccent";
 
-import { type LensModel, type LensSession } from "./agentLenses";
+import { type LensSession, batonRun, waitedAgent } from "./agentLenses";
 import {
-  ANOTHER_AGENT,
   A_PERSON,
-  A_SUB_AGENT,
+  LATE_WORD,
   NO_DATA,
   OLDEST_WORD,
-  PAST_DUE_WORD,
   STATION_WORDS,
   STUCK_WORD,
-  type MapRun,
 } from "./agentMap";
 import { type AgentWaitingOn } from "./agentRuns";
 
@@ -33,8 +31,12 @@ import { type AgentWaitingOn } from "./agentRuns";
 export type StationKey = keyof typeof STATION_WORDS;
 export const STATION_ORDER: readonly StationKey[] = ["review", "ci", "merge", "release", "live"];
 
-/** How stuck a baton is. `late` draws amber and `failed` draws red. */
-export type BatonTone = "ok" | "late" | "failed";
+/**
+ * How stuck a baton is. `late` draws amber and reads "late". `stuck` draws red
+ * and reads "late": a person wait over 24 hours. `failed` draws red and reads
+ * "failed": the session has a failed job (SW-116).
+ */
+export type BatonTone = "ok" | "late" | "stuck" | "failed";
 
 export type BatonHolder =
   | { kind: "station"; station: StationKey }
@@ -80,75 +82,51 @@ export function stationHasData(key: StationKey): boolean {
   return key === "review" || key === "ci" || key === "release";
 }
 
-/**
- * Seconds since a wait started. The run's `last_at` is its life clock. A later
- * activity clears a wait (`agent_runs._move_run`), so while the wait holds,
- * the newest activity is the line that set it. `age` counts from the start of
- * the run, so it is only the fallback: it can read longer than the wait.
- */
-export function waitAgeS(run: Pick<MapRun, "last_at" | "age">, nowMs: number): number | null {
-  const at = Date.parse(run.last_at ?? "");
-  if (!Number.isNaN(at)) return Math.max(0, Math.floor((nowMs - at) / 1000));
-  return run.age;
-}
-
-function holderOfRun(run: MapRun, s: LensSession): BatonHolder | null {
-  if (run.waiting_on === "agent") {
-    return { kind: "agent", sessionId: s.dispatchers[0] ?? null, contextId: s.dispatchers[0] ? null : (s.contexts[0] ?? null) };
-  }
-  if (run.waiting_on === "member" || (!run.quiet && run.state === "awaiting")) return { kind: "person", person: s.person };
-  if (run.waiting_on) {
-    const station = stationOf(run.waiting_on);
-    return station ? { kind: "station", station } : null;
-  }
-  return null;
-}
-
-function pastDue(until: string | null, nowMs: number): boolean {
-  const at = Date.parse(until ?? "");
-  return !Number.isNaN(at) && at < nowMs;
-}
-
 function personTone(ageS: number | null): BatonTone {
-  if (ageS !== null && ageS >= PERSON_STUCK_S) return "failed";
+  if (ageS !== null && ageS >= PERSON_STUCK_S) return "stuck";
   return ageS !== null && ageS >= PERSON_LATE_S ? "late" : "ok";
 }
 
 /**
- * THE baton rule. One baton per session, the most urgent first: a failed run,
- * then a wait past its `waiting_until`, then a person, then the delivery order
- * of the stations, then another agent. A tie takes the oldest wait, then the
- * run id. With no run that waits, a session that needs a person gives the
- * person, and a session with a working sub-agent gives the sub-agent.
+ * The baton of a session at `nowMs`. The run is the pick of `batonRun`, so
+ * the card words say the same holder. `review`, `ci` and `deploy` go to their
+ * station, a person wait to the People row of the session's person, and an
+ * agent wait to `waitedAgent`. A failed job (SW-116) draws the baton red.
+ * With no run that waits, a session that needs a person gives the person, and
+ * a session with a working sub-agent gives the sub-agent. `inScope`: the
+ * sessions that a line can reach (`waitedAgent`).
  */
-export function batonOf(s: LensSession, nowMs: number): Baton | null {
-  const found = s.runs.flatMap((run) => {
-    const holder = holderOfRun(run, s);
-    if (!holder) return [];
-    const ageS = waitAgeS(run, nowMs);
-    const late = holder.kind !== "person" && pastDue(run.waiting_until, nowMs);
-    const tone: BatonTone =
-      run.state === "failed" ? "failed" : holder.kind === "person" ? personTone(ageS) : late ? "late" : "ok";
-    const rank =
-      run.state === "failed"
-        ? 0
-        : late
-          ? 1
-          : holder.kind === "person"
-            ? 2
-            : holder.kind === "station"
-              ? 3 + STATION_ORDER.indexOf(holder.station)
-              : 3 + STATION_ORDER.length;
-    return [{ baton: { sessionId: s.id, runId: run.run_id, holder, tone, ageS }, rank, id: run.run_id }];
-  });
-  found.sort((a, b) => a.rank - b.rank || (b.baton.ageS ?? -1) - (a.baton.ageS ?? -1) || a.id.localeCompare(b.id));
-  if (found[0]) return found[0].baton;
+export function batonOf(s: LensSession, nowMs: number, inScope?: ReadonlySet<string> | null): Baton | null {
+  const failed = s.failedJobs > 0;
+  const pick = batonRun(s, nowMs);
+  if (pick) {
+    let holder: BatonHolder | null;
+    if (pick.on === "member") holder = { kind: "person", person: s.person };
+    else if (pick.on === "agent") holder = { kind: "agent", ...(waitedAgent(s, inScope) ?? { sessionId: null, contextId: null }) };
+    else {
+      const station = stationOf(pick.on);
+      holder = station ? { kind: "station", station } : null;
+    }
+    if (holder) {
+      const tone: BatonTone = failed
+        ? "failed"
+        : holder.kind === "person"
+          ? personTone(pick.ageS)
+          : pick.late
+            ? "late"
+            : "ok";
+      return { sessionId: s.id, runId: pick.run.run_id, holder, tone, ageS: pick.ageS };
+    }
+  }
   if (s.state === "you" || s.askedOf !== null) {
     const at = Date.parse(s.lastAt ?? "");
     const ageS = Number.isNaN(at) ? null : Math.max(0, Math.floor((nowMs - at) / 1000));
-    return { sessionId: s.id, runId: null, holder: { kind: "person", person: s.person }, tone: personTone(ageS), ageS };
+    const tone = failed ? "failed" : personTone(ageS);
+    return { sessionId: s.id, runId: null, holder: { kind: "person", person: s.person }, tone, ageS };
   }
-  if (s.subs.working > 0) return { sessionId: s.id, runId: null, holder: { kind: "child" }, tone: "ok", ageS: null };
+  if (s.subs.working > 0) {
+    return { sessionId: s.id, runId: null, holder: { kind: "child" }, tone: failed ? "failed" : "ok", ageS: null };
+  }
   return null;
 }
 
@@ -181,9 +159,9 @@ export interface BatonBoard {
   people: PersonRow[];
 }
 
-const TONE_RANK: Record<BatonTone, number> = { ok: 0, late: 1, failed: 2 };
+export const TONE_RANK: Record<BatonTone, number> = { ok: 0, late: 1, stuck: 2, failed: 3 };
 
-function worse(a: BatonTone, b: BatonTone): BatonTone {
+export function worse(a: BatonTone, b: BatonTone): BatonTone {
   return TONE_RANK[b] > TONE_RANK[a] ? b : a;
 }
 
@@ -192,15 +170,22 @@ function older(a: number | null, b: number | null): number | null {
   return b === null ? a : Math.max(a, b);
 }
 
-/** The batons of the sessions in scope, and the counts of the rail. */
+/**
+ * The batons of the sessions in scope, and the counts of the rail.
+ *
+ * ⚠️ Two counts, on purpose. A station counts every session in scope that it
+ * holds, folded or not. A trunk node of the map counts only the lines that the
+ * map draws, so its chip says "N lines drawn".
+ */
 export function batonBoard(sessions: readonly LensSession[], nowMs: number): BatonBoard {
   const batons = new Map<string, Baton>();
+  const scope = new Set(sessions.map((s) => s.id));
   const stations = new Map<StationKey, StationRow>(
     STATION_ORDER.map((key) => [key, { key, count: 0, oldestS: null, tone: "ok", data: stationHasData(key), sessions: [] }]),
   );
   const people = new Map<string, PersonRow>();
   for (const s of sessions) {
-    const baton = batonOf(s, nowMs);
+    const baton = batonOf(s, nowMs, scope);
     if (!baton) continue;
     batons.set(s.id, baton);
     const h = baton.holder;
@@ -226,6 +211,22 @@ export function batonBoard(sessions: readonly LensSession[], nowMs: number): Bat
   };
 }
 
+/** The station filter: a station, and the People choice that it was set under. */
+export interface StationPick {
+  key: StationKey;
+  scope: string;
+}
+
+/**
+ * The station filter after a read or a change of the People choice. It ends
+ * when the People choice changes, or when the read empties its station. An
+ * ended filter never comes back by itself: the view stores the `null`.
+ */
+export function keptStation(pick: StationPick | null, board: BatonBoard, scope: string): StationPick | null {
+  if (!pick || pick.scope !== scope) return null;
+  return heldBy(board, pick.key) ? pick : null;
+}
+
 /** The cards that a station holds, for the station filter. `null` when it holds none. */
 export function heldBy(board: BatonBoard, key: StationKey | null): ReadonlySet<string> | null {
   const row = key ? board.stations.find((s) => s.key === key) : undefined;
@@ -248,9 +249,9 @@ function counted(label: string, row: { count: number; oldestS: number | null; to
   return parts.join(" · ");
 }
 
-/** "past due" for a late baton, "failed" for a stuck one, else "". */
+/** "failed" for a failed job only, "late" for a late or stuck wait, else "". The phone list reads the same. */
 export function toneWord(tone: BatonTone): string {
-  return tone === "late" ? PAST_DUE_WORD : tone === "failed" ? STUCK_WORD : "";
+  return tone === "failed" ? STUCK_WORD : tone === "ok" ? "" : LATE_WORD;
 }
 
 /** "CI · 4 · oldest 20 min". A station with no data today: "Merge queue · 0 · —". */
@@ -271,10 +272,11 @@ function personName(person: string, nameOf: (email: string) => string): string {
 
 /**
  * The vocabulary key of a tone (`statusAccent.ts`): `late` is the amber of
- * `awaiting`, `failed` is red, and `ok` is the neutral `waiting`.
+ * `awaiting`, `stuck` and `failed` are the red of `failed`, and `ok` is the
+ * neutral `waiting`.
  */
 export function toneKey(tone: BatonTone): string {
-  return tone === "late" ? "awaiting" : tone === "failed" ? "failed" : "waiting";
+  return tone === "late" ? "awaiting" : tone === "ok" ? "waiting" : "failed";
 }
 
 export function toneChip(tone: BatonTone): string {
@@ -287,24 +289,6 @@ export function toneMark(tone: BatonTone): string {
 
 /** The mark of a station that the read cannot fill yet: the idle fill. */
 export const NO_DATA_MARK = agentMarkFill("stale");
-
-/**
- * Who holds the baton, in words. A name comes only from the map: a session
- * card, a context row or the person of the session. Else "another agent" or
- * "a person".
- */
-export function holderWords(baton: Baton, model: Pick<LensModel, "byId" | "contexts">, nameOf: (email: string) => string): string {
-  const h = baton.holder;
-  if (h.kind === "station") return STATION_WORDS[h.station];
-  if (h.kind === "person") return personName(h.person, nameOf);
-  if (h.kind === "child") return A_SUB_AGENT;
-  const name = h.sessionId
-    ? model.byId.get(h.sessionId)?.name
-    : h.contextId
-      ? model.contexts.find((c) => c.id === h.contextId)?.name
-      : undefined;
-  return name?.trim() || ANOTHER_AGENT;
-}
 
 /**
  * Where a click on a People row goes: the first stop of the "Needs you" pager

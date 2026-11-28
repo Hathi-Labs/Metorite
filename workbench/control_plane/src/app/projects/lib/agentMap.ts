@@ -75,6 +75,17 @@ export interface MapSession {
   subagents?: MapSubagents;
   /** AMR-4: the tasks of its listed runs, on the summary read, capped by the gateway. */
   tasks?: MapTaskWords[];
+  /** SW-116: the external jobs of its current runs, as counts. Present on the summary read. */
+  jobs?: MapJobs;
+}
+
+/** SW-116 (`MAP_JOB_KEYS`): the jobs of one session, by state. `unknown`: the parent ended first. */
+export interface MapJobs {
+  total: number;
+  working: number;
+  failed: number;
+  done: number;
+  unknown: number;
 }
 
 export interface MapRun {
@@ -182,13 +193,12 @@ export const PEOPLE_STATION = "People";
 export const NO_DATA = "—";
 export const NO_ONE_WAITS = "No one";
 export const OLDEST_WORD = "oldest";
-export const PAST_DUE_WORD = "past due";
+/** Only a failed job (SW-116) reads "failed". A person wait over 24 hours reads "late". */
 export const STUCK_WORD = "failed";
+export const LATE_WORD = "late";
 export const WAITS_ON_WORD = "Waits on";
 /** A holder that the viewer may not see. The words name no one. */
-export const ANOTHER_AGENT = "another agent";
 export const A_PERSON = "a person";
-export const A_SUB_AGENT = "a sub-agent";
 export const WAITS_ON_ANOTHER_AGENT = "Waits on another agent";
 export const CLEAR_STATION_LABEL = "Clear the station filter";
 
@@ -346,6 +356,19 @@ function subagentsOf(value: unknown): MapSubagents | undefined {
   };
 }
 
+/** SW-116: the job counts of a summary row, or `undefined` when the row sends none. */
+function jobsOf(value: unknown): MapJobs | undefined {
+  const row = record(value);
+  if (!row) return undefined;
+  return {
+    total: whole(row.total),
+    working: whole(row.working),
+    failed: whole(row.failed),
+    done: whole(row.done),
+    unknown: whole(row.unknown),
+  };
+}
+
 /** The tasks of a summary row. A row with no title is dropped. */
 function taskWordsOf(value: unknown[]): MapTaskWords[] {
   return value.flatMap((item) => {
@@ -414,6 +437,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...placeFields(row),
       ...(record(row.subagents) ? { subagents: subagentsOf(row.subagents) } : {}),
       ...(Array.isArray(row.tasks) ? { tasks: taskWordsOf(row.tasks) } : {}),
+      ...(record(row.jobs) ? { jobs: jobsOf(row.jobs) } : {}),
     });
   }
 

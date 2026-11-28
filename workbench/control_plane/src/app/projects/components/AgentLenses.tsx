@@ -30,7 +30,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 import { agentMapApi, questionsApi } from "../lib/api";
-import { type StationKey, batonBoard, heldBy, personStop } from "../lib/agentBaton";
+import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
 import { QUESTIONS_COPY } from "../lib/agentQuestions";
 import { type MapPrefs, readPrefs, writePrefs } from "../lib/agentMapPrefs";
 import {
@@ -232,7 +232,7 @@ export function AgentLenses({
   const [focus, setFocus] = useState<GraphFocus | null>(null);
   const [questionAt, setQuestionAt] = useState(0);
   const [selection, setSelection] = useState<LensSelection | null>(null);
-  const [station, setStation] = useState<StationKey | null>(null);
+  const [picked, setPicked] = useState<StationPick | null>(null);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const signedIn = useAccess().access.email;
@@ -300,6 +300,11 @@ export function AgentLenses({
     () => (model ? batonBoard(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs) : null),
     [model, scope, nowMs],
   );
+  // A read that empties the station, or a new People choice, ends the filter
+  // for good: the state stores the null, so the filter never comes back.
+  const kept = board ? keptStation(picked, board, scope) : null;
+  if (kept !== picked && board) setPicked(kept);
+  const station = kept?.key ?? null;
   const only = useMemo(() => (board ? heldBy(board, station) : null), [board, station]);
   const options = useMemo(
     () => ({
@@ -412,7 +417,10 @@ export function AgentLenses({
     [subsShown, subsRead],
   );
   const toggleSubs = useCallback((id: string) => setSubsOf((old) => (old === id ? null : id)), []);
-  const onStation = useCallback((key: StationKey) => setStation((old) => (old === key ? null : key)), []);
+  const onStation = useCallback(
+    (key: StationKey) => setPicked((old) => (old?.key === key && old.scope === scope ? null : { key, scope })),
+    [scope],
+  );
   /** A People row opens the questions: the pager stop of that person, else their oldest wait. */
   const onPersonRow = useCallback(
     (who: string) => {
@@ -535,7 +543,7 @@ export function AgentLenses({
           // AMR-9: Escape clears the station filter. The legend takes it first.
           if (e.key === "Escape" && !e.defaultPrevented && only) {
             e.preventDefault();
-            setStation(null);
+            setPicked(null);
           }
         }}
       >
@@ -585,7 +593,7 @@ export function AgentLenses({
                 icon="X"
                 aria-label={`${CLEAR_STATION_LABEL}: ${STATION_WORDS[station]}`}
                 data-agent-station-filter={station}
-                onClick={() => setStation(null)}
+                onClick={() => setPicked(null)}
               >
                 {STATION_WORDS[station]}
               </Button>

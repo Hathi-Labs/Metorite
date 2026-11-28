@@ -28,7 +28,15 @@
  *  - `baton` dashed, with an arrow, in the tone of the baton: who holds the work.
  *  - `trunk` the bundle of the batons of one station, from its trunk node.
  */
-import { type BatonBoard, type BatonTone, STATION_ORDER, type StationKey, type PersonRow, type StationRow } from "./agentBaton";
+import {
+  type BatonBoard,
+  type BatonTone,
+  type PersonRow,
+  STATION_ORDER,
+  type StationKey,
+  type StationRow,
+  worse,
+} from "./agentBaton";
 import {
   type LensContext,
   type LensModel,
@@ -37,6 +45,7 @@ import {
   type SubRow,
   matchesFind,
   membersOf,
+  waitedAgent,
 } from "./agentLenses";
 import {
   type PersonPlan,
@@ -98,6 +107,12 @@ export interface GraphEdge {
 export interface Graph {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  /**
+   * AMR-9: the sessions that a node stands for on this map. A baton line to
+   * another agent ends only on one of them, and a card whose agent is not in
+   * it reads "Waits on another agent" (`waitedAgent`).
+   */
+  reach?: ReadonlySet<string>;
 }
 
 export interface GraphOptions extends PlanOptions {
@@ -446,7 +461,9 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
     }
   }
 
-  if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed });
+  const reach = new Set(rep.keys());
+  graph.reach = reach;
+  if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed, reach });
 
   for (const edge of edges) {
     const from = nodes.find((n) => n.id === edge.from)!;
@@ -456,7 +473,6 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
   return graph;
 }
 
-const TONE_RANK: Record<BatonTone, number> = { ok: 0, late: 1, failed: 2 };
 
 /**
  * AMR-9. The rail at its fixed rows, the People station under it, and one
@@ -467,7 +483,13 @@ function placeRail(
   graph: Graph,
   model: LensModel,
   rail: RailInput,
-  at: { u: number; rep: ReadonlyMap<string, string>; own: ReadonlySet<string>; placed: ReadonlySet<string> },
+  at: {
+    u: number;
+    rep: ReadonlyMap<string, string>;
+    own: ReadonlySet<string>;
+    placed: ReadonlySet<string>;
+    reach: ReadonlySet<string>;
+  },
 ): void {
   const { nodes, edges } = graph;
   const { u } = at;
@@ -499,7 +521,10 @@ function placeRail(
     const from = sessionNodeId(id);
     const h = baton.holder;
     if (h.kind === "agent") {
-      const to = h.sessionId ? at.rep.get(h.sessionId) : h.contextId && at.placed.has(h.contextId) ? contextNodeId(h.contextId) : undefined;
+      // The same rule as the card words: `waitedAgent` over what this map draws.
+      const session = model.byId.get(id);
+      const end = session ? waitedAgent(session, at.reach) : null;
+      const to = end?.sessionId ? at.rep.get(end.sessionId) : end?.contextId && at.placed.has(end.contextId) ? contextNodeId(end.contextId) : undefined;
       if (to) line(from, to, "baton", baton.tone);
       continue;
     }
@@ -513,7 +538,7 @@ function placeRail(
       continue;
     }
     const end = nodes.find((n) => n.id === target)!;
-    const tone = list.map((l) => l.tone).reduce((a, b) => (TONE_RANK[b] > TONE_RANK[a] ? b : a));
+    const tone = list.map((l) => l.tone).reduce(worse);
     const id = trunkNodeId(target);
     const th = GRAPH_H.trunk * u;
     nodes.push({

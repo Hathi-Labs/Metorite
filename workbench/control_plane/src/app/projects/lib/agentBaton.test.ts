@@ -14,7 +14,7 @@ import {
   batonBoard,
   batonOf,
   heldBy,
-  holderWords,
+  keptStation,
   personRowText,
   personStop,
   stationOf,
@@ -22,9 +22,10 @@ import {
   toneKey,
 } from "./agentBaton";
 import { type Graph, type GraphOptions, layoutGraph, personRowId, stationNodeId, trunkNodeId } from "./agentGraph";
-import { type LensModel, buildLensModel, cardFact } from "./agentLenses";
+import { type LensModel, buildLensModel, cardFact, sessionLine, waitNow } from "./agentLenses";
+import { linesWord, rightClipped } from "../components/AgentGraphLens";
 import { BATON_NOW, batonFleet, mapOf, run, session } from "./agentLensesFixtures";
-import { ANOTHER_AGENT, WAITS_ON_ANOTHER_AGENT } from "./agentMap";
+import { WAITS_ON_ANOTHER_AGENT } from "./agentMap";
 import { NEW_VIEW, planMap } from "./agentScale";
 
 const NOW = BATON_NOW;
@@ -118,10 +119,10 @@ describe("the lines of the map", () => {
   });
   it("words a card that waits on an agent off the map, and names no one", () => {
     const lone = model.byId.get("lone")!;
-    expect(cardFact(lone, NOW)).toBe(WAITS_ON_ANOTHER_AGENT);
-    expect(holderWords(batonOf(lone, NOW)!, model, nameOf)).toBe(ANOTHER_AGENT);
+    expect(cardFact(lone, NOW, graph.reach)).toBe(WAITS_ON_ANOTHER_AGENT);
+    expect(batonOf(lone, NOW)?.holder).toEqual({ kind: "agent", sessionId: null, contextId: null });
     // An agent on the map keeps its own words.
-    expect(cardFact(model.byId.get("lane-ag")!, NOW)).toBe("Waiting · An agent · 30 min");
+    expect(cardFact(model.byId.get("lane-ag")!, NOW, graph.reach)).toBe("Waiting · An agent · 30 min");
   });
   it("keeps the dispatch lines", () => {
     expect(graph.edges.filter((e) => e.kind === "dispatch").map((e) => e.id)).toContain("s:boss>s:lane-rv");
@@ -165,7 +166,7 @@ describe("the rail", () => {
   });
   it("gives one People row for each person who holds a question", () => {
     expect(board.people.map((r) => [r.person, r.count, r.oldestS])).toEqual([["ben@x.test", 1, 300 * 60]]);
-    expect(personRowText(board.people[0], nameOf)).toBe("Ben Ode · 1 · oldest 5 h · past due");
+    expect(personRowText(board.people[0], nameOf)).toBe("Ben Ode · 1 · oldest 5 h · late");
   });
   it("words an age in minutes, hours and days", () => {
     expect([ageWords(10), ageWords(20 * 60), ageWords(2 * 3600), ageWords(3 * 86400)]).toEqual([
@@ -178,24 +179,36 @@ describe("the rail", () => {
 });
 
 describe("the stuck colours", () => {
-  it("reads a wait past its time as amber", () => {
+  it("reads a waiting run whose time passed after the read as amber", () => {
+    // The server sends `waiting` while the time holds. The clock passes it before the next read.
     const m = one([{ state: "waiting", waiting_on: "ci", waiting_until: at(-5), last_at: at(-40) }]);
     expect(batonOf(m.byId.get("s")!, NOW)?.tone).toBe("late");
     expect(toneKey("late")).toBe("awaiting");
   });
-  it("reads a failed run as red", () => {
-    const m = one([{ state: "failed", waiting_on: "ci", waiting_until: at(30), last_at: at(-5) }]);
-    expect(batonOf(m.byId.get("s")!, NOW)?.tone).toBe("failed");
-    expect(toneKey("failed")).toBe("failed");
+  it("draws no baton for a stale run: the server sends it with no wait", () => {
+    const m = one([{ state: "stale", waiting_on: null, waiting_until: null, last_at: at(-90) }], { state: "quiet" });
+    expect(batonOf(m.byId.get("s")!, NOW)).toBeNull();
   });
-  it("reads a person wait as amber after 4 h and red after 24 h", () => {
+  it("reads a session with a failed job as red", () => {
+    const jobs = { total: 2, working: 1, failed: 1, done: 0, unknown: 0 };
+    const m = one([{ state: "waiting", waiting_on: "ci", waiting_until: at(30), last_at: at(-5) }], { jobs });
+    expect(m.byId.get("s")!.failedJobs).toBe(1);
+    const b = batonBoard(m.sessions, NOW);
+    expect(b.batons.get("s")?.tone).toBe("failed");
+    expect(toneKey("failed")).toBe("failed");
+    expect(stationText(b.stations.find((x) => x.key === "ci")!)).toBe("CI · 1 · oldest 5 min · failed");
+  });
+  it("reads a person wait as amber after 4 h and red after 24 h, in the words late", () => {
     const wait = (minutes: number) =>
       batonOf(one([{ state: "awaiting", last_at: at(-minutes) }], { state: "waiting_on_person" }).byId.get("s")!, NOW)?.tone;
     expect(wait(PERSON_LATE_S / 60 - 1)).toBe("ok");
     expect(wait(PERSON_LATE_S / 60)).toBe("late");
-    expect(wait(PERSON_STUCK_S / 60)).toBe("failed");
+    expect(wait(PERSON_STUCK_S / 60)).toBe("stuck");
+    expect(toneKey("stuck")).toBe("failed");
+    const m = one([{ state: "awaiting", last_at: at(-PERSON_STUCK_S / 60 - 360) }], { state: "waiting_on_person" });
+    expect(personRowText(batonBoard(m.sessions, NOW).people[0], nameOf)).toBe("ana@x.test · 1 · oldest 30 h · late");
   });
-  it("gives the trunk the worst tone of its lines", () => {
+  it("gives the trunk the worst tone of its lines, and says how many lines it draws", () => {
     const m = buildLensModel(
       mapOf(
         [session("a", { state: "waiting" }), session("b", { state: "waiting" })],
@@ -206,27 +219,71 @@ describe("the stuck colours", () => {
       ),
     );
     const g = layoutGraph(m, options({ rail: { board: batonBoard(m.sessions, NOW), picked: null } }));
-    expect(g.nodes.find((n) => n.id === trunkNodeId(stationNodeId("ci")))).toMatchObject({ tone: "late" });
+    expect(g.nodes.find((n) => n.id === trunkNodeId(stationNodeId("ci")))).toMatchObject({ tone: "late", count: 2 });
+    expect(linesWord(2)).toBe("2 lines drawn");
+  });
+});
+
+describe("one run for the card words and the line", () => {
+  const two = (first: Record<string, unknown>, second: Record<string, unknown>, lines: unknown[] = []) =>
+    buildLensModel(
+      mapOf(
+        [session("boss"), session("s", { state: "waiting" })],
+        [run("r-boss", "boss"), run("r0", "s", first), run("r1", "s", second)],
+        lines,
+      ),
+    );
+  const ci = { state: "waiting", waiting_on: "ci", waiting_until: at(30), last_at: at(-5) };
+  const review = { state: "waiting", waiting_on: "review", waiting_until: at(20), last_at: at(-3) };
+  const agent = { state: "waiting", waiting_on: "agent", waiting_until: at(10), last_at: at(-1) };
+  it("says Review and draws to Review for runs of ci and review", () => {
+    const m = two(ci, review);
+    const s = m.byId.get("s")!;
+    expect(batonOf(s, NOW)?.holder).toEqual({ kind: "station", station: "review" });
+    expect(waitNow(s, NOW)?.on).toBe("review");
+    expect(cardFact(s, NOW)).toBe("Waiting · Review · 20 min");
+    expect(sessionLine(s, NOW)).toContain("review");
+  });
+  it("says Review for an agent wait with no dispatcher and a review wait", () => {
+    const m = two(agent, review);
+    const s = m.byId.get("s")!;
+    expect(batonOf(s, NOW)?.holder).toEqual({ kind: "station", station: "review" });
+    expect(cardFact(s, NOW)).toBe("Waiting · Review · 20 min");
+  });
+  it("says Waits on another agent and draws no line for a dispatcher outside the People choice", () => {
+    const m = buildLensModel(
+      mapOf(
+        [session("boss", { person: "ben@x.test" }), session("s", { state: "waiting" })],
+        [run("r-boss", "boss"), run("r0", "s", agent)],
+        [{ from: "boss", to: "s" }],
+      ),
+    );
+    const s = m.byId.get("s")!;
+    const mine = m.sessions.filter((x) => x.person === "ana@x.test");
+    const b = batonBoard(mine, NOW);
+    expect(b.batons.get("s")?.holder).toEqual({ kind: "agent", sessionId: null, contextId: null });
+    const g = layoutGraph(m, options({ person: "ana@x.test", rail: { board: b, picked: null } }));
+    expect(g.edges.filter((e) => e.kind === "baton")).toEqual([]);
+    expect(cardFact(s, NOW, g.reach)).toBe(WAITS_ON_ANOTHER_AGENT);
+    // With everyone in scope, the line and the words name the dispatcher's card.
+    const all = layoutGraph(m, options({ rail: { board: batonBoard(m.sessions, NOW), picked: null } }));
+    expect(batonLines(all)).toEqual(["s:s>s:boss"]);
+    expect(cardFact(s, NOW, all.reach)).toBe("Waiting · An agent · 10 min");
   });
 });
 
 describe("the one baton of a card", () => {
-  it("takes the most urgent run: failed, past due, person, then the delivery order", () => {
+  it("takes the most urgent run: past due, person, then the delivery order", () => {
     const runs = [
       { state: "waiting", waiting_on: "deploy", waiting_until: at(30), last_at: at(-60) },
       { state: "waiting", waiting_on: "review", waiting_until: at(30), last_at: at(-1) },
     ];
-    const pick = (list: Array<Record<string, unknown>>) => batonOf(one(list).byId.get("s")!, NOW)?.holder;
-    expect(pick(runs)).toEqual({ kind: "station", station: "review" });
+    const pick = (list: Array<Record<string, unknown>>) => batonOf(one(list).byId.get("s")!, NOW);
+    expect(pick(runs)?.holder).toEqual({ kind: "station", station: "review" });
     const person = { state: "awaiting", last_at: at(-1) };
-    expect(pick([...runs, person])).toEqual({ kind: "person", person: "ana@x.test" });
+    expect(pick([...runs, person])?.holder).toEqual({ kind: "person", person: "ana@x.test" });
     const late = { state: "waiting", waiting_on: "ci", waiting_until: at(-1), last_at: at(-9) };
-    expect(pick([...runs, person, late])).toEqual({ kind: "station", station: "ci" });
-    const failed = { state: "failed", waiting_on: "deploy", waiting_until: at(30), last_at: at(-1) };
-    expect(batonOf(one([...runs, person, late, failed]).byId.get("s")!, NOW)).toMatchObject({
-      runId: "r4",
-      tone: "failed",
-    });
+    expect(pick([...runs, person, late])).toMatchObject({ runId: "r3", holder: { kind: "station", station: "ci" } });
   });
 });
 
@@ -256,6 +313,28 @@ describe("the station filter", () => {
   });
 });
 
+describe("the end of the station filter", () => {
+  it("ends when a read empties the station, and does not come back", () => {
+    const pick = { key: "ci" as const, scope: "" };
+    expect(keptStation(pick, board, "")).toBe(pick);
+    const empty = batonBoard([], NOW);
+    expect(keptStation(pick, empty, "")).toBeNull();
+    // The view stores the null, so a later read that fills CI keeps no filter.
+    expect(keptStation(null, board, "")).toBeNull();
+  });
+  it("ends when the People choice changes", () => {
+    expect(keptStation({ key: "ci", scope: "" }, board, "ben@x.test")).toBeNull();
+  });
+});
+
+describe("the fit of the rail", () => {
+  it("fits again when the rail is cut at the right", () => {
+    const nodes = graph.nodes;
+    expect(rightClipped(nodes, { x: 0, zoom: 1 }, 1600)).toBe(false);
+    expect(rightClipped(nodes, { x: 0, zoom: 1 }, 1300)).toBe(true);
+  });
+});
+
 describe("a People row", () => {
   it("goes to the question stop of the person, else the oldest wait", () => {
     expect(personStop(board, "ben@x.test", ["x", "lane-pe"])).toBe("lane-pe");
@@ -266,16 +345,16 @@ describe("a People row", () => {
 
 describe("the no-name rule", () => {
   it("names only what the read gave", () => {
-    const words = (b: BatonBoard, m: LensModel) =>
-      [...b.batons.values()].map((baton) => holderWords(baton, m, nameOf));
-    expect(words(board, model).sort()).toEqual(
-      ["Ben Ode", "CI", "CI", "Release", "Review", ANOTHER_AGENT, "a sub-agent", "boss", "ctx"].sort(),
-    );
+    const words = [
+      ...board.stations.map(stationText),
+      ...board.people.map((r) => personRowText(r, nameOf)),
+      ...model.sessions.map((x) => cardFact(x, NOW, graph.reach) ?? ""),
+    ].join(" | ");
+    for (const id of model.sessions.map((x) => x.id)) expect(words.includes(`${id} `) || words.endsWith(id)).toBe(false);
+    expect(words).toContain(WAITS_ON_ANOTHER_AGENT);
   });
   it("reads a person with no address as a person", () => {
     const row = { person: "", count: 1, oldestS: 60, tone: "ok" as const, sessions: ["s"] };
     expect(personRowText(row, nameOf)).toBe("A person · 1 · oldest 1 min");
-    const baton = { sessionId: "s", runId: null, holder: { kind: "person" as const, person: " " }, tone: "ok" as const, ageS: 1 };
-    expect(holderWords(baton, model, nameOf)).toBe("A person");
   });
 });
