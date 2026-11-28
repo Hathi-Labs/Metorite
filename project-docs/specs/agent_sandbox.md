@@ -516,7 +516,7 @@ reading.
 | SBX-2 | Built, dark behind `SANDBOX_DOOR_ORGS` (task 3801, merged 2026-11-26, `209884bac`). Migration 503 | `SANDBOX_ROUTES` in `acb_common/app_manifests`. `acb_auth/sandbox_capabilities.py`. `tests/unit/test_sandbox_capability.py` |
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
-| SBX-5 | Not built. §12.6 holds the spec and splits it into SBX-5a, 5b and 5c (task 3804) | `git log --grep SBX-5` finds the spec commits only. Its input B7 is built |
+| SBX-5 | SBX-5a built dark on its branch, not merged. §12.6 holds the spec and splits it into SBX-5a, 5b and 5c (task 3804) | `git log --grep SBX-5` finds the spec commits only. Its input B7 is built |
 | SBX-6 | Not built | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
 | SBX-7 | Not built | No `sandbox` row in `task_catalog` (`git grep` of the SQL) |
@@ -4503,7 +4503,9 @@ mutation testing (`engineering_practice.md` §4).
 
 ### 12.6 SBX-5 — run a tool, keep it, and use it again
 
-**Status (2026-11-28).** Not built. The audit of 2026-11-28 (Opus) gave
+**Status (2026-11-28).** SBX-5a is built dark on the branch
+`mt-a9d3ce83-sbx5` (task 3804), and it is not merged. Done-when 1 to 6
+pass. SBX-5b and SBX-5c are not built. The audit of 2026-11-28 (Opus) gave
 NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
 
