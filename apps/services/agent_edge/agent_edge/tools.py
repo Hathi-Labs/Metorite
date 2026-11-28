@@ -2310,7 +2310,7 @@ _SEARCH_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "query": {"type": "string", "minLength": 1, "maxLength": 200,
-                  "description": "Words to find, or a task number such as 7."},
+                  "description": "Words to find, a task number such as 7, or a short id such as mt-ca6db440."},
         "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX,
                   "default": SEARCH_LIMIT_MAX, "description": "The most hits to return."},
     },
@@ -2380,7 +2380,7 @@ SEARCH_TASKS = Tool(
     name="search_tasks",
     title="Search tasks",
     description=(
-        "Find the tasks this member can see by words or by task number, best"
+        "Find the tasks this member can see by words, by task number or by short id (mt-<8 hex>), best"
         " match first. Returns at most 50 hits with the task id, number,"
         " title, project, status and due date, and truncated is true when"
         " more tasks match. A text query needs at least three letters."
