@@ -91,6 +91,9 @@ describe("the queue", () => {
       expect(html).toContain("@container");
       expect(html).toContain("grid-cols-1");
       expect(html).toContain("@4xl:grid-cols-[minmax(0,35fr)_minmax(0,65fr)]");
+      // "Back to the list" of the item finds the list by this mark and gives it the focus.
+      expect(html).toMatch(/data-queue-region="list" tabindex="-1"/);
+      expect(html).toContain('data-queue-region="item"');
     });
   }
   it("draws the list alone when no item region is named, and says so with no list", () => {

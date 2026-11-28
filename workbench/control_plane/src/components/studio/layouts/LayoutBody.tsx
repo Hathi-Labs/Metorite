@@ -96,12 +96,16 @@ function Dashboard({ regions, renderView, titleOf }: Pick<LayoutBodyProps, "regi
  * the shell rail and a record panel take room (DESIGN_SYSTEM §6).
  */
 function Queue({ layout, regions, renderView, titleOf }: Pick<LayoutBodyProps, "layout" | "regions" | "renderView" | "titleOf">) {
-  const pane = (id: string | undefined) => {
+  // "Back to the list" of the item finds the list by `data-queue-region`, and the list takes the focus.
+  const pane = (id: string | undefined, region: "list" | "item") => {
     const node = id ? renderView(id) : null;
-    return id && node ? <section aria-label={titleOf(id)} className="min-w-0">{node}</section> : null;
+    return id && node ? (
+      <section aria-label={titleOf(id)} data-queue-region={region} tabIndex={region === "list" ? -1 : undefined}
+        className="min-w-0 outline-none">{node}</section>
+    ) : null;
   };
-  const list = pane(regions.list?.[0]);
-  const detail = pane(regions.detail?.[0]);
+  const list = pane(regions.list?.[0], "list");
+  const detail = pane(regions.detail?.[0], "item");
   if (!list) return <p className="text-sm text-muted-foreground">This page has no list to show.</p>;
   return (
     <div className="@container min-w-0">

@@ -15,7 +15,7 @@
  * With `?floor=1` the frame draws the floor view (STU-D23a). `lib/studio/floorView.ts` decides
  * which part stays, and each part below reads its flag there.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 
@@ -37,6 +37,7 @@ import StudioPage, { PANEL } from "@/components/studio/StudioPage";
 import Button from "@/components/ui/Button";
 import { useViewMode } from "@/components/ViewModeProvider";
 import SelectButton from "@/components/ui/SelectButton";
+import { SkeletonRows } from "@/components/ui/Skeleton";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type Row, type StudioDataDoor, canRetryRead, moreLine, sourceKey } from "@/lib/studio/dataDoor";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
@@ -62,6 +63,9 @@ import {
   closeRecord, openRecord, openedRecord, parseRecordLink, recordLinkBase, withFullPage, withRecordTab,
 } from "@/lib/studio/recordPageModel";
 import { usePageState } from "@/lib/studio/usePageState";
+import {
+  barLayoutsFor, isQueue, parseQueueLink, queueLinkBase, queueListNode, queuePane, queueReadFailed,
+} from "@/lib/studio/queueModel";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 export interface AppFrameProps {
@@ -98,6 +102,52 @@ function DetailCell({ model, door, selected, onPick }: {
   );
 }
 
+/**
+ * The open item of a queue (STU-LY-6). It reads the same source as the list, so it shows only a record
+ * that the list shows, and its state follows the list (`queuePane`). A choice in the list moves the
+ * focus here. Below the width where the list sits beside the item, "Back to the list" returns to the row.
+ */
+function QueuePane({ fields, source, door, selected, chosen }: {
+  fields: ViewDetail["fields"]; source: { action: string; args?: Record<string, unknown> }; door: StudioDataDoor;
+  selected: string | null; chosen: number;
+}) {
+  const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
+  const pane = queuePane(rows, selected);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const shownId = pane.kind === "item" ? String(pane.row.id) : null;
+  // A choice in the list (not the first draw) brings the item into view and gives it the focus. A filter
+  // edit changes the item too, but it must not take the focus from the search box, so only `chosen` runs it.
+  useEffect(() => {
+    if (chosen === 0 || !heading.current) return;
+    heading.current.scrollIntoView({ block: "nearest" });
+    heading.current.focus({ preventScroll: true });
+  }, [chosen]);
+  if (pane.kind === "none") return null;
+  if (pane.kind === "loading") return <div className={PANEL}><SkeletonRows count={4} label="Loading the item" /></div>;
+  const back = () => {
+    const list = document.querySelector<HTMLElement>('[data-queue-region="list"]');
+    if (!list) return;
+    const row = shownId ? [...list.querySelectorAll<HTMLAnchorElement>("a[href]")]
+      .find((a) => parseQueueLink(a.getAttribute("href")) === shownId) : undefined;
+    const target = row ?? list;
+    target.scrollIntoView({ block: "nearest" });
+    target.focus({ preventScroll: true });
+  };
+  return (
+    <div className={PANEL} data-queue-item={shownId ?? undefined}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold text-foreground outline-none">
+          {recordTitle(fields, pane.row)}
+        </h2>
+        <span className="@4xl:hidden">
+          <Button variant="ghost" size="sm" icon="ArrowUp" onClick={back}>Back to the list</Button>
+        </span>
+      </div>
+      <StudioDetail fields={fields} record={pane.row} />
+    </div>
+  );
+}
+
 /** The list of the bar's view. A filter that leaves no row says "No match", with the way out (AF-4). */
 function FilteredList({ source, door, active, onClear, children }: {
   source: { action: string; args?: Record<string, unknown> }; door: StudioDataDoor;
@@ -125,14 +175,15 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
 }) {
   const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
   const n = rows.data?.length ?? 0;
-  const failed = Boolean(rows.error) && rows.data === undefined;
+  // A read that failed and left no row is an error, also over an old empty answer, so it is never "All clear".
+  const failed = queueReadFailed(rows);
   const refusal = failed ? refusalOf(rows.error) : null;
   const state = (
     <StudioBlockState loading={rows.data === undefined && !rows.error} error={failed ? "read failed" : null}
       forbidden={refusal === "forbidden"} signedOut={refusal === "sign-in"} retryable={canRetryRead(rows.error)} rows={n} filtersActive={active > 0} noun={noun} shape={shape}
       allClear={allClear} onClearFilters={onClear} onRetry={rows.refresh} />
   );
-  if (rows.data === undefined || n === 0) return <div className={PANEL}>{state}</div>;
+  if (rows.data === undefined || n === 0 || failed) return <div className={PANEL}>{state}</div>;
   // A block of a dashboard has no count line: a tile says its own number.
   if (tile) return <>{children}</>;
   return (
@@ -174,12 +225,13 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
     const fields = object.fields as unknown as BarField[];
     const lanes = boardGroupKeys(fieldSpecs(object), computedKeys(object.rules))
       .map((k) => ({ key: k, label: fields.find((f) => f.key === k)?.label || k }));
-    const layouts = layoutsFor(lanes.map((l) => l.key));
+    // A queue offers the table only, so its bar draws no Table and Board switch (STU-LY-6).
+    const layouts = barLayoutsFor(built.page.layout, layoutsFor(lanes.map((l) => l.key)));
     const own = target.view.block === "board" ? "board" : "table";
     const layout = state.layout && layouts.includes(state.layout) ? state.layout : layouts.includes(own) ? own : "table";
     const value = barOf(state);
     const lens: ViewLens = {
-      view: target.view.id, layout, group: state.group,
+      view: target.view.id, layout, group: isQueue(built.page.layout) ? null : state.group,
       args: toListArgs(fields, value),
     };
     return { fields, lanes, layouts, layout, value, lens };
@@ -188,7 +240,15 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   const getters = useMemo(() => new Set(detail.objects
     .filter((o) => controls.actions.some((a) => a.uses === `object:${o.name}.get`)).map((o) => o.name)),
   [detail.objects, controls.actions]);
-  const recordBase = useCallback((object: string) => (getters.has(object) ? recordLinkBase(search, object) : null), [getters, search]);
+  // On a queue (STU-LY-6) a row of the list object chooses the item beside the list, with or without a get.
+  const queueObject = useMemo(() => {
+    if (!isQueue(built.page.layout)) return null;
+    const v = detail.views.find((x) => x.id === built.page.regions.list?.[0]);
+    return v ? viewObjectName(v, controls.actions) : null;
+  }, [built.page.layout, built.page.regions, detail.views, controls.actions]);
+  const recordBase = useCallback((object: string) => (
+    object === queueObject ? queueLinkBase(search) : getters.has(object) ? recordLinkBase(search, object) : null
+  ), [getters, search, queueObject]);
   // The signed-in member, for the `me` token of a view filter (STU-AF3b). The page and the rail counts both use it.
   const { data: session } = useSession();
   const email = session?.user?.email?.trim().toLowerCase() || null;
@@ -200,10 +260,20 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   const recordObject = opened ? detail.objects.find((o) => o.name === opened.object) : undefined;
   const [titled, setTitled] = useState<{ id: string; text: string } | null>(null);
   const onTitle = useCallback((text: string) => setTitled((t) => (t && t.id === opened?.id && t.text === text ? t : { id: opened?.id ?? "", text })), [opened?.id]);
+  // A choice in a queue list. It counts up, so the pane moves the focus to the item on each choice.
+  const [chosen, setChosen] = useState(0);
   // A link of a row or a card opens its record in the panel at once, with no page load.
   const onLinkClick = (e: React.MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
+    // A row of a queue list chooses the item beside the list, and opens no record panel (STU-LY-6).
+    const pick = queueObject ? parseQueueLink(a?.getAttribute("href")) : null;
+    if (pick) {
+      e.preventDefault();
+      go((s) => ({ ...closeRecord(s), selected: pick }));
+      setChosen((n) => n + 1);
+      return;
+    }
     const link = parseRecordLink(a?.getAttribute("href"));
     if (!link) return;
     e.preventDefault();
@@ -234,7 +304,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         // The columns that a member hid in a table workspace (STU-LY-2b).
         const spec = preset === "board" ? phoneSwitch(model.node)
           : preset === "table_workspace" && id === built.page.regions.main?.[0]
-            ? hideNode(model.node, parseHidden(state.hide)) : model.node;
+            ? hideNode(model.node, parseHidden(state.hide))
+            : isQueue(preset) && id === built.page.regions.list?.[0] ? queueListNode(model.node) : model.node;
         const node = <GenerativeUINode spec={spec} />;
         const src = spec.props.source as { action: string; args?: Record<string, unknown> } | undefined;
         // The list of a queue (STU-LY-6) has the same states, and an empty queue says "All clear".
@@ -285,8 +356,21 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         // The block draws its own card. A record link opens in the panel through `onLinkClick`.
         return <StudioCalendar model={model} door={door}
           onOpenRecord={(rid) => go((s) => openRecord(s, model.object, rid))} />;
-      case "detail":
+      case "detail": {
+        // The item of a queue reads the list's own source, so it shows only a row that the list shows.
+        if (isQueue(built.page.layout) && id === built.page.regions.detail?.[0]) {
+          const listView = detail.views.find((v) => v.id === built.page.regions.list?.[0]);
+          const listModel = listView ? mapView(listView, ctx) : null;
+          const listSource = listModel?.kind === "node"
+            ? (listModel.node.props.source as { action: string; args?: Record<string, unknown> } | undefined) : undefined;
+          if (!listView || !listSource) return null;
+          if (viewObjectName(view!, controls.actions) !== viewObjectName(listView, controls.actions)) {
+            return <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>The item and the list show different objects.</p>;
+          }
+          return <QueuePane fields={model.fields} source={listSource} door={door} selected={state.selected} chosen={chosen} />;
+        }
         return <DetailCell model={model} door={door} selected={state.selected} onPick={setSelected} />;
+      }
     }
   };
 
