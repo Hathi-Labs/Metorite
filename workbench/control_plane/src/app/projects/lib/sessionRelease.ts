@@ -52,7 +52,8 @@ export function releaseAsk(open: number, name: string): { body: string; confirmL
   return {
     body:
       `This releases ${open === 1 ? "the open run" : `the ${open} open runs`} of ${name}. ` +
-      "Each run gets a handoff note, and each task goes back to its lane. You cannot undo this.",
+      "Each run gets a handoff note. Each task goes to To Do when work started on it, else back to where it was. " +
+      "You cannot undo this.",
     confirmLabel: `Release ${runs(open)}`,
   };
 }
@@ -60,7 +61,7 @@ export function releaseAsk(open: number, name: string): { body: string; confirmL
 /** The second question, after the route answered 409: how many runs wait. */
 export function releaseWaitBody(waiting: number): string {
   const verb = waiting === 1 ? "waits" : "wait";
-  return `${runs(waiting)} of this session ${verb} on a person or on a wait. Release ${waiting === 1 ? "it" : "them"} too?`;
+  return `${runs(waiting)} of this session ${verb} on a person. Release ${waiting === 1 ? "it" : "them"} too?`;
 }
 
 /** The title of the success toast after a release. */
@@ -111,4 +112,30 @@ export async function runRelease(
     if (waiting !== null) return { kind: "ask", waiting };
     return { kind: "error", message: releaseFailure(err) };
   }
+}
+
+/**
+ * The words when a release ended no run: each run works now, or the member may
+ * end none of them. It is not a success, so it never shows as a success toast.
+ */
+export const NOTHING_RELEASED =
+  "No run was released. Only the member of a run, an assignee of its task or an admin can end it. A run that works now stays open.";
+
+/** What the control does after one outcome of {@link runRelease}. */
+export interface ReleaseAftermath {
+  /** The title of a success toast, or `null`. */
+  toast: string | null;
+  /** The line under the button, or `null`. */
+  failure: string | null;
+  /** Ask again with this count of runs that wait on a person, or `null`. */
+  ask: number | null;
+  /** Read the map again. Also after a failure: some runs may have ended before it. */
+  reread: boolean;
+}
+
+export function releaseAftermath(outcome: ReleaseOutcome): ReleaseAftermath {
+  if (outcome.kind === "ask") return { toast: null, failure: null, ask: outcome.waiting, reread: false };
+  if (outcome.kind === "error") return { toast: null, failure: outcome.message, ask: null, reread: true };
+  if (outcome.result.released === 0) return { toast: null, failure: NOTHING_RELEASED, ask: null, reread: true };
+  return { toast: releaseDone(outcome.result), failure: null, ask: null, reread: true };
 }

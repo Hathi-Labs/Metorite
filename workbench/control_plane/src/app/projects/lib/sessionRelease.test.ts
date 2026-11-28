@@ -17,8 +17,10 @@ import { parseAgentMap } from "./agentMap";
 import { run, session } from "./agentLensesFixtures";
 import { type SessionRead, sessionRead } from "./agentSessionReads";
 import {
+  NOTHING_RELEASED,
   SESSION_RELEASE_COPY,
   openRuns,
+  releaseAftermath,
   releaseAsk,
   releaseDone,
   releaseOffered,
@@ -92,12 +94,13 @@ describe("the words", () => {
     const ask = releaseAsk(5, "lane-1");
     expect(ask.body).toContain("the 5 open runs of lane-1");
     expect(ask.body).toContain("You cannot undo this.");
+    expect(ask.body).toContain("Each task goes to To Do when work started on it, else back to where it was.");
     expect(ask.confirmLabel).toBe("Release 5 runs");
     expect(releaseAsk(1, "lane-1").confirmLabel).toBe("Release 1 run");
   });
   it("names how many runs wait", () => {
-    expect(releaseWaitBody(2)).toBe("2 runs of this session wait on a person or on a wait. Release them too?");
-    expect(releaseWaitBody(1)).toBe("1 run of this session waits on a person or on a wait. Release it too?");
+    expect(releaseWaitBody(2)).toBe("2 runs of this session wait on a person. Release them too?");
+    expect(releaseWaitBody(1)).toBe("1 run of this session waits on a person. Release it too?");
   });
   it("says what the release did", () => {
     expect(releaseDone({ released: 5, skipped: 0, waiting: 0 })).toBe("Released 5 runs.");
@@ -134,5 +137,34 @@ describe("the 409 path", () => {
     // A confirmed call that meets a 409 again does not ask a third time.
     const again = vi.fn().mockRejectedValue(wait409);
     expect((await runRelease(again, "s1", { confirm: true })).kind).toBe("error");
+  });
+});
+
+describe("what follows an outcome", () => {
+  it("a release that ended runs is a success toast, and the map reads again", () => {
+    expect(releaseAftermath({ kind: "done", result: { released: 3, skipped: 1, waiting: 0 } })).toEqual({
+      toast: "Released 3 runs. 1 run stayed open.",
+      failure: null,
+      ask: null,
+      reread: true,
+    });
+  });
+  it("a release that ended no run is no success: no toast, a line that says who can end them", () => {
+    const next = releaseAftermath({ kind: "done", result: { released: 0, skipped: 3, waiting: 0 } });
+    expect(next.toast).toBeNull();
+    expect(next.failure).toBe(NOTHING_RELEASED);
+    expect(NOTHING_RELEASED).toContain("an admin");
+    expect(next.reread).toBe(true);
+  });
+  it("a failure keeps a line and reads the map again, because some runs may have ended", () => {
+    expect(releaseAftermath({ kind: "error", message: "Could not release the runs. Try again." })).toEqual({
+      toast: null,
+      failure: "Could not release the runs. Try again.",
+      ask: null,
+      reread: true,
+    });
+  });
+  it("a 409 asks again and reads nothing", () => {
+    expect(releaseAftermath({ kind: "ask", waiting: 2 })).toEqual({ toast: null, failure: null, ask: 2, reread: false });
   });
 });

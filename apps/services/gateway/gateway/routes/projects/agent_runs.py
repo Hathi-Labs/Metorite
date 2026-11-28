@@ -480,9 +480,10 @@ class SessionReleaseIn(BaseModel):
     """``POST /projects/agents/sessions/{node_id}/release`` (SW-62 item 4,
     task 4137). The node is the path, and the actor is the context.
 
-    ``confirm`` releases a run that waits on a person (``awaiting``) or a run
-    with a pending wait (``waiting``) too. Without it, such a run makes the
-    route answer 409 with their count, and nothing is released.
+    ``confirm`` releases a run that waits on a person (``awaiting``) too.
+    Without it, such a run makes the route answer 409 with their count, and
+    nothing is released. A run parked on a pending wait (``waiting``) with a
+    live lease is working, so no ``confirm`` releases it.
     ``project_id`` keeps the scope of the map that the member sees, as the
     ``session=`` read takes it."""
 
@@ -4227,25 +4228,32 @@ SESSION_RELEASE_DONE = "Released in bulk by {who} on {date}: the session ended."
 SESSION_RELEASE_LEFT = "Whatever the run did not finish."
 SESSION_RELEASE_NEXT = "Claim the task again with my_work."
 
-#: The 409 of a release of a session that holds a run that waits on a person
-#: or on a wait. The route releases nothing until the member confirms.
+#: The 409 of a release of a session that holds a run that waits on a person.
+#: The route releases nothing until the member confirms.
 SESSION_RELEASE_WAITING = (
-    "{n} of these runs wait on a person or on a wait. Confirm to release them too."
+    "{n} of these runs wait on a person. Confirm to release them too."
 )
+SESSION_RELEASE_WAITING_ONE = "1 of these runs waits on a person. Confirm to release it too."
+
+
+def session_release_waiting(n: int) -> str:
+    """The message of the 409 for *n* runs that wait on a person."""
+    return SESSION_RELEASE_WAITING_ONE if n == 1 else SESSION_RELEASE_WAITING.format(n=n)
 
 def _session_class_sql() -> str:
     """The class of each open run of a session, in one statement.
 
     ``may_end`` is the person half of the end rule (:func:`person_may_end_sql`).
-    ``waits`` is a run that waits on a person or has a pending wait. ``live``
+    ``waits`` is a run that waits on a person (``awaiting``). ``live``
     is a run whose lease holds on a live connection (:func:`lease_held_sql`).
     A run with ``live`` and not ``waits`` is working, and no release of a
-    session ends it. The lease is read when the text is built, never at import.
+    session ends it. A run parked on a pending wait (task 1045a) is
+    ``in_progress``, so its lease decides it: a live park is working. The lease is read when the text is built, never at import.
     """
     return (
         "SELECT r.id, r.status,"
         f" {person_may_end_sql('r')} AS may_end,"
-        " (r.status = 'awaiting' OR COALESCE(r.waiting_until > now(), false)) AS waits,"
+        " (r.status = 'awaiting') AS waits,"
         f" (COALESCE({lease_held_sql('r')}, false) AND NOT {connection_gone_sql('r')}) AS live"
         " FROM pm_agent_runs r"
         " WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
@@ -4264,6 +4272,31 @@ def _session_kind(row: Any, *, admin: bool) -> str:
     if row.waits:
         return "waits"
     return "working" if row.live else "free"
+
+
+async def may_end_any(db: Any, user: UserContext, ids: list[str]) -> bool:
+    """True when the person *user* may end at least one OPEN task run of *ids*
+    (SW-62 item 4). The ``session=`` read of the map reads it for
+    ``can_release``, so the view never offers a release that ends nothing.
+
+    The rule is the end rule of :func:`may_end_run`: the admin permission, or
+    the ONE text :func:`person_may_end_sql`. A signed agent ends no run of a
+    session, so it is False.
+    """
+    if not ids or _agent_via(user) is not None:
+        return False
+    open_ = ", ".join(f"'{st}'" for st in AGENT_RUN_OPEN_STATUSES)
+    if user.has_permission(RELEASE_ADMIN_PERMISSION):
+        held = (await db.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pm_agent_runs r WHERE r.id = ANY(CAST(:ids AS uuid[]))"
+            f" AND r.task_id IS NOT NULL AND r.status IN ({open_}))"), {"ids": ids})).scalar()
+        return bool(held)
+    held = (await db.execute(text(
+        "SELECT EXISTS (SELECT 1 FROM pm_agent_runs r WHERE r.id = ANY(CAST(:ids AS uuid[]))"
+        f" AND r.task_id IS NOT NULL AND r.status IN ({open_}) AND {person_may_end_sql('r')})"),
+        {"ids": ids, "me": _member(user), "lead_runs": lead_runs_param(user)},
+    )).scalar()
+    return bool(held)
 
 
 async def _session_classes(db: Any, user: UserContext, ids: list[str]) -> dict[str, str]:
@@ -4292,8 +4325,8 @@ async def release_session_runs(
     * Each run takes the end rule (:func:`may_end_run`, SW-62 item 6). A run
       that the caller may not end is skipped. A working run is skipped, and
       it is never released. ``skipped`` counts both.
-    * A run that waits on a person, or has a pending wait, is released only
-      with ``confirm``. Without it, the route answers 409 with their count in
+    * A run that waits on a person (``awaiting``) is released only with
+      ``confirm``. Without it, the route answers 409 with their count in
       ``detail.waiting`` and releases nothing. ``waiting`` counts them.
     * Each run is released by :func:`_release_locked`, the one release write,
       in its own transaction, with the fixed handoff note. The lane rule reads
@@ -4336,7 +4369,7 @@ async def release_session_runs(
     if waiting and not payload.confirm:
         raise HTTPException(status_code=409, detail={
             "error": "runs_wait", "waiting": waiting,
-            "message": SESSION_RELEASE_WAITING.format(n=waiting),
+            "message": session_release_waiting(waiting),
         })
     note = {"done": SESSION_RELEASE_DONE.format(who=who, date=day),
             "left": SESSION_RELEASE_LEFT, "next": SESSION_RELEASE_NEXT}

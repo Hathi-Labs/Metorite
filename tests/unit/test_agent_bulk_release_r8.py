@@ -97,9 +97,11 @@ def test_the_flag_is_empty_by_default() -> None:
         ("released", True, False, False, False, "closed"),
         ("in_progress", False, False, False, False, "refused"),
         ("in_progress", False, False, False, True, "free"),
-        # A run that waits comes before the lease: a park renews the lease.
-        ("in_progress", True, True, True, False, "waits"),
+        # A question comes before the lease: it keeps three leases.
         ("awaiting", True, True, True, False, "waits"),
+        ("awaiting", True, True, False, False, "waits"),
+        # A run parked on a pending wait is `in_progress`, so `waits` is
+        # false and its live lease makes it working (review P2).
         ("in_progress", True, False, True, False, "working"),
         ("in_progress", True, False, False, False, "free"),
     ],
@@ -117,6 +119,10 @@ def test_the_note_is_the_standard_handoff() -> None:
     assert ar.SESSION_RELEASE_DONE.format(who="Ana", date="2026-11-28") == (
         "Released in bulk by Ana on 2026-11-28: the session ended.")
     assert ar.SESSION_RELEASE_LEFT and ar.SESSION_RELEASE_NEXT
+    assert ar.session_release_waiting(2) == (
+        "2 of these runs wait on a person. Confirm to release them too.")
+    assert ar.session_release_waiting(1) == (
+        "1 of these runs waits on a person. Confirm to release it too.")
 
 
 # ── R8: the world ───────────────────────────────────────────────────────────
@@ -225,6 +231,13 @@ def _handoffs(w: Any, runs: list[str]) -> list[Any]:
                       " AND content ? 'handoff' ORDER BY run_id", r=runs)
 
 
+async def _can_release(w: Any, user: Any, node: str) -> Any:
+    async with _session(w.p) as call:
+        read = await call(user, "GET", f"/projects/agents/overview?shape=map&session={node}")
+    assert read.status_code == 200, read.text
+    return read.json().get("can_release")
+
+
 async def _release(w: Any, user: Any, node: str, body: dict | None = None) -> Any:
     async with _session(w.p) as call:
         return await call(user, "POST", _path(node), body or {})
@@ -284,6 +297,10 @@ async def test_a_second_call_releases_nothing(w) -> None:
 @_DB_GATE
 async def test_a_run_that_the_caller_may_not_end_is_skipped(w) -> None:
     s = await _stopped_session(w, ["Backlog", "Backlog", "To do"])
+    # The view offers no release to a caller who may end none of the runs.
+    assert await _can_release(w, w.viewer, s.node) is False
+    assert await _can_release(w, w.owner, s.node) is True
+    assert await _can_release(w, w.admin, s.node) is True
     got = await _release(w, w.viewer, s.node)
     assert got.status_code == 200, got.text
     assert got.json() == {"released": 0, "skipped": 3, "waiting": 0}
@@ -294,6 +311,7 @@ async def test_a_run_that_the_caller_may_not_end_is_skipped(w) -> None:
             "INSERT INTO pm_task_assignees (organization_id, task_id, assignee, assigned_by)"
             " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :a, :e)"),
             {"o": w.org, "t": s.tasks[1], "a": VIEWER, "e": OWNER})
+    assert await _can_release(w, w.viewer, s.node) is True
     got = await _release(w, w.viewer, s.node)
     assert got.json() == {"released": 1, "skipped": 2, "waiting": 0}
     assert _open_runs(w, s.runs) == 2
@@ -316,14 +334,7 @@ async def test_an_admin_may_release_another_members_session(w) -> None:
 
 @_DB_GATE
 async def test_a_run_that_waits_on_a_person_needs_confirm(w) -> None:
-    def wait(board: Any, tasks: list[str], runs: list[str]) -> None:
-        # The second run has a pending wait on CI (task 1045a).
-        with w.p.admin_engine.begin() as c:
-            c.execute(text(
-                "UPDATE pm_agent_runs SET waiting_until = now() + interval '30 minutes',"
-                " waiting_on = 'ci' WHERE id = CAST(:r AS uuid)"), {"r": runs[1]})
-
-    s = await _stopped_session(w, ["Backlog", "Backlog", "To do"], before=wait)
+    s = await _stopped_session(w, ["Backlog", "Backlog", "To do"])
     # The first run asks its member a question, so it waits on a person.
     async with _session(w.p) as call:
         asked = await _act(call, w.agent, s.runs[0], **_select())
@@ -331,13 +342,35 @@ async def test_a_run_that_waits_on_a_person_needs_confirm(w) -> None:
     _quiet(w, s.runs)
     got = await _release(w, w.owner, s.node)
     assert got.status_code == 409, got.text
-    assert got.json()["detail"]["waiting"] == 2
+    assert got.json()["detail"]["waiting"] == 1
+    assert got.json()["detail"]["message"] == (
+        "1 of these runs waits on a person. Confirm to release it too.")
     assert _open_runs(w, s.runs) == 3, "a 409 releases nothing"
     assert _handoffs(w, s.runs) == []
     got = await _release(w, w.owner, s.node, {"confirm": True})
     assert got.status_code == 200, got.text
-    assert got.json() == {"released": 3, "skipped": 0, "waiting": 2}
+    assert got.json() == {"released": 3, "skipped": 0, "waiting": 1}
     assert _open_runs(w, s.runs) == 0
+
+
+@_DB_GATE
+async def test_a_live_run_parked_on_a_wait_is_never_released(w) -> None:
+    """Review P2: a live agent parked on CI (task 1045a) is working. It asks
+    nothing, and ``confirm`` does not release it."""
+    s = await _stopped_session(w, ["Backlog", "Backlog", "To do"])
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE pm_agent_runs SET waiting_until = now() + interval '30 minutes',"
+            " waiting_on = 'ci', last_activity_at = now() - interval '10 minutes',"
+            " last_agent_activity_at = now() - interval '10 minutes'"
+            " WHERE id = CAST(:r AS uuid)"), {"r": s.runs[1]})
+    got = await _release(w, w.owner, s.node, {"confirm": True})
+    assert got.status_code == 200, got.text
+    assert got.json() == {"released": 2, "skipped": 1, "waiting": 0}
+    assert _open_runs(w, [s.runs[1]]) == 1
+    # Without confirm it asks nothing either: the park is no person's wait.
+    again = await _release(w, w.owner, s.node)
+    assert again.json() == {"released": 0, "skipped": 1, "waiting": 0}
 
 
 @_DB_GATE

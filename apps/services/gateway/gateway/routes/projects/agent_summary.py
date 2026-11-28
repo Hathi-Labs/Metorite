@@ -140,7 +140,7 @@ from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common import active_runs, get_settings
 from fastapi import Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
-from gateway.routes.projects.agent_runs import AGENT_HOST_KINDS, CHILD_COLUMNS
+from gateway.routes.projects.agent_runs import AGENT_HOST_KINDS, CHILD_COLUMNS, may_end_any
 from gateway.routes.projects.authority import led_projects
 from gateway.routes.projects.core import (
     _tenant_session,
@@ -269,7 +269,8 @@ def agent_bulk_release_allowed(organization_id: str | None) -> bool:
 
     The one reader of the flag of the release of a session (SW-62 item 4,
     task 4137). Off, ``POST /projects/agents/sessions/{node_id}/release``
-    answers 404, and the ``session=`` read says ``can_release: false``. The
+    answers 404, and the ``session=`` read says ``can_release: false``. On, it
+    says true only to a caller who may end one open run of the node. The
     org comes from the session, never from request input (R5). It reads
     ``get_settings()`` on each call, so a flag reload applies a change.
     """
@@ -1614,6 +1615,10 @@ async def _agent_map_session(
             return _empty_map(viewer)
         runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
         children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
+        # SW-62 item 4: offer the release of the session only when the flag
+        # is on and the end rule lets the caller end one open run of it.
+        can_release = agent_bulk_release_allowed(getattr(user, "organization_id", None)) and (
+            await may_end_any(db, user, [str(r.id) for r in runs[:MAP_RUNS_MAX]]))
 
     return {
         "people": _people_of(sessions),
@@ -1627,10 +1632,10 @@ async def _agent_map_session(
         "count": int(sessions[0].total_runs or 0),
         "truncated": len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX,
         "viewer": viewer,
-        # SW-62 item 4: the flag of the release of a session, so the view
-        # shows the button only when the route is on. It grants nothing: the
-        # route checks each run with the end rule.
-        "can_release": agent_bulk_release_allowed(getattr(user, "organization_id", None)),
+        # SW-62 item 4: the flag is on, and the caller may end at least one
+        # open run of the node (`agent_runs.may_end_any`, the one end rule).
+        # It grants nothing: the route checks each run again.
+        "can_release": bool(can_release),
     }
 
 

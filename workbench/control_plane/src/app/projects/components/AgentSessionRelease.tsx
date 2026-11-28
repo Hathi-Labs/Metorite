@@ -9,7 +9,8 @@
  * a person, the route answers 409 and the same dialog asks again with their
  * count. After a release, a success toast says what happened and the map reads
  * again. A released session leaves the map, so its details close, and the
- * toast keeps the result in view. A failure stays as a line under the button.
+ * toast keeps the result in view. A failure, and a release that ended no run,
+ * stay as a line under the button, and the map reads again after them too.
  * The rules and the words are in `lib/sessionRelease.ts`.
  */
 import { useState } from "react";
@@ -23,8 +24,8 @@ import {
   type ReleaseCall,
   SESSION_RELEASE_COPY,
   openRuns,
+  releaseAftermath,
   releaseAsk,
-  releaseDone,
   releaseOffered,
   releaseWaitBody,
   runRelease,
@@ -48,7 +49,7 @@ export function AgentSessionRelease({
   name: string;
   read: SessionRead | undefined;
   projectId?: string;
-  /** Reads the map again after a release. */
+  /** Reads the map again after a release, and after a failure. */
   onReleased?: () => void;
   call?: ReleaseCall;
 }) {
@@ -63,20 +64,16 @@ export function AgentSessionRelease({
   async function release(confirm: boolean) {
     if (busy) return;
     setBusy(true);
-    const outcome = await runRelease(call, sessionId, { confirm, projectId });
+    const next = releaseAftermath(await runRelease(call, sessionId, { confirm, projectId }));
     setBusy(false);
-    if (outcome.kind === "ask") {
-      setStep({ kind: "wait", waiting: outcome.waiting });
+    if (next.ask !== null) {
+      setStep({ kind: "wait", waiting: next.ask });
       return;
     }
     setStep({ kind: "idle" });
-    if (outcome.kind === "done") {
-      setFailure(null);
-      toast.show({ key: RELEASE_TOAST_KEY, variant: "success", title: releaseDone(outcome.result) });
-      onReleased?.();
-    } else {
-      setFailure(outcome.message);
-    }
+    setFailure(next.failure);
+    if (next.toast) toast.show({ key: RELEASE_TOAST_KEY, variant: "success", title: next.toast });
+    if (next.reread) onReleased?.();
   }
 
   return (
