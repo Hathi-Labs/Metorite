@@ -46,7 +46,8 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # and nothing leaves the working dir, so it is no egress tool (H-236).
     "package_artifacts":     {"read_only": False, "destructive": False, "idempotent": False, "open_world": False},
     # H-315: lays out a PDF in the gateway's own child and writes it to the
-    # chat's outputs. No network, no egress.
+    # chat's outputs. No network, no egress. DOC-6: its "spreadsheet" format
+    # reads a query through the gateway as the member, and writes an .xlsx.
     "make_document":         {"read_only": False, "destructive": False, "idempotent": False, "open_world": False},
     # projects_ai_chat.md §14.10: the same PDF seam, a report file in the
     # chat's outputs and one card. No network, no egress.

@@ -468,6 +468,10 @@ rule of the engine and the drift check ask it on each run. A reload applies a
 change. A full read spends Zoho API credits inside the budget of the sync run,
 so the flip is `enforcement-flip`.
 
+⚠️ Since task 3870 the same flag turns on the delete walk of that weekly read.
+The sync deletes a mirror row that two complete weekly reads missed, with the
+guards of the core walk. It deletes mirror rows only, never a Zoho record.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new
@@ -565,6 +569,15 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
+of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
+the related step reads the edges of the best hits, and each app opens a
+neighbour as the member. `*` lists every org, and the default is empty. Empty
+reads no edge, and the answer is the one of FIND-3. It acts only with
+`FIND_ORGS` and `CONTEXT_RECENCY` on. Its one reader is
+`gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
+in the list spends nothing, so the flip is `enforcement-flip`.
+
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
 you, the brief, the quick find and the Home settings. They change a Home card,
@@ -642,8 +655,14 @@ seeing this". A failed state read or learned read gives no `why_seen`.
 
 The reach loop, the briefs and the chat brief read the same learned feed. So
 a kind that the member mutes leaves them too. A muted needs card in Later is
-no interrupt, and it is in no brief. LOOP-5 owns the rest of the effect on
-reach.
+no interrupt, and it is in no brief.
+
+The flag also lowers a reach class for one member (LOOP-5,
+`proactive_loop.md` §7.3). When the member marks 3 cards of a kind "Not
+useful" in 30 days, that kind goes one class lower for that member only. So
+an `interrupt` kind waits for the brief. The member's own requests and the
+reminder kinds never move, and no path raises a class. The card stays in
+the feed and in the brief.
 
 Its one reader is `gateway.routes.shell.state.learn_allowed`, and each feed
 read asks it. The read cache keys on the flag, so a flip misses at once. A
@@ -750,7 +769,9 @@ Since I9a, an `org` need also fails closed with a connected row in four cases. A
 
 An `org` need fails in an org with no approved org install. It fails in a private install and in a group install. It fails in an org install of a version with `review_status` `auto`, which migration 114 sets by default. It fails for the owner of the app, who runs the draft.
 
-Before a flip, count three things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows.
+Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
+
+Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`
