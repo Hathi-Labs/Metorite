@@ -105,6 +105,18 @@ class TestOneSureRecord:
         card = asyncio.run(names.card_of(member(*ALL), answer, "Boss"))
         assert card == {"of": None, "reason": "kind"} and spy == []
 
+    def test_only_an_exact_row_anchors_a_card(self, apps, spy, monkeypatch):  # noqa: F811
+        """A near row never anchors a card, even beside an exact row of a
+        kind with no card (verifier gap)."""
+        graph_on(monkeypatch)
+        answer = {"verdict": "one", "rows": [
+            {"app": "profile", "kind": "alias", "id": "a@x.test", "name": "Boss",
+             "href": "", "match": "alias"},
+            {"app": "crm", "kind": "contact", "id": "c-9", "name": "Bos",
+             "href": "/crm", "match": "near"}]}
+        card = asyncio.run(names.card_of(member(*ALL), answer, "Boss"))
+        assert card == {"of": None, "reason": "kind"} and spy == []
+
     def test_card_maybe_is_no_card_and_no_422(self, apps, spy, monkeypatch):  # noqa: F811
         """Review P2: `card` is plain text, so FastAPI checks nothing first."""
         graph_on(monkeypatch)
@@ -180,6 +192,14 @@ class TestTheRealStep:
         ids = [h.id for h in got]
         assert "t-1" in ids and "t-2" not in ids
         assert len(ids) > company.RELATED_PER_HIT
+        # The cap of the card (R7): many stored edges give at most CARD_PER_HIT.
+        from tests.unit import test_find_stored_edges as fse
+
+        for n in range(40):
+            monkeypatch.setitem(fse.TASKS, f"t-x{n}", f"Task {n}")
+        g.edges = [("deal", "d-1", "task", f"t-x{n}") for n in range(40)]
+        many, _loaded = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+        assert len(many) == company.CARD_PER_HIT == 12
         assert all(h.from_ == "deal:d-1" for h in got)
 
 
