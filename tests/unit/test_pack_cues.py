@@ -100,6 +100,10 @@ WHEN = {
     # Task 3963: the notes pack of the same owner.
     "notes": (
         "Load for your meetings, a meeting transcript or the Note Taker settings."),
+    # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
+    "chat-threads": (
+        "Load to list, rename, archive, restore, delete or move a chat of your chat list, "
+        "or to make a topic."),
     # PAR-11c (task 4014): the dark chat-files pack of the same owner.
     "chat-files": (
         "Load to list the files of this chat, see the history of a file, or save, delete or "

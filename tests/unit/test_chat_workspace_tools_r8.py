@@ -22,6 +22,9 @@ a. Alice lists the files of her own chat, and then saves, moves and deletes
 b. Bob, of the same org, in a run bound to the id of Alice's chat, lists no
    file, gets no card for a write, and the disk does not change.
 c. Carol, of org B, gets the same answer as Bob.
+d. Alice, in a run that binds the shared-room memory id ``room:team@x``, gets
+   the shared-room refusal for each tool. No card shows, no request reaches the
+   route, and the disk does not change (task 4017).
 
 Mutation to run with a database: send the memory id in place of the member.
 Cases a, b and c then send the wrong address.
@@ -167,6 +170,32 @@ async def test_bc_another_member_bound_to_her_chat_reaches_no_file(
             assert out == {"ok": False, "error": cwt._NOT_IN_LIST}, out
     assert card.calls == []
     assert set(world.seen) == {who}
+    assert (app / "outputs" / "note.md").read_text(encoding="utf-8") == "# Alice"
+    assert (app / "inputs" / "spec.txt").is_file()
+    assert not (app / "agent-data" / "spec.txt").exists()
+
+
+# ── d. A shared room whose chat id holds an "@" (task 4017) ──────────────────
+
+
+async def test_d_a_room_id_with_an_at_sign_reaches_no_file(world, monkeypatch) -> None:
+    """The route WOULD answer Alice: case a is the non-vacuity. A shared room
+    binds ``room:<thread>`` as the memory id, and the thread id is the client's
+    chosen chat id. Before the fix, ``room:team@x`` passed the bare ``"@" not
+    in`` test, and each tool acted on Alice's files in a chat that the room
+    reads. Now each tool refuses before the card and before any request."""
+    from acb_skills import chat_workspace_tools as cwt
+
+    app = world.roots.app_a
+    card = _approve(monkeypatch)
+    with _run(user=_ALICE, session=world.sid, memory="room:team@x"):
+        for out in (await cwt.list_chat_files(),
+                    await cwt.list_chat_files("history", "outputs/note.md"),
+                    await cwt.edit_chat_file("outputs/note.md", "# Room"),
+                    await cwt.promote_chat_file("inputs/spec.txt"),
+                    await cwt.delete_chat_file("outputs/note.md")):
+            assert out == {"ok": False, "error": cwt._SHARED_ROOM}, out
+    assert card.calls == [] and world.seen == []
     assert (app / "outputs" / "note.md").read_text(encoding="utf-8") == "# Alice"
     assert (app / "inputs" / "spec.txt").is_file()
     assert not (app / "agent-data" / "spec.txt").exists()

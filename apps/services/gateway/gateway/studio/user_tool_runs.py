@@ -6,11 +6,11 @@ Migration: the file that creates ``user_tool_runs`` (506 at build).
 the NOBYPASSRLS role.
 
 **One row for each step that ran code.** The step engine of SBX-4b1
-(``acb_skills/user_tool_build.py``, not built yet) calls :func:`record_run`
-once for each build and once for each smoke round. A refusal of
-``check_package`` writes a ``smoke`` row with the outcome ``refused`` and
-the fixed code in ``error_class``. SBX-4b writes no ``run`` row. Until the
-step engine lands, only tests call :func:`record_run`.
+(``acb_skills/user_tool_build.py``) calls :func:`record_run` once for each
+build and once for each smoke round, a failed or a cancelled round too. A
+refusal of ``check_package`` writes a ``smoke`` row with the outcome
+``refused`` and the fixed code in ``error_class``. SBX-4b writes no ``run``
+row. No production module calls the step engine until SBX-4b2.
 
 **The columns that SBX-4b fills.** ``api_reads``, ``wall_ms``, ``outcome``,
 ``exit_code`` and ``error_class``. The three write counts are 0, because
@@ -69,6 +69,15 @@ _INSERT_SQL = (
     "LEAST(COALESCE(CAST(:started AS timestamptz), now()), now()), now() "
     "FROM chat_session s WHERE s.id = :thread "
     "RETURNING CAST(id AS text)"
+)
+
+_BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+#: Is there a ``build`` row for the gap in the bound org?
+_HAS_BUILD_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM user_tool_runs "
+    f"WHERE organization_id = {_BOUND_ORG} AND gap_id = CAST(:gap AS uuid) "
+    "AND phase = 'build')"
 )
 
 
@@ -169,11 +178,24 @@ async def record_run(
     return None if row is None else str(row[0])
 
 
+async def has_build_row(db: Any, gap_id: str) -> bool:
+    """True when the bound org has a ``build`` row for *gap_id*.
+
+    *db* is a session that the caller opened with ``tenant_session()``. A
+    *gap_id* that is not a UUID raises :class:`ToolRunError` before any
+    statement, so a bad id never reads as "no build"."""
+    gap = _uuid(gap_id, "gap_id") if isinstance(gap_id, str) and gap_id else None
+    if gap is None:
+        raise ToolRunError("gap_id")
+    return bool((await db.execute(text(_HAS_BUILD_SQL), {"gap": gap})).scalar())
+
+
 __all__ = [
     "BACKENDS",
     "OUTCOMES",
     "PHASES",
     "ToolRunError",
     "check_row",
+    "has_build_row",
     "record_run",
 ]

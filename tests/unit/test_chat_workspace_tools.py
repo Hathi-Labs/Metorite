@@ -261,6 +261,9 @@ async def test_the_header_is_the_verified_member_never_the_memory_id(
 
 @pytest.mark.parametrize(("over", "answer"), [
     ({"memory": "room:par11c-room"}, cwt._SHARED_ROOM),
+    # Task 4017: a chosen chat id can hold an "@". The verified run user is the
+    # typer's real address, so only the memory id says "room" here.
+    ({"memory": "room:team@x"}, cwt._SHARED_ROOM),
     ({"memory": ""}, cwt._NO_MEMBER),
     ({"verified": False}, cwt._NO_MEMBER),
     ({"user": ""}, cwt._NO_MEMBER),
@@ -279,7 +282,8 @@ async def test_a_refusal_sends_nothing_and_shows_no_card(
     gateway: _Gateway, approve: _Card, over: dict[str, Any], answer: str, call: Any,
 ) -> None:
     """Mutation: drop the shared-room check, the member check or the session
-    check -> a request or a card goes out -> red."""
+    check -> a request or a card goes out -> red. Put back ``"@" not in memory``
+    -> ``room:team@x`` passes -> red."""
     with _run(**over):
         out = await call()
     assert out == {"ok": False, "error": answer}

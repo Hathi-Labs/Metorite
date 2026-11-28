@@ -554,6 +554,7 @@ def test_both_pin_actions_are_covered_by_the_tool() -> None:
     assert not r.reaches("pin_chat", "PATCH", "/chat/sessions/{}/pin")
     assert "packages/acb_skills/acb_skills/chat_pin_tools.py" in cp.TOOL_SOURCES
     assert "pin_chat" in r.registered_tools()
+    # PAR-11 part a (task 4012) paid six chat list rows and exempted three (28 to 19).
     # PAR-11c (task 4014) decided the ten rows of the chat files. The two uploads
-    # stay debt (28 to 20).
-    assert cp.DEBT_CEILING["chat"] == 20
+    # stay debt (19 to 11).
+    assert cp.DEBT_CEILING["chat"] == 11
