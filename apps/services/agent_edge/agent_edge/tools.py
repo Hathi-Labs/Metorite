@@ -4039,8 +4039,8 @@ WORK_STAGES: tuple[str, ...] = (
 )
 WORK_STAGE_STATES: tuple[str, ...] = ("pending", "passed", "failed", "waived", "na")
 WORK_STAGE_DETAILS: tuple[str, ...] = (
-    "not read", "run open", "running", "unknown", "in queue",
-    "no preview record", "no release record",
+    "not tracked yet", "run open", "running", "unknown", "in queue",
+    "claimed", "claimed failed", "skipped", "no release record",
 )
 _STAGE_OR_NULL: dict[str, Any] = {"anyOf": [{"enum": list(WORK_STAGES)}, {"type": "null"}]}
 _WORK_STAGE_ITEM_SCHEMA = _object({
@@ -4281,8 +4281,9 @@ GET_TASK = Tool(
         " spec link. It is null for a task that is not an epic. work_stage holds"
         " the nine delivery stages (audit, build, verify, review, preview, ci,"
         " merge, release, live), each with a state: pending, passed, failed,"
-        " waived or na. stage is the first stage that is not passed, waived or"
-        " na. waiting_on_person is true while a question waits on a person, and"
+        " waived or na. A verify, a review or a job that an agent reports is a"
+        " claim and never passes. stage is the first stage after the furthest"
+        " passed stage that is not passed, waived or na. waiting_on_person is true while a question waits on a person, and"
         " waiting_link opens the task." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,

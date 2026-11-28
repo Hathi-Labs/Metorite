@@ -10,13 +10,17 @@ dict, so no database runs here. The R8 half is ``test_work_stage_r8.py``.
 R7, the mutations (each turns a row here red):
 
 * **S1** a ``merge_queue`` job passes ``merge`` -> ``merge_in_queue``.
-* **S2** ``current_of`` skips ``pending`` -> ``test_current_is_first_not_done``.
+* **S2** ``current_of`` starts at the first stage, not after the furthest
+  passed one -> ``merged_reads_release``.
 * **S3** ``current_of`` stops at ``waived`` -> ``test_waived_and_na_are_skipped``.
 * **S4** the flag holds for a finished task -> ``test_done_task_no_wait``.
 * **S5** a closed pull request passes ``build`` -> ``closed_pr_is_no_build``.
 * **S6** the OLDEST record decides a stage -> ``ci_newest_decides``.
 * **S7** a ``release`` job passes ``release`` -> ``release_job_is_a_claim``.
 * **S8** ``preview-capture`` matches the reviewer word -> ``preview_is_not_review``.
+* **S9** a completed verifier passes ``verify`` -> ``verifier_completed_is_claimed``.
+* **S10** a job beats the GitHub checks state -> ``ci_github_failing_beats_job``.
+* **S11** ``_mark_skipped`` overwrites a claim -> ``claim_behind_merge_keeps_its_detail``.
 """
 
 from __future__ import annotations
@@ -67,9 +71,12 @@ def job(kind: str, at: int, status: str = "in_progress", link: str | None = None
             "ended_at": t(ended) if ended is not None else None, "external_link": link}
 
 
-def pr(state: str | None, at: int, url: str = PR, merged: int | None = None) -> dict[str, Any]:
+def pr(state: str | None, at: int, url: str = PR, merged: int | None = None,
+       checks: str | None = None, fetched: int | None = None) -> dict[str, Any]:
     return {"kind": "pull_request", "url": url, "state": state, "created_at": t(at),
-            "updated_at": t(at), "merged_at": t(merged) if merged is not None else None}
+            "updated_at": t(at), "merged_at": t(merged) if merged is not None else None,
+            "checks_state": checks,
+            "checks_fetched_at": t(fetched) if fetched is not None else None}
 
 
 def st(state: str, since: int | None = None, link: str | None = None,
@@ -81,18 +88,22 @@ def stages_of(got: dict[str, Any]) -> dict[str, tuple[Any, ...]]:
     return {i["stage"]: (i["state"], i["since"], i["link"], i["detail"]) for i in got["stages"]}
 
 
+NT = "not tracked yet"
+NR = "no release record"
+
 #: (name, given, the states to check, the current stage)
 CASES: list[tuple[str, dict[str, Any], dict[str, tuple[Any, ...]], str | None]] = [
+    # Nothing passed: the current stage is the first one that is not done.
     ("nothing", {},
-     {"audit": st("na", detail="not read"), "build": st("pending"),
-      "verify": st("pending"), "review": st("pending"),
-      "preview": st("pending", detail="no preview record"), "ci": st("pending"),
-      "merge": st("pending"), "release": st("pending", detail="no release record"),
-      "live": st("pending", detail="no release record")}, "build"),
+     {"audit": st("na", detail=NT), "build": st("pending"), "verify": st("pending"),
+      "review": st("pending"), "preview": st("na", detail=NT), "ci": st("pending"),
+      "merge": st("pending"), "release": st("pending", detail=NR),
+      "live": st("pending", detail=NR)}, "build"),
     ("open_run_is_build_pending", {"runs": [run(at=1)]},
      {"build": st("pending", 1, detail="run open")}, "build"),
     ("ended_run_is_plain_pending", {"runs": [run("completed", 1)]},
      {"build": st("pending")}, "build"),
+    # build.
     ("pr_passes_build", {"runs": [run(at=1)], "refs": [pr("open", 10)]},
      {"build": st("passed", 10, PR)}, "verify"),
     ("pr_not_read_yet_passes_build", {"refs": [pr(None, 10)]},
@@ -100,83 +111,108 @@ CASES: list[tuple[str, dict[str, Any], dict[str, tuple[Any, ...]], str | None]] 
     ("closed_pr_is_no_build", {"refs": [pr("closed", 10)]}, {"build": st("pending")}, "build"),
     ("build_since_earliest_link_newest", {"refs": [pr("open", 10), pr("draft", 15, url=PR2)]},
      {"build": st("passed", 10, PR2)}, "verify"),
-    # verify and review, by sub-agents and the review job.
+    # verify and review: an agent record is a claim and never passes.
     ("verifier_running", {"refs": [pr("open", 10)], "children": [sub("Verifier (Sonnet)", 5)]},
      {"verify": st("pending", 5, detail="running")}, "verify"),
-    ("verifier_passed", {"refs": [pr("open", 10)],
-                         "children": [sub("verifier", 5, "completed", ended=8)]},
-     {"verify": st("passed", 8)}, "review"),
-    ("verifier_failed", {"refs": [pr("open", 10)],
-                         "children": [sub("verifier", 5, "failed", ended=9)]},
-     {"verify": st("failed", 9)}, "verify"),
+    ("verifier_completed_is_claimed",
+     {"refs": [pr("open", 10)], "children": [sub("verifier", 5, "completed", ended=8)]},
+     {"verify": st("pending", 8, detail="claimed")}, "verify"),
+    ("verifier_failed_is_claimed_failed",
+     {"refs": [pr("open", 10)], "children": [sub("verifier", 5, "failed", ended=9)]},
+     {"verify": st("pending", 9, detail="claimed failed")}, "verify"),
     ("verifier_newest_decides", {"refs": [pr("open", 10)],
                                  "children": [sub("verifier", 5, "failed", ended=6),
                                               sub("verifier", 7, "completed", ended=9)]},
-     {"verify": st("passed", 9)}, "review"),
-    ("reviewer_child_passed", {"children": [sub("diff-reviewer", 9, "completed", ended=12)]},
-     {"review": st("passed", 12)}, "build"),
-    ("review_job_failed", {"children": [job("review", 6, "failed", link=RV, ended=7)]},
-     {"review": st("failed", 7, RV)}, "build"),
+     {"verify": st("pending", 9, detail="claimed")}, "verify"),
+    ("reviewer_child_is_claimed", {"children": [sub("diff-reviewer", 9, "completed", ended=12)]},
+     {"review": st("pending", 12, detail="claimed")}, "build"),
+    ("review_job_failed_is_claimed_failed",
+     {"children": [job("review", 6, "failed", link=RV, ended=7)]},
+     {"review": st("pending", 7, RV, "claimed failed")}, "build"),
     ("preview_is_not_review", {"children": [sub("preview-capture", 4, "completed", ended=5)]},
      {"review": st("pending"), "verify": st("pending")}, "build"),
     ("unverified_is_not_verify", {"children": [sub("unverified-fix", 4, "completed", ended=5)]},
      {"verify": st("pending")}, "build"),
-    ("abandoned_job_is_unknown", {"children": [job("ci_local", 4, "abandoned")]},
-     {"ci": st("pending", 4, detail="unknown")}, "build"),
-    # The current stage stops at preview, which nothing can pass on main.
-    ("preview_holds_the_current_stage",
+    # ci: GitHub decides, and a job alone is a claim.
+    ("ci_github_passing_no_job", {"refs": [pr("open", 10, checks="passing", fetched=14)]},
+     {"ci": st("passed", 14, PR), "verify": st("pending", detail="skipped"),
+      "review": st("pending", detail="skipped"), "preview": st("na", detail=NT)}, "merge"),
+    ("ci_github_failing_beats_job",
+     {"refs": [pr("open", 10, checks="failing", fetched=16)],
+      "children": [job("github_action", 12, "completed", link=CI, ended=15)]},
+     {"ci": st("failed", 16, PR)}, "verify"),
+    ("ci_github_pending", {"refs": [pr("open", 10, checks="pending", fetched=11)]},
+     {"ci": st("pending", 11, PR)}, "verify"),
+    ("ci_job_only_is_claimed",
      {"refs": [pr("open", 10)],
-      "children": [sub("verifier", 5, "completed", ended=6),
-                   job("review", 7, "completed", link=RV, ended=8)]},
-     {"verify": st("passed", 6), "review": st("passed", 8, RV),
-      "preview": st("pending", detail="no preview record")}, "preview"),
-    # ci.
+      "children": [job("github_action", 12, "completed", link=CI, ended=15)]},
+     {"ci": st("pending", 15, CI, "claimed")}, "verify"),
+    ("ci_github_none_falls_back_to_the_job",
+     {"refs": [pr("open", 10, checks="none")],
+      "children": [job("ci_local", 12, "failed", link=CI, ended=14)]},
+     {"ci": st("pending", 14, CI, "claimed failed")}, "verify"),
+    ("ci_newest_pr_with_checks_decides",
+     {"refs": [pr("open", 10, checks="failing", fetched=11),
+               pr("open", 15, url=PR2, checks="passing", fetched=17)]},
+     {"ci": st("passed", 17, PR2)}, "merge"),
     ("ci_running", {"children": [job("github_action", 12, link=CI)]},
      {"ci": st("pending", 12, CI, "running")}, "build"),
-    ("ci_passed", {"children": [job("ci_local", 13, "completed", ended=15)]},
-     {"ci": st("passed", 15)}, "build"),
-    ("ci_failed", {"children": [job("github_action", 12, "failed", link=CI, ended=14)]},
-     {"ci": st("failed", 14, CI)}, "build"),
     ("ci_newest_decides", {"children": [job("github_action", 12, "failed", link=CI, ended=13),
                                         job("github_action", 16, link=CI2)]},
      {"ci": st("pending", 16, CI2, "running")}, "build"),
+    ("abandoned_job_is_unknown", {"children": [job("ci_local", 4, "abandoned")]},
+     {"ci": st("pending", 4, detail="unknown")}, "build"),
     ("ci_tie_goes_to_later_end",
      {"children": [job("ci_local", 12, "completed", ended=20, cid="z"),
                    job("ci_local", 12, "failed", link=CI, ended=25, cid="a")]},
-     {"ci": st("failed", 25, CI)}, "build"),
+     {"ci": st("pending", 25, CI, "claimed failed")}, "build"),
     ("ci_tie_then_highest_id",
      {"children": [job("ci_local", 12, "failed", link=CI, ended=20, cid="a"),
                    job("ci_local", 12, "completed", link=CI2, ended=20, cid="b")]},
-     {"ci": st("passed", 20, CI2)}, "build"),
-    # merge.
+     {"ci": st("pending", 20, CI2, "claimed")}, "build"),
+    # merge: only the merged reference passes it.
     ("merge_in_queue", {"refs": [pr("open", 10)], "children": [job("merge_queue", 20, link=MQ)]},
      {"merge": st("pending", 20, MQ, "in queue")}, "verify"),
     ("merge_queue_done_still_in_queue",
      {"children": [job("merge_queue", 20, "completed", link=MQ, ended=22)]},
      {"merge": st("pending", 22, MQ, "in queue")}, "build"),
-    ("merge_queue_failed", {"children": [job("merge_queue", 20, "failed", link=MQ, ended=21)]},
-     {"merge": st("failed", 21, MQ)}, "build"),
-    ("merged_by_state", {"refs": [pr("merged", 10, merged=30)],
-                         "children": [job("merge_queue", 20, "completed", link=MQ, ended=25)]},
-     {"build": st("passed", 10, PR), "merge": st("passed", 30, PR)}, "verify"),
+    ("merge_queue_failed_is_claimed_failed",
+     {"children": [job("merge_queue", 20, "failed", link=MQ, ended=21)]},
+     {"merge": st("pending", 21, MQ, "claimed failed")}, "build"),
+    # A merged task reads release, and the stages behind with no record read skipped.
+    ("merged_reads_release",
+     {"refs": [pr("merged", 10, merged=30)],
+      "children": [job("merge_queue", 20, "completed", link=MQ, ended=25)]},
+     {"build": st("passed", 10, PR), "merge": st("passed", 30, PR),
+      "verify": st("pending", detail="skipped"), "review": st("pending", detail="skipped"),
+      "ci": st("pending", detail="skipped"), "release": st("pending", detail=NR)}, "release"),
     ("merged_by_merged_at", {"refs": [pr("open", 10, merged=31)]},
-     {"merge": st("passed", 31, PR)}, "verify"),
+     {"merge": st("passed", 31, PR)}, "release"),
+    ("failed_behind_merge_keeps_failed",
+     {"refs": [pr("merged", 10, merged=30, checks="failing", fetched=28)]},
+     {"ci": st("failed", 28, PR), "merge": st("passed", 30, PR),
+      "verify": st("pending", detail="skipped")}, "release"),
+    ("claim_behind_merge_keeps_its_detail",
+     {"refs": [pr("merged", 10, merged=30)],
+      "children": [sub("verifier", 5, "completed", ended=6)]},
+     {"verify": st("pending", 6, detail="claimed"),
+      "review": st("pending", detail="skipped")}, "release"),
     # release and live.
     ("release_job_is_a_claim", {"refs": [pr("merged", 10, merged=30)],
                                 "children": [job("release", 35, "completed", link=REL)]},
-     {"release": st("pending", detail="no release record")}, "verify"),
+     {"release": st("pending", detail=NR)}, "release"),
     ("released_by_record", {"refs": [pr("merged", 10, merged=30)],
                             "releases": [{"pull_requests": [PR], "released_at": t(40),
                                           "live_at": None, "link": REL}]},
-     {"release": st("passed", 40, REL), "live": st("pending")}, "verify"),
+     {"release": st("passed", 40, REL), "live": st("pending")}, "live"),
     ("live_by_record", {"refs": [pr("merged", 10, merged=30)],
                         "releases": [{"pull_requests": [PR], "released_at": t(40),
                                       "live_at": t(45), "link": REL}]},
-     {"release": st("passed", 40, REL), "live": st("passed", 45, REL)}, "verify"),
+     {"release": st("passed", 40, REL), "live": st("passed", 45, REL)}, None),
     ("record_of_another_pr", {"refs": [pr("merged", 10, merged=30)],
                               "releases": [{"pull_requests": [PR2], "released_at": t(40),
                                             "live_at": t(45), "link": REL}]},
-     {"release": st("pending", detail="no release record")}, "verify"),
+     {"release": st("pending", detail=NR)}, "release"),
 ]
 
 
@@ -191,18 +227,20 @@ def test_the_stage_table(name: str, given: dict[str, Any], states: dict[str, Any
     for stage, expected in states.items():
         assert found[stage] == expected, (name, stage)
     assert got["stage"] == current, name
-    now = found[current]
+    now = found[current] if current else (None, None, None, None)
     assert (got["stage_since"], got["stage_link"]) == (now[1], now[2]), name
     assert got["waiting_on_person"] is False, name
 
 
-def test_current_is_first_not_done() -> None:
-    """``stage`` is the first stage whose state is not passed, waived or na,
+def test_current_comes_after_the_furthest_passed() -> None:
+    """``stage`` is the first not-done stage AFTER the furthest passed stage,
     with the ``since`` and the ``link`` of that stage."""
-    got = ws.work_stage(refs=[pr("merged", 10, merged=30)],
-                        children=[sub("verifier", 5, "completed", ended=6),
-                                  job("review", 7, "failed", link=RV, ended=8)])
-    assert (got["stage"], got["stage_since"], got["stage_link"]) == ("review", iso(8), RV)
+    got = ws.work_stage(refs=[pr("open", 10, checks="passing", fetched=14)],
+                        children=[job("merge_queue", 20, link=MQ)])
+    assert (got["stage"], got["stage_since"], got["stage_link"]) == ("merge", iso(20), MQ)
+    items = [{"stage": s, "state": state} for s, state in (
+        ("build", "pending"), ("verify", "failed"), ("ci", "passed"), ("merge", "pending"))]
+    assert ws.current_of(items)["stage"] == "merge"
 
 
 def test_waived_and_na_are_skipped() -> None:
@@ -307,8 +345,8 @@ def test_the_runs_flag_on_reads_runs_and_children(monkeypatch) -> None:
     db = _FakeDB("t1")
     got = _run(ws.task_stages(db, ["t1"]))["t1"]
     assert ws._RUNS_SQL in db.ran and ws._CHILDREN_SQL in db.ran
-    assert stages_of(got)["verify"][0] == "passed"
-    assert got["stage"] == "review"
+    assert stages_of(got)["verify"] == st("pending", 6, detail="claimed")
+    assert got["stage"] == "verify"
     assert got["waiting_on_person"] is True
     assert got["waiting_link"] == "/projects?task=t1"
 
@@ -324,7 +362,8 @@ def test_the_runs_flag_off_reads_no_run(monkeypatch) -> None:
     found = stages_of(got)
     assert found["build"] == st("passed", 10, PR)
     assert found["merge"] == st("passed", 30, PR)
-    assert found["verify"] == st("pending")
+    assert found["verify"] == st("pending", detail="skipped")
+    assert got["stage"] == "release"
     assert got["waiting_on_person"] is False
 
     db = _FakeDB("t1", refs=[])
@@ -362,7 +401,7 @@ def test_get_task_reads_the_stages_while_the_map_flag_is_on(monkeypatch) -> None
     rows = [{"id": "t1"}]
     _run(ws.attach_work_stage(db, rows, organization_id="org-1"))
     assert set(ws.STAGE_KEYS) <= set(rows[0])
-    assert rows[0]["stage"] == "review" and ws._REFS_SQL in db.ran
+    assert rows[0]["stage"] == "verify" and ws._REFS_SQL in db.ran
 
 
 def test_the_children_cap_holds_per_task() -> None:

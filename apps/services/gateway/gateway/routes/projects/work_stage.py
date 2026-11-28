@@ -12,9 +12,14 @@ Each task gets these fields (:data:`STAGE_KEYS`):
 * ``stages``: the nine SW-71 stages in order (:data:`STAGES`), each as
   ``{stage, state, since, link, detail}``. The state is one of
   :data:`STATES`.
-* ``stage``: the current stage, the first stage whose state is not
-  ``passed``, ``waived`` or ``na`` (:func:`current_of`). ``stage_since`` and
-  ``stage_link`` are the ``since`` and the ``link`` of that stage.
+* ``stage``: the current stage (:func:`current_of`). It is the first stage
+  whose state is not ``passed``, ``waived`` or ``na``, AFTER the furthest
+  ``passed`` stage. With no passed stage, it is the first such stage of all.
+  So a merged task reads ``release``. ``stage_since`` and ``stage_link`` are
+  the ``since`` and the ``link`` of that stage. A ``pending`` stage with no
+  record behind the furthest passed stage reads the detail "skipped", so a
+  reader can warn "merged without a verifier". A ``failed`` stage behind it
+  keeps ``failed``.
 * ``waiting_on_person``: a FLAG beside the stage, not a stage. True while an
   open run awaits an answer to an open ask, or waits on a member now, and the
   task is not finished (``filters.CLOSED_CATEGORIES``). ``waiting_since`` is
@@ -27,34 +32,41 @@ Each task gets these fields (:data:`STAGE_KEYS`):
 **ONE function owns the stages** (:func:`work_stage`). It is pure: it opens no
 session, reads no clock and calls no outside service.
 
-What each stage reads, from the records on main:
+What each stage reads, from the records on main. Only a GitHub record or
+the SW-72 record passes a stage. An agent record is a claim (§3.11.7): it
+never passes and never fails a stage.
 
-* ``audit``: ``na``. No record reads it. Only ``report_stage`` reports it,
-  and that is a later slice.
+* ``audit`` and ``preview``: ``na`` with the detail "not tracked yet". No
+  record on main reads them. ``audit`` needs ``report_stage``, and
+  ``preview`` needs a question with ``purpose: preview`` (SW-46). The detail
+  tells them apart from a true ``na``.
 * ``build``: ``passed`` when a pull request reference exists (open, draft,
   merged, or not read yet). A closed one does not count. Else ``pending``,
-  with the detail ``run open`` while a run of the task is open.
+  with the detail "run open" while a run of the task is open.
 * ``verify``: a sub-agent with a word in its name that starts with "verif".
   ``review``: a sub-agent with a word that starts with "review", or a
-  ``review`` job. The name is display data (``test_agent_label_fence.py``),
-  so the state that it gives is display data too. It grants nothing.
-* ``preview``: ``pending``. SW-71 reads an answered question with
-  ``purpose: preview`` (SW-46). A question has no ``purpose`` on main, so
-  nothing can pass it yet (detail ``no preview record``).
-* ``ci``: the ``github_action`` and ``ci_local`` jobs (SW-116).
-* ``merge``: ``passed`` by a merged pull request reference (``state =
+  ``review`` job. Each is a claim: SW-71 wants a verifier run on the head
+  commit (SW-59) and the reviewer's decision (SW-18), and neither exists on
+  main. So ``verify`` and ``review`` never pass here.
+* ``ci``: the GitHub checks state of the newest pull request reference that
+  has one (``pm_task_refs.checks_state``, migration 282): ``passing`` is
+  ``passed``, ``failing`` is ``failed``, ``pending`` is ``pending``, with the
+  link of the pull request. With ``none`` or NULL, the ``github_action`` and
+  ``ci_local`` jobs (SW-116) read, as a claim. GitHub wins over a job. The read
+  takes ``head_sha`` too, for SW-59, and uses it for nothing yet.
+* ``merge``: ``passed`` only by a merged pull request reference (``state =
   'merged'`` or ``merged_at``). Else a ``merge_queue`` job gives ``pending``
-  with the detail ``in queue``, or ``failed`` when it failed.
+  "in queue", or ``pending`` "claimed failed" when it failed.
 * ``release`` and ``live``: the SW-72 release record (task 4251). It has no
   store on main, so :func:`release_records` returns no record, and both read
-  ``pending`` (detail ``no release record``). A ``release`` job is a lane
-  claim and passes nothing.
+  ``pending`` with the detail "no release record". A ``release`` job is a
+  lane claim and passes nothing.
 
-**The newest record decides a stage that jobs or sub-agents read.** It is the
-one with the latest ``created_at``. A tie goes to the latest ``ended_at``, then
-to the highest id. ``completed`` is ``passed`` and ``failed`` is ``failed``.
-Any other status is ``pending``, with the detail ``running`` while it is open,
-else ``unknown``. A failed record is the STATE of its stage. No separate
+**The newest agent record decides a claim.** It is the one with the latest
+``created_at``. A tie goes to the latest ``ended_at``, then to the highest id.
+``completed`` reads ``pending`` "claimed", ``failed`` reads ``pending``
+"claimed failed", an open record reads ``pending`` "running", and any other
+reads ``pending`` "unknown". ``failed`` is a STATE of a stage. No separate
 ``failed`` stage exists.
 
 **Dark.** ``get_task`` gives the fields only while ``AGENT_MAP_ORGS`` holds the
@@ -103,9 +115,12 @@ STAGE_KEYS: tuple[str, ...] = (
 )
 #: The fixed details. No agent text reaches a detail.
 DETAILS: tuple[str, ...] = (
-    "not read", "run open", "running", "unknown", "in queue",
-    "no preview record", "no release record",
+    "not tracked yet", "run open", "running", "unknown", "in queue",
+    "claimed", "claimed failed", "skipped", "no release record",
 )
+#: The GitHub checks states of a pull request reference (migration 282) that
+#: give a ``ci`` state. ``none`` and NULL give none, and the jobs read then.
+CHECKS_STATE: dict[str, str] = {"passing": "passed", "failing": "failed", "pending": "pending"}
 
 #: The job kinds of SW-116 (``agent_runs.JOB_KINDS``) and the stage of each.
 #: A ``release`` job is a lane claim, not the SW-72 record, so it reads no
@@ -189,8 +204,12 @@ def _newest(records: Sequence[Any]) -> Any:
                                        str(_get(c, "id") or "")))
 
 
-def _from_children(stage: str, records: Sequence[Any]) -> dict[str, Any]:
-    """The state of a stage that jobs or sub-agents read, by the newest one."""
+def _claim(stage: str, records: Sequence[Any]) -> dict[str, Any]:
+    """The state of a stage that agent records read, by the newest one. An
+    agent names its sub-agent and reports its job, so each is a CLAIM
+    (§3.11.7): it never passes and never fails a stage. A completed record
+    reads ``pending`` "claimed", a failed one ``pending`` "claimed failed",
+    an open one ``pending`` "running", and any other ``pending`` "unknown"."""
     if not records:
         return _item(stage, "pending")
     newest = _newest(records)
@@ -198,12 +217,25 @@ def _from_children(stage: str, records: Sequence[Any]) -> dict[str, Any]:
     link = _get(newest, "external_link") if _get(newest, "job_kind") else None
     ended = _first(_get(newest, "ended_at"), _get(newest, "created_at"))
     if status == "completed":
-        return _item(stage, "passed", ended, link)
+        return _item(stage, "pending", ended, link, "claimed")
     if status == "failed":
-        return _item(stage, "failed", ended, link)
+        return _item(stage, "pending", ended, link, "claimed failed")
     is_open = status in AGENT_RUN_OPEN_STATUSES
     return _item(stage, "pending", _first(_get(newest, "started_at"), _get(newest, "created_at")),
                  link, "running" if is_open else "unknown")
+
+
+def _ci(live_prs: Sequence[Any], jobs: Sequence[Any]) -> dict[str, Any]:
+    """``ci``: the GitHub checks state of the newest pull request reference
+    that has one (:data:`CHECKS_STATE`). GitHub wins over a job. With none,
+    the jobs read, as a claim (:func:`_claim`)."""
+    checked = [r for r in live_prs if _get(r, "checks_state") in CHECKS_STATE]
+    if not checked:
+        return _claim("ci", jobs)
+    ref = max(checked, key=lambda r: (_sort_key(_get(r, "created_at")), str(_get(r, "url"))))
+    return _item("ci", CHECKS_STATE[str(_get(ref, "checks_state"))],
+                 _first(_get(ref, "checks_fetched_at"), _get(ref, "updated_at"),
+                        _get(ref, "created_at")), _get(ref, "url"))
 
 
 def _pull_requests(refs: Sequence[Any]) -> tuple[list[Any], list[Any]]:
@@ -237,13 +269,31 @@ def _earliest(values: Iterable[Any]) -> Any:
     return min(known, key=_sort_key) if known else None
 
 
+def _furthest_passed(stages: Sequence[Mapping[str, Any]]) -> int:
+    return max((n for n, i in enumerate(stages) if i.get("state") == "passed"), default=-1)
+
+
 def current_of(stages: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    """The current stage: the first one whose state is not ``passed``,
-    ``waived`` or ``na``. ``None`` when every stage is done."""
-    for item in stages:
+    """The current stage: the first stage whose state is not ``passed``,
+    ``waived`` or ``na``, AFTER the furthest ``passed`` stage. With no passed
+    stage, the first such stage of all. ``None`` when no such stage is left."""
+    for item in stages[_furthest_passed(stages) + 1:]:
         if item.get("state") not in DONE_STATES:
             return item
     return None
+
+
+def _mark_skipped(stages: list[dict[str, Any]]) -> None:
+    """A ``pending`` stage with no record behind the furthest ``passed``
+    stage reads the detail "skipped", so a reader can warn, for example
+    "merged without a verifier". A stage with a record keeps its detail, and
+    a ``failed`` stage keeps ``failed``."""
+    furthest = _furthest_passed(stages)
+    if furthest < 0:
+        return
+    for item in stages[:furthest]:
+        if item["state"] == "pending" and item["detail"] is None:
+            item["detail"] = "skipped"
 
 
 def work_stage(
@@ -257,7 +307,8 @@ def work_stage(
     their children (``id``, ``job_kind``, ``agent_label``, ``status``,
     ``created_at``, ``started_at``, ``ended_at``, ``external_link``). *refs*
     are the references (``kind``, ``url``, ``state``, ``created_at``,
-    ``merged_at``, ``updated_at``). *category* is the status category of the
+    ``merged_at``, ``updated_at``, ``checks_state``, ``checks_fetched_at``).
+    *category* is the status category of the
     task. *releases* are SW-72 records (``pull_requests``, ``released_at``,
     ``live_at``, ``link``). *task_id* makes ``waiting_link``. Each item is a
     dict or a row."""
@@ -269,7 +320,7 @@ def work_stage(
     live_prs, merged_prs = _pull_requests(refs)
     open_runs = [r for r in runs if _get(r, "status") in AGENT_RUN_OPEN_STATUSES]
 
-    out = [_item("audit", "na", detail="not read")]
+    out = [_item("audit", "na", detail="not tracked yet")]
     if live_prs:
         out.append(_item("build", "passed", _earliest(_get(r, "created_at") for r in live_prs),
                          _newest_link(live_prs, "created_at")))
@@ -279,19 +330,19 @@ def work_stage(
                                    for r in open_runs), detail="run open"))
     else:
         out.append(_item("build", "pending"))
-    out.append(_from_children("verify", by_stage["verify"]))
-    out.append(_from_children("review", by_stage["review"]))
-    out.append(_item("preview", "pending", detail="no preview record"))
-    out.append(_from_children("ci", by_stage["ci"]))
+    out.append(_claim("verify", by_stage["verify"]))
+    out.append(_claim("review", by_stage["review"]))
+    out.append(_item("preview", "na", detail="not tracked yet"))
+    out.append(_ci(live_prs, by_stage["ci"]))
     if merged_prs:
         out.append(_item("merge", "passed",
                          _earliest(_first(_get(r, "merged_at"), _get(r, "updated_at"),
                                           _get(r, "created_at")) for r in merged_prs),
                          _newest_link(merged_prs, "merged_at")))
     elif by_stage["merge"]:
-        queued = _from_children("merge", by_stage["merge"])
-        if queued["state"] != "failed":
-            queued.update(state="pending", detail="in queue")
+        queued = _claim("merge", by_stage["merge"])
+        if queued["detail"] != "claimed failed":
+            queued["detail"] = "in queue"
         out.append(queued)
     else:
         out.append(_item("merge", "pending"))
@@ -310,6 +361,7 @@ def work_stage(
     asks = [_first(_get(r, "ask_at"), _get(r, "last_activity_at")) for r in open_runs
             if _get(r, "status") == "awaiting" or _get(r, "waits_on_member") is True]
     waiting = bool(asks) and category not in CLOSED_CATEGORIES
+    _mark_skipped(out)
     now = current_of(out)
     return {
         "stages": out,
@@ -380,7 +432,8 @@ SELECT id, parent_run_id, job_kind, agent_label, status, created_at, started_at,
 
 #: The pull request references of the tasks.
 _REFS_SQL = f"""
-SELECT task_id, kind, url, state, created_at, merged_at, updated_at
+SELECT task_id, kind, url, state, created_at, merged_at, updated_at,
+       checks_state, checks_fetched_at, head_sha
   FROM pm_task_refs
  WHERE task_id = ANY(CAST(:ids AS uuid[])) AND kind = 'pull_request'
    AND organization_id = {BOUND_ORG_SQL}

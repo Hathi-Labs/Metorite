@@ -127,6 +127,9 @@ def _seed(w: Any) -> None:
     _child(p, rid, job_kind="merge_queue", link=MQ_LINK)
     tid, _ = task("merged")
     b.ref(p, org, tid, 104, "merged", merged="now() - interval '1 minute'")
+    # GitHub checks pass on the pull request: ci passes, with no job.
+    tid, _ = task("ci_github")
+    b.ref(p, org, tid, 107, "open", checks="passing")
     tid, rid = task("failed")
     b.ref(p, org, tid, 105, "open")
     _child(p, rid, job_kind="ci_local", status="failed", link=FAIL_LINK)
@@ -172,6 +175,7 @@ async def _get(w: Any, user: Any, path: str) -> tuple[int, Any]:
 
 PR101 = "https://github.com/acme/widgets/pull/101"
 PR104 = "https://github.com/acme/widgets/pull/104"
+PR107 = "https://github.com/acme/widgets/pull/107"
 
 #: For each seeded task: the current stage, then one stage with its state,
 #: its link and its detail.
@@ -181,8 +185,9 @@ WANT: dict[str, tuple[str, str, str, str | None, str | None]] = {
     "pr_open": ("verify", "build", "passed", PR101, None),
     "ci": ("verify", "ci", "pending", CI_LINK, "running"),
     "merge_queue": ("verify", "merge", "pending", MQ_LINK, "in queue"),
-    "merged": ("verify", "merge", "passed", PR104, None),
-    "failed": ("verify", "ci", "failed", FAIL_LINK, None),
+    "merged": ("release", "merge", "passed", PR104, None),
+    "failed": ("verify", "ci", "pending", FAIL_LINK, "claimed failed"),
+    "ci_github": ("merge", "ci", "passed", PR107, None),
     "waiting_on_person": ("build", "build", "pending", None, "run open"),
 }
 
@@ -200,6 +205,10 @@ def _check(name: str, row: dict[str, Any]) -> None:
     assert (got["state"], got["link"], got["detail"]) == (state, link, detail), (name, got)
     assert got["since"], name
     assert row["waiting_on_person"] is (name == "waiting_on_person"), name
+    if name in ("merged", "ci_github"):
+        # No verifier record behind the furthest passed stage.
+        assert (found["verify"]["state"], found["verify"]["detail"]) == (
+            "pending", "skipped"), name
 
 
 _SAMPLE: dict[str, Any] = {}
