@@ -16,6 +16,10 @@ catalog of ``test_h3_rls_promotion_rehearsal``).
   no thread.
 * The route answers a 404 for a mailbox of another member. The write resolver
   names the same mail as the read.
+* End to end: the REAL tool ``my_tasks_capture_from_mail`` calls the REAL
+  routes. The subject and the recipients of its card are those of the sent
+  mail that the write stored on the task. A new sent mail between the card and
+  the click gives a 409, and no task.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 Run it through the scratch slot tooling of the box, or::
@@ -27,18 +31,20 @@ Run it through the scratch slot tooling of the box, or::
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
 from acb_auth.permissions import EffectiveAccess
 from acb_auth.roles import UserContext, UserRole
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 
 from tests.unit.test_email_keep_separate import (  # noqa: F401  (fixtures by name)
@@ -230,3 +236,144 @@ async def test_r8_the_route_and_the_write_resolver_name_the_same_mail(world) -> 
         with pytest.raises(HTTPException) as cross:
             await ce.preview_commitment_thread(req, user=_user(w.m.me, w.p.org_b))
     assert cross.value.status_code == 404
+
+
+# ── End to end: the card row is the written row ──────────────────────────────
+
+
+@pytest.fixture
+def tool(world, monkeypatch):
+    """The REAL tool, with its HTTP seam on the REAL routes. ``_request`` stays
+    real: its client sends to an in-process app that mounts the tasks router.
+    Only the card (the click) and the mail provider are stand-ins."""
+    from acb_auth import get_current_user
+    from acb_skills import ask_tools
+    from gateway.routes.email import core as email_core
+    from gateway.routes.tasks import capture_email as ce
+    from skill_my_tasks import core
+
+    w = world
+    app = FastAPI()
+    app.include_router(ce.router)
+    app.dependency_overrides[get_current_user] = lambda: _user(w.m.me, w.p.org_a)
+    client = httpx.AsyncClient
+    calls: list[tuple[str, int]] = []
+
+    async def seen(response: httpx.Response) -> None:
+        calls.append((response.request.url.path, response.status_code))
+
+    monkeypatch.setattr(core.httpx, "AsyncClient", lambda **kw: client(
+        transport=httpx.ASGITransport(app=app), event_hooks={"response": [seen]}, **kw))
+    monkeypatch.setattr(core, "_current_user_email", lambda: w.m.me)
+
+    async def no_provider(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("no mail provider in a test")
+
+    monkeypatch.setattr(email_core, "_provider_for_account", no_provider)
+    state = SimpleNamespace(w=w, calls=calls, cards=[], before_click=None)
+
+    async def approve(title: str, detail: str = "", context: str = "", **_kw: Any) -> bool:
+        state.cards.append(context)
+        if state.before_click:
+            state.before_click()
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", approve)
+
+    async def run() -> str:
+        async with _as_member(w.p, w.p.org_a):
+            return await core.my_tasks_capture_from_mail(
+                account_id=w.ids["box_me"], thread_id=THREAD,
+                title="Send the numbers", disposition="NEXT")
+
+    state.run = run
+    try:
+        yield state
+    finally:
+        # The rows of the write. The world fixture removes the mail and the user.
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_tasks WHERE created_by = :u"), {"u": w.m.me})
+            c.execute(text("DELETE FROM pm_projects WHERE personal_owner = :u"),
+                      {"u": w.m.me})
+
+
+def _stored_tasks(w: Any) -> list[Any]:
+    with w.p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT title, origin FROM pm_tasks WHERE created_by = :u"),
+            {"u": w.m.me}).fetchall()
+
+
+def _card_sent_row(card: str) -> tuple[str, int, list[str]]:
+    """``(subject, count, addresses)`` of the "your sent mail" line of a card."""
+    [line] = [x for x in card.splitlines() if x.startswith("your sent mail:")]
+    got = re.fullmatch(
+        r"your sent mail: subject «([^»]*)», to (\d+) address(?:es)?: (.*)", line)
+    assert got, line
+    return got[1], int(got[2]), re.findall(r"«([^»]*)»", got[3])
+
+
+@pytest.mark.asyncio
+async def test_r8_the_card_row_and_the_written_row_are_the_same(tool) -> None:
+    """The thread holds two sent mails, with another subject and other
+    recipients. Mutation: let the write pick another mail than the card -> red."""
+    w = tool.w
+    answer = await tool.run()
+
+    assert answer.startswith("Made one task from the mail:"), answer
+    assert tool.calls == [("/tasks/capture/from-reply/preview", 200),
+                          ("/tasks/capture/from-reply/create", 200)]
+    [card] = tool.cards
+    subject, count, shown = _card_sent_row(card)
+
+    [task] = _stored_tasks(w)
+    assert task.title == "Send the numbers"
+    origin = task.origin
+    assert (origin["email_id"], origin["thread_id"]) == (w.ids["sent"], THREAD)
+    assert origin["account_id"] == w.ids["box_me"] and origin["commitment"] is True
+    # Read the mail that the task names, and compare it with the card.
+    with w.p.admin_engine.connect() as c:
+        mail = c.execute(text(
+            "SELECT subject, thread_id, folder, to_addresses, cc_addresses "
+            "FROM email_messages WHERE id = CAST(:id AS uuid)"),
+            {"id": origin["email_id"]}).one()
+    assert (mail.thread_id, mail.folder) == (THREAD, "sent")
+    assert subject == mail.subject == origin["subject"] == "Re: Deck"
+    stored: dict[str, str] = {}
+    for a in [*mail.to_addresses, *mail.cc_addresses]:
+        stored.setdefault(a["email"].casefold(), a["email"])
+    assert shown == list(stored.values()) == ["ravi@vendor.test", "priya@vendor.test"]
+    assert count == len(stored)
+    assert f"thread: «{origin['thread_id']}»" in card.splitlines()
+
+
+@pytest.mark.asyncio
+async def test_r8_a_new_sent_mail_after_the_card_writes_no_task(tool) -> None:
+    """Mutation: drop the ``expect_email_id`` check -> a task of a mail that the
+    card did not show -> red."""
+    from skill_my_tasks import core
+
+    w = tool.w
+
+    def new_mail() -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_messages (id, account_id, provider_message_id, "
+                "thread_id, folder, from_address, to_addresses, cc_addresses, subject, "
+                "body_text, snippet, received_at, organization_id) VALUES "
+                "(gen_random_uuid(), CAST(:a AS uuid), :pid, :th, 'sent', "
+                "CAST(:fr AS jsonb), CAST(:to AS jsonb), '[]'::jsonb, 'Re: Deck (new)', "
+                "'body', 'body', :at, CAST(:o AS uuid))"),
+                {"a": w.ids["box_me"], "pid": f"r4015-{uuid.uuid4().hex[:8]}", "th": THREAD,
+                 "fr": json.dumps({"email": "x@r4015.test"}),
+                 "to": json.dumps([{"email": "other@vendor.test"}]),
+                 "at": NOW, "o": w.p.org_a})
+
+    tool.before_click = new_mail
+    answer = await tool.run()
+
+    assert answer == core.MAIL_THREAD_CHANGED, answer
+    assert tool.calls == [("/tasks/capture/from-reply/preview", 200),
+                          ("/tasks/capture/from-reply/create", 409)]
+    assert _card_sent_row(tool.cards[0])[0] == "Re: Deck"
+    assert _stored_tasks(w) == []
