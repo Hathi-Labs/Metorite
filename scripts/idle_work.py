@@ -540,8 +540,11 @@ class Stopper:
     ``idle-keep.txt`` (rule 7), a person's machine and a session whose
     worktree holds S1 or S2 work. Just before a stop it reads again: the
     session is still idle and not working, its worktree changed nothing in the
-    last hour (rule 2) and can be read, and its runs can be read. Any doubt
-    leaves the session running. The session stops first, then each run is
+    last hour (rule 2) and can be read, and its runs can be read. The session
+    is read by its id, never by its name, and a name that two sessions share
+    stops nothing. Its worktrees come from its open runs' tasks (a session's
+    cwd is the primary checkout on the box), and a session with no mapped
+    worktree is not stopped. Any doubt leaves the session running. The session stops first, then each run is
     released: a run whose release fails becomes S5 for the next pass.
     Fence: ``tests/unit/test_idle_work.py``."""
 
@@ -576,40 +579,63 @@ class Stopper:
 
     def stop(self, name: str, item: dict) -> None:
         i = item["line"]
-        if not item["short"]:
-            return self.note(i, "not stopped: no short id")
+        if not item["short"] or not item["sid"]:
+            return self.note(i, "not stopped: no session id")
         agents = self.fresh_agents()
-        now_a = next((a for a in agents or [] if str(a.get("name") or "") == name), None)
+        if agents is None:
+            return self.note(i, "not stopped: the sessions cannot be read again")
+        # By its session id, never by name: an old and a new session can share one.
+        now_a = next((a for a in agents if str(a.get("sessionId") or "") == item["sid"]), None)
         if now_a is None:
             return self.note(i, "not stopped: the session cannot be read again")
+        if sum(1 for a in agents if str(a.get("name") or "") == name) > 1:
+            return self.note(i, "not stopped: another session here has the same name, "
+                                "so its runs cannot be told apart")
         if str(now_a.get("state") or "") == "working":
             return self.note(i, "not stopped: it is working now")
         age = self.f.transcript_age(item["sid"])
         if age is None or age < SESSION_IDLE_S:
             return self.note(i, "not stopped: its transcript changed since the scan")
-        cwd = Path(item["cwd"]) if item["cwd"] else None
-        if cwd is not None and cwd.is_dir() and (cwd / ".git").exists():
-            facts = self.f.tree_facts({"path": str(cwd)})
-            if not facts or "error" in facts:
-                return self.note(i, "not stopped: its worktree cannot be read")
-            if facts["idle"] < RECENT_S:
-                return self.note(i, "not stopped: its worktree changed in the last hour (rule 2)")
-            if facts["dirty"] or facts["unpushed"]:
-                return self.note(i, "not stopped: its worktree holds unsaved work (S1 or S2 first)")
         runs = self.open_runs()
         if runs is None:
             return self.note(i, "not stopped: its runs cannot be read")
-        mine = [str(r.get("id")) for r in runs
+        mine = [r for r in runs
                 if _plain(r.get("agent_host")) == self.f.machine and _plain(r.get("agent_label")) == name
                 and r.get("status") in ("in_progress", "awaiting", "created")]
+        why = self.trees_block(mine)
+        if why:
+            return self.note(i, f"not stopped: {why}")
         rc, _ = self.f.run([self.f.claude, "stop", item["short"]], None, timeout=60)
         if rc != 0:
             return self.note(i, "not stopped: claude stop failed")
-        failed = [r for r in mine if not self.release(r, STOP_HANDOFF)]
+        failed = [r for r in mine if not self.release(str(r.get("id")), STOP_HANDOFF)]
         tail = f", {len(mine) - len(failed)} run(s) released with a handoff"
         if failed:
             tail += f", {len(failed)} release(s) failed (S5 next pass)"
         self.note(i, "stopped" + tail, did=True)
+
+    def trees_block(self, runs: list[dict]) -> str | None:
+        """Why the worktrees of these runs stop the stop, or None when all are safe.
+
+        A session's cwd is the primary checkout on the box, so the map goes
+        through the task of each open run, to the worktrees whose branch name
+        carries that task's short id. No mapped worktree is a reason too."""
+        shorts = {"mt-" + str(r.get("task_id") or "").replace("-", "")[:8] for r in runs if r.get("task_id")}
+        trees = [t for t in self.f.worktrees()
+                 if t.get("branch") and any(re.search(rf"(?:^|[/_-]){s}(?=$|[/_-])", t["branch"]) for s in shorts)]
+        if not trees:
+            return "no worktree here maps to its runs' tasks"
+        for t in trees:
+            facts = self.f.tree_facts(t)
+            if not facts or "error" in facts:
+                return f"worktree {t['path']} cannot be read"
+            if facts["idle"] < RECENT_S:
+                return f"worktree {t['path']} changed in the last hour (rule 2)"
+            if facts["dirty"] or facts["unpushed"]:
+                return f"worktree {t['path']} holds unsaved work (S1 or S2 first)"
+            if t["branch"] in self.f.branch_items:
+                return f"branch {t['branch']} has no PR (S3 first)"
+        return None
 
     def release_stale(self, run_id: str, item: dict) -> None:
         i = item["line"]

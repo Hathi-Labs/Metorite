@@ -863,17 +863,19 @@ def test_no_draft_opens_when_the_worktree_list_cannot_be_read(machine, monkeypat
 
 # ── IDLE-4: stop an idle session (S4), release a stale run (S5) ─────────────
 
+TASK_ID = "0000abcd-1111-2222-3333-444444444444"  # short id mt-0000abcd
+
 
 class Runs:
     """The Metorite side: the open runs, and each release with its handoff."""
 
     def __init__(self, runs=None, ok=True):
         self.runs = runs if runs is not None else [
-            {"id": "run-idle", "status": "in_progress", "agent_label": {"untrusted_text": "lane-idle"},
-             "agent_host": {"untrusted_text": "metorite-home"}},
-            {"id": "run-other-host", "status": "in_progress", "agent_label": "lane-idle",
+            {"id": "run-idle", "task_id": TASK_ID, "status": "in_progress",
+             "agent_label": {"untrusted_text": "lane-idle"}, "agent_host": {"untrusted_text": "metorite-home"}},
+            {"id": "run-other-host", "task_id": TASK_ID, "status": "in_progress", "agent_label": "lane-idle",
              "agent_host": "VJ laptop"},
-            {"id": "run-done", "status": "completed", "agent_label": "lane-idle",
+            {"id": "run-done", "task_id": TASK_ID, "status": "completed", "agent_label": "lane-idle",
              "agent_host": "metorite-home"},
         ]
         self.ok = ok
@@ -886,6 +888,19 @@ class Runs:
 
 def stopped(m) -> list[str]:
     return m.stopped.read_text(encoding="utf-8").split() if m.stopped.exists() else []
+
+
+def task_tree(m, when=OLD, dirty=False):
+    """The worktree of lane-idle's task: a branch that carries mt-0000abcd, pushed and with a PR."""
+    wt = m.tree("idle4", "devx-idle4-mt-0000abcd")
+    commit(wt, "w.txt", "work", when=when)
+    git(wt, "push", "-q", "origin", "devx-idle4-mt-0000abcd")
+    prs = m.gh_calls.parent / "prs.json"
+    prs.write_text(prs.read_text(encoding="utf-8") + "devx-idle4-mt-0000abcd\n", encoding="utf-8")
+    if dirty:
+        (wt / "wip.txt").write_text("unsaved", encoding="utf-8")
+        age(wt / "wip.txt", OLD)
+    return wt
 
 
 def stop_run(m, runs=None, states=("S4",), **kw):
@@ -902,6 +917,7 @@ def s4_row(f, name) -> str:
 
 
 def test_an_idle_session_is_stopped_and_its_run_released_with_a_handoff(machine):
+    task_tree(machine)
     f, runs = stop_run(machine)
     assert stopped(machine) == ["s1"]  # lane-idle only
     assert [r for r, _ in runs.released] == ["run-idle"]  # not another host's run, not a done one
@@ -913,6 +929,7 @@ def test_an_idle_session_is_stopped_and_its_run_released_with_a_handoff(machine)
 
 def test_a_keeper_lane_and_a_keep_listed_session_are_never_stopped(machine):
     """Rule 4 (keeper-lanes.txt) and rule 7 (idle-keep.txt)."""
+    task_tree(machine)
     f, _runs = stop_run(machine)
     assert "s2" not in stopped(machine) and "s3" not in stopped(machine)
     assert "never stopped" in s4_row(f, "lane-keep") and "never stopped" in s4_row(f, "lane-keeper")
@@ -920,31 +937,50 @@ def test_a_keeper_lane_and_a_keep_listed_session_are_never_stopped(machine):
 
 
 def test_on_a_persons_machine_nothing_is_stopped(machine):
+    task_tree(machine)
     _f, runs = stop_run(machine, person=True)
     assert stopped(machine) == [] and runs.released == []
 
 
-def _agent_cwd(m, name, cwd):
-    agents = json.loads(m.agents_file.read_text(encoding="utf-8"))
-    for a in agents:
-        if a["name"] == name:
-            a["cwd"] = str(cwd)
-    m.agents_file.write_text(json.dumps(agents), encoding="utf-8")
-
-
 def test_a_session_whose_worktree_changed_in_the_last_hour_is_not_stopped(machine):
-    """Rule 2: lane-idle's worktree is clean and pushed, and its last change
+    """Rule 2: the worktree of its task is clean and pushed, and its last change
     (a commit) is 30 minutes old. Only the one-hour rule can stop the stop."""
-    wt = machine.tree("recent", "devx-recent-mt-0000abcd")
-    commit(wt, "r.txt", "work", when=NOW - 1800)
-    git(wt, "push", "-q", "origin", "devx-recent-mt-0000abcd")
-    _agent_cwd(machine, "lane-idle", wt)
+    task_tree(machine, when=NOW - 1800)
     f, runs = stop_run(machine)
     assert stopped(machine) == [] and runs.released == []
-    assert "its worktree changed in the last hour (rule 2)" in s4_row(f, "lane-idle")
+    assert "changed in the last hour (rule 2)" in s4_row(f, "lane-idle")
+
+
+def test_a_session_whose_task_worktree_holds_unsaved_work_is_not_stopped(machine):
+    task_tree(machine, dirty=True)
+    f, _runs = stop_run(machine)
+    assert stopped(machine) == []
+    assert "holds unsaved work" in s4_row(f, "lane-idle")
+
+
+def test_a_session_with_no_mapped_worktree_is_not_stopped(machine):
+    """Its cwd is the primary checkout, as on the box: with no worktree for its
+    runs' tasks there is nothing to check, so it keeps running."""
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "no worktree here maps to its runs' tasks" in s4_row(f, "lane-idle")
+
+
+def test_two_sessions_with_one_name_stop_nothing(machine):
+    """An old session and a new one share a name: their runs cannot be told
+    apart, so the stop of the old one could release the new one's run."""
+    task_tree(machine)
+    agents = json.loads(machine.agents_file.read_text(encoding="utf-8"))
+    agents.append({**next(a for a in agents if a["name"] == "lane-idle"), "sessionId": "s9", "id": "s9",
+                   "state": "working"})
+    machine.agents_file.write_text(json.dumps(agents), encoding="utf-8")
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "another session here has the same name" in s4_row(f, "lane-idle")
 
 
 def test_a_session_that_is_working_now_is_not_stopped(machine):
+    task_tree(machine)
     agents = json.loads(machine.agents_file.read_text(encoding="utf-8"))
     f = finder(machine, releaser=Runs().release, open_runs_reader=lambda: Runs().runs)
     f.scan()
@@ -958,18 +994,21 @@ def test_a_session_that_is_working_now_is_not_stopped(machine):
 
 
 def test_unreadable_runs_leave_the_session_running(machine):
+    task_tree(machine)
     f, runs = stop_run(machine, open_runs_reader=lambda: None)
     assert stopped(machine) == [] and runs.released == []
     assert "its runs cannot be read" in s4_row(f, "lane-idle")
 
 
 def test_a_failed_release_is_reported_and_left_for_s5(machine):
+    task_tree(machine)
     f, _runs = stop_run(machine, runs=Runs(ok=False))
     assert stopped(machine) == ["s1"]
     assert "1 release(s) failed (S5 next pass)" in s4_row(f, "lane-idle")
 
 
 def test_a_release_never_goes_out_without_a_handoff(machine, monkeypatch):
+    task_tree(machine)
     monkeypatch.setattr(iw, "STOP_HANDOFF", {"done": "x", "left": "", "next": "y"})
     f, runs = stop_run(machine)
     assert runs.released == []  # the empty "left" stops the release itself
