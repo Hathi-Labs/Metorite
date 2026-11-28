@@ -35,6 +35,7 @@ import_window.py   — the import floor: the ceiling, the range and the floor
 storage.py         — the storage meter, the limit, and the removal of older mail
 html_tier.py       — the HTML hot window and its two flags
 llm_cap.py         — the cap and the daily budget of the email model calls
+auth_failure.py    — the one classifier of a sign-in failure, and the ladder of the wait after one
 ```
 
 A bare test file name below is under `tests/unit/`. Keep the contract numbers,
@@ -147,6 +148,10 @@ persists them directly to `email_messages`. The gateway lifespan starts and stop
   - **The meter of an import.** Do not run the full meter after each batch. `storage.ImportMeter` runs it after the first batch and near the limit, at most `IMPORT_FULL_METERS` times in a run. Each other batch adds the growth of its own rows.
   - **The share of a cycle.** `scheduler._cycle_mails` is the one rule. An import that goes on from `import_reached_at` reads at most `RESUME_CYCLE_MAILS` (1,000) in a cycle, so the sweep runs between the shares (Q2). Fences: the `email-storage-t6f-*` set in `test_email_storage_limit.py`.
 - ⚠️ `post_sync.triage_once_per_cycle` is the one reader of `EMAIL_TRIAGE_ONCE_PER_CYCLE`, and `post_sync.status_skips_rule_match` of `EMAIL_STATUS_SKIPS_RULE_MATCH`. Fence: `test_email_triage_once.py`. `post_sync.classify_one_at_a_time` is the one reader of `EMAIL_CLASSIFY_ONE_AT_A_TIME` (H-285, default off). With it on, a second classify of one mailbox skips while the first runs, in one gateway process. Fence: `test_email_classify_one_at_a_time.py`.
+- ⚠️ **A sign-in failure waits on a ladder** (task 4211). `auth_failure.py` is the one classifier (`is_auth_failure`, `needs_reconnect`). The gateway imports it and keeps no copy of the pattern.
+  - Before each sync, the loop reads the account and the newest sync-log rows in one query (`_auth_wait_left`). It waits 1 hour after the first sign-in failure since the last success, then 6 hours, then 24 hours.
+  - The wait comes from the database, so a restart keeps it. A reconnect or a success clears `sync_error`, and the wait ends.
+  - A tick in the wait calls no sync and no hook and writes no log row. A manual sync never reads the wait. Fence: `test_email_auth_wait.py` (R8 cases).
 - Interval: `email_accounts.sync_interval_secs` (default 300s)
 - `refresh_account_sync(account_id, organization_id)` and `remove_account_sync()` serve the CRUD routes. The organization comes from the session or the verified OAuth state, never from request input.
 - ⚠️ **Call `remove_account_sync` with no session open**, because it waits for the loop task. Fence: `test_email_disconnect_order.py`.

@@ -382,6 +382,15 @@ class _StopLoop(Exception):
 
 class TestTheLoop:
 
+    @pytest.fixture(autouse=True)
+    def _no_auth_wait(self, monkeypatch):
+        """No sign-in wait (task 4211), so the loop syncs at once and reads
+        no database."""
+        async def _none(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(sched, "_auth_wait_left", _none)
+
     async def test_the_loop_skips_when_busy_and_adds_no_backoff(self, monkeypatch):
         seen: dict[str, Any] = {}
 
