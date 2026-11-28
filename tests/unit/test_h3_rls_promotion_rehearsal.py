@@ -73,7 +73,7 @@ from acb_auth.access import (
 )
 from acb_auth.deps import _with_resolved_access
 from acb_auth.roles import UserContext, UserRole
-from acb_common.db import TenantUnbound, bind_tenant, clear_tenant
+from acb_common.db import TenantUnbound, bind_tenant, clear_tenant, current_tenant
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, ProgrammingError
@@ -2288,6 +2288,9 @@ class TestOrgOwnerOfBindUnderForceRls:
                 bind_tenant(promoted.org_a)
                 assert await access_mod.org_owner_of(slug) == email
                 assert await access_mod.org_owner_of("h3rls-a") is None  # org A has no owner role
+                # The read bound the slug's org for one transaction only: the
+                # request's own tenant is still org A.
+                assert current_tenant() == promoted.org_a
         finally:
             clear_tenant()
             self._unseed_org(promoted.admin_engine, org_id, email)
