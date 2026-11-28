@@ -196,15 +196,17 @@ def test_the_token_goes_to_google_only() -> None:
     assert store._GCS_TOKEN_URL.startswith("http://metadata.google.internal/")
 
     class _Request:
-        url = "https://evil.example/bucket/key"
-        headers: dict[str, str] = {}
+        def __init__(self) -> None:
+            self.url = "https://evil.example/bucket/key"
+            self.headers: dict[str, str] = {}
 
+    request = _Request()
     with pytest.raises(store.ObjectStoreError, match="another host"):
-        store._Credentials()._sign_gcs(_Request())
-    _Request.url = "https://storage.googleapis.com.evil.example/b/k"
+        store._Credentials()._sign_gcs(request)
+    request.url = "https://storage.googleapis.com.evil.example/b/k"
     with pytest.raises(store.ObjectStoreError, match="another host"):
-        store._Credentials()._sign_gcs(_Request())
-    assert _Request.headers == {}
+        store._Credentials()._sign_gcs(request)
+    assert request.headers == {}
 
 
 def test_enabled_for_each_backend(monkeypatch: pytest.MonkeyPatch, cfg) -> None:

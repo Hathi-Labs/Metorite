@@ -87,7 +87,7 @@ export type MailTransportKind = "resend" | "smtp";
  * the SMTP library, because client components import it.
  */
 export function mailTransportKind(env: EmailOtpEnv): MailTransportKind | null {
-  const chosen = (env.MAIL_TRANSPORT ?? "").trim();
+  const chosen = (env.MAIL_TRANSPORT ?? "").trim().toLowerCase();
   if (chosen === "" || chosen === "resend") return "resend";
   return chosen === "smtp" ? "smtp" : null;
 }

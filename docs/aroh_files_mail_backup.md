@@ -130,7 +130,8 @@ roles, and `aroh-sql-test` does not exist.
 
 1. `gcloud sql instances list --project=metorite-513907` must succeed.
 2. The instance `aroh-sql-test` must exist, with the ladder applied
-   (task 4238, `scripts/aroh/sql_test.sh`).
+   (task 4238). Its script `scripts/aroh/sql_test.sh` arrives with pull
+   request 2989. Merge that pull request first.
 3. Set the project for the shell:
 
    ```bash
@@ -199,10 +200,11 @@ exists.
      --format='yaml(ipAddresses,settings.userLabels)'
    ```
 
-5. The label `app=aroh` must be there. If it is not there, add it:
+5. The label `app=aroh` must be there. If it is not there, add it. Only the
+   `beta` command has the label flag.
 
    ```bash
-   gcloud sql instances patch aroh-sql-restore-drill $P \
+   gcloud beta sql instances patch aroh-sql-restore-drill $P \
      --update-labels=app=aroh,env=test
    ```
 
@@ -245,4 +247,6 @@ data.
 - A backup of the files bucket. Check its soft-delete setting after the bucket
   exists: `gcloud storage buckets describe gs://aroh-files-test`.
 - A logical dump outside Cloud SQL. Metorite keeps `scripts/backup_db.sh` for
-  Supabase.
+  Supabase. `docs/aroh_gcp_plan.md` §3 names one change to that script, the
+  flag `--no-role-passwords`. It is not made, because Aroh does not run the
+  script. Make it if Aroh later takes a logical dump.

@@ -103,12 +103,15 @@ describe("the transport setting", () => {
     expect(mailTransportKind({})).toBe("resend");
     expect(mailTransportKind({ MAIL_TRANSPORT: "resend" })).toBe("resend");
     expect(mailTransportKind({ MAIL_TRANSPORT: "smtp" })).toBe("smtp");
+    // Case and spaces do not matter, as for OBJECT_STORE_BACKEND.
+    expect(mailTransportKind({ MAIL_TRANSPORT: " SMTP " })).toBe("smtp");
+    expect(mailTransportKind({ MAIL_TRANSPORT: "Resend" })).toBe("resend");
     // The old gate: the flag and the key, with no MAIL_ name at all.
     expect(isEmailOtpConfigured({ EMAIL_OTP_ENABLED: "true", RESEND_API_KEY: "re_x" })).toBe(true);
   });
 
   it("opens no mail path for an unknown value, even with a Resend key", () => {
-    for (const value of ["SMTP", "gmail", "true"]) {
+    for (const value of ["smpt", "gmail", "true"]) {
       const env = { ...smtpEnv(587), MAIL_TRANSPORT: value, RESEND_API_KEY: "re_x" };
       expect(mailTransportKind(env)).toBeNull();
       expect(isEmailOtpConfigured(env)).toBe(false);
