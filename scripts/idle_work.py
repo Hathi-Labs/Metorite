@@ -345,7 +345,9 @@ class Finder:
         m = SHORT_ID_RE.search(msg) if rc == 0 else None
         if m:
             return f"mt-{m.group(1)}"
-        rc, out = self.git("branch", "-r", "--contains", f"{sha}^")
+        # Only a branch whose TIP is the parent commit. A branch that only
+        # contains it shares history, and names some other task.
+        rc, out = self.git("for-each-ref", f"--points-at={sha}^", "--format=%(refname:short)", "refs/remotes")
         for ln in out.splitlines() if rc == 0 else []:
             if "rescue/" in ln:
                 continue
@@ -371,11 +373,11 @@ class Finder:
         if not self.proc:
             self.add("REAPER", "scripts/reaper.py", None, "skipped: no /proc on this machine (Windows)")
             return
-        reaper = self.repo / "scripts" / "reaper.py"
-        rc, out = self.run([sys.executable, str(reaper), "--dry-run"], self.repo)
-        n = sum(1 for ln in out.splitlines() if ln.startswith("would "))
+        # The reaper's own dry run takes more than 10 minutes on the box, so
+        # this pass does not run it. The line points to the tool that owns
+        # merged worktrees and left processes.
         self.add("REAPER", "scripts/reaper.py", None,
-                 f"{n} item(s) in its dry run" if rc == 0 else "its dry run failed")
+                 "owns merged worktrees and left processes: see python scripts/reaper.py --dry-run")
 
     # ── the pass ────────────────────────────────────────────────────────────
 

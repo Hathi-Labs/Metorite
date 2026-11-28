@@ -111,6 +111,20 @@ def machine(tmp_path):
     commit(rescue, "saved.txt", "rescue: no review, do not merge (from devx-saved-mt-ffff6666)")
     git(rescue, "push", "-q", "origin", "HEAD:refs/heads/rescue/devx-saved/20261128")
     git(repo, "worktree", "remove", "--force", str(rescue))
+    # A box rescue ref whose message names no task. Its parent is the tip of
+    # devx-boxsave-mt-77778888. devx-aaa-later-mt-12121212 holds that commit too,
+    # with more on top, so "contains" would name it. Only the tip may count.
+    box = tree("boxsave", "devx-boxsave-mt-77778888")
+    commit(box, "box.txt", "box work")
+    git(box, "push", "-q", "origin", "devx-boxsave-mt-77778888")
+    git(box, "checkout", "-q", "-b", "devx-aaa-later-mt-12121212")
+    commit(box, "later.txt", "later work")
+    git(box, "push", "-q", "origin", "devx-aaa-later-mt-12121212")
+    git(box, "checkout", "-q", "devx-boxsave-mt-77778888")
+    commit(box, "saved2.txt", "WIP rescue of a box worktree")
+    git(box, "push", "-q", "origin", "HEAD:refs/heads/rescue/box-wt-boxsave/20261128")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "worktree", "remove", "--force", str(box))
 
     projects = tmp_path / "projects" / "p"
     projects.mkdir(parents=True)
@@ -173,9 +187,12 @@ def test_one_line_for_each_state_on_a_fake_machine(machine):
     assert [(t, k) for t, k, _ in s["S1"]] == [(str(machine.dirty), "mt-aaaa1111")]
     assert [(t, k) for t, k, _ in s["S2"]] == [(str(machine.unpushed), "mt-bbbb2222")]
     assert sorted((t, k) for t, k, _ in s["S3"]) == [
+        ("devx-aaa-later-mt-12121212", "mt-12121212"), ("devx-boxsave-mt-77778888", "mt-77778888"),
         ("devx-nopr-mt-dddd4444", "mt-dddd4444"), ("devx-plain", "mt-1234abcd")]
-    assert [t for t, _, _ in s["RESCUE"]] == ["rescue/devx-saved/20261128"]
-    assert s["RESCUE"][0][1] == "mt-ffff6666"
+    assert dict((t, k) for t, k, _ in s["RESCUE"]) == {
+        "rescue/devx-saved/20261128": "mt-ffff6666",
+        "rescue/box-wt-boxsave/20261128": "mt-77778888",
+    }
     assert {"LBB-3", "REAPER", "S4", "S5"} <= set(s)
 
 
