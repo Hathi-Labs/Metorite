@@ -1005,8 +1005,8 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C3** | 🔨 BUILT, dark (2026-11-11) | STD | AGENT-SAFE | [row](ai_studio_rows/C3.md) |
 | **C4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4.md) |
 | **C4a-1** | 🔨 BUILT, dark (2026-11-13, task 3084) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4a-1.md) |
-| **C4a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4a-2.md) |
-| **C4b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C4b.md) |
+| **C4a-2** | 🔨 BUILT, dark (2026-11-13, task 3085) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4a-2.md) |
+| **C4b** | 🔨 BUILT, dark (2026-11-15, task 3086) | STD | AGENT-SAFE | [row](ai_studio_rows/C4b.md) |
 | **C5a** | 🔨 BUILT, dark (2026-11-13, task 1159) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C5a.md) |
 | **C5b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C5b.md) |
 | **C6** | 🔨 BUILT, dark (2026-11-02) | STD | AGENT-SAFE | [row](ai_studio_rows/C6.md) |
@@ -1035,7 +1035,10 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C20** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C20.md) |
 | **C21** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C21.md) |
 | **C22** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C22.md) |
-| **C23** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C23.md) |
+| **C23a** | 🔨 BUILT, dark (2026-11-14, task 2354) | STD | AGENT-SAFE | [row](ai_studio_rows/C23a.md) |
+| **C23b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23b.md) |
+| **C23c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23c.md) |
+| **C23d** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C23d.md) |
 | **C24a** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE | [row](ai_studio_rows/C24a.md) |
 | **C24b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C24b.md) |
 | **C25** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C25.md) |
@@ -1061,7 +1064,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D11b** | 🔨 BUILT, preview only (2026-11-03) | STD | AGENT-SAFE | [row](ai_studio_rows/D11b.md) |
 | **D12** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/D12.md) |
 | **D13a** | 🔨 BUILT, dark (2026-11-14, task 1421) | STD | AGENT-SAFE | [row](ai_studio_rows/D13a.md) |
-| **D13b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
+| **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c.md) |
 | **D13d** | open | STD | see row | [row](ai_studio_rows/D13d.md) |
@@ -1080,7 +1083,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D19c** | open | STD | see row | [row](ai_studio_rows/D19c.md) |
 | **D20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D20.md) |
 | **D21** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D21.md) |
-| **D22** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
+| **D22** | 🔨 PART BUILT, dark (2026-11-15, task 3086): D22a only | STD | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
 | **D23a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a.md) |
 | **D23a-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a-2.md) |
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
@@ -1274,6 +1277,8 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8e** | open | HIGH | see row | [row](ai_studio_rows/I8e.md) |
 | **I8f** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
 | **I9** | 🔨 I9a BUILT, dark (2026-11-14, task 3169) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9.md) |
+| **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
+| **I9b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
 | **I10a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
