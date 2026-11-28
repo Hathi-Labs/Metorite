@@ -1234,7 +1234,9 @@ async def _related_step(
     return related
 
 
-async def card_related(user: UserContext, anchor: Hit, words_of: list[str]) -> list[Hit]:
+async def card_related(
+    user: UserContext, anchor: Hit, words_of: list[str],
+) -> tuple[list[Hit], bool]:
     """The related records of one record, for the card of ``resolve_name``
     (KG-7, D-FIND-3, ``knowledge_graph.md`` §9.1).
 
@@ -1243,10 +1245,19 @@ async def card_related(user: UserContext, anchor: Hit, words_of: list[str]) -> l
     its app as the member, as in the search, so a hidden record leaves no
     trace. At most :data:`CARD_PER_HIT`, inside :data:`RELATED_TOKENS` and
     :data:`CARD_BUDGET_S`. No chat model runs.
+
+    It also gives True when the step loaded in full: no source of the live
+    links failed or ran out of time, and time was left at the end. A stored
+    neighbour that failed to open is not counted, because it has no note.
     """
     loop = asyncio.get_running_loop()
-    return await _related_step(user, [anchor], words_of, since=None,
-                               until=loop.time() + CARD_BUDGET_S, per_hit=CARD_PER_HIT)
+    until = loop.time() + CARD_BUDGET_S
+    notes: dict[str, dict[str, Any]] = {}
+    hits = await _related_step(user, [anchor], words_of, since=None, until=until,
+                               notes=notes, per_hit=CARD_PER_HIT)
+    late = loop.time() >= until - BROADEN_FLOOR_S
+    failed = any(n.get("outcome") in ("timed_out", "failed") for n in notes.values())
+    return hits, not (late or failed)
 
 
 async def _add_related(

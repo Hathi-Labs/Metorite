@@ -33,18 +33,19 @@ from tests.unit.test_resolve_name_tool import PERSON, apps  # noqa: F401
 
 
 def ask(name: str, card: bool = False) -> dict[str, Any]:
-    return asyncio.run(names.resolve_names(name=name, kinds=None, card=card, user=member(*ALL)))
+    return asyncio.run(names.resolve_names(name=name, kinds=None, card="true" if card else "",
+                                           user=member(*ALL)))
 
 
 @pytest.fixture()
 def spy(monkeypatch) -> list[tuple[str, list[str]]]:
     calls: list[tuple[str, list[str]]] = []
 
-    async def related(user: Any, anchor: Hit, words: list[str]) -> list[Hit]:
+    async def related(user: Any, anchor: Hit, words: list[str]) -> tuple[list[Hit], bool]:
         calls.append((f"{anchor.kind}:{anchor.id}", words))
         return [Hit(app="tasks", kind="task", id="t-1", title="Ship the unit", hint="Task · Ops",
                     href="/projects?task=t-1", matched_by="related", from_=f"person:{anchor.id}",
-                    edge="task_of", covers=0, of=1)]
+                    edge="task_of", covers=0, of=1)], True
 
     monkeypatch.setattr(company, "card_related", related)
     return calls
@@ -75,13 +76,14 @@ class TestOneSureRecord:
         assert answer["card"]["of"] == f"person:{PERSON}"
         assert [h["id"] for h in answer["card"]["related"]] == ["t-1"]
         assert spy == [(f"person:{PERSON}", ["gitanjali", "rao"])]
-        assert set(answer["card"]) == {"of", "related"}
+        assert set(answer["card"]) == {"of", "related", "loaded"}
+        assert answer["card"]["loaded"] is True
 
     def test_several_records_get_no_card(self, apps, spy, monkeypatch):  # noqa: F811
         graph_on(monkeypatch)
         answer = ask("Sharat Satyanarayana", card=True)
         assert answer["verdict"] != "one"
-        assert answer["card"] is None and spy == []
+        assert answer["card"] == {"of": None, "reason": "verdict"} and spy == []
 
     def test_a_failed_step_gives_an_empty_card(self, apps, monkeypatch):  # noqa: F811
         graph_on(monkeypatch)
@@ -91,7 +93,24 @@ class TestOneSureRecord:
 
         monkeypatch.setattr(company, "card_related", boom)
         assert ask("Gitanjali Rao", card=True)["card"] == {
-            "of": f"person:{PERSON}", "related": []}
+            "of": f"person:{PERSON}", "related": [], "loaded": False}
+
+    def test_a_kind_with_no_card_says_so(self, apps, spy, monkeypatch):  # noqa: F811
+        """Review P1: a saved name or a member is one sure record with no
+        card. The card says the kind, never "ask which"."""
+        graph_on(monkeypatch)
+        answer = {"verdict": "one", "rows": [
+            {"app": "profile", "kind": "alias", "id": "a@x.test", "name": "Boss",
+             "href": "", "match": "alias"}]}
+        card = asyncio.run(names.card_of(member(*ALL), answer, "Boss"))
+        assert card == {"of": None, "reason": "kind"} and spy == []
+
+    def test_card_maybe_is_no_card_and_no_422(self, apps, spy, monkeypatch):  # noqa: F811
+        """Review P2: `card` is plain text, so FastAPI checks nothing first."""
+        graph_on(monkeypatch)
+        answer = asyncio.run(names.resolve_names(
+            name="Gitanjali Rao", kinds=None, card="maybe", user=member(*ALL)))
+        assert "card" not in answer and spy == []
 
 
 class TestTheText:
@@ -104,10 +123,23 @@ class TestTheText:
         assert lines[at + 1].endswith(f"[related: a task of person:{PERSON[:8]}…]")
 
     def test_no_card_tells_the_model_to_ask(self):
-        assert cst.format_card({"verdict": "several", "rows": [], "card": None}).endswith(
-            cst.CARD_NONE)
-        assert cst.format_card({"verdict": "one", "rows": [], "card": {
-            "of": "person:x", "related": []}}).endswith(cst.CARD_EMPTY)
+        def text(card: Any) -> str:
+            return cst.format_card({"verdict": "one", "rows": [], "card": card})
+
+        assert text({"of": None, "reason": "verdict"}).endswith(cst.CARD_NONE)
+        assert text({"of": None, "reason": "kind"}).endswith(cst.CARD_KIND)
+        assert text(None).endswith(cst.CARD_OFF)
+        assert text({"of": "person:x", "related": [], "loaded": True}).endswith(cst.CARD_EMPTY)
+
+    def test_a_card_that_did_not_load_never_says_nothing_links(self):
+        """Review P1 (FIND-4): a failed or late step gives the partial line,
+        with or without records, and never the empty line."""
+        hit = {"kind": "task", "id": "t-1", "title": "T", "hint": "Task", "href": "/",
+               "from": "person:p-1", "edge": "task_of", "matched_by": "related"}
+        for related in ([], [hit]):
+            got = cst.format_card({"verdict": "one", "rows": [], "card": {
+                "of": "person:p-1", "related": related, "loaded": False}})
+            assert got.endswith(cst.CARD_PARTIAL) and cst.CARD_EMPTY not in got
 
 
 class TestOneTool:
@@ -143,7 +175,8 @@ class TestTheRealStep:
         g.edges = [("deal", "d-1", "task", "t-1"), ("deal", "d-1", "task", "t-2")]
         g.closed.add("task:t-2")
         anchor = Hit(app="crm", kind="deal", id="d-1", title="", hint="", href="")
-        got = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+        got, loaded = asyncio.run(company.card_related(member(*ALL), anchor, ["neuropeak"]))
+        assert loaded is True
         ids = [h.id for h in got]
         assert "t-1" in ids and "t-2" not in ids
         assert len(ids) > company.RELATED_PER_HIT

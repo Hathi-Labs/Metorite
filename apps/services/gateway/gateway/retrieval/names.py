@@ -612,7 +612,9 @@ async def resolve_names(
     # gets 404 before any check of the input.
     name: str = "",
     kinds: str | None = None,
-    card: bool = False,
+    # A plain string, so FastAPI checks nothing before the 404 of an org off
+    # FIND_ORGS (review P2). Only "true" asks for the card.
+    card: str = "",
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The records that hold one name, in every app this member reaches.
@@ -655,7 +657,7 @@ async def resolve_names(
     # rows. Only a CRM that the two flags open gives one.
     answer = answer_of(typed, wanted, answers,
                        (*wanted, sources.MODULE_KIND) if not kinds else wanted, began)
-    if card is True and card_allowed(user):
+    if str(card).strip().lower() == "true" and card_allowed(user):
         answer["card"] = await card_of(user, answer, typed)
     return answer
 
@@ -673,34 +675,39 @@ def card_allowed(user: UserContext) -> bool:
 #: The verdicts of a card: one sure record, or one record that an app did not
 #: answer in full. Any other verdict gives no card, so the model asks first.
 CARD_VERDICTS = ("one", "partial")
+#: Why a card has no record (closed list): the verdict is not one sure record,
+#: or the one record is a kind with no card (a saved name, a member).
+CARD_REASONS = ("verdict", "kind")
 
 
-async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict[str, Any] | None:
-    """The card of the one sure record of *answer*, or ``None`` (KG-7).
+async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict[str, Any]:
+    """The card of the one sure record of *answer* (KG-7).
 
-    ``None`` unless the verdict is in :data:`CARD_VERDICTS` and the record is a
-    kind that rung 4 follows (``find.RELATED_KINDS``). The card holds the ref
-    of the record and its related records, each opened as the member
-    (``company.card_related``). It adds no alias, no name and no count: the
-    record's own row is in ``rows`` already. A failed step gives an empty
-    card, and the log line holds the error type only.
+    With no card, ``{"of": None, "reason": ...}``, a reason of
+    :data:`CARD_REASONS`: the verdict is not in :data:`CARD_VERDICTS`, or the
+    one record is no kind that rung 4 follows (``find.RELATED_KINDS``). Else
+    the ref of the record, its related records, each opened as the member
+    (``company.card_related``), and ``loaded``: False when a source failed or
+    the time ran out, so the tool never says that nothing links (review P1).
+    It adds no alias, no name and no count: the record's own row is in
+    ``rows`` already. The log line holds the error type only.
     """
     if answer.get("verdict") not in CARD_VERDICTS:
-        return None
+        return {"of": None, "reason": "verdict"}
     sure = [r for r in answer.get("rows") or []
             if r.get("match") in EXACT_MATCHES and r.get("kind") in find.RELATED_KINDS]
     if len(sure) != 1:
-        return None
+        return {"of": None, "reason": "kind"}
     row = sure[0]
     anchor = sources.Hit(app=str(row["app"]), kind=str(row["kind"]), id=str(row["id"]),
                          title=str(row.get("name") or ""), hint="", href=str(row.get("href") or ""))
     try:
-        related = await company.card_related(user, anchor, find.content_words(typed))
+        related, loaded = await company.card_related(user, anchor, find.content_words(typed))
     except Exception as exc:
         logger.info("search.names card failed", extra={"error": type(exc).__name__})
-        related = []
+        related, loaded = [], False
     return {"of": find.ref_of(anchor),
-            "related": [h.as_dict(stamp=True, find=True) for h in related]}
+            "related": [h.as_dict(stamp=True, find=True) for h in related], "loaded": loaded}
 
 
 async def saved_name_only(user: UserContext, name: Any, kinds: str | None) -> dict[str, Any] | None:
