@@ -533,7 +533,7 @@ the table above, on the same read.
 |---|---|---|---|---|
 | **CI-R1a** (task 4170) | Built. One edge vocabulary in `acb_common/edge_vocabulary.py`: node kinds, relations, the edge codes of find and their words | `graph.py`, `find.py` and the chat tool hold no list of their own. Each end of each relation has an edge code. The answers do not change | `test_edge_vocabulary.py`, `test_kg_links_writer.py`, `test_find_related.py` | STANDARD |
 | **CI-R1b** (task 4171) | Open. The FIND-3 step adds the `kb_links` neighbours to the live joins, behind a flag | No AMBIGUOUS edge, no removed edge and no INFERRED edge under 0.5. The owning app opens each neighbour as the member. A private record never shows. With the flag off, the answer is byte-identical | An R8 test on a real database, written by this slice | HIGH |
-| **CI-R1c** (task 4172) | Open. An expand migration adds the node kinds project, calendar event, Drive document and outside-connection record | R6, and the number is checked again at merge. A kind with no `open` reader never shows | An R8 test, written by this slice | HIGH |
+| **CI-R1c** (task 4172) | ✅ BUILT 2026-11-28, dark, migration 521 (§3.1a). An expand migration adds the node kinds project, calendar event, Drive document and outside-connection record | R6, and the number is checked again at merge. A kind with no `open` reader never shows | An R8 test, written by this slice | HIGH |
 
 ---
 

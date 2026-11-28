@@ -19,7 +19,10 @@
 --
 -- R6: expand only. Each value that a CHECK took before stays valid, so the
 -- old code meets the new schema. No column changes. No row changes.
--- Each CHECK is added NOT VALID, then validated, so the check of the old rows
+-- The runner commits each statement alone (scripts/apply_migrations.sh, no
+-- --single-transaction). So each DROP and its ADD are ONE statement: a failed
+-- ADD leaves the old CHECK in place, never no CHECK. Each CHECK is added NOT
+-- VALID, then validated in its own statement, so the check of the old rows
 -- holds a light lock (SHARE UPDATE EXCLUSIVE) and not an exclusive one.
 --
 -- Depends on: 355_kb_links_graph_edges.sql (the two CHECKs).
@@ -32,8 +35,9 @@ SET lock_timeout = '5s';
 
 -- kb-graph-target-kinds: the old values of 272, the node kinds of §3.1, and
 -- the five kinds of §3.1a.
-ALTER TABLE kb_links DROP CONSTRAINT IF EXISTS kb_links_target_kind_check;
-ALTER TABLE kb_links ADD CONSTRAINT kb_links_target_kind_check
+ALTER TABLE kb_links
+    DROP CONSTRAINT IF EXISTS kb_links_target_kind_check,
+    ADD CONSTRAINT kb_links_target_kind_check
     CHECK (target_kind IN ('page', 'task', 'project', 'crm_record',
                            'email_thread', 'meeting', 'artifact', 'url',
                            'email', 'person', 'lead', 'deal', 'contact',
@@ -43,8 +47,9 @@ ALTER TABLE kb_links ADD CONSTRAINT kb_links_target_kind_check
 ALTER TABLE kb_links VALIDATE CONSTRAINT kb_links_target_kind_check;
 
 -- kb-graph-source-kinds: the node kinds of §3.1 and the five kinds of §3.1a.
-ALTER TABLE kb_links DROP CONSTRAINT IF EXISTS kb_links_source_kind_check;
-ALTER TABLE kb_links ADD CONSTRAINT kb_links_source_kind_check
+ALTER TABLE kb_links
+    DROP CONSTRAINT IF EXISTS kb_links_source_kind_check,
+    ADD CONSTRAINT kb_links_source_kind_check
     CHECK (source_kind IS NULL
            OR source_kind IN ('task', 'email', 'person', 'lead', 'deal',
                               'contact', 'company', 'artifact', 'whatsapp',
