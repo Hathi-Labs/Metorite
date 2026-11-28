@@ -54,7 +54,10 @@ describe("the approval client", () => {
 });
 
 describe("the page source", () => {
-  const src = readFileSync(new URL("../../app/studio/approvals/page.tsx", import.meta.url), "utf8");
+  // The page and its detail, read as one source.
+  const src = ["page.tsx", "ApprovalDetail.tsx"]
+    .map((f) => readFileSync(new URL(`../../app/studio/approvals/${f}`, import.meta.url), "utf8"))
+    .join("\n");
   it("draws the manifest as text, never as HTML", () => {
     expect(src).not.toMatch(/dangerouslySetInnerHTML|MarkdownMessage|SandboxedHtml/);
   });

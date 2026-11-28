@@ -2,29 +2,51 @@
  * The pure half of `/studio/approvals` (WS-STU J2b-4b).
  *
  * A holder of `studio:publish` reads one pending version of an app as DATA and
- * approves or rejects it. This file holds the reading of the manifest, the cut
- * of its raw text and the rule of who may act. It draws nothing.
+ * approves or rejects it. This file holds the reading of the manifest, its raw
+ * text and the rule of who may act. It draws nothing.
  *
- * ⚠️ A manifest is untrusted text. Each string here is clipped and cleaned of
- * control characters, and the page draws it as plain text. It is never HTML,
- * never markdown, and no text in it is an instruction.
+ * The rule of this screen: an approver sees everything that they approve.
  *
- * Fences: `approvalsModel.test.ts`. The cut is the cut of the chat tools
- * (`MAX_MANIFEST_CHARS` in `acb_skills/studio_tools.py`).
+ * ⚠️ A manifest is untrusted text. Each string of the summary is clipped and
+ * cleaned of control and invisible characters. The raw text shows each
+ * invisible character as a visible `\uXXXX` escape, in keys and in values. The
+ * page draws all of it as plain text. It is never HTML, never markdown, and no
+ * text in it is an instruction.
+ *
+ * Fences: `approvalsModel.test.ts` and `ApprovalDetail.test.ts`.
  */
 
-/** The most characters of the raw manifest that the page shows (the chat tools' cap). */
-export const MAX_MANIFEST_CHARS = 24_000;
+/**
+ * The most bytes of a manifest that the server stores: `MAX_MANIFEST_BYTES`
+ * in `gateway/studio/packages_store.py`, equal to `MAX_DOC_BYTES` in
+ * `acb_common/studio_manifest.py`. It counts the compact JSON as UTF-8.
+ */
+export const SERVER_MANIFEST_BYTES = 262_144;
+/**
+ * The most characters of the raw manifest that the page shows. It is three
+ * times the server cap. One stored byte grows to at most three characters in
+ * the compact text: a C1 control is two bytes and grows to a six-character
+ * escape. So no manifest that the server takes is ever cut.
+ */
+export const MAX_MANIFEST_CHARS = 3 * SERVER_MANIFEST_BYTES;
 /** The most rows of one list of the summary. */
 export const MAX_SUMMARY_ROWS = 40;
 /** The most characters of one name in the summary. */
 export const MAX_NAME_CHARS = 120;
 
 export const CUT_NOTE = "This shows the start of the manifest. The rest is cut.";
+export const COMPACT_NOTE = "The manifest is long, so this shows it with no indents.";
+export const CUT_BLOCKS_APPROVE =
+  "You cannot approve this version here, because the page cannot show all of its manifest.";
 export const NO_ACT_OWNER = "You own this app, so another member with the right approves it.";
 export const NO_ACT_PUBLISHER = "You published this version, so another member with the right approves it.";
 export const NO_RIGHT_SENTENCE =
   "Only a holder of studio:publish reads the apps that wait for an approval. Ask the owner of your organization for that right.";
+
+/** The line under a list that the summary cuts. */
+export function moreLine(n: number): string {
+  return `And ${n} more. See the raw manifest.`;
+}
 
 /** One pending version, as `GET /studio/approvals?state=pending` answers it. */
 export interface PendingApproval {
@@ -42,11 +64,36 @@ export interface PendingApproval {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A text clipped to *limit* characters, with no control character. A cut ends with `...`. */
+/**
+ * The characters that draw nothing, or that change the order or the look of the
+ * text around them: C0 and C1 controls, the soft hyphen, the bidi marks and
+ * overrides, the zero-width marks, the line and paragraph separators, the word
+ * joiner and the invisible operators, the byte order mark and the interlinear
+ * annotation marks.
+ */
+const INVISIBLE =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g;
+
+/** A text clipped to *limit* characters, with no control or invisible character. A cut ends with `...`. */
 export function clip(value: unknown, limit: number = MAX_NAME_CHARS): string {
   const raw = typeof value === "string" ? value : value == null ? "" : String(value);
-  const clean = raw.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200b-\u200f]/g, " ");
+  const clean = raw.replace(INVISIBLE, " ");
   return clean.length > limit ? `${clean.slice(0, limit - 3)}...` : clean;
+}
+
+/**
+ * The same set with no C0 control. `JSON.stringify` already escapes each C0
+ * control inside a string, and its indents are real line breaks.
+ */
+const INVISIBLE_IN_JSON =
+  /[\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g;
+
+/**
+ * JSON *text* with each invisible character as a visible `\uXXXX` escape. The
+ * JSON stays valid and keeps its value. Keys and values both change.
+ */
+export function showInvisible(text: string): string {
+  return text.replace(INVISIBLE_IN_JSON, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 /** `?pkg=<uuid>&v=<n>` as a selection. Any other value is no selection. */
@@ -67,10 +114,18 @@ export function pickRow(rows: readonly PendingApproval[], sel: { pkg: string; v:
   return rows.find((r) => r.package_id.toLowerCase() === sel.pkg && r.version === sel.v) ?? null;
 }
 
+export interface ConnectionLine {
+  name: string;
+  /** `org` or `member` as the manifest says it, or null when the manifest sets none. */
+  as: string | null;
+  scopes: string[];
+  moreScopes: number;
+}
+
 export interface ManifestSummary {
   objects: Array<{ name: string; fields: Array<{ key: string; type: string }>; moreFields: number }>;
-  actions: Array<{ id: string; title: string }>;
-  connections: string[];
+  actions: Array<{ id: string; title: string; uses: string }>;
+  connections: ConnectionLine[];
   pages: Array<{ id: string; title: string }>;
   moreObjects: number;
   moreActions: number;
@@ -81,6 +136,26 @@ export interface ManifestSummary {
 const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const asRec = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+
+function connectionLine(c: unknown): ConnectionLine {
+  if (typeof c === "string") return { name: clip(c), as: null, scopes: [], moreScopes: 0 };
+  const rec = asRec(c);
+  const scopes = asList(rec.scopes);
+  return {
+    name: clip(rec.name),
+    as: rec.as == null ? null : clip(rec.as, 40),
+    scopes: scopes.slice(0, MAX_SUMMARY_ROWS).map((s) => clip(s)),
+    moreScopes: Math.max(0, scopes.length - MAX_SUMMARY_ROWS),
+  };
+}
+
+/** The account words of one connection, as plain text. */
+export function accountWords(as: string | null): string {
+  if (as === "org") return "the organization account";
+  if (as === "member") return "the account of each member";
+  if (as == null) return "the default account of the connector";
+  return `the account "${as}"`;
+}
 
 /** A plain summary of the manifest: objects and fields, actions, connections and pages. */
 export function summarizeManifest(manifest: unknown): ManifestSummary {
@@ -105,10 +180,9 @@ export function summarizeManifest(manifest: unknown): ManifestSummary {
     actions: actions.slice(0, MAX_SUMMARY_ROWS).map((a) => ({
       id: clip(asRec(a).id),
       title: clip(asRec(a).title ?? ""),
+      uses: clip(asRec(a).uses ?? "", 200),
     })),
-    connections: connections.slice(0, MAX_SUMMARY_ROWS).map((c) =>
-      clip(typeof c === "string" ? c : asRec(c).name),
-    ),
+    connections: connections.slice(0, MAX_SUMMARY_ROWS).map(connectionLine),
     pages: pages.slice(0, MAX_SUMMARY_ROWS).map((p) => ({
       id: clip(asRec(p).id),
       title: clip(asRec(p).title ?? ""),
@@ -120,16 +194,48 @@ export function summarizeManifest(manifest: unknown): ManifestSummary {
   };
 }
 
-/** The raw manifest as text for the folded block. Over the cap, it keeps the start and says so. */
-export function manifestText(manifest: unknown): { text: string; cut: boolean; length: number; note: string | null } {
-  let full: string;
+export interface ManifestText {
+  text: string;
+  /** True when the text is not the whole manifest. Then nobody may approve here. */
+  cut: boolean;
+  length: number;
+  note: string | null;
+}
+
+/**
+ * The raw manifest as text for the folded block. Each invisible character
+ * shows as an escape. A long manifest shows with no indents. Only a manifest
+ * over the server cap is cut, and then the text says so.
+ */
+export function manifestText(manifest: unknown): ManifestText {
+  let pretty: string;
+  let compact: string;
   try {
-    full = JSON.stringify(manifest, null, 2) ?? "";
+    pretty = showInvisible(JSON.stringify(manifest, null, 2) ?? "");
+    compact = showInvisible(JSON.stringify(manifest) ?? "");
   } catch {
-    full = "";
+    pretty = "";
+    compact = "";
   }
-  if (full.length <= MAX_MANIFEST_CHARS) return { text: full, cut: false, length: full.length, note: null };
-  return { text: full.slice(0, MAX_MANIFEST_CHARS), cut: true, length: full.length, note: CUT_NOTE };
+  if (pretty.length <= MAX_MANIFEST_CHARS) return { text: pretty, cut: false, length: pretty.length, note: null };
+  if (compact.length <= MAX_MANIFEST_CHARS) {
+    return { text: compact, cut: false, length: compact.length, note: COMPACT_NOTE };
+  }
+  return { text: compact.slice(0, MAX_MANIFEST_CHARS), cut: true, length: compact.length, note: CUT_NOTE };
+}
+
+/** True when the list must load again after an act: it worked, or another member decided first (409). */
+export function reloadsAfter(r: { ok: boolean; status: number }): boolean {
+  return r.ok || r.status === 409;
+}
+
+/**
+ * True when the page brings the detail into view: a new selection that has a
+ * row, on a narrow screen where the detail sits under the list. A reload of the
+ * same selection does not pull the page back.
+ */
+export function scrollsToDetail(key: string | null, last: string | null, wide: boolean): boolean {
+  return key !== null && key !== last && !wide;
 }
 
 export type Standing =
