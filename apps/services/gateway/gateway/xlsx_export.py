@@ -34,6 +34,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import Response
+
 from gateway.csv_export import csv_cell
 
 MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -683,10 +684,6 @@ __all__ = [
     "MAX_EXPORT_ROWS",
     "MAX_SPEC_CHARS",
     "MEDIA_TYPE",
-    "parse_query_spec",
-    "source_args",
-    "summary_header",
-    "workbook_response",
     "Built",
     "Column",
     "Condition",
@@ -697,8 +694,12 @@ __all__ = [
     "build",
     "cell_value",
     "infer_type",
+    "parse_query_spec",
     "parse_spec",
     "shape",
     "sheet_names",
+    "source_args",
+    "summary_header",
     "too_many",
+    "workbook_response",
 ]

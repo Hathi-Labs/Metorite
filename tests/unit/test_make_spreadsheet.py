@@ -208,7 +208,6 @@ def test_an_agents_own_read_tool_opens_its_app() -> None:
     def other_tool() -> None: ...
 
     agent = SimpleNamespace(tools=[list_tasks, other_tool], _default_options={})
-    held = ti._held_tool_names([agent])
-    assert "list_tasks" in held
-    reads = frozenset().union(*spreadsheets.SOURCE_READS.values())
-    assert held & reads == {"list_tasks"}
+    names = ti._with_source_reads(frozenset({"web_search"}), [agent])
+    assert names == {"web_search", "list_tasks"}
+    assert ti._with_source_reads(frozenset(), []) == frozenset()

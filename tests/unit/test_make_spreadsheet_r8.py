@@ -349,3 +349,22 @@ async def test_a_custom_field_named_like_a_column_keeps_both(ns, chat) -> None:
         "columns": ["status", "custom.my_status"]}]})
     assert out["ok"] is True, out
     assert [c.value for c in list(book.worksheets[0].iter_rows())[1]] == ["To do", "blue"]
+
+
+async def test_a_search_that_finds_only_near_spellings_exports_nothing(
+    ns, chat, monkeypatch,
+) -> None:
+    """Opus review P1: on CRM_MODULE_FIND_ORGS a word that no record holds
+    answers near spellings. They are not matches, so no file is written."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "crm_module_find_orgs", "*", raising=False)
+    _seed_org(ns, ns.org_a, mode="mirror", modules=[_module("Install_Base", custom=True)])
+    _field_def(ns, ns.org_a, "Install_Base", "City")
+    _record(ns, ns.org_a, "Install_Base", "a1", "Sharat Pumps", {"City": "Pune"})
+    user = chat.member(ns.org_a, "feature:crm")
+    spec = _crm("Install_Base")
+    spec["sheets"][0]["source"]["q"] = "Sharath"
+    out, book = await chat.export(user, spec)
+    assert out["ok"] is False and "Near spellings" in out["error"], out
+    assert book is None
