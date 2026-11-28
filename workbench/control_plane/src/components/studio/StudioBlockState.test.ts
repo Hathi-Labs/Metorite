@@ -31,7 +31,7 @@ describe("StudioBlockState", () => {
     expect(html.match(/animate-pulse/g)).toHaveLength(1);
   });
   it("tells a screen reader what loads, in every shape", () => {
-    for (const shape of ["rows", "board", "stats"] as const) {
+    for (const shape of ["rows", "board", "stats", "tile"] as const) {
       const html = draw({ loading: true, shape });
       expect(html, shape).toContain('aria-label="Loading visits"');
       expect(html, shape).toContain('aria-busy="true"');
@@ -60,6 +60,13 @@ describe("StudioBlockState", () => {
     const html = draw({ error: "x", retryable: false, onRetry: () => {} });
     expect(html).toContain('role="alert"');
     expect(html).toContain("cannot be shown");
+    expect(html).not.toContain("<button");
+  });
+  it("tells a member whose session ended to sign in again, with no Retry", () => {
+    const html = draw({ error: "x", signedOut: true, retryable: false, onRetry: () => {} });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("Your session ended.");
+    expect(html).toContain("Sign in again to see the visits.");
     expect(html).not.toContain("<button");
   });
   it("draws no-permission with no button", () => {

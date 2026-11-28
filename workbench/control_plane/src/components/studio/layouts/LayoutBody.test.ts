@@ -31,6 +31,15 @@ describe("LayoutBody", () => {
     expect(html).toMatch(/data-table-strip[^>]*overflow-x-auto[^>]*><div class="min-w-\[40rem\]">/);
     expect(html.indexOf("data-table-strip")).toBeLessThan(html.indexOf('data-view="all"'));
   });
+  it("draws the header control above the table of a table workspace only", () => {
+    const withHeader = (layout: "table_workspace" | "board") => renderToStaticMarkup(createElement(LayoutBody, {
+      layout, regions: { main: ["t"] }, renderView: (id) => createElement("div", { "data-view": id }, id),
+      titleOf: (id) => id, tableHeader: createElement("div", { "data-columns-menu": "" }, "Columns"),
+    }));
+    const t = withHeader("table_workspace");
+    expect(t.indexOf("data-columns-menu")).toBeLessThan(t.indexOf("data-table-strip"));
+    expect(withHeader("board")).not.toContain("data-columns-menu");
+  });
   it("says so when the main region has no view", () => {
     expect(draw("table_workspace", { main: [] })).toContain("no table to show");
   });
@@ -52,6 +61,15 @@ describe("LayoutBody", () => {
     expect(html.indexOf("data-scroll-cue")).toBeLessThan(html.indexOf('data-view="pipeline"'));
     expect(draw("table_workspace", { main: ["t"] })).not.toContain("data-scroll-cue");
   });
+  it("points the cue at the element that scrolls: the board, not the page", () => {
+    const read = (p: string) => readFileSync(join(process.cwd(), "src", p), "utf8");
+    const cue = read("components/studio/layouts/ScrollCue.tsx");
+    expect(cue).toContain(`BOARD_SCROLLER = '[aria-label="Board"]'`);
+    expect(cue).toContain("querySelector<HTMLElement>(BOARD_SCROLLER)");
+    expect(cue).not.toContain("data-page-scroller");
+    expect(read("components/studio/StudioBoard.tsx")).toContain('aria-label="Board"');
+    expect(read("components/board/Board.tsx")).toContain("overflow-x-auto");
+  });
   it("names a board, not a table, when the board region is empty", () => {
     expect(draw("board", { main: [] })).toContain("no board to show");
   });
@@ -66,22 +84,19 @@ describe("LayoutBody", () => {
 
 describe("the dashboard", () => {
   const html = draw("dashboard", { kpis: ["k1", "k2"], charts: ["c1"], worklist: ["w1"] });
-  it("draws the stats first in a 2-column grid that gets 4 columns from a tablet", () => {
+  it("draws the stats first in a 2-column grid that gets 4 columns in a wide page only", () => {
     expect(html.indexOf("data-dashboard-kpis")).toBeLessThan(html.indexOf("data-dashboard-charts"));
-    expect(html).toMatch(/data-dashboard-kpis[^>]*grid-cols-2[^>]*sm:grid-cols-4/);
+    expect(html).toMatch(/data-layout="dashboard"[^>]*@container/);
+    expect(html).toMatch(/data-dashboard-kpis[^>]*grid-cols-2[^>]*@3xl:grid-cols-4/);
+    expect(html).not.toMatch(/(?:sm|md):grid-cols-4/);
   });
   it("draws each tile in its own labelled section, charts in one column on a phone, then the worklist", () => {
     for (const id of ["k1", "k2", "c1", "w1"]) expect(html).toContain(`aria-label="Title ${id}"`);
     expect(html).toMatch(/data-dashboard-charts[^>]*grid-cols-1[^>]*lg:grid-cols-2/);
     expect(html.indexOf("data-dashboard-charts")).toBeLessThan(html.indexOf("data-dashboard-worklist"));
   });
-  it("draws the header control above the stats, when the frame gives one", () => {
-    const html = renderToStaticMarkup(createElement(LayoutBody, {
-      layout: "dashboard", regions: { kpis: ["k1"] }, renderView: (id) => createElement("div", { "data-view": id }, id),
-      titleOf: (id) => id, header: createElement("div", { "data-dashboard-period": "" }, "Period"),
-    }));
-    expect(html.indexOf("data-dashboard-period")).toBeLessThan(html.indexOf("data-dashboard-kpis"));
-    expect(draw("dashboard", { kpis: ["k1"] })).not.toContain("data-dashboard-period");
+  it("gives a stat with a long value two columns", () => {
+    expect(html).toMatch(/<section[^>]*has-\[\[data-stat-wide\]\]:col-span-2/);
   });
   it("leaves out the chart and worklist rows when the page names none", () => {
     const only = draw("dashboard", { kpis: ["k1"] });
@@ -91,29 +106,50 @@ describe("the dashboard", () => {
   it("says so when there is no stat", () => {
     expect(draw("dashboard", { charts: ["c1"] })).toContain("no stat to show");
   });
+  it("draws the header control above the stats, when the frame gives one (STU-LY-7b)", () => {
+    const withHeader = renderToStaticMarkup(createElement(LayoutBody, {
+      layout: "dashboard", regions: { kpis: ["k1"] }, renderView: (id) => createElement("div", { "data-view": id }, id),
+      titleOf: (id) => id, layoutHeader: createElement("div", { "data-dashboard-period": "" }, "Period"),
+    }));
+    expect(withHeader.indexOf("data-dashboard-period")).toBeLessThan(withHeader.indexOf("data-dashboard-kpis"));
+    expect(draw("dashboard", { kpis: ["k1"] })).not.toContain("data-dashboard-period");
+  });
 });
 
 describe("the frame", () => {
   const frame = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
+  it("hides the columns of the URL in the main table, and draws the Columns menu", () => {
+    expect(frame).toContain("hideNode(model.node, parseHidden(state.hide))");
+    expect(frame).toContain("<ColumnsMenu");
+    expect(frame).toContain("toggleHidden(s, k, tableColumns)");
+  });
+  it("asks for the one-lane-at-a-time board on a phone only for the board preset", () => {
+    expect(frame).toContain('preset === "board" ? phoneSwitch(model.node)');
+  });
   it("wraps the main table of a table workspace in LayoutList, which draws StudioBlockState", () => {
     expect(frame).toContain('preset === "table_workspace" || preset === "board"');
     expect(frame).toContain('shape={preset === "board" ? "board" : "rows"}');
     expect(frame).toContain("<LayoutList");
     expect(frame).toMatch(/function LayoutList[\s\S]*<StudioBlockState/);
   });
-  it("draws the period control and cuts each tile source by it, and links a tile to its list", () => {
-    expect(frame).toContain("data-dashboard-period");
-    expect(frame).toContain("periodNode(model.node, periodFilter(");
-    expect(frame).toContain("tileTarget(");
-    expect(frame).toContain("Open the list");
-  });
   it("passes retryable to the shared state and draws no list bar over a dashboard", () => {
-    expect(frame).toContain("retryable={retryableRead(rows.error)}");
+    expect(frame).toContain("retryable={canRetryRead(rows.error)}");
+    expect(frame).toContain('forbidden={refusal === "forbidden"} signedOut={refusal === "sign-in"}');
     expect(frame).toContain('if (built.page.layout === "dashboard") return null;');
   });
   it("gives each stat and chart tile of a dashboard its own state", () => {
     expect(frame).toContain('preset === "dashboard"');
     expect(frame).toContain('view?.block === "stat" || view?.block === "chart"');
     expect(frame).toMatch(/<LayoutList[^>]*tile shape="tile"/);
+  });
+  it("draws the period control and cuts each tile source by it, and links a tile to its list (STU-LY-7b)", () => {
+    expect(frame).toContain("data-dashboard-period");
+    expect(frame).toContain("periodNode(model.node, periodFilter(");
+    expect(frame).toContain("tileTarget(");
+    expect(frame).toContain("Open the list");
+  });
+  it("gives the worklist of a dashboard the same shared states and Retry", () => {
+    expect(frame).toContain('preset === "dashboard" && src && built.page.regions.worklist?.includes(id)');
+    expect(frame).toMatch(/<LayoutList[^>]*tile shape="rows"/);
   });
 });

@@ -25,18 +25,20 @@ import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
+import StudioCalendar from "@/components/studio/StudioCalendar";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
 import StudioNewButton from "@/components/studio/StudioNewButton";
 import StudioForm from "@/components/studio/StudioForm";
 import StudioRecord from "@/components/studio/StudioRecord";
+import StudioTree from "@/components/studio/StudioTree";
 import StudioAppFrame from "@/components/studio/StudioAppFrame";
 import StudioPage, { PANEL } from "@/components/studio/StudioPage";
 import Button from "@/components/ui/Button";
 import { useViewMode } from "@/components/ViewModeProvider";
 import SelectButton from "@/components/ui/SelectButton";
 import { StudioDataContext } from "@/lib/studio/dataContext";
-import { type Row, type StudioDataDoor, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { type Row, type StudioDataDoor, canRetryRead, moreLine, sourceKey } from "@/lib/studio/dataDoor";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
 import { buildHref } from "@/lib/studio/packageDraft";
 import {
@@ -45,15 +47,17 @@ import {
 } from "@/lib/studio/filterBarModel";
 import { newButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
-import { buildPage, viewObjectName } from "@/lib/studio/pageModel";
+import { buildPage, regionViews, viewObjectName } from "@/lib/studio/pageModel";
 import { pluralOf } from "@/lib/studio/blockState";
-import { retryableRead } from "@/lib/studio/readError";
+import { hideNode, parseHidden, showAll, toggleHidden } from "@/lib/studio/columnModel";
+import ColumnsMenu from "@/components/studio/layouts/ColumnsMenu";
+import { phoneSwitch } from "@/lib/studio/laneSwitch";
 import { PERIODS, periodFieldOf, periodFilter, periodNode, tileTarget, withPeriod, type PeriodField } from "@/lib/studio/periodModel";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
 import { countSourceFor, pageObject, pageViewIds, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
-import { READ_ONLY_SENTENCE, type PackageDetail } from "@/lib/studio/realDoor";
+import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView } from "@/lib/studio/viewBlocks";
 import {
   closeRecord, openRecord, openedRecord, parseRecordLink, recordLinkBase, withFullPage, withRecordTab,
@@ -112,7 +116,7 @@ function FilteredList({ source, door, active, onClear, children }: {
 }
 
 /**
- * The table or the board of a page with a preset (STU-LY-2, STU-LY-4), or one tile of a dashboard (STU-LY-7). It draws the shared states of `StudioBlockState`
+ * The table or the board of a page with a preset (STU-LY-2, STU-LY-4), or one tile or the worklist of a dashboard (STU-LY-7). It draws the shared states of `StudioBlockState`
  * (loading, error, empty and filtered-empty) and a count line, and the table itself when rows exist.
  * It reads the same cached key as the block's own read, so this adds no second read.
  */
@@ -123,13 +127,14 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
   const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
   const n = rows.data?.length ?? 0;
   const failed = Boolean(rows.error) && rows.data === undefined;
+  const refusal = failed ? refusalOf(rows.error) : null;
   const state = (
     <StudioBlockState loading={rows.data === undefined && !rows.error} error={failed ? "read failed" : null}
-      forbidden={false} retryable={retryableRead(rows.error)} rows={n} filtersActive={active > 0} noun={noun} shape={shape}
+      forbidden={refusal === "forbidden"} signedOut={refusal === "sign-in"} retryable={canRetryRead(rows.error)} rows={n} filtersActive={active > 0} noun={noun} shape={shape}
       onClearFilters={onClear} onRetry={rows.refresh} />
   );
   if (rows.data === undefined || n === 0) return <div className={PANEL}>{state}</div>;
-  // A tile of a dashboard has no count line: the tile says its own number.
+  // A block of a dashboard has no count line: a tile says its own number.
   if (tile) return <>{children}</>;
   return (
     <div className="space-y-2">
@@ -206,14 +211,29 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
     go((s) => openRecord(s, link.object, link.id));
   };
 
+  // The Columns menu (STU-LY-2b) lists the columns of the main table of a table workspace.
+  const tableColumns = useMemo(() => {
+    if (built.page.layout !== "table_workspace") return [] as { key: string; label: string }[];
+    const v = detail.views.find((x) => x.id === built.page.regions.main?.[0]);
+    const m = v ? mapView(v, ctx) : null;
+    const f = m && m.kind === "node" ? (m.node.props.data as { fields?: { key: string; label?: string }[] } | undefined)?.fields : undefined;
+    return Array.isArray(f) ? f.map((x) => ({ key: x.key, label: x.label || x.key })) : [];
+  }, [built.page.layout, built.page.regions, detail.views, ctx]);
+  const tableHeader = tableColumns.length > 1 ? (
+    <ColumnsMenu columns={tableColumns} hidden={parseHidden(state.hide)}
+      onToggle={(k) => update((s) => toggleHidden(s, k, tableColumns))} onShowAll={() => update(showAll)} />
+  ) : undefined;
+
+  // The period of a dashboard (STU-LY-7b). It shows only when a tile or the worklist reads an object with a hot date field.
   const fieldsOf = (name: string | null): readonly PeriodField[] =>
     (detail.objects.find((o) => o.name === name)?.fields ?? []) as unknown as readonly PeriodField[];
-  // The period control (STU-LY-7b): only on a dashboard that has a tile or a worklist with a hot date field.
-  const periodShown = built.page.layout === "dashboard" && cells.some((c) => {
-    const v = detail.views.find((x) => x.id === c.view);
-    return v ? periodFieldOf(fieldsOf(viewObjectName(v, controls.actions))) !== null : false;
-  });
-  const layoutHeader = periodShown ? (
+  const objectOfView = (vid: string): string | null => {
+    const v = detail.views.find((x) => x.id === vid);
+    return v ? viewObjectName(v, controls.actions) : null;
+  };
+  const periodShown = built.page.layout === "dashboard"
+    && regionViews(built.page).some((vid) => periodFieldOf(fieldsOf(objectOfView(vid))) !== null);
+  const periodControl = periodShown ? (
     <div className="flex justify-end" data-dashboard-period>
       <SelectButton label="Period of the dashboard" value={state.period ?? "all"} widthClass="w-44"
         options={PERIODS.map((p) => ({ value: p.id, label: p.label }))}
@@ -228,11 +248,16 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
     switch (model.kind) {
       case "node": {
         const preset = built.page.layout;
-        // The period of a dashboard (STU-LY-7b) adds one date filter to the source of each tile and of the worklist.
+        // A board of the `board` preset shows one lane at a time on a phone (STU-LY-4b).
+        // The columns that a member hid in a table workspace (STU-LY-2b).
+        // The period of a dashboard adds one date filter to the source of each tile and of the worklist (STU-LY-7b).
         const objName = view ? viewObjectName(view, controls.actions) : null;
-        const spec = preset === "dashboard"
-          ? periodNode(model.node, periodFilter(periodFieldOf(fieldsOf(objName)), state.period, new Date()))
-          : model.node;
+        const spec = preset === "board" ? phoneSwitch(model.node)
+          : preset === "table_workspace" && id === built.page.regions.main?.[0]
+            ? hideNode(model.node, parseHidden(state.hide))
+            : preset === "dashboard"
+              ? periodNode(model.node, periodFilter(periodFieldOf(fieldsOf(objName)), state.period, new Date()))
+              : model.node;
         const node = <GenerativeUINode spec={spec} />;
         const src = spec.props.source as { action: string; args?: Record<string, unknown> } | undefined;
         if ((preset === "table_workspace" || preset === "board") && src && id === built.page.regions.main?.[0]) {
@@ -245,16 +270,22 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         }
         // A tile of a dashboard (STU-LY-7): its own loading, error and empty state, so one tile never blanks the page.
         if (preset === "dashboard" && src && (view?.block === "stat" || view?.block === "chart")) {
-          // The tile opens the page that lists its object, when the app has one (STU-LY-7b).
+          // The tile opens the page that lists its object, when the app has one (STU-LY-7b). Back returns.
           const to = tileTarget(built.pages.map((p) => ({ id: p.id, viewIds: pageViewIds(p) })), detail.views,
-            (vid) => { const v = detail.views.find((x) => x.id === vid); return v ? viewObjectName(v, controls.actions) : null; },
-            built.page.id, objName);
+            objectOfView, built.page.id, objName);
           return (
             <div className="flex flex-col gap-1" data-dashboard-tile={view.id}>
               <LayoutList source={src} door={door} active={0} tile shape="tile"
                 noun={(view.title || view.id).toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
               {to ? <Button variant="ghost" size="sm" icon="ArrowRight" onClick={() => setPage(to)}>Open the list</Button> : null}
             </div>
+          );
+        }
+        // The worklist of a dashboard has the same states and the same Retry as a tile.
+        if (preset === "dashboard" && src && built.page.regions.worklist?.includes(id)) {
+          return (
+            <LayoutList source={src} door={door} active={0} tile shape="rows"
+              noun={(view!.title || view!.id).toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }
         if (!bar || id !== bar.lens.view || !src) return node;
@@ -274,6 +305,12 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
               submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
+      case "tree":
+        return <div className={PANEL}><StudioTree model={model} door={door} /></div>;
+      case "calendar":
+        // The block draws its own card. A record link opens in the panel through `onLinkClick`.
+        return <StudioCalendar model={model} door={door}
+          onOpenRecord={(rid) => go((s) => openRecord(s, model.object, rid))} />;
       case "detail":
         return <DetailCell model={model} door={door} selected={state.selected} onPick={setSelected} />;
     }
@@ -345,7 +382,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       <StudioPage bare title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab}
         onCloseSide={() => setSelected(null)} renderView={renderView} toolbar={toolbarShown ? toolbar : undefined}
-        layoutHeader={layoutHeader}
+        tableHeader={tableHeader} layoutHeader={periodControl}
         record={opened && recordObject ? {
           title: titled && titled.id === opened.id ? titled.text : recordObject.label || recordObject.name,
           full: recordFull(parts, opened.full),
