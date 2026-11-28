@@ -10,12 +10,16 @@
  *    filter, the search and the sort. So the pane never shows a record that the list does not show.
  * 3. **The pane agrees with the list.** It loads while the list loads. It shows nothing while the list
  *    shows an error, a refusal, "All clear" or "No ... match". A read that failed is never "All clear".
+ *    A choice that the list does not hold shows no other record, and the pane says so.
  * 4. **No Table and Board switch.** A queue is a list of items, so its bar offers no layout.
+ * 5. **One click, one act.** `takeFrameLink` is the link handler of the whole frame, for a queue, a table
+ *    and a board. A link click chooses or opens, and it never starts the inline edit of its cell as well.
  *
  * Fence: `queueModel.test.ts`.
  */
 import type { Row } from "./dataDoor";
 import type { LayoutName } from "./manifest";
+import { parseRecordLink } from "./recordPageModel";
 
 /** The presets that draw a list beside the open item. */
 export const QUEUE_LAYOUTS: readonly LayoutName[] = ["work_queue", "approval_queue"];
@@ -64,19 +68,74 @@ export function queueReadFailed(read: QueueRead): boolean {
 export type QueuePane =
   | { kind: "loading" }
   | { kind: "none" }
+  | { kind: "missing" }
   | { kind: "item"; row: Row; chosen: boolean };
 
+/** What the pane says when the chosen item is not in the list, such as after a search. */
+export const NOT_IN_LIST_SENTENCE = "That item is not in this list.";
+
 /**
- * Which record the pane beside the list shows. The chosen record when the list holds it. Else the first
- * row of the list, which is the oldest or most urgent item when the view sorts so. Nothing when the list
- * draws a state.
+ * Which record the pane beside the list shows. The chosen record when the list holds it. With no choice,
+ * the first row of the list, which is the oldest or most urgent item when the view sorts so. A choice that
+ * the list does not hold shows no other record: the pane says so until the member chooses again. Nothing
+ * when the list draws a state.
  */
 export function queuePane(read: QueueRead, selected: string | null): QueuePane {
   if (queueReadFailed(read)) return { kind: "none" };
   if (read.data === undefined) return { kind: "loading" };
   if (read.data.length === 0) return { kind: "none" };
-  const hit = selected ? read.data.find((r) => String(r.id) === selected) : undefined;
-  return hit ? { kind: "item", row: hit, chosen: true } : { kind: "item", row: read.data[0], chosen: false };
+  if (!selected) return { kind: "item", row: read.data[0], chosen: false };
+  const hit = read.data.find((r) => String(r.id) === selected);
+  return hit ? { kind: "item", row: hit, chosen: true } : { kind: "missing" };
+}
+
+/** One choice in the list: the id that the member chose, and a count that grows with each choice. */
+export interface QueueChoice {
+  id: string;
+  n: number;
+}
+
+/**
+ * True when the pane moves the focus to the item now. Only for a choice that the pane has not handled,
+ * and only when the pane already shows the chosen record, so the focus lands on its new title. A filter
+ * edit or a return to the page makes no new choice, so it never moves the focus.
+ */
+export function focusDue(choice: QueueChoice | null, handled: number, shownId: string | null): boolean {
+  return !!choice && choice.n > handled && shownId === choice.id;
+}
+
+/** A click on the frame: the parts that `takeFrameLink` reads. */
+export interface FrameClick {
+  defaultPrevented: boolean;
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  preventDefault: () => void;
+  stopPropagation: () => void;
+}
+
+export type FrameLinkAct = { kind: "choose"; id: string } | { kind: "open"; object: string; id: string };
+
+/**
+ * The one act of a click on a link of the frame: choose a queue item, or open a record (AF-5). The link of
+ * a title sits inside the button that starts the inline edit of its cell (`inEditor`). So that click stops
+ * here, and one click does one act: it never starts the editor as well. Any other link click goes on, so
+ * a board keeps its own click handlers. A click on the cell outside the link is not a link click, so it
+ * goes on to the editor. A click with a modifier key keeps the browser's own act (a new tab).
+ */
+export function takeFrameLink(
+  e: FrameClick, href: string | null | undefined, queue: boolean, inEditor = false,
+): FrameLinkAct | null {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
+  const pick = queue ? parseQueueLink(href) : null;
+  const link = pick ? null : parseRecordLink(href);
+  const act: FrameLinkAct | null = pick ? { kind: "choose", id: pick } : link ? { kind: "open", ...link } : null;
+  if (!act) return null;
+  e.preventDefault();
+  if (inEditor) e.stopPropagation();
+  return act;
 }
 
 /**

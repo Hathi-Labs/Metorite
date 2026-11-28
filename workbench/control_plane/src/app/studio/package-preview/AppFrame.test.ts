@@ -66,7 +66,7 @@ vi.mock("@/components/ui/SelectButton", async () => {
 import AppFrame from "./AppFrame";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PackageDetail } from "@/lib/studio/realDoor";
-import { sourceKey } from "@/lib/studio/dataDoor";
+import { sourceKey, withMeta } from "@/lib/studio/dataDoor";
 import { clearAll as clearCache, put as putCache } from "@/lib/dataCache";
 
 const ACTIONS = [
@@ -265,8 +265,15 @@ describe("the queue (STU-LY-6)", () => {
     expect(html).not.toContain('data-record-page="panel"');
   });
 
-  it("shows the first row when the choice is not in the list", () => {
-    expect(drawQueue("pkg=p1&page=q&sel=gone", ROWS)).toContain('data-queue-item="r1"');
+  it("shows no other record when the choice is not in the list, and says so", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=gone", ROWS);
+    expect(html).not.toContain("data-queue-item");
+    expect(html).toContain("That item is not in this list.");
+  });
+
+  it("says when the list holds only the first rows of the store", () => {
+    const html = drawQueue("pkg=p1&page=q", withMeta([...ROWS], { total: 240 }));
+    expect(html).toContain("Showing the first 2 of 240 records.");
   });
 
   it("shows no item beside All clear", () => {

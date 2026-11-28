@@ -60,11 +60,12 @@ import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView } from "@/lib/studio/viewBlocks";
 import {
-  closeRecord, openRecord, openedRecord, parseRecordLink, recordLinkBase, withFullPage, withRecordTab,
+  closeRecord, openRecord, openedRecord, recordLinkBase, withFullPage, withRecordTab,
 } from "@/lib/studio/recordPageModel";
 import { usePageState } from "@/lib/studio/usePageState";
 import {
-  barLayoutsFor, isQueue, parseQueueLink, queueLinkBase, queueListNode, queuePane, queueReadFailed,
+  NOT_IN_LIST_SENTENCE, type QueueChoice, barLayoutsFor, focusDue, isQueue, parseQueueLink, queueLinkBase,
+  queueListNode, queuePane, queueReadFailed, takeFrameLink,
 } from "@/lib/studio/queueModel";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -107,23 +108,32 @@ function DetailCell({ model, door, selected, onPick }: {
  * that the list shows, and its state follows the list (`queuePane`). A choice in the list moves the
  * focus here. Below the width where the list sits beside the item, "Back to the list" returns to the row.
  */
-function QueuePane({ fields, source, door, selected, chosen }: {
+function QueuePane({ fields, source, door, selected, choice }: {
   fields: ViewDetail["fields"]; source: { action: string; args?: Record<string, unknown> }; door: StudioDataDoor;
-  selected: string | null; chosen: number;
+  selected: string | null; choice: QueueChoice | null;
 }) {
   const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
   const pane = queuePane(rows, selected);
+  const box = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const shownId = pane.kind === "item" ? String(pane.row.id) : null;
-  // A choice in the list (not the first draw) brings the item into view and gives it the focus. A filter
-  // edit changes the item too, but it must not take the focus from the search box, so only `chosen` runs it.
+  // The choices that this pane has handled. It starts at the choice of an earlier visit, so a return to
+  // the page does not move the focus.
+  const handled = useRef(choice?.n ?? 0);
+  // A new choice brings the whole item to the top of the page and gives its title the focus. It waits
+  // until the pane shows the chosen record, so the focus lands on the new title. A filter edit makes no
+  // choice, so it never takes the focus from the search box.
   useEffect(() => {
-    if (chosen === 0 || !heading.current) return;
-    heading.current.scrollIntoView({ block: "nearest" });
+    if (!focusDue(choice, handled.current, shownId) || !box.current || !heading.current) return;
+    handled.current = choice!.n;
+    box.current.scrollIntoView({ block: "start" });
     heading.current.focus({ preventScroll: true });
-  }, [chosen]);
+  }, [choice, shownId]);
   if (pane.kind === "none") return null;
   if (pane.kind === "loading") return <div className={PANEL}><SkeletonRows count={4} label="Loading the item" /></div>;
+  if (pane.kind === "missing") {
+    return <div className={PANEL}><EmptyState icon="SearchX" message={NOT_IN_LIST_SENTENCE} hint="Choose an item in the list." /></div>;
+  }
   const back = () => {
     const list = document.querySelector<HTMLElement>('[data-queue-region="list"]');
     if (!list) return;
@@ -134,7 +144,8 @@ function QueuePane({ fields, source, door, selected, chosen }: {
     target.focus({ preventScroll: true });
   };
   return (
-    <div className={PANEL} data-queue-item={shownId ?? undefined}>
+    // The scroll margins keep the item clear of the page edge and of the phone bar (`--phone-nav-h`).
+    <div ref={box} className={`${PANEL} scroll-mt-3 scroll-mb-[var(--phone-nav-h)]`} data-queue-item={shownId ?? undefined}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold text-foreground outline-none">
           {recordTitle(fields, pane.row)}
@@ -192,6 +203,8 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
         {`${n} ${noun}${active > 0 ? " match the filters" : ""}`}
       </p>
       {children}
+      {/* A queue says when the list holds only the first rows of the store (STU-LY-6). */}
+      {allClear && moreLine(rows.data) ? <p role="status" className="text-xs text-muted-foreground">{moreLine(rows.data)}</p> : null}
     </div>
   );
 }
@@ -260,24 +273,20 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   const recordObject = opened ? detail.objects.find((o) => o.name === opened.object) : undefined;
   const [titled, setTitled] = useState<{ id: string; text: string } | null>(null);
   const onTitle = useCallback((text: string) => setTitled((t) => (t && t.id === opened?.id && t.text === text ? t : { id: opened?.id ?? "", text })), [opened?.id]);
-  // A choice in a queue list. It counts up, so the pane moves the focus to the item on each choice.
-  const [chosen, setChosen] = useState(0);
-  // A link of a row or a card opens its record in the panel at once, with no page load.
+  // A choice in a queue list. Its count grows, so the pane moves the focus to the item once for each choice.
+  const [choice, setChoice] = useState<QueueChoice | null>(null);
+  // A link of a row or a card does one act at once, with no page load: it chooses a queue item
+  // (STU-LY-6), or it opens its record in the panel. A title link inside a cell editor stops there, so it
+  // does not start the inline edit as well (`takeFrameLink`).
   const onLinkClick = (e: React.MouseEvent) => {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
-    // A row of a queue list chooses the item beside the list, and opens no record panel (STU-LY-6).
-    const pick = queueObject ? parseQueueLink(a?.getAttribute("href")) : null;
-    if (pick) {
-      e.preventDefault();
-      go((s) => ({ ...closeRecord(s), selected: pick }));
-      setChosen((n) => n + 1);
-      return;
+    const act = takeFrameLink(e, a?.getAttribute("href"), queueObject !== null, !!a?.closest("[data-cell-edit]"));
+    if (act?.kind === "choose") {
+      go((s) => ({ ...closeRecord(s), selected: act.id }));
+      setChoice((c) => ({ id: act.id, n: (c?.n ?? 0) + 1 }));
+    } else if (act) {
+      go((s) => openRecord(s, act.object, act.id));
     }
-    const link = parseRecordLink(a?.getAttribute("href"));
-    if (!link) return;
-    e.preventDefault();
-    go((s) => openRecord(s, link.object, link.id));
   };
 
   // The Columns menu (STU-LY-2b) lists the columns of the main table of a table workspace.
@@ -367,7 +376,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           if (viewObjectName(view!, controls.actions) !== viewObjectName(listView, controls.actions)) {
             return <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>The item and the list show different objects.</p>;
           }
-          return <QueuePane fields={model.fields} source={listSource} door={door} selected={state.selected} chosen={chosen} />;
+          return <QueuePane fields={model.fields} source={listSource} door={door} selected={state.selected} choice={choice} />;
         }
         return <DetailCell model={model} door={door} selected={state.selected} onPick={setSelected} />;
       }
