@@ -21,6 +21,7 @@ entry says ONE or THE, a second copy is a defect.
 - A new load in a view of one mailbox uses `guardedLoad`. Fence: `lib/mailboxSettings.test.ts`.
 - `lib/connect.ts` holds the connect flow as pure decisions, and the components only draw it. ⚠️ No file under `app/email` links to `/integrations`. The admin-consent client ID comes from the gateway, never from a constant. Fence: `lib/connect.test.ts`.
 - `lib/onboarding.ts` holds the guided setup and the sync banner rows. Fence: `lib/onboarding.test.ts`.
+- `lib/reconnectBanner.ts`: the words of the reconnect banner when `needsReconnect` is true (task 4211). The banner never shows the raw sync error then. Fence: `lib/reconnectBanner.test.ts`.
 - `lib/htmlPrefetch.ts`: `fetchMessageHtml` is the one fetch of a message's HTML. Fence: `lib/htmlPrefetch.test.ts`.
 - `lib/draftAutosave.ts`: the three composers import each rule from here, and none keeps a copy. Each autosave carries every recipient. Fence: `draftAutosave.test.ts`.
   - ⚠️ Read the draft id inside the save, never when you schedule it. Do not clear the timer in the cleanup again. Do not call `cancel` on a send.
