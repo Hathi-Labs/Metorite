@@ -14,7 +14,8 @@ const LISTS = join(__dirname, "../../../../tests/unit/brand_files");
 const MODULES = readdirSync(LISTS)
   .flatMap((name) => readFileSync(join(LISTS, name), "utf-8").split("\n"))
   .map((line) => line.trim())
-  .filter((line) => line.endsWith(".ts"));
+  // A route handler needs the Next server, so only its source is fenced.
+  .filter((line) => line.endsWith(".ts") && !line.endsWith("/route.ts"));
 
 async function words(raw: string): Promise<string> {
   vi.resetModules();
