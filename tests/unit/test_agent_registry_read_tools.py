@@ -416,7 +416,8 @@ async def test_the_params_are_the_params_of_the_page(gw: Gateway) -> None:
 
 
 @pytest.mark.parametrize("kwargs", [{"user": ""}, {"verified": False},
-                                    {"memory": "room:par10-thread"}])
+                                    {"memory": "room:par10-thread"},
+                                    {"memory": "room:team@example.com"}])
 async def test_a_run_that_may_not_use_the_tools_sends_nothing(gw: Gateway, card: Card,
                                                               kwargs: dict[str, Any]) -> None:
     """A run with no member, an unverified member and a shared room send no

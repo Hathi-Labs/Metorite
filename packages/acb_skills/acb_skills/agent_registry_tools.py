@@ -98,6 +98,7 @@ from acb_common.tool_refusals import safe_detail, scrub_text
 from acb_skills import chat_pin_tools as _pin
 from acb_skills.company_search_tools import _gateway_url
 from acb_skills.hidden_text import strip_hidden
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import annotate
 
 __all__ = [
@@ -261,7 +262,7 @@ def _member_or_refusal() -> tuple[str, str]:
 
     The member is the verified member of the run binding
     (``chat_pin_tools._member``). A shared room binds ``room:<thread>`` as the
-    memory id, so a memory id with no address is a shared room."""
+    memory id, and ``memory_tools.run_member_address`` refuses it (task 4017)."""
     if _pin._on_whatsapp():
         return "", _ON_WHATSAPP
     member = _pin._member()
@@ -273,7 +274,7 @@ def _member_or_refusal() -> tuple[str, str]:
         memory = _get_memory_user_id() or ""
     except Exception:
         memory = ""
-    if "@" not in memory:
+    if run_member_address(memory) is None:
         return "", _SHARED_ROOM
     return member, ""
 
