@@ -121,7 +121,7 @@ export default function ConfirmDialog({
     >
       <div className="space-y-2 px-3 py-3">
         {words.subject ? (
-          <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <p className="max-h-24 overflow-y-auto break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
             &ldquo;{words.subject}&rdquo;
           </p>
         ) : null}

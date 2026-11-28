@@ -76,10 +76,13 @@ describe("ApprovalDetail", () => {
     expect(pre).toContain('dir="ltr"');
     expect(pre).toContain("[unicode-bidi:isolate]");
   });
-  it("the dialog wraps a long name, and cuts nothing", () => {
+  it("the dialog wraps a long name, cuts nothing, and keeps its buttons on screen", () => {
     const src = readFileSync(new URL("../../../components/ui/ConfirmDialog.tsx", import.meta.url), "utf8");
     const subject = src.match(/<p className="([^"]*)">\s*&ldquo;\{words\.subject\}/)?.[1] ?? "";
     expect(subject).toContain("[overflow-wrap:anywhere]");
     expect(subject).not.toContain("truncate");
+    // A subject of 2,000 characters scrolls in its own box, so Confirm stays on screen.
+    expect(subject).toContain("max-h-24");
+    expect(subject).toContain("overflow-y-auto");
   });
 });
