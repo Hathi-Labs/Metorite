@@ -1,0 +1,177 @@
+/**
+ * The Agents view · the program strip (WS-MCP AMR-10, task 4228,
+ * `agent_coordination.md` §5.12).
+ *
+ * One line above the map, in four groups: Flow today, Now, Health and Plan.
+ * This file draws nothing and reads nothing, so a vitest proves each rule
+ * (fence: `agentProgram.test.ts`).
+ *
+ * ⚠️ It adds no fact. Each number comes from the summary read through the
+ * lens model, or from the AMR-9 `batonBoard`. A fact that no read gives today
+ * reads "—", never a 0: a 0 would claim that nothing happened.
+ *
+ * What fills each "—" (one place, so the next slice finds it):
+ * - Flow today, merged and released: the release record of SW-72 (task 1918,
+ *   `pm_release_events`). It holds the deployed commit and the merged pull
+ *   requests. Next release: no row yet. The release slots are a rule of one
+ *   organization, so the read must give them.
+ * - Now, Merge queue: SW-117, SW-118 and SW-119, through `stationOf` in
+ *   `agentBaton.ts`. Then this strip reads the station with no change here.
+ * - Health, main green or red: no row yet. A server read of the CI state of
+ *   main is needed.
+ * - Health, quota and disk of each machine: the heartbeat of SW-77 (task
+ *   1923, `agent_box_health`), which needs a quota and a disk field too.
+ * - Plan, the current rung and its demo: the Order view of WS-ORD (ORD-1 to
+ *   ORD-5, epic task 4068) and a read of the rung. Neither exists today.
+ */
+import { NOT_REPORTED } from "./agentPlace";
+import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
+import { NO_DATA, OLDEST_WORD } from "./agentMap";
+import { type LensSession } from "./agentLenses";
+
+export type ProgramGroupKey = "flow" | "now" | "health" | "plan";
+
+/** What a click on a number does: the AMR-9 station filter, or the People row of the oldest wait. */
+export type ProgramFilter = { kind: "station"; station: StationKey } | { kind: "people"; person: string };
+
+export interface ProgramFact {
+  key: string;
+  label: string;
+  /** The value, or `null` when no read gives it today. A view draws `NO_DATA`. */
+  value: string | null;
+  /** `null`: the number is plain text. */
+  filter: ProgramFilter | null;
+}
+
+export interface ProgramGroup {
+  key: ProgramGroupKey;
+  label: string;
+  facts: ProgramFact[];
+}
+
+export const PROGRAM_LABEL = "Delivery and health";
+export const PROGRAM_WORDS: Record<ProgramGroupKey, string> = {
+  flow: "Flow today",
+  now: "Now",
+  health: "Health",
+  plan: "Plan",
+};
+export const FACT_WORDS = {
+  merged: "Merged",
+  released: "Released",
+  next: "Next release",
+  working: "Working",
+  ci: "On CI",
+  merge: "Merge queue",
+  people: "Waits on people",
+  main: "Main",
+  quota: "Quota",
+  disk: "Disk",
+  orch: "Orchestrator",
+  rung: "Rung",
+} as const;
+export const LIVE_WORD = "live";
+export const NOT_LIVE_WORD = "not live";
+/** The most machines that the strip names. The rest read "+N". */
+export const MACHINES_MAX = 4;
+
+/** A session that works now: it needs a person, works or waits. */
+const isLive = (s: Pick<LensSession, "state">): boolean =>
+  s.state === "you" || s.state === "working" || s.state === "waiting";
+
+const blank = (key: string, label: string): ProgramFact => ({ key, label, value: null, filter: null });
+
+function nowGroup(sessions: readonly LensSession[], board: BatonBoard): ProgramGroup {
+  const ci = board.stations.find((r) => r.key === "ci")!;
+  const merge = board.stations.find((r) => r.key === "merge")!;
+  const waits = board.people.reduce((n, r) => n + r.count, 0);
+  const oldest = board.people.reduce<number | null>(
+    (at, r) => (r.oldestS === null ? at : Math.max(at ?? 0, r.oldestS)),
+    null,
+  );
+  const station = (key: StationKey, label: string, row: typeof ci): ProgramFact =>
+    row.data
+      ? { key, label, value: String(row.count), filter: row.count > 0 ? { kind: "station", station: key } : null }
+      : blank(key, label);
+  return {
+    key: "now",
+    label: PROGRAM_WORDS.now,
+    facts: [
+      { key: "working", label: FACT_WORDS.working, value: String(sessions.filter((s) => s.state === "working").length), filter: null },
+      station("ci", FACT_WORDS.ci, ci),
+      station("merge", FACT_WORDS.merge, merge),
+      {
+        key: "people",
+        label: FACT_WORDS.people,
+        value: waits > 0 && oldest !== null ? `${waits} · ${OLDEST_WORD} ${ageWords(oldest)}` : String(waits),
+        // The People rows are sorted oldest first (`batonBoard`).
+        filter: board.people[0] ? { kind: "people", person: board.people[0].person } : null,
+      },
+    ],
+  };
+}
+
+function healthGroup(sessions: readonly LensSession[]): ProgramGroup {
+  const lanes = new Map<string, number>();
+  for (const s of sessions) {
+    const host = s.host ?? NOT_REPORTED;
+    lanes.set(host, (lanes.get(host) ?? 0) + Number(isLive(s)));
+  }
+  const machines = [...lanes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const facts: ProgramFact[] = [blank("main", FACT_WORDS.main)];
+  for (const [host, live] of machines.slice(0, MACHINES_MAX)) {
+    facts.push({ key: `machine:${host}`, label: host, value: `${live} ${LIVE_WORD}`, filter: null });
+  }
+  if (machines.length > MACHINES_MAX) {
+    facts.push({ key: "machines:more", label: `+${machines.length - MACHINES_MAX}`, value: "", filter: null });
+  }
+  facts.push(blank("quota", FACT_WORDS.quota), blank("disk", FACT_WORDS.disk));
+  // An orchestrator: a session that dispatched a lane, with no dispatcher on the map.
+  const orchs = sessions.filter((s) => s.dispatchers.length === 0 && s.dispatched.length > 0);
+  facts.push(
+    orchs.length === 0
+      ? blank("orch", FACT_WORDS.orch)
+      : { key: "orch", label: FACT_WORDS.orch, value: orchs.some(isLive) ? LIVE_WORD : NOT_LIVE_WORD, filter: null },
+  );
+  return { key: "health", label: PROGRAM_WORDS.health, facts };
+}
+
+/**
+ * The four groups of the strip, for the sessions in scope (the People choice)
+ * and their `batonBoard`. The board is the one count of the rail, so "On CI"
+ * and the CI station never disagree.
+ */
+export function programStrip(sessions: readonly LensSession[], board: BatonBoard): ProgramGroup[] {
+  return [
+    {
+      key: "flow",
+      label: PROGRAM_WORDS.flow,
+      facts: [blank("merged", FACT_WORDS.merged), blank("released", FACT_WORDS.released), blank("next", FACT_WORDS.next)],
+    },
+    nowGroup(sessions, board),
+    healthGroup(sessions),
+    { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },
+  ];
+}
+
+/** True when no fact of the group has data today. The group then reads its label and one "—". */
+export function groupEmpty(group: ProgramGroup): boolean {
+  return group.facts.every((f) => f.value === null);
+}
+
+/** "On CI 2", "Merge queue —", "metorite-home 3 live", "+2". */
+export function factText(fact: ProgramFact): string {
+  if (fact.value === null) return `${fact.label} ${NO_DATA}`;
+  return fact.value ? `${fact.label} ${fact.value}` : fact.label;
+}
+
+/** "Flow today —", or "Now: Working 4 · On CI 2 · Merge queue — · Waits on people 0". */
+export function groupText(group: ProgramGroup): string {
+  if (groupEmpty(group)) return `${group.label} ${NO_DATA}`;
+  return `${group.label}: ${group.facts.map(factText).join(" · ")}`;
+}
+
+/** True when the filter of a fact is on now. */
+export function filterOn(filter: ProgramFilter | null, station: StationKey | null): boolean {
+  return filter?.kind === "station" && filter.station === station;
+}

@@ -18,6 +18,8 @@
 
 **AMR-9 (task 4227, the delivery rail and the baton) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr9-mt-605b1df1-baton-rail`. The visual review and the owner preview are open.**
 
+**AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
+
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
 **SW-104 (the machine and the model on each run) is built, 2026-11-21 (task 3625). migration 470.**
@@ -2510,6 +2512,26 @@ They keep their own gates.
 - **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-5b.
 - **Built, 2026-11-28.** The rail is a column of graph nodes at x 1240. It stands right of the sub-agent column and the trunk room. So an open sub-agent column does not move it. When the box narrows and cuts the rail, the view fits the width again. A station and a People row show their count at every zoom.
 
+#### AMR-10 · The program strip and the ended fold
+
+- **Metorite task.** 4228. Epic c3dd6993 (the orchestrator brief, rules 5 and 7).
+- **Scope.** Two parts of the project Agents map, built on the data of today.
+  - **The ended fold.** A session that ended, or that has been quiet for more than 24 hours, leaves the canvas. One pill in the toolbar, "Ended (N)", folds them all. A click on the pill shows them, and a second click folds them again.
+  - **The program strip.** One line above the map, in four groups: Flow today, Now, Health and Plan. The phone view gets the same groups as a compact list, under the four counts.
+- **Non-goals.** No server change, no new read and no migration. "Agents at work" (AGA-8), the baton, the rail and the People behaviour of AMR-9 do not change.
+- **The fold rule.** `isEnded` in `lib/agentScale.ts` is the one rule. A session folds when its state is Done, or when it is Idle and its `last_at` is older than 24 hours. The constant `ENDED_AFTER_MS` mirrors `MAP_ENDED_WINDOW_S` of the summary read. A Failed session keeps its card, because it needs a person (decision G3), and the read drops it after 24 hours. An Idle session with no time keeps its card.
+- **The fold and the switch.** Active already folds Idle and Done into the "idle or done" node of each person. But that node opens into full cards, and All draws every state as a card. So the fold applies under both. Folded, an ended session draws no card and counts in no "idle or done" node. Open, it draws a card under Active and under All. The find, the station filter and the selection ignore the fold, as they ignore the other folds. The pill counts the ended sessions of the People choice, outside the bound of 40 cards. With none, the toolbar draws no pill.
+- **Idle work.** The "Idle work (M)" half of the pill waits for the "Idle work" view of IDLE-6 (task 4221). Neither the view nor its route exists on `main`, so the pill has no such half.
+- **The data of today, by group.** A fact that no read gives draws its label and a muted "—", never a 0. A group with no fact draws its label and one "—".
+  - **Flow today.** "—". Merged and released wait for the release record of SW-72 (task 1918). The next release has no row: the release slots are a rule of one organization, so a read must give them.
+  - **Now.** Working counts the sessions in Working. On CI and Waits on people read the AMR-9 `batonBoard`, the one count of the rail. Waits on people adds the age of the oldest wait. Merge queue reads "—" until SW-117, SW-118 and SW-119 fill the station through `stationOf`.
+  - **Health.** Each machine of the sessions in scope, with its live sessions (Needs you, Working or Waiting), at most four, then "+N". A session with no machine reads "Not reported". The orchestrator reads "live" when a session that dispatched a lane, with no dispatcher on the map, is live, and "not live" when none is. With no such session, it reads "—". Main green or red has no row yet, and reads "—". Quota and Disk wait for the heartbeat of SW-77 (task 1923), which needs a quota and a disk field too.
+  - **Plan.** "—". The Order view of WS-ORD (ORD-1 to ORD-5, epic task 4068) and a read of the current rung do not exist yet. The strip adds no second plan.
+- **The numbers that filter.** A click on On CI sets the AMR-9 station filter, and a second click clears it. A click on Waits on people goes to the People row of the oldest wait, as a click on that row does. Every other number is plain text. On the phone, every number is plain text.
+- **The one place.** The header of `lib/agentProgram.ts` names the task or the read that fills each "—".
+- **Fence.** `lib/agentProgram.test.ts`, and the AMR-10 block of `components/AgentLenses.test.ts`.
+- **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-9.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -2844,6 +2866,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-5 | `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | AMR-5b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | AMR-9 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-10 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -3050,6 +3073,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-27, one map.** The owner's ask of that day. It rewrites §3.12.8 and §3.12.9, and adds the row AMR-5.
 - **2026-11-28, the orchestrator outside the project.** Task 4111, decision G8. It adds one bullet to §3.12.8 and one sentence to §3.12.9, points §3.12.7 rule 4 to them, and adds the row AMR-5b.
 - **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
+- **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-28, afternoon.** The data side of AMR-6 and AMR-8, for task 4206. It adds §3.12.11, the rows SW-116 and SW-114c, and their verify rows. It amends SW-115, which is no longer later work. It adds no code.
 - **2026-11-28.** ORCH-0 for task 4145. It adds §3.12.10, the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115, Q23 and their verify rows. It amends §3.10.10, §3.12.3, SW-59, SW-62, SW-107, SW-108, SW-114 and Q20. It adds no code.

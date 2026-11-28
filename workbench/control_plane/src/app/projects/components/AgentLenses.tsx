@@ -13,6 +13,11 @@
  * AMR-9: the rail at the right of the map says who holds the work now. A
  * station filters the map to its cards. A second click, or Escape, clears it.
  *
+ * AMR-10: the program strip above the map says the flow, the work now, the
+ * health and the plan. The pill "Ended (N)" folds each session that ended or
+ * has been quiet for 24 hours. A click on the pill shows them, and a second
+ * click folds them again.
+ *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
  * panel or of the question card, and each keeps its own route.
  *
@@ -33,6 +38,7 @@ import { agentMapApi, questionsApi } from "../lib/api";
 import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
 import { QUESTIONS_COPY } from "../lib/agentQuestions";
 import { type MapPrefs, readPrefs, writePrefs } from "../lib/agentMapPrefs";
+import { type ProgramFilter, programStrip } from "../lib/agentProgram";
 import {
   type AgentMap,
   type AgentMapRead,
@@ -48,6 +54,7 @@ import {
   type MapView,
   NEW_VIEW,
   bucketView,
+  endedIds,
   foldView,
   isActive,
   personNodeId,
@@ -62,6 +69,7 @@ import { AgentDetails, type LensSelection, selectedSessionId, selectionNodeId, s
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
 import { AgentsPhone } from "./AgentsPhone";
+import { AgentProgramStrip } from "./AgentProgramStrip";
 
 const MODES: readonly ModeOption<MapMode>[] = [
   { id: "active", icon: "Activity", label: "Active", title: "Needs you, failed, working and waiting" },
@@ -74,6 +82,9 @@ export const ME = "Me";
 const ME_VALUE = "me";
 export const FIND_LABEL = "Find a session, task or subagent";
 export const NEEDS_YOU = "Needs you";
+/** AMR-10. The pill of the ended fold. */
+export const ENDED_WORD = "Ended";
+export const endedPillText = (count: number): string => `${ENDED_WORD} (${count})`;
 export const NO_AGENT_OF_YOURS = "No agent of yours is here now.";
 export const NO_AGENT_WORKS = "No agent works now.";
 /** The performance mark and measure of the first drawn map (AMR-4, AMR-5). */
@@ -233,6 +244,8 @@ export function AgentLenses({
   const [questionAt, setQuestionAt] = useState(0);
   const [selection, setSelection] = useState<LensSelection | null>(null);
   const [picked, setPicked] = useState<StationPick | null>(null);
+  /** AMR-10: the ended fold starts folded. */
+  const [endedOpen, setEndedOpen] = useState(false);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const signedIn = useAccess().access.email;
@@ -306,6 +319,12 @@ export function AgentLenses({
   if (kept !== picked && board) setPicked(kept);
   const station = kept?.key ?? null;
   const only = useMemo(() => (board ? heldBy(board, station) : null), [board, station]);
+  // AMR-10: the sessions in scope that ended, or that have been quiet for 24 hours.
+  const endedSet = useMemo(
+    () => (model ? endedIds(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs) : new Set<string>()),
+    [model, scope, nowMs],
+  );
+  const ended = useMemo(() => ({ ids: endedSet, open: endedOpen }), [endedSet, endedOpen]);
   const options = useMemo(
     () => ({
       ...view,
@@ -317,9 +336,10 @@ export function AgentLenses({
       pin: selected,
       starts: seenStarts,
       only,
+      ended,
       rail: board ? { board, picked: only ? station : null } : null,
     }),
-    [view, mode, scope, find, nameOf, mine, selected, seenStarts, only, board, station],
+    [view, mode, scope, find, nameOf, mine, selected, seenStarts, only, ended, board, station],
   );
 
   // AMR-5b: a context node draws only with a lane that it dispatched. When its
@@ -432,6 +452,20 @@ export function AgentLenses({
       goToSession(id);
     },
     [board, stops, goToSession],
+  );
+  /** AMR-10: a number of the strip sets the station filter, or goes to the People row. */
+  const onProgram = useCallback(
+    (filter: ProgramFilter) => (filter.kind === "station" ? onStation(filter.station) : onPersonRow(filter.person)),
+    [onStation, onPersonRow],
+  );
+  const toggleEnded = useCallback(() => {
+    // A fold closes the details of a session that it hides.
+    if (endedOpen) dropSelection((s) => endedSet.has(s.id));
+    setEndedOpen((old) => !old);
+  }, [endedOpen, endedSet, dropSelection]);
+  const program = useMemo(
+    () => (model && board ? programStrip(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, board) : []),
+    [model, board, scope],
   );
   const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
     () => ({
@@ -586,6 +620,18 @@ export function AgentLenses({
                 aria-label={FIND_LABEL}
               />
             </div>
+            {endedSet.size > 0 ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={endedOpen ? "ChevronDown" : "ChevronRight"}
+                selected={endedOpen}
+                data-agent-ended-fold={endedOpen ? "open" : "folded"}
+                onClick={toggleEnded}
+              >
+                {endedPillText(endedSet.size)}
+              </Button>
+            ) : null}
             {only && station ? (
               <Button
                 variant="secondary"
@@ -624,6 +670,7 @@ export function AgentLenses({
             ) : null}
           </div>
         </div>
+        <AgentProgramStrip groups={program} station={only ? station : null} onFilter={onProgram} />
         {emptyWords ? (
           <p data-agent-lens-empty="" className="p-4 text-sm text-muted-foreground">
             {emptyWords}

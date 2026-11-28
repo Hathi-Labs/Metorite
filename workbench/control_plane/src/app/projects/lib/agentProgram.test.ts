@@ -1,0 +1,214 @@
+/**
+ * AMR-10 (task 4228): the program strip and the ended fold. Each group with
+ * data and without, "—" for a fact that no read gives and never a 0, the fold
+ * of ended and old quiet sessions, the pill count outside the bound, and the
+ * numbers that filter the map.
+ */
+import { describe, expect, it } from "vitest";
+
+import { batonBoard, heldBy, personStop } from "./agentBaton";
+import { buildLensModel } from "./agentLenses";
+import { BATON_NOW, BEN, batonFleet, bigFleet, endedFleet } from "./agentLensesFixtures";
+import { NO_DATA } from "./agentMap";
+import {
+  FACT_WORDS,
+  MACHINES_MAX,
+  PROGRAM_WORDS,
+  type ProgramGroup,
+  factText,
+  filterOn,
+  groupEmpty,
+  groupText,
+  programStrip,
+} from "./agentProgram";
+import {
+  CARDS_MAX,
+  ENDED_AFTER_MS,
+  type MapMode,
+  NEW_VIEW,
+  type PlanOptions,
+  endedIds,
+  isEnded,
+  planMap,
+  restView,
+} from "./agentScale";
+
+const NOW = BATON_NOW;
+const nameOf = (email: string) => email;
+
+const options = (over: Partial<PlanOptions> = {}): PlanOptions => ({
+  ...NEW_VIEW,
+  mode: "all",
+  person: "",
+  find: "",
+  pin: null,
+  nameOf,
+  ...over,
+});
+const shownOf = (model: ReturnType<typeof buildLensModel>, o: PlanOptions) =>
+  planMap(model, o)
+    .flatMap((p) => [...p.shown])
+    .sort();
+const group = (groups: ProgramGroup[], key: ProgramGroup["key"]) => groups.find((g) => g.key === key)!;
+const fact = (g: ProgramGroup, key: string) => g.facts.find((f) => f.key === key);
+
+describe("the ended fold", () => {
+  const model = buildLensModel(endedFleet(), new Map(), BEN);
+  const ids = endedIds(model.sessions, NOW);
+  const s = (id: string) => model.byId.get(id)!;
+
+  it("holds a Done session and a session quiet for more than 24 hours", () => {
+    expect([...ids].sort()).toEqual(["gone", "old"]);
+    expect(isEnded(s("fresh"), NOW)).toBe(false);
+    expect(isEnded(s("broke"), NOW)).toBe(false);
+    expect(isEnded(s("live"), NOW)).toBe(false);
+    // The edge: quiet for exactly 24 hours keeps its card, one more ms folds it.
+    const at = (ms: number) => ({ state: "idle" as const, lastAt: new Date(NOW - ms).toISOString() });
+    expect(isEnded(at(ENDED_AFTER_MS), NOW)).toBe(false);
+    expect(isEnded(at(ENDED_AFTER_MS + 1), NOW)).toBe(true);
+    // An idle session with no time keeps its card.
+    expect(isEnded({ state: "idle", lastAt: null }, NOW)).toBe(false);
+  });
+
+  it("hides them under All, and a click on the pill shows them", () => {
+    expect(shownOf(model, options({ ended: { ids, open: false } }))).toEqual(["boss", "broke", "fresh", "live"]);
+    expect(shownOf(model, options({ ended: { ids, open: true } }))).toEqual(["boss", "broke", "fresh", "gone", "live", "old"]);
+    // With no fold, All draws them as cards: what the pill now folds.
+    expect(shownOf(model, options({ ended: null }))).toEqual(["boss", "broke", "fresh", "gone", "live", "old"]);
+  });
+
+  it("keeps them out of the idle or done node under Active, and shows them when open", () => {
+    const active = (o: Partial<PlanOptions>) => planMap(model, options({ mode: "active" as MapMode, ...o }));
+    const folded = active({ ended: { ids, open: false } });
+    expect(folded[0].rest).toEqual({ count: 1, open: false });
+    expect([...folded[0].shown].sort()).toEqual(["boss", "broke", "live"]);
+    // The idle or done node, open, shows the quiet one of today only.
+    const rest = active({ ...restView(NEW_VIEW, "ana@x.test"), ended: { ids, open: false } });
+    expect([...rest[0].shown].sort()).toEqual(["boss", "broke", "fresh", "live"]);
+    const open = active({ ended: { ids, open: true } });
+    expect([...open[0].shown].sort()).toEqual(["boss", "broke", "gone", "live", "old"]);
+    expect(open[0].rest).toEqual({ count: 1, open: false });
+  });
+
+  it("lets the find and the selection reach an ended session", () => {
+    expect(shownOf(model, options({ ended: { ids, open: false }, find: "old" }))).toEqual(["old"]);
+    expect(shownOf(model, options({ ended: { ids, open: false }, pin: "gone" }))).toContain("gone");
+  });
+
+  it("counts outside the bound of 40 cards", () => {
+    const big = buildLensModel(bigFleet(500), new Map(), BEN);
+    // The fleet's runs hold no time, so only the Done sessions fold.
+    const many = endedIds(big.sessions, NOW);
+    expect(many.size).toBeGreaterThan(CARDS_MAX);
+    const shown = planMap(big, options({ ended: { ids: many, open: false } })).flatMap((p) => [...p.shown]);
+    expect(shown.length).toBeLessThanOrEqual(CARDS_MAX);
+    expect(shown.some((id) => many.has(id))).toBe(false);
+  });
+});
+
+describe("the program strip with data", () => {
+  const model = buildLensModel(batonFleet(), new Map(), BEN);
+  const board = batonBoard(model.sessions, NOW);
+  const groups = programStrip(model.sessions, board);
+
+  it("has the four groups in order", () => {
+    expect(groups.map((g) => g.label)).toEqual([PROGRAM_WORDS.flow, PROGRAM_WORDS.now, PROGRAM_WORDS.health, PROGRAM_WORDS.plan]);
+  });
+
+  it("counts Now from the one batonBoard", () => {
+    const now = group(groups, "now");
+    expect(fact(now, "ci")).toMatchObject({ value: "2", filter: { kind: "station", station: "ci" } });
+    expect(fact(now, "ci")!.value).toBe(String(board.stations.find((r) => r.key === "ci")!.count));
+    // boss, kid and solo work. The lanes wait.
+    expect(fact(now, "working")).toMatchObject({ value: "3", filter: null });
+    expect(fact(now, "people")).toMatchObject({ value: "1 · oldest 5 h", filter: { kind: "people", person: "ben@x.test" } });
+    expect(groupText(now)).toBe("Now: Working 3 · On CI 2 · Merge queue — · Waits on people 1 · oldest 5 h");
+  });
+
+  it("names each machine with its live lanes, and the orchestrator", () => {
+    const fleet = buildLensModel(endedFleet(), new Map(), BEN);
+    const health = group(programStrip(fleet.sessions, batonBoard(fleet.sessions, NOW)), "health");
+    expect(health.facts.map(factText)).toEqual([
+      "Main —",
+      "metorite-home 1 live",
+      "Vijay PC 1 live",
+      "Not reported 0 live",
+      "Quota —",
+      "Disk —",
+      "Orchestrator live",
+    ]);
+    expect(groupEmpty(health)).toBe(false);
+  });
+
+  it("says not live when no orchestrator works", () => {
+    const quiet = buildLensModel(endedFleet(), new Map(), BEN);
+    const sessions = quiet.sessions.map((s) => ({ ...s, state: "idle" as const }));
+    const health = group(programStrip(sessions, batonBoard(sessions, NOW)), "health");
+    expect(fact(health, "orch")!.value).toBe("not live");
+  });
+
+  it("caps the machines and says how many more", () => {
+    const base = model.sessions[0];
+    const sessions = Array.from({ length: MACHINES_MAX + 2 }, (_, i) => ({ ...base, id: `m${i}`, host: `box-${i}` }));
+    const health = group(programStrip(sessions, batonBoard(sessions, NOW)), "health");
+    expect(health.facts.filter((f) => f.key.startsWith("machine:"))).toHaveLength(MACHINES_MAX);
+    expect(fact(health, "machines:more")!.label).toBe("+2");
+  });
+});
+
+describe("the program strip with no data", () => {
+  const groups = programStrip([], batonBoard([], NOW));
+
+  it("reads each empty group as its label and a muted —", () => {
+    for (const key of ["flow", "health", "plan"] as const) {
+      const g = group(groups, key);
+      expect(groupEmpty(g)).toBe(true);
+      expect(groupText(g)).toBe(`${g.label} ${NO_DATA}`);
+    }
+  });
+
+  it("never writes a fake 0 for a fact that no read gives", () => {
+    const blanks = groups.flatMap((g) => g.facts).filter((f) => f.value === null);
+    expect(blanks.map((f) => f.key).sort()).toEqual(["disk", "main", "merge", "merged", "next", "orch", "quota", "released", "rung"]);
+    for (const f of blanks) {
+      expect(factText(f)).toBe(`${f.label} ${NO_DATA}`);
+      expect(f.filter).toBeNull();
+    }
+    // Merge queue has no data, with sessions or not.
+    const full = buildLensModel(batonFleet(), new Map(), BEN);
+    const now = group(programStrip(full.sessions, batonBoard(full.sessions, NOW)), "now");
+    expect(factText(fact(now, "merge")!)).toBe(`${FACT_WORDS.merge} ${NO_DATA}`);
+  });
+
+  it("gives a true 0 for Now, because the read lists every open session", () => {
+    const now = group(groups, "now");
+    expect(fact(now, "working")!.value).toBe("0");
+    expect(fact(now, "ci")).toMatchObject({ value: "0", filter: null });
+    expect(fact(now, "people")).toMatchObject({ value: "0", filter: null });
+  });
+});
+
+describe("the numbers that filter", () => {
+  const model = buildLensModel(batonFleet(), new Map(), BEN);
+  const board = batonBoard(model.sessions, NOW);
+  const now = group(programStrip(model.sessions, board), "now");
+
+  it("On CI sets the AMR-9 station filter", () => {
+    const filter = fact(now, "ci")!.filter!;
+    expect(filter).toEqual({ kind: "station", station: "ci" });
+    expect(filterOn(filter, "ci")).toBe(true);
+    expect(filterOn(filter, "review")).toBe(false);
+    const shown = shownOf(model, options({ mode: "active", only: heldBy(board, "ci") }));
+    expect(shown).toEqual(["boss", "lane-ci1", "lane-ci2"]);
+  });
+
+  it("Waits on people goes to the People row of the oldest wait", () => {
+    const filter = fact(now, "people")!.filter!;
+    expect(filter.kind).toBe("people");
+    expect(filter.kind === "people" && personStop(board, filter.person, [])).toBe("lane-pe");
+  });
+
+  it("Working and the machines are plain text", () => {
+    expect(fact(now, "working")!.filter).toBeNull();
+  });
+});

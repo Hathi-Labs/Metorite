@@ -5,9 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildLensModel } from "../lib/agentLenses";
-import { BEN, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
+import { BEN, BATON_NOW, endedFleet, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
 import { AgentDetails, firstRun } from "./AgentDetails";
-import { AgentLenses, type AgentLensesProps, NO_AGENT_OF_YOURS, NO_AGENT_WORKS } from "./AgentLenses";
+import { AgentLenses, type AgentLensesProps, NO_AGENT_OF_YOURS, NO_AGENT_WORKS, endedPillText } from "./AgentLenses";
 import { Legend, panToShow, startViewport } from "./AgentGraphLens";
 import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 
@@ -37,9 +37,15 @@ const phone = (over: Partial<AgentsPhoneProps> = {}) =>
       ...over,
     }),
   );
-/** The markup inside the toolbar: after its own tag, up to the tag that opens the map. */
-const toolbar = (out: string) =>
-  out.slice(out.indexOf(">", out.indexOf('role="toolbar"')) + 1, out.lastIndexOf("<", out.indexOf('data-agent-graph=""')));
+/**
+ * The markup inside the toolbar: after its own tag, up to the tag that opens
+ * the map. AMR-10: the program strip stands between them, so it ends there.
+ */
+const toolbar = (out: string) => {
+  const strip = out.indexOf('data-agent-program="map"');
+  const end = strip >= 0 ? strip : out.indexOf('data-agent-graph=""');
+  return out.slice(out.indexOf(">", out.indexOf('role="toolbar"')) + 1, out.lastIndexOf("<", end));
+};
 /** The accessible names and the words of the controls of a piece of markup. */
 const words = (html: string) => html.replace(/<[^>]*>/g, "|").split("|").map((w) => w.trim()).filter(Boolean);
 
@@ -242,5 +248,34 @@ describe("the view of the graph", () => {
   it("pans a selected node past the right edge into view, and leaves a visible one", () => {
     expect(panToShow({ x: 500, w: 300 }, { x: 0, zoom: 1 }, 600)).toBe(-224);
     expect(panToShow({ x: 100, w: 300 }, { x: 0, zoom: 1 }, 600)).toBeNull();
+  });
+});
+
+describe("the program strip and the ended fold (AMR-10)", () => {
+  const ended = (over: Partial<AgentLensesProps> = {}) =>
+    lenses({ read: { kind: "ready", map: endedFleet() }, nowMs: BATON_NOW, initialMode: "all", ...over });
+  it("draws the strip between the toolbar and the map", () => {
+    const out = ended();
+    const strip = out.indexOf('data-agent-program="map"');
+    expect(strip).toBeGreaterThan(out.indexOf('role="toolbar"'));
+    expect(strip).toBeLessThan(out.indexOf('data-agent-graph=""'));
+    for (const key of ["flow", "now", "health", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+  });
+  it("puts the pill in the toolbar, folded, with the count", () => {
+    const bar = toolbar(ended());
+    expect(bar).toContain('data-agent-ended-fold="folded"');
+    expect(bar).toContain(endedPillText(2));
+    expect(bar).toContain('aria-pressed="false"');
+  });
+  it("draws no pill when nothing ended", () => {
+    expect(lenses()).not.toContain("data-agent-ended-fold");
+  });
+  it("gives the phone the same four groups as a list", () => {
+    const out = phone({ model: buildLensModel(endedFleet(), new Map(), BEN), nowMs: BATON_NOW });
+    expect(out).toContain('data-agent-program="phone"');
+    for (const key of ["flow", "now", "health", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+    // The phone has no map to filter, so no number is a button.
+    const list = out.slice(out.indexOf('data-agent-program="phone"'), out.indexOf("data-agent-phone-rail"));
+    expect(list).not.toContain("<button");
   });
 });
