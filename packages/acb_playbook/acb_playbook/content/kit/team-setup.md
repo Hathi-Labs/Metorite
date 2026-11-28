@@ -1,6 +1,6 @@
 ---
 slug: kit/team-setup
-version: 5
+version: 6
 title: Kit: set up a team of people and agents on one board
 summary: The concrete setup for several people who each run one or more agents on one Metorite board.
 audience: both
@@ -42,6 +42,7 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 - **The coordinator** is the one session that has the connection. It holds the claim, posts the progress line and moves the status.
 - **The implementer, the verifier and the reviewer** are sub-agents of the coordinator. They need no connection to Metorite. They do not claim tasks or write on the board. The coordinator reports for them.
+- **Show the sub-agents on the map.** Add the sub-agent hooks of `kit/hooks-example`. The map then shows each implementer, verifier and reviewer under the run of its coordinator.
 - The verifier is never the implementer. A second agent, or a person, checks the work.
 - Give each sub-agent a brief (`brief-contract`). The summary that comes back is the proof, so ask for evidence and not for an opinion.
 - Start with one agent (`patterns/one-agent-first`). Add a role only for a named bottleneck.
@@ -60,7 +61,8 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 1. Call `my_work`. Take the top row.
 2. Call `claim_task`, then `get_task_context`. Call `start_agent_run` if the claim opened no run.
-   - On each `claim_task` and each `start_agent_run`, send `agent_label` (the name of the session), `host` (the name of the machine), `host_kind` (`computer`, `server` or `cloud`), `model` and `role`.
+   - Send your place on each `claim_task` and each `start_agent_run`: `agent_label`, `host`, `host_kind`, `model` and `role`.
+   - `agent_label` is the name of the session, and `host` is the name of the machine. `host_kind` is `computer`, `server` or `cloud`.
    - `role` is `orchestrator`, `builder`, `verifier`, `reviewer` or `merger`. The map shows these values on the session. They are display data and grant nothing.
 3. Make a worktree and a branch. Put the `short_id` of the task in the branch name.
 4. Do the work. Post a line at least once each minute.
