@@ -19,6 +19,8 @@ R7, the mutations:
   (RLS alone still holds it, so this mutation needs RLS off to show).
 * **W4** ``_RUNS_SQL`` drops the open-ask subselect -> the ``since`` of the
   person wait reads the run's last event, and the person test fails.
+* **W5** ``_CHILDREN_SQL`` takes one ``LIMIT`` over the whole read again ->
+  the child cap test.
 
 Run it on a private database::
 
@@ -58,6 +60,9 @@ MAP = "/projects/agents/overview?shape=map"
 CI_LINK = "https://github.com/acme/widgets/actions/runs/11"
 MQ_LINK = "https://ci.example.test/queue/12"
 FAIL_LINK = "https://github.com/acme/widgets/actions/runs/13"
+HIDDEN_LINK = "https://github.com/acme/widgets/actions/runs/14"
+MEMBER_PR = "https://github.com/acme/widgets/pull/106"
+SUMMARY = MAP + "&detail=summary"
 
 
 def _settings() -> Any:
@@ -130,9 +135,17 @@ def _seed(w: Any) -> None:
                 last_activity="now() - interval '1 hour'")
     b.activity(p, org, rid, tid, "elicitation", "Which way?")
     w.tasks["waiting_on_person"] = tid
-    # A task the member cannot see, at the stage ci.
-    tid, rid = task("hidden", hidden)
-    _child(p, rid, job_kind="github_action", link=CI_LINK)
+    # A task the member cannot see, at the stage ci. The run is the MEMBER's
+    # own, so the reach rule passes it, and only the task visibility hides it.
+    tid = b.task(p, org, OWNER_A, hidden, title="SW-119 hidden")
+    rid = b.run(p, org, tid, MEMBER_A, "in_progress", via=VIA)
+    _child(p, rid, job_kind="github_action", link=HIDDEN_LINK)
+    w.tasks["hidden"] = tid
+    # A visible task with the member's own run, at the stage pr_open.
+    tid = b.task(p, org, OWNER_A, proj, title="SW-119 member")
+    b.run(p, org, tid, MEMBER_A, "in_progress", via=VIA)
+    b.ref(p, org, tid, 106, "open")
+    w.tasks["member"] = tid
     # Org B: a merged pull request of the URL of the ci task of org A.
     proj_b = b.project(p, p.org_b, ADMIN_B, grant="org")
     tid_b = b.task(p, p.org_b, ADMIN_B, proj_b)
@@ -224,12 +237,86 @@ class TestWorkStageR8:
         assert row["stage"] == "ci"
 
     async def test_a_member_sees_no_stage_of_a_hidden_task(self, w) -> None:
-        """D12: the map lists no run of a task that the member cannot see, so
-        no stage of it leaves. ``get_task`` is the one 404."""
+        """D12: the member reaches a run on a visible task and one on a hidden
+        task, both their own. The visible task carries its stage. The hidden
+        task, its stage and its job link never leave. ``get_task`` is the one
+        404."""
         status, body = await _get(w, w.member_a, MAP)
         assert status == 200
-        assert w.tasks["hidden"] not in {r["task_id"] for r in body["runs"]}
+        by_task = {r["task_id"]: r for r in body["runs"]}
+        mine = by_task[w.tasks["member"]]
+        assert (mine["stage"], mine["stage_link"]) == ("pr_open", MEMBER_PR)
+        assert mine["stage_since"]
+        assert w.tasks["hidden"] not in by_task
+        assert HIDDEN_LINK not in json.dumps(body)
         status, _ = await _get(w, w.member_a, f"/projects/tasks/{w.tasks['hidden']}")
         assert status == 404
         _SAMPLE["map_member"] = body
         _write_sample()
+
+
+@_DB_GATE
+class TestTheLensShapesR8:
+    """``detail=summary`` and ``session=<node id>`` (AMR-4) take the stage
+    through the same one call site."""
+
+    @pytest.fixture(autouse=True)
+    def _lenses(self, monkeypatch):
+        monkeypatch.setattr(_settings(), "agent_lenses_orgs", "*")
+
+    @staticmethod
+    def _check(w: Any, runs: list[dict[str, Any]]) -> int:
+        names = {tid: name for name, tid in w.tasks.items()}
+        checked = 0
+        for row in runs:
+            name = names.get(row["task_id"])
+            assert set(ws_keys()) <= set(row), row
+            if name in WANT:
+                stage, link = WANT[name]
+                assert (row["stage"], row["stage_link"]) == (stage, link), name
+                assert row["stage_since"], name
+                checked += 1
+        return checked
+
+    async def test_the_summary_gives_the_stage_of_each_lead_run(self, w) -> None:
+        status, body = await _get(w, w.admin_a, SUMMARY)
+        assert status == 200, body
+        assert body["runs"], body
+        assert self._check(w, body["runs"]) >= 1
+        _SAMPLE["map_summary"] = body
+        _write_sample()
+
+    async def test_a_session_gives_the_stage_of_each_run(self, w) -> None:
+        status, body = await _get(w, w.admin_a, SUMMARY)
+        assert status == 200
+        node = body["sessions"][0]["id"]
+        status, one = await _get(w, w.admin_a, f"{MAP}&session={node}")
+        assert status == 200, one
+        assert one["runs"], one
+        assert self._check(w, one["runs"]) >= 1
+        _SAMPLE["map_session"] = one
+        _write_sample()
+
+
+def ws_keys() -> tuple[str, ...]:
+    from gateway.routes.projects.work_stage import STAGE_KEYS
+
+    return STAGE_KEYS
+
+
+@_DB_GATE
+class TestTheChildCapR8:
+    async def test_the_cap_holds_per_task(self, w, monkeypatch) -> None:
+        """With a cap of ONE child per task, each task keeps its own newest
+        child. One cap over the whole read would leave all but one task with
+        no child, and they would read a lower stage."""
+        from gateway.routes.projects import work_stage as ws
+
+        monkeypatch.setattr(ws, "CHILDREN_PER_TASK", 1)
+        status, body = await _get(w, w.admin_a, MAP)
+        assert status == 200
+        by_task = {r["task_id"]: r for r in body["runs"]}
+        for name in ("verifying", "ci", "merge_queue", "failed"):
+            stage, link = WANT[name]
+            row = by_task[w.tasks[name]]
+            assert (row["stage"], row["stage_link"]) == (stage, link), name

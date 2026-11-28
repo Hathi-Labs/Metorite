@@ -20,8 +20,9 @@ reads the records, and :func:`attach_work_stage` and
 The records, and what each proves:
 
 * An open run of the task: ``building``.
-* A sub-agent child whose name says verify: ``verifying``. One whose name says
-  review, or a ``review`` job: ``reviewing``. The name is display data
+* A sub-agent child with a word in its name that starts with "verif":
+  ``verifying``. One with a word that starts with "review", or a ``review``
+  job: ``reviewing``. The name is display data
   (``test_agent_label_fence.py``), so the stage that it gives is display data
   too. It grants nothing.
 * A pull request reference that is open, a draft, or not read yet:
@@ -36,7 +37,7 @@ The records, and what each proves:
 
 The furthest stage that a record proves wins. ``stage_since`` is the earliest
 record of that stage, and ``stage_link`` is the link of the newest record of
-that stage that has one.
+that stage that has one. A tie of times goes to the highest link text.
 
 Two holds can cover the stage, while the task is not finished
 (``filters.CLOSED_CATEGORIES``):
@@ -46,6 +47,8 @@ Two holds can cover the stage, while the task is not finished
    because the person has the ball.
 2. ``failed``: the newest job of the task failed, and the path is not yet at
    ``merged``. A failed job after the merge does not hold the work.
+   The newest job has the latest ``created_at``. A tie goes to the latest
+   ``ended_at``, then to the highest id.
 
 ⚠️ **The SW-72 release record does not exist on main** (2026-11-28). No table
 ``pm_release_events`` and no route ``POST /releases`` are in the tree. So
@@ -65,6 +68,7 @@ rule). So no stage, time or link names a row that the member cannot see.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
@@ -99,17 +103,20 @@ JOB_STAGE: dict[str, str | None] = {
     "release": None,
 }
 
-#: The words in a sub-agent name that make it a verifier or a reviewer.
-VERIFY_WORDS: tuple[str, ...] = ("verif",)
-REVIEW_WORDS: tuple[str, ...] = ("review",)
+#: The words in a sub-agent name that make it a verifier or a reviewer. Each
+#: must start a word, so ``preview-capture`` is not a reviewer and
+#: ``unverified-fix`` is not a verifier.
+VERIFY_WORD = re.compile(r"\bverif")
+REVIEW_WORD = re.compile(r"\breview")
 
 #: The first stage that a failed job does not hold (see the module text).
 _FAILED_UNTIL = STAGES.index("merged")
 
-#: The most runs of one task, and the most children of all the runs, that
-#: :func:`task_stages` reads. Newest first.
+#: The most runs of one task, and the most children of the runs of one task,
+#: that :func:`task_stages` reads. Newest first. Each cap holds per task, so a
+#: busy task never pushes the children of another task out of the read.
 RUNS_PER_TASK = 20
-CHILDREN_MAX = 2000
+CHILDREN_PER_TASK = 100
 
 
 def _get(row: Any, key: str) -> Any:
@@ -148,9 +155,9 @@ def _child_stage(child: Any) -> str | None:
     if kind is not None:
         return JOB_STAGE.get(str(kind))
     name = str(_get(child, "agent_label") or "").lower()
-    if any(w in name for w in VERIFY_WORDS):
+    if VERIFY_WORD.search(name):
         return "verifying"
-    if any(w in name for w in REVIEW_WORDS):
+    if REVIEW_WORD.search(name):
         return "reviewing"
     return None
 
@@ -208,7 +215,10 @@ def _held(runs: Sequence[Any], children: Sequence[Any], path_at: int) -> dict[st
     jobs = [c for c in children if _get(c, "job_kind") is not None]
     if not jobs or path_at >= _FAILED_UNTIL:
         return None
+    # The newest job: the latest ``created_at``. A tie goes to the latest
+    # ``ended_at``, then to the highest id, so one input gives one answer.
     newest = max(jobs, key=lambda c: (_sort_key(_get(c, "created_at")),
+                                      _sort_key(_get(c, "ended_at")),
                                       str(_get(c, "id") or "")))
     if _get(newest, "status") != "failed":
         return None
@@ -243,7 +253,8 @@ def work_stage(
     mine = [(since, link) for s, since, link in found if s == stage]
     times = [since for since, _ in mine if since is not None]
     linked = [(since, link) for since, link in mine if link]
-    link = max(linked, key=lambda x: _sort_key(x[0]))[1] if linked else None
+    # The newest record with a link. A tie goes to the highest link text.
+    link = max(linked, key=lambda x: (_sort_key(x[0]), str(x[1])))[1] if linked else None
     return {"stage": stage,
             "stage_since": _iso(min(times, key=_sort_key)) if times else None,
             "stage_link": link}
@@ -276,15 +287,26 @@ SELECT ranked.*,
  WHERE ranked.n <= :per_task
 """
 
-#: The children (sub-agents and jobs) of those runs, newest first.
+#: The children (sub-agents and jobs) of those runs: the newest
+#: ``:per_task`` of the runs of each task. The parent and the child both carry
+#: the org arm beside FORCE RLS.
 _CHILDREN_SQL = f"""
-SELECT c.id, c.parent_run_id, c.job_kind, c.agent_label, c.status, c.created_at,
-       c.started_at, c.ended_at, c.external_link
-  FROM pm_agent_runs c
- WHERE c.kind = 'child' AND c.parent_run_id = ANY(CAST(:runs AS uuid[]))
-   AND c.organization_id = {BOUND_ORG_SQL}
- ORDER BY c.created_at DESC, c.id DESC
- LIMIT :cap
+WITH ranked AS (
+    SELECT c.id, c.parent_run_id, c.job_kind, c.agent_label, c.status, c.created_at,
+           c.started_at, c.ended_at, c.external_link,
+           row_number() OVER (PARTITION BY p.task_id
+                              ORDER BY c.created_at DESC, c.id DESC) AS n
+      FROM pm_agent_runs c
+      JOIN pm_agent_runs p ON p.id = c.parent_run_id
+       AND p.organization_id = {BOUND_ORG_SQL}
+     WHERE c.kind = 'child' AND c.parent_run_id = ANY(CAST(:runs AS uuid[]))
+       AND c.organization_id = {BOUND_ORG_SQL}
+)
+SELECT id, parent_run_id, job_kind, agent_label, status, created_at, started_at,
+       ended_at, external_link
+  FROM ranked
+ WHERE n <= :per_task
+ ORDER BY created_at DESC, id DESC
 """
 
 #: The pull request references of the tasks.
@@ -331,7 +353,8 @@ async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, A
         run_ids = sorted({str(_get(r, "id")) for r in runs})
         if run_ids:
             children = list((await db.execute(
-                text(_CHILDREN_SQL), {"runs": run_ids, "cap": CHILDREN_MAX})).fetchall())
+                text(_CHILDREN_SQL),
+                {"runs": run_ids, "per_task": CHILDREN_PER_TASK})).fetchall())
     refs = list((await db.execute(text(_REFS_SQL), {"ids": ids})).fetchall())
     categories = {str(_get(r, "id")): _get(r, "category")
                   for r in (await db.execute(text(_CATEGORY_SQL), {"ids": ids})).fetchall()}

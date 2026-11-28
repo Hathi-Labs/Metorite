@@ -771,7 +771,7 @@ class TestTheChildGrantsNothing:
         (:meth:`test_the_map_reads_the_child_columns_in_one_statement`).
         SW-119 adds the third reader: ``work_stage.py`` reads the children of
         the runs of tasks that the caller already sees, for the stage only.
-        ``test_work_stage.py`` fences that no arm of it reads the label."""
+        ``test_work_stage.py`` fences that no arm of it filters on the label."""
         found = []
         for top in ("apps", "packages"):
             for path in sorted((_REPO / top).rglob("*.py")):

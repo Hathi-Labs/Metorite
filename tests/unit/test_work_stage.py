@@ -153,6 +153,26 @@ CASES: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
                    "children": [job("github_action", 12, "completed", link=CI),
                                 job("ci_local", 18, "completed", link=CI2)]},
      want("ci", 12, CI2)),
+    # The name rule: a word must start with "verif" or "review".
+    ("preview_is_not_review", {"runs": [run(at=1)], "children": [sub("preview-capture", 4)]},
+     want("building", 1, None)),
+    ("unverified_is_not_verify", {"runs": [run(at=1)], "children": [sub("unverified-fix", 4)]},
+     want("building", 1, None)),
+    ("reviewer_after_a_dash", {"runs": [run(at=1)], "children": [sub("opus-reviewer", 4)]},
+     want("reviewing", 4, None)),
+    # The tie of the newest job: the same created_at, the later ended_at wins.
+    ("tie_goes_to_later_end", {"refs": [pr("open", 10)],
+                               "children": [{**job("ci_local", 12, "completed", ended=20),
+                                             "id": "z"},
+                                            {**job("ci_local", 12, "failed", link=CI,
+                                                   ended=25), "id": "a"}]},
+     want("failed", 25, CI)),
+    ("tie_then_highest_id", {"refs": [pr("open", 10)],
+                             "children": [{**job("ci_local", 12, "failed", link=CI,
+                                                 ended=20), "id": "a"},
+                                          {**job("ci_local", 12, "completed", link=CI2,
+                                                 ended=20), "id": "b"}]},
+     want("ci", 12, CI2)),
 ]
 
 
@@ -173,6 +193,88 @@ def test_each_job_kind_has_a_stage_rule() -> None:
     from gateway.routes.projects.agent_runs import JOB_KINDS
 
     assert set(ws.JOB_STAGE) == set(JOB_KINDS)
+
+
+class _FakeResult:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[Any]:
+        return self._rows
+
+
+class _FakeDB:
+    """Answers the four statements of :func:`ws.task_stages` by their text,
+    and records each one that ran."""
+
+    def __init__(self, task: str) -> None:
+        self.task = task
+        self.ran: list[str] = []
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> _FakeResult:
+        from types import SimpleNamespace as NS
+
+        sql = str(stmt)
+        self.ran.append(sql)
+        if sql == ws._RUNS_SQL:
+            return _FakeResult([NS(**run(at=1), task_id=self.task)])
+        if sql == ws._CHILDREN_SQL:
+            return _FakeResult([NS(**sub("verifier", 5), parent_run_id="r1")])
+        if sql == ws._REFS_SQL:
+            return _FakeResult([NS(**pr("open", 10), task_id=self.task)])
+        if sql == ws._CATEGORY_SQL:
+            return _FakeResult([NS(id=self.task, category="todo")])
+        raise AssertionError(sql)
+
+
+@pytest.mark.parametrize(("enabled", "stage"), [(True, "pr_open"), (False, "pr_open")])
+def test_the_runs_flag_off_reads_no_run(monkeypatch, enabled: bool, stage: str) -> None:
+    """With the runs flag off, the read sends no run or child statement. The
+    references still prove ``pr_open`` and ``merged``, and no stage comes
+    from a run. Mutation: drop the ``agent_runs_enabled()`` test."""
+    import asyncio
+
+    monkeypatch.setattr(ws, "agent_runs_enabled", lambda: enabled)
+    db = _FakeDB("t1")
+    got = asyncio.run(ws.task_stages(db, ["t1"]))
+    assert got["t1"]["stage"] == stage
+    assert (ws._RUNS_SQL in db.ran) is enabled
+    assert (ws._CHILDREN_SQL in db.ran) is enabled
+
+
+def test_the_runs_flag_off_keeps_merged_and_drops_run_stages(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    monkeypatch.setattr(ws, "agent_runs_enabled", lambda: False)
+
+    class _Merged(_FakeDB):
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> _FakeResult:
+            if str(stmt) == ws._REFS_SQL:
+                self.ran.append(str(stmt))
+                return _FakeResult([NS(**pr("merged", 10, merged=30), task_id=self.task)])
+            return await super().execute(stmt, params)
+
+    assert asyncio.run(ws.task_stages(_Merged("t1"), ["t1"]))["t1"] == want("merged", 30, PR)
+
+    class _NoRefs(_FakeDB):
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> _FakeResult:
+            if str(stmt) == ws._REFS_SQL:
+                return _FakeResult([])
+            return await super().execute(stmt, params)
+
+    # The fake has an open run and a verifier, but the flag hides both.
+    assert asyncio.run(ws.task_stages(_NoRefs("t1"), ["t1"]))["t1"] == want(None, None, None)
+
+
+def test_the_children_cap_holds_per_task() -> None:
+    """The child read caps the children of each task, not of the whole read,
+    so a busy task never pushes another task out. Mutation: go back to one
+    ``LIMIT`` over the whole read. The R8 half is in ``test_work_stage_r8.py``."""
+    assert "PARTITION BY p.task_id" in ws._CHILDREN_SQL
+    assert "n <= :per_task" in ws._CHILDREN_SQL
+    assert "LIMIT" not in ws._CHILDREN_SQL
+    assert ws._CHILDREN_SQL.count(ws.BOUND_ORG_SQL) == 2
 
 
 def test_a_row_object_reads_as_a_dict() -> None:
