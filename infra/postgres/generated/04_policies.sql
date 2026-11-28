@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 203
+-- Tables in this phase: 207
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -1629,6 +1629,13 @@ CREATE POLICY studio_mcp_tool_approvals_tenant_isolation ON studio_mcp_tool_appr
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
 
+ALTER TABLE studio_record_files ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_record_files FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_record_files_tenant_isolation ON studio_record_files;
+CREATE POLICY studio_record_files_tenant_isolation ON studio_record_files
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
 ALTER TABLE studio_object_fields ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_object_fields FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_object_fields_tenant_isolation ON studio_object_fields;
@@ -1801,5 +1808,47 @@ ALTER TABLE failure_org_days ENABLE ROW LEVEL SECURITY;
 ALTER TABLE failure_org_days FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS failure_org_days_tenant_isolation ON failure_org_days;
 CREATE POLICY failure_org_days_tenant_isolation ON failure_org_days
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE focus_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE focus_sessions FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS focus_sessions_tenant_isolation ON focus_sessions;
+CREATE POLICY focus_sessions_tenant_isolation ON focus_sessions
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE tool_gaps ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tool_gaps FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tool_gaps_tenant_isolation ON tool_gaps;
+CREATE POLICY tool_gaps_tenant_isolation ON tool_gaps
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE user_tool_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_tool_runs FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS user_tool_runs_tenant_isolation ON user_tool_runs;
+CREATE POLICY user_tool_runs_tenant_isolation ON user_tool_runs
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE member_action ENABLE ROW LEVEL SECURITY;
+ALTER TABLE member_action FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS member_action_tenant_isolation ON member_action;
+CREATE POLICY member_action_tenant_isolation ON member_action
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE kb_documents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE kb_documents FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kb_documents_tenant_isolation ON kb_documents;
+CREATE POLICY kb_documents_tenant_isolation ON kb_documents
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE kb_source_includes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE kb_source_includes FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS kb_source_includes_tenant_isolation ON kb_source_includes;
+CREATE POLICY kb_source_includes_tenant_isolation ON kb_source_includes
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);

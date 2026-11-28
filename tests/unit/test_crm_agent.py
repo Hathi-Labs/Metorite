@@ -178,7 +178,11 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     assert getattr(agent, "_permission_handler", None) is None
     tools = (agent.default_options or {}).get("tools")
     assert tools, "built with no tools"
-    assert len(tools) == len(_M._TOOLS) == 11 + len(_T.CRM_TOOLS)
+    # 30 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
+    # the five of the suggestions and the AI analysis (P-3, task 3954), the
+    # six of the Field map and its plan (CRM-M2f, CRM-M2i, task 3953), and the
+    # six of the setup questions (CRM-M2h, task 3955). 11 + 2 + 5 + 6 + 6 = 30.
+    assert len(tools) == len(_M._TOOLS) == 30 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -206,7 +210,16 @@ def test_register_agent_tools_maps_names() -> None:
         "search_crm", "get_pipeline", "get_record", "get_timeline",
         "create_lead", "update_deal_status", "log_activity", "convert_lead",
         "crm_create_pipeline",
+        # P-3 (task 3954): the suggestions of the field map and the AI analysis.
+        "crm_mapping_suggestions", "crm_preview_suggestion", "crm_decide_suggestion",
+        "crm_analysis_status", "crm_rerun_analysis",
         "crm_update_record", "crm_update_task",
+        "crm_edit_status", "crm_edit_lost_reason",
+        "crm_field_map", "crm_edit_field_rule", "crm_list_mapping_plans",
+        "crm_draft_mapping_plan", "crm_approve_mapping_plan", "crm_restore_mapping_plan",
+        # CRM-M2h (task 3955): the setup questions.
+        "crm_list_questions", "crm_my_question_picks", "crm_check_question_sum",
+        "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -216,21 +229,110 @@ def test_register_agent_tools_maps_names() -> None:
 
 _EMPTY_LIST = {"rows": [], "total": 0}
 
+#: P-3 (task 3954): the suggestion and analysis routes, with one suggestion.
+_MAPPING_ANSWERS: dict[str, Any] = {
+    "/crm/mapping/suggestions": {
+        "suggestions": [{"slot": "deal", "version": 2, "module": "Deals_X",
+                         "label": "Commercials", "records": 3, "targets": [],
+                         "stage": None}],
+        "overlays": [],
+    },
+    "/crm/mapping/preview": {"version": 2, "entities": [], "overlay": {
+        "slot": "deal", "module": "Deals_X", "columns": ["name"],
+        "rows": [{"id": "1", "values": {"name": "Acme"}}], "total": 1,
+        "unmapped": {}, "unsorted": 0}},
+    "/crm/analysis/status": {"run": None, "allowed": True},
+}
+
 #: The deal stage vocabulary ``update_deal_status`` resolves a NAME against.
 _STATUSES = [
     {"id": _STATUS_ID, "name": "Negotiation", "type": "open", "probability": 60},
 ]
 
 
+def _plan_item(field: str) -> dict[str, Any]:
+    return {"kind": "field", "entity": "deal", "field_api_name": field,
+            "field_type": "text", "target_column": "next_step", "profile_version": 1}
+
+
+#: The plan of CRM-M2i: version 1 superseded, 2 approved, 3 a draft on 2.
+_PLANS: dict[str, dict[str, Any]] = {
+    "1": {"version": 1, "state": "superseded", "rules": []},
+    "2": {"version": 2, "state": "approved", "rules": [_plan_item("Industry_Code")],
+          "based_on": 1},
+    "3": {"version": 3, "state": "draft", "based_on": 2,
+          "rules": [_plan_item("Industry_Code"), _plan_item("Region")]},
+}
+
+
+def _map_routes(call: dict) -> Any:
+    """The Field map and the plan routes, well shaped (task 3953)."""
+    path, method = call["path"], call["method"]
+    if path == "/crm/field-rules" and method == "GET":
+        return {"entity": "deal", "profile_version": 1, "rules": [], "targets": [],
+                "fields": [{"key": "Industry_Code", "label": "Industry code",
+                            "type": "text", "targets": ["next_step"]}]}
+    if path.startswith("/crm/field-rules"):
+        return {"id": _ID, "field_api_name": "Industry_Code",
+                "target_column": "next_step", "status": "approved"}
+    if path == "/crm/mapping/plans" and method == "GET":
+        return {"approved": 2, "versions": [
+            {"version": int(v), "state": p["state"], "rule_count": len(p["rules"]),
+             "created_by": "admin@fracktal.in"} for v, p in _PLANS.items()]}
+    if method == "GET":
+        return _PLANS[path.rsplit("/", 1)[-1]]
+    return {"version": 4, "state": "approved", "based_on": 2, "rules": []}
+
+
+#: CRM-M2h (task 3955): one open question of a key field, with a best guess.
+_QUESTION = {
+    "id": "key:Invoices:amount", "kind": "key_field", "module": "Invoices",
+    "label": "Invoices", "part": "amount", "reason": "open", "records": 40,
+    "money": True, "why": "Totals of Invoices need an amount.", "none": True,
+    "other": False, "dismissible": True,
+    "choices": [{"value": "Grand_Total", "label": "Grand Total", "best": True}],
+    "sums": [{"value": "Grand_Total", "label": "Grand Total"},
+             {"value": "Tax", "label": "Tax"}],
+}
+
+
+def _question_routes(call: dict) -> Any:
+    """The routes of the setup questions, well shaped (task 3955)."""
+    path = call["path"]
+    if path == "/crm/questions":
+        return {"open": 1, "more": 0, "plan": 2, "shown": [_QUESTION], "answered": []}
+    if path == "/crm/questions/mine":
+        return {"choices": []}
+    if path.endswith("/sum-check"):
+        return {"id": _QUESTION["id"], "module": "Invoices", "fields": ["Grand_Total", "Tax"],
+                "records": 40, "covered": 40, "overlap": 0, "capped": False,
+                "line": "All 40 records set a part.", "pairs": [], "warnings": []}
+    if (call["json"] or {}).get("dry_run") is True:
+        return {"dry_run": True, "version": None, "items": [
+            {"id": _QUESTION["id"], "label": "Invoices", "part": "amount",
+             "value": "Grand_Total", "value_label": "Grand Total", "line": "x"}]}
+    return {"id": _QUESTION["id"], "kind": "key_field", "version": 3, "dry_run": False,
+            "items": []}
+
+
 def _responder(call: dict) -> Any:
     """Minimal well-shaped payload per route, so formatting runs for real."""
     path = call["path"]
+    if path.startswith("/crm/questions"):
+        return _question_routes(call)
+    # CRM-M2f and CRM-M2i (task 3953): the Field map and the plan.
+    if path.startswith(("/crm/field-rules", "/crm/mapping/plans")):
+        return _map_routes(call)
     # Ordered before the generic ``/crm/<entity>/<id>`` arm below, which these
     # two would otherwise match on segment count alone.
     if path == "/crm/statuses/deal":
         return _STATUSES
     if path == "/crm/lost-reasons":
         return []
+    if path.startswith(("/crm/mapping/", "/crm/analysis/")):
+        # P-3 (task 3954): one suggestion for Deals, its preview, and a run.
+        return _MAPPING_ANSWERS.get(path, {"slot": "deal", "module": "Deals_X",
+                                           "version": 2, "id": _ID, "started": True})
     if path in ("/crm/pipelines", "/crm/modules") or path.startswith("/crm/fields/"):
         return []
     if path.endswith("/convert"):
@@ -267,6 +369,29 @@ _INVOCATIONS: dict[str, Any] = {
     # CRM-M2b: the record edit and the task change.
     "crm_update_record": lambda: _M.crm_update_record("deals", _ID, {"amount": 5}),
     "crm_update_task": lambda: _M.crm_update_task(_ID, completed=True),
+    # CRM-M2e (task 3951): a stage and a lost reason of the CRM set-up.
+    "crm_edit_status": lambda: _M.crm_edit_status("deal", "change", "Negotiation",
+                                                  new_name="Talks"),
+    "crm_edit_lost_reason": lambda: _M.crm_edit_lost_reason("add", "Budget cut"),
+    # CRM-M2f and CRM-M2i (task 3953): the Field map and its plan.
+    "crm_field_map": lambda: _M.crm_field_map("deals"),
+    "crm_edit_field_rule": lambda: _M.crm_edit_field_rule(
+        "add", "deals", "Industry code", "next_step"),
+    "crm_list_mapping_plans": lambda: _M.crm_list_mapping_plans(),
+    "crm_draft_mapping_plan": lambda: _M.crm_draft_mapping_plan([
+        {"op": "put", "entity": "deals", "field_api_name": "Industry_Code",
+         "target_column": "next_step"}]),
+    "crm_approve_mapping_plan": lambda: _M.crm_approve_mapping_plan(3),
+    "crm_restore_mapping_plan": lambda: _M.crm_restore_mapping_plan(1),
+    # CRM-M2h (task 3955): the setup questions.
+    "crm_list_questions": lambda: _M.crm_list_questions(),
+    "crm_my_question_picks": lambda: _M.crm_my_question_picks(),
+    "crm_check_question_sum": lambda: _M.crm_check_question_sum(
+        "key:Invoices:amount", ["Grand_Total", "Tax"]),
+    "crm_answer_setup_question": lambda: _M.crm_answer_setup_question(
+        "key:Invoices:amount", "Grand Total"),
+    "crm_dismiss_question": lambda: _M.crm_dismiss_question("key:Invoices:amount"),
+    "crm_accept_best_guesses": lambda: _M.crm_accept_best_guesses(),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -284,6 +409,12 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_search_notes": lambda: _T.crm_search_notes("pump leaks at the site"),
     # CRM-M1: the Change history of the CRM set-up.
     "crm_change_history": lambda: _T.crm_change_history(since="2026-10-27"),
+    # P-3 (task 3954): the suggestions of the field map and the AI analysis.
+    "crm_mapping_suggestions": lambda: _M.crm_mapping_suggestions(),
+    "crm_preview_suggestion": lambda: _M.crm_preview_suggestion("deals"),
+    "crm_decide_suggestion": lambda: _M.crm_decide_suggestion("approve", "deals"),
+    "crm_analysis_status": lambda: _M.crm_analysis_status(),
+    "crm_rerun_analysis": lambda: _M.crm_rerun_analysis(),
 }
 
 
@@ -412,7 +543,15 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     """
     annotations = pytest.importorskip("acb_skills.tool_annotations")
     writers = {"create_lead", "update_deal_status", "log_activity", "convert_lead",
-               "crm_create_pipeline", "crm_update_record", "crm_update_task"}
+               "crm_create_pipeline", "crm_update_record", "crm_update_task",
+               "crm_edit_status", "crm_edit_lost_reason",
+               "crm_edit_field_rule", "crm_draft_mapping_plan",
+               "crm_approve_mapping_plan", "crm_restore_mapping_plan",
+               # CRM-M2h (task 3955): the three card writes of the setup questions.
+               "crm_answer_setup_question", "crm_dismiss_question",
+               "crm_accept_best_guesses"}
+    # P-3 (task 3954): the two card writes of the suggestions and the analysis.
+    writers |= {"crm_decide_suggestion", "crm_rerun_analysis"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)

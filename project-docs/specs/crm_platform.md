@@ -4,6 +4,8 @@
 
 > **Built 2026-11-18, CRM-Q34-12 (task 3761):** a module route takes the API name or the label of a module. `modules.resolve_module` is the one resolver. It tries the API name, the folded API name, then the label, plural label and singular label. It never guesses between two modules, and an unknown module answers a 404 that names up to 3 close ones. The list, record, timeline, field list, field search, term and aggregate paths use it. No flag, no new tool. Fence: `tests/unit/test_crm_module_resolver.py`.
 > **Built 2026-11-18, CRM-Q34-6 (task 3699):** `crm_list_fields` finds a field by its words in one module or in each mirrored module. It is dark behind `CRM_MODULE_FIND_ORGS`, empty by default.
+> **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
+> **Built 2026-11-22, task 3870 (not merged, round 3 on 2026-11-28):** the weekly read of a generic module is also its delete walk (§18.7, CRM-Q6a). A row that two complete weekly reads missed goes, by the rule and the guards of the core walk. Each walk counts Zoho at its start (owner choice, 2026-11-28). Migration 525 adds `crm_module_records.ext_seen_at`. The same flag gates it. Its R8 file ran on a real database on 2026-11-28: 7 passed, 0 skipped.
 > **Built 2026-11-22, CRM-Q30c (task 3868), not merged:** the read tools say how old the Zoho mirror of a module is. `GET /crm/sync/mirror-age` gives the age of each module, and the note of the read tools adds one line when the module of the call is held, not available in Zoho, or read 2 hours ago or more. It is dark behind `CRM_MIRROR_AGE_ORGS`, empty by default. No migration. See §18.11.2.
 
 > **Board row:** WS-53 · **Created:** 2026-10-11 · **Owner directive:** 2026-10-11
@@ -1631,11 +1633,151 @@ each of these on a real database:
 - The sync reads each module after the CRM-Q5 steps, with the cursor
   `zoho:module:<ApiName>` and the deleted list. The deleted list of a module
   starts before its first read.
-- The reconcile never walks a generic module, because the table has no
-  `ext_seen_at`. Its deletes come from the deleted list only.
+- The reconcile never walks a generic module. Until task 3870 its deletes
+  came from the deleted list only. Since task 3870, the weekly full read is
+  also its delete walk (below), behind the same flag.
 - A module that hides `Modified_Time` is read again in full once in each
   `RECONCILE_EVERY`. The door skips an unchanged record, so that read writes
   nothing.
+- **The weekly full read (task 3869, built 2026-11-22, dark behind
+  `CRM_MODULE_REREAD_ORGS`, default empty).** Zoho can change a status, or
+  rename a pick-list value, and keep `Modified_Time`. An incremental read
+  never lists such a record, so the mirror kept the old value for ever (task
+  3729, causes 3 and 4). For a listed org, `engine._module_reread` is still
+  the one rule of a full read of a generic module, and `_weekly_reread`
+  widens it. A module that a cursor reads (not by offset) is read in full
+  when its last full read (`last_reconciled_at`, which the first import and
+  each full read set) is 7 days old or more (`MODULE_REREAD_EVERY`). The
+  read uses the full-read path of the changed pass, so `MODULES_RESERVE` and
+  the run budget stop it page by page. The next run goes on from its cursor
+  with the mark `reread`. A read in progress goes on as the read that it is,
+  so no second full read starts. A held key is never read in full, also in
+  an "on its own" run. An offset-paged module keeps its 24 h rule.
+- **A weekly read that fails (task 3869, review F1 and F5).** An error that is
+  not fatal keeps the place of the read: the next try goes on at the page
+  that failed, with the mark `reread`, after `UNAVAILABLE_RETRY`. The state
+  counts the failures in a row (`reread_failures`), and a page that lands
+  begins the count again. A tie that is too wide counts too. At
+  `REREAD_MAX_FAILURES` (3) the read ends: the progress goes,
+  `last_reconciled_at` becomes now, so the module is not due for 7 days, and
+  it leaves the label list. One log line, `crm.sync.module_reread_ended`.
+  The read of changes goes on from its cursor. A weekly read in progress
+  stops when the flag goes off or the key is held, and the read of changes
+  goes on from the cursor. A stopped read of an offset-paged module keeps
+  its rule. Every other read keeps the failure rule of before.
+- **Known limits of the weekly read (review F3 and F4).** The first flip
+  of the flag makes each generic module due at once. The reserve and the
+  budget pace the reads, but the full read of an early module can delay
+  the reads of changes of the later modules for a run or more. The final
+  sync of the switch (CRM-Z10b) reads a module whose weekly read is due in
+  full, and a stopped weekly read starts again from page 1 there. So the
+  switch can wait for a full read.
+- **The pick-list drift check (task 3869, same flag).** After discovery
+  stores the profile, `engine._check_label_drift` takes the field rows that
+  it read now. For each select field of a mirrored generic module, one
+  statement (`_LABEL_DRIFT_SQL`) reads the DISTINCT stored values that no
+  current option label lists, at most `LABEL_DRIFT_CAP` (50), in a tenant
+  session under a LOCAL `statement_timeout` of 5 s. A v2 record carries the
+  label of a value, so the label is the test. A missing value queues ONE
+  full read: the module joins the label list of task 1096
+  (`LABEL_REREAD_KEY` in the rules cursor row), and `_weekly_reread` reads
+  it at once. The last page of any full read takes the module off the list.
+  The rules row keeps a hash of each missing value (`LABEL_DRIFT_KEY`, no
+  Zoho text). Only a value with no stored hash queues a read, so a value
+  that a full read cannot repair costs no second read. The check skips a
+  module that is held, that is still in its first import, or that has a
+  read in progress. After a refused discovery the check does nothing, and a
+  module whose fields Zoho refused is not checked. A failed statement, or
+  any other error of the check, queues nothing and never fails the run.
+  Fences: `tests/unit/test_crm_module_reread.py` (hermetic) and
+  `tests/unit/test_crm_label_drift_r8.py` (R8, `_LABEL_DRIFT_SQL` on
+  Postgres). The R8 file ran on a real database (3 passed, 2026-11-23).
+- **The delete walk of a generic module (task 3870, built 2026-11-22, same
+  flag).** Zoho lists a delete for 60 days only, and a refused read of the
+  deleted list only logs. So a record that Zoho deleted could stay in the
+  mirror for ever. The chat then said "Draft" for an invoice that Zoho no
+  longer held (task 3729, cause 1). Now the weekly full read is also a walk
+  (`engine._SeenWalk`). It reads no page of its own. It spends 1 credit, for
+  the Zoho count at its start.
+  - Migration 525 adds `crm_module_records.ext_seen_at`, nullable, with no
+    default and no backfill. NULL means that no complete read listed the
+    record yet.
+  - Each page of a weekly read stamps the records that it lists with the
+    start of the read, in the transaction of the page
+    (`core.mark_module_records_seen_from_source`). The stamp writes no other
+    column, so `updated_at` stays. The cursor keeps the walk of a read that
+    runs over several runs: its start, the records it listed and its start
+    count (`seen_start`, `seen_count`, `seen_known`).
+  - Only the last page of a complete weekly read decides a delete, with
+    `_drop_stale`, the one rule of the core walk. A row goes when its stamp
+    is older than `seen_prev`, the start of the last complete walk whose
+    check passed. So a row goes after two complete reads in a row missed it,
+    never after one. A row that a read lists again loses its strike. A row
+    with no stamp counts by its `created_at`, as in the core walk. Only a
+    complete walk writes `seen_prev`, so the first walk can only strike.
+  - **The count of the walk (owner choice, 2026-11-28: count at walk
+    start).** Each walk reads its own Zoho count before its first page,
+    through `_safe_count`, as the core walk does (`_start_seen_walk`). The
+    cursor keeps that count in `seen_known`, so a walk that pauses at the
+    reserve, or that a hold skips, ends with the count of its start. The
+    count of `_module_estimate` is for Sync health only. The walk never
+    reads it. Two earlier rules took that stored count, and both failed
+    review.
+  - A failed count, or one that Zoho does not give, is null in `seen_known`.
+    The walk goes on, stamps its rows, and refuses at its end with
+    `count_unknown`. A later good count does not save it. A cursor of a walk
+    in progress with no `seen_known` also refuses, so it fails closed.
+  - The count is 1 credit, and the first page must follow it. So a walk
+    starts only when the run holds more than 1 credit above `MODULES_RESERVE`,
+    by its own budget and by the count that Zoho reports above its floor.
+    Else the read does not start: no count, no page, and the cursor stays.
+    The next run that reaches the module starts the walk and counts then. So
+    a module that the step reaches only after a long walk of another module
+    still counts at its own start. A walk never takes an old count.
+  - A walk that cannot be a strike counts nothing: the final sync of the
+    switch, a gate that is shut, and a walk less than `MODULE_WALK_GAP`
+    after the last complete walk. A walk that starts again gets a new start
+    and a new count. That is a read that the flag stopped, or one that ended
+    after 3 failures. With the flag off the read is the read of before task
+    3870, and it makes no extra Zoho call.
+  - The guards of the core walk refuse each delete of a walk in four cases.
+    The start count is unknown. The read listed nothing while rows exist.
+    The read listed fewer records than the start count. The delete is more
+    than 20 % of more than 10 rows. That last guard refuses each delete that
+    the guard of the task refuses (more than 20 % and more than 25 rows),
+    and more. A refusal deletes nothing, keeps `seen_prev`, sets
+    `delete_kept` in the counts of the run and logs one line of counts. A
+    module key keeps no `refused` count, and its refusal never sets
+    `walk_short`, so the switch does not wait for it.
+  - A read that stops deletes nothing. It stops at the reserve, on an error
+    or on a tie that is too wide. The next run goes on with the same walk.
+    A read that meets a record with no `Modified_Time` deletes nothing. A
+    read of changes, a first import and the 24 h read of an offset-paged
+    module stamp nothing and delete nothing. So does a weekly read in
+    progress from before task 3870. A held module and an org off the flag
+    get no walk. The final sync of the switch (CRM-Z10b) stamps rows but
+    deletes nothing, because no read of Zoho follows it to repair a wrong
+    delete. A weekly read that fails 3 times ends with no delete, and the
+    strikes start again. They start again too when a read marks the module
+    unavailable, as in the core walk. Two walks less than 24 hours apart
+    (`MODULE_WALK_GAP`) are one strike. So a label read minutes after a
+    weekly read cannot be strike two.
+  - The delete goes through `core.delete_module_records_from_source`, the
+    door of the deleted list. So the activities of a record go by the same
+    cascade (migration 275). The walk names the org in each statement, also
+    in the delete, beside the policy. A log line names the module and the
+    counts, never a record.
+  - Known limits. An offset-paged module still takes its deletes from the
+    deleted list only. When Zoho counts records that the user who connected
+    cannot see, each walk reads fewer than the count and refuses. When Zoho
+    deletes a record after the start count and before the walk reads its
+    page, that walk reads fewer than the count and refuses. The delete then
+    waits a week. The `short_by` of a generic module still takes the count
+    of `_module_estimate`.
+  - Fences: `tests/unit/test_crm_module_delete_walk.py` (hermetic, and a
+    static check of migration 525) and
+    `tests/unit/test_crm_module_delete_walk_r8.py` (R8). The R8 file ran on
+    a real database on 2026-11-28: 7 passed, 0 skipped.
 - After its first import, a module reads its changed list at most once an hour
   (`MODULE_READ_EVERY`), the same cadence as the deleted lists. During its first
   import it reads on each run, within the reserve.

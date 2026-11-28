@@ -126,7 +126,10 @@ def _uuid(n: int) -> str:
 WRITE_TOOL_NAMES = ("set_task_status", "add_task_reference", "create_task", "update_task",
                     "update_tasks", "add_comment", "update_comment", "delete_comment",
                     "claim_task", "set_assignees", "add_task_link",
-                    "remove_task_link", "create_project",
+                    "remove_task_link",
+                    # SW-27b: the next number of a project sequence.
+                    "reserve_number",
+                    "create_project",
                     "update_project", "preview_move_tasks", "move_tasks",
                     # WS-39 LP-1a: one update of a project.
                     "post_project_update",
@@ -1093,7 +1096,8 @@ class TestTheGatewayHalf:
         result = await _result(live, "write", "set_task_status", task_id=task,
                                status_id=live.s.todo,
                                expected_version=await _version(live, task))
-        assert result["content"][0]["text"] == "Too many changes. Wait a few minutes."
+        # MCP-G28a: the text names the counter that refused, the calls.
+        assert result["content"][0]["text"] == tools.TEXT_CALL_CAP
 
     async def test_the_counter_starts_its_window_on_the_first_write(self, live):
         task = live.task(live.team, live.s.todo, "window")
