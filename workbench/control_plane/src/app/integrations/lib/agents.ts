@@ -15,9 +15,14 @@
 // The gateway checks that. The page only hides what the member cannot use.
 
 import { SCOPE_COPY } from "@/app/connect/authorize/consent";
+import { productName, brand } from "@/lib/brand";
 
 /** The one address of the MCP server (spec §5.5). */
-export const MCP_URL = "https://mcp.metorite.com/mcp";
+// AROH-3b: a brand with no domain yet gets a placeholder. A member of another
+// brand must never connect an agent to the Metorite server.
+export const MCP_URL = brand().app_host
+  ? "https://mcp.metorite.com/mcp"
+  : "https://<your-mcp-address>/mcp";
 
 /** The Claude Code command, word for word (spec §17.1). */
 export const CLAUDE_CODE_COMMAND = `claude mcp add --transport http metorite ${MCP_URL}`;
@@ -55,7 +60,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     steps: [
       { text: "In a terminal, run this command:", code: CLAUDE_CODE_COMMAND },
       { text: "In Claude Code, run /mcp, choose metorite, then Authenticate." },
-      { text: "Your browser opens a Metorite page. Check what the agent asks for, then approve." },
+      { text: `Your browser opens a ${productName()} page. Check what the agent asks for, then approve.` },
     ],
   },
   {
@@ -66,7 +71,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     steps: [
       { text: "Open Settings, then Connectors, then Add custom connector." },
       { text: "Paste the address above." },
-      { text: "Approve on the Metorite page that opens." },
+      { text: `Approve on the ${productName()} page that opens.` },
     ],
   },
   {
@@ -76,7 +81,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     stateLabel: "Not tested yet",
     steps: [
       { text: "Add an HTTP MCP server with the address above." },
-      { text: "VS Code may ask for a sign-in method that Metorite does not offer yet." },
+      { text: `VS Code may ask for a sign-in method that ${productName()} does not offer yet.` },
     ],
   },
   {
@@ -84,7 +89,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     label: "Cursor",
     state: "unsupported",
     stateLabel: "Not supported yet",
-    steps: [{ text: "Cursor cannot connect to Metorite yet." }],
+    steps: [{ text: `Cursor cannot connect to ${productName()} yet.` }],
   },
 ];
 
