@@ -5,8 +5,15 @@
  * **The period, by strict rules (owner, task 3353).** One control in the dashboard header cuts every stat, every
  * chart and the worklist to the last 7, 30 or 90 days, or to all time. The control shows only when ONE date
  * field fits every tile (`dashboardPeriod`): the same field key, of type `date` or `datetime`, hot, on the object
- * of each tile. A tile with no such field, a tile that reads nothing, or a source with no room for two more
- * conditions (`MAX_FILTERS`) takes the control away. Then a `period` key in the URL filters nothing.
+ * of each tile, with one label. A tile with no such field, a tile that reads nothing, a source with no room for
+ * two more conditions (`MAX_FILTERS`), or a tile that groups by the field into buckets that the period cuts
+ * takes the control away. Then a `period` key in the URL filters nothing.
+ *
+ * **The buckets.** The store groups a date or a datetime by the UTC day or month (`objects_store._BUCKET_KEY`).
+ * The bounds of a datetime field are local midnights, so a UTC day bucket of that field holds a part of a local
+ * day, or a day outside the period. So a group by the period field takes the control away when the field is a
+ * datetime. A date field holds a calendar day with no zone, and its bounds are whole days, so its day buckets are
+ * whole days inside the period. A month bucket is never whole under a period of days, so it takes the control away.
  *
  * **The range.** "Last N days" is the last N calendar days up to today, today included, in the time zone of the
  * member. It is a lower AND an upper bound (`periodRange`). The store reads a day value (`YYYY-MM-DD`) as the
@@ -60,6 +67,17 @@ export interface PeriodTile {
   fields: readonly PeriodField[] | null;
   /** The conditions that the source of the tile holds now. */
   filters: number;
+  /** The `group_by` of an aggregate source, as the view declares it. */
+  groupBy?: unknown;
+}
+
+/** Does `groupBy` cut the field `key` into buckets that the period cuts? The store takes `day` for no bucket. */
+function splitsField(groupBy: unknown, key: string, type: string | undefined): boolean {
+  if (!groupBy || typeof groupBy !== "object") return false;
+  const g = groupBy as { field?: unknown; bucket?: unknown };
+  const field = typeof g.field === "string" ? g.field : typeof (g.field as { key?: unknown } | null)?.key === "string" ? (g.field as { key: string }).key : null;
+  if (field !== key) return false;
+  return type === "datetime" || g.bucket === "month";
 }
 
 /**
@@ -71,8 +89,26 @@ export function dashboardPeriod(tiles: readonly PeriodTile[]): { key: string; la
   if (!tiles.some((t) => t.block === "stat" || t.block === "chart")) return null;
   if (tiles.some((t) => t.fields === null || t.filters + PERIOD_CONDITIONS > MAX_FILTERS)) return null;
   const sets = tiles.map((t) => periodFieldsOf(t.fields));
-  const first = sets[0].find((f) => sets.every((s) => s.some((x) => x.key === f.key)));
-  return first ? { key: first.key, label: first.label?.trim() || first.key } : null;
+  const labelOf = (f: PeriodField) => f.label?.trim() || f.key;
+  const first = sets[0].find((f) => sets.every((s, i) => {
+    const x = s.find((y) => y.key === f.key);
+    // The screen names one field, so each object must call it by the same label.
+    return !!x && labelOf(x) === labelOf(f) && !splitsField(tiles[i].groupBy, f.key, x.type);
+  }));
+  return first ? { key: first.key, label: labelOf(first) } : null;
+}
+
+const READ_OP = /^object:([a-z][a-z0-9_]{0,47})\.(?:list|aggregate)$/;
+
+/**
+ * The object that a tile READS: the object of its source action (`object:<name>.list` or `.aggregate`). The
+ * `object` and `source.object` that the view declares must name the same object, or the tile gets `null`, and
+ * then no period and no link.
+ */
+export function readObject(declared: readonly (string | null | undefined)[], action: unknown): string | null {
+  const m = typeof action === "string" ? READ_OP.exec(action) : null;
+  if (!m) return null;
+  return declared.every((d) => !d || d === m[1]) ? m[1] : null;
 }
 
 export interface PeriodFilter { field: string; op: "gte" | "lte" | "lt"; value: string }
@@ -107,10 +143,21 @@ function offsetAt(at: number, timeZone: string): number {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - whole;
 }
 
-/** The instant of the local midnight that starts the calendar day `utcDay` (a UTC midnight that names the day). */
+/**
+ * The first instant of the calendar day `utcDay` (a UTC midnight that names the day) in `timeZone`. Where the clock
+ * jumps over midnight (America/Havana, America/Santiago, Atlantic/Azores) the day starts at the jump. Where midnight
+ * comes twice, the day starts at the first one. The jump happens at the midnight of one of the two offsets, so the
+ * answer is the earliest of those candidates that is already on the day.
+ */
 function localMidnight(utcDay: number, timeZone: string): number {
-  const first = utcDay - offsetAt(utcDay, timeZone);
-  return utcDay - offsetAt(first, timeZone);
+  const offsets = new Set([-86_400_000, 0, 86_400_000].map((d) => offsetAt(utcDay + d, timeZone)));
+  let best = Number.POSITIVE_INFINITY;
+  for (const off of offsets) {
+    const t = utcDay - off;
+    const p = partsIn(t, timeZone);
+    if (Date.UTC(p.year, p.month - 1, p.day) >= utcDay && t < best) best = t;
+  }
+  return Number.isFinite(best) ? best : utcDay;
 }
 
 const ymd = (utcDay: number): string => new Date(utcDay).toISOString().slice(0, 10);

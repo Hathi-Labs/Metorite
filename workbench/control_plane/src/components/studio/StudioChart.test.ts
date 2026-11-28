@@ -98,6 +98,10 @@ describe("StudioStat under the period of a dashboard (STU-LY-7b, rule 3)", () =>
     expect(html).not.toContain("data-stat-progress");
     expect(html).not.toContain("Group by a date");
   });
+  it("an empty stat under a period shows 0, and does not name the period", () => {
+    const html = renderToStaticMarkup(createElement(StudioStat, { data: { label: "Deals", period: true }, rows: [EMPTY] }));
+    expect(html).toMatch(/data-stat-value=""[^>]*>0</);
+  });
   it("all time keeps the trend and the target", () => {
     const html = draw({ label: "Deals", target: 50 });
     expect(html).toContain('data-stat-trend=""');

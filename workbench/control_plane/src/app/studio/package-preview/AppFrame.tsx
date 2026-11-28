@@ -53,7 +53,7 @@ import { hideNode, parseHidden, showAll, toggleHidden } from "@/lib/studio/colum
 import ColumnsMenu from "@/components/studio/layouts/ColumnsMenu";
 import { phoneSwitch } from "@/lib/studio/laneSwitch";
 import {
-  PERIODS, dashboardPeriod, drawnViews, periodDays, periodNode, periodRange, periodWords, tileTarget, withPeriod,
+  PERIODS, dashboardPeriod, drawnViews, periodDays, periodNode, periodRange, periodWords, readObject, tileTarget, withPeriod,
   type PeriodField, type PeriodTile,
 } from "@/lib/studio/periodModel";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
@@ -254,10 +254,14 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // every tile and the worklist, or no control shows and a `period` key in the URL filters nothing.
   const fieldsOf = useCallback((name: string | null): readonly PeriodField[] =>
     (detail.objects.find((o) => o.name === name)?.fields ?? []) as unknown as readonly PeriodField[], [detail.objects]);
-  const objectOfView = useCallback((vid: string): string | null => {
-    const v = detail.views.find((x) => x.id === vid);
-    return v ? viewObjectName(v, controls.actions) : null;
-  }, [detail.views, controls.actions]);
+  // The object that each view READS: the object of the source that `mapView` builds, the same mapper that draws
+  // the view or its problem card. A view that maps to no block, or that declares another object, reads none here.
+  const readObjects = useMemo(() => new Map(detail.views.map((v) => {
+    const m = mapView(v, ctx);
+    const action = m && m.kind === "node" ? (m.node.props.source as { action?: unknown } | undefined)?.action : undefined;
+    return [v.id, readObject([v.object, v.source?.object], action)] as const;
+  })), [detail.views, ctx]);
+  const objectOfView = useCallback((vid: string): string | null => readObjects.get(vid) ?? null, [readObjects]);
   const period = useMemo(() => {
     if (built.page.layout !== "dashboard") return null;
     const tiles: PeriodTile[] = [];
@@ -265,7 +269,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       const v = detail.views.find((x) => x.id === vid);
       if (!v || v.block === "form") continue;
       const m = mapView(v, ctx);
-      const src = m && m.kind === "node" ? (m.node.props.source as { args?: { filter?: unknown } } | undefined) : undefined;
+      const src = m && m.kind === "node" ? (m.node.props.source as { args?: { filter?: unknown; group_by?: unknown } } | undefined) : undefined;
       const reads = v.block === "stat" || v.block === "chart" || v.block === "table" || v.block === "board";
       // A node with no source reads nothing, so the period cannot make it wrong.
       if (m && m.kind === "node" && !src && !reads) continue;
@@ -275,6 +279,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         block: v.block,
         fields: src && known ? fieldsOf(name) : null,
         filters: Array.isArray(src?.args?.filter) ? src.args.filter.length : 0,
+        groupBy: src?.args?.group_by,
       });
     }
     return dashboardPeriod(tiles);
@@ -282,7 +287,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // The period that cuts the page now. A period with no control cuts nothing.
   const activePeriod = period && periodDays(state.period) > 0 ? state.period ?? null : null;
   const periodText = periodWords(activePeriod);
-  // The page that a tile opens: one that draws a list of the object on arrival, and that the rail shows.
+  // The page that a tile opens: one that draws a list of the object on arrival, and that the rail shows. A list
+  // view counts only when `mapView` draws it (`objectOfView` is null for a problem card or another object).
   const shownPages = useMemo(() => new Set(sections.flatMap((x) => x.rows).map((r) => r.page)), [sections]);
   const linkOf = useCallback((vid: string): string | null => {
     const pages = built.pages.filter((p) => !railed || shownPages.has(p.id)).map((p) => ({ id: p.id, viewIds: drawnViews(p) }));
@@ -296,7 +302,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
     <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1" data-dashboard-period>
       {activePeriod && anyLink ? (
         <p id={PERIOD_NOTE_ID} data-period-note className="text-xs text-muted-foreground">
-          Open the list shows all the records, not only this period.
+          Open the list does not keep this period.
         </p>
       ) : null}
       <span className="text-xs text-muted-foreground" data-period-field={period.key}>{`By ${period.label}`}</span>
@@ -316,7 +322,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         // A board of the `board` preset shows one lane at a time on a phone (STU-LY-4b).
         // The columns that a member hid in a table workspace (STU-LY-2b).
         // The period of a dashboard adds one date filter to the source of each tile and of the worklist (STU-LY-7b).
-        const objName = view ? viewObjectName(view, controls.actions) : null;
+        const objName = objectOfView(id);
         const spec = preset === "board" ? phoneSwitch(model.node)
           : preset === "table_workspace" && id === built.page.regions.main?.[0]
             ? hideNode(model.node, parseHidden(state.hide))
@@ -346,7 +352,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           ) : null;
           return (
             <div className="flex flex-col gap-1" data-dashboard-tile={view.id}>
-              <LayoutList source={src} door={door} active={0} tile shape="tile" period={periodText} footer={link}
+              <LayoutList source={src} door={door} active={0} tile shape="tile" footer={link}
                 noun={title.toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
             </div>
           );

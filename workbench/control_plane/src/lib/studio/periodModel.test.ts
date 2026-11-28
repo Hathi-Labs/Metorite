@@ -6,11 +6,14 @@
  * Mutation 3: compute the day in UTC, not in the zone. "the day of the member, at a zone boundary" turns red.
  * Mutation 4: let `dashboardPeriod` skip the MAX_FILTERS room check. "a source with no room" turns red.
  * Mutation 5: let `drawnViews` count a later tab or the side view. "a list in a later tab or a side panel" turns red.
+ * Mutation 6: drop `splitsField` from `dashboardPeriod`. "a group by the datetime period field" turns red.
+ * Mutation 7: let `readObject` ignore the declared object. "a declared object that is not the read one" turns red.
+ * Mutation 8: go back to one offset in `localMidnight`. "a midnight that does not exist" turns red.
  */
 import { describe, expect, it } from "vitest";
 
 import {
-  PERIODS, dashboardPeriod, drawnViews, isPeriod, periodFieldsOf, periodNode, periodRange, periodWords, tileTarget, withPeriod,
+  PERIODS, dashboardPeriod, drawnViews, isPeriod, periodFieldsOf, periodNode, periodRange, periodWords, readObject, tileTarget, withPeriod,
   type PeriodField,
 } from "./periodModel";
 import { encodePageState, decodePageState, EMPTY_PAGE_STATE } from "./pageState";
@@ -75,6 +78,49 @@ describe("dashboardPeriod (rule 1 and rule 6)", () => {
   });
 });
 
+describe("dashboardPeriod and the buckets of the store (B1)", () => {
+  const t = (groupBy: unknown, fields: PeriodField[] = visit) => ({ block: "chart", fields, filters: 0, groupBy });
+  it("a group by the datetime period field takes the control away, by day and by month", () => {
+    const only: PeriodField[] = [{ key: "created", type: "datetime", label: "Created", hot: true }];
+    expect(dashboardPeriod([t({ field: "created", bucket: "day" }, only)])).toBeNull();
+    expect(dashboardPeriod([t({ field: "created" }, only)])).toBeNull();
+    expect(dashboardPeriod([t({ field: "created", bucket: "month" }, only)])).toBeNull();
+  });
+  it("a group by a date period field by day keeps the control: a date bucket is a whole calendar day", () => {
+    expect(dashboardPeriod([t({ field: "visited", bucket: "day" })])).toEqual({ key: "visited", label: "Visit date" });
+  });
+  it("a group by month of a date period field takes that field away: a month is never whole under a period of days", () => {
+    // `visited` is out, so the next shared field that no tile splits is taken: `created`, which no tile groups by.
+    expect(dashboardPeriod([t({ field: "visited", bucket: "month" })])).toEqual({ key: "created", label: "Created" });
+    expect(dashboardPeriod([t({ field: "visited", bucket: "month" }, [visit[1]])])).toBeNull();
+  });
+  it("a group by another field, or no group, keeps the control", () => {
+    expect(dashboardPeriod([t({ field: "name" })])?.key).toBe("visited");
+    expect(dashboardPeriod([t(undefined)])?.key).toBe("visited");
+  });
+  it("two objects that call the shared key by two labels have no control: the screen names one field", () => {
+    expect(dashboardPeriod([
+      { block: "stat", fields: [{ key: "created", type: "datetime", label: "Created", hot: true }], filters: 0 },
+      { block: "stat", fields: [{ key: "created", type: "datetime", label: "Logged", hot: true }], filters: 0 },
+    ])).toBeNull();
+  });
+});
+
+describe("readObject (B2)", () => {
+  it("is the object of the source action", () => {
+    expect(readObject([null, undefined], "object:visit.aggregate")).toBe("visit");
+    expect(readObject(["visit"], "object:visit.list")).toBe("visit");
+  });
+  it("a declared object that is not the read one gives null", () => {
+    expect(readObject(["note"], "object:visit.aggregate")).toBeNull();
+    expect(readObject([null, "note"], "object:visit.aggregate")).toBeNull();
+  });
+  it("a source that is not a list or an aggregate gives null", () => {
+    expect(readObject([], "object:visit.get")).toBeNull();
+    expect(readObject(["visit"], undefined)).toBeNull();
+  });
+});
+
 describe("periodRange (rule 2)", () => {
   // 18:00 UTC on 15 November is 23:30 on 15 November in Kolkata.
   const NOW = new Date("2026-11-15T18:00:00Z");
@@ -113,6 +159,16 @@ describe("periodRange (rule 2)", () => {
     const r = periodRange("t", "datetime", "7d", new Date("2026-11-02T15:00:00Z"), "America/New_York")!;
     expect(r[0].value).toBe("2026-10-27T04:00:00.000Z");
     expect(r[1].value).toBe("2026-11-03T05:00:00.000Z");
+  });
+  it("a midnight that does not exist: the day starts at the first instant that the clock shows", () => {
+    // Havana jumps from 00:00 to 01:00 on 8 March 2026: the day starts at 05:00 UTC, not at 04:00 UTC (7 March).
+    expect(periodRange("t", "datetime", "7d", new Date("2026-03-14T17:00:00Z"), "America/Havana")).toEqual([
+      { field: "t", op: "gte", value: "2026-03-08T05:00:00.000Z" }, { field: "t", op: "lt", value: "2026-03-15T04:00:00.000Z" },
+    ]);
+    // Santiago jumps from 00:00 to 01:00 on 6 September 2026.
+    expect(periodRange("t", "datetime", "7d", new Date("2026-09-12T15:00:00Z"), "America/Santiago")?.[0].value).toBe("2026-09-06T04:00:00.000Z");
+    // The Azores jump from 00:00 to 01:00 on 29 March 2026.
+    expect(periodRange("t", "datetime", "7d", new Date("2026-04-04T12:00:00Z"), "Atlantic/Azores")?.[0].value).toBe("2026-03-29T01:00:00.000Z");
   });
   it("all time, an unknown period, a type that is not a date or a bad date add no condition", () => {
     expect(periodRange("d", "date", "all", NOW, "UTC")).toBeNull();

@@ -8,6 +8,8 @@
  * Mutation 2: cut the tiles by `state.period` with no control. "filters nothing" turns red.
  * Mutation 3: draw the link of a failed tile. "a refused or failed tile has no link" turns red.
  * Mutation 4: drop `period={periodText}` from the worklist. "an empty worklist names the period" turns red.
+ * Mutation 5: read the object of a tile from `viewObjectName`. "a stat that declares another object" turns red.
+ * Mutation 6: let the link take a list view that `mapView` cannot draw. "the target cannot draw the list" turns red.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -91,10 +93,10 @@ function detail(over: { views?: unknown[]; pages?: unknown[]; objects?: unknown[
 
 const DOOR = { scope: "p1:live", read: async () => [], run: async () => ({ ok: true }) } as unknown as StudioDataDoor;
 
-function draw(query: string, d: PackageDetail = detail()): string {
+function draw(query: string, d: PackageDetail = detail(), actions = ACTIONS): string {
   nav.query = query;
   return renderToStaticMarkup(createElement(AppFrame, {
-    pkg: "p1", detail: d, door: DOOR, controls: { owner: true, actions: ACTIONS }, onDeleted: () => {},
+    pkg: "p1", detail: { ...d, actions }, door: DOOR, controls: { owner: true, actions }, onDeleted: () => {},
   }));
 }
 
@@ -185,7 +187,7 @@ describe("rule 4: the link of a tile", () => {
     const html = draw("page=home&period=7d");
     expect(html).toContain('aria-label="Open the list: Open visits"');
     expect(html).toContain('aria-label="Open the list: By day"');
-    expect(html).toContain("Open the list shows all the records, not only this period.");
+    expect(html).toContain("Open the list does not keep this period.");
     expect(html).toContain('aria-describedby="dashboard-period-note"');
   });
   it("under all time it says nothing of the period", () => {
@@ -205,6 +207,61 @@ describe("rule 4: the link of a tile", () => {
     expect(draw("page=home")).not.toContain("Open the list");
     cache.answer = (key) => (key.includes("aggregate") ? { data: undefined, error: "Failed to fetch" } : { data: [{ id: "r1" }] });
     expect(draw("page=home")).not.toContain("Open the list");
+  });
+});
+
+describe("B1: a group by the period field that the period cuts", () => {
+  const objects = [{ ...OBJECTS[0], fields: [f("title", "text", "Title"), f("created", "datetime", "Created")] }];
+  const page = [{ id: "home", layout: "dashboard", regions: { kpis: ["open"], charts: ["byday"] } }];
+  const views = (group: unknown) => [
+    { id: "open", block: "stat", title: "Open visits", source: count("vagg") },
+    { id: "byday", block: "chart", title: "By day", source: count("vagg", { kind: "bar", group_by: group }) },
+  ];
+  it("a chart grouped by the datetime period field, by day or by month, has no control, and ?period= filters nothing", () => {
+    for (const group of [{ field: "created", bucket: "day" }, { field: "created", bucket: "month" }, { field: "created" }]) {
+      const html = draw("page=home&period=7d", detail({ views: views(group), objects, pages: page }));
+      expect(html, JSON.stringify(group)).not.toContain("data-dashboard-period");
+      for (const x of sources(html)) expect(x.source.args.filter ?? []).toEqual([]);
+    }
+  });
+  it("a chart grouped by the date period field by day keeps the control", () => {
+    expect(draw("page=home&period=7d")).toContain('data-period-field="visited"');
+  });
+});
+
+describe("B2: the object that a tile reads", () => {
+  it("a stat that declares another object than its action reads has no control and no link", () => {
+    const views = [
+      { id: "open", block: "stat", object: "note", title: "Open visits", source: count("vagg") },
+      { id: "work", block: "table", object: "visit", title: "Due visits" },
+      { id: "all", block: "table", object: "visit", title: "All visits" },
+    ];
+    const html = draw("page=home&period=7d", detail({ views, pages: [
+      { id: "home", layout: "dashboard", regions: { kpis: ["open"], worklist: ["work"] } }, { id: "list", cells: [{ view: "all" }] },
+    ] }));
+    expect(html).not.toContain("data-dashboard-period");
+    expect(html).not.toContain("Open the list");
+  });
+  it("a stat that names no object takes the period and the link from the object of its action", () => {
+    const html = draw("page=home&period=7d");
+    expect(html).toContain('data-period-field="visited"');
+    expect(html).toContain("Open the list: Open visits");
+  });
+});
+
+describe("B3: the link shows only when the target draws the list", () => {
+  const pages = (target: unknown) => [{ id: "home", layout: "dashboard", regions: { kpis: ["open"], charts: ["byday"], worklist: ["work"] } }, target];
+  it("no link when the app does not declare the list action of the object", () => {
+    const actions = ACTIONS.filter((a) => a.id !== "vlist");
+    expect(draw("page=home", detail(), actions)).not.toContain("Open the list");
+  });
+  it("no link to a board with no lane field", () => {
+    const views = [...(detail().views as unknown[]).filter((v) => (v as { id: string }).id !== "all"), { id: "all", block: "board", object: "visit", title: "Board" }];
+    expect(draw("page=home", detail({ views, pages: pages({ id: "list", cells: [{ view: "all" }] }) }))).not.toContain("Open the list");
+  });
+  it("no link to a list view that names no object", () => {
+    const views = [...(detail().views as unknown[]).filter((v) => (v as { id: string }).id !== "all"), { id: "all", block: "table", title: "Nothing" }];
+    expect(draw("page=home", detail({ views, pages: pages({ id: "list", cells: [{ view: "all" }] }) }))).not.toContain("Open the list");
   });
 });
 
