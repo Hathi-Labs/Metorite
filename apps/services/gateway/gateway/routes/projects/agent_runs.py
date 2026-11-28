@@ -2400,17 +2400,29 @@ async def list_task_agent_runs(
         )).fetchall()
         # SW-24. The newest handoff note of the task, for `get_task_context`.
         # It rides on this read, so the context makes no new gateway call.
+        # SW-118: a note that holds only `to` has no text, so it is no note
+        # here (:data:`_NOTE_WITH_TEXT_SQL`), as `newestHandoff` of the web.
         note = (await db.execute(
             text(
                 "SELECT a.content, a.actor, a.actor_via, a.run_id, a.created_at"
                 "  FROM pm_agent_run_activities a"
                 " WHERE a.task_id = CAST(:tid AS uuid) AND a.type = 'response'"
-                "   AND a.content -> 'handoff' IS NOT NULL"
+                f"   AND {_NOTE_WITH_TEXT_SQL}"
                 " ORDER BY a.seq DESC LIMIT 1"
             ),
             {"tid": task_id},
         )).fetchone()
         return {"rows": await _runs_out(db, list(rows)), "handoff": _handoff_out(note)}
+
+
+#: SW-118. True in SQL when the activity ``a`` holds a handoff note with at
+#: least one of the four texts. The write stores only a text that is not
+#: empty (:func:`_handoff_of`), so a key that is there holds text. A note that
+#: holds only ``to`` draws a map line, and it is no note for a reader.
+_NOTE_WITH_TEXT_SQL = (
+    "jsonb_exists_any(a.content -> 'handoff', ARRAY["
+    + ", ".join(f"'{k}'" for k in HANDOFF_KEYS) + "])"
+)
 
 
 def _handoff_out(row: Any) -> dict[str, Any] | None:

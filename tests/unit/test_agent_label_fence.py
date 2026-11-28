@@ -364,8 +364,9 @@ _LABEL_WRITES = frozenset({
 #: an ``array_agg``). It shows names, and it chooses no run, holder or session.
 #: SW-118 (§3.12.12): the "handed to" line of a ``lane`` taker ends at the newest
 #: session node of that label of the same member that ``seen`` gives the viewer
-#: (``n.agent_label = hand.to_target``). It picks the end of a drawn line only:
-#: it chooses no run, holder, claim or session, and the answer is a node id.
+#: (``lower(n.agent_label) = lower(hand.to_target)``). It picks the end of a drawn
+#: line only: it chooses no run, holder, claim or session, and the answer is a
+#: node id. ``test_the_lane_exemption_is_the_one_display_match`` pins the text.
 _LABEL_DISPLAY = frozenset({
     ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_CHILD_COUNTS_SQL"),
     ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_HANDOFFS_SQL"),
@@ -1157,6 +1158,18 @@ class TestTheHandoffTakerGrantsNothing:
                if _TO.search(body)
                or re.search(r"""handoff(?:\.get\(|\[)["']to["']""", body)]
         assert not bad, f"SW-118: a taker never moves a run or a task. Remove it from: {bad}"
+
+    def test_the_lane_exemption_is_the_one_display_match(self) -> None:
+        """The exemption of ``_MAP_HANDOFFS_SQL`` in ``_LABEL_DISPLAY`` holds one
+        label test after a ``WHERE``, word for word, inside the lateral lookup
+        of the lane node, beside the same-member test."""
+        clauses = [c for c in _where_clauses(agent_summary._MAP_HANDOFFS_SQL)
+                   if _LABEL_WORD.search(c)]
+        assert len(clauses) == 1, clauses
+        assert "lower(n.agent_label) = lower(hand.to_target)" in clauses[0], clauses
+        assert "n.person = g.person" in clauses[0], clauses
+        assert "hand.to_kind = 'lane'" in clauses[0], clauses
+        assert len(_LABEL_WORD.findall(clauses[0])) == 1, clauses
 
     def test_the_edge_says_display_data_only_and_names_no_grant(self) -> None:
         got = tools._HANDOFF_TO_INPUT["description"]

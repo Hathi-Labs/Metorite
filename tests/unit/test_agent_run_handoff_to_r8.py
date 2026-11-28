@@ -530,13 +530,17 @@ class TestTheMap:
             src, src_2 = _node(before, giver), _node(before, nobody)
             nodes = {r: _node(before, r) for r in (older, newer, bobs)}
             assert len(set(nodes.values())) == 3
-            got = await _release(call, g1, giver, {"to": {"lane": "lane-b"}})
+            # The match is case-blind: Lane-B resolves to lane-b.
+            got = await _release(call, g1, giver, {"to": {"lane": "Lane-B"}})
             assert got.status_code == 200, got.text
             lost = await _release(call, g2, nobody, {"to": {"lane": "no-such-lane"}})
             assert lost.status_code == 200, lost.text
             body = await _map(call, w.admin)
         assert _lines(body) == [_agent_line(src, nodes[newer])], body["handoffs"]
         assert src_2 not in {line["from"] for line in body["handoffs"]}
+        # The note keeps the label as the giver wrote it.
+        assert _note_row(w, giver).content["handoff"]["to"] == {"kind": "lane",
+                                                                 "target": "Lane-B"}
 
     async def test_a_member_taker_shows_the_address_only_to_that_member_or_an_admin(self, w):
         """H6 and H7. The line goes to the People station. The address shows to
@@ -589,6 +593,32 @@ class TestTheMap:
         assert len(whole["handoffs"]) == 1
         assert outside["handoffs"] == []
         assert [line["taker"] for line in inside["handoffs"]] == ["person"]
+
+    async def test_a_note_with_only_a_taker_keeps_the_newest_text_note(self, w):
+        """A note that holds only ``to`` has no text. The task read of
+        ``get_task_context`` keeps the newest note WITH text, as ``newestHandoff``
+        of the web. The map still draws the line of the note with only ``to``."""
+        task = _fresh(w)
+        first, second = _s(w.alice), _s(w.alice)
+        async with _session(w.p) as call:
+            run = await _claim(call, first, task, label="giver")
+            taker = await _claim(call, _s(w.bob), _fresh(w))
+            assert (await _release(call, first, run, {"done": "Built the model.",
+                                                      "next": "Wire the route."})
+                    ).status_code == 200
+            again = await _claim(call, second, task, label="giver")
+            before = await _map(call, w.admin)
+            src, dst = _node(before, again), _node(before, taker)
+            assert (await _release(call, second, again, {"to": {"run_id": taker}})
+                    ).status_code == 200
+            read = await call(w.admin, "GET", f"/projects/tasks/{task}/agent-runs")
+            body = await _map(call, w.admin)
+        assert read.status_code == 200, read.text
+        note = read.json()["handoff"]
+        assert note is not None, read.json()
+        assert (note["done"], note["next"], note["run_id"]) == (
+            "Built the model.", "Wire the route.", run)
+        assert _lines(body) == [_agent_line(src, dst)], body["handoffs"]
 
     async def test_a_newer_note_with_no_taker_ends_the_line(self, w):
         """H8. The map reads the newest note of each task. A later release of

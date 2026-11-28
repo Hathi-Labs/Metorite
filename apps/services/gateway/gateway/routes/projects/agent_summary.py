@@ -1308,7 +1308,8 @@ def _wait_ref_out(row: Any, view: _RefView) -> dict[str, Any] | None:
 #:   ``project_id``, gives no line.
 #: * A ``run`` taker must be in ``seen`` too, and a hidden one gives no line.
 #: * A ``lane`` taker is the newest session node that ``seen`` gives, of that
-#:   label and of the SAME member as the giver.
+#:   label in any case and of the SAME member as the giver. The note stores
+#:   the label as the giver wrote it.
 #: * A ``member`` taker gives a line to the People station with the address.
 #:   :func:`_handoff_row` shows the address only to that member or an admin.
 #: * A line from a node to itself is not drawn. An end can be a node that
@@ -1344,7 +1345,7 @@ _MAP_HANDOFFS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
       LEFT JOIN LATERAL (
           SELECT n.node_id FROM node_of n
            WHERE hand.to_kind = 'lane' AND n.person = g.person
-             AND n.agent_label = hand.to_target
+             AND lower(n.agent_label) = lower(hand.to_target)
            ORDER BY n.life_at DESC NULLS LAST, n.id DESC
            LIMIT 1
       ) ln ON true
