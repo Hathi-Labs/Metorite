@@ -602,6 +602,30 @@ wait_http() {
 
 pg_sql() { dk exec -i "$NAME-pg" psql -X -q -v ON_ERROR_STOP=1 -U acb -d acb_dev "$@"; }
 
+# BOX-RES (task 4235): the limits of the home box. METORITE_BOX_LIMITS=1 turns
+# them on anywhere, 0 turns them off, and auto (the default) means the box.
+box_limits() {
+  case "${METORITE_BOX_LIMITS:-auto}" in
+    1) return 0 ;;
+    0) return 1 ;;
+    *) [ "$(hostname 2>/dev/null)" = metorite-home ] ;;
+  esac
+}
+
+# At most DEV_UP_MAX_STACKS (2) dev stacks run on the box at once. A stack
+# that exists already starts again. Only a NEW stack waits for a free place.
+box_stack_cap() {
+  box_limits || return 0
+  local max="${DEV_UP_MAX_STACKS:-2}" others
+  others="$(dk ps --filter label=metorite.dev_up --format '{{.Names}}' 2>/dev/null \
+    | grep -- '-pg$' | grep -vx -- "$NAME-pg" || true)"
+  if [ -n "$others" ] && [ "$(printf '%s\n' "$others" | wc -l)" -ge "$max" ]; then
+    fail "$max dev stacks run on this box already, and the box keeps RAM for tests (BOX-RES):
+$(printf '%s\n' "$others" | sed 's/^/           /')
+         Wait for one to stop (bash scripts/dev_up.sh --down in its worktree), or set DEV_UP_MAX_STACKS."
+  fi
+}
+
 start_containers() {
   local mount_root="$REPO" image
   local -a pg_args=()
@@ -611,6 +635,18 @@ start_containers() {
   # failed that way on 2026-10-31, and the copy keeps the largest mailboxes.
   # The flag goes AFTER the image: before it, -c is docker's --cpu-shares.
   if [ "$DATA" = prod ]; then pg_args=(-c maintenance_work_mem=256MB); fi
+  # BOX-RES (task 4235): on the home box the data lives in RAM and no commit
+  # waits on the disk, which is a VHDX on a hard drive. These are test data,
+  # so a container restart lays them down again (build_database starts from
+  # an empty database). It applies to a NEW container. Move an old one with
+  # --down, then start again. DEV_UP_PG_TMPFS=0 keeps the data on disk.
+  local -a ram=()
+  if box_limits && [ "${DEV_UP_PG_TMPFS:-1}" != 0 ]; then
+    local size="${DEV_UP_PG_TMPFS_SIZE:-2g}"
+    [ "$DATA" = prod ] && size="${DEV_UP_PG_TMPFS_SIZE:-6g}"
+    ram=(--tmpfs "/var/lib/postgresql/data:size=$size")
+    pg_args+=(-c fsync=off -c synchronous_commit=off -c full_page_writes=off)
+  fi
   # A container of the other mode holds the other data. Never build on it.
   image="$(dk inspect -f '{{.Config.Image}}' "$NAME-pg" 2>/dev/null || true)"
   if [ -n "$image" ] && [ "$image" != "$PG_IMAGE" ]; then
@@ -621,7 +657,8 @@ start_containers() {
     if dk inspect "$NAME-pg" >/dev/null 2>&1; then
       dk start "$NAME-pg" >/dev/null
     else
-      dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" \
+      box_stack_cap
+      dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" "${ram[@]}" \
         -e POSTGRES_USER=acb -e POSTGRES_PASSWORD=acb -e POSTGRES_DB=acb_dev \
         -v "$mount_root/infra:/app/infra:ro" -v "$mount_root/scripts:/app/scripts:ro" \
         -p "127.0.0.1:$DB_PORT:5432" "$PG_IMAGE" "${pg_args[@]}" >/dev/null
