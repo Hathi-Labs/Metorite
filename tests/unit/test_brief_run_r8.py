@@ -1020,3 +1020,8 @@ def test_r8_two_members_in_two_zones_each_see_their_brief_at_their_own_0730(
     assert isinstance(ben, dict), ben
     assert (ben["local_date"], ben["state"]) == ("2099-03-10", "delivered")
     assert _lines(ben) == [plan.line(world.cards[BEN][0], ben_0730)] and ben["lead"]
+    # Then ANA still reads her own brief, though BEN's run is the newest one of
+    # the org. Without the member filter of the read, she would get his line.
+    later = seen[ANA, ben_0730]
+    assert isinstance(later, dict), later
+    assert _lines(later) == [plan.line(world.cards[ANA][0], ana_0730)]
