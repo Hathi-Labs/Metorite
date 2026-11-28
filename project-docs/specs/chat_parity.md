@@ -16,6 +16,18 @@ each app, for an act that has no chat tool yet. `None` marks an app with no
 live pane (notes, memory, agents). PAR-1c (task 3677, Done) gave the chat and
 the sidebar one admin right for the page: `admin:members:read`.
 
+**PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no
+flag and no migration.** Three tools that exist pay the four AI Studio rows, so the
+AI Studio ceiling goes from 4 to 0. `studio_delete_package` with `act` `keep`
+or `restore` sends Keep and Restore of the end-date bar. It reads the lifetime
+first, and it offers only what the bar offers. A chat that read outside mail
+shows one card with the install row.
+
+`studio_package_get` with `version` reads one version. It shows the outline only, because the Publish dialog shows names
+only. `studio_list_actions` with `gaps` reads the tool gaps. The route gates it
+on `studio:publish`, and each need sits in the untrusted frame. Fence:
+`tests/unit/test_studio_package_tools.py`.
+
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
@@ -721,7 +733,7 @@ the profile of the bot, and a bot join at the same time can fail.
 **Later than this reading (2026-11-25).** The table does not change after its
 date. For the debt of today, read `DEBT_CEILING`.
 
-Thirteen ceilings changed after 2026-11-22. PAR-2a, PAR-4a, PAR-4c and PAR-4d
+Fourteen ceilings changed after 2026-11-22. PAR-2a, PAR-4a, PAR-4c and PAR-4d
 took admin to 10. PAR-6a took integrations to 4, and P-2a took email to 5.
 PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
@@ -730,9 +742,9 @@ took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and t
 to 52. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
-3963 took notes to 45. PAR-11 part a took chat to 19.
+3963 took notes to 45. PAR-11 part a took chat to 19. PAR-12 took studio to 0.
 
-The total of `DEBT_CEILING` is 232. The "Today" column above does not show
+The total of `DEBT_CEILING` is 228. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
 3951, 3954 and 3953.
 

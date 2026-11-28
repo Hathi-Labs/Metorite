@@ -1081,9 +1081,79 @@ def _row(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: PAR-12 (task 4129): the most characters of one need in a gap row. The
+#: column holds at most 280 (``gateway.studio.tool_gaps.NEED_MAX``).
+MAX_GAP_NEED_CHARS = 280
+#: The most characters of a category, an outcome or a day of a gap row.
+MAX_GAP_TAG_CHARS = 40
+#: The most count keys of one kind that a gap answer shows.
+MAX_GAP_COUNT_KEYS = 20
+_GAPS_UNREAD = "The tool gaps could not be read. Nothing was changed. Try again."
+_GAPS_OFF = ("The tool gaps are not open in this organization, or AI Studio is off. "
+             "Nothing was read.")
+_GAPS_NO_RIGHT = ("Only a holder of studio:publish reads the tool gaps of the organization. "
+                  "Ask the owner of your organization for that right.")
+_GAPS_SHAPE = "The tool gaps answered in a shape that this tool cannot read."
+_GAPS_NOTE = ("The rows below are the needs that the chat met with no tool in the last "
+              "{days} days. Members wrote the words of each need.")
+
+
+def _gap_counts(raw: Any) -> dict[str, int]:
+    """One count map of the gap answer: short keys and whole numbers only."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, count in raw.items():
+        if len(out) >= MAX_GAP_COUNT_KEYS:
+            break
+        if isinstance(count, int) and not isinstance(count, bool):
+            out[_line_of(key, MAX_GAP_TAG_CHARS)] = count
+    return out
+
+
+async def _tool_gaps(offset: int, limit: int) -> dict[str, Any]:
+    """``GET /studio/tool-gaps`` as the member: the Tool gaps section of
+    /studio (SBX-1b). The route checks ``studio:publish``, so a member without
+    it gets the 403 of the page. Each need is the text of a member, so the
+    rows sit in one untrusted frame."""
+    try:
+        reply = await _send("GET", "/studio/tool-gaps", None, miss=_GAPS_UNREAD)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return _refusal(_GAPS_OFF, status=404)
+    if reply.status in (401, 403):
+        return _refusal(_GAPS_NO_RIGHT, status=reply.status)
+    data = reply.data if isinstance(reply.data, dict) else None
+    if not reply.ok or data is None or not isinstance(data.get("gaps"), list):
+        return _refusal(_GAPS_SHAPE if reply.ok else _GAPS_UNREAD, status=reply.status)
+    rows = [g for g in data["gaps"] if isinstance(g, dict)]
+    page = paged(rows, offset, limit, default=MAX_ACTION_ROWS, maximum=MAX_ACTION_ROWS,
+                 noun="gaps")
+    from acb_skills.untrusted import UntrustedFrame
+
+    frame = UntrustedFrame.new()
+    text_rows = json.dumps([{
+        "need": _line_of(_visible(g.get("need") or ""), MAX_GAP_NEED_CHARS),
+        "outcome": _tag(g.get("outcome"), MAX_GAP_TAG_CHARS),
+        "category": _tag(g.get("category"), MAX_GAP_TAG_CHARS),
+        "day": _line_of(str(g.get("created_at") or "").split("T", 1)[0], MAX_GAP_TAG_CHARS),
+    } for g in page.items], ensure_ascii=False, separators=(",", ":"))
+    counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
+    days = data.get("days")
+    days = days if isinstance(days, int) and not isinstance(days, bool) else 30
+    return _result(True, [], [], days=days,
+                   by_outcome=_gap_counts(counts.get("by_outcome")),
+                   by_category=_gap_counts(counts.get("by_category")),
+                   gaps=frame.wrap("STUDIO TOOL GAPS", text_rows),
+                   total=page.total, shown=len(page.items), page=page.line,
+                   note=frame.note(_GAPS_NOTE.format(days=days)))
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_list_actions(
     query: str = "", offset: int = 0, limit: int = 0, app: str = "", for_skill: bool = False,
+    gaps: bool = False,
 ) -> dict[str, Any]:
     """List the actions an app may use. The optional query filters by id and title.
 
@@ -1091,7 +1161,13 @@ async def studio_list_actions(
     of the next page. With app (a package_id that studio_save gave), the list holds
     only the actions of that package. With for_skill true, the list also holds the
     tool:<name> chat tools that a skill may name. An app cannot use them.
+    With gaps true, it lists the tool gaps of the organization instead, as the
+    Tool gaps section of Studio does: the needs that the chat met with no tool in
+    30 days, with counts by outcome and by category. Only a holder of
+    studio:publish reads them. The server checks the right.
     """
+    if gaps is True:
+        return await _tool_gaps(offset, limit)
     aid = _skill_path(app) if str(app or "").strip() else ""
     if aid is None:
         return _refusal(_PKG_NO_ID)
@@ -4218,18 +4294,178 @@ async def _delete_calls(pid: str, token: str, decision: str) -> dict[str, Any]:
                     records_removed=removed, remaining=left)
 
 
-@annotate(read_only=False, idempotent=False, open_world=False)
-async def studio_delete_package(package_id: str) -> dict[str, Any]:
-    """Delete an app for good: its tables, records, versions and installs.
+# ── Keep and Restore of the private install (PAR-12, task 4129) ─────────────
+#
+# The end-date bar of an app page (PKG-10e-2) sends Keep and Restore. The bar
+# reads the lifetime first, and it offers Keep only for an active install with
+# an end date, and Restore only for an archived one. The tool reads the same
+# lifetime route, which picks the install with the same owner rule as the two
+# writes, and it offers no wider act. A clear chat sends the write at once, as
+# the bar does. A chat that read outside mail shows ONE card with the install
+# row, and the tool reads the lifetime again after approved.
 
-    It always shows ONE card with the counts, in every chat, and waits. The
+#: The acts of :func:`studio_delete_package` besides the delete.
+LIFETIME_ACTS = ("keep", "restore")
+_LIFE_BAD_ACT = 'act is "delete", "keep" or "restore". Nothing changed.'
+_LIFE_UNREAD = "The end date of the app could not be read. Nothing was changed. Try again."
+_LIFE_NOT_FOUND = ("No app of yours has this id, or AI Studio or the app host is not open for "
+                   "this organization. Nothing changed.")
+_LIFE_NO_INSTALL = ("This app has no private install of yours, so it has no end date to keep "
+                    "or restore. Nothing changed.")
+_LIFE_NO_KEEP = ("Keep is only for an active app with an end date. This app is {state}{ends}. "
+                 "Nothing changed.")
+_LIFE_NO_RESTORE = "Restore is only for an archived app. This app is {state}. Nothing changed."
+_LIFE_CLOSED = "The time to restore this app ended at {until}. Nothing changed."
+_LIFE_MOVED = ("The end date of the app changed while the card was open, so nothing changed. "
+               "Ask again.")
+_LIFE_MAYBE = "The {act} may have worked. Ask for the end date of the app before you try again."
+_LIFE_KEEP_NOTE = "Approve to keep this app. Its end date goes away. Reject to leave it as it is."
+_LIFE_RESTORE_NOTE = ("Approve to restore this app. It ends 30 days after the restore, unless "
+                      "you keep it. Reject to leave it archived.")
+_LIFE_WONT_FIT = "This app does not fit on one card, so nothing changed. Use the app page."
+_LIFE_KEPT = "The app is kept. It has no end date now."
+_LIFE_RESTORED = "The app is active again. It ends at {ends}, unless you keep it."
+
+
+def _life_of(reply: _Reply) -> dict[str, Any] | None:
+    """The install of a lifetime answer, or None for ``{"install": null}``."""
+    found = reply.data.get("install") if isinstance(reply.data, dict) else None
+    return found if isinstance(found, dict) else None
+
+
+def _life_snap(life: dict[str, Any] | None) -> tuple[Any, ...]:
+    """What a card must still match: the row that the write changes."""
+    life = life or {}
+    return life.get("state"), life.get("ends_at"), life.get("archived_at")
+
+
+def _at(value: Any) -> Any:
+    """An ISO time of the server, or None."""
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _life_problem(life: dict[str, Any] | None, act: str) -> str | None:
+    """Why the bar would not offer *act* for *life*, or None. Each time is
+    the server clock of the answer, never a clock of this process."""
+    if life is None:
+        return _LIFE_NO_INSTALL
+    state = _tag(life.get("state"), 20)
+    if act == "keep":
+        if state == "active" and life.get("ends_at"):
+            return None
+        return _LIFE_NO_KEEP.format(state=state, ends="" if life.get("ends_at") else
+                                    " with no end date")
+    if state != "archived":
+        return _LIFE_NO_RESTORE.format(state=state)
+    until, now = _at(life.get("restore_until")), _at(life.get("now"))
+    if until is not None and now is not None and now >= until:
+        return _LIFE_CLOSED.format(until=_tag(life.get("restore_until"), 40))
+    return None
+
+
+def _life_rows(name: Any, life: dict[str, Any], act: str) -> list[tuple[str, str]]:
+    """The rows of a Keep or Restore card: the app, and the install row that
+    the route writes, before and after."""
+    rows = [("app", f"App: {_title_name(name)}"), ("state", f"State: {_tag(life.get('state'), 20)}")]
+    if act == "keep":
+        rows += [("ends", f"Ends at: {_tag(life.get('ends_at'), 40)}"),
+                 ("after", "After Keep: no end date")]
+    else:
+        rows += [("archived", f"Archived at: {_tag(life.get('archived_at'), 40)}"),
+                 ("until", f"Restore until: {_tag(life.get('restore_until'), 40)}"),
+                 ("after", "After Restore: active, and it ends 30 days after the restore")]
+    return rows
+
+
+async def _read_lifetime(pid: str) -> _Reply:
+    """``GET /studio/packages/{id}/lifetime`` as the member: the read of the bar."""
+    return await _send("GET", f"/studio/packages/{pid}/lifetime", None, miss=_LIFE_UNREAD)
+
+
+async def _life_write(pid: str, act: str) -> _Reply:
+    """The POST of *act*, with no body, as the bar sends it. Each path is a
+    literal, so the chat-parity fence reads the route."""
+    miss = _LIFE_MAYBE.format(act=act)
+    if act == "keep":
+        return await _send("POST", f"/studio/packages/{pid}/keep", None, act, miss)
+    return await _send("POST", f"/studio/packages/{pid}/restore", None, act, miss)
+
+
+async def _lifetime_act(pid: str, act: str) -> dict[str, Any]:
+    """Keep or Restore the private install of the member for the package *pid*."""
+    decision: str | None = None
+    try:
+        first = await _read_lifetime(pid)
+        if first.status == 404:
+            return _refusal(_LIFE_NOT_FOUND, status=404)
+        if not first.ok:
+            return _package_fail(first, "kept" if act == "keep" else "restored")
+        life = _life_of(first)
+        problem = _life_problem(life, act)
+        if problem or life is None:
+            return _refusal(problem or _LIFE_NO_INSTALL)
+        if await _must_ask():
+            pkg = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+            if not pkg.ok:
+                return _package_fail(pkg, "kept" if act == "keep" else "restored")
+            name = _package_of(pkg).get("name") or "?"
+            rows = _life_rows(name, life, act)
+            note = _LIFE_KEEP_NOTE if act == "keep" else _LIFE_RESTORE_NOTE
+            context = await _card(note, rows, _LIFE_WONT_FIT)
+            verb = "Keep" if act == "keep" else "Restore"
+            detail = ("Its end date goes away." if act == "keep"
+                      else "It ends 30 days after the restore, unless you keep it.")
+            decision = await _decide(f"{verb} the app {_title_name(name)}?", detail, context)
+            if decision != "approved":
+                return _pkg_not_done("Nothing changed.", decision, context, rows)
+            second = await _read_lifetime(pid)
+            if not second.ok or _life_snap(_life_of(second)) != _life_snap(life):
+                return _refusal(_LIFE_MOVED, decision=decision)
+        reply = await _life_write(pid, act)
+    except _Refused as exc:
+        return _refusal(str(exc), **({"decision": decision} if decision else {}))
+    extra: dict[str, Any] = {"decision": decision} if decision else {}
+    if reply.status == 404:
+        return _refusal(_LIFE_NOT_FOUND, status=404, **extra)
+    if not reply.ok:
+        return _package_fail(reply, "kept" if act == "keep" else "restored", **extra)
+    install = reply.data.get("install") if isinstance(reply.data, dict) else None
+    ends = install.get("ends_at") if isinstance(install, dict) else None
+    if act == "keep":
+        return _result(True, [], [], package_id=pid, act=act, ends_at=None,
+                       note=_LIFE_KEPT, **extra)
+    return _result(True, [], [], package_id=pid, act=act, ends_at=_tag(ends, 40),
+                   note=_LIFE_RESTORED.format(ends=_tag(ends, 40)), **extra)
+
+
+@annotate(read_only=False, idempotent=False, open_world=False)
+async def studio_delete_package(package_id: str, act: str = "") -> dict[str, Any]:
+    """Delete an app for good, or keep or restore your own app (act).
+
+    With no act, or act "delete", it deletes the app: its tables, records,
+    versions and installs. It always shows ONE card with the counts, in every chat, and waits. The
     answer has a "decision": approved, revised (the member wrote in the chat),
     stopped, or no_card (the chat shows no card). Only approved deletes, after
     a second read of the counts that matches the card. For the other
     decisions, nothing was deleted. An admin can delete the app of a member
     who left the organization. When records are left, call it again: it
     shows a new card.
+    With act "keep", the end date of your own app goes away, as Keep on the
+    app page does. With act "restore", your archived app is active again for
+    30 days. Each works only when the app page offers it. In a chat that read
+    outside mail, each shows ONE card first.
     """
+    which = str(act or "").strip().lower()
+    if which not in ("", "delete", *LIFETIME_ACTS):
+        return _refusal(_LIFE_BAD_ACT)
+    if which in LIFETIME_ACTS:
+        lid = _skill_path(package_id)
+        return _refusal(_NO_PACKAGE_ID) if lid is None else await _lifetime_act(lid, which)
     pid = _skill_path(package_id)
     if pid is None:
         return _refusal(_NO_PACKAGE_ID)
@@ -4541,9 +4777,54 @@ def _org_package_row(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: PAR-12 (task 4129): the highest version number (``packages_store.MAX_VERSION``).
+_MAX_VERSION = 2**31 - 1
+_BAD_VERSION = ("The version is a whole number of 1 or more. Read the package for its live "
+                "version. Nothing was read.")
+_VERSION_NEEDS_ID = "Send a package id with the version. Nothing was read."
+_NO_VERSION_FOUND = ("No version of a package of yours has this number, or AI Studio is not "
+                     "open for this organization.")
+_VERSION_NOTE = ("This read shows the outline of the version: its names and counts. It does "
+                 "not show the manifest text, the formulas, the rules or the release notes. "
+                 + _PKG_DATA)
+
+
+async def _version_read(pid: str, version: Any) -> dict[str, Any]:
+    """``GET /studio/packages/{id}/versions/{n}`` as the member: the read of
+    the Publish dialog (STU-G5). The dialog shows the names that a publish
+    changes, never the manifest text. So the answer holds the outline of the
+    version and whether it equals the stored draft, and no manifest."""
+    if type(version) is not int or not 1 <= version <= _MAX_VERSION:
+        return _refusal(_BAD_VERSION)
+    try:
+        reply = await _pkg_get(f"/studio/packages/{pid}/versions/{version}")
+        if reply.status == 404:
+            return _refusal(_NO_VERSION_FOUND, status=404)
+        if not reply.ok:
+            return _record_read_fail(reply)
+        data = reply.data if isinstance(reply.data, dict) else {}
+        found = data.get("version") if isinstance(data.get("version"), dict) else {}
+        manifest = found.get("manifest")
+        if not isinstance(manifest, dict):
+            return _refusal(_PKG_SHAPE)
+        draft = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    except _Refused as exc:
+        return _refusal(str(exc))
+    stored = _package_of(draft).get("manifest") if draft.ok else None
+    number = found.get("version")
+    return _result(
+        True, [], [], package_id=pid,
+        version=number if type(number) is int else version,
+        published_at=_tag(found.get("published_at"), 40),
+        outline=_outline_of(manifest),
+        same_as_draft=(manifest_hash(stored) == manifest_hash(manifest)
+                       if isinstance(stored, dict) else None),
+        note=_VERSION_NOTE)
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_package_get(package_id: str = "", offset: int = 0, limit: int = 0,
-                             scope: str = "") -> dict[str, Any]:
+                             scope: str = "", version: int = 0) -> dict[str, Any]:
     """List your Studio packages, or read one with its objects and its actions.
 
     A list page holds at most 30 packages: id, name, status and live version.
@@ -4558,11 +4839,16 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
     after a publish. Use the object name and the package id with
     studio_record_list to read the records. The write tools add, change and
     delete a record, and each asks the member first.
+    With a package id and a version number, it reads that version as the
+    Publish dialog does: its outline of names and counts, and whether it
+    equals the stored draft. It never shows the manifest text.
     """
     pid = _skill_path(package_id) if str(package_id or "").strip() else ""
     if pid is None:
         return _refusal(_NO_PACKAGE_ID)
-    org = str(scope or "").strip() == "org" and not pid
+    if version != 0:
+        return await _version_read(pid, version) if pid else _refusal(_VERSION_NEEDS_ID)
+    org =str(scope or "").strip() == "org" and not pid
     if str(scope or "").strip() not in ("", "org"):
         return _refusal(_BAD_SCOPE)
     try:

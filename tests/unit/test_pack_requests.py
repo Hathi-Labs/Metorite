@@ -280,7 +280,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_save": ("save my studio app",),
     "studio_publish": ("publish my studio app",),
     # -- studio package delete (STU-A5c-2) --
-    "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left"),
+    "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left",
+                              "keep my studio app"),
     # -- studio ready apps (STU-K1d) --
     "studio_template_list": ("list my studio app templates",),
     "studio_create_from_template": ("create my studio app from a template",),
