@@ -148,7 +148,11 @@ EDITED_SQL = (
     # A task run only (AD-16): an app run and a child run have no task.
     "        OR EXISTS (SELECT 1 FROM pm_agent_runs x WHERE x.task_id = t.id "
     "                    AND x.task_id IS NOT NULL) "
-    "        OR EXISTS (SELECT 1 FROM pm_cycle_tasks x WHERE x.task_id = t.id)) "
+    "        OR EXISTS (SELECT 1 FROM pm_cycle_tasks x WHERE x.task_id = t.id) "
+    # Task 2516: a focus session (509) is a member's work on the task. RLS
+    # covers the org only, so this reads the sessions of every member, and the
+    # answer names the task, never the minutes.
+    "        OR EXISTS (SELECT 1 FROM focus_sessions x WHERE x.task_id = t.id)) "
     " LIMIT :n"
 )
 #: Rule 3 — a member added a task or a node inside a node this run made.
@@ -205,6 +209,8 @@ TASK_TABLES_CHECKED = (
     "pm_agent_runs",
     # Task 2516: a member's add of a task to a cycle writes no activity.
     "pm_cycle_tasks",
+    # Task 2516, after main brought in 509: a focus session is a member's work.
+    "focus_sessions",
 )
 TASK_TABLES_IGNORED: dict[str, str] = {
     "pm_task_assignees": "an assignment by a member writes an activity, which rule 2 reads",

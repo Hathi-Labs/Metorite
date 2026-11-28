@@ -26,7 +26,8 @@ CHECKED = discard.TASK_TABLES_CHECKED
 IGNORED = discard.TASK_TABLES_IGNORED
 
 #: The five tables that task 2516 found in neither list, and where it put each.
-CHECKED_BY_2516 = ("pm_agent_runs", "pm_cycle_tasks")
+#: The merge of main then brought in a sixth, `focus_sessions` (509).
+CHECKED_BY_2516 = ("pm_agent_runs", "pm_cycle_tasks", "focus_sessions")
 IGNORED_BY_2516 = ("pm_agent_run_activities", "pm_agent_run_strands", "pm_task_refs")
 
 
