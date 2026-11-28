@@ -28,11 +28,12 @@ Nothing else is built.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
 owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
-D-CSY-1, D-CSY-3 and D-CSY-4 stay open.
+D-CSY-3 and D-CSY-4 stay open. The owner answered D-CSY-1 with yes on
+2026-11-21 (`chat_connected_systems.md` §9).
 
 So rungs 1 and 2 are ACTIVE. The
-slices of rung 3 that need no D-CSY answer are ACTIVE too. SEM-14 needs D-CSY-1
-and stays PROPOSED. Verified against `origin/main` at `f4c6ff08f`
+slices of rung 3 that need no D-CSY answer are ACTIVE too. SEM-14 is ACTIVE
+since D-CSY-1 is yes. SEM-14 still waits for CSY-1 (task 3400, merged) to be used. Verified against `origin/main` at `f4c6ff08f`
 (2026-11-18).
 
 **Names.** The workstream is **WS-SEM**, and its slice prefix is **SEM-n**.
@@ -641,6 +642,11 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-15** | 3 | An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
 | **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409) |
 | **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550) |
+| **SEM-18** (task 4184) | 3 | **Company intelligence rung 3 (task 4166, D235.4).** A value profile of an outside SQL database or API: for each column, stats only (the share of nulls, the count of distinct values, the length range and the type of each pattern), never a row and never a value. The stats go into the draft beside the shape of SEM-13a | `gateway/connections/profiler.py`, `gateway/connections/semantic_model.py` (the draft body) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right stats, and no value of the fixture appears in the draft. The caps of §4.2 hold | SEM-13c |
+| **SEM-19** (task 4185) | 3 | Joins that the data confirms. The profiler proposes a join from the keys and the names, and keeps it only when a count in SQL shows that the keys overlap above a floor. A join that the data does not confirm stays a question for the admin, never a part of the model | `gateway/connections/profiler.py`, `profiler_decide.py` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join with a full overlap is kept, and a join of two unrelated columns is dropped | SEM-18 |
+| **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4) | `gateway/connections/profiler_decide.py`, `crm_sync/terms.py` | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from the one list of `knowledge_graph.md` §3.1a, and a table that fits none stays unmapped | SEM-19 |
+| **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
+| **SEM-9b** (task 3781) | 3 | A member teaches the chat about a source. The lesson is the member's own at once. For the org it is a proposal that an admin accepts, on the one "Needs you" | `routes/crm/questions.py`, `gateway/connections/semantic_model.py`, `routes/shell/waiting.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `WAITING_ORGS` | `test_connection_teach_r8.py` (new): a lesson of member A does not reach member B until an admin accepts it | SEM-9, SEM-12 |
 
 **Flags.** `SEMANTIC_MODEL_ORGS` (the CRM rungs) and `CONNECTION_MODEL_ORGS`
 (the connection rung). Both are `*_ORGS` flags, default empty, and both reload
@@ -652,7 +658,7 @@ SEM-3 and SEM-4 can start at once and run in parallel. SEM-2a starts after
 SEM-R0, and SEM-2b follows SEM-2a. SEM-5 and SEM-6 close rung 1.
 
 **Later rungs.** SEM-1b opens rung 2. D-SEM-3 is answered (Option A). Rung 3
-needs CSY-1 for SEM-14. SEM-14 also needs D-CSY-1, which is still open.
+needs CSY-1 for SEM-14. D-CSY-1 is answered (yes, 2026-11-21), so SEM-14 is free.
 
 ### 10.3 The map to the CRM-Q34 slices (epic task 3689)
 
@@ -668,7 +674,7 @@ spec adds no second slice for the same work. The map:
 | none | CRM-Q34-5: the filter words a member needs | 3698 | Unblocked by D-SEM-3 (Option A, 2026-11-18). The words are part of the one grammar |
 
 The tasks of the slices are made under the WS-SEM epic. D-SEM-1 and D-SEM-2 are answered, so SEM-12, SEM-13, SEM-15, SEM-16 and
-SEM-17 may get tasks. SEM-14 waits for D-CSY-1.
+SEM-17 may get tasks. SEM-14 is free: D-CSY-1 is yes (2026-11-21).
 
 ### 10.4 SEM-12 in detail: the store of a connection's model
 
@@ -1658,10 +1664,11 @@ ends with its answer.
     nothing new from it.** Recommendation: yes (rule 5). The CRM's "answer
     first" (CRM-Q33) stays for the CRM.
    **Answer (2026-11-18, owner in chat): accepted as recommended (yes).**
-12. **The held WS-CSY decisions. Still open (2026-11-18).** This design does not assume an answer.
-    - **D-CSY-1** (the per-turn block reads the description). SEM-14 needs a
-      yes. With a no, a connection's model reaches the chat only through
-      `org_facts` on demand (SEM-15).
+12. **The held WS-CSY decisions.** This design does not assume an answer.
+    - **D-CSY-1** (the per-turn block reads the description). **Answered yes,
+      2026-11-21, owner in chat.** SEM-14 is free. With a no, a connection's
+      model would have reached the chat only through `org_facts` on demand
+      (SEM-15).
     - **D-CSY-3** (the server's own instructions). With a no, the profiler
       does not read them either.
     - **D-CSY-4** (match words for a server). A model's synonyms could feed the

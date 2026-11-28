@@ -413,7 +413,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
         assert r.reaches("studio_delete_package", verb, path), (key, verb, path)
     # 1 after A5c-2 paid the two delete requests, plus Keep and Restore of PKG-10e-2 (task 2971, paid by P-9).
     # STU-K1a-ui (task 1203) added the template list and the one-step install (3 to 5). STU-K1d (task 2967) pays both with chat tools (5 to 3).
-    assert cp.DEBT_CEILING["studio"] == 3
+    # SBX-1b (task 3984) added the tool-gaps read of /studio, paid by P-9 (3 to 4).
+    assert cp.DEBT_CEILING["studio"] == 4
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -661,8 +662,10 @@ def test_each_task_of_the_baseline_table_is_in_the_wave_of_its_app() -> None:
     Mutation: drop 3903 from ``WAVES["P-6"]`` -> red."""
     assert baseline_tasks_not_in_waves(_baseline_table(), cp.WAVES) == []
     waves = {**cp.WAVES, "P-6": (cp.WAVES["P-6"][0], cp.WAVES["P-6"][1], (3115,))}
+    # PAR-9 (task 3950): the apps row names its task too.
     assert baseline_tasks_not_in_waves(_baseline_table(), waves) == [
-        "workflows: task 3903 is not in WAVES['P-6']"]
+        "workflows: task 3903 is not in WAVES['P-6']",
+        "apps: task 3950 is not in WAVES['P-6']"]
 
 
 def test_a_wave_with_no_task_is_found() -> None:
@@ -695,7 +698,8 @@ def test_five_ceilings_are_above_p0() -> None:
     # P-2c (task 3919) took email below its baseline (14 to 10). PAR-6a (task
     # 3109) took the integrations below their baseline (22 to 4).
     # PAR-3 (task 3105) took Knowledge below its baseline (17 to 15).
-    assert up == ["calendar", "chat", "settings", "studio"]
+    # PAR-11 part a (task 4012) took the chat below its baseline (28 to 19).
+    assert up == ["calendar", "settings", "studio"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

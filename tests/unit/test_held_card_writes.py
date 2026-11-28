@@ -54,6 +54,8 @@ from tests.unit.test_tool_packs_choice import MEMBER, SESSION, _bound, _name, _r
 REPO = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO / "apps" / "skills" / "skill-projects" / "skill_projects"
 CRM_AGENT = REPO / "apps" / "agents" / "agent-crm" / "agents.py"
+#: P-1b (task 3922): the source of ``my_tasks_capture_from_mail``.
+MY_TASKS_CORE = REPO / "apps" / "skills" / "skill-my-tasks" / "skill_my_tasks" / "core.py"
 PA = "projects-assistant"
 CRM = "crm-assistant"
 PROJECT_PACKS = ("projects", "projects-plan", "projects-structure", "projects-bulk",
@@ -80,11 +82,26 @@ KEPT_PROJECTS = frozenset({
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
 })
-#: The seven CRM writes. Each says ``open_world=True`` and keeps saying it.
+#: The sixteen CRM writes that a held chat keeps. Each says ``open_world=True``
+#: and keeps saying it. CRM-M2e (task 3951) added the two set-up writes of
+#: stages and lost reasons. Task 3954 added crm_decide_suggestion and
+#: crm_rerun_analysis. CRM-M2f and CRM-M2i (task 3953) added the three class B
+#: writes of the Field map. CRM-M2h (task 3955) added the answer and the
+#: dismissal of a setup question. 7 + 2 + 2 + 3 + 2 = 16.
 KEPT_CRM = frozenset({
     "convert_lead", "create_lead", "log_activity", "update_deal_status",
+    # P-3 (task 3954): a suggestion of the field map, and a new AI analysis.
+    "crm_decide_suggestion", "crm_rerun_analysis",
     "crm_update_record", "crm_update_task", "crm_create_pipeline",
+    "crm_edit_status", "crm_edit_lost_reason",
+    "crm_edit_field_rule", "crm_draft_mapping_plan", "crm_restore_mapping_plan",
+    "crm_answer_setup_question", "crm_dismiss_question",
 })
+#: The CRM writes that a held chat drops. The approve of a plan is class C and
+#: approves the field map of the whole org. No owner decision keeps it (task 3953).
+#: The batch of best guesses is a bulk act, and D169.3 keeps a bulk act off a
+#: held chat (task 3955).
+OFF_CRM = frozenset({"crm_approve_mapping_plan", "crm_accept_best_guesses"})
 
 #: The Projects writes that a held chat does not hold: every class C tool but
 #: ``promote_reminder``. A covered run still holds them. ``answer_decision``
@@ -115,10 +132,15 @@ OFF_PROJECTS = frozenset({
 CHAT_FILES = frozenset({"export_tasks", "render_report", "status_report"})
 
 
+#: P-1b (task 3922): the task from a mail, of the ``mail-tasks`` pack. It says
+#: ``open_world=True``: its reply path labels the thread at the mail provider.
+KEPT_MY_TASKS = frozenset({"my_tasks_capture_from_mail"})
+
+
 def test_the_list_is_this_table() -> None:
     """Mutation: add a tool to the list -> red. It is the first mutation of the
     slice: an open-world tool on the list needs a person to change this table."""
-    assert set(eg.HELD_CARD_WRITE_TOOLS) == KEPT_PROJECTS | KEPT_CRM
+    assert set(eg.HELD_CARD_WRITE_TOOLS) == KEPT_PROJECTS | KEPT_CRM | KEPT_MY_TASKS
 
 
 def test_each_projects_tool_is_in_exactly_one_row() -> None:
@@ -348,8 +370,9 @@ def test_no_pack_tool_of_a_listed_owner_comes_from_mcp(projects_tools, crm_tools
 #: A form delegates its card to the class B tool that it wraps. A batch uses
 #: ``_ask_batch``, and ``test_projects_agent_writes.py`` holds that as a caller
 #: of ``_confirm``.
+#: P-1b (task 3922): ``_mail_card`` is the card door of the task from a mail.
 _DOORS = {"_confirm", "_ask_batch", "_ask_reminder", "update_task", "update_project",
-          "request_confirmation"}
+          "request_confirmation", "_mail_card"}
 _WRITES = {"post", "patch", "put", "delete", "post_file", "_post", "_patch", "_put", "_delete"}
 
 
@@ -785,7 +808,23 @@ def test_each_write_of_the_crm_agent_is_in_the_table() -> None:
 
     wrote = {_name(t) for t in tools
              if not (TOOL_ANNOTATIONS.get(_name(t)) or {}).get("read_only")}
-    assert wrote - eg.HELD_OWNER_CHAT_FILES == KEPT_CRM
+    assert wrote - eg.HELD_OWNER_CHAT_FILES == KEPT_CRM | OFF_CRM
+    assert not (KEPT_CRM & OFF_CRM)
+
+
+@pytest.mark.parametrize("name", sorted(OFF_CRM))
+def test_a_class_c_crm_write_stays_off_in_a_held_chat(name: str, crm_tools) -> None:
+    """Task 3953: the approve of a plan is on no list, so a held chat drops it,
+    and the three other Field map writes stay. Task 3955: the batch of best
+    guesses is a bulk act (D169.3), so it is off too. Mutation: put the
+    approve or the batch on ``HELD_CARD_WRITE_TOOLS`` -> red."""
+    tool = crm_tools[name]
+    assert name not in eg.HELD_CARD_WRITE_TOOLS and name not in eg.HELD_CLASS_C_TOOLS
+    assert eg.is_held_card_write(tool) is False
+    assert eg.is_held_chat_off(tool, owner=CRM) is True
+    for kept in ("crm_edit_field_rule", "crm_draft_mapping_plan", "crm_restore_mapping_plan",
+                 "crm_answer_setup_question", "crm_dismiss_question"):
+        assert eg.is_held_chat_off(crm_tools[kept], owner=CRM) is False, kept
 
 
 def test_a_new_write_of_an_owner_outside_a_family_is_off_in_its_run() -> None:
@@ -807,14 +846,19 @@ def test_a_held_delegated_run_of_the_owner_drops_it(monkeypatch) -> None:
     assert agents[0].default_options["tools"] == []
 
 
-def test_the_owner_rule_drops_no_tool_of_the_crm_agent_today(crm_tools, monkeypatch) -> None:
-    """Each tool of the agent is a read or a listed write, so a held delegated run
-    keeps all of them. Mutation: drop the read test -> the reads leave -> red."""
+def test_the_owner_rule_drops_only_the_plan_approve_and_the_batch_of_the_crm_agent(
+    crm_tools, monkeypatch,
+) -> None:
+    """Each other tool of the agent is a read or a listed write, so a held
+    delegated run keeps it. The class C approve of a plan leaves (task 3953),
+    and so does the batch of best guesses (task 3955, D169.3). Mutation: drop
+    the read test -> the reads leave -> red."""
     monkeypatch.setattr(ti, "_run_covered", lambda *_a, **_k: False)
     agents = [_agent_with(list(crm_tools.values()))]
     with _bound(**{eg.CHAT_MARK_KEY: True}):
         ti._apply_no_egress(agents, CRM)
-    assert {_name(t) for t in agents[0].default_options["tools"]} == set(crm_tools)
+    kept = {_name(t) for t in agents[0].default_options["tools"]}
+    assert set(crm_tools) - kept == OFF_CRM
 
 
 def test_the_owner_rule_drops_only_class_c_from_the_projects_agent(

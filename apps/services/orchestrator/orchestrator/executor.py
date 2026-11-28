@@ -25,6 +25,7 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import dataclasses
@@ -954,17 +955,25 @@ class _ProfileMarkHold:
     leaves, so the relay never gets a mark that the stream did not send.
     Fence: ``tests/unit/test_profile_used_event.py``."""
 
-    __slots__ = ("_event",)
+    __slots__ = ("_event", "_more")
 
     def __init__(self, event: dict[str, Any] | None = None) -> None:
         self._event = event
+        self._more: list[dict[str, Any]] = []
+
+    def add(self, event: dict[str, Any] | None) -> None:
+        """Hold one more event for the same release (WT-4: the pack switch)."""
+        if event is not None:
+            self._more.append(event)
 
     def after(self, event: Any) -> tuple[str, ...]:
-        """The SSE line of the mark when *event* is the first output, else ()."""
-        if self._event is None or not _is_answer_event(event):
+        """The SSE lines of the held events when *event* is the first output,
+        else ()."""
+        if (self._event is None and not self._more) or not _is_answer_event(event):
             return ()
-        mark, self._event = self._event, None
-        return (_sse(mark),)
+        marks = ([self._event] if self._event is not None else []) + self._more
+        self._event, self._more = None, []
+        return tuple(_sse(mark) for mark in marks)
 
 
 def _member_profile_block(agent_name: str) -> str:
@@ -2265,6 +2274,40 @@ async def _apply_pack_turn(
         return None
 
 
+async def _pack_switch_event(
+    task: asyncio.Future[Any] | None, applied: Any, run_ctx: dict[str, Any],
+    *, agent_name: str,
+) -> dict[str, Any] | None:
+    """The CUSTOM event ``chat_pack_switched`` for this turn, or None (WT-4,
+    ``one_assistant_context.md`` §9.4).
+
+    It is a signal beside layer (a), not a router: it compares the sticky set
+    that ``begin_turn`` read with the packs that the apply loaded
+    (``tool_packs.pack_switch_label``). The flag off gives no task, so None.
+    A held chat gets None. The hold is READ through ``_tool_injection._pack_held``
+    and never written, cleared or re-keyed, and a Redis fault reads as held
+    (it fails closed). The org is the bound tenant, never request input (R5).
+    The event rides ``_ProfileMarkHold``, so a turn that never answers sends
+    none. It never raises."""
+    if task is None or applied is None or not task.done() or task.cancelled():
+        return None
+    try:
+        turn, _allowed = task.result()
+        from acb_skills import tool_packs
+
+        label = tool_packs.pack_switch_label(turn, applied.record.slugs)
+        if label is None:
+            return None
+        from orchestrator._tool_injection import _pack_held
+
+        if await _pack_held(agent_name, run_ctx):
+            return None
+        return {"type": "CUSTOM", "name": tool_packs.PACK_SWITCH_EVENT,
+                "value": {"label": label}}
+    except Exception:  # a line never costs the turn
+        return None
+
+
 def _pack_loader(agent: Any) -> Any | None:
     """The ``LoadSkillTools`` of the run's view of *agent*, or None."""
     try:
@@ -3141,6 +3184,7 @@ _USER_INPUT_TIMEOUT = int(os.environ.get("ASK_USER_TIMEOUT", "3600"))
 def resolve_user_input(
     request_id: str, answer: str, was_freeform: bool = True,
     *, thread_id: str | None, responder: str | None = None, declined: bool = False,
+    taken: concurrent.futures.Future[bool] | None = None,
 ) -> bool:
     """Resolve a pending ``ask_user`` request with the user's answer.
 
@@ -3159,6 +3203,14 @@ def resolve_user_input(
 
     AUTO-7a: a run with no person present answers no card and no question,
     of its own run or of a live chat, so it resolves nothing.
+
+    *taken* (task 4036): a Future that the caller may pass. A run on another
+    event loop takes the answer later, in a callback on its own loop. Then
+    this sets *taken* running, returns True, and the callback sets it to
+    whether the answer reached the Future. A Future that ``pending_ask.park``
+    popped first takes nothing, so the caller must not mark the answer as
+    taken. On the same loop this leaves *taken* pending, because the bool
+    is final.
     """
     if no_person_present():
         _log.warning("executor.user_input_no_person", request_id=request_id[:12])
@@ -3198,9 +3250,21 @@ def resolve_user_input(
         # ``call_soon`` read as "no answer", and the run was parked over it.
         fut.set_result(payload)
         return True
-    loop.call_soon_threadsafe(
-        lambda: (not fut.done()) and fut.set_result(payload)
-    )
+    def _apply_on_run_loop() -> None:
+        # The same rule as the check above, read again on the run's loop: a
+        # Future that left ``_pending_user_input`` has no waiter. The park pops
+        # it with no await after its last check, so an answer either reaches
+        # the run, or it reaches nothing and the caller takes the late path.
+        took = not fut.done() and _pending_user_input.get(request_id) is fut
+        if took:
+            fut.set_result(payload)
+        if taken is not None:
+            with contextlib.suppress(Exception):
+                taken.set_result(took)
+
+    if taken is not None:
+        taken.set_running_or_notify_cancel()
+    loop.call_soon_threadsafe(_apply_on_run_loop)
     return True
 
 
@@ -8025,6 +8089,8 @@ async def run_agent_stream(
     # PZ-20b: the "used your profile" mark, held until the first output. The
     # Tier 1 path fills it after its compose step, and Tier 2 keeps it.
     _mark = _ProfileMarkHold()
+    # WT-4: the pack-switch event, held with the profile mark (see below).
+    _pack_switch: dict[str, Any] | None = None
 
     try:
         # WS-67 OA-7c: the read of layer (a) runs beside the load, and the
@@ -8133,12 +8199,12 @@ async def run_agent_stream(
             # the injection gates none twice. The build reads the server's
             # run context: the bound tenant, the chat, the member and the H-236
             # answer. Each run builds its packs again (condition 1).
+            _pack_ctx = {**dict(_ctx_now()), "run_id": run_id,
+                         "session_id": thread_id or run_id, "agent_name": agent_name,
+                         "member": _corr_user, "batch_thread": _batch_thread,
+                         "no_egress": _stream_no_egress}
             _pack_apply = await _apply_pack_turn(
-                _pack_task, agents,
-                {**dict(_ctx_now()), "run_id": run_id,
-                 "session_id": thread_id or run_id, "agent_name": agent_name,
-                 "member": _corr_user, "batch_thread": _batch_thread,
-                 "no_egress": _stream_no_egress},
+                _pack_task, agents, _pack_ctx,
                 agent_name=agent_name,
                 tool_scope=_merged_tool_scope(
                     loaded.config.get("tool_scope") or None, _agent_md_spec,
@@ -8146,6 +8212,9 @@ async def run_agent_stream(
                 agent_config=loaded.config,
                 is_authorized=_authorizer,
             )
+            # WT-4: the switch line, read-only on the hold mark.
+            _pack_switch = await _pack_switch_event(
+                _pack_task, _pack_apply, _pack_ctx, agent_name=agent_name)
             _laps.lap("packs")
             _apply_own_tool_scope(
                 agents, loaded.config.get("own_tool_scope") or None,
@@ -8201,6 +8270,12 @@ async def run_agent_stream(
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
                 )
+            if _pack_apply is not None and agents:
+                # TOF-5a-1: a skill whose MCP server did not attach is a log
+                # line. TOF-5a-2 closes the gap.
+                from orchestrator._tool_injection import _log_skill_mcp_unattached
+
+                _log_skill_mcp_unattached(_pack_apply, agents[0])
             _laps.lap("mcp")
 
             # Per-session workspace override (Custom Apps builder sessions):
@@ -8770,6 +8845,7 @@ async def run_agent_stream(
                 # serves the mark. After the access check, so a refused run
                 # has none. The hold sends it with the first output only.
                 _mark = _ProfileMarkHold(_profile_used_event(agent_name))
+                _mark.add(_pack_switch)  # WT-4: one line, with the first output
                 # Chat speed SPD-1: the steps of a native run's setup, logged
                 # once, just before its stream opens.
                 _laps.log(agent_name, run_id)
