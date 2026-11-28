@@ -46,6 +46,13 @@ class Settings(FlagRegistry):
     acb_env: Literal["dev", "staging", "prod"] = "prod"
     log_level: str = "INFO"
 
+    # The brand (AROH-3, task 4240): `metorite` (the default) or `aroh`. An
+    # empty or unknown value reads as Metorite. Read it through
+    # `acb_common.brand.current_brand()`, never here. A change needs a
+    # restart: the flag reload does not re-read it. Fence:
+    # tests/unit/test_brand_layer.py.
+    brand: str = "metorite"
+
     # Postgres
     database_url: str = Field(
         default="postgresql+psycopg://acb:acb_dev_change_me@localhost:5432/acb"

@@ -30,6 +30,10 @@ export const STUDIO_REDIRECTS = [
 ];
 
 const nextConfig: NextConfig = {
+  // AROH-3 (task 4240): the brand of this build, from the one setting
+  // `BRAND`. Next inlines it at `next build`, into the server and the
+  // browser code. Unset means Metorite (`src/lib/brand.ts`).
+  env: { NEXT_PUBLIC_BRAND: process.env.BRAND ?? process.env.NEXT_PUBLIC_BRAND ?? "" },
   async redirects() {
     return STUDIO_REDIRECTS;
   },
