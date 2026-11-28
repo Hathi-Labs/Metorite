@@ -808,6 +808,13 @@ def test_the_new_prompt_text_names_no_word_of_one_org() -> None:
         assert not ORG_WORDS.search(text), text
 
 
+#: AROH-3 (task 4240): the brand table names the legal owner of each brand
+#: on purpose. Dewin owns the Aroh brand, so its name is configuration there,
+#: not a word of one org leaking into product logic. Only this one file is
+#: exempt. `tests/unit/test_brand_layer.py` fences what the table holds.
+BRAND_TABLE = "packages/acb_common/acb_common/brand.py"
+
+
 def _added_lines() -> list[str] | None:
     """The lines that this branch adds to product code, or None when git
     has no main to compare with (a shallow checkout)."""
@@ -815,7 +822,8 @@ def _added_lines() -> list[str] | None:
         base = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=REPO,
                               capture_output=True, text=True, check=True).stdout.strip()
         diff = subprocess.run(
-            ["git", "diff", "-U0", base, "--", "apps", "packages", ":(exclude)*tests*"],
+            ["git", "diff", "-U0", base, "--", "apps", "packages", ":(exclude)*tests*",
+             f":(exclude){BRAND_TABLE}"],
             cwd=REPO, capture_output=True, text=True, check=True, encoding="utf-8").stdout
         return [ln[1:] for ln in diff.splitlines()
                 if ln.startswith("+") and not ln.startswith("+++")]
