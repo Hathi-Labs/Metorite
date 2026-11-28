@@ -23,7 +23,7 @@ Non-vacuity (each mutation was run once, and the named test went red):
 * link before the flag check in ``link_names``:
   ``test_off_the_flag_each_answer_is_the_one_of_before`` fails;
 * keep the asked ``pairs`` in ``_read``:
-  ``test_a_label_gives_the_same_total_as_its_key`` fails.
+  ``test_a_worded_date_range_keeps_its_baseline`` fails.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -37,11 +37,13 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from fastapi import HTTPException
 from sqlalchemy import text
 
 from tests.unit.test_crm_answer_first_r8 import _through_the_crm, member
 from tests.unit.test_crm_questions_r8 import (  # noqa: F401
     _user,
+    bound,
     call,
     cursor,
     fills,
@@ -264,6 +266,27 @@ async def test_the_exact_key_of_a_hidden_field_reads_as_before(lk, app_engine) -
     lk.flag(lk.org_a)
     got = await _ok(lk, lk.org_a, measure="sum", field="Margin_Secret")
     assert got["total"] == 25 and "linked_as" not in got
+
+
+# ── Only the route links ────────────────────────────────────────────────────
+
+
+async def test_the_digest_and_a_verified_question_link_nothing(lk, app_engine) -> None:
+    """``aggregate.compute`` takes stored keys. A key that is gone stays a 422,
+    so a saved read never moves to a field that has the same label."""
+    from gateway.crm_sync.digest import _list_params
+    from gateway.routes.crm.aggregate import compute
+
+    lk.flag(lk.org_a)
+
+    async def saved(db: Any) -> Any:
+        with pytest.raises(HTTPException) as exc:
+            await compute("module:Invoices", measure="sum", field="IPF_Charges",
+                          pairs=[("region", "mumbai")], params=_list_params())
+        return exc.value.detail
+
+    detail = await bound(lk, lk.org_a, saved)
+    assert detail["code"] == "unknown_field", detail
 
 
 # ── 5. Another org ──────────────────────────────────────────────────────────

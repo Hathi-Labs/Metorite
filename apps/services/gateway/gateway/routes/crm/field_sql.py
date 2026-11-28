@@ -2324,8 +2324,10 @@ async def link_names(
     ends = [filter_end(name, scope.fields, words) for name, _value in pairs]
     names = [field, *split, group_field, group_field2, *(base for base, _end in ends),
              *(leaf.key for node in nodes or () for leaf in node)]
+    # A key word (``@x``) and a sum of keys (``a+b``) are no word.
     wanted = list(dict.fromkeys(
-        n for n in names if n and n not in scope.fields and n not in KEY_WORDS))
+        n for n in names if n and n not in scope.fields and not n.startswith("@")
+        and "+" not in n))
     if not wanted:
         return unchanged
     answers, fills, evidence = await _term_inputs(db, org, module, wanted)
