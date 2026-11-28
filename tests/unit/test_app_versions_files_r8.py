@@ -84,26 +84,29 @@ FILES_ONE = {
 FILES_TWO = {"tool.json": "{}", "main.py": "print('two')\n"}
 
 MUTATIONS = """
-Each result was run on 2026-11-28, with this suite and the hermetic twin.
-Commit first, and restore with git checkout after.
+Run on 2026-11-28 against commit 881b6f8195. Each mutation ran one test
+alone, and git checkout restored the file after it. Each test went red.
 
-* M1. The migration: drop the trigger ``app_versions_files_fixed``.
-  ``test_files_never_change`` goes red.
-* M2. The migration: the CHECK without ``octet_length(files::text) <= 262144``.
-  ``test_the_check_holds_size_and_shape`` goes red.
-* M3. The migration: the CHECK without ``jsonb_typeof(files) = 'object'``.
-  ``test_the_check_holds_size_and_shape`` goes red.
-* M4. The migration: the CHECK without the hash pattern. The
-  ``test_the_check_holds_size_and_shape`` goes red.
-* M5. The migration: the CHECK of the spec text, with no NULL rule for the
-  hash. ``test_the_check_holds_size_and_shape`` goes red (a NULL hash).
-* M6. ``rollback`` copies no files (``_VERSION_INSERT_SQL`` with NULL).
-  ``test_rollback_copies_the_files`` goes red.
-* M7. ``_VERSION_COPY_SQL`` reads the files of the newest version, not of
-  ``:from_v``. ``test_rollback_copies_the_files`` goes red.
-* M8. Org B binds as org A for its read (a stand-in for a lost RLS policy:
-  ``ALTER TABLE app_versions NO FORCE ROW LEVEL SECURITY`` and a policy
-  drop). ``test_another_org_reads_no_files`` goes red.
+* F1. The migration has no CREATE TRIGGER. test_files_never_change.
+* F7. The trigger checks files only, not files_sha256.
+  test_files_never_change.
+* F2. The CHECK has no octet_length bound.
+  test_the_check_holds_size_and_shape.
+* F2b. The CHECK bound is 262145. test_the_check_holds_size_and_shape.
+* F3. The CHECK has no jsonb_typeof rule.
+  test_the_check_holds_size_and_shape.
+* F4. The CHECK has no hash pattern. test_the_check_holds_size_and_shape.
+* F4b. The hash pattern ignores case (~*).
+  test_the_check_holds_size_and_shape.
+* F5. The CHECK has no null pairing. test_null_and_full_rows_pass.
+* F6. generated/04_policies.sql does not enable RLS on app_versions.
+  test_another_org_reads_no_files.
+* C1. rollback does not copy the files. test_rollback_copies_the_files, and
+  the hermetic test_publish_writes_the_files.
+* C2. files_text keeps the default separators.
+  test_null_and_full_rows_pass, and the hermetic twin.
+* C3. files_text does not sort the keys. The hermetic twin.
+* C4. publish_version binds a fixed hash. The hermetic twin.
 """
 
 
