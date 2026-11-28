@@ -135,6 +135,15 @@ def _hit(word: str, field_words: Sequence[str]) -> bool:
                for w in field_words)
 
 
+def _near_hit(word: str, field_words: Sequence[str]) -> bool:
+    """:func:`_hit`, or the same for the word with no final "s". Only the
+    ``near`` step of :func:`link_field` calls it, so it suggests and never
+    links or ranks a candidate."""
+    if _hit(word, field_words):
+        return True
+    return word.endswith("s") and len(word) > NEAR_MIN and _hit(word[:-1], field_words)
+
+
 @dataclass(frozen=True)
 class Candidate:
     key: str
@@ -448,7 +457,8 @@ def _link(found: Sequence[tuple[str, str, str]], step: str) -> Link:
 
 def link_field(fields: Iterable[Any], word: str, *, module: str = "",
                answers: Mapping[str, str] | None = None,
-               fills: Mapping[str, float] | None = None) -> Link:
+               fills: Mapping[str, float] | None = None,
+               evidence: Mapping[str, Sequence[str]] | None = None) -> Link:
     """The stored field that *word* names, or the fields it can mean.
 
     *fields* have ``key``, ``label`` and ``type``, as :func:`candidates`
@@ -465,7 +475,9 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     2. ``term``: the admin's answer of the term question of *word* in
        *module*, first as in :func:`decide`: the answer counts only when its
        field is one of :func:`candidates` of *word* (*fills* is the fill of
-       each key, as the caller read it). *answers* is
+       each key and *evidence* the arithmetic evidence of each key, as the
+       caller read them, so a field that includes GST drops here as it does
+       in :func:`candidates`). *answers* is
        ``term_state(...).answers``, which the caller read. With no *module*
        or no *answers*, or a word that :func:`_own_term` refuses, the step
        does not run;
@@ -473,8 +485,9 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
        joins it, so the word is ``ambiguous``;
     4. ``label``: the label, folded by :func:`_fold`;
     5. ``near``: each word of *word* of :data:`NEAR_MIN` letters or more hits
-       a word of the label or of the key (:func:`_hit`). It suggests and
-       never links.
+       a word of the label or of the key (:func:`_hit`). A word that ends in
+       "s" also hits by its form with no "s", so "fees" suggests "Fee". It
+       suggests and never links.
 
     One field at steps 1 to 4 is the link (``linked``). Two or more give
     ``ambiguous`` and pick none. The result never holds *word*, and the
@@ -492,7 +505,7 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
         return _link(found, "exact")
     if module and answers and words(trimmed) and _own_term(trimmed):
         picked = answers.get(term_id(module, trimmed))
-        allowed = {c.key for c in candidates(fields, fills, trimmed)}
+        allowed = {c.key for c in candidates(fields, fills, trimmed, evidence)}
         found = [f for f in pool if f[0] == picked and f[0] in allowed]
         if found:
             return _link(found, "term")
@@ -513,7 +526,7 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     wanted = [w for w in dict.fromkeys(words(trimmed)) if len(w) >= NEAR_MIN]
     if wanted:
         found = [f for f in pool
-                 if all(_hit(w, list(dict.fromkeys([*words(f[1]), *words(f[0])])))
+                 if all(_near_hit(w, list(dict.fromkeys([*words(f[1]), *words(f[0])])))
                         for w in wanted)]
         if found:
             return _link(found, "near")

@@ -200,6 +200,8 @@ from gateway.routes.crm.field_sql import (
     Baseline,
     FieldRef,
     FieldScope,
+    LinkedNames,
+    LinkedWord,
     QueryNode,
     TextNumbers,
     admit_text_numbers,
@@ -221,6 +223,7 @@ from gateway.routes.crm.field_sql import (
     from_source,
     group_sql,
     label_resolved,
+    link_names,
     lookup_ids,
     matched_values,
     measure_sql,
@@ -514,6 +517,16 @@ class AggregateGroup(BaseModel):
     label2: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class LinkedAs(BaseModel):
+    """SEM-2b: one word of the call that the server linked to a stored key:
+    the word as the caller wrote it, the key that the route read, and the step
+    of ``terms.link_field`` (``exact``, ``term``, ``case`` or ``label``)."""
+
+    word: str
+    key: str
+    step: str
+
+
 class SplitTotal(BaseModel):
     """CRM-Q25e part 2: the total of ONE field of a split."""
 
@@ -547,6 +560,11 @@ class AggregateResponse(BaseModel):
     #: key that the route read. Absent when every key was a real key.
     resolved: dict[str, str] | None = Field(
         default=None, exclude_if=lambda value: not value)
+    #: SEM-2b: each word of a module call that the server linked to a field,
+    #: for an org on ``SEMANTIC_MODEL_ORGS``. Absent with none, so the answer
+    #: of each older call stays the same.
+    linked_as: list[LinkedAs] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
     #: The stored type of ``group_field``, so a caller can tell a ``datetime``
     #: bucket, which reads the zone, from a ``date`` bucket, which does not.
     group_field_type: str | None = None
@@ -997,6 +1015,9 @@ class _Read:
     periods: dict[int, list[_Acc]] = dc_field(default_factory=dict)
     #: NUM-2: the statuses that the statement counted in each group.
     statuses: tuple[str, ...] = ()
+    #: SEM-2b: the words that the read linked, and the group field it read.
+    linked: tuple[LinkedWord, ...] = ()
+    group_field: str | None = None
 
 
 def _is_timeout(exc: DBAPIError) -> bool:
@@ -1181,8 +1202,12 @@ async def _read(
     if module is not None:
         mod = await _module_filters(
             db, module, measure=measure, field=field, pairs=pairs, params=params,
-            status_group=status_group, fields=fields, nodes=nodes)
+            status_group=status_group, fields=fields, nodes=nodes,
+            group_field=group_field)
         scope, field_measure, field, zone = mod.scope, mod.field_measure, mod.field, mod.zone
+        # SEM-2b: every reader below takes the names that the link gave.
+        pairs, nodes, fields = mod.names.pairs, mod.names.nodes, mod.names.fields
+        group_field, linked = mod.names.group_field, mod.names.linked
         matched, text_numbers, words = mod.matched, mod.text_numbers, mod.words
         ranges, filter_words, finding = mod.ranges, mod.filter_words, mod.finding
         table, where_sql, bound = MODULE_TABLE, mod.where_sql, mod.bound
@@ -1193,7 +1218,7 @@ async def _read(
     else:
         assert found is not None
         matched, words, plain, ranges = {}, [], ("", {}), pairs
-        finding = False
+        finding, linked = False, ()
         if group_by == "created_month" and await is_mirror_mode(db, current_tenant()):
             # The created date of a mirrored row is the import time (Q8).
             raise HTTPException(status_code=422, detail={
@@ -1308,7 +1333,7 @@ async def _read(
                  currency=currency, codes=codes, split=split, day=day, days=days,
                  near=near, nearest=nearest, text_numbers=text_numbers,
                  filter_words=filter_words, base=base, periods=periods,
-                 statuses=statuses)
+                 statuses=statuses, linked=linked, group_field=group_field)
 
 
 async def _with_query(
@@ -1424,6 +1449,9 @@ class _ModuleRead:
     words: list[str]
     ranges: list[tuple[str, str]]
     filter_words: list[str]
+    #: SEM-2b: the names after the link (:func:`field_sql.link_names`). Each
+    #: reader of a name after this call takes these, never its own argument.
+    names: LinkedNames
     #: CRM-Q34-5: the flag of the filter words, as ``module_where`` read it.
     #: NUM-2 parses the pairs with the same flag (``baseline_range``).
     finding: bool = False
@@ -1433,6 +1461,7 @@ async def _module_filters(
     db: Any, module: str, *, measure: str, field: str | None,
     pairs: list[tuple[str, str]], params: ListParams, status_group: bool,
     fields: str | None = None, nodes: tuple[QueryNode, ...] | None = None,
+    group_field: str | None = None, group_field2: str | None = None,
 ) -> _ModuleRead:
     """The steps of ONE module read. The one place that builds the filters
     of a module total, so :func:`_read` and :func:`_read_pages` count the
@@ -1451,6 +1480,13 @@ async def _module_filters(
     if status_group:
         status_field(scope)
     field_measure, field = module_measure(measure, field)
+    # SEM-2b: a word that is no key links to one visible field, ONCE, before
+    # any reader of a name runs, so no reader sees the word.
+    names = await link_names(
+        db, str(current_tenant()), scope, module, field=field, fields=fields,
+        group_field=group_field, group_field2=group_field2, pairs=pairs, nodes=nodes,
+        words=finding)
+    field, fields, pairs, nodes = names.field, names.fields, names.pairs, names.nodes
     # SEM-1b-2: each range of `query` in the pair form, so the pair
     # readers below (the text numbers, the day check) read it too.
     queried = query_ranges(scope, nodes)
@@ -1483,7 +1519,7 @@ async def _module_filters(
     where_sql, source = await _with_query(db, scope, module, nodes, zone, where_sql,
                                           bound, source, matched)
     return _ModuleRead(scope, field_measure, field, zone, where_sql, bound, source, matched,
-                       text_numbers, words, ranges, filter_words, finding)
+                       text_numbers, words, ranges, filter_words, names, finding)
 
 
 # ── Two group fields, and pages of groups (CRM-Q34-10) ─────────────────────
@@ -1516,6 +1552,9 @@ class _Pages:
     text_numbers: dict[str, TextNumbers] = dc_field(default_factory=dict)
     #: CRM-Q34-5: the filter names that the route read as filter words.
     filter_words: list[str] = dc_field(default_factory=list)
+    #: SEM-2b: the words that the read linked, and the group field it read.
+    linked: tuple[LinkedWord, ...] = ()
+    group_field: str | None = None
 
 
 def paged_sql(inner: str, whole: str, order: str = GROUP_ORDER) -> str:
@@ -1552,9 +1591,13 @@ async def _read_pages(
     await db.execute(text(_TIMEOUT_SQL), {"ms": str(ms)})
     mod = await _module_filters(
         db, module, measure=measure, field=field, pairs=pairs, params=params,
-        status_group=status_group, nodes=nodes)
+        status_group=status_group, nodes=nodes, group_field=group_field,
+        group_field2=group_field2)
     scope, field_measure, field, zone = mod.scope, mod.field_measure, mod.field, mod.zone
     matched, text_numbers = mod.matched, mod.text_numbers
+    # SEM-2b: every reader below takes the names that the link gave.
+    pairs, nodes = mod.names.pairs, mod.names.nodes
+    group_field, group_field2 = mod.names.group_field or group_field, mod.names.group_field2
     measured = check_measure(scope, field) if field else None
     if group_field2 is None:
         grouped, grouped2 = check_group(scope, group_field, bucket), None
@@ -1610,7 +1653,7 @@ async def _read_pages(
                              *(name for name, _value in pairs),
                              *(leaf.key for node in nodes or () for leaf in node)])
     return _Pages(page_rows, head, measured, grouped, grouped2, zone, keys, matched,
-                  text_numbers, mod.filter_words)
+                  text_numbers, mod.filter_words, mod.names.linked, group_field)
 
 
 def _paging(
@@ -1686,8 +1729,8 @@ async def _compute_pages(
         raise
     if got is None:
         return None
-    return _paged_answer(f"{MODULE_PREFIX}{module}", measure, group_field, bucket,
-                         got, *paging)
+    return _paged_answer(f"{MODULE_PREFIX}{module}", measure,
+                         got.group_field or group_field, bucket, got, *paging)
 
 
 def _paged_answer(
@@ -1744,7 +1787,13 @@ def _paged_answer(
         group_count=count, group_page=page, group_pages=-(-count // size),
         text_numbers={key: found.wire() for key, found in got.text_numbers.items()} or None,
         filter_words=got.filter_words or None,
+        linked_as=_linked_as(got.linked),
     )
+
+
+def _linked_as(linked: tuple[LinkedWord, ...]) -> list[LinkedAs]:
+    """SEM-2b: the ``linked_as`` of an answer, one entry for each word."""
+    return [LinkedAs(word=w.word, key=w.key, step=w.step) for w in linked]
 
 
 async def _seed_aliases(db: Any, module: str, pairs: list[tuple[str, str]],
@@ -2136,7 +2185,8 @@ async def _compute(
     covered = _coverage(read, values, records) if sense else None
     return AggregateResponse(
         entity=found.slug if found is not None else f"{MODULE_PREFIX}{module}",
-        measure=measure, group_by=group_by, group_field=group_field,
+        measure=measure, group_by=group_by,
+        group_field=read.group_field or group_field,
         field=measured.key if measured is not None else None,
         field_type=measured.type if measured is not None else None,
         field_label=measured.label if measured is not None else None,
@@ -2171,6 +2221,7 @@ async def _compute(
         near=read.near,
         nearest=read.nearest,
         filter_words=read.filter_words or None,
+        linked_as=_linked_as(read.linked),
         split=_split_totals(read, measure, total, values, empty, [acc for _g, acc in rest]),
         text_numbers={key: found.wire() for key, found in read.text_numbers.items()} or None,
         findings=_findings(

@@ -121,6 +121,28 @@ def test_a_near_fit_takes_a_plural_by_the_hit_rule() -> None:
     assert link_field(fields, "deposit held") == hint("Deposits_Held", step="near", money=True)
 
 
+@pytest.mark.parametrize("word", ["fees", "FEES", "annual fees"])
+def test_a_plural_word_suggests_the_singular_field_and_never_links(word: str) -> None:
+    fields = [F("Fee", "Annual Fee", "currency")]
+    assert link_field(fields, word) == hint("Fee", step="near", money=True)
+
+
+def test_a_short_word_that_ends_in_s_keeps_its_letter() -> None:
+    # "gas" is no plural of "ga": a word of the floor length takes no cut.
+    assert link_field([F("Gate", "Ga", "text")], "gas") == Link()
+
+
+def test_the_term_step_drops_a_field_that_includes_gst() -> None:
+    # SEM-2b: the evidence reaches the candidates, as `decide` reads them.
+    fields = [F("Fee_Net", "Fee", "currency"), F("Fee_Gross", "Fee", "currency")]
+    answers = _answers("Invoices", "fee", "Fee_Gross")
+    evidence = {"Fee_Gross": ("includes_gst",)}
+    without = link_field(fields, "fee", module="Invoices", answers=answers)
+    assert (without.step, without.keys) == ("term", ("Fee_Gross",))
+    dropped = link_field(fields, "fee", module="Invoices", answers=answers, evidence=evidence)
+    assert dropped.step != "term"
+
+
 def test_a_near_fit_needs_every_word_of_the_word() -> None:
     # Stricter than terms.candidates: no general word drops, so "deal amount"
     # never suggests a text field that holds "deal" only.

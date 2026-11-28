@@ -2504,7 +2504,11 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
 
     what = _measure_words(measure, field, data)
     plural = f"{ENTITY_LABELS[slug]}s" if slug in ENTITY_LABELS else _entity_label(slug)
-    note = await _short_note(frozenset({slug})) + _resolved_note(params, data)
+    # SEM-2b: each line below reads the key that the route linked a word to.
+    params = _linked_params(params, data)
+    field, group_field = params.get("field"), params.get("group_field")
+    note = (await _short_note(frozenset({slug})) + _resolved_note(params, data)
+            + _linked_note(data))
     note = _served_note(slug, data) + note
     # §18.16 part 7: each filter, and the values that it counted.
     filters = [line for line in (filters_line(params, data), find_line(data),
@@ -2604,6 +2608,73 @@ def _resolved_note(params: dict[str, Any], data: dict[str, Any]) -> str:
         label = next((v for v in shown if v and _fold_name(v) == _fold_name(asked)), asked)
         out.append(f"Used '{used}' (label '{label}') for '{asked}'.")
     return "\n" + " ".join(out)
+
+
+def _links_of(data: Any) -> list[tuple[str, str, str]]:
+    """SEM-2b: ``(word, key, step)`` of each ``linked_as`` entry of an
+    aggregate, or none."""
+    rows = data.get("linked_as") if isinstance(data, dict) else None
+    return [(str(r["word"]), str(r["key"]), str(r.get("step") or ""))
+            for r in rows or [] if isinstance(r, dict) and r.get("word") and r.get("key")]
+
+
+#: SEM-2b: how the route matched a word, for the line that names it.
+_LINK_HOW: dict[str, str] = {
+    "term": "by the answer of a CRM admin", "case": "by its key", "label": "by its label",
+}
+
+
+def _linked_note(data: dict[str, Any]) -> str:
+    """SEM-2b: one line that names each word that the route read as a field,
+    or empty. The word and the key are data, so both are quoted."""
+    out = [f"Read {_quoted_name(word)} as the field {_quoted_name(key)}"
+           f"{' ' + _LINK_HOW[step] if step in _LINK_HOW else ''}."
+           for word, key, step in _links_of(data)]
+    if not out:
+        return ""
+    return "\n" + " ".join(out) + " Tell the member this."
+
+
+def _linked_params(params: dict[str, Any], data: Any) -> dict[str, Any]:
+    """SEM-2b: *params* with each word that the route linked replaced by its
+    key, so the filter line and the measure words read the field that the
+    total counted. The answer keys ``matched`` and ``filter_words`` by that
+    key. With no ``linked_as``, *params* itself."""
+    found = {word: key for word, key, _step in _links_of(data)}
+    if not found:
+        return params
+
+    def swap(name: Any) -> Any:
+        return found.get(str(name).strip(), name) if isinstance(name, str) else name
+
+    def swap_filter(name: str) -> str:
+        if name.strip() in found:
+            return found[name.strip()]
+        for end in (".from", ".to", *_FILTER_WORDS):
+            if name.endswith(end) and name[: -len(end)].strip() in found:
+                return found[name[: -len(end)].strip()] + end
+        return name
+
+    def swap_leaf(node: Any) -> Any:
+        if isinstance(node, dict) and isinstance(node.get("any"), list):
+            return {**node, "any": [swap_leaf(x) for x in node["any"]]}
+        if isinstance(node, dict) and "field" in node:
+            return {**node, "field": swap(node["field"])}
+        return node
+
+    out: dict[str, Any] = {}
+    for name, value in params.items():
+        if name.startswith("field."):
+            out["field." + swap_filter(name[len("field."):])] = value
+        elif name in ("field", "group_field", "group_field2"):
+            out[name] = swap(value)
+        elif name == "fields" and isinstance(value, str):
+            out[name] = ",".join(swap(k.strip()) for k in value.split(","))
+        elif name == "query" and value:
+            out[name] = [swap_leaf(n) for n in query_nodes(value)]
+        else:
+            out[name] = value
+    return out
 
 
 def _other_step(data: dict[str, Any]) -> str:
@@ -3703,6 +3774,7 @@ def filters_line(params: dict[str, Any], data: dict[str, Any] | None) -> str:
     2026-09-01 to 2026-09-30." for the field filters of a module total, or
     empty (§18.16 part 7). The counted values come from ``matched`` of the
     answer, so the member sees each variant that the total holds."""
+    params = _linked_params(params, data)
     matched = (data or {}).get("matched") if isinstance(data, dict) else None
     matched = matched if isinstance(matched, dict) else {}
     words = (data or {}).get("filter_words") if isinstance(data, dict) else None
