@@ -1,4 +1,4 @@
-"""SBX-5a — the files of a tool version, on a real database (R8). Fence SBX-F13.
+"""SBX-5a — the files of a tool version, on a real database (R8). Fence SBX-F30.
 
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.6, decision 1, done when 1
 to 5 (task 3804). Code: ``gateway/studio/packages_store.py``

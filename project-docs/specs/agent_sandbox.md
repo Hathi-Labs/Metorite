@@ -4553,7 +4553,9 @@ dark, task 1414). SBX-5b depends on SBX-5a. SBX-5c depends on SBX-5b.
 - `ADD COLUMN IF NOT EXISTS files jsonb NULL` and
   `ADD COLUMN IF NOT EXISTS files_sha256 text NULL`, with no default.
 - A CHECK: `files IS NULL OR (jsonb_typeof(files) = 'object' AND
-  octet_length(files::text) <= 262144 AND files_sha256 ~ '^[0-9a-f]{64}$')`.
+  octet_length(files::text) <= 262144 AND files_sha256 ~ '^[0-9a-f]{64}$')`,
+  and `(files IS NULL) = (files_sha256 IS NULL)`. A hash with no files, or
+  files with no hash, fails.
 - A BEFORE UPDATE trigger refuses a change of `files` or `files_sha256`. A
   stored version never changes. A new version is a new row.
 - The table is not new. Its RLS through the generated `organization_id`
@@ -4724,7 +4726,7 @@ joins the `must_run` list of `tests/fences.json`.
 
 | # | Test file | What it holds |
 |---|---|---|
-| SBX-F13 | `tests/unit/test_app_versions_files_r8.py` | Done when 1 to 5 of SBX-5a |
+| SBX-F30 | `tests/unit/test_app_versions_files_r8.py` | Done when 1 to 5 of SBX-5a |
 | — | `tests/unit/test_studio_packages_store.py` | Done when 6 of SBX-5a |
 
 ---
