@@ -385,6 +385,11 @@ class Settings(FlagRegistry):
     # Spec: project-docs/specs/saas_multitenancy.md MT-1g. Fence:
     # tests/unit/test_object_store.py.
     object_store_enabled: bool = False
+    # `s3` (the default, the two ways above) or `gcs` (AROH-6, task 4243):
+    # Google Cloud Storage with the VM's attached service account and no stored
+    # key. With `gcs`, only the bucket is read. Another value turns the store
+    # off. Fence: tests/unit/test_object_store_gcs.py.
+    object_store_backend: str = "s3"
     object_store_endpoint: str = ""
     object_store_region: str = "us-east-1"
     object_store_bucket: str = ""

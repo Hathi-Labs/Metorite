@@ -101,6 +101,7 @@ start_one() {
         return
     fi
     docker rm -f "$name" >/dev/null 2>&1 || true
+    box_set_cap
     # PGDATA on tmpfs: a commit costs ~0.05 ms and not ~2.5 ms on the WSL disk
     # (task 2304). The data is throwaway by design. A container restart loses
     # it, and the next run lays the ladder down again. Set
@@ -113,6 +114,26 @@ start_one() {
         -e POSTGRES_USER="$user" -e POSTGRES_PASSWORD="$user" -e POSTGRES_DB="$db" \
         -p "127.0.0.1:${port}:5432" "$image" >/dev/null
     say "  started $name on :$port"
+}
+
+# BOX-RES (task 4235): at most DEV_DB_MAX_SETS (3) scratch sets run on the
+# home box at once. A running set is reused, so only a NEW set counts.
+# METORITE_BOX_LIMITS=1 turns the cap on anywhere, 0 turns it off.
+box_set_cap() {
+    case "${METORITE_BOX_LIMITS:-auto}" in
+        0) return 0 ;;
+        1) ;;
+        *) [ "$(hostname 2>/dev/null)" = metorite-home ] || return 0 ;;
+    esac
+    local max="${DEV_DB_MAX_SETS:-3}" sets
+    sets="$(docker ps --format '{{.Names}}' 2>/dev/null \
+        | sed -n 's/^metorite-scratch-\(console\|tenant\)\(-s[1-9]\)\{0,1\}$/set\2/p' \
+        | sort -u | grep -vx -- "set$SUFFIX" || true)"
+    if [ -n "$sets" ] && [ "$(printf '%s\n' "$sets" | wc -l)" -ge "$max" ]; then
+        say "ERROR: $max scratch sets run on this box already, and the box keeps RAM for tests (BOX-RES)."
+        say "       Running: $(printf '%s ' $sets). Use a running slot, stop one with --down, or set DEV_DB_MAX_SETS."
+        exit 1
+    fi
 }
 
 wait_one() {
