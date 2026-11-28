@@ -14,6 +14,8 @@ delete door all run on Postgres under FORCE row level security.
 2. A record that a weekly read lists again keeps its row.
 3. A weekly read that stops at the reserve, or that Zoho refuses, deletes
    nothing. The next complete read deletes it.
+3a. Each walk reads its own Zoho count at its start, once. A walk whose
+   start count failed deletes nothing, and the next walk counts and deletes.
 4. The walk of org A never touches a row of org B, also a row with the same
    ``ext_id`` and a row that org B's Zoho does not hold.
 5. Migration 519 adds ``ext_seen_at`` as a nullable column with no default.
@@ -124,20 +126,9 @@ def _due(p: Any, org: str, module: str = "Products") -> None:
             {"o": org, "m": f"zoho:module:{module}"})
 
 
-async def _count_again(p: Any, org: str) -> None:
-    """One run that reads the Zoho count of each module again. The walk takes
-    the stored count and spends no credit, so the count must be fresh."""
-    with p.admin_engine.begin() as c:
-        c.execute(text(
-            "UPDATE crm_sync_cursors SET cursor_state = jsonb_set(cursor_state, "
-            "'{at}', '{}'::jsonb) WHERE organization_id = CAST(:o AS uuid) "
-            "AND module = 'zoho:module_counts'"), {"o": org})
-    await _run(org)
-
-
 async def _import_and_lose(p: Any, org: str, z: ModZoho, gone: str, products: int = 3) -> None:
     """Import, then Zoho deletes *gone* and its deleted list never names it.
-    The run after that reads the new count.
+    Each walk reads the count of Zoho at its start, so no run reads it here.
 
     The rows of the import move their ``created_at`` one day back. A row with
     no stamp counts by it, against the start of a walk by the gateway's
@@ -151,7 +142,6 @@ async def _import_and_lose(p: Any, org: str, z: ModZoho, gone: str, products: in
             "UPDATE crm_module_records SET created_at = created_at - interval '1 day' "
             "WHERE organization_id = CAST(:o AS uuid)"), {"o": org})
     z.drop("Products", gone, tombstone=False)
-    await _count_again(p, org)
 
 
 async def _walk(p: Any, org: str) -> Any:
@@ -192,11 +182,9 @@ async def test_a_record_seen_again_keeps_its_row(walk) -> None:
     await _import_and_lose(p, p.org_a, a, "p2")
     await _walk(p, p.org_a)  # strike one
     a.add("Products", "p2", 11, Product_Name="A-Item 2")  # Zoho shows it again
-    await _count_again(p, p.org_a)
     await _walk(p, p.org_a)
     assert _stamps(p, p.org_a)["p2"][0] is not None, "the read listed it"
     a.drop("Products", "p2", tombstone=False)
-    await _count_again(p, p.org_a)
     await _walk(p, p.org_a)
     assert "p2" in _ids(p, p.org_a), "a miss after a sighting is strike one"
     await _walk(p, p.org_a)
@@ -235,6 +223,32 @@ async def test_a_stopped_or_refused_read_drops_nothing(walk, monkeypatch, stop) 
     _age_module_reads(p, p.org_a)  # past the retry wait of a refused module
     done = await _run(p.org_a) if stop == "reserve" else await _walk(p, p.org_a)
     assert "p2" not in _ids(p, p.org_a), "the complete read is strike two"
+    assert done.counts[PRODUCTS]["deleted"] == 1
+
+
+# ── 3a. The count of the walk start ─────────────────────────────────────────
+
+
+async def test_each_walk_counts_at_its_start_and_a_failed_count_deletes_nothing(
+    walk,
+) -> None:
+    """Task 3870 round 3. The walk reads the count of Zoho itself, once, at its
+    start. A 500 on that count makes it refuse, with every row kept."""
+    p, a, _b = walk
+    await _import_and_lose(p, p.org_a, a, "p2")
+    counts = a.count_reads("Products")
+    await _walk(p, p.org_a)  # strike one
+    assert a.count_reads("Products") >= counts + 1, "the walk did not count at its start"
+
+    a.count_faults.add("Products")
+    refused = await _walk(p, p.org_a)
+    assert "p2" in _ids(p, p.org_a), "a walk deleted with a failed start count"
+    assert refused.counts[PRODUCTS]["deleted"] == 0
+    assert refused.counts[PRODUCTS].get("delete_kept") == 1
+
+    a.count_faults.discard("Products")
+    done = await _walk(p, p.org_a)
+    assert "p2" not in _ids(p, p.org_a), "the next walk counted and deleted"
     assert done.counts[PRODUCTS]["deleted"] == 1
 
 

@@ -299,13 +299,16 @@ LABEL_DRIFT_KEY = "label_drift"
 #: Task 3870: the cursor-state keys of the delete walk of a generic module
 #: (:class:`_SeenWalk`). ``seen_prev`` is the start of the last complete walk
 #: whose delete check passed. A row with an older seen stamp was missed by
-#: that walk and by the walk that ends now: two strikes. ``seen_start`` and
-#: ``seen_count`` keep the walk in progress over several runs: its start,
-#: which is the stamp of each row that it lists, and the records it read.
-#: Only a complete walk writes ``seen_prev``, so the first walk can only strike.
+#: that walk and by the walk that ends now: two strikes. ``seen_start``,
+#: ``seen_count`` and ``seen_known`` keep the walk in progress over several
+#: runs: its start, which is the stamp of each row that it lists, the records
+#: it read, and the Zoho count that it read at its start (None when that count
+#: failed). Only a complete walk writes ``seen_prev``, so the first walk can
+#: only strike.
 SEEN_PREV_KEY = "seen_prev"
 SEEN_START_KEY = "seen_start"
 SEEN_COUNT_KEY = "seen_count"
+SEEN_KNOWN_KEY = "seen_known"
 #: Task 3870: two walks closer than this are one strike. A read for the label
 #: list can follow a weekly read by minutes, and two misses that close are not
 #: two looks at the module. The core walk runs at most once in this time too.
@@ -350,16 +353,6 @@ DISCOVERY_ALLOWANCE = 25
 RECONCILE_EVERY = timedelta(hours=24)
 #: The source profile is read again after this long (CRM-Q1).
 DISCOVERY_EVERY = timedelta(hours=24)
-#: Task 3870: the key of :data:`MODULE_COUNTS_ROW` that keeps, for each
-#: module, the start of the run whose count call last answered. A failed
-#: call removes the module from it. A row from before this key has none.
-MODULE_COUNT_GOOD_KEY = "good_at"
-#: Task 3870: the delete walk of a generic module takes the stored count only
-#: when that count answered :data:`DISCOVERY_EVERY` plus this time or less
-#: before the start of the walk, or after it. The core walk counts at its
-#: start too. A walk can pause at the reserve, and a paused run reads no
-#: count, so the age is measured to the start and never to the end.
-MODULE_COUNT_MARGIN = timedelta(hours=1)
 #: The deleted lists cost 2 credits each, so an idle run reads them hourly.
 DELETED_EVERY = timedelta(hours=1)
 #: The longest wait that the spend of a run can add between two runs.
@@ -2215,6 +2208,8 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
     table = MODULE_TABLE if generic else _table(entity)
     seen = _seen_walk(ctx, row, saved, weekly, resumed)
     try:
+        if not resumed and not await _start_seen_walk(ctx, entity, seen):
+            return
         while True:
             if generic and _budget_low(ctx, MODULES_RESERVE):
                 # The cursor of the last page is saved, so the next run goes
@@ -2836,13 +2831,14 @@ async def _delete_stale(
 @dataclass
 class _SeenWalk:
     """The delete walk of a generic module (task 3870, ``crm_platform.md``
-    §18.7). It rides the weekly full read of task 3869, so it costs no read
-    and no credit of its own.
+    §18.7). It rides the weekly full read of task 3869, so it reads no page of
+    its own. It spends 1 credit, for the Zoho count at its start.
 
     Each page of the read stamps the rows that it lists with :attr:`start`
     (:func:`_mark_seen`). The last page runs :func:`_drop_stale` with
-    :attr:`prev`, the start of the last complete walk. A row that the two
-    walks both missed is deleted, never a row that one walk missed.
+    :attr:`prev`, the start of the last complete walk, and :attr:`known`. A
+    row that the two walks both missed is deleted, never a row that one walk
+    missed.
     """
 
     #: The start of the walk, or None when this read is no walk.
@@ -2852,6 +2848,9 @@ class _SeenWalk:
     #: :data:`SEEN_PREV_KEY` of the cursor: the start of the last complete
     #: walk whose delete check passed.
     prev: datetime | None
+    #: The Zoho count that the walk read at its start (:func:`_start_seen_walk`),
+    #: or None. None makes the walk refuse at its end (``count_unknown``).
+    known: int | None = None
 
     def progress(self) -> dict[str, Any]:
         """The keys of the walk in a cursor state. A read that is no walk
@@ -2862,6 +2861,7 @@ class _SeenWalk:
         if self.start is not None:
             state[SEEN_START_KEY] = _iso(self.start)
             state[SEEN_COUNT_KEY] = self.count
+            state[SEEN_KNOWN_KEY] = self.known
         return state
 
 
@@ -2874,9 +2874,11 @@ def _seen_walk(
     ``CRM_MODULE_REREAD_ORGS`` holds the org, the key is not held, the
     module is not read by offset, and its first import is done. Any other
     read (a read of changes, a first import, the 24 h read by offset) marks
-    nothing and deletes nothing. A walk that goes on takes its start and its
-    count from the cursor. A weekly read from before task 3870 has no start
-    there, because it stamped none of its pages, so it is no walk.
+    nothing and deletes nothing. A walk that goes on takes its start, its
+    listed records and its start count from the cursor. A weekly read from
+    before task 3870 has no start there, because it stamped none of its pages,
+    so it is no walk. A cursor with a start and no ``seen_known`` gives None,
+    so the walk refuses (fail closed).
     """
     prev = _parse(saved.get(SEEN_PREV_KEY))
     if not weekly or row.initial_done_at is None or saved.get("offset_paged"):
@@ -2884,8 +2886,51 @@ def _seen_walk(
     if not resumed:
         return _SeenWalk(ctx.started, 0, prev)
     start = _parse(saved.get(SEEN_START_KEY))
-    count = (_whole(saved.get(SEEN_COUNT_KEY)) or 0) if start is not None else 0
-    return _SeenWalk(start, count, prev)
+    if start is None:
+        return _SeenWalk(None, 0, prev)
+    return _SeenWalk(
+        start, _whole(saved.get(SEEN_COUNT_KEY)) or 0, prev, _whole(saved.get(SEEN_KNOWN_KEY)),
+    )
+
+
+def _seen_walk_may_strike(ctx: _Ctx, entity: str, seen: _SeenWalk) -> bool:
+    """True when the end of this walk may run :func:`_drop_stale` (task 3870).
+    Both :func:`_start_seen_walk` and :func:`_end_seen_walk` ask it, so a walk
+    counts only when its end can use the count.
+
+    The final sync of the switch (CRM-Z10b) deletes nothing: no read of Zoho
+    follows the switch, so a wrong delete there could never heal. A gate that
+    closed during the run deletes nothing. A walk that started less than
+    :data:`MODULE_WALK_GAP` after the last complete walk is no second strike.
+    """
+    if seen.start is None or ctx.final or not _weekly_allowed(ctx, entity):
+        return False
+    return seen.prev is None or seen.start - seen.prev >= MODULE_WALK_GAP
+
+
+async def _start_seen_walk(ctx: _Ctx, entity: str, seen: _SeenWalk) -> bool:
+    """The start of a walk (task 3870): read its own Zoho count, as the core
+    walk does with :func:`_safe_count`. False: the read does not start now.
+
+    A walk that cannot strike (:func:`_seen_walk_may_strike`) counts nothing.
+    The count is 1 credit, and a walk needs its first page after it. So with
+    1 credit or less above :data:`MODULES_RESERVE`, by the run's own budget or
+    by the count that Zoho reports above its floor, the read does not start:
+    no count and no page, and the cursor stays as it was. A later run starts
+    the walk, and counts at that start. A walk is never given an old count.
+    A failed count is None, the read goes on, and its end refuses with
+    ``count_unknown``. :attr:`_SeenWalk.known` keeps the count in the cursor,
+    so a walk over several runs keeps the count of its start.
+    """
+    if not _seen_walk_may_strike(ctx, entity, seen):
+        return True
+    if _budget_low(ctx, MODULES_RESERVE + 1):
+        _log.info("crm.sync.module_paused entity=%s reason=reserve", entity)
+        return False
+    seen.known = await _safe_count(ctx, entity)
+    if seen.known is None:
+        _log.warning("crm.sync.module_walk_count_unknown entity=%s", entity)
+    return True
 
 
 async def _mark_seen(
@@ -2909,57 +2954,29 @@ async def _end_seen_walk(
     """The last page of a read of a generic module landed (task 3870).
     Returns the ``seen_prev`` that its cursor keeps.
 
-    A read that is no walk keeps the strikes as they are. A walk deletes
-    nothing when a record came with no ``Modified_Time`` (offset paging can
-    skip a row), when its gate closed during the run, or when it started less
-    than :data:`MODULE_WALK_GAP` after the last complete walk. The final sync
-    of the switch (CRM-Z10b) deletes nothing either: no read of Zoho follows
-    the switch, so a wrong delete there could never heal. Else
-    :func:`_drop_stale` decides, with the count of :func:`_module_estimate`,
-    so the walk spends no credit. :func:`_walk_count` gives that count only
-    when it was fresh at the start of the walk and its last call answered,
-    else the walk refuses. A refusal keeps the old ``seen_prev``. One log
-    line names the module and the counts, never a record.
+    A read that is no walk keeps the strikes as they are. So does a walk that
+    :func:`_seen_walk_may_strike` refuses, and a walk that met a record with
+    no ``Modified_Time`` (offset paging can skip a row). Else
+    :func:`_drop_stale` decides, with the count that the walk read at its
+    start (:attr:`_SeenWalk.known`). An unknown count refuses there with
+    ``count_unknown``. A refusal keeps the old ``seen_prev``. One log line
+    names the module and the counts, never a record.
     """
     if seen.start is None:
         return seen.prev
-    if hidden or ctx.final or not _weekly_allowed(ctx, entity):
-        return seen.prev
-    if seen.prev is not None and seen.start - seen.prev < MODULE_WALK_GAP:
+    if hidden or not _seen_walk_may_strike(ctx, entity, seen):
         return seen.prev
     before = _whole((ctx.counts.get(entity) or {}).get("deleted")) or 0
-    known = _walk_count(ctx, entity, seen.start)
     if not await _drop_stale(
-        ctx, db, entity, MODULE_TABLE, seen.prev, seen.count, known, failed_ids,
+        ctx, db, entity, MODULE_TABLE, seen.prev, seen.count, seen.known, failed_ids,
     ):
         return seen.prev
     dropped = (_whole((ctx.counts.get(entity) or {}).get("deleted")) or 0) - before
     _log.info(
         "crm.sync.module_walk_done entity=%s walked=%s known=%s dropped=%s",
-        entity, seen.count, known, dropped,
+        entity, seen.count, seen.known, dropped,
     )
     return seen.start
-
-
-def _walk_count(ctx: _Ctx, entity: str, start: datetime) -> int | None:
-    """The count of a generic module that its delete walk may trust (task
-    3870), else None, and the walk then refuses with ``count_unknown``.
-
-    :func:`_module_estimate` keeps the last count that answered, and moves
-    its stamp also when the call fails, so Sync health still shows a number.
-    The walk asks more. The last count call of the module answered, and it
-    answered :data:`DISCOVERY_EVERY` plus :data:`MODULE_COUNT_MARGIN` or
-    less before *start*, the start of the walk, or after it. So a count that
-    was stale at the start passes only when a newer call answered. A failed
-    call during the walk removes the good stamp, and the walk refuses. A row
-    with no :data:`MODULE_COUNT_GOOD_KEY` gives None, so an old row fails
-    closed.
-    """
-    state = _row(ctx, MODULE_COUNTS_ROW).state or {}
-    good = _parse((state.get(MODULE_COUNT_GOOD_KEY) or {}).get(entity))
-    if good is None or start - good > DISCOVERY_EVERY + MODULE_COUNT_MARGIN:
-        return None
-    return _whole((state.get("counts") or {}).get(entity))
 
 
 def _walk_short(local: int, walked: int, known: int | None) -> bool:
@@ -4304,7 +4321,6 @@ async def _module_estimate(ctx: _Ctx, entity: str) -> None:
     state = row.state or {}
     counts = {str(k): v for k, v in (state.get("counts") or {}).items()}
     stamps = {str(k): v for k, v in (state.get("at") or {}).items()}
-    good = {str(k): v for k, v in (state.get(MODULE_COUNT_GOOD_KEY) or {}).items()}
     stamp = _parse(stamps.get(entity))
     due = stamp is None or ctx.started - stamp >= DISCOVERY_EVERY
     if due and not _budget_low(ctx, MODULES_RESERVE):
@@ -4318,15 +4334,10 @@ async def _module_estimate(ctx: _Ctx, entity: str) -> None:
             count = None
         if count is not None:
             counts[entity] = int(count)
-            good[entity] = _iso(ctx.started)
-        else:
-            # Task 3870: the old count stays for Sync health, but the delete
-            # walk must not trust it (:func:`_walk_count`).
-            good.pop(entity, None)
         stamps[entity] = _iso(ctx.started)
         saved = CursorRow(
             MODULE_COUNTS_ROW, row.last_pulled_at,
-            {"counts": counts, "at": stamps, MODULE_COUNT_GOOD_KEY: good},
+            {"counts": counts, "at": stamps},
             row.initial_done_at or ctx.started, row.last_reconciled_at,
         )
         if isinstance(counts.get(entity), int):

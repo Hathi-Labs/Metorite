@@ -21,6 +21,11 @@ test that says "nothing happens" fails on the code of before task 3870:
   read that runs over two runs keeps its start and its count.
 * The guard of the core walk refuses a mass delete and keeps every row. An
   empty read deletes nothing.
+* Each walk counts Zoho once, at its start, and keeps that count while it
+  pauses. A failed start count never lets it delete. A walk over 25 hours
+  deletes, and so does a module that starts after a long walk of another.
+  With 1 credit above the reserve a walk does not start. A walk that starts
+  again counts again. The flag off makes no count call.
 * The flag off and a held key do nothing. Two walks closer than 24 hours are
   one strike. A weekly read that fails three times ends with no delete.
 * Each statement names the org. Another module is never touched. No log line
@@ -118,6 +123,11 @@ class World:
     #: True: each ``count_records`` call fails. The calls are counted.
     count_fails: bool = False
     count_calls: int = 0
+    #: What ``count_records`` answers: ``"zoho"`` for the records that Zoho
+    #: holds, or a fixed number, or None (Zoho gives no count).
+    count_answer: Any = "zoho"
+    #: ``(entity, the start of the run)`` of each ``count_records`` call.
+    count_log: list[tuple[str, datetime]] = field(default_factory=list)
 
     def stale(self, module: str, prev: datetime) -> list[str]:
         """What the stale read of ``_drop_stale`` answers, done in Python."""
@@ -169,8 +179,11 @@ class _Zoho:
     async def count_records(self, entity: str) -> int | None:
         self.credits_used += 1
         self.world.count_calls += 1
+        self.world.count_log.append((entity, self.world.now))
         if self.world.count_fails:
             raise SourceError("HTTP 500")
+        if self.world.count_answer != "zoho":
+            return self.world.count_answer
         return len(self.world.zoho.get(entity.split(":", 1)[1], []))
 
     async def list_changed(self, entity: str, cursor: SourceCursor) -> SourcePage:
@@ -285,6 +298,7 @@ def _ctx(
     cursors: dict[str, CursorRow], *, started: datetime,
     holds: dict[str, Any] | None = None, budget: int | None = None,
     label: bool = False, entity: str = INVOICES, final: bool = False,
+    credits_left: int | None = None,
 ) -> engine._Ctx:
     handle = engine.RunHandle(
         org=ORG, run_id="r", kind="incremental", connection_id="c",
@@ -294,6 +308,7 @@ def _ctx(
     )
     ctx = engine._Ctx(handle, should_stop=lambda: False, credit_budget=budget)
     ctx.started = started
+    ctx.credits_left = credits_left
     ctx.owners = {}
     ctx.label_rereads = {entity} if label else set()
     return ctx
@@ -334,21 +349,18 @@ async def _run(
     world: World, *, at: datetime, entity: str = INVOICES, count: Any = "zoho",
     **kw: Any,
 ) -> engine._Ctx:
-    """One changed pass of *entity* at *at*. The module count of the run is
-    the number of records that Zoho holds, unless *count* says another. That
-    count answered at *at*, so the walk trusts it."""
+    """One changed pass of *entity* at *at*. A walk that starts in it counts
+    the module at its start (``count_records``). That count is the number of
+    records that Zoho holds, unless *count* says another."""
     world.now = at
     module = engine.changed_module(entity)
     cursors: dict[str, CursorRow] = {module: world.saved[module]}
-    known = len(world.zoho.get(_api(entity), [])) if count == "zoho" else count
-    if known is not None:
-        cursors[engine.MODULE_COUNTS_ROW] = CursorRow(
-            engine.MODULE_COUNTS_ROW, None,
-            {"counts": {entity: known}, "at": {entity: at.isoformat()},
-             "good_at": {entity: at.isoformat()}}, LONG_AGO, None,
-        )
     ctx = _ctx(cursors, started=at, entity=entity, **kw)
-    await engine._changed_pass(ctx, entity)
+    world.count_answer = count
+    try:
+        await engine._changed_pass(ctx, entity)
+    finally:
+        world.count_answer = "zoho"
     return ctx
 
 
@@ -410,7 +422,8 @@ async def test_a_read_that_stops_drops_nothing_and_goes_on_as_the_walk(
     world.page_size = 1
     kw: dict[str, Any] = {}
     if stop == "reserve":
-        kw["budget"] = engine.MODULES_RESERVE + 1
+        # The count of the start and one page.
+        kw["budget"] = engine.MODULES_RESERVE + 2
     else:
         world.fail[("Invoices", 2)] = 1
         world.fail_code = engine.TIE_TOO_WIDE_CODE if stop == "tie" else ""
@@ -566,29 +579,13 @@ async def test_a_read_shorter_than_the_count_or_with_no_count_drops_nothing(
     assert _gone(world, "i3")
 
 
-# ── The count of the walk (task 3870, review round 2) ─────────────────────────
-
-
-async def _count_run(world: World, *, at: datetime, entity: str = INVOICES, **kw: Any) -> None:
-    """One run that reads no page and only asks for the count of *entity*, by
-    the real :func:`engine._module_estimate`. The counts row it saves is the
-    one that the next walk reads."""
-    world.now = at
-    cursors = {k: v for k, v in world.saved.items() if k == engine.MODULE_COUNTS_ROW}
-    await engine._module_estimate(_ctx(cursors, started=at, entity=entity, **kw), entity)
-
-
-async def _real_run(
-    world: World, *, at: datetime, entity: str = INVOICES, **kw: Any,
-) -> engine._Ctx:
-    """One run of the module step in its real order: the changed pass, which
-    ends the walk, then the count. Each takes the cursors that runs before it
-    saved, the counts row too. A run at the reserve reads no count."""
-    world.now = at
-    ctx = _ctx(dict(world.saved), started=at, entity=entity, **kw)
-    await engine._changed_pass(ctx, entity)
-    await engine._module_estimate(ctx, entity)
-    return ctx
+# ── The count of the walk (task 3870, round 3: count at walk start) ─────────
+#
+# Each walk reads its own Zoho count at its start, as the core walk does
+# (``engine._safe_count``), and keeps it in its cursor with ``seen_start``.
+# Two earlier rounds took the stored count of ``_module_estimate`` and failed
+# review: a failed call let a walk delete, and a walk of over 25 hours, or a
+# module after a module that walked long, could never delete.
 
 
 def _refused_for(world: World, reason: str) -> list[str]:
@@ -596,155 +593,234 @@ def _refused_for(world: World, reason: str) -> list[str]:
             if x.startswith("crm.sync.reconcile_refused") and f"reason={reason} " in x]
 
 
-async def test_a_walk_refuses_when_the_last_count_call_failed(world: World) -> None:
-    """``_module_estimate`` keeps the old count and moves its stamp when the
-    call fails. The walk must not take that old count as fresh."""
+def _counted(world: World, entity: str = INVOICES) -> list[datetime]:
+    """The start of each run in which *entity* was counted."""
+    return [at for e, at in world.count_log if e == entity]
+
+
+async def test_the_walk_counts_at_its_start_and_keeps_that_count_while_it_pauses(
+    world: World,
+) -> None:
+    """The walk starts at ``W2``, counts, reads one page and pauses at the
+    reserve. It ends 30 hours later, with no count of its own on the way, and
+    deletes by the count of its start."""
     _start(world)
-    await _count_run(world, at=W1 - timedelta(hours=1))  # a good count: 2
-    await _real_run(world, at=W1)  # i3: strike one
-    assert _seen_prev(world) == W1.isoformat()
-
-    world.count_fails = True
-    # Each day of the week the count call fails, the last time 1 hour before
-    # the walk. So the count of the walk run, after its walk, is not due.
-    for at in [*(W1 + timedelta(days=d) for d in range(1, 7)), W2 - timedelta(hours=1)]:
-        await _count_run(world, at=at)
-    calls = world.count_calls
-    counts = world.saved[engine.MODULE_COUNTS_ROW].state or {}
-    assert counts["counts"][INVOICES] == 2, "Sync health still shows the old count"
-
-    refused = await _real_run(world, at=W2)
-    assert not _gone(world, "i3"), "a walk deleted by a count of a failed call"
-    assert world.deletes == []
-    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
-    assert _refused_for(world, "count_unknown")
-    assert _seen_prev(world) == W1.isoformat(), "the strikes stay as they were"
-    assert world.count_calls == calls, "the walk spent no count call of its own"
-
-    # The positive control: the count answers again, and the next walk deletes.
-    world.count_fails = False
-    await _count_run(world, at=W3 - timedelta(hours=1))
-    await _real_run(world, at=W3)
-    assert _gone(world, "i3")
-
-
-async def test_a_walk_refuses_a_count_older_than_a_day_and_the_margin(world: World) -> None:
-    """The budget can stop the count for days, and then its stamp does not
-    move. A walk must not take a count of any age."""
-    _start(world)
-    await _count_run(world, at=W1 - timedelta(hours=1))
-    await _real_run(world, at=W1)  # i3: strike one
-    # A week with no count: each count run meets the reserve.
-    for day in range(1, 8):
-        await _count_run(world, at=W1 + timedelta(days=day), budget=engine.MODULES_RESERVE)
-    refused = await _real_run(world, at=W2)
-    assert not _gone(world, "i3"), "a walk deleted by a count 8 days old"
-    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
-    assert _refused_for(world, "count_unknown")
-    assert _seen_prev(world) == W1.isoformat()
-
-
-#: ``engine.MODULE_COUNT_MARGIN``. A copy, so this file collects and fails
-#: on its assertions against the code of before the rule.
-COUNT_MARGIN = timedelta(hours=1)
-
-
-async def _paused_walk(world: World, *, good_before: timedelta) -> None:
-    """i3 has strike one. The count answered *good_before* before ``W2``.
-    The walk starts at ``W2``, reads one page and pauses at the reserve, so
-    that run reads no count."""
-    _start(world)
-    await _count_run(world, at=W1 - timedelta(hours=1))
-    await _real_run(world, at=W1)  # i3: strike one
-    await _count_run(world, at=W2 - good_before)
+    await _run(world, at=W1)  # i3: strike one
+    assert _counted(world) == [W1], "the first walk counted at its start"
     world.page_size = 1
-    await _real_run(world, at=W2, budget=engine.MODULES_RESERVE + 1)
+    # The count and one page: the run then holds the reserve and pauses.
+    await _run(world, at=W2, budget=engine.MODULES_RESERVE + 2)
     paused = _state(world)
     assert paused["seen_start"] == W2.isoformat() and paused["seen_count"] == 1
+    assert paused["seen_known"] == 2, "the cursor keeps the count of the start"
+    assert _counted(world) == [W1, W2]
     assert not _gone(world, "i3")
 
-
-async def test_a_walk_over_25_hours_with_a_count_good_at_its_start_deletes(
-    world: World,
-) -> None:
-    """The run that ends the walk is 30 hours after its start, and no count
-    was read during the walk. The core walk counts at its start too."""
-    await _paused_walk(world, good_before=timedelta(hours=1))
-    done = await _real_run(world, at=W2 + timedelta(hours=30))
-    assert _gone(world, "i3")
+    # Each count call fails from now on. A walk that goes on never counts.
+    world.count_fails = True
+    done = await _run(world, at=W2 + timedelta(hours=30))
+    assert _counted(world) == [W1, W2], "a walk that goes on counted again"
+    assert _gone(world, "i3"), "a walk over 25 hours did not delete"
     assert done.counts[INVOICES]["deleted"] == 1
     assert _seen_prev(world) == W2.isoformat()
+    assert "seen_known" not in _state(world), "a walk that ended keeps no count"
 
 
-async def test_a_walk_whose_count_was_stale_at_its_start_refuses(world: World) -> None:
-    await _paused_walk(world, good_before=timedelta(hours=26))
-    refused = await _real_run(world, at=W2 + timedelta(hours=2))
-    assert not _gone(world, "i3"), "a walk deleted by a count stale at its start"
-    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
-    assert _refused_for(world, "count_unknown")
-    assert _seen_prev(world) == W1.isoformat()
-
-
-async def test_a_count_call_that_fails_during_the_walk_makes_it_refuse(
-    world: World,
+@pytest.mark.parametrize("answer", ["error", "none"])
+async def test_a_failed_count_at_the_walk_start_never_lets_it_delete(
+    world: World, answer: str,
 ) -> None:
-    """The count was good 1 hour before the start, inside the window. The
-    next count call, during the walk, fails. The walk must not keep the
-    good stamp of the call before."""
-    await _paused_walk(world, good_before=timedelta(hours=1))
-    world.count_fails = True
-    calls = world.count_calls
-    await _count_run(world, at=W2 + timedelta(hours=23))
-    assert world.count_calls == calls + 1, "the count call was due, and failed"
-    refused = await _real_run(world, at=W2 + timedelta(hours=24))
-    assert not _gone(world, "i3"), "a walk trusted a count whose last call failed"
-    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
-    assert _refused_for(world, "count_unknown")
-    assert _seen_prev(world) == W1.isoformat()
-
-
-@pytest.mark.parametrize(("age", "kept"), [
-    (timedelta(hours=24) + COUNT_MARGIN, False),
-    (timedelta(hours=24) + COUNT_MARGIN + timedelta(minutes=1), True),
-])
-async def test_the_walk_takes_a_count_up_to_a_day_and_the_margin_old(
-    world: World, age: timedelta, kept: bool,
-) -> None:
-    assert timedelta(hours=24) == engine.DISCOVERY_EVERY
-    assert getattr(engine, "MODULE_COUNT_MARGIN", None) == COUNT_MARGIN
+    """The count at the start fails. A good stored count for Sync health, and
+    a good count call later in the walk, do not save it: it refuses."""
     _start(world)
     await _run(world, at=W1)  # i3: strike one
     module = engine.changed_module(INVOICES)
-    stamp = (W2 - age).isoformat()
-    cursors = {
-        module: world.saved[module],
-        engine.MODULE_COUNTS_ROW: CursorRow(
-            engine.MODULE_COUNTS_ROW, None,
-            {"counts": {INVOICES: 2}, "at": {INVOICES: stamp},
-             "good_at": {INVOICES: stamp}}, LONG_AGO, None,
-        ),
-    }
-    world.now = W2
-    await engine._changed_pass(_ctx(cursors, started=W2), INVOICES)
-    assert _gone(world, "i3") is not kept
+    world.saved[engine.MODULE_COUNTS_ROW] = CursorRow(
+        engine.MODULE_COUNTS_ROW, None,
+        {"counts": {INVOICES: 2}, "at": {INVOICES: W2.isoformat()}}, LONG_AGO, None,
+    )
+    world.page_size = 1
+    world.count_fails = answer == "error"
+    await _run(world, at=W2, count=None if answer == "none" else "zoho",
+               budget=engine.MODULES_RESERVE + 2)
+    assert _state(world)["seen_known"] is None, "the cursor keeps the unknown count"
+    world.count_fails = False
+    world.now = W2 + timedelta(hours=1)
+    refused_ctx = _ctx(
+        {module: world.saved[module],
+         engine.MODULE_COUNTS_ROW: world.saved[engine.MODULE_COUNTS_ROW]},
+        started=world.now,
+    )
+    await engine._changed_pass(refused_ctx, INVOICES)
+    assert _counted(world) == [W1, W2], "the walk went on and counted again"
+    assert not _gone(world, "i3"), "a walk deleted with no count of its start"
+    assert world.deletes == []
+    assert refused_ctx.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
+    assert _refused_for(world, "count_unknown"), "the refusal says why"
+    assert _seen_prev(world) == W1.isoformat(), "the strikes stay as they were"
+
+    # The positive control: the next walk counts at its start and deletes.
+    await _run(world, at=W3)
+    assert _counted(world) == [W1, W2, W3]
+    assert _gone(world, "i3")
 
 
-async def test_a_counts_row_from_before_the_good_stamp_fails_closed(world: World) -> None:
-    """A row that the code of before this rule saved has no ``good_at``."""
+async def _step(
+    world: World, *, at: datetime, entities: tuple[str, ...], budget: int | None = None,
+) -> engine._Ctx:
+    """One run of the module step in the order of ``engine._module_records``:
+    while the run holds more than the reserve, each module reads its changed
+    pass and then its count for Sync health. The deleted lists are left out."""
+    world.now = at
+    ctx = _ctx(dict(world.saved), started=at, budget=budget)
+    for entity in entities:
+        if engine._budget_low(ctx, engine.MODULES_RESERVE):
+            break
+        await engine._changed_pass(ctx, entity)
+        await engine._module_estimate(ctx, entity)
+    return ctx
+
+
+async def test_a_module_after_a_long_walking_module_still_deletes(world: World) -> None:
+    """The probe of the round-2 review. Invoices walks over several runs and
+    pauses at the reserve each time, so Quotes is reached only after that.
+    Quotes counts when its own walk starts, and deletes."""
+    invoices = tuple(f"i{n}" for n in range(1, 9))
+    _start(world, INVOICES, mirror=invoices, zoho=invoices[:-1])
+    _start(world, QUOTES, mirror=("q1", "q2", "q9"), zoho=("q1", "q2"))
+    both = (INVOICES, QUOTES)
+    await _step(world, at=W1, entities=both)  # i8 and q9: strike one
+    assert not _gone(world, "i8") and not _gone(world, "q9", QUOTES)
+
+    world.page_size = 1
+    starts: list[datetime] = []
+    paused_runs = 0
+    for run in range(8):
+        at = W2 + timedelta(hours=10 * run)
+        reads = len(world.reads)
+        await _step(world, at=at, entities=both, budget=engine.MODULES_RESERVE + 4)
+        if _state(world).get("seen_start"):
+            paused_runs += 1
+            assert QUOTES not in {e for e, _c in world.reads[reads:]}, (
+                "the step read Quotes while Invoices paused at the reserve"
+            )
+        start = _state(world, QUOTES).get("seen_start")
+        if start and not starts:
+            starts.append(datetime.fromisoformat(start))
+    assert paused_runs >= 1, "Invoices walked in one run, so the probe proves nothing"
+    assert _gone(world, "i8"), "the long walk did not delete"
+    assert starts, "the walk of Quotes never started"
+    assert starts[0] - W2 >= timedelta(hours=20), "Quotes started before the long walk ended"
+    assert starts[0] in _counted(world, QUOTES), "Quotes did not count at its walk start"
+    assert _gone(world, "q9", QUOTES), "a module after a long walk could not delete"
+
+
+@pytest.mark.parametrize("low", ["budget", "floor"])
+async def test_a_walk_with_one_credit_above_the_reserve_does_not_start(
+    world: World, low: str,
+) -> None:
+    """The count is 1 credit, and a walk needs its first page after it. With
+    1 credit above the reserve the walk neither counts nor reads, and the
+    cursor stays as it was. The next run starts the walk and counts."""
     _start(world)
-    await _run(world, at=W1)
+    await _run(world, at=W1)  # i3: strike one
+    before = _state(world)
+    reads = len(world.reads)
+    kw: dict[str, Any] = (
+        {"budget": engine.MODULES_RESERVE + 1} if low == "budget"
+        else {"credits_left": engine.CREDITS_FLOOR + engine.MODULES_RESERVE + 1}
+    )
+    await _run(world, at=W2, **kw)
+    assert _counted(world) == [W1], "a count that no page could follow"
+    assert len(world.reads) == reads, "the walk read a page at the reserve"
+    assert _state(world) == before
+    await _run(world, at=W2 + timedelta(hours=1))
+    assert _counted(world) == [W1, W2 + timedelta(hours=1)]
+    assert _gone(world, "i3")
+
+
+async def test_a_walk_that_starts_again_takes_a_new_start_and_a_new_count(
+    world: World,
+) -> None:
+    """The flag goes off while a walk pauses, and the read stops. When the
+    flag is on again, a new walk starts and counts."""
+    _start(world)
+    await _run(world, at=W1)  # i3: strike one
+    world.page_size = 1
+    await _run(world, at=W2, budget=engine.MODULES_RESERVE + 2)
+    assert _state(world)["seen_start"] == W2.isoformat()
+    world.flag_on = False
+    await _run(world, at=W2 + timedelta(hours=1))
+    assert "seen_start" not in _state(world), "the stopped walk is over"
+    world.flag_on = True
+    again = W2 + timedelta(hours=3)
+    world.page_size = 50
+    await _run(world, at=again)
+    assert _counted(world) == [W1, W2, again], "the new walk did not count"
+    assert world.rows[("Invoices", "i1")].seen == again, "the new walk took a new start"
+    assert _gone(world, "i3")
+
+
+async def test_a_walk_that_a_hold_skips_goes_on_with_the_count_of_its_start(
+    world: World,
+) -> None:
+    """A normal run skips a held key (CRM-Q16) and leaves its cursor as it
+    is. When the hold ends, the same walk goes on, as after a pause at the
+    reserve, with no count of its own."""
+    _start(world)
+    await _run(world, at=W1)  # i3: strike one
+    world.page_size = 1
+    await _run(world, at=W2, budget=engine.MODULES_RESERVE + 2)
+    paused = _state(world)
+    held = {INVOICES: {"held": True, "by": "admin", "count": 9000, "at": NOW.isoformat()}}
+    await _run(world, at=W2 + timedelta(days=2), holds=held)
+    assert _state(world) == paused, "a skipped run moved the cursor"
+    await _run(world, at=W2 + timedelta(days=3))
+    assert _counted(world) == [W1, W2]
+    assert world.rows[("Invoices", "i2")].seen == W2, "the walk kept its start"
+    assert _gone(world, "i3")
+
+
+async def test_a_walk_in_progress_with_no_count_key_refuses(world: World) -> None:
+    """A cursor of a walk in progress that holds ``seen_start`` but no
+    ``seen_known``. It fails closed, and the next walk counts and deletes."""
+    _start(world)
+    await _run(world, at=W1)  # i3: strike one
+    world.page_size = 1
+    await _run(world, at=W2, budget=engine.MODULES_RESERVE + 2)
     module = engine.changed_module(INVOICES)
-    cursors = {
-        module: world.saved[module],
-        engine.MODULE_COUNTS_ROW: CursorRow(
-            engine.MODULE_COUNTS_ROW, None,
-            {"counts": {INVOICES: 2}, "at": {INVOICES: W2.isoformat()}}, LONG_AGO, None,
-        ),
-    }
-    world.now = W2
-    await engine._changed_pass(_ctx(cursors, started=W2), INVOICES)
-    assert not _gone(world, "i3")
+    paused = world.saved[module]
+    state = dict(paused.state or {})
+    state.pop("seen_known")
+    world.saved[module] = CursorRow(
+        module, paused.last_pulled_at, state, paused.initial_done_at,
+        paused.last_reconciled_at,
+    )
+    refused = await _run(world, at=W2 + timedelta(hours=1))
+    assert _counted(world) == [W1, W2], "a walk that goes on counted again"
+    assert not _gone(world, "i3"), "a walk with no count key deleted"
+    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
     assert _refused_for(world, "count_unknown")
+    assert _seen_prev(world) == W1.isoformat()
+    await _run(world, at=W3)
+    assert _gone(world, "i3")
+
+
+async def test_the_flag_off_makes_no_count_call_and_writes_no_walk_key(
+    world: World,
+) -> None:
+    """Off the flag the read is the read of main: no count of the walk, no
+    stamp and no key. The positive control turns the flag on."""
+    world.flag_on = False
+    _start(world)
+    for at in (W1, W2):
+        await _run(world, at=at)
+    assert world.count_calls == 0, "the flag off made a Zoho call of the walk"
+    assert world.marks == [] and world.deletes == []
+    assert not [k for k in _state(world) if k.startswith("seen_")]
+    world.flag_on = True
+    await _run(world, at=W3)
+    assert _counted(world) == [W3]
 
 
 # ── The gates ────────────────────────────────────────────────────────────────
@@ -763,6 +839,7 @@ async def test_the_flag_off_and_a_held_key_walk_nothing(world: World, gate: str)
                                   "at": NOW.isoformat()}}
     await _run(world, at=W2, **kw)
     assert len(world.marks) == marks and world.deletes == []
+    assert _counted(world) == [W1], "a gate that is shut made a count call"
     assert not _gone(world, "i3")
     assert _seen_prev(world) == W1.isoformat()
     world.flag_on = True
@@ -776,6 +853,7 @@ async def test_two_walks_closer_than_a_day_are_one_strike(world: World) -> None:
     await _run(world, at=W1)
     await _run(world, at=W1 + timedelta(minutes=20), label=True)
     assert world.reads[-1][1].since is None, "the label read is a full read"
+    assert _counted(world) == [W1], "a walk that cannot be a strike counted"
     assert not _gone(world, "i3")
     assert _seen_prev(world) == W1.isoformat()
     await _run(world, at=W2)
@@ -810,6 +888,7 @@ async def test_the_final_sync_of_the_switch_deletes_nothing(world: World) -> Non
     await _run(world, at=W1)  # strike one
     await _run(world, at=W2, final=True)
     assert world.reads[-1][1].since is None, "the final sync read the module in full"
+    assert _counted(world) == [W1], "the final sync deletes nothing, so it counts nothing"
     assert world.rows[("Invoices", "i1")].seen == W2
     assert not _gone(world, "i3") and world.deletes == []
     assert _seen_prev(world) == W1.isoformat()
