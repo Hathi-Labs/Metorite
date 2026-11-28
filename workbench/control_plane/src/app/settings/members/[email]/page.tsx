@@ -29,6 +29,7 @@ import { useParams } from "next/navigation";
 import { useAccess } from "@/components/AccessProvider";
 import { explainSource, type Decision, type MemberAccess, type Role } from "../types";
 import { AppTopBar } from "@/components/AppTopBar";
+import { productName } from "@/lib/brand";
 
 type Effect = "inherit" | "allow" | "deny";
 
@@ -273,7 +274,7 @@ export default function MemberAccessPage() {
         <Section
           icon={<Icon name="LayoutGrid" size={14} />}
           title="Apps and features"
-          subtitle="Which parts of Metorite this person can open."
+          subtitle={`Which parts of ${productName()} this person can open.`}
         >
           <DecisionTable
             decisions={data.features}

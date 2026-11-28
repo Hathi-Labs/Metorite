@@ -54,6 +54,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { build, stop, type BuildOptions, type BuildResult, type Plugin } from "esbuild";
+import { productName } from "@/lib/brand";
 
 /** The bare specifier artifacts import the design kit from. */
 const UI_PACKAGE = "@cc/ui";
@@ -423,7 +424,7 @@ export async function compileArtifact(
 
 /** The refusal of a full queue. The route answers it with 429. */
 export const BUSY =
-  "Metorite is building other artifacts right now. Wait a few seconds and try again.";
+  `${productName()} is building other artifacts right now. Wait a few seconds and try again.`;
 
 /** The refusal of a member's second build. The route answers it with 429. */
 export const MEMBER_BUSY =
@@ -435,7 +436,7 @@ function timedOut(limits: CompileLimits): CompileErr {
     reason: "timeout",
     error:
       `Building the artifact took longer than ${limits.timeoutMs / 1000} seconds, so ` +
-      `Metorite stopped it. Simplify the component, for example with fewer deeply ` +
+      `${productName()} stopped it. Simplify the component, for example with fewer deeply ` +
       `nested expressions, and send it again.`,
   };
 }

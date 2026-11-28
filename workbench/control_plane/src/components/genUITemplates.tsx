@@ -113,6 +113,7 @@ import { snoozeZone } from "@/lib/shell/reminderBand";
 import { statusAccent } from "@/lib/statusAccent";
 import { priorityChip } from "@/lib/taskCard";
 import { TYPE } from "@/lib/typeScale";
+import { productName } from "@/lib/brand";
 
 type Data = Record<string, unknown>;
 
@@ -285,7 +286,7 @@ export const TEMPLATE_CATALOG: TemplateSpec[] = [
   },
   {
     name: "chart",
-    summary: "A live chart in Metorite's chart language (13 kinds), with a tooltip and a legend. The WhatsApp bot sends the same spec as an image.",
+    summary: `A live chart in ${productName()}'s chart language (13 kinds), with a tooltip and a legend. The WhatsApp bot sends the same spec as an image.`,
     data: "{ type('bar'|'line'|'area'|'donut'|'progress'|'scatter'|'heatmap'|'radar'|'box'|'waterfall'|'funnel'|'calendar'|'gantt'), title?, subtitle?, unit?, labels?:[string], values?:[number], series?:[{name,values}], stacked?:bool, tones?:[status], totals?:[number], center?, groups?:[{name,points|values}], x_name?, y_name?, x?, y?, axes?, max?, steps?:[{label,value}|{label,total:true}], days?:[[date,n]], rows?:[{label,start,end,progress,status}], today? }",
     family: "result",
   },

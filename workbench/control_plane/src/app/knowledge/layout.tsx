@@ -124,6 +124,7 @@ import {
   type SpacesRead,
 } from "./lib/phase";
 import { SEARCH_INPUT_ID } from "./lib/search";
+import { productName } from "@/lib/brand";
 
 /** The spaces read. A 404 or a 403 is a state the page explains, not an error. */
 async function readSpaces(): Promise<SpacesRead> {
@@ -287,7 +288,7 @@ function KnowledgeReady({ realSpaces, children }: { realSpaces: Space[]; childre
     if (connectedParam === "google_drive") {
       toast.show({
         key: "kb-source-return",
-        title: "Google Drive connected. Metorite is reading your folders.",
+        title: `Google Drive connected. ${productName()} is reading your folders.`,
       });
     } else {
       toast.show({

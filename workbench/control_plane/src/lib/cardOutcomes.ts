@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The one vocabulary of card outcomes (HRD-7, spec `chat_failure_modes.md` C1).
  *
@@ -39,7 +41,7 @@ export const CARD_OUTCOME_TEXTS: Readonly<Record<CardOutcome, CardOutcomeText>> 
   declined: { lead: "Declined", happened: "the member said no on the card, so nothing was done. The card is closed, and no decision is open.", next: "Tell the member that it was not done. Show the card again only if the member asks for it." },
   "timed out": { lead: "Timed out", happened: "the card got no answer in time, so nothing was done. The card is closed.", next: "Tell the member that it was not done. Ask whether to show the card again." },
   "closed by your message": { lead: "Closed by your message", happened: "the member wrote in the chat while the card was open, and nothing was done.", next: "Read the member's words next, as their own chat message. If they change this act, keep each part that they do not change. Then call the tool again, so that a new card shows. If they ask about something else, answer that first. Then ask whether to show the card again." },
-  "no card": { lead: "Not shown", happened: "a card cannot show here, so nothing was done.", next: "Tell the member that this needs their approval on a card. Ask them to ask for it again in the Metorite web app, where a card can show." },
+  "no card": { lead: "Not shown", happened: "a card cannot show here, so nothing was done.", next: `Tell the member that this needs their approval on a card. Ask them to ask for it again in the ${productName()} web app, where a card can show.` },
   "another member answered": { lead: "Answered by another member", happened: "someone other than the member who asked answered the card, so nothing was done.", next: "Tell the member that only they can approve this card. Ask whether to show it again." },
   parked: { lead: "Parked", happened: "the card waits in the chat for the member's answer, and nothing was done yet.", next: "Tell the member that the card waits for them. Do not say that it is done." },
   "changed since": { lead: "Changed since the card", happened: "the item changed after the card showed, so nothing was done.", next: "Tell the member what changed. Show a new card only if the member asks for it." },

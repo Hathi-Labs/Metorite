@@ -3,6 +3,7 @@
 // reaches every state with no DOM (vitest runs in the node environment).
 
 import type { WaAccount } from "./types";
+import { productName } from "@/lib/brand";
 
 /** The neutral line while the server runs no history sync (P2-1). It gives
  *  no start and no reconnect advice, because neither would import anything. */
@@ -18,7 +19,7 @@ export function connectHistoryCopy(state: ConnectHistorySync | undefined): strin
   switch (state) {
     case "requested":
       return (
-        "Metorite asked Meta for the last six months of your 1:1 chats. They " +
+        `${productName()} asked Meta for the last six months of your 1:1 chats. They ` +
         "arrive over the next hours, and new messages arrive from now on. " +
         "Numbers shows the progress."
       );
