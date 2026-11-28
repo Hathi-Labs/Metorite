@@ -142,8 +142,8 @@ against 14 on GitHub, when lanes and runners shared its CPU (2026-11-08).
 
 **Cost, list price.** About USD 578 a month for `c2d-highcpu-32`
 (`docs/aroh_gcp_plan.md` §2.5). Before the resize: about USD 326 a month. The console
-showed `n2d-standard-4` at USD 81.42, and the 16-vCPU type costs four times
-that. The disk adds about USD 36. A stopped VM pays for its disk only.
+showed `n2d-standard-4` at USD 81.42, and the 16-vCPU type of before the
+resize costs four times that. The disk adds about USD 36. A stopped VM pays for its disk only.
 
 **What the box must never hold:** customer data, production keys, or the
 release timer. The home server keeps the release timer (`docs/home_box.md`).

@@ -193,14 +193,14 @@ rung 1 demo is done.
 
 | Tie | Where | What Aroh uses | Config or code |
 |---|---|---|---|
-| The roles `anon`, `authenticated`, `service_role` | 11 migrations, for example `infra/postgres/222_chat_session_exists.sql:96`. Each runs `REVOKE ALL ON FUNCTION` inside `IF EXISTS (pg_roles ...)`. | Nothing. The guard skips a role that does not exist. | Neither |
+| The roles `anon`, `authenticated`, `service_role` | 11 migrations, for example `infra/postgres/222_chat_session_exists.sql:96`. Each runs `REVOKE ALL` on a function or a table, inside `IF EXISTS (pg_roles ...)`. | Nothing. The guard skips a role that does not exist. | Neither |
 | `auth.uid()`, `auth.jwt()`, `auth.users`, the `storage` schema | none in `infra/postgres/` | not needed | Neither |
 | RLS policies | `infra/postgres/generated/04_policies.sql`: `organization_id = current_setting('app.tenant_id', true)::uuid`, no `TO` role | the same policies | Neither |
 | The app role `acb_app` (NOSUPERUSER, NOBYPASSRLS) | made by scripts, not by migrations: `scripts/staging_refresh.sh:135-143`, `scripts/dev_up.sh:653-665` | the same role, made once on Cloud SQL | Code: a script step for AROH-1 |
 | The `extensions` schema | `scripts/bootstrap_external_db.sh:21-50` puts the extensions in `public` | Cloud SQL puts them in `public` by default | Config: run the script once |
 | Member sign-in | Auth.js, not Supabase (`workbench/control_plane/src/auth.ts`) | the Auth.js Google provider | Config (§5) |
 | Operator sign-in | Supabase Auth: `workbench/operator_console/src/app/login/page.tsx:39` (`/auth/v1/authorize`), `src/lib/otp.ts:152,159` (`/auth/v1/otp`, `/auth/v1/verify`), `apps/services/customer_console/customer_console/operator_signin.py:490` (`/auth/v1/user`). Settings `OPERATOR_SUPABASE_URL`, `OPERATOR_SUPABASE_ANON_KEY`. | a Google ID token, checked against Google's keys | Code (§5) |
-| Operator sign-in mail | the Supabase project sends the code (`otp.ts:140-145`) | none: the operator email code is off in Aroh | Config |
+| Operator sign-in mail | the Supabase project sends the sign-in email. Its default body holds a link and no code (`otp.ts:140-145`). | none: the operator email code is off in Aroh | Config |
 | The object store | `packages/acb_common/acb_common/object_store.py`: boto3 S3, with a Supabase sign-in mode (`:219-250`) and a key pair mode | a GCS mode with the VM identity | Code (§7.1) |
 | The pooler | `packages/acb_common/acb_common/db.py:139-146` and `DB_STATEMENT_CACHE_SIZE`. The pool sizes in `settings.py` fit the Supabase cap of 15 connections. | a direct connection to the Cloud SQL private IP | Config: leave `DB_STATEMENT_CACHE_SIZE` unset, and set the pool sizes |
 | The database address | `postgres.<ref>@pooler:5432/postgres` (`docs/EXTERNAL_POSTGRES.md:30`) | `postgres@10.41.x.x:5432/<db>` with `sslmode=require` | Config |
@@ -295,7 +295,7 @@ Identity Platform is not in the plan.**
   also checks `aud` (the operator OAuth client) and `hd` (the Dewin domain).
 - The directory rule does not change: the provider `google` and the `hd`
   pin `OPERATOR_GOOGLE_HD` (`customer_console/operators.py:129-150`).
-- Set `OPERATOR_ALLOW_EMAIL_OTP` off in Aroh, because Supabase sends that code.
+- Set `OPERATOR_ALLOW_EMAIL_OTP` off in Aroh, because Supabase sends that email.
 - The session stays the same: the opaque `operator_session` cookie, checked
   against the Console database (`customer_console/auth.py:338`).
 
