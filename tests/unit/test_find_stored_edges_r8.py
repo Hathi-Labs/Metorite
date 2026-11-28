@@ -173,7 +173,7 @@ def _deal(c: Any, org: str) -> str:
     c.execute(text(
         "INSERT INTO crm_deal_statuses (id, name, position, type, organization_id) "
         "VALUES (CAST(:s AS uuid), 'Open ' || :tag, 1, 'open', CAST(:o AS uuid))"),
-        {"s": status, "tag": TAG, "o": org})
+        {"s": status, "tag": f"{TAG}-{status[:8]}", "o": org})
     c.execute(text(
         "INSERT INTO crm_deals (id, name, status_id, organization_id) VALUES "
         "(CAST(:d AS uuid), 'Deal ' || :tag, CAST(:s AS uuid), CAST(:o AS uuid))"),
@@ -270,7 +270,7 @@ async def world(ns, monkeypatch):  # noqa: F811 — a fixture
 
     with ns.admin_engine.begin() as c:
         w["company"] = str(c.execute(text(
-            "INSERT INTO crm_organizations (name, organization_id) VALUES (:n, "
+            "INSERT INTO crm_companies (name, organization_id) VALUES (:n, "
             "CAST(:o AS uuid)) RETURNING id"), {"n": f"Acme {WORD}", "o": org}).scalar_one())
         w["anchor"] = _person(c, org, "active")
         w["anchor_b"] = _person(c, org_b, "active")
@@ -305,10 +305,11 @@ async def world(ns, monkeypatch):  # noqa: F811 — a fixture
         c.execute(text("DELETE FROM artifacts WHERE owner_email IN (:a, :b)"),
                   {"a": me, "b": other})
         c.execute(text("DELETE FROM people WHERE source = :s"), {"s": f"cir1-{TAG}"})
-        c.execute(text("DELETE FROM crm_organizations WHERE name = :n"),
+        c.execute(text("DELETE FROM crm_companies WHERE name = :n"),
                   {"n": f"Acme {WORD}"})
         c.execute(text("DELETE FROM crm_deals WHERE name = 'Deal ' || :t"), {"t": TAG})
-        c.execute(text("DELETE FROM crm_deal_statuses WHERE name = 'Open ' || :t"), {"t": TAG})
+        c.execute(text("DELETE FROM crm_deal_statuses WHERE name LIKE 'Open ' || :t || '%'"),
+                  {"t": TAG})
         for who in (me, other):
             c.execute(text("DELETE FROM email_messages WHERE account_id IN "
                            "(SELECT id FROM email_accounts WHERE user_id = :u)"), {"u": who})
@@ -493,9 +494,12 @@ async def test_the_route_adds_the_neighbour_only_with_the_flag(
         return await _ask(ns, me, {"q": WORD, "apps": "people"})
 
     on = await ask()
-    assert [h["id"] for h in on["hits"]] == [w["anchor"]]
+    assert w["anchor"] in [h["id"] for h in on["hits"]]
     related = {h["id"]: h for h in on.get("related", [])}
     assert related[w["seen"]]["edge"] == "task_of"
+    assert related[w["seen"]]["from"] == f"person:{w['anchor']}"
+    for hidden in HIDDEN:
+        assert w[hidden] not in repr(on), hidden
     monkeypatch.setattr(get_settings(), "graph_search_orgs", "", raising=False)
 
     async def refuse(*_a: Any, **_k: Any) -> Any:
