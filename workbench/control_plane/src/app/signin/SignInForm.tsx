@@ -11,6 +11,7 @@ import SignOutNotice from "@/components/SignOutNotice";
 import { OTP_EMAIL_STORAGE_KEY, canonicalOtpIdentifier } from "@/lib/emailOtp";
 
 import { signInErrorMessage } from "./errorCopy";
+import { productName } from "@/lib/brand";
 
 function Form({ providers }: { providers: ConfiguredProvider[] }) {
   const searchParams = useSearchParams();
@@ -34,7 +35,7 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
   return (
     <div className="flex min-h-screen items-center justify-center p-10">
       <div className="w-full max-w-sm rounded-lg border border-border bg-card p-8 text-center">
-        <h1 className="text-xl font-semibold">{adding ? "Add another account" : "Metorite"}</h1>
+        <h1 className="text-xl font-semibold">{adding ? "Add another account" : productName()}</h1>
         <p className="mt-2 text-sm text-muted-foreground">
           {adding
             ? "Sign in with another work account. Your other accounts stay signed in."
@@ -144,7 +145,7 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
             their organization; anyone else lands on the explicit chooser
             (AccessGate's org-less arm), never silently in a create form. */}
         <p className="mt-6 text-xs text-muted-foreground">
-          New to Metorite? If your company already uses it, ask your admin to
+          New to {productName()}? If your company already uses it, ask your admin to
           invite your email — then just sign in. Otherwise you can create a
           new organization after signing in.
         </p>

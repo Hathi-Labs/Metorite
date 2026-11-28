@@ -1,4 +1,5 @@
 import { DEFAULT_OTP_MAX_AGE_S } from "@/lib/emailOtp";
+import { productName } from "@/lib/brand";
 
 /** How long an email code lives, in the minutes the copy names. */
 const OTP_MINUTES = Math.round(DEFAULT_OTP_MAX_AGE_S / 60);
@@ -135,7 +136,7 @@ export function signInErrorMessage(code: string | null): string | null {
     case "InvalidGstin":
       return "That GSTIN doesn't look valid. Check it, or leave it blank and add it later.";
     case "InvalidTeamSize":
-      return "Please enter how many people will use Metorite, as a whole number.";
+      return `Please enter how many people will use ${productName()}, as a whole number.`;
     case "InvalidBody":
       // R11: the request asserted a tenant or an identity. A person cannot
       // cause this from the form, so it names no field — it is "this is our
