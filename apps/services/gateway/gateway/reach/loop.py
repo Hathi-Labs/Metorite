@@ -138,6 +138,9 @@ class Snapshot:
     #: ``proactive_loop.md`` §7.3 L6): ``state.Applied.lowered``. Empty with
     #: ``MY_DAY_LEARN_ORGS`` off for the org, or after a learned fault (L7).
     lowered: frozenset[str] = frozenset()
+    #: The feed sources whose cards are a floor: the feed cut the read, so
+    #: more records exist than the cards show (``brief.gather``, BR-4c).
+    capped: frozenset[str] = frozenset()
 
     @property
     def local_date(self) -> date:
@@ -154,8 +157,12 @@ async def snapshot(org: str, user: Any, now: datetime | None = None) -> Snapshot
     working = await feed._working_day(user, day.feed_day(run.now))
     complete = bool(run.joined.ok) and not any(
         v not in ("ok", "absent") for v in run.sources.values())
+    # A source is cut when it says so, or when its total is above its rows:
+    # the mail count past the cap sets the total and not ``capped``.
+    capped = frozenset(run.capped) | frozenset(
+        key for key, found in run.found.items() if found.total > len(found.rows))
     return Snapshot(list(run.cards), run.now, day, working, complete,
-                    frozenset(run.joined.lowered))
+                    lowered=frozenset(run.joined.lowered), capped=capped)
 
 
 async def resolve(org: str, member: str) -> Any | str:
