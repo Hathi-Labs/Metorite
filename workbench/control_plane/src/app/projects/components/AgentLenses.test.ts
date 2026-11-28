@@ -259,18 +259,34 @@ describe("the program strip and the ended fold (AMR-10)", () => {
     const strip = out.indexOf('data-agent-program="map"');
     expect(strip).toBeGreaterThan(out.indexOf('role="toolbar"'));
     expect(strip).toBeLessThan(out.indexOf('data-agent-graph=""'));
-    for (const key of ["flow", "now", "health", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+    // Flow today and Plan have no data today, so the map line leaves them out.
+    for (const key of ["now", "health"]) expect(out).toContain(`data-agent-program-group="${key}"`);
   });
   it("keeps the map line to one row, with a dot between the facts of a group", () => {
     const out = ended();
-    const tag = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf(">", out.indexOf('data-agent-program="map"')));
-    expect(tag).toContain("flex-nowrap");
-    expect(tag).toContain("overflow-x-auto");
-    expect(tag).not.toContain("flex-wrap ");
-    const now = out.slice(out.indexOf('data-agent-program-group="now"'), out.indexOf('data-agent-program-group="health"'));
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    // The line is the one ScrollStrip: it never wraps, and an edge with facts behind it fades.
+    expect(line).toContain('role="group" aria-label="Delivery and health"');
+    expect(line).toContain("overflow-x-auto");
+    expect(line).toContain("flex-nowrap");
+    expect(line).not.toContain("flex-wrap ");
+    const now = line.slice(line.indexOf('data-agent-program-group="now"'));
     expect(now).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span>');
     // The map line drops the "—" facts of a group with data. The phone keeps them.
     expect(now).not.toContain('data-agent-program-fact="merge"');
+  });
+  it("puts Health before Now, and names what it leaves out in one muted tail", () => {
+    const out = ended();
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    const order = [...line.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]);
+    expect(order).toEqual(["health", "now"]);
+    for (const key of ["main", "quota", "disk", "merge", "merged", "rung"]) {
+      expect(line).not.toContain(`data-agent-program-fact="${key}"`);
+    }
+    const tail = "No data yet: Flow, Merge queue, Main, Quota, Disk, Plan";
+    expect(line).toContain(`data-agent-program-missing="" title="${tail}" class="shrink-0 text-muted-foreground">${tail}</span>`);
+    // The orchestrator is in the first group of the line.
+    expect(line.indexOf('data-agent-program-fact="orch"')).toBeLessThan(line.indexOf('data-agent-program-group="now"'));
   });
   it("draws no strip while the read loads, fails or is dark", () => {
     for (const read of [{ kind: "loading" }, { kind: "error" }, { kind: "dark" }] as const) {
@@ -294,5 +310,14 @@ describe("the program strip and the ended fold (AMR-10)", () => {
     const list = out.slice(out.indexOf('data-agent-program="phone"'), out.indexOf("data-agent-phone-rail"));
     expect(list).not.toContain("<button");
     expect(list).toContain('data-agent-program-fact="merge"');
+    // Every group, and every fact of a group with data, with no tail. A group
+    // with no data reads its label and one "—".
+    for (const key of ["working", "ci", "merge", "people", "main", "quota", "disk", "orch"]) {
+      expect(list).toContain(`data-agent-program-fact="${key}"`);
+    }
+    expect(list).not.toContain("data-agent-program-missing");
+    // A dot ends the span of its fact, so a wrapped line never starts with a dot.
+    expect(list).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span></span>');
+    expect(list).not.toContain('gap-x-1.5"><span aria-hidden="true" class="text-muted-foreground">·');
   });
 });

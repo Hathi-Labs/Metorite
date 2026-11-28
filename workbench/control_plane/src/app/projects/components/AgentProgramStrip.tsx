@@ -7,14 +7,20 @@
  * Reading this as: one line above the map, in four groups (Flow today, Now,
  * Health, Plan). A number that a filter exists for is a text button. A click
  * on "On CI" sets the AMR-9 station filter, and a second click clears it. A
- * click on "Waits on people" goes to the People row of the oldest wait. A group
- * with no data today reads its label and a muted "—". The map line drops the
- * other "—" facts and never wraps, so it stays one row. On a phone the same
- * groups draw as a compact list with every fact, like the AMR-9 "Who holds the
- * work" list.
+ * click on "Waits on people" goes to the People row of the oldest wait.
+ *
+ * The map line puts Health first, so the orchestrator stays in view. It leaves
+ * out each group with no data and each "—" fact, and one muted tail names
+ * them: "No data yet: Flow, Main, …". The line never wraps. It is a
+ * `ScrollStrip`, so an edge with facts behind it fades and gets an arrow.
+ *
+ * On a phone the same groups draw as a compact list with every group and
+ * every fact, like the AMR-9 "Who holds the work" list. Each dot ends the span
+ * of its fact, so a wrapped line never starts with a dot.
  *
  * ⚠️ It reads nothing. `lib/agentProgram.ts` builds each fact.
  */
+import ScrollStrip from "@/components/ScrollStrip";
 import Button from "@/components/ui/Button";
 
 import { type StationKey } from "../lib/agentBaton";
@@ -28,6 +34,8 @@ import {
   filterOn,
   groupEmpty,
   lineFacts,
+  missingText,
+  programLine,
 } from "../lib/agentProgram";
 
 /** What a screen reader says for "—". */
@@ -98,16 +106,18 @@ function GroupBody({
       </span>
     );
   }
+  const facts = line ? lineFacts(group) : group.facts;
   return (
     <>
-      {(line ? lineFacts(group) : group.facts).map((fact, i) => (
+      {facts.map((fact, i) => (
+        // The dot ends the span of its fact, so a wrapped line never starts with it.
         <span key={fact.key} className="inline-flex items-center gap-x-1.5">
-          {i > 0 ? (
+          <Fact fact={fact} station={station} onFilter={onFilter} />
+          {i < facts.length - 1 ? (
             <span aria-hidden className="text-muted-foreground">
               ·
             </span>
           ) : null}
-          <Fact fact={fact} station={station} onFilter={onFilter} />
         </span>
       ))}
     </>
@@ -136,20 +146,24 @@ export function AgentProgramStrip({ groups, station = null, onFilter, compact = 
       </section>
     );
   }
+  const line = programLine(groups);
+  const tail = missingText(line.missing);
   return (
-    <div
-      role="group"
-      aria-label={PROGRAM_LABEL}
-      data-agent-program="map"
-      // One row at every width: a narrow pane scrolls the line, it never wraps.
-      className="flex shrink-0 flex-nowrap items-center gap-x-5 overflow-x-auto whitespace-nowrap border-b border-border px-3 py-1.5 text-xs"
-    >
-      {groups.map((group) => (
-        <div key={group.key} data-agent-program-group={group.key} className="flex shrink-0 flex-nowrap items-center gap-x-1.5">
-          <span className="font-medium text-muted-foreground">{group.label}</span>
-          <GroupBody group={group} station={station} onFilter={onFilter} line />
-        </div>
-      ))}
+    // One row at every width: a narrow pane scrolls the line, it never wraps.
+    <div data-agent-program="map" className="flex shrink-0 border-b border-border px-3 py-1.5 text-xs">
+      <ScrollStrip label={PROGRAM_LABEL} className="flex-nowrap gap-x-5 whitespace-nowrap">
+        {line.groups.map((group) => (
+          <div key={group.key} data-agent-program-group={group.key} className="flex shrink-0 flex-nowrap items-center gap-x-1.5">
+            <span className="font-medium text-muted-foreground">{group.label}</span>
+            <GroupBody group={group} station={station} onFilter={onFilter} line />
+          </div>
+        ))}
+        {tail ? (
+          <span data-agent-program-missing="" title={tail} className="shrink-0 text-muted-foreground">
+            {tail}
+          </span>
+        ) : null}
+      </ScrollStrip>
     </div>
   );
 }

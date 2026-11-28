@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { batonBoard, heldBy, personStop } from "./agentBaton";
 import { buildLensModel } from "./agentLenses";
-import { BATON_NOW, BEN, batonFleet, bigFleet, endedFleet, quietBossFleet } from "./agentLensesFixtures";
+import { BATON_NOW, BEN, batonFleet, bigFleet, endedFleet, mapOf, quietBossFleet, run, session } from "./agentLensesFixtures";
 import { NO_DATA } from "./agentMap";
 import {
   FACT_WORDS,
@@ -22,6 +22,8 @@ import {
   isLive,
   LIVE_WITHIN_MS,
   lineFacts,
+  missingText,
+  programLine,
   programStrip,
 } from "./agentProgram";
 import {
@@ -124,17 +126,19 @@ describe("the program strip with data", () => {
     expect(fact(now, "ci")!.value).toBe(String(board.stations.find((r) => r.key === "ci")!.count));
     // boss, kid and solo work. The lanes wait.
     expect(fact(now, "working")).toMatchObject({ value: "3", filter: null });
-    expect(fact(now, "people")).toMatchObject({ value: "1 · oldest 5 h", filter: { kind: "people", person: "ben@x.test" } });
-    expect(groupText(now)).toBe("Now: Working 3 · On CI 2 · Merge queue — · Waits on people 1 · oldest 5 h");
+    expect(fact(now, "people")).toMatchObject({ value: "1, oldest 5 h", filter: { kind: "people", person: "ben@x.test" } });
+    expect(groupText(now)).toBe("Now: Working 3 · On CI 2 · Merge queue — · Waits on people 1, oldest 5 h");
   });
 
-  it("reads each count of a truncated read as a floor, N+", () => {
+  it("reads each count of a truncated read as a floor, N+, and 0 too", () => {
     const cut = group(programStrip(model.sessions, board, { nowMs: NOW, truncated: true }), "now");
-    expect(groupText(cut)).toBe("Now: Working 3+ · On CI 2+ · Merge queue — · Waits on people 1+ · oldest 5 h");
+    expect(groupText(cut)).toBe("Now: Working 3+ · On CI 2+ · Merge queue — · Waits on people 1+, oldest 5 h");
     expect(fact(cut, "ci")!.filter).toEqual({ kind: "station", station: "ci" });
-    // A 0 stays a 0: no session of the read holds it.
+    // A plain 0 can be false: a session past the cut can hold it. So it reads "0+".
     const empty = group(programStrip([], batonBoard([], NOW), { nowMs: NOW, truncated: true }), "now");
-    expect(fact(empty, "working")!.value).toBe("0");
+    expect(fact(empty, "working")!.value).toBe("0+");
+    expect(fact(empty, "ci")!.value).toBe("0+");
+    expect(fact(empty, "people")!.value).toBe("0+");
   });
 
   it("names each machine with a live session, and the orchestrator", () => {
@@ -172,7 +176,34 @@ describe("the program strip with data", () => {
     const s = { ownState: "working" as const, lastAt: new Date(NOW - LIVE_WITHIN_MS - 1).toISOString() };
     expect(isLive(s, NOW)).toBe(false);
     expect(isLive({ ...s, lastAt: new Date(NOW - LIVE_WITHIN_MS).toISOString() }, NOW)).toBe(true);
+    expect(isLive({ ...s, lastAt: null }, NOW)).toBe(true);
+    expect(isLive({ ownState: "quiet", lastAt: new Date(NOW).toISOString() }, NOW)).toBe(false);
+  });
+
+  it("reads a wait as live at every age, because the read never marks a wait quiet", () => {
+    const old = new Date(NOW - 3 * 24 * 60 * 60 * 1000).toISOString();
+    expect(isLive({ ownState: "waiting", lastAt: old }, NOW)).toBe(true);
+    expect(isLive({ ownState: "waiting_on_person", lastAt: old }, NOW)).toBe(true);
     expect(isLive({ ownState: "waiting_on_person", lastAt: null }, NOW)).toBe(true);
+  });
+
+  it("reads an orchestrator that waits on a person, last active 3 h ago, as live", () => {
+    const h3 = new Date(NOW - 3 * 60 * 60 * 1000).toISOString();
+    const waits = buildLensModel(
+      mapOf(
+        [
+          session("boss", { host: "Vijay PC", state: "waiting_on_person", last_at: h3 }),
+          session("lane", { host: "metorite-home", last_at: new Date(NOW - 2 * 60 * 1000).toISOString() }),
+        ],
+        [run("r-boss", "boss", { state: "awaiting", last_at: h3 }), run("r-lane", "lane")],
+        [{ from: "boss", to: "lane" }],
+      ),
+      new Map(),
+      BEN,
+    );
+    const health = group(programStrip(waits.sessions, batonBoard(waits.sessions, NOW), { nowMs: NOW }), "health");
+    expect(factText(fact(health, "orch")!)).toBe("Orchestrator live");
+    expect(fact(health, "orch")!.tone).toBeUndefined();
   });
 
   it("caps the machines and says how many more", () => {
@@ -213,6 +244,29 @@ describe("the program strip with no data", () => {
     expect(fact(now, "working")!.value).toBe("0");
     expect(fact(now, "ci")).toMatchObject({ value: "0", filter: null });
     expect(fact(now, "people")).toMatchObject({ value: "0", filter: null });
+  });
+});
+
+describe("the map line of the strip", () => {
+  const model = buildLensModel(endedFleet(), new Map(), BEN);
+  const groups = programStrip(model.sessions, batonBoard(model.sessions, NOW), { nowMs: NOW });
+
+  it("puts Health before Now, and leaves out each group and fact with no data", () => {
+    const line = programLine(groups);
+    expect(line.groups.map((g) => g.key)).toEqual(["health", "now"]);
+    expect(line.missing).toEqual(["Flow", "Merge queue", "Main", "Quota", "Disk", "Plan"]);
+    expect(missingText(line.missing)).toBe("No data yet: Flow, Merge queue, Main, Quota, Disk, Plan");
+    // The tail and the drawn facts together hold every fact of the phone list.
+    const drawn = line.groups.flatMap((g) => lineFacts(g)).length;
+    const blanks = groups.flatMap((g) => g.facts).filter((f) => f.value === null).length;
+    expect(drawn + blanks).toBe(groups.flatMap((g) => g.facts).length);
+  });
+
+  it("leaves Health out too when no session is on the map, and has no tail when all has data", () => {
+    const empty = programLine(programStrip([], batonBoard([], NOW), { nowMs: NOW }));
+    expect(empty.groups.map((g) => g.key)).toEqual(["now"]);
+    expect(empty.missing).toEqual(["Flow", "Merge queue", "Health", "Plan"]);
+    expect(missingText([])).toBe("");
   });
 });
 

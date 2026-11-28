@@ -84,13 +84,16 @@ export const MACHINES_MAX = 4;
 export const LIVE_WITHIN_MS = 2 * 60 * 60 * 1000;
 
 /**
- * A session that works now, by its OWN state from the read (`ownState`): it
- * works, waits or asks a person, and its last event is recent. The lens state
- * will not do: SW-109 maps a quiet orchestrator with a live lane to Waiting.
- * A session with no time trusts its state.
+ * A session that works now, by its OWN state from the read (`ownState`). A
+ * session that waits, or waits on a person, is live at every age: the read
+ * never marks a wait quiet (`quiet` in `agent_summary.py`). A working session
+ * is live when its last event is at most 2 hours old. A working session with
+ * no time trusts its state. The lens state will not do: SW-109 maps a quiet
+ * orchestrator with a live lane to Waiting.
  */
 export function isLive(s: Pick<LensSession, "ownState" | "lastAt">, nowMs: number): boolean {
-  if (s.ownState !== "working" && s.ownState !== "waiting" && s.ownState !== "waiting_on_person") return false;
+  if (s.ownState === "waiting" || s.ownState === "waiting_on_person") return true;
+  if (s.ownState !== "working") return false;
   const at = Date.parse(s.lastAt ?? "");
   return Number.isNaN(at) || nowMs - at <= LIVE_WITHIN_MS;
 }
@@ -105,7 +108,8 @@ const blank = (key: string, label: string): ProgramFact => ({ key, label, value:
 
 function nowGroup(sessions: readonly LensSession[], board: BatonBoard, truncated: boolean): ProgramGroup {
   // A truncated read holds the first sessions only, so each count is a floor.
-  const count = (n: number): string => (truncated && n > 0 ? `${n}+` : String(n));
+  // That includes 0: a session past the cut can hold it.
+  const count = (n: number): string => (truncated ? `${n}+` : String(n));
   const ci = board.stations.find((r) => r.key === "ci")!;
   const merge = board.stations.find((r) => r.key === "merge")!;
   const waits = board.people.reduce((n, r) => n + r.count, 0);
@@ -127,7 +131,7 @@ function nowGroup(sessions: readonly LensSession[], board: BatonBoard, truncated
       {
         key: "people",
         label: FACT_WORDS.people,
-        value: waits > 0 && oldest !== null ? `${count(waits)} · ${OLDEST_WORD} ${ageWords(oldest)}` : count(waits),
+        value: waits > 0 && oldest !== null ? `${count(waits)}, ${OLDEST_WORD} ${ageWords(oldest)}` : count(waits),
         // The People rows are sorted oldest first (`batonBoard`).
         filter: board.people[0] ? { kind: "people", person: board.people[0].person } : null,
       },
@@ -195,12 +199,49 @@ export function groupEmpty(group: ProgramGroup): boolean {
 }
 
 /**
- * The facts that the map line draws. A group with data drops its "—" facts, so
- * the line fits one row. A group with none reads its label and one "—". The
- * phone list keeps every fact.
+ * The facts that the map line draws: only the facts with data, so the line
+ * stays short. The phone list keeps every fact.
  */
 export function lineFacts(group: ProgramGroup): ProgramFact[] {
   return group.facts.filter((f) => f.value !== null);
+}
+
+/**
+ * The order of the map line. Health comes first, so the state of the
+ * orchestrator stays in view in a narrow pane.
+ */
+export const LINE_ORDER: readonly ProgramGroupKey[] = ["health", "now", "flow", "plan"];
+/** The short name of a group with no data, in the tail of the map line. */
+export const SHORT_WORDS: Record<ProgramGroupKey, string> = { flow: "Flow", now: "Now", health: "Health", plan: "Plan" };
+export const NO_DATA_YET = "No data yet";
+
+/** The map line: the groups with data in `LINE_ORDER`, and the tail of what it leaves out. */
+export interface ProgramLine {
+  groups: ProgramGroup[];
+  /** The names that the line leaves out, in the order of the strip: a whole group, or one fact. */
+  missing: string[];
+}
+
+/**
+ * The map line of the strip. It leaves out each group with no data, and each
+ * "—" fact of the other groups. The tail names them all, so no fact is lost.
+ */
+export function programLine(groups: readonly ProgramGroup[]): ProgramLine {
+  // The tail keeps the order of the strip (Flow, Now, Health, Plan), as the phone list does.
+  const missing: string[] = [];
+  for (const g of groups) {
+    if (groupEmpty(g)) missing.push(SHORT_WORDS[g.key]);
+    else for (const f of g.facts) if (f.value === null) missing.push(f.label);
+  }
+  const shown = LINE_ORDER.map((key) => groups.find((g) => g.key === key)).filter(
+    (g): g is ProgramGroup => !!g && !groupEmpty(g),
+  );
+  return { groups: shown, missing };
+}
+
+/** "No data yet: Flow, Main, Quota, Disk, Plan", or "" when nothing is left out. */
+export function missingText(missing: readonly string[]): string {
+  return missing.length ? `${NO_DATA_YET}: ${missing.join(", ")}` : "";
 }
 
 /** "On CI 2", "Merge queue —", "metorite-home 3 live", "+2". */
