@@ -1,7 +1,7 @@
 """The gateway's ONE XLSX writer — shape rows, guard cells, write a workbook.
 
 Spec: ``project-docs/specs/chat_parity.md`` §DOC row DOC-6. Used by the chat
-tool ``make_spreadsheet`` (through the two ``export/workbook.xlsx`` routes of
+tool ``make_document`` format ``spreadsheet`` (through the two ``export/workbook.xlsx`` routes of
 the CRM and of Projects), and by the Export menus of task 4139. Like
 ``csv_export.py`` beside it, the cell rule is a **security control**, so a
 second writer would be a second copy that misses the next fix.

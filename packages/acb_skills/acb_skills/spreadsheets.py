@@ -1,4 +1,4 @@
-"""``make_spreadsheet``: an Excel file in the chat, in the shape that was asked.
+"""The Excel file of ``make_document`` (format ``spreadsheet``), in the shape asked.
 
 Spec: ``project-docs/specs/chat_parity.md`` §DOC row DOC-6.
 
@@ -38,6 +38,32 @@ _ROUTES = {
     "tasks": "/projects/export/workbook.xlsx",
 }
 _APPS = {"crm": "CRM", "tasks": "Projects"}
+
+#: The read tools that open a source to a run (Opus review of DOC-6). The
+#: holder of ``make_document`` may ask for a spreadsheet, but access stays an
+#: intersection: a run reads the CRM or the tasks in bulk only when it already
+#: holds a read tool of that app, after its scope, the admin's skill toggles
+#: and every other narrowing. ``_tool_injection`` adds the held names of this
+#: set to ``run_tools``, and :func:`_source_open` reads them. It fails closed.
+#: Fence: ``tests/unit/test_make_spreadsheet.py``.
+SOURCE_READS: dict[str, frozenset[str]] = {
+    "crm": frozenset({
+        "crm_list_records", "crm_get_record", "crm_list_modules",
+        "crm_list_module_records", "crm_get_module_record", "crm_aggregate",
+        "crm_report", "search_crm", "get_record", "get_pipeline",
+    }),
+    "tasks": frozenset({
+        "list_tasks", "find_tasks", "export_tasks", "my_work", "task_detail",
+        "render_tasks",
+    }),
+}
+
+
+def _source_open(kind: str) -> bool:
+    """True when this run holds a read tool of the app of *kind*."""
+    from acb_skills.write_artifact import run_holds_tool
+
+    return any(run_holds_tool(name) for name in SOURCE_READS[kind])
 
 
 def filename_of(title: str, given: str = "") -> str:
@@ -161,42 +187,20 @@ async def _fetch(kind: str, spec: dict[str, Any]) -> tuple[bytes, int, list[dict
     return bytes(resp.content), rows, sheets
 
 
-async def make_spreadsheet(spec: dict[str, Any]) -> dict[str, Any]:
-    """Make an Excel FILE (.xlsx) in the chat: export records, or a table, in
-    the shape the member asks. Use it for any "export", "Excel" or
-    "spreadsheet" request. The server reads the records as the member, so the
-    file holds ALL matching rows (up to 10,000), not a page. Do not read the
-    records first, and never type them into the spec.
+async def make_file(spec: dict[str, Any]) -> dict[str, Any]:
+    """The ``spreadsheet`` format of ``documents.make_document`` (DOC-6).
 
-    spec: {"title", "filename", "sheets": [1-10 of {"name", "source",
-    "columns", "where", "sort", "group_by", "totals"}]}.
-    source, one of:
-    - {"type": "crm", "module": "leads"|"deals"|"contacts"|"organizations"|a
-      module name (crm_list_modules), filters: "q", "owner" ("me"),
-      "status_id", "created_from", "created_to", "updated_from", "updated_to",
-      "close_from", "close_to", "custom": {"key": "value"}}
-    - {"type": "tasks", filters: "project_id", "include_subtree",
-      "status_category", "assignees", "unassigned", "overdue", "due_before",
-      "tags", "q", "include_archived", "scope": "mine"}
-    - {"type": "rows", "rows": [{"key": value}]} for a small table you
-      already hold (500 rows).
-    A file takes crm sources, or tasks sources, or rows. Not a mix.
-    columns: field names or {"field", "header", "type": text|number|integer|
-    currency|date|datetime, "currency": "INR"}, in order. With none, every
-    field that holds a value. where: [{"field", "equals"|"not_equals"|
-    "contains"|"in"|"empty"|"not_empty": value}]. sort: ["city", "-amount"].
-    group_by: a field, and each group gets a subtotal row. totals: true, or the
-    number fields to add up, for a total row with the record count.
-
-    An unknown field answers with the fields that exist: fix and call again.
-    Returns {"ok": true, "path", "rows", "sheets", "filters"}: a card shows the
-    file, so name it, say the row count and the filters, and paste no link.
-    Or {"ok": false, "error"}: nothing was exported.
+    It is no tool of its own: the owner's pick of 2026-11-28 (option D on task
+    4144) keeps the tool count of a request. The spec is the spec of
+    ``make_document``, with ``"format": "spreadsheet"`` and ``"sheets"``.
+    Returns ``{"ok": true, "path", "rows", "sheets", "filters"}`` or
+    ``{"ok": false, "error"}``.
     """
     from acb_skills.whatsapp_ui import current_run
 
     if current_run() is not None:
-        return _error("WhatsApp cannot send a spreadsheet. Ask in the web chat.")
+        return _error("A spreadsheet cannot be sent on WhatsApp yet. Nothing was "
+                      "exported. Ask for it in the web chat.")
     try:
         kinds = _source_types(spec)
         if len(set(kinds)) > 1:
@@ -209,6 +213,11 @@ async def make_spreadsheet(spec: dict[str, Any]) -> dict[str, Any]:
         else:
             from acb_skills.crm_tools import _current_user_email
 
+            if not _source_open(kind):
+                return _error(
+                    f"This assistant cannot read {_APPS[kind]}, so it cannot export it. "
+                    f"Ask the {_APPS[kind]} assistant, or an admin can turn on its "
+                    f"{_APPS[kind]} skill.")
             if "@" not in _current_user_email():
                 # A shared room runs as the room, which is no member.
                 return _error(f"This chat has no one member to act as, so it cannot read "
@@ -239,4 +248,4 @@ async def make_spreadsheet(spec: dict[str, Any]) -> dict[str, Any]:
                     "sheet holds and which filters picked them, and paste no link."}
 
 
-__all__ = ["MAX_INLINE_ROWS", "filename_of", "make_spreadsheet"]
+__all__ = ["MAX_INLINE_ROWS", "SOURCE_READS", "filename_of", "make_file"]

@@ -1,4 +1,4 @@
-"""R8 — ``make_spreadsheet`` end to end against a real Postgres (DOC-6).
+"""R8 — ``make_document`` format ``spreadsheet`` end to end against a real Postgres (DOC-6).
 
 Spec: ``project-docs/specs/chat_parity.md`` §DOC row DOC-6. The tool calls the
 real ``/crm`` and ``/projects`` routers, as the member that the run bound, on a
@@ -121,7 +121,7 @@ class _Chat:
         import importlib
 
         from acb_common.db import clear_tenant, release_tenant
-        from acb_skills import spreadsheets
+        from acb_skills import documents, spreadsheets
         from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
 
         wa = importlib.import_module("acb_skills.write_artifact")
@@ -146,9 +146,10 @@ class _Chat:
             async with tenant_engine_scope(
                     self.ns.app_url.render_as_string(hide_password=False)):
                 with wa.artifact_context_scope():
-                    wa.bind_artifact_context(workspace_root=str(folder), session_id="s",
-                                             agent_name="orchestrator")
-                    out = await spreadsheets.make_spreadsheet(spec)
+                    wa.bind_artifact_context(
+                        workspace_root=str(folder), session_id="s", agent_name="orchestrator",
+                        run_tools=frozenset({"crm_list_records", "list_tasks"}))
+                    out = await documents.make_document({"format": "spreadsheet", **spec})
         finally:
             release_tenant(scope)
             _unbind_memory_user_id(identity)

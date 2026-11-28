@@ -1309,7 +1309,7 @@ owner and the board set its order (D118), and a customer waits for it.
 | 3 | DOC-3: `edit_document`. Cell values and formulas of a `.xlsx`, and text of a `.docx` | 4029 | HIGH | DOC-1 | Not built |
 | 4 | DOC-4: the result goes on an email draft in the same turn | 4030 | STANDARD | DOC-2 | Not built |
 | 5 | The demo of the rung, on production | 4031 | none | DOC-2 to DOC-4 | Not built |
-| 6 | DOC-6: `make_spreadsheet`. The chat makes an Excel file from a query | 4144 | STANDARD | none | Built |
+| 6 | DOC-6: `make_document` format `spreadsheet`. The chat makes an Excel file from a query | 4144 | STANDARD | none | Built |
 
 #### Acceptance
 
@@ -1351,8 +1351,13 @@ routes stay off the door. The owner decided it on task 4128 (activity
 
 **The shape of the seam.**
 
-- `make_spreadsheet` (`acb_skills/spreadsheets.py`) is in the core floor, so
-  every agent holds it. A WhatsApp run does not get it.
+- The Excel file is a third format of `make_document`: `"format":
+  "spreadsheet"`, beside `deck` and `report`. It is no tool of its own, so
+  the tool count of a request does not change. The orchestrator base stays
+  at 56, under the cap of 110 tools (option D, metorite-78, 2026-11-28).
+- A run reads an app in bulk only when it already holds a read tool of that
+  app (`spreadsheets.SOURCE_READS`). Access stays an intersection.
+- A WhatsApp run gets no spreadsheet yet. The answer says so.
 - **The rows never pass through the model.** The model sends a query and a
   shape. The tool asks the gateway to build the file from the query, as the
   member, and gets back an artifact:

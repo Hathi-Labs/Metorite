@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/chat_parity.md`` §DOC row DOC-6.
 
 ``GET /projects/export/workbook.xlsx?spec=<json>`` gives one ``.xlsx``.
 ``spec`` is ``{"sheets": [{"source": {"type": "tasks", <filters>}, <shape>}]}``.
-The chat's ``make_spreadsheet`` calls it as the member, so the rows go from
+The chat's ``make_document`` (format ``spreadsheet``) calls it as the member, so the rows go from
 the database to the file and never through the model.
 
 **The read is the CSV export's read** (:func:`export.export_tasks_csv`): the

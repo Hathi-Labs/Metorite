@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/chat_parity.md`` §DOC row DOC-6.
 
 ``GET /crm/export/workbook.xlsx?spec=<json>`` gives one ``.xlsx``. ``spec`` is
 ``{"sheets": [{"source": {"type": "crm", "module": ..., <filters>}, <shape>}]}``.
-The chat's ``make_spreadsheet`` calls it as the member, so the rows go from
+The chat's ``make_document`` (format ``spreadsheet``) calls it as the member, so the rows go from
 the database to the file and never through the model.
 
 **The read is the list's read.** A core entity goes through
@@ -121,7 +121,8 @@ async def _core_table(entity: Entity, args: dict[str, Any], user: UserContext) -
     if not isinstance(args.get("include_converted", False), bool):
         raise xe.SpreadsheetError('"include_converted" is true or false')
     filters = {k: v for k, v in args.items() if k not in ("module", "custom")}
-    pairs = [(k, str(v)) for k, v in filters.items()] + _custom_pairs(args)
+    pairs = [(k, ("true" if v else "false") if isinstance(v, bool) else str(v))
+             for k, v in filters.items()] + _custom_pairs(args)
     kwargs = {k: (v if k == "include_converted" else _text(v)) for k, v in filters.items()}
     params = ExportParams(
         direction="desc", request=_request(pairs),
@@ -198,6 +199,14 @@ async def _module_table(
             updated_to=_text(args.get("updated_to")), user=user,
             request=_request([*pairs, *((k, str(v)) for k, v in args.items() if k != "custom")]),
         )
+        if found.near or any(r.get("near") for r in found.rows):
+            # CRM-Q34-7: no record holds the words, so the list answered near
+            # spellings. They are not matches, so they never go in a file.
+            names = ", ".join(sorted(set(found.near or ())))[:300]
+            raise xe.SpreadsheetError(
+                f'no record of {found.module} matches q="{args.get("q")}". Near '
+                f"spellings: {names or 'none'}. Nothing was exported. Ask the member "
+                "which one they mean, then export with that word.")
         total = found.total
         if total > xe.MAX_EXPORT_ROWS:
             raise xe.too_many(total)

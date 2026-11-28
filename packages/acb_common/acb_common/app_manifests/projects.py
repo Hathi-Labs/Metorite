@@ -158,8 +158,8 @@ EXPORT = (
 #: DOC-6: the Excel export of a task query. The platform tool, not a tool of
 #: this skill, calls it as the member.
 _SPREADSHEET = (
-    "The Excel file of a task query is for the platform tool make_spreadsheet "
-    "(chat_parity.md DOC-6), which calls it as the member. The tools of this "
+    "The Excel file of a task query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6), which calls it as the member. The tools of this "
     "skill read the tasks through their own routes."
 )
 

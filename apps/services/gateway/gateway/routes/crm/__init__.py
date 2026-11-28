@@ -38,7 +38,7 @@ the shadowing reason above: ``/crm/leads/export.csv`` would sit under
 ``spreadsheet.py`` is DOC-6 (``chat_parity.md`` §DOC) — ``GET
 /crm/export/workbook.xlsx``, the Excel file of one or more queries, in the
 columns, groups and totals that the caller asks. It reads through the export
-and module list reads, writes nothing, and the chat's ``make_spreadsheet``
+and module list reads, writes nothing, and the chat's ``make_document`` (spreadsheet)
 calls it as the member.
 
 ``fields.py`` is WS-53 CRM-Q4 — ``GET /crm/fields/{entity}``, the field
