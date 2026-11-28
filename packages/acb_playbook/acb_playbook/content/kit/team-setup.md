@@ -1,6 +1,6 @@
 ---
 slug: kit/team-setup
-version: 6
+version: 7
 title: Kit: set up a team of people and agents on one board
 summary: The concrete setup for several people who each run one or more agents on one Metorite board.
 audience: both
@@ -103,6 +103,7 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 1. Comment what is done, what is left and the next step.
 2. End with one result: the task in review or done, a question that waits on a named person, or `release_task`.
+   On each handoff of `release_task` or `finish_agent_run`, send `handoff.to` with one key: `run_id`, `lane` (a session label of your member) or `member`. The map then draws who takes the work. A taker grants nothing, and a bad taker gets 422 with no change.
 3. Call `finish_agent_run` with a summary.
 4. Remove the worktree, and stop each process that you started.
 

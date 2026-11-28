@@ -258,6 +258,10 @@ _JOB = re.compile(r"\bjob_kind\b")
 #: SW-117. The two columns of the holder of a wait, as code reads them.
 _REF = re.compile(r"\bwaiting_ref_(?:kind|target)\b")
 
+#: SW-118. The taker of a handoff note, as code reads it: the JSON path in
+#: SQL, and the one checker of the write.
+_TO = re.compile(r"'handoff'\s*->\s*'to'|\bhandoff_to_of\b")
+
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
@@ -358,8 +362,13 @@ _LABEL_WRITES = frozenset({
 #: A display read, named word for word: the map of SW-113/AMR-4 lists the labels
 #: of the child runs of a node (``FILTER (WHERE c.agent_label IS NOT NULL)`` inside
 #: an ``array_agg``). It shows names, and it chooses no run, holder or session.
+#: SW-118 (§3.12.12): the "handed to" line of a ``lane`` taker ends at the newest
+#: session node of that label of the same member that ``seen`` gives the viewer
+#: (``n.agent_label = hand.to_target``). It picks the end of a drawn line only:
+#: it chooses no run, holder, claim or session, and the answer is a node id.
 _LABEL_DISPLAY = frozenset({
     ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_CHILD_COUNTS_SQL"),
+    ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_HANDOFFS_SQL"),
 })
 
 
@@ -1097,6 +1106,64 @@ class TestTheWaitRefGrantsNothing:
         got = tools._WAITING_REF_INPUT["description"]
         assert "display data only" in got
         assert not re.search(r"projects:|scope|admin|permission", got)
+
+
+class TestTheHandoffTakerGrantsNothing:
+    """SW-118 (``agent_coordination.md`` §3.12.12). The taker of a handoff note
+    is display data. It rides on ``content.handoff.to`` with no column of its
+    own. No seam that decides access, a holder, a run slot, a gate or a
+    session reads it. ``agent_runs.handoff_to_of`` checks it when it writes,
+    and only the map of ``agent_summary.py`` reads it."""
+
+    def test_the_pattern_sees_each_reader(self) -> None:
+        for hit in ("a.content -> 'handoff' -> 'to' ->> 'kind'", "await handoff_to_of(db"):
+            assert _TO.search(hit), hit
+        for miss in ("content -> 'handoff'", "HANDOFF_TO_KEYS", "handoff.to"):
+            assert not _TO.search(miss), miss
+
+    def test_only_the_writer_and_the_map_name_the_taker(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _TO.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == ["apps/services/gateway/gateway/routes/projects/agent_runs.py",
+                         "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+        namers = [name for name, body in _named_sources(
+            _GATEWAY / "agent_summary.py", ("_MAP_HANDOFFS_SQL", "_reach_sql",
+                                            "_SEEN_RUNS_SQL")).items() if _TO.search(body)]
+        assert namers == ["_MAP_HANDOFFS_SQL"], namers
+
+    def test_no_visibility_seam_or_gate_reads_the_taker(self) -> None:
+        whole = [_GATEWAY / "authority.py", _GATEWAY / "filters.py", _GATEWAY / "core.py",
+                 _GATEWAY / "notifications.py", _GATEWAY / "claim_gate.py",
+                 _GATEWAY / "claim_scope.py", _GATEWAY / "tasks.py",
+                 _ACB_COMMON / "db.py", _ACB_COMMON / "tenant_redis.py",
+                 *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _TO.search(_read(p))]
+        assert not bad, f"SW-118: the taker grants nothing. Remove it from: {bad}"
+        for admin in (True, False):
+            assert not _TO.search(agent_summary._reach_sql(admin)), admin
+
+    def test_no_run_slot_rule_or_lane_move_reads_the_taker(self) -> None:
+        """The release moves the task by the four texts of the note and its
+        references, never by the taker. Who may end a run never reads it."""
+        bodies = _named_sources(_GATEWAY / "agent_runs.py", (
+            "_settle_task_lane", "may_end_run", "person_may_end_sql", "may_answer_run",
+            "_gate_task", "_free", "_take_over", "_task_held", "_move_run", "wait_ref_of"))
+        bad = [name for name, body in bodies.items()
+               if _TO.search(body)
+               or re.search(r"""handoff(?:\.get\(|\[)["']to["']""", body)]
+        assert not bad, f"SW-118: a taker never moves a run or a task. Remove it from: {bad}"
+
+    def test_the_edge_says_display_data_only_and_names_no_grant(self) -> None:
+        got = tools._HANDOFF_TO_INPUT["description"]
+        assert "display data only" in got
+        assert not re.search(r"projects:|scope|admin|permission", got)
+        for name in ("mcp.py", "bearer.py", "gateway_client.py"):
+            assert "handoff" not in _read(_EDGE / name), name
 
 
 class TestTheWaitRefMigration:

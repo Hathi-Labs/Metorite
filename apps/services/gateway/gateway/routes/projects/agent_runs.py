@@ -492,11 +492,52 @@ HANDOFF_KEYS: tuple[str, ...] = ("done", "left", "evidence", "next")
 #: SW-24. The refusal of a handoff with work left and no next step.
 HANDOFF_NEEDS_NEXT = "A handoff with work left needs a next step."
 
+#: SW-118. The keys of ``handoff.to``, in the order of
+#: ``agent_oauth.RUN_HANDOFF_TO_KINDS``: the key of each kind.
+HANDOFF_TO_KEYS: tuple[str, ...] = ("run_id", "lane", "member")
+
+
+class HandoffToIn(BaseModel):
+    """``handoff.to`` (WS-MCP SW-118, ``agent_coordination.md`` §3.12.12). Who
+    takes the work, with exactly one key:
+
+    * ``run_id``: another task run of the same organization;
+    * ``lane``: the label of a session of the same member, by the rules of
+      :func:`clean_agent_label`. The map resolves it when it reads;
+    * ``member``: the address of a member who can see the task.
+
+    :func:`handoff_to_of` checks the target before any write. A taker is
+    display data only, and it grants nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: uuid.UUID | None = None
+    lane: str | None = Field(default=None, min_length=1, max_length=AGENT_LABEL_INPUT_MAX)
+    member: str | None = Field(default=None, min_length=3,
+                               max_length=agent_oauth.RUN_WAITING_REF_TARGET_MAX)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> HandoffToIn:
+        if len(self.model_fields_set & set(HANDOFF_TO_KEYS)) != 1 or sum(
+                getattr(self, key) is not None for key in HANDOFF_TO_KEYS) != 1:
+            raise ValueError("to takes exactly one of run_id, lane and member.")
+        return self
+
+    def kind_and_raw(self) -> tuple[str, str]:
+        """``(kind, raw target)``: the kind is a word of
+        ``agent_oauth.RUN_HANDOFF_TO_KINDS``."""
+        for key, kind in zip(HANDOFF_TO_KEYS, agent_oauth.RUN_HANDOFF_TO_KINDS, strict=True):
+            value = getattr(self, key)
+            if value is not None:
+                return kind, str(value)
+        raise ValueError("to takes exactly one key.")  # pragma: no cover - the validator
+
 
 class HandoffIn(BaseModel):
     """SW-24. The note of an agent that stops: what is done, what is left, the
     proof, and the next step. Plain strings, at most :data:`HANDOFF_TEXT_MAX`
-    characters each. ``left`` names work that remains, so it needs ``next``."""
+    characters each. ``left`` names work that remains, so it needs ``next``.
+    SW-118: an optional ``to`` names who takes the work (:class:`HandoffToIn`)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -504,6 +545,7 @@ class HandoffIn(BaseModel):
     left: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
     evidence: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
     next: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
+    to: HandoffToIn | None = None
 
 
 class FinishIn(BaseModel):
@@ -969,7 +1011,7 @@ def agent_label_of(user: UserContext, value: str | None) -> str | None:
     return clean_agent_label(value)
 
 
-def _handoff_of(note: HandoffIn | None) -> dict[str, str] | None:
+def _handoff_of(note: HandoffIn | None) -> dict[str, Any] | None:
     """The cleaned handoff note, or ``None`` when it holds no text (SW-24).
 
     Each text is trimmed by :func:`_clean_body`, and an empty one is left out.
@@ -978,16 +1020,47 @@ def _handoff_of(note: HandoffIn | None) -> dict[str, str] | None:
     """
     if note is None:
         return None
-    clean = {k: v for k in HANDOFF_KEYS if (v := _clean_body(getattr(note, k))) is not None}
+    clean: dict[str, Any] = {
+        k: v for k in HANDOFF_KEYS if (v := _clean_body(getattr(note, k))) is not None}
     if "left" in clean and "next" not in clean:
         raise HTTPException(status_code=422, detail=HANDOFF_NEEDS_NEXT)
-    return clean or None
+    # SW-118. A note with only `to` is a note too. The route adds the checked
+    # `to` (:func:`handoff_to_of`) before it writes.
+    return clean if clean or note.to is not None else None
 
 
-def _handoff_body(note: dict[str, str]) -> str:
-    """The Markdown of the timeline comment of a handoff note."""
+#: SW-118. The words of the comment line of a taker, by kind. They name no
+#: run, no session and no person, because each reader of the task reads the
+#: comment. The map names the taker only to a viewer who may see it.
+HANDOFF_TO_WORDS: dict[str, str] = {
+    "run": "another agent", "lane": "another agent", "member": "a person",
+}
+
+
+def _handoff_body(note: dict[str, Any]) -> str:
+    """The Markdown of the timeline comment of a handoff note. SW-118: a
+    checked ``to`` adds one line of :data:`HANDOFF_TO_WORDS`, never its
+    target."""
     labels = {"done": "Done", "left": "Left", "evidence": "Evidence", "next": "Next"}
-    return "\n".join(f"**{labels[k]}:** {note[k]}" for k in HANDOFF_KEYS if k in note)
+    lines = [f"**{labels[k]}:** {note[k]}" for k in HANDOFF_KEYS if k in note]
+    to = note.get("to")
+    if isinstance(to, dict) and to.get("kind") in HANDOFF_TO_WORDS:
+        lines.append(f"**Handed to:** {HANDOFF_TO_WORDS[to['kind']]}")
+    return "\n".join(lines)
+
+
+def _shown_content(content: Any) -> Any:
+    """SW-118. *content* of an activity as each reader of the task gets it.
+    The address of a ``member`` taker of a handoff note stays on the row and
+    leaves as null, because the run read goes to each reader of the task. A
+    run id and a lane label leave as they are."""
+    if not isinstance(content, dict):
+        return content
+    note = content.get("handoff")
+    to = note.get("to") if isinstance(note, dict) else None
+    if not isinstance(to, dict) or to.get("kind") != "member":
+        return content
+    return {**content, "handoff": {**note, "to": {"kind": "member", "target": None}}}
 
 
 def _check_link(value: str | None) -> str | None:
@@ -1026,7 +1099,7 @@ def _activity_out(row: Any) -> dict[str, Any]:
         "task_id": str(row.task_id),
         "seq": int(row.seq),
         "type": row.type,
-        "content": with_image_urls(from_jsonb(row.content) or {}),
+        "content": with_image_urls(_shown_content(from_jsonb(row.content) or {})),
         "content_metadata": from_jsonb(row.content_metadata),
         "ephemeral": bool(row.ephemeral),
         "signal": row.signal,
@@ -1684,6 +1757,78 @@ def _wait_ref_refused(kind: str) -> HTTPException:
         "error": WAITING_REF_REFUSED, "message": WAITING_REF_REFUSALS[kind]})
 
 
+async def _other_task_run(db: Any, run: Any, raw: str) -> str | None:
+    """SW-117 and SW-118. The id of the task run *raw* of the bound
+    organization, or ``None``. *run* itself is never the answer. ONE check
+    for the holder of a wait (:func:`wait_ref_of`) and the taker of a handoff
+    (:func:`handoff_to_of`)."""
+    if raw == str(run.id):
+        return None
+    found = (await db.execute(text(_WAIT_REF_RUN_SQL), {"target": raw})).scalar()
+    return str(found) if found is not None else None
+
+
+async def _member_who_sees(db: Any, run: Any, raw: str) -> str | None:
+    """SW-117 and SW-118. The address *raw* in lower case when
+    :func:`notifications.deliverable` finds that it can open the task of
+    *run*, else ``None``. That is the one rule of who can see a task (both
+    arms, and the tenant). ONE check for :func:`wait_ref_of` and
+    :func:`handoff_to_of`."""
+    address = raw.strip().lower()
+    if not address or run.task_id is None:
+        return None
+    return address if await deliverable(db, [address], str(run.task_id)) else None
+
+
+# ── SW-118: the taker of a handoff (agent_coordination.md §3.12.12) ────────
+
+#: SW-118. The code of the 422 of a taker that :func:`handoff_to_of` refuses.
+HANDOFF_TO_REFUSED = agent_oauth.RUN_HANDOFF_TO_REFUSED
+
+#: SW-118. The fixed text of each refusal, by kind. No text echoes the input.
+HANDOFF_TO_REFUSALS: dict[str, str] = {
+    "run": "handoff.to.run_id must be another agent run of your organization.",
+    "lane": "handoff.to.lane must be the name of a session, as agent_label takes it.",
+    "member": "handoff.to.member must be a member who can see the task of this run.",
+}
+
+
+def _handoff_to_refused(kind: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": HANDOFF_TO_REFUSED, "kind": kind, "message": HANDOFF_TO_REFUSALS[kind]})
+
+
+async def handoff_to_of(db: Any, run: Any, to: HandoffToIn | None) -> dict[str, str] | None:
+    """SW-118. ``{"kind", "target"}`` of the taker that *to* names, after the
+    check of its kind, else ``None`` with no ``to``. It runs inside the
+    caller's transaction and before any write, so a refusal (422
+    :data:`HANDOFF_TO_REFUSED`) leaves the run and the task as they were:
+
+    * ``run``: a task run of the bound organization, and not *run* itself
+      (:func:`_other_task_run`). The target is the run id.
+    * ``lane``: a session label, cleaned by :func:`clean_agent_label`. The
+      write checks only its shape. The map read resolves it to the newest
+      session node of that label of the SAME member as *run*, that the viewer
+      sees (``agent_summary._MAP_HANDOFFS_SQL``).
+    * ``member``: an address that can open the task of *run*
+      (:func:`_member_who_sees`). The target is the address in lower case.
+
+    The taker is display data only. No gate, holder rule or visibility seam
+    reads it. The comment of the note says only :data:`HANDOFF_TO_WORDS`."""
+    if to is None:
+        return None
+    kind, raw = to.kind_and_raw()
+    if kind == "run":
+        target = await _other_task_run(db, run, raw)
+    elif kind == "lane":
+        target = clean_agent_label(raw)
+    else:
+        target = await _member_who_sees(db, run, raw)
+    if target is None:
+        raise _handoff_to_refused(kind)
+    return {"kind": kind, "target": target}
+
+
 async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str, str] | None:
     """SW-117. ``(kind, target)`` of the holder that *ref* names, after the
     check of its kind, else ``None`` with no ref. It runs inside the caller's
@@ -1708,18 +1853,14 @@ async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str,
     run_id, task_id = str(run.id), str(run.task_id)
     target: str | None = None
     if kind == "run":
-        if raw != run_id:
-            found = (await db.execute(text(_WAIT_REF_RUN_SQL), {"target": raw})).scalar()
-            target = str(found) if found is not None else None
+        target = await _other_task_run(db, run, raw)
     elif kind == "job":
         found = (await db.execute(text(_WAIT_REF_JOB_SQL), {
             "rid": run_id, "open": list(AGENT_RUN_OPEN_STATUSES), "target": raw.lower(),
             "key": job_key(run_id, raw)})).scalar()
         target = str(found) if found is not None else None
     elif kind == "member":
-        address = raw.strip().lower()
-        if address and await deliverable(db, [address], task_id):
-            target = address
+        target = await _member_who_sees(db, run, raw)
     else:
         found = (await db.execute(text(_WAIT_REF_QUESTION_SQL),
                                   {"target": raw, "tid": task_id})).scalar()
@@ -3848,18 +3989,16 @@ async def finish_agent_run(
 ) -> dict[str, Any]:
     """The agent finishes its run: ``completed``, with an optional final
     ``response``. A Stop wins: on a ``stopping`` run this gives ``stopped``.
-    A person cannot finish a run. They press Stop."""
+    A person cannot finish a run. They press Stop. SW-118: ``handoff.to``
+    names who takes the work. :func:`handoff_to_of` checks it after the replay
+    check and before any write, and a refused taker is 422 with nothing
+    written."""
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
     if _agent_via(user) is None:
         raise HTTPException(status_code=403, detail="Only the agent finishes its run.")
     summary = _clean_body(payload.summary)
     handoff = _handoff_of(payload.handoff)
-    # SW-24. A note with no summary is its own summary, so the finish still
-    # writes the one `response` that moves the run.
-    if handoff is not None and not summary:
-        summary = _handoff_body(handoff)
-    note = {"handoff": handoff} if handoff is not None else None
     written: _Written | None = None
     cleared: list[str] = []
     async with _tenant_session() as db:
@@ -3871,6 +4010,15 @@ async def finish_agent_run(
             return {"run": out_run, "activity": _activity_out(replay)}
         if run.member_email != _member(user):
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
+        if handoff is not None and payload.handoff is not None and payload.handoff.to is not None:
+            # SW-118. The taker is checked before any write, so a refused
+            # `to` is a 422 and the finish does not happen.
+            handoff["to"] = await handoff_to_of(db, run, payload.handoff.to)
+        # SW-24. A note with no summary is its own summary, so the finish still
+        # writes the one `response` that moves the run.
+        if handoff is not None and not summary:
+            summary = _handoff_body(handoff)
+        note = {"handoff": handoff} if handoff is not None else None
         if not summary and run.status in _FINISHED:
             # A retry of a finish with no summary. That finish wrote no
             # activity, so no key finds it. The run is the result, as the
@@ -4162,7 +4310,7 @@ def _lane_report(lane: Any, *, moved: bool, reason: str) -> dict[str, Any]:
 
 
 async def _settle_task_lane(
-    db: Any, run: Any, user: UserContext, handoff: dict[str, str] | None,
+    db: Any, run: Any, user: UserContext, handoff: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Move the task of a released run to the right lane, in the release's own
     transaction. Returns the report for the tool and the status move, if any.
@@ -4271,6 +4419,9 @@ async def release_agent_run(
       has no right to release gets 403.
     * A run that is already ``released`` answers 200 again, with no write.
       Any other terminal run is 409.
+    * SW-118: ``handoff.to`` names who takes the work. :func:`handoff_to_of`
+      checks it before any write, and a refused taker is 422 with nothing
+      written.
     """
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
@@ -4289,6 +4440,11 @@ async def release_agent_run(
                 status_code=403, detail="You may not release this agent run.",
             )
         if run.status != "released":
+            if handoff is not None and payload.handoff is not None \
+                    and payload.handoff.to is not None:
+                # SW-118. The taker is checked before any write, so a refused
+                # `to` is a 422 and the release does not happen.
+                handoff["to"] = await handoff_to_of(db, run, payload.handoff.to)
             if handoff is not None:
                 # SW-24. The note and the release are ONE move, in this
                 # transaction: the `response` is written under the event

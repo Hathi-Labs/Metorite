@@ -525,8 +525,8 @@ class TestTheMap:
         assert MEMBER_A not in _people(body)
         assert all(s["person"] != MEMBER_A for s in body["sessions"])
         _, body, _ = await _get(w, w.loner_a)
-        assert body == {"people": [], "sessions": [], "runs": [], "lines": [], "children": [],
-                        "count": 0, "truncated": False, "viewer": "member"}
+        assert body == {"people": [], "sessions": [], "runs": [], "lines": [], "handoffs": [],
+                        "children": [], "count": 0, "truncated": False, "viewer": "member"}
 
     async def test_each_viewer_sees_the_open_runs_that_seen_gives_them(self, w):
         """The drill-down of the overview reads the same ``seen`` text. Its
@@ -1782,8 +1782,8 @@ class TestOneSession:
         """S5."""
         hidden = await self._id(lenses, "hidden")
         shared = await self._id(lenses, LABEL_1)
-        empty = {"people": [], "sessions": [], "runs": [], "lines": [], "children": [],
-                 "count": 0, "truncated": False}
+        empty = {"people": [], "sessions": [], "runs": [], "lines": [], "handoffs": [],
+                 "children": [], "count": 0, "truncated": False}
         for user, node in ((lenses.member_a, hidden), (lenses.lead_a, hidden),
                            (lenses.loner_a, shared), (lenses.admin_b, shared),
                            (lenses.admin_a, "0" * 24)):
