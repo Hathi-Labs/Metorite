@@ -30,7 +30,7 @@
 
 **SW-114 (the edge tool `report_subagent`) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-22 (task 3797), with no migration. The edge lists the tool for every org, and the tool answers not found where the flag is off. The hooks of the plugin are not built.**
 
-**Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 522) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** SW-118 and SW-119 are not built.
+**Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 524) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** SW-118 and SW-119 are not built.
 
 **Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. Nothing of it is built.
 
@@ -2635,7 +2635,7 @@ They keep their own gates.
 - **Done when.** R8: a wait with each kind of ref stores it, and the next activity that ends the wait clears it. Each bad target gets 422: a run of another organization, the run itself, a job of another run, a hidden member and a closed question. A viewer who cannot see the target run gets the kind with no target. The project scope of the map holds.
 - **Fence.** `tests/unit/test_agent_run_wait_ref_r8.py` (new), `tests/unit/test_agent_label_fence.py` (extended: the ref grants nothing), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a migration, and a visibility read of the map). **Gate.** AGENT-SAFE. The map read is dark behind `AGENT_MAP_ORGS`. **Depends on.** 1045a, SW-116.
-- **As built (task 4224), 2026-11-28.** Migration 522, dark behind `AGENT_MAP_ORGS` for the map read. `agent_runs.wait_ref_of` checks the holder before any write, and `_move_run` writes it in the same assignment as the wait. A `job` takes the row id or the `job_id`, and the gateway stores the row id. A `member` must pass `notifications.deliverable`. A `question` is open by `_OPEN_ELICITATIONS_SQL`. The map shows a member address only to that member and to an admin. A run target shows only when `seen` holds it, so a project scope hides a target outside it. A put-back of a closed task restores the wait with no holder. With one open run on each task, the only open question beside a waiting run is one that an ended run left unanswered.
+- **As built (task 4224), 2026-11-28.** Migration 524, dark behind `AGENT_MAP_ORGS` for the map read. `agent_runs.wait_ref_of` checks the holder before any write, and `_move_run` writes it in the same assignment as the wait. A `job` takes the row id or the `job_id`, and the gateway stores the row id. A `member` must pass `notifications.deliverable`. A `question` is open by `_OPEN_ELICITATIONS_SQL`. The map shows a member address only to that member and to an admin. A run target shows only when `seen` holds it, so a project scope hides a target outside it. A put-back of a closed task restores the wait with no holder. With one open run on each task, the only open question beside a waiting run is one that an ended run left unanswered.
 
 #### SW-118 · A handoff names who takes the work
 

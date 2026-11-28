@@ -1,12 +1,12 @@
 -- ============================================================================
--- 522_agent_run_wait_ref.sql - what a wait of an agent run waits on, by name
+-- 524_agent_run_wait_ref.sql - what a wait of an agent run waits on, by name
 -- (WS-MCP SW-117, Metorite task 4224)
 -- ============================================================================
 -- Spec: project-docs/specs/agent_coordination.md §3.12.12 ("SW-117, the wait
 --   target") and the slice SW-117 · R1 · R5 · R6 · R8.
 --
--- R1: the lane booked 522 on 2026-11-28. Main held 516 that day, and the
---   branch of SW-116 held 519. So this file takes 522. Check the number again
+-- R1: the lane booked 522 on 2026-11-28, and then 524 after main took 523
+--   (studio_record_files). So this file takes 524. Check the number again
 --   at merge (scripts/premerge.sh).
 --
 -- Why: the owner wants the map to show who holds each piece of work now
