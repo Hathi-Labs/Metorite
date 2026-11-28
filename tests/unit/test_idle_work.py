@@ -1,4 +1,4 @@
-"""Fence of scripts/idle_work.py, IDLE-1 (task 4216), engineering_practice.md §7b.11.
+"""Fence of scripts/idle_work.py, IDLE-1 and IDLE-2 (tasks 4216, 4217), engineering_practice.md §7b.11.
 
 A fake machine: a bare origin, a clone with worktrees in each state, rescue
 refs, and fake ``gh`` and ``claude`` scripts. Real ``git`` runs on it. The
@@ -144,7 +144,7 @@ def machine(tmp_path):
     agents_file = tmp_path / "agents.json"
     agents_file.write_text(json.dumps(agents), encoding="utf-8")
     prs_file = tmp_path / "prs.json"
-    prs_file.write_text(json.dumps([{"headRefName": "devx-haspr-mt-eeee5555"}]), encoding="utf-8")
+    prs_file.write_text("devx-haspr-mt-eeee5555\n", encoding="utf-8")  # gh api --jq .[].head.ref
     lanes = tmp_path / "lanes"
     lanes.mkdir()
     (lanes / "keeper-lanes.txt").write_text("lane-keeper\n", encoding="utf-8")
@@ -156,6 +156,7 @@ def machine(tmp_path):
 
     m = M()
     m.repo, m.dirty, m.unpushed, m.active, m.lanes, m.keep = repo, dirty, unpushed, active, lanes, keep
+    m.origin, m.tree = origin, tree
     m.projects = projects.parent
     m.gh = script(bin_ / "gh", f'cat "{prs_file}"\n')
     m.claude = script(bin_ / "claude", f'cat "{agents_file}"\n')
@@ -289,7 +290,7 @@ def test_off_runs_nothing(monkeypatch, capsys):
 
 
 def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S1")
+    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S3")
     monkeypatch.setenv("IDLE_WORK_NOW", str(NOW))
     made = []
     real = iw.Finder
@@ -302,7 +303,7 @@ def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(iw, "Finder", make)
     out = tmp_path / "report.tsv"
     assert iw.main(["--report", str(out)]) == 0
-    assert "no action is built yet" in capsys.readouterr().out
+    assert "no action is built yet for S3" in capsys.readouterr().out
     assert made and isinstance(made[0], real)
     rows = out.read_text(encoding="utf-8").splitlines()
     assert rows and all(r.split("\t")[3] == "would" for r in rows)
@@ -341,3 +342,196 @@ def test_s3_skips_a_branch_that_main_holds(machine):
 def test_s3_takes_the_task_from_its_own_commit_not_the_checkout_head(machine):
     s3 = {t: k for st, t, k, _ in finder(machine).scan() if st == "S3"}
     assert s3["devx-plain"] == "mt-1234abcd"  # main's HEAD names mt-deadbeef
+
+
+# ── IDLE-2: the rescue ref (§7b.11.3) ───────────────────────────────────────
+
+DAY = time.strftime("%Y%m%d", time.gmtime(NOW))
+
+
+def full_snapshot(path: Path) -> tuple:
+    """Files, index bytes, HEAD and branch: what a save must leave byte-equal."""
+    index = Path(git(path, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
+    files = sorted((str(f.relative_to(path)), f.read_bytes()) for f in path.rglob("*")
+                   if f.is_file() and ".git" not in f.parts)
+    return snapshot(path), index.read_bytes(), files
+
+
+def origin_refs(m) -> dict[str, str]:
+    out = git(m.origin, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/rescue/")
+    return {r: sha for r, sha in (ln.split() for ln in out.splitlines())}
+
+
+def rescue(m, states=("S1", "S2"), **kw):
+    f = finder(m, **kw)
+    f.scan()
+    f.apply(set(states))
+    return f
+
+
+def rows(f, path) -> list[str]:
+    return [ln for ln in f.report() if ln.split("\t")[4] == str(path)]
+
+
+def test_rescue_saves_s1_and_changes_nothing_in_the_worktree(machine):
+    before = full_snapshot(machine.dirty)
+    head = git(machine.dirty, "rev-parse", "HEAD").strip()
+    f = rescue(machine)
+    assert full_snapshot(machine.dirty) == before
+    ref = f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}"
+    sha = origin_refs(machine)[ref]
+    assert git(machine.origin, "show", f"{sha}:wip.txt") == "unsaved"
+    assert git(machine.origin, "rev-parse", f"{sha}^").strip() == head
+    msg = git(machine.origin, "log", "-1", "--format=%B", sha)
+    for want in ("rescue: no review, do not merge", "machine: metorite-home",
+                 f"worktree: {machine.dirty}", "task: mt-aaaa1111", "idle: 30 h"):
+        assert want in msg
+    [row] = rows(f, machine.dirty)
+    assert row.split("\t")[3] == "did" and f"saved to rescue/devx-dirty-mt-aaaa1111/{DAY}" in row
+
+
+def test_rescue_of_s2_pushes_the_local_commits_as_they_are(machine):
+    before = full_snapshot(machine.unpushed)
+    head = git(machine.unpushed, "rev-parse", "HEAD").strip()
+    rescue(machine)
+    assert full_snapshot(machine.unpushed) == before
+    assert origin_refs(machine)[f"refs/heads/rescue/devx-unpushed-mt-bbbb2222/{DAY}"] == head
+    # The branch itself is still on no remote: the save never pushes it.
+    assert git(machine.origin, "branch", "--list", "devx-unpushed-mt-bbbb2222") == ""
+
+
+def test_rescue_takes_the_next_name_when_the_ref_holds_other_content(machine):
+    git(machine.repo, "push", "-q", "origin", f"main:refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}")
+    rescue(machine)
+    refs = origin_refs(machine)
+    assert f"refs/heads/rescue/devx-dirty-mt-aaaa1111/{DAY}-2" in refs
+    # A second run finds its own save and pushes nothing new.
+    f = rescue(machine)
+    assert origin_refs(machine) == refs
+    assert "saved to an existing rescue ref" in rows(f, machine.dirty)[0]
+
+
+def test_a_detached_head_uses_the_worktree_slug(machine):
+    git(machine.dirty, "checkout", "-q", "--detach")
+    rescue(machine)
+    assert f"refs/heads/rescue/wt-dirty/{DAY}" in origin_refs(machine)
+
+
+def test_a_secret_shaped_line_stops_the_save_and_the_report_names_only_the_file(machine):
+    value = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0" * 3
+    (machine.dirty / "notes.txt").write_text(f"api_key = {value}\n", encoding="utf-8")
+    iw_age = OLD
+    os.utime(machine.dirty / "notes.txt", (iw_age, iw_age))
+    f = rescue(machine)
+    assert not any("devx-dirty" in r for r in origin_refs(machine))
+    [row] = rows(f, machine.dirty)
+    assert "not saved: secret-shaped content in notes.txt" in row and row.split("\t")[3] == "would"
+    assert value not in "\n".join(f.report())
+
+
+def test_a_secret_shaped_file_name_stops_the_save(machine):
+    (machine.dirty / ".env").write_text("X=1\n", encoding="utf-8")
+    os.utime(machine.dirty / ".env", (OLD, OLD))
+    f = rescue(machine)
+    assert not any("devx-dirty" in r for r in origin_refs(machine))
+    assert "secret-shaped content in .env" in rows(f, machine.dirty)[0]
+
+
+def test_a_secret_in_an_unpushed_commit_stops_the_save(machine):
+    (machine.unpushed / "cfg.txt").write_text("token: ghp_" + "A" * 36 + "\n", encoding="utf-8")
+    git(machine.unpushed, "add", "cfg.txt")
+    git(machine.unpushed, "commit", "-q", "-m", "cfg", when=OLD)
+    f = rescue(machine)
+    assert not any("devx-unpushed" in r for r in origin_refs(machine))
+    assert "secret-shaped content in cfg.txt" in rows(f, machine.unpushed)[0]
+
+
+def test_every_push_is_a_new_rescue_ref_and_never_uses_force(machine):
+    calls = []
+
+    def runner(argv, cwd, **kw):
+        calls.append(argv)
+        return iw.run(argv, cwd, **kw)
+
+    rescue(machine, runner=runner)
+    pushes = [a for a in calls if "push" in a]
+    assert len(pushes) == 2
+    for a in pushes:
+        assert a[:4] == ["git", "--no-optional-locks", "push", "origin"] and len(a) == 5
+        src, _, dst = a[4].partition(":")
+        assert not src.startswith("+") and dst.startswith("refs/heads/rescue/")
+        assert not any(x in a for x in ("-f", "--force", "--force-with-lease", "--mirror", "--delete"))
+    # No command writes the worktree: no checkout, reset, stash, commit or plain add.
+    for a in calls:
+        w = " ".join(a)
+        for bad in (" checkout", " reset", " stash", " commit ", " clean", " rm "):
+            assert bad not in w, w
+
+
+def test_the_temp_index_carries_every_write(machine):
+    """``add`` and ``read-tree`` run only with GIT_INDEX_FILE set to a temp file."""
+    seen = []
+
+    def runner(argv, cwd, **kw):
+        if "add" in argv or "read-tree" in argv or "write-tree" in argv:
+            seen.append(kw.get("env") or {})
+        return iw.run(argv, cwd, **kw)
+
+    rescue(machine, runner=runner)
+    assert seen and all("idle-rescue-" in e.get("GIT_INDEX_FILE", "") for e in seen)
+
+
+def test_the_primary_checkout_is_never_saved(machine):
+    (machine.repo / "loose.txt").write_text("primary wip", encoding="utf-8")
+    os.utime(machine.repo / "loose.txt", (OLD, OLD))
+    f = rescue(machine)
+    assert not any("/main/" in r for r in origin_refs(machine))
+    assert "primary checkout is report only" in rows(f, machine.repo)[0]
+
+
+def test_another_persons_branch_is_never_saved(machine):
+    wt = machine.tree("person", "ishaan-wip")
+    (wt / "p.txt").write_text("theirs", encoding="utf-8")
+    os.utime(wt / "p.txt", (OLD, OLD))
+    f = rescue(machine)
+    assert not any("ishaan" in r for r in origin_refs(machine))
+    assert "another person's branch" in rows(f, wt)[0]
+
+
+def test_a_change_after_the_scan_stops_the_save(machine):
+    """Rule 2 again, right before the save: the scan saw it idle, now it is not."""
+    f = finder(machine)
+    f.scan()
+    (machine.dirty / "wip.txt").write_text("typed just now", encoding="utf-8")
+    f.apply({"S1"})
+    assert not any("devx-dirty" in r for r in origin_refs(machine))
+    assert "changed since the scan (rule 2)" in rows(f, machine.dirty)[0]
+
+
+def test_apply_acts_only_on_the_named_states(machine):
+    rescue(machine, states=("S2",))
+    refs = origin_refs(machine)
+    assert any("devx-unpushed" in r for r in refs) and not any("devx-dirty" in r for r in refs)
+
+
+def test_main_apply_saves_and_reports_did(machine, monkeypatch, tmp_path):
+    monkeypatch.delenv("IDLE_WORK_MODE", raising=False)
+    real = iw.Finder
+    monkeypatch.setattr(iw, "Finder", lambda **kw: finder(machine, cls=real))
+    out = tmp_path / "report.tsv"
+    assert iw.main(["--apply", "S1,S2", "--report", str(out)]) == 0
+    verbs = {r.split("\t")[2]: r.split("\t")[3] for r in out.read_text(encoding="utf-8").splitlines()
+             if r.split("\t")[2] in ("S1", "S2", "S3")}
+    assert verbs == {"S1": "did", "S2": "did", "S3": "would"}
+
+
+def test_s3_reads_every_pr_head_not_a_capped_list(machine):
+    calls = []
+
+    def runner(argv, cwd, **kw):
+        calls.append(argv)
+        return iw.run(argv, cwd, **kw)
+
+    finder(machine, runner=runner).scan()
+    [gh] = [a for a in calls if a[0] == machine.gh]
+    assert "--paginate" in gh and not any("--limit" in x for x in gh)

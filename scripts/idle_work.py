@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""IDLE-1 (task 4216): find the idle work on ONE machine and report it, dry.
+"""IDLE-1 and IDLE-2 (tasks 4216, 4217): find the idle work on ONE machine,
+report it, and save an idle worktree to a rescue ref.
 
 Spec: ``project-docs/specs/engineering_practice.md`` §7b.11 (IDLE-0, task 4204).
 
@@ -17,12 +18,15 @@ Spec: ``project-docs/specs/engineering_practice.md`` §7b.11 (IDLE-0, task 4204)
   IDLE-5 decides S6 (a person) or S7 (a box lane).
 - LBB-3 and REAPER: one summary line each, for the states those tools own.
 
-**It never acts.** IDLE-1 has no action. ``IDLE_WORK_MODE`` is ``off`` (the
-default: it exits 0 and runs nothing), ``dry``, or ``apply:<states>``. An
-``apply`` mode runs dry and says that no action is built yet. ``--dry-run``
-runs dry whatever the mode is.
+**The one action (IDLE-2).** S1 and S2 save the worktree to a rescue ref
+(§7b.11.3) and change nothing in it: no file, no index, no branch. See
+``Rescuer``. ``IDLE_WORK_MODE`` is ``off`` (the default: it exits 0 and runs
+nothing), ``dry``, or ``apply:<states>``. ``--apply S1,S2`` does the same as
+the mode. A state whose slice is not built stays dry, and the run says so.
+``--dry-run`` runs dry whatever the mode is.
 
-**What it never reads.** No file content, no secret. A target is a path, a
+**What it never reads.** No file content, no secret, except the secret check
+of a save, which reads the added lines and reports only the file name. A target is a path, a
 branch or a session name. It reads one machine, and the report holds only
 that machine (7b.11.4 rule 6).
 
@@ -36,12 +40,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +55,9 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("HOME", "~")).expanduser()
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "packages" / "acb_common"))
+from acb_common.secret_shapes import looks_like_secret  # noqa: E402 - the one credential list
+
 REPO = Path(os.environ.get("IDLE_WORK_REPO", str(HOME / "Metorite")))
 LANES_DIR = Path(os.environ.get("KEEPER_LANES_DIR", str(HOME / "lanes")))
 PROJECTS = Path(os.environ.get("IDLE_WORK_PROJECTS", str(HOME / ".claude" / "projects")))
@@ -65,6 +74,14 @@ BOX_HOST = "metorite-home"
 PERSON_HEAD_RE = re.compile(r"^(ishaan-|auto-revert/)")
 PROTECTED_HEAD_RE = re.compile(r"^(main|master|release|release/.*|green/.*|HEAD)$")
 SHORT_ID_RE = re.compile(r"\bmt-([0-9a-f]{8})\b")
+#: The states whose action is built. IDLE-3 to IDLE-5 add the others.
+BUILT_ACTIONS = frozenset({"S1", "S2"})
+RESCUE_PREFIX = "refs/heads/rescue/"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+#: File names that hold a credential by their name alone. A rescue stops on them.
+SECRET_NAME_RE = re.compile(
+    r"(?:^|/)(?:\.env(?:\.[^/]*)?|[^/]*\.pem|[^/]*\.key|id_(?:rsa|ed25519|ecdsa)|"
+    r"credentials\.json|\.netrc|\.npmrc|\.pypirc)$")
 
 Runner = Callable[..., tuple[int, str]]
 #: A cold worktree can take minutes in ``git status``. One that passes this
@@ -77,12 +94,16 @@ JOBS = int(os.environ.get("IDLE_WORK_JOBS", "8"))
 GIT = ["git", "--no-optional-locks"]
 
 
-def run(argv: list[str], cwd: Path | None = None, timeout: float = 120) -> tuple[int, str]:
-    """Run one read command. A missing tool or a timeout is a failure, never a raise.
+def run(argv: list[str], cwd: Path | None = None, timeout: float = 120,
+        env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Run one command. A missing tool or a timeout is a failure, never a raise.
 
-    A timeout returns 124, as ``timeout(1)`` does."""
+    A timeout returns 124, as ``timeout(1)`` does. *env* is added to the
+    environment of this process."""
     try:
-        res = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+        res = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False,
+                             env={**os.environ, **env} if env else None,
+                             encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired:
         return 124, ""
     except (OSError, subprocess.SubprocessError):
@@ -116,12 +137,19 @@ class Finder:
         self.proc = has_proc() if proc is None else proc
         self.runs_reader = runs_reader
         self.lines: list[tuple[str, str, str, str]] = []
+        #: The index of each line whose action ran ("did" in the report).
+        self.did: set[int] = set()
+        #: S1 and S2 worktrees, by path: the worktree, its task and its line indexes.
+        self.tree_items: dict[str, dict] = {}
 
     def add(self, state: str, target: str, task: str | None, reason: str) -> None:
         clean = lambda v: re.sub(r"[\t\r\n]", " ", v)  # noqa: E731 - one line, one field
         self.lines.append((state, clean(target), clean(task or "-"), clean(reason)))
 
-    def git(self, *args: str, cwd: Path | None = None, timeout: float = 120) -> tuple[int, str]:
+    def git(self, *args: str, cwd: Path | None = None, timeout: float = 120,
+            env: dict[str, str] | None = None) -> tuple[int, str]:
+        if env:
+            return self.run([*GIT, *args], cwd or self.repo, timeout=timeout, env=env)
         return self.run([*GIT, *args], cwd or self.repo, timeout=timeout)
 
     # ── worktrees: S1, S2 ───────────────────────────────────────────────────
@@ -198,14 +226,19 @@ class Finder:
                 continue
             task = self.task_of(wt.get("branch") or "", Path(wt["path"]))
             note = "primary checkout, report only" if wt.get("primary") else ""
+            item = {"wt": wt, "task": task, "lines": []}
             if facts["dirty"] and facts["idle"] > DIRTY_IDLE_S:
                 held.add(wt["path"])
+                item["lines"].append(len(self.lines))
                 self.add("S1", wt["path"], task, " ".join(filter(None, [
                     f"{facts['dirty']} uncommitted file(s), idle {_h(facts['idle'])}", note])))
             if facts["unpushed"] and facts["idle"] > DIRTY_IDLE_S:
                 held.add(wt["path"])
+                item["lines"].append(len(self.lines))
                 self.add("S2", wt["path"], task, " ".join(filter(None, [
                     f"{facts['unpushed']} commit(s) on no remote, idle {_h(facts['idle'])}", note])))
+            if item["lines"]:
+                self.tree_items[wt["path"]] = item
         return held
 
     def task_of(self, branch: str, cwd: Path | None = None, rev: str = "HEAD") -> str | None:
@@ -229,12 +262,12 @@ class Finder:
             return
         on_origin = {ln.split("\t")[1].removeprefix("refs/heads/"): ln.split("\t")[0]
                      for ln in remote.splitlines() if "\t" in ln}
-        rc, prs = self.run([self.gh, "pr", "list", "--state", "all", "--limit", "1000",
-                            "--json", "headRefName"], self.repo)
-        try:
-            with_pr = {p["headRefName"] for p in json.loads(prs)} if rc == 0 else None
-        except (ValueError, TypeError, KeyError):
-            with_pr = None
+        # Every PR head, paged. A list capped at the newest N counts an older
+        # PR as no PR (metorite-78, 2026-11-28: about 2975 PRs exist).
+        rc, prs = self.run([self.gh, "api", "--paginate",
+                            "repos/{owner}/{repo}/pulls?state=all&per_page=100",
+                            "--jq", ".[].head.ref"], self.repo, timeout=600)
+        with_pr = set(prs.split()) if rc == 0 else None
         if with_pr is None:
             self.add("ERROR", "gh pr list", None, "cannot read the PR list, S3 skipped")
             return
@@ -393,7 +426,154 @@ class Finder:
 
     def report(self) -> list[str]:
         stamp = _iso(self.now)
-        return [f"{stamp}\t{self.machine}\t{s}\twould\t{t}\t{k}\t{r}" for s, t, k, r in self.lines]
+        return [f"{stamp}\t{self.machine}\t{s}\t{'did' if i in self.did else 'would'}\t{t}\t{k}\t{r}"
+                for i, (s, t, k, r) in enumerate(self.lines)]
+
+    # ── actions ─────────────────────────────────────────────────────────────
+
+    def apply(self, states: set[str]) -> None:
+        """Run the built action of each named state on the items of the scan."""
+        if states & {"S1", "S2"}:
+            rescuer = Rescuer(self)
+            for path, item in self.tree_items.items():
+                mine = [i for i in item["lines"] if self.lines[i][0] in states]
+                if mine:
+                    rescuer.save(path, item, mine)
+
+
+class Rescuer:
+    """IDLE-2: save an idle worktree to a rescue ref (§7b.11.3), and change nothing in it.
+
+    The commit comes from a temporary index (``GIT_INDEX_FILE``), so the
+    worktree's files, its index and its branch stay byte-equal. The push names
+    a new ``rescue/`` ref and never uses force. A secret-shaped file name or
+    added line stops the save, and the report names the file, never the value.
+    Fence: ``tests/unit/test_idle_work.py`` (the ``rescue`` tests)."""
+
+    def __init__(self, finder: Finder):
+        self.f = finder
+        self.day = dt.datetime.fromtimestamp(finder.now, dt.UTC).strftime("%Y%m%d")
+
+    def note(self, idx: list[int], text: str, *, did: bool = False) -> None:
+        for i in idx:
+            s, t, k, r = self.f.lines[i]
+            self.f.lines[i] = (s, t, k, f"{r}; {text}")
+            if did:
+                self.f.did.add(i)
+
+    def state_of(self, cwd: Path) -> tuple | None:
+        """HEAD, the branch and the bytes of the index: what a save must not change."""
+        rc, head = self.f.git("rev-parse", "HEAD", cwd=cwd)
+        rc2, branch = self.f.git("symbolic-ref", "-q", "HEAD", cwd=cwd)
+        rc3, index = self.f.git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=cwd)
+        if rc != 0 or rc3 != 0:
+            return None
+        try:
+            data = Path(index.strip()).read_bytes()
+        except OSError:
+            data = b""
+        return head.strip(), branch.strip() if rc2 == 0 else "", hashlib.sha256(data).hexdigest()
+
+    def save(self, path: str, item: dict, idx: list[int]) -> None:
+        wt, task = item["wt"], item["task"]
+        cwd = Path(path)
+        branch = wt.get("branch") or ""
+        if wt.get("primary"):
+            return self.note(idx, "not saved: the primary checkout is report only")
+        if branch and PERSON_HEAD_RE.match(branch):
+            return self.note(idx, "not saved: another person's branch (rule 3)")
+        facts = self.f.tree_facts(wt)  # read again just before the save
+        if not facts or "error" in facts:
+            return self.note(idx, "not saved: the worktree cannot be read now")
+        if facts["idle"] < RECENT_S or facts["idle"] <= DIRTY_IDLE_S:
+            return self.note(idx, "not saved: it changed since the scan (rule 2)")
+        before = self.state_of(cwd)
+        if before is None:
+            return self.note(idx, "not saved: no HEAD")
+        head = before[0]
+        sha, why = self.build(cwd, head, facts, task, path, branch)
+        if sha is None:
+            return self.note(idx, f"not saved: {why}")
+        bad = self.secret_check(cwd, sha)
+        if bad:
+            return self.note(idx, f"not saved: secret-shaped content in {bad}")
+        ref, why = self.free_ref(branch or cwd.name, sha)
+        if ref is None:
+            return self.note(idx, f"not saved: {why}")
+        if ref != "already":
+            if not ref.startswith(RESCUE_PREFIX) or looks_like_secret(ref):
+                return self.note(idx, "not saved: the ref name failed its check")
+            rc, _ = self.f.git("push", "origin", f"{sha}:{ref}", cwd=cwd, timeout=600)
+            if rc != 0:
+                return self.note(idx, f"not saved: the push of {ref} failed")
+        after = self.state_of(cwd)
+        if after != before:
+            self.f.add("ERROR", path, task, "the worktree changed during the save: look at it")
+        name = ref.removeprefix("refs/heads/") if ref != "already" else "an existing rescue ref"
+        self.note(idx, f"saved to {name} at {sha[:10]}", did=True)
+
+    def build(self, cwd: Path, head: str, facts: dict, task: str | None,
+              path: str, branch: str) -> tuple[str | None, str]:
+        """The rescue commit: HEAD plus every change and untracked file, via a temp index."""
+        if not facts["dirty"]:
+            return head, ""  # S2 alone: the commits are already made
+        with tempfile.TemporaryDirectory(prefix="idle-rescue-") as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            for args in (("read-tree", head), ("add", "-A", "--", ".")):
+                rc, _ = self.f.git(*args, cwd=cwd, timeout=600, env=env)
+                if rc != 0:
+                    return None, f"git {args[0]} failed"
+            rc, tree = self.f.git("write-tree", cwd=cwd, env=env)
+            if rc != 0:
+                return None, "git write-tree failed"
+        msg = (f"rescue: no review, do not merge\n\nmachine: {self.f.machine}\nworktree: {path}\n"
+               f"branch: {branch or '-'}\ntask: {task or '-'}\n"
+               f"idle: {_h(facts['idle'])}\nby: scripts/idle_work.py (IDLE-2)\n")
+        rc, sha = self.f.git("commit-tree", tree.strip(), "-p", head, "-m", msg, cwd=cwd,
+                             env={"GIT_AUTHOR_NAME": "idle_work", "GIT_AUTHOR_EMAIL": "idle-work@metorite.invalid",
+                                  "GIT_COMMITTER_NAME": "idle_work",
+                                  "GIT_COMMITTER_EMAIL": "idle-work@metorite.invalid"})
+        return (sha.strip(), "") if rc == 0 and sha.strip() else (None, "git commit-tree failed")
+
+    def secret_check(self, cwd: Path, sha: str) -> str | None:
+        """The first file whose name or added line has a credential shape, else None."""
+        rc, oldest = self.f.git("rev-list", "--reverse", sha, "--not", "--remotes", cwd=cwd)
+        first = oldest.split()[0] if rc == 0 and oldest.split() else None
+        if first is None:
+            return None  # every commit is on a remote already
+        rc, parent = self.f.git("rev-parse", "--verify", "-q", f"{first}^", cwd=cwd)
+        base = parent.strip() if rc == 0 and parent.strip() else EMPTY_TREE
+        rc, names = self.f.git("diff", "--name-only", "--no-renames", base, sha, cwd=cwd, timeout=600)
+        if rc != 0:
+            return "the diff (it cannot be read)"
+        for name in names.splitlines():
+            if SECRET_NAME_RE.search(name) or looks_like_secret(name):
+                return name
+        rc, diff = self.f.git("diff", "-U0", "--no-renames", "--no-color", base, sha, cwd=cwd, timeout=600)
+        if rc != 0:
+            return "the diff (it cannot be read)"
+        current = "?"
+        for line in diff.splitlines():
+            if line.startswith("+++ "):
+                current = line[4:].removeprefix("b/")
+            elif line.startswith("+") and looks_like_secret(line[1:]):
+                return current
+        return None
+
+    def free_ref(self, name: str, sha: str) -> tuple[str | None, str]:
+        """``refs/heads/rescue/<name>/<day>``, or ``-2``, ``-3`` when it holds other content."""
+        base = f"{RESCUE_PREFIX}{name}/{self.day}"
+        for n in range(1, 20):
+            ref = base if n == 1 else f"{base}-{n}"
+            rc, out = self.f.git("ls-remote", "origin", ref)
+            if rc != 0:
+                return None, "git ls-remote failed"
+            have = out.split()[0] if out.split() else ""
+            if not have:
+                return ref, ""
+            if have == sha:
+                return "already", ""
+        return None, "no free rescue ref name"
 
 
 def metorite_runs() -> list[dict] | None:
@@ -414,22 +594,32 @@ def metorite_runs() -> list[dict] | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Report the idle work on this machine (IDLE-1, dry).")
+    ap = argparse.ArgumentParser(description="Report the idle work on this machine, and act on the built states.")
     ap.add_argument("--dry-run", action="store_true", help="report, whatever IDLE_WORK_MODE says")
+    ap.add_argument("--apply", help="act on these states, such as S1,S2 (only the built ones)")
     ap.add_argument("--report", help="append the report here; '-' is stdout")
     a = ap.parse_args(argv)
     mode = os.environ.get("IDLE_WORK_MODE", "off").strip() or "off"
+    if a.apply and not a.dry_run:
+        mode = f"apply:{a.apply}"
     if not a.dry_run and mode == "off":
         print("idle_work: IDLE_WORK_MODE is off. Nothing runs.")
         return 0
+    asked: set[str] = set()
     if not a.dry_run and mode.startswith("apply"):
-        print("idle_work: no action is built yet (IDLE-1). This run is dry.")
+        asked = {x.strip().upper() for x in mode.partition(":")[2].split(",") if x.strip()}
+        if asked - BUILT_ACTIONS:
+            print(f"idle_work: no action is built yet for {','.join(sorted(asked - BUILT_ACTIONS))}. "
+                  "Those states stay dry.")
+        asked &= BUILT_ACTIONS
     machine = re.sub(r"[\t\r\n]", " ", os.environ.get("IDLE_WORK_MACHINE") or socket.gethostname())
     person = os.environ.get("IDLE_WORK_PERSON", "0" if machine == BOX_HOST else "1") == "1"
     now = float(os.environ.get("IDLE_WORK_NOW") or time.time())
     f = Finder(now=now, machine=machine, person=person, runs_reader=metorite_runs,
                gh=os.environ.get("IDLE_WORK_GH", "gh"), claude=os.environ.get("IDLE_WORK_CLAUDE", "claude"))
     f.scan()
+    if asked:
+        f.apply(asked)
     lines = f.report()
     dest = a.report or os.environ.get("IDLE_WORK_REPORT") or (
         str(LANES_DIR / "idle-work.tsv") if LANES_DIR.is_dir() else "-")
