@@ -468,6 +468,10 @@ rule of the engine and the drift check ask it on each run. A reload applies a
 change. A full read spends Zoho API credits inside the budget of the sync run,
 so the flip is `enforcement-flip`.
 
+⚠️ Since task 3870 the same flag turns on the delete walk of that weekly read.
+The sync deletes a mirror row that two complete weekly reads missed, with the
+guards of the core walk. It deletes mirror rows only, never a Zoho record.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new
@@ -564,6 +568,15 @@ every org off. Its one reader is
 connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
+of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
+the related step reads the edges of the best hits, and each app opens a
+neighbour as the member. `*` lists every org, and the default is empty. Empty
+reads no edge, and the answer is the one of FIND-3. It acts only with
+`FIND_ORGS` and `CONTEXT_RECENCY` on. Its one reader is
+`gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
+in the list spends nothing, so the flip is `enforcement-flip`.
 
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
