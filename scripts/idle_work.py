@@ -620,7 +620,7 @@ class Stopper:
         A session's cwd is the primary checkout on the box, so the map goes
         through the task of each open run, to the worktrees whose branch name
         carries that task's short id. No mapped worktree is a reason too."""
-        shorts = {"mt-" + str(r.get("task_id") or "").replace("-", "")[:8] for r in runs if r.get("task_id")}
+        shorts = {"mt-" + str(r.get("task_id") or "").replace("-", "").lower()[:8] for r in runs if r.get("task_id")}
         trees = [t for t in self.f.worktrees()
                  if t.get("branch") and any(re.search(rf"(?:^|[/_-]){s}(?=$|[/_-])", t["branch"]) for s in shorts)]
         if not trees:
