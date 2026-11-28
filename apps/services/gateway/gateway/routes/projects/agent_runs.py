@@ -189,6 +189,7 @@ from gateway.routes.projects.filters import (
     waiting_of,
 )
 from gateway.routes.projects.notifications import (
+    deliverable,
     excerpt_of,
     mark_rows_read,
     mark_rows_unread,
@@ -196,7 +197,7 @@ from gateway.routes.projects.notifications import (
     task_audience,
 )
 from gateway.routes.projects.tasks import archive_task_in
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -393,16 +394,71 @@ ATTACHMENT_NOT_IMAGE = "attachment_not_image"
 ATTACHMENTS_NOT_ON_TYPE = "attachments_not_on_type"
 
 
+#: SW-117. The bound and the shape of ``ref.job``: the ``job_id`` of SW-116
+#: (:data:`JOB_ID_MAX`, :data:`JOB_ID_PATTERN`, defined further down), which
+#: the row id of a job also fits. ``test_agent_run_wait_ref_r8.py`` pins the
+#: copies equal.
+WAITING_REF_JOB_MAX = 64
+WAITING_REF_JOB_PATTERN = r"^[A-Za-z0-9._:-]+$"
+
+
+class WaitingRefIn(BaseModel):
+    """``waiting.ref`` of an agent activity (WS-MCP SW-117,
+    ``agent_coordination.md`` §3.12.12). The holder of the work that the
+    agent waits on, with exactly one key:
+
+    * ``run_id``: another task run of the same organization;
+    * ``job``: an open job of SW-116 under the same run, by the id that
+      ``report_job`` answered or by the ``job_id`` that the agent reported;
+    * ``member``: the address of a member who can see the task;
+    * ``question``: the activity id of an open question on the task.
+
+    :func:`wait_ref_of` checks the target before any write. A holder is
+    display data only, and it grants nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: uuid.UUID | None = None
+    job: str | None = Field(default=None, min_length=1, max_length=WAITING_REF_JOB_MAX,
+                            pattern=WAITING_REF_JOB_PATTERN)
+    member: str | None = Field(default=None, min_length=3,
+                               max_length=agent_oauth.RUN_WAITING_REF_TARGET_MAX)
+    question: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> WaitingRefIn:
+        if len(self.model_fields_set & set(WAITING_REF_KEYS)) != 1 or sum(
+                getattr(self, key) is not None for key in WAITING_REF_KEYS) != 1:
+            raise ValueError("ref takes exactly one of run_id, job, member and question.")
+        return self
+
+    def kind_and_raw(self) -> tuple[str, str]:
+        """``(kind, raw target)``: the kind is a word of
+        ``agent_oauth.RUN_WAITING_REF_KINDS``."""
+        for key, kind in zip(WAITING_REF_KEYS, agent_oauth.RUN_WAITING_REF_KINDS, strict=True):
+            value = getattr(self, key)
+            if value is not None:
+                return kind, str(value)
+        raise ValueError("ref takes exactly one key.")  # pragma: no cover - the validator
+
+
+#: SW-117. The keys of ``waiting.ref``, in the order of
+#: ``agent_oauth.RUN_WAITING_REF_KINDS``: the key of each kind.
+WAITING_REF_KEYS: tuple[str, ...] = ("run_id", "job", "member", "question")
+
+
 class WaitingIn(BaseModel):
     """``waiting`` of an agent activity (task 1045a, ``agent_coordination.md``
     §3.2). What the agent waits on, how long, and a short note. The run reads
-    ``waiting`` until the time passes or a later activity comes."""
+    ``waiting`` until the time passes or a later activity comes. SW-117: an
+    optional ``ref`` names the holder of the work (:class:`WaitingRefIn`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     on: Literal["ci", "review", "deploy", "member", "agent"]
     until_minutes: int = Field(ge=1, le=AGENT_RUN_WAITING_MAX_MIN)
     note: str | None = Field(default=None, max_length=MAX_WAITING_NOTE)
+    ref: WaitingRefIn | None = None
 
 
 class ActivityIn(BaseModel):
@@ -1602,6 +1658,102 @@ async def _task_images(db: Any, task_id: str, ids: list[str]) -> list[dict[str, 
     return out
 
 
+# ── SW-117: the holder of a wait (agent_coordination.md §3.12.12) ──────────
+
+#: SW-117. The code of the 422 of a holder that :func:`wait_ref_of` refuses.
+#: The edge maps it to one fixed text.
+WAITING_REF_REFUSED = agent_oauth.RUN_WAITING_REF_REFUSED
+
+#: SW-117. The fixed text of each refusal, by kind. No text echoes the input.
+WAITING_REF_REFUSALS: dict[str, str] = {
+    "run": "ref.run_id must be another agent run of your organization.",
+    "job": "ref.job must be an open job of this run. Report it with report_job first.",
+    "member": "ref.member must be a member who can see the task of this run.",
+    "question": "ref.question must be an open question on the task of this run.",
+}
+
+#: SW-117. A task run of the bound organization, by id. FORCE RLS hides a run
+#: of another organization, and the org predicate is defence in depth.
+_WAIT_REF_RUN_SQL = (
+    "SELECT id FROM pm_agent_runs"
+    " WHERE id = CAST(:target AS uuid) AND task_id IS NOT NULL"
+    f"   AND organization_id = {BOUND_ORG_SQL}"
+)
+
+#: SW-117. An OPEN job (SW-116) of THIS run, by its row id or by the key of
+#: its ``job_id`` (:func:`job_key`). A sub-agent is no job, and an ended job
+#: holds no work. The index ``pm_agent_runs_parent`` serves the read.
+_WAIT_REF_JOB_SQL = (
+    "SELECT id FROM pm_agent_runs"
+    " WHERE kind = 'child' AND job_kind IS NOT NULL"
+    "   AND parent_run_id = CAST(:rid AS uuid) AND status = ANY(:open)"
+    "   AND (CAST(id AS text) = :target OR idempotency_key = :key)"
+    " ORDER BY created_at, id LIMIT 1"
+)
+
+#: SW-117. The run of an elicitation on the task. :data:`_OPEN_ELICITATIONS_SQL`
+#: then decides whether it is open: the ONE rule of an open question.
+_WAIT_REF_QUESTION_SQL = (
+    "SELECT a.run_id FROM pm_agent_run_activities a"
+    " WHERE a.id = CAST(:target AS uuid) AND a.task_id = CAST(:tid AS uuid)"
+    "   AND a.type = 'elicitation'"
+)
+
+
+def _wait_ref_refused(kind: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": WAITING_REF_REFUSED, "message": WAITING_REF_REFUSALS[kind]})
+
+
+async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str, str] | None:
+    """SW-117. ``(kind, target)`` of the holder that *ref* names, after the
+    check of its kind, else ``None`` with no ref. It runs inside the caller's
+    transaction and before any write, so a refusal (422
+    :data:`WAITING_REF_REFUSED`) leaves the wait as it was:
+
+    * ``run``: a task run of the bound organization, and not *run* itself.
+    * ``job``: an open job of SW-116 under *run*. The target is the row id
+      of the job, which the map gives as ``child_id``.
+    * ``member``: an address that :func:`notifications.deliverable` finds can
+      open the task of *run*: the one rule of who can see a task (both arms,
+      and the tenant). The target is the address in lower case.
+    * ``question``: an elicitation on the task of *run* that
+      :data:`_OPEN_ELICITATIONS_SQL` reads as open: no prompt answers it.
+
+    The holder is display data only. No gate, holder rule or visibility
+    seam reads it. The map read gives its target only to a viewer who may see
+    it (``agent_summary._wait_ref_out``)."""
+    if ref is None:
+        return None
+    kind, raw = ref.kind_and_raw()
+    run_id, task_id = str(run.id), str(run.task_id)
+    target: str | None = None
+    if kind == "run":
+        if raw != run_id:
+            found = (await db.execute(text(_WAIT_REF_RUN_SQL), {"target": raw})).scalar()
+            target = str(found) if found is not None else None
+    elif kind == "job":
+        found = (await db.execute(text(_WAIT_REF_JOB_SQL), {
+            "rid": run_id, "open": list(AGENT_RUN_OPEN_STATUSES), "target": raw.lower(),
+            "key": job_key(run_id, raw)})).scalar()
+        target = str(found) if found is not None else None
+    elif kind == "member":
+        address = raw.strip().lower()
+        if address and await deliverable(db, [address], task_id):
+            target = address
+    else:
+        found = (await db.execute(text(_WAIT_REF_QUESTION_SQL),
+                                  {"target": raw, "tid": task_id})).scalar()
+        if found is not None:
+            open_rows = (await db.execute(text(_OPEN_ELICITATIONS_SQL),
+                                          {"ids": [str(found)]})).fetchall()
+            if any(str(r.id) == raw for r in open_rows):
+                target = raw
+    if target is None:
+        raise _wait_ref_refused(kind)
+    return kind, target
+
+
 async def _write_activity(
     db: Any,
     run: Any,
@@ -1660,6 +1812,12 @@ async def _write_activity(
     :func:`_move_run` sets ``waiting_on`` and ``waiting_until``. An activity
     with no *waiting* clears both, whoever writes it.
 
+    SW-117. ``waiting.ref`` names the holder of the work. :func:`wait_ref_of`
+    checks it after the replay check and before any write, so a refusal is a
+    422 that leaves the wait as it was. :func:`_move_run` writes the holder
+    in the same assignment as the wait. The holder stays out of ``content``,
+    because the timeline shows the content to each reader of the task.
+
     CIV-14b (spec §12.9 item 2). *attachment_ids* are images of the run's
     task, read AFTER the replay check, so a retry returns its first row.
     :func:`_task_images` refuses an id of another task or a file that is not
@@ -1680,6 +1838,8 @@ async def _write_activity(
         raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
     # CIV-14b: before any write, so a refused id moves no status.
     images = await _image_content(db, task_id, attachment_ids)
+    # SW-117: before any write too, so a refused holder leaves the wait as it was.
+    wait_ref = await wait_ref_of(db, run, waiting.ref if waiting is not None else None)
 
     new_status = transition(run.status, event or _event_of(kind, signal))
     reopened_end: str | None = None
@@ -1787,6 +1947,7 @@ async def _write_activity(
         # status keeps a wait.
         wait=((waiting.on, waiting.until_minutes)
               if waiting is not None and new_status == "in_progress" else None),
+        wait_ref=wait_ref,
     )
     return _Written(made, True, commented, cleared)
 
@@ -1874,7 +2035,8 @@ _END_CHILDREN_SQL = (
     "UPDATE pm_agent_runs SET"
     " status = CASE WHEN job_kind IS NULL THEN :status ELSE :abandoned END,"
     " ended_at = :ts, last_activity_at = :ts,"
-    " waiting_on = NULL, waiting_until = NULL"
+    " waiting_on = NULL, waiting_until = NULL,"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
     " WHERE parent_run_id = CAST(:rid AS uuid) AND kind = 'child'"
     "   AND status = ANY(:open)"
 )
@@ -1904,6 +2066,7 @@ async def _move_run(
     via: str | None,
     error_body: str | None = None, error_activity: str | None = None, stop: bool = False,
     wait: tuple[str, int] | None = None,
+    wait_ref: tuple[str, str] | None = None,
 ) -> list[str]:
     """Set the run's status and stamps. Column names are fixed here, and
     only the values are bound.
@@ -1920,6 +2083,12 @@ async def _move_run(
     ``waiting_until``, which is *ts* plus the minutes. Every other move
     clears both: a later activity of any author, and a close. So the run
     reads ``waiting`` only while the waiting line is the newest activity.
+
+    SW-117. *wait_ref* is ``(kind, target)`` of the holder that
+    :func:`wait_ref_of` checked. ``waiting_ref_kind`` and
+    ``waiting_ref_target`` take it in the same assignment as the wait, and
+    only while *wait* is set. So every move that clears the wait clears the
+    holder too, and the CHECK ``pm_agent_runs_waiting_ref_pair`` holds.
 
     *user* is ``None`` only for a move that the server makes with no caller:
     the archive close of the SW-10a sweep (:func:`close_archived_run`). Such a
@@ -1945,11 +2114,17 @@ async def _move_run(
         "waiting_on = CAST(:won AS text)",
         "waiting_until = CASE WHEN CAST(:won AS text) IS NULL THEN NULL"
         " ELSE CAST(:ts AS timestamptz) + make_interval(mins => CAST(:wmin AS integer)) END",
+        # SW-117: the holder moves with the wait, in this one assignment.
+        "waiting_ref_kind = CAST(:wrk AS text)",
+        "waiting_ref_target = CAST(:wrt AS text)",
     ]
+    held = wait_ref if wait is not None else None
     params: dict[str, Any] = {
         "rid": str(run.id), "status": new_status, "ts": ts,
         "won": wait[0] if wait is not None else None,
         "wmin": wait[1] if wait is not None else None,
+        "wrk": held[0] if held is not None else None,
+        "wrt": held[1] if held is not None else None,
     }
     if via is not None:
         agent = getattr(user, "agent", None)
@@ -2988,7 +3163,8 @@ _OPEN_CHILDREN_SQL = (
 #: parent, and an ended child stays as it is.
 _STOP_CHILD_SQL = (
     "UPDATE pm_agent_runs SET status = :status, ended_at = :ts, last_activity_at = :ts,"
-    " waiting_on = NULL, waiting_until = NULL"
+    " waiting_on = NULL, waiting_until = NULL,"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
     " WHERE kind = 'child' AND parent_run_id = CAST(:rid AS uuid)"
     "   AND idempotency_key = :key AND member_email = :me"
     "   AND status = ANY(:open)"
@@ -4970,9 +5146,14 @@ _SPEND_CLOSE_LINE_SQL = (
 )
 
 #: The wait that the run had before the close, restored with the run.
+#: SW-117: the holder of the wait does not come back. The marker keeps no
+#: holder, because the close line shows to each reader of the task, and a
+#: member address must not. So the wait comes back with no holder.
 _RESTORE_WAIT_SQL = (
     "UPDATE pm_agent_runs SET waiting_on = CAST(:won AS text),"
-    " waiting_until = CAST(:wun AS timestamptz) WHERE id = CAST(:rid AS uuid)"
+    " waiting_until = CAST(:wun AS timestamptz),"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
+    " WHERE id = CAST(:rid AS uuid)"
 )
 
 

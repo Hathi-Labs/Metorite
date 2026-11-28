@@ -140,6 +140,17 @@ export interface PlanOptions extends MapView {
   me?: string;
   /** The selected session. It always draws. */
   pin: string | null;
+  /**
+   * AMR-9: the station filter, the ids of the cards that one station holds.
+   * Like a find, it shows each card it holds and ignores the folds. Both
+   * compose: a card draws when it matches the find AND the station holds it.
+   */
+  only?: ReadonlySet<string> | null;
+}
+
+/** True while a find or a station filter narrows the map. Then the folds do not apply. */
+export function isFiltering(options: Pick<PlanOptions, "find" | "only">): boolean {
+  return Boolean(options.find.trim()) || Boolean(options.only);
 }
 
 /** One state node: the sessions of a state that draw no card. */
@@ -218,9 +229,11 @@ export function orderGroups(groups: readonly LensGroup[], starts?: ReadonlyMap<s
 
 function draftOf(person: LensPerson, options: PlanOptions): Draft | null {
   const { mode, find, nameOf, folds, restOpen, pin } = options;
-  const q = find.trim();
+  const only = options.only ?? null;
+  const q = isFiltering(options);
   const all = personSessions(person);
-  const matches = q ? all.filter((s) => matchesFind(s, q, nameOf(s.person))) : all;
+  const hit = (s: LensSession): boolean => matchesFind(s, find, nameOf(s.person)) && (!only || only.has(s.id));
+  const matches = q ? all.filter(hit) : all;
   if (q && matches.length === 0 && !all.some((s) => s.id === pin)) return null;
   const everyState = mode === "all" || restOpen.has(person.person);
   const visible = (s: LensSession): boolean => s.id === pin || (q ? matches.includes(s) : everyState || isActive(s));

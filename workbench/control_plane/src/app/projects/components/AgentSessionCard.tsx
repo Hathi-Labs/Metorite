@@ -102,6 +102,7 @@ export function SessionCard({
   onToggleSubs,
   namesOnly = false,
   onMap = false,
+  inScope = null,
 }: {
   session: LensSession;
   nowMs: number;
@@ -115,6 +116,8 @@ export function SessionCard({
   namesOnly?: boolean;
   /** AMR-5 (decision G2): the card of the map, with the task, the machine and a foot. */
   onMap?: boolean;
+  /** AMR-9: the sessions that a baton line can reach on the map (`waitedAgent`). */
+  inScope?: ReadonlySet<string> | null;
 }) {
   const loud = session.state === "you" || session.state === "waiting" || session.state === "failed";
   const age = relativeTime(session.lastAt, nowMs);
@@ -141,7 +144,7 @@ export function SessionCard({
             <span className="min-w-0 truncate text-xl font-semibold">{session.name}</span>
           </span>
         ) : onMap ? (
-          <MapBody session={session} nowMs={nowMs} age={age} holdCount={toggle !== undefined} />
+          <MapBody session={session} nowMs={nowMs} age={age} holdCount={toggle !== undefined} inScope={inScope} />
         ) : (
           <>
             <span className="flex min-w-0 items-center gap-1.5">
@@ -200,8 +203,16 @@ export function SessionCard({
 }
 
 /** The wait fact of a map card (decision G1), as a chip of its state. */
-export function CardFact({ session, nowMs }: { session: LensSession; nowMs: number }) {
-  const fact = cardFact(session, nowMs);
+export function CardFact({
+  session,
+  nowMs,
+  inScope = null,
+}: {
+  session: LensSession;
+  nowMs: number;
+  inScope?: ReadonlySet<string> | null;
+}) {
+  const fact = cardFact(session, nowMs, inScope);
   return fact ? (
     <span data-agent-lens-state={session.state} className={`${STATE_PILL} min-w-0 ${lensChip(session.state)}`}>
       <span className="truncate">{fact}</span>
@@ -219,12 +230,14 @@ function MapBody({
   nowMs,
   age,
   holdCount,
+  inScope,
 }: {
   session: LensSession;
   nowMs: number;
   age: string;
   /** The count is a button above the card, so the body only keeps its room. */
   holdCount: boolean;
+  inScope: ReadonlySet<string> | null;
 }) {
   const subs = session.subs.total > 0;
   return (
@@ -243,7 +256,7 @@ function MapBody({
         ) : null}
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-        <CardFact session={session} nowMs={nowMs} />
+        <CardFact session={session} nowMs={nowMs} inScope={inScope} />
         {subs ? (
           <span
             className={`${CHIP} ml-auto ${holdCount ? "invisible" : ""}`}

@@ -11,6 +11,10 @@
  * AMR-4 (§3.12.9): an agent opens its sub-agent rows. Under 60 % zoom the cards
  * show their names only.
  *
+ * AMR-9 (task 4227): the delivery rail at the right says who holds the work
+ * now. A click on a station filters the map to the cards it holds. A click on
+ * a People row opens the questions. Each card draws at most one baton line.
+ *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click selects a node,
  * and the details open beside the map.
  */
@@ -35,8 +39,20 @@ import { useTheme } from "next-themes";
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
+import { agentLineStroke } from "@/lib/statusAccent";
 import { relativeTime } from "@/lib/taskCard";
 
+import {
+  type StationKey,
+  NO_DATA_MARK,
+  ageWords,
+  personRowText,
+  stationText,
+  toneChip,
+  toneKey,
+  toneMark,
+  toneWord,
+} from "../lib/agentBaton";
 import {
   type Graph,
   type GraphEdgeKind,
@@ -58,10 +74,10 @@ import {
   subWords,
   workLine,
 } from "../lib/agentLenses";
-import { contextPlace } from "../lib/agentMap";
+import { NO_DATA, NO_ONE_WAITS, OLDEST_WORD, PEOPLE_STATION, STATION_WORDS, WAITS_ON_WORD, contextPlace } from "../lib/agentMap";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { EVERYONE } from "./AgentDetails";
-import { CARD_FACE, CHIP, CardFact, CountLine, SessionCard, SubShort, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, STATE_PILL, SessionCard, SubShort, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -73,7 +89,12 @@ const CARD_SQUARES = 28;
 const LINE: Record<GraphEdgeKind, string> = {
   tree: "color-mix(in srgb, var(--muted-foreground) 45%, transparent)",
   dispatch: "color-mix(in srgb, var(--muted-foreground) 70%, transparent)",
+  baton: agentLineStroke(toneKey("ok")),
+  trunk: agentLineStroke(toneKey("ok")),
 };
+/** AMR-9: a baton line is dashed, so it never reads as a dispatch line. */
+const BATON_DASH = "5 4";
+
 
 /** What a node can ask of the map. */
 export interface NodeActions {
@@ -89,6 +110,10 @@ export interface NodeActions {
   onPickSession: (session: LensSession) => void;
   /** Opens the details of a session by its id. */
   onPickId: (sessionId: string) => void;
+  /** AMR-9: a click on a station sets or clears the station filter. */
+  onStation?: (key: StationKey) => void;
+  /** AMR-9: a click on a People row opens the questions of that person. */
+  onPersonRow?: (person: string) => void;
 }
 
 interface NodeData extends Record<string, unknown>, NodeActions {
@@ -99,6 +124,8 @@ interface NodeData extends Record<string, unknown>, NodeActions {
   nameOf: (email: string) => string;
   subsOpen: boolean;
   namesOnly: boolean;
+  /** AMR-9: the sessions that a baton line can reach (`Graph.reach`). */
+  reach: ReadonlySet<string> | null;
 }
 
 /** "47 agents · 4 active". */
@@ -139,6 +166,9 @@ export function GraphCard({ data }: { data: NodeData }) {
   const { node, selected, nowMs, nameOf, onPick, onFold, subsOpen, namesOnly, onToggleSubs } = data;
   const pick = () => onPick(node);
   const fold = () => onFold(node);
+  if (node.kind === "station" || node.kind === "people" || node.kind === "personrow" || node.kind === "trunk") {
+    return <RailCard data={data} />;
+  }
   if (node.kind === "session") {
     return (
       <SessionCard
@@ -150,6 +180,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         onToggleSubs={() => onToggleSubs(node.session.id)}
         namesOnly={namesOnly}
         onMap
+        inScope={data.reach}
       />
     );
   }
@@ -318,7 +349,7 @@ export function GraphCard({ data }: { data: NodeData }) {
   if (node.kind !== "orch") return null;
   const s = node.session;
   const place = `${machineWord(s)}${s.model ? ` · ${s.model}` : ""}`;
-  const fact = cardFact(s, nowMs);
+  const fact = cardFact(s, nowMs, data.reach);
   const folded = `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
   const age = relativeTime(s.lastAt, nowMs);
   return (
@@ -354,7 +385,7 @@ export function GraphCard({ data }: { data: NodeData }) {
                 <CountLine counts={countStates(node.members)} />
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-                <CardFact session={s} nowMs={nowMs} />
+                <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
                 {/* Holds the room of the count button, which sits above the card. */}
                 {s.subs.total > 0 ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
@@ -382,6 +413,118 @@ export function GraphCard({ data }: { data: NodeData }) {
           <SubShort subs={s.subs} icon={subsOpen ? "ChevronDown" : "GitFork"} />
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+/** "3 lines drawn": the words of a trunk chip. */
+export const linesWord = (n: number): string => `${n} ${n === 1 ? "line" : "lines"} drawn`;
+
+/** AMR-9. A station, the People head, a People row or a trunk node of the rail. */
+function RailCard({ data }: { data: NodeData }) {
+  const { node, namesOnly, nameOf } = data;
+  if (node.kind === "trunk") {
+    return (
+      // The chip counts the lines that the map draws. The station counts every
+      // session in scope that it holds, folded or not (`batonBoard`).
+      <span
+        role="img"
+        aria-label={linesWord(node.count)}
+        title={linesWord(node.count)}
+        data-agent-trunk={node.target}
+        data-agent-tone={node.tone}
+        className={`${STATE_PILL} h-full w-full justify-center ${toneChip(node.tone)}`}
+      >
+        {node.count}
+      </span>
+    );
+  }
+  if (node.kind === "people") {
+    return (
+      <div data-agent-people-station="" className="flex h-full w-full items-center gap-1.5 px-1 text-xs font-semibold text-muted-foreground">
+        <Icon name="Users" size={13} aria-hidden />
+        <span>{PEOPLE_STATION}</span>
+        {node.count === 0 && !namesOnly ? <span className="font-normal">· {NO_ONE_WAITS}</span> : null}
+      </div>
+    );
+  }
+  if (node.kind === "personrow") {
+    const row = node.row;
+    const text = personRowText(row, nameOf);
+    const open = () => data.onPersonRow?.(row.person);
+    const name = nameOf(row.person);
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label={text}
+        onClick={open}
+        onKeyDown={pressKeys(open)}
+        data-agent-person-row={row.person}
+        data-agent-tone={row.tone}
+        className="flex h-full w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-2 text-left text-xs shadow-sm hover:shadow-md"
+      >
+        <span aria-hidden className={`size-2 shrink-0 rounded-full ${toneMark(row.tone)}`} />
+        {namesOnly ? null : <PersonAvatar email={row.person} displayName={name} size={20} />}
+        <span className={`min-w-0 flex-1 truncate font-medium text-foreground ${namesOnly ? "text-xl" : ""}`}>{name}</span>
+        <span aria-hidden data-agent-rail-count="" className={`shrink-0 font-semibold text-foreground ${namesOnly ? "text-xl" : ""}`}>
+          {row.count}
+        </span>
+        {!namesOnly && row.oldestS !== null ? (
+          <span className="shrink-0 text-muted-foreground">{ageWords(row.oldestS)}</span>
+        ) : null}
+        {/* The word, not only the colour: in light mode the amber and red tokens look alike. */}
+        {!namesOnly && row.tone !== "ok" ? (
+          <span data-agent-row-word="" className={`${STATE_PILL} shrink-0 ${toneChip(row.tone)}`}>{toneWord(row.tone)}</span>
+        ) : null}
+      </div>
+    );
+  }
+  if (node.kind !== "station") return null;
+  const row = node.row;
+  const can = row.count > 0;
+  const press = () => data.onStation?.(row.key);
+  return (
+    <div
+      role="button"
+      tabIndex={can ? 0 : -1}
+      aria-disabled={!can}
+      aria-pressed={node.picked}
+      aria-label={stationText(row)}
+      onClick={can ? press : undefined}
+      onKeyDown={can ? pressKeys(press) : undefined}
+      data-agent-station={row.key}
+      data-agent-tone={row.data ? row.tone : "none"}
+      className={`flex h-full w-full flex-col justify-center gap-0.5 rounded-lg border border-border bg-card px-2.5 text-left shadow-sm ${can ? "cursor-pointer hover:shadow-md" : ""} ${ring(node.picked)}`}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span aria-hidden className={`size-2 shrink-0 rounded-full ${row.data && can ? toneMark(row.tone) : NO_DATA_MARK}`} />
+        <span className={`min-w-0 flex-1 truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>
+          {STATION_WORDS[row.key]}
+        </span>
+        {/* The count shows at every zoom, names-only too. A station with no data shows none. */}
+        {row.data ? <span
+          aria-hidden
+          data-agent-rail-count=""
+          className={`shrink-0 font-semibold ${namesOnly ? "text-xl" : "text-sm"} ${can ? "text-foreground" : "text-muted-foreground"}`}
+        >
+          {row.count}
+        </span> : null}
+      </span>
+      {namesOnly ? null : (
+        <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+          {!row.data ? (
+            <span>{NO_DATA}</span>
+          ) : can && row.oldestS !== null ? (
+            <span className="truncate">
+              {OLDEST_WORD} {ageWords(row.oldestS)}
+            </span>
+          ) : null}
+          {row.data && can && row.tone !== "ok" ? (
+            <span className={`${STATE_PILL} ml-auto ${toneChip(row.tone)}`}>{toneWord(row.tone)}</span>
+          ) : null}
+        </span>
+      )}
     </div>
   );
 }
@@ -491,6 +634,57 @@ function StartView({ box, graph, resetKey }: { box: React.RefObject<HTMLDivEleme
     const timer = window.setTimeout(apply, 60);
     return () => window.clearTimeout(timer);
   }, [box, graph, resetKey, setViewport]);
+  return null;
+}
+
+/**
+ * AMR-9. True when the right edge of the map (the rail and its text) is past
+ * the right edge of the box, so the view must fit again.
+ */
+export function rightClipped(
+  nodes: ReadonlyArray<{ x: number; w: number }>,
+  view: { x: number; zoom: number },
+  width: number,
+): boolean {
+  if (nodes.length === 0 || width <= 0) return false;
+  const right = Math.max(...nodes.map((n) => n.x + n.w));
+  return right * view.zoom + view.x > width - PAD / 2;
+}
+
+/**
+ * AMR-9. The box narrows when the dock opens or the window shrinks. If the rail
+ * is then cut at the right, the view fits again, with the full rail. A change
+ * that cuts nothing moves nothing.
+ */
+function KeepRail({ box, graph }: { box: React.RefObject<HTMLDivElement | null>; graph: Graph }) {
+  const { getViewport, setViewport } = useReactFlow();
+  const latest = useRef(graph);
+  useEffect(() => {
+    latest.current = graph;
+  }, [graph]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    let timer = 0;
+    const watch = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const size = el.getBoundingClientRect();
+        const nodes = latest.current.nodes;
+        if (!nodes.some((n) => n.kind === "station")) return;
+        const view = getViewport();
+        if (!rightClipped(nodes, view, size.width)) return;
+        // Fit the width, and keep the rows that the member looks at near the same place.
+        const fit = startViewport(nodes, size);
+        void setViewport({ x: fit.x, zoom: fit.zoom, y: view.y * (fit.zoom / view.zoom) });
+      }, 120);
+    });
+    watch.observe(el);
+    return () => {
+      window.clearTimeout(timer);
+      watch.disconnect();
+    };
+  }, [box, getViewport, setViewport]);
   return null;
 }
 
@@ -614,6 +808,14 @@ export function Legend() {
           </dt>
           <dd>Dispatched</dd>
         </div>
+        <div className="contents">
+          <dt aria-hidden>
+            <svg width="28" height="8">
+              <path d="M1,4 H27" fill="none" stroke={LINE.baton} strokeWidth={1.5} strokeDasharray={BATON_DASH} />
+            </svg>
+          </dt>
+          <dd>{WAITS_ON_WORD}</dd>
+        </div>
       </dl>
     </Panel>
   );
@@ -656,7 +858,7 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
   const [hover, setHover] = useState<string | null>(null);
   const [namesOnly, setNamesOnly] = useState(false);
   const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
-  const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession } = actions;
+  const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow } = actions;
   const pickId = useCallback(
     (sessionId: string) => {
       const session = model.byId.get(sessionId);
@@ -694,19 +896,27 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
           onBucket,
           onPickSession,
           onPickId: pickId,
+          onStation,
+          onPersonRow,
+          reach: graph.reach ?? null,
         },
         draggable: false,
         connectable: false,
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, lit, nowMs, options.nameOf, onPick, onFold, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId],
+    [graph, selectedId, lit, nowMs, options.nameOf, onPick, onFold, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow],
   );
   const edges: Edge[] = useMemo(
     () =>
       graph.edges.map((edge) => {
         const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
-        const arrow = edge.kind !== "tree";
+        // A dispatch line into a card that waits on that dispatcher takes the baton style.
+        const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
+        const dashed = edge.kind === "baton" || edge.waits === true;
+        const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
+        // A baton into a trunk node has no arrow: the trunk carries it on.
+        const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
         return {
           id: edge.id,
           source: edge.from,
@@ -716,11 +926,12 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
           focusable: false,
           selectable: false,
           style: {
-            stroke: LINE[edge.kind],
-            strokeWidth: on ? 2.25 : 1.4,
+            stroke,
+            strokeWidth: (on ? 2.25 : 1.4) + (edge.kind === "trunk" ? 0.8 : 0),
             opacity: lit !== null && !on ? 0.2 : 1,
+            ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
           },
-          ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: LINE[edge.kind] } } : {}),
+          ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke } } : {}),
         };
       }),
     [graph, lit],
@@ -762,10 +973,11 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} size={1.2} />
-          <StartView box={box} graph={graph} resetKey={`${options.person}|${options.mode}|${options.find.trim()}|${unit}`} />
+          <StartView box={box} graph={graph} resetKey={`${options.person}|${options.mode}|${options.find.trim()}|${options.rail?.picked ?? ""}|${unit}`} />
           <ZoomWatch onChange={setNamesOnly} />
           <CenterOn graph={graph} focus={focus} />
           <KeepSelected box={box} graph={graph} selectedId={selectedId} />
+          <KeepRail box={box} graph={graph} />
           <ShowSubs box={box} graph={graph} sessionId={subs?.sessionId ?? null} />
           {legend ? <Legend /> : null}
           <Controls legend={legend} onLegend={() => setLegend((v) => !v)} />

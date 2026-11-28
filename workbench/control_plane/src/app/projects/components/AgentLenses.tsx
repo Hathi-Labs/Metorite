@@ -10,6 +10,9 @@
  * in a dock at the right, where the task panel opens. A narrow window uses the
  * shared `Modal`. At 760 px and under, the phone view takes the place of the map.
  *
+ * AMR-9: the rail at the right of the map says who holds the work now. A
+ * station filters the map to its cards. A second click, or Escape, clears it.
+ *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
  * panel, of the question card or of the session details ("Release all runs",
  * SW-62 item 4), and each keeps its own route.
@@ -28,9 +31,17 @@ import SelectButton from "@/components/ui/SelectButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 import { agentMapApi, questionsApi } from "../lib/api";
+import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
 import { QUESTIONS_COPY } from "../lib/agentQuestions";
 import { type MapPrefs, readPrefs, writePrefs } from "../lib/agentMapPrefs";
-import { type AgentMap, type AgentMapRead, MAP_RESPONSE_MARK, MAP_TRUNCATED_COPY } from "../lib/agentMap";
+import {
+  type AgentMap,
+  type AgentMapRead,
+  CLEAR_STATION_LABEL,
+  MAP_RESPONSE_MARK,
+  MAP_TRUNCATED_COPY,
+  STATION_WORDS,
+} from "../lib/agentMap";
 import { type GraphNode, type OpenSubs, ROOT_ID, drawnContextIds } from "../lib/agentGraph";
 import { type LensSession, type LensState, buildLensModel, lensIcon, matchesFind, subRows } from "../lib/agentLenses";
 import {
@@ -222,6 +233,7 @@ export function AgentLenses({
   const [focus, setFocus] = useState<GraphFocus | null>(null);
   const [questionAt, setQuestionAt] = useState(0);
   const [selection, setSelection] = useState<LensSelection | null>(null);
+  const [picked, setPicked] = useState<StationPick | null>(null);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const signedIn = useAccess().access.email;
@@ -283,9 +295,32 @@ export function AgentLenses({
   const [starts, setStarts] = useState<ReadonlyMap<string, number>>(() => new Map());
   const seenStarts = model ? rememberStarts(starts, model.sessions, nowMs) : starts;
   if (seenStarts !== starts) setStarts(seenStarts);
+  // AMR-9: the batons of the sessions in scope. A station that holds no card
+  // filters nothing, so a read that empties it clears the filter.
+  const board = useMemo(
+    () => (model ? batonBoard(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs) : null),
+    [model, scope, nowMs],
+  );
+  // A read that empties the station, or a new People choice, ends the filter
+  // for good: the state stores the null, so the filter never comes back.
+  const kept = board ? keptStation(picked, board, scope) : null;
+  if (kept !== picked && board) setPicked(kept);
+  const station = kept?.key ?? null;
+  const only = useMemo(() => (board ? heldBy(board, station) : null), [board, station]);
   const options = useMemo(
-    () => ({ ...view, mode, person: scope, find, nameOf, me: mine, pin: selected, starts: seenStarts }),
-    [view, mode, scope, find, nameOf, mine, selected, seenStarts],
+    () => ({
+      ...view,
+      mode,
+      person: scope,
+      find,
+      nameOf,
+      me: mine,
+      pin: selected,
+      starts: seenStarts,
+      only,
+      rail: board ? { board, picked: only ? station : null } : null,
+    }),
+    [view, mode, scope, find, nameOf, mine, selected, seenStarts, only, board, station],
   );
 
   // AMR-5b: a context node draws only with a lane that it dispatched. When its
@@ -383,6 +418,22 @@ export function AgentLenses({
     [subsShown, subsRead],
   );
   const toggleSubs = useCallback((id: string) => setSubsOf((old) => (old === id ? null : id)), []);
+  const onStation = useCallback(
+    (key: StationKey) => setPicked((old) => (old?.key === key && old.scope === scope ? null : { key, scope })),
+    [scope],
+  );
+  /** A People row opens the questions: the pager stop of that person, else their oldest wait. */
+  const onPersonRow = useCallback(
+    (who: string) => {
+      if (!board) return;
+      const id = personStop(board, who, stops);
+      if (!id) return;
+      const stop = stops.indexOf(id);
+      if (stop >= 0) setQuestionAt(stop);
+      goToSession(id);
+    },
+    [board, stops, goToSession],
+  );
   const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
     () => ({
       onPick,
@@ -391,8 +442,10 @@ export function AgentLenses({
       onBucket,
       onToggleSubs: toggleSubs,
       onPickSession: (s: LensSession) => goToSession(s.id),
+      onStation,
+      onPersonRow,
     }),
-    [onPick, onFold, onRest, onBucket, toggleSubs, goToSession],
+    [onPick, onFold, onRest, onBucket, toggleSubs, goToSession, onStation, onPersonRow],
   );
 
   if (read.kind === "loading" || (read.kind === "ready" && !model)) {
@@ -487,7 +540,16 @@ export function AgentLenses({
   };
   return (
     <div data-agent-lenses="map" className="flex h-full min-h-0 flex-1">
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div
+        className="flex min-w-0 flex-1 flex-col"
+        onKeyDown={(e) => {
+          // AMR-9: Escape clears the station filter. The legend takes it first.
+          if (e.key === "Escape" && !e.defaultPrevented && only) {
+            e.preventDefault();
+            setPicked(null);
+          }
+        }}
+      >
         <div className="@container shrink-0 border-b border-border">
           <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[32rem]:gap-x-1">
             <SelectButton
@@ -527,6 +589,18 @@ export function AgentLenses({
                 aria-label={FIND_LABEL}
               />
             </div>
+            {only && station ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="X"
+                aria-label={`${CLEAR_STATION_LABEL}: ${STATION_WORDS[station]}`}
+                data-agent-station-filter={station}
+                onClick={() => setPicked(null)}
+              >
+                {STATION_WORDS[station]}
+              </Button>
+            ) : null}
             {stops.length > 0 ? (
               <div className="ml-auto flex items-center gap-0.5" role="group" aria-label={NEEDS_YOU} data-agent-question-pager="">
                 <Button
