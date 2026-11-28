@@ -70,6 +70,15 @@ describe("blockStateCopy", () => {
   });
 });
 
+describe("blockStateCopy under a period (STU-LY-7b, rule 5)", () => {
+  it("an empty block says that the period holds nothing, not 'yet'", () => {
+    const copy = blockStateCopy("empty", { noun: "visits", create: "visit", period: "the last 7 days" });
+    expect(copy.message).toBe("No visits in the last 7 days.");
+    expect(copy.action).toBeUndefined();
+    expect(blockStateCopy("empty", { noun: "visits", period: null }).message).toBe("No visits yet.");
+  });
+});
+
 describe("pluralOf", () => {
   it("makes the lower-case plural of an object label", () => {
     expect(pluralOf("Visit")).toBe("visits");

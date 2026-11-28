@@ -66,6 +66,8 @@ export interface BlockStateWords {
   retryable?: boolean;
   /** The session ended (see `BlockStateInput.signedOut`). */
   signedOut?: boolean;
+  /** The period that cuts the block, in words: "the last 7 days" (STU-LY-7b). An empty block then says that the period holds nothing. */
+  period?: string | null;
 }
 
 /** The sentence of one state. Loading has no copy, and the skeleton draws it. */
@@ -76,6 +78,9 @@ export function blockStateCopy(
   const { noun, create, askWho } = words;
   switch (kind) {
     case "empty":
+      if (words.period) {
+        return { icon: "CalendarX", message: `No ${noun} in ${words.period}.`, hint: "Pick All time to see all of them." };
+      }
       return create
         ? {
             icon: "Inbox",

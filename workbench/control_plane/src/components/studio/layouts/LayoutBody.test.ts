@@ -144,7 +144,8 @@ describe("the frame", () => {
   });
   it("draws the period control and cuts each tile source by it, and links a tile to its list (STU-LY-7b)", () => {
     expect(frame).toContain("data-dashboard-period");
-    expect(frame).toContain("periodNode(model.node, periodFilter(");
+    expect(frame).toContain("periodNode(model.node, periodRange(");
+    expect(frame).toContain("dashboardPeriod(tiles)");
     expect(frame).toContain("tileTarget(");
     expect(frame).toContain("Open the list");
   });

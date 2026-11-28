@@ -1,68 +1,153 @@
 /**
- * STU-LY-7b fence: the period of a dashboard adds one date filter, and a tile links to the page that lists its object.
+ * STU-LY-7b fence: the strict period of a dashboard (task 3353) and the link from a tile to its list.
  *
- * Mutation 1: let `periodFilter` return a filter for `all`. "all time adds no filter" turns red.
- * Mutation 2: let `periodNode` change its input. "never changes its input" turns red.
- * Mutation 3: let `tileTarget` return the page that it starts from. "never returns the page it starts from" turns red.
+ * Mutation 1: let `dashboardPeriod` take the field of the first tile only. "a mixed-field dashboard has no period" turns red.
+ * Mutation 2: drop the upper bound of `periodRange`. "a lower AND an upper bound" turns red.
+ * Mutation 3: compute the day in UTC, not in the zone. "the day of the member, at a zone boundary" turns red.
+ * Mutation 4: let `dashboardPeriod` skip the MAX_FILTERS room check. "a source with no room" turns red.
+ * Mutation 5: let `drawnViews` count a later tab or the side view. "a list in a later tab or a side panel" turns red.
  */
 import { describe, expect, it } from "vitest";
 
-import { PERIODS, isPeriod, periodFieldOf, periodFilter, periodNode, tileTarget, withPeriod } from "./periodModel";
+import {
+  PERIODS, dashboardPeriod, drawnViews, isPeriod, periodFieldsOf, periodNode, periodRange, periodWords, tileTarget, withPeriod,
+  type PeriodField,
+} from "./periodModel";
 import { encodePageState, decodePageState, EMPTY_PAGE_STATE } from "./pageState";
+import { MAX_FILTERS } from "./viewBlocks";
 
-const NOW = new Date("2026-11-15T10:00:00Z");
+const visit: PeriodField[] = [
+  { key: "name", type: "text", hot: true },
+  { key: "visited", type: "date", label: "Visit date", hot: true },
+  { key: "created", type: "datetime", label: "Created", hot: true },
+];
+const claim: PeriodField[] = [{ key: "created", type: "datetime", label: "Created", hot: true }, { key: "paid", type: "date", hot: true }];
+const note: PeriodField[] = [{ key: "body", type: "text", hot: true }];
 
 describe("periods", () => {
-  it("names all time, 7, 30 and 90 days", () => {
+  it("names all time, 7, 30 and 90 days, and words each one", () => {
     expect(PERIODS.map((p) => p.id)).toEqual(["all", "7d", "30d", "90d"]);
     expect(isPeriod("30d")).toBe(true);
     expect(isPeriod("1y")).toBe(false);
+    expect(periodWords("7d")).toBe("the last 7 days");
+    expect(periodWords("all")).toBeNull();
+    expect(periodWords("1y")).toBeNull();
   });
 });
 
-describe("periodFieldOf", () => {
-  it("takes the first hot date or datetime field", () => {
-    expect(periodFieldOf([{ key: "n", type: "text", hot: true }, { key: "d", type: "date", hot: true }, { key: "e", type: "datetime", hot: true }])).toBe("d");
+describe("periodFieldsOf", () => {
+  it("keeps the hot date and datetime fields of one value, in order", () => {
+    expect(periodFieldsOf(visit).map((f) => f.key)).toEqual(["visited", "created"]);
   });
   it("skips a field that is not hot, a field of many values and a lines relation", () => {
-    expect(periodFieldOf([{ key: "d", type: "date" }, { key: "m", type: "date", hot: true, many: true }, { key: "l", type: "date", hot: true, lines: "x" }])).toBeNull();
-    expect(periodFieldOf(null)).toBeNull();
-    expect(periodFieldOf([])).toBeNull();
+    expect(periodFieldsOf([{ key: "d", type: "date" }, { key: "m", type: "date", hot: true, many: true }, { key: "l", type: "date", hot: true, lines: "x" }])).toEqual([]);
+    expect(periodFieldsOf(null)).toEqual([]);
   });
 });
 
-describe("periodFilter", () => {
-  it("gives one gte filter on the UTC day", () => {
-    expect(periodFilter("d", "7d", NOW)).toEqual({ field: "d", op: "gte", value: "2026-11-08" });
-    expect(periodFilter("d", "30d", NOW)).toEqual({ field: "d", op: "gte", value: "2026-10-16" });
-    expect(periodFilter("d", "90d", NOW)).toEqual({ field: "d", op: "gte", value: "2026-08-17" });
+describe("dashboardPeriod (rule 1 and rule 6)", () => {
+  it("takes the one field that every stat, chart and the worklist share, with its label", () => {
+    expect(dashboardPeriod([
+      { block: "stat", fields: visit, filters: 0 }, { block: "chart", fields: claim, filters: 1 }, { block: "table", fields: claim, filters: 0 },
+    ])).toEqual({ key: "created", label: "Created" });
   });
-  it("all time adds no filter, and neither do an unknown period, no field or a bad date", () => {
-    expect(periodFilter("d", "all", NOW)).toBeNull();
-    expect(periodFilter("d", undefined, NOW)).toBeNull();
-    expect(periodFilter("d", "1y", NOW)).toBeNull();
-    expect(periodFilter(null, "7d", NOW)).toBeNull();
-    expect(periodFilter("d", "7d", new Date("nope"))).toBeNull();
+  it("a mixed-field dashboard has no period: each tile has a date field, but no field is on all of them", () => {
+    expect(dashboardPeriod([
+      { block: "stat", fields: [{ key: "visited", type: "date", hot: true }], filters: 0 },
+      { block: "stat", fields: [{ key: "paid", type: "date", hot: true }], filters: 0 },
+    ])).toBeNull();
+  });
+  it("has no period when one tile has no date field, or reads nothing", () => {
+    expect(dashboardPeriod([{ block: "stat", fields: visit, filters: 0 }, { block: "chart", fields: note, filters: 0 }])).toBeNull();
+    expect(dashboardPeriod([{ block: "stat", fields: visit, filters: 0 }, { block: "stat", fields: null, filters: 0 }])).toBeNull();
+  });
+  it("has no period when the worklist lacks the field of the tiles", () => {
+    expect(dashboardPeriod([{ block: "stat", fields: visit, filters: 0 }, { block: "table", fields: note, filters: 0 }])).toBeNull();
+  });
+  it("has no period with no stat and no chart", () => {
+    expect(dashboardPeriod([{ block: "table", fields: visit, filters: 0 }])).toBeNull();
+    expect(dashboardPeriod([])).toBeNull();
+  });
+  it("a source with no room for the two conditions of a period gives no period, so no tile can fail", () => {
+    expect(dashboardPeriod([{ block: "stat", fields: visit, filters: MAX_FILTERS - 2 }])).not.toBeNull();
+    expect(dashboardPeriod([{ block: "stat", fields: visit, filters: MAX_FILTERS - 1 }])).toBeNull();
+    expect(dashboardPeriod([{ block: "stat", fields: visit, filters: 0 }, { block: "table", fields: visit, filters: MAX_FILTERS }])).toBeNull();
   });
 });
 
-describe("periodNode", () => {
-  const node = Object.freeze({ type: "stat", props: Object.freeze({ title: "T", source: Object.freeze({ action: "object:v.aggregate", args: Object.freeze({ filter: Object.freeze([{ field: "s", op: "eq", value: "open" }]) }) }) }) });
-  const f = { field: "d", op: "gte" as const, value: "2026-11-08" };
-  it("appends the filter to the existing filters and never changes its input", () => {
-    const out = periodNode(node, f);
-    expect(out.props.source.args.filter).toEqual([{ field: "s", op: "eq", value: "open" }, f]);
-    expect(node.props.source.args.filter).toHaveLength(1);
-    expect(out).not.toBe(node);
+describe("periodRange (rule 2)", () => {
+  // 18:00 UTC on 15 November is 23:30 on 15 November in Kolkata.
+  const NOW = new Date("2026-11-15T18:00:00Z");
+  it("a date field: a lower AND an upper bound, the last 7 calendar days with today included", () => {
+    expect(periodRange("d", "date", "7d", NOW, "UTC")).toEqual([
+      { field: "d", op: "gte", value: "2026-11-09" }, { field: "d", op: "lte", value: "2026-11-15" },
+    ]);
+    expect(periodRange("d", "date", "30d", NOW, "UTC")?.[0].value).toBe("2026-10-17");
+    expect(periodRange("d", "date", "90d", NOW, "UTC")?.[0].value).toBe("2026-08-18");
   });
-  it("adds the first filter to a source with no args", () => {
-    const bare: { props: { source: { action: string; args?: Record<string, unknown> } } } = { props: { source: { action: "object:v.list" } } };
-    expect(periodNode(bare, f).props.source.args).toEqual({ filter: [f] });
+  it("a datetime field: two instants, from the local midnight of the first day to the local midnight of tomorrow", () => {
+    expect(periodRange("t", "datetime", "7d", NOW, "Asia/Kolkata")).toEqual([
+      { field: "t", op: "gte", value: "2026-11-08T18:30:00.000Z" }, { field: "t", op: "lt", value: "2026-11-15T18:30:00.000Z" },
+    ]);
   });
-  it("returns the node itself for no filter or no source", () => {
-    expect(periodNode(node, null)).toBe(node);
+  it("the day of the member, at a zone boundary: 01:00 UTC is still yesterday in Los Angeles and already today in Kolkata", () => {
+    const at = new Date("2026-11-16T01:00:00Z");
+    expect(periodRange("d", "date", "7d", at, "America/Los_Angeles")?.[1].value).toBe("2026-11-15");
+    expect(periodRange("d", "date", "7d", at, "Asia/Kolkata")?.[1].value).toBe("2026-11-16");
+    expect(periodRange("d", "date", "7d", at, "UTC")?.[1].value).toBe("2026-11-16");
+    // Los Angeles is UTC-8 in November: the local midnight of 16 November is 08:00 UTC.
+    expect(periodRange("t", "datetime", "7d", at, "America/Los_Angeles")).toEqual([
+      { field: "t", op: "gte", value: "2026-11-09T08:00:00.000Z" }, { field: "t", op: "lt", value: "2026-11-16T08:00:00.000Z" },
+    ]);
+  });
+  it("keeps a later record of today and drops a record of tomorrow", () => {
+    const [lo, hi] = periodRange("t", "datetime", "7d", NOW, "Asia/Kolkata")!;
+    const inside = (iso: string) => iso >= lo.value && iso < hi.value;
+    expect(inside("2026-11-15T18:29:59.000Z")).toBe(true); // 23:59:59 today in Kolkata
+    expect(inside("2026-11-15T18:30:00.000Z")).toBe(false); // 00:00 tomorrow in Kolkata
+    expect(inside("2026-11-08T18:30:00.000Z")).toBe(true); // 00:00 on the first day
+    expect(inside("2026-11-08T18:29:59.000Z")).toBe(false);
+  });
+  it("crosses a change of the clock: each bound is the local midnight of its own day", () => {
+    // New York leaves daylight time on 1 November 2026. 27 October starts at 04:00 UTC, 3 November at 05:00 UTC.
+    const r = periodRange("t", "datetime", "7d", new Date("2026-11-02T15:00:00Z"), "America/New_York")!;
+    expect(r[0].value).toBe("2026-10-27T04:00:00.000Z");
+    expect(r[1].value).toBe("2026-11-03T05:00:00.000Z");
+  });
+  it("all time, an unknown period, a type that is not a date or a bad date add no condition", () => {
+    expect(periodRange("d", "date", "all", NOW, "UTC")).toBeNull();
+    expect(periodRange("d", "date", undefined, NOW, "UTC")).toBeNull();
+    expect(periodRange("d", "date", "8d", NOW, "UTC")).toBeNull();
+    expect(periodRange("d", "text", "7d", NOW, "UTC")).toBeNull();
+    expect(periodRange("d", "date", "7d", new Date("nope"), "UTC")).toBeNull();
+  });
+  it("a time zone that the browser does not know falls back to UTC, and never throws", () => {
+    expect(periodRange("d", "date", "7d", NOW, "Nowhere/Land")?.[1].value).toBe("2026-11-15");
+  });
+});
+
+describe("periodNode (rule 3)", () => {
+  const conds = periodRange("d", "date", "7d", new Date("2026-11-15T10:00:00Z"), "UTC")!;
+  const stat = Object.freeze({ type: "template", props: Object.freeze({ name: "sparkTrend", data: Object.freeze({ label: "Open", target: 10 }), source: Object.freeze({ action: "object:v.aggregate", args: Object.freeze({ filter: Object.freeze([{ field: "s", op: "eq", value: "open" }]) }) }) }) });
+  it("appends both conditions to the existing filters and never changes its input", () => {
+    const out = periodNode(stat, conds);
+    expect(out.props.source.args.filter).toEqual([{ field: "s", op: "eq", value: "open" }, ...conds]);
+    expect(stat.props.source.args.filter).toHaveLength(1);
+    expect(out).not.toBe(stat);
+  });
+  it("marks a stat as cut, so it draws no trend and no target", () => {
+    expect(periodNode(stat, conds).props.data).toEqual({ label: "Open", target: 10, period: true });
+    expect((stat.props.data as Record<string, unknown>).period).toBeUndefined();
+  });
+  it("leaves the data of a chart as it is", () => {
+    const chart = { props: { name: "chart", data: { type: "bar" }, source: { action: "object:v.aggregate" } } };
+    expect(periodNode(chart, conds).props.data).toEqual({ type: "bar" });
+  });
+  it("returns the node itself for no conditions or no source", () => {
+    expect(periodNode(stat, null)).toBe(stat);
+    expect(periodNode(stat, [])).toBe(stat);
     const none = { props: { title: "x" } };
-    expect(periodNode(none, f)).toBe(none);
+    expect(periodNode(none, conds)).toBe(none);
   });
 });
 
@@ -80,7 +165,18 @@ describe("withPeriod and the URL", () => {
   });
 });
 
-describe("tileTarget", () => {
+describe("drawnViews and tileTarget (rule 4)", () => {
+  const page = (o: Partial<Parameters<typeof drawnViews>[0]>): Parameters<typeof drawnViews>[0] => ({ layout: null, regions: {}, cells: [], tabs: [], ...o });
+  it("a list in a later tab or a side panel does not count", () => {
+    expect(drawnViews(page({ tabs: [{ id: "a", title: "A", cells: [{ view: "stat", span: 1 }] }, { id: "b", title: "B", cells: [{ view: "all", span: 1 }] }] }))).toEqual(["stat"]);
+    expect(drawnViews(page({ cells: [{ view: "form", span: 1 }] }))).toEqual(["form"]);
+  });
+  it("a table workspace and a board draw their main view, and a dashboard draws no full list", () => {
+    expect(drawnViews(page({ layout: "table_workspace", regions: { main: ["all"] } }))).toEqual(["all"]);
+    expect(drawnViews(page({ layout: "board", regions: { main: ["pipe"] } }))).toEqual(["pipe"]);
+    expect(drawnViews(page({ layout: "dashboard", regions: { kpis: ["k"], worklist: ["all"] } }))).toEqual([]);
+  });
+
   const views = [{ id: "open", block: "stat" }, { id: "all", block: "table" }, { id: "pipe", block: "board" }, { id: "rep", block: "chart" }];
   const objectOf = (id: string) => (id === "pipe" || id === "all" || id === "open" || id === "rep" ? "visit" : null);
   const pages = [{ id: "home", viewIds: ["open", "rep"] }, { id: "list", viewIds: ["all"] }, { id: "board", viewIds: ["pipe"] }];
