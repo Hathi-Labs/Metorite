@@ -23,6 +23,7 @@ import {
   type MapRun,
   type MapSession,
   type MapTaskWords,
+  WAITS_ON_ANOTHER_AGENT,
   childrenOf,
   dispatchGraph,
   sortSessions,
@@ -487,6 +488,8 @@ export function cardFact(s: LensSession, nowMs: number): string | null {
   if (s.state === "you" || s.state === "failed") return lensWord(s.state);
   if (s.state !== "waiting") return null;
   if (s.askedOf) return s.askedOf;
+  // AMR-9: the map holds no card of the agent that this one waits on.
+  if (s.wait?.on === "agent" && s.dispatchers.length === 0 && s.contexts.length === 0) return WAITS_ON_ANOTHER_AGENT;
   const parts = [lensWord("waiting")];
   if (s.wait) {
     parts.push(WAIT_SHORT[s.wait.on]);

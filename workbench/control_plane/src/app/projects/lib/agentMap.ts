@@ -168,6 +168,30 @@ export const OPEN_TASK_LABEL = "Open task";
 /** AMR-5b. The mark of an orchestrator outside the project, when the viewer may not see where it works now. */
 export const OUTSIDE_PROJECT = "Now outside this project";
 
+/* AMR-9 (`agent_coordination.md` §5.12, task 4227). The words of the delivery rail and the baton. */
+export const RAIL_LABEL = "Who holds the work";
+export const STATION_WORDS = {
+  review: "Review",
+  ci: "CI",
+  merge: "Merge queue",
+  release: "Release",
+  live: "Live",
+} as const;
+export const PEOPLE_STATION = "People";
+/** The state of a station that the read gives no data for yet. */
+export const NO_DATA = "—";
+export const NO_ONE_WAITS = "No one";
+export const OLDEST_WORD = "oldest";
+export const PAST_DUE_WORD = "past due";
+export const STUCK_WORD = "failed";
+export const WAITS_ON_WORD = "Waits on";
+/** A holder that the viewer may not see. The words name no one. */
+export const ANOTHER_AGENT = "another agent";
+export const A_PERSON = "a person";
+export const A_SUB_AGENT = "a sub-agent";
+export const WAITS_ON_ANOTHER_AGENT = "Waits on another agent";
+export const CLEAR_STATION_LABEL = "Clear the station filter";
+
 /**
  * AMR-5b: where an orchestrator outside the project works now. The read names
  * a project only when the viewer may see it, and never this project.

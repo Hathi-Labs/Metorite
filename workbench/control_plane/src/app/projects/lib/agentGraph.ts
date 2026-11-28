@@ -14,10 +14,21 @@
  * as a context card in the orchestrator column, only while a lane that it
  * dispatched draws. It has no chevron, and it counts in no total.
  *
- * The lines (decision G1: no wait line, because a wait is a fact of the card):
+ * AMR-9 (task 4227): with `rail`, a fixed column at the right holds the
+ * delivery rail (Review, CI, Merge queue, Release, Live) at fixed rows in
+ * delivery order, and the People station under it. Each own card draws at most
+ * one baton line to its holder (`agentBaton.ts`). Two or more lines to one
+ * station or People row join in one trunk node that shows their count.
+ * Stations are not cards: they count in no bound.
+ *
+ * The lines (decision G1: the wait stays a fact of the card, and the baton
+ * line only points to who holds it):
  *  - `tree`  neutral: a node holds the node.
  *  - `dispatch` neutral, with an arrow: one agent dispatched another.
+ *  - `baton` dashed, with an arrow, in the tone of the baton: who holds the work.
+ *  - `trunk` the bundle of the batons of one station, from its trunk node.
  */
+import { type BatonBoard, type BatonTone, STATION_ORDER, type StationKey, type PersonRow, type StationRow } from "./agentBaton";
 import {
   type LensContext,
   type LensModel,
@@ -33,6 +44,7 @@ import {
   SUB_ROWS_MAX,
   contextNodeId,
   isActive,
+  isFiltering,
   orderGroups,
   personNodeId,
   planMap,
@@ -60,9 +72,17 @@ export type GraphNode = { id: string; x: number; y: number; w: number; h: number
   | { kind: "submore"; sessionId: string; count: number }
   /** The open session's rows are loading, or did not load. */
   | { kind: "subnote"; sessionId: string; failed: boolean }
+  /** AMR-9. One station of the delivery rail. `picked`: the station filter is on it. */
+  | { kind: "station"; row: StationRow; picked: boolean }
+  /** AMR-9. The head of the People station. */
+  | { kind: "people"; count: number }
+  /** AMR-9. One person who holds a question or an approval. */
+  | { kind: "personrow"; row: PersonRow }
+  /** AMR-9. Where the batons to one station join. `target`: the station or the People row. */
+  | { kind: "trunk"; count: number; tone: BatonTone; target: string }
 );
 
-export type GraphEdgeKind = "tree" | "dispatch";
+export type GraphEdgeKind = "tree" | "dispatch" | "baton" | "trunk";
 
 export interface GraphEdge {
   id: string;
@@ -71,6 +91,8 @@ export interface GraphEdge {
   kind: GraphEdgeKind;
   /** The target is not right of the source, so the line bends out to the right. */
   side: boolean;
+  /** AMR-9: the tone of a `baton` or `trunk` line. */
+  tone?: BatonTone;
 }
 
 export interface Graph {
@@ -83,6 +105,13 @@ export interface GraphOptions extends PlanOptions {
   unit: number;
   /** The one session whose sub-agents show. */
   subs?: OpenSubs | null;
+  /** AMR-9: the batons of the sessions in scope, and the station of the filter. Absent: no rail. */
+  rail?: RailInput | null;
+}
+
+export interface RailInput {
+  board: BatonBoard;
+  picked: StationKey | null;
 }
 
 /** The one open session. `rows` is `null` while they load, or after a failed read. */
@@ -93,9 +122,24 @@ export interface OpenSubs {
 }
 
 /** The four columns, left to right. They never move, so a refresh keeps each node in place. */
-export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626 } as const;
-export const GRAPH_W = { root: 142, person: 206, orch: 214, session: 264, sub: 230 } as const;
-export const GRAPH_H = { root: 96, person: 72, card: 130, orch: 96, context: 72, session: 82, row: 40, sub: 30 } as const;
+/**
+ * AMR-9: the rail stands right of the sub-agent column and the trunk room, so
+ * an open sub-agent column never moves it.
+ */
+export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 1240 } as const;
+export const GRAPH_W = { root: 142, person: 206, orch: 214, session: 264, sub: 230, station: 220, trunk: 34 } as const;
+export const GRAPH_H = {
+  root: 96,
+  person: 72,
+  card: 130,
+  orch: 96,
+  context: 72,
+  session: 82,
+  row: 40,
+  sub: 30,
+  station: 48,
+  trunk: 22,
+} as const;
 export const ROOT_ID = "root";
 /** The space between the agents and the next column. */
 export const COLUMN_GAP = 32;
@@ -107,6 +151,11 @@ const PERSON_GAP = 24;
 export { contextNodeId, personNodeId, sessionNodeId };
 export const restNodeId = (person: string): string => `r:${person}`;
 export const bucketNodeId = (person: string, state: LensState): string => `k:${person}:${state}`;
+/** AMR-9: the node ids of the rail. */
+export const stationNodeId = (key: StationKey): string => `st:${key}`;
+export const PEOPLE_STATION_ID = "st:people";
+export const personRowId = (person: string): string => `pr:${person}`;
+export const trunkNodeId = (target: string): string => `tk:${target}`;
 /**
  * The sub-agent rows of the open session, from the top of its card: at most
  * `SUB_ROWS_MAX`, then one row that opens the full list. Returns the bottom of
@@ -152,7 +201,7 @@ export function drawnContextIds(
   plans: readonly PersonPlan[] = planMap(model, options),
 ): Set<string> {
   const inScope = options.person ? model.sessions.filter((s) => s.person === options.person) : model.sessions;
-  const rootFolded = !options.find.trim() && options.folds.get(ROOT_ID) === false;
+  const rootFolded = !isFiltering(options) && options.folds.get(ROOT_ID) === false;
   if (inScope.length === 0 || rootFolded) return new Set();
   const drawn = new Set(plans.filter((p) => p.open).flatMap((p) => [...p.shown]));
   return new Set(model.contexts.filter((c) => c.lanes.some((id) => drawn.has(id))).map((c) => c.id));
@@ -166,6 +215,7 @@ export function drawnContextIds(
  */
 export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
   const { unit: u, subs, person: scope, folds, find, nameOf } = options;
+  const filtering = isFiltering(options);
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const graph: Graph = { nodes, edges };
@@ -178,7 +228,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
   };
   const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
   if (inScope.length === 0) return graph;
-  const rootFolded = !find.trim() && folds.get(ROOT_ID) === false;
+  const rootFolded = !filtering && folds.get(ROOT_ID) === false;
   const plans = planMap(model, options);
   const orchX = GRAPH_X.orch;
   const sessionX = GRAPH_X.session;
@@ -264,7 +314,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
           continue;
         }
         const id = sessionNodeId(orch.id);
-        const folded = !find.trim() && folds.get(id) === false;
+        const folded = !filtering && folds.get(id) === false;
         const inGroup: number[] = [];
         const from = y;
         for (const s of lanes) inGroup.push(card(s, id));
@@ -275,10 +325,12 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
           const centred = (inGroup[0] + inGroup[inGroup.length - 1]) / 2 - tall / 2;
           top = Math.max(Math.min(centred, from + ROOT_LOWEST * u), from);
         }
-        const members = membersOf(group).filter((s) => matchesFind(s, find, nameOf(s.person)));
+        const members = membersOf(group).filter(
+          (s) => matchesFind(s, find, nameOf(s.person)) && (!options.only || options.only.has(s.id)),
+        );
         const hidden = members.filter((s) => s.id !== orch.id && !plan.shown.has(s.id)).length;
         put(
-          { id, kind: "orch", session: orch, members, hidden, folded, canFold: !find.trim() && group.sessions.length > 0 },
+          { id, kind: "orch", session: orch, members, hidden, folded, canFold: !filtering && group.sessions.length > 0 },
           orchX * u,
           GRAPH_W.orch,
           GRAPH_H.orch,
@@ -335,7 +387,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
         sessions: plan.sessions,
         folded: !plan.open,
         // A find ignores a fold, but the bound can fold a person under it.
-        canFold: !find.trim() || !plan.open,
+        canFold: !filtering || !plan.open,
       },
       GRAPH_X.person * u,
       GRAPH_W.person,
@@ -367,7 +419,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
     person: scope,
     sessions: inScope,
     folded: rootFolded,
-    canFold: !find.trim(),
+    canFold: !filtering,
     x: GRAPH_X.root,
     y: Math.max(Math.min(middle - tall / 2, ROOT_LOWEST * u), 0),
     w: GRAPH_W.root * u,
@@ -394,12 +446,91 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
     }
   }
 
+  if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed });
+
   for (const edge of edges) {
     const from = nodes.find((n) => n.id === edge.from)!;
     const to = nodes.find((n) => n.id === edge.to)!;
     edge.side = to.x <= from.x;
   }
   return graph;
+}
+
+const TONE_RANK: Record<BatonTone, number> = { ok: 0, late: 1, failed: 2 };
+
+/**
+ * AMR-9. The rail at its fixed rows, the People station under it, and one
+ * baton line from each own card to its holder. A holder that draws no node
+ * (another agent off the map, a sub-agent) draws no line.
+ */
+function placeRail(
+  graph: Graph,
+  model: LensModel,
+  rail: RailInput,
+  at: { u: number; rep: ReadonlyMap<string, string>; own: ReadonlySet<string>; placed: ReadonlySet<string> },
+): void {
+  const { nodes, edges } = graph;
+  const { u } = at;
+  const x = GRAPH_X.rail * u;
+  const w = GRAPH_W.station * u;
+  rail.board.stations.forEach((row, i) => {
+    const y = i * (GRAPH_H.station + GAP) * u;
+    nodes.push({ id: stationNodeId(row.key), kind: "station", row, picked: rail.picked === row.key, x, y, w, h: GRAPH_H.station * u });
+  });
+  let y = STATION_ORDER.length * (GRAPH_H.station + GAP) * u + (PERSON_GAP - GAP) * u;
+  const rowH = GRAPH_H.row * u;
+  nodes.push({ id: PEOPLE_STATION_ID, kind: "people", count: rail.board.people.length, x, y, w, h: rowH });
+  for (const row of rail.board.people) {
+    y += rowH + GAP * u;
+    nodes.push({ id: personRowId(row.person), kind: "personrow", row, x, y, w, h: rowH });
+  }
+  const has = new Set(nodes.map((n) => n.id));
+  const seen = new Set(edges.map((e) => e.id));
+  const line = (from: string, to: string, kind: "baton" | "trunk", tone: BatonTone) => {
+    const id = `${from}>${to}`;
+    if (from === to || seen.has(id) || !has.has(from) || !has.has(to)) return;
+    seen.add(id);
+    edges.push({ id, from, to, kind, side: false, tone });
+  };
+  const into = new Map<string, Array<{ from: string; tone: BatonTone }>>();
+  for (const id of at.own) {
+    const baton = rail.board.batons.get(id);
+    if (!baton) continue;
+    const from = sessionNodeId(id);
+    const h = baton.holder;
+    if (h.kind === "agent") {
+      const to = h.sessionId ? at.rep.get(h.sessionId) : h.contextId && at.placed.has(h.contextId) ? contextNodeId(h.contextId) : undefined;
+      if (to) line(from, to, "baton", baton.tone);
+      continue;
+    }
+    const target = h.kind === "station" ? stationNodeId(h.station) : h.kind === "person" ? personRowId(h.person) : null;
+    if (!target || !has.has(target)) continue;
+    into.set(target, [...(into.get(target) ?? []), { from, tone: baton.tone }]);
+  }
+  for (const [target, list] of into) {
+    if (list.length === 1) {
+      line(list[0].from, target, "baton", list[0].tone);
+      continue;
+    }
+    const end = nodes.find((n) => n.id === target)!;
+    const tone = list.map((l) => l.tone).reduce((a, b) => (TONE_RANK[b] > TONE_RANK[a] ? b : a));
+    const id = trunkNodeId(target);
+    const th = GRAPH_H.trunk * u;
+    nodes.push({
+      id,
+      kind: "trunk",
+      count: list.length,
+      tone,
+      target,
+      x: x - (GRAPH_W.trunk + 12) * u,
+      y: end.y + end.h / 2 - th / 2,
+      w: GRAPH_W.trunk * u,
+      h: th,
+    });
+    has.add(id);
+    for (const l of list) line(l.from, id, "baton", l.tone);
+    line(id, target, "trunk", tone);
+  }
 }
 
 /**
