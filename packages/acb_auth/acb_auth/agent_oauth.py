@@ -1124,6 +1124,11 @@ REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_i
 #: the caller's member and connection, at most 20 open children for each run.
 #: The GET of the children stays OFF both sets. Fence:
 #: ``tests/unit/test_agent_child_runs_r8.py`` and the coverage fence.
+#: WS-MCP SW-116 adds the POST of the jobs of a run, the route of
+#: ``report_job``. It writes or moves one job, a child run with a job kind,
+#: under an open run of the caller's member and connection, at most 20 open
+#: jobs for each run. Fence: ``tests/unit/test_agent_run_jobs_r8.py`` and the
+#: coverage fence.
 #: CIV-14b (spec §12.9) adds the upload of a file to a task, the route of
 #: ``upload_task_image``. For a signed agent the route takes only a png,
 #: jpeg, gif or webp image of at most :data:`AGENT_IMAGE_MAX_BYTES`, and only
@@ -1166,6 +1171,10 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # under an open run of the same member and connection. Class X in the
     # chat manifest: only a signed agent sends it, and a person gets 422.
     ("POST", "/projects/agent-runs/{run_id}/children"),
+    # WS-MCP SW-116: `report_job`. One report of an external job under an
+    # open run of the same member and connection. Class X in the chat
+    # manifest: only a signed agent sends it, and a person gets 422.
+    ("POST", "/projects/agent-runs/{run_id}/jobs"),
     # WS-MCP SW-32: `set_run_plan`. It replaces the plan of the agent's own
     # run, and it writes one `action` activity as a heartbeat.
     ("PUT", "/projects/agent-runs/{run_id}/plan"),
@@ -1405,16 +1414,41 @@ def path_shapes(method: str, template: str) -> Mapping[str, str]:
         return dict(door.route.path_shapes)
     return MCP_PATH_SHAPES.get((method, template), {})
 
-#: The cap of EA3-30: a connection makes at most :func:`write_cap` writes in
-#: :func:`write_window_s` seconds, counted from its first write of the window.
-#: Branch 0 counts in the tenant Redis wrapper, under the namespace
-#: :data:`WRITE_CAP_NAMESPACE`, and the write after the cap gets 429.
-#: MCP-G20: these two are the DEFAULTS. The settings ``AGENT_WRITE_CAP`` and
-#: ``AGENT_WRITE_WINDOW_S`` set the live values, and the two readers below
-#: are the one source of them.
+#: The cap of EA3-30, MCP-G20 and MCP-G28a (D209). Branch 0 counts in the
+#: tenant Redis wrapper, and a write past a counter gets 429. The constants
+#: here are the DEFAULTS. The settings ``AGENT_WRITE_CAP``,
+#: ``AGENT_WRITE_ROW_CAP`` and ``AGENT_WRITE_WINDOW_S`` set the live values,
+#: and the readers below are the one source of them.
+#:
+#: The cap has two counters, per connection, both with the window of
+#: :func:`write_window_s`, counted from the first count of each counter.
+#: The CALL counter (:func:`write_cap`, under :data:`WRITE_CAP_NAMESPACE`)
+#: counts one for a signed write with no batch key. The writes that carry
+#: one batch key count one call for each :data:`WRITE_ROWS_PER_CALL` rows,
+#: and not one call each. The ROW counter (:func:`write_row_cap`, under
+#: :data:`WRITE_ROW_CAP_NAMESPACE`) counts one for each signed write. So a
+#: batch of 50 rows costs 1 call and 50 rows, and a single write costs 1
+#: call and 1 row.
 WRITE_CAP = 120
 WRITE_WINDOW_S = 600
 WRITE_CAP_NAMESPACE = "agent_writes"
+#: MCP-G28a. The default of ``AGENT_WRITE_ROW_CAP``.
+WRITE_ROW_CAP = 5000
+WRITE_ROW_CAP_NAMESPACE = "agent_write_rows"
+#: MCP-G28a. The rows of one batch key, under this namespace and the
+#: connection. Each :data:`WRITE_ROWS_PER_CALL` rows of one key cost one
+#: more call, so a key that the edge used again never escapes the call
+#: counter.
+WRITE_BATCH_NAMESPACE = "agent_write_batch"
+#: MCP-G28a. The most rows of one write call. The edge refuses a larger
+#: ``update_tasks`` call before any request (``tools.MAX_BULK_UPDATES`` is
+#: this value), and branch 0 counts one more call for each further
+#: :data:`WRITE_ROWS_PER_CALL` rows of one batch key.
+WRITE_ROWS_PER_CALL = 50
+#: The details of the two 429 answers of the cap. The edge reads the detail
+#: to name the counter that refused, and never sends the detail.
+WRITE_CAP_DETAIL = "Too many write calls from this connection. Wait a few minutes."
+WRITE_ROW_CAP_DETAIL = "Too many changed rows from this connection. Wait a few minutes."
 
 
 def _positive(value: object, default: int) -> int:
@@ -1425,12 +1459,24 @@ def _positive(value: object, default: int) -> int:
 
 
 def write_cap() -> int:
-    """The writes that one connection makes in one window (MCP-G20).
+    """The write calls that one connection makes in one window (MCP-G20,
+    MCP-G28a).
 
     ``agent_write_cap``, or :data:`WRITE_CAP` for a value below 1. Branch 0
-    reads it at each write, and the edge names it in each write tool.
+    reads it at each write, and the edge names it in each write tool. A
+    bulk call counts as one call for each :data:`WRITE_ROWS_PER_CALL` rows.
     """
     return _positive(get_settings().agent_write_cap, WRITE_CAP)
+
+
+def write_row_cap() -> int:
+    """The rows that one connection changes in one window (MCP-G28a, D209).
+
+    ``agent_write_row_cap``, or :data:`WRITE_ROW_CAP` for a value below 1.
+    Each signed write is one row. Branch 0 reads it at each write, and the
+    edge names it in each write tool.
+    """
+    return _positive(get_settings().agent_write_row_cap, WRITE_ROW_CAP)
 
 
 def write_window_s() -> int:
@@ -1711,8 +1757,14 @@ __all__ = [
     "SEQUENCE_RUN_NOT_YOURS",
     "SUPPORTED_SCOPES",
     "WRITES_DISABLED_CODE",
+    "WRITE_BATCH_NAMESPACE",
     "WRITE_CAP",
+    "WRITE_CAP_DETAIL",
     "WRITE_CAP_NAMESPACE",
+    "WRITE_ROWS_PER_CALL",
+    "WRITE_ROW_CAP",
+    "WRITE_ROW_CAP_DETAIL",
+    "WRITE_ROW_CAP_NAMESPACE",
     "WRITE_WINDOW_S",
     "actor_via_for",
     "advertised_resource_scopes",
@@ -1766,6 +1818,7 @@ __all__ = [
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",
+    "write_row_cap",
     "write_window_s",
     "writes_enabled",
 ]
