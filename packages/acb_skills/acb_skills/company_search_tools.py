@@ -1481,6 +1481,8 @@ CARD_KIND = ("No card for this kind of record. Use search_company with the name 
              "its linked records.")
 #: The route gave no card: the card mode is not open for this company now.
 CARD_OFF = "No card here. Use search_company with the name for its linked records."
+#: The card stopped at its cap: the counts are a floor.
+CARD_CUT = " More may exist. Use search_company to list them."
 #: The card loaded in full and holds no linked record.
 CARD_EMPTY = "The card loaded and found no linked record that you can open."
 #: A source failed or ran late, so the card may lack records (FIND-4: no line
@@ -1541,7 +1543,11 @@ def format_card(data: Any) -> str:
     loaded = card.get("loaded") is True
     if not related:
         return f"{text}\n{CARD_EMPTY if loaded else CARD_PARTIAL}"
-    lines = [text, CARD_HEADER, _card_counts(related, card.get("more"))]
+    counts = _card_counts(related, card.get("more"))
+    if card.get("cut") is True:
+        # The step stops at its cap, so the counts are a floor (review P2).
+        counts = counts.replace("Linked: ", "Linked, at least: ", 1) + CARD_CUT
+    lines = [text, CARD_HEADER, counts]
     for hit in related:
         lines += _hit_lines(hit, dated=True)
     lines += _card_more(card.get("more"))
@@ -1593,6 +1599,7 @@ resolve_name_card = _read_tool(_resolve_name_card)
 
 __all__ = [
     "BROADENED_OPENING",
+    "CARD_CUT",
     "CARD_EMPTY",
     "CARD_HEADER",
     "CARD_KIND",

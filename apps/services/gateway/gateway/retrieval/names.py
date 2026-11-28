@@ -711,8 +711,9 @@ async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict
     the ref of the record, its related records, each opened as the member
     (``company.card_related``), and ``loaded``: False when a source failed or
     the time ran out, so the tool never says that nothing links (review P1).
-    It adds no alias, no name and no count: the record's own row is in
-    ``rows`` already. The log line holds the error type only.
+    It adds no alias and no name: the record's own row is in ``rows``
+    already. Its counts (``more``) count opened records only, and ``cut`` is
+    True when the step stopped at ``company.CARD_PER_HIT``, so more may exist. The log line holds the error type only.
     """
     if answer.get("verdict") not in CARD_VERDICTS:
         return {"of": None, "reason": "verdict"}
@@ -734,6 +735,8 @@ async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict
                             "loaded": loaded}
     if more:
         card["more"] = more
+    if len(related) >= company.CARD_PER_HIT:
+        card["cut"] = True
     return card
 
 

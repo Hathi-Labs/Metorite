@@ -265,4 +265,28 @@ class TestPublicMailDomains:
         assert hosts == ["acme-robotics.test"] and addrs == []
 
 
+
+def test_a_card_at_its_cap_says_that_more_may_exist():
+    """Opus review P2: the step stops at CARD_PER_HIT, so the counts are a floor."""
+    hit = {"kind": "email", "id": "e-1", "title": "T", "hint": "Email", "href": "/",
+           "from": "company:c-1", "edge": "mail_domain", "matched_by": "related"}
+    text = cst.format_card({"verdict": "one", "rows": [], "card": {
+        "of": "company:c-1", "related": [hit], "loaded": True, "cut": True}})
+    assert "Linked, at least: 1 email. More may exist." in text
+    plain = cst.format_card({"verdict": "one", "rows": [], "card": {
+        "of": "company:c-1", "related": [hit], "loaded": True}})
+    assert "Linked: 1 email." in plain and "More may exist" not in plain
+
+
+def test_the_route_marks_a_card_at_its_cap(apps, monkeypatch):  # noqa: F811
+    graph_on(monkeypatch)
+
+    async def full(user: Any, anchor: Hit, words: list[str]) -> tuple[list[Hit], bool]:
+        return [Hit(app="tasks", kind="task", id=f"t-{n}", title="", hint="", href="")
+                for n in range(company.CARD_PER_HIT)], True
+
+    monkeypatch.setattr(company, "card_related", full)
+    assert ask("Gitanjali Rao", card=True)["card"]["cut"] is True
+
+
 from tests.unit.test_company_search_recency import recency  # noqa: E402, F401
