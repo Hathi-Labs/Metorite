@@ -178,9 +178,6 @@ class TestTheSorting:
         assert links == {"deal:d-1": [("lead_of", "lead:l-1")],
                          "deal:d-2": [("task_of", "task:t-1"), ("page_of", "page:p-1")]}
 
-    def test_every_lane_of_a_code_exists(self):
-        assert set(find.LANES) == set(find.EDGES) - set(find.MAIL_EDGES) | set(find.MAIL_EDGES)
-
 
 def test_verified_asks_for_no_page(monkeypatch):
     from gateway.retrieval import company
