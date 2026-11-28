@@ -158,3 +158,56 @@ export function outsideFleet(): AgentMap {
     ],
   );
 }
+
+/** AMR-9. The clock of `batonFleet`. */
+export const BATON_NOW = Date.parse("2026-11-26T12:00:00Z");
+const ago = (minutes: number): string => new Date(BATON_NOW - minutes * 60_000).toISOString();
+
+/**
+ * AMR-9. `boss` dispatched six lanes: one waits on review, two on CI, one on
+ * the release, one on another agent (its dispatcher) and one on a person. Ben
+ * holds a question of 5 hours. `lone` waits on an agent that the map does not
+ * hold. `kid` waits on nothing, and two sub-agents work for it. `ctx-lane`
+ * waits on the context `ctx` (an orchestrator outside the project).
+ */
+export function batonFleet(): AgentMap {
+  const waits = (on: string, minutes: number, untilIn = 30) => ({
+    state: "waiting",
+    waiting_on: on,
+    last_at: ago(minutes),
+    waiting_until: new Date(BATON_NOW + untilIn * 60_000).toISOString(),
+  });
+  return mapOf(
+    [
+      session("boss"),
+      session("lane-rv", { state: "waiting" }),
+      session("lane-ci1", { state: "waiting" }),
+      session("lane-ci2", { state: "waiting" }),
+      session("lane-dp", { state: "waiting" }),
+      session("lane-ag", { state: "waiting" }),
+      session("lane-pe", { person: "ben@x.test", state: "waiting_on_person" }),
+      session("lone", { state: "waiting" }),
+      session("kid", { subagents: { total: 2, working: 2, failed: 0, done: 0, names: ["a", "b"] } }),
+      session("solo"),
+      session("ctx-lane", { state: "waiting" }),
+      contextRow("ctx", "ana@x.test"),
+    ],
+    [
+      run("r-boss", "boss"),
+      run("r-rv", "lane-rv", waits("review", 12)),
+      run("r-ci1", "lane-ci1", waits("ci", 20)),
+      run("r-ci2", "lane-ci2", waits("ci", 5)),
+      run("r-dp", "lane-dp", waits("deploy", 3)),
+      run("r-ag", "lane-ag", waits("agent", 7)),
+      run("r-pe", "lane-pe", { state: "awaiting", last_at: ago(300) }),
+      run("r-lone", "lone", waits("agent", 2)),
+      run("r-kid", "kid"),
+      run("r-solo", "solo"),
+      run("r-ctx", "ctx-lane", waits("agent", 4)),
+    ],
+    [
+      ...["lane-rv", "lane-ci1", "lane-ci2", "lane-dp", "lane-ag", "lane-pe"].map((to) => ({ from: "boss", to })),
+      { from: "ctx", to: "ctx-lane" },
+    ],
+  );
+}
