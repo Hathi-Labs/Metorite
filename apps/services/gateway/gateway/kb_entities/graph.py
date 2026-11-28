@@ -37,6 +37,12 @@ host of its website. A free-mail domain of ``CONSUMER_DOMAINS``, a host of
 sender host that names one company also becomes an alias of its customer
 entity, through ``registry.add_aliases``.
 
+**The exact keys grow (KG-21).** Behind ``GRAPH_KEYS_ORGS``, the phone
+form reads each phone in E.164 form (:data:`KEY_FORMS`). A national number
+takes the calling code of the org's own WhatsApp numbers, and a key that
+:data:`SHARED_KEY_MIN` records or more hold links nothing. With the org off
+the list, the sweep runs :data:`SWEEP_FORMS` as it did before KG-21.
+
 **Identifier rows follow the data.** An identifier row carries ``created_by``
 :data:`RESOLVER`. Each sweep sets its provenance and confidence to the match
 of today and deletes it when the match is gone (:func:`_reconcile`). A
@@ -115,7 +121,10 @@ class EdgeForm:
 
     An ``ambiguous`` form keeps the lowest ``n`` of each pair of ends.
     ``n`` = 1 gives EXTRACTED at 1.0, and more gives AMBIGUOUS at 1/n
-    (§4.2). A form that is not ``ambiguous`` writes EXTRACTED only."""
+    (§4.2). A form that is not ``ambiguous`` writes EXTRACTED only.
+
+    A ``calling`` form (KG-21) also binds ``:cc`` and ``:nsn``, the default
+    calling code of the org (:func:`_calling_params`)."""
 
     relation: str
     source_kind: str
@@ -123,6 +132,7 @@ class EdgeForm:
     select: str
     ambiguous: bool = False
     identifier: bool = False
+    calling: bool = False
 
 
 #: The ids of `meeting.attendee_ids` that are a row of `people` in the org.
@@ -354,20 +364,25 @@ _SHARED_HOSTS = (
 )
 
 
-def _resolve_select(identifiers: str, candidates: str, target_kind: str) -> str:
+def _resolve_select(identifiers: str, candidates: str, target_kind: str,
+                    shared_min: int | None = None) -> str:
     """The rows ``s``, ``t`` and ``n`` of one identifier form.
 
     *identifiers* answers ``s`` (the record that holds the identifier) and
     ``k`` (the identifier). *candidates* answers ``tk``, ``t`` and ``k``.
     ``n`` counts the candidates of ``k`` across every target kind, and the
     form keeps the rows of *target_kind*. Both are code constants.
+
+    With *shared_min* (KG-21), a key that *shared_min* candidates or more
+    hold gives no row at all, not even an AMBIGUOUS row.
     """
+    shared = "" if shared_min is None else f" AND c.n < {int(shared_min)}"
     return (
         f"WITH ids AS ({identifiers}), cand AS ({candidates}), "
         "counted AS (SELECT c.tk, c.t, c.k, count(*) OVER (PARTITION BY c.k) AS n "
         "FROM cand c WHERE c.k <> '') "
         "SELECT i.s AS s, c.t AS t, c.n AS n FROM ids i "
-        f"JOIN counted c ON c.k = i.k WHERE c.tk = '{target_kind}'"
+        f"JOIN counted c ON c.k = i.k WHERE c.tk = '{target_kind}'{shared}"
     )
 
 
@@ -392,9 +407,9 @@ RESOLVE_FORMS: tuple[EdgeForm, ...] = (
     EdgeForm("participant", "email", "contact",
              _resolve_select(_EMAIL_ADDRESSES, _ADDRESS_CANDIDATES, "contact"),
              ambiguous=True, identifier=True),
-    EdgeForm("participant", "whatsapp", "contact",
-             _resolve_select(_WHATSAPP_PHONES, _PHONE_CANDIDATES, "contact"),
-             ambiguous=True, identifier=True),
+    _PHONE_FORM := EdgeForm("participant", "whatsapp", "contact",
+                            _resolve_select(_WHATSAPP_PHONES, _PHONE_CANDIDATES, "contact"),
+                            ambiguous=True, identifier=True),
     # A shared host gives no row at all, so this form is never AMBIGUOUS.
     EdgeForm("domain_company", "email", "company",
              f"SELECT d.s AS s, o.t AS t, 1 AS n FROM ({_SENDER_DOMAINS}) AS d "
@@ -408,6 +423,179 @@ RESOLVE_FORMS: tuple[EdgeForm, ...] = (
 
 #: Every form of the sweep, in order: the stored ids first, then KG-5.
 SWEEP_FORMS: tuple[EdgeForm, ...] = STRUCTURAL_FORMS + RESOLVE_FORMS
+
+# ── The KG-21 keys: a phone in E.164 form, behind GRAPH_KEYS_ORGS ───────────
+#
+# KG-5 matches a phone by its digits only, so the national number
+# `098765 43210` never meets the WhatsApp id `919876543210`. KG-21 writes
+# each phone of a candidate in E.164 digits first. It never guesses for one
+# number, and it calls no model (D128). With the org off `GRAPH_KEYS_ORGS`,
+# the sweep runs the KG-5 phone form, so its output is the same as before.
+
+#: The calling codes of one and of two digits (ITU-T E.164). Each other
+#: code has three digits. The plan is prefix-free, so the first digits of an
+#: international number name exactly one code.
+_CODES_ONE = frozenset({"1", "7"})
+_CODES_TWO = frozenset({
+    "20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44",
+    "45", "46", "47", "48", "49", "51", "52", "53", "54", "55", "56", "57", "58",
+    "60", "61", "62", "63", "64", "65", "66", "81", "82", "84", "86", "90", "91",
+    "92", "93", "94", "95", "98",
+})
+
+#: The national digits of a number with no code, when the org has no
+#: default: then such a number links nothing.
+NATIONAL_DIGITS = 10
+
+#: A phone key that this many candidate records of the org or more hold
+#: links NOTHING, not even AMBIGUOUS rows. Two to four records on one number
+#: is a household, a small office or a contact that an import made twice,
+#: and a member can review that many AMBIGUOUS rows. Five or more is a
+#: switchboard or a test number, and it must never join unrelated companies.
+SHARED_KEY_MIN = 5
+
+
+def calling_code(digits: str) -> str | None:
+    """The calling code of an international number in digits, or None for
+    a run that is no international number."""
+    if not digits.isdigit() or not 8 <= len(digits) <= 15 or digits[0] == "0":
+        return None
+    if digits[0] in _CODES_ONE:
+        return digits[0]
+    if digits[:2] in _CODES_TWO:
+        return digits[:2]
+    return digits[:3]
+
+
+@dataclass(frozen=True)
+class DefaultCode:
+    """The default calling code of an org, and the length of a national
+    number under it."""
+
+    code: str
+    national: int
+
+
+def default_code(numbers: list[str]) -> DefaultCode | None:
+    """The default calling code of an org, from its own WhatsApp numbers.
+
+    The source is ``wa_accounts.phone_number``, the E.164 number of each
+    WhatsApp account of the org. No org setting holds a country, and these
+    numbers are data that the org owns. Each number must give the same code
+    and the same national length, or there is no default. No number, or a
+    number that is not international, gives no default too.
+    """
+    found: set[tuple[str, int]] = set()
+    for raw in numbers:
+        digits = re.sub(r"[^0-9]", "", str(raw or ""))
+        if digits.startswith("00"):
+            digits = digits[2:]
+        code = calling_code(digits)
+        if code is None:
+            return None
+        found.add((code, len(digits) - len(code)))
+    if len(found) != 1:
+        return None
+    ((code, national),) = found
+    return DefaultCode(code, national)
+
+
+def e164_digits(raw: str | None, default: DefaultCode | None) -> str | None:
+    """The E.164 digits of one phone, or None. The Python twin of
+    :func:`_e164_key`, so a test pins the rule with no database.
+
+    A number with ``+`` or ``00`` stays. A national number (a trunk ``0``,
+    or the national length with no code) takes the default code, and with
+    no default it is None. Each other number stays as it is.
+    """
+    text_ = str(raw or "").strip()
+    digits = re.sub(r"[^0-9]", "", text_)
+    if text_.startswith("+"):
+        key: str | None = digits
+    elif digits.startswith("00"):
+        key = digits[2:]
+    elif digits.startswith("0"):
+        key = default.code + digits[1:] if default else None
+    elif len(digits) == (default.national if default else NATIONAL_DIGITS):
+        key = default.code + digits if default else None
+    else:
+        key = digits
+    return key if key is not None and 8 <= len(key) <= 15 else None
+
+
+def _e164_key(raw: str, digits: str) -> str:
+    """The SQL of :func:`e164_digits`. *raw* is the stored phone and
+    *digits* its :func:`_phone_key`. It binds ``:cc`` (NULL with no default)
+    and ``:nsn``. A NULL code gives a NULL key, which matches nothing."""
+    cc = "CAST(:cc AS text)"
+    return (
+        f"CASE WHEN btrim(coalesce({raw}, '')) LIKE '+%' THEN {digits} "
+        f"WHEN {digits} LIKE '00%' THEN substr({digits}, 3) "
+        f"WHEN {digits} LIKE '0%' THEN {cc} || substr({digits}, 2) "
+        f"WHEN length({digits}) = CAST(:nsn AS integer) THEN {cc} || {digits} "
+        f"ELSE {digits} END"
+    )
+
+
+#: The phone candidates of KG-21: CRM contacts by phone and by mobile, in
+#: E.164 digits. One contact with two numbers that give one key is one
+#: candidate. ``people.phone`` is private, so it is never a candidate.
+_E164_CANDIDATES = (
+    "SELECT DISTINCT x.tk, x.t, x.k FROM (SELECT y.tk, y.t, "
+    + _e164_key("y.raw", "y.d") + " AS k FROM ("
+    "SELECT 'contact' AS tk, c.id::text AS t, c.phone AS raw, "
+    + _phone_key("c.phone") + " AS d "
+    "FROM crm_contacts c WHERE c.organization_id = CAST(:org AS uuid) "
+    "UNION ALL SELECT 'contact', c.id::text, c.mobile, " + _phone_key("c.mobile") + " "
+    "FROM crm_contacts c WHERE c.organization_id = CAST(:org AS uuid)"
+    f") AS y) AS x WHERE length(x.k) {_PHONE_OK}"
+)
+
+#: The KG-21 forms. Each one takes the place of the KG-5 form with the same
+#: ends while ``GRAPH_KEYS_ORGS`` holds the org. A WhatsApp ``wa_id`` is the
+#: E.164 digits of the sender already, so :data:`_WHATSAPP_PHONES` stays.
+KEY_FORMS: tuple[EdgeForm, ...] = (
+    _KEYED_PHONE_FORM := EdgeForm(
+        "participant", "whatsapp", "contact",
+        _resolve_select(_WHATSAPP_PHONES, _E164_CANDIDATES, "contact",
+                        shared_min=SHARED_KEY_MIN),
+        ambiguous=True, identifier=True, calling=True),
+)
+
+#: The KG-5 form that each KG-21 form replaces.
+_REPLACES: dict[EdgeForm, EdgeForm] = {_PHONE_FORM: _KEYED_PHONE_FORM}
+
+#: The WhatsApp numbers of the org: the source of its default code.
+_ORG_NUMBERS_SQL = (
+    "SELECT a.phone_number FROM wa_accounts a "
+    "WHERE a.organization_id = CAST(:org AS uuid) ORDER BY a.phone_number"
+)
+
+
+async def _calling_params(db: Any, org: str) -> dict[str, Any]:
+    """``:cc`` and ``:nsn`` of a ``calling`` form for *org*."""
+    rows = (await db.execute(text(_ORG_NUMBERS_SQL), {"org": org})).fetchall()
+    found = default_code([str(r[0] or "") for r in rows])
+    return {"cc": found.code if found else None,
+            "nsn": found.national if found else NATIONAL_DIGITS}
+
+
+def keys_allowed(organization_id: str | None) -> bool:
+    """True when ``GRAPH_KEYS_ORGS`` holds the org, or holds ``*``. Default
+    OFF. The one reader of the setting. It reads the setting on each call,
+    so a reload takes effect with no restart."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "graph_keys_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def sweep_forms(organization_id: str | None) -> tuple[EdgeForm, ...]:
+    """The forms of the sweep of one org. With the org off
+    ``GRAPH_KEYS_ORGS`` it is :data:`SWEEP_FORMS`, the same tuple."""
+    if not keys_allowed(organization_id):
+        return SWEEP_FORMS
+    return tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
 
 #: The pairs of one form, with the lowest ``n`` of each pair. ``{count}`` is
 #: ``1`` for a form that is not ``ambiguous``, or ``x.n``.
@@ -469,6 +657,8 @@ def check_form(form: EdgeForm) -> Relation:
         raise ValueError(f"{form.relation} is never AMBIGUOUS, so no form may count candidates")
     if form.ambiguous and not form.identifier:
         raise ValueError("only an identifier form counts candidates")
+    if form.calling and not form.identifier:
+        raise ValueError("only an identifier form reads the calling code")
     return rel
 
 
@@ -482,14 +672,18 @@ def _sql(template: str, form: EdgeForm) -> str:
     return template.format(select=form.select, count="x.n" if form.ambiguous else "1")
 
 
-async def _write_edges(db: Any, org: str, form: EdgeForm) -> int:
-    """Write the edges of one form for *org*. Answers the rows written."""
+async def _write_edges(db: Any, org: str, form: EdgeForm,
+                       extra: dict[str, Any] | None = None) -> int:
+    """Write the edges of one form for *org*. Answers the rows written.
+    *extra* holds the parameters of a ``calling`` form."""
     rel = check_form(form)
-    result = await db.execute(text(_sql(_INSERT_EDGES_SQL, form)), _params(org, form, rel))
+    params = _params(org, form, rel) | (extra or {})
+    result = await db.execute(text(_sql(_INSERT_EDGES_SQL, form)), params)
     return int(result.rowcount or 0)
 
 
-async def _reconcile(db: Any, org: str, form: EdgeForm) -> tuple[int, int]:
+async def _reconcile(db: Any, org: str, form: EdgeForm,
+                     extra: dict[str, Any] | None = None) -> tuple[int, int]:
     """Bring the rows of one identifier form to the match of today.
 
     It deletes each own row whose match no longer holds, and it sets the
@@ -500,7 +694,7 @@ async def _reconcile(db: Any, org: str, form: EdgeForm) -> tuple[int, int]:
     rel = check_form(form)
     if not form.identifier:
         raise ValueError("only an identifier form changes its rows")
-    params = _params(org, form, rel)
+    params = _params(org, form, rel) | (extra or {})
     deleted = await db.execute(text(_sql(_DELETE_STALE_SQL, form)), params)
     updated = await db.execute(text(_sql(_UPDATE_EDGES_SQL, form)), params)
     return int(updated.rowcount or 0), int(deleted.rowcount or 0)
@@ -609,18 +803,20 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
 
     A structural form writes each edge that is not in ``kb_links`` yet. An
     identifier form first reconciles its own rows, then writes. *db* is a
-    session bound to *org*. Each form runs in a savepoint, so a form whose
+    session bound to *org*. :func:`sweep_forms` picks the forms (KG-21).
+    Each form runs in a savepoint, so a form whose
     source table is absent or fails loses its own rows only.
     """
     result = SweepResult()
-    for form in SWEEP_FORMS:
+    for form in sweep_forms(org):
         check_form(form)  # a bad form is a code defect: it raises, never logs
         try:
             async with db.begin_nested():
                 updated = deleted = 0
+                extra = await _calling_params(db, org) if form.calling else None
                 if form.identifier:
-                    updated, deleted = await _reconcile(db, org, form)
-                made = await _write_edges(db, org, form)
+                    updated, deleted = await _reconcile(db, org, form, extra)
+                made = await _write_edges(db, org, form, extra)
         except Exception as exc:  # one form must not stop the others
             _log.warning("graph.sweep.form_failed", relation=form.relation,
                          source_kind=form.source_kind, target_kind=form.target_kind,
@@ -796,26 +992,35 @@ async def remove_edge(db: Any, user: UserContext, edge_id: str) -> bool:
 
 __all__ = [
     "APP_KINDS",
+    "KEY_FORMS",
     "MAX_EDGES",
+    "NATIONAL_DIGITS",
     "NODE_KINDS",
     "ONE_COMPANY_HOSTS_SQL",
     "PROVENANCES",
     "RELATIONS",
     "RESOLVER",
     "RESOLVE_FORMS",
+    "SHARED_KEY_MIN",
     "SITE_HOSTS",
     "STRUCTURAL_FORMS",
     "SWEEP_FORMS",
     "SWEEP_KIND",
+    "DefaultCode",
     "Edge",
     "EdgeForm",
     "Relation",
     "SweepResult",
+    "calling_code",
     "check_form",
+    "default_code",
+    "e164_digits",
+    "keys_allowed",
     "read_edges",
     "remove_edge",
     "seed",
     "sweep_allowed",
+    "sweep_forms",
     "sweep_job",
     "sweep_org",
 ]

@@ -959,6 +959,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # WS-KG KG-21 (knowledge_graph.md §9). The organization ids whose graph
+    # sweep reads a phone in E.164 form: a national number takes the calling
+    # code of the org's own WhatsApp numbers, and a number that 5 records or
+    # more share links nothing. `*` is each org. Empty, the default, keeps
+    # the KG-5 phone form, so the sweep writes what it wrote before. It needs
+    # `graph_sweep_orgs` too. The one reader is
+    # `gateway.kb_entities.graph.keys_allowed`. It calls no model. AGENT-SAFE:
+    # a flip is gate `enforcement-flip`. Fences:
+    # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
+    graph_keys_orgs: str = ""
+
     # WS-KG KG-4 (knowledge_graph.md §4.1 and §8). The organization ids whose
     # records the graph sweep joins each night, in the grammar of
     # `knowledge_orgs`. `*` is each org. Empty, the default, means no

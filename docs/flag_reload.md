@@ -565,6 +565,13 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
+(`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in
+E.164 form, and a number that 5 records or more share links nothing. Its
+one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
+`GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
+AGENT-SAFE under the `enforcement-flip` grant.
+
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
 you, the brief, the quick find and the Home settings. They change a Home card,
