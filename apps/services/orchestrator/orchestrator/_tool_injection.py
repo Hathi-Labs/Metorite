@@ -2379,7 +2379,8 @@ def _collect_injectable_platform_tools(agent_name: str | None = None) -> list[An
         pass
 
     # A deck or a report as a PDF file in the chat (H-315), through the same
-    # card seam and the one PDF seam (`gateway.pdf_render`).
+    # card seam and the one PDF seam (`gateway.pdf_render`). DOC-6: its format
+    # "spreadsheet" is an Excel file, through the one XLSX writer.
     try:
         from acb_skills.documents import make_document
         _all_tools = [*_all_tools, make_document]
@@ -3167,7 +3168,21 @@ def _inject_agent_tools(
     # CRM-Q29: a native MAF agent that holds a CRM tool gets the number
     # check, as a per-run view, after the H-236 step.
     _apply_answer_check(agents, agent_name)
-    return _run_tool_names
+    return _with_source_reads(_run_tool_names, agents)
+
+
+def _with_source_reads(names: frozenset[str], agents: list[Any]) -> frozenset[str]:
+    """*names* plus each read tool of ``spreadsheets.SOURCE_READS`` that the
+    agents hold, their OWN tools too (DOC-6, Opus review). So
+    ``make_document`` format "spreadsheet" reads an app in bulk only where the
+    run already holds a read of that app. Fence:
+    ``tests/unit/test_make_spreadsheet.py``."""
+    try:
+        from acb_skills.spreadsheets import SOURCE_READS
+    except ImportError:
+        return names
+    reads = frozenset().union(*SOURCE_READS.values())
+    return names | (_held_tool_names(agents) & reads)
 
 
 def _apply_resume_call_id(agents: list[Any]) -> None:

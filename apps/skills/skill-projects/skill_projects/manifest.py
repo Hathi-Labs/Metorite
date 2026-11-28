@@ -124,6 +124,10 @@ _UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no vi
 #: (``calendar_ai_review.md`` §4). A second caller would be a second planner.
 #: CAL-1a (task 1675): the main chat reaches it through the ``calendar-day``
 #: pack, which holds the My Tasks planner tools. No Projects tool calls these routes.
+_SPREADSHEET_REASON = (
+    "The Excel file of a task query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6). It reads the tasks through the CSV export as the member."
+)
 _PLANNER_REASON = (
     "The day planner is the Calendar app's and the Tasks assistant's (calendar_ai_review.md §4). "
     "The chat reaches it through the calendar-day pack (my_tasks_plan_day and its siblings)."
@@ -434,6 +438,9 @@ MANIFEST: tuple[Route, ...] = (
     ),
     # WS-64 OP-6c: the CSV comes back as a document of the chat. A read, so no card.
     Route("GET", "/projects/export/tasks.csv", "export_tasks", "A"),
+    # DOC-6 (chat_parity.md): the Excel file of a task query. The platform tool
+    # make_document (format spreadsheet) calls it. No tool of this skill does.
+    Route("GET", "/projects/export/workbook.xlsx", "", "X", _SPREADSHEET_REASON),
     Route(
         "GET",
         "/projects/delta/tasks",
