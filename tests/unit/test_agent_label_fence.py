@@ -232,9 +232,10 @@ _CHILD = re.compile(r"\bparent_run_id\b|\bkind\s*(?:=|<>|!=)\s*'(?:run|child)'")
 
 
 #: The statements of ``agent_summary.py`` that read a child run, sorted. Each
-#: reaches a child only through a run of the one ``seen`` text.
+#: reaches a child only through a run of the one ``seen`` text. AMR-7 (task
+#: 4208) adds ``_MAP_TREE_CHILDREN_SQL``, the sub-agent rows of ``detail=tree``.
 _CHILD_READS = ["_MAP_CHILDREN_SQL", "_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
-                "_MAP_NODE_CHILDREN_SQL"]
+                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL"]
 
 #: SW-116. The column of the kind of a job, as code reads it.
 _JOB = re.compile(r"\bjob_kind\b")
@@ -800,7 +801,7 @@ class TestTheChildGrantsNothing:
         # AMR-4: the two reads over ``cur`` hold the same rule after ``FROM cur``.
         assert "FROM cur" not in agent_summary._MAP_CUR_CTE
         for sql in (agent_summary._MAP_CHILD_COUNTS_SQL, agent_summary._MAP_JOB_COUNTS_SQL,
-                    agent_summary._MAP_NODE_CHILDREN_SQL):
+                    agent_summary._MAP_NODE_CHILDREN_SQL, agent_summary._MAP_TREE_CHILDREN_SQL):
             tail = sql.split("FROM cur", 1)[1]
             assert not _LABEL.search(tail), tail
 
@@ -894,9 +895,10 @@ class TestTheJobGrantsNothing:
                          "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
 
     def test_the_map_reads_the_job_kind_only_to_split_the_counts(self) -> None:
-        """In ``agent_summary.py`` only the two count reads name ``job_kind``
-        in SQL. The reach rule and the ``seen`` text never do. The other
-        names are the Python of the answer rows."""
+        """In ``agent_summary.py`` only the two count reads and the sub-agent
+        rows of the tree (AMR-7) name ``job_kind`` in SQL, each only to split a
+        job from a sub-agent. The reach rule and the ``seen`` text never do.
+        The other names are the Python of the answer rows."""
         source = _read(_GATEWAY / "agent_summary.py")
         in_sql = []
         for node in ast.parse(source).body:
@@ -905,11 +907,13 @@ class TestTheJobGrantsNothing:
                                   if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
                 if _JOB.search(joined):
                     in_sql.append(node.targets[0].id)
-        assert sorted(in_sql) == ["_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL"], in_sql
+        assert sorted(in_sql) == ["_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
+                                  "_MAP_TREE_CHILDREN_SQL"], in_sql
         for admin in (True, False):
             assert not _JOB.search(agent_summary._reach_sql(admin)), admin
         assert "job_kind IS NULL" in agent_summary._MAP_CHILD_COUNTS_SQL
         assert "job_kind IS NOT NULL" in agent_summary._MAP_JOB_COUNTS_SQL
+        assert "job_kind IS NULL" in agent_summary._MAP_TREE_CHILDREN_SQL
 
     def test_the_session_key_never_meets_the_job_kind(self) -> None:
         files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py"]

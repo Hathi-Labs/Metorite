@@ -28,6 +28,7 @@ import { NOT_REPORTED } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
 import { NO_DATA, OLDEST_WORD } from "./agentMap";
 import { type LensSession } from "./agentLenses";
+import { type ScaleCounts, type ScaleLevel } from "./agentTree";
 
 export type ProgramGroupKey = "flow" | "now" | "health" | "plan";
 
@@ -259,4 +260,55 @@ export function groupText(group: ProgramGroup): string {
 /** True when the filter of a fact is on now. */
 export function filterOn(filter: ProgramFilter | null, station: StationKey | null): boolean {
   return filter?.kind === "station" && filter.station === station;
+}
+
+/* ── AMR-7: the scale group of the whole map ────────────────────────────── */
+
+/**
+ * What a number of the scale group does. A level opens the whole map down to
+ * that level and folds what is under it (`foldsToLevel`). "Working now"
+ * narrows the map to the working agents, and a second click clears it.
+ */
+export type ScaleFilter = { kind: "level"; level: ScaleLevel } | { kind: "working" };
+
+export interface ScaleFact {
+  key: string;
+  /** "3 people", "14 working now", or the note of the done fold. */
+  text: string;
+  /** `null`: plain text, as the note of the done fold. */
+  filter: ScaleFilter | null;
+}
+
+export const SCALE_LABEL = "The whole map";
+export const SCALE_WORDS = {
+  people: ["person", "people"],
+  machines: ["machine", "machines"],
+  orchestrators: ["orchestrator", "orchestrators"],
+  agents: ["agent", "agents"],
+  subagents: ["subagent", "subagents"],
+} as const satisfies Record<ScaleLevel, readonly [string, string]>;
+export const WORKING_NOW = "working now";
+/** The note of the done fold past `WHOLE_NODES_MAX` nodes. */
+export const DONE_FOLDED_NOTE = "Done folded: over 1,500 nodes";
+
+const SCALE_ORDER: readonly ScaleLevel[] = ["people", "machines", "orchestrators", "agents", "subagents"];
+
+/**
+ * The scale group of the strip, on the whole map only: "3 people · 4 machines
+ * · 9 orchestrators · 72 agents · 31 subagents · 14 working now". A truncated
+ * read holds the first sessions only, so each count reads "N+". With
+ * `doneFolded`, the done sessions stay folded, and the last fact says so.
+ */
+export function scaleFacts(
+  counts: ScaleCounts,
+  read: { truncated?: boolean; doneFolded?: boolean } = {},
+): ScaleFact[] {
+  const n = (v: number) => (read.truncated ? `${v}+` : String(v));
+  const facts: ScaleFact[] = SCALE_ORDER.map((level) => {
+    const [one, many] = SCALE_WORDS[level];
+    return { key: level, text: `${n(counts[level])} ${counts[level] === 1 ? one : many}`, filter: { kind: "level", level } };
+  });
+  facts.push({ key: "working", text: `${n(counts.working)} ${WORKING_NOW}`, filter: { kind: "working" } });
+  if (read.doneFolded) facts.push({ key: "done-folded", text: DONE_FOLDED_NOTE, filter: null });
+  return facts;
 }

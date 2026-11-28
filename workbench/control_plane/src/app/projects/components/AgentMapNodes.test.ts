@@ -11,7 +11,8 @@ import { buildLensModel } from "../lib/agentLenses";
 import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails } from "./AgentDetails";
-import { GraphCard, NODE_MOVE, readingOrder } from "./AgentGraphLens";
+import { CHEVRON_TIP, GraphCard, NODE_MOVE, readingOrder } from "./AgentGraphLens";
+import { NO_MACHINE_WORD, OPEN_TREE } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const model = buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" });
@@ -135,5 +136,43 @@ describe("the node cards of the map", () => {
     expect(card.props.word).toBe("+0 working");
     card.props.onOpen();
     expect(onBucket).toHaveBeenCalledWith("ana@x.test", "working", 12);
+  });
+});
+
+describe("the cards of the whole map (AMR-7)", () => {
+  const whole = layoutGraph(
+    buildLensModel(
+      {
+        ...splitFleet(),
+        sessions: splitFleet().sessions.map((s, i) => (i < 3 ? { ...s, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const } : s)),
+      },
+      new Map(),
+      { email: "ana@x.test" },
+    ),
+    { ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: OPEN_TREE, subs: new Map() } },
+  );
+  const machine = whole.nodes.find((n) => n.kind === "machine" && n.label === "metorite-home")!;
+  const unnamed = whole.nodes.find((n) => n.kind === "machine" && n.machineKey === "none")!;
+  const drawNode = (node: GraphNode, over: Partial<Data> = {}) =>
+    renderToStaticMarkup(createElement(GraphCard, { data: data(node, over) }));
+  it("draws a machine with its name, its kind icon and its rollup", () => {
+    const out = drawNode(machine);
+    expect(out).toContain('data-agent-graph-machine="open"');
+    expect(text(out)).toContain("metorite-home");
+    expect(out).toContain('data-agent-rollup=""');
+    expect(out).toMatch(/aria-label="Machine metorite-home, Server, reported\. \d+ agents?/);
+    expect(text(drawNode(unnamed))).toContain(NO_MACHINE_WORD);
+  });
+  it("gives each parent node a chevron, and Shift and a click folds the whole branch", () => {
+    const onFold = vi.fn();
+    const out = drawNode(machine, { onFold });
+    expect(out).toContain("data-agent-chevron");
+    expect(out).toContain(`title="${CHEVRON_TIP}"`);
+    for (const id of ["root", "p:ana@x.test"]) expect(drawNode(whole.nodes.find((n) => n.id === id)!)).toContain("data-agent-chevron");
+  });
+  it("hides the rollup line under 60 % zoom, and keeps the name", () => {
+    const out = drawNode(machine, { namesOnly: true });
+    expect(out).not.toContain("data-agent-rollup");
+    expect(text(out)).toContain("metorite-home");
   });
 });

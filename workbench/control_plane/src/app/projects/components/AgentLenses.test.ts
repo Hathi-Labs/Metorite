@@ -7,7 +7,15 @@ import { describe, expect, it, vi } from "vitest";
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, BATON_NOW, endedFleet, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
 import { AgentDetails, firstRun } from "./AgentDetails";
-import { AgentLenses, type AgentLensesProps, NO_AGENT_OF_YOURS, NO_AGENT_WORKS, endedPillText } from "./AgentLenses";
+import {
+  AgentLenses,
+  type AgentLensesProps,
+  COLLAPSE_ALL,
+  EXPAND_ALL,
+  NO_AGENT_OF_YOURS,
+  NO_AGENT_WORKS,
+  endedPillText,
+} from "./AgentLenses";
 import { Legend, panToShow, startViewport } from "./AgentGraphLens";
 import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 
@@ -319,5 +327,43 @@ describe("the program strip and the ended fold (AMR-10)", () => {
     // A dot ends the span of its fact, so a wrapped line never starts with a dot.
     expect(list).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span></span>');
     expect(list).not.toContain('gap-x-1.5"><span aria-hidden="true" class="text-muted-foreground">·');
+  });
+});
+
+describe("the whole map (AMR-7)", () => {
+  it("puts Collapse all and Expand all beside the switch under All only", () => {
+    const all = toolbar(lenses({ initialMode: "all" }));
+    expect(all).toContain(`aria-label="${COLLAPSE_ALL}"`);
+    expect(all).toContain(`aria-label="${EXPAND_ALL}"`);
+    expect(all.indexOf(COLLAPSE_ALL)).toBeGreaterThan(all.indexOf('aria-label="Agents shown"'));
+    const active = toolbar(lenses());
+    expect(active).not.toContain(COLLAPSE_ALL);
+    expect(active).not.toContain(EXPAND_ALL);
+  });
+  it("adds the scale group to the one strip under All, first in the line", () => {
+    const out = lenses({ initialMode: "all" });
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    expect(line).toContain('data-agent-program-scale=""');
+    expect(line.indexOf("data-agent-program-scale")).toBeLessThan(line.indexOf("data-agent-program-group"));
+    for (const key of ["people", "machines", "orchestrators", "agents", "subagents", "working"]) {
+      expect(line).toContain(`data-agent-scale-fact="${key}"`);
+    }
+    // Each number is a text button: it opens the map to its level, or narrows it.
+    expect(line).toMatch(/<button[^>]*data-agent-scale-fact="machines"/);
+    // One strip: no second strip of the map.
+    expect(out.split('data-agent-program="map"').length - 1).toBe(1);
+    expect(lenses()).not.toContain("data-agent-program-scale");
+  });
+  it("never changes the scope on a click of a node", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    const pick = source.slice(source.indexOf("const onPick = useCallback"), source.indexOf("/** Unfolds the way to a session"));
+    expect(pick).toContain("setSelection");
+    expect(pick).not.toMatch(/setPerson|keep\(|setMode|setFind/);
+  });
+  it("reads no tree on the first draw, and under Active never", () => {
+    const readTree = vi.fn();
+    lenses({ readTree });
+    lenses({ readTree, initialMode: "all" });
+    expect(readTree).not.toHaveBeenCalled();
   });
 });

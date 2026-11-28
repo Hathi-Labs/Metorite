@@ -3626,6 +3626,8 @@ export interface AgentMapQuery {
   summary?: boolean;
   /** AMR-4: the runs and the sub-agents of one session node. */
   session?: string;
+  /** AMR-7: the summary and the sub-agent rows of each session (`detail=tree`). */
+  tree?: boolean;
 }
 
 /** The query string of one map read. `project_id` is present only for a project. */
@@ -3633,6 +3635,7 @@ export function agentMapQuery(opts: AgentMapQuery = {}): string {
   let query = "shape=map";
   if (opts.projectId) query += `&project_id=${encodeURIComponent(opts.projectId)}`;
   if (opts.session) return `${query}&session=${encodeURIComponent(opts.session)}`;
+  if (opts.tree) return `${query}&detail=tree`;
   if (opts.summary) return `${query}&detail=summary`;
   if (opts.showQuiet) query += "&show_quiet=true";
   return query;

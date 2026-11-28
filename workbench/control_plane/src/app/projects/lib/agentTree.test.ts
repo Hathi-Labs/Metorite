@@ -1,0 +1,314 @@
+import { describe, expect, it } from "vitest";
+
+import { type Graph, type GraphNode, type GraphOptions, ROOT_ID, TREE_X, layoutGraph } from "./agentGraph";
+import { type SubRow, buildLensModel } from "./agentLenses";
+import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
+import { scaleFacts } from "./agentProgram";
+import { CARDS_MAX, NEW_VIEW } from "./agentScale";
+import {
+  FOLDED_TREE,
+  NO_MACHINE_WORD,
+  OPEN_TREE,
+  type TreeFolds,
+  branchIds,
+  findPath,
+  foldsToLevel,
+  hiddenBy,
+  isFolded,
+  machineNodeId,
+  openAll,
+  pathTo,
+  rollupText,
+  scaleCounts,
+  subsNodeId,
+  toggleFold,
+  treeNodeCount,
+  wholeTree,
+} from "./agentTree";
+
+const ANA = "ana@x.test";
+const BEN = "ben@x.test";
+const subs = (total: number, working = 0) => ({ total, working, failed: 0, done: total - working, names: ["builder"] });
+
+/**
+ * Ana: `boss` on a server dispatched `lane-1` (a laptop) and `lane-2` (no
+ * machine). `lone` runs on the laptop with no orchestrator. `old` is done.
+ * Ben: `b-orch` in the cloud dispatched `b-1` and `b-2`. `b-2` holds 3 sub-agents.
+ */
+const wholeFleet = () =>
+  mapOf(
+    [
+      session("boss", { host: "box-1", host_kind: "server", host_source: "reported", subagents: subs(0) }),
+      session("lane-1", { host: "laptop", host_kind: "computer", host_source: "reported", subagents: subs(2, 1) }),
+      session("lane-2", { state: "waiting_on_person", subagents: subs(0) }),
+      session("lone", { host: "laptop", host_kind: "computer", host_source: "reported", state: "quiet", subagents: subs(0) }),
+      session("old", { state: "done", last_at: "2026-11-20T10:00:00Z", subagents: subs(0) }),
+      session("b-orch", { person: BEN, host: "web", host_kind: "cloud", host_source: "reported", subagents: subs(0) }),
+      session("b-1", { person: BEN, host: "web", host_kind: "cloud", host_source: "reported", subagents: subs(0) }),
+      session("b-2", { person: BEN, host: "web", host_kind: "cloud", host_source: "reported", subagents: subs(3, 2) }),
+    ],
+    [run("r-boss", "boss"), run("r-l1", "lane-1"), run("r-l2", "lane-2", { state: "awaiting" }), run("r-b", "b-orch")],
+    [
+      { from: "boss", to: "lane-1" },
+      { from: "boss", to: "lane-2" },
+      { from: "b-orch", to: "b-1" },
+      { from: "b-orch", to: "b-2" },
+    ],
+  );
+const model = buildLensModel(wholeFleet(), new Map(), { email: ANA });
+const rows = (n: number, of: string): SubRow[] =>
+  Array.from({ length: n }, (_, i) => ({ id: `${of}-c${i}`, name: `sub ${i}`, state: "working", model: null, age: 60 }));
+const SUBS = new Map<string, SubRow[]>([
+  ["lane-1", rows(2, "lane-1")],
+  ["b-2", rows(3, "b-2")],
+]);
+
+const options = (over: Partial<GraphOptions> = {}, folds: TreeFolds = OPEN_TREE): GraphOptions => ({
+  ...NEW_VIEW,
+  mode: "all",
+  person: "",
+  find: "",
+  pin: null,
+  unit: 1,
+  nameOf: (e) => e,
+  whole: { folds, subs: SUBS },
+  ...over,
+});
+const tree = wholeTree(model, { person: "" });
+const ids = (g: Graph) => new Set(g.nodes.map((n) => n.id));
+const node = (g: Graph, id: string) => g.nodes.find((n) => n.id === id);
+const kind = <K extends GraphNode["kind"]>(g: Graph, k: K) =>
+  g.nodes.filter((n): n is Extract<GraphNode, { kind: K }> => n.kind === k);
+const cards = (g: Graph) => g.nodes.flatMap((n) => (n.kind === "session" || n.kind === "orch" ? [n.session.id] : []));
+
+function expectNoOverlap(g: Graph) {
+  for (const a of g.nodes) {
+    for (const b of g.nodes) {
+      if (a.id >= b.id) continue;
+      const hit = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+      expect(hit, `${a.id} and ${b.id}`).toBe(false);
+    }
+  }
+}
+function expectWholeLines(g: Graph) {
+  const have = ids(g);
+  for (const e of g.edges) expect([have.has(e.from), have.has(e.to)], e.id).toEqual([true, true]);
+}
+
+describe("the whole tree (AMR-7)", () => {
+  it("groups each person by machine, with THE machine grouping", () => {
+    const ana = tree.people.find((p) => p.person === ANA)!;
+    // The kinds come in the order of "Group by machine": computer, server, then no machine.
+    expect(ana.machines.map((m) => m.place.host)).toEqual(["laptop", "box-1", null]);
+    // An orchestrator stands on its own machine, and its lanes hang from it wherever they run.
+    const server = ana.machines[1];
+    expect(server.units).toHaveLength(1);
+    // The lanes keep the order of the map: lane-2 needs Ana, so it comes first.
+    expect(server.sessions.map((s) => s.id)).toEqual(["boss", "lane-2", "lane-1"]);
+    // A lane with no orchestrator stands on its own machine.
+    expect(ana.machines[0].sessions.map((s) => s.id)).toEqual(["lone"]);
+    expect(ana.machines[2].id).toBe(machineNodeId(ANA, "none"));
+  });
+  it("names a machine with no host 'Machine not named'", () => {
+    const g = layoutGraph(model, options());
+    const unnamed = kind(g, "machine").find((m) => m.machineKey === "none")!;
+    expect(unnamed.label).toBe(NO_MACHINE_WORD);
+  });
+  it("lays out the columns person > machine > orchestrator > agent > sub-agent", () => {
+    const g = layoutGraph(model, options());
+    expect(node(g, ROOT_ID)!.x).toBe(TREE_X.root);
+    expect(node(g, `p:${ANA}`)!.x).toBe(TREE_X.person);
+    expect(node(g, machineNodeId(BEN, "cloud|web|reported"))!.x).toBe(TREE_X.machine);
+    expect(node(g, "s:b-orch")!.x).toBe(TREE_X.orch);
+    expect(node(g, "s:b-2")!.x).toBe(TREE_X.session);
+    expect(node(g, "u:b-2:b-2-c0")!.x).toBe(TREE_X.sub);
+    expectNoOverlap(g);
+    expectWholeLines(g);
+  });
+  it("draws every level open: each agent, idle and done too, and every sub-agent row", () => {
+    const g = layoutGraph(model, options());
+    expect(cards(g).sort()).toEqual(["b-1", "b-2", "b-orch", "boss", "lane-1", "lane-2", "lone", "old"]);
+    expect(kind(g, "sub")).toHaveLength(5);
+    // An idle or done agent draws dimmed. An active one does not.
+    expect(node(g, "s:old")!.fade).toBe("quiet");
+    expect(node(g, "s:lone")!.fade).toBe("quiet");
+    expect(node(g, "s:lane-1")!.fade).toBeUndefined();
+  });
+  it("folds no card past the bound of the map", () => {
+    const big = buildLensModel(workingFleet(120), new Map(), { email: ANA });
+    const g = layoutGraph(big, options({ whole: { folds: OPEN_TREE, subs: new Map() } }));
+    expect(cards(g)).toHaveLength(120);
+    expect(cards(g).length).toBeGreaterThan(CARDS_MAX);
+    expect(kind(g, "bucket")).toHaveLength(0);
+    expect(kind(g, "rest")).toHaveLength(0);
+  });
+  it("hangs a lane from its orchestrator with the dispatch line, and the machine from its person", () => {
+    const g = layoutGraph(model, options());
+    const pairs = g.edges.map((e) => `${e.from}>${e.to}:${e.kind}`);
+    expect(pairs).toEqual(
+      expect.arrayContaining([
+        `${ROOT_ID}>p:${ANA}:tree`,
+        `p:${ANA}>${machineNodeId(ANA, "server|box-1|reported")}:tree`,
+        `${machineNodeId(ANA, "server|box-1|reported")}>s:boss:tree`,
+        "s:boss>s:lane-1:dispatch",
+        `${machineNodeId(ANA, "computer|laptop|reported")}>s:lone:tree`,
+      ]),
+    );
+  });
+  it("shows a loading row while the tree read loads, and '+N more' past the rows it sent", () => {
+    const loading = layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: null } }));
+    expect(kind(loading, "subnote").map((n) => n.sessionId).sort()).toEqual(["b-2", "lane-1"]);
+    const cut = layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: new Map([["b-2", rows(1, "b-2")]]) } }));
+    expect(kind(cut, "submore").find((n) => n.sessionId === "b-2")!.count).toBe(2);
+  });
+});
+
+describe("the folds of the whole map", () => {
+  it("folds one node in place: it keeps its place, and the other branches stay", () => {
+    const open = layoutGraph(model, options());
+    const server = machineNodeId(ANA, "server|box-1|reported");
+    const folds = toggleFold(OPEN_TREE, tree, server, false);
+    expect(isFolded(folds, server)).toBe(true);
+    const g = layoutGraph(model, options({}, folds));
+    const m = node(g, server)!;
+    expect(m.kind === "machine" && m.folded).toBe(true);
+    expect(m.x).toBe(node(open, server)!.x);
+    // The sessions under it draw no card. Every other branch stays.
+    for (const gone of ["boss", "lane-1", "lane-2"]) expect(cards(g)).not.toContain(gone);
+    for (const kept of ["lone", "old", "b-orch", "b-1", "b-2"]) expect(cards(g)).toContain(kept);
+    expect(ids(g).has(`p:${BEN}`)).toBe(true);
+    expectWholeLines(g);
+  });
+  it("Shift and a click folds the whole branch, and opens it again", () => {
+    const deep = toggleFold(OPEN_TREE, tree, `p:${BEN}`, true);
+    for (const id of branchIds(tree, `p:${BEN}`)) expect(isFolded(deep, id), id).toBe(true);
+    expect(branchIds(tree, `p:${BEN}`)).toEqual([`p:${BEN}`, machineNodeId(BEN, "cloud|web|reported"), "s:b-orch", subsNodeId("b-2")]);
+    // A plain click opens the person only: what is under it stays folded.
+    const one = toggleFold(deep, tree, `p:${BEN}`, false);
+    expect(isFolded(one, `p:${BEN}`)).toBe(false);
+    expect(isFolded(one, "s:b-orch")).toBe(true);
+    // Shift and a click opens the whole branch.
+    const all = toggleFold(deep, tree, `p:${BEN}`, true);
+    expect(all.flip.size).toBe(0);
+  });
+  it("folds the sub-agent rows of one agent with its own chevron", () => {
+    const folds = toggleFold(OPEN_TREE, tree, subsNodeId("b-2"), false);
+    const g = layoutGraph(model, options({}, folds));
+    expect(kind(g, "sub").every((n) => n.sessionId !== "b-2")).toBe(true);
+    const card = node(g, "s:b-2")!;
+    expect(card.kind === "session" && card.subsOpen).toBe(false);
+  });
+  it("Collapse all folds every person and keeps the root open. Expand all opens all", () => {
+    const g = layoutGraph(model, options({}, FOLDED_TREE));
+    expect(isFolded(FOLDED_TREE, ROOT_ID)).toBe(false);
+    expect(kind(g, "person").every((p) => p.folded)).toBe(true);
+    expect(cards(g)).toEqual([]);
+    expect(isFolded(OPEN_TREE, `p:${ANA}`)).toBe(false);
+  });
+  it("opens the map to the level of a number of the scale strip", () => {
+    const toMachines = foldsToLevel(tree, "machines");
+    const g = layoutGraph(model, options({}, toMachines));
+    expect(kind(g, "machine").every((m) => m.folded)).toBe(true);
+    expect(kind(g, "person").every((p) => !p.folded)).toBe(true);
+    expect(cards(g)).toEqual([]);
+    const toOrch = layoutGraph(model, options({}, foldsToLevel(tree, "orchestrators")));
+    expect(cards(toOrch).sort()).toEqual(["b-orch", "boss", "lone", "old"]);
+    expect(kind(toOrch, "sub")).toHaveLength(0);
+    expect(foldsToLevel(tree, "subagents")).toEqual(OPEN_TREE);
+  });
+  it("says which sessions a fold hides, so their details close", () => {
+    expect([...hiddenBy(tree, "s:boss")].sort()).toEqual(["lane-1", "lane-2"]);
+    expect(hiddenBy(tree, ROOT_ID).size).toBe(8);
+  });
+  it("opens the way to one session and keeps every other fold", () => {
+    const folded = toggleFold(toggleFold(FOLDED_TREE, tree, `p:${BEN}`, false), tree, `p:${BEN}`, false);
+    const way = pathTo(tree, "lane-1");
+    expect(way).toEqual([ROOT_ID, `p:${ANA}`, machineNodeId(ANA, "server|box-1|reported"), "s:boss"]);
+    const next = openAll(folded, way);
+    for (const id of way) expect(isFolded(next, id)).toBe(false);
+    expect(isFolded(next, `p:${BEN}`)).toBe(true);
+  });
+});
+
+describe("a click never removes a branch", () => {
+  it("keeps every node when a session is selected", () => {
+    const before = layoutGraph(model, options());
+    const after = layoutGraph(model, options({ pin: "b-1" }));
+    expect(ids(after)).toEqual(ids(before));
+  });
+  it("keeps the selected session in the tree under the ended fold", () => {
+    const ended = { ids: new Set(["old"]), open: false };
+    expect(wholeTree(model, { person: "", ended }).sessions.map((s) => s.id)).not.toContain("old");
+    expect(wholeTree(model, { person: "", ended, pin: "old" }).sessions.map((s) => s.id)).toContain("old");
+  });
+});
+
+describe("the rollups and the scale counts", () => {
+  it("says what a folded node holds", () => {
+    const ana = tree.people.find((p) => p.person === ANA)!;
+    expect(rollupText(ana.sessions)).toBe("5 agents · 2 subagents · 1 needs you");
+    expect(rollupText(ana.machines[0].sessions)).toBe("1 agent");
+  });
+  it("draws the rollup on a machine and on a folded orchestrator", () => {
+    const folds = toggleFold(OPEN_TREE, tree, "s:b-orch", false);
+    const g = layoutGraph(model, options({}, folds));
+    const orch = node(g, "s:b-orch")!;
+    expect(orch.kind === "orch" && orch.folded && orch.hidden).toBe(2);
+    expect(orch.kind === "orch" && orch.subsOpen).toBe(false);
+  });
+  it("counts the people, machines, orchestrators, agents, sub-agents and working agents", () => {
+    expect(scaleCounts(tree)).toEqual({ people: 2, machines: 4, orchestrators: 2, agents: 8, subagents: 5, working: 5 });
+    const facts = scaleFacts(scaleCounts(tree));
+    expect(facts.map((f) => f.text)).toEqual([
+      "2 people",
+      "4 machines",
+      "2 orchestrators",
+      "8 agents",
+      "5 subagents",
+      "5 working now",
+    ]);
+    expect(facts.every((f) => f.filter !== null)).toBe(true);
+    const cut = scaleFacts({ people: 1, machines: 1, orchestrators: 0, agents: 1, subagents: 0, working: 0 }, { truncated: true, doneFolded: true });
+    expect(cut.map((f) => f.text)).toEqual([
+      "1+ person",
+      "1+ machine",
+      "0+ orchestrators",
+      "1+ agent",
+      "0+ subagents",
+      "0+ working now",
+      "Done folded: over 1,500 nodes",
+    ]);
+    expect(cut.at(-1)!.filter).toBeNull();
+  });
+  it("counts the nodes of the open tree for the bound of 1,500", () => {
+    // The root, 2 people, 4 machines, 8 sessions and 5 sub-agents.
+    expect(treeNodeCount(tree, SUBS)).toBe(1 + 2 + 4 + 8 + 5);
+  });
+  it("scopes the counts to the People choice", () => {
+    expect(scaleCounts(wholeTree(model, { person: BEN })).agents).toBe(3);
+  });
+});
+
+describe("find on the whole map", () => {
+  it("opens the path to each match, dims the rest and removes nothing", () => {
+    const folded = toggleFold(OPEN_TREE, tree, `p:${ANA}`, false);
+    const plain = layoutGraph(model, options({}, folded));
+    const g = layoutGraph(model, options({ find: "lane-1" }, folded));
+    // The fold of Ana gives way on the path to the match.
+    expect(cards(g)).toContain("lane-1");
+    expect(node(g, "s:lane-1")!.fade).toBeUndefined();
+    expect(node(g, "s:boss")!.fade).toBeUndefined();
+    expect(node(g, `p:${ANA}`)!.fade).toBeUndefined();
+    // Everything off the path is dimmed, and still there.
+    expect(node(g, "s:b-2")!.fade).toBe("miss");
+    expect(node(g, `p:${BEN}`)!.fade).toBe("miss");
+    for (const id of ids(plain)) if (id !== `p:${ANA}`) expect(ids(g).has(id), id).toBe(true);
+    expect(g.matches).toEqual(["s:lane-1"]);
+  });
+  it("opens the sub-agent rows of a session that a sub-agent name matches", () => {
+    const path = findPath(tree, "builder", (e) => e)!;
+    expect(path.matches.has("b-2")).toBe(true);
+    expect(path.open.has(subsNodeId("b-2"))).toBe(true);
+    expect(findPath(tree, "  ", (e) => e)).toBeNull();
+  });
+});
