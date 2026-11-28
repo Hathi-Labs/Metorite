@@ -186,8 +186,10 @@ describe("the rail", () => {
     expect(stationText(board.stations.find((s) => s.key === "release")!)).toBe("Release · 1 · oldest 3 min");
   });
   it("draws Merge queue and Live with no data today", () => {
-    expect(stationText(board.stations.find((s) => s.key === "merge")!)).toBe("Merge queue · 0 · —");
-    expect(stationText(board.stations.find((s) => s.key === "live")!)).toBe("Live · 0 · —");
+    expect(stationText(board.stations.find((s) => s.key === "merge")!)).toBe("Merge queue · —");
+    expect(stationText(board.stations.find((s) => s.key === "live")!)).toBe("Live · —");
+    // Never a fake 0 for a station with no data (metorite-78, 2026-11-28).
+    for (const key of ["merge", "live"] as const) expect(stationText(board.stations.find((s) => s.key === key)!)).not.toMatch(/\b0\b/);
   });
   it("gives one People row for each person who holds a question", () => {
     expect(board.people.map((r) => [r.person, r.count, r.oldestS])).toEqual([["ben@x.test", 1, 300 * 60]]);

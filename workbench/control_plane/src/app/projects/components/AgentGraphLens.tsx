@@ -502,14 +502,14 @@ function RailCard({ data }: { data: NodeData }) {
         <span className={`min-w-0 flex-1 truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>
           {STATION_WORDS[row.key]}
         </span>
-        {/* The count shows at every zoom, names-only too. */}
-        <span
+        {/* The count shows at every zoom, names-only too. A station with no data shows none. */}
+        {row.data ? <span
           aria-hidden
           data-agent-rail-count=""
           className={`shrink-0 font-semibold ${namesOnly ? "text-xl" : "text-sm"} ${can ? "text-foreground" : "text-muted-foreground"}`}
         >
           {row.count}
-        </span>
+        </span> : null}
       </span>
       {namesOnly ? null : (
         <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">

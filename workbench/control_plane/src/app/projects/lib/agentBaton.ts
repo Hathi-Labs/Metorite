@@ -254,9 +254,12 @@ export function toneWord(tone: BatonTone): string {
   return tone === "failed" ? STUCK_WORD : tone === "ok" ? "" : LATE_WORD;
 }
 
-/** "CI · 4 · oldest 20 min". A station with no data today: "Merge queue · 0 · —". */
+/**
+ * "CI · 4 · oldest 20 min". A station with no data today reads "Live · —",
+ * never a count: a 0 would claim that nothing waits (metorite-78, 2026-11-28).
+ */
 export function stationText(row: StationRow): string {
-  if (!row.data) return `${STATION_WORDS[row.key]} · 0 · ${NO_DATA}`;
+  if (!row.data) return `${STATION_WORDS[row.key]} · ${NO_DATA}`;
   return counted(STATION_WORDS[row.key], row);
 }
 
