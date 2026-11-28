@@ -38,6 +38,7 @@ from email.mime.text import MIMEText
 from email.utils import getaddresses, parsedate_to_datetime
 from typing import Any
 
+from acb_common.brand import product_name
 from acb_common.public_address import PublicAddressRefused, pinned_public_address
 
 from ..addresses import (
@@ -631,7 +632,7 @@ class IMAPProvider(BaseEmailProvider):
                 ip = pinned_public_address(smtp_host, smtp_port)
             except PublicAddressRefused as exc:
                 raise OSError(
-                    f"Metorite will not send through {smtp_host}: {exc.reason}."
+                    f"{product_name()} will not send through {smtp_host}: {exc.reason}."
                 ) from None
             deadline = _Deadline(SMTP_TOTAL_S)
             try:

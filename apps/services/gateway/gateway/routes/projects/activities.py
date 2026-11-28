@@ -17,23 +17,23 @@ any type would let a client forge a ``status_change`` nobody performed.
 
 from __future__ import annotations
 
+from acb_common.brand import branded
 import functools
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.core import (
     ActivityModel,
     Page,
     _tenant_session,
     actor,
-    assert_task_id_project_open,
     emit,
     from_jsonb,
     is_transient,
+    assert_task_id_project_open,
     load_visible_task,
     lock_task,
     now,

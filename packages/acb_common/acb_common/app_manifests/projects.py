@@ -61,6 +61,7 @@ chat manifest, and on an op where §19.11 or AD-3 forbids one.
 from __future__ import annotations
 
 from acb_common.app_manifests.base import App, Route
+from acb_common.brand import branded
 
 # ── The off-door reasons ────────────────────────────────────────────────────
 
@@ -344,8 +345,8 @@ PROJECTS_DOOR = App(
               plain=PLAIN),
         Route("POST", "/projects/cycles/{cycle_id}/start", "start_cycle", "C",
               op="start_cycle",
-              title="Start a planned cycle. Metorite keeps the tasks and the estimates "
-                    "of the start.",
+              title=branded("Start a planned cycle. Metorite keeps the tasks and the estimates "
+                    "of the start."),
               plain=PLAIN),
         Route("POST", "/projects/cycles/{cycle_id}/close", "close_cycle", "C",
               op="close_cycle",

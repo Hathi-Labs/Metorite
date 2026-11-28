@@ -34,8 +34,15 @@ ROOT = Path(__file__).resolve().parents[2]
 GATEWAY = ROOT / "apps" / "services" / "gateway" / "gateway"
 SKILLS = ROOT / "packages" / "acb_skills" / "acb_skills"
 
-#: The acb_skills files that draw words on a WhatsApp message.
-SKILL_FILES = [SKILLS / n for n in ("whatsapp_engine.py", "whatsapp_render.py", "whatsapp_ui.py")]
+#: The files outside the gateway whose words a member reads.
+SKILL_FILES = [
+    *(SKILLS / n for n in ("whatsapp_engine.py", "whatsapp_render.py", "whatsapp_ui.py")),
+    ROOT / "packages/acb_auth/acb_auth/deps.py",
+    ROOT / "packages/acb_common/acb_common/app_manifests/projects.py",
+    ROOT / "packages/acb_playbook/acb_playbook/kit_zip.py",
+    ROOT / "apps/services/email_ingestion/email_ingestion/providers/imap.py",
+    ROOT / "apps/services/whatsapp_ingestion/whatsapp_ingestion/persist.py",
+]
 
 #: ``whatsapp_ui`` text that the MODEL reads, not the member.
 MODEL_ONLY = ('"Confirm" and "Cancel" are Metorite',)
@@ -106,7 +113,7 @@ def test_gateway_words_go_through_the_brand(path):
 
 
 @pytest.mark.parametrize("path", SKILL_FILES, ids=lambda p: p.name)
-def test_whatsapp_words_go_through_the_brand(path):
+def test_member_words_outside_the_gateway_go_through_the_brand(path):
     left = [h for h in _unbranded(path) if not any(m[1:20] in h for m in MODEL_ONLY)]
     assert left == []
 
@@ -210,3 +217,24 @@ def test_the_chart_request(monkeypatch, raw, mark):
         engine.render_many([{"type": "bar"}])
     assert seen.get("mark") == mark
     assert ("mark" in seen) is (mark is not None)
+
+
+def test_the_agent_edge_matches_the_gateway_detail_of_each_brand():
+    """The edge picks its text by the exact detail of the gateway's 403."""
+    from agent_edge import tools
+    from gateway.routes.projects import activities
+
+    default = tools.COMMENT_NOT_OWN_DETAIL
+    assert activities.AGENT_COMMENT_NOT_OWN == default
+    for b in BRANDS.values():
+        sent = default.replace("Metorite", b.product_name)
+        assert tools._COMMENT_CHANGE_DETAILS[(403, sent)] == tools.TEXT_COMMENT_NOT_OWN
+
+
+def test_the_pdf_parent_names_the_brand(monkeypatch):
+    from gateway import pdf_render
+
+    _use_brand(monkeypatch, "aroh")
+    stderr = b"422|A visual is not an image that Metorite drew."
+    with pytest.raises(pdf_render.PdfRenderError, match="that Aroh drew"):
+        pdf_render._outcome(pdf_render._EXIT_REFUSED, b"", stderr)

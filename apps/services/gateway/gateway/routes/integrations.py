@@ -18,6 +18,7 @@ GET  /integrations/test?service={name}
 """
 from __future__ import annotations
 
+from acb_common.brand import branded, product_name
 import json
 import os
 import re
@@ -36,7 +37,6 @@ from acb_auth import (
 )
 from acb_common import env_guard, get_logger, get_settings
 from acb_common.api_connections_flag import api_connections_allowed
-from acb_common.brand import branded, product_name
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
@@ -764,10 +764,8 @@ async def integration_status(
 
     # Determine which services to check
     if agent:
-        from gateway.routes.agent import (
-            _AGENT_REGISTRY,  # noqa: PLC0415
-            _load_dynamic_agents,
-        )
+        from gateway.routes.agent import _AGENT_REGISTRY  # noqa: PLC0415
+        from gateway.routes.agent import _load_dynamic_agents
 
         # Search static registry first, then dynamic agents from agents.json
         entry = next((e for e in _AGENT_REGISTRY if e["name"] == agent), None)

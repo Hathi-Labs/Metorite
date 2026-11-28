@@ -15,6 +15,8 @@ import re
 import zipfile
 from pathlib import Path
 
+from acb_common.brand import product_name
+
 from acb_playbook.loader import CONTENT_DIR, parse_topic
 
 CLIENTS = ("claude", "codex", "copilot", "gemini", "antigravity", "generic")
@@ -75,7 +77,7 @@ def kit_versions() -> dict[str, int]:
 
 def _readme(client: str, mcp_url: str, version: int) -> str:
     lines = [
-        f"Metorite agent kit for {client}, kit_version {version}.",
+        f"{product_name()} agent kit for {client}, kit_version {version}.",
         "Unzip the files into your project. If AGENTS.md, CLAUDE.md or GEMINI.md exists, merge the two files.",
         _STEP[client].format(url=mcp_url),
         "Sign in with OAuth, or mint a box token. The kit holds no token.",

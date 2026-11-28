@@ -1326,7 +1326,12 @@ def _outcome(returncode: int | None, stdout: bytes, stderr: bytes) -> bytes:
     if returncode == _EXIT_REFUSED:
         status, _, message = stderr.decode("utf-8", "replace").partition("|")
         if status.isdigit():
-            raise PdfRenderError(message.strip(), status=int(status))
+            message = message.strip()
+            # AROH-3c: the child has no BRAND in its environment, so the
+            # parent names the product in the one line that holds the word.
+            if message.startswith("A visual is not an image"):
+                message = branded("A visual is not an image that Metorite drew.")
+            raise PdfRenderError(message, status=int(status))
     raise PdfRenderError("The document could not be laid out as a PDF.")
 
 
