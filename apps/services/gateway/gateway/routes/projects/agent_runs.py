@@ -253,6 +253,11 @@ HostKind = Literal["computer", "server", "cloud"]
 AGENT_HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
 #: SW-104 (SW-50). The kind that a box token sets.
 BOX_HOST_KIND = "server"
+#: SW-59a (``agent_coordination.md`` SW-59 and §3.12.10). The role of an
+#: agent session. Display data only: it grants nothing (R7).
+RunRole = Literal["orchestrator", "builder", "verifier", "reviewer", "merger"]
+#: The roles, in the order of the spec. The CHECK of the migration holds them.
+AGENT_RUN_ROLES: tuple[str, ...] = ("orchestrator", "builder", "verifier", "reviewer", "merger")
 #: SW-107 (``agent_coordination.md`` §3.12.3). ``dispatched_by`` of a body is
 #: the id of a run, else 422 at the schema. The edge has the same pattern.
 DISPATCHED_BY_PATTERN = (
@@ -357,7 +362,8 @@ class StartIn(BaseModel):
     it is 422. SW-104: ``host``, ``model`` and ``host_kind`` name the machine
     and the model of the session, by the same rule. SW-107:
     ``dispatched_by`` is the run of the session that dispatched this one, by
-    the same rule. A member
+    the same rule. SW-59a: ``role`` is the role of the session, one of
+    :data:`AGENT_RUN_ROLES`, by the same rule. A member
     (EA-12d) also sends ``connection_id``, one of their own live agent
     connections, and ``body``, the first ``prompt``. The tenant and the member
     never come from this body (R5).
@@ -376,6 +382,7 @@ class StartIn(BaseModel):
                               pattern=AGENT_PLACE_PATTERN)
     host_kind: HostKind | None = None
     dispatched_by: str | None = Field(default=None, pattern=DISPATCHED_BY_PATTERN)
+    role: RunRole | None = None
 
 
 #: Task 1045a. The longest ``note`` of a wait, in characters.
@@ -496,11 +503,52 @@ HANDOFF_KEYS: tuple[str, ...] = ("done", "left", "evidence", "next")
 #: SW-24. The refusal of a handoff with work left and no next step.
 HANDOFF_NEEDS_NEXT = "A handoff with work left needs a next step."
 
+#: SW-118. The keys of ``handoff.to``, in the order of
+#: ``agent_oauth.RUN_HANDOFF_TO_KINDS``: the key of each kind.
+HANDOFF_TO_KEYS: tuple[str, ...] = ("run_id", "lane", "member")
+
+
+class HandoffToIn(BaseModel):
+    """``handoff.to`` (WS-MCP SW-118, ``agent_coordination.md`` §3.12.12). Who
+    takes the work, with exactly one key:
+
+    * ``run_id``: another task run of the same organization;
+    * ``lane``: the label of a session of the same member, by the rules of
+      :func:`clean_agent_label`. The map resolves it when it reads;
+    * ``member``: the address of a member who can see the task.
+
+    :func:`handoff_to_of` checks the target before any write. A taker is
+    display data only, and it grants nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: uuid.UUID | None = None
+    lane: str | None = Field(default=None, min_length=1, max_length=AGENT_LABEL_INPUT_MAX)
+    member: str | None = Field(default=None, min_length=3,
+                               max_length=agent_oauth.RUN_WAITING_REF_TARGET_MAX)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> HandoffToIn:
+        if len(self.model_fields_set & set(HANDOFF_TO_KEYS)) != 1 or sum(
+                getattr(self, key) is not None for key in HANDOFF_TO_KEYS) != 1:
+            raise ValueError("to takes exactly one of run_id, lane and member.")
+        return self
+
+    def kind_and_raw(self) -> tuple[str, str]:
+        """``(kind, raw target)``: the kind is a word of
+        ``agent_oauth.RUN_HANDOFF_TO_KINDS``."""
+        for key, kind in zip(HANDOFF_TO_KEYS, agent_oauth.RUN_HANDOFF_TO_KINDS, strict=True):
+            value = getattr(self, key)
+            if value is not None:
+                return kind, str(value)
+        raise ValueError("to takes exactly one key.")  # pragma: no cover - the validator
+
 
 class HandoffIn(BaseModel):
     """SW-24. The note of an agent that stops: what is done, what is left, the
     proof, and the next step. Plain strings, at most :data:`HANDOFF_TEXT_MAX`
-    characters each. ``left`` names work that remains, so it needs ``next``."""
+    characters each. ``left`` names work that remains, so it needs ``next``.
+    SW-118: an optional ``to`` names who takes the work (:class:`HandoffToIn`)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -508,6 +556,7 @@ class HandoffIn(BaseModel):
     left: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
     evidence: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
     next: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
+    to: HandoffToIn | None = None
 
 
 class FinishIn(BaseModel):
@@ -896,35 +945,45 @@ def clean_agent_place(value: str | None) -> str | None:
 @dataclass(frozen=True, slots=True)
 class AgentPlace:
     """SW-104. The machine, the kind of machine and the model of an agent
-    session, each cleaned, or ``None`` when the agent sent none."""
+    session, each cleaned, or ``None`` when the agent sent none. SW-59a: and
+    the role of the session, one of :data:`AGENT_RUN_ROLES` or ``None``."""
 
     host: str | None = None
     model: str | None = None
     host_kind: str | None = None
+    role: str | None = None
 
     def empty(self) -> bool:
-        return self.host is None and self.model is None and self.host_kind is None
+        return (self.host is None and self.model is None and self.host_kind is None
+                and self.role is None)
 
 
 def agent_place_of(user: UserContext, host: str | None, model: str | None,
-                   host_kind: str | None) -> AgentPlace:
+                   host_kind: str | None, role: str | None = None) -> AgentPlace:
     """SW-104. The cleaned ``host``, ``model`` and ``host_kind`` of the body
-    of a claim or a start.
+    of a claim or a start. SW-59a: and its ``role``.
 
     Only a signed agent names its own machine and model, as only it names its
     session (:func:`agent_label_of`). So a person's body that names one is
     422. The values come only from that body, never from a header. A box
-    token's connection name wins later (:func:`_box_place`).
+    token's connection name wins later (:func:`_box_place`). The role is
+    display data only: no gate, holder rule or session key reads it (R7).
     """
-    if host is None and model is None and host_kind is None:
+    if host is None and model is None and host_kind is None and role is None:
         return AgentPlace()
     if getattr(user, "agent", None) is None:
+        if role is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Only an agent sends role, the role of its session.",
+            )
         raise HTTPException(
             status_code=422,
             detail="Only an agent sends host, model and host_kind, the place of its session.",
         )
     return AgentPlace(host=clean_agent_place(host), model=clean_agent_place(model),
-                      host_kind=host_kind if host_kind in AGENT_HOST_KINDS else None)
+                      host_kind=host_kind if host_kind in AGENT_HOST_KINDS else None,
+                      role=role if role in AGENT_RUN_ROLES else None)
 
 
 def dispatched_by_of(user: UserContext, value: str | None) -> str | None:
@@ -957,7 +1016,8 @@ _BOX_NAME_SQL = (
 async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlace:
     """SW-104. For a box token, the connection name wins over ``host``, and
     ``host_kind`` is ``server`` (``agent_coordination.md`` §3.12.3, §3.12.7
-    rule 5). Any other caller keeps *place*. The model stays the agent's own.
+    rule 5). Any other caller keeps *place*. The model stays the agent's own,
+    and so does the role (SW-59a).
 
     The stamp ``mcp:box:`` of branch 0 marks a box caller, and the row's
     ``credential`` confirms it. Display data only: the result chooses no run.
@@ -971,7 +1031,7 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
     if row is None or row.credential != agent_oauth.BOX_CREDENTIAL:
         return place
     return AgentPlace(host=clean_agent_place(row.client_name) or place.host,
-                      model=place.model, host_kind=BOX_HOST_KIND)
+                      model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
 def agent_label_of(user: UserContext, value: str | None) -> str | None:
@@ -990,7 +1050,7 @@ def agent_label_of(user: UserContext, value: str | None) -> str | None:
     return clean_agent_label(value)
 
 
-def _handoff_of(note: HandoffIn | None) -> dict[str, str] | None:
+def _handoff_of(note: HandoffIn | None) -> dict[str, Any] | None:
     """The cleaned handoff note, or ``None`` when it holds no text (SW-24).
 
     Each text is trimmed by :func:`_clean_body`, and an empty one is left out.
@@ -999,16 +1059,47 @@ def _handoff_of(note: HandoffIn | None) -> dict[str, str] | None:
     """
     if note is None:
         return None
-    clean = {k: v for k in HANDOFF_KEYS if (v := _clean_body(getattr(note, k))) is not None}
+    clean: dict[str, Any] = {
+        k: v for k in HANDOFF_KEYS if (v := _clean_body(getattr(note, k))) is not None}
     if "left" in clean and "next" not in clean:
         raise HTTPException(status_code=422, detail=HANDOFF_NEEDS_NEXT)
-    return clean or None
+    # SW-118. A note with only `to` is a note too. The route adds the checked
+    # `to` (:func:`handoff_to_of`) before it writes.
+    return clean if clean or note.to is not None else None
 
 
-def _handoff_body(note: dict[str, str]) -> str:
-    """The Markdown of the timeline comment of a handoff note."""
+#: SW-118. The words of the comment line of a taker, by kind. They name no
+#: run, no session and no person, because each reader of the task reads the
+#: comment. The map names the taker only to a viewer who may see it.
+HANDOFF_TO_WORDS: dict[str, str] = {
+    "run": "another agent", "lane": "another agent", "member": "a person",
+}
+
+
+def _handoff_body(note: dict[str, Any]) -> str:
+    """The Markdown of the timeline comment of a handoff note. SW-118: a
+    checked ``to`` adds one line of :data:`HANDOFF_TO_WORDS`, never its
+    target."""
     labels = {"done": "Done", "left": "Left", "evidence": "Evidence", "next": "Next"}
-    return "\n".join(f"**{labels[k]}:** {note[k]}" for k in HANDOFF_KEYS if k in note)
+    lines = [f"**{labels[k]}:** {note[k]}" for k in HANDOFF_KEYS if k in note]
+    to = note.get("to")
+    if isinstance(to, dict) and to.get("kind") in HANDOFF_TO_WORDS:
+        lines.append(f"**Handed to:** {HANDOFF_TO_WORDS[to['kind']]}")
+    return "\n".join(lines)
+
+
+def _shown_content(content: Any) -> Any:
+    """SW-118. *content* of an activity as each reader of the task gets it.
+    The address of a ``member`` taker of a handoff note stays on the row and
+    leaves as null, because the run read goes to each reader of the task. A
+    run id and a lane label leave as they are."""
+    if not isinstance(content, dict):
+        return content
+    note = content.get("handoff")
+    to = note.get("to") if isinstance(note, dict) else None
+    if not isinstance(to, dict) or to.get("kind") != "member":
+        return content
+    return {**content, "handoff": {**note, "to": {"kind": "member", "target": None}}}
 
 
 def _check_link(value: str | None) -> str | None:
@@ -1047,7 +1138,7 @@ def _activity_out(row: Any) -> dict[str, Any]:
         "task_id": str(row.task_id),
         "seq": int(row.seq),
         "type": row.type,
-        "content": with_image_urls(from_jsonb(row.content) or {}),
+        "content": with_image_urls(_shown_content(from_jsonb(row.content) or {})),
         "content_metadata": from_jsonb(row.content_metadata),
         "ephemeral": bool(row.ephemeral),
         "signal": row.signal,
@@ -1230,6 +1321,9 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_host": getattr(row, "agent_host", None),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
+            # SW-59a: the role of the session, one of AGENT_RUN_ROLES or
+            # None. Display data only: it grants nothing.
+            "role": getattr(row, "role", None),
             # SW-107: the run that dispatched this one, an id or None. The
             # gateway checked it on the write. Display data only.
             "dispatched_by_run_id": wire(getattr(row, "dispatched_by_run_id", None)),
@@ -1705,6 +1799,78 @@ def _wait_ref_refused(kind: str) -> HTTPException:
         "error": WAITING_REF_REFUSED, "message": WAITING_REF_REFUSALS[kind]})
 
 
+async def _other_task_run(db: Any, run: Any, raw: str) -> str | None:
+    """SW-117 and SW-118. The id of the task run *raw* of the bound
+    organization, or ``None``. *run* itself is never the answer. ONE check
+    for the holder of a wait (:func:`wait_ref_of`) and the taker of a handoff
+    (:func:`handoff_to_of`)."""
+    if raw == str(run.id):
+        return None
+    found = (await db.execute(text(_WAIT_REF_RUN_SQL), {"target": raw})).scalar()
+    return str(found) if found is not None else None
+
+
+async def _member_who_sees(db: Any, run: Any, raw: str) -> str | None:
+    """SW-117 and SW-118. The address *raw* in lower case when
+    :func:`notifications.deliverable` finds that it can open the task of
+    *run*, else ``None``. That is the one rule of who can see a task (both
+    arms, and the tenant). ONE check for :func:`wait_ref_of` and
+    :func:`handoff_to_of`."""
+    address = raw.strip().lower()
+    if not address or run.task_id is None:
+        return None
+    return address if await deliverable(db, [address], str(run.task_id)) else None
+
+
+# ── SW-118: the taker of a handoff (agent_coordination.md §3.12.12) ────────
+
+#: SW-118. The code of the 422 of a taker that :func:`handoff_to_of` refuses.
+HANDOFF_TO_REFUSED = agent_oauth.RUN_HANDOFF_TO_REFUSED
+
+#: SW-118. The fixed text of each refusal, by kind. No text echoes the input.
+HANDOFF_TO_REFUSALS: dict[str, str] = {
+    "run": "handoff.to.run_id must be another agent run of your organization.",
+    "lane": "handoff.to.lane must be the name of a session, as agent_label takes it.",
+    "member": "handoff.to.member must be a member who can see the task of this run.",
+}
+
+
+def _handoff_to_refused(kind: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": HANDOFF_TO_REFUSED, "kind": kind, "message": HANDOFF_TO_REFUSALS[kind]})
+
+
+async def handoff_to_of(db: Any, run: Any, to: HandoffToIn | None) -> dict[str, str] | None:
+    """SW-118. ``{"kind", "target"}`` of the taker that *to* names, after the
+    check of its kind, else ``None`` with no ``to``. It runs inside the
+    caller's transaction and before any write, so a refusal (422
+    :data:`HANDOFF_TO_REFUSED`) leaves the run and the task as they were:
+
+    * ``run``: a task run of the bound organization, and not *run* itself
+      (:func:`_other_task_run`). The target is the run id.
+    * ``lane``: a session label, cleaned by :func:`clean_agent_label`. The
+      write checks only its shape. The map read resolves it to the newest
+      session node of that label of the SAME member as *run*, that the viewer
+      sees (``agent_summary._MAP_HANDOFFS_SQL``).
+    * ``member``: an address that can open the task of *run*
+      (:func:`_member_who_sees`). The target is the address in lower case.
+
+    The taker is display data only. No gate, holder rule or visibility seam
+    reads it. The comment of the note says only :data:`HANDOFF_TO_WORDS`."""
+    if to is None:
+        return None
+    kind, raw = to.kind_and_raw()
+    if kind == "run":
+        target = await _other_task_run(db, run, raw)
+    elif kind == "lane":
+        target = clean_agent_label(raw)
+    else:
+        target = await _member_who_sees(db, run, raw)
+    if target is None:
+        raise _handoff_to_refused(kind)
+    return {"kind": kind, "target": target}
+
+
 async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str, str] | None:
     """SW-117. ``(kind, target)`` of the holder that *ref* names, after the
     check of its kind, else ``None`` with no ref. It runs inside the caller's
@@ -1729,18 +1895,14 @@ async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str,
     run_id, task_id = str(run.id), str(run.task_id)
     target: str | None = None
     if kind == "run":
-        if raw != run_id:
-            found = (await db.execute(text(_WAIT_REF_RUN_SQL), {"target": raw})).scalar()
-            target = str(found) if found is not None else None
+        target = await _other_task_run(db, run, raw)
     elif kind == "job":
         found = (await db.execute(text(_WAIT_REF_JOB_SQL), {
             "rid": run_id, "open": list(AGENT_RUN_OPEN_STATUSES), "target": raw.lower(),
             "key": job_key(run_id, raw)})).scalar()
         target = str(found) if found is not None else None
     elif kind == "member":
-        address = raw.strip().lower()
-        if address and await deliverable(db, [address], task_id):
-            target = address
+        target = await _member_who_sees(db, run, raw)
     else:
         found = (await db.execute(text(_WAIT_REF_QUESTION_SQL),
                                   {"target": raw, "tid": task_id})).scalar()
@@ -2280,17 +2442,29 @@ async def list_task_agent_runs(
         )).fetchall()
         # SW-24. The newest handoff note of the task, for `get_task_context`.
         # It rides on this read, so the context makes no new gateway call.
+        # SW-118: a note that holds only `to` has no text, so it is no note
+        # here (:data:`_NOTE_WITH_TEXT_SQL`), as `newestHandoff` of the web.
         note = (await db.execute(
             text(
                 "SELECT a.content, a.actor, a.actor_via, a.run_id, a.created_at"
                 "  FROM pm_agent_run_activities a"
                 " WHERE a.task_id = CAST(:tid AS uuid) AND a.type = 'response'"
-                "   AND a.content -> 'handoff' IS NOT NULL"
+                f"   AND {_NOTE_WITH_TEXT_SQL}"
                 " ORDER BY a.seq DESC LIMIT 1"
             ),
             {"tid": task_id},
         )).fetchone()
         return {"rows": await _runs_out(db, list(rows)), "handoff": _handoff_out(note)}
+
+
+#: SW-118. True in SQL when the activity ``a`` holds a handoff note with at
+#: least one of the four texts. The write stores only a text that is not
+#: empty (:func:`_handoff_of`), so a key that is there holds text. A note that
+#: holds only ``to`` draws a map line, and it is no note for a reader.
+_NOTE_WITH_TEXT_SQL = (
+    "jsonb_exists_any(a.content -> 'handoff', ARRAY["
+    + ", ".join(f"'{k}'" for k in HANDOFF_KEYS) + "])"
+)
 
 
 def _handoff_out(row: Any) -> dict[str, Any] | None:
@@ -2553,11 +2727,11 @@ _INSERT_RUN_SQL = (
     "(task_id, member_email, connection_id, client_via, status, started_by, "
     " started_at, external_link, last_activity_at, last_agent_activity_at, "
     " idempotency_key, session_key, agent_label, agent_host, agent_model, "
-    " agent_host_kind) "
+    " agent_host_kind, role) "
     "VALUES (CAST(:tid AS uuid), :me, CAST(:cid AS uuid), :via, :status, :by, "
     "        :started, :link, :ts, :agent_ts, :key, CAST(:sk AS text), "
     "        CAST(:label AS text), CAST(:host AS text), CAST(:model AS text), "
-    "        CAST(:kind AS text)) "
+    "        CAST(:kind AS text), CAST(:role AS text)) "
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -2602,24 +2776,29 @@ _SET_PLACE_SQL = (
     "UPDATE pm_agent_runs SET"
     " agent_host = COALESCE(CAST(:host AS text), agent_host),"
     " agent_model = COALESCE(CAST(:model AS text), agent_model),"
-    " agent_host_kind = COALESCE(CAST(:kind AS text), agent_host_kind)"
+    " agent_host_kind = COALESCE(CAST(:kind AS text), agent_host_kind),"
+    " role = COALESCE(CAST(:role AS text), role)"
     " WHERE id = CAST(:rid AS uuid)"
     "   AND (agent_host IS DISTINCT FROM COALESCE(CAST(:host AS text), agent_host)"
     "        OR agent_model IS DISTINCT FROM COALESCE(CAST(:model AS text), agent_model)"
     "        OR agent_host_kind IS DISTINCT FROM"
-    "           COALESCE(CAST(:kind AS text), agent_host_kind))"
+    "           COALESCE(CAST(:kind AS text), agent_host_kind)"
+    "        OR role IS DISTINCT FROM COALESCE(CAST(:role AS text), role))"
 )
 
 
 def _place_binds(place: AgentPlace | None) -> dict[str, str | None]:
-    """The binds ``host``, ``model`` and ``kind`` of *place* (SW-104)."""
+    """The binds ``host``, ``model`` and ``kind`` of *place* (SW-104), and
+    ``role`` (SW-59a)."""
     place = place or AgentPlace()
-    return {"host": place.host, "model": place.model, "kind": place.host_kind}
+    return {"host": place.host, "model": place.model, "kind": place.host_kind,
+            "role": place.role}
 
 
 async def _set_run_place(db: Any, run_id: str, place: AgentPlace | None) -> None:
     """SW-104. Set the machine, its kind and the model of an open run that the
-    caller already owns, as :func:`_set_run_label` sets the label. A value
+    caller already owns, as :func:`_set_run_label` sets the label. SW-59a:
+    and the role, by the same rule, so a later role replaces it. A value
     that the call did not send keeps the old one. A Resume and a reopen clear
     them with the label (:func:`_clear_run_label`). The run came from the
     gate, so the place never chooses the run."""
@@ -2716,10 +2895,11 @@ def warn_dispatch(result: dict[str, Any], dropped: str | None) -> None:
 #: SW-104: the machine, its kind and the model of that session go with it.
 _CLEAR_LABEL_SQL = (
     "UPDATE pm_agent_runs SET agent_label = NULL, agent_host = NULL,"
-    " agent_model = NULL, agent_host_kind = NULL"
+    " agent_model = NULL, agent_host_kind = NULL, role = NULL"
     " WHERE id = CAST(:rid AS uuid)"
     "   AND (agent_label IS NOT NULL OR agent_host IS NOT NULL"
-    "        OR agent_model IS NOT NULL OR agent_host_kind IS NOT NULL)"
+    "        OR agent_model IS NOT NULL OR agent_host_kind IS NOT NULL"
+    "        OR role IS NOT NULL)"
 )
 
 
@@ -2730,7 +2910,8 @@ async def _clear_run_label(db: Any, run_id: str) -> None:
     keep the old one (:func:`_set_run_label`). It is a separate statement,
     so no run-slot rule names the label (the fence of §3.7). SW-104: the
     machine, its kind and the model go in the same statement, by the same
-    rule. SW-107: the dispatcher stays by design (§3.12.3)."""
+    rule. SW-59a: so does the role, because it is the role of that session.
+    SW-107: the dispatcher stays by design (§3.12.3)."""
     await db.execute(text(_CLEAR_LABEL_SQL), {"rid": run_id})
 
 
@@ -2834,8 +3015,10 @@ async def start_agent_run(
     body = _clean_body(payload.body)
     # SW-7b: an agent's own label, display data only. A person's is 422.
     label = agent_label_of(user, payload.agent_label)
-    # SW-104: and its machine, its kind and its model. A person's is 422.
-    place = agent_place_of(user, payload.host, payload.model, payload.host_kind)
+    # SW-104: and its machine, its kind and its model. SW-59a: and its role.
+    # A person's is 422.
+    place = agent_place_of(user, payload.host, payload.model, payload.host_kind,
+                           payload.role)
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = dispatched_by_of(user, payload.dispatched_by)
     dropped: str | None = None
@@ -3869,18 +4052,16 @@ async def finish_agent_run(
 ) -> dict[str, Any]:
     """The agent finishes its run: ``completed``, with an optional final
     ``response``. A Stop wins: on a ``stopping`` run this gives ``stopped``.
-    A person cannot finish a run. They press Stop."""
+    A person cannot finish a run. They press Stop. SW-118: ``handoff.to``
+    names who takes the work. :func:`handoff_to_of` checks it after the replay
+    check and before any write, and a refused taker is 422 with nothing
+    written."""
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
     if _agent_via(user) is None:
         raise HTTPException(status_code=403, detail="Only the agent finishes its run.")
     summary = _clean_body(payload.summary)
     handoff = _handoff_of(payload.handoff)
-    # SW-24. A note with no summary is its own summary, so the finish still
-    # writes the one `response` that moves the run.
-    if handoff is not None and not summary:
-        summary = _handoff_body(handoff)
-    note = {"handoff": handoff} if handoff is not None else None
     written: _Written | None = None
     cleared: list[str] = []
     async with _tenant_session() as db:
@@ -3892,6 +4073,15 @@ async def finish_agent_run(
             return {"run": out_run, "activity": _activity_out(replay)}
         if run.member_email != _member(user):
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
+        if handoff is not None and payload.handoff is not None and payload.handoff.to is not None:
+            # SW-118. The taker is checked before any write, so a refused
+            # `to` is a 422 and the finish does not happen.
+            handoff["to"] = await handoff_to_of(db, run, payload.handoff.to)
+        # SW-24. A note with no summary is its own summary, so the finish still
+        # writes the one `response` that moves the run.
+        if handoff is not None and not summary:
+            summary = _handoff_body(handoff)
+        note = {"handoff": handoff} if handoff is not None else None
         if not summary and run.status in _FINISHED:
             # A retry of a finish with no summary. That finish wrote no
             # activity, so no key finds it. The run is the result, as the
@@ -4183,7 +4373,7 @@ def _lane_report(lane: Any, *, moved: bool, reason: str) -> dict[str, Any]:
 
 
 async def _settle_task_lane(
-    db: Any, run: Any, user: UserContext, handoff: dict[str, str] | None,
+    db: Any, run: Any, user: UserContext, handoff: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Move the task of a released run to the right lane, in the release's own
     transaction. Returns the report for the tool and the status move, if any.
@@ -4287,8 +4477,8 @@ class _Released:
 
 
 async def _release_locked(
-    db: Any, run: Any, user: UserContext, handoff: dict[str, str] | None, *,
-    note_is_work: bool = True, quiet: bool = False,
+    db: Any, run: Any, user: UserContext, handoff: dict[str, Any] | None, *,
+    note_is_work: bool = True, quiet: bool = False, to: HandoffToIn | None = None,
 ) -> _Released:
     """Release ONE locked run in the caller's transaction: the one release
     write. The route of one run (:func:`release_agent_run`) and the release of
@@ -4303,11 +4493,20 @@ async def _release_locked(
     because its fixed note records no work. So the lane rule reads only the
     references of the task. *quiet* keeps the timeline comment of the note
     and sends no bell.
+
+    *to* is the SW-118 taker of the handoff. :func:`handoff_to_of` checks it
+    after the replay check and before any write, so a refused taker is 422
+    with nothing written. It applies only with a *handoff*. The release of a
+    session passes none.
     """
     via = _agent_via(user)
     me = _member(user)
     if run.status == "released":
         return _Released(None, [], None, None)
+    if handoff is not None and to is not None:
+        # SW-118. The taker is checked before any write, so a refused
+        # `to` is a 422 and the release does not happen.
+        handoff["to"] = await handoff_to_of(db, run, to)
     written: _Written | None = None
     if handoff is not None:
         # SW-24. The note and the release are ONE move, in this
@@ -4367,6 +4566,9 @@ async def release_agent_run(
       has no right to release gets 403.
     * A run that is already ``released`` answers 200 again, with no write.
       Any other terminal run is 409.
+    * SW-118: ``handoff.to`` names who takes the work. :func:`handoff_to_of`
+      checks it before any write, and a refused taker is 422 with nothing
+      written.
     """
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
@@ -4378,7 +4580,10 @@ async def release_agent_run(
             raise HTTPException(
                 status_code=403, detail="You may not release this agent run.",
             )
-        done = await _release_locked(db, run, user, handoff)
+        # SW-118: the taker rides into the one release body, which checks
+        # it after the replay check and before any write.
+        to = payload.handoff.to if payload.handoff is not None else None
+        done = await _release_locked(db, run, user, handoff, to=to)
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         lane = done.lane
         if lane is None:

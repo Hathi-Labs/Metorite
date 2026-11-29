@@ -200,6 +200,7 @@ _READERS = {
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
+    "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
     "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
