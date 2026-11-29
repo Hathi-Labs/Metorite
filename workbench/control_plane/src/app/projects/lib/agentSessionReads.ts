@@ -10,12 +10,13 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AgentMap, MapChild, MapRun } from "./agentMap";
+import type { AgentMap, MapChild, MapJob, MapRun } from "./agentMap";
 
 export type SessionRead =
   | { kind: "loading" }
   | { kind: "error" }
-  | { kind: "ready"; runs: MapRun[]; children: MapChild[] };
+  /** AMR-6 (task 4205): `jobs` holds the external jobs of the session, open and ended. */
+  | { kind: "ready"; runs: MapRun[]; children: MapChild[]; jobs?: MapJob[] };
 
 /** Reads one session. `null` means the caller may not read it. */
 export type ReadSession = (sessionId: string) => Promise<AgentMap | null>;
@@ -32,6 +33,7 @@ export function sessionRead(map: AgentMap | null, sessionId: string): SessionRea
     kind: "ready",
     runs: map.runs.filter((r) => r.session_id === sessionId),
     children: map.children.filter((c) => c.session_id === sessionId),
+    jobs: (map.jobs ?? []).filter((j) => j.session_id === sessionId),
   };
 }
 

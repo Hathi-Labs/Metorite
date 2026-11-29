@@ -10,6 +10,10 @@
  *
  * AMR-4 (§3.12.9): the runs and the sub-agents of the open session come from
  * its own read, and the sub-agents list by state with the done ones folded.
+ *
+ * AMR-6 (task 4205): the jobs of the session list under its sub-agents, each
+ * with its kind, its state, its age and its link. So the dock holds the full
+ * child tree of the agent.
  */
 import { useEffect, useState } from "react";
 
@@ -36,6 +40,8 @@ import {
   LENS_STATES,
   compareSessions,
   countStates,
+  downRows,
+  jobRows,
   lensIcon,
   lensRun,
   lensWord,
@@ -44,11 +50,13 @@ import {
   subRows,
   waitNow,
 } from "../lib/agentLenses";
+import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
 import { MODEL_ICON, NOT_REPORTED, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
 import { useWindowedList } from "../lib/windowedList";
+import { AgentJobs } from "./AgentJobs";
 import { AgentRunPanel } from "./AgentRunPanel";
 import { STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
@@ -298,6 +306,13 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   const run = runs.find((r) => r.run_id === picked) ?? firstRun({ runs });
   const subs =
     read?.kind === "ready" ? subRows(read.children) : session.children.length > 0 ? subRows(session.children) : null;
+  // AMR-6 (task 4205): every job of the session, open and ended, the most urgent first. No job folds here.
+  // `session=` says Open for each open job, so a job of the tree keeps its tree state (`reconcileJobs`).
+  const jobs = downRows(
+    [],
+    read?.kind === "ready" && read.jobs ? reconcileJobs(jobRows(read.jobs), session.jobRows) : session.jobRows,
+    null,
+  ).filter(isJobRow);
   const names = (ids: readonly string[]) => ids.flatMap((id) => model.byId.get(id) ?? []);
   const wait = waitNow(session, nowMs);
   const place = sessionPlace({
@@ -358,6 +373,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
         onRetry={props.onRetryRead}
         nowMs={nowMs}
       />
+      <AgentJobs rows={jobs} nowMs={nowMs} />
       {lanes.length > 0 ? (
         <section aria-label={DISPATCHED_LABEL} className="flex flex-col gap-1">
           <h4 className="text-[11px] font-medium text-muted-foreground">Sessions it dispatched</h4>
