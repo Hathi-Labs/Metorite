@@ -93,6 +93,9 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         "crm_rerun_analysis",
         # Task 3955: the batch of best guesses is a bulk act (D169.3).
         "crm_accept_best_guesses",
+        # Task 3994: a delete of a stage or a lost reason is class C, and the
+        # order acts on every row of a kind. No owner decision keeps them.
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",
