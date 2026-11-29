@@ -399,6 +399,16 @@ def mcp_sessions_enabled() -> bool:
     return bool(get_settings().agent_mcp_sessions_enabled)
 
 
+def mcp_2026_enabled() -> bool:
+    """True when ``agent_mcp_2026_enabled`` is on (EA-3c-1, spec §5.3a).
+
+    The ONE reader of the flag of the MCP revision ``2026-07-28``. Only the
+    edge reads it. While it is false, ``server/discover`` gets ``-32601``, a
+    ``2026-07-28`` header gets 400, and the edge behaves as before EA-3c-1.
+    """
+    return bool(get_settings().agent_mcp_2026_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
@@ -1823,6 +1833,7 @@ __all__ = [
     "is_valid_challenge",
     "is_valid_verifier",
     "issuer",
+    "mcp_2026_enabled",
     "mcp_sessions_enabled",
     "mint_scope",
     "org_allowed",
