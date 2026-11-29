@@ -174,6 +174,33 @@ def test_a_label_with_the_same_numbers_still_links(label: str, word: str) -> Non
     assert link_field([F("Fee", label, "currency")], word).linked is True
 
 
+@pytest.mark.parametrize(("label", "word"), [
+    ("Rate 5", "rate .5"),
+    ("Rate 5", "rate ,5"),
+    ("Rate 2%", "rate -2%"),
+    ("Discount 5%", "discount -5%"),
+    ("Discount 5%", "discount \u22125%"),
+    ("Rate 5", "rate (-5)"),
+])
+def test_a_point_or_a_sign_before_a_number_never_folds_away(label: str, word: str) -> None:
+    assert link_field([F("Rate", label, "currency")], word).linked is False
+
+
+def test_a_dash_after_a_letter_is_no_sign() -> None:
+    assert link_field([F("P", "Phase-2 Amount", "currency")], "phase 2 amount").linked
+
+
+@pytest.mark.parametrize("word", ["slab 1.5", "slab 1-5", "Slab 1 5", "slab .5", "slab -5"])
+def test_a_shared_term_id_is_seen(word: str) -> None:
+    answers = {terms.term_id("Invoices", word): "A"}
+    assert terms.shared_term_answer(answers, "Invoices", word)
+
+
+def test_a_word_with_one_number_shares_no_term_id() -> None:
+    answers = {terms.term_id("Invoices", "ipf 2 billing"): "A"}
+    assert not terms.shared_term_answer(answers, "Invoices", "ipf 2 billing")
+
+
 def test_a_near_fit_needs_every_word_of_the_word() -> None:
     # Stricter than terms.candidates: no general word drops, so "deal amount"
     # never suggests a text field that holds "deal" only.

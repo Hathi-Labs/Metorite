@@ -2287,6 +2287,18 @@ def _term_hidden(word: str) -> HTTPException:
     })
 
 
+def _term_shared(word: str) -> HTTPException:
+    """The 422 of a word whose numbers share the term id of an admin's answer.
+    The term route would read that answer, and the link cannot tell that it
+    was given for this word. Nothing is picked."""
+    return HTTPException(status_code=422, detail={
+        "code": "term_shared_name",
+        "message": f"A CRM admin set a figure with a name like {_quoted(word)}. "
+                   "Give the key of the field that the member means.",
+        "key": word,
+    })
+
+
 async def _term_inputs(
     db: Any, org: str, scope: FieldScope, module: str, words: Sequence[str],
 ) -> tuple[Mapping[str, str] | None, Mapping[str, float] | None,
@@ -2301,7 +2313,7 @@ async def _term_inputs(
     :func:`_term_not_ready`."""
     from gateway.crm_sync import runs
     from gateway.crm_sync.questions import QUESTIONS_ROW
-    from gateway.crm_sync.terms import term_answer, term_state
+    from gateway.crm_sync.terms import shared_term_answer, term_answer, term_state
     from gateway.routes.crm.flags import questions_allowed
 
     if not org or not questions_allowed(org):
@@ -2309,6 +2321,9 @@ async def _term_inputs(
     cursors = await runs.read_cursors(db, org, QUESTIONS_ROW)
     answers = term_state(getattr(cursors.get(QUESTIONS_ROW), "state", None)).answers
     shown = {r.key for r in linkable(scope)}
+    for word in words:
+        if shared_term_answer(answers, module, word):
+            raise _term_shared(word)
     named = {w: term_answer(answers, module, w) for w in words}
     for word, key in named.items():
         if key in scope.fields and not scope.fields[key].visible:
@@ -2378,7 +2393,8 @@ async def link_names(
                           evidence=evidence)
         if link.linked:
             found[word] = link.keys[0]
-            linked.append(LinkedWord(word.strip(), link.keys[0], link.step))
+            if link.keys[0] != word.strip():  # a padded key names itself
+                linked.append(LinkedWord(word.strip(), link.keys[0], link.step))
         elif link.step == "ambiguous":
             raise _ambiguous(scope, word, link)
     if not found:

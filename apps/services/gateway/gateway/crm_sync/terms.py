@@ -412,6 +412,10 @@ def _keeps(ch: str) -> bool:
 #: The characters between two digits: "1.2", "1,5", "1/5" and "1 5" are not
 #: the number "12" or "15".
 _BETWEEN_DIGITS = re.compile(r"(?<=\d)[\W_]+(?=\d)")
+#: A point before a number with no digit before it, and a sign before a
+#: number: ".5" is not "5", and "-2" is not "2". A dash after a letter
+#: ("Phase-2") is no sign.
+_BEFORE_NUMBER = re.compile(r"(?<!\d)[.,](?=\d)|(?<![^\s(\[])[-\u2212\u2013\u2014\u00b1](?=[.,]?\d)")
 
 
 def _number_mark(found: re.Match[str]) -> str:
@@ -421,20 +425,20 @@ def _number_mark(found: re.Match[str]) -> str:
     return f" numsep{kept or 'sp'} "
 
 
-def _fold(text: Any, *, numbers: bool = True) -> str:
+def _fold(text: Any) -> str:
     """A label in one form: lower case in NFC, with each character that is not a
     letter, a digit or a combining mark dropped (the variation selectors
     U+FE00 to U+FE0F too). A combining vowel sign stays, so two words of an
     Indic script stay apart. ``%`` reads as :data:`PERCENT_WORD` first. A
-    :func:`_keeps` character and a dash at either end stay too. With
-    *numbers*, what stands between two digits stays too. This module imports
-    no route, so it keeps its own copy of the rule."""
+    :func:`_keeps` character and a dash at either end stay too, and so do a
+    sign or a point before a number and what stands between two digits. This
+    module imports no route, so it keeps its own copy of the rule."""
     text = str(text or "").replace("%", f" {PERCENT_WORD} ")
     text = unicodedata.normalize("NFC", text.lower()).strip()
     # A dash at an end reads as "not" or as a sign: "-region" is not "region".
     ends = (text[:1], text[-1:])
-    if numbers:
-        text = _BETWEEN_DIGITS.sub(_number_mark, text)
+    text = _BETWEEN_DIGITS.sub(_number_mark, text)
+    text = _BEFORE_NUMBER.sub(lambda m: f" numpre{ord(m.group()):x} ", text)
     text = "".join(f" sym{ord(ch):x} " if _keeps(ch) else ch for ch in text)
     marks = ["" if not e or unicodedata.category(e) != "Pd" else "symdash" for e in ends]
     text = f"{marks[0]}{text}{marks[1]}"
@@ -453,7 +457,7 @@ def _own_term(word: str) -> bool:
     then "<other script> fee" reads the answer of "fee"."""
     return (len("-".join(words(word))) < SLUG_MAX
             and not any(ch.isalnum() and not ch.isascii() for ch in word)
-            and _fold(word, numbers=False) == "".join(words(word)))
+            and _fold(word) == "".join(words(word)))
 
 
 def term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> str | None:
@@ -464,6 +468,17 @@ def term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> st
     if not (module and answers and words(trimmed) and _own_term(trimmed)):
         return None
     return answers.get(term_id(module, trimmed))
+
+
+def shared_term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> bool:
+    """True when an admin answered the term id of *word*, and *word* holds
+    numbers that the id does not keep apart. "Slab 1.5" and "Slab 1-5" share
+    one id, so the answer of one must not decide the other."""
+    trimmed = word.strip()
+    if not (module and answers and words(trimmed)):
+        return False
+    numbered = _BETWEEN_DIGITS.search(trimmed) or _BEFORE_NUMBER.search(trimmed)
+    return bool(numbered) and term_id(module, trimmed) in answers
 
 
 def _stored(fields: Iterable[Any]) -> list[tuple[str, str, str]]:
@@ -600,6 +615,7 @@ __all__ = [
     "decide",
     "link_field",
     "rule_pick",
+    "shared_term_answer",
     "slug",
     "term_answer",
     "term_id",
