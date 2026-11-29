@@ -10655,6 +10655,364 @@ GET_AGENT_MAP = Tool(
 )
 
 
+# ── search_company and get_entity (WS-KG KG-8) ──────────────────────────────
+#
+# ``knowledge_graph.md`` §9 (the KG-8 row) and §11 Q3: two named platform
+# tools beside the four tools of the app door. ``search_company`` reads
+# ``GET /search/company``. ``get_entity`` reads ``GET /search/names`` with
+# ``card=true``: the card mode of ``resolve_name`` (D-FIND-3), not a second
+# name tool. Both are reads with no approval (D124.1). The gateway runs each
+# source as the member of the connection, so the member's own visibility
+# decides each record (D128.3).
+#
+# **One scope for each app (D124.1, MCP-Q7).** A composite read needs the
+# read scope of each app that it shows. A record of an app whose scope the
+# connection does not hold never leaves, and ``left_out`` names that app.
+# Tasks need ``projects:read``. A door app needs ``<app>:read`` while the door
+# flag serves it (``agent_oauth.door_serves``). Every other app has no scope
+# yet, so it is always left out. ``agent_oauth.search_apps_open`` is the ONE
+# rule (local contract rule 3), and this module only calls it.
+
+#: The route of ``search_company``.
+COMPANY_SEARCH_ROUTE = "/search/company"
+#: The route of ``get_entity``.
+NAMES_ROUTE = "/search/names"
+
+#: The most records of one ``search_company`` answer that leave the edge.
+SEARCH_HITS_MAX = 50
+#: The most related records of one answer (the gateway gives at most 15).
+SEARCH_RELATED_MAX = 15
+#: The bounds of ``query``: ``company.MIN_CHARS`` and ``company.MAX_CHARS``.
+COMPANY_QUERY_MIN = 2
+COMPANY_QUERY_MAX = 300
+#: The hits of each app: ``company.DEFAULT_K`` and ``company.MAX_K``.
+COMPANY_K_DEFAULT = 5
+COMPANY_K_MAX = 10
+#: The bounds of ``name``: ``names.NAME_MIN`` and ``names.NAME_MAX``.
+ENTITY_NAME_MIN = 2
+ENTITY_NAME_MAX = 60
+
+#: A link inside the app: one path, never a second host. The edge prefixes
+#: ``app_public_url``. Any other value gives a null ``url``.
+_APP_PATH_RE = re.compile(r"/(?!/)[A-Za-z0-9/_.~%?=&:#-]{0,300}")
+
+#: Why ``get_entity`` gives no card (a closed list).
+ENTITY_REASONS: tuple[str, ...] = ("not_one", "kind", "scope")
+
+TEXT_ENTITY_OFF = "The entity card is off for this organization. Use search_company."
+#: The fixed note of each answer of ``get_entity``.
+ENTITY_NOTES: Mapping[str, str] = {
+    "card": ("The card is one sure record and the records linked to it that this"
+             " member can open, in the apps that this connection may read."),
+    "not_one": ("No one sure record holds this name: none, or more than one. Give"
+                " a fuller name, or use search_company."),
+    "kind": ("The one record of this name is a kind with no card. Use"
+             " search_company."),
+    "scope": ("This connection may not read the apps that hold the records of a"
+              " card. left_out names them. The member can grant their scopes."),
+}
+
+_SEARCH_RECORD_PROPERTIES: dict[str, Any] = {
+    "app": {"type": "string"},
+    "kind": {"type": "string"},
+    "id": {"type": "string"},
+    "title": _UNTRUSTED_SCHEMA,
+    "hint": _UNTRUSTED_OR_NULL,
+    "snippet": _UNTRUSTED_OR_NULL,
+    "when": _NULLABLE_STRING,
+    "url": _NULLABLE_STRING,
+}
+#: The keys of one record of ``search_company`` and of a card.
+SEARCH_RECORD_KEYS: tuple[str, ...] = tuple(_SEARCH_RECORD_PROPERTIES)
+#: The keys of one related record: a record, and the hit it hangs from.
+SEARCH_RELATED_KEYS: tuple[str, ...] = (*SEARCH_RECORD_KEYS, "from", "edge")
+
+_SEARCH_RECORD_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": _SEARCH_RECORD_PROPERTIES,
+    "required": list(SEARCH_RECORD_KEYS),
+    "additionalProperties": False,
+}
+_SEARCH_RELATED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {**_SEARCH_RECORD_PROPERTIES, "from": {"type": "string"},
+                   "edge": _NULLABLE_STRING},
+    "required": list(SEARCH_RELATED_KEYS),
+    "additionalProperties": False,
+}
+_APP_LIST_SCHEMA: dict[str, Any] = {"type": "array", "items": {"type": "string"}}
+
+_COMPANY_SEARCH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "minLength": COMPANY_QUERY_MIN,
+                  "maxLength": COMPANY_QUERY_MAX, "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+                  "description": "The words to find, such as a customer, a deal or a topic."},
+        "per_app": {"type": "integer", "minimum": 1, "maximum": COMPANY_K_MAX,
+                    "default": COMPANY_K_DEFAULT,
+                    "description": "The most hits of each app."},
+    },
+    "required": ["query"],
+    "additionalProperties": False,
+}
+
+#: The keys of a ``search_company`` result.
+COMPANY_SEARCH_KEYS: tuple[str, ...] = ("hits", "related", "skipped", "left_out")
+
+_COMPANY_SEARCH_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "hits": {"type": "array", "items": _SEARCH_RECORD_SCHEMA},
+        "related": {"type": "array", "items": _SEARCH_RELATED_SCHEMA},
+        "skipped": _APP_LIST_SCHEMA,
+        "left_out": _APP_LIST_SCHEMA,
+    },
+    "required": list(COMPANY_SEARCH_KEYS),
+    "additionalProperties": False,
+}
+
+_ENTITY_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "minLength": ENTITY_NAME_MIN, "maxLength": ENTITY_NAME_MAX,
+                 "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+                 "description": "One name of a person, a contact or a company, at most 3 words."},
+    },
+    "required": ["name"],
+    "additionalProperties": False,
+}
+
+#: The keys of a ``get_entity`` result, and of its card.
+ENTITY_KEYS: tuple[str, ...] = ("card", "reason", "note", "left_out")
+ENTITY_CARD_KEYS: tuple[str, ...] = ("record", "related", "loaded", "cut", "more")
+
+_ENTITY_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "card": {"anyOf": [{
+            "type": "object",
+            "properties": {
+                "record": {
+                    "type": "object",
+                    "properties": {"app": {"type": "string"}, "kind": {"type": "string"},
+                                   "id": {"type": "string"}, "name": _UNTRUSTED_SCHEMA,
+                                   "url": _NULLABLE_STRING},
+                    "required": ["app", "kind", "id", "name", "url"],
+                    "additionalProperties": False,
+                },
+                "related": {"type": "array", "items": _SEARCH_RELATED_SCHEMA},
+                "loaded": {"type": "boolean"},
+                "cut": {"type": "boolean"},
+                "more": {"type": "object", "additionalProperties": {"type": "integer"}},
+            },
+            "required": list(ENTITY_CARD_KEYS),
+            "additionalProperties": False,
+        }, {"type": "null"}]},
+        "reason": {"anyOf": [{"type": "string", "enum": list(ENTITY_REASONS)},
+                             {"type": "null"}]},
+        "note": {"type": "string"},
+        "left_out": _APP_LIST_SCHEMA,
+    },
+    "required": list(ENTITY_KEYS),
+    "additionalProperties": False,
+}
+
+
+def _app_url(href: Any) -> str | None:
+    """The full link of an app path, or ``None`` for any other value."""
+    if not isinstance(href, str) or not _APP_PATH_RE.fullmatch(href):
+        return None
+    return str(get_settings().app_public_url or "").rstrip("/") + href
+
+
+def search_record(hit: Any, opened: frozenset[str]) -> dict[str, Any] | None:
+    """One record of a search answer with the pinned keys, or ``None`` when
+    its app is not open or its app, kind or id has no plain shape."""
+    if not isinstance(hit, dict):
+        return None
+    app, kind, rid = _key(hit.get("app")), _key(hit.get("kind")), _key(hit.get("id"))
+    if app is None or kind is None or rid is None or app not in opened:
+        return None
+    when = hit.get("when")
+    return {
+        "app": app,
+        "kind": kind,
+        "id": rid,
+        "title": untrusted(str(hit.get("title") or "")),
+        "hint": untrusted(hit.get("hint")) if hit.get("hint") else None,
+        "snippet": untrusted(hit.get("snippet")) if hit.get("snippet") else None,
+        "when": when if isinstance(when, str) and _ISO_TIME_RE.fullmatch(when) else None,
+        "url": _app_url(hit.get("href")),
+    }
+
+
+def related_record(hit: Any, opened: frozenset[str], shown: set[str]) -> dict[str, Any] | None:
+    """One related record, or ``None``. It hangs from a record that left the
+    edge (*shown* holds each ``<kind>:<id>``). So a related record never names
+    a hit of an app that is not open."""
+    record = search_record(hit, opened)
+    origin = hit.get("from") if isinstance(hit, dict) else None
+    if record is None or not isinstance(origin, str) or origin not in shown:
+        return None
+    return {**record, "from": origin, "edge": _key(hit.get("edge"))}
+
+
+def _skipped_apps(value: Any, opened: frozenset[str]) -> list[str]:
+    """The open apps that the gateway named in ``skipped``: a key, or a row
+    with ``app``. An app that is not open never shows."""
+    out: list[str] = []
+    for item in value if isinstance(value, list) else []:
+        app = _key(item.get("app") if isinstance(item, dict) else item)
+        if app is not None and app in opened and app not in out:
+            out.append(app)
+    return out
+
+
+def company_search(body: Any, opened: frozenset[str]) -> dict[str, Any]:
+    """The answer of ``search_company``: the records of the open apps only."""
+    if not isinstance(body, dict) or not isinstance(body.get("hits"), list):
+        raise ToolError(TEXT_BUSY)
+    hits = [r for r in (search_record(h, opened) for h in body["hits"]) if r is not None]
+    hits = hits[:SEARCH_HITS_MAX]
+    shown = {f"{r['kind']}:{r['id']}" for r in hits}
+    found = body.get("related")
+    related = [r for r in (related_record(h, opened, shown)
+                           for h in (found if isinstance(found, list) else []))
+               if r is not None]
+    return {
+        "hits": hits,
+        "related": related[:SEARCH_RELATED_MAX],
+        "skipped": _skipped_apps(body.get("skipped"), opened),
+        "left_out": agent_oauth.search_left_out(opened),
+    }
+
+
+async def _search_company(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    opened = agent_oauth.search_apps_open(ctx.caller.scopes)
+    if not opened:
+        return company_search({"hits": []}, opened)
+    per_app = int(args.get("per_app", COMPANY_K_DEFAULT))
+    query = [("q", str(args["query"])), ("k", str(per_app))]
+    body = await _get(ctx, COMPANY_SEARCH_ROUTE, TEXT_BUSY, query=query)
+    return company_search(body, opened)
+
+
+SEARCH_COMPANY = Tool(
+    name="search_company",
+    title="Search the company",
+    description=(
+        "Find records by words across the apps of the company, as this member:"
+        " tasks, and pages, mail and CRM records where this connection may read"
+        " that app. Only records that the member can open come back. Use it for a"
+        " customer, a deal or a topic; use search_tasks for tasks alone. hits are"
+        " the records that match, best first. related are records linked to a hit,"
+        " each with from (the hit) and edge. left_out names each app that this"
+        " connection may not read, so its records are not here. skipped names each"
+        " app that did not answer in time. The search changes nothing."
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema=_COMPANY_SEARCH_INPUT,
+    output_schema=_COMPANY_SEARCH_OUTPUT,
+    route=COMPANY_SEARCH_ROUTE,
+    params={"query": "q", "per_app": "k"},
+    not_found=TEXT_BUSY,
+    run=_search_company,
+    routes=(COMPANY_SEARCH_ROUTE,),
+)
+
+
+def _entity_answer(card: dict[str, Any] | None, reason: str | None,
+                   opened: frozenset[str]) -> dict[str, Any]:
+    return {"card": card, "reason": reason, "note": ENTITY_NOTES[reason or "card"],
+            "left_out": agent_oauth.search_left_out(opened)}
+
+
+def entity_card(body: Any, opened: frozenset[str]) -> dict[str, Any]:
+    """The answer of ``get_entity`` from a names answer with ``card=true``.
+
+    No ``card`` key means ``GRAPH_SEARCH_ORGS`` leaves the organization out,
+    so the card mode is off (:data:`TEXT_ENTITY_OFF`). A card of no record
+    gives ``not_one`` or ``kind``. A card whose record is of an app that is
+    not open gives ``scope``. The related records keep the open apps only,
+    and ``more`` counts the kinds of the open apps only."""
+    if not isinstance(body, dict):
+        raise ToolError(TEXT_BUSY)
+    card = body.get("card")
+    if not isinstance(card, dict):
+        raise ToolError(TEXT_ENTITY_OFF)
+    ref = card.get("of")
+    if not isinstance(ref, str) or not ref:
+        reason = "kind" if card.get("reason") == "kind" else "not_one"
+        return _entity_answer(None, reason, opened)
+    rows = body.get("rows") if isinstance(body.get("rows"), list) else []
+    row = next((r for r in rows if isinstance(r, dict)
+                and f"{r.get('kind')}:{r.get('id')}" == ref), None)
+    app = _key(row.get("app")) if row is not None else None
+    kind, rid = (_key(row.get("kind")), _key(row.get("id"))) if row is not None else (None, None)
+    if (row is None or app is None or kind is None or rid is None or app not in opened
+            or kind not in agent_oauth.CARD_KINDS):
+        return _entity_answer(None, "scope", opened)
+    found = card.get("related")
+    related = []
+    for hit in found if isinstance(found, list) else []:
+        record = search_record(hit, opened)
+        if record is not None:
+            related.append({**record, "from": ref, "edge": _key(hit.get("edge"))})
+    more = card.get("more") if isinstance(card.get("more"), dict) else {}
+    counts = {k: n for k, n in more.items()
+              if agent_oauth.CARD_KIND_APPS.get(k) in opened
+              and _int_or_none(n) is not None and n > 0}
+    shown = {
+        "record": {"app": app, "kind": kind, "id": rid,
+                   "name": untrusted(str(row.get("name") or "")),
+                   "url": _app_url(row.get("href"))},
+        "related": related[:SEARCH_RELATED_MAX],
+        "loaded": card.get("loaded") is True,
+        "cut": card.get("cut") is True,
+        "more": counts,
+    }
+    return _entity_answer(shown, None, opened)
+
+
+async def _get_entity(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    opened = agent_oauth.search_apps_open(ctx.caller.scopes)
+    kinds = agent_oauth.name_kinds_open(opened)
+    # No card kind is open: no request, so the gateway reads no record.
+    if not set(kinds) & agent_oauth.CARD_KINDS:
+        return _entity_answer(None, "scope", opened)
+    query = [("name", str(args["name"])), ("kinds", ",".join(kinds)), ("card", "true")]
+    body = await _get(ctx, NAMES_ROUTE, TEXT_ENTITY_OFF, query=query)
+    return entity_card(body, opened)
+
+
+GET_ENTITY = Tool(
+    name="get_entity",
+    title="Read the card of a name",
+    description=(
+        "Read the card of one name: the one sure record that holds it, such as a"
+        " person, a contact or a company, and the records linked to it in every"
+        " app that this connection may read, newest first. Only records that the"
+        " member can open come back. card is null when no one sure record holds"
+        " the name, when the record is a kind with no card, or when this"
+        " connection may not read its app; reason and note say which. left_out"
+        " names each app that this connection may not read. more counts the"
+        " linked records of each kind past the first four. loaded is false when"
+        " an app did not answer in time, so do not say that nothing links to it."
+        " It changes nothing."
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema=_ENTITY_INPUT,
+    output_schema=_ENTITY_OUTPUT,
+    route=NAMES_ROUTE,
+    params={"name": "name"},
+    not_found=TEXT_ENTITY_OFF,
+    run=_get_entity,
+    routes=(NAMES_ROUTE,),
+)
+
+
 # ── The agent-run tools (EA-12b, §12.1) ─────────────────────────────────────
 
 _RUN_ID_INPUT: dict[str, Any] = {
@@ -13406,6 +13764,10 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # WS-MCP SW-113: the agent map of SW-102. A read, so it shows with the
     # writes flag off. The gateway reads AGENT_MAP_ORGS, and the edge does not.
     GET_AGENT_MAP,
+    # WS-KG KG-8: company search and the card of a name. Reads of
+    # projects:read. Each record leaves only for an app whose scope the
+    # connection holds (agent_oauth.search_apps_open, MCP-Q7).
+    SEARCH_COMPANY, GET_ENTITY,
     SET_TASK_STATUS, ADD_TASK_REFERENCE, CREATE_TASK, UPDATE_TASK, UPDATE_TASKS,
     ADD_COMMENT, UPDATE_COMMENT, DELETE_COMMENT, CLAIM_TASK, SET_ASSIGNEES,
     ADD_TASK_LINK, REMOVE_TASK_LINK,
@@ -13654,6 +14016,12 @@ __all__ = [
     "COMMENT_ROUTE",
     "COMMENT_UPDATE_KEYS",
     "COMMENT_UPDATE_REPLAY_KEYS",
+    "COMPANY_K_DEFAULT",
+    "COMPANY_K_MAX",
+    "COMPANY_QUERY_MAX",
+    "COMPANY_QUERY_MIN",
+    "COMPANY_SEARCH_KEYS",
+    "COMPANY_SEARCH_ROUTE",
     "COMPLETED_CATEGORY",
     "CONTENT_IMAGE",
     "CONTENT_NONE",
@@ -13681,6 +14049,12 @@ __all__ = [
     "DOOR_RESULT_MAX_BYTES",
     "DOOR_SCHEMA_MAX_BYTES",
     "ENDED_RUN_STATUSES",
+    "ENTITY_CARD_KEYS",
+    "ENTITY_KEYS",
+    "ENTITY_NAME_MAX",
+    "ENTITY_NAME_MIN",
+    "ENTITY_NOTES",
+    "ENTITY_REASONS",
     "EPIC_CHECK_COUNT_DETAIL",
     "EPIC_CHECK_KEYS",
     "EPIC_CONTRACTS_OFF_DETAIL",
@@ -13705,6 +14079,7 @@ __all__ = [
     "GET_AGENT_RUN",
     "GET_ATTACHMENT",
     "GET_ATTACHMENT_KEYS",
+    "GET_ENTITY",
     "GET_PLAN",
     "GET_PROJECT",
     "GET_TASK",
@@ -13772,6 +14147,7 @@ __all__ = [
     "MY_WORK_REASONS",
     "MY_WORK_ROW_KEYS",
     "MY_WORK_RUNS_PAGES",
+    "NAMES_ROUTE",
     "NODES_ROUTE",
     "NOTE_IMAGE",
     "NOTE_MISMATCH",
@@ -13819,7 +14195,12 @@ __all__ = [
     "RUN_KEYS",
     "RUN_STATES",
     "RUN_STATUSES",
+    "SEARCH_COMPANY",
+    "SEARCH_HITS_MAX",
     "SEARCH_HIT_KEYS",
+    "SEARCH_RECORD_KEYS",
+    "SEARCH_RELATED_KEYS",
+    "SEARCH_RELATED_MAX",
     "SEARCH_TASKS",
     "SECRET_WORDS",
     "SEQUENCE_NAME_PATTERN",
@@ -13881,6 +14262,7 @@ __all__ = [
     "TEXT_DOOR_LIMIT",
     "TEXT_DOOR_NOT_FOUND",
     "TEXT_DOOR_READ_CAP",
+    "TEXT_ENTITY_OFF",
     "TEXT_EPIC_CHECK_COUNT",
     "TEXT_EPIC_CONTRACTS_OFF",
     "TEXT_EPIC_CONTRACT_ALONE",
@@ -14033,12 +14415,14 @@ __all__ = [
     "check_input",
     "check_of",
     "comment",
+    "company_search",
     "decode_image",
     "delete_switch_on",
     "door_cut",
     "door_limit",
     "door_rows",
     "door_value",
+    "entity_card",
     "epic_contract",
     "field_value",
     "image_bytes_match",
@@ -14058,8 +14442,10 @@ __all__ = [
     "plain_shape",
     "preview_id",
     "reference",
+    "related_record",
     "run_activity",
     "scope_of",
+    "search_record",
     "session_text",
     "shown_inputs",
     "task_held_text",
