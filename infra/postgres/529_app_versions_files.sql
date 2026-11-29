@@ -1,5 +1,5 @@
 -- ============================================================================
--- 526_app_versions_files.sql — the stored files of a tool version (SBX-5a).
+-- 529_app_versions_files.sql — the stored files of a tool version (SBX-5a).
 --
 -- What: two columns, one CHECK and one trigger on `app_versions`.
 --       `files` holds the files of a stored user tool, as one JSON object.

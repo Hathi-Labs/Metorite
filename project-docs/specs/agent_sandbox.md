@@ -4644,7 +4644,7 @@ for the approved write scopes only.
 
 SBX-5a:
 
-- New: `infra/postgres/526_app_versions_files.sql`. It was 520 at build,
+- New: `infra/postgres/529_app_versions_files.sql`. It was 520 at build,
   and it moved above main's 525 (R1).
 - Changed: `apps/services/gateway/gateway/studio/packages_store.py`
   (`publish_version`, `rollback`).
