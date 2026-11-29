@@ -387,6 +387,19 @@ _PROFILE_CARD_SWAP: tuple[str, str] = (
 )
 
 
+# WS-63 PZ-54 (personalization.md §20.1, D235.1). With the card writes on AND
+# `ASSISTANT_PROFILE_CONCERNS_ORGS` naming the org, the offer line gains the
+# concern, by one exact swap after `_PROFILE_CARD_SWAP`. Off, the persona is
+# as before PZ-54, byte for byte. Fence: tests/unit/test_profile_concern.py.
+_PROFILE_CONCERN_SWAP: tuple[str, str] = (
+    "  in words first. Do not offer on WhatsApp.\n",
+    "  in words first. Do not offer on WhatsApp.\n"
+    "  When the member asks you to watch something, or asks about the same worry\n"
+    "  again, that offer may keep it as a concern: kind concern, in their own words.\n"
+    "  Only they see a concern.\n",
+)
+
+
 # WS-67 OA-4 (one_assistant_context.md §4). With CHAT_CONSTRAINTS on, the
 # memory tools of the persona gain the line of the two correction tools, by
 # one exact swap. Off, the persona does not change, byte for byte. "Only the
@@ -428,6 +441,7 @@ def _orchestrator_instructions(
     company_search: bool, recency: bool = False, proposals: bool = False,
     *, profile: bool = False, constraints: bool = False, spawn: bool = False,
     card_writes: bool = False, find: bool = False, kb_writes: bool = False,
+    concerns: bool = False,
 ) -> str:
     """The persona. Off, ``_PULL_INSTRUCTIONS`` itself. On, the three swaps.
 
@@ -438,6 +452,8 @@ def _orchestrator_instructions(
     the "Where else" line, only then. Each acts only when *company_search*
     is on too. *profile* (PZ-6a) adds :data:`_PROFILE_SWAP`
     on its own, and *card_writes* (PZ-32) then adds :data:`_PROFILE_CARD_SWAP`.
+    *concerns* (PZ-54) then adds :data:`_PROFILE_CONCERN_SWAP`, only with
+    both on.
     *constraints* (WS-67 OA-4) adds :data:`_CONSTRAINTS_SWAP` on its own.
     *spawn* (WS-67 OA-9e) adds :data:`_SPAWN_BLOCK`. *kb_writes* (PAR-3)
     adds :data:`_KB_WRITES_SWAP`, only with *company_search* on too.
@@ -453,6 +469,7 @@ def _orchestrator_instructions(
         + ((_FIND_SWAP,) if company_search and recency and find else ())
         + ((_PROFILE_SWAP,) if profile else ())
         + ((_PROFILE_CARD_SWAP,) if profile and card_writes else ())
+        + ((_PROFILE_CONCERN_SWAP,) if profile and card_writes and concerns else ())
         + ((_CONSTRAINTS_SWAP,) if constraints else ())
     )
     for old, new in swaps:
@@ -561,6 +578,29 @@ def _profile_card_writes_enabled(org: str | None = None) -> bool:
 
             org = _current_run_org()
         return card_writes_for(org)
+    except Exception:
+        return False
+
+
+def _profile_concerns_enabled(org: str | None = None) -> bool:
+    """True when the concerns of the profile are on for this agent's org
+    (PZ-54). The rule is ``acb_common.assistant_profile.concerns_for``
+    (``ASSISTANT_PROFILE_CONCERNS_ORGS``, empty means off). The org is found
+    as :func:`_assistant_profile_enabled` finds it, and a caller with none
+    fails closed. The tool asks the same rule again at each call
+    (``profile_tools._plan_fact``). Never raises."""
+    try:
+        from acb_common.assistant_profile import concerns_for
+
+        if not org:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        if not org:
+            from orchestrator.executor import _current_run_org
+
+            org = _current_run_org()
+        return concerns_for(org)
     except Exception:
         return False
 
@@ -1277,11 +1317,14 @@ def build_orchestrator_agent(
     # Build the instructions; append memory context when present.
     # WS-63 PZ-32: the offer line only where the card writes are on.
     card_writes_on = profile_on and _profile_card_writes_enabled(organization_id)
+    # WS-63 PZ-54: the concern line only where the card writes are on too.
+    concerns_on = card_writes_on and _profile_concerns_enabled(organization_id)
     instructions = _orchestrator_instructions(company_search, recency, proposals,
                                               profile=profile_on,
                                               constraints=constraints_on,
                                               spawn=_spawn_subagents_enabled(organization_id),
                                               card_writes=card_writes_on,
+                                              concerns=concerns_on,
                                               find=find_on,
                                               kb_writes=kb_writes)
 

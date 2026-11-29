@@ -34,11 +34,13 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``, ``S`` is
 
 * W1. ``G`` ``_move_run``: bind ``wrk`` and ``wrt`` from *wait_ref* even with
   no *wait*. ``test_each_kind_is_stored_and_the_next_activity_clears_it``.
-* W2. ``G`` ``wait_ref_of``: drop the ``raw != run_id`` test.
+* W2. ``G`` ``_other_task_run`` (SW-118 moved it out of ``wait_ref_of``):
+  drop the ``raw == str(run.id)`` test.
   ``test_each_bad_target_is_422_and_the_wait_stays``.
 * W3. ``G`` ``_WAIT_REF_JOB_SQL``: drop ``parent_run_id``.
   ``test_each_bad_target_is_422_and_the_wait_stays``.
-* W4. ``G`` ``wait_ref_of``: skip ``deliverable``.
+* W4. ``G`` ``_member_who_sees`` (SW-118 moved it out of ``wait_ref_of``):
+  skip ``deliverable``.
   ``test_each_bad_target_is_422_and_the_wait_stays``.
 * W5. ``S`` ``_wait_ref_out``: show a run target with no ``seen`` test.
   ``test_a_viewer_who_cannot_see_the_target_run_gets_the_kind_only``.
