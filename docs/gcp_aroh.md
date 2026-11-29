@@ -347,13 +347,15 @@ trust, so this rule is load-bearing.
 
 Any internet host can open the public web address of the box on TCP 80 and
 443. The dev box, the sandbox box (through `aroh-nat`) and the test box can
-too. The deny rule closes the internal path and every other port. The
-`startup.sh` deploy model needs no network path from the dev box, because
-`infra.sh redeploy` acts through the Compute API.
+too. On the public path, the implied deny of GCP closes every other port. TCP
+22 opens from Google IAP only. On the internal path, the deny rule closes every
+port. The `startup.sh` deploy model needs no network path from the dev box,
+because `infra.sh redeploy` acts through the Compute API.
 
-A later door from the sandbox to a gateway on this box (`specs/agent_sandbox.md`)
-needs its own allow rule at a priority below 900. That rule takes only the
-address of the sandbox box and the one port of the door.
+A later door from the sandbox to a gateway on this box
+(`project-docs/specs/agent_sandbox.md` §4.6) needs its own allow rule. Give it
+a priority number below 900. Then GCP applies it before the deny rule. The
+rule takes only the address of the sandbox box and the one port of the door.
 
 **Re-check it:**
 
