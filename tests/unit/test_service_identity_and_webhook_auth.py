@@ -939,6 +939,9 @@ _PLACEHOLDER_ALLOWED = {
         "raw, and task 3854 repairs that"),
     ("packages/acb_auth/acb_auth/member_proof.py", "change-me-dev-only"): (1,
         "PUBLIC_DEFAULT_SECRETS, the deny set that refuses the public default"),
+    ("packages/acb_auth/acb_auth/member_proof.py", _DEV_LLM_KEY): (2,
+        "PUBLIC_DEFAULT_SECRETS refuses the dev LLM key as a secret, and its "
+        "comment names the value. Neither line sends it"),
     ("evals/_runner.py", _DEV_LLM_KEY): (1,
         "a /v1 eval client. The LLM key is a legal /v1 bearer, and it never "
         "goes to an identity route"),
