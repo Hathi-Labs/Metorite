@@ -1051,14 +1051,12 @@ def test_the_two_bot_token_routes_stay_machine_authed() -> None:
     (``test_org_access_enforcement`` owns the other half — it fails on ANY
     userless route under a gated router that is not in its registry.)
 
-    ⚠️ Found while writing this, NOT fixed here (it is the opposite of this
-    PR's direction — it would *open* a route, and no acceptance criterion asks
-    for it): ``/notes/meetings/{meeting_id}/live/wanted`` is absent from BOTH
-    ``main.PUBLIC_ROUTES`` and ``core.router``'s ``exempt`` list, so the
-    app-wide ``require_authenticated`` and then the feature gate 401 the
-    worker before ``_check_bot_auth`` ever runs. Its two siblings
-    (``/live/segment``, ``/stt/bot-live-token``) are in both lists — the
-    assertion below pins that contrast rather than asserting the broken one.
+    Task 4126 opened ``/notes/meetings/{meeting_id}/live/wanted``. It is in
+    ``main.PUBLIC_ROUTES`` and in ``core.router``'s ``exempt`` list now, as its
+    two siblings (``/live/segment``, ``/stt/bot-live-token``) are. It binds
+    the tenant of the meeting through the SECURITY DEFINER
+    ``notes_meeting_org`` before it reads the setting. The assertion below
+    pins all three in both lists.
     """
     from gateway.routes.notes import core, live
 
@@ -1081,8 +1079,15 @@ def test_the_two_bot_token_routes_stay_machine_authed() -> None:
         value = cell.cell_contents
         if isinstance(value, frozenset):
             exempt |= set(value)
-    assert "/notes/stt/bot-live-token" in exempt
-    assert "/notes/meetings/{meeting_id}/live/segment" in exempt
+    from gateway import main
+
+    for path in (
+        "/notes/stt/bot-live-token",
+        "/notes/meetings/{meeting_id}/live/segment",
+        "/notes/meetings/{meeting_id}/live/wanted",
+    ):
+        assert path in exempt, path
+        assert path in main.PUBLIC_ROUTES, path
 
 
 # ── N2. Approve / reject a single action item ────────────────────────────────
