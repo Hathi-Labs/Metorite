@@ -713,7 +713,7 @@ no source for each alias. So the writer decides the rule:
   (`ensure_entity`, `create_entity`). It shows with its entity.
 - The KG-5 sweep added a mail host to a customer entity, because mail of the
   org came from that host. The member may not open that mail. So such an
-  alias **never shows**, and `q` never matches it. This fails closed.
+  alias **never shows**. `q` never matches it. This fails closed.
 
 The next writer of a third kind of alias (KG-10, KG-20, KG-22 or KG-23) first
 adds a source column for each alias, as an expand migration (R6).
