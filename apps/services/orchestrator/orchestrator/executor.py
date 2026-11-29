@@ -6760,7 +6760,7 @@ async def _run_agent_inner(
             # Slice 6a: the batch path now sets _RUN_ORG above when its caller
             # supplies an org (sub-agent inheritance), so an org-carrying batch
             # run stamps its real tenant here instead of the operator fallback.
-            organization_id=_RUN_ORG.get(thread_id),
+            organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
         )
     )
 
@@ -7171,7 +7171,7 @@ async def _run_agent_inner(
                     "result_keys": list(final_state.keys()),
                 },
                 # WS-29 acb_graph slice 5: the run's tenant, captured here.
-                organization_id=_RUN_ORG.get(thread_id),
+                organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
             )
         )
         # Post-run: detect commits the agent made during this run (ALL agents)
@@ -7252,7 +7252,7 @@ async def _run_agent_inner(
                 target=f"agent:{agent_name}",
                 payload={"run_id": run_id, "error": str(exc)},
                 # WS-29 acb_graph slice 5: the run's tenant, captured here.
-                organization_id=_RUN_ORG.get(thread_id),
+                organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
             )
         )
         # WS-67 OA-9b hardening item 5: a worker never mutates a repo.
@@ -7273,7 +7273,7 @@ async def _run_agent_inner(
             agent_dir=_repair_dir(_git_dir, _effective_agent_dir),
             incompatibility=True,
             # Task 2221: the run's tenant, for the audit rows only.
-            audit_organization_id=_RUN_ORG.get(thread_id),
+            audit_organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
         )
         pr_url = mutation_result.pr_url if mutation_result else None
         raise AgentRunError(
@@ -7334,7 +7334,7 @@ async def _run_agent_inner(
             error=exc,
             agent_dir=_repair_dir(_git_dir, _effective_agent_dir),  # the clone, for an authenticated push
             # Task 2221: the run's tenant, for the audit rows only.
-            audit_organization_id=_RUN_ORG.get(thread_id),
+            audit_organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
         )
         pr_url = mutation_result.pr_url if mutation_result else None
 
@@ -7351,7 +7351,7 @@ async def _run_agent_inner(
                     "mutation_pr": pr_url,
                 },
                 # WS-29 acb_graph slice 5: the run's tenant, captured here.
-                organization_id=_RUN_ORG.get(thread_id),
+                organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
             )
         )
         raise AgentRunError(

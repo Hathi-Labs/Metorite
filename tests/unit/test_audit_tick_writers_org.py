@@ -1057,10 +1057,12 @@ def test_the_fence_catches_each_marker_mutant(label: str) -> None:
 #    ``system=True``. So the marker is the one way past the refusal, and it
 #    may sit only on a row that ``SYSTEM_CALLS`` names.
 # ==========================================================================
-#: The roots that hold the audit writers.
-MARKER_ROOTS = ("apps", "packages", "scripts")
+#: The roots that hold Python code. ``evals``, ``workbench`` and ``.claude``
+#: hold no audit writer today, and the scan reads them so a new one cannot hide
+#: there. The scan also reads each ``.py`` file at the top of the repo.
+MARKER_ROOTS = ("apps", "packages", "scripts", "evals", "workbench", ".claude")
 #: Folders that hold no writer of ours.
-_SKIP_PARTS = {"node_modules", ".venv", "__pycache__", "tests", ".next"}
+_SKIP_PARTS = {"node_modules", ".venv", "__pycache__", "tests", ".next", "worktrees"}
 #: The names that write an attribute by a string.
 _SETATTR_NAMES = {"setattr", "delattr", "__setattr__", "__delattr__"}
 #: The names that copy a dataclass with a changed field.
@@ -1234,7 +1236,7 @@ def _marker_files(root: Path = REPO) -> list[str]:
     A helper that gets an event as an argument names neither token, and it
     can still set the marker.
     """
-    found: list[str] = []
+    found: list[str] = [f.name for f in root.glob("*.py")]
     for top in MARKER_ROOTS:
         for f in (root / top).rglob("*.py"):
             if _SKIP_PARTS & set(f.relative_to(root).parts):
@@ -1344,3 +1346,56 @@ def test_the_tree_scan_reads_a_file_that_names_no_audit_token(tmp_path: Path) ->
         assert any(v.startswith(rel + ":") for v in found), f"{rel} was not scanned: {found}"
     for rel in clean:
         assert not any(v.startswith(rel + ":") for v in found), f"{rel}: {found}"
+
+
+# ==========================================================================
+# 6. A run with no thread id reads no org from ``_RUN_ORG`` (task 2221 slice 3
+#    review). ``_claim_run_org(None, org)`` keys a native sub-run under None,
+#    so a batch run with no org must not read that shared key, or it stamps
+#    the sub-run's tenant on its own row.
+# ==========================================================================
+_EXECUTOR = REPO / "apps/services/orchestrator/orchestrator/executor.py"
+#: The reads that may take ``thread_id`` as it is: the claim and its pop, and a
+#: function that returns before the read when there is no thread id.
+_RUN_ORG_RAW_READS_ALLOWED = {"_claim_run_org", "_guarded_pop_run_org",
+                              "_session_workspace_override"}
+
+
+def _raw_run_org_reads(source: str) -> list[str]:
+    """Each ``_RUN_ORG.get(thread_id)`` with no ``if thread_id`` guard, by function."""
+    tree = ast.parse(source)
+    guarded: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.IfExp) and isinstance(node.test, ast.Name) \
+                and node.test.id == "thread_id":
+            guarded.update(id(n) for n in ast.walk(node.body))
+    out: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "get"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "_RUN_ORG"
+                    and node.args and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id == "thread_id"
+                    and id(node) not in guarded):
+                out.append(f"{fn.name}:{node.lineno}")
+    return out
+
+
+def test_no_run_reads_the_shared_none_key_of_run_org() -> None:
+    raw = _raw_run_org_reads(_EXECUTOR.read_text(encoding="utf-8"))
+    bad = [r for r in raw if r.split(":")[0] not in _RUN_ORG_RAW_READS_ALLOWED]
+    assert not bad, (
+        "These reads take _RUN_ORG[thread_id] with no `if thread_id` guard, so a run "
+        f"with no thread id reads the shared None key of a sub-run: {bad}"
+    )
+
+
+def test_the_run_org_fence_bites() -> None:
+    mutant = "def f(thread_id):\n    return _RUN_ORG.get(thread_id)\n"
+    assert _raw_run_org_reads(mutant) == ["f:2"]
+    ok = "def f(thread_id):\n    return _RUN_ORG.get(thread_id) if thread_id else None\n"
+    assert _raw_run_org_reads(ok) == []
