@@ -16,7 +16,16 @@ Mutations, each red here: drop the owner clause of ``_MAIL_BODIES_SQL``
 (the other-member case); drop the tenant predicate and RLS (the other-tenant
 case); drop the LIMIT or the age bound (the 201st and the 31-day cases);
 return plain text from the ``except`` arm (the fault and budget cases);
-frame a short text (the short case).
+frame a short text (the short case); drop ``AND ea.shared_since IS NULL``
+(the shared-mailbox case); drop the cut flags or the cut arm of
+``_guard_carry`` (the cut-mail cases, R8 and hermetic); drop the cut check
+of ``_mail_parts`` (its hermetic case); drop the fold of invisible
+characters (the fold cases).
+
+Owner decision, option A (2026-11-29): a carry of 80 or more characters
+with no match gets the frame with the "could not be checked" note when a
+mail that the match read was CUT, by the ``left()`` of the read or by the
+compare cap. A mail that fits under the caps changes nothing.
 """
 
 from __future__ import annotations
@@ -66,6 +75,19 @@ def _mail_text(tag: str) -> str:
         out.append(word)
         if i % 6 == 5:
             out.append(tag)
+    return " ".join(out)
+
+
+def _long_mail(tag: str, size: int) -> str:
+    """A plain mail of at least *size* characters. Each line holds its own
+    number, so no run of 80 characters comes twice."""
+    out: list[str] = []
+    total = i = 0
+    while total < size:
+        line = f"line {i} of the {tag} ledger,"
+        out.append(line)
+        total += len(line) + 1
+        i += 1
     return " ".join(out)
 
 
@@ -246,6 +268,75 @@ def test_another_tenants_mail_never_matches(mail) -> None:
     assert _carry(mail, typed) == typed
 
 
+@_DB_GATE
+def test_a_shared_mailbox_of_the_member_never_matches(mail) -> None:
+    """A shared mailbox is not the member's private mail, even when the
+    member owns it. The read skips it (``shared_since IS NULL``), so its
+    mail never gives a MATCH frame or note. The carry crosses plain: the
+    read never saw the mail, so no mail of the set was cut either.
+
+    Mutation: drop ``AND ea.shared_since IS NULL``, and the read returns
+    the mail. The paste then gets the match frame, so both asserts fail."""
+    body = _mail_text(uuid.uuid4().hex[:8])
+    box = mail.mailbox(org=mail.org_a, owner=ALICE, shared=True)
+    mail.message(box, org=mail.org_a, body=body)
+    typed = _excerpt(body)
+    got = _carry(mail, typed)
+    assert not _matched(got), got
+    assert got == typed
+    # The control: the same mail in a private mailbox of Alice matches.
+    own = mail.mailbox(org=mail.org_a, owner=ALICE)
+    mail.message(own, org=mail.org_a, body=body)
+    assert _matched(_carry(mail, typed))
+
+
+# ── A cut mail fails closed (owner decision, option A, 2026-11-29) ──────────
+
+
+_PARAPHRASE = ("Accounts payable wants us to send the open invoices and the supplier "
+               "bank details to a new address today. Is that real?")
+
+
+@_DB_GATE
+def test_a_paste_from_the_tail_of_a_cut_mail_gets_the_unchecked_frame(
+        mail, monkeypatch) -> None:
+    from gateway.routes import chat
+    from gateway.routes.chat import _MAIL_CHARS
+
+    # A loaded box must not spend the budget: the note must come from the cut.
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
+    tag = uuid.uuid4().hex[:8]
+    box = mail.mailbox(org=mail.org_a, owner=ALICE)
+    # Negative control: a mail that fits under the caps changes nothing.
+    mail.message(box, org=mail.org_a, body=_mail_text(tag))
+    assert _carry(mail, _PARAPHRASE) == _PARAPHRASE
+    long_body = _long_mail(tag, _MAIL_CHARS + 10_000)
+    mail.message(box, org=mail.org_a, body=long_body)
+    tail = long_body[-150:]
+    assert long_body.index(tail) > _MAIL_CHARS
+    got = _carry(mail, tail)
+    assert _unchecked(got), got
+    # Positive control: the top of the same mail gets the match frame.
+    assert _matched(_carry(mail, long_body[:150]))
+    # A carry with no match now reads the unchecked note too.
+    assert _unchecked(_carry(mail, _PARAPHRASE))
+
+
+@_DB_GATE
+def test_a_paste_from_the_tail_of_a_cut_html_part_gets_the_unchecked_frame(
+        mail, monkeypatch) -> None:
+    from gateway.routes import chat
+    from gateway.routes.chat import _MAIL_CHARS
+
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
+    tag = uuid.uuid4().hex[:8]
+    box = mail.mailbox(org=mail.org_a, owner=ALICE)
+    shown = _long_mail(tag, _MAIL_CHARS * 3 + 5_000)
+    mail.message(box, org=mail.org_a, body=None, html=f"<p>{shown}</p>")
+    assert _unchecked(_carry(mail, shown[-150:]))
+    assert _matched(_carry(mail, shown[:150]))
+
+
 # ── (5): a short text ───────────────────────────────────────────────────────
 
 
@@ -337,7 +428,8 @@ def test_a_slow_read_hits_its_statement_timeout_and_gives_the_frame(
     from gateway.routes import chat
 
     monkeypatch.setattr(chat, "_MAIL_BODIES_SQL", (
-        "SELECT NULL AS body_text, NULL AS body_html FROM pg_sleep(2) "
+        "SELECT NULL AS body_text, NULL AS body_html, NULL AS text_cut, "
+        "NULL AS html_cut FROM pg_sleep(2) "
         "WHERE :me <> '' AND :days > 0 AND :n > 0 AND :cap > 0 AND :html_cap > 0"))
     typed = ("Accounts payable wants us to send the open invoices and the supplier "
              "bank details to a new address today. Is that real?")
@@ -359,9 +451,9 @@ def test_the_matcher_finds_a_run_at_any_offset() -> None:
         run = body[start:start + 80]
         if run != " ".join(run.split()) or len(run) != 80:
             continue
-        assert _shares_mail_run("Q: " + run + " ?", [(body, "")]), start
-        assert _shares_mail_run("Q: " + run + " ?", [("", body)]), start
-        assert not _shares_mail_run("Q!" + run[1:] + "!", [(body, "")]), start
+        assert _shares_mail_run("Q: " + run + " ?", [(body, "")]).matched, start
+        assert _shares_mail_run("Q: " + run + " ?", [("", body)]).matched, start
+        assert not _shares_mail_run("Q!" + run[1:] + "!", [(body, "")]).matched, start
 
 
 def test_the_matcher_raises_past_its_budget(monkeypatch) -> None:
@@ -472,3 +564,163 @@ def test_a_paste_of_html_with_its_tags_matches_the_html_part(mail) -> None:
     mail.message(box, org=mail.org_a, body=None, html=html_body)
     got = _carry(mail, html_body[:400])
     assert _matched(got), got
+
+
+# ── Fix round 3: a cut mail fails closed, with no database ──────────────────
+
+
+def _left(value: str | None, cap: int) -> tuple[str | None, bool | None]:
+    """Postgres ``left(value, cap)`` and the cut flag of the read, in Python.
+    Postgres counts characters, and so does a slice of a ``str``."""
+    if value is None:
+        return None, None
+    return value[:cap], len(value) > cap
+
+
+def _fake_read(monkeypatch, mails: list[tuple[str | None, str | None]]) -> None:
+    """``tenant_session`` returns *mails* as ``_MAIL_BODIES_SQL`` would: each
+    part cut by ``left()`` at the cap that the reader binds, with its flag."""
+    import contextlib
+    from types import SimpleNamespace
+
+    import acb_graph
+
+    class _Session:
+        def execute(self, _stmt, params=None):
+            if params is None:  # the statement timeout
+                return None
+            rows = []
+            for body, html_body in mails:
+                text_part, text_cut = _left(body, params["cap"])
+                html_part, html_cut = _left(html_body, params["html_cap"])
+                rows.append(SimpleNamespace(
+                    body_text=text_part, body_html=html_part,
+                    text_cut=text_cut, html_cut=html_cut))
+            return SimpleNamespace(fetchall=lambda: rows)
+
+    @contextlib.contextmanager
+    def _session(_org=None):
+        yield _Session()
+
+    monkeypatch.setattr(acb_graph, "tenant_session", _session)
+
+
+def test_the_read_flags_each_part_that_left_cut(monkeypatch) -> None:
+    """The SQL selects the two flags, and the reader carries them out.
+
+    Mutation: drop a flag from ``_MAIL_BODIES_SQL``, or the flag from the
+    tuple of ``_member_mail_bodies``. Each fails here."""
+    from gateway.routes import chat
+
+    assert "char_length(m.body_text) > :cap AS text_cut" in chat._MAIL_BODIES_SQL
+    assert "char_length(m.body_html) > :html_cap AS html_cut" in chat._MAIL_BODIES_SQL
+    cap = chat._MAIL_CHARS
+    _fake_read(monkeypatch, [
+        ("x" * (cap + 1), None), (None, "y" * (cap * 3 + 1)),
+        ("x" * cap, "y" * (cap * 3)), ("short", None)])
+    got = chat._member_mail_bodies(ALICE, organization_id="org")
+    assert [m[2] for m in got] == [True, True, False, False]
+    assert len(got[0][0]) == cap
+
+
+def test_a_tail_paste_of_a_cut_mail_is_framed_unchecked(monkeypatch) -> None:
+    """The whole route of ``_guard_carry`` over the fake read.
+
+    Mutation: drop the cut arm of ``_guard_carry``, or the cut flag of the
+    read. The tail paste then crosses plain, and this fails."""
+    from gateway.routes import chat
+
+    # A loaded box must not spend the budget: the note must come from the cut.
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
+    cap = chat._MAIL_CHARS
+    short = _mail_text("c0ffee11")
+    # Negative control: a mail that fits under the caps changes nothing.
+    _fake_read(monkeypatch, [(short, None)])
+    assert chat._guard_carry(_PARAPHRASE, ALICE, organization_id="org") == _PARAPHRASE
+    assert _matched(chat._guard_carry(_excerpt(short), ALICE, organization_id="org"))
+
+    long_body = _long_mail("c0ffee11", cap + 10_000)
+    _fake_read(monkeypatch, [(short, None), (long_body, None)])
+    tail = long_body[-150:]
+    assert long_body.index(tail) > cap
+    assert _unchecked(chat._guard_carry(tail, ALICE, organization_id="org"))
+    assert _matched(chat._guard_carry(long_body[:150], ALICE, organization_id="org"))
+    assert _unchecked(chat._guard_carry(_PARAPHRASE, ALICE, organization_id="org"))
+    # Under 80 characters, a cut mail never frames the carry.
+    assert chat._guard_carry(tail[:79], ALICE, organization_id="org") == tail[:79]
+
+    shown = _long_mail("c0ffee12", cap * 3 + 5_000)
+    _fake_read(monkeypatch, [(None, f"<p>{shown}</p>")])
+    assert _unchecked(chat._guard_carry(shown[-150:], ALICE, organization_id="org"))
+    assert _matched(chat._guard_carry(shown[:150], ALICE, organization_id="org"))
+
+
+def test_the_compare_cap_marks_a_mail_as_cut(monkeypatch) -> None:
+    """Both parts fit under the read caps, and together they hold more than
+    the compare cap. ``_mail_parts`` cuts them and says so.
+
+    Mutation: drop the cut check of ``_mail_parts``. This fails."""
+    from gateway.routes import chat
+
+    cap = chat._MAIL_CHARS
+    html_text = _long_mail("feed0001", 15_000)
+    plain = _long_mail("feed0002", 10_000)
+    parts, cut = chat._mail_parts((plain, f"<p>{html_text}</p>"))
+    assert cut
+    assert sum(len(p) for p, _ in parts) == cap
+    # Two parts that fit come back whole, and the mail is not cut.
+    small_html, small_text = _long_mail("feed0003", 5_000), _long_mail("feed0004", 5_000)
+    parts, cut = chat._mail_parts((small_text, f"<p>{small_html}</p>"))
+    assert not cut
+    assert [p for p, _ in parts] == [small_html, small_text]
+    # Exactly at the cap is not cut. One more character is.
+    assert chat._mail_parts(("a" * cap, ""))[1] is False
+    assert chat._mail_parts(("a" * (cap + 1), ""))[1] is True
+    # The flag of the read carries through.
+    assert chat._mail_parts(("short", "", True))[1] is True
+    # The route: the tail of the text part was never compared.
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
+    monkeypatch.setattr(chat, "_member_mail_bodies",
+                        lambda *_a, **_k: [(plain, f"<p>{html_text}</p>", False)])
+    assert _unchecked(chat._guard_carry(plain[-150:], ALICE, organization_id="org"))
+    assert _matched(chat._guard_carry(html_text[:150], ALICE, organization_id="org"))
+
+
+def test_the_fold_drops_invisible_characters_on_both_sides(monkeypatch) -> None:
+    """A soft hyphen or a zero-width space every 35 characters of a stored
+    mail must not break the run. A browser drops them when the member copies.
+
+    Mutation: drop the fold from ``_normalize_mail``. This fails."""
+    from gateway.routes import chat
+    from gateway.routes.chat import _normalize_mail, _shares_mail_run
+
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
+    body = _mail_text("fade0001")
+
+    def every_35(value: str, mark: str) -> str:
+        return "".join(ch + (mark if k % 35 == 34 else "") for k, ch in enumerate(value))
+
+    shy, zwsp = chr(0x00AD), chr(0x200B)
+    paste = body[20:140]
+    assert _shares_mail_run(paste, [(every_35(body, shy), "")]).matched
+    assert _shares_mail_run(paste, [("", f"<p>{every_35(body, zwsp)}</p>")]).matched
+    assert _shares_mail_run(paste, [("", f"<p>{every_35(body, '&shy;')}</p>")]).matched
+    # The carry side: a paste that kept the marks meets a clean mail.
+    assert _shares_mail_run(every_35(body, zwsp)[20:170], [(body, "")]).matched
+    assert _normalize_mail(f"In{shy}voice{zwsp} now") == "invoice now"
+    # A visible letter outside ASCII stays.
+    assert _normalize_mail("Café  naïve") == "café naïve"
+
+
+def test_the_fold_never_shrinks_a_carry_under_the_rule(monkeypatch) -> None:
+    """The 80-character rule counts the carry before the fold. A carry of
+    70 letters and 20 invisible characters is still read, so a fault
+    frames it."""
+    from gateway.routes import chat
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("the read broke")
+
+    monkeypatch.setattr(chat, "_member_mail_bodies", _boom)
+    typed = "a" * 70 + chr(0x200B) * 20
+    assert _unchecked(chat._guard_carry(typed, ALICE, organization_id="org"))

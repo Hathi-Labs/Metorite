@@ -46,7 +46,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
@@ -2078,6 +2078,9 @@ def _carry_text(
 # it in the one frame of `acb_skills.untrusted.frame_untrusted`. Any fault, a
 # timeout and a spent time budget give the frame too, with a note that says
 # the check did not run. A text under `_MAIL_RUN` characters is never framed.
+# A mail that the read or the compare cap cut was not checked in full. So a
+# carry that matches no mail gets the frame with the same note when a cut
+# mail was in the set (owner decision, option A, 2026-11-29).
 
 #: The shortest common run, in normalized characters, that frames the carry.
 _MAIL_RUN = 80
@@ -2086,6 +2089,7 @@ _MAIL_BODIES = 200
 _MAIL_DAYS = 30
 #: The normalized characters of one mail that the match compares, its HTML
 #: text and its plain text together. A longer carry is framed with no match.
+#: A mail with more text than the caps is a CUT mail (:func:`_mail_parts`).
 _MAIL_CHARS = 20_000
 #: The time budget of the match, in seconds. The read is not in it.
 #: ⚠️ A first guess. Measure it on the VPS with a heavy mailbox before WT-5.
@@ -2108,9 +2112,13 @@ _MAIL_UNCHECKED_NOTE = (
 #: row with no `received_at` is not read. Both parts come back, because the
 #: mail reader shows the HTML part first. `_member_mail_bodies` is the one
 #: reader. Fence: `test_email_owner_scope_fence.py` (`OUTSIDE_EMAIL_READERS`).
+#: `text_cut` and `html_cut` are true when `left()` cut that part. They send
+#: no more text: the caps come from the module, never from the request (R5).
 _MAIL_BODIES_SQL = (
     "SELECT left(m.body_text, :cap) AS body_text, "
-    "left(m.body_html, :html_cap) AS body_html "
+    "left(m.body_html, :html_cap) AS body_html, "
+    "char_length(m.body_text) > :cap AS text_cut, "
+    "char_length(m.body_html) > :html_cap AS html_cut "
     "FROM email_messages m JOIN email_accounts ea ON ea.id = m.account_id "
     "WHERE lower(ea.user_id) = lower(:me) AND ea.shared_since IS NULL "
     "AND ea.organization_id = "
@@ -2181,19 +2189,45 @@ def _shown_text(value: str) -> str:
     return html.unescape("".join(out))
 
 
-def _normalize_mail(value: str) -> str:
-    """The LIGHT normalizer of plain text: the carry and the text part.
+_NON_ASCII_RE = re.compile(r"[^\x00-\x7f]+")
 
-    Lower case, each run of white space as one space (a no-break space too),
-    and no space before a closing sign or after an opening one. It deletes
-    no text: no tag step and no entity step, because the reader shows a
-    text part as it is, and a tag in it is text that the member can copy.
+
+def _fold_invisible(value: str) -> str:
+    """*value* with no character that a reader cannot see.
+
+    ``acb_skills.untrusted.is_invisible`` is the one rule: a soft hyphen, a
+    zero-width space and the other format characters. A browser drops them
+    when the member copies, so a stored mail with one every 35 characters
+    must still meet the paste. Only runs of non-ASCII text are read, so a
+    plain ASCII mail costs one ``isascii`` call.
     """
+    from acb_skills.untrusted import is_invisible
+
+    if value.isascii():
+        return value
+    return _NON_ASCII_RE.sub(
+        lambda m: "".join(ch for ch in m.group(0) if not is_invisible(ch)), value)
+
+
+def _light_form(value: str) -> str:
+    """Lower case, each run of white space as one space (a no-break space
+    too), and no space before a closing sign or after an opening one."""
     from acb_skills.untrusted import collapse
 
     flat = collapse(str(value or "")).lower()
     flat = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", flat)
     return _SPACE_AFTER_OPEN_RE.sub(r"\1", flat)
+
+
+def _normalize_mail(value: str) -> str:
+    """The LIGHT normalizer of plain text: the carry and the text part.
+
+    The invisible characters go first (:func:`_fold_invisible`), then
+    :func:`_light_form`. It deletes no visible text: no tag step and no
+    entity step, because the reader shows a text part as it is, and a tag in
+    it is text that the member can copy.
+    """
+    return _light_form(_fold_invisible(str(value or "")))
 
 
 def _normalize_html(value: str) -> str:
@@ -2205,10 +2239,11 @@ def _normalize_html(value: str) -> str:
 
 def _member_mail_bodies(
     me: str, *, organization_id: str | None,
-) -> list[tuple[str, str]]:
-    """The member's own mails as ``(text part, html part)``, raw.
+) -> list[tuple[str, str, bool]]:
+    """The member's own mails as ``(text part, html part, cut)``, raw.
 
-    THE one reader of mail in this module (:data:`_MAIL_BODIES_SQL`).
+    THE one reader of mail in this module (:data:`_MAIL_BODIES_SQL`). *cut*
+    is True when the read cut a part, so its tail was not read.
     """
     from acb_graph import tenant_session
     from sqlalchemy import text
@@ -2220,7 +2255,8 @@ def _member_mail_bodies(
             "me": me, "days": _MAIL_DAYS, "n": _MAIL_BODIES,
             "cap": _MAIL_CHARS, "html_cap": _MAIL_CHARS * 3,
         }).fetchall()
-    return [(row.body_text or "", row.body_html or "")
+    return [(row.body_text or "", row.body_html or "",
+             bool(row.text_cut) or bool(row.html_cut))
             for row in rows[:_MAIL_BODIES]
             if row.body_text or row.body_html]
 
@@ -2229,21 +2265,42 @@ class _BudgetSpent(Exception):
     """The match ran past :data:`_MAIL_BUDGET_S`."""
 
 
-def _mail_parts(mail: tuple[str, str]) -> list[tuple[str, bool]]:
+class _MailCheck(NamedTuple):
+    """The answer of :func:`_shares_mail_run`.
+
+    *matched*: the carry shares a run with a mail. *cut*: a mail that the
+    match read was cut, so a part of it was never compared.
+    """
+
+    matched: bool
+    cut: bool
+
+
+def _mail_parts(
+    mail: tuple[str, str] | tuple[str, str, bool],
+) -> tuple[list[tuple[str, bool]], bool]:
     """The normalized parts of one mail, HTML first, as the reader shows it,
     each with True for the HTML part. Both parts together hold at most
-    :data:`_MAIL_CHARS` characters."""
-    body_text, body_html = mail
+    :data:`_MAIL_CHARS` characters.
+
+    The second value is True when the mail is CUT: the read cut it (its
+    third item), or its normalized parts hold more than the cap.
+    """
+    body_text, body_html = mail[0], mail[1]
+    cut = len(mail) > 2 and bool(mail[2])
     parts: list[tuple[str, bool]] = []
     room = _MAIL_CHARS
     for raw, is_html in ((body_html, True), (body_text, False)):
-        if not raw or room <= 0:
+        if not raw:
             continue
-        part = (_normalize_html(raw) if is_html else _normalize_mail(raw))[:room]
+        part = _normalize_html(raw) if is_html else _normalize_mail(raw)
+        if len(part) > room:
+            cut = True
+            part = part[:max(room, 0)]
         room -= len(part)
         if part:
             parts.append((part, is_html))
-    return parts
+    return parts, cut
 
 
 def _gram_index(text_n: str, half: int) -> dict[str, list[int]]:
@@ -2284,10 +2341,14 @@ def _scan_part(
     return False
 
 
-def _shares_mail_run(carried: str, mails: list[tuple[str, str]]) -> bool:
-    """True when *carried* and one part of one mail share a run of
-    :data:`_MAIL_RUN` normalized characters. Raises :class:`_BudgetSpent`
-    past the budget.
+def _shares_mail_run(
+    carried: str, mails: list[tuple[str, str]] | list[tuple[str, str, bool]],
+) -> _MailCheck:
+    """``matched`` is True when *carried* and one part of one mail share a
+    run of :data:`_MAIL_RUN` normalized characters. ``cut`` is True when a
+    mail that the match read was cut (:func:`_mail_parts`), so the check of
+    a carry with no match is not complete. Raises :class:`_BudgetSpent` past
+    the budget.
 
     The carry has a LIGHT form (:func:`_normalize_mail`), and it meets both
     parts. When it holds ``<`` or ``>``, a second form, its shown text
@@ -2304,23 +2365,27 @@ def _shares_mail_run(carried: str, mails: list[tuple[str, str]]) -> bool:
     half = _MAIL_RUN // 2
     light = _normalize_mail(carried)
     if len(light) < _MAIL_RUN:
-        return False
+        # No run of _MAIL_RUN characters can exist, so no cut can hide one.
+        return _MailCheck(matched=False, cut=False)
     # (form, its index, meets the text part too)
     forms = [(light, _gram_index(light, half), True)]
     if "<" in carried or ">" in carried:
         shown = _normalize_html(carried)
         if len(shown) >= _MAIL_RUN and shown != light:
             forms.append((shown, _gram_index(shown, half), False))
+    any_cut = False
     for mail in mails:
         if _clock() > deadline:
             raise _BudgetSpent
-        for body_n, is_html in _mail_parts(mail):
+        parts, cut = _mail_parts(mail)
+        any_cut = any_cut or cut
+        for body_n, is_html in parts:
             for text_n, grams, meets_text in forms:
                 if not is_html and not meets_text:
                     continue
                 if _scan_part(text_n, grams, body_n, half, deadline):
-                    return True
-    return False
+                    return _MailCheck(matched=True, cut=any_cut)
+    return _MailCheck(matched=False, cut=any_cut)
 
 
 def _frame_carry(text_value: str, *, matched: bool) -> str:
@@ -2342,21 +2407,29 @@ def _guard_carry(carried: str, me: str, *, organization_id: str | None) -> str:
 
     A text under :data:`_MAIL_RUN` normalized characters comes back as is.
     Each fault, a timeout, a spent budget and a carry over the cap FAIL
-    TOWARD THE FRAME, with the note that the check did not run.
+    TOWARD THE FRAME, with the note that the check did not run. So does a
+    carry with no match when a CUT mail was in the set (owner decision,
+    option A, 2026-11-29): the tail of that mail was never compared.
     """
-    # The light form only: no tag step can shrink the carry under the rule.
-    size = len(_normalize_mail(carried))
+    # The light form with NO fold: no tag step and no fold of invisible
+    # characters can shrink the carry under the rule.
+    size = len(_light_form(carried))
     if size < _MAIL_RUN:
         return carried
     try:
         if size > _MAIL_CHARS:
             raise _BudgetSpent
         mails = _member_mail_bodies(me, organization_id=organization_id)
-        matched = _shares_mail_run(carried, mails)
+        check = _shares_mail_run(carried, mails)
     except Exception as exc:  # fail toward the frame
         _log.warning("chat.continue_frame_fault", error=type(exc).__name__)
         return _frame_carry(carried, matched=False)
-    return _frame_carry(carried, matched=True) if matched else carried
+    if check.matched:
+        return _frame_carry(carried, matched=True)
+    if check.cut:
+        _log.info("chat.continue_frame_cut_mail")
+        return _frame_carry(carried, matched=False)
+    return carried
 
 
 def _open_continued_chat(
