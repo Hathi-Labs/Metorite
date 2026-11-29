@@ -2477,7 +2477,7 @@ async def crm_aggregate(
     picklist, boolean, lookup or date field; a date needs bucket 'month',
     'quarter' or 'year'. A module takes field_filters: {key: value}, or {'key.from': N, 'key.to': M} for a
     number field, and the same with dates for a date field; text such as 'NA' counts as no value.
-    A text or lookup filter matches the exact value, name or id. A module field
+    A text filter matches the exact value. A lookup takes a name or id. A module field
     may be named by its label: the server finds the key, or it names the keys.
     On a module, q searches the name and text fields, where the CRM serves it.
     On a module,
