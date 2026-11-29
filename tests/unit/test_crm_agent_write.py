@@ -406,7 +406,9 @@ def _questions(call: dict) -> Any:
         return {"choices": [{"id": "purpose:Collection", "question": "What is Collection?",
                              "value": "invoice", "label": "Invoice", "at": "2026-11-27"}]}
     if path == "/crm/catalogue" and method == "GET":
-        return {"mode": "mirror", "entries": [{"module": "Fee_Receipts", "label": "Receipts"}]}
+        return {"mode": "mirror", "entries": [
+            {"module": "Fee_Receipts", "label": "Receipts", "kind": "module"},
+            {"module": "Invoices", "label": "Invoices", "kind": "module"}]}
     if method == "DELETE" and path.endswith("/dismiss"):
         return {"id": path.split("/")[3], "dismissed": False}
     if method == "DELETE" and path.endswith("/mine"):

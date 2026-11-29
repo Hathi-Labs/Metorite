@@ -183,33 +183,57 @@ async def test_the_change_card_names_the_picks_that_the_route_clears(
     assert item_of(p, p.org_a, "Payment_Received")["purpose"] == "invoice"
 
 
-async def test_none_on_a_key_field_of_a_core_module_leaves_no_field(
+async def test_a_key_part_of_a_core_record_is_refused_and_writes_nothing(
     q_env, app_engine, monkeypatch,
 ) -> None:
-    """F3: ``code_parts`` gives a core entity its fixed columns, so a part
-    that leaves the item would come back filled. "None of these" stores
-    ``null`` with ``by: admin``, and ``entry_of`` reads a stored part before
-    code. So the card line "uses no field" and the entry agree."""
+    """F5: ``aggregate.py`` sums the fixed column of a core record, so a
+    catalogue change of ``key:Deals:amount`` moves no total. The tool refuses
+    it before any card, and the plan gets no version."""
+    from tests.unit.test_crm_questions_answer_r8 import versions
+
     p = q_env
     seed_a(p)
     admin = _user(p.org_a)
     body = (await call(p, admin, "GET", "/crm/questions?limit=200&all=1")).json()
-    core = {"Deals", "Leads", "Contacts", "Accounts"}
-    q = next((x for x in body["answered"] if x["kind"] == "key_field"
-              and x.get("module") in core and x.get("current") is not None
-              and x.get("none")), None)
-    assert q is not None, [(x["id"], x.get("current"), x.get("by")) for x in body["answered"]]
-    module, part = q["module"], q["part"]
+    assert "key:Deals:amount" in {x["id"] for x in body["answered"]}, body["answered"]
+    before = versions(p, p.org_a)
+    cards = approve(monkeypatch)
+    for choice in ("none", "Amount"):
+        out = await _as_tool(p, admin, monkeypatch,
+                             lambda c=choice: _M.crm_change_setup_answer("key:Deals:amount", c))
+        assert out == _M._NO_CORE.format(label="«Deals»"), out
+    assert cards == []
+    assert versions(p, p.org_a) == before
+
+
+async def _invoice_total(p: Any, admin: Any) -> Any:
+    got = await call(p, admin, "GET", "/crm/aggregate?entity=module:Invoices&measure=sum_amount")
+    assert got.status_code == 200, got.text
+    return got.json()
+
+
+async def test_a_change_of_a_module_amount_moves_its_real_total(
+    q_env, app_engine, monkeypatch,
+) -> None:
+    """The card line "Totals of «Invoices» now use «Billed_Value»" is true: the
+    sum of the module moves from the old field to the new one."""
+    p = q_env
+    seed_a(p)
+    admin = _user(p.org_a)
+    body = (await call(p, admin, "GET", "/crm/questions?limit=200&all=1")).json()
+    q = next(x for x in body["answered"] if x["id"] == "key:Invoices:amount")
+    assert q["current"] == "Net_Value", q
+    label = next(o["label"] for o in [*q["choices"], *(q.get("options") or [])]
+                 if o["value"] == "Billed_Value")
+    before = await _invoice_total(p, admin)
     cards = approve(monkeypatch)
 
     out = await _as_tool(p, admin, monkeypatch,
-                         lambda: _M.crm_change_setup_answer(q["id"], "none"))
+                         lambda: _M.crm_change_setup_answer("key:Invoices:amount", "Billed_Value"))
 
     assert len(cards) == 1, out
-    words = {"amount": "the amount", "date": "the date", "status": "the status",
-             "parent": "the customer"}[part]
-    assert f"uses no field for {words}." in cards[0]["context"], cards[0]["context"]
-    entry = next(e for e in (await call(p, admin, "GET", "/crm/catalogue")).json()["entries"]
-                 if e["module"] == module)
-    assert part in entry["fields"] and entry["fields"][part] is None, entry
-    assert entry["by"][part] == "admin", entry
+    assert f"what changes: Totals of «Invoices» now use «{label}»." in cards[0]["context"]
+    after = await _invoice_total(p, admin)
+    # Three records hold Billed_Value 4242 and no Net_Value.
+    assert (before["field"], before["total"]) == ("Net_Value", None), before
+    assert (after["field"], float(after["total"])) == ("Billed_Value", 3 * 4242.0), after

@@ -4797,12 +4797,48 @@ _ORG_MODULE = "@org"
 _AUTO_WORDS = frozenset({"auto", "reset", "let metorite choose",
                          "the choice of metorite"})
 
-#: The refusal of those words, before any card.
+#: The refusal of those words, before any card. A term has no "Let Metorite
+#: choose" (``correctionTarget`` is null for it), and revenue takes Billed or
+#: Collected, so each kind gets its own end.
 _NO_AUTO = (
     "The chat does not give an answer back to Metorite, because no read shows what "
-    "Metorite would then choose. Nothing was changed. An admin uses \"Let Metorite "
-    "choose\" on the tab Your answers of the Open questions section of the CRM "
-    "settings, or gives the chat a field or a purpose."
+    "Metorite would then choose. Nothing was changed."
+)
+_NO_AUTO_MODULE = (
+    " An admin uses \"Let Metorite choose\" on the tab Your answers of the Open "
+    "questions section of the CRM settings, or gives the chat a field or a purpose."
+)
+_NO_AUTO_REVENUE = (
+    " An admin uses \"Let Metorite choose\" on the tab Your answers of the Open "
+    "questions section of the CRM settings, or gives the chat Billed or Collected."
+)
+_NO_AUTO_TERM = (
+    " The answer of a word has no change in the chat or in the CRM settings."
+)
+
+
+def _no_auto(qid: str) -> str:
+    if qid == "revenue":
+        return _NO_AUTO + _NO_AUTO_REVENUE
+    if qid.startswith("term:"):
+        return _NO_AUTO + _NO_AUTO_TERM
+    return _NO_AUTO + _NO_AUTO_MODULE
+
+
+#: The refusal of a part of a core record (``kind`` "entity" in the
+#: catalogue: Accounts, Contacts, Leads, Deals). ``aggregate.py`` sums the
+#: fixed column of a core record, and ``field_sql.core_scope`` reads no key
+#: word of the catalogue. So a change of the catalogue moves no total of it.
+_NO_CORE = (
+    "The totals of {label} come from its fixed fields, and the catalogue does not "
+    "move them. So a change here would change no total. Nothing was changed."
+)
+
+#: The refusal when the catalogue is off: ``field_sql.module_scope`` then
+#: reads no key word, so a change moves no total.
+_NO_CATALOGUE = (
+    "The catalogue is off for this organization, so a change of an answer here "
+    "would move no total. Nothing was changed."
 )
 
 #: The module part of the PUT path, as :data:`_LISTED_WRITES` spells it.
@@ -5040,6 +5076,29 @@ def _catalogue_target(q: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
+async def _module_refusal(q: dict[str, Any], module: str) -> str:
+    """The words of a refusal for a module whose totals a change would not
+    move, or "". Only the entry of a mirrored module reaches a total
+    (``field_sql.module_scope``), and the catalogue says which is which.
+    Revenue (``@org``) needs no entry."""
+    if module == _ORG_MODULE:
+        return ""
+    try:
+        catalogue = await _get("/crm/catalogue")
+    except GatewayRefusal as refused:
+        if refused.status != 404:
+            raise
+        return _NO_CATALOGUE
+    entries = (catalogue or {}).get("entries") if isinstance(catalogue, dict) else None
+    entry = next((e for e in entries or [] if isinstance(e, dict)
+                  and e.get("module") == module), None)
+    if entry is None:
+        return f"The CRM catalogue has no module {data(module)}. Nothing was changed."
+    if entry.get("kind") != "module":
+        return _NO_CORE.format(label=_question_label(q))
+    return ""
+
+
 def _proposals(q: dict[str, Any]) -> list[tuple[Any, ...]]:
     """The waiting picks of members on *q*, as the read shows them."""
     return [(p.get("name"), p.get("value"), p.get("label"), p.get("at"))
@@ -5070,7 +5129,7 @@ def _change_plan(
 ) -> tuple[dict[str, Any] | None, str]:
     """The value, its words and what changes, or the words of a refusal."""
     if _norm(choice) in _AUTO_WORDS or _norm(choice).startswith("@"):
-        return None, _NO_AUTO
+        return None, _no_auto(str(q.get("id") or ""))
     found, refusal = _answer_plan(q, choice, fields)
     if found is None:
         return None, refusal
@@ -5094,7 +5153,9 @@ async def crm_change_setup_answer(
     question_id: str, choice: str = "", fields: list[str] | None = None,
 ) -> str:
     """Change one answer in use of a CRM that mirrors Zoho: the purpose of a
-    module, a key field of a total, or the meaning of revenue. The change is
+    module of Zoho, a key field of a total of such a module, or the meaning
+    of revenue. A core record (Accounts, Contacts, Leads, Deals) takes no
+    change here, because its totals come from fixed fields. The change is
     for the whole organization. Only a CRM admin can, and the person you act
     for approves it on a card that shows the answer now and the new answer. A
     held chat does not offer this tool.
@@ -5108,7 +5169,7 @@ async def crm_change_setup_answer(
     takes crm_answer_setup_question."""
     qid = _question_segment(question_id)
     if _norm(choice) in _AUTO_WORDS or _norm(choice).startswith("@"):
-        return _NO_AUTO
+        return _no_auto(qid)
     body = await _read_questions(everything=True)
     q = _answered(body, qid)
     if q is None:
@@ -5123,6 +5184,9 @@ async def crm_change_setup_answer(
                 "of revenue. The CRM settings show this answer and cannot change it either. "
                 "Nothing was changed.")
     module, part = target
+    refusal = await _module_refusal(q, module)
+    if refusal:
+        return refusal
     slug = _catalogue_segment(module)
     if not _is_listed_write("PUT", f"/crm/catalogue/{slug}", {}):
         return f"The CRM module {data(module)} takes no change here. Nothing was changed."

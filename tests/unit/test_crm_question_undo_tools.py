@@ -110,8 +110,9 @@ class _State:
         self.reads = 0
         self.change_after = None  # the answered list from the second read on
         self.catalogue: Any = {"mode": "mirror", "entries": [
-            {"module": "Fee_Receipts", "label": _TRAP},
-            {"module": "Invoices", "label": "Invoices"}]}
+            {"module": "Fee_Receipts", "label": _TRAP, "kind": "module"},
+            {"module": "Invoices", "label": "Invoices", "kind": "module"},
+            {"module": "Deals", "label": "Deals", "kind": "entity"}]}
         self.dismiss_status = 200
         self.cleared = True
         self.mine_reads = 0
@@ -400,8 +401,60 @@ async def test_auto_is_refused_with_no_request(qid: str, word: str, monkeypatch)
     calls = _gateway(monkeypatch)
     out = await _M.crm_change_setup_answer(qid, word)
     assert calls == [] and cards == []
-    assert out == _M._NO_AUTO
+    assert out == _M._no_auto(qid)
     assert "Let Metorite choose" in out
+    assert ("Billed or Collected" in out) == (qid == "revenue")
+    assert ("a field or a purpose" in out) == (qid != "revenue")
+
+
+async def test_auto_on_a_term_does_not_point_at_let_metorite_choose(monkeypatch) -> None:
+    """A term has no "Let Metorite choose" (``correctionTarget`` is null)."""
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_change_setup_answer("term:Invoices:net", "auto")
+    assert calls == []
+    assert "Let Metorite choose" not in out
+    assert "has no change in the chat or in the CRM settings" in out
+
+
+_CORE_AMOUNT = {**_AMOUNT, "id": "key:Deals:amount", "module": "Deals", "label": "Deals",
+                "current": "amount", "by": "code", "set_by": None,
+                "options": [{"value": "amount", "label": "Amount"},
+                            {"value": "probability", "label": "Win chance"}]}
+
+
+@pytest.mark.parametrize(("qid", "base", "choice"), [
+    ("key:Deals:amount", _CORE_AMOUNT, "Win chance"),
+    ("key:Deals:amount", _CORE_AMOUNT, "none"),
+    ("purpose:Deals", {**_PURPOSE, "id": "purpose:Deals", "module": "Deals",
+                       "label": "Deals", "current": "deal"}, "Invoice"),
+])
+async def test_a_part_of_a_core_record_is_refused_before_any_card(
+    qid: str, base: dict, choice: str, monkeypatch,
+) -> None:
+    """F5: ``aggregate.py`` sums the fixed column of a core record, and
+    ``field_sql.core_scope`` reads no key word. So a change moves no total,
+    and the tool refuses it. Mutation: drop the kind check -> a card -> red."""
+    cards = approve(monkeypatch)
+    state = _State()
+    state.answered = [base]
+    calls = _gateway(monkeypatch, state)
+    out = await _M.crm_change_setup_answer(qid, choice)
+    assert cards == [] and writes(calls) == []
+    assert out == _M._NO_CORE.format(label="«Deals»")
+
+
+async def test_with_the_catalogue_off_a_module_part_is_refused(monkeypatch) -> None:
+    """``module_scope`` reads no key word with the catalogue off."""
+    cards = approve(monkeypatch)
+    state = _State()
+    state.catalogue = _Refused(404, {"code": "catalogue_off", "message": "off"})
+    calls = _gateway(monkeypatch, state)
+    out = await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
+    assert cards == [] and writes(calls) == []
+    assert out == _M._NO_CATALOGUE
+    # Revenue needs no catalogue entry, so it still shows its card.
+    await _M.crm_change_setup_answer("revenue", "Collected")
+    assert len(cards) == 1
 
 
 def test_the_agent_never_sends_auto() -> None:
@@ -459,6 +512,7 @@ async def test_a_module_off_the_alphabet_never_reaches_a_path(monkeypatch) -> No
     approve(monkeypatch)
     state = _State()
     state.answered = [{**_AMOUNT, "module": "Bad.Module"}]
+    state.catalogue = {"entries": [{"module": "Bad.Module", "label": "x", "kind": "module"}]}
     calls = _gateway(monkeypatch, state)
     with pytest.raises(Exception, match="no module name that the chat can change"):
         await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
