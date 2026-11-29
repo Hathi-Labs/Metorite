@@ -84,6 +84,7 @@
       "tests/unit/test_gcp_deploy.py",
       "tests/unit/test_gtd_backfill.py",
       "tests/unit/test_gtd_rename_upgrade.py",
+      "tests/unit/test_import_discard_tables.py",
       "tests/unit/test_import_no_network.py",
       "tests/unit/test_integration_access_r8.py",
       "tests/unit/test_integration_access_rules.py",
