@@ -1159,3 +1159,34 @@ def test_an_agent_assignee_wins_over_the_project_map(machine):
     f, _board = route_run(machine)
     [row] = [r for r in rows_of(f, "S7") if r[5] == "mt-ffff6666"]
     assert "landing lane lane-docx" in row[6]
+
+
+
+def test_two_items_on_one_task_get_one_comment_and_one_note(machine):
+    """One question per task: the rescue ref and a draft of the same task share it."""
+    tasks = {"mt-ffff6666": {"id": "task-same", "project_id": "p", "assignees": ["agent:lane-docx"]},
+             "mt-77778888": {"id": "task-same", "project_id": "p", "assignees": ["agent:lane-docx"]}}
+    f, board = route_run(machine, board=Board(tasks))
+    assert len(board.comments) == 1
+    assert "rescue/devx-saved/20261128" in board.comments[0][1]
+    assert "rescue/box-wt-boxsave/20261128" in board.comments[0][1]
+    assert sum("FOR lane-docx" in n for n in notes(machine)) == 1
+    assert all(r[3] == "did" for r in rows_of(f, "S7"))
+
+
+def test_an_unknown_box_member_asks_nobody(machine):
+    """whoami failed: the box member could be any assignee, so no S6 at all."""
+    tasks = {"mt-ffff6666": {"id": "t1", "project_id": "p", "assignees": [BOX]},
+             "mt-77778888": {"id": "t2", "project_id": "p", "assignees": ["ishaan@example.com"]}}
+    board = Board(tasks)
+    f = finder(machine, task_reader=board.read, commenter=board.comment, member="")
+    f.scan()
+    f.apply({"S6", "S7"})
+    assert board.comments == [] and rows_of(f, "S6") == []
+
+
+def test_a_broken_state_file_is_replaced_not_a_crash(machine):
+    (machine.lanes / "idle-routed.json").write_text("[1, 2]", encoding="utf-8")
+    _f, board = route_run(machine)
+    assert board.comments
+    assert isinstance(json.loads((machine.lanes / "idle-routed.json").read_text(encoding="utf-8")), dict)

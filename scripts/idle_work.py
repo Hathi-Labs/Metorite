@@ -517,7 +517,8 @@ class Finder:
                 self.add("S7", target, short, f"landing lane {lane}"
                          + (" (its agent: assignee)" if agent else " (lane-projects.tsv)"))
                 continue
-            people = [a for a in assignees if "@" in a and a.lower() != self.member]
+            # With no box member known, every person might be the box member: no S6.
+            people = [a for a in assignees if "@" in a and a.lower() != self.member] if self.member else []
             if people:
                 item["person"] = people[0]
                 self.route_items.append(("S6", item))
@@ -614,7 +615,7 @@ class Router:
     """IDLE-5: act on the routes of :meth:`Finder.route`.
 
     S7 writes one NOTE for the landing lane in ``~/lanes/merge-queue.log`` and
-    one comment on the task, once for each item. S6 sends each person ONE
+    one comment on the task, once for each TASK, for all its items. S6 sends each person ONE
     digest a day: a single task comment that names them (an ``@`` mention
     rings their bell) and lists all their items. ``ask_on_task`` asks only
     the member of the connection, so it cannot reach another person. The
@@ -630,12 +631,17 @@ class Router:
             self.state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.state = {}
-        self.state.setdefault("s7", {})
-        self.state.setdefault("s6", {})
+        if not isinstance(self.state, dict):
+            self.state = {}
+        for key in ("s7", "s6"):
+            if not isinstance(self.state.get(key), dict):
+                self.state[key] = {}
 
     def save(self) -> None:
+        tmp = self.path.with_suffix(".json.tmp")
         try:
-            self.path.write_text(json.dumps(self.state, indent=1, sort_keys=True), encoding="utf-8")
+            tmp.write_text(json.dumps(self.state, indent=1, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, self.path)  # a crash mid-write never leaves half a file
         except OSError:
             self.f.add("ERROR", str(self.path), None, "cannot write the routing state")
 
@@ -649,9 +655,12 @@ class Router:
         if self.f.commenter is None:
             return
         if "S7" in states:
+            by_task: dict[str, list[dict]] = {}
             for state, item in self.f.route_items:
                 if state == "S7":
-                    self.land(item)
+                    by_task.setdefault(item["task_id"], []).append(item)
+            for _task_id, items in sorted(by_task.items()):
+                self.land(items)
         if "S6" in states:
             by_person: dict[str, list[dict]] = {}
             for state, item in self.f.route_items:
@@ -661,23 +670,32 @@ class Router:
                 self.digest(person, items)
         self.save()
 
-    def land(self, item: dict) -> None:
-        key = f"{item['target']}|{item['short']}"
-        if key in self.state["s7"]:
-            return self.note(item["line"], f"already sent to {item['lane']} on {self.state['s7'][key]}")
-        text = (f"{item['lane']}: the rescued item {item['target']} belongs to your task "
-                f"{item['short']}. Take it over and land it, or close it (scripts/idle_work.py, IDLE-5).")
-        if not self.f.commenter(item["task_id"], text):
-            return self.note(item["line"], "not sent: the task comment failed")
-        line = (f"NOTE\tidle_work ({self.f.machine})\t{_iso(self.f.now)}: FOR {item['lane']}: "
-                f"{text}\n")
+    def land(self, items: list[dict]) -> None:
+        """ONE comment and ONE NOTE for a task, for all its items, and never a second."""
+        first = items[0]
+        task_id, lane = first["task_id"], first["lane"]
+        if task_id in self.state["s7"]:
+            for it in items:
+                self.note(it["line"], f"already sent to {lane} on {self.state['s7'][task_id]}")
+            return
+        listed = ", ".join(it["target"] for it in items)
+        text = (f"{lane}: rescued work on your task {first['short']}: {listed}. Take it over and "
+                "land it, or close it (scripts/idle_work.py, IDLE-5).")
+        if not self.f.commenter(task_id, text):
+            for it in items:
+                self.note(it["line"], "not sent: the task comment failed")
+            return
+        line = f"NOTE\tidle_work ({self.f.machine})\t{_iso(self.f.now)}: FOR {lane}: {text}\n"
         try:
             with open(self.f.lanes_dir / "merge-queue.log", "a", encoding="utf-8") as fh:
                 fh.write(line)
         except OSError:
-            return self.note(item["line"], "task comment sent, the NOTE failed")
-        self.state["s7"][key] = self.day
-        self.note(item["line"], f"sent to {item['lane']}", did=True)
+            for it in items:
+                self.note(it["line"], "task comment sent, the NOTE failed")
+            return
+        self.state["s7"][task_id] = self.day
+        for it in items:
+            self.note(it["line"], f"sent to {lane}", did=True)
 
     def digest(self, person: str, items: list[dict]) -> None:
         sent = self.state["s6"].get(person)
