@@ -282,9 +282,9 @@ def _initials(text: str) -> str:
 def _expands(short: str, long: str) -> bool:
     """True when *short* is a short form of *long*: its start (3 letters or
     more, no space, and no letter cut from its marks), or the initials of a
-    value of two or more words. Both hold the same meaning marks, so a short
-    form never drops "+" or "#"."""
-    if short == long or not short or " " in short or _meaning(short) != _meaning(long):
+    value of two or more words. :func:`value_matches` gives it the
+    :func:`_plain` words of both."""
+    if short == long or not short or " " in short:
         return False
     if (_letters(short) >= SHORT_MIN and long.startswith(short)
             and not _is_mark(long[len(short)])):
@@ -328,9 +328,16 @@ _MINUS = ("-", "\u2212")
 
 
 def _meaning(text: str) -> list[str]:
-    """The meaning marks of a value, in order. A short form must hold the same
-    ones as the value that it stands for."""
-    return [ch for ch in text if ch in MEANING_MARKS]
+    """The meaning marks and the signs of the words of a value, in order. A
+    short form must hold the same ones as the value that it stands for."""
+    return [ch for ch in text if ch in MEANING_MARKS or ch == "-"]
+
+
+def _plain(text: str) -> str:
+    """The words of a value with no meaning mark and no sign. Which value a
+    short form stands for is read from these, so a value with a mark still
+    makes a short form ambiguous."""
+    return " ".join(w.lstrip("-") for w in text.split() if w not in MEANING_MARKS)
 
 
 def _is_mark(ch: str) -> bool:
@@ -350,7 +357,8 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     """The stored values that the filter value *asked* counts, the most
     records first: each value equal to it in another case, and each short
     form of it. A short form counts only when it is the short form of ONE
-    longer value, so a code that two values share counts for neither. With
+    longer value, so a code that two values share counts for neither. It
+    also holds the same meaning marks as that value (task 4282). With
     no stored value like it, or with no letter and no digit in *asked*, the
     list holds *asked* alone. A value of any script keeps its letters
     (:func:`_value_words`)."""
@@ -359,17 +367,24 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     target = _value_words(asked)
     if not _letters(target):
         return [asked]
-    longer = [c for c in classes if _expands(target, c)]
+    plain = {c: _plain(c) for c in classes}
+    names = sorted(set(plain.values()))
+    word = _plain(target)
+    longer = [n for n in names if _expands(word, n)]
     # SHORT_MAX counts every character, marks too: counted by letters, a short
     # name of another script reads as a code and takes a longer name.
-    if len(longer) == 1 and (target not in classes or len(target) <= SHORT_MAX):
+    if len(longer) == 1 and (word not in names or len(word) <= SHORT_MAX):
         # A code asked for reads the one value that it stands for. A whole
         # value that starts a longer one keeps itself.
-        target = longer[0]
+        same = [c for c in classes
+                if plain[c] == longer[0] and _meaning(c) == _meaning(target)]
+        if len(same) == 1:
+            target = same[0]
+    word = _plain(target)
 
     def short_of(c: str) -> bool:
-        owners = [x for x in classes if _expands(c, x)]
-        return owners == [target]
+        owners = [n for n in names if _expands(plain[c], n)]
+        return owners == [word] and _meaning(c) == _meaning(target)
 
     kept = {c for c in classes if c == target or short_of(c)}
     found = [v for v, _n in sorted(distinct, key=lambda d: (-d[1], d[0])) if norm[v] in kept]

@@ -8597,8 +8597,9 @@ total of each of the first 2 fields, with the call's filters.
   fault that counted every value of another script as one).
 - "+" and "#" stay part of a value, each as a word of its own, so "C++" is not
   "C". A minus stays only when it leads a number with no letter or digit
-  before it, so "-5" is not "5". A short form never drops "+" or "#". Both
-  sides of the filter trim a no-break space (task 4282).
+  before it, so "-5" is not "5". A short form never drops "+" or "#", and a
+  value with a mark still makes a short form ambiguous. Both sides of the
+  filter trim a no-break space (task 4282).
 - `field_sql.text_matches` reads the distinct values of the field, and
   `terms.value_matches` counts each spelling of the value and each short
   form of it.

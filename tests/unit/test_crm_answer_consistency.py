@@ -805,6 +805,36 @@ def test_an_equal_value_still_counts(asked: str, same: str) -> None:
     assert same in value_matches(asked, [(same, 1), ("Other", 5)])
 
 
+@pytest.mark.parametrize(("asked", "others"), [
+    ("Tata", ["Tata Motors", "Tata Steel+"]),
+    ("Tata Motors", ["Tata", "Tata Steel+"]),
+    ("TM", ["Tata Motors", "Tech Mahindra+"]),
+    ("Tata Motors", ["TM", "Tech Mahindra+"]),
+    ("Pune", ["Pune Plant", "Pune Plant #2"]),
+    ("Pune Plant", ["Pune", "Pune Plant #2"]),
+    ("Store Pune", ["Store", "Store #2"]),
+    ("500", ["5000", "-5001"]),
+    ("CD", ["Cable Duct", "C++ Developer"]),
+])
+def test_a_marked_value_still_makes_a_short_form_ambiguous(
+    asked: str, others: list[str],
+) -> None:
+    """Task 4282: a short form that two values share counts for neither, also
+    when one of the two holds a meaning mark."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+def test_the_value_count_of_the_stage_questions_keeps_its_trim() -> None:
+    """Task 4282: the questions group a record by its raw stage value, so a
+    count that trims a no-break space closes a question and moves nothing."""
+    from gateway.routes.crm import field_sql
+
+    assert "chr(160)" not in field_sql._TRIMMED
+
+
 def test_a_value_reads_alike_in_nfc_and_nfd() -> None:
     import unicodedata
 
