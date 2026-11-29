@@ -86,7 +86,7 @@ async def test_the_undo_card_names_the_one_dismissal_that_the_route_removes(
     out = await _as_tool(p, admin, monkeypatch, lambda: _M.crm_undo_dismissal(gone))
 
     assert len(cards) == 1, out
-    assert f"«{gone}»" in cards[0]["detail"]
+    assert cards[0]["detail"] == f"«{labels[module]}» · ask again", cards[0]
     assert f"«{labels[module]}»" in cards[0]["context"]
     # The written row: that one dismissal goes, and the other stays.
     left = _dismissed(p, p.org_a)
@@ -174,7 +174,7 @@ async def test_the_change_card_names_the_picks_that_the_route_clears(
 
     assert len(cards) == 1, out
     context = cards[0]["context"]
-    assert "picks that go: 2 picks of members that wait for an admin go:" in context, context
+    assert "picks that go: " in context and "cannot show" in context, context
     for name, label in shown:
         assert f"«{name}» («{label}»)" in context, context
     # The written row: each pick on the card is gone, and the answer is in use.

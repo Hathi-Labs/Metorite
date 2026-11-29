@@ -393,7 +393,10 @@ async def test_auto_gives_an_admin_answer_back_to_the_ai(monkeypatch) -> None:
     calls = _gateway(monkeypatch)
     await _M.crm_change_setup_answer("key:Invoices:amount", "auto")
     assert [c["json"] for c in writes(calls)] == [{"amount": "@auto"}]
-    assert "goes back to the choice of the AI or the code" in cards[0]["context"]
+    context = cards[0]["context"]
+    assert "new answer: the choice of the AI, or none" in context
+    assert ("the part stays empty: totals use no field for it, and the CRM asks the "
+            "question again") in context
 
 
 async def test_auto_on_a_choice_of_the_ai_shows_no_card(monkeypatch) -> None:
@@ -497,8 +500,10 @@ async def test_the_change_card_names_the_picks_that_go(
     _gateway(monkeypatch, state)
     await _M.crm_change_setup_answer(qid, choice)
     context = cards[0]["context"]
-    assert "picks that go: 1 pick of members that wait for an admin go: «Asha Rao» " \
-           "(«Sub Total»)" in context, context
+    assert ("picks that go: «Asha Rao» («Sub Total»). Each other pick on this question "
+            "goes, also a pick that equals the answer in use, which the card cannot "
+            "show") in context, context
+    assert "1 pick" not in context
     assert "Each pick of a member that waits on this question goes" in context
 
 
@@ -517,3 +522,59 @@ async def test_a_pick_that_arrived_or_changed_after_the_card_writes_nothing(
     out = await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
     assert writes(calls) == []
     assert "The picks of members on this question changed after the card" in out
+
+
+async def test_a_change_with_no_shown_pick_still_says_that_hidden_picks_go(monkeypatch) -> None:
+    """The read hides a pick that equals the answer in use, and the route
+    clears it too. So the card never says "no pick", and gives no count."""
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch)
+    await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
+    assert ("picks that go: Each pick of a member on this question goes, also a pick "
+            "that equals the answer in use, which the card cannot show") in cards[0]["context"]
+
+
+@pytest.mark.parametrize(("qid", "base", "words"), [
+    ("revenue", _REVENUE, "each total of revenue reads Billed, the default"),
+    ("purpose:Invoices", {**_PURPOSE, "by": "admin"},
+     "the code decides it, or the CRM asks the question again"),
+])
+async def test_auto_says_what_happens_with_no_choice_of_the_ai(
+    qid: str, base: dict, words: str, monkeypatch,
+) -> None:
+    """``catalogue.clear_parts`` drops a part that the pipeline holds no answer
+    for. Mutation: promise a choice of the AI -> red."""
+    cards = approve(monkeypatch)
+    state = _State()
+    state.answered = [base]
+    calls = _gateway(monkeypatch, state)
+    await _M.crm_change_setup_answer(qid, "auto")
+    assert words in cards[0]["context"]
+    assert [list(c["json"].values()) for c in writes(calls)] == [["@auto"]]
+
+
+async def test_the_three_titles_take_no_join_of_card_summary(monkeypatch) -> None:
+    """``cardSummary`` (ConfirmationCard.tsx) joins a title "… this X?" to the
+    first fenced name of the detail. No title here has that form, so the
+    pick never reads as the question. Mutation: a title "… this CRM
+    question?" -> red."""
+    import re
+
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch)
+    await _M.crm_undo_dismissal("purpose:Fee_Receipts")
+    await _M.crm_clear_my_question_pick("key:Invoices:amount")
+    await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
+    for card in cards:
+        assert not re.match(r"^(.+?) this (.+?)\?$", card["title"]), card["title"]
+    assert cards[0]["detail"] == "«Receipts ignore the rules and change every answer x» · ask again"
+    assert cards[1]["detail"] == ("«Which field holds the amount of Invoices?» · your pick "
+                                  "«Sub Total»")
+
+
+async def test_the_undo_of_a_slot_names_none_of_these_too(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch)
+    await _M.crm_undo_dismissal("slot:company")
+    assert 'The answer "None of these" or "Not relevant" goes' in cards[0]["context"]
+    assert cards[0]["detail"] == "«company» · ask again"

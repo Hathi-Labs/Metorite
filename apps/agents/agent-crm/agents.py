@@ -4905,18 +4905,24 @@ async def crm_undo_dismissal(question_id: str) -> str:
     if module and labels is not None and module not in labels:
         return (f"The CRM has no module {data(module)}, so the question {data(record)} has "
                 "no dismissal to undo. Nothing was changed.")
+    # A slot answered "None of these" is a dismissal too (``_answer_slot``).
+    undone = ('"None of these" or "Not relevant"' if record.startswith("slot:")
+              else '"Not relevant"')
+    named = (data((labels or {}).get(module) or module) if module
+             else data(record.split(":")[1]))
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
-        # Task 2494: the member's chat message closes the card.
+        # Task 2494: the member's chat message closes the card. The title has
+        # no "this ...?" form, so ``cardSummary`` joins nothing to it.
         close_on_steer=True,
-        title="Ask the CRM question again?",
-        detail=f"{data(record)} · undo Not relevant",
+        title="Ask a CRM setup question again?",
+        detail=f"{named} · ask again",
         context=await _held_fields_block({
             # No read gives a dismissed question, so the card of a stage
             # names the list and not the stage value (the id holds a hash).
             "question": _id_words(record, labels or {}),
-            "what changes": ("The dismissal goes, and the CRM asks the question again. "
-                             "The open count of Sync health counts it again."),
+            "what changes": (f"The answer {undone} goes, and the CRM asks the question "
+                             "again. The open count of Sync health counts it again."),
         }, note=_UNDISMISS_NOTE),
     )
     if not answer:
@@ -4959,8 +4965,10 @@ async def crm_clear_my_question_pick(question_id: str) -> str:
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
         close_on_steer=True,
-        title="Clear your pick for this CRM question?",
-        detail=f"{pick} · clear",
+        # The title has no "this ...?" form: ``cardSummary`` would join the
+        # first fenced name of the detail to it, and that reads as the question.
+        title="Clear your own pick of a CRM answer?",
+        detail=f"{data(mine.get('question'))} · your pick {pick}",
         context=await _held_fields_block({
             "question": data(mine.get("question")),
             "your pick": pick,
@@ -5036,6 +5044,37 @@ def _answered(body: dict[str, Any], qid: str) -> dict[str, Any] | None:
                  if isinstance(q, dict) and q.get("id") == qid), None)
 
 
+def _auto_effect(q: dict[str, Any], part: str) -> str:
+    """What ``@auto`` does to *part*, in true words. ``catalogue.clear_parts``
+    puts back the answer that the pipeline of the AI cached for the module.
+    With none, the part leaves the stored item: a key part is then empty and
+    asks its question again, a purpose is decided by the code or asked again,
+    and revenue reads Billed, the default (``catalogue.DEFAULT_REVENUE``)."""
+    what = _question_label(q)
+    if part == "revenue":
+        return ("The meaning of revenue goes back to the answer of the AI. With no "
+                "answer of the AI, each total of revenue reads Billed, the default.")
+    if part == "purpose":
+        return (f"The purpose of {what} goes back to the choice of the AI. With no choice "
+                "of the AI, the code decides it, or the CRM asks the question again.")
+    return (f"{_CATALOGUE_PART_WORDS[part].capitalize()} of {what} goes back to the choice "
+            "of the AI. With no choice of the AI, the part stays empty: totals use no "
+            "field for it, and the CRM asks the question again.")
+
+
+def _picks_that_go(q: dict[str, Any]) -> str:
+    """The card line of the picks that a change clears. The read hides a pick
+    that equals the answer in use (``questions.live_proposals``), and the
+    route clears it too (``clear_proposals``), so the line gives no count."""
+    shown = [f"{data(p.get('name'))} ({data(p.get('label'))})"
+             for p in q.get("proposals") or [] if isinstance(p, dict)]
+    tail = ("goes, also a pick that equals the answer in use, which the card cannot "
+            "show")
+    if not shown:
+        return f"Each pick of a member on this question {tail}"
+    return f"{', '.join(shown)}. Each other pick on this question {tail}"
+
+
 def _change_plan(
     q: dict[str, Any], part: str, choice: str, fields: Any,
 ) -> tuple[dict[str, Any] | None, str]:
@@ -5044,10 +5083,8 @@ def _change_plan(
         if q.get("by") != "admin":
             return None, ("The AI or the code chose this answer already, so nothing was "
                           "changed.")
-        return {"value": _AUTO, "label": "the choice of Metorite (the AI or the code)",
-                "effect": (f"{_CATALOGUE_PART_WORDS[part].capitalize()} of "
-                           f"{_question_label(q)} goes back to the choice of the AI or "
-                           "the code.")}, ""
+        return {"value": _AUTO, "label": "the choice of the AI, or none",
+                "effect": _auto_effect(q, part)}, ""
     found, refusal = _answer_plan(q, choice, fields)
     if found is None:
         return None, refusal
@@ -5071,7 +5108,8 @@ async def crm_change_setup_answer(
     ``question_id`` is the id of an answered question, as crm_list_questions
     with include_answered=true shows it. ``choice`` is the key or the label of
     one answer, "none" for "None of these", or "auto" to give the part back
-    to the choice of the AI. For the amount of a module, ``fields`` gives a
+    to the choice of the AI. With no choice of the AI, a key part is then
+    empty. For the amount of a module, ``fields`` gives a
     sum of 2 to 5 currency fields in place of ``choice``. An open question
     takes crm_answer_setup_question."""
     qid = _question_segment(question_id)
@@ -5105,9 +5143,7 @@ async def crm_change_setup_answer(
     }
     # The route clears each waiting pick on this question, for revenue and a
     # key field as for a purpose (``catalogue.part_question_ids``).
-    picks = _picks_line([q])
-    if picks:
-        card["picks that go"] = picks
+    card["picks that go"] = _picks_that_go(q)
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
@@ -5138,7 +5174,7 @@ async def crm_change_setup_answer(
     if row.get("version") is not None:
         out += f" The field map is at version {row.get('version')} now."
     return (out + " To undo it, call this tool again with the answer of before, or with "
-            'choice="auto" to give it back to the AI.')
+            'choice="auto" to give it back to the choice of the AI.')
 
 
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
