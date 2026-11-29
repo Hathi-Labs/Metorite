@@ -204,6 +204,7 @@ _READERS = {
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
     "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),

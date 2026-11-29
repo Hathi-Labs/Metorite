@@ -46,6 +46,18 @@ these steps give each key and pick none. A near fit by the words of
 The caller passes only the fields that the member may use, and the caller
 applies :func:`close` to the totals of two money fields. The word never goes
 into the result.
+
+**An identifier term (SEM-22).** The term ``tax_id`` names the one text
+field of the companies that holds the tax id of a company. It is no money
+term, so :func:`candidates` never offers it. :func:`tax_id_candidates` gives
+the text fields whose label or key holds a word of :data:`TAX_ID_HINTS`.
+These words only rank a field. The admin decides, and can pick any text
+field of :func:`identifier_fields`. The answer lives in the same store as a
+money term: ``term_answers`` of ``zoho:questions``, under the one id
+:data:`TAX_ID_QUESTION`. So a second answer replaces the first, and one org
+holds at most one certified field. :func:`certified_tax_id` is the one rule
+of a certified key: the admin's answer, while it names a text field of the
+companies that is still there.
 """
 
 from __future__ import annotations
@@ -800,10 +812,63 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     return Link()
 
 
+# ── The identifier term tax_id (SEM-22) ─────────────────────────────────────
+
+#: The identifier term of a company's tax id, as the read names it.
+TAX_ID_TERM = "tax_id"
+#: The word of the term, as a question shows it.
+TAX_ID_WORD = "tax id"
+#: The one question id of the term in ``zoho:questions``. A Zoho API name
+#: never starts with ``@``, so no money term of a module has this id.
+TAX_ID_QUESTION = f"{TERM_PREFIX}@company:tax-id"
+#: The field types that can hold an identifier. A money field, a number and
+#: a pick list never can.
+IDENTIFIER_TYPES: tuple[str, ...] = ("text",)
+#: The words of a field name that hint at a tax id: a GST number, a GSTIN, a
+#: VAT number, a PAN or a TIN. They rank a field and never decide it.
+TAX_ID_HINTS = frozenset({"gst", "gstin", "tax", "vat", "pan", "tin"})
+
+
+def identifier_fields(fields: Iterable[Any]) -> list[Candidate]:
+    """Each field of *fields* that can hold an identifier, once for each key,
+    in the order of *fields*. *fields* have ``key``, ``label`` and ``type``.
+    The caller passes the custom fields of the companies only, so a field of
+    another object is never one. A key word and a sum of keys are left out."""
+    return [Candidate(key=key, label=label)
+            for key, label, kind in _stored(fields) if kind in IDENTIFIER_TYPES]
+
+
+def tax_id_hinted(candidate: Candidate) -> bool:
+    """True when a word of the label or of the key of *candidate* is a word
+    of :data:`TAX_ID_HINTS`. The whole word must match, so "company" is no
+    hit of "pan"."""
+    return bool(TAX_ID_HINTS & {*words(candidate.label), *words(candidate.key)})
+
+
+def tax_id_candidates(fields: Iterable[Any]) -> list[Candidate]:
+    """The text fields that look like a tax id, in the order of *fields*, at
+    most :data:`MAX_CANDIDATES`. They are the choices of the question. Each
+    other text field is an option of "Pick another", because the admin
+    decides."""
+    return [c for c in identifier_fields(fields) if tax_id_hinted(c)][:MAX_CANDIDATES]
+
+
+def certified_tax_id(answers: Mapping[str, str] | None, fields: Iterable[Any]) -> str | None:
+    """The key of the field that an admin certified as :data:`TAX_ID_TERM`,
+    or None. *answers* is ``term_state(...).answers``. With no answer, or an
+    answer that names no field of :func:`identifier_fields` (the field is
+    gone, retired, renamed, or no longer text), it is None."""
+    key = (answers or {}).get(TAX_ID_QUESTION)
+    if not key:
+        return None
+    return key if key in {c.key for c in identifier_fields(fields)} else None
+
+
 __all__ = [
     "ALIASES_BUCKET",
     "CLOSE_SHARE",
     "GENERAL_WORDS",
+    "IDENTIFIER_TYPES",
     "KEY_WORD_MARK",
     "KIND_TERM",
     "LINK_STEPS",
@@ -812,6 +877,10 @@ __all__ = [
     "MONEY_TYPES",
     "NEAR_MIN",
     "PERCENT_WORD",
+    "TAX_ID_HINTS",
+    "TAX_ID_QUESTION",
+    "TAX_ID_TERM",
+    "TAX_ID_WORD",
     "TAX_PART_WORDS",
     "TAX_WORDS",
     "TERMS_BUCKET",
@@ -826,14 +895,18 @@ __all__ = [
     "TermState",
     "alias_lines",
     "candidates",
+    "certified_tax_id",
     "close",
     "decide",
+    "identifier_fields",
     "link_field",
     "name_binding",
     "name_words",
     "rule_pick",
     "same_term",
     "slug",
+    "tax_id_candidates",
+    "tax_id_hinted",
     "term_answer",
     "term_id",
     "term_state",
