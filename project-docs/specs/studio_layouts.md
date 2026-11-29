@@ -4,6 +4,8 @@
 
 **§11 status.** §11, the look of an app (LOOK-0, task 3358), is added on 2026-11-26. The owner answered its three questions on 2026-11-15 (§11.8). LOOK-2 slice 1 is BUILT, dark (task 3362, PR 2401): the icon on a stat view. LOOK-2b is BUILT, dark (task 3387, PR 2412): the stat target as a progress bar.
 
+**LOOK-1 status.** LOOK-1 part 1 is BUILT, dark (task 3361, 2026-11-29). It adds `app_home` to the validator, the schema and the TS twin, and it draws the greeting, the numbers, "Needs you" and "Recent". These parts are not built yet: the page `header` key (AF-7), the fixture copy of the field-visit template and the default-first-page flag. The quick actions, "See all" and the side-by-side desktop width are not built either. Mira's word table (§7) gets one `app_home` row, because the LY-8 fence wants a row for each preset.
+
 **Bottom line.** Studio ships 12 page presets and 2 patterns (record 360 and form wizard). A page preset is one enum value plus named regions. The author and Mira pick a preset, and the app draws it. A page with no preset keeps today's grid, so stored manifests stay valid. Build six first: table workspace, record 360, board, form wizard, work queue with approval, and dashboard. Record 360 and form wizard build as the record page and a Form mode (§6).
 
 ## 1. What exists on main (checked against origin/main, 2026-11-14)
@@ -175,13 +177,13 @@ A page gains two optional keys, `layout` and `regions`. The word `slots` is not 
 page: { id, title,
   layout: "list_detail" | "table_workspace" | "board" | "dashboard" | "calendar"
         | "work_queue" | "approval_queue" | "gallery" | "timeline"
-        | "map_list" | "checklist" | "document_settings",
+        | "map_list" | "checklist" | "document_settings" | "app_home" /* LOOK-1 */,
   regions: { list?, main?, detail?, kpis?, charts?, worklist?, recent? /* LOOK-1, app_home only */, outline?, body? } }
 ```
 
 **Two patterns are not page layouts.** Record 360 (L6) is the quality bar of the AF-5 record page and the `record` key (task 3254). A page in `pages` has no record context. Form wizard (L9) is a step mode of the Form block that the AF-6 dialog opens. LY-3 and LY-5 build them there.
 
-So the enum holds 12 values. LOOK-1 adds a 13th, `app_home` (§11.3), and then its row joins the table below.
+So the enum holds 12 values. LOOK-1 adds a 13th, `app_home` (§11.3). Its row is the last row of the table below.
 
 **Rules.**
 1. A region holds view ids. The table below gives the block type and the cap of each region. A bar (filter, bulk, decision, progress, save) is a frame part or a block mode, not a region.
@@ -206,8 +208,9 @@ So the enum holds 12 values. LOOK-1 adds a 13th, `app_home` (§11.3), and then i
 | `map_list` | `list` (Table, 1), `main` (Map, 1) | none |
 | `checklist` | `main` (Checklist, 1) | none |
 | `document_settings` | `body` (Document or Form, 4) | `outline` (derived from the body ids, no view) |
+| `app_home` | none | `kpis` (Stat, 4), `worklist` (Table, 1), `recent` (Table, 1) |
 
-A preset whose block is not built (calendar, gallery, timeline, map, checklist, document) stays out of the validator enum until its block lands. So LY-0 ships the first six values only: `table_workspace`, `list_detail`, `board`, `dashboard`, `work_queue` and `approval_queue`. Each later value joins in the slice of its block.
+A preset whose block is not built (calendar, gallery, timeline, map, checklist, document) stays out of the validator enum until its block lands. So LY-0 ships the first six values only: `table_workspace`, `list_detail`, `board`, `dashboard`, `work_queue` and `approval_queue`. Each later value joins in the slice of its block. LOOK-1 adds `app_home` as the seventh value of the validator.
 
 **What LY-0 changes (the validators that refuse a layout page today).**
 - `_check_pages` in `studio_manifest.py` says "A page needs tabs or cells". It accepts a page with `layout` and `regions` instead.

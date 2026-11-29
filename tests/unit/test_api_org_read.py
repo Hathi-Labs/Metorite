@@ -243,9 +243,48 @@ async def test_no_credential_reaches_the_log_or_the_error(
                                "refused": "refused", "echo": "ok"}[fault]
 
 
-def test_nothing_calls_org_read_yet() -> None:
-    """API-10b ships no caller. KG-20 adds the first one, and changes this test."""
+#: The ONE caller of ``org_read`` under ``apps/`` (KG-20). A new caller is a
+#: new background read of an outside API, and it needs its own review.
+ORG_READ_CALLERS = ["apps/services/gateway/gateway/kb_entities/graph_connections.py"]
+
+
+def _org_read_users(source: str) -> bool:
+    """True when *source* reaches ``org_read`` in any form: a call, a bare
+    reference (``f = api_org_read.org_read``), a name ``org_read``, or an
+    import of the module or of the name. Pure."""
     import ast
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr == "org_read":
+            return True
+        if isinstance(node, ast.Name) and node.id == "org_read":
+            return True
+        if isinstance(node, ast.ImportFrom):
+            if (node.module or "").endswith("api_org_read"):
+                return True
+            if any(a.name in ("api_org_read", "org_read") for a in node.names):
+                return True
+        if isinstance(node, ast.Import) and any(
+                a.name.endswith("api_org_read") for a in node.names):
+            return True
+    return False
+
+
+def test_the_caller_fence_sees_every_form() -> None:
+    """The planted cases: each form of a use is seen, and a near name is not."""
+    for planted in ("x = api_org_read.org_read(db, o, n, op)\n",
+                    "f = api_org_read.org_read\n",
+                    "from gateway.connections.api_org_read import org_read\n",
+                    "from gateway.connections import api_org_read\n",
+                    "import gateway.connections.api_org_read\n",
+                    "g = org_read\n"):
+        assert _org_read_users(planted), planted
+    assert not _org_read_users("mcp_tools.org_read_run(x)\n")
+
+
+def test_nothing_calls_org_read_yet() -> None:
+    """API-10b shipped no caller. KG-20 adds the first and only one: the
+    Books customer pass of the graph. Every other path stays free of it."""
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2] / "apps"
@@ -254,14 +293,6 @@ def test_nothing_calls_org_read_yet() -> None:
         if path.name == "api_org_read.py":
             continue
         source = path.read_text(encoding="utf-8", errors="ignore")
-        if "org_read(" not in source and "api_org_read" not in source:
-            continue
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Call):
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name == "org_read":
-                    callers.append(str(path))
-            if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("api_org_read"):
-                callers.append(str(path))
-    assert callers == []
+        if "org_read" in source and _org_read_users(source):
+            callers.append(path.relative_to(root.parent).as_posix())
+    assert sorted(set(callers)) == ORG_READ_CALLERS

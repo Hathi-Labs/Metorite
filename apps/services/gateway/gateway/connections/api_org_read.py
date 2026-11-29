@@ -5,8 +5,11 @@ sweep of ``knowledge_graph.md`` KG-20 reads the Books customers of an org at
 night. No member asks, so the chat routes (``routes/api_connections.py``)
 cannot serve it. :func:`org_read` is that entry.
 
-⚠️ **No caller yet.** Nothing calls :func:`org_read` in API-10b. KG-20 calls
-it from its job, in a tenant session of the job's org.
+⚠️ **One caller.** KG-20 calls :func:`org_read` from its job
+(``gateway/kb_entities/graph_connections.py``). It passes a session whose
+each statement runs in its own short ``tenant_session``, so no transaction
+stays open during the fetch. ``test_nothing_calls_org_read_yet`` refuses
+each other caller.
 
 **The steps.** It runs the same steps as the read route, and the egress steps
 are the SAME functions (``gateway/connections/api_egress.py``):

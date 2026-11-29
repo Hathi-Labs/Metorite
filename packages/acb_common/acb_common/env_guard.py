@@ -350,6 +350,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
+    # WS-KG KG-20: GRAPH_CONNECTION_ORGS opens the nightly read of the Zoho
+    # Books customers of an org into graph edges. A tenant must not open it
+    # for another org, so only the operator writes it.
+    "GRAPH_CONNECTION_ORGS",
     # WS-KG KG-21: GRAPH_KEYS_ORGS turns on the E.164 phone key of the graph
     # sweep for an org. A tenant must not open it for another org, so only the
     # operator writes it.

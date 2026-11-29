@@ -56,7 +56,10 @@ admin routes (the roster, the access of A, and the admin's own profile).
 Member A reads their own concern in the profile and the export. The same
 address in org B reads no profile at all. The helpers are those of
 ``test_assistant_profile_concern_r8.py`` (PZ-54), which holds the other
-rules of a concern.
+rules of a concern. The chat reads the concerns through
+``orchestrator.chat_concern.concerns_for_member`` (PZ-57b), and its case is
+:func:`test_chat_concerns_org_b_reads_no_concern_of_org_a`: org B's chat reads
+no concern of org A, and member B2 reads no concern of member B1.
 
 A hermetic fake agrees with any SQL it is handed, so none of the R8 cases
 could be proved without the database.
@@ -145,6 +148,7 @@ MEMBER_CASE = "test_member_b_reads_no_concern_of_member_a"
 ORG_READERS: dict[str, str] = {
     "MEM-10: the chat reads the glossary": "test_chat_glossary_org_b_reads_no_term_of_org_a",
     "MEM-11: the chat reads guidance": "test_chat_guidance_org_b_reads_no_block_of_org_a",
+    "PZ-57b: the chat reads the concerns": "test_chat_concerns_org_b_reads_no_concern_of_org_a",
 }
 
 
@@ -619,3 +623,50 @@ async def test_member_b_reads_no_concern_of_member_a(db) -> None:
     for name, answer in admin_reads.items():
         assert WORRY not in answer, name
     assert WORRY not in elsewhere and PLAIN not in elsewhere
+
+
+#: The concern of member B1 of org B. Only B1's own chat may hold it.
+WORRY_B1 = "the Quorvex audit findings"
+
+
+@_DB_GATE
+async def test_chat_concerns_org_b_reads_no_concern_of_org_a(db, monkeypatch) -> None:
+    """PZ-57b: the chat reader of the concerns (``chat_concern.concerns_for_member``).
+
+    It reads through ``assistant_profile.member_concerns``, the one reader, in
+    a real tenant session of the app role. Member A's chat reads A's own
+    concern (non-vacuity). Org B's chat reads no concern of org A. Member B2
+    of org B reads no concern of member B1. A run whose bound tenant is org A
+    reads nothing of org B, and the address of A in a run of org B reads
+    nothing."""
+    from acb_common import get_settings
+    from orchestrator import chat_concern
+
+    monkeypatch.setattr(get_settings(), "assistant_profile_concerns_orgs",
+                        f"{db.org_a},{db.org_b}", raising=False)
+    a, b1, b2 = _address("chat-a"), _address("chat-b1"), _address("chat-b2")
+    _seed_member(db, a, db.org_a)
+    _seed_member(db, b1, db.org_b)
+    _seed_member(db, b2, db.org_b)
+    user_a = _member(a, db.org_a)
+    user_b1, user_b2 = _member(b1, db.org_b), _member(b2, db.org_b)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _add(db.org_a, user_a, {"text": PLAIN, "kind": "routine"})
+        await _offer_concern(db.org_a, user_a)
+        await _offer_concern(db.org_b, user_b1, WORRY_B1)
+        await _add(db.org_b, user_b2, {"text": OWN_B, "kind": "preference"})
+        with _tenant(db.org_a):
+            chat_a = await chat_concern.concerns_for_member(db.org_a, a)
+            # The org of B named while the bound tenant is org A: nothing.
+            crossed = await chat_concern.concerns_for_member(db.org_b, b1)
+        with _tenant(db.org_b):
+            chat_b1 = await chat_concern.concerns_for_member(db.org_b, b1)
+            chat_b2 = await chat_concern.concerns_for_member(db.org_b, b2)
+            a_in_b = await chat_concern.concerns_for_member(db.org_b, a)
+    assert chat_a == [WORRY]
+    assert chat_b1 == [WORRY_B1]
+    assert chat_b2 == [] and crossed == [] and a_in_b == []
+    block_a, block_b1 = chat_concern.render_block(chat_a), chat_concern.render_block(chat_b1)
+    assert WORRY in block_a and PLAIN not in block_a, block_a
+    assert WORRY_B1 in block_b1 and WORRY not in block_b1, block_b1
+    assert chat_concern.render_block(chat_b2) == ""
