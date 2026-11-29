@@ -343,10 +343,17 @@ records the decision and the evidence of each resource.
 
 As a result, `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` reach no port of
 the prod box on its internal address. The sandbox runs code that we do not
-trust, so this rule is load-bearing. The dev box can still open the public web
-address of the box on TCP 80 and 443, as any internet host can. The
+trust, so this rule is load-bearing.
+
+Any internet host can open the public web address of the box on TCP 80 and
+443. The dev box, the sandbox box (through `aroh-nat`) and the test box can
+too. The deny rule closes the internal path and every other port. The
 `startup.sh` deploy model needs no network path from the dev box, because
 `infra.sh redeploy` acts through the Compute API.
+
+A later door from the sandbox to a gateway on this box (`specs/agent_sandbox.md`)
+needs its own allow rule at a priority below 900. That rule takes only the
+address of the sandbox box and the one port of the door.
 
 **Re-check it:**
 
@@ -376,16 +383,15 @@ flags. A stop keeps the disk and deletes nothing.
 machine costs about USD 117.5 a month, and the disk adds about USD 12. That is
 about USD 130 a month. Stopped, the box pays for the disk only.
 
-In Mumbai, E2
-costs more than N2D. `n2d-standard-4` has the same 4 vCPU and 16 GB for about
-USD 81.42 a month. A resize to it while the box is stopped is a choice for
+In Mumbai, E2 costs more than N2D. `n2d-standard-4` has the same 4 vCPU and
+16 GB for about USD 81.42 a month. A resize to it while the box is stopped is a choice for
 Ishaan, because task 4257 names `e2-standard-4`.
 
 **What waits, each with its owner.**
 
 | # | Item | Owner |
 |---|---|---|
-| P1 | The service account `sa-aroh-prod`. Task 4257 holds its role list. It is the shape of the ask in `docs/aroh_gcp_plan.md` §7.4, items 1 and 2, but on the production buckets. It is a separate account from `sa-aroh-app`, so that a test identity never reads a production secret | The Google admin. Ishaan asks |
+| P1 | The service account `sa-aroh-prod`. Task 4257 holds its role list. It is the shape of the ask in `docs/aroh_gcp_plan.md` §7.4, items 1 and 2, but on the production buckets. It is a separate account from the test account (`sa-aroh-app` in §7.4, `sa-aroh-app-test` live), so that a test identity never reads a production secret | The Google admin. Ishaan asks |
 | P2 | Preferred: a separate GCP project for production, so that the dev box login cannot reach it | The Google admin. Ishaan asks |
 | P3 | The production Cloud SQL instance, private IP only, reachable from `aroh-prod`. It is never the test instance of §4b | A later slice, after H-448 |
 | P4 | A production config for `deploy/gcp/infra.sh` (`gcp.prod.conf`) | AROH-7, after the `aroh-test` change of task 4239 merges |
