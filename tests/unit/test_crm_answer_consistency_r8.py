@@ -308,6 +308,49 @@ async def test_a_filter_of_another_script_counts_only_its_own_value(
     assert (asked.json()["total"], asked.json()["records"]) == (100, 1), asked.json()
 
 
+async def test_a_symbol_and_a_no_break_space_keep_each_value(
+    af, app_engine, monkeypatch,
+) -> None:
+    """Task 4282: "C++" counted "C" and "C#", and a value that ends in a
+    no-break space counted nothing."""
+    from urllib.parse import quote
+
+    p = af
+    seed(p, p.org_a)
+    rows = [("C", 1), ("C++", 10), ("C#", 100), ("Nashik\u00a0", 1000), ("Nashik", 20000)]
+    with p.admin_engine.begin() as c:
+        for i, (circle, ipf) in enumerate(rows):
+            row = _row(200 + i, circle, "2027-02-10", ipf, 1, 1, 1)
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": p.org_a, "e": row["Name"], "f": json.dumps(row)})
+
+    async def total(circle: str) -> tuple[Any, int]:
+        got = await call(p, member(p.org_a), "GET",
+                         "/crm/aggregate?entity=module:Invoices&measure=sum&field=IPF_Charges"
+                         f"&field.Circle={quote(circle)}"
+                         "&field.Invoice_Date.from=2027-02-01"
+                         "&field.Invoice_Date.to=2027-02-28")
+        assert got.status_code == 200, got.text
+        return got.json()["total"], got.json()["records"]
+
+    assert await total("C") == (1, 1)
+    assert await total("C++") == (10, 1)
+    assert await total("C#") == (100, 1)
+    assert await total("Nashik") == (21000, 2)
+    # The leaf of a `query` reads the same match (SEM-1b).
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "semantic_model_orgs", p.org_a, raising=False)
+    leaf = quote(json.dumps([{"field": "Circle", "op": "eq", "value": "C++"}]))
+    asked = await call(p, member(p.org_a), "GET",
+                       "/crm/aggregate?entity=module:Invoices&measure=sum"
+                       f"&field=IPF_Charges&query={leaf}")
+    assert (asked.json()["total"], asked.json()["records"]) == (10, 1), asked.json()
+
+
 async def test_the_term_fact_reaches_the_facts(af, app_engine, monkeypatch) -> None:
     from gateway.routes.crm.facts import crm_facts
 
