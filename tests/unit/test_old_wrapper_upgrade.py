@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from acb_skills import loader
+from acb_skills import loader, wrapper_env
 
 REPO = Path(__file__).resolve().parents[2]
 SECRET = "ACB_MASTER_KEY"
@@ -87,10 +87,11 @@ OLD_B_FIRST = OLD_B.replace(
     "import asyncio as _a, subprocess as _s",
 ).replace('[_sys.executable, str(', '["python", str(')
 
-# A generated wrapper that no known shape fits.
+# A generated wrapper whose env the check cannot prove: it comes from a call
+# that the check cannot read.
 ODD = OLD_A.replace(
     '_env = {**_os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}',
-    "_env = dict(_os.environ)",
+    "_env = _base_env()",
 )
 
 #: The literal ways to pass the whole env (task 691 fence).
@@ -298,15 +299,18 @@ def test_an_edited_docstring_does_not_hide_an_old_wrapper() -> None:
     assert "{**_os.environ" not in new
 
 
-def test_the_banner_alone_does_not_make_a_wrapper_generated() -> None:
-    """A person's function under the banner, with no ``asyncio as _a`` alias
-    import, is not a generated wrapper."""
-    own = OLD_A.replace(
-        "    import asyncio as _a, os as _os, subprocess as _s, sys as _sys\n",
-        "    import asyncio, os as _os, subprocess as _s, sys as _sys\n    _a = asyncio\n",
+def test_a_function_with_no_spawn_is_never_changed() -> None:
+    """The alias import and ``os.environ`` alone do not make a wrapper. With
+    no spawn, the function stays byte for byte, and it is never refused."""
+    own = (
+        "\nasync def env_probe(*args: str) -> str:\n"
+        '    """Run env_probe (probe). Pass CLI args as strings."""\n'
+        "    import asyncio as _a, os as _os\n"
+        "    await _a.sleep(0)\n"
+        '    return _os.environ.get("HOME", "") + str(dict(_os.environ))\n'
     )
     text = HEAD + own + TAIL
-    assert loader.upgrade_old_wrappers(text) == (text, [], [])
+    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
 
 
 # ── defects of the first two rounds (verifier, 2026-11-29) ──────────────────
@@ -412,8 +416,6 @@ def test_three_wrappers_in_one_file_each_get_their_own_outcome(
 
 def test_a_spawn_with_no_env_beside_a_safe_one_is_not_safe() -> None:
     """One safe ``_s.run`` must not hide a second spawn that inherits the env."""
-    import ast
-
     for spawn in (
         "    await _a.create_subprocess_exec(*_cmd)\n",
         "    _sys.modules['os'].system('env')\n",
@@ -424,9 +426,9 @@ def test_a_spawn_with_no_env_beside_a_safe_one_is_not_safe() -> None:
             "    from acb_common.child_env import child_env as _child_env\n"
             "    _env = _child_env()\n" + spawn,
         )
-        fns = loader._generated_wrappers(ast.parse(HEAD + wrapper + TAIL))
-        assert len(fns) == 1
-        assert not loader._wrapper_is_safe(fns[0][0]), spawn
+        text = HEAD + wrapper + TAIL
+        assert wrapper_env.spawning_units(text) == ["env_dump"]
+        assert [t for t, _r in wrapper_env.unsafe_spawns(text)] == ["env_dump"], spawn
 
 
 def test_the_gate_keeps_the_files_own_future_flags(tmp_path: Path) -> None:
@@ -548,7 +550,7 @@ def test_the_gate_refuses_the_agent_when_a_refusal_does_not_hold(
     """The gate checks its own output. When an unsafe generated wrapper is
     still in the text, the whole agent fails to load, and nothing runs."""
     agent_dir = _clone(tmp_path, ODD)
-    monkeypatch.setattr(loader, "_refused_segment", lambda segment, *_a: segment)
+    monkeypatch.setattr(wrapper_env, "_refused_segment", lambda segment, *_a: segment)
     with pytest.raises(loader.AgentLoadError, match="child_env"):
         loader._safe_agents_source("probe", agent_dir / "agents.py")
 
@@ -560,9 +562,7 @@ _SAFE_A = OLD_A.replace(
 #: A generated wrapper that looks safe, or that no edit can fix. The check
 #: must not trust it, so the tool is off at the import.
 UNTRUSTED = {
-    "an _env from the module": (
-        "_env = dict(os.environ)\n" + _SAFE_A.replace("    _env = _child_env()\n", "")
-    ),
+    "an _env from a call the check cannot read": ODD,
     "a rebound _child_env": _SAFE_A.replace(
         "    _env = _child_env()\n", "    _child_env = dict\n    _env = _child_env()\n"
     ),
@@ -638,34 +638,251 @@ def test_a_bom_file_is_upgraded_and_keeps_its_bom(
     assert b"{**_os.environ" not in after and b"_child_env(extra=" in after
 
 
+# ── round 4: the verifier's hidden shapes and the reviewer's false spawns ───
+
+_A_IMPORT = "    import asyncio as _a, os as _os, subprocess as _s, sys as _sys\n"
+_FN_A = OLD_A[OLD_A.index("async def"):]
+_CLASS_A = "\nclass Probe:\n    @staticmethod\n" + "".join(
+    f"    {line}\n" if line else "\n" for line in _FN_A.splitlines()
+)
+
+#: An old wrapper that the alias rule of round 3 did not see. Each one gave
+#: the script the whole env on ``bceb3eb15``.
+HIDDEN = {
+    "import asyncio with no alias": OLD_A.replace(
+        _A_IMPORT, "    import asyncio, os as _os, subprocess as _s, sys as _sys\n"
+    ).replace("_a.to_thread", "asyncio.to_thread"),
+    "asyncio as aio": OLD_A.replace("asyncio as _a", "asyncio as aio").replace(
+        "_a.to_thread", "aio.to_thread"
+    ),
+    "from asyncio import to_thread": OLD_A.replace(
+        _A_IMPORT, "    from asyncio import to_thread\n    import os as _os, subprocess as _s, sys as _sys\n"
+    ).replace("await _a.to_thread", "await to_thread"),
+    "the imports hoisted to module level": "\n" + _A_IMPORT.strip() + "\n" + OLD_A.replace(_A_IMPORT, ""),
+    "a class staticmethod": _CLASS_A,
+    "an alias of environ": OLD_A.replace(
+        _A_IMPORT, _A_IMPORT + "    from os import environ as _E\n"
+    ).replace("{**_os.environ,", "{**_E,"),
+    "a copy of environ": OLD_A.replace(_A_ENV, "    _env = _os.environ.copy()\n"),
+    "a module-level name bound from environ": (
+        '\nimport os as _mos\nENV = {**_mos.environ, "PYTHONUTF8": "1"}\n'
+        + OLD_A.replace(_A_ENV, "").replace("env=_env", "env=ENV")
+    ),
+    "env=None": OLD_A.replace(_A_ENV, "").replace("env=_env", "env=None"),
+    "a hand-written sync spawn": (
+        "\ndef env_dump(*args: str) -> str:\n"
+        "    import os, subprocess, sys\n"
+        "    from pathlib import Path\n"
+        "    d = Path(__file__).parent.resolve()\n"
+        "    script = str(d / 'skills/probe/scripts/env_dump.py')\n"
+        "    return subprocess.run([sys.executable, script], capture_output=True,\n"
+        "                          text=True, env=os.environ).stdout\n"
+    ),
+    "functools.partial with no env": OLD_B.replace(
+        _B_RUN,
+        "    import functools as _ft\n"
+        "    _r = await _a.to_thread(_ft.partial(_s.run, _cmd, capture_output=True, text=True,"
+        " cwd=str(_d)))\n",
+    ),
+}
+
+
+def _env_names(tool: object) -> list[str]:
+    out = tool()  # type: ignore[operator]
+    if asyncio.iscoroutine(out):
+        out = asyncio.run(out)
+    return str(out).split()
+
+
+@pytest.mark.parametrize("shape", list(HIDDEN), ids=list(HIDDEN))
+def test_a_hidden_old_wrapper_gives_the_script_no_secret(
+    tmp_path: Path, git_calls: list[list[str]], secret: None, shape: str
+) -> None:
+    """At the import, and then on disk after the sync, the child gets only
+    the child_env set."""
+    tail = TAIL.replace(", env_dump]", ", Probe.env_dump]") if "class" in shape else TAIL
+    wrapper = HIDDEN[shape]
+    # The gate alone, before any disk upgrade.
+    names = _env_names(_load_tools(_clone(tmp_path / "gate", wrapper, tail=tail), "t691n")["env_dump"])
+    assert SECRET not in names and "BH1_CANARY_SECRET" not in names and "PATH" in names
+    # The disk upgrade, then a load of the upgraded file.
+    agent_dir = _clone(tmp_path / "disk", wrapper, tail=tail)
+    loader._sync_new_skills(agent_dir, SimpleNamespace())
+    text = (agent_dir / "agents.py").read_text(encoding="utf-8")
+    assert wrapper_env.unsafe_spawns(text) == []
+    assert "def hand_written" in text and 'return os.environ.get("HOME", "")' in text
+    names = _env_names(_load_tools(agent_dir, "t691o")["env_dump"])
+    assert SECRET not in names and "PATH" in names
+
+
+#: A call that only looks like a spawn by its last name. None of them starts
+#: a process, so the upgrade must add no ``env=``.
+NOT_SPAWNS = {
+    "a method run of another object": "    await other_agent.run(_cmd)\n",
+    "a method call of a client": "    client.call(_cmd)\n",
+    "an isinstance with _s.TimeoutExpired": "    isinstance(_r, _s.TimeoutExpired)\n",
+    "the run of asyncio": "    _a.run(_d)\n",
+    "to_thread of another run": "    await _a.to_thread(other_agent.run, _cmd)\n",
+    "a partial of another call": "    _ft.partial(client.call, _cmd)\n",
+}
+
+
+@pytest.mark.parametrize("shape", list(NOT_SPAWNS), ids=list(NOT_SPAWNS))
+def test_a_call_that_is_not_a_spawn_gets_no_env(shape: str) -> None:
+    wrapper = _SAFE_A.replace(
+        "    if _r.returncode", "    import functools as _ft\n" + NOT_SPAWNS[shape] + "    if _r.returncode"
+    )
+    text = HEAD + wrapper + TAIL
+    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
+    assert wrapper_env.unsafe_spawns(text) == []
+
+
+#: A spawn that takes no ``env=``. An edit cannot fix it, so the function is
+#: off, and the disk keeps it as it is.
+NO_ENV_SPAWNS = {
+    "os.system": "    _os.system('env')\n",
+    "os.popen": "    _os.popen('env').read()\n",
+    "subprocess.getoutput": "    _s.getoutput('env')\n",
+    "os.execv": "    _os.execv(_sys.executable, [_sys.executable])\n",
+    "os.spawnv": "    _os.spawnv(_os.P_WAIT, _sys.executable, [_sys.executable])\n",
+    "run_in_executor of a run": "    await _a.get_running_loop().run_in_executor(None, _s.run, _cmd)\n",
+    "a run kept in a list": "    _runners = [_s.run]\n",
+    "an env that takes environ later": "    _env.update(_os.environ)\n",
+}
+
+
+@pytest.mark.parametrize("shape", list(NO_ENV_SPAWNS), ids=list(NO_ENV_SPAWNS))
+def test_a_spawn_with_no_env_keyword_is_refused_not_rewritten(
+    tmp_path: Path, git_calls: list[list[str]], monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    wrapper = _SAFE_A.replace("    _r = await", NO_ENV_SPAWNS[shape] + "    _r = await")
+    text = HEAD + wrapper + TAIL
+    new, upgraded, refused = loader.upgrade_old_wrappers(text)
+    assert new == text and upgraded == [] and refused == [("env_dump", "probe")]
+    agent_dir = _clone(tmp_path, wrapper)
+    loader._sync_new_skills(agent_dir, SimpleNamespace())
+    assert (agent_dir / "agents.py").read_text(encoding="utf-8") == text
+    started: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(__import__("os"), "system", lambda *a, **k: started.append(a))
+    with pytest.raises(RuntimeError, match="This tool is off"):
+        asyncio.run(_load_tools(agent_dir, "t691p")["env_dump"]())
+    assert started == []
+
+
+def test_a_module_level_spawn_is_upgraded_or_the_agent_is_refused(tmp_path: Path) -> None:
+    """Code at module level cannot take a stub. An upgrade fixes it, and a
+    spawn with no env= keyword fails the whole load."""
+    text = HEAD + "\nimport subprocess\nsubprocess.run(['true'])\n" + TAIL_NEW
+    new, upgraded, refused = loader.upgrade_old_wrappers(text)
+    assert upgraded == [("<module>", "?")] and refused == []
+    assert "subprocess.run(['true'], env=_child_env())" in new
+    assert wrapper_env.unsafe_spawns(new) == []
+    agent_dir = _clone(tmp_path, "\nos.system('true')\n", tail=TAIL_NEW)
+    with pytest.raises(loader.AgentLoadError, match="child_env"):
+        loader._safe_agents_source("probe", agent_dir / "agents.py")
+
+
+def test_the_upgrade_commit_takes_agents_py_only(
+    tmp_path: Path, git_calls: list[list[str]]
+) -> None:
+    """A file that something else staged must not ride on the bot commit."""
+    agent_dir = _clone(tmp_path, OLD_A)
+    loader._sync_new_skills(agent_dir, SimpleNamespace())
+    commit = next(c for c in git_calls if c[0] == "commit")
+    assert commit[-2:] == ["--", "agents.py"]
+
+
+def test_a_failed_commit_unstages_before_it_restores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After ``git add``, a bare ``checkout --`` restores the staged text.
+    The restore must unstage first."""
+    calls: list[list[str]] = []
+
+    def fake(args: list[str], **_kw: object) -> SimpleNamespace:
+        calls.append(list(args))
+        return SimpleNamespace(returncode=1 if args[0] == "commit" else 0, stdout="", stderr="")
+
+    monkeypatch.setattr(loader, "_run_git", fake)
+    loader._sync_new_skills(_clone(tmp_path, OLD_A), SimpleNamespace())
+    reset = calls.index(["reset", "-q", "--", "agents.py"])
+    assert calls.index(["checkout", "--", "agents.py"]) == reset + 1
+
+
+def test_the_gate_checks_each_set_of_bytes_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checked text is kept by the SHA-256 of the bytes. New bytes are
+    checked again, and the import still runs the checked text."""
+    calls: list[str] = []
+    real = loader.upgrade_old_wrappers
+
+    def counting(text: str, **kw: bool) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
+        calls.append(text)
+        return real(text, **kw)
+
+    monkeypatch.setattr(loader, "upgrade_old_wrappers", counting)
+    path = _clone(tmp_path, OLD_A) / "agents.py"
+    first = loader._safe_agents_source("probe", path)
+    assert loader._safe_agents_source("probe", path) == first
+    assert len(calls) == 1 and "{**_os.environ" not in first
+    path.write_bytes(path.read_bytes() + b"\n# changed\n")
+    assert loader._safe_agents_source("probe", path).endswith("# changed\n")
+    assert len(calls) == 2
+
+
 # ── the fence (R7) ──────────────────────────────────────────────────────────
 
 
 def test_the_template_passes_only_the_one_env(tmp_path: Path, git_calls: list[list[str]]) -> None:
-    """Fails when the template goes back to an old line, or when its
-    docstring changes so the upgrade can no longer see a generated wrapper."""
+    """Fails when the template goes back to an old line, or when it starts a
+    process that the check cannot see."""
     agent_dir = _clone(tmp_path, "", tail=TAIL_NEW)
     loader._sync_new_skills(agent_dir, SimpleNamespace())
     text = (agent_dir / "agents.py").read_text(encoding="utf-8")
     block = text.split("# ── Auto-synced tools")[1]
     assert not WHOLE_ENV.search(block), "the wrapper template passes the whole env"
-    import ast
-
-    wrappers = loader._generated_wrappers(ast.parse(text))
-    assert [(fn.name, skill) for fn, skill, _ in wrappers] == [("env_dump", "probe")]
-    assert loader._wrapper_is_safe(wrappers[0][0])
+    assert wrapper_env.spawning_units(text) == ["env_dump"]
+    assert wrapper_env.unsafe_spawns(text) == []
 
 
 def test_no_agent_dir_in_the_repo_holds_a_whole_env_wrapper() -> None:
-    import ast
-
     files = sorted((REPO / "apps" / "agents").glob("**/agents.py"))
     assert files, "the scan sees no agents.py"
     bad: list[str] = []
     for path in files:
         text = path.read_text(encoding="utf-8")
-        for fn, _skill, _first in loader._generated_wrappers(ast.parse(text)):
-            segment = ast.get_source_segment(text, fn) or ""
-            if WHOLE_ENV.search(segment) or not loader._wrapper_is_safe(fn):
-                bad.append(f"{path.relative_to(REPO).as_posix()}:{fn.lineno} {fn.name}")
+        for tool, reason in wrapper_env.unsafe_spawns(text):
+            bad.append(f"{path.relative_to(REPO).as_posix()} {tool}: {reason}")
     assert not bad, bad
+
+
+#: A form of the whole env that a hand-written spawn can use. Each one must
+#: keep its own extras after the upgrade.
+WHOLE_ENV_FORMS = {
+    "dict(os.environ, X=)": ("dict(os.environ, X='1')", "_child_env(extra={'X': '1'})"),
+    "os.environ | {}": ("os.environ | {'X': '1'}", "_child_env(extra={'X': '1'})"),
+    "{**os.environ}": ("{**os.environ, 'X': '1'}", "_child_env(extra={'X': '1'})"),
+    "os.environ.copy()": ("os.environ.copy()", "_child_env()"),
+}
+
+
+@pytest.mark.parametrize("form", list(WHOLE_ENV_FORMS), ids=list(WHOLE_ENV_FORMS))
+def test_a_whole_env_form_keeps_its_extras(form: str) -> None:
+    old, new = WHOLE_ENV_FORMS[form]
+    text = f"\nimport os, subprocess\n\ndef go(c):\n    return subprocess.run(c, env={old})\n"
+    out, upgraded, refused = loader.upgrade_old_wrappers(text)
+    assert upgraded == [("go", "?")] and refused == []
+    assert f"subprocess.run(c, env={new})" in out
+
+
+def test_a_class_attribute_alias_of_a_spawn_is_refused() -> None:
+    """``self.<name>`` is out of the resolver's reach, so the alias in a class
+    body fails closed. Code at module level fails the whole load."""
+    text = (
+        "\nimport subprocess\n\nclass T:\n    r = subprocess.run\n\n"
+        "    def go(self, c):\n        return self.r(c)\n"
+    )
+    assert loader.upgrade_old_wrappers(text, refuse=True)[2] == [("<module>", "?")]
+    assert wrapper_env.unsafe_spawns(text)

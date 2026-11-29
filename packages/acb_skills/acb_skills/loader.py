@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import itertools
 import json
 import os
 import re
@@ -48,6 +47,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +55,9 @@ from acb_common import get_logger, get_settings
 from acb_common import git_credentials as git_auth
 from acb_common.child_env import child_env
 
-from acb_skills import agent_site
+from acb_skills import agent_site, wrapper_env
+from acb_skills.wrapper_env import WRAPPER_REFUSED_TEXT as WRAPPER_REFUSED_TEXT
+from acb_skills.wrapper_env import upgrade_old_wrappers
 
 _log = get_logger("acb_skills.loader")
 
@@ -1081,391 +1083,9 @@ def _sync_source_to_cache(source_dir: Path, cache_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 # Old auto-sync wrappers (task 691, HANDOFF H-281)
 # ---------------------------------------------------------------------------
-# Before WS-49 BH-1 the wrapper template in ``_sync_new_skills`` gave the
-# script the whole gateway env. A clone keeps such a wrapper until it changes.
-# So each load upgrades it on disk, and the import upgrades or refuses it in
-# memory. Both read the code through ``ast``. A new layout, a comment or a
-# person's edit does not hide a wrapper.
-#
-# A function is "generated" when it is at the top level of ``agents.py`` and
-# it holds an import that binds ``asyncio as _a``. Every version of the
-# template writes that alias. The signature, the docstring and the banner
-# comment are no proof, because a person may edit each one.
-#
-# A generated wrapper is safe when each process that it starts gets ``env=``
-# from ``child_env``. The check fails closed. An old wrapper that the upgrade
-# cannot make safe stays on disk as it is, because a person may have edited
-# it. At the import its body raises ``WRAPPER_REFUSED_TEXT``, so it starts no
-# process.
-
-_WrapperFn = ast.AsyncFunctionDef | ast.FunctionDef
-
-#: The docstring that every version of the template writes. It names the skill.
-_WRAPPER_DOC = re.compile(r"\ARun (?P<stem>.+) \((?P<skill>.+)\)\. Pass CLI args as strings\.\Z")
-_CHILD_ENV_IMPORT = "from acb_common.child_env import child_env as _child_env"
-#: The line breaks of the Python tokenizer. ``ast`` counts lines by these.
-_LINE_BREAK = re.compile(r"\r\n|\r|\n")
-#: A call to one of these names starts a process. So does a call that takes
-#: one as an argument, such as ``to_thread(_s.run, ...)``. Each one must pass
-#: ``env=`` from ``child_env``. A spawn that takes no ``env=`` is never safe.
-_SPAWN_NAMES = frozenset({
-    "run", "Popen", "call", "check_call", "check_output", "getoutput",
-    "getstatusoutput", "system", "popen", "startfile",
-    "create_subprocess_exec", "create_subprocess_shell",
-    "posix_spawn", "posix_spawnp",
-    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
-    "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
-})
-#: The names that reach the whole env.
-_WHOLE_ENV_NAMES = frozenset({"environ", "environb"})
-
-#: What a refused tool says when the model calls it.
-WRAPPER_REFUSED_TEXT = (
-    "This tool is off. Its wrapper in agents.py passes the whole server "
-    "environment to the script, and Metorite could not upgrade it. Edit the "
-    "wrapper to use child_env (WS-49 BH-1)."
-)
-
-
-def _binds_alias(node: ast.AST) -> bool:
-    return isinstance(node, ast.Import) and any(
-        a.name == "asyncio" and a.asname == "_a" for a in node.names
-    )
-
-
-#: The module-level blocks that a person can put a wrapper in.
-_MODULE_BLOCKS = (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith,
-                  ast.For, ast.AsyncFor, ast.While)
-
-
-def _module_functions(stmts: list[ast.stmt]) -> list[_WrapperFn]:
-    """The functions at module level, in the order of the text. The walk
-    goes into an ``if``, ``try``, ``with`` or loop block, and never into a
-    class or a function."""
-    out: list[_WrapperFn] = []
-    for stmt in stmts:
-        if isinstance(stmt, ast.AsyncFunctionDef | ast.FunctionDef):
-            out.append(stmt)
-        elif isinstance(stmt, _MODULE_BLOCKS):
-            for field in ("body", "orelse", "finalbody"):
-                out.extend(_module_functions(getattr(stmt, field, [])))
-            for handler in getattr(stmt, "handlers", []):
-                out.extend(_module_functions(handler.body))
-    return out
-
-
-def _generated_wrappers(tree: ast.AST) -> list[tuple[_WrapperFn, str, ast.stmt]]:
-    """Return each generated wrapper at the module level of *tree*.
-
-    Each item is ``(function, skill, first statement after the docstring)``.
-    The skill is ``"?"`` when a person edited the docstring.
-    """
-    found: list[tuple[_WrapperFn, str, ast.stmt]] = []
-    for node in _module_functions(getattr(tree, "body", [])):
-        if not any(_binds_alias(sub) for sub in ast.walk(node)):
-            continue
-        doc = ast.get_docstring(node, clean=False)
-        body = node.body[1:] if doc is not None else node.body
-        if not body:
-            continue
-        match = _WRAPPER_DOC.match(doc or "")
-        found.append((node, match.group("skill") if match else "?", body[0]))
-    return found
-
-
-def _is_str(node: ast.AST | None) -> bool:
-    return isinstance(node, ast.Constant) and type(node.value) is str
-
-
-def _is_child_env_call(node: ast.AST) -> bool:
-    """True for ``_child_env()`` or ``_child_env(extra={<str>: <str>, ...})``."""
-    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id == "_child_env" and not node.args):
-        return False
-    for kw in node.keywords:
-        if kw.arg != "extra" or not isinstance(kw.value, ast.Dict):
-            return False
-        for key, value in zip(kw.value.keys, kw.value.values, strict=True):
-            if not (_is_str(key) and _is_str(value)):
-                return False
-    return True
-
-
-def _ref_name(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
-
-
-def _is_whole_env(node: ast.AST) -> bool:
-    return _ref_name(node) in _WHOLE_ENV_NAMES
-
-
-def _is_spawn(call: ast.Call) -> bool:
-    """True when *call* starts a process, or hands a spawn to a helper."""
-    parts = [call.func, *call.args]
-    return any(_ref_name(p) in _SPAWN_NAMES for p in parts) or any(
-        isinstance(p, ast.Attribute) and isinstance(p.value, ast.Name) and p.value.id == "_s"
-        for p in parts
-    )
-
-
-def _wrapper_is_safe(fn: _WrapperFn) -> bool:
-    """True when every spawn of the wrapper passes the ``child_env`` env.
-
-    The check fails closed. It refuses any ``environ`` reference, an ``_env``
-    that is not a ``_child_env(...)`` call, a ``_child_env`` that is not the
-    seam's, and a spawn with no ``env=`` from the helper.
-    """
-    if any(a.arg in {"_env", "_child_env"} for a in ast.walk(fn.args) if isinstance(a, ast.arg)):
-        return False
-    count = {"spawn": 0, "env_store": 0, "env_ok": 0, "env_use": 0, "seam_import": 0}
-    for node in ast.walk(fn):
-        verdict = _node_verdict(node)
-        if verdict == "bad":
-            return False
-        if verdict == "spawn_env":
-            count["spawn"] += 1
-            count["env_use"] += 1
-        elif verdict == "env_use_only":
-            count["env_use"] += 1
-        elif verdict is not None:
-            count[verdict] += 1
-    if count["env_store"] != count["env_ok"] or not count["seam_import"]:
-        return False
-    if count["env_use"] and not count["env_ok"]:
-        return False
-    return count["spawn"] > 0
-
-
-def _node_verdict(node: ast.AST) -> str | None:
-    """What one node of a wrapper means for ``_wrapper_is_safe``.
-
-    ``"bad"`` refuses the wrapper. ``None`` means nothing. Each other value
-    names a count.
-    """
-    if isinstance(node, ast.Name):
-        if node.id in _WHOLE_ENV_NAMES or node.id == "subprocess":
-            return "bad"
-        if isinstance(node.ctx, ast.Store | ast.Del):
-            if node.id == "_child_env":
-                return "bad"
-            return "env_store" if node.id == "_env" else None
-        return None
-    if isinstance(node, ast.Attribute):
-        return "bad" if node.attr in _WHOLE_ENV_NAMES else None
-    if isinstance(node, ast.Import | ast.ImportFrom):
-        return _seam_import_verdict(node)
-    if isinstance(node, ast.Assign):
-        is_env = (len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-                  and node.targets[0].id == "_env")
-        return "env_ok" if is_env and _is_child_env_call(node.value) else None
-    if isinstance(node, ast.Call):
-        return _call_verdict(node)
-    return None
-
-
-def _seam_import_verdict(node: ast.Import | ast.ImportFrom) -> str | None:
-    """``"bad"`` for an import that binds ``_child_env`` to anything but the seam."""
-    verdict = None
-    for alias in node.names:
-        if (alias.asname or alias.name) != "_child_env":
-            continue
-        if not (isinstance(node, ast.ImportFrom) and node.module == "acb_common.child_env"
-                and alias.name == "child_env" and node.level == 0):
-            return "bad"
-        verdict = "seam_import"
-    return verdict
-
-
-def _call_verdict(call: ast.Call) -> str | None:
-    """``"bad"`` for a spawn with no safe ``env=``, or for any unsafe ``env=``."""
-    env = next((kw.value for kw in call.keywords if kw.arg == "env"), None)
-    if env is None:
-        return "bad" if _is_spawn(call) else None
-    uses_env = isinstance(env, ast.Name) and env.id == "_env"
-    if not uses_env and not _is_child_env_call(env):
-        return "bad"
-    if _is_spawn(call):
-        return "spawn_env" if uses_env else "spawn"
-    return "env_use_only" if uses_env else None
-
-
-class _Source:
-    """Map an ``ast`` position (a line, and a column in UTF-8 bytes) to an
-    index in the text."""
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.starts = [0, *(m.end() for m in _LINE_BREAK.finditer(text))]
-
-    def line_start(self, lineno: int) -> int:
-        return self.starts[lineno - 1]
-
-    def line_end(self, lineno: int) -> int:
-        """The index after the line break of *lineno*."""
-        return self.starts[lineno] if lineno < len(self.starts) else len(self.text)
-
-    def index(self, lineno: int, col: int) -> int:
-        begin = self.line_start(lineno)
-        line = self.text[begin: self.line_end(lineno)]
-        return begin + len(line.encode("utf-8")[:col].decode("utf-8"))
-
-    def start(self, node: ast.AST) -> int:
-        return self.index(node.lineno, node.col_offset)  # type: ignore[attr-defined]
-
-    def end(self, node: ast.AST) -> int:
-        return self.index(node.end_lineno, node.end_col_offset)  # type: ignore[attr-defined]
-
-    def segment(self, node: ast.AST) -> str:
-        return self.text[self.start(node): self.end(node)]
-
-    def newline(self, lineno: int) -> str:
-        """The line break at the end of *lineno*, or LF on the last line."""
-        found = _LINE_BREAK.search(self.text, self.line_start(lineno))
-        return found.group(0) if found else "\n"
-
-
-def _child_env_for(src: _Source, value: ast.Dict) -> str | None:
-    """``_child_env(...)`` for ``{**<env>.environ, <str>: <str>, ...}``."""
-    pairs: list[str] = []
-    unpacks = 0
-    for key, item in zip(value.keys, value.values, strict=True):
-        if key is None:
-            if not _is_whole_env(item):
-                return None
-            unpacks += 1
-        elif _is_str(key) and _is_str(item):
-            pairs.append(f"{src.segment(key)}: {src.segment(item)}")
-        else:
-            return None
-    if unpacks != 1:
-        return None
-    return f"_child_env(extra={{{', '.join(pairs)}}})" if pairs else "_child_env()"
-
-
-def _upgrade_edits(src: _Source, fn: _WrapperFn) -> list[tuple[int, int, str]] | None:
-    """The edits that give *fn* the ``child_env`` env. ``None`` when no known
-    shape fits. Each edit is ``(begin, end, new text)`` in the whole text.
-
-    Shape A: ``_env = {**_os.environ, <extra>}`` becomes ``_child_env(...)``.
-    Shape B: a spawn with no ``env=`` takes ``env=_child_env()``. A spawn
-    with ``env=<x>.environ`` takes ``_child_env()`` too. The seam import goes
-    before the first statement that changed.
-    """
-    edits: list[tuple[int, int, str]] = []
-    anchor: ast.stmt | None = None
-    for stmt in fn.body:
-        before = len(edits)
-        for node in ast.walk(stmt):
-            if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "_env"
-                    and isinstance(node.value, ast.Dict)):
-                new = _child_env_for(src, node.value)
-                if new is None:
-                    return None
-                edits.append((src.start(node.value), src.end(node.value), new))
-            elif isinstance(node, ast.Call) and _is_spawn(node):
-                env = next((kw for kw in node.keywords if kw.arg == "env"), None)
-                if env is not None:
-                    if _is_whole_env(env.value):
-                        edits.append((src.start(env.value), src.end(env.value), "_child_env()"))
-                    continue
-                parts: list[ast.AST] = [*node.args, *(kw.value for kw in node.keywords)]
-                if not parts or any(kw.arg is None for kw in node.keywords):
-                    return None
-                last = max(parts, key=lambda p: (p.end_lineno, p.end_col_offset))  # type: ignore[attr-defined]
-                at = src.end(last)
-                edits.append((at, at, ", env=_child_env()"))
-        if anchor is None and len(edits) > before:
-            anchor = stmt
-    if anchor is None:
-        return None
-    at = src.line_start(anchor.lineno)
-    indent = src.text[at: src.start(anchor)]
-    if indent.strip(" \t"):
-        return None  # the statement shares its line with other code
-    edits.append((at, at, f"{indent}{_CHILD_ENV_IMPORT}{src.newline(anchor.lineno)}"))
-    edits.sort(key=lambda e: (e[0], e[1]))
-    for (_b1, e1, _n1), (b2, _e2, _n2) in itertools.pairwise(edits):
-        if b2 < e1:
-            return None
-    return edits
-
-
-def _apply_edits(text: str, edits: list[tuple[int, int, str]], offset: int = 0) -> str:
-    for begin, end, new in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
-        text = text[: begin - offset] + new + text[end - offset:]
-    return text
-
-
-def _refused_segment(segment: str, body_start: int, prefix: str, newline: str) -> str:
-    """Keep the def line and the docstring, and make the body raise.
-
-    The body starts at *body_start* in *segment*. *prefix* is the text before
-    the first statement on its line: the indent, or a docstring and ``;``.
-    """
-    return segment[:body_start] + f"{prefix}raise RuntimeError({WRAPPER_REFUSED_TEXT!r}){newline}"
-
-
-def _parse(text: str) -> ast.Module | None:
-    try:
-        return ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return None
-
-
-def upgrade_old_wrappers(
-    text: str, *, refuse: bool = False
-) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
-    """Upgrade each generated wrapper in *text* that passes the whole env.
-
-    Returns ``(new_text, upgraded, refused)``. Each list holds ``(tool,
-    skill)`` pairs. A wrapper that no known shape fits goes to ``refused``.
-    By default it stays as it is. With ``refuse=True`` its body becomes a
-    ``raise``, for the in-memory import only. Hand-written code and each byte
-    outside a changed wrapper stay the same. Text that does not parse comes
-    back as it is.
-    """
-    tree = _parse(text)
-    if tree is None:
-        return text, [], []
-    src = _Source(text)
-    upgraded: list[tuple[str, str]] = []
-    refused: list[tuple[str, str]] = []
-    edits: list[tuple[int, int, str]] = []
-    for fn, skill, first in _generated_wrappers(tree):
-        if _wrapper_is_safe(fn):
-            continue
-        begin = src.line_start(fn.lineno)
-        end = src.line_end(fn.end_lineno or fn.lineno)
-        fn_edits = _upgrade_edits(src, fn)
-        if fn_edits is not None:
-            # The function alone must parse. An indented one parses in a block.
-            segment = _apply_edits(text[begin:end], fn_edits, offset=begin)
-            new = _parse("if 1:\n" + segment if fn.col_offset else segment)
-            if new is not None and fn.col_offset:
-                block = new.body[0] if len(new.body) == 1 else None
-                new = ast.Module(body=block.body, type_ignores=[]) if isinstance(block, ast.If) else None
-            new_fns = _generated_wrappers(new) if new is not None else []
-            if (len(new.body if new else []) == 1 and len(new_fns) == 1
-                    and new_fns[0][0].name == fn.name
-                    and len(new_fns[0][0].body) == len(fn.body) + 1
-                    and _wrapper_is_safe(new_fns[0][0])):
-                edits.extend(fn_edits)
-                upgraded.append((fn.name, skill))
-                continue
-        refused.append((fn.name, skill))
-        if refuse:
-            line = src.line_start(first.lineno)
-            stub = _refused_segment(
-                text[begin:end], line - begin, text[line: src.start(first)],
-                src.newline(first.lineno),
-            )
-            edits.append((begin, end, stub))
-    return _apply_edits(text, edits), upgraded, refused
+# ``wrapper_env`` finds each process spawn in ``agents.py`` and gives it the
+# ``child_env`` env, or refuses the function that holds it. This part does the
+# I/O: the disk upgrade in a clean clone, and the import gate.
 
 
 def _log_wrappers(
@@ -1477,8 +1097,8 @@ def _log_wrappers(
     for tool, skill in refused:
         _log.warning(
             "loader.wrapper_refused", agent=agent, skill=skill, tool=tool, where=where,
-            hint="A generated wrapper passes the whole env and no known shape fits. "
-                 "The tool raises until a person edits it to use child_env.",
+            hint="A spawn in agents.py passes the whole env, and no edit gives it "
+                 "child_env. The function raises until a person edits it.",
         )
 
 
@@ -1559,41 +1179,95 @@ def _upgrade_agents_file(agent_dir: Path) -> bool:
     return _replace_atomically(agents_file, head + new_text.encode("utf-8"), temp_dir)
 
 
+#: The text that the gate checked, by the SHA-256 of the bytes and the path
+#: (task 691). A load of the same bytes runs the same checked text again.
+_CHECKED_SOURCES: OrderedDict[tuple[str, str], str] = OrderedDict()
+#: The code of each checked text, by the SHA-256 of the text and the path.
+_CHECKED_CODE: OrderedDict[tuple[str, str], Any] = OrderedDict()
+_CHECKED_MAX = 64
+_CHECKED_LOCK = threading.Lock()
+
+
+def _cache_get(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str]) -> Any:
+    with _CHECKED_LOCK:
+        hit = cache.get(key)
+        if hit is not None:
+            cache.move_to_end(key)
+        return hit
+
+
+def _cache_put(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str], value: Any) -> None:
+    with _CHECKED_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _CHECKED_MAX:
+            cache.popitem(last=False)
+
+
 def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
     """The text that ``build_agents`` imports (task 691). It fails closed.
 
     It reads the file once, with the importer's own decode, and the import
     runs this text. So a change on disk after the check cannot reach the
-    import. An old wrapper that a known shape fits is upgraded in memory, and
-    any other generated wrapper raises ``WRAPPER_REFUSED_TEXT`` and starts no
-    process. The disk upgrade in ``_sync_new_skills`` can miss: the
-    local-path load never calls it, a link or a change that nobody committed
-    stops it, and a failed commit restores the old file.
+    import. ``wrapper_env`` gives each spawn the ``child_env`` env in memory,
+    or it turns off the function that holds the spawn. The disk upgrade in
+    ``_sync_new_skills`` can miss: the local-path load never calls it, a link
+    or a change that nobody committed stops it, and a failed commit restores
+    the old file. The checked text is kept by the SHA-256 of the bytes, so a
+    load of the same bytes does not check them again.
 
-    Raises :class:`AgentLoadError` when the file does not read, or when an
-    unsafe generated wrapper is still in the text.
+    Raises :class:`AgentLoadError` when the file does not read, or when a
+    spawn that passes the whole env is still in the text.
     """
+    import hashlib
+
     try:
+        raw = agents_file.read_bytes()
         # The importer's own decode: a BOM and a coding line give the same
         # text here as in the import.
-        text = importlib.util.decode_source(agents_file.read_bytes())
+        text = importlib.util.decode_source(raw)
     except (OSError, SyntaxError, UnicodeDecodeError, LookupError) as exc:
         raise AgentLoadError(f"Agent {agent_name!r}: agents.py does not read: {exc}") from exc
+    key = (hashlib.sha256(raw).hexdigest(), str(agents_file))
+    hit = _cache_get(_CHECKED_SOURCES, key)
+    if hit is not None:
+        return hit
     new_text, upgraded, refused = upgrade_old_wrappers(text, refuse=True)
     _log_wrappers(agent_name, upgraded, refused, where="import")
-    if not (upgraded or refused):
-        return text  # each generated wrapper passes the one env already
-    tree = _parse(new_text)
-    unsafe = (
-        ["agents.py"] if tree is None
-        else [fn.name for fn, _s, _f in _generated_wrappers(tree) if not _wrapper_is_safe(fn)]
-    )
-    if unsafe:
-        raise AgentLoadError(
-            f"Agent {agent_name!r}: the tool wrappers {unsafe} pass the whole env, and "
-            "Metorite could not turn them off. Edit them to use child_env (WS-49 BH-1)."
-        )
+    if upgraded or refused:
+        unsafe = [tool for tool, _reason in wrapper_env.unsafe_spawns(new_text)]
+        if unsafe or (new_text != text and _parse_fails(new_text)):
+            raise AgentLoadError(
+                f"Agent {agent_name!r}: the functions {unsafe or ['agents.py']} pass the "
+                "whole env to a process, and Metorite could not turn them off. Edit "
+                "them to use child_env (WS-49 BH-1)."
+            )
+    _cache_put(_CHECKED_SOURCES, key, new_text)
     return new_text
+
+
+def _compiled(source: str, filename: str) -> Any:
+    """The code of *source*, compiled once for each text and path.
+
+    The compile takes no future flag from this module (``dont_inherit``), as
+    the importer does.
+    """
+    import hashlib
+
+    key = (hashlib.sha256(source.encode("utf-8", "surrogatepass")).hexdigest(), filename)
+    code = _cache_get(_CHECKED_CODE, key)
+    if code is None:
+        code = compile(source, filename, "exec", dont_inherit=True)
+        _cache_put(_CHECKED_CODE, key, code)
+    return code
+
+
+def _parse_fails(text: str) -> bool:
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return True
+    return False
 
 
 def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
@@ -1601,10 +1275,10 @@ def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
 
     After each git pull, scans the agent repo for Python scripts that don't yet
     appear as tool functions in agents.py.  For each new script, injects an async
-    subprocess wrapper and adds it to tools=[...].  Commits and pushes directly to
-    the current branch so the update is live on the next run.
+    subprocess wrapper and adds it to tools=[...]. It commits agents.py locally and
+    never pushes: a pending_commit row waits for approval in the inbox.
 
-    Non-fatal — if agents.py doesn't exist, has no tools=[...], or the push fails,
+    Non-fatal — if agents.py doesn't exist, has no tools=[...], or the commit fails,
     the loader continues normally; the sync will be retried on the next pull.
     """
     agents_file = agent_dir / "agents.py"
@@ -1714,14 +1388,18 @@ def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
 def _commit_agents_file(
     agent_dir: Path, settings: Any, commit_msg: str, tool_names: list[str]
 ) -> None:
-    """Commit ``agents.py`` locally. The pending_commit row waits in the inbox."""
+    """Commit ``agents.py`` locally. The pending_commit row waits in the inbox.
+
+    The commit takes ``agents.py`` only (task 691). A file that something else
+    staged stays staged, and it never rides on a bot commit.
+    """
     bot_name: str = getattr(settings, "github_bot_name", "metorite-bot")
     bot_email: str = getattr(settings, "github_bot_email", "") or f"{bot_name}@users.noreply.github.com"
     _run_git(["config", "user.name", bot_name], cwd=agent_dir)
     _run_git(["config", "user.email", bot_email], cwd=agent_dir)
     _run_git(["add", "agents.py"], cwd=agent_dir)
     commit_r = _run_git(
-        ["commit", "-m", commit_msg],
+        ["commit", "-m", commit_msg, "--", "agents.py"],
         cwd=agent_dir,
         timeout=30,
     )
@@ -1745,7 +1423,10 @@ def _commit_agents_file(
                 tool_names=tool_names,
             )
     else:
-        # Nothing staged (e.g. git noticed no effective diff) — restore original
+        # The commit failed. Unstage agents.py, then restore it from the index,
+        # which now holds the committed file. A bare ``checkout --`` after the
+        # ``add`` would restore the staged new text, and so change nothing.
+        _run_git(["reset", "-q", "--", "agents.py"], cwd=agent_dir)
         _run_git(["checkout", "--", "agents.py"], cwd=agent_dir)
 
 
@@ -2259,7 +1940,7 @@ def _import_module_file(
         if source is None:
             spec.loader.exec_module(module)  # type: ignore[union-attr]
         else:
-            exec(compile(source, str(module_file), "exec", dont_inherit=True), module.__dict__)
+            exec(_compiled(source, str(module_file)), module.__dict__)
     except Exception as exc:
         del sys.modules[module_name]
         raise AgentLoadError(
