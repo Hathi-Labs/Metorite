@@ -1567,6 +1567,20 @@ class FlagRegistry(BaseSettings):
     # spends credits. Spec: ai_studio_rows/F4.md.
     studio_skill_tests_orgs: str = ""
 
+    # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
+    #
+    # TASK_VECTORS_ORGS: a comma list of organization ids, or `*` for each one.
+    # Empty means off, the default. On, a create, an edit or a move of a task
+    # enqueues one `task.embed` job, and the job keeps one vector of the title
+    # and the description of each open Bug or Ticket task in `pm_task_vectors`.
+    # The daily prune removes a row 90 days after its task closed. Off, no job,
+    # no SQL and no embed call. The one reader is
+    # `gateway.routes.projects.flags.task_vectors_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_task_vectors.py and
+    # tests/unit/test_task_vectors_r8.py.
+    task_vectors_orgs: str = ""
+
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
