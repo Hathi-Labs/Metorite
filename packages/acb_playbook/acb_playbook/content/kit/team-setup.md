@@ -75,7 +75,7 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 - The progress line is the heartbeat of the hold. After 5 minutes with no line, the card shows the run as idle. After 2 hours with no activity, the next claim takes the task.
 - Before each wait, post what you wait on and for how long. Do this on every open run of the session. A person who watches the board cannot see a silent wait.
 - When you know who holds the work, add `ref` to the `waiting` of `post_agent_activity`. Send one key: `run_id`, `job`, `member` or `question`. The map then names the holder. A holder grants nothing, and a bad holder gets 422 with no change.
-- Show each external job under your run with `report_job`: a check run, a local test run, the merge queue or a release. Report each change of state, never each poll. Keep the run id of the claim, and give it to each job script. With no run id, the script reports nothing (`kit/hooks-example`).
+- Show each external job under your run with `report_job`. A job is a check run, a test run, the merge queue or a release. Report each change of state, never each poll. Keep the run id of the claim, and give it to each job script. With no run id, the script reports nothing (`kit/hooks-example`).
 - If a run reads `stopping`, stop at once and end the run.
 - Set a time limit on each wait, and stop what you started when you finish.
 
