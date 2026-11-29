@@ -70,6 +70,11 @@ _OWNER_PREDICATE = re.compile(
 #: EM-T3d added the fourteenth, and EM-G7 added ``oauth_providers``. A new
 #: entry needs a reason that a reviewer can check against the code.
 OWNER_SCOPE_EXEMPT: dict[str, str] = {
+    "mark_done_state": (
+        "Task 3995 (§6.6). Reads no table and no mailbox, and takes no value "
+        "from the request. It answers whether EMAIL_MARK_DONE_ORGS names the "
+        "bound tenant."
+    ),
     "resolve_metorite_files_route": (
         "H-392 (owner, 2026-10-24). Reads no email table and no mailbox. It "
         "resolves Metorite files through their own stores, as the member: an "
@@ -255,7 +260,9 @@ OUTSIDE_EMAIL_READERS: dict[str, str] = {
     "apps/services/gateway/gateway/routes/tasks/capture_email.py": (
         "Captures a task from a message. _load_email joins email_accounts on "
         "user_id = the caller, and _account_owner checks id AND user_id, each "
-        "a 404 first. _fetch_thread then reads that same owned mailbox."
+        "a 404 first. _fetch_thread then reads that same owned mailbox. "
+        "_sent_mail and _thread_in_mailbox (task 4015) join email_accounts on "
+        "user_id = the caller too. Fence: test_capture_reply_thread_r8.py."
     ),
     "apps/services/gateway/gateway/routes/tasks/email_link.py": (
         "The task-close hop. _closer_owns_mailbox checks that the member who "
@@ -486,6 +493,18 @@ class TestEveryEmailHandlerProvesOwnership:
             path.read_text(encoding="utf-8-sig"))}
         assert routes.get("download_attachment") is True
         assert routes.get("attachment_text") is True
+
+    def test_the_signature_writer_proves_mailbox_access_itself(self):
+        """WS-17 SG-3a (§23.4, §23.3.10). The read and the write of the
+        signature row of one mailbox each call ``_assert_account_owner`` in
+        their own body. They are NOT exempt: the row is keyed by the mailbox.
+        Only a member who may send from it may read it, and only a member who
+        may manage it may change it (``shared_mailbox.md`` §4.3)."""
+        path = _EMAIL / "signature_settings.py"
+        routes = dict(handlers_of(path.read_text(encoding="utf-8-sig")))
+        assert routes == {"get_signature_settings": True,
+                          "put_signature_settings": True}
+        assert not set(routes) & set(OWNER_SCOPE_EXEMPT)
 
 
 class TestTheHandlerScanCanFail:

@@ -132,6 +132,54 @@
         ]
       }
     ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/subagent-report.mjs\"",
+            "async": true,
+            "timeout": 10
+          },
+          {
+            "type": "mcp_tool",
+            "server": "metorite",
+            "tool": "report_subagent",
+            "input": {
+              "agent_id": "${agent_id}",
+              "agent_type": "${agent_type}",
+              "event": "start"
+            },
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/subagent-report.mjs\"",
+            "async": true,
+            "timeout": 10
+          },
+          {
+            "type": "mcp_tool",
+            "server": "metorite",
+            "tool": "report_subagent",
+            "input": {
+              "agent_id": "${agent_id}",
+              "agent_type": "${agent_type}",
+              "event": "stop"
+            },
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Write|Edit|MultiEdit",

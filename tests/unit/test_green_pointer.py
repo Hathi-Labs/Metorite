@@ -63,7 +63,7 @@ TEST_REF = "${{ github.event_name != 'push' && needs.release-commit.outputs.sha 
 #: Every job that builds, tests, gates or deploys the release, and checks out.
 RELEASE_JOBS = {
     "lint", "test", "r8-suite", "r8-gate", "publish-release",
-    "deploy", "pull-delivery", "chat-smoke",
+    "deploy", "pull-delivery", "chat-smoke", "release-record",
 }
 #: The jobs of a push only. Neither builds nor ships a release.
 PUSH_ONLY = {"publish-staging", "mark-green"}

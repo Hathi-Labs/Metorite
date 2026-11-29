@@ -130,6 +130,15 @@ the body of ``GET /crm/aggregate``. The weekly digest
 queries, with the org of its run bound. So a digest number and a route
 number are one answer. Fence: ``tests/unit/test_crm_digest.py``.
 
+**Numbers that make sense** (NUM-2, ``project-docs/specs/number_sense.md``
+§4.2). A module answer over 1 to 3 whole months of a date field also reads
+the same measure for the 6 periods before it, in the SAME statement: only
+the start bound widens, and each row names its period. The answer carries
+them in ``baseline``. ``coverage`` counts the records with no value in the
+measure field, and the drafts and cancelled records where the module has a
+catalogue status. ``checks`` holds the ``outlier`` and ``coverage`` findings
+of ``acb_common.number_sense``. A ``concentration`` stays in ``findings``.
+
 **Two reads for My Day** (WS-58 MD-3e). ``my_overdue_deals`` and
 ``my_close_passed_deals`` are not routes. The feed's ``crm`` provider calls
 them with its own session, after the kill switch and the access rule. Each
@@ -140,19 +149,28 @@ Fence: ``tests/unit/test_feed_crm_kinds_r8.py``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.number_sense import (
+    CONCENTRATION_MIN_RECORDS,
+    COVERAGE_STATUSES,
+    coverage,
+    outlier,
+    part_period,
+)
 from acb_common.number_sense import findings as number_findings
+from acb_common.tool_refusals import record_semantic_refusal
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
@@ -164,23 +182,32 @@ from gateway.routes.crm.core import (
     Entity,
     _tenant_session,
     current_tenant,
+    default_deal_pipeline_sql,
     is_mirror_mode,
+    read_deal_stages,
     resolve_owner,
     router,
 )
+from gateway.routes.crm.core import _now as _crm_now
 from gateway.routes.crm.currency import CURRENCY_SQL, ordered_currencies
 from gateway.routes.crm.field_sql import (
+    BASELINE_MAX_RECORDS,
+    BASELINE_PERIODS,
     DATE_TYPES,
     FIELD_MEASURES,
     FIELD_PREFIX,
     GROUP2_KEY,
     STATUS_WORD,
     ZONE_PARAM,
+    Baseline,
     FieldRef,
     FieldScope,
+    LinkedNames,
+    LinkedWord,
     QueryNode,
     TextNumbers,
     admit_text_numbers,
+    baseline_range,
     check_group,
     check_groups,
     check_measure,
@@ -198,12 +225,15 @@ from gateway.routes.crm.field_sql import (
     from_source,
     group_sql,
     label_resolved,
+    link_names,
     lookup_ids,
+    lookup_names,
     matched_values,
     measure_sql,
     module_measure,
     module_scope,
     module_where,
+    near_values,
     one_group_order,
     overlay_amount,
     overlay_close,
@@ -214,20 +244,25 @@ from gateway.routes.crm.field_sql import (
     overlay_weighted,
     overlay_where,
     parse_query,
+    period_sql,
     q_refusal,
     query_core_refusal,
     query_off_refusal,
+    query_probe,
     query_ranges,
     query_where,
     split_sql,
     status_field,
+    status_sql,
     text_matches,
     text_number_keys,
     used_keys,
+    widen,
     word_names,
     zoned,
 )
 from gateway.routes.crm.flags import (
+    answer_first_allowed,
     long_read_allowed,
     module_find_allowed,
     semantic_model_allowed,
@@ -487,6 +522,16 @@ class AggregateGroup(BaseModel):
     label2: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class LinkedAs(BaseModel):
+    """SEM-2b: one word of the call that the server linked to a stored key:
+    the word as the caller wrote it, the key that the route read, and the step
+    of ``terms.link_field`` (``exact``, ``term``, ``case`` or ``label``)."""
+
+    word: str
+    key: str
+    step: str
+
+
 class SplitTotal(BaseModel):
     """CRM-Q25e part 2: the total of ONE field of a split."""
 
@@ -520,6 +565,11 @@ class AggregateResponse(BaseModel):
     #: key that the route read. Absent when every key was a real key.
     resolved: dict[str, str] | None = Field(
         default=None, exclude_if=lambda value: not value)
+    #: SEM-2b: each word of a module call that the server linked to a field,
+    #: for an org on ``SEMANTIC_MODEL_ORGS``. Absent with none, so the answer
+    #: of each older call stays the same.
+    linked_as: list[LinkedAs] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
     #: The stored type of ``group_field``, so a caller can tell a ``datetime``
     #: bucket, which reads the zone, from a ``date`` bucket, which does not.
     group_field_type: str | None = None
@@ -579,6 +629,11 @@ class AggregateResponse(BaseModel):
     #: CRM-Q34-7: ``q`` counted no record. At most 3 stored names nearest to
     #: ``q``, for the next call. Absent otherwise.
     nearest: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: SEM-3: a total that counted no record, on SEMANTIC_MODEL_ORGS: each
+    #: name filter whose value no record stores → the stored names nearest to
+    #: it. An empty map says that none is near. Absent otherwise.
+    near_values: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     #: CRM-Q34-10: the second group field, its label and its stored type.
     #: Absent with one group field.
     group_field2: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -599,6 +654,21 @@ class AggregateResponse(BaseModel):
     #: filter word (``field_sql.word_names``), so the tool words it. Absent
     #: with none, so the answer of each older call stays the same.
     filter_words: list[str] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    #: NUM-2 (``number_sense.md`` §4.2): the findings of the kinds ``outlier``
+    #: and ``coverage``, as ``Finding.wire()``. A ``concentration`` stays in
+    #: ``findings``, so no finding is in both lists. Absent with none.
+    checks: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
+    #: NUM-2: the same measure for each of the 6 periods before the asked
+    #: date range, oldest first, from the same scan. Each has ``period``,
+    #: ``value`` and ``records``. Absent with no date range.
+    baseline: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
+    #: NUM-2: ``records``, the records with ``no_value`` in the measure field,
+    #: and the count of each status that a total usually leaves out
+    #: (``statuses``). Absent with no measure field and no status field.
+    coverage: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None)
 
 
@@ -790,6 +860,9 @@ class _Acc:
     others: dict[str, float] = dc_field(default_factory=dict)
     #: CRM-Q25e part 2: the group of each field of a split after the first.
     parts: list[_Acc] = dc_field(default_factory=list)
+    #: NUM-2: the count of each status of :data:`COVERAGE_STATUSES` in the
+    #: group. Empty when the statement counts no status.
+    statuses: dict[str, int] = dc_field(default_factory=dict)
     #: CRM-Q34-10: the value as the row gave it, before any float: the
     #: ``numeric`` of the statement as a ``Decimal``. The cut of page 1
     #: rounds it (:func:`cents`) as SQL rounds it. None when the row gave
@@ -813,14 +886,18 @@ def _key(value: Any) -> str | None:
 
 async def _weighted(
     db: Any, key_sql: str, label_sql: str, where: str, params: dict[str, Any],
-    group_clause: str = " GROUP BY 1", *, deadline: float | None = None,
+    group_clause: str = " GROUP BY 1", *, pipeline_id: str | None = None,
+    deadline: float | None = None,
 ) -> dict[str | None, _Acc]:
     """Weighted ₹ for each key, one statement per open or ongoing lane.
     With no group, *group_clause* is empty and each lane gives one row. A
-    long read gives its one *deadline* (:func:`_keep_deadline`)."""
-    lanes = (await db.execute(
-        text("SELECT id, type, probability FROM crm_deal_statuses"), {},
-    )).fetchall()
+    long read gives its one *deadline* (:func:`_keep_deadline`).
+
+    CRM-M3b (D166): a deal with no win chance of its own takes the win
+    chance of its stage in the pipeline of the filter, else in the default
+    deal pipeline (``core.read_deal_stages``). The board and the reports read
+    the same lanes, so the three give one number for one deal."""
+    lanes = await read_deal_stages(db, pipeline_id)
     out: dict[str | None, _Acc] = {}
     for lane in lanes:
         if getattr(lane, "type", "open") not in WEIGHTED_TYPES:
@@ -937,11 +1014,22 @@ class _Read:
     #: the nearest stored names of a ``q`` that counted no record.
     near: list[str] | None = None
     nearest: list[str] | None = None
+    #: SEM-3: the stored names near each name filter of a total of no record.
+    near_values: dict[str, list[str]] | None = None
     #: CRM-Q34-11: each text field that the read took as a number, with its
     #: counts (``field_sql.admit_text_numbers``).
     text_numbers: dict[str, TextNumbers] = dc_field(default_factory=dict)
     #: CRM-Q34-5: each filter name that the read took as a filter word.
     filter_words: list[str] = dc_field(default_factory=list)
+    #: NUM-2: the asked date range in whole months, and the groups of each
+    #: period before it (-1 to -6) from the same statement.
+    base: Baseline | None = None
+    periods: dict[int, list[_Acc]] = dc_field(default_factory=dict)
+    #: NUM-2: the statuses that the statement counted in each group.
+    statuses: tuple[str, ...] = ()
+    #: SEM-2b: the words that the read linked, and the group field it read.
+    linked: tuple[LinkedWord, ...] = ()
+    group_field: str | None = None
 
 
 def _is_timeout(exc: DBAPIError) -> bool:
@@ -992,8 +1080,77 @@ def _day_of(scope: FieldScope | None, module: str | None, grouped: FieldRef | No
     return day, sql.key, sql.source
 
 
-def _acc_of(r: Any, fields: int) -> _Acc:
-    """One group of a row, with the part of each other field of a split."""
+def number_sense_on() -> bool:
+    """NUM-2 ships dark (CLAUDE.md §4, "Ship dark"). The baseline, the
+    coverage and the ``checks`` come only for an org that the answer-first
+    flag of CRM-Q33 serves (``flags.answer_first_allowed``: the questions, the
+    catalogue and ``CRM_ANSWER_FIRST_ORGS``). The org is the bound tenant,
+    never a request field (R5). An org outside it gets the statement and the
+    answer of before NUM-2, byte for byte."""
+    return answer_first_allowed(str(current_tenant() or ""))
+
+
+async def _module_size(db: Any, module: str) -> int | None:
+    """NUM-2: the records of *module* as the last fill step counted them
+    (``crm_field_fill.total``, the same number for each key), or None with
+    no fill row. One read of a few rows by the key of the table, never a
+    scan of the module. The org is the bound tenant (R5), and RLS holds the
+    session too."""
+    row = (await db.execute(text(
+        "SELECT max(total) AS n FROM crm_field_fill "
+        "WHERE organization_id = CAST(:agf_org AS uuid) AND entity = :agf_entity"),
+        {"agf_org": str(current_tenant()), "agf_entity": f"{MODULE_PREFIX}{module}"},
+    )).first()
+    n = getattr(row, "n", None) if row is not None else None
+    return None if n is None else int(n)
+
+
+async def _sense_columns(
+    db: Any, scope: FieldScope | None, module: str | None, day: FieldRef | None,
+    day_key: str, pairs: list[tuple[str, str]], bound: dict[str, Any], *, reads: bool,
+    sense: bool, nodes: tuple[QueryNode, ...] | None = None, words: bool = False,
+) -> tuple[Baseline | None, str, tuple[str, ...], str]:
+    """NUM-2: the baseline, its period SQL, the statuses that the statement
+    counts, and their columns. Each bound value goes into *bound*. *sense*
+    is the ONE read of :func:`number_sense_on` for the request.
+
+    The baseline: a module answer over 1 to 3 whole months of its day field
+    reads the 6 periods before it in the SAME scan. Only the start bound
+    widens, and each row names its period. The wider window groups more
+    rows, so a module with more than :data:`BASELINE_MAX_RECORDS` records,
+    or with no size in ``crm_field_fill``, gets no baseline.
+
+    The statuses: one count for each status that a total usually leaves
+    out, as more columns of the same statement. Only when the statement
+    reads the detoasted copy already (*reads*), as the day set."""
+    if not sense:
+        return None, "", (), ""  # dark: the statement is the one of before NUM-2
+    base = (baseline_range(scope, day, pairs, nodes or (), words=words)
+            if module is not None and day_key else None)
+    if base is not None and module is not None:
+        size = await _module_size(db, module)
+        if size is None or size > BASELINE_MAX_RECORDS:
+            base = None  # too large, or no size: the window stays as asked
+    if base is not None and not widen(bound, base):
+        base = None  # the start is not bound as asked, so the window stays
+    period = ""
+    if base is not None:
+        period, period_params = period_sql(day_key, base)
+        bound.update(period_params)
+    statuses: tuple[str, ...] = ()
+    counted = ""
+    if module is not None and reads:
+        columns, status_params = status_sql(scope, COVERAGE_STATUSES)
+        if columns:
+            statuses = tuple(COVERAGE_STATUSES)
+            bound.update(status_params)
+            counted = "".join(f", {column} AS agf_s{i}" for i, column in enumerate(columns))
+    return base, period, statuses, counted
+
+
+def _acc_of(r: Any, fields: int, statuses: tuple[str, ...] = ()) -> _Acc:
+    """One group of a row, with the part of each other field of a split, and
+    the count of each of *statuses* (NUM-2)."""
     acc = _Acc(
         value=None if r.value is None else float(r.value),
         s=float(r.s or 0), n=int(r.n or 0), name=r.label,
@@ -1004,19 +1161,30 @@ def _acc_of(r: Any, fields: int) -> _Acc:
         acc.parts.append(_Acc(value=None if v is None else float(v),
                               s=float(getattr(r, f"s{i}", 0) or 0),
                               n=int(getattr(r, f"n{i}", 0) or 0)))
+    for i, status in enumerate(statuses):
+        acc.statuses[status] = int(getattr(r, f"agf_s{i}", 0) or 0)
     return acc
 
 
 def _rows_of(rows: Any, fields: int, days: list[tuple[Any, Any, int]],
-             ) -> dict[str | None, _Acc]:
+             periods: dict[int, list[_Acc]] | None = None,
+             statuses: tuple[str, ...] = ()) -> dict[str | None, _Acc]:
     """The groups of the rows of one statement. A row of the day set
-    (``GROUPING()`` is 0 there) goes to *days* as ``(day, value, records)``."""
+    (``GROUPING()`` is 0 there) goes to *days* as ``(day, value, records)``.
+    NUM-2: with a baseline, each row names its period in ``agf_p``. Only the
+    rows of period 0, the asked range, are the answer and its days. A group
+    of an earlier period goes to *periods*, and its days are dropped."""
     out: dict[str | None, _Acc] = {}
     for r in rows:
+        period = getattr(r, "agf_p", None)
+        before = period is not None and int(period) != 0
         if int(getattr(r, "agf_gd", 1) or 0) == 0:
-            days.append((r.agf_day, r.value, int(r.c or 0)))
-        else:
-            out[_key(r.key)] = _acc_of(r, fields)
+            if not before:
+                days.append((r.agf_day, r.value, int(r.c or 0)))
+        elif before and periods is not None:
+            periods.setdefault(int(period), []).append(_acc_of(r, fields, statuses))
+        elif not before:
+            out[_key(r.key)] = _acc_of(r, fields, statuses)
     return out
 
 
@@ -1027,12 +1195,14 @@ async def _read(
     pairs: list[tuple[str, str]], params: ListParams, user: UserContext | None,
     fields: str | None = None, timeout_ms: int | None = None,
     status_group: bool = False, nodes: tuple[QueryNode, ...] | None = None,
+    sense: bool = False, link: bool = False,
 ) -> _Read:
     """Every statement of one aggregate, in the caller's tenant session.
     *fields* is the comma list of a split (CRM-Q25e part 2), and
     *timeout_ms* the budget of a long read: ONE deadline for all its
     statements (:func:`_keep_deadline`). *nodes* are the checked ``query``
-    of a module (SEM-1b-1), or None."""
+    of a module (SEM-1b-1), or None. *sense* is the one read of NUM-2's
+    flag for the request (:func:`number_sense_on`)."""
     ms = STATEMENT_TIMEOUT_MS if timeout_ms is None else timeout_ms
     deadline = None if timeout_ms is None else time.monotonic() + timeout_ms / 1000
     await db.execute(text(_TIMEOUT_SQL), {"ms": str(ms)})
@@ -1044,10 +1214,14 @@ async def _read(
     if module is not None:
         mod = await _module_filters(
             db, module, measure=measure, field=field, pairs=pairs, params=params,
-            status_group=status_group, fields=fields, nodes=nodes)
+            status_group=status_group, fields=fields, nodes=nodes,
+            group_field=group_field, link=link)
         scope, field_measure, field, zone = mod.scope, mod.field_measure, mod.field, mod.zone
+        # SEM-2b: every reader below takes the names that the link gave.
+        pairs, nodes, fields = mod.names.pairs, mod.names.nodes, mod.names.fields
+        group_field, linked = mod.names.group_field, mod.names.linked
         matched, text_numbers, words = mod.matched, mod.text_numbers, mod.words
-        ranges, filter_words = mod.ranges, mod.filter_words
+        ranges, filter_words, finding = mod.ranges, mod.filter_words, mod.finding
         table, where_sql, bound = MODULE_TABLE, mod.where_sql, mod.bound
         source = mod.source
         # CRM-Q34-7: the near pass reads under the filters of the call, with no q.
@@ -1056,6 +1230,7 @@ async def _read(
     else:
         assert found is not None
         matched, words, plain, ranges = {}, [], ("", {}), pairs
+        finding, linked = False, ()
         if group_by == "created_month" and await is_mirror_mode(db, current_tenant()):
             # The created date of a mirrored row is the import time (Q8).
             raise HTTPException(status_code=422, detail={
@@ -1093,6 +1268,8 @@ async def _read(
     # The fixed month groups read the zone too. A bound value, never text.
     bound[ZONE_PARAM] = zone
     money = module is None and found is not None and measure in DEAL_MEASURES
+    # CRM-M3b: the weighted lanes read the pipeline of the filter, as the board does.
+    lanes_of = params.pipeline_id if module is None else None
     codes: list[str] = []
     currency: str | None = None
     value_sql, sum_sql, count_sql = MEASURES.get(measure, ""), "0", "0"
@@ -1111,14 +1288,12 @@ async def _read(
                                        reads=bool(source))
     source = from_source(source, day_source)
     days: list[tuple[Any, Any, int]] = []
-    # One scan, two groupings: the answer's own, and the day. With no group,
-    # the empty set gives its one row even when no record matches, as the
-    # plain statement does.
-    sets = (
-        f" GROUP BY GROUPING SETS ({f'({key_sql})' if group_clause else '()'}, ({day_key}))"
-        if day_key else group_clause
-    )
-    grouping = f", {day_key} AS agf_day, GROUPING({day_key}) AS agf_gd" if day_key else ""
+    base, period, statuses, counted = await _sense_columns(
+        db, scope, module, day, day_key, pairs, bound, reads=bool(source), sense=sense,
+        nodes=nodes, words=finding)
+    more += counted  # the status counts are more columns of the ONE statement
+    periods: dict[int, list[_Acc]] = {}
+    sets, grouping = _grouping_sql(key_sql, group_clause, day_key, period)
 
     async def fetch(where_sql: str, args: dict[str, Any]) -> dict[str | None, _Acc]:
         await _keep_deadline(db, deadline)
@@ -1130,7 +1305,7 @@ async def _read(
             ),
             args,
         )).fetchall()
-        return _rows_of(rows, len(split), days)
+        return _rows_of(rows, len(split), days, periods, statuses)
 
     if money:
         # Task 888: one read for each currency. Never one sum over all of them.
@@ -1140,20 +1315,28 @@ async def _read(
             args = {**bound, "agg_currency": code}
             per[code] = (
                 await _weighted(db, key_sql, label_sql, scoped, args, group_clause,
-                                deadline=deadline)
+                                pipeline_id=lanes_of, deadline=deadline)
                 if measure == "weighted" else await fetch(scoped, args)
             )
         values, currency, codes = split_currencies(per)
     elif measure == "weighted":
         values = await _weighted(db, key_sql, label_sql, where_sql, bound, group_clause,
-                                 deadline=deadline)
+                                 pipeline_id=lanes_of, deadline=deadline)
     else:
         values = await fetch(where_sql, bound)
     near: list[str] | None = None
     nearest: list[str] | None = None
     if words and scope is not None and not sum(acc.rows for acc in values.values()):
+        kept = _set_aside(periods, days)
         values, near, nearest = await _near_pass(db, scope, words, plain, bound, fetch,
                                                   values)
+        _take_back(kept, near, periods, days)
+    close_names = None
+    if module is not None and scope is not None and not sum(
+            acc.rows for acc in values.values()):
+        probe = [*filter_probe(scope, pairs, finding)[0], *query_probe(scope, nodes)]
+        close_names = await near_values(db, str(current_tenant()), scope, module, probe,
+                                        matched)
     labels = await _labels(db, found, group_by) if found and group_by else {}
     order = (
         await _status_order(db, found) if found and group_by == "status" else {}
@@ -1166,8 +1349,10 @@ async def _read(
     )
     return _Read(values, labels, order, measured, grouped, zone, keys, matched=matched,
                  currency=currency, codes=codes, split=split, day=day, days=days,
-                 near=near, nearest=nearest, text_numbers=text_numbers,
-                 filter_words=filter_words)
+                 near=near, nearest=nearest, near_values=close_names,
+                 text_numbers=text_numbers,
+                 filter_words=filter_words, base=base, periods=periods,
+                 statuses=statuses, linked=linked, group_field=group_field)
 
 
 async def _with_query(
@@ -1200,6 +1385,49 @@ def _with_words(scope: FieldScope, words: list[str], where_sql: str,
     found = find_where(scope, words)
     bound.update(found.params)
     return f"{where_sql} AND {found.sql}", from_source(source, found.source)
+
+
+def _grouping_sql(key_sql: str, group_clause: str, day_key: str,
+                  period: str) -> tuple[str, str]:
+    """The GROUP BY text and the more columns of the day set (CRM-Q25e part
+    4) and of the period of a baseline (NUM-2).
+
+    One scan, two groupings: the answer's own, and the day. With no group,
+    the empty set gives its one row even when no record matches, as the
+    plain statement does. With a baseline, both sets also group by the
+    period, and only period 0 is the answer (:func:`_rows_of`). With no
+    day key, the text is *group_clause*, as before."""
+    if not day_key:
+        return group_clause, ""
+    lead = f"{period}, " if period else ""
+    answer_set = (f"({lead}{key_sql})" if group_clause
+                  else f"({period})" if period else "()")
+    grouping = f", {day_key} AS agf_day, GROUPING({day_key}) AS agf_gd"
+    if period:
+        grouping += f", {period} AS agf_p"
+    return f" GROUP BY GROUPING SETS ({answer_set}, ({lead}{day_key}))", grouping
+
+
+def _set_aside(periods: dict[int, list[_Acc]], days: list[tuple[Any, Any, int]],
+               ) -> tuple[dict[int, list[_Acc]], list[tuple[Any, Any, int]]]:
+    """NUM-2: the baseline periods and the days of the exact pass of ``q``,
+    set aside before the near pass fills both again. Both start empty."""
+    kept = (dict(periods), list(days))
+    periods.clear()
+    days.clear()
+    return kept
+
+
+def _take_back(kept: tuple[dict[int, list[_Acc]], list[tuple[Any, Any, int]]],
+               near: list[str] | None, periods: dict[int, list[_Acc]],
+               days: list[tuple[Any, Any, int]]) -> None:
+    """NUM-2: the baseline and the days are of the pass whose groups the
+    answer keeps. With no *near* name, the answer keeps the exact pass, so
+    its own periods and days come back (:func:`_set_aside`)."""
+    if near is None:
+        periods.clear()
+        periods.update(kept[0])
+        days[:] = kept[1]
 
 
 async def _near_pass(
@@ -1240,12 +1468,20 @@ class _ModuleRead:
     words: list[str]
     ranges: list[tuple[str, str]]
     filter_words: list[str]
+    #: SEM-2b: the names after the link (:func:`field_sql.link_names`). Each
+    #: reader of a name after this call takes these, never its own argument.
+    names: LinkedNames
+    #: CRM-Q34-5: the flag of the filter words, as ``module_where`` read it.
+    #: NUM-2 parses the pairs with the same flag (``baseline_range``).
+    finding: bool = False
 
 
 async def _module_filters(
     db: Any, module: str, *, measure: str, field: str | None,
     pairs: list[tuple[str, str]], params: ListParams, status_group: bool,
     fields: str | None = None, nodes: tuple[QueryNode, ...] | None = None,
+    group_field: str | None = None, group_field2: str | None = None,
+    link: bool = False,
 ) -> _ModuleRead:
     """The steps of ONE module read. The one place that builds the filters
     of a module total, so :func:`_read` and :func:`_read_pages` count the
@@ -1264,6 +1500,16 @@ async def _module_filters(
     if status_group:
         status_field(scope)
     field_measure, field = module_measure(measure, field)
+    # SEM-2b: a word that is no key links to one visible field, ONCE, before
+    # any reader of a name runs, so no reader sees the word. Only the route
+    # links (*link*).
+    names = LinkedNames(field, fields, group_field, group_field2, pairs, nodes)
+    if link:
+        names = await link_names(
+            db, str(current_tenant()), scope, module, field=field, fields=fields,
+            group_field=group_field, group_field2=group_field2, pairs=pairs,
+            nodes=nodes, words=finding)
+    field, fields, pairs, nodes = names.field, names.fields, names.pairs, names.nodes
     # SEM-1b-2: each range of `query` in the pair form, so the pair
     # readers below (the text numbers, the day check) read it too.
     queried = query_ranges(scope, nodes)
@@ -1287,16 +1533,18 @@ async def _module_filters(
     matches = await text_matches(db, str(current_tenant()), scope, module, probe)
     # Task 3128: a lookup filter by a Metorite id also matches its Zoho id.
     ids = await lookup_ids(db, str(current_tenant()), scope, probe)
-    where = module_where(scope, module, pairs, zone=zone, matches=matches, ids=ids,
-                         words=finding)
+    # SEM-3: a lookup filter by name counts the one stored name that it means.
+    stored = await lookup_names(db, str(current_tenant()), scope, module, probe, ids)
+    where = module_where(scope, module, pairs, zone=zone, matches={**matches, **stored},
+                         ids=ids, words=finding)
     where_sql, bound, source = where.sql, dict(where.params), where.source
-    matched = matched_values(pairs, owners, matches)
+    matched = matched_values(pairs, owners, {**matches, **stored})
     await _seed_aliases(db, module, probe, matches)
     # SEM-1b-1: the query joins the old filters by AND.
     where_sql, source = await _with_query(db, scope, module, nodes, zone, where_sql,
                                           bound, source, matched)
     return _ModuleRead(scope, field_measure, field, zone, where_sql, bound, source, matched,
-                       text_numbers, words, ranges, filter_words)
+                       text_numbers, words, ranges, filter_words, names, finding)
 
 
 # ── Two group fields, and pages of groups (CRM-Q34-10) ─────────────────────
@@ -1329,6 +1577,9 @@ class _Pages:
     text_numbers: dict[str, TextNumbers] = dc_field(default_factory=dict)
     #: CRM-Q34-5: the filter names that the route read as filter words.
     filter_words: list[str] = dc_field(default_factory=list)
+    #: SEM-2b: the words that the read linked, and the group field it read.
+    linked: tuple[LinkedWord, ...] = ()
+    group_field: str | None = None
 
 
 def paged_sql(inner: str, whole: str, order: str = GROUP_ORDER) -> str:
@@ -1356,6 +1607,7 @@ async def _read_pages(
     group_field2: str | None, bucket: str | None, pairs: list[tuple[str, str]],
     params: ListParams, page: int, size: int, timeout_ms: int | None,
     status_group: bool, nodes: tuple[QueryNode, ...] | None = None,
+    link: bool = False,
 ) -> _Pages | None:
     """One page of the groups of a module total, by one or two fields, in
     the caller's tenant session (CRM-Q34-10). The filters are the ones of
@@ -1365,9 +1617,13 @@ async def _read_pages(
     await db.execute(text(_TIMEOUT_SQL), {"ms": str(ms)})
     mod = await _module_filters(
         db, module, measure=measure, field=field, pairs=pairs, params=params,
-        status_group=status_group, nodes=nodes)
+        status_group=status_group, nodes=nodes, group_field=group_field,
+        group_field2=group_field2, link=link)
     scope, field_measure, field, zone = mod.scope, mod.field_measure, mod.field, mod.zone
     matched, text_numbers = mod.matched, mod.text_numbers
+    # SEM-2b: every reader below takes the names that the link gave.
+    pairs, nodes = mod.names.pairs, mod.names.nodes
+    group_field, group_field2 = mod.names.group_field or group_field, mod.names.group_field2
     measured = check_measure(scope, field) if field else None
     if group_field2 is None:
         grouped, grouped2 = check_group(scope, group_field, bucket), None
@@ -1423,7 +1679,7 @@ async def _read_pages(
                              *(name for name, _value in pairs),
                              *(leaf.key for node in nodes or () for leaf in node)])
     return _Pages(page_rows, head, measured, grouped, grouped2, zone, keys, matched,
-                  text_numbers, mod.filter_words)
+                  text_numbers, mod.filter_words, mod.names.linked, group_field)
 
 
 def _paging(
@@ -1476,7 +1732,7 @@ async def _compute_pages(
     group_field2: str | None, bucket: str | None, pairs: list[tuple[str, str]],
     params: ListParams, paging: tuple[int, int], timeout_ms: int | None,
     timed_out: dict[str, Any], status_group: bool,
-    nodes: tuple[QueryNode, ...] | None = None,
+    nodes: tuple[QueryNode, ...] | None = None, link: bool = False,
 ) -> AggregateResponse | None:
     """The paged answer of :func:`_compute` (CRM-Q34-10), or None for a date
     group of one field, which takes the answer of one page. A field that is
@@ -1490,6 +1746,7 @@ async def _compute_pages(
                     group_field2=group_field2, bucket=bucket, pairs=pairs,
                     params=params, page=paging[0], size=paging[1],
                     timeout_ms=timeout_ms, status_group=status_group, nodes=nodes,
+                    link=link,
                 )
             except HTTPException as exc:
                 raise await field_hint(db, module, exc) from None
@@ -1499,8 +1756,8 @@ async def _compute_pages(
         raise
     if got is None:
         return None
-    return _paged_answer(f"{MODULE_PREFIX}{module}", measure, group_field, bucket,
-                         got, *paging)
+    return _paged_answer(f"{MODULE_PREFIX}{module}", measure,
+                         got.group_field or group_field, bucket, got, *paging)
 
 
 def _paged_answer(
@@ -1557,7 +1814,13 @@ def _paged_answer(
         group_count=count, group_page=page, group_pages=-(-count // size),
         text_numbers={key: found.wire() for key, found in got.text_numbers.items()} or None,
         filter_words=got.filter_words or None,
+        linked_as=_linked_as(got.linked),
     )
+
+
+def _linked_as(linked: tuple[LinkedWord, ...]) -> list[LinkedAs]:
+    """SEM-2b: the ``linked_as`` of an answer, one entry for each word."""
+    return [LinkedAs(word=w.word, key=w.key, step=w.step) for w in linked]
 
 
 async def _seed_aliases(db: Any, module: str, pairs: list[tuple[str, str]],
@@ -1739,17 +2002,48 @@ async def aggregate(
     group_field, bucket = group_field or None, bucket or None
     fields, group_field2 = fields or None, group_field2 or None
     query = query or None
-    _found, module = _check(entity, measure, group_by, group_field, field, bucket, fields)
-    # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
-    # overlay they filter the module. With none, compute refuses them.
-    pairs = (field_pairs(request.query_params) if module is None
-             else _check_filters(module, request))
-    return await compute(
-        entity, measure=measure, group_by=group_by, field=field,
-        group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
-        fields=fields, long_read=long_read, group_field2=group_field2,
-        group_page=group_page, group_page_size=group_page_size, query=query,
-    )
+    # SEM-4: the entity key that a refusal line may hold. A core slug once it
+    # is checked, and a module once the read resolved its name.
+    seen = _SEEN_ENTITY.set("")
+    try:
+        found, module = _check(entity, measure, group_by, group_field, field, bucket,
+                               fields)
+        if found is not None:
+            _SEEN_ENTITY.set(found.slug)
+        # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
+        # overlay they filter the module. With none, compute refuses them.
+        pairs = (field_pairs(request.query_params) if module is None
+                 else _check_filters(module, request))
+        return await compute(
+            entity, measure=measure, group_by=group_by, field=field,
+            group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
+            fields=fields, long_read=long_read, group_field2=group_field2,
+            group_page=group_page, group_page_size=group_page_size, query=query,
+            link=True,
+        )
+    except HTTPException as exc:
+        await _count_refusal(_SEEN_ENTITY.get(), exc)
+        raise
+    finally:
+        _SEEN_ENTITY.reset(seen)
+
+
+async def _count_refusal(entity: str, exc: HTTPException) -> None:
+    """SEM-4: the log line and the daily count of a refused query of a member:
+    a 422 or a 404 that the route raises. FastAPI refuses a parameter of the
+    wrong type before the route runs, and that is not counted. The code is the
+    ``detail.code``, else ``invalid`` (a 404: ``not_found``). *entity* is a
+    real entity key or empty, which reads as ``unknown``, so no text of the
+    caller is logged. The digest and a verified question call :func:`compute`,
+    so they count nothing."""
+    if exc.status_code not in (404, 422):
+        return
+    detail = exc.detail
+    code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
+    missing = exc.status_code == 404
+    await record_semantic_refusal(
+        current_tenant(), "crm", code or ("not_found" if missing else "invalid"),
+        entity or "unknown")
 
 
 async def compute(
@@ -1760,6 +2054,7 @@ async def compute(
     fields: str | None = None, long_read: bool = False,
     group_field2: str | None = None, group_page: int | None = None,
     group_page_size: int | None = None, query: str | None = None,
+    link: bool = False,
 ) -> AggregateResponse:
     """The ONE body of an aggregate. ``GET /crm/aggregate`` calls it, and so
     does the weekly digest of CRM-Q28 (``crm_sync/digest.py``), so a digest
@@ -1777,7 +2072,13 @@ async def compute(
     under :func:`long_read_slot` with up to :data:`LONG_READ_SECONDS`.
 
     SEM-1b-1: *query* is the JSON text of the one query grammar, for a
-    module of an org on ``SEMANTIC_MODEL_ORGS``. The digest passes none."""
+    module of an org on ``SEMANTIC_MODEL_ORGS``. The digest passes none.
+
+    SEM-2b: with *link* (the route only), a word of a module call links to a
+    field. The digest and the run of a verified question call this function
+    with stored keys and no link. So a key that is gone does not move to
+    another field by the link. The label match of a measure and a group (task 3864) stays for
+    every caller. For an org on the flag, it skips a hidden field."""
     org = current_tenant()
     allowed = bool(org) and long_read_allowed(str(org))
     if long_read and allowed:
@@ -1788,6 +2089,7 @@ async def compute(
                 user=user, fields=fields, timeout_ms=int(left * 1000),
                 timed_out=LONG_TIMEOUT_DETAIL, group_field2=group_field2,
                 group_page=group_page, group_page_size=group_page_size, query=query,
+                link=link,
             )
     return await _compute(
         entity, measure=measure, group_by=group_by, field=field, group_field=group_field,
@@ -1795,8 +2097,14 @@ async def compute(
         timeout_ms=None,
         timed_out={**TIMEOUT_DETAIL, "long_read": True} if allowed else TIMEOUT_DETAIL,
         group_field2=group_field2, group_page=group_page, group_page_size=group_page_size,
-        query=query,
+        query=query, link=link,
     )
+
+
+#: SEM-4: the entity key of the aggregate of this request, for its refusal
+#: line: empty until it names a real entity.
+_SEEN_ENTITY: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "crm_aggregate_entity", default="")
 
 
 def _query_nodes(query: str | None, module: str | None) -> tuple[QueryNode, ...] | None:
@@ -1818,7 +2126,7 @@ async def _compute(
     params: ListParams, user: UserContext | None, fields: str | None,
     timeout_ms: int | None, timed_out: dict[str, Any], query: str | None = None,
     group_field2: str | None = None, group_page: int | None = None,
-    group_page_size: int | None = None,
+    group_page_size: int | None = None, link: bool = False,
 ) -> AggregateResponse:
     """The body of :func:`compute`, with the statement timeout of the read
     (None for the 10 s of :data:`STATEMENT_TIMEOUT_MS`) and the detail of
@@ -1835,17 +2143,21 @@ async def _compute(
     if status_group:
         group_by, group_field = None, STATUS_WORD
     group_field2 = group_field2 or None
+    # NUM-2: the flag is read ONCE for the request. The read and the answer
+    # take this one value, so a reload between them never mixes the two.
+    sense = number_sense_on()
     paging = _paging(module, group_field, fields, group_field2, group_page, group_page_size,
                      status_group=status_group, q=params.q)
     if paging is not None and module is not None and group_field is not None:
         # CRM-Q34-12: the paged path takes the API name too.
         async with _tenant_session() as db:
             module = resolve_module(await mirrored_modules(db), module)
+        _SEEN_ENTITY.set(f"{MODULE_PREFIX}{module}")
         paged = await _compute_pages(
             module, measure=measure, field=field, group_field=group_field,
             group_field2=group_field2, bucket=bucket, pairs=pairs, params=params,
             paging=paging, timeout_ms=timeout_ms, timed_out=timed_out,
-            status_group=status_group, nodes=nodes)
+            status_group=status_group, nodes=nodes, link=link)
         if paged is not None:
             return paged
     try:
@@ -1854,6 +2166,7 @@ async def _compute(
                 # CRM-Q34-12: a label or a plural gives the API name, and a
                 # miss is the 404 that names the close modules.
                 module = resolve_module(await mirrored_modules(db), module)
+                _SEEN_ENTITY.set(f"{MODULE_PREFIX}{module}")
             # CRM-Q20-3a: a core entity whose slot has an approved overlay
             # reads the module. With none, the read of today, unchanged.
             overlay = (
@@ -1879,6 +2192,7 @@ async def _compute(
                         field=field, group_field=group_field, bucket=bucket,
                         pairs=pairs, params=params, user=user, fields=fields,
                         timeout_ms=timeout_ms, status_group=status_group, nodes=nodes,
+                        sense=sense, link=link,
                     )
                 except HTTPException as exc:
                     # Task 3690: a field that is not on this module names
@@ -1939,9 +2253,14 @@ async def _compute(
     elif bucketed or group_by in MONTH_GROUPS:
         shown.sort(key=lambda g: (g.key is None, g.key or ""))
     total = None if values == 0 else _rounded(_combine(measure, [acc for _g, acc in groups]))
+    records = (
+        None if measure == "weighted" else sum(acc.rows for acc in read.values.values())
+    )
+    covered = _coverage(read, values, records) if sense else None
     return AggregateResponse(
         entity=found.slug if found is not None else f"{MODULE_PREFIX}{module}",
-        measure=measure, group_by=group_by, group_field=group_field,
+        measure=measure, group_by=group_by,
+        group_field=read.group_field or group_field,
         field=measured.key if measured is not None else None,
         field_type=measured.type if measured is not None else None,
         field_label=measured.label if measured is not None else None,
@@ -1970,15 +2289,14 @@ async def _compute(
         ],
         zone=read.zone,
         values=values,
-        records=(
-            None if measure == "weighted"
-            else sum(acc.rows for acc in read.values.values())
-        ),
+        records=records,
         overlay=read.overlay,
         matched=read.matched or None,
         near=read.near,
         nearest=read.nearest,
+        near_values=read.near_values,
         filter_words=read.filter_words or None,
+        linked_as=_linked_as(read.linked),
         split=_split_totals(read, measure, total, values, empty, [acc for _g, acc in rest]),
         text_numbers={key: found.wire() for key, found in read.text_numbers.items()} or None,
         findings=_findings(
@@ -1987,6 +2305,12 @@ async def _compute(
             group_by),
         next_group_page=_next_page(module, group_field, fields, rest, bucketed,
                                    status_group, params.q),
+        checks=_checks(read, measure, covered, today=_today(read.zone)) if sense else [],
+        baseline=[
+            {"period": label, "value": _rounded(value), "records": rows}
+            for period, label, value, rows in _periods(read, measure) if period < 0
+        ] if sense else [],
+        coverage=covered,
     )
 
 
@@ -2146,6 +2470,106 @@ def _findings(read: _Read, measure: str, bucket: str | None,
     return [f.wire() for f in found]
 
 
+# ── NUM-2: the baseline, the coverage and the checks (number_sense.md §4.2) ──
+
+
+def _periods(read: _Read, measure: str) -> list[tuple[int, str, float | None, int]]:
+    """``(period, label, value, records)`` for each period of the baseline,
+    oldest first, and the asked range last (period 0). Empty with no
+    baseline. A field measure with no value in a period has the value None,
+    as the total of an empty field has (CRM-Q25c item 3)."""
+    if read.base is None:
+        return []
+    out = []
+    for period in range(-BASELINE_PERIODS, 1):
+        accs = list(read.values.values()) if period == 0 else read.periods.get(period, [])
+        empty = read.measured is not None and sum(a.n for a in accs) == 0
+        value = None if empty else _combine(measure, accs)
+        out.append((period, read.base.label(period), value, sum(a.rows for a in accs)))
+    return out
+
+
+def _coverage(read: _Read, values: int | None, records: int | None) -> dict[str, Any] | None:
+    """The records of the answer, the records with no value in the measure
+    field, and the count of each status that a total usually leaves out,
+    all from the same statement. None with no measure field and no status
+    field, and for ``weighted``, which counts no records."""
+    if records is None or (read.measured is None and not read.statuses):
+        return None
+    out: dict[str, Any] = {"records": records}
+    if read.measured is not None and values is not None:
+        out["no_value"] = max(0, records - values)
+    if read.statuses:
+        out["statuses"] = {
+            status: sum(acc.statuses.get(status, 0) for acc in read.values.values())
+            for status in read.statuses
+        }
+    return out
+
+
+#: NUM-2: the measures whose period figure an ``outlier`` reads. A count and
+#: a sum grow with the records of a period. A min, a max or an average of a
+#: period is no figure of the same kind, so it gets no outlier. ``weighted``
+#: reads deals, which get no baseline.
+OUTLIER_MEASURES = frozenset({"count", "sum", "sum_amount"})
+#: NUM-2: the fewest records of an answer that a ``coverage`` check reads,
+#: the minimum that NUM-1 sets for a concentration
+#: (``number_sense.CONCENTRATION_MIN_RECORDS``). With fewer, a share of a few
+#: records is no signal. The ``coverage`` counts stay in the answer.
+COVERAGE_MIN_RECORDS = CONCENTRATION_MIN_RECORDS
+
+
+def _clock() -> datetime:
+    """NUM-2: now, from the one clock of the CRM routes (``core._now``).
+    The tests patch this function."""
+    return _crm_now()
+
+
+def _today(zone: str) -> date:
+    """NUM-2: the day of now in the CRM zone *zone*, the zone of each range
+    of the answer (CRM-Q25b). A zone that does not load reads as UTC."""
+    try:
+        tz = ZoneInfo(zone) if zone else ZoneInfo("UTC")
+    except (ValueError, KeyError, OSError):
+        tz = ZoneInfo("UTC")
+    return _clock().astimezone(tz).date()
+
+
+def _checks(read: _Read, measure: str, covered: dict[str, Any] | None, *,
+            today: date) -> list[dict[str, Any]]:
+    """NUM-2: the ``outlier`` of the asked range against the periods before
+    it, and the ``coverage`` of the answer (``acb_common.number_sense``, the
+    one rule and its thresholds). Each key is a period label that this
+    module makes from the bound dates, or a fixed word, never a record
+    value. A ``concentration`` stays in ``findings`` (:func:`_findings`).
+
+    A range that is not over on *today* (the CRM zone) has only part of
+    its records, so it gets no ``outlier``. A month or a quarter gets the
+    ``part_period`` of NUM-1 in its place, an ``info`` that says so. Only a
+    measure of :data:`OUTLIER_MEASURES` gets an outlier. An answer of fewer
+    than :data:`COVERAGE_MIN_RECORDS` records gets no coverage check."""
+    found = []
+    base = read.base
+    buckets = _periods(read, measure) if base is not None else []
+    if base is not None and buckets and measure in OUTLIER_MEASURES:
+        word = ("month" if base.months == 1
+                else "quarter" if base.months == 3 and base.start.month % 3 == 1
+                else "period")
+        if today <= base.end:
+            found.extend(part_period(word, base.start, today))
+        else:
+            asked = base.label(0)
+            found.extend(
+                f for f in outlier([(label, value, rows) for _p, label, value, rows in buckets],
+                                   bucket=word)
+                if f.key == asked)
+    if covered is not None and covered["records"] >= COVERAGE_MIN_RECORDS:
+        found.extend(coverage(
+            covered["records"], covered.get("no_value"), covered.get("statuses"),
+            measure=read.measured.label if read.measured is not None else "value"))
+    return [f.wire() for f in found]
+
+
 # ── Stage dwell (the read half of CRM-I1) ───────────────────────────────────
 
 #: Median and 90th percentile of the measured departures from each stage.
@@ -2159,23 +2583,36 @@ _DWELL_SQL = (
     "AND dwell_seconds IS NOT NULL GROUP BY from_status"
 )
 
+#: CRM-M3b (D166): the warning days of the deal's stage in the deal's own
+#: pipeline, else in the default deal pipeline for a deal with none, else the
+#: stage row. The join names the org of the deal on each side, so a read under
+#: a role that row level security does not bind joins no row of another org.
+_STAGE_LIMIT = "COALESCE(ps.max_dwell_days, s.max_dwell_days)"
+_MEMBERSHIP_JOIN = (
+    "LEFT JOIN crm_pipeline_stages ps ON ps.status_id = d.status_id "
+    "AND ps.organization_id = d.organization_id "
+    "AND ps.pipeline_id = COALESCE(d.pipeline_id, "
+    f"{default_deal_pipeline_sql('d.organization_id')}) "
+)
+
 #: The open deals past their limit. ``:days`` replaces each stage's
 #: ``max_dwell_days`` when the caller gives it. A stage with no limit, and a
 #: deal with no stage clock, is never overdue (``board.ts`` rule).
 _OVERDUE_FROM = (
     "FROM crm_deals d JOIN crm_deal_statuses s ON s.id = d.status_id "
+    f"{_MEMBERSHIP_JOIN}"
     "WHERE s.type <> ALL(CAST(:closing AS text[])) "
     "AND d.status_changed_at IS NOT NULL "
-    "AND COALESCE(CAST(:days AS int), CAST(s.max_dwell_days AS int)) IS NOT NULL "
+    f"AND COALESCE(CAST(:days AS int), CAST({_STAGE_LIMIT} AS int)) IS NOT NULL "
     "AND d.status_changed_at < now() - make_interval(days => "
-    "COALESCE(CAST(:days AS int), CAST(s.max_dwell_days AS int)))"
+    f"COALESCE(CAST(:days AS int), CAST({_STAGE_LIMIT} AS int)))"
 )
 
 _OVERDUE_SQL = (
     "SELECT d.id, d.name, d.owner_email, d.amount, d.currency, "
     "s.name AS stage, "
     "EXTRACT(EPOCH FROM (now() - d.status_changed_at)) / 86400.0 AS days_in, "
-    "COALESCE(CAST(:days AS int), CAST(s.max_dwell_days AS int)) AS limit_days "
+    f"COALESCE(CAST(:days AS int), CAST({_STAGE_LIMIT} AS int)) AS limit_days "
     f"{_OVERDUE_FROM} "
     "ORDER BY d.status_changed_at ASC, d.id LIMIT :limit OFFSET :offset"
 )
@@ -2206,7 +2643,7 @@ _MINE = (
 #: no ``:days`` override, so a stage with no limit never fires.
 _MY_OVERDUE_SQL = (
     "SELECT d.id, d.name, s.name AS stage, d.status_changed_at, "
-    "CAST(s.max_dwell_days AS int) AS limit_days "
+    f"CAST({_STAGE_LIMIT} AS int) AS limit_days "
     f"{_OVERDUE_FROM}{_MINE} "
     "ORDER BY d.status_changed_at ASC, d.id LIMIT :limit"
 )
@@ -2333,8 +2770,18 @@ async def stage_dwell(
                 stages=[], overdue=[], overdue_total=0,
                 reason=MIRROR_DWELL_REASON,
             )
+        # CRM-M3b: each stage reads the warning days of the default deal
+        # pipeline, as the overdue rule does for a deal with no pipeline.
         lanes = (await db.execute(
-            text("SELECT * FROM crm_deal_statuses ORDER BY position, name"), {},
+            text(
+                f"SELECT s.id, s.name, s.type, {_STAGE_LIMIT} AS max_dwell_days "
+                "FROM crm_deal_statuses s LEFT JOIN crm_pipeline_stages ps "
+                "ON ps.status_id = s.id AND ps.organization_id = s.organization_id "
+                "AND ps.pipeline_id = "
+                f"{default_deal_pipeline_sql('s.organization_id')} "
+                "ORDER BY s.position, s.name"
+            ),
+            {},
         )).fetchall()
         measured = {
             str(r.name): r

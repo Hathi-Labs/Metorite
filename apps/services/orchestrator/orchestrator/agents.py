@@ -300,6 +300,24 @@ _PROPOSALS_SWAP: tuple[str, str] = (
     "  edit behind a card. A person accepts it in the Knowledge app. You never publish\n",
 )
 
+# PAR-3 (task 3105, chat_parity.md wave P-5). With KNOWLEDGE_CHAT_WRITES on
+# too, the tool list of the persona gains the line of the four Knowledge
+# writes, by one more exact swap. Off, the persona does not change, byte for
+# byte. Fence: tests/unit/test_kb_chat_writes.py.
+_KB_WRITES_SWAP: tuple[str, str] = (
+    _COMPANY_SEARCH_SWAPS[0][1],
+    _COMPANY_SEARCH_SWAPS[0][1]
+    + "- create_page, edit_page, create_space, edit_space: when the member asks you to\n"
+    "  write a page, change a draft page, or make or change a space in Knowledge. Each\n"
+    "  one shows the full text on a card first. A new page is a draft. edit_page changes\n"
+    "  only a draft. For a published page, use propose_edit. You never publish\n"
+    # PAR-3b (task 3901): the move, the revert and the eight more reads.
+    "- move_page, revert_page: move a draft page, or bring back an old version of a\n"
+    "  draft, behind a card. A person moves or reverts a published page in the app\n"
+    "- list_pages, list_recent, read_page_version, list_backlinks, list_proposals,\n"
+    "  list_sources, list_gaps, list_maintenance: read more of Knowledge\n",
+)
+
 
 # WS-63 PZ-6a (personalization.md §5.5). With ASSISTANT_PROFILE_ENABLED on,
 # the memory tools of the persona gain the line of the four profile writes,
@@ -369,6 +387,19 @@ _PROFILE_CARD_SWAP: tuple[str, str] = (
 )
 
 
+# WS-63 PZ-54 (personalization.md §20.1, D235.1). With the card writes on AND
+# `ASSISTANT_PROFILE_CONCERNS_ORGS` naming the org, the offer line gains the
+# concern, by one exact swap after `_PROFILE_CARD_SWAP`. Off, the persona is
+# as before PZ-54, byte for byte. Fence: tests/unit/test_profile_concern.py.
+_PROFILE_CONCERN_SWAP: tuple[str, str] = (
+    "  in words first. Do not offer on WhatsApp.\n",
+    "  in words first. Do not offer on WhatsApp.\n"
+    "  When the member asks you to watch something, or asks about the same worry\n"
+    "  again, that offer may keep it as a concern: kind concern, in their own words.\n"
+    "  Only they see a concern.\n",
+)
+
+
 # WS-67 OA-4 (one_assistant_context.md §4). With CHAT_CONSTRAINTS on, the
 # memory tools of the persona gain the line of the two correction tools, by
 # one exact swap. Off, the persona does not change, byte for byte. "Only the
@@ -409,7 +440,8 @@ _SPAWN_ANCHOR = "THE SHAPE OF A ROUTINE REPLY."
 def _orchestrator_instructions(
     company_search: bool, recency: bool = False, proposals: bool = False,
     *, profile: bool = False, constraints: bool = False, spawn: bool = False,
-    card_writes: bool = False, find: bool = False,
+    card_writes: bool = False, find: bool = False, kb_writes: bool = False,
+    concerns: bool = False,
 ) -> str:
     """The persona. Off, ``_PULL_INSTRUCTIONS`` itself. On, the three swaps.
 
@@ -420,8 +452,11 @@ def _orchestrator_instructions(
     the "Where else" line, only then. Each acts only when *company_search*
     is on too. *profile* (PZ-6a) adds :data:`_PROFILE_SWAP`
     on its own, and *card_writes* (PZ-32) then adds :data:`_PROFILE_CARD_SWAP`.
+    *concerns* (PZ-54) then adds :data:`_PROFILE_CONCERN_SWAP`, only with
+    both on.
     *constraints* (WS-67 OA-4) adds :data:`_CONSTRAINTS_SWAP` on its own.
-    *spawn* (WS-67 OA-9e) adds :data:`_SPAWN_BLOCK`.
+    *spawn* (WS-67 OA-9e) adds :data:`_SPAWN_BLOCK`. *kb_writes* (PAR-3)
+    adds :data:`_KB_WRITES_SWAP`, only with *company_search* on too.
     """
     if not company_search and not profile and not constraints and not spawn:
         return _PULL_INSTRUCTIONS
@@ -430,9 +465,11 @@ def _orchestrator_instructions(
         (_COMPANY_SEARCH_SWAPS if company_search else ())
         + ((_RECENCY_SWAP,) if company_search and recency else ())
         + ((_PROPOSALS_SWAP,) if company_search and proposals else ())
+        + ((_KB_WRITES_SWAP,) if company_search and kb_writes else ())
         + ((_FIND_SWAP,) if company_search and recency and find else ())
         + ((_PROFILE_SWAP,) if profile else ())
         + ((_PROFILE_CARD_SWAP,) if profile and card_writes else ())
+        + ((_PROFILE_CONCERN_SWAP,) if profile and card_writes and concerns else ())
         + ((_CONSTRAINTS_SWAP,) if constraints else ())
     )
     for old, new in swaps:
@@ -464,6 +501,15 @@ def _knowledge_propose_enabled() -> bool:
     except ImportError:  # pragma: no cover — acb_skills ships with the platform
         return False
     return knowledge_propose_enabled()
+
+
+def _knowledge_chat_writes_enabled() -> bool:
+    """The one reader of ``KNOWLEDGE_CHAT_WRITES``, in ``acb_skills`` (PAR-3)."""
+    try:
+        from acb_skills.knowledge_tools import knowledge_chat_writes_enabled
+    except ImportError:  # pragma: no cover — acb_skills ships with the platform
+        return False
+    return knowledge_chat_writes_enabled()
 
 
 def _chat_constraints_enabled() -> bool:
@@ -536,6 +582,29 @@ def _profile_card_writes_enabled(org: str | None = None) -> bool:
         return False
 
 
+def _profile_concerns_enabled(org: str | None = None) -> bool:
+    """True when the concerns of the profile are on for this agent's org
+    (PZ-54). The rule is ``acb_common.assistant_profile.concerns_for``
+    (``ASSISTANT_PROFILE_CONCERNS_ORGS``, empty means off). The org is found
+    as :func:`_assistant_profile_enabled` finds it, and a caller with none
+    fails closed. The tool asks the same rule again at each call
+    (``profile_tools._plan_fact``). Never raises."""
+    try:
+        from acb_common.assistant_profile import concerns_for
+
+        if not org:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        if not org:
+            from orchestrator.executor import _current_run_org
+
+            org = _current_run_org()
+        return concerns_for(org)
+    except Exception:
+        return False
+
+
 def _spawn_subagents_enabled(org: str | None = None) -> bool:
     """True when ``spawn_subagents`` is on for this assistant's organization.
 
@@ -584,6 +653,31 @@ def _chat_pin_enabled(org: str | None = None) -> bool:
 
             org = _current_run_org()
         return pin_tool_allowed(org)
+    except Exception:
+        return False
+
+
+def _home_tools_enabled(org: str | None = None) -> bool:
+    """True when the Home tools are on for this assistant's org.
+
+    PAR-8b (``chat_parity.md`` §6.4, task 3903). The rule is the one reader of
+    ``HOME_TOOLS_ORGS``, ``acb_skills.home_tools.home_tools_on``. The org is
+    found as :func:`_spawn_subagents_enabled` finds it, and a caller with none
+    fails closed. Each route asks its own gates again at each call. Never
+    raises.
+    """
+    try:
+        from acb_skills.home_tools import home_tools_on
+
+        if not org:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        if not org:
+            from orchestrator.executor import _current_run_org
+
+            org = _current_run_org()
+        return home_tools_on(org)
     except Exception:
         return False
 
@@ -1205,6 +1299,9 @@ def build_orchestrator_agent(
     # WS-61 KB-5a: read once too, so the persona line and the two tools agree.
     # Off until KB-5b ships the Review view, where a person accepts.
     proposals = company_search and _knowledge_propose_enabled()
+    # PAR-3 (task 3105): read once too, so the persona line and the four
+    # Knowledge writes agree.
+    kb_writes = company_search and _knowledge_chat_writes_enabled()
     # WS-63 PZ-5: read once, so the tool list follows one reading of the flag.
     # PZ-25: per organization, so read it on the bound run, never at import.
     profile_on = _assistant_profile_enabled(organization_id)
@@ -1220,12 +1317,16 @@ def build_orchestrator_agent(
     # Build the instructions; append memory context when present.
     # WS-63 PZ-32: the offer line only where the card writes are on.
     card_writes_on = profile_on and _profile_card_writes_enabled(organization_id)
+    # WS-63 PZ-54: the concern line only where the card writes are on too.
+    concerns_on = card_writes_on and _profile_concerns_enabled(organization_id)
     instructions = _orchestrator_instructions(company_search, recency, proposals,
                                               profile=profile_on,
                                               constraints=constraints_on,
                                               spawn=_spawn_subagents_enabled(organization_id),
                                               card_writes=card_writes_on,
-                                              find=find_on)
+                                              concerns=concerns_on,
+                                              find=find_on,
+                                              kb_writes=kb_writes)
 
     # Memory tools — active read/write to Mem0 + Graphiti knowledge graph.
     # Gives the orchestrator the same memory capabilities that injected
@@ -1272,14 +1373,28 @@ def build_orchestrator_agent(
         # name, the docstring and the signature, so the schema does not change.
         # Fence: tests/unit/test_find_tools.py.
         if find_on:
-            from acb_skills.company_search_tools import resolve_name
+            from acb_skills.company_search_tools import card_on, resolve_name, resolve_name_card
             from acb_skills.pack_tool_guard import guard
 
+            # KG-7 (D-FIND-3): the card form of `resolve_name`, of the same
+            # name, only for an org of GRAPH_SEARCH_ORGS. Every other org keeps
+            # its tool list byte for byte. Fence: tests/unit/test_resolve_name_card.py.
+            name_tool = resolve_name_card if card_on(organization_id) else resolve_name
             retrieval_tools = [guard(company_tool, name="search_company"),
-                               guard(resolve_name, name="resolve_name"),
+                               guard(name_tool, name="resolve_name"),
                                read_page, list_spaces]
         if proposals:
             retrieval_tools += [propose_page, propose_edit]
+        # PAR-3 (task 3105): the four Knowledge writes, only with
+        # KNOWLEDGE_CHAT_WRITES on. Each shows the full text on one card.
+        if kb_writes:
+            from acb_skills.knowledge_tools import MORE_READ_TOOLS as _KB_MORE_READS
+            from acb_skills.knowledge_tools import MOVE_REVERT_TOOLS as _KB_MOVE_REVERT
+            from acb_skills.knowledge_tools import WRITE_TOOLS as _KB_WRITE_TOOLS
+
+            # PAR-3b (task 3901): the move, the revert and the eight more
+            # reads, on the same flag, after the four writes.
+            retrieval_tools += [*_KB_WRITE_TOOLS, *_KB_MOVE_REVERT, *_KB_MORE_READS]
     else:
         retrieval_tools = [retrieve_entity_context, retrieve_sales_context]
     # WS-63 PZ-5: `resolve_person`, only with the profile on for the org (PZ-25).
@@ -1289,10 +1404,12 @@ def build_orchestrator_agent(
     # WS-63 PZ-6a: the four profile writes, on the same one path, with the
     # persona line of `_PROFILE_SWAP`. Each refuses outside the member's own
     # chat. Fence: tests/unit/test_profile_write_tools.py.
-    # WS-FIND FIND-6: `resolve_person` stays in the list. `resolve_name` has
-    # no member, no saved alias and no address yet, so the parity of D-FIND-3
-    # does not hold (find_engine.md §5.3, as built). For an org of FIND_ORGS
-    # it takes the guard of the find tools.
+    # WS-FIND FIND-6: `resolve_person` stays in the list. FIND-6b gave
+    # `resolve_name` the member, the saved alias and the address, so the
+    # parity of D-FIND-3 holds, except for the limits that find_engine.md
+    # §5.2 lists ("Limits of FIND-6b"). `resolve_person` leaves one release
+    # later, in the next PR (find_engine.md §5.3). For an org of FIND_ORGS it
+    # takes the guard of the find tools.
     if profile_on:
         from acb_skills.profile_tools import WRITE_TOOLS, resolve_person
 
@@ -1349,6 +1466,14 @@ def build_orchestrator_agent(
         from acb_skills.chat_pin_tools import TOOLS as _PIN_TOOLS
 
         pin_tools = list(_PIN_TOOLS)
+    # PAR-8b (chat_parity.md §6.4, task 3903): the Home page, Needs you and the
+    # shell, the orchestrator's own, on this one path. Dark until
+    # HOME_TOOLS_ORGS names the org. Fence: tests/unit/test_home_tools.py.
+    home_tools: list[Any] = []
+    if _home_tools_enabled(organization_id):
+        from acb_skills.home_tools import HOME_TOOLS as _HOME_TOOLS
+
+        home_tools = list(_HOME_TOOLS)
     core_tools: list[Any] = [
         *retrieval_tools,
         *profile_tools,
@@ -1359,6 +1484,7 @@ def build_orchestrator_agent(
         *guide_tool_list,
         *spawn_tools,
         *pin_tools,
+        *home_tools,
         spawn_copilot_agent,
         delegate_to_agent,
         *_memory_tools,
@@ -1390,6 +1516,7 @@ async def enrich_instructions_with_memory(
     user_id: str,
     user_query: str,
     thread_id: str | None = None,
+    organization_id: str | None = None,
 ) -> str:
     """Return an instructions string with Mem0 + Graphiti context appended.
 
@@ -1402,6 +1529,8 @@ async def enrich_instructions_with_memory(
     session in Redis (specs/llm_caching_memory.md Phase 4) so it stays
     byte-stable across turns — otherwise Mem0's per-query semantic search
     returns a different block each turn and defeats cross-turn prompt caching.
+    The cache key carries *organization_id*, the org of the caller's
+    server-side ``UserContext`` (task 570). With no org, nothing is cached.
 
     A CACHE BREAK sentinel is inserted between the stable base instructions and
     the dynamic memory block so the acb_llm.prompt_cache transform can put an
@@ -1432,13 +1561,14 @@ async def enrich_instructions_with_memory(
 
         _redis = None
         try:
-            from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-            _redis = await _get_client()
+            from acb_common.tenant_redis import get_tenant_redis  # noqa: PLC0415
+            _redis = get_tenant_redis()
         except Exception:  # noqa: BLE001 — no Redis → fetch fresh each turn
             _redis = None
 
         memory_block = await get_session_memory(
-            redis=_redis, thread_id=thread_id, build=_build_memory_block
+            redis=_redis, organization_id=organization_id,
+            thread_id=thread_id, build=_build_memory_block,
         )
     except ImportError:
         memory_block = await _build_memory_block()
