@@ -57,16 +57,17 @@ const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
  */
 export const COUNT_CLASS = "ml-auto min-w-[5rem] max-w-[60%] text-right text-[11px] text-muted-foreground [overflow-wrap:anywhere]";
 /**
- * A cell that holds only a status ("Working", "Open") never wraps and never
- * shrinks. A topology chip, a name or a count gives way first (task 4341).
- */
-/**
  * The topology chip of a row is the part that gives way: it may shrink (no
  * `shrink-0`, so it is not `STATE_PILL`), it cuts with an ellipsis, and its
  * title holds the whole name.
  */
 export const TEAM_CHIP_CLASS =
   "inline-block min-w-0 max-w-[40%] shrink truncate rounded-full bg-secondary px-1.5 py-px text-[11px] font-medium text-secondary-foreground";
+
+/**
+ * A cell that holds only a status ("Working", "Open") never wraps and never
+ * shrinks. A topology chip, a name or a count gives way first (task 4341).
+ */
 export const STATUS_CLASS = "ml-auto shrink-0 whitespace-nowrap text-right text-[11px] text-muted-foreground";
 
 export interface AgentsOutlineProps {
