@@ -33,6 +33,7 @@ import CommandJump from "./CommandJump";
 import Elevation from "./Elevation";
 import Identity from "./Identity";
 import ThemeToggle from "./ThemeToggle";
+import { productName } from "@/lib/brand";
 
 type NavItem = {
   href: string;
@@ -120,9 +121,9 @@ export default function Header() {
   return (
     <aside className="sidebar">
       <a href="/" className="brand">
-        <span className="mark" aria-hidden="true">M</span>
+        <span className="mark" aria-hidden="true">{productName().charAt(0)}</span>
         <span className="brandname">
-          Metorite <span>Operator</span>
+          {productName()} <span>Operator</span>
         </span>
       </a>
 

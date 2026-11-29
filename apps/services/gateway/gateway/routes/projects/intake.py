@@ -82,6 +82,7 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import parse_when
 from gateway.routes.projects.personal import stored_due
+from gateway.routes.projects.task_vectors import enqueue_embed
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -324,6 +325,10 @@ async def capture_intake(
         # project (§1.2) gets no job. Fence: `test_align_trigger.py`.
         if not getattr(target, "personal_owner", None):
             await enqueue_check(db, str(task.id), current_tenant(), row=task, known_team=True)
+        # WS-SF SF-1 (`software_factory.md` §3.1). The vector job of a Bug or
+        # Ticket task, in THIS transaction, beside ALN-1. Off, no SQL. Fence:
+        # `test_task_vectors.py`.
+        await enqueue_embed(db, str(task.id), current_tenant(), row=task)
         wrapper = await insert_row(db, "pm_intake", {
             "task_id": str(task.id),
             "status": "pending",
