@@ -115,12 +115,18 @@ AREAS: dict[str, str] = {
     "pipeline_stage": "Pipeline stage",
     "view": "Saved view",
     "rule": "Business rule",
+    # Task 3971: the approve, dismiss and undo of a field map suggestion, and
+    # the re-run of the AI analysis. No Undo of the history reverses them,
+    # so their rows say ``reversible: false``. The suggestion has its own
+    # undo route, and a started analysis cannot stop.
+    "mapping_suggestion": "Field map suggestion",
+    "analysis": "AI analysis",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
 ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
-    "lost_reason", "pipeline", "pipeline_stage",
+    "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.
@@ -221,8 +227,11 @@ def _email(value: str | None) -> str | None:
     return folded or None
 
 
-async def via_of(request: Request) -> str:
+async def via_of(request: Request | None) -> str:
     """``chat`` when an in-product agent made this request, else ``ui``.
+
+    A direct call of a route function, as a hermetic test makes, passes no
+    request, and it logs ``ui`` (task 3971).
 
     The server decides it, and the body never does (WS-CRM CRM-M3a). Two
     facts must both hold:
@@ -241,6 +250,8 @@ async def via_of(request: Request) -> str:
     too, so this check is never weaker than the identity of the row.
     Fence: ``tests/unit/test_crm_pipelines_native.py``.
     """
+    if request is None:
+        return VIA_UI
     stamps = request.headers.getlist(ACTOR_VIA_HEADER)
     if len(stamps) != 1 or not _CHAT_STAMP.fullmatch(stamps[0].strip().lower()):
         return VIA_UI

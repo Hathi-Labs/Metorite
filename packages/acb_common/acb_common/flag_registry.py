@@ -46,6 +46,17 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the edge does not list `report_box_health`, and
+    # `POST /agent-box-health` answers 404, so no box writes its health. The
+    # one reader is `acb_auth.agent_oauth.box_health_allowed`. The gateway and
+    # the edge both read it, so both units need the same value. A SIGHUP
+    # reload applies a change in the gateway. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_box_health_r8.py.
+    agent_box_health_orgs: str = ""
+
     # ── Agents: release the runs of a session (WS-MCP SW-62 item 4, task 4137) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
