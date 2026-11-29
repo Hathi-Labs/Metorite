@@ -1,25 +1,35 @@
 "use client";
 
 /**
- * The Agents view · the Graph lens (WS-MCP AMR-1, `agent_coordination.md` §5.12).
+ * The Agents view · the map (WS-MCP AMR-5, `agent_coordination.md` §3.12.8).
  *
- * Reading this as: the board cards of the Board lens, laid in four columns, so
- * the lines can say who dispatched whom and what each session waits on. The
- * layout is the pure `layoutGraph`. `@xyflow/react` pans and zooms it
- * (§3.12.4 rule 6), as the map of SW-103 does.
+ * Reading this as: everyone's work as one mind map, left to right: the scope,
+ * the person, the orchestrator, the agent and its sub-agents. The layout is the
+ * pure `layoutGraph`. `@xyflow/react` pans and zooms it (§3.12.4 rule 6), as the
+ * map of SW-103 does. Each node folds in place with one chevron.
  *
- * AMR-4 (§3.12.9): one orchestrator of a large fleet draws bounded, with one
- * bucket for each state of the rest. A session opens its sub-agent rows. Under
- * 60 % zoom the cards show their names only.
+ * AMR-4 (§3.12.9): an agent opens its sub-agent rows. Under 60 % zoom the cards
+ * show their names only.
+ *
+ * AMR-9 (task 4227): the delivery rail at the right says who holds the work
+ * now. A click on a station filters the map to the cards it holds. A click on
+ * a People row opens the questions. Each card draws at most one baton line.
+ *
+ * AMR-7 (task 4208): under All, the map is the whole tree, with a machine
+ * level between the person and the orchestrator. Each parent node keeps its
+ * chevron. Shift and a click on a chevron folds or opens the whole branch. A
+ * click on a node selects it and never changes the scope. A minimap shows
+ * where the view is, and only the nodes on screen draw.
  *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click selects a node,
- * and the details open beside the graph.
+ * and the details open beside the map.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Handle,
   MarkerType,
+  MiniMap,
   Panel,
   Position,
   ReactFlow,
@@ -27,6 +37,7 @@ import {
   useReactFlow,
   useStore,
   type Edge,
+  type FitViewOptions,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -36,57 +47,96 @@ import { useTheme } from "next-themes";
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
+import { agentLineStroke } from "@/lib/statusAccent";
+import { relativeTime } from "@/lib/taskCard";
 
+import {
+  type StationKey,
+  NO_DATA_MARK,
+  ageWords,
+  personRowText,
+  stationText,
+  toneChip,
+  toneKey,
+  toneMark,
+  toneWord,
+} from "../lib/agentBaton";
 import {
   type Graph,
   type GraphEdgeKind,
   type GraphNode,
-  type OpenSubs,
-  blockSentence,
-  blockWord,
+  type GraphOptions,
   layoutGraph,
-  layoutOrchestrator,
   relatedNodes,
 } from "../lib/agentGraph";
 import {
-  type LensFilters,
-  type LensGroup,
   type LensModel,
   type LensSession,
   type LensState,
   activeCount,
+  cardFact,
   countStates,
-  foldWord,
+  downWords,
+  hasDown,
   lensEdge,
   lensWord,
   machineWord,
-  subWords,
+  subRowWords,
+  workLine,
 } from "../lib/agentLenses";
-import { type BucketWindows, NAMES_ONLY_BELOW, bucketWord } from "../lib/agentScale";
-import { BucketRow } from "./AgentBoardList";
-import { CARD_FACE, CountLine, FoldRow, SessionCard, pressKeys } from "./AgentSessionCard";
-import { Square } from "./AgentSquares";
+import { jobRowWords } from "../lib/agentDownstream";
+import {
+  NO_DATA,
+  NO_ONE_WAITS,
+  OLDEST_WORD,
+  PEOPLE_STATION,
+  STATION_WORDS,
+  WAITS_ON_WORD,
+  childStartedWhen,
+  contextPlace,
+} from "../lib/agentMap";
+import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
+import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
+import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
+import { EVERYONE } from "./AgentDetails";
+import { JobLine, JobLink } from "./AgentJobs";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
+import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
-export const GRAPH_LABEL = "Graph of people, orchestrators and sessions";
+export const GRAPH_LABEL = "Map of people, orchestrators and agents";
+export { EVERYONE };
+export const LEGEND_LABEL = "Legend";
+/** The squares of a folded person card. The rest read "+N". */
+const CARD_SQUARES = 28;
 
 const LINE: Record<GraphEdgeKind, string> = {
   tree: "color-mix(in srgb, var(--muted-foreground) 45%, transparent)",
   dispatch: "color-mix(in srgb, var(--muted-foreground) 70%, transparent)",
-  you: "var(--warning)",
-  wait: "color-mix(in srgb, var(--primary) 75%, transparent)",
+  baton: agentLineStroke(toneKey("ok")),
+  trunk: agentLineStroke(toneKey("ok")),
 };
+/** AMR-9: a baton line is dashed, so it never reads as a dispatch line. */
+const BATON_DASH = "5 4";
 
-/** What a node can ask of the graph. */
-interface NodeActions {
+
+/** What a node can ask of the map. */
+export interface NodeActions {
   onPick: (node: GraphNode) => void;
-  onFold: (sessionId: string) => void;
+  /** Folds or unfolds the node in place. AMR-7: `deep` (Shift and a click) does the whole branch. */
+  onFold: (node: GraphNode, deep?: boolean) => void;
   onHover: (id: string | null) => void;
   /** AMR-4: opens or closes the sub-agents of a session. */
   onToggleSubs: (sessionId: string) => void;
-  onBucket: (state: LensState, rest: number) => void;
+  /** Opens the "idle or done" node of a person, or closes it. */
+  onRest: (person: string) => void;
+  onBucket: (person: string, state: LensState, next: number) => void;
   onPickSession: (session: LensSession) => void;
   /** Opens the details of a session by its id. */
   onPickId: (sessionId: string) => void;
+  /** AMR-9: a click on a station sets or clears the station filter. */
+  onStation?: (key: StationKey) => void;
+  /** AMR-9: a click on a People row opens the questions of that person. */
+  onPersonRow?: (person: string) => void;
 }
 
 interface NodeData extends Record<string, unknown>, NodeActions {
@@ -97,8 +147,87 @@ interface NodeData extends Record<string, unknown>, NodeActions {
   nameOf: (email: string) => string;
   subsOpen: boolean;
   namesOnly: boolean;
-  /** False for one orchestrator: its sessions already fold into buckets. */
-  canFold: boolean;
+  /** AMR-9: the sessions that a baton line can reach (`Graph.reach`). */
+  reach: ReadonlySet<string> | null;
+}
+
+/** "47 agents · 4 active". */
+export function agentTotals(sessions: readonly LensSession[]): string {
+  const n = sessions.length;
+  return `${n} ${n === 1 ? "agent" : "agents"} · ${activeCount(sessions)} active`;
+}
+
+const needWord = (n: number): string => (n === 1 ? "1 needs you" : `${n} need you`);
+
+const subagentWord = (n: number): string => `${n} ${n === 1 ? "subagent" : "subagents"}`;
+
+/** "idle or done" for a fold under the Active switch. */
+export const restWord = (node: { count: number; open: boolean }): string =>
+  `${node.open ? "Hide " : ""}${node.count} idle or done`;
+
+/** AMR-7: the tip of a chevron, which says what Shift does. */
+export const CHEVRON_TIP = "Shift and click: the whole branch";
+
+/**
+ * AMR-7. The large rollup must fit its card at the zoom of Fit. These are the
+ * line heights in px of the classes that draw it (`text-xl` for the name,
+ * `text-lg leading-tight` for the rollup), and the lines that each card gives
+ * the parts after "needs you". Fence: `AgentMapNodes.test.ts`.
+ */
+export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 1 } as const;
+
+/**
+ * AMR-7. The rollup of a folded node of the whole map. Under 60 % zoom the
+ * card shows its name only, so the rollup draws large. "Needs you" comes
+ * first, on a line of its own in the warning tone, so no cut ever hides it.
+ * The other parts wrap and clamp to `lines` lines. The title holds the full
+ * text.
+ */
+export function Rollup({ parts, large, lines = 2 }: { parts: readonly string[]; large: boolean; lines?: 1 | 2 }) {
+  const full = parts.join(" · ");
+  if (!large) {
+    return (
+      <span data-agent-rollup="" title={full} className="truncate text-[11px] text-muted-foreground">
+        {parts.map((part, i) => (
+          <span key={part} className={isNeedsYou(part) ? "text-warning" : undefined}>
+            {part}
+            {i < parts.length - 1 ? " · " : ""}
+          </span>
+        ))}
+      </span>
+    );
+  }
+  const need = parts.find(isNeedsYou);
+  const rest = parts.filter((part) => !isNeedsYou(part)).join(" · ");
+  return (
+    <span data-agent-rollup="large" title={full} className="flex min-w-0 flex-col text-lg leading-tight">
+      {need ? (
+        <span data-agent-rollup-need="" className="truncate text-warning">
+          {need}
+        </span>
+      ) : null}
+      <span data-agent-rollup-rest="" className={`text-muted-foreground ${lines === 1 ? "line-clamp-1" : "line-clamp-2"}`}>
+        {rest}
+      </span>
+    </span>
+  );
+}
+
+/** The one chevron of a node that folds in place. Shift and a click (`deep`) folds the whole branch. */
+function Chevron({ folded, name, onClick }: { folded: boolean; name: string; onClick: (deep: boolean) => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      icon={folded ? "ChevronRight" : "ChevronDown"}
+      aria-label={`${folded ? "Unfold" : "Fold"} ${name}`}
+      aria-expanded={!folded}
+      title={CHEVRON_TIP}
+      data-agent-chevron=""
+      onClick={(e) => onClick(e.shiftKey)}
+      className="!absolute right-1.5 top-1.5 z-10"
+    />
+  );
 }
 
 function ring(selected: boolean): string {
@@ -108,8 +237,17 @@ function ring(selected: boolean): string {
 export function GraphCard({ data }: { data: NodeData }) {
   const { node, selected, nowMs, nameOf, onPick, onFold, subsOpen, namesOnly, onToggleSubs } = data;
   const pick = () => onPick(node);
+  const fold = (deep: boolean) => onFold(node, deep);
+  if (node.kind === "station" || node.kind === "people" || node.kind === "personrow" || node.kind === "trunk") {
+    return <RailCard data={data} />;
+  }
   if (node.kind === "session") {
+    // AMR-7: an agent whose sub-agent rows are folded says what it holds, at every zoom.
+    // AMR-6: on the whole map (`subsOpen` set), its jobs unfold with its sub-agents.
+    const whole = node.subsOpen !== undefined;
+    const subsFolded = node.subsOpen === false && hasDown(node.session);
     return (
+      <div className="relative h-full">
       <SessionCard
         session={node.session}
         nowMs={nowMs}
@@ -118,21 +256,71 @@ export function GraphCard({ data }: { data: NodeData }) {
         subsOpen={subsOpen}
         onToggleSubs={() => onToggleSubs(node.session.id)}
         namesOnly={namesOnly}
+        onMap
+        inScope={data.reach}
+        jobsUnfold={whole}
       />
+        {subsFolded && namesOnly ? (
+          <span
+            data-agent-rollup="large"
+            className="pointer-events-none absolute inset-x-2.5 bottom-1.5 truncate text-base text-muted-foreground"
+          >
+            {agentRollupParts(node.session).join(" · ")}
+          </span>
+        ) : null}
+      </div>
     );
   }
-  if (node.kind === "fold") return <FoldRow word={foldWord(node.folded)} onShow={pick} />;
+  if (node.kind === "rest") {
+    const word = restWord(node);
+    const toggle = () => data.onRest(node.person);
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={node.open}
+        aria-label={node.open ? word : `Show ${word}`}
+        onClick={toggle}
+        onKeyDown={pressKeys(toggle)}
+        data-agent-rest={node.person}
+        className="flex h-full w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 text-xs text-muted-foreground hover:bg-secondary"
+      >
+        <span className="truncate">{node.open ? word.replace(/^Hide /, "") : word}</span>
+        <span className="shrink-0 font-medium text-primary">{node.open ? "Hide" : "Show"}</span>
+      </div>
+    );
+  }
   if (node.kind === "bucket") {
     const n = node.sessions.length;
+    const word = `+${n} ${lensWord(node.state).toLowerCase()}`;
     return (
       <BucketRow
-        word={bucketWord(node, lensWord(node.state), node.shown)}
+        word={word}
         sessions={node.sessions}
         nowMs={nowMs}
         max={namesOnly ? 0 : n > 24 ? 12 : 16}
-        onOpen={() => data.onBucket(node.state, node.rest)}
+        onOpen={() => data.onBucket(node.person, node.state, node.next)}
         onPick={data.onPickSession}
       />
+    );
+  }
+  if (node.kind === "job") {
+    // AMR-6: one external job of the agent. The click opens the agent; the link opens the job.
+    const open = () => data.onPickId(node.sessionId);
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={pressKeys(open)}
+        aria-label={jobRowWords(node.row, childStartedWhen(node.row.age, nowMs))}
+        data-agent-graph-sub="job"
+        data-agent-job-kind={node.row.job}
+        className="flex h-full w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 text-xs text-foreground shadow-sm hover:bg-secondary"
+      >
+        <JobLine row={node.row} nowMs={nowMs} compact={namesOnly} />
+        {namesOnly ? null : <JobLink row={node.row} />}
+      </div>
     );
   }
   if (node.kind === "sub" || node.kind === "submore" || node.kind === "subnote") {
@@ -149,7 +337,9 @@ export function GraphCard({ data }: { data: NodeData }) {
         {node.kind === "sub" ? (
           <>
             <Square state={node.row.state} />
-            <span className="min-w-0 truncate font-medium">{node.row.name}</span>
+            <span className="min-w-0 truncate font-medium" title={subRowWords(node.row, childStartedWhen(node.row.age, nowMs))}>
+              {node.row.name}
+            </span>
             {namesOnly ? null : <span className="shrink-0 text-muted-foreground">{lensWord(node.row.state)}</span>}
           </>
         ) : node.kind === "submore" ? (
@@ -162,121 +352,348 @@ export function GraphCard({ data }: { data: NodeData }) {
       </div>
     );
   }
-  if (node.kind === "person") {
-    const counts = countStates(node.sessions);
-    return (
-      <div
-        role="button"
-        tabIndex={0}
-        aria-pressed={selected}
-        aria-label={`${nameOf(node.person)}. ${activeCount(node.sessions)} active.`}
-        onClick={pick}
-        onKeyDown={pressKeys(pick)}
-        data-agent-graph-person=""
-        className={`flex h-full w-full cursor-pointer items-center gap-2 rounded-lg px-1 text-left hover:bg-secondary ${ring(selected)}`}
-      >
-        <PersonAvatar email={node.person} displayName={nameOf(node.person)} size={36} />
-        <span className="flex min-w-0 flex-col">
-          <span className="truncate text-sm font-semibold text-foreground">{nameOf(node.person)}</span>
-          <span className="flex gap-2 whitespace-nowrap text-[11px] text-muted-foreground">
-            <span>{activeCount(node.sessions)} active</span>
-            {counts.you > 0 ? <span className="text-warning">{counts.you} need you</span> : null}
-          </span>
-        </span>
-      </div>
-    );
-  }
-  if (node.kind === "orch") {
-    const s = node.session;
-    const sub = node.folded
-      ? `${node.members.length - 1} sessions folded`
-      : `Orchestrator · ${machineWord(s)}${s.model ? ` · ${s.model}` : ""}`;
+  if (node.kind === "root") {
+    const name = node.person ? nameOf(node.person) : EVERYONE;
+    const need = countStates(node.sessions).you;
+    const subs = subTotals(node.sessions).total;
     return (
       <div className="relative h-full">
         <div
-          data-agent-edge={lensEdge(s.state) ?? undefined}
-          data-agent-graph-orch={s.state}
-          className={`h-full rounded-lg ${ring(selected)}`}
+          role="button"
+          tabIndex={0}
+          aria-pressed={selected}
+          aria-label={`${name}. ${agentTotals(node.sessions)}.${need > 0 ? ` ${needWord(need)}.` : ""} ${subagentWord(subs)}.`}
+          onClick={pick}
+          onKeyDown={pressKeys(pick)}
+          data-agent-graph-root=""
+          className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-lg border-2 border-border bg-card px-2.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
         >
-          <div
-            role="button"
-            tabIndex={0}
-            aria-pressed={selected}
-            aria-label={`Orchestrator ${s.name}. ${sub}.`}
-            onClick={pick}
-            onKeyDown={pressKeys(pick)}
-            className={CARD_FACE}
-          >
-            <span className={`flex min-w-0 items-center gap-2 ${s.subs.total > 0 ? "pr-12" : "pr-7"}`}>
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
-                <Icon name="Bot" size={15} aria-hidden />
-              </span>
-              <span className="flex min-w-0 flex-col">
-                <span className={`truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
-                {namesOnly ? null : <span className="truncate text-xs text-muted-foreground">{sub}</span>}
-              </span>
-            </span>
-            {namesOnly ? null : <CountLine counts={countStates(node.members)} />}
-          </div>
+          <span className="flex min-w-0 items-center gap-1.5 pr-6">
+            <Icon name={node.person ? "User" : "Users"} size={15} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
+          </span>
+          {namesOnly ? null : (
+            <>
+              <span className="text-[11px] text-muted-foreground">{agentTotals(node.sessions)}</span>
+              {need > 0 ? <span className="text-[11px] text-warning">{needWord(need)}</span> : null}
+              <span className="text-[11px] text-muted-foreground">{subagentWord(subs)}</span>
+            </>
+          )}
         </div>
-        {data.canFold ? (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            icon={node.folded ? "ChevronRight" : "ChevronDown"}
-            aria-label={`${node.folded ? "Unfold" : "Fold"} ${s.name}`}
-            aria-expanded={!node.folded}
-            onClick={() => onFold(s.id)}
-            className="!absolute right-1.5 top-1.5 z-10"
-          />
-        ) : null}
-        {s.subs.total > 0 && !namesOnly ? (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            icon="GitFork"
-            selected={subsOpen}
-            aria-expanded={subsOpen}
-            aria-label={`${subsOpen ? "Hide" : "Show"} ${subWords(s.subs)} of ${s.name}`}
-            title={subWords(s.subs)}
-            data-agent-sub-toggle={s.id}
-            onClick={() => onToggleSubs(s.id)}
-            className={`!absolute top-1.5 z-10 ${data.canFold ? "right-8" : "right-1.5"}`}
-          />
-        ) : null}
+        {node.canFold ? <Chevron folded={node.folded} name={name} onClick={fold} /> : null}
       </div>
     );
   }
-  const you = node.block === "you";
-  const word = blockWord(node.block);
-  const sentence = blockSentence(node.block, node.sessions.length);
-  return (
-    <div
-      data-agent-edge={you ? "warning" : "steady"}
-      data-agent-graph-block={node.block}
-      className={`h-full rounded-lg ${ring(selected)}`}
-    >
+  if (node.kind === "person") {
+    const name = nameOf(node.person);
+    /** AMR-7: the person card of the whole map. */
+    const whole = node.machines !== undefined;
+    const counts = countStates(node.sessions);
+    const subs = subTotals(node.sessions).total;
+    return (
+      <div className="relative h-full">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-pressed={selected}
+          aria-label={`${name}. ${agentTotals(node.sessions)}.${counts.you > 0 ? ` ${needWord(counts.you)}.` : ""}`}
+          onClick={pick}
+          onKeyDown={pressKeys(pick)}
+          data-agent-graph-person={node.folded ? "folded" : "open"}
+          className={`flex h-full w-full cursor-pointer flex-col justify-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
+        >
+          <span className="flex min-w-0 items-center gap-2 pr-6">
+            <PersonAvatar email={node.person} displayName={name} size={28} />
+            <span className="flex min-w-0 flex-col">
+              <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
+              {namesOnly ? null : (
+                <span className="truncate text-[11px] text-muted-foreground">{agentTotals(node.sessions)}</span>
+              )}
+            </span>
+          </span>
+          {whole && node.folded ? (
+            namesOnly ? (
+              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large lines={ROLLUP_FIT.person} />
+            ) : (
+              <>
+                <TileCounts counts={counts} />
+                <span className="min-w-0 overflow-hidden">
+                  <Squares sessions={node.sessions} nowMs={nowMs} max={CARD_SQUARES} onPick={data.onPickSession} />
+                </span>
+                <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large={false} />
+              </>
+            )
+          ) : namesOnly ? null : node.folded ? (
+            <>
+              <TileCounts counts={counts} />
+              <span className="min-w-0 overflow-hidden">
+                <Squares sessions={node.sessions} nowMs={nowMs} max={CARD_SQUARES} onPick={data.onPickSession} />
+              </span>
+              <span className="truncate text-[11px] text-muted-foreground">{subagentWord(subs)}</span>
+            </>
+          ) : (
+            <span className="flex min-w-0 gap-2 whitespace-nowrap text-[11px] text-muted-foreground">
+              {counts.you > 0 ? <span className="text-warning">{needWord(counts.you)}</span> : null}
+              <span className="truncate">{subagentWord(subs)}</span>
+            </span>
+          )}
+        </div>
+        {node.canFold ? <Chevron folded={node.folded} name={name} onClick={fold} /> : null}
+      </div>
+    );
+  }
+  if (node.kind === "machine") {
+    // AMR-7: one machine of one person on the whole map. The rollup shows open or folded.
+    const kind = hostKindWord(node.place.kind);
+    const source = hostSourceWord(node.place.source);
+    const rollup = rollupText(node.sessions);
+    return (
+      <div className="relative h-full">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-pressed={selected}
+          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.`}
+          onClick={pick}
+          onKeyDown={pressKeys(pick)}
+          data-agent-graph-machine={node.folded ? "folded" : "open"}
+          className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-lg border border-border bg-card px-2.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
+        >
+          <span className="flex min-w-0 items-center gap-1.5 pr-6">
+            <Icon name={hostKindIcon(node.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{node.label}</span>
+          </span>
+          {namesOnly ? (
+            // Under 60 % zoom only a folded machine keeps its rollup: an open one shows what it holds.
+            node.folded ? (
+              <span data-agent-rollup="large" className="truncate text-base text-muted-foreground">
+                {rollup}
+              </span>
+            ) : null
+          ) : (
+            <span data-agent-rollup="" className="truncate text-[11px] text-muted-foreground">
+              {rollup}
+            </span>
+          )}
+        </div>
+        {node.canFold ? <Chevron folded={node.folded} name={`machine ${node.label}`} onClick={fold} /> : null}
+      </div>
+    );
+  }
+  if (node.kind === "context") {
+    // AMR-5b: an orchestrator outside the project. No chevron: it never folds.
+    const c = node.context;
+    return (
       <div
         role="button"
         tabIndex={0}
         aria-pressed={selected}
-        aria-label={`${word}. ${sentence}.`}
+        aria-label={`Orchestrator ${c.name}. ${contextPlace(c.project)}.`}
         onClick={pick}
         onKeyDown={pressKeys(pick)}
-        className={CARD_FACE}
+        data-agent-graph-context={c.id}
+        className={`${CARD_FACE} ${ring(selected)}`}
       >
-        <span className="flex min-w-0 items-center gap-2">
-          <span
-            className={`flex size-7 shrink-0 items-center justify-center rounded-md bg-secondary ${you ? "text-warning" : "text-muted-foreground"}`}
-          >
-            <Icon name={you ? "MessageCircleQuestion" : "Hourglass"} size={15} aria-hidden />
-          </span>
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate text-sm font-semibold">{word}</span>
-            <span className="truncate text-xs text-muted-foreground">{sentence}</span>
-          </span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+          <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{c.name}</span>
         </span>
+        {namesOnly ? null : (
+          <>
+            <span className="truncate text-xs text-muted-foreground">{contextPlace(c.project)}</span>
+          </>
+        )}
       </div>
+    );
+  }
+  if (node.kind !== "orch") return null;
+  const s = node.session;
+  const place = `${machineWord(s)}${s.model ? ` · ${s.model}` : ""}`;
+  const fact = cardFact(s, nowMs, data.reach);
+  // AMR-7: a folded orchestrator of the whole map says what it holds, as a rollup.
+  const folded =
+    node.subsOpen !== undefined
+      ? rollupText(node.members.slice(1))
+      : `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
+  const age = relativeTime(s.lastAt, nowMs);
+  // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
+  const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
+  return (
+    <div className="relative h-full">
+      <div data-agent-edge={lensEdge(s.state) ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${ring(selected)}`}>
+        <div
+          role="button"
+          tabIndex={0}
+          aria-pressed={selected}
+          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}`}
+          onClick={pick}
+          onKeyDown={pressKeys(pick)}
+          className={CARD_FACE}
+        >
+          {/* The room at the right is that of the chevron and the sub-agent button. */}
+          <span className="flex min-w-0 items-center gap-1.5 pr-7">
+            <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
+            {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
+          </span>
+          {namesOnly && node.folded && node.subsOpen !== undefined ? (
+            <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
+          ) : null}
+          {namesOnly ? null : (
+            <>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{workLine(s, nowMs)}</span>
+                {s.host ? (
+                  <span className="max-w-[50%] shrink-0 truncate rounded bg-secondary px-1 text-[11px] text-muted-foreground" title={place}>
+                    {s.host}
+                  </span>
+                ) : null}
+              </span>
+              <span className="flex min-w-0 items-baseline gap-2 text-[11px] text-muted-foreground">
+                {node.folded ? <span className="shrink-0">{folded}</span> : null}
+                <CountLine counts={countStates(node.members)} />
+              </span>
+              <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
+                <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
+                {/* Holds the room of the count button, which sits above the card. */}
+                {unfolds ? (
+                  <span aria-hidden className={`${CHIP} invisible ml-auto`}>
+                    <DownShort session={s} />
+                  </span>
+                ) : null}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+      {node.canFold ? <Chevron folded={node.folded} name={s.name} onClick={fold} /> : null}
+      {unfolds && !namesOnly ? (
+        <Button
+          variant="ghost"
+          size="none"
+          selected={subsOpen}
+          aria-expanded={subsOpen}
+          aria-label={`${subsOpen ? "Hide" : "Show"} ${downWords(s)} of ${s.name}`}
+          title={downWords(s)}
+          data-agent-sub-toggle={s.id}
+          onClick={() => onToggleSubs(s.id)}
+          layout={`!absolute bottom-1.5 right-2.5 z-10 flex ${CHIP} items-center`}
+        >
+          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} />
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** "3 lines drawn": the words of a trunk chip. */
+export const linesWord = (n: number): string => `${n} ${n === 1 ? "line" : "lines"} drawn`;
+
+/** AMR-9. A station, the People head, a People row or a trunk node of the rail. */
+function RailCard({ data }: { data: NodeData }) {
+  const { node, namesOnly, nameOf } = data;
+  if (node.kind === "trunk") {
+    return (
+      // The chip counts the lines that the map draws. The station counts every
+      // session in scope that it holds, folded or not (`batonBoard`).
+      <span
+        role="img"
+        aria-label={linesWord(node.count)}
+        title={linesWord(node.count)}
+        data-agent-trunk={node.target}
+        data-agent-tone={node.tone}
+        className={`${STATE_PILL} h-full w-full justify-center ${toneChip(node.tone)}`}
+      >
+        {node.count}
+      </span>
+    );
+  }
+  if (node.kind === "people") {
+    return (
+      <div data-agent-people-station="" className="flex h-full w-full items-center gap-1.5 px-1 text-xs font-semibold text-muted-foreground">
+        <Icon name="Users" size={13} aria-hidden />
+        <span>{PEOPLE_STATION}</span>
+        {node.count === 0 && !namesOnly ? <span className="font-normal">· {NO_ONE_WAITS}</span> : null}
+      </div>
+    );
+  }
+  if (node.kind === "personrow") {
+    const row = node.row;
+    const text = personRowText(row, nameOf);
+    const open = () => data.onPersonRow?.(row.person);
+    const name = nameOf(row.person);
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label={text}
+        onClick={open}
+        onKeyDown={pressKeys(open)}
+        data-agent-person-row={row.person}
+        data-agent-tone={row.tone}
+        className="flex h-full w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-2 text-left text-xs shadow-sm hover:shadow-md"
+      >
+        <span aria-hidden className={`size-2 shrink-0 rounded-full ${toneMark(row.tone)}`} />
+        {namesOnly ? null : <PersonAvatar email={row.person} displayName={name} size={20} />}
+        <span className={`min-w-0 flex-1 truncate font-medium text-foreground ${namesOnly ? "text-xl" : ""}`}>{name}</span>
+        <span aria-hidden data-agent-rail-count="" className={`shrink-0 font-semibold text-foreground ${namesOnly ? "text-xl" : ""}`}>
+          {row.count}
+        </span>
+        {!namesOnly && row.oldestS !== null ? (
+          <span className="shrink-0 text-muted-foreground">{ageWords(row.oldestS)}</span>
+        ) : null}
+        {/* The word, not only the colour: in light mode the amber and red tokens look alike. */}
+        {!namesOnly && row.tone !== "ok" ? (
+          <span data-agent-row-word="" className={`${STATE_PILL} shrink-0 ${toneChip(row.tone)}`}>{toneWord(row.tone)}</span>
+        ) : null}
+      </div>
+    );
+  }
+  if (node.kind !== "station") return null;
+  const row = node.row;
+  const can = row.count > 0;
+  const press = () => data.onStation?.(row.key);
+  return (
+    <div
+      role="button"
+      tabIndex={can ? 0 : -1}
+      aria-disabled={!can}
+      aria-pressed={node.picked}
+      aria-label={stationText(row)}
+      onClick={can ? press : undefined}
+      onKeyDown={can ? pressKeys(press) : undefined}
+      data-agent-station={row.key}
+      data-agent-tone={row.data ? row.tone : "none"}
+      className={`flex h-full w-full flex-col justify-center gap-0.5 rounded-lg border border-border bg-card px-2.5 text-left shadow-sm ${can ? "cursor-pointer hover:shadow-md" : ""} ${ring(node.picked)}`}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span aria-hidden className={`size-2 shrink-0 rounded-full ${row.data && can ? toneMark(row.tone) : NO_DATA_MARK}`} />
+        <span className={`min-w-0 flex-1 truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>
+          {STATION_WORDS[row.key]}
+        </span>
+        {/* The count shows at every zoom, names-only too. A station with no data shows none. */}
+        {row.data ? <span
+          aria-hidden
+          data-agent-rail-count=""
+          className={`shrink-0 font-semibold ${namesOnly ? "text-xl" : "text-sm"} ${can ? "text-foreground" : "text-muted-foreground"}`}
+        >
+          {row.count}
+        </span> : null}
+      </span>
+      {namesOnly ? null : (
+        <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+          {!row.data ? (
+            <span>{NO_DATA}</span>
+          ) : can && row.oldestS !== null ? (
+            <span className="truncate">
+              {OLDEST_WORD} {ageWords(row.oldestS)}
+            </span>
+          ) : null}
+          {row.data && can && row.tone !== "ok" ? (
+            <span className={`${STATE_PILL} ml-auto ${toneChip(row.tone)}`}>{toneWord(row.tone)}</span>
+          ) : null}
+        </span>
+      )}
     </div>
   );
 }
@@ -294,7 +711,8 @@ function FlowNode({ data }: NodeProps<Node<NodeData>>) {
         onFocus={() => onHover(node.id)}
         onBlur={() => onHover(null)}
         // `nopan` lets a press reach the card. `nodrag` stops a drag from a card.
-        className={`nopan nodrag pointer-events-auto transition-opacity motion-reduce:transition-none ${dim ? "opacity-25" : ""}`}
+        data-agent-fade={node.fade}
+        className={`nopan nodrag pointer-events-auto transition-opacity motion-reduce:transition-none ${dim || node.fade === "miss" ? "opacity-25" : node.fade === "quiet" ? "opacity-60" : ""}`}
       >
         <GraphCard data={data} />
       </div>
@@ -306,7 +724,16 @@ function FlowNode({ data }: NodeProps<Node<NodeData>>) {
 }
 
 const NODE_TYPES = { agentGraph: FlowNode };
+/** The order of the tab stops: column by column, from the top, as the map reads. */
+export function readingOrder<N extends { x: number; y: number }>(nodes: readonly N[]): N[] {
+  return [...nodes].sort((a, b) => a.x - b.x || a.y - b.y);
+}
+/** The move of a node to its new place (decision G4). */
+export const NODE_MOVE = "transition-transform duration-200 ease-out motion-reduce:transition-none";
 const MIN_ZOOM = 0.3;
+/** AMR-7: the whole map can be large, so it zooms further out. Under 60 % a card shows its name only. */
+const WHOLE_MIN_ZOOM = 0.1;
+export const MINIMAP_LABEL = "Where the view is on the map";
 const MAX_ZOOM = 2;
 /** The first view never shrinks the cards below this: a tall graph starts at its top. */
 const READABLE_ZOOM = 0.85;
@@ -364,6 +791,25 @@ function CenterOn({ graph, focus }: { graph: Graph; focus: GraphFocus | null }) 
   return null;
 }
 
+/**
+ * AMR-7. Find on the whole map: Fit centres on the matches, once for each new
+ * find. A refresh with the same find moves nothing (decision G4).
+ */
+function FitMatches({ graph, find }: { graph: Graph; find: string }) {
+  const { fitView } = useReactFlow();
+  const done = useRef("");
+  useEffect(() => {
+    const ids = graph.matches ?? [];
+    if (!find || ids.length === 0 || done.current === find) return undefined;
+    const timer = window.setTimeout(() => {
+      done.current = find;
+      void fitView({ nodes: ids.map((id) => ({ id })), padding: 0.2, maxZoom: 1 });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [graph, find, fitView]);
+  return null;
+}
+
 /** Sets the first view when the box has a size, and again when the person or the scale changes. */
 function StartView({ box, graph, resetKey }: { box: React.RefObject<HTMLDivElement | null>; graph: Graph; resetKey: string }) {
   const { setViewport } = useReactFlow();
@@ -384,6 +830,57 @@ function StartView({ box, graph, resetKey }: { box: React.RefObject<HTMLDivEleme
 }
 
 /**
+ * AMR-9. True when the right edge of the map (the rail and its text) is past
+ * the right edge of the box, so the view must fit again.
+ */
+export function rightClipped(
+  nodes: ReadonlyArray<{ x: number; w: number }>,
+  view: { x: number; zoom: number },
+  width: number,
+): boolean {
+  if (nodes.length === 0 || width <= 0) return false;
+  const right = Math.max(...nodes.map((n) => n.x + n.w));
+  return right * view.zoom + view.x > width - PAD / 2;
+}
+
+/**
+ * AMR-9. The box narrows when the dock opens or the window shrinks. If the rail
+ * is then cut at the right, the view fits again, with the full rail. A change
+ * that cuts nothing moves nothing.
+ */
+function KeepRail({ box, graph }: { box: React.RefObject<HTMLDivElement | null>; graph: Graph }) {
+  const { getViewport, setViewport } = useReactFlow();
+  const latest = useRef(graph);
+  useEffect(() => {
+    latest.current = graph;
+  }, [graph]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    let timer = 0;
+    const watch = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const size = el.getBoundingClientRect();
+        const nodes = latest.current.nodes;
+        if (!nodes.some((n) => n.kind === "station")) return;
+        const view = getViewport();
+        if (!rightClipped(nodes, view, size.width)) return;
+        // Fit the width, and keep the rows that the member looks at near the same place.
+        const fit = startViewport(nodes, size);
+        void setViewport({ x: fit.x, zoom: fit.zoom, y: view.y * (fit.zoom / view.zoom) });
+      }, 120);
+    });
+    watch.observe(el);
+    return () => {
+      window.clearTimeout(timer);
+      watch.disconnect();
+    };
+  }, [box, getViewport, setViewport]);
+  return null;
+}
+
+/**
  * The dock narrows the graph when it opens. If the selected node is then past
  * the right edge, the graph pans it into view. It moves nothing else.
  */
@@ -398,100 +895,192 @@ export function panToShow(
 
 function KeepSelected({ box, graph, selectedId }: { box: React.RefObject<HTMLDivElement | null>; graph: Graph; selectedId: string | null }) {
   const { getViewport, setViewport } = useReactFlow();
-  const node = graph.nodes.find((n) => n.id === selectedId) ?? null;
-  const x = node?.x;
-  const w = node?.w;
+  const latest = useRef(graph);
   useEffect(() => {
-    if (x === undefined || w === undefined) return;
+    latest.current = graph;
+  }, [graph]);
+  // Only a new selection pans. A refresh never moves the view (decision G4).
+  useEffect(() => {
+    if (selectedId === null) return undefined;
     // The wait lets the dock take its width first.
     const timer = window.setTimeout(() => {
+      const node = latest.current.nodes.find((n) => n.id === selectedId);
+      if (!node) return;
       const view = getViewport();
-      const next = panToShow({ x, w }, view, box.current?.getBoundingClientRect().width ?? 0);
+      const next = panToShow(node, view, box.current?.getBoundingClientRect().width ?? 0);
       if (next !== null) void setViewport({ ...view, x: next });
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [box, selectedId, x, w, getViewport, setViewport]);
+  }, [box, selectedId, getViewport, setViewport]);
   return null;
 }
 
+/**
+ * The sub-agent column opens to the right of the cards. A click that opens it
+ * pans it into view, once. A refresh never moves the view (decision G4).
+ */
+function ShowSubs({ box, graph, sessionId }: { box: React.RefObject<HTMLDivElement | null>; graph: Graph; sessionId: string | null }) {
+  const { getViewport, setViewport } = useReactFlow();
+  const done = useRef<string | null>(null);
+  useEffect(() => {
+    if (sessionId === null) {
+      done.current = null;
+      return undefined;
+    }
+    if (done.current === sessionId) return undefined;
+    const column = graph.nodes.find((n) => "sessionId" in n && n.sessionId === sessionId);
+    if (!column) return undefined;
+    const timer = window.setTimeout(() => {
+      done.current = sessionId;
+      const view = getViewport();
+      const next = panToShow(column, view, box.current?.getBoundingClientRect().width ?? 0);
+      if (next !== null) void setViewport({ ...view, x: next });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [box, graph, sessionId, getViewport, setViewport]);
+  return null;
+}
+
+/** AMR-7: the size of the minimap, in px. It docks beside the bar of controls. */
+export const MINIMAP_SIZE = { width: 168, height: 104 } as const;
+export const MINIMAP_TOGGLE = "Minimap";
+/** The space that Fit leaves at the bottom of the box while the minimap shows: the bar or the minimap, then a gap. */
+const MINIMAP_ROOM = `${MINIMAP_SIZE.height + 24}px` as const;
+
+/**
+ * The fit of the Fit button. AMR-7: with the minimap docked at the bottom left,
+ * the fit leaves its height free, so no card fits under it.
+ */
+export function fitPadding(minimap: boolean): NonNullable<FitViewOptions["padding"]> {
+  return minimap ? { top: "24px", right: "24px", left: "24px", bottom: MINIMAP_ROOM } : 0.06;
+}
+
 function Controls({
-  waits,
-  onWaits,
-  allFolded,
-  canFold,
-  onFoldAll,
+  legend,
+  onLegend,
+  matches,
+  minimap,
+  onMinimap,
 }: {
-  waits: boolean;
-  onWaits: () => void;
-  allFolded: boolean;
-  canFold: boolean;
-  onFoldAll: () => void;
+  legend: boolean;
+  onLegend: () => void;
+  matches?: readonly string[];
+  /** AMR-7: `null` on a map with no minimap. Else whether it shows. */
+  minimap: boolean | null;
+  onMinimap?: () => void;
 }) {
   const flow = useReactFlow();
+  const bar = useRef<HTMLDivElement | null>(null);
+  const [barWidth, setBarWidth] = useState(0);
+  useEffect(() => {
+    const el = bar.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const watch = new ResizeObserver(() => setBarWidth(el.getBoundingClientRect().width));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  // AMR-7: with a find on the whole map, Fit centres on the matches.
+  const fit = () =>
+    void flow.fitView(
+      matches && matches.length > 0
+        ? { nodes: matches.map((id) => ({ id })), padding: 0.2, maxZoom: 1 }
+        : { padding: fitPadding(minimap === true), maxZoom: 1 },
+    );
   return (
-    <Panel position="bottom-left">
-      <div
-        role="group"
-        aria-label="Graph controls"
-        className="flex items-center gap-0.5 rounded-xl border border-border bg-card p-1 shadow-md"
-      >
-        <Button variant="ghost" size="sm" icon="Scan" onClick={() => void flow.fitView({ padding: 0.06, maxZoom: 1 })}>
-          Fit
-        </Button>
-        <Button variant="ghost" size="icon-sm" icon="Minus" aria-label="Zoom out" onClick={() => void flow.zoomOut()} />
-        <Button variant="ghost" size="icon-sm" icon="Plus" aria-label="Zoom in" onClick={() => void flow.zoomIn()} />
-        <Button variant="ghost" size="sm" icon="GitBranch" selected={waits} onClick={onWaits}>
-          Waits on
-        </Button>
-        {canFold ? (
-          <Button variant="ghost" size="sm" icon={allFolded ? "UnfoldVertical" : "FoldVertical"} onClick={onFoldAll}>
-            {allFolded ? "Unfold all" : "Fold all"}
+    <>
+      <Panel position="bottom-left">
+        <div
+          ref={bar}
+          role="group"
+          aria-label="Map controls"
+          className="flex items-center gap-0.5 rounded-xl border border-border bg-card p-1 shadow-md"
+        >
+          <Button variant="ghost" size="sm" icon="Scan" onClick={fit}>
+            Fit
           </Button>
-        ) : null}
-      </div>
-    </Panel>
+          <Button variant="ghost" size="icon-sm" icon="Minus" aria-label="Zoom out" onClick={() => void flow.zoomOut()} />
+          <Button variant="ghost" size="icon-sm" icon="Plus" aria-label="Zoom in" onClick={() => void flow.zoomIn()} />
+          <Button variant="ghost" size="sm" icon="Info" selected={legend} aria-expanded={legend} onClick={onLegend}>
+            {LEGEND_LABEL}
+          </Button>
+          {minimap !== null ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              icon="Map"
+              selected={minimap}
+              aria-pressed={minimap}
+              aria-label={MINIMAP_TOGGLE}
+              title={MINIMAP_TOGGLE}
+              data-agent-minimap-toggle=""
+              onClick={onMinimap}
+            />
+          ) : null}
+        </div>
+      </Panel>
+      {minimap ? (
+        // Docked beside the bar, at the bottom left: never over the rail at the right.
+        <MiniMap
+          position="bottom-left"
+          pannable
+          zoomable
+          ariaLabel={MINIMAP_LABEL}
+          nodeColor="var(--muted-foreground)"
+          maskColor="color-mix(in srgb, var(--background) 70%, transparent)"
+          bgColor="var(--card)"
+          className="!rounded-lg !border !border-border"
+          style={{ width: MINIMAP_SIZE.width, height: MINIMAP_SIZE.height, marginLeft: barWidth > 0 ? barWidth + 24 : 300 }}
+        />
+      ) : null}
+    </>
   );
 }
 
-const LEGEND_EDGES: ReadonlyArray<[string, string]> = [
-  ["live", "Working"],
-  ["steady", "Waiting"],
-  ["warning", "Needs you"],
-  ["destructive", "Failed"],
-  ["breathing", "Idle"],
-];
-const LEGEND_LINES: ReadonlyArray<[GraphEdgeKind, string]> = [
-  ["dispatch", "Dispatched"],
-  ["you", "Waits on you"],
-  ["wait", "Waits on something else"],
+const LEGEND_EDGES: ReadonlyArray<[LensState, string]> = [
+  ["you", "warning"],
+  ["failed", "destructive"],
+  ["working", "live"],
+  ["waiting", "steady"],
+  ["idle", "breathing"],
 ];
 
-function Legend({ wide = false }: { wide?: boolean }) {
+export function Legend() {
   return (
-    // One orchestrator has three columns of cards, so its legend needs a wider window.
-    <Panel position="bottom-right" className={wide ? "hidden 2xl:block" : "hidden xl:block"}>
+    <Panel position="bottom-left" className="!mb-16">
       <dl
-        aria-label="Legend"
+        aria-label={LEGEND_LABEL}
         className="grid grid-cols-[1.75rem_auto] items-center gap-x-2 gap-y-1 rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-muted-foreground shadow-md"
       >
-        {LEGEND_EDGES.map(([edge, word]) => (
-          <div key={edge} className="contents">
+        {LEGEND_EDGES.map(([state, edge]) => (
+          <div key={state} className="contents">
             <dt data-agent-edge={edge} aria-hidden className="h-4 w-6 !rounded">
               <span className="relative z-[1] block h-full w-full rounded-sm bg-card" />
             </dt>
-            <dd>{word}</dd>
+            <dd>{lensWord(state)}</dd>
           </div>
         ))}
-        {LEGEND_LINES.map(([kind, word]) => (
-          <div key={kind} className="contents">
-            <dt aria-hidden>
-              <svg width="28" height="8">
-                <path d="M1,4 H27" fill="none" stroke={LINE[kind]} strokeWidth={1.5} />
-              </svg>
-            </dt>
-            <dd>{word}</dd>
-          </div>
-        ))}
+        <div className="contents">
+          <dt aria-hidden className="flex justify-center">
+            <Square state="done" />
+          </dt>
+          <dd>{lensWord("done")}</dd>
+        </div>
+        <div className="contents">
+          <dt aria-hidden>
+            <svg width="28" height="8">
+              <path d="M1,4 H27" fill="none" stroke={LINE.dispatch} strokeWidth={1.5} />
+            </svg>
+          </dt>
+          <dd>Dispatched</dd>
+        </div>
+        <div className="contents">
+          <dt aria-hidden>
+            <svg width="28" height="8">
+              <path d="M1,4 H27" fill="none" stroke={LINE.baton} strokeWidth={1.5} strokeDasharray={BATON_DASH} />
+            </svg>
+          </dt>
+          <dd>{WAITS_ON_WORD}</dd>
+        </div>
       </dl>
     </Panel>
   );
@@ -516,98 +1105,45 @@ function useRootScale(): number {
 
 export interface AgentGraphLensProps {
   model: LensModel;
-  filters: LensFilters;
-  opened: ReadonlySet<string>;
-  onOpenGroup: (key: string) => void;
+  /** What the map shows: the scope, the switch, the find and the folds. */
+  options: Omit<GraphOptions, "unit" | "subs">;
   selectedId: string | null;
-  onPick: (node: GraphNode) => void;
   nowMs: number;
-  nameOf: (email: string) => string;
-  /** False while the dock is open: the narrower graph has no room for it. */
-  legend?: boolean;
-  /** AMR-4: draw this one orchestrator, bounded, in place of the whole map. */
-  orchestrator?: { person: string; group: LensGroup } | null;
-  windows?: BucketWindows;
-  onBucket?: (state: LensState, rest: number) => void;
   /** The one session whose sub-agents show. */
-  subs?: OpenSubs | null;
-  onToggleSubs?: (sessionId: string) => void;
+  subs?: GraphOptions["subs"];
+  actions: Omit<NodeActions, "onHover" | "onPickId">;
   focus?: GraphFocus | null;
+  /** AMR-7: whether the minimap of the whole map shows. The member keeps the choice. */
+  minimap?: boolean;
+  onMinimap?: () => void;
 }
-
-const NOOP = () => {};
-const NO_WINDOWS: BucketWindows = {};
 
 export function AgentGraphLens({
   model,
-  filters,
-  opened,
-  onOpenGroup,
+  options,
   selectedId,
-  onPick,
   nowMs,
-  nameOf,
-  legend = true,
-  orchestrator = null,
-  windows = NO_WINDOWS,
-  onBucket = NOOP,
   subs = null,
-  onToggleSubs = NOOP,
+  actions,
   focus = null,
+  minimap = false,
+  onMinimap,
 }: AgentGraphLensProps) {
   const { resolvedTheme } = useTheme();
   const unit = useRootScale();
   const box = useRef<HTMLDivElement | null>(null);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  const [waits, setWaits] = useState(true);
+  const [legend, setLegend] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   const [namesOnly, setNamesOnly] = useState(false);
-  const pin = selectedId?.startsWith("s:") ? selectedId.slice(2) : null;
-  const person = orchestrator?.person ?? "";
-  const group = orchestrator?.group ?? null;
-  const graph = useMemo(
-    () =>
-      group
-        ? layoutOrchestrator(person, group, {
-            states: filters.states,
-            find: filters.find,
-            windows,
-            pin,
-            subs,
-            waits,
-            unit,
-            nameOf,
-          })
-        : layoutGraph(model, { filters, collapsed, opened, waits, unit, nameOf, subs }),
-    [model, filters, collapsed, opened, waits, unit, nameOf, person, group, windows, pin, subs],
-  );
-  const orchestrators = useMemo(
-    () => model.people.flatMap((p) => p.groups.flatMap((g) => (g.orch ? [g.orch.id] : []))),
-    [model],
-  );
-  const allFolded = orchestrators.length > 0 && orchestrators.every((id) => collapsed.has(id));
-  const onFold = useCallback((sessionId: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(sessionId)) next.delete(sessionId);
-      else next.add(sessionId);
-      return next;
-    });
-  }, []);
-  const pick = useCallback(
-    (node: GraphNode) => {
-      if (node.kind === "fold") onOpenGroup(node.groupKey);
-      else onPick(node);
-    },
-    [onOpenGroup, onPick],
-  );
-  const pickSession = useCallback((session: LensSession) => onPick({ kind: "session", session, id: `s:${session.id}`, x: 0, y: 0, w: 0, h: 0 }), [onPick]);
+  const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
+  const whole = Boolean(options.whole);
+  const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow } = actions;
   const pickId = useCallback(
     (sessionId: string) => {
       const session = model.byId.get(sessionId);
-      if (session) pickSession(session);
+      if (session) onPickSession(session);
     },
-    [model, pickSession],
+    [model, onPickSession],
   );
   const lit = useMemo(
     () => (hover && graph.nodes.some((n) => n.id === hover) ? relatedNodes(graph, hover) : null),
@@ -615,41 +1151,53 @@ export function AgentGraphLens({
   );
   const nodes: Node<NodeData>[] = useMemo(
     () =>
-      graph.nodes.map((node) => ({
+      readingOrder(graph.nodes).map((node) => ({
         id: node.id,
         type: "agentGraph",
         position: { x: node.x, y: node.y },
         width: node.w,
         height: node.h,
+        // Decision G4: a move takes 200 ms, and none with reduced motion.
+        className: NODE_MOVE,
         data: {
           node,
           selected: selectedId === node.id,
           dim: lit !== null && !lit.has(node.id),
           nowMs,
-          nameOf,
-          onPick: pick,
+          nameOf: options.nameOf,
+          onPick,
           onFold,
           onHover: setHover,
-          subsOpen: (node.kind === "session" || node.kind === "orch") && subs?.sessionId === node.session.id,
+          subsOpen:
+            (node.kind === "session" || node.kind === "orch") &&
+            (node.subsOpen ?? subs?.sessionId === node.session.id),
           namesOnly,
-          canFold: !group,
           onToggleSubs,
+          onRest,
           onBucket,
-          onPickSession: pickSession,
+          onPickSession,
           onPickId: pickId,
+          onStation,
+          onPersonRow,
+          reach: graph.reach ?? null,
         },
         draggable: false,
         connectable: false,
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, lit, nowMs, nameOf, pick, onFold, subs, namesOnly, group, onToggleSubs, onBucket, pickSession, pickId],
+    [graph, selectedId, lit, nowMs, options.nameOf, onPick, onFold, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow],
   );
   const edges: Edge[] = useMemo(
     () =>
       graph.edges.map((edge) => {
         const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
-        const arrow = edge.kind !== "tree";
+        // A dispatch line into a card that waits on that dispatcher takes the baton style.
+        const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
+        const dashed = edge.kind === "baton" || edge.waits === true;
+        const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
+        // A baton into a trunk node has no arrow: the trunk carries it on.
+        const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
         return {
           id: edge.id,
           source: edge.from,
@@ -659,11 +1207,12 @@ export function AgentGraphLens({
           focusable: false,
           selectable: false,
           style: {
-            stroke: LINE[edge.kind],
-            strokeWidth: on ? 2.25 : 1.4,
+            stroke,
+            strokeWidth: (on ? 2.25 : 1.4) + (edge.kind === "trunk" ? 0.8 : 0),
             opacity: lit !== null && !on ? 0.2 : 1,
+            ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
           },
-          ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: LINE[edge.kind] } } : {}),
+          ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke } } : {}),
         };
       }),
     [graph, lit],
@@ -673,10 +1222,17 @@ export function AgentGraphLens({
       ref={box}
       role="group"
       aria-label={GRAPH_LABEL}
-      data-agent-graph={group ? "orchestrator" : ""}
+      data-agent-graph=""
       data-agent-names-only={namesOnly ? "" : undefined}
       className="min-h-0 flex-1"
       style={{ minHeight: 360 }}
+      onKeyDown={(e) => {
+        // Escape closes the legend first, and keeps the details open.
+        if (e.key === "Escape" && legend) {
+          e.preventDefault();
+          setLegend(false);
+        }
+      }}
     >
       <ReactFlowProvider>
         <ReactFlow
@@ -693,23 +1249,31 @@ export function AgentGraphLens({
           zoomOnDoubleClick={false}
           colorMode={resolvedTheme === "light" ? "light" : "dark"}
           style={{ "--xy-background-color": "transparent" } as React.CSSProperties}
-          minZoom={MIN_ZOOM}
+          minZoom={whole ? WHOLE_MIN_ZOOM : MIN_ZOOM}
           maxZoom={MAX_ZOOM}
+          // AMR-7: the whole map can hold 2000 nodes, so only the nodes on screen draw.
+          onlyRenderVisibleElements={whole}
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} size={1.2} />
-          <StartView box={box} graph={graph} resetKey={`${group?.key ?? filters.person}|${filters.find.trim()}|${unit}`} />
+          <StartView
+            box={box}
+            graph={graph}
+            resetKey={`${options.person}|${options.mode}|${whole ? "" : options.find.trim()}|${options.rail?.picked ?? ""}|${unit}`}
+          />
           <ZoomWatch onChange={setNamesOnly} />
           <CenterOn graph={graph} focus={focus} />
           <KeepSelected box={box} graph={graph} selectedId={selectedId} />
-          {/* The sub-agent column takes the room of the legend. */}
-          {legend && !subs ? <Legend wide={group !== null} /> : null}
+          <KeepRail box={box} graph={graph} />
+          <ShowSubs box={box} graph={graph} sessionId={subs?.sessionId ?? null} />
+          {whole ? <FitMatches graph={graph} find={options.find.trim()} /> : null}
+          {legend ? <Legend /> : null}
           <Controls
-            waits={waits}
-            onWaits={() => setWaits((v) => !v)}
-            canFold={!group && orchestrators.length > 0}
-            allFolded={allFolded}
-            onFoldAll={() => setCollapsed(new Set(allFolded ? [] : orchestrators))}
+            legend={legend}
+            onLegend={() => setLegend((v) => !v)}
+            matches={graph.matches}
+            minimap={whole ? minimap : null}
+            onMinimap={onMinimap}
           />
         </ReactFlow>
       </ReactFlowProvider>

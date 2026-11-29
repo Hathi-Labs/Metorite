@@ -43,6 +43,7 @@ import {
   type EmailOtpEnv,
   type ResendSender,
   emailOtpFrom,
+  isMailTransportConfigured,
 } from "@/lib/emailOtp";
 
 /** Where the sign-in page lives when the deployment declares no public URL. */
@@ -74,8 +75,8 @@ export interface InviteEmailEnv extends EmailOtpEnv {
  * Ships **DARK**, in `isEmailOtpConfigured`'s idiom rather than a new one: the
  * flag is compared to the exact string `"true"` — never truthiness, so an
  * operator who writes `MEMBER_INVITE_EMAIL_ENABLED=false` while debugging gets
- * OFF — and the Resend key must ALSO be present, or the gate would be open with
- * nothing to send through.
+ * OFF — and the chosen mail transport must ALSO be configured, or the gate
+ * would be open with nothing to send through.
  *
  * ⚠️ **This gates the EMAIL and nothing else.** CP-2f's Console member write is
  * the structural half of invites and ships ungated (dark by reach: it fires on
@@ -86,7 +87,7 @@ export interface InviteEmailEnv extends EmailOtpEnv {
  */
 export function isInviteEmailConfigured(env: InviteEmailEnv): boolean {
   return (
-    env.MEMBER_INVITE_EMAIL_ENABLED === "true" && Boolean(env.RESEND_API_KEY)
+    env.MEMBER_INVITE_EMAIL_ENABLED === "true" && isMailTransportConfigured(env)
   );
 }
 

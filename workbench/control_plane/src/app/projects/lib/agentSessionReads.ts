@@ -10,12 +10,26 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AgentMap, MapChild, MapRun } from "./agentMap";
+import type { AgentMap, MapChild, MapHandoff, MapJob, MapRun, RunRole } from "./agentMap";
 
 export type SessionRead =
   | { kind: "loading" }
   | { kind: "error" }
-  | { kind: "ready"; runs: MapRun[]; children: MapChild[] };
+  /**
+   * AMR-6 (task 4205): `jobs` holds the external jobs of the session, open and ended.
+   * AMR-11 (task 4229): `handoffs` holds the handoff lines of the session, each
+   * with its task, and `role` is the SW-59a role of the session.
+   * `canRelease`: SW-62 item 4, the release of a session is on for the org.
+   */
+  | {
+      kind: "ready";
+      runs: MapRun[];
+      children: MapChild[];
+      jobs?: MapJob[];
+      handoffs?: MapHandoff[];
+      role?: RunRole | null;
+      canRelease?: boolean;
+    };
 
 /** Reads one session. `null` means the caller may not read it. */
 export type ReadSession = (sessionId: string) => Promise<AgentMap | null>;
@@ -32,6 +46,10 @@ export function sessionRead(map: AgentMap | null, sessionId: string): SessionRea
     kind: "ready",
     runs: map.runs.filter((r) => r.session_id === sessionId),
     children: map.children.filter((c) => c.session_id === sessionId),
+    jobs: (map.jobs ?? []).filter((j) => j.session_id === sessionId),
+    handoffs: (map.handoffs ?? []).filter((h) => h.from === sessionId || h.to === sessionId),
+    role: map.sessions.find((s) => s.id === sessionId)?.role ?? null,
+    ...(map.canRelease ? { canRelease: true } : {}),
   };
 }
 

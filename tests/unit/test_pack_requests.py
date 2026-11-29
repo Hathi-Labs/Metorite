@@ -386,6 +386,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "add_my_absence": ("record my holiday from 24 to 31 December",
                        "add my absence for next Friday"),
     "remove_my_absence": ("remove my absence on Friday", "delete one of my absences"),
+    "set_work_schedule": ("change the company work schedule to four days",
+                          "set the working week of the company"),
     # -- calendar-connections: Sync now and the task switch (P-1c, task 3923) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -401,6 +403,30 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_templates": ("list the meeting templates",),
     "notes_glossary": ("show my notes glossary",),
     "notes_copilot_instructions": ("show my copilot instructions",),
+    # P-5b-5 (task 3946): the send of my own brief, on one card each time.
+    "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
+    # -- notes: four writes of the Note Taker setup (task 4117) --
+    "notes_update_settings": ("change my note taker settings",
+                              "turn off live transcription"),
+    "notes_set_copilot_instructions": ("replace my copilot instructions with: be brief",),
+    "notes_add_glossary_term": ("add Metorite to my notes glossary",),
+    "notes_delete_glossary_term": ("remove a term from my transcript glossary",),
+    # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
+    # The pack is dark, and EVERY names each pack, so this table reads the pack
+    # set of a box whose TOOL_PACKS line names it.
+    "list_chats": ("list my chats", "show my archived chats", "which chat topics do I have?"),
+    "edit_chat": ("rename this chat to Budget", "archive this chat",
+                  "move this chat to the topic Finance"),
+    "delete_chat": ("delete the chat about the old offsite",),
+    # PAR-11 part b (task 4013): who is in a chat, in the same dark pack.
+    "chat_room": ("who is in the chat about the offsite?",),
+    "share_directory": ("who can I share the chat with?",),
+    "share_chat": ("share the chat about the offsite with Bo",),
+    "change_chat_role": ("make Bo a watcher in the chat about the offsite, his role in the chat",),
+    "remove_from_chat": ("take Bo out of the chat about the offsite", "leave the chat about the offsite"),
+    "set_chat_history": ("in the chat about the offsite, new people read only from when they join",),
+    "add_chat_agent": ("add the CRM agent to the chat about the offsite",),
+    "remove_chat_agent": ("remove the CRM agent from the chat about the offsite",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),

@@ -68,6 +68,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from gateway.routes.crm.fields import custom_defs
+from gateway.routes.crm.flags import module_find_allowed
 from gateway.routes.crm.modules import KNOWN_TARGETS, _field_defs
 from sqlalchemy import text
 
@@ -277,6 +278,9 @@ class FieldRef:
     #: Task 3864: the label that the caller wrote as the key, when
     #: :meth:`FieldScope.ref` resolved it by label. None otherwise.
     via: str | None = None
+    #: SEM-2b: False for a field that the org hides (``crm_field_defs.visible``).
+    #: Its exact key still reads, and no word links to it.
+    visible: bool = True
 
 
 def label_resolved(*refs: FieldRef | None) -> dict[str, str]:
@@ -300,6 +304,10 @@ class FieldScope:
     #: CRM-Q32-6: the key parts of the module that are an open question
     #: (``questions.open_parts``). Empty outside ``CRM_QUESTIONS_ORGS``.
     questions: frozenset[str] = frozenset()
+    #: SEM-2b: True for an org on ``SEMANTIC_MODEL_ORGS``. A word that is no
+    #: key links to one visible field before the 422 (:func:`link_names`), and
+    #: the suggestions of a 422 come from :meth:`near_words`.
+    linking: bool = False
 
     def __post_init__(self) -> None:
         if self.column not in _COLUMNS:
@@ -350,7 +358,7 @@ class FieldScope:
         if found is None and key and by_label and self.column == MODULE_COLUMN:
             found = self._by_label(key)
         if found is None:
-            close = self.closest(key or "")
+            close = (self.near_words if self.linking else self.closest)(key or "")
             near = f"The closest fields of {self.owner} are: {close}. " if close else ""
             raise HTTPException(status_code=422, detail={
                 "code": "unknown_field",
@@ -373,9 +381,21 @@ class FieldScope:
         wanted = fold_label(key)
         if not wanted:
             return None
+        # SEM-2b: with linking, a hidden field is the target of no word.
         hits = [r for k, r in self.fields.items()
-                if k not in KEY_WORDS and not r.parts and fold_label(r.label) == wanted]
+                if k not in KEY_WORDS and not r.parts and fold_label(r.label) == wanted
+                and (r.visible or not self.linking)]
         return replace(hits[0], via=key) if len(hits) == 1 else None
+
+    def near_words(self, key: str) -> str:
+        """SEM-2b: the suggestions of a 422 for an org on
+        ``SEMANTIC_MODEL_ORGS``: the fields that ``terms.link_field`` finds
+        for *key* (its near step too), over the visible fields, as one phrase,
+        or ``""``. It replaces :meth:`closest` for such an org."""
+        from gateway.crm_sync.terms import link_field
+
+        found = link_field(linkable(self), key)
+        return ", ".join(_named(k, self.fields[k].label) for k in found.keys)
 
     def closest(self, key: str) -> str:
         """At most :data:`CLOSE_MAX` keys of this scope whose key or label is
@@ -534,6 +554,7 @@ def _ref(defn: Any) -> FieldRef:
         key=str(defn.key), type=str(defn.type), label=str(defn.label or defn.key),
         options=_options(getattr(defn, "options", None)),
         lookup_module=target if isinstance(target, str) and target else None,
+        visible=bool(getattr(defn, "visible", True)),
     )
 
 
@@ -563,7 +584,7 @@ async def module_scope(db: Any, module: str) -> FieldScope:
     from gateway.crm_sync.catalogue import MONEY_PURPOSES
     from gateway.routes.crm.catalogue import entry_of
     from gateway.routes.crm.core import current_tenant
-    from gateway.routes.crm.flags import catalogue_allowed
+    from gateway.routes.crm.flags import catalogue_allowed, semantic_model_allowed
     from gateway.routes.crm.questions import open_parts
 
     org = current_tenant()
@@ -578,7 +599,8 @@ async def module_scope(db: Any, module: str) -> FieldScope:
                and any(word not in fields for word in KEY_WORDS))
     questions = await open_parts(db, org, module) if missing else frozenset()
     return FieldScope(column=MODULE_COLUMN, owner=f"module:{module}", fields=fields,
-                      catalogue=catalogue_allowed(org), questions=questions)
+                      catalogue=catalogue_allowed(org), questions=questions,
+                      linking=semantic_model_allowed(org))
 
 
 def key_words(fields: dict[str, FieldRef], entry: Any) -> dict[str, FieldRef]:
@@ -676,13 +698,52 @@ _ELSEWHERE_SQL = (
 )
 
 
+#: SEM-4: the most filled fields that an ``unknown_field`` 422 names.
+FILLED_MAX = 8
+#: The most characters of a 422 that the chat tool reads
+#: (``crm_tools.CRM_DETAIL_MAX``). A test holds the two equal.
+DETAIL_READ_MAX = 800
+
+
+async def filled_hint(db: Any, org: str, module: str, finding: bool,
+                      room: int = DETAIL_READ_MAX) -> str:
+    """SEM-4: the filter operators that *module* takes, then its most filled
+    fields that the org does not hide, at most :data:`FILLED_MAX` and only as
+    many as fit in *room* characters. With no fill count, only the operators.
+    *finding* is the flag of the filter words (CRM-Q34-5)."""
+    from gateway.routes.crm.fill_rank import annotate, read_fill
+    from gateway.routes.crm.modules import _mapping
+
+    entity = _mapping().module_entity(module)
+    defs = annotate(await _field_defs(db, module), await read_fill(db, org, entity),
+                    module=True)
+    filled = sorted((d for d in defs if d.visible and d.fill), key=lambda d: (-d.fill, d.key))
+    ops = ("To filter, give field.<key>=<value>, or field.<key>.from and .to for a "
+           "number or date field")
+    if finding:
+        ops += ", or a word " + ", ".join(w for w in FILTER_WORDS)
+    ops += ". "
+    head, tail = "The most filled fields are: ", ". "
+    shown: list[str] = []
+    for d in filled[:FILLED_MAX]:
+        # A long label drops first, then the field itself: the key is the name
+        # that the next call needs.
+        for name in (_named(d.key, d.label), _quoted(d.key)):
+            if len(ops) + len(head) + len(", ".join([*shown, name])) + len(tail) <= room:
+                shown.append(name)
+                break
+        else:
+            break
+    return f"{ops}{head}{', '.join(shown)}{tail}" if shown else ops
+
+
 async def field_hint(db: Any, module: str, exc: HTTPException) -> HTTPException:
-    """*exc* with one more sentence when it is the 422 ``unknown_field``:
-    the other mirrored modules that hold a field with the asked key or
-    label (task 3690). Each other 422 comes back as it was. One bounded read
-    in the caller's tenant session, for the bound org, after the read of the
-    mirrored set. A module name is an API name, never record data. With no
-    such module, the 422 names none."""
+    """*exc* with more words when it is the 422 ``unknown_field``: the other
+    mirrored modules that hold a field with the asked key or label (task
+    3690), and the most filled fields and the filter operators of this module
+    (SEM-4). Each other 422 comes back as it was. Bounded reads in the
+    caller's tenant session, for the bound org. A module name is an API name,
+    never record data. With no such module, the 422 names none."""
     detail = exc.detail
     asked = detail.get("key") if isinstance(detail, dict) else None
     if (exc.status_code != 422 or not isinstance(detail, dict)
@@ -695,19 +756,27 @@ async def field_hint(db: Any, module: str, exc: HTTPException) -> HTTPException:
     mirrored = await mirrored_modules(db)
     others = [f"{MODULE_OWNER}{m}" for m in sorted(mirrored) if m != module]
     org = current_tenant()
-    if not others or not org:
+    if not org:
         return exc
+    message = str(detail.get("message", ""))
     rows = (await db.execute(text(_ELSEWHERE_SQL), {
         "agf_org": str(org), "agf_entities": others,
         "agf_name": str(asked).strip().lower(),
-    })).fetchall()
-    if not rows:
-        return exc
-    names = ", ".join(_quoted(r[0]) for r in rows)
-    # The hint goes FIRST: the tool cuts the message at 800 characters, and the
-    # list of keys that follows can be long (verifier F2 of task 3693).
-    message = (f"A field {_quoted(asked)} is on: {names}. Give that module as the "
-               f"entity. {detail.get('message', '')}")
+    })).fetchall() if others else []
+    elsewhere = ""
+    if rows:
+        names = ", ".join(_quoted(r[0]) for r in rows)
+        # The hint goes FIRST: the tool cuts the message at 800 characters, and
+        # the list of keys that follows can be long (verifier F2 of task 3693).
+        elsewhere = (f"A field {_quoted(asked)} is on: {names}. Give that module as the "
+                     "entity. ")
+    # SEM-4: before the long list of keys, which the tool may cut, and in the
+    # room that the words before it leave.
+    first, mark, rest = message.partition("Its fields are:")
+    first = first if mark else f"{message} "
+    legal = await filled_hint(db, str(org), module, module_find_allowed(org),
+                              DETAIL_READ_MAX - len(elsewhere) - len(first))
+    message = f"{elsewhere}{first}{legal}{mark}{rest}".strip()
     return HTTPException(status_code=422, detail={**detail, "message": message})
 
 
@@ -1827,11 +1896,13 @@ def _filter_value(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: 
     # holds a JSON array, and the array arm matches one of its options.
     # WS-53 §18.16 part 6: in any case, and each stored variant in *also*.
     # The CASE keeps the array read off a value that is no array.
+    # Task 4282: both sides trim a no-break space, as `_folded` does.
     wanted = sorted({_folded(x) for x in (value, *also) if _folded(x)})
     return (
-        f"(lower(btrim({column} ->> :{k})) = ANY(CAST(:{v} AS text[])) OR "
+        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) = ANY(CAST(:{v} AS text[])) OR "
         f"CASE WHEN jsonb_typeof({column} -> :{k}) = 'array' THEN EXISTS (SELECT 1 FROM "
-        f"jsonb_array_elements_text({column} -> :{k}) agf_e WHERE lower(btrim(agf_e)) = "
+        f"jsonb_array_elements_text({column} -> :{k}) agf_e "
+        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) = "
         f"ANY(CAST(:{v} AS text[]))) ELSE false END)",
         wanted or [""],
     )
@@ -2182,6 +2253,228 @@ def module_where(
         sources.append(source)
     return WhereSql(sql=" WHERE " + " AND ".join(clauses), params=params,
                     source=from_source(*sources))
+
+
+# ── A word for a field links before the 422 (SEM-2b) ───────────────────────
+#
+# Spec: ``project-docs/specs/semantic_model.md`` §5 step 3 and §10.2 row
+# SEM-2b. A model writes the label, or the org's term, where a key belongs.
+# The server links it to one stored key, once, before any reader of a name
+# runs. So the spelling counts, the date checks and the answer read the key,
+# and no reader sees the word. A word that two fields share is a refusal that
+# names their keys. The pure ladder is ``crm_sync.terms.link_field``.
+
+
+@dataclass(frozen=True)
+class LinkedWord:
+    """One word that the server linked: the word of the caller, the stored
+    key that it reads, and the step of ``terms.link_field`` that decided."""
+
+    word: str
+    key: str
+    step: str
+
+
+@dataclass(frozen=True)
+class LinkedNames:
+    """The names of one module read after :func:`link_names`. With nothing to
+    link, each one is the object that the caller gave."""
+
+    field: str | None
+    fields: str | None
+    group_field: str | None
+    group_field2: str | None
+    pairs: list[tuple[str, str]]
+    nodes: tuple[QueryNode, ...] | None
+    linked: tuple[LinkedWord, ...] = ()
+
+
+def linkable(scope: FieldScope) -> list[FieldRef]:
+    """The fields of *scope* that a word may link to: each stored field that
+    the org does not hide. A key word and a sum are aliases, so they are left
+    out."""
+    return [r for k, r in scope.fields.items()
+            if k not in KEY_WORDS and not r.parts and r.visible]
+
+
+def _ambiguous(scope: FieldScope, word: str, found: Any) -> HTTPException:
+    """The 422 of a word that two or more fields share: their keys, at most
+    ``terms.MAX_CANDIDATES``. The server never picks one."""
+    named = ", ".join(_named(k, scope.fields[k].label) for k in found.keys)
+    if found.more > 0:
+        named += f", and {found.more} more"
+    return HTTPException(status_code=422, detail={
+        "code": "ambiguous_field",
+        "message": f"{_quoted(word)} names more than one field of {scope.owner}: {named}. "
+                   "Give one of these keys.",
+        "key": word, "keys": list(found.keys),
+    })
+
+
+def _term_not_ready(word: str) -> HTTPException:
+    """The 422 of a word that an admin set as a term, while the check of its
+    fields is not ready. A link without that check could read another field
+    than the term route, so the total would depend on a cache. Nothing is
+    picked."""
+    return HTTPException(status_code=422, detail={
+        "code": "term_not_ready",
+        "message": f"A CRM admin set the field for {_quoted(word)}, and the check of "
+                   f"its fields is not ready. Give term={_quoted(word)} for this "
+                   "figure, or give the field key.",
+        "key": word,
+    })
+
+
+def _term_hidden(word: str) -> HTTPException:
+    """The 422 of a word that an admin set to a field that the org hides. The
+    word never falls to another field with that label, because the term route
+    reads the admin's field. The refusal names no hidden field."""
+    return HTTPException(status_code=422, detail={
+        "code": "term_field_hidden",
+        "message": f"A CRM admin set {_quoted(word)} to a field that is hidden here. "
+                   "Give the key of the field that the member means.",
+        "key": word,
+    })
+
+
+def _term_shared(word: str) -> HTTPException:
+    """The 422 of a word that shares the term id of an admin's answer, while
+    the link cannot take that answer for it. The term route would read the
+    answer, so no other field is picked."""
+    return HTTPException(status_code=422, detail={
+        "code": "term_shared_name",
+        "message": f"A CRM admin set a figure with a name like {_quoted(word)}. "
+                   "Give the key of the field that the member means.",
+        "key": word,
+    })
+
+
+async def _term_inputs(
+    db: Any, org: str, scope: FieldScope, module: str, words: Sequence[str],
+) -> tuple[Mapping[str, str] | None, Mapping[str, float] | None,
+           Mapping[str, Sequence[str]] | None]:
+    """The admin's term answers, the fills and the cached GST evidence of
+    *module*, for ``terms.link_field``, or three ``None``. Only an org on
+    ``CRM_QUESTIONS_ORGS``. A word whose term id has an answer must be the
+    word that the admin was asked about (``terms.same_term``) and a word that
+    ``link_field`` reads as a term, else it is the 422 :func:`_term_shared`.
+    An answer that names a hidden field of *scope* is the 422
+    :func:`_term_hidden`. The fills and the evidence are read only when one of
+    *words* has an answer that names a field of *scope*. The evidence comes
+    from its cache only, because a fresh check is a long read. With no
+    evidence there, such a word is the 422 :func:`_term_not_ready`."""
+    from gateway.crm_sync import runs
+    from gateway.crm_sync.questions import QUESTIONS_ROW
+    from gateway.crm_sync.terms import same_term, term_answer, term_id, term_state
+    from gateway.routes.crm.flags import questions_allowed
+
+    if not org or not questions_allowed(org):
+        return None, None, None
+    cursors = await runs.read_cursors(db, org, QUESTIONS_ROW)
+    state = term_state(getattr(cursors.get(QUESTIONS_ROW), "state", None))
+    answers = state.answers
+    shown = {r.key for r in linkable(scope)}
+    answered: list[str] = []
+    for word in words:
+        qid = term_id(module, word.strip())
+        key = answers.get(qid)
+        if key not in scope.fields:
+            continue
+        if not same_term(state.asked.get(qid, {}).get("word"), word):
+            raise _term_shared(word)
+        if key not in shown:
+            raise _term_hidden(word)
+        if term_answer(answers, module, word) is None:
+            raise _term_shared(word)
+        answered.append(word)
+    if not answered:
+        return None, None, None
+    from gateway.routes.crm.catalogue import _load
+    from gateway.routes.crm.questions import cached_evidence
+
+    evidence = await cached_evidence(org, module)
+    if evidence is None:
+        raise _term_not_ready(answered[0])
+    _mode, sources, _roles, _others = await _load(db, org, only=module, core_counts=False)
+    src = next((s for s in sources if s.module == module), None)
+    if src is None:
+        raise _term_not_ready(answered[0])
+    return answers, src.fills, evidence
+
+
+def _duplicate_filter(first: str, second: str, key: str) -> HTTPException:
+    """The 422 of two filter names that read one field. The answer keys its
+    counted values by the field, so it could show one filter and hide the
+    other."""
+    return HTTPException(status_code=422, detail={
+        "code": "duplicate_filter",
+        "message": f"{_quoted(first)} and {_quoted(second)} both read the filter "
+                   f"{_quoted(key)}. Give one filter for it.",
+        "key": key,
+    })
+
+
+async def link_names(
+    db: Any, org: str, scope: FieldScope, module: str, *, field: str | None,
+    fields: str | None, group_field: str | None, group_field2: str | None,
+    pairs: list[tuple[str, str]], nodes: tuple[QueryNode, ...] | None,
+    words: bool = False,
+) -> LinkedNames:
+    """Each name of one module read that is no key of *scope*, linked to one
+    stored key: *field*, each key of *fields*, the two group fields, the base
+    of each filter name of *pairs* (:func:`filter_end`) and each leaf key of
+    *nodes*. Without ``scope.linking``, or with every name a key, nothing
+    changes and no statement runs. A word that two fields share is the 422
+    ``ambiguous_field``. A word that links to none stays, so the checks after
+    this give its 422 ``unknown_field``."""
+    unchanged = LinkedNames(field, fields, group_field, group_field2, pairs, nodes)
+    if not scope.linking:
+        return unchanged
+    from gateway.crm_sync.terms import link_field
+
+    split = [k.strip() for k in str(fields).split(SPLIT_JOIN)] if fields else []
+    ends = [filter_end(name, scope.fields, words) for name, _value in pairs]
+    names = [field, *split, group_field, group_field2, *(base for base, _end in ends),
+             *(leaf.key for node in nodes or () for leaf in node)]
+    # A key word (``@x``) and a sum of keys (``a+b``) are no word.
+    wanted = list(dict.fromkeys(
+        n for n in names if n and n not in scope.fields and not n.startswith("@")
+        and "+" not in n))
+    if not wanted:
+        return unchanged
+    answers, fills, evidence = await _term_inputs(db, org, scope, module, wanted)
+    pool = linkable(scope)
+    found: dict[str, str] = {}
+    linked: list[LinkedWord] = []
+    for word in wanted:
+        link = link_field(pool, word, module=module, answers=answers, fills=fills,
+                          evidence=evidence)
+        if link.linked:
+            found[word] = link.keys[0]
+            linked.append(LinkedWord(word.strip(), link.keys[0], link.step))
+        elif link.step == "ambiguous":
+            raise _ambiguous(scope, word, link)
+    if not found:
+        return unchanged
+
+    def swap(name: str | None) -> str | None:
+        return found.get(name, name) if name else name
+
+    renamed = [found[base] + (end or "") if base in found else name
+               for (name, _value), (base, end) in zip(pairs, ends, strict=True)]
+    for (name, _value), new in zip(pairs, renamed, strict=True):
+        twins = [n for (n, _v), r in zip(pairs, renamed, strict=True) if r == new and n != name]
+        if new != name and twins:
+            raise _duplicate_filter(name, twins[0], new)
+    return LinkedNames(
+        field=swap(field),
+        fields=SPLIT_JOIN.join(swap(k) or "" for k in split) if fields else fields,
+        group_field=swap(group_field), group_field2=swap(group_field2),
+        pairs=[(new, value) for new, (_name, value) in zip(renamed, pairs, strict=True)],
+        nodes=tuple(tuple(replace(leaf, key=found[leaf.key]) if leaf.key in found else leaf
+                          for leaf in node) for node in nodes) if nodes else nodes,
+        linked=tuple(linked),
+    )
 
 
 def field_filter_refusal() -> HTTPException:
@@ -3312,6 +3605,8 @@ __all__ = [
     "FieldRef",
     "FieldScope",
     "GroupSql",
+    "LinkedNames",
+    "LinkedWord",
     "MeasureSql",
     "QueryLeaf",
     "QueryNode",
@@ -3339,6 +3634,8 @@ __all__ = [
     "gst_check",
     "gst_check_sql",
     "key_words",
+    "link_names",
+    "linkable",
     "lookup_ids",
     "lookup_targets",
     "lower_pair",

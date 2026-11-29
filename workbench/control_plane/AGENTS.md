@@ -277,6 +277,13 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    (owner, 2026-10-12). The composer has ONE main control, Send or Stop,
    and no send mode and no queue. Do not add a second send path. Fences:
    `chatSteer.test.ts` and `e2e/chat-steer.spec.ts`.
+   **Server rows join a chat through one seam,** `src/lib/chatOrder.ts`
+   (task 4146, `projects_ai_chat.md` §20.9). The recovery poll, the
+   re-attach and the history load on open call it. The server's order wins
+   for the rows that it returned, and no merge compares a timestamp or an
+   id. A local row that the server does not know keeps its place. Never
+   append a server row to `messages` in a hook or a component. Fence:
+   `src/lib/chatOrder.test.ts`.
    **A long chat card rolls up through one seam,** `components/RollupCard.tsx`
    (owner, 2026-10-10). `src/lib/cardRollup.ts` holds the rules. The newest
    card stays open, unless it is a receipt (`receipt` prop, owner 2026-10-29): a
@@ -336,7 +343,12 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    on the live auth path, so refactoring it is a sign-in outage, and a second
    transport would put a second `Authorization: Bearer` mint into the route tree —
    which `src/lib/gateway.test.ts`'s three-name allow-list refuses by name. A
-   third consumer imports them too. Email bodies carry **no colour**: an email
+   third consumer imports them too. **A caller that SENDS takes its sender from
+   `mailSender` in `src/lib/mailTransport.ts`** (AROH-6, 2026-11-28), never from
+   `resendSender` directly. `MAIL_TRANSPORT` picks Resend (the default) or an
+   SMTP relay. That module is server only and is the one place that imports the
+   SMTP library, so `emailOtp.ts` stays safe for a client component. Fence:
+   `src/lib/mailTransport.test.ts`. Email bodies carry **no colour**: an email
    renders outside the theme system, so a hex value there can never follow the
    org's theme (fenced in `inviteEmail.test.ts`).
 5. **A category and a name must resolve to the same colour.** Some apps know

@@ -385,6 +385,11 @@ class Settings(FlagRegistry):
     # Spec: project-docs/specs/saas_multitenancy.md MT-1g. Fence:
     # tests/unit/test_object_store.py.
     object_store_enabled: bool = False
+    # `s3` (the default, the two ways above) or `gcs` (AROH-6, task 4243):
+    # Google Cloud Storage with the VM's attached service account and no stored
+    # key. With `gcs`, only the bucket is read. Another value turns the store
+    # off. Fence: tests/unit/test_object_store_gcs.py.
+    object_store_backend: str = "s3"
     object_store_endpoint: str = ""
     object_store_region: str = "us-east-1"
     object_store_bucket: str = ""
@@ -1479,6 +1484,19 @@ class Settings(FlagRegistry):
     sandbox_max_total: int = 4
     compute_max_per_org: int = 1
     compute_max_total: int = 1
+    # SBX-4b1 (agent_sandbox.md §5.6 and §12.4 decisions 1 and 8). The caps of
+    # the `tools` target: one container for each org, and one on the box. A
+    # `tools` container also counts against the two caps above. At a cap the
+    # build gets "busy". The whole build of one user tool has
+    # `user_tool_step_seconds_build` seconds: the session, the installs and
+    # the smoke rounds. Fence: tests/unit/test_user_tool_build.py.
+    user_tool_max_per_org: int = 1
+    user_tool_max_total: int = 1
+    user_tool_step_seconds_build: int = 600
+    # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
+    # build session of `build_tool`. The default is the tier of `code_task`.
+    # Fence: tests/unit/test_user_tool_build.py.
+    user_tool_build_model: str = "tier-balanced"
     # Disk checks of §7.1 rule 10. The floor is the free space of the file
     # system that holds state_root(). The owner sizes it at WS43-G3.
     sandbox_min_free_disk_mb: int = 5120
@@ -1911,6 +1929,14 @@ class Settings(FlagRegistry):
     # Only the edge reads it. `acb_auth.agent_oauth.mcp_sessions_enabled` is
     # the one reader. 🔴 A flip on a box is gate `enforcement-flip`.
     agent_mcp_sessions_enabled: bool = False
+    # EA-3c-1 (external_agent_access.md §5.3a, §12.5a): the MCP revision
+    # `2026-07-28` at the edge. Default OFF. While it is false, the edge
+    # answers each byte as before: `server/discover` gets `-32601`, a
+    # `2026-07-28` header gets 400 `-32600`, and `initialize` never answers
+    # `2026-07-28`. Only the edge reads it.
+    # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
+    # a box is gate `enforcement-flip`, after EA-3c-3 and EA-3c-5.
+    agent_mcp_2026_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default
     # OFF. While it is false, the edge bearer check and the connection read
@@ -1960,7 +1986,16 @@ class Settings(FlagRegistry):
     # `acb-agent-edge` (`docs/flag_reload.md`). `acb_auth.agent_oauth.write_cap`
     # and `write_window_s` are the one readers. 🔴 A change on a box is gate
     # `enforcement-flip`.
+    # MCP-G28a (D209): the cap has two counters, per connection, both in the
+    # window of `agent_write_window_s`. `agent_write_cap` counts CALLS: one
+    # for each single write, and one for each call of `update_tasks` (one
+    # more for each further 50 rows of one call). `agent_write_row_cap`
+    # counts ROWS: one for each signed write. So a batch of 50 rows costs 1
+    # call and 50 rows, and a single write costs 1 call and 1 row. The row
+    # cap default is 5000. `acb_auth.agent_oauth.write_row_cap` is its one
+    # reader. The same restart and the same gate apply.
     agent_write_cap: int = 120
+    agent_write_row_cap: int = 5000
     agent_write_window_s: int = 600
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
