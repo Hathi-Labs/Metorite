@@ -179,7 +179,11 @@ cmd_preflight() {
     perms="cloudsql.instances.create cloudsql.instances.update cloudsql.databases.create cloudsql.users.update compute.networks.get"
     if [ "$PSC" = "1" ]; then
         say "Route: Private Service Connect (subnet $SUBNET, endpoint $PSC_NAME at $PSC_ADDR)"
-        perms="$perms compute.subnetworks.create compute.subnetworks.use compute.addresses.create compute.forwardingRules.create compute.forwardingRules.use"
+        # Google registers each PSC endpoint in Service Directory (namespace
+        # goog-psc-default), so the forwarding rule also needs these two. Live
+        # run 2026-11-29 04:30 UTC: they were missing, and step 4 failed after
+        # the instance existed.
+        perms="$perms compute.subnetworks.create compute.subnetworks.use compute.addresses.create compute.forwardingRules.create compute.forwardingRules.use servicedirectory.namespaces.create servicedirectory.services.create"
     else
         say "Route: private services access (range $RANGE_NAME, VPC peering)"
         perms="$perms compute.globalAddresses.create servicenetworking.services.addPeering"

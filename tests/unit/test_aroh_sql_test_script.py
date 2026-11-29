@@ -701,7 +701,8 @@ def test_psc_preflight_needs_no_peering_role(box):
 
 
 @pytest.mark.parametrize("perm", ["compute.forwardingRules.create", "compute.subnetworks.create",
-                                  "compute.addresses.create"])
+                                  "compute.addresses.create", "servicedirectory.namespaces.create",
+                                  "servicedirectory.services.create"])
 def test_psc_preflight_stops_on_a_missing_psc_permission(box, perm):
     r = box.run("--psc", "create", FAKE_DENY=perm, **PSC)
     assert r.returncode == 1
