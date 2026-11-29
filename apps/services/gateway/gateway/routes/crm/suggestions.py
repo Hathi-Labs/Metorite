@@ -38,7 +38,16 @@ switch, ``CRM_MIRROR`` (else 404), ``admin:access:manage`` (else 403), and
 Mirror mode (else 409 ``not_mirror``). The session binds the organization of
 the caller, and the actor comes from ``UserContext`` only (R5, R11).
 
-Fence: ``tests/unit/test_crm_map_suggest_r8.py``.
+**Change history (task 3971).** Each approve, Undo and dismiss writes one
+``mapping_suggestion`` row through ``change_log.log_change``, in the same
+transaction as the change. ``via`` comes from ``change_log.via_of``, so a
+call of the CRM assistant logs ``chat``. A refused call raises before the
+write and rolls back, so it logs no row. No Undo of the history reverses
+the row (``reversible: false``): the undo route of this module is the way
+back for an approve.
+
+Fences: ``tests/unit/test_crm_map_suggest_r8.py`` and
+``tests/unit/test_crm_suggestion_history_r8.py``.
 """
 
 from __future__ import annotations
@@ -47,7 +56,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
+from gateway.routes.crm import change_log
 from gateway.routes.crm.core import _tenant_session, actor, router
 from gateway.routes.crm.field_rules import (
     _GUARDS,
@@ -146,6 +156,25 @@ class SuggestionDoneModel(BaseModel):
     module: str
     #: The version in use after the change.
     version: int
+
+
+#: Each slot, as the CRM names its list.
+_SLOT_WORDS: dict[str, str] = {
+    "company": "Organizations", "contact": "Contacts", "lead": "Leads", "deal": "Deals",
+}
+
+
+async def _log(
+    db: Any, user: Any, via: str, slot: str, summary: str,
+    before: dict[str, Any], after: dict[str, Any],
+) -> None:
+    """One ``mapping_suggestion`` row of a change of *slot*, in the
+    transaction of *db*. No Undo of the history reverses it."""
+    await change_log.log_change(db, user, change_log.Change(
+        area="mapping_suggestion", action=change_log.CHANGE, summary=summary,
+        ladder=change_log.COMPANY, entity_id=slot, before=before, after=after,
+        reversible=False,
+    ), via=via)
 
 
 def _items_of(others: Sequence[Mapping[str, Any]], slot: str, module: str) -> list[dict]:
@@ -273,12 +302,14 @@ async def _open_suggestion(db: Any, approved: Any, version: int, slot: str) -> t
 )
 async def approve_suggestion(
     slot: SlotWord, payload: SuggestionIn, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> SuggestionDoneModel:
     """The module of the draft plays *slot*: its role, targets and stage
     join the version in use. Nothing else of the draft is approved, and the
     rest of the draft stays open."""
     org = _organization(user)
     by = actor(user).lower()
+    via = await change_log.via_of(request)
     try:
         async with _tenant_session() as db:
             await _require_mirror(db, org)
@@ -291,6 +322,13 @@ async def approve_suggestion(
                 based_on=int(approved.version),
             )
             await carry_draft(db, draft, row, org=org)
+            await _log(
+                db, user, via, slot,
+                f"{_SLOT_WORDS[slot]} now opens the Zoho module {change_log.quoted(module)}",
+                before={"slot": slot, "module": roles_of(others).get(slot),
+                        "version": int(approved.version)},
+                after={"slot": slot, "module": module, "version": int(row.version)},
+            )
     except DBAPIError as exc:
         conflict = _db_conflict(exc)
         if conflict is not None:
@@ -305,6 +343,7 @@ async def approve_suggestion(
 )
 async def undo_overlay(
     slot: SlotWord, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> SuggestionDoneModel:
     """*slot* shows its own list again: the version in use is approved with
     no item of the slot. The module is not offered again until the schema
@@ -313,6 +352,7 @@ async def undo_overlay(
 
     org = _organization(user)
     by = actor(user).lower()
+    via = await change_log.via_of(request)
     try:
         async with _tenant_session() as db:
             await _require_mirror(db, org)
@@ -331,6 +371,13 @@ async def undo_overlay(
             if draft is not None:
                 await carry_draft(db, draft, row, drop_slot=slot, org=org)
             await map_pipeline.dismiss(db, org, slot, module)
+            await _log(
+                db, user, via, slot,
+                f"{_SLOT_WORDS[slot]} shows its own list again, not the Zoho module "
+                f"{change_log.quoted(module)}",
+                before={"slot": slot, "module": module, "version": int(approved.version)},
+                after={"slot": slot, "module": None, "version": int(row.version)},
+            )
     except DBAPIError as exc:
         conflict = _db_conflict(exc)
         if conflict is not None:
@@ -345,6 +392,7 @@ async def undo_overlay(
 )
 async def dismiss_suggestion(
     slot: SlotWord, payload: SuggestionIn, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> SuggestionDoneModel:
     """Do not offer the module of the draft for *slot* again, until the
     schema changes. The open draft loses the items of the slot, so the Field
@@ -353,6 +401,7 @@ async def dismiss_suggestion(
 
     org = _organization(user)
     by = actor(user).lower()
+    via = await change_log.via_of(request)
     try:
         async with _tenant_session() as db:
             await _require_mirror(db, org)
@@ -364,6 +413,13 @@ async def dismiss_suggestion(
             carried = await carry_draft(db, draft, approved, drop_slot=slot, org=org)
             if carried is None:
                 await db.execute(text(_DELETE_DRAFT_SQL), {"v": int(draft.version)})
+            await _log(
+                db, user, via, slot,
+                f"Dismissed the suggestion of the Zoho module {change_log.quoted(module)} "
+                f"for {_SLOT_WORDS[slot]}",
+                before={"slot": slot, "module": module, "dismissed": False},
+                after={"slot": slot, "module": module, "dismissed": True},
+            )
     except DBAPIError as exc:
         conflict = _db_conflict(exc)
         if conflict is not None:
