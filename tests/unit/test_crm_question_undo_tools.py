@@ -403,8 +403,8 @@ async def test_auto_is_refused_with_no_request(qid: str, word: str, monkeypatch)
     assert calls == [] and cards == []
     assert out == _M._no_auto(qid)
     assert "Let Metorite choose" in out
-    assert ("Billed or Collected" in out) == (qid == "revenue")
-    assert ("a field or a purpose" in out) == (qid != "revenue")
+    assert out == _M._NO_AUTO + _M._LET_METORITE
+    assert "gives the chat" not in out
 
 
 async def test_auto_on_a_term_does_not_point_at_let_metorite_choose(monkeypatch) -> None:
@@ -413,7 +413,14 @@ async def test_auto_on_a_term_does_not_point_at_let_metorite_choose(monkeypatch)
     out = await _M.crm_change_setup_answer("term:Invoices:net", "auto")
     assert calls == []
     assert "Let Metorite choose" not in out
-    assert "has no change in the chat or in the CRM settings" in out
+    assert out == _M._NO_AUTO
+
+
+@pytest.mark.parametrize("qid", ["slot:deal", "stage:deal:abc123def456"])
+async def test_auto_on_a_slot_or_a_stage_names_no_settings_button(qid: str, monkeypatch) -> None:
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_change_setup_answer(qid, "auto")
+    assert calls == [] and out == _M._NO_AUTO
 
 
 _CORE_AMOUNT = {**_AMOUNT, "id": "key:Deals:amount", "module": "Deals", "label": "Deals",
@@ -440,7 +447,7 @@ async def test_a_part_of_a_core_record_is_refused_before_any_card(
     calls = _gateway(monkeypatch, state)
     out = await _M.crm_change_setup_answer(qid, choice)
     assert cards == [] and writes(calls) == []
-    assert out == _M._NO_CORE.format(label="«Deals»")
+    assert out == _M._NO_CORE
 
 
 async def test_with_the_catalogue_off_a_module_part_is_refused(monkeypatch) -> None:
@@ -491,7 +498,7 @@ async def test_a_change_after_the_card_writes_nothing(monkeypatch) -> None:
 @pytest.mark.parametrize(("qid", "choice", "words"), [
     ("purpose:Collection", "Invoice", "is open, so it has no answer in use"),
     ("purpose:Ghost", "Invoice", "has no answer in use"),
-    ("term:Invoices:net", "Sub Total", "cannot change it either"),
+    ("term:Invoices:net", "Sub Total", "does not change the answer of a word"),
     ("key:Invoices:amount", "Grand Total", "is the answer in use already"),
     ("key:Invoices:amount", "Discount", "is not an answer of this question"),
     ("revenue", "none", 'takes no "None of these"'),

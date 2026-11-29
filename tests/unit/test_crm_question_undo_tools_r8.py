@@ -201,7 +201,7 @@ async def test_a_key_part_of_a_core_record_is_refused_and_writes_nothing(
     for choice in ("none", "Amount"):
         out = await _as_tool(p, admin, monkeypatch,
                              lambda c=choice: _M.crm_change_setup_answer("key:Deals:amount", c))
-        assert out == _M._NO_CORE.format(label="«Deals»"), out
+        assert out == _M._NO_CORE, out
     assert cards == []
     assert versions(p, p.org_a) == before
 

@@ -132,8 +132,8 @@ around.
   answer tools take open questions only.
 - **An answer in use, a dismissal and a pick.** `crm_change_setup_answer`
   changes an answer in use: the purpose of a Zoho module, a key field of
-  one, or the meaning of revenue. It does not change a core record (Accounts,
-  Contacts, Leads, Deals), because fixed fields give its totals. Read the answers first with `crm_list_questions` and
+  one, or the meaning of revenue. It does not change an answer of a core
+  record (Accounts, Contacts, Leads, Deals). Read the answers first with `crm_list_questions` and
   `include_answered=true`. It cannot give an answer back to Metorite. For
   that, an admin uses "Let Metorite choose" in the CRM settings, on the tab
   Your answers. `crm_undo_dismissal` asks a dismissed question
