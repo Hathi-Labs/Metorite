@@ -15,10 +15,17 @@
  * Renders nothing when the queue is empty: a rail announcing an empty queue
  * on every project would be noise, and the badge on the collapsed bar is the
  * count that matters.
+ *
+ * WS-SF SF-4 (`software_factory.md` §3.4): an item with a triage verdict gets
+ * one more line, with the verdict, its reason and its candidate. Accept runs
+ * the one-click act of the verdict, and Dismiss hides the line. The four
+ * rulings stay. The verdicts come through `readVerdicts`, a stub that answers
+ * no rows until SF-3b (`lib/triageVerdict.ts`). With no rows the rail draws
+ * what it drew before.
  */
 
 import { displayRowProject } from "../lib/personalTree";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
@@ -35,6 +42,17 @@ import {
   type IntakeItem,
 } from "../lib/intake";
 import { isSearchableQuery, type Hit } from "../lib/search";
+import {
+  primaryAct,
+  readVerdicts as readStubVerdicts,
+  rememberUndone,
+  reportedLine,
+  shownVerdicts,
+  suggestedLine,
+  verdictLabel,
+  type ReadVerdicts,
+  type TriageVerdict,
+} from "../lib/triageVerdict";
 
 type Ruling = "accept" | "duplicate" | "snooze";
 
@@ -46,9 +64,28 @@ interface Props {
   onOpenTask?: (taskId: string) => void;
   /** A ruling landed — the board may now be stale (an accept adds a card). */
   onResolved?: () => void;
+  /**
+   * SF-4: the one read of the verdicts. The default is the stub, which
+   * answers no rows. A test or a capture rig passes its own rows.
+   */
+  readVerdicts?: ReadVerdicts;
 }
 
-export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Props) {
+/** The note after an attach, with its Undo. */
+interface Attached {
+  taskId: string;
+  targetId: string;
+  targetTitle: string | null;
+  count: number | null;
+}
+
+export function TriageRail({
+  projectId,
+  statuses,
+  onOpenTask,
+  onResolved,
+  readVerdicts = readStubVerdicts,
+}: Props) {
   const [items, setItems] = useState<IntakeItem[]>([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -61,6 +98,14 @@ export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Prop
   const [duplicateQuery, setDuplicateQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [snoozeDay, setSnoozeDay] = useState("");
+  // SF-4. The verdict rows, the items whose line the member dismissed in this
+  // view, the titles of the candidates (null: the member cannot open it), and
+  // the last attach, which keeps its Undo until the next ruling.
+  const [verdicts, setVerdicts] = useState<TriageVerdict[]>([]);
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
+  const [titles, setTitles] = useState<Record<string, string | null>>({});
+  const [attached, setAttached] = useState<Attached | null>(null);
+  const [undoneTick, setUndoneTick] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -71,13 +116,51 @@ export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Prop
       // load because the queue did not.
       setItems([]);
     }
-  }, [projectId]);
+    try {
+      setVerdicts(await readVerdicts(projectId));
+    } catch {
+      // No verdicts is the state before SF-4. The rulings still work.
+      setVerdicts([]);
+    }
+  }, [projectId, readVerdicts]);
 
   useEffect(() => {
     setPicking(null);
     setError(null);
+    setDismissed(new Set());
+    setAttached(null);
     void load();
   }, [load]);
+
+  const shown = useMemo(
+    () =>
+      shownVerdicts(
+        projectId,
+        items.map((item) => item.id),
+        verdicts,
+        dismissed
+      ),
+    // `undoneTick` re-reads the undone pairs after an Undo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectId, items, verdicts, dismissed, undoneTick]
+  );
+
+  // The candidates whose title was asked for, so each is read once.
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    // The title of each candidate, read the way the task panel reads a task.
+    // A candidate the member cannot open answers 404, and its line stays
+    // hidden (D12): the rail never names a task the reader cannot see.
+    for (const verdict of shown.values()) {
+      const id = verdict.target_task_id;
+      if (!id || asked.current.has(id)) continue;
+      asked.current.add(id);
+      void projectsApi
+        .task(id)
+        .then((row) => setTitles((t) => ({ ...t, [id]: row.title })))
+        .catch(() => setTitles((t) => ({ ...t, [id]: null })));
+    }
+  }, [shown]);
 
   useEffect(() => {
     // The duplicate picker rides the existing search surface — same ranking,
@@ -106,6 +189,7 @@ export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Prop
     setError(null);
     try {
       await action();
+      setAttached(null);
       setPicking(null);
       setDuplicateQuery("");
       setSnoozeDay("");
@@ -129,7 +213,52 @@ export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Prop
     );
   }
 
-  if (items.length === 0) return null;
+  async function attach(item: IntakeItem, targetId: string) {
+    setBusy(item.id);
+    setError(null);
+    try {
+      const res = await intakeApi.duplicate(item.id, targetId, true);
+      setPicking(null);
+      setAttached({
+        taskId: item.id,
+        targetId,
+        targetTitle: titles[targetId] ?? null,
+        count: res.report_count ?? null,
+      });
+      await load();
+      onResolved?.();
+    } catch (err) {
+      setError(String((err as Error).message));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function undoAttach(note: Attached) {
+    setBusy(note.taskId);
+    setError(null);
+    try {
+      await intakeApi.undoDuplicate(note.taskId);
+      // An undone attach is remembered, so the same pair is never offered again.
+      rememberUndone({ projectId, taskId: note.taskId, targetId: note.targetId });
+      setUndoneTick((n) => n + 1);
+      setAttached(null);
+      await load();
+      onResolved?.();
+    } catch (err) {
+      setError(String((err as Error).message));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function dismiss(taskId: string) {
+    // Dismiss changes nothing on the server. It hides the verdict line in
+    // this view only, and the item stays in the queue as it was.
+    setDismissed((current) => new Set(current).add(taskId));
+  }
+
+  if (items.length === 0 && !attached) return null;
 
   return (
     <section className="border-b border-border">
@@ -156,6 +285,16 @@ export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Prop
         <ul className="divide-y divide-border">
           {error ? (
             <li className="px-3 py-1.5 text-xs text-destructive">{error}</li>
+          ) : null}
+          {attached ? (
+            <li className="px-3 py-2">
+              <AttachedNote
+                targetTitle={attached.targetTitle}
+                count={attached.count}
+                busy={busy === attached.taskId}
+                onUndo={() => void undoAttach(attached)}
+              />
+            </li>
           ) : null}
           {items.map((item) => {
             const picker = picking?.taskId === item.id ? picking.ruling : null;
@@ -222,6 +361,29 @@ export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Prop
                     </Button>
                   </div>
                 </div>
+
+                {(() => {
+                  const verdict = shown.get(item.id);
+                  const target = verdict?.target_task_id;
+                  // D12: a candidate the reader cannot open hides the line.
+                  if (!verdict || (target && titles[target] === null)) return null;
+                  return (
+                    <TriageVerdictLine
+                      verdict={verdict}
+                      candidateTitle={target ? (titles[target] ?? undefined) : undefined}
+                      busy={acting}
+                      onOpenCandidate={target ? () => onOpenTask?.(target) : undefined}
+                      onAccept={() => {
+                        const act = primaryAct(verdict);
+                        if (act.kind === "attach") void attach(item, act.targetId);
+                        if (act.kind === "accept_new") {
+                          void rule(item.id, () => intakeApi.accept(item.id));
+                        }
+                      }}
+                      onDismiss={() => dismiss(item.id)}
+                    />
+                  );
+                })()}
 
                 {picker === "accept" ? (
                   <div className="mt-2 flex flex-wrap items-center gap-1">
@@ -305,5 +467,102 @@ export function TriageRail({ projectId, statuses, onOpenTask, onResolved }: Prop
         </ul>
       ) : null}
     </section>
+  );
+}
+
+interface VerdictLineProps {
+  verdict: TriageVerdict | undefined;
+  /** The candidate's title. Undefined while it loads. */
+  candidateTitle?: string;
+  busy?: boolean;
+  onOpenCandidate?: () => void;
+  onAccept: () => void;
+  onDismiss: () => void;
+}
+
+/**
+ * SF-4: the verdict line of one item. The verdict word, the reason, the
+ * candidate, one primary Accept and a secondary Dismiss. It wraps on a
+ * narrow screen, so both buttons stay in reach. No verdict draws nothing.
+ */
+export function TriageVerdictLine({
+  verdict,
+  candidateTitle,
+  busy = false,
+  onOpenCandidate,
+  onAccept,
+  onDismiss,
+}: VerdictLineProps) {
+  if (!verdict) return null;
+  const label = verdictLabel(verdict.verdict);
+  const act = primaryAct(verdict);
+  const place = suggestedLine(verdict);
+  const target = verdict.target_task_id;
+  return (
+    <div
+      className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+      data-triage-verdict={verdict.verdict}
+    >
+      <Badge tone={label.tone} icon="Sparkles">
+        {label.word}
+      </Badge>
+      <span className="min-w-0 break-words text-muted-foreground">{verdict.reason}</span>
+      {target ? (
+        <button
+          type="button"
+          onClick={onOpenCandidate}
+          className="min-w-0 max-w-full truncate rounded-md text-left text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-triage-candidate={target}
+        >
+          {candidateTitle ?? "Loading the task…"}
+        </button>
+      ) : null}
+      {place ? <span className="text-muted-foreground">{place}</span> : null}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <Button
+          variant="primary"
+          size="sm"
+          icon="Check"
+          loading={busy}
+          disabled={act.kind === "none"}
+          onClick={onAccept}
+        >
+          {act.kind === "attach" ? "Accept duplicate" : act.kind === "accept_new" ? "Accept as new" : "Accept"}
+        </Button>
+        <Button variant="secondary" size="sm" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      </div>
+      {act.kind === "none" ? (
+        <span className="basis-full text-muted-foreground">{act.why}</span>
+      ) : null}
+    </div>
+  );
+}
+
+interface AttachedNoteProps {
+  targetTitle: string | null;
+  count: number | null;
+  busy?: boolean;
+  onUndo: () => void;
+}
+
+/** SF-4: the result of an attach, where the eye is, with its Undo. */
+export function AttachedNote({ targetTitle, count, busy = false, onUndo }: AttachedNoteProps) {
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+      role="status"
+      data-triage-attached
+    >
+      <Icon name="Check" size={14} className="text-success" />
+      <span className="min-w-0 break-words text-foreground">
+        {targetTitle ? `Attached to ${targetTitle}.` : "Attached to the known bug."}
+      </span>
+      {count !== null ? <span className="text-muted-foreground">{reportedLine(count)}</span> : null}
+      <Button variant="ghost" size="sm" icon="Undo2" loading={busy} onClick={onUndo} className="ml-auto">
+        Undo
+      </Button>
+    </div>
   );
 }

@@ -3931,14 +3931,31 @@ export const intakeApi = {
       { method: "POST", body: "{}" }
     ),
 
-  /** Duplicate: records WHICH task this repeats, then archives the capture. */
-  duplicate: (taskId: string, duplicateOfTaskId: string) =>
-    call<{ task: TaskRow; intake: import("./intake").IntakeInfo }>(
-      `intake/${taskId}/duplicate`,
-      {
-        method: "POST",
-        body: JSON.stringify({ duplicate_of_task_id: duplicateOfTaskId }),
-      }
+  /**
+   * Duplicate: records WHICH task this repeats, then archives the capture.
+   * SF-4: `attach` also writes the `duplicates` link to the known bug and
+   * answers its report count. Without it the body is the old one.
+   */
+  duplicate: (taskId: string, duplicateOfTaskId: string, attach = false) =>
+    call<{
+      task: TaskRow;
+      intake: import("./intake").IntakeInfo;
+      report_count?: number;
+      link_id?: string;
+    }>(`intake/${taskId}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify(
+        attach
+          ? { duplicate_of_task_id: duplicateOfTaskId, attach: true }
+          : { duplicate_of_task_id: duplicateOfTaskId }
+      ),
+    }),
+
+  /** SF-4: undo a duplicate ruling. The link goes, and the item is back in the queue. */
+  undoDuplicate: (taskId: string) =>
+    call<{ task: TaskRow; intake: import("./intake").IntakeInfo; link_removed: boolean }>(
+      `intake/${taskId}/undo-duplicate`,
+      { method: "POST", body: "{}" }
     ),
 
   /** Snooze: hidden from the queue until `until`, then reappears on its own. */

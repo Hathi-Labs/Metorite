@@ -1,0 +1,162 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  type PairStore,
+  type TriageVerdict,
+  isUndone,
+  primaryAct,
+  readVerdicts,
+  rememberUndone,
+  reportedLine,
+  shownVerdicts,
+  suggestedLine,
+  undoneKey,
+  verdictLabel,
+} from "./triageVerdict";
+
+const P = "project-1";
+
+function memoryStore(): PairStore & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => void data.set(key, value),
+  };
+}
+
+const dup: TriageVerdict = {
+  task_id: "item-1",
+  verdict: "duplicate_of",
+  target_task_id: "bug-1",
+  reason: "Same stack trace",
+};
+const related: TriageVerdict = {
+  task_id: "item-2",
+  verdict: "related_to",
+  target_task_id: "bug-2",
+  reason: "Same screen",
+};
+const fresh: TriageVerdict = {
+  task_id: "item-3",
+  verdict: "new",
+  reason: "No match",
+  suggested: { project_id: "p", epic_id: "e", rung: 0 },
+};
+
+describe("the stub read (dark until SF-3b)", () => {
+  it("answers no rows", async () => {
+    expect(await readVerdicts(P)).toEqual([]);
+  });
+
+  it("shows nothing with no verdict rows", () => {
+    const shown = shownVerdicts(P, ["item-1", "item-2"], [], new Set(), memoryStore());
+    expect(shown.size).toBe(0);
+  });
+});
+
+describe("which verdicts show", () => {
+  it("shows a verdict of a queued item only", () => {
+    const shown = shownVerdicts(P, ["item-1"], [dup, related], new Set(), memoryStore());
+    expect([...shown.keys()]).toEqual(["item-1"]);
+  });
+
+  it("hides a dismissed item", () => {
+    const shown = shownVerdicts(P, ["item-1"], [dup], new Set(["item-1"]), memoryStore());
+    expect(shown.size).toBe(0);
+  });
+
+  it("drops a verdict that names the item as its own candidate", () => {
+    const self = { ...dup, target_task_id: "item-1" };
+    expect(shownVerdicts(P, ["item-1"], [self], new Set(), memoryStore()).size).toBe(0);
+  });
+
+  it("never offers an undone pair again, and offers another bug", () => {
+    const store = memoryStore();
+    rememberUndone({ projectId: P, taskId: "item-1", targetId: "bug-1" }, store);
+    expect(shownVerdicts(P, ["item-1"], [dup], new Set(), store).size).toBe(0);
+    const other = { ...dup, target_task_id: "bug-9" };
+    expect(shownVerdicts(P, ["item-1"], [other], new Set(), store).get("item-1")).toEqual(other);
+  });
+
+  it("lets the newest row of an item win", () => {
+    const newer = { ...dup, reason: "Newer" };
+    const shown = shownVerdicts(P, ["item-1"], [dup, newer], new Set(), memoryStore());
+    expect(shown.get("item-1")?.reason).toBe("Newer");
+  });
+});
+
+describe("the primary act", () => {
+  it("attaches a duplicate to its known bug", () => {
+    expect(primaryAct(dup)).toEqual({ kind: "attach", targetId: "bug-1" });
+  });
+
+  it("accepts a new bug", () => {
+    expect(primaryAct(fresh)).toEqual({ kind: "accept_new" });
+  });
+
+  it("has no act for a related task, and says why", () => {
+    const act = primaryAct(related);
+    expect(act.kind).toBe("none");
+  });
+
+  it("has no act for a duplicate with no candidate", () => {
+    expect(primaryAct({ ...dup, target_task_id: undefined }).kind).toBe("none");
+  });
+});
+
+describe("the words", () => {
+  it("names each verdict with a shared Badge tone", () => {
+    expect(verdictLabel("duplicate_of")).toEqual({ word: "Duplicate", tone: "warning" });
+    expect(verdictLabel("related_to")).toEqual({ word: "Related", tone: "info" });
+    expect(verdictLabel("new")).toEqual({ word: "New bug", tone: "primary" });
+  });
+
+  it("counts the reports", () => {
+    expect(reportedLine(1)).toBe("Reported once");
+    expect(reportedLine(3)).toBe("Reported 3 times");
+  });
+
+  it("states the suggested rung of a new bug only", () => {
+    expect(suggestedLine(fresh)).toBe("Suggested rung 0");
+    expect(suggestedLine(dup)).toBeNull();
+  });
+});
+
+describe("the undone memory", () => {
+  it("keeps the pairs under one key per project", () => {
+    const store = memoryStore();
+    const pair = { projectId: P, taskId: "item-1", targetId: "bug-1" };
+    expect(isUndone(pair, store)).toBe(false);
+    rememberUndone(pair, store);
+    rememberUndone(pair, store);
+    expect(isUndone(pair, store)).toBe(true);
+    expect(JSON.parse(store.data.get(undoneKey(P)) ?? "[]")).toEqual(["item-1>bug-1"]);
+    expect(undoneKey(P)).toBe("cc-triage-undone:project-1");
+    expect(isUndone({ ...pair, projectId: "project-2" }, store)).toBe(false);
+  });
+
+  it("fails open when the store throws or holds junk", () => {
+    const broken: PairStore = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("full");
+      },
+    };
+    const pair = { projectId: P, taskId: "item-1", targetId: "bug-1" };
+    expect(() => rememberUndone(pair, broken)).not.toThrow();
+    expect(isUndone(pair, broken)).toBe(false);
+    const junk = memoryStore();
+    junk.data.set(undoneKey(P), "{not json");
+    expect(isUndone(pair, junk)).toBe(false);
+    expect(isUndone(pair, null)).toBe(false);
+  });
+
+  it("works with no browser storage at all", () => {
+    const pair = { projectId: P, taskId: "item-1", targetId: "bug-1" };
+    expect(() => rememberUndone(pair)).not.toThrow();
+    expect(isUndone(pair)).toBe(false);
+  });
+});

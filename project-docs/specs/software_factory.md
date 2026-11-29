@@ -3,7 +3,8 @@
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
 is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). Nothing else in §3 to §8 is built.
+(§3.1), and SF-4 (task 4310) is BUILT and dark (§3.4). Nothing else in §3 to
+§8 is built.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -259,6 +260,52 @@ itself (D-PC-13, D237.3).
 - **Accept a new bug:** this files the task where the verdict suggests.
 - **Dismiss:** the item stays as it is.
 - An undone attach is remembered, so the same pair is never suggested again.
+
+**Status: BUILT (task 4310), dark.** The verdict read is a stub that returns
+no rows. SF-3b (task 4384) adds `pm_alignment_findings` and the real read.
+With no rows, the rail looks and acts as it did before.
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The attach: `attach: true` on `POST /projects/intake/{task_id}/duplicate`. It writes the `duplicates` link and one activity on the known bug, and it returns `report_count` | `routes/projects/intake.py` (`duplicate_intake`, `report_count`, `reporter_of`) |
+| The undo: `POST /projects/intake/{task_id}/undo-duplicate` | `routes/projects/intake.py` (`undo_duplicate_intake`) |
+| The verdict line, Accept, Dismiss and Undo | `src/app/projects/components/TriageRail.tsx` |
+| The verdict type, the stub read and the undone pairs | `src/app/projects/lib/triageVerdict.ts` |
+
+**The rules:**
+1. A report link is a `duplicates` row of `pm_task_links`. Its
+   `source_task_id` is the intake item, and its `target_task_id` is the
+   known bug.
+2. The report count is 1 plus the number of report links that point at the
+   bug. No column and no table holds it.
+3. The attach writes the link through `relations.insert_task_link`, in the
+   transaction of the ruling.
+4. The activity on the bug holds ids and a short label of the reporter. It
+   holds no text of the intake item.
+5. The attach writes no watcher, no assignee and no mail (D-PC-13).
+6. The undo is legal only from the status `duplicate`. It removes the link
+   through `relations.delete_task_link` and puts the item back in the queue.
+   No route did this before. `unarchive_task` leaves the wrapper at
+   `duplicate`.
+7. The rail remembers an undone pair in the browser, under the key
+   `cc-triage-undone:<project id>`.
+8. Dismiss changes nothing on the server.
+9. Accept on a new bug uses the accept route, into the default lane. No
+   route takes a project, an epic and a rung in one call. So the suggestion
+   shows as words, and the member moves the task.
+10. A candidate that the member cannot open hides the verdict line (D12).
+
+**Gap, recorded and not fixed:** a member can make a `duplicates` link by
+hand. An attach onto that link reuses it, and the undo then removes it.
+
+**Verify:**
+
+    uv run pytest tests/unit/test_projects_intake_attach.py tests/unit/test_projects_intake.py
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_projects_intake_attach_r8.py -rs
+    npx vitest run src/app/projects/lib/triageVerdict.test.ts src/app/projects/components/TriageRail.test.ts
 
 ### 3.5 In chat and over the MCP (SF-5, task 4311)
 
@@ -631,4 +678,5 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
+| A report link points from the intake item to the known bug, and the count reads only those links | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |

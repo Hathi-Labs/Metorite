@@ -9,7 +9,11 @@ the shape here is this package's own idiom, never a translation.
     POST /projects/intake/{task_id}/accept      → flip the task's status IN PLACE
     POST /projects/intake/{task_id}/decline     → archive; the wrapper stays as provenance
     POST /projects/intake/{task_id}/duplicate   → point at the original; archive
+                                                  (`attach: true`, SF-4: also the
+                                                  `duplicates` link and the report count)
     POST /projects/intake/{task_id}/snooze      → hide from the queue until an instant
+    POST /projects/intake/{task_id}/undo-duplicate → SF-4: undo a duplicate ruling,
+                                                  remove its link, back to the queue
 
 **A captured task is real from birth.** Capture writes an ordinary ``pm_tasks``
 row — commentable, assignable, linkable from the first second — parked in a
@@ -82,6 +86,7 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import parse_when
 from gateway.routes.projects.personal import stored_due
+from gateway.routes.projects.relations import delete_task_link, insert_task_link
 from gateway.routes.projects.task_vectors import enqueue_embed
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -115,6 +120,10 @@ class AcceptIn(BaseModel):
 
 class DuplicateIn(BaseModel):
     duplicate_of_task_id: str
+    #: WS-SF SF-4 (`software_factory.md` §3.4). Opt-in, so each old caller is
+    #: unchanged. True also writes the `duplicates` link to the known bug, one
+    #: report activity on that bug, and answers its report count.
+    attach: bool = False
 
 
 class SnoozeIn(BaseModel):
@@ -258,6 +267,63 @@ def _shape(task_row: Any, wrapper_row: Any) -> dict[str, Any]:
     return {
         "task": row_to_dict(task_row, TaskModel),
         "intake": row_to_dict(wrapper_row, IntakeModel),
+    }
+
+
+# ── SF-4: the attach of a report to a known bug ────────────────────────────
+#
+# WS-SF SF-4 (`software_factory.md` §3.4). THE DIRECTION, set once here: a
+# report link is a `duplicates` row of `pm_task_links` whose
+# `source_task_id` is the intake item (the repeat) and whose
+# `target_task_id` is the known bug. It reads "source duplicates target".
+# The report count is DERIVED from it: no column, no table, no migration.
+
+#: The `duplicates` links that point AT one known bug. RLS and the tenant
+#: session bind the org, so the count never crosses a tenant.
+_REPORT_LINKS_SQL = (
+    "SELECT id FROM pm_task_links "
+    "WHERE link_type = 'duplicates' AND target_task_id = CAST(:bug AS uuid)"
+)
+
+#: The one link that an attach wrote, found by its two ends and its type.
+_ATTACH_LINK_SQL = (
+    "SELECT id FROM pm_task_links "
+    "WHERE link_type = 'duplicates' "
+    "AND source_task_id = CAST(:src AS uuid) "
+    "AND target_task_id = CAST(:tgt AS uuid)"
+)
+
+#: The timeline line on the known bug. It names no task text: a member who
+#: sees the bug may not see the intake item. The meta holds ids and labels.
+REPORTED_AGAIN_BODY = "Reported again"
+
+
+async def report_count(db: Any, bug_id: str) -> int:
+    """How many times the known bug was reported: 1 + its incoming links.
+
+    The 1 is the bug itself, the first report. Each `duplicates` link whose
+    TARGET is the bug adds one.
+    """
+    rows = (await db.execute(text(_REPORT_LINKS_SQL), {"bug": bug_id})).fetchall()
+    return 1 + len(rows)
+
+
+def reporter_of(wrapper: Any) -> dict[str, Any]:
+    """Who reported the intake item, as ids and short labels only.
+
+    The member who captured it is `created_by`. An outside capture names its
+    channel in `source` and `source_ref`. The label follows `describeSource`
+    of `lib/intake.ts`: "source · ref", or the one that is set, or the member.
+    """
+    who = getattr(wrapper, "created_by", None)
+    source = (getattr(wrapper, "source", None) or "").strip() or None
+    ref = (getattr(wrapper, "source_ref", None) or "").strip() or None
+    channel = " · ".join(part for part in (source, ref) if part) or None
+    return {
+        "reporter": who,
+        "reporter_source": source,
+        "reporter_ref": ref,
+        "reporter_label": channel or who,
     }
 
 
@@ -502,6 +568,12 @@ async def duplicate_intake(
     The original must be visible to the caller — an unreadable target is a
     404 (R5), which is also what keeps a wrapper from pointing across a grant
     boundary the caller cannot see over.
+
+    WS-SF SF-4: ``attach: true`` does more in the SAME transaction. It writes
+    the `duplicates` link (intake item to known bug) through the one link
+    writer, and one `system` activity on the known bug that names the
+    reporter. It answers the report count. It writes no watcher, no assignee
+    and no mail: the verdict suggests, a member acts (D-PC-13, D237.3).
     """
     original = str(payload.duplicate_of_task_id)
     if original == str(task_id):
@@ -511,9 +583,13 @@ async def duplicate_intake(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
-        await load_visible_task(db, vis, original)
+        known = await load_visible_task(db, vis, original)
         wrapper = await _load_wrapper(db, task_id)
         _require_queue_state(wrapper)
+        if payload.attach:
+            # The attach writes on the known bug too, so its project must
+            # take writes, as `create_link` asks of both ends.
+            await assert_task_project_open(db, known)
 
         task = await update_row(db, "pm_tasks", task_id, {"archived_at": now()})
         wrapper = await update_row(db, "pm_intake", str(wrapper.id), {
@@ -526,8 +602,93 @@ async def duplicate_intake(
             meta={"intake": "duplicate", "duplicate_of_task_id": original},
         )
         result = _shape(task, wrapper)
+        if payload.attach:
+            # The direction of the section comment above: source = the
+            # intake item, target = the known bug.
+            link_id = await insert_task_link(
+                db, task_id, original, "duplicates", by=actor(user),
+            )
+            count = await report_count(db, original)
+            await record_activity(
+                db, activity_type="system", created_by=actor(user),
+                task_id=original, body=REPORTED_AGAIN_BODY,
+                meta={
+                    "intake": "attached", "duplicate_task_id": str(task_id),
+                    "report_count": count, **reporter_of(wrapper),
+                },
+            )
+            result["link_id"] = link_id
+            result["report_count"] = count
 
     await emit("pm.intake.duplicate", {
+        "task_id": task_id, "duplicate_of_task_id": original,
+        **({"attached": True} if payload.attach else {}),
+    })
+    return result
+
+
+@router.post("/intake/{task_id}/undo-duplicate")
+async def undo_duplicate_intake(
+    task_id: str, user: UserContext = Depends(get_current_user),
+) -> dict:
+    """Undo a duplicate ruling: remove its link, and put the item back in the queue.
+
+    WS-SF SF-4 (`software_factory.md` §3.4). No other route restores a
+    duplicate-archived item: `unarchive_task` clears `archived_at` and leaves
+    the wrapper at `duplicate`, so the queue never shows it again. Legal only
+    from `duplicate`. The `duplicates` link of the attach goes through the one
+    link remover, which writes a `link` activity on each end. A signed agent
+    must see the far end of that link, as `delete_link` asks.
+    """
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        task = await load_visible_task(db, vis, task_id)
+        await assert_task_project_open(db, task)
+        wrapper = await _load_wrapper(db, task_id)
+        state = getattr(wrapper, "status", None)
+        if state != "duplicate":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Only a duplicate can be undone. This item is '{state}'.",
+            )
+        if getattr(task, "merged_into_task_id", None) is not None:
+            # Migration 210 refuses a merged task that is off the shelf.
+            raise HTTPException(
+                status_code=422,
+                detail="This item was merged into another task. "
+                       "Restore it from that task first.",
+            )
+        before = getattr(wrapper, "duplicate_of_task_id", None)
+        original = str(before) if before is not None else None
+        removed = False
+        if original is not None:
+            link = (await db.execute(
+                text(_ATTACH_LINK_SQL), {"src": task_id, "tgt": original},
+            )).fetchone()
+            if link is not None:
+                removed = await delete_task_link(
+                    db, task_id, str(link.id), by=actor(user),
+                    far_end_vis=vis if getattr(user, "agent", None) is not None else None,
+                )
+
+        restored = await update_row(db, "pm_tasks", task_id, {"archived_at": None})
+        # WS-SF SF-1. An unarchive opens the vector row again, as in
+        # `tasks.unarchive_task`. Off, no SQL.
+        await enqueue_embed(db, task_id, current_tenant(), row=restored)
+        wrapper = await update_row(db, "pm_intake", str(wrapper.id), {
+            "status": "pending", "duplicate_of_task_id": None,
+            "snoozed_until": None,
+        })
+        await record_activity(
+            db, activity_type="system", created_by=actor(user),
+            task_id=task_id, body="Returned to intake",
+            meta={"intake": "restored", "duplicate_of_task_id": original,
+                  "link_removed": removed},
+        )
+        result = _shape(restored, wrapper)
+        result["link_removed"] = removed
+
+    await emit("pm.intake.restored", {
         "task_id": task_id, "duplicate_of_task_id": original,
     })
     return result

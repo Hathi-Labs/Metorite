@@ -1,0 +1,187 @@
+/**
+ * Projects · the triage verdict on the Triage rail (WS-SF SF-4, task 4310).
+ *
+ * Spec: `project-docs/specs/software_factory.md` §3.3 and §3.4.
+ *
+ * ⚠️ THE READ IS A STUB. `readVerdicts` answers `[]` today, so the rail looks
+ * and acts as it did before SF-4 (dark). SF-3b (task 4384) adds the table
+ * `pm_alignment_findings` and its read. When SF-3b lands, the real read
+ * replaces the body of `readVerdicts`, and nothing else here changes.
+ *
+ * A verdict carries ids and a short reason only, never task text (D12). The
+ * verdict suggests, and a member acts (D-PC-13, D237.3).
+ *
+ * Pure functions, plus one small store: the undone pairs, in localStorage
+ * under `cc-triage-undone:<project id>`. Every storage access is in a
+ * try/catch and fails open: with no storage, nothing is remembered, and the
+ * rail still works.
+ */
+
+/** The three answers of the SF-3 check. */
+export type VerdictKind = "duplicate_of" | "related_to" | "new";
+
+/** One verdict row, in the shape SF-3b will serve. */
+export interface TriageVerdict {
+  /** The intake item the verdict is about. */
+  task_id: string;
+  verdict: VerdictKind;
+  /** The candidate: the known bug, or the related task. */
+  target_task_id?: string;
+  /** A short reason. Never the text of a task. */
+  reason: string;
+  /** For `new`: where to file it. */
+  suggested?: { project_id?: string; epic_id?: string; rung?: number };
+}
+
+/** The one read the rail calls. A test or a capture rig passes its own. */
+export type ReadVerdicts = (projectId: string) => Promise<TriageVerdict[]>;
+
+/**
+ * The verdicts of the items of one project. STUB until SF-3b (task 4384):
+ * it answers no rows, so the rail stays as it was.
+ */
+export const readVerdicts: ReadVerdicts = async () => [];
+
+// ── The undone pairs ───────────────────────────────────────────────────────
+
+/** An attach that a member undid: this item, onto this known bug. */
+export interface UndonePair {
+  projectId: string;
+  taskId: string;
+  targetId: string;
+}
+
+/** The part of `Storage` that the store uses, so a test can pass a map. */
+export interface PairStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+/** The one key of the undone pairs of a project. */
+export function undoneKey(projectId: string): string {
+  return `cc-triage-undone:${projectId}`;
+}
+
+function pairId(pair: Pick<UndonePair, "taskId" | "targetId">): string {
+  return `${pair.taskId}>${pair.targetId}`;
+}
+
+function browserStore(): PairStore | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readPairs(projectId: string, store: PairStore | null): string[] {
+  if (!store) return [];
+  try {
+    const raw = store.getItem(undoneKey(projectId));
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Remember an undone attach, so the same pair is never suggested again. */
+export function rememberUndone(pair: UndonePair, store: PairStore | null = browserStore()): void {
+  if (!store) return;
+  try {
+    const known = readPairs(pair.projectId, store);
+    const id = pairId(pair);
+    if (known.includes(id)) return;
+    store.setItem(undoneKey(pair.projectId), JSON.stringify([...known, id]));
+  } catch {
+    // Fail open: a full or locked store forgets the pair, and nothing breaks.
+  }
+}
+
+/** True when a member undid this attach before. */
+export function isUndone(pair: UndonePair, store: PairStore | null = browserStore()): boolean {
+  return readPairs(pair.projectId, store).includes(pairId(pair));
+}
+
+// ── What the rail draws ────────────────────────────────────────────────────
+
+/**
+ * The verdict to show for each item, by item id.
+ *
+ * A verdict shows when its item is in the queue, the member did not dismiss
+ * it in this view, and its pair was not undone. A verdict that names the item
+ * itself as its candidate is dropped. With no verdict rows, the map is empty
+ * and the rail draws what it drew before SF-4.
+ */
+export function shownVerdicts(
+  projectId: string,
+  itemIds: readonly string[],
+  verdicts: readonly TriageVerdict[],
+  dismissed: ReadonlySet<string>,
+  store: PairStore | null = browserStore()
+): Map<string, TriageVerdict> {
+  const queued = new Set(itemIds);
+  const out = new Map<string, TriageVerdict>();
+  for (const verdict of verdicts) {
+    if (!queued.has(verdict.task_id) || dismissed.has(verdict.task_id)) continue;
+    const target = verdict.target_task_id;
+    if (target === verdict.task_id) continue;
+    if (target && isUndone({ projectId, taskId: verdict.task_id, targetId: target }, store)) {
+      continue;
+    }
+    // The last row of an item wins, so a newer verdict replaces an older one.
+    out.set(verdict.task_id, verdict);
+  }
+  return out;
+}
+
+/** The one-click act of a verdict, or why it has none. */
+export type PrimaryAct =
+  | { kind: "attach"; targetId: string }
+  | { kind: "accept_new" }
+  | { kind: "none"; why: string };
+
+/** The words beside a disabled Accept on a related task. */
+export const RELATED_NOTE =
+  "A related task is a suggestion. Open it, then rule on this item.";
+
+/**
+ * The primary act of a verdict.
+ *
+ * - `duplicate_of` attaches the item to the known bug.
+ * - `new` accepts the item into the default lane of this project. No route
+ *   takes a project, an epic and a rung in one call, so the suggestion shows
+ *   as words only.
+ * - `related_to` has no act: it is a suggestion for the member.
+ */
+export function primaryAct(verdict: TriageVerdict): PrimaryAct {
+  if (verdict.verdict === "duplicate_of") {
+    return verdict.target_task_id
+      ? { kind: "attach", targetId: verdict.target_task_id }
+      : { kind: "none", why: "This verdict names no known bug." };
+  }
+  if (verdict.verdict === "new") return { kind: "accept_new" };
+  return { kind: "none", why: RELATED_NOTE };
+}
+
+/** The verdict word, and its tone in the shared `Badge` vocabulary. */
+export function verdictLabel(kind: VerdictKind): {
+  word: string;
+  tone: "warning" | "info" | "primary";
+} {
+  if (kind === "duplicate_of") return { word: "Duplicate", tone: "warning" };
+  if (kind === "related_to") return { word: "Related", tone: "info" };
+  return { word: "New bug", tone: "primary" };
+}
+
+/** "Reported 3 times". The count is 1 + the `duplicates` links to the bug. */
+export function reportedLine(count: number): string {
+  return count === 1 ? "Reported once" : `Reported ${count} times`;
+}
+
+/** The suggested place of a `new` verdict, as words, or null. */
+export function suggestedLine(verdict: TriageVerdict): string | null {
+  const rung = verdict.suggested?.rung;
+  if (verdict.verdict !== "new" || rung === undefined || rung === null) return null;
+  return `Suggested rung ${rung}`;
+}
