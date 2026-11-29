@@ -129,7 +129,9 @@ ALL_TOOLS = ["whoami", "list_projects", "get_project", "list_members", "list_tag
              # WS-39 TPL-1a: the templates of the organization.
              "list_templates",
              # WS-MCP SW-113: the agent map of SW-102.
-             "get_agent_map"]
+             "get_agent_map",
+             # WS-KG KG-8: company search and the card of a name.
+             "search_company", "get_entity"]
 
 
 def _uuid(n: int) -> str:

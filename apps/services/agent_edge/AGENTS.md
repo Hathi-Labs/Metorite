@@ -190,6 +190,13 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
   - The Check text and the evidence leave as untrusted text. `CHECK_RULE` tells an agent to run only a read-only command. `CHECK_TEXTS` fills the description markers by the flag. Fence: `tests/unit/test_task_check_r8.py`.
 - WS-39 TPL-1a (`project_management_app.md` §14.8) adds one read, `list_templates`, over `GET /projects/templates`. The input `template_id` reads one template. The name and the description of a template leave as untrusted text. It answers the flag text while `PROJECTS_TEMPLATES_ORGS` does not hold the org. ⚠️ The save and the apply of a template stay OFF the edge: both are class C in the chat manifest, and rule 2 of the coverage fence refuses a class C pair. An MCP write of a template needs a preview and a confirm step first, as `move_tasks` has. Fence: `tests/unit/test_mcp_edge_templates.py`.
 
+- WS-KG KG-8 (`knowledge_graph.md` §9, task 793) adds two reads of `projects:read`. `search_company` reads `GET /search/company`, and `get_entity` reads `GET /search/names` with `card=true`, the card mode of `resolve_name` (D-FIND-3). `NAMED_EXCEPTIONS` of the coverage fence names both pairs (rule 2).
+  - The gateway answers as the member, so the member's visibility decides each record. One scope for each app stays true (D124.1, MCP-Q7): a record leaves only for an app that `agent_oauth.search_apps_open` opens. Do not copy that rule into `tools.py` (local contract rule 3).
+  - Today the rule opens the tasks, and Knowledge with `knowledge:read` and the door flag. `left_out` names each other app, from the scopes alone, and never `chat` or `studio`. A related record whose `from` hit stayed out stays out too.
+  - The gateway applies the rule first (`retrieval.sources.agent_closed`), so it never reads a closed app for an agent. For an agent it also embeds nothing and writes no gap row (AD-11). The edge filter is the second lock.
+  - `get_entity` asks only for the kinds of the open apps (`agent_oauth.name_kinds_open`). With no open card kind, it sends no request and answers `reason: scope`. A 404 or an answer with no `card` gives `TEXT_ENTITY_OFF`.
+  - Fences: `tests/unit/test_mcp_company_search.py` and `tests/unit/test_mcp_company_search_r8.py`.
+
 ## Local contract
 
 1. **The flag.** While `agent_access_enabled` is false, every request answers 404 and does nothing else. That covers every path and every method, `OPTIONS` and `HEAD` too. The ASGI middleware `EdgeGate` in `app.py` answers first, before the router. A wrong method then cannot leak a 405 with an `Allow` header.

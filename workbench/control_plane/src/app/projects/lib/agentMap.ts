@@ -78,6 +78,61 @@ export interface MapSession {
   tasks?: MapTaskWords[];
   /** SW-116: the external jobs of its current runs, as counts. Present on the summary read. */
   jobs?: MapJobs;
+  /** SW-59a: the role of its newest run, one of `RUN_ROLES`, or `null`. An older gateway sends none. */
+  role?: RunRole | null;
+}
+
+/** SW-59a (`agent_runs.AGENT_RUN_ROLES`): the role that a run declares. Display data only. */
+export type RunRole = "orchestrator" | "builder" | "verifier" | "reviewer" | "merger";
+export const RUN_ROLES: readonly RunRole[] = ["orchestrator", "builder", "verifier", "reviewer", "merger"];
+
+/**
+ * SW-119 (`work_stage.STAGES`): the key of one stage. The server owns the
+ * order, and the client keeps the order of the answer. This list only checks
+ * a key.
+ */
+export type WorkStageKey = "audit" | "build" | "verify" | "review" | "preview" | "ci" | "merge" | "release" | "live";
+const WORK_STAGE_KEYS: readonly WorkStageKey[] = [
+  "audit", "build", "verify", "review", "preview", "ci", "merge", "release", "live",
+];
+/** SW-119 (`work_stage.STATES`). */
+export type WorkStageState = "pending" | "passed" | "failed" | "waived" | "na";
+const WORK_STAGE_STATES: readonly WorkStageState[] = ["pending", "passed", "failed", "waived", "na"];
+/** SW-119 (`work_stage.DETAILS`): the fixed details. No agent text reaches a detail. */
+export const WORK_STAGE_DETAILS = [
+  "not tracked yet", "run open", "running", "unknown", "in queue",
+  "claimed", "claimed failed", "skipped", "no release record",
+] as const;
+export type WorkStageDetail = (typeof WORK_STAGE_DETAILS)[number];
+
+/**
+ * SW-119. One stage of the task of a run. `link` is `null` unless `safeLink` kept it.
+ * AMR-11: `record` is the id of the child run whose claim decides the stage. The
+ * server gives it only when that child is a row of the same answer (the ONE
+ * `seen` text), else `null`.
+ */
+export interface MapStage {
+  stage: WorkStageKey;
+  state: WorkStageState;
+  since: string | null;
+  link: string | null;
+  detail: WorkStageDetail | null;
+  record: string | null;
+}
+
+/**
+ * SW-118. One "handed to" line of a handoff note. `from` is the node of the
+ * giver. An agent taker gives `to`, and a person taker gives `person`, or
+ * `null` when the viewer may not read the address. AMR-11: `session=` adds the
+ * task of the note (`task_id`). The other reads give `null`.
+ */
+export interface MapHandoff {
+  from: string;
+  to: string | null;
+  taker: "agent" | "person";
+  person: string | null;
+  at: string | null;
+  task_id: string | null;
 }
 
 /** SW-116 (`MAP_JOB_KEYS`): the jobs of one session, by state. `unknown`: the parent ended first. */
@@ -102,6 +157,13 @@ export interface MapRun {
   /** AMR-1. What a waiting run waits on, and until when. `null` for a run that does not wait. */
   waiting_on: AgentWaitingOn | null;
   waiting_until: string | null;
+  /** SW-119: the stages of its task, in the order of the server. An older gateway sends none. */
+  stages?: MapStage[];
+  /** SW-119: the current stage, or `null` when no stage is left. */
+  stage?: WorkStageKey | null;
+  /** SW-119: a run of the task waits on a person now, and since when. */
+  waiting_on_person?: boolean;
+  waiting_since?: string | null;
 }
 
 export interface MapLine {
@@ -166,6 +228,8 @@ export interface AgentMap {
   lines: MapLine[];
   /** SW-110. The open sub-agents of the listed runs. Not in `count`. */
   children: MapChild[];
+  /** SW-118: the "handed to" lines of the last 24 hours. AMR-11: the work path reads them. */
+  handoffs?: MapHandoff[];
   /**
    * AMR-6 (task 4205): the external jobs of the listed runs, apart from the
    * sub-agents. The tree read sends the open ones and the ones that ended in
@@ -451,6 +515,50 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/** SW-59a. One of `RUN_ROLES`, else `null`. */
+function roleOf(value: unknown): RunRole | null {
+  return typeof value === "string" && (RUN_ROLES as readonly string[]).includes(value) ? (value as RunRole) : null;
+}
+
+/** SW-119. The stages of a run row. A stage with a key or a state that is not known is dropped. */
+function stagesOf(value: unknown[]): MapStage[] {
+  return value.flatMap((item) => {
+    const row = record(item);
+    const stage = text(row?.stage) as WorkStageKey;
+    const state = text(row?.state) as WorkStageState;
+    if (!row || !WORK_STAGE_KEYS.includes(stage) || !WORK_STAGE_STATES.includes(state)) return [];
+    const detail = text(row.detail);
+    return [{
+      stage,
+      state,
+      since: text(row.since) || null,
+      link: safeLink(row.link),
+      detail: (WORK_STAGE_DETAILS as readonly string[]).includes(detail) ? (detail as WorkStageDetail) : null,
+      record: text(row.record) || null,
+    }];
+  });
+}
+
+/** SW-118. The handoff lines of an answer. A line with no giver, or with no taker of its kind, is dropped. */
+function handoffsOf(value: unknown[]): MapHandoff[] {
+  return value.flatMap((item) => {
+    const row = record(item);
+    const from = text(row?.from);
+    const taker = text(row?.taker);
+    if (!row || !from || (taker !== "agent" && taker !== "person")) return [];
+    const to = text(row.to) || null;
+    if (taker === "agent" && !to) return [];
+    return [{
+      from,
+      to: taker === "agent" ? to : null,
+      taker,
+      person: taker === "person" ? text(row.person) || null : null,
+      at: text(row.at) || null,
+      task_id: text(row.task_id) || null,
+    }];
+  });
+}
+
 /** The four place fields of a session row (SW-106). Each bad value is `null`. */
 function placeFields(row: Record<string, unknown>): Pick<MapSession, "host" | "host_kind" | "host_source" | "model"> {
   const { host, kind, source, model } = placeOfRow(row);
@@ -493,6 +601,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...(record(row.subagents) ? { subagents: subagentsOf(row.subagents) } : {}),
       ...(Array.isArray(row.tasks) ? { tasks: taskWordsOf(row.tasks) } : {}),
       ...(record(row.jobs) ? { jobs: jobsOf(row.jobs) } : {}),
+      ...("role" in row ? { role: roleOf(row.role) } : {}),
     });
   }
 
@@ -537,6 +646,16 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       last_at: text(row.last_at) || null,
       waiting_on: waitingOn(row.waiting_on),
       waiting_until: text(row.waiting_until) || null,
+      ...(Array.isArray(row.stages)
+        ? {
+            stages: stagesOf(row.stages),
+            stage: (WORK_STAGE_KEYS as readonly string[]).includes(text(row.stage))
+              ? (text(row.stage) as WorkStageKey)
+              : null,
+            waiting_on_person: row.waiting_on_person === true,
+            waiting_since: text(row.waiting_since) || null,
+          }
+        : {}),
     });
   }
 
@@ -613,6 +732,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     lines,
     children,
     jobs,
+    ...(Array.isArray(body.handoffs) ? { handoffs: handoffsOf(body.handoffs) } : {}),
     count: whole(body.count),
     truncated: body.truncated === true,
     viewer: text(body.viewer),

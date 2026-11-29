@@ -66,6 +66,11 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    Before each wait, send `waiting` with `ref` when you know who holds the
    work. Send one key: `run_id`, `job` (from `report_job`), `member` or
    `question`. The map then names the holder (SW-117).
+   When you claim a task, keep the run id that the claim gives. Put
+   `METORITE_RUN_ID=<run id>` before each run of `scripts/ci_local.sh`,
+   `scripts/gh_checks.sh <PR>` and `scripts/hand_over.sh`. The Bash tool keeps
+   no export from one call to the next. Each script then shows its job under
+   your run on the map (SW-116b). With no run id, a script reports nothing.
 9. **Keep going.** After each slice that you merge or hand to lane-merge, take
    the next free task in your lane. Stop only when your lane has no free
    AGENT-SAFE task, or at an account usage limit. Before you stop, release or

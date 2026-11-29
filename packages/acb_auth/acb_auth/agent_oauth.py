@@ -368,6 +368,82 @@ def door_serves(app_id: object) -> bool:
     return isinstance(app_id, str) and app_id in door_apps()
 
 
+# ── Company search on the MCP (WS-KG KG-8, ``knowledge_graph.md`` §9) ───────
+#
+# ``search_company`` and ``get_entity`` read every app at once. One scope for
+# each app stays true (D124.1, MCP-Q7 of ``external_agent_access.md``
+# §19.14): a record of an app leaves the edge only when the connection holds
+# the read scope of that app. :func:`search_apps_open` is the ONE rule, and
+# the edge calls it. Fence: ``tests/unit/test_mcp_company_search.py``.
+
+#: The source keys of ``gateway.retrieval.sources.REGISTRY`` that
+#: ``left_out`` may name. Two keys are not here. ``chat``: the edge never
+#: sends ``current_chat``, so the past chats are never asked. ``studio``: it
+#: is dark while ``STUDIO_SEARCH_ORGS`` holds no org, and no text names a
+#: dark source (``company._never_open``). No scope opens either. A copy,
+#: because ``acb_auth`` may not import the gateway.
+SEARCH_APP_KEYS: tuple[str, ...] = (
+    "tasks", "email", "people", "crm", "artifacts", "whatsapp", "knowledge")
+
+#: The search app that ``projects:read`` opens. Projects is a typed-tool app,
+#: not a door app.
+SEARCH_TASKS_APP = "tasks"
+
+#: Each search app that a door app opens, mapped to the id of the door app.
+#: Its scope is ``<id>:read`` (spec §19.6). CRM and Email join the door in
+#: MCP-P2a, and their search then opens with no change here.
+SEARCH_APP_DOORS: Mapping[str, str] = MappingProxyType({
+    "knowledge": "knowledge", "crm": "crm", "email": "email"})
+
+#: The kinds of ``GET /search/names`` (``names.KINDS``), each mapped to the
+#: search app of its record. ``alias`` is a saved name of the member. No scope
+#: opens it, so it maps to no app, and the edge never asks for it.
+NAME_KIND_APPS: Mapping[str, str | None] = MappingProxyType({
+    "alias": None, "person": "people", "member": "people", "contact": "crm",
+    "lead": "crm", "company": "crm", "sender": "email"})
+
+#: The kinds that a card can be of (``find.RELATED_KINDS``). A copy.
+CARD_KINDS: frozenset[str] = frozenset({"deal", "lead", "contact", "person", "company"})
+
+#: The search app of each kind of a card record, for the counts of ``more``.
+#: A kind that is not here leaves no count.
+CARD_KIND_APPS: Mapping[str, str] = MappingProxyType({
+    "task": "tasks", "email": "email", "person": "people", "deal": "crm", "lead": "crm",
+    "contact": "crm", "company": "crm", "artifact": "artifacts", "whatsapp": "whatsapp",
+    "page": "knowledge"})
+
+
+def search_apps_open(scopes: Iterable[str]) -> frozenset[str]:
+    """The search apps whose records may leave the edge for *scopes*.
+
+    Tasks need ``projects:read``. A door app needs ``<id>:read``, a resource
+    scope of the server, while the door flag serves the app. No other app
+    opens, so a new source of the gateway stays closed until a slice gives it
+    a scope here (D124.1, MCP-Q7)."""
+    held = set(scopes)
+    opened: set[str] = set()
+    if scope_holds(held, PROJECTS_READ):
+        opened.add(SEARCH_TASKS_APP)
+    for app, door in SEARCH_APP_DOORS.items():
+        scope = f"{door}:read"
+        if scope in RESOURCE_SCOPES and door_serves(door) and scope_holds(held, scope):
+            opened.add(app)
+    return frozenset(opened)
+
+
+def search_left_out(opened: Iterable[str]) -> list[str]:
+    """Each search app that *opened* leaves out, in the order of the gateway.
+    The list depends on the scopes only, never on what an app holds."""
+    kept = set(opened)
+    return [app for app in SEARCH_APP_KEYS if app not in kept]
+
+
+def name_kinds_open(opened: Iterable[str]) -> list[str]:
+    """The kinds of ``GET /search/names`` whose app is in *opened*, in order."""
+    kept = set(opened)
+    return [k for k, app in NAME_KIND_APPS.items() if app is not None and app in kept]
+
+
 def advertised_resource_scopes() -> tuple[str, ...]:
     """The resource scopes that the metadata documents name, and that an
     authorize request with no ``scope`` asks for (MCP-P1a).
@@ -1312,6 +1388,15 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `AGENTS_VIEW_ORGS` or `AGENT_MAP_ORGS` does not hold the org, and for a
     # project that the member cannot see.
     ("GET", "/projects/agents/overview"),
+    # WS-KG KG-8 (knowledge_graph.md §9, Q3): `search_company` and
+    # `get_entity`, the card mode of `resolve_name` (D-FIND-3). Each source
+    # runs as the member, so the member's visibility decides each record. The
+    # edge keeps the records of the apps that the connection's scopes open
+    # (`search_apps_open`, MCP-Q7). `/search/names` answers 404 while
+    # `FIND_ORGS` leaves the org out, and gives no card while
+    # `GRAPH_SEARCH_ORGS` does.
+    ("GET", "/search/company"),
+    ("GET", "/search/names"),
     *MCP_WRITE_ROUTES,
 })
 
@@ -1764,6 +1849,8 @@ __all__ = [
     "BOX_CREDENTIAL",
     "BOX_SLUG_MAX",
     "BOX_STAMP_PREFIX",
+    "CARD_KINDS",
+    "CARD_KIND_APPS",
     "CLIENT_LABELS",
     "CLIENT_SLUG_MAX",
     "CONTEXT_READ",
@@ -1779,6 +1866,7 @@ __all__ = [
     "MCP_PATH_SHAPES",
     "MCP_ROUTES",
     "MCP_WRITE_ROUTES",
+    "NAME_KIND_APPS",
     "OFFLINE_ACCESS",
     "PROJECTS_READ",
     "PROJECTS_WRITE",
@@ -1789,6 +1877,9 @@ __all__ = [
     "REQUEST_READ_ROUTE",
     "RESOURCE_SCOPES",
     "S256",
+    "SEARCH_APP_DOORS",
+    "SEARCH_APP_KEYS",
+    "SEARCH_TASKS_APP",
     "SENDS_OFF_CODE",
     "SEQUENCE_MARKS_OFF",
     "SEQUENCE_MARK_FINAL",
@@ -1836,6 +1927,7 @@ __all__ = [
     "mcp_2026_enabled",
     "mcp_sessions_enabled",
     "mint_scope",
+    "name_kinds_open",
     "org_allowed",
     "parse_scope",
     "path_shapes",
@@ -1854,6 +1946,8 @@ __all__ = [
     "s256",
     "scope_holds",
     "scope_string",
+    "search_apps_open",
+    "search_left_out",
     "sequence_marks_allowed",
     "task_checks_enabled",
     "token_endpoint",

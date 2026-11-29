@@ -192,8 +192,8 @@ export const RELEASE_WORDS: Record<Exclude<JobState, "unknown">, string> = {
   passed: "done",
 };
 
-/** "21:30": the UTC time of an ISO time, or "" when it does not parse. */
-function utcClock(iso: string | null): string {
+/** "21:30": the UTC time of an ISO time, or "" when it does not parse. AMR-11 reads it too. */
+export function utcClock(iso: string | null): string {
   const at = Date.parse(iso ?? "");
   if (Number.isNaN(at)) return "";
   const d = new Date(at);
