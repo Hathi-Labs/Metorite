@@ -405,6 +405,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_copilot_instructions": ("show my copilot instructions",),
     # P-5b-5 (task 3946): the send of my own brief, on one card each time.
     "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
+    # -- notes: four writes of the Note Taker setup (task 4117) --
+    "notes_update_settings": ("change my note taker settings",
+                              "turn off live transcription"),
+    "notes_set_copilot_instructions": ("replace my copilot instructions with: be brief",),
+    "notes_add_glossary_term": ("add Metorite to my notes glossary",),
+    "notes_delete_glossary_term": ("remove a term from my transcript glossary",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
