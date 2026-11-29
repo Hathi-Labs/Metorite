@@ -76,18 +76,31 @@ import {
   activeCount,
   cardFact,
   countStates,
+  downWords,
+  hasDown,
   lensEdge,
   lensWord,
   machineWord,
-  subWords,
+  subRowWords,
   workLine,
 } from "../lib/agentLenses";
-import { NO_DATA, NO_ONE_WAITS, OLDEST_WORD, PEOPLE_STATION, STATION_WORDS, WAITS_ON_WORD, contextPlace } from "../lib/agentMap";
+import { jobRowWords } from "../lib/agentDownstream";
+import {
+  NO_DATA,
+  NO_ONE_WAITS,
+  OLDEST_WORD,
+  PEOPLE_STATION,
+  STATION_WORDS,
+  WAITS_ON_WORD,
+  childStartedWhen,
+  contextPlace,
+} from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
 import { EVERYONE } from "./AgentDetails";
-import { CARD_FACE, CHIP, CardFact, CountLine, STATE_PILL, SessionCard, SubShort, pressKeys } from "./AgentSessionCard";
+import { JobLine, JobLink } from "./AgentJobs";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -230,7 +243,9 @@ export function GraphCard({ data }: { data: NodeData }) {
   }
   if (node.kind === "session") {
     // AMR-7: an agent whose sub-agent rows are folded says what it holds, at every zoom.
-    const subsFolded = node.subsOpen === false && node.session.subs.total > 0;
+    // AMR-6: on the whole map (`subsOpen` set), its jobs unfold with its sub-agents.
+    const whole = node.subsOpen !== undefined;
+    const subsFolded = node.subsOpen === false && hasDown(node.session);
     return (
       <div className="relative h-full">
       <SessionCard
@@ -243,6 +258,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         namesOnly={namesOnly}
         onMap
         inScope={data.reach}
+        jobsUnfold={whole}
       />
         {subsFolded && namesOnly ? (
           <span
@@ -288,6 +304,25 @@ export function GraphCard({ data }: { data: NodeData }) {
       />
     );
   }
+  if (node.kind === "job") {
+    // AMR-6: one external job of the agent. The click opens the agent; the link opens the job.
+    const open = () => data.onPickId(node.sessionId);
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={pressKeys(open)}
+        aria-label={jobRowWords(node.row, childStartedWhen(node.row.age, nowMs))}
+        data-agent-graph-sub="job"
+        data-agent-job-kind={node.row.job}
+        className="flex h-full w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 text-xs text-foreground shadow-sm hover:bg-secondary"
+      >
+        <JobLine row={node.row} nowMs={nowMs} compact={namesOnly} />
+        {namesOnly ? null : <JobLink row={node.row} />}
+      </div>
+    );
+  }
   if (node.kind === "sub" || node.kind === "submore" || node.kind === "subnote") {
     const open = () => data.onPickId(node.sessionId);
     return (
@@ -302,7 +337,9 @@ export function GraphCard({ data }: { data: NodeData }) {
         {node.kind === "sub" ? (
           <>
             <Square state={node.row.state} />
-            <span className="min-w-0 truncate font-medium">{node.row.name}</span>
+            <span className="min-w-0 truncate font-medium" title={subRowWords(node.row, childStartedWhen(node.row.age, nowMs))}>
+              {node.row.name}
+            </span>
             {namesOnly ? null : <span className="shrink-0 text-muted-foreground">{lensWord(node.row.state)}</span>}
           </>
         ) : node.kind === "submore" ? (
@@ -479,6 +516,8 @@ export function GraphCard({ data }: { data: NodeData }) {
       ? rollupText(node.members.slice(1))
       : `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
   const age = relativeTime(s.lastAt, nowMs);
+  // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
+  const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
   return (
     <div className="relative h-full">
       <div data-agent-edge={lensEdge(s.state) ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${ring(selected)}`}>
@@ -517,9 +556,9 @@ export function GraphCard({ data }: { data: NodeData }) {
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
                 <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
                 {/* Holds the room of the count button, which sits above the card. */}
-                {s.subs.total > 0 ? (
+                {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
-                    <SubShort subs={s.subs} />
+                    <DownShort session={s} />
                   </span>
                 ) : null}
               </span>
@@ -528,19 +567,19 @@ export function GraphCard({ data }: { data: NodeData }) {
         </div>
       </div>
       {node.canFold ? <Chevron folded={node.folded} name={s.name} onClick={fold} /> : null}
-      {s.subs.total > 0 && !namesOnly ? (
+      {unfolds && !namesOnly ? (
         <Button
           variant="ghost"
           size="none"
           selected={subsOpen}
           aria-expanded={subsOpen}
-          aria-label={`${subsOpen ? "Hide" : "Show"} ${subWords(s.subs)} of ${s.name}`}
-          title={subWords(s.subs)}
+          aria-label={`${subsOpen ? "Hide" : "Show"} ${downWords(s)} of ${s.name}`}
+          title={downWords(s)}
           data-agent-sub-toggle={s.id}
           onClick={() => onToggleSubs(s.id)}
           layout={`!absolute bottom-1.5 right-2.5 z-10 flex ${CHIP} items-center`}
         >
-          <SubShort subs={s.subs} icon={subsOpen ? "ChevronDown" : "GitFork"} />
+          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} />
         </Button>
       ) : null}
     </div>
