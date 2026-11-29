@@ -301,13 +301,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                              # STU-E4b: the run id mode, the steps of a run.
                              "list the steps of the playbook run in my studio app"),
     # -- studio-approvals, the dark approval pack of the studio owner (STU-J2b-3a) --
-    # WS-STU F10b-1: the second request of each names no Studio word.
-    "studio_request_approval": ("ask for the org approval of my studio app",
-                                "ask for the org approval of version 2"),
+    "studio_request_approval": ("ask for the org approval of my studio app",),
     "studio_list_approvals": ("list the pending approvals of studio apps",),
-    "studio_approve": ("approve version 2 of the studio app for the org",
-                       "approve version 2 for the org"),
-    "studio_reject": ("reject version 2 of the studio app", "reject version 2 of the app"),
+    "studio_approve": ("approve version 2 of the studio app for the org",),
+    "studio_reject": ("reject version 2 of the studio app",),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -516,19 +513,14 @@ KNOWN_GAPS: dict[str, str] = {
 
 #: WS-STU F10b-1 (task 3762, ``ai_studio_rows/F10.md`` point 2): the requests whose
 #: words name the pack of the tool, where the cap of 3 packs then drops that pack.
-#: A Studio word now loads three Studio packs, the whole MAX_PACKS, so a fourth
-#: pack that the words name makes the cap drop one. Each tool has a second
-#: request in :data:`REQUESTS` that loads it. The fence still checks that the
-#: words of each request name a pack of the tool.
+#: A Studio word now loads three Studio packs, the whole MAX_PACKS. A fourth pack
+#: that the words name makes the cap drop ``studio-more`` first, as the row says.
+#: So a tool of ``studio-more`` leaves a turn whose words name another pack too.
+#: Each tool here has a second request in :data:`REQUESTS` that loads it. The
+#: fence still checks that the words of each request name a pack of the tool.
 CAP_TRADES: dict[tuple[str, str], str] = {
     ("studio_create_from_template", "create my studio app from a template"):
         "'template' loads projects-structure, a fourth pack, so the cap drops studio-more",
-    ("studio_request_approval", "ask for the org approval of my studio app"):
-        "'studio app' loads three Studio packs, so the cap drops studio-approvals",
-    ("studio_approve", "approve version 2 of the studio app for the org"):
-        "'studio app' loads three Studio packs, so the cap drops studio-approvals",
-    ("studio_reject", "reject version 2 of the studio app"):
-        "'studio app' loads three Studio packs, so the cap drops studio-approvals",
 }
 
 #: Ordinary turns and the packs that they load. A change of a word list must

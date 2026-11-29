@@ -806,7 +806,9 @@ person.
   `studio-more`, and keeps email and studio. Nothing fails. FIND-6 kept
   `resolve_person` in the core list (§5.3), so this trade holds. Its exit
   gives a place back only to an org with the profile on. The fence is
-  `test_resolve_name_tool.py`.
+  `test_resolve_name_tool.py`. WS-STU F10b-1 (task 3762) moved the record
+  tools to a third Studio pack. Now that turn drops `studio-more` for each
+  org, and keeps email, studio and `studio-records`.
 
 **As built (FIND-6b, task 3665, 2026-11-17).** It closes the three gaps of
 parity with `resolve_person` that §5.3 named: the member, the saved alias and

@@ -3168,6 +3168,27 @@ def _follower_first(
     return max(tied, key=lambda entry: place.get(entry.slug, -1)) if tied else victim
 
 
+def _new_victim(order: Sequence[str], layers: Mapping[str, str], words: str) -> str:
+    """The new pack that the cap moves out when no sticky pack is left.
+
+    Task 1573: the open app is only a hint. A pack that came in by the surface
+    alone leaves before a pack the member's words asked for. WS-STU F10b-1:
+    next, a twin follow pack that came with its parent leaves, the last in
+    :data:`PACKS` first: ``studio-more``, then ``studio-records``. So a turn
+    whose words name Studio and a fourth pack keeps the core and the fourth
+    pack. Fix round 1 (P1-A): else the last pack that replaces its owner's
+    specialist leaves, and else the last new pack."""
+    hinted = [slug for slug in order if layers.get(slug) == "surface"
+              and matched_layer(slug, words) is None]
+    if hinted and len(hinted) < len(order):
+        return hinted[-1]
+    twins = [slug for slug in order if _twin_follower(slug) and FOLLOWS.get(slug) in order]
+    if twins:
+        return twins[-1]
+    replacing = [slug for slug in order if _replaces_specialist(slug)]
+    return replacing[-1] if replacing and len(order) > 1 else order[-1]
+
+
 def _sticky_victim(
     olds: Sequence[Sticky], order: Sequence[str], layers: Mapping[str, str], words: str,
     key: Callable[[Sticky], tuple[bool, int, tuple[int, int]]],
@@ -3461,15 +3482,7 @@ def choose(
             victim, hint = _sticky_victim(olds, order, layers, turn.words, _sticky_key)
             (skipped if hint else evicted).append(victim)
         else:
-            # Task 1573: the open app is only a hint. A pack that came in by
-            # the surface alone leaves before a pack the member's words asked for.
-            hinted = [slug for slug in order if layers.get(slug) == "surface"
-                      and matched_layer(slug, turn.words) is None]
-            replacing = [slug for slug in order if _replaces_specialist(slug)]
-            if hinted and len(hinted) < len(order):
-                victim = hinted[-1]
-            else:
-                victim = replacing[-1] if replacing and len(order) > 1 else order[-1]
+            victim = _new_victim(order, layers, turn.words)
             skipped.append(victim)
         order.remove(victim)
         layers.pop(victim, None)

@@ -667,6 +667,13 @@ F10B_CASES: dict[str, dict[str, Any]] = {
         "surface": "",
         "words": "update the studio app manifest and show the task dependencies",
     },
+    # The words alone name Studio and the email pack, on no surface. No pack is a
+    # hint, so the cap drops the twin that came with its parent, studio-more,
+    # and the email pack stays (``_new_victim``).
+    "studio_words_with_the_email_words_and_no_surface": {
+        "surface": "",
+        "words": "check my emails and open my studio app",
+    },
 }
 
 #: The pinned fields of each row of :data:`F10B_CASES`, the same for each value
@@ -688,6 +695,10 @@ F10B_ROWS: dict[str, dict[str, Any]] = {
         "packs": ["projects-plan", "studio", "studio-records"],
         "skipped": ["projects", "studio-more"], "evicted": [], "tools": 97,
     },
+    "studio_words_with_the_email_words_and_no_surface": {
+        "packs": ["email", "studio", "studio-records"],
+        "skipped": ["studio-more"], "evicted": [], "tools": 101,
+    },
 }
 
 
@@ -699,7 +710,9 @@ def test_a_sticky_core_keeps_its_place_before_its_hinted_twins() -> None:
     sticky core leaves and studio-records stays -> red. Mutation: pick the
     first tied twin in ``_follower_first`` -> studio-records leaves before
     studio-more -> red. Mutation: count the twins in the test of a pack that
-    takes the place of its core pack -> the Studio core leaves -> red."""
+    takes the place of its core pack -> the Studio core leaves -> red.
+    Mutation: drop the twin step of ``_new_victim`` -> the email pack leaves
+    a turn that names Studio and the mail -> red."""
     got = matrix(F10B_CASES)
     assert not set(F10B_CASES) & set(CASES)
     for key, row in got.items():

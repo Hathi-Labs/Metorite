@@ -1226,6 +1226,10 @@ bind the flip of `CHAT_PIN_ORGS`. Item 3 binds the flip of
    - Two cases have a test in `tests/unit/test_exact_tool_count.py`: the
      `studio-more` case, and this case with both flags on. The other cases
      have no test.
+   - WS-STU F10b-1 (task 3762) changed the first case. The record tools moved
+     to a third Studio pack, `studio-records`, so a Studio turn with mail
+     words drops `studio-more` with the flag off too. It then holds 101
+     tools, so `pin_chat` drops no more pack there.
 
    The old item 3, the raise of the debt ceiling from 25 to 27, is moot.
    CO-11b paid both rows.

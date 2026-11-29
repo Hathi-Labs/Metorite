@@ -80,6 +80,8 @@ below, PR #1389). It adds layer (b), the meta tool `load_skill_tools`.
 
 TS-1b is BUILT, LIVE where Studio is on (2026-11-14, task 3207, "The Studio split" in §4.2.9). The `studio` pack is a core of 10 tools, and the follow pack `studio-more` holds the other 13. With search off, a Studio turn takes both packs, the core first. When both packs are sticky and tie on the use, `studio-more` leaves first and the core stays (review round 2, `_follower_first`). `studio-workflows` stays dark. The fence is `tests/unit/test_studio_split_matrix.py`, with a golden made on main before the split.
 
+WS-STU F10b-1 (task 3762, `ai_studio_rows/F10.md`) moved the four record tools of `studio-more` to a third pack, `studio-records`. So a Studio turn takes three packs, and a fourth pack makes the cap drop `studio-more` first. Beside the email pack the turn holds 101 tools, and the trade of decision 13 now holds with the flag off too.
+
 OA-7h is PARTLY BUILT (2026-10-28): the gate is NOT met, by one turn.
 Run 4 (`docs/one_assistant_measure_2026-10-28.md`, with the OA-7j rules and 5
 repeats) passed pack 78 of 90 and delegation 79 of 90. Without the hand-off
