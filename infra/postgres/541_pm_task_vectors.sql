@@ -1,5 +1,5 @@
 -- ============================================================================
--- 540_pm_task_vectors.sql — the vector of one Bug or Ticket task, for search
+-- 541_pm_task_vectors.sql — the vector of one Bug or Ticket task, for search
 -- by meaning.
 --
 -- What: one new table, `pm_task_vectors`. A job of kind `task.embed` sends

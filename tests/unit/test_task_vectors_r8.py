@@ -26,7 +26,7 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
 
 * M1. ``task_vectors.nearest_sql``: drop the ``task_visibility_clause`` line.
   ``test_r8_a_private_task_never_matches_for_another_member`` goes red.
-* M2. ``540_pm_task_vectors.sql``: drop ``FORCE ROW LEVEL SECURITY``.
+* M2. ``541_pm_task_vectors.sql``: drop ``FORCE ROW LEVEL SECURITY``.
   ``test_r8_force_rls_and_one_policy`` goes red.
 * M3. ``task_vectors.decide``: return ``none`` in place of ``embed``.
   ``test_r8_an_edit_rewrites_the_vector`` goes red.
@@ -334,7 +334,7 @@ def test_r8_force_rls_and_one_policy(w: Any) -> None:
 
 def test_r8_a_row_cannot_name_a_task_of_another_org(w: Any) -> None:
     """R5, SF-1. The key and the org of a row must agree. The admin engine
-    bypasses RLS, so only the trigger of 540 can refuse the pair. A mutation
+    bypasses RLS, so only the trigger of 541 can refuse the pair. A mutation
     that drops the trigger turns this red (the fence of the pm_* keys too)."""
     p = w.p
     ta = _create(w, w.a, w.team_a, TEXT, type_id=w.bug_a)
