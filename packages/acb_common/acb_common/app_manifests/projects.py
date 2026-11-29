@@ -513,6 +513,7 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
         Route("GET", "/projects/search/refs", "", "X", reason=_REFS),
         Route("GET", "/projects/export/tasks.csv", "export_tasks", "A", off_door=EXPORT),
+        Route("GET", "/projects/export/tasks.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/delta/tasks", "", "X", reason=_DELTA),
         # ── imports.py (§19.16, act 3): class X by §19.11 ──
