@@ -20,6 +20,7 @@
 
 **AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, the orchestrator outside the project, §3.12.8) is built, 2026-11-28, on branch `amr5b-mt-d7ef1c56-context-orchestrator`. The visual review and the owner preview are open.**
 
+**SW-62 item 4 (task 4137, the release of a session on the Agents map) is built and dark behind `AGENT_BULK_RELEASE_ORGS`, 2026-11-28, on branch `sw62-mt-1ac1acca`. The owner preview is open. Items 1 to 3 and 5 of SW-62 are open.**
 **AMR-9 (task 4227, the delivery rail and the baton) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr9-mt-605b1df1-baton-rail`. The visual review and the owner preview are open.**
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
@@ -2094,6 +2095,7 @@ They keep their own gates.
 - **Done when.** R8: 36 candidate runs give 1 row and 0 nudges in the first pass. The bulk act releases the eligible runs only. A working run is never released. A second pass writes nothing.
 - **Fence.** `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`, `test_projects_chat_coverage.py`. A named mutation: a release of a working run turns the suite red.
 - **Risk.** HIGH (a migration, a write on many runs, the sweep). **Gate.** AGENT-SAFE dark. The click on production is the owner's. D145 owner preview for the row. **Depends on.** SW-10a, SW-48. SW-10b waits for it.
+- **As built, item 4 (task 4137, 2026-11-28).** The act is `POST /projects/agents/sessions/{node_id}/release`, on one session node of the map, and not the route `release-ended` of item 4. `agent_summary.session_open_runs` resolves the node through the ONE `seen` text. Each run goes through `agent_runs._release_locked`, the write of the release route, with a fixed handoff note. The lane rule reads the references only, so a task goes to To Do when work started, else to the lane that the claim left. The note sends no bell. The end rule of item 6 decides each run. A run that the caller may not end, and a working run, are skipped. A run in `awaiting` needs `confirm`, or the route answers 409 with the count. A live run parked on a pending wait is working, and `confirm` does not release it. The answer is `{released, skipped, waiting}`. A signed agent gets 403. The flag is `AGENT_BULK_RELEASE_ORGS`. The `session=` read carries `can_release`. It is true when the flag is on and the end rule lets the caller end one open run of the node (`agent_runs.may_end_any`). The dock of a session offers "Release all runs" when `can_release` is true and no open run works. A release that ends no run shows no success toast. The route is class X in the Projects manifest until item 5. Fence: `test_agent_bulk_release_r8.py`.
 
 #### SW-63 · A claim on an epic warns
 
@@ -3035,7 +3037,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip (new) |
 | SW-60 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_runs_r8.py tests/unit/test_agent_run_sweep_r8.py`, the webhook test (new), and the watcher test in `scripts/home_server/` (new) |
 | SW-61 | `node .claude/hooks/stop-children.test.mjs` (extended), and `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_context.py` |
-| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py` |
+| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py tests/unit/test_agent_bulk_release_r8.py` |
 | SW-63 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_claim.py tests/unit/test_agent_run_exclusive.py` |
 
 ### 7.1 Verify commands for P10

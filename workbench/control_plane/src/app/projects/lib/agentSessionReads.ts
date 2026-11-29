@@ -19,6 +19,7 @@ export type SessionRead =
    * AMR-6 (task 4205): `jobs` holds the external jobs of the session, open and ended.
    * AMR-11 (task 4229): `handoffs` holds the handoff lines of the session, each
    * with its task, and `role` is the SW-59a role of the session.
+   * `canRelease`: SW-62 item 4, the release of a session is on for the org.
    */
   | {
       kind: "ready";
@@ -27,6 +28,7 @@ export type SessionRead =
       jobs?: MapJob[];
       handoffs?: MapHandoff[];
       role?: RunRole | null;
+      canRelease?: boolean;
     };
 
 /** Reads one session. `null` means the caller may not read it. */
@@ -47,6 +49,7 @@ export function sessionRead(map: AgentMap | null, sessionId: string): SessionRea
     jobs: (map.jobs ?? []).filter((j) => j.session_id === sessionId),
     handoffs: (map.handoffs ?? []).filter((h) => h.from === sessionId || h.to === sessionId),
     role: map.sessions.find((s) => s.id === sessionId)?.role ?? null,
+    ...(map.canRelease ? { canRelease: true } : {}),
   };
 }
 
