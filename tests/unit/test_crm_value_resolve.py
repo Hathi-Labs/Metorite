@@ -96,6 +96,16 @@ def test_the_letter_case_of_other_scripts_keeps_one_name(asked: str,
     assert sorted(name_binding(asked, names).bound) == sorted(names)
 
 
+@pytest.mark.parametrize(("asked", "stored"), [
+    ("gro\u00df", "Gro\u00df Metals"),
+    ("\u00b5Tech", "\u00b5Tech Labs"),
+    ("\ufb01lter", "\ufb01lter Works"),
+])
+def test_no_letter_becomes_another_letter(asked: str, stored: str) -> None:
+    assert name_binding(asked, [stored]).bound == (stored,)
+    assert field_sql.name_patterns(name_words(asked))[0][0][1] == stored[0].lower()
+
+
 @pytest.mark.parametrize(("asked", "fit"), [
     ("rk", ["R.K. Enterprises", "Ravi Kumar"]),
     ("lg", ["L.G. Electronics", "Lalit Gupta"]),

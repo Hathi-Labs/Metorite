@@ -3285,8 +3285,11 @@ def _entity_names_sql(narrow: int) -> str:
     bound pattern lists, and a name must hold each pattern of one list. With
     none, each name is read."""
     name = f"btrim({_lookup_name(DETOAST_COLUMN, _NAME_KEY)}, {_TEXT_TRIM})"
+    # The patterns are NFC, so the stored name is read in NFC too: some
+    # letters of an Indian script have a second, single spelling.
     like = " OR ".join(
-        f"{name} ILIKE ALL (CAST(:{_NAME_LIKE}{i} AS text[]))" for i in range(narrow))
+        f"normalize({name}, NFC) ILIKE ALL (CAST(:{_NAME_LIKE}{i} AS text[]))"
+        for i in range(narrow))
     like = f"AND ({like}) " if like else ""
     return (
         f"SELECT agf_t.n AS n FROM (SELECT {name} AS n, count(*) AS c "
@@ -3302,19 +3305,15 @@ def _entity_names_sql(narrow: int) -> str:
 def name_patterns(words: Sequence[str]) -> list[list[str]]:
     """The ``ILIKE`` patterns of one asked name: each letter of a word in
     order, so a name with dots or spaces in a word is read too, and so are the
-    initials of a name. A stored name must hold each pattern of ONE list (the
-    NFC and the NFD spelling). Pure."""
+    initials of a name. A stored name must hold each pattern of the list, in
+    NFC. Pure."""
     import unicodedata
 
-    out: list[list[str]] = []
-    for form in ("NFC", "NFD"):
-        # A sigma has two small forms, so it matches any one character.
-        found = ["%" + "%".join("_" if ch == "\u03c3" else like_pattern(ch)[1:-1]
-                                for ch in unicodedata.normalize(form, word)) + "%"
-                 for word in words]
-        if found and found not in out:
-            out.append(found)
-    return out
+    # A sigma has two small forms, so it matches any one character.
+    found = ["%" + "%".join("_" if ch == "\u03c3" else like_pattern(ch)[1:-1]
+                            for ch in unicodedata.normalize("NFC", word)) + "%"
+             for word in words]
+    return [found] if found else []
 
 
 async def _stored_names(db: Any, org: str, module: str, key: str,

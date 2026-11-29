@@ -171,6 +171,25 @@ async def test_each_counted_name_of_another_script_is_stated(vr, app_engine) -> 
         assert len(got["matched"]["Customer"]) == 2, got
 
 
+async def test_a_part_finds_a_name_in_each_spelling_of_its_letters(vr, app_engine) -> None:
+    """The read of the names must hold each name that the words may mean."""
+    rows = [("Gro\u00df Metals", 43), ("\u00b5Tech Labs", 47), ("\ufb01lter Works", 53),
+            ("\u09df\u09be\u09a6 Traders", 59), ("\u095bubin Stores", 61)]
+    with vr.admin_engine.begin() as c:
+        for i, (name, fee) in enumerate(rows):
+            row = _row(100 + i, name, fee)
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": vr.org_a, "e": row["Name"], "f": json.dumps(row)})
+    for name, fee in rows:
+        for asked in (name.split()[0], name):
+            got = await _by(vr, vr.org_a, asked)
+            assert (got["total"], got["records"]) == (fee, 1), (ascii(asked), got)
+            assert got["matched"]["Customer"] == [name], ascii(got["matched"])
+
+
 async def test_a_cut_read_still_counts_a_full_stored_name(vr, app_engine, monkeypatch) -> None:
     from gateway.routes.crm import field_sql
 

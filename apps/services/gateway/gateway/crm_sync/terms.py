@@ -430,9 +430,10 @@ def _name_form(words: str) -> str:
 
 
 def _fold_case(text: str) -> str:
-    """*text* with no letter case: a final sigma reads as a sigma, and the
-    Turkish capital I with a dot reads as "i"."""
-    return text.casefold().replace("i\u0307", "i")
+    """*text* in lower case, as Postgres lowers it for the read of the names:
+    a final sigma reads as a sigma, and the Turkish capital I with a dot as
+    "i". No letter becomes another letter, so "\u00df" stays itself."""
+    return text.replace("\u0130", "i").lower().replace("\u03c2", "\u03c3")
 
 
 def _name_forms(text: str) -> set[str]:
