@@ -20,6 +20,7 @@ import type { SelectOption } from "@/components/ui/SelectButton";
 import { CrmError } from "./api";
 import { humanizeKey } from "./connect";
 import { dateTime } from "./format";
+import { productName } from "@/lib/brand";
 
 export type FieldRuleStatus = "proposed" | "approved" | "rejected" | "stale";
 
@@ -517,7 +518,7 @@ export const SUGGESTION_ACTOR = "suggestion";
 /** One row of the history: when, and who. A suggestion names Metorite, not an actor word. */
 export function historyLine(v: PlanSummary): string {
   if (v.state === "draft" && v.created_by === SUGGESTION_ACTOR) {
-    return `Suggested by Metorite ${dateTime(v.created_at)}`;
+    return `Suggested by ${productName()} ${dateTime(v.created_at)}`;
   }
   if (v.state === "draft") return `Drafted ${dateTime(v.created_at)} by ${v.created_by}`;
   return `Approved ${dateTime(v.approved_at ?? v.created_at)} by ${approverName(v.approved_by)}`;
