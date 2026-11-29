@@ -827,6 +827,36 @@ def test_a_marked_value_still_makes_a_short_form_ambiguous(
     assert value_matches(asked, distinct) == [asked]
 
 
+@pytest.mark.parametrize(("asked", "starts"), [(False, True), (True, False)])
+async def test_another_word_of_a_term_asks_one_question_a_turn(
+    monkeypatch, asked: bool, starts: bool,
+) -> None:
+    """Task 4343: after a question of the turn, the other word reads the best
+    guess, as each other word does."""
+    from acb_skills import crm_tools
+
+    async def get(path: str, params: Any = None, **_: Any) -> dict[str, Any]:
+        return {"word": "IP billing %", "other_word": True, "id": "term:Invoices:ip-billing",
+                "candidates": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}]}
+
+    totals = {"a": 100.0, "b": 900.0}
+
+    async def read(params: dict[str, Any], key: str) -> dict[str, Any]:
+        return {"total": totals[key], "records": 1}
+
+    async def answered(*_a: Any, **_k: Any) -> str:
+        return "A TOTAL"
+
+    monkeypatch.setattr(crm_tools, "_get", get)
+    monkeypatch.setattr(crm_tools, "_term_read", read)
+    monkeypatch.setattr(crm_tools, "_term_answer", answered)
+    monkeypatch.setattr(crm_tools, "_one_question_open", lambda: not asked)
+    out = await crm_tools._term_total("module:Invoices", {"measure": "sum"}, None,
+                                      "IP billing %")
+    assert out.startswith(crm_tools.ASK_FIRST) is starts, out
+    assert (out == "A TOTAL") is not starts
+
+
 def test_the_value_count_of_the_stage_questions_keeps_its_trim() -> None:
     """Task 4282: the questions group a record by its raw stage value, so a
     count that trims a no-break space closes a question and moves nothing."""

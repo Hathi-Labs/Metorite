@@ -8562,8 +8562,9 @@ total of each of the first 2 fields, with the call's filters.
 - On the web the question is a card (`ASK FIRST`). On WhatsApp the gateway
   asks it in numbered text, with each total (`text_asks.with_figures`).
 - One question id holds many words, such as "fee" and "fee %". So an answer
-  and a pick decide only the word of the question (`terms.same_term`). For
-  another word the chat asks in its reply, and nothing is stored (task 4343).
+  and a pick decide only the word of the question (`terms.same_term`). Another
+  word gets no card, and nothing is stored for it. When nothing decides and the
+  totals differ, the chat asks in its reply, once in a turn (task 4343).
 - The pick goes through `questions.reply_as`. An admin's pick is the org
   answer. Each other member's pick is the member's own preference, and the
   proposed org answer, so the next member is not asked.

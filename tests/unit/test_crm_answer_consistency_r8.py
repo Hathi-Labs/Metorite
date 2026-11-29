@@ -262,6 +262,21 @@ async def test_an_answer_decides_only_the_word_of_its_question(
     p = af
     seed(p, p.org_a)
     await _replay(p, member(p.org_a), monkeypatch, SCRIPT)
+    # The question is open: the other word gets no card.
+    open_read = (await call(p, member(p.org_a, 4), "GET",
+                            f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")
+                 ).json()
+    assert open_read["ask"] is None and open_read["other_word"] is True, open_read
+    # A member's own pick, and then an admin's answer.
+    picked = await call(p, member(p.org_a, 3), "POST", f"/crm/questions/{QID}/reply",
+                        {"choice": "IPF_Charges"})
+    assert picked.status_code == 200, picked.text
+    mine = (await call(p, member(p.org_a, 3), "GET",
+                       f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert mine["by"] is None and mine["field"] is None, mine
+    theirs = (await call(p, member(p.org_a, 5), "GET",
+                         f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert theirs["by"] is None, theirs
     done = await call(p, _user(p.org_a), "POST", f"/crm/questions/{QID}/answer",
                       {"value": "Total_IP_Infra"})
     assert done.status_code == 200, done.text
@@ -283,6 +298,7 @@ async def test_an_answer_decides_only_the_word_of_its_question(
     from acb_skills import crm_tools
 
     assert out[0].startswith(crm_tools.ASK_FIRST) and "Give no total yet" in out[0], out[0]
+    assert "and with no term" in out[0]
 
 
 async def test_a_text_filter_counts_each_spelling_and_seeds_the_alias_fact(
