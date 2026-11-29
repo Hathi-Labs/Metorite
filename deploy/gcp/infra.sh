@@ -16,15 +16,17 @@
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
 #
 # What it makes, each with the name aroh-* and the label app=aroh:
-#   1. the subnet aroh-prod, 10.40.16.0/20, in aroh-vpc (docs/gcp_aroh.md §3),
+#   1. the subnet aroh-test, 10.40.48.0/20, in aroh-vpc (docs/gcp_aroh.md §3),
 #   2. the firewall rule for TCP 80 and 443 to the tag aroh-app,
 #   3. the service account sa-aroh-app-test, with NO role,
-#   4. the VM aroh-app-test, with the startup script deploy/gcp/startup.sh.
+#   4. the VM aroh-app-test, with the startup script deploy/gcp/startup.sh,
+#   5. (dbuser) the Cloud SQL user acb on aroh-sql-test, and nothing more there.
 #
 # What it NEVER does:
 #   - give a role to anybody. The admin gives the roles (README.md §3).
 #   - make a key file. The organization blocks them, and the VM needs none.
-#   - touch Cloud SQL. AROH-1 (task 4238) owns aroh-sql-test.
+#   - change the Cloud SQL instance. AROH-1 (task 4238) owns aroh-sql-test.
+#     dbuser makes or updates one user, acb, and touches nothing else there.
 #   - touch DNS, Hostinger, Supabase or Metorite production.
 #   - print a secret value.
 #
@@ -54,7 +56,7 @@ SA_EMAIL="$AROH_VM_SA_NAME@$AROH_PROJECT.iam.gserviceaccount.com"
 
 # ── The fences of the epic, checked on the settings before any call ─────────
 for n in "$AROH_SUBNET" "$AROH_VM" "$AROH_VM_SA_NAME" "$AROH_FW_WEB" "$AROH_FW_IAP_SSH" \
-         "$AROH_SQL_INSTANCE" "$AROH_NETWORK" "$AROH_SECRET_PREFIX"; do
+         "$AROH_SQL_INSTANCE" "$AROH_SQL_PSC_ENDPOINT" "$AROH_NETWORK" "$AROH_SECRET_PREFIX"; do
   case "$n" in
     aroh-*|sa-aroh-*) ;;
     *) fail "the name '$n' does not start with aroh-. Every resource takes the name aroh (D229)." ;;
@@ -96,17 +98,19 @@ check() {
 # $AROH_SQL_PSC_ENDPOINT, and only when that endpoint targets the service
 # attachment of THIS instance.
 sql_private_ip() {
-  local ip att target
+  local ip att target status net
   ip="$(gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
     --format='value(ipAddresses.filter(type=PRIVATE).ipAddress.list())' 2>/dev/null \
     | tr ';,' '\n' | head -1 || true)"
   if [ -z "$ip" ]; then
     att="$(gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
       --format='value(pscServiceAttachmentLink)' 2>/dev/null || true)"
-    read -r ip target < <(gcloud compute forwarding-rules describe "$AROH_SQL_PSC_ENDPOINT" "${P[@]}" \
-      --region="$AROH_REGION" --format='value(IPAddress,target)' 2>/dev/null || true)
-    # Compare from "projects/" on: one link may carry the API prefix.
-    if [ -z "$att" ] || [ -z "$target" ] || [ "${target#*projects/}" != "${att#*projects/}" ]; then ip=""; fi
+    read -r ip target status net < <(gcloud compute forwarding-rules describe "$AROH_SQL_PSC_ENDPOINT" "${P[@]}" \
+      --region="$AROH_REGION" --format='value(IPAddress,target,pscConnectionStatus,network.basename())' 2>/dev/null || true)
+    # Compare from "projects/" on: one link may carry the API prefix. The
+    # endpoint must be ACCEPTED, and in aroh-vpc.
+    if [ -z "$att" ] || [ -z "$target" ] || [ "${target#*projects/}" != "${att#*projects/}" ] \
+       || [ "$status" != ACCEPTED ] || [ "$net" != "$AROH_NETWORK" ]; then ip=""; fi
   fi
   case "$ip" in 10.41.*) printf '%s' "$ip" ;; *) ;; esac
 }
@@ -256,12 +260,16 @@ secrets() {
 # API in 0600 files and on stdin, never in argv: `gcloud sql users
 # set-password --password=...` would put the password in the process list.
 dbuser() {
-  local name="$AROH_SECRET_PREFIX-db-owner-password" api tmp code method url
+  local name="$AROH_SECRET_PREFIX-db-owner-password" api code method url tmp
   exists gcloud secrets versions access latest --secret="$name" "${P[@]}" \
     || fail "$name has no value. Run: bash deploy/gcp/infra.sh secrets"
   api="https://sqladmin.googleapis.com/v1/projects/$AROH_PROJECT/instances/$AROH_SQL_INSTANCE/users"
   tmp="$(mktemp -d)"; chmod 0700 "$tmp"
-  trap 'rm -rf "$tmp"' RETURN
+  # EXIT, not RETURN: `fail` exits, and an exit runs no RETURN trap. The
+  # token and the password must not stay on disk on an error path. The trap
+  # runs after this function has returned, so it reads a global copy.
+  DBUSER_TMP="$tmp"
+  trap 'rm -rf "${DBUSER_TMP:-}"' EXIT
   ( umask 077
     printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
       "$(gcloud auth print-access-token)" > "$tmp/curl.cfg"
@@ -274,9 +282,28 @@ dbuser() {
   else
     method=POST; url="$api"
   fi
+  case "$url" in "$api"|"$api?name=$AROH_SQL_OWNER") ;; *) fail "dbuser may call the users API only" ;; esac
   code="$(curl -sS -K "$tmp/curl.cfg" -X "$method" --data @"$tmp/user.json" -o "$tmp/out.json" -w '%{http_code}' "$url" || true)"
-  [ "$code" = 200 ] || fail "the Admin API answered HTTP $code to $method $AROH_SQL_OWNER"
-  note "Cloud SQL user $AROH_SQL_OWNER on $AROH_SQL_INSTANCE: $([ "$method" = POST ] && echo made || echo password set again)"
+  rm -f "$tmp/curl.cfg" "$tmp/user.json"
+  # The answer holds no secret: an Operation, or an error.
+  local op msg
+  msg="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("error") or {}).get("message",""))' "$tmp/out.json" 2>/dev/null || true)"
+  [ "$code" = 200 ] || fail "the Admin API answered HTTP $code to $method $AROH_SQL_OWNER: ${msg:-no message}"
+  # HTTP 200 only says that the API took the request. The user exists when
+  # the operation is DONE with no error (CLAUDE.md §3 rule 8).
+  op="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("name",""))' "$tmp/out.json" 2>/dev/null || true)"
+  [[ "$op" =~ ^[A-Za-z0-9-]+$ ]] || fail "the Admin API gave no operation name"
+  gcloud sql operations wait "$op" "${P[@]}" --timeout=300 >/dev/null \
+    || fail "the operation $op did not finish well. Read: gcloud sql operations describe $op --project=$AROH_PROJECT"
+  local st err
+  st="$(gcloud sql operations describe "$op" "${P[@]}" --format='value(status)')"
+  err="$(gcloud sql operations describe "$op" "${P[@]}" --format='value(error.errors[0].code)')"
+  if [ "$st" != DONE ] || [ -n "$err" ]; then
+    fail "the operation $op ended as '$st' ${err:+with the error $err}. Read: gcloud sql operations describe $op --project=$AROH_PROJECT"
+  fi
+  gcloud sql users list --instance="$AROH_SQL_INSTANCE" "${P[@]}" --format='value(name)' | grep -qx "$AROH_SQL_OWNER" \
+    || fail "the user $AROH_SQL_OWNER is not on $AROH_SQL_INSTANCE after the operation"
+  note "Cloud SQL user $AROH_SQL_OWNER on $AROH_SQL_INSTANCE: $([ "$method" = POST ] && echo made || echo password set again) (operation $op DONE)"
 }
 
 status() {

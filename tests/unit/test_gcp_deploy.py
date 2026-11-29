@@ -463,3 +463,122 @@ def test_shellcheck_is_clean():
     r = subprocess.run(["shellcheck", "-x", *scripts], capture_output=True, text=True,
                        encoding="utf-8", cwd=ROOT, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+# ── infra.sh against a stub gcloud and curl (AROH-2b) ─────────────────────────
+# No test here reaches Google: the stubs come first on PATH, and the gcloud
+# config and the default credentials point at an empty directory.
+
+_GCLOUD_STUB = r"""#!/bin/bash
+a="$*"
+case "$a" in
+  "config get-value account"*) echo stub@example.com ;;
+  "sql instances list"*) exit 0 ;;
+  *"ipAddresses.filter(type=PRIVATE)"*) printf '%s\n' "${FAKE_PRIVATE:-}" ;;
+  *"pscServiceAttachmentLink"*) printf '%s\n' "${FAKE_ATT:-}" ;;
+  *"ipv4Enabled"*) echo False ;;
+  "compute forwarding-rules describe"*) [ -n "${FAKE_FR:-}" ] || exit 1; printf '%b\n' "$FAKE_FR" ;;
+  "compute instances describe"*) exit 0 ;;
+  "secrets versions access"*) printf 'deadbeefpw' ;;
+  "auth print-access-token"*) echo tok123 ;;
+  "sql users list"*) printf '%b' "${FAKE_USERS:-}" ;;
+  "sql operations wait"*) exit "${FAKE_WAIT_RC:-0}" ;;
+  *"value(status)"*) echo "${FAKE_OP_STATUS:-DONE}" ;;
+  *"error.errors[0].code"*) echo "${FAKE_OP_ERR:-}" ;;
+  *) exit 0 ;;
+esac
+"""
+
+_CURL_STUB = r"""#!/bin/bash
+out=""
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+if [ "${FAKE_CODE:-200}" = 200 ]; then echo '{"name": "op-123"}' > "$out"; else echo '{"error": {"message": "denied"}}' > "$out"; fi
+printf '%s' "${FAKE_CODE:-200}"
+"""
+
+ATT = "projects/tenant-1/regions/asia-south1/serviceAttachments/a-sql"
+OTHER = "projects/tenant-1/regions/asia-south1/serviceAttachments/other"
+URL = "https://www.googleapis.com/compute/v1/"
+
+
+def _stub_env(tmp_path: Path, **fake: str) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in (("gcloud", _GCLOUD_STUB), ("curl", _CURL_STUB)):
+        p = bin_dir / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    empty = tmp_path / "gcloud-config"
+    empty.mkdir(exist_ok=True)
+    tmpdir = tmp_path / "t"
+    tmpdir.mkdir(exist_ok=True)
+    return {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "CLOUDSDK_CONFIG": str(empty),
+        "GOOGLE_APPLICATION_CREDENTIALS": str(empty / "none.json"),
+        "TMPDIR": str(tmpdir),
+        **fake,
+    }
+
+
+def _infra(tmp_path: Path, cmd: str, **fake: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(GCP / "infra.sh"), cmd], capture_output=True, text=True,
+                          encoding="utf-8", env=_stub_env(tmp_path, **fake), timeout=60)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("fake", "found"),
+    [
+        ({"FAKE_PRIVATE": "10.41.3.4"}, True),
+        ({"FAKE_PRIVATE": "34.1.2.3"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tACCEPTED\\taroh-vpc"}, True),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{OTHER}\\tACCEPTED\\taroh-vpc"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tPENDING\\taroh-vpc"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tACCEPTED\\tdefault"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.9.0.10\\t{URL}{ATT}\\tACCEPTED\\taroh-vpc"}, False),
+        ({"FAKE_ATT": "", "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tACCEPTED\\taroh-vpc"}, False),
+        ({"FAKE_ATT": ATT}, False),
+    ],
+    ids=["psa", "psa-public", "psc", "psc-other-instance", "psc-pending", "psc-other-vpc",
+         "psc-outside-10.41", "psc-no-attachment", "psc-no-endpoint"],
+)
+def test_vm_finds_only_the_private_address_of_this_instance(tmp_path: Path, fake: dict, found: bool):
+    r = _infra(tmp_path, "vm", **fake)
+    if found:
+        assert r.returncode == 0, r.stderr
+        assert "exists, kept" in r.stdout
+    else:
+        assert r.returncode != 0
+        assert "has no private address yet" in r.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_dbuser_waits_for_the_operation_and_leaves_no_file(tmp_path: Path):
+    r = _infra(tmp_path, "dbuser", FAKE_USERS="postgres\\nacb\\n")
+    assert r.returncode == 0, r.stderr
+    assert "operation op-123 DONE" in r.stdout
+    assert not any((tmp_path / "t").iterdir()), "dbuser left a file behind"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    "fake",
+    [{"FAKE_CODE": "403"}, {"FAKE_CODE": "000"}, {"FAKE_WAIT_RC": "1"},
+     {"FAKE_OP_ERR": "INVALID_PASSWORD"}, {"FAKE_OP_STATUS": "RUNNING"}, {"FAKE_USERS": "postgres\\n"}],
+    ids=["http-403", "no-connection", "wait-failed", "op-error", "op-not-done", "user-missing-after"],
+)
+def test_dbuser_fails_closed_and_leaves_no_secret_on_disk(tmp_path: Path, fake: dict):
+    r = _infra(tmp_path, "dbuser", **fake)
+    assert r.returncode != 0
+    assert not any((tmp_path / "t").iterdir()), "an error path left the token or the password on disk"
+    assert "deadbeefpw" not in r.stdout + r.stderr and "tok123" not in r.stdout + r.stderr
+
+
+def test_dbuser_calls_the_users_api_only():
+    text = _read(GCP / "infra.sh")
+    body = text[text.index("dbuser() {"):text.index("status() {")]
+    assert 'api="https://sqladmin.googleapis.com/v1/projects/$AROH_PROJECT/instances/$AROH_SQL_INSTANCE/users"' in body
+    assert 'case "$url" in "$api"|"$api?name=$AROH_SQL_OWNER") ;; *) fail' in body
+    assert body.count("curl ") == 1
