@@ -192,9 +192,11 @@ test('helperArgv splits the box entry and refuses a shell line', () => {
 // `report_subagent` through the session's own Metorite connection, with no
 // run_id. The gateway then takes the newest open run of that MCP session.
 // On a box both hooks run, and they can name two open runs of one session.
-// The gateway answers the open child of the agent_id in that session, so the
-// second start writes nothing (test_agent_child_runs_r8.py,
-// TestTheSessionTwins). Each sub-agent costs four writes of the cap.
+// This script sends no MCP session key, so the gateway takes the session of
+// the run that it names. The gateway answers the open child of the agent_id
+// in that session, so the second start writes nothing, and each stop ends
+// its own child first (test_agent_child_runs_r8.py, TestTheSessionTwins).
+// Each sub-agent costs four writes of the cap.
 test('settings.json holds the command hook and the mcp_tool hook for each event', () => {
   const file = new URL('../settings.json', import.meta.url)
   const settings = JSON.parse(fs.readFileSync(file, 'utf8'))

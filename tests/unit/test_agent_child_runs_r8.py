@@ -110,10 +110,13 @@ session key (``agent_runs._SESSION_RUN_SQL``), and else the one 404.
   the connection. No R8 test fails alone: the pick is the first wall.
   ``test_the_lock_re_checks_the_key_and_the_connection`` (hermetic) holds it.
 
-The review of SW-114c (P2-1, P2-2) adds the open child of one session:
-``agent_runs._SESSION_CHILD_SQL`` finds it under ANY open run of the
-session, and ``_SESSION_LOCK_SQL`` puts the child writes of one session in
-turn. ``TestTheSessionTwins`` and one race of ``TestTheRaces`` pin them.
+The review of SW-114c (P2-1, P2-2, P1-1, P1-2) adds the open child of one
+session: ``agent_runs._SESSION_CHILD_SQL`` finds it under ANY open run of
+the session, and ``_SESSION_LOCK_SQL`` puts the child writes of one session
+in turn. The session of a write by run id is the key of the named run
+(``_child_session``), because the box hook sends no key. A stop ends the
+child under its own run first. ``TestTheSessionTwins`` and one race of
+``TestTheRaces`` pin them.
 
 * S9. ``G`` ``_stop_child``: skip the read of ``_open_session_child``.
   ``test_a_stop_by_the_word_after_a_newer_run_ends_the_child_under_the_first``.
@@ -127,16 +130,28 @@ turn. ``TestTheSessionTwins`` and one race of ``TestTheRaces`` pin them.
   ``test_a_start_by_the_word_then_by_the_id_of_another_run_gives_one_child``.
 * S14. ``G`` ``start_child_run``: skip the read of the twin for the word.
   ``test_a_start_by_the_id_then_by_the_word_gives_one_child``.
-* S15. ``G`` ``start_child_run``: drop the test that the named run carries
-  the caller's key. ``test_no_twin_across_two_sessions_or_two_connections``
-  (session A names a run of session B).
-* S16. ``G`` ``_lock_child_session``: take no lock.
+* S15. ``G`` ``_child_session``: take the key of a run id from the caller
+  and not from the named run (review P1-1). The box hook has no key, so
+  ``test_a_start_by_the_word_then_by_the_id_of_another_run_gives_one_child``,
+  ``test_a_stop_by_id_ends_the_twin_of_the_named_runs_session`` and the race
+  of the two hooks fail. ``test_the_session_of_a_write_and_its_lock``
+  (hermetic) holds it too.
+* S16. ``G`` ``_child_session``: take no lock.
   ``test_the_two_hooks_at_once_under_two_runs_write_one_child``. The slow
   clock of ``TestTheRaces`` makes both starts read before either writes.
-* S17. ``G`` ``_lock_child_session``: lock for a caller with no key.
-  ``test_a_caller_with_no_session_key_takes_no_session_lock`` (hermetic).
+* S17. ``G`` ``_child_session``: lock for a run with no key.
+  ``test_the_session_of_a_write_and_its_lock`` (hermetic).
 * S18. ``G`` ``_SESSION_CHILD_SQL``: drop the match of ``c.idempotency_key``.
   ``test_a_stop_by_the_word_of_an_unknown_agent_writes_nothing``.
+* S19. ``G`` ``_stop_child``: end the session twin before the child under
+  its own run (review P1-2). ``test_two_duplicates_each_stop_ends_its_own_child``.
+* S20. ``G`` ``start_child_run``: answer the twin of the word with no lock
+  and no check of its parent.
+  ``test_a_word_start_of_a_twin_on_a_task_out_of_sight_is_the_404``.
+* S21. ``G`` ``_parent_session``: keep a key that the locked parent no
+  longer carries. No R8 test fails alone: an end clears the key and ends
+  the children, so the twin read finds nothing. The hermetic
+  ``test_the_session_of_a_write_and_its_lock`` holds it.
 """
 
 from __future__ import annotations
@@ -924,16 +939,17 @@ class TestTheRaces:
 
     async def test_the_two_hooks_at_once_under_two_runs_write_one_child(self, w):
         """SW-114c (review P2-2, S16). A session holds two open runs. The box
-        hook names the older run, and the ``mcp_tool`` hook names none, so
-        its pick is the newer run. Both report one sub-agent at once. The
-        lock of the session puts them in turn, so the second reads the first
-        child and writes nothing."""
+        hook names the older run and sends no session key (review P1-1), and
+        the ``mcp_tool`` hook names none, so its pick is the newer run. Both
+        report one sub-agent at once. The lock of the session of the named
+        run puts them in turn, so the second reads the first child and
+        writes nothing."""
         mine = _in_session(w.alice, _key())
         async with _session(w.p) as call:
             older = await _claim(call, mine, _fresh(w))
             newer = await _claim(call, mine, _fresh(w))
             by_id, by_word = await _all_at_once([
-                lambda: _child(call, mine, older, agent_id="both-1"),
+                lambda: _child(call, w.alice, older, agent_id="both-1"),
                 lambda: _session_child(call, mine, agent_id="both-1"),
             ])
         assert _codes([by_id, by_word]) == {201: 1, 200: 1}, (by_id.text, by_word.text)
@@ -1210,18 +1226,37 @@ class TestTheSessionRun:
 
 
 
+def _keyed_child(w: Any, parent: str, agent_id: str) -> str:
+    """A sub-agent child row as the RLS-bypassing admin, with the key of
+    :func:`agent_runs.child_key` and the parent's connection. It makes a
+    state that the route no longer makes: two open children of one
+    ``agent_id`` in one session."""
+    with w.p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO pm_agent_runs (organization_id, kind, parent_run_id, member_email,"
+            " connection_id, client_via, status, started_by, agent_label, idempotency_key)"
+            " SELECT organization_id, 'child', id, member_email, connection_id, client_via,"
+            "        'in_progress', client_via, 'dup', :key"
+            " FROM pm_agent_runs WHERE id = CAST(:p AS uuid) RETURNING id"),
+            {"p": parent, "key": f"child:{parent}:{agent_id}"}).scalar())
+
+
 async def _stop_by_word(call: Any, user: Any, agent_id: str) -> Any:
     return await call(user, "POST", _SESSION_PATH, {"agent_id": agent_id, "event": "stop"})
 
 
 @_DB_GATE
 class TestTheSessionTwins:
-    """SW-114c, the review findings P2-1 and P2-2. A session can hold two
-    open runs, and a box runs two hooks that can name two of them. A stop by
-    the word ends the open child where it is. A start of either path answers
-    the open child of the same ``agent_id`` in the same session, so the map
-    shows one sub-agent once. No match crosses two sessions or two
-    connections, and a caller with no session key keeps the run id rules."""
+    """SW-114c, the review findings P2-1, P2-2, P1-1 and P1-2. A session can
+    hold two open runs, and a box runs two hooks that can name two of them.
+    The box hook (``subagent-report.mjs``) sends one bare ``tools/call``, so
+    it has NO session key: these tests send it as ``w.alice``. The session
+    of a write by run id is the key of the named run. A start of either path
+    answers the open child of the same ``agent_id`` in that session, so the
+    map shows one sub-agent once. A stop ends the child under its own run
+    first, and the session twin only when that run has none. No match
+    crosses two sessions or two connections, and a run with no session key
+    keeps the run id rules."""
 
     async def test_a_stop_by_the_word_after_a_newer_run_ends_the_child_under_the_first(
             self, w):
@@ -1251,7 +1286,7 @@ class TestTheSessionTwins:
         async with _session(w.p) as call:
             run = await _claim(call, mine, _fresh(w))
             await _claim(call, mine, _fresh(w))
-            known = await _child(call, mine, run, agent_id="known-1")
+            known = await _child(call, w.alice, run, agent_id="known-1")
             stop = await _stop_by_word(call, mine, "nobody-1")
         assert known.status_code == 201, known.text
         assert stop.status_code == 200, stop.text
@@ -1261,16 +1296,18 @@ class TestTheSessionTwins:
 
     async def test_a_start_by_the_word_then_by_the_id_of_another_run_gives_one_child(
             self, w):
-        """P2-2 (S13). The word picks the newer run. The box hook then names
-        the older run of the same session. It answers the first child, 200,
-        and writes nothing."""
+        """P2-2, P1-1 (S13, S15). The word picks the newer run. The box hook,
+        with no session key, then names the older run of the same session.
+        It answers the first child, 200, and writes nothing. Its stop by id
+        ends that child under the newer run, and the stop by the word then
+        finds nothing open."""
         mine = _in_session(w.alice, _key())
         async with _session(w.p) as call:
             older = await _claim(call, mine, _fresh(w))
             newer = await _claim(call, mine, _fresh(w))
             by_word = await _session_child(call, mine, agent_id="tw-1")
-            by_id = await _child(call, mine, older, agent_id="tw-1")
-            stop_id = await _stop(call, mine, older, "tw-1")
+            by_id = await _child(call, w.alice, older, agent_id="tw-1")
+            stop_id = await _stop(call, w.alice, older, "tw-1")
             stop_word = await _stop_by_word(call, mine, "tw-1")
         assert by_word.status_code == 201, by_word.text
         assert by_word.json()["run"]["parent_run_id"] == newer
@@ -1278,23 +1315,96 @@ class TestTheSessionTwins:
         assert by_id.json()["run"]["id"] == by_word.json()["run"]["id"]
         assert _child_rows(w, older) == []
         assert [r.status for r in _child_rows(w, newer)] == ["completed"]
-        assert stop_id.json()["ended"] is False
-        assert stop_word.json()["ended"] is True
+        assert stop_id.json()["ended"] is True, stop_id.text
+        assert stop_id.json()["run"]["id"] == by_word.json()["run"]["id"]
+        assert stop_word.json()["ended"] is False
 
     async def test_a_start_by_the_id_then_by_the_word_gives_one_child(self, w):
-        """P2-2 (S14). The box hook names the older run first. The word then
-        finds that open child before it picks the newer run."""
+        """P2-2 (S14), the reverse order. The box hook, with no session key,
+        names the older run first. The word then finds that open child, after
+        the lock and the checks of its parent, before it picks the newer run.
+        The stop by the word ends it, and the stop by id finds it ended."""
         mine = _in_session(w.alice, _key())
         async with _session(w.p) as call:
             older = await _claim(call, mine, _fresh(w))
             newer = await _claim(call, mine, _fresh(w))
-            by_id = await _child(call, mine, older, agent_id="tw-2")
+            by_id = await _child(call, w.alice, older, agent_id="tw-2")
             by_word = await _session_child(call, mine, agent_id="tw-2")
+            stop_word = await _stop_by_word(call, mine, "tw-2")
+            stop_id = await _stop(call, w.alice, older, "tw-2")
         assert by_id.status_code == 201, by_id.text
         assert by_word.status_code == 200 and by_word.json()["created"] is False
         assert by_word.json()["run"]["id"] == by_id.json()["run"]["id"]
         assert by_word.json()["run"]["parent_run_id"] == older
         assert len(_child_rows(w, older)) == 1 and _child_rows(w, newer) == []
+        assert stop_word.json()["ended"] is True, stop_word.text
+        assert stop_id.json()["ended"] is False
+        assert [r.status for r in _child_rows(w, older)] == ["completed"]
+
+    async def test_a_word_start_of_a_twin_on_a_task_out_of_sight_is_the_404(self, w):
+        """The noted point of the review (S20). The twin's parent takes the
+        lock and every check of a start before the word start answers it.
+        Lane's agent no longer sees the task of that run, so the word start
+        is the one 404, as a start by its run id is, and writes nothing."""
+        from tests.unit.test_agent_run_dispatch_r8 import _narrow_agent
+
+        conn = _connection(w.p, w.org, LANE, CLIENT_ID, "Claude Code")
+        bare = _narrow_agent(LANE, w.org, conn)
+        lane = _in_session(bare, _key())
+        task = _fresh(w, grant=LANE)
+        async with _session(w.p) as call:
+            older = await _claim(call, lane, task)
+            await _claim(call, lane, _fresh(w, grant=LANE))
+            made = await _child(call, bare, older, agent_id="tw-4")
+            with w.p.admin_engine.begin() as c:
+                c.execute(text(
+                    "DELETE FROM pm_project_grants WHERE subject = :s AND project_id ="
+                    " (SELECT project_id FROM pm_tasks WHERE id = CAST(:t AS uuid))"),
+                    {"s": LANE, "t": task})
+                c.execute(text("DELETE FROM pm_task_assignees WHERE task_id = CAST(:t AS uuid)"),
+                          {"t": task})
+            by_word = await _session_child(call, lane, agent_id="tw-4")
+        assert made.status_code == 201, made.text
+        assert by_word.status_code == 404 and by_word.json() == {"detail": _REFUSED}
+        assert len(_all_children(w)) == 1
+
+    async def test_two_duplicates_each_stop_ends_its_own_child(self, w):
+        """P1-2 (S19). Two open children of one ``agent_id``, written as the
+        admin, one under each run of the session: a state of an old box. The
+        child under the newer run is the older row. The stop by the word ends
+        the child under its pick, the newer run. The stop by id ends the child
+        under the named run. In either order no child stays open."""
+        mine = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            older = await _claim(call, mine, _fresh(w))
+            newer = await _claim(call, mine, _fresh(w))
+            for agent in ("dup-a", "dup-b"):
+                _keyed_child(w, newer, agent)
+                _keyed_child(w, older, agent)
+            word_a = await _stop_by_word(call, mine, "dup-a")
+            id_a = await _stop(call, w.alice, older, "dup-a")
+            id_b = await _stop(call, w.alice, older, "dup-b")
+            word_b = await _stop_by_word(call, mine, "dup-b")
+        for answer, parent in ((word_a, newer), (id_a, older), (id_b, older),
+                               (word_b, newer)):
+            assert answer.status_code == 200 and answer.json()["ended"] is True, answer.text
+            assert answer.json()["run"]["parent_run_id"] == parent
+        assert [r.status for r in _all_children(w)] == ["completed"] * 4
+
+    async def test_a_stop_by_id_ends_the_twin_of_the_named_runs_session(self, w):
+        """P1-1 for a stop. The word start put the child under the newer run.
+        The box hook stops it by the id of the older run, with no session
+        key. That run has no such child, so the stop ends the twin of its
+        session."""
+        mine = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            older = await _claim(call, mine, _fresh(w))
+            newer = await _claim(call, mine, _fresh(w))
+            made = await _session_child(call, mine, agent_id="tw-5")
+            stop = await _stop(call, w.alice, older, "tw-5")
+        assert made.json()["run"]["parent_run_id"] == newer
+        assert stop.status_code == 200 and stop.json()["ended"] is True, stop.text
+        assert [r.status for r in _child_rows(w, newer)] == ["completed"]
 
     async def test_an_ended_child_under_another_run_is_no_twin(self, w):
         """S10. Only an OPEN child answers a start of another run. After the
@@ -1303,8 +1413,8 @@ class TestTheSessionTwins:
         mine = _in_session(w.alice, _key())
         async with _session(w.p) as call:
             older = await _claim(call, mine, _fresh(w))
-            first = await _child(call, mine, older, agent_id="tw-3")
-            stop = await _stop(call, mine, older, "tw-3")
+            first = await _child(call, w.alice, older, agent_id="tw-3")
+            stop = await _stop(call, w.alice, older, "tw-3")
             newer = await _claim(call, mine, _fresh(w))
             again = await _session_child(call, mine, agent_id="tw-3")
         assert first.status_code == 201 and stop.json()["ended"] is True
@@ -1312,10 +1422,10 @@ class TestTheSessionTwins:
         assert again.json()["run"]["parent_run_id"] == newer
 
     async def test_no_twin_across_two_sessions_or_two_connections(self, w):
-        """S11, S12, S15. Session A has an open child ``x-1``. A run id start
+        """S11, S12. Session A has an open child ``x-1``. A start by run id
         with ``x-1`` makes its own child under a run of session B of the same
-        connection, under a run of the same key on another connection, and
-        under a run of session B that session A names."""
+        connection, also when a caller in session A names it, and under a run
+        of the same key A on another connection."""
         key_a, key_b = _key(), _key()
         in_a, in_b = _in_session(w.alice, key_a), _in_session(w.alice, key_b)
         other_conn = _in_session(w.alice_2, key_a)
@@ -1323,22 +1433,20 @@ class TestTheSessionTwins:
             run_a = await _claim(call, in_a, _fresh(w))
             made_a = await _session_child(call, in_a, agent_id="x-1")
             run_b = await _claim(call, in_b, _fresh(w))
-            by_b = await _child(call, in_b, run_b, agent_id="x-1")
+            a_names_b = await _child(call, in_a, run_b, agent_id="x-1")
             run_c = await _claim(call, other_conn, _fresh(w))
-            by_c = await _child(call, other_conn, run_c, agent_id="x-1")
-            run_b2 = await _claim(call, in_b, _fresh(w))
-            a_names_b = await _child(call, in_a, run_b2, agent_id="x-1")
+            by_c = await _child(call, w.alice_2, run_c, agent_id="x-1")
         assert made_a.status_code == 201, made_a.text
-        for answer, parent in ((by_b, run_b), (by_c, run_c), (a_names_b, run_b2)):
+        for answer, parent in ((a_names_b, run_b), (by_c, run_c)):
             assert answer.status_code == 201, answer.text
             assert answer.json()["created"] is True
             assert answer.json()["run"]["parent_run_id"] == parent
-        assert len({a.json()["run"]["id"] for a in (made_a, by_b, by_c, a_names_b)}) == 4
+        assert len({a.json()["run"]["id"] for a in (made_a, a_names_b, by_c)}) == 3
         assert [str(r.parent_run_id) for r in _child_rows(w, run_a)] == [run_a]
 
-    async def test_a_caller_with_no_session_key_keeps_the_run_id_rules(self, w):
-        """A caller outside an MCP session names its runs by id. Each run
-        gets its own child of one ``agent_id``. A replay under one run
+    async def test_a_run_with_no_session_key_keeps_the_run_id_rules(self, w):
+        """Runs that a call outside an MCP session opened have no key. Each
+        run gets its own child of one ``agent_id``. A replay under one run
         answers its child, and a stop by id ends only that child."""
         async with _session(w.p) as call:
             one = await _claim(call, w.alice, _fresh(w))
@@ -1451,23 +1559,38 @@ class TestTheSessionLockRecheck:
         assert await agent_runs._parent_for_child(
             self._db(stale[0]), user, str(stale[0].id), start=False) is stale[0]
 
-    async def test_a_caller_with_no_session_key_takes_no_session_lock(self) -> None:
-        """S17. :func:`agent_runs._lock_child_session` sends no SQL for a
-        caller with no key, and one lock of the session for a caller with
-        one."""
+    async def test_the_session_of_a_write_and_its_lock(self) -> None:
+        """S17, S15. :func:`agent_runs._child_session` takes the key of the
+        word from the caller, and the key of a run id from the named run,
+        never from the caller (review P1-1). A run with no key sends only
+        the read and takes no lock. :func:`agent_runs._parent_session` drops
+        a key that the locked parent no longer carries."""
         from gateway.routes.projects import agent_runs
 
+        def db(key: str | None, sent: list[dict]) -> Any:
+            class _Db:
+                async def execute(self, statement: Any, params: dict) -> Any:
+                    sent.append(params)
+                    return SimpleNamespace(scalar=lambda: key)
+
+            return _Db()
+
+        conn, run = str(uuid.uuid4()), str(uuid.uuid4())
+        caller = _in_session(_agent(ALICE, str(uuid.uuid4()), conn, R8_VIA), "C" * 22)
+        by_id = agent_runs._ChildTarget(run, None)
         sent: list[dict] = []
-
-        class _Db:
-            async def execute(self, statement: Any, params: dict) -> Any:
-                sent.append(params)
-
-        conn = str(uuid.uuid4())
-        bare = _agent(ALICE, str(uuid.uuid4()), conn, R8_VIA)
-        for user in (bare, _in_session(bare, "")):
-            assert await agent_runs._lock_child_session(_Db(), user) is None
-        assert sent == []
-        assert await agent_runs._lock_child_session(
-            _Db(), _in_session(bare, "K" * 22)) == "K" * 22
-        assert sent == [{"cid": conn, "sk": "K" * 22}]
+        assert await agent_runs._child_session(db(None, sent), caller, by_id) is None
+        assert sent == [{"rid": run}]
+        sent = []
+        assert await agent_runs._child_session(db("R" * 22, sent), caller, by_id) == "R" * 22
+        assert sent == [{"rid": run}, {"cid": conn, "sk": "R" * 22}]
+        sent = []
+        word = agent_runs._ChildTarget(None, "C" * 22)
+        assert await agent_runs._child_session(db(None, sent), caller, word) == "C" * 22
+        assert sent == [{"cid": conn, "sk": "C" * 22}]
+        assert agent_runs._parent_session(SimpleNamespace(session_key="R" * 22),
+                                          "R" * 22) == "R" * 22
+        for key in (None, "X" * 22):
+            assert agent_runs._parent_session(SimpleNamespace(session_key=key),
+                                              "R" * 22) is None
+        assert agent_runs._parent_session(SimpleNamespace(session_key=None), None) is None
