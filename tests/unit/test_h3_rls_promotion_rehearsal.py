@@ -73,12 +73,13 @@ from acb_auth.access import (
 )
 from acb_auth.deps import _with_resolved_access
 from acb_auth.roles import UserContext, UserRole
-from acb_common.db import TenantUnbound, bind_tenant, clear_tenant
+from acb_common.db import TenantUnbound, bind_tenant, clear_tenant, current_tenant
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.pool import NullPool
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import INIT_SCHEMA, apply_ladder, ladder, tenant_engine_scope
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -2221,11 +2222,89 @@ class TestThisSuiteIsArmed:
     green — the exact failure that step exists to catch."""
 
     def test_this_suite_is_named_in_the_ci_skip_guard(self):
-        workflow = (_ROOT / ".github/workflows/pr-check.yml").read_text(
-            encoding="utf-8")
-        assert "tests/unit/test_h3_rls_promotion_rehearsal.py" in workflow
+        assert "tests/unit/test_h3_rls_promotion_rehearsal.py" in r8_lists.must_run()
 
     def test_the_owning_spec_names_this_suite(self):
         spec = (_ROOT / "project-docs/specs/saas_multitenancy_handover.md").read_text(
             encoding="utf-8")
         assert "test_h3_rls_promotion_rehearsal.py" in spec
+
+
+@_DB_GATE
+class TestOrgOwnerOfBindUnderForceRls:
+    """``access.org_owner_of`` under FORCE RLS, as the non-privileged ``acb_app``.
+
+    R7 name: ``org-owner-of-bound-under-rls`` (task 4174). The read joins
+    ``user_role`` and ``app_user``, both FORCE-RLS'd. Before the fix it ran on
+    an UNBOUND session, so it found no owner for ANY org, and
+    ``reconcile_console_mirror`` skipped every tenant-born org as "no owner"
+    (production, 2026-11-28: ``mirrored 0, skipped_no_owner 1``). GREEN: the
+    real ``org_owner_of`` resolves the slug to the org (``organization`` has no
+    policy), binds that org, and finds the owner. RED: the same statement on the
+    raw unbound session finds nothing, so the bind, not the data, is the fix.
+    """
+
+    @staticmethod
+    def _app_dsn(promoted) -> str:
+        return promoted.app_url.render_as_string(hide_password=False)
+
+    @staticmethod
+    def _seed_org(admin_engine) -> tuple[str, str, str]:
+        org_id = str(uuid.uuid4())
+        slug = f"h3rls-owner-{uuid.uuid4().hex[:8]}"
+        email = f"owner.{slug}@h3rls.test"
+        with admin_engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO organization (id, slug, display_name) VALUES (:id, :s, :s)"),
+                {"id": org_id, "s": slug})
+        _seed_active_member(admin_engine, org_id=org_id, email=email, role_slug="owner")
+        return org_id, slug, email
+
+    @staticmethod
+    def _unseed_org(admin_engine, org_id: str, email: str) -> None:
+        _unseed_member(admin_engine, email=email, role_slug="owner", org_id=org_id)
+        with admin_engine.begin() as conn:
+            conn.execute(text("DELETE FROM organization WHERE id = :id"), {"id": org_id})
+
+    async def test_the_owner_resolves_through_the_org_bind_green(self, promoted):
+        org_id, slug, email = self._seed_org(promoted.admin_engine)
+        try:
+            async with tenant_engine_scope(self._app_dsn(promoted)):
+                clear_tenant()  # a reconciler pass: no request tenant at all
+                assert await access_mod.org_owner_of(slug) == email
+                assert await access_mod.org_owner_of(f"{slug}-missing") is None
+                assert await access_mod.org_owner_of(None) is None
+        finally:
+            clear_tenant()
+            self._unseed_org(promoted.admin_engine, org_id, email)
+
+    async def test_another_bound_tenant_does_not_leak_into_the_answer(self, promoted):
+        """A request bound to org A asks about the new org: the read binds the
+        slug's own org, and finds that org's owner, not org A's."""
+        org_id, slug, email = self._seed_org(promoted.admin_engine)
+        try:
+            async with tenant_engine_scope(self._app_dsn(promoted)):
+                clear_tenant()
+                bind_tenant(promoted.org_a)
+                assert await access_mod.org_owner_of(slug) == email
+                assert await access_mod.org_owner_of("h3rls-a") is None  # org A has no owner role
+                # The read bound the slug's org for one transaction only: the
+                # request's own tenant is still org A.
+                assert current_tenant() == promoted.org_a
+        finally:
+            clear_tenant()
+            self._unseed_org(promoted.admin_engine, org_id, email)
+
+    def test_the_unbound_owner_read_finds_nothing_red(self, app_engine, promoted):
+        """RED: the exact owner statement on an unbound ``acb_app`` session —
+        what shipped before the fix — returns no row although the owner exists."""
+        org_id, slug, email = self._seed_org(promoted.admin_engine)
+        try:
+            with app_engine.connect() as c, c.begin():
+                unbound = c.execute(text(access_mod._ORG_OWNER_SQL), {"slug": slug}).first()
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org_id})
+                bound = c.execute(text(access_mod._ORG_OWNER_SQL), {"slug": slug}).first()
+            assert unbound is None, "the owner read found a row unbound: user_role/app_user are not FORCE-RLS'd here"
+            assert bound is not None and bound[0] == email
+        finally:
+            self._unseed_org(promoted.admin_engine, org_id, email)

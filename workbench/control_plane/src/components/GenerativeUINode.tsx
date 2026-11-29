@@ -57,6 +57,7 @@ import {
 import StudioTable from "@/components/studio/StudioTable";
 import StudioBoard from "@/components/studio/StudioBoard";
 import StudioChart from "@/components/studio/StudioChart";
+import StudioGallery from "@/components/studio/StudioGallery";
 import StudioStat from "@/components/studio/StudioStat";
 import StudioFlow from "@/components/studio/StudioFlow";
 import { isFlowNode, parseFlowSource } from "@/lib/studio/flowModel";
@@ -200,6 +201,10 @@ function BoundSource({
   // A board is not a template of the registry: it needs the door to move a card.
   if (s(node.type) === "template" && props.name === "board") {
     return <StudioBoard data={rest.data} rows={rows} door={door} />;
+  }
+  // A gallery is not a template of the registry either: it takes the image address from the door (STU-D19a).
+  if (s(node.type) === "template" && props.name === "gallery") {
+    return <StudioGallery data={rest.data} rows={rows} address={door.fileAddress ?? null} />;
   }
   // A Chart or a Stat of an aggregate (STU-D4): one row, the C2b result. A read that is no
   // aggregate falls through and draws as the template always did.

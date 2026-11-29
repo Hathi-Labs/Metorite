@@ -11,11 +11,14 @@
  */
 import { ValueElement } from "@/components/CardFieldValue";
 import { MarkdownBody } from "@/components/MarkdownMessage";
-import { displayValue, labelOf, safeHref } from "@/lib/studio/blocks";
+import { accentForHue } from "@/lib/statusAccent";
+import { FLAG_HUE, displayValue, labelOf, quantityReading, safeHref } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { fileLabel } from "@/lib/studio/recordPageModel";
 
-function Value({ field, value }: { field: FieldSpec; value: unknown }) {
-  const text = displayValue(field, value);
+export function Value({ field, value }: { field: FieldSpec; value: unknown }) {
+  // A file holds an attachment id. The sheet says that a file is there, and never shows the id (STU-AF5).
+  const text = field.type === "file" ? fileLabel(value) : displayValue(field, value);
   if (text === "") return <span className="text-muted-foreground">—</span>;
   const items = Array.isArray(value) ? value : [value];
   switch (field.type) {
@@ -56,7 +59,27 @@ function Value({ field, value }: { field: FieldSpec; value: unknown }) {
           {items.map((v, i) => <MarkdownBody key={i} content={String(v)} />)}
         </div>
       );
+    case "quantity":
+      // STU-C24a: the flag is a chip from `statusAccent`, and its word is always in it.
+      return (
+        <span className="flex flex-col gap-0.5">
+          {items.map((v, i) => {
+            const q = quantityReading(field, v);
+            const hue = q ? FLAG_HUE[q.flag] : undefined;
+            return q ? (
+              <span key={i} className="inline-flex flex-wrap items-center gap-1.5">
+                {q.text}
+                {q.word && hue && (
+                  <span data-flag={q.flag}
+                    className={`rounded-md px-1.5 py-0.5 text-xs font-medium ${accentForHue(hue).chip}`}>{q.word}</span>
+                )}
+              </span>
+            ) : null;
+          })}
+        </span>
+      );
     case "barcode":
+    case "coded":
       return <span className="break-all font-mono">{text}</span>;
     default:
       return <span className="break-words">{text}</span>;
