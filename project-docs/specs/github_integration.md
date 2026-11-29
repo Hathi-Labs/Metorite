@@ -526,7 +526,7 @@ One permission is `write`: Issues, for the SF-8 write-back (D237). Every other p
 
 ### 13.3 R5, item by item
 
-- **(a)** No new table. The new columns sit on `pm_task_refs`, which is under FORCE RLS.
+- **(a)** No new table. The new columns sit on `pm_task_refs`, which is under FORCE RLS. SF-7 (`software_factory.md` §4.2) later adds `pm_github_repos` and `pm_github_issues`, both under FORCE RLS. A repo row exists only for a repo that an admin set up.
 - **(b)** No new connection site. The webhook uses `tenant_session(org)` after the bind. The definer function runs on the same seam.
 - **(c)** Every new Redis key goes through the tenant wrapper: the pending connect, the delivery key and the reconcile guard.
 - **(d)** The session idiom of the seam, as `routes/whatsapp/transport/webhook.py` uses it after its own lookup.
