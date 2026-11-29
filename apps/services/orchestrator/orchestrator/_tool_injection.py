@@ -3862,7 +3862,8 @@ async def _pack_tools(
             tools.append(_pack_call(fn, owner, held, run_key, slug))
     prefilter = _PACK_OWNER_FILTERS.get(owner)
     if prefilter is not None and tools:
-        tools, dropped = await prefilter(tools, dropped, held=held)
+        tools, dropped = await prefilter(tools, dropped, held=held,
+                                         **_owner_filter_facts(owner, run_ctx, taken))
     _log.info("executor.pack_built", pack=slug, owner=owner, held=held,
               tools=len(tools), dropped=sorted(dropped), skipped=sorted(skipped))
     return PackBuild(slug=slug, owner=owner, held=held, tools=tuple(tools),
@@ -4011,17 +4012,85 @@ async def _studio_member_open() -> bool:
 
 
 async def _drop_pack_unless_studio(
-    tools: list[Any], dropped: list[str], *, held: bool = False,
+    tools: list[Any], dropped: list[str], *, held: bool = False, core: bool = True,
 ) -> tuple[list[Any], list[str]]:
     """Build an empty ``studio`` pack for an org that ``STUDIO_ORGS`` lacks,
     and for a member without ``feature:studio`` (STU-G1 and J1-1,
     :func:`_studio_member_open`). For an open member, the second filter
-    :func:`_drop_studio_writes_unless_requests` runs next (STU-B2c-2b), and
-    then the third, :func:`_drop_studio_repair_unless_open` (TOF-3a F12c)."""
+    :func:`_drop_studio_writes_unless_requests` runs next (STU-B2c-2b), then
+    :func:`_drop_studio_more_unless_core` (F10b-1, *core*: the turn holds the
+    ``studio`` core), and then :func:`_drop_studio_repair_unless_open` (TOF-3a
+    F12c)."""
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
+        tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core)
         return _drop_studio_repair_unless_open(tools, dropped)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
+
+
+#: WS-STU F10b-1. The key of the build context of layer (a) that holds the
+#: packs of the turn (``Choice.slugs``), so a build knows the whole turn and
+#: not only the packs that were built before it.
+_TURN_PACKS_KEY = "f10b_turn_packs"
+
+
+def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[str, Any]:
+    """The facts of the turn that the filter of *owner* takes, by keyword. Only
+    the Studio filter takes one: ``core`` (:func:`_studio_core_held`). Each
+    other owner filter takes none, so its call does not change."""
+    if owner != "studio-builder":
+        return {}
+    return {"core": _studio_core_held(run_ctx, taken)}
+
+
+def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
+    """True when the turn holds the core ``studio`` pack (WS-STU F10b-1).
+
+    Layer (a) passes the packs of the turn in its build context
+    (:data:`_TURN_PACKS_KEY`). A load or a search in the middle of a turn
+    reads the ``PackRun`` of the run context and the names of the live list
+    (*taken*). A core tool in the live list counts too."""
+    from acb_skills import tool_packs
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    ctx = run_ctx if isinstance(run_ctx, Mapping) else {}
+    turn = ctx.get(_TURN_PACKS_KEY)
+    if isinstance(turn, tuple | list | frozenset) and "studio" in turn:
+        return True
+    run = ctx.get(tool_packs.PACKS_KEY)
+    if isinstance(run, tool_packs.PackRun) and "studio" in run.holds():
+        return True
+    names = {str(n) for n in taken}
+    return any(str(n) in names for n in SKILL_FAMILIES["studio"]["tools"])
+
+
+def _drop_studio_more_unless_core(
+    tools: list[Any], dropped: list[str], *, core: bool,
+) -> tuple[list[Any], list[str]]:
+    """Keep only the four record tools of ``studio-more`` in a turn with no
+    ``studio`` core, for an org on ``STUDIO_APP_SKILLS_ORGS`` (WS-STU F10b-1,
+    dispatcher decision of 2026-11-30).
+
+    The reason: an app pack brings ``studio-more`` alone, and after a record
+    tool ran, ``studio-more`` stays sticky with no parent. Both reach a clear
+    chat. ``studio_record_list`` does not hold the chat when it gives records,
+    and ``studio_skill_save`` and a pause of ``studio_skill_state`` write with
+    no card there. So such a turn binds the record tools only, and the other
+    nine tools go to the dropped list. A turn that holds the core is not
+    touched, so a builder turn stays as it was. With the flag off nothing
+    changes, and a build with none of the nine tools reads no flag. The record
+    tools are ``skill_packs.OBJECT_VERB_TOOLS``. Fence:
+    ``tests/unit/test_package_skill_packs_r8.py`` (cases 1 and 7)."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+    from acb_skills.skill_packs import OBJECT_VERB_TOOLS
+
+    nine = set(SKILL_FAMILIES["studio-more"]["tools"]) - set(OBJECT_VERB_TOOLS.values())
+    if core or not any(_tool_name(t) in nine for t in tools) or not _app_skills_open():
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) not in nine]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) in nine]
+    _log.info("executor.studio_more_narrowed", tools=sorted(gone))
+    return kept, [*dropped, *gone]
 
 
 #: The pack of the two repair tools (TOF-3a F12c).
@@ -4756,7 +4825,8 @@ async def _apply_tool_packs(
         if not offer_loader and not choice.skills:
             return None
     run_key = secrets.token_urlsafe(24)
-    build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key}
+    build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key,
+                 _TURN_PACKS_KEY: tuple(choice.slugs)}
     holds = {_tool_name(t) for t in pool}
     builds: list[PackBuild] = []
     for slug in choice.slugs:

@@ -2000,3 +2000,93 @@ async def test_an_app_description_joins_the_description_pass_only_with_the_flag(
         lit = await apps_ti._turn_with_skills(_turn(words))
     assert seen == [{sp.app_skill_id(_PKG): _app_skill()["description"]}]
     assert [s.slug for s in lit.skills] == [sp.app_slug(_PKG)]
+
+
+# ── WS-STU F10b-1: studio-more with no core binds the record tools only ─────
+
+_STUDIO_DIR = "apps/agents/agent-studio-builder"
+
+
+@pytest.fixture
+def studio_builds(monkeypatch) -> Any:
+    """The real Studio owner module and the real builder ``_pack_tools``, for a
+    member who holds Studio in an org with an approval store. The case sets
+    ``_app_skills_open``."""
+    from orchestrator import _tool_injection as ti
+    from orchestrator import in_app_path as iap
+
+    from tests.unit._native_maf_harness import load_agent_module
+
+    async def _features() -> frozenset[str]:
+        return frozenset({"studio", "chat"})
+
+    async def _clear(_owner: str, _ctx: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(ti, "_studio_open", lambda: True)
+    monkeypatch.setattr(iap, "member_features", _features)
+    monkeypatch.setattr(ti, "_studio_requests_open", lambda: True)
+    monkeypatch.setattr(ti, "_pack_held", _clear)
+    module = load_agent_module(_STUDIO_DIR)
+
+    async def build(slug: str, turn: tuple[str, ...]) -> tuple[str, ...]:
+        ctx = {tp.PACK_RUN_KEY: "run-key-f10b", ti._TURN_PACKS_KEY: turn}
+        found = await ti._pack_tools(slug, ctx, module=module)
+        assert found is not None
+        return tuple(ti._tool_name(t) for t in found.tools)
+
+    return build
+
+
+async def test_with_the_flag_off_studio_more_with_no_core_holds_its_13_tools(
+    studio_builds, monkeypatch,
+) -> None:
+    """With ``STUDIO_APP_SKILLS_ORGS`` off, a turn with ``studio-more`` and no
+    ``studio`` holds the 13 tools of ``studio-more``, as on main. Mutation:
+    drop the flag check of ``_drop_studio_more_unless_core`` -> 4 tools ->
+    red."""
+    from acb_skills import skill_families as sf
+    from orchestrator import _tool_injection as ti
+
+    monkeypatch.setattr(ti, "_app_skills_open", lambda: False)
+    got = await studio_builds("studio-more", ("studio-more",))
+    assert got == tuple(sf.SKILL_FAMILIES["studio-more"]["tools"]) and len(got) == 13
+
+
+async def test_with_the_flag_on_a_turn_with_the_core_holds_the_23_studio_tools(
+    studio_builds, monkeypatch,
+) -> None:
+    """With the flag on, a turn that holds ``studio`` and ``studio-more`` holds
+    each of the 23 Studio tools, so a builder turn does not change. The same
+    flag with no core gives the four record tools only (non-vacuity).
+    Mutation: drop the ``studio`` test of the filter -> the builder turn loses
+    nine tools -> red."""
+    from acb_skills import skill_families as sf
+    from orchestrator import _tool_injection as ti
+
+    monkeypatch.setattr(ti, "_app_skills_open", lambda: True)
+    both = ("studio", "studio-more")
+    core = await studio_builds("studio", both)
+    more = await studio_builds("studio-more", both)
+    assert core == tuple(sf.SKILL_FAMILIES["studio"]["tools"])
+    assert more == tuple(sf.SKILL_FAMILIES["studio-more"]["tools"])
+    assert len(set(core) | set(more)) == 23
+    alone = await studio_builds("studio-more", ("studio-more",))
+    assert alone == tuple(sp.OBJECT_VERB_TOOLS.values())
+
+
+def test_the_core_counts_from_the_run_and_the_live_list() -> None:
+    """A load or a search in the middle of a turn has no packs of layer (a). The
+    ``PackRun`` of the run context or a core tool in the live list tells the
+    filter that the turn holds the core. Mutation: read only the key of layer
+    (a) -> a load beside a live core narrows ``studio-more`` -> red."""
+    from orchestrator import _tool_injection as ti
+
+    assert ti._studio_core_held({ti._TURN_PACKS_KEY: ("studio", "email")}, ()) is True
+    assert ti._studio_core_held({ti._TURN_PACKS_KEY: ("studio-more",)}, ()) is False
+    assert ti._studio_core_held({}, {"studio_draft", "read_page"}) is True
+    assert ti._studio_core_held({}, {"read_page"}) is False
+    turn = _turn("make the form blue")
+    choice = tp.choose(turn, allowed=frozenset({"studio"}), base_tools=10)
+    run = tp.PackRun.of(turn, choice, [("studio", False)])
+    assert ti._studio_core_held({tp.PACKS_KEY: run}, ()) is True

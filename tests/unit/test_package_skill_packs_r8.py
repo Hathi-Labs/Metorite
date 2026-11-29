@@ -21,7 +21,8 @@ is not a pass.
 **The fence (F10.md, F10b-1).**
 
 1. The owner's turn that names the app loads its pack and ``studio-more``. The
-   run holds the four record tools and no tool of the ``studio`` core pack.
+   run holds exactly the four record tools: no other tool of ``studio-more``
+   and no tool of the ``studio`` core (``_drop_studio_more_unless_core``).
 2. A second member of the same org gets no pack, and a direct record call with
    that package id gets a 404. ``PACKAGE_HOST_ORGS`` is off (row point 8).
 3. A paused package, an archived package and a package with no live version
@@ -34,6 +35,7 @@ is not a pass.
 7. After an app turn that ran a record tool, ``studio-more`` stays sticky
    without its parent. The next turn with no word of the app holds it with no
    core and no app pack, until the decay of ``tool_packs.DECAY_TURNS`` turns.
+   That turn binds the four record tools only.
 
 **The mutations (R7).** Commit before each, and restore with git after. Each
 result below was run on 2026-11-30.
@@ -260,11 +262,13 @@ async def _door(org: str, member: str, pid: str, action: str,
 def test_r8_the_owners_turn_loads_the_pack_and_only_the_record_tools(world, monkeypatch) -> None:
     """Case 1. Ana's turn that names her live app loads its pack through the
     real apply. The pack brings ``studio-more`` with the layer "skill", so the
-    run holds the four record tools and no tool of the ``studio`` core pack.
-    The persona holds the package id and the objects of the live manifest.
-    Mutation: let ``pack_needs`` bring the core ``studio`` pack -> a builder
-    tool joins -> red. Mutation: drop the record rule of ``pack_needs`` -> no
-    record tool -> the skill fails with ``tool_absent`` -> red."""
+    run holds exactly the four record tools: no other tool of ``studio-more``
+    and no tool of the ``studio`` core pack. The persona holds the package id
+    and the objects of the live manifest. Mutation: remove the filter
+    ``_drop_studio_more_unless_core`` from the Studio chain -> the nine other
+    tools join -> red. Mutation: let ``pack_needs`` bring the core ``studio``
+    pack -> a builder tool joins -> red. Mutation: drop the record rule of
+    ``pack_needs`` -> no record tool -> ``tool_absent`` -> red."""
     from acb_skills import skill_families as sf
 
     pid = _go(world, lambda: _make(world.a, ANA, "Expense claims"))
@@ -272,10 +276,8 @@ def test_r8_the_owners_turn_loads_the_pack_and_only_the_record_tools(world, monk
     assert applied is not None
     assert [s.slug for s in applied.skills] == [sp.app_slug(pid)]
     assert applied.record.slugs == ("studio-more",) == (sp.RECORD_PACK,)
-    assert set(RECORD_TOOLS) <= set(names)
     assert not set(sf.SKILL_FAMILIES["studio"]["tools"]) & set(names)
-    assert {n for n in names if n.startswith("studio_")} == set(
-        sf.SKILL_FAMILIES["studio-more"]["tools"])
+    assert tuple(n for n in names if n.startswith("studio_")) == RECORD_TOOLS
     assert f"Package id: {pid}." in persona
     assert "Objects and their field keys: claim (title, amount)." in persona
     assert "Ask for the title and the amount first." in persona
@@ -404,8 +406,10 @@ def test_r8_a_builder_turn_still_holds_the_four_record_tools(world, monkeypatch)
     """Case 6. A turn on the Studio surface loads the two Studio packs by the
     surface, as on main, so it holds the 23 Studio tools, the four record tools
     among them. ``studio-more`` is held already, so a named app pack takes the
-    third place with no pack of its own (row point 5). Mutation: drop
-    ``studio-more`` from FOLLOWS, or its surface -> no record tool -> red."""
+    third place with no pack of its own (row point 5). Mutation: drop the
+    ``studio`` test of ``_drop_studio_more_unless_core`` -> the builder turn
+    loses nine tools -> red. Mutation: drop ``studio-more`` from FOLLOWS, or
+    its surface -> no record tool -> red."""
     pid = _go(world, lambda: _make(world.a, ANA, "Expense claims"))
     applied, names, _persona = _apply(world, monkeypatch, world.a, ANA,
                                       "make the form blue for the Expense claims",
@@ -426,10 +430,11 @@ def test_r8_studio_more_stays_sticky_without_its_parent_after_an_app_turn(
     """Case 7, pinned for the flip of ``STUDIO_APP_SKILLS_ORGS``. A record tool
     ran in the app turn, so ``note_used`` makes ``studio-more`` sticky. The next
     turn names no app and no Studio word. It still holds ``studio-more`` with
-    the layer "sticky", with no core and no app pack, so the run keeps the
-    13 tools of ``studio-more`` (the four record tools and nine builder tools)
-    until the decay. This is what happens today, and it blocks the flip, not
-    the dark merge. Mutation: write no sticky state for a pack that a skill
+    the layer "sticky", with no core and no app pack, until the decay. The
+    filter ``_drop_studio_more_unless_core`` gives that turn the four record
+    tools only, so the nine other tools of ``studio-more`` never reach a clear
+    chat. Mutation: remove that filter from the Studio chain -> the turn binds
+    13 tools -> red. Mutation: write no sticky state for a pack that a skill
     brought -> the next turn holds no pack -> red."""
     from acb_skills import skill_families as sf
 
@@ -462,7 +467,7 @@ def test_r8_studio_more_stays_sticky_without_its_parent_after_an_app_turn(
     assert applied2 is not None and applied2.record.slugs == ("studio-more",)
     assert applied2.skills == ()
     assert not set(sf.SKILL_FAMILIES["studio"]["tools"]) & set(names2)
-    assert set(sf.SKILL_FAMILIES["studio-more"]["tools"]) <= set(names2)
+    assert tuple(n for n in names2 if n.startswith("studio_")) == RECORD_TOOLS
     assert tp.DECAY_TURNS == 8
 
 
