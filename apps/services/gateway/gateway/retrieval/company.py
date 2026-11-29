@@ -189,6 +189,7 @@ from acb_common import get_logger, name_match
 from acb_common.name_match import NearName
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
+from gateway.kb_entities import visibility
 from gateway.retrieval import find, turn_vector
 from gateway.retrieval.sources import REGISTRY, Hit, email_meaning_on, holds
 
@@ -244,6 +245,11 @@ RELATED_HITS = 5
 #: The most related records of one hit, and of one answer.
 RELATED_PER_HIT = 3
 RELATED_MAX = 15
+#: The card of one record (KG-7, the card mode of ``resolve_name``, D-FIND-3):
+#: the most related records of the one record, in the same token budget.
+CARD_PER_HIT = 12
+#: The most seconds of the card's related step.
+CARD_BUDGET_S = 1.5
 #: The tokens of the related block (``knowledge_graph.md`` §7.1). The count is
 #: the characters of the printed lines divided by 4. No tokenizer runs.
 RELATED_TOKENS = 1500
@@ -1071,7 +1077,7 @@ def _printed_chars(hit: Hit) -> int:
 
 def _within_budget(
     chosen: list[str], picked: dict[str, list[tuple[Hit, str, str | None]]],
-    words_of: list[str],
+    words_of: list[str], *, per_hit: int = 0, most: int = 0,
 ) -> list[Hit]:
     """The related hits that fit :data:`RELATED_MAX` and
     :data:`RELATED_TOKENS`, each stamped with ``from``, ``edge`` and ``via``.
@@ -1082,13 +1088,14 @@ def _within_budget(
     """
     kept: set[tuple[str, int]] = set()
     chars = 0
-    for rank in range(RELATED_PER_HIT):
+    per_hit, most = per_hit or RELATED_PER_HIT, most or RELATED_MAX
+    for rank in range(per_hit):
         for ref in chosen:
             mine = picked.get(ref, [])
             if rank >= len(mine):
                 continue
             cost = _printed_chars(mine[rank][0])
-            if len(kept) >= RELATED_MAX or chars + cost > RELATED_TOKENS * 4:
+            if len(kept) >= most or chars + cost > RELATED_TOKENS * 4:
                 return _stamp_related(chosen, picked, kept, words_of)
             kept.add((ref, rank))
             chars += cost
@@ -1115,8 +1122,9 @@ STORED_SKIP_KINDS = frozenset({"email"})
 
 async def _stored_edges(
     user: UserContext, chosen: list[str], until: float, *, verified: bool,
-) -> list[tuple[str, str]]:
-    """``(ref, neighbour ref)`` of the stored edges of *chosen* (CI-R1b).
+    failed: list[str] | None = None,
+) -> list[Any]:
+    """The stored edges of *chosen*, as ``graph.Neighbour`` rows (CI-R1b).
 
     ``[]`` when ``GRAPH_SEARCH_ORGS`` does not name the org: then no edge is
     read. The kinds asked for are the kinds that some source's ``open`` gives
@@ -1129,6 +1137,9 @@ async def _stored_edges(
     address or a domain, and the live mail lanes read that same mail in the
     member's own mailboxes. Org-wide mail edges would fill the cap of a busy
     company with mail of other members (review of 2026-11-28, P2).
+
+    The rows are ids only, and no end is checked here. ``_related_step``
+    keeps a row only through ``visibility.shown_links`` (KG-31).
     """
     loop = asyncio.get_running_loop()
     try:
@@ -1156,14 +1167,19 @@ async def _stored_edges(
                 graph.neighbour_edges(user, nodes, kinds=kinds), left)
         except Exception as exc:
             logger.warning("search.company graph skipped", extra={"error": type(exc).__name__})
+            # The card says that it did not load (KG-7 review). The read runs on
+            # each call, edges or none, so the mark tells nothing of a record.
+            if failed is not None:
+                failed.append("graph")
             return []
-    return [(f"{e.node_kind}:{e.node_id}", f"{e.kind}:{e.id}") for e in edges]
+    return list(edges)
 
 
 async def _related_step(
     user: UserContext, shown: list[Hit], words_of: list[str], *,
     since: datetime | None, until: float,
     notes: dict[str, dict[str, Any]] | None = None, verified: bool = False,
+    per_hit: int = 0, failed: list[str] | None = None, stopped: list[str] | None = None,
 ) -> list[Hit]:
     """Rung 4 (FIND-3, ``find_engine.md`` §3.1, §3.2, §4.3 and §6).
 
@@ -1193,10 +1209,11 @@ async def _related_step(
         return []
     triples, stored = await asyncio.gather(
         _ask_sources(user, chosen, until, opening=False, notes=notes),
-        _stored_edges(user, chosen, until, verified=verified))
+        _stored_edges(user, chosen, until, verified=verified, failed=failed))
     links, keys = find.sort_links(chosen, triples)
     live = {ref for owner in chosen for _e, ref in links[owner]}
-    find.add_stored(chosen, links, stored)
+    pairs = [ends[:2] for e in stored if (ends := visibility.link_ends(e)) is not None]
+    find.add_stored(chosen, links, pairs)
     linked = list(dict.fromkeys(ref for owner in chosen for _e, ref in links[owner]))
     # A ref that only a stored edge gives opens with no note, so the trace of
     # explain never shows that a hidden record exists (review P1). A record
@@ -1207,7 +1224,17 @@ async def _related_step(
                      opening=True, notes=None),
     )
     records = [*shown_live, *stored_only]
-    links, keys = find.only_opened(chosen, links, keys, {find.ref_of(h) for h in records})
+    opened_refs = {find.ref_of(h) for h in records}
+    # KG-31 (knowledge_graph.md §13.5): a stored link stays only when the
+    # member opened both ends, and never when it is AMBIGUOUS. The one rule is
+    # visibility.shown_links. The chosen hits are the member's own answer,
+    # opened through their apps. A live link stays under find.only_opened.
+    kept = {e[:2] for link in visibility.shown_links(stored, opened_refs | set(chosen))
+            if (e := visibility.link_ends(link)) is not None}
+    hidden = {p for p in pairs if p not in kept and p[1] not in live}
+    links = {owner: [(e, r) for e, r in mine if (owner, r) not in hidden]
+             for owner, mine in links.items()}
+    links, keys = find.only_opened(chosen, links, keys, opened_refs)
     asked_keys = find.key_refs(chosen, links, keys)
     mail = find.sort_mail(asked_keys, await _ask_sources(
         user, asked_keys, until, opening=False, notes=notes))
@@ -1216,15 +1243,54 @@ async def _related_step(
         *records, *await _ask_sources(user, mails, until, opening=True, notes=notes)]}
     picked = find.pick_related(
         chosen, {ref: find.lanes(ref, links, keys, mail) for ref in chosen}, opened,
-        {find.ref_of(h) for h in shown}, RELATED_PER_HIT,
+        {find.ref_of(h) for h in shown}, per_hit or RELATED_PER_HIT,
         lambda hit: since is None or _kept(hit, since),
     )
-    related = _within_budget(chosen, picked, words_of)
+    related = _within_budget(chosen, picked, words_of, per_hit=per_hit, most=per_hit)
+    if stopped is not None:
+        # KG-7: the picks stopped at the cap of a hit, or the token budget cut
+        # some picks. Either way more may exist. Opened records only.
+        cap = per_hit or RELATED_PER_HIT
+        took = sum(len(mine) for mine in picked.values())
+        if took > len(related) or any(len(mine) >= cap for mine in picked.values()):
+            stopped.append("cut")
     for app in dict.fromkeys(h.app for h in related):
         find.add_note(notes, app, "ok", hits=sum(1 for h in related if h.app == app))
     _events.info("search.company.related", hits=len(chosen), related=len(related),
                  ms=round((loop.time() - started) * 1000))
     return related
+
+
+async def card_related(
+    user: UserContext, anchor: Hit, words_of: list[str],
+) -> tuple[list[Hit], bool, bool]:
+    """The related records of one record, for the card of ``resolve_name``
+    (KG-7, D-FIND-3, ``knowledge_graph.md`` §9.1).
+
+    It is rung 4 on the one record: the live joins and, with
+    ``GRAPH_SEARCH_ORGS``, the stored edges. Each record is opened through
+    its app as the member, as in the search, so a hidden record leaves no
+    trace. At most :data:`CARD_PER_HIT`, inside :data:`RELATED_TOKENS` and
+    :data:`CARD_BUDGET_S`. No chat model runs.
+
+    It also gives True when the step loaded in full: no source of the live
+    links failed or ran out of time, and time was left at the end. A stored
+    neighbour that failed to open is not counted, because it has no note.
+
+    The third value is True when the cap of the card or the token budget cut
+    the records, so more may exist (verifier review).
+    """
+    loop = asyncio.get_running_loop()
+    until = loop.time() + CARD_BUDGET_S
+    notes: dict[str, dict[str, Any]] = {}
+    graph_failed: list[str] = []
+    stopped: list[str] = []
+    hits = await _related_step(user, [anchor], words_of, since=None, until=until,
+                               notes=notes, per_hit=CARD_PER_HIT, failed=graph_failed,
+                               stopped=stopped)
+    late = loop.time() >= until - BROADEN_FLOOR_S
+    failed = any(n.get("outcome") in ("timed_out", "failed") for n in notes.values())
+    return hits, not (late or failed or graph_failed), bool(stopped)
 
 
 async def _add_related(

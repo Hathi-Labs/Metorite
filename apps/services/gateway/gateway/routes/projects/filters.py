@@ -107,6 +107,21 @@ def task_number(raw: str) -> int | None:
     return int(stripped)
 
 
+#: ``mt-`` and the first 8 hex digits of a task id: the ``short_id`` that
+#: ``get_task`` gives, and the form a branch name carries (IDLE-1b, task 4234).
+_SHORT_ID = re.compile(r"^mt-([0-9a-fA-F]{8})$")
+
+
+def task_short_id(raw: str) -> str | None:
+    """``mt-ca6db440`` → ``ca6db440`` (lower case), else ``None``.
+
+    A short id is a lookup, like a task number. The route matches it against
+    the start of the task id, inside the same visibility clause as every hit.
+    """
+    m = _SHORT_ID.match(clean_query(raw))
+    return m.group(1).lower() if m else None
+
+
 #: The parser of :func:`task_number`, by a second name. ``build_task_filters``
 #: has a ``task_number`` parameter that hides the function inside it.
 _parse_task_number = task_number

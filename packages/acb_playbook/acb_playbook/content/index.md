@@ -1,6 +1,6 @@
 ---
 slug: index
-version: 2
+version: 3
 title: Orchestration playbook
 summary: What this playbook holds, and how to use it in your first week.
 audience: both
@@ -23,6 +23,7 @@ This playbook helps a team set up agents that work on a shared board. It gives p
 ## The topics
 
 - `patterns/one-agent-first`: add an agent only for a named bottleneck.
+- `patterns/topologies`: eight ways that agents work together, and a rule to pick one.
 - `patterns/sub-agent-contract`: a brief in, a summary out.
 - `patterns/facts-need-provenance`: one false fact spreads to every agent.
 - `patterns/shared-artifact-and-arbiter`: peers work through the task, and a person decides.

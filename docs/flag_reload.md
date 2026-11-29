@@ -77,6 +77,17 @@ Release and Resume an agent run on that project (`agent_coordination.md`
 `gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
+concern (`personalization.md` §20.1, PZ-54). A concern is what the member
+worries about, or asks Metorite to watch, in the member's own words. Only the
+member reads it.
+
+`*` lists every org, and the default is empty. Empty writes no concern, and
+every answer, prompt and tool list stays as before PZ-54. The offer also
+needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
+`acb_common.assistant_profile.concerns_for`. A reload applies a change. The
+flip stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -568,6 +579,13 @@ every org off. Its one reader is
 connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
+(`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in
+E.164 form, and a number that 5 records or more share links nothing. Its
+one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
+`GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
+AGENT-SAFE under the `enforcement-flip` grant.
 
 `GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
 of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,

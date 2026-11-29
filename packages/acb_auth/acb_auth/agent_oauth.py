@@ -300,6 +300,25 @@ def runs_enabled() -> bool:
 RUN_WAITING_ON: tuple[str, ...] = ("ci", "review", "deploy", "member", "agent")
 #: The longest wait, in minutes (D140.8). A shorter lease lowers it.
 RUN_WAITING_MAX_MIN = 120
+#: SW-117 (``agent_coordination.md`` §3.12.12). The kinds of holder that a
+#: wait may name: another run, an open job of the same run, a member, and an
+#: open question on the task. ONE copy for both units, as
+#: :data:`RUN_WAITING_ON`. The CHECK of the migration ``agent_run_wait_ref``
+#: lists the same four. A holder grants nothing: it is display data.
+RUN_WAITING_REF_KINDS: tuple[str, ...] = ("run", "job", "member", "question")
+#: SW-117. The longest target of a holder, in characters, as the CHECK holds.
+RUN_WAITING_REF_TARGET_MAX = 254
+#: SW-117. The code of the 422 of a holder that the gateway refuses. The edge
+#: maps it to one fixed text.
+RUN_WAITING_REF_REFUSED = "waiting_ref_refused"
+#: SW-118 (``agent_coordination.md`` §3.12.12). The kinds of taker that a
+#: handoff note may name in ``handoff.to``: another task run, a session label
+#: of the same member (a lane), and a member. ONE copy for both units. A
+#: taker grants nothing: it is display data.
+RUN_HANDOFF_TO_KINDS: tuple[str, ...] = ("run", "lane", "member")
+#: SW-118. The code of the 422 of a taker that the gateway refuses. The detail
+#: names the kind too, and the edge maps each kind to one fixed text.
+RUN_HANDOFF_TO_REFUSED = "handoff_to_refused"
 
 
 def answer_change_enabled() -> bool:
