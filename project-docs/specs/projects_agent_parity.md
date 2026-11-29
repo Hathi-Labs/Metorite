@@ -21,6 +21,11 @@ mail shows the mailbox line on its card. P8 is open. P10 is BUILT (2026-10-23, a
 sends a chat file to a task.** Written
 2026-10-05.
 
+**AP-10a BUILT, dark, not merged (task 4371, PR 1944, 2026-11-29).** The chat
+tools `ask_person` and `withdraw_ask` close gap G25 (§3.3). They pay the two
+Projects debt rows that AP-9a added. The Projects debt of `chat_parity.py` is
+7, and its ceiling is 7, the P-0 baseline.
+
 **§16, owner directive 2026-10-07.** The server decides each write from
 the member's own grants, and the chat never claims a permission. BUILT on
 branch `projects-agent-grants`.
