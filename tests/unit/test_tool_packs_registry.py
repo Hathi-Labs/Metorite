@@ -602,26 +602,28 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     orchestrator does not hold it. Mutation: add a tool the owner lacks, or
     drop one of the 10 -> red."""
     scope = _crm_own_tool_scope()
-    # 44: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
+    # 47: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
     # crm_create_pipeline of CRM-M3a, the two set-up writes of CRM-M2e (task
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
-    # task 3953), and the six tools of the setup questions (CRM-M2h, task
-    # 3955). 22 + 2 + 1 + 2 + 5 + 6 + 6 = 44. The owner chooses the pack of a
-    # tool, so those nineteen are in no pack yet: with the 12 shared reads, 31
-    # tools are in no pack (12 + 2 + 5 + 6 + 6 = 31).
-    assert len(scope) == 44, "non-vacuity: the owner declares 44 tools"
+    # task 3953), the six tools of the setup questions (CRM-M2h, task 3955),
+    # and the two deletes and the order of the set-up (task 3994).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 = 47. The owner chooses the pack of a
+    # tool, so those twenty-two are in no pack yet: with the 12 shared reads, 34
+    # tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 = 34).
+    assert len(scope) == 47, "non-vacuity: the owner declares 47 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
     assert scope - set(family["tools"]) >= {"crm_edit_status", "crm_edit_lost_reason"}
     assert scope - set(family["tools"]) >= {
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
         "crm_field_map", "crm_edit_field_rule", "crm_list_mapping_plans",
         "crm_draft_mapping_plan", "crm_approve_mapping_plan", "crm_restore_mapping_plan"}
     assert scope - set(family["tools"]) >= {
         "crm_list_questions", "crm_my_question_picks", "crm_check_question_sum",
         "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses"}
-    assert len(scope - set(family["tools"])) == 31
+    assert len(scope - set(family["tools"])) == 34
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -1514,9 +1516,12 @@ PEOPLE_READS = ("people_directory", "people_me", "people_work", "reach_preview")
 #: The five self writes of P-5b-2 (task 3943), in the order of the family.
 PEOPLE_WRITES = ("update_my_profile", "set_my_skills", "set_my_credentials",
                  "add_my_absence", "remove_my_absence")
-#: Each tool of the people pack, in the order of the family. The last one is the
-#: work schedule of the company (P-5b-4, task 3945), a write of no person.
-PEOPLE_TOOLS = PEOPLE_READS + PEOPLE_WRITES + ("set_work_schedule",)
+#: P-5b-4 (task 3945): the work schedule of the company, a write of no person.
+PEOPLE_SCHEDULE = "set_work_schedule"
+#: P-5b-5 (task 3946): the one send of the pack, my own brief on one card.
+PEOPLE_SEND = "reach_send_brief"
+#: Each tool of the people pack, in the order of the family.
+PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
 #: The six reads of the notes pack (task 3963) and the four writes (task 4117),
 #: in the order of the family.
@@ -1543,8 +1548,10 @@ def test_the_people_family_is_a_pack_of_org_admin() -> None:
 
 def test_the_pack_loader_builds_the_people_tools_as_coroutines() -> None:
     """The four reads say read-only. The five self writes of P-5b-2 (task 3943)
-    say they write, so a held chat holds them off. Mutation: the owner module
-    drops a tool, a read says it writes, or a write says it reads -> red."""
+    say they write, so a held chat holds them off. The send of P-5b-5 (task
+    3946) says it writes and reaches the open world, so a held chat holds it
+    off too. Mutation: the owner module drops a tool, a read says it writes, a
+    write says it reads, or the send says ``open_world=False`` -> red."""
     import inspect
 
     from acb_skills.tool_annotations import get_annotations
@@ -1556,7 +1563,9 @@ def test_the_pack_loader_builds_the_people_tools_as_coroutines() -> None:
     for name in PEOPLE_READS:
         hints = get_annotations(name)
         assert hints and hints["read_only"] is True and hints["open_world"] is False, name
-    for name in (*PEOPLE_WRITES, "set_work_schedule"):
+    hints = get_annotations(PEOPLE_SEND)
+    assert hints and hints["read_only"] is False and hints["open_world"] is True
+    for name in (*PEOPLE_WRITES, PEOPLE_SCHEDULE):
         hints = get_annotations(name)
         assert hints and hints["read_only"] is False and hints["open_world"] is False, name
 
@@ -1583,7 +1592,7 @@ def test_no_people_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("people", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(PEOPLE_TOOLS) == 10
+    assert len(tools) == len(PEOPLE_TOOLS) == 11
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

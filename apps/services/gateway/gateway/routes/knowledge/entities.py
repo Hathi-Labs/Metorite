@@ -22,6 +22,12 @@ calls ``by-ref`` first, which reads the owner row under its rule and then
 makes the pointer, and then calls the page route with the entity id. That is
 the one door, and the page route takes an entity id only.
 
+**Strict visibility (KG-31, D236.2).** Each row passes
+``kb_entities/visibility.py``. A host alias that the KG-5 sweep wrote on a
+customer entity never shows, and ``q`` never matches it. The read by id and
+the 409 of a create read through ``visibility.visible_entities``, so a member
+who can open no owner row gets 404, and no 409 body names the entity.
+
 An entity page is a draft made through the same seam as ``POST
 /knowledge/pages``. A Knowledge-owned entity keeps its page in its own space.
 The page of a person, a customer, a workstream, a workflow or the company
@@ -43,7 +49,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from gateway.kb_entities import registry, resolver
+from gateway.kb_entities import registry, resolver, visibility
 from gateway.routes.knowledge import core, pages
 from gateway.routes.knowledge.core import router
 from pydantic import BaseModel, Field
@@ -134,7 +140,8 @@ async def get_entity(
     entity_id: str, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     async with core._tenant_session() as db:
-        row = await registry.get_entity(db, user, entity_id)
+        row = (await visibility.visible_entities(db, user, [entity_id])).get(
+            core.parse_id(entity_id) or "")
     if row is None:
         raise core.not_found()
     return row
@@ -147,7 +154,8 @@ async def create_entity(
     """Make a product or a topic in a space the caller can write in.
 
     409 with the existing entity when the space holds one of that type with
-    the same folded name or alias (KC-8e).
+    the same folded name or alias (KC-8e). When the caller cannot see that
+    entity, the answer is 404 with no body that names it (KG-31).
     """
     kind = _kind(body.type)
     if kind not in registry.CREATABLE_TYPES:
@@ -163,7 +171,9 @@ async def create_entity(
         # run in this transaction, so two posts at once make one entity.
         taken = await registry.same_name_entity(db, kind, str(space.id), name)
         if taken is not None:
-            existing = await registry.get_entity(db, user, taken)
+            existing = (await visibility.visible_entities(db, user, [taken])).get(taken)
+            if existing is None:
+                raise core.not_found()
             return JSONResponse(  # type: ignore[return-value]
                 status_code=409,
                 content=jsonable_encoder({

@@ -158,8 +158,26 @@ def machine(tmp_path):
     m.repo, m.dirty, m.unpushed, m.active, m.lanes, m.keep = repo, dirty, unpushed, active, lanes, keep
     m.origin, m.tree = origin, tree
     m.projects = projects.parent
-    m.gh = script(bin_ / "gh", f'cat "{prs_file}"\n')
-    m.claude = script(bin_ / "claude", f'cat "{agents_file}"\n')
+    calls = tmp_path / "gh-calls"
+    calls.mkdir()
+    haspr = tmp_path / "haspr"
+    haspr.write_text("", encoding="utf-8")
+    # A gh that answers by subcommand, and keeps each call's argv (NUL-separated).
+    m.gh = script(bin_ / "gh", (
+        f'n=$(ls "{calls}" | wc -l); for a in "$@"; do printf "%s\\0" "$a"; done > "{calls}/$n"\n'
+        'case "$1 $2" in\n'
+        f'  "api --paginate") cat "{prs_file}" ;;\n'
+        f'  "pr list") if grep -qx "$4" "{haspr}"; then echo \'[{{"number": 9}}]\'; else echo "[]"; fi ;;\n'
+        '  "pr create") echo "https://github.com/example/repo/pull/$n" ;;\n'
+        "esac\n"))
+    m.gh_calls, m.haspr = calls, haspr
+    stopped = tmp_path / "stopped"
+    m.claude = script(bin_ / "claude", (
+        'case "$1" in\n'
+        f'  agents) cat "{agents_file}" ;;\n'
+        f'  stop) echo "$2" >> "{stopped}" ;;\n'
+        "esac\n"))
+    m.agents_file, m.stopped = agents_file, stopped
     return m
 
 
@@ -290,7 +308,7 @@ def test_off_runs_nothing(monkeypatch, capsys):
 
 
 def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S3")
+    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S6")
     monkeypatch.setenv("IDLE_WORK_NOW", str(NOW))
     made = []
     real = iw.Finder
@@ -303,7 +321,7 @@ def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(iw, "Finder", make)
     out = tmp_path / "report.tsv"
     assert iw.main(["--report", str(out)]) == 0
-    assert "no action is built yet for S3" in capsys.readouterr().out
+    assert "no action is built yet for S6" in capsys.readouterr().out
     assert made and isinstance(made[0], real)
     rows = out.read_text(encoding="utf-8").splitlines()
     assert rows and all(r.split("\t")[3] == "would" for r in rows)
@@ -658,3 +676,355 @@ def test_a_found_save_reports_the_sha_origin_holds(machine):
     time.sleep(1.1)
     f = rescue(machine)
     assert f"saved to an existing rescue ref at {held[:10]}" in rows(f, machine.dirty)[0]
+
+
+
+# ── IDLE-3: a draft PR for S3 ───────────────────────────────────────────────
+
+
+def gh_calls(m) -> list[list[str]]:
+    out = []
+    for f in sorted(m.gh_calls.iterdir(), key=lambda p: int(p.name)):
+        out.append(f.read_bytes().decode("utf-8").split("\0")[:-1])
+    return out
+
+
+def creates(m) -> list[list[str]]:
+    return [c for c in gh_calls(m) if c[:2] == ["pr", "create"]]
+
+
+def drafts(m, **kw):
+    f = finder(m, **kw)
+    f.scan()
+    f.apply({"S3"})
+    return f
+
+
+def s3_row(f, name) -> str:
+    return next(ln for ln in f.report() if ln.split("\t")[2] == "S3" and ln.split("\t")[4] == name)
+
+
+LINKED = {"devx-nopr-mt-dddd4444", "devx-boxsave-mt-77778888", "devx-aaa-later-mt-12121212"}
+
+
+def heads(m) -> list[str]:
+    return [c[c.index("--head") + 1] for c in creates(m)]
+
+
+def test_a_draft_pr_carries_the_task_and_rescue_lines(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = drafts(machine)
+    made = {c[c.index("--head") + 1]: c for c in creates(machine)}
+    assert set(made) == LINKED
+    c = made["devx-nopr-mt-dddd4444"]
+    assert "--draft" in c and c[c.index("--base") + 1] == "main"
+    body = c[c.index("--body") + 1]
+    assert body.splitlines()[:2] == ["Task: mt-dddd4444", "Rescue: no review"]
+    row = s3_row(f, "devx-nopr-mt-dddd4444")
+    assert row.split("\t")[3] == "did" and "draft PR https://github.com/example/repo/pull/" in row
+
+
+def test_a_task_only_in_a_commit_message_gets_no_draft(machine, monkeypatch):
+    """The App links a draft by the mt- id in its head name. With the id only in
+    a commit message, the draft would not be linked to its task."""
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = drafts(machine)
+    assert "devx-plain" not in heads(machine)
+    assert "the task is not in the branch name" in s3_row(f, "devx-plain")
+
+
+def test_a_draft_never_pushes_and_never_touches_a_branch_with_a_pr(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    calls = []
+
+    def runner(argv, cwd, **kw):
+        calls.append((argv, kw))
+        return iw.run(argv, cwd, **kw)
+
+    drafts(machine, runner=runner)
+    assert not any("push" in a for a, _ in calls)
+    assert "devx-haspr-mt-eeee5555" not in heads(machine) and "ishaan-feature" not in heads(machine)
+    made = [kw for a, kw in calls if a[1:3] == ["pr", "create"]]
+    assert made and all(kw.get("env", {}).get("GH_PROMPT_DISABLED") == "1" for kw in made)
+
+
+def test_a_branch_with_no_task_gets_no_draft(machine):
+    git(machine.repo, "checkout", "-q", "-b", "devx-notask", "main")
+    commit(machine.repo, "nt.txt", "work that names no task")
+    git(machine.repo, "push", "-q", "origin", "devx-notask")
+    git(machine.repo, "checkout", "-q", "main")
+    f = drafts(machine)
+    assert "devx-notask" not in heads(machine)
+    assert "no draft: no task (report only)" in s3_row(f, "devx-notask")
+
+
+def _their_commit(cwd, name):
+    (cwd / name).write_text("theirs", encoding="utf-8")
+    git(cwd, "add", name)
+    subprocess.run(["git", "commit", "-q", "-m", "their work"], cwd=cwd, check=True,
+                   env={**ENV, "GIT_AUTHOR_NAME": "Ishaan P", "GIT_AUTHOR_EMAIL": "i@example.com",
+                        "GIT_AUTHOR_DATE": f"@{int(OLD)} +0000", "GIT_COMMITTER_DATE": f"@{int(OLD)} +0000"})
+
+
+def test_another_persons_commits_get_no_draft(machine):
+    """Rule 3 for a branch with no PR: its head name is plain, its author is not ours."""
+    git(machine.repo, "checkout", "-q", "-b", "devx-pair-mt-abcd0001", "main")
+    _their_commit(machine.repo, "p.txt")
+    git(machine.repo, "push", "-q", "origin", "devx-pair-mt-abcd0001")
+    git(machine.repo, "checkout", "-q", "main")
+    f = drafts(machine)
+    assert "devx-pair-mt-abcd0001" not in heads(machine)
+    assert "another person's commits (rule 3)" in s3_row(f, "devx-pair-mt-abcd0001")
+
+
+def test_a_persons_commit_that_only_origin_holds_still_stops_the_draft(machine, tmp_path):
+    """The local ref is stale: another clone pushed a person's commit to origin.
+    The check reads the ORIGIN tip, not the local ref."""
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(machine.origin), str(other))
+    git(other, "checkout", "-q", "devx-nopr-mt-dddd4444")
+    _their_commit(other, "q.txt")
+    git(other, "push", "-q", "origin", "devx-nopr-mt-dddd4444")
+    git(machine.repo, "fetch", "-q", "origin")  # moves origin/<name>, never refs/heads/<name>
+    f = drafts(machine)
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "another person's commits (rule 3)" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_a_branch_checked_out_in_a_live_worktree_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    wt = machine.repo.parent / "wt-live"
+    git(machine.repo, "worktree", "add", "-q", str(wt), "devx-nopr-mt-dddd4444")
+    (wt / "edit.txt").write_text("typed an hour ago", encoding="utf-8")
+    age(wt / "edit.txt", NOW - 2 * 3600)
+    f = drafts(machine)
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "checked out and changed it lately" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_two_failed_creates_stop_the_drafts_of_the_run(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    seen = []
+
+    def runner(argv, cwd, **kw):
+        if argv[1:3] == ["pr", "create"]:
+            seen.append(argv)
+            return 1, ""
+        return iw.run(argv, cwd, **kw)
+
+    f = drafts(machine, runner=runner)
+    assert len(seen) == 2
+    assert sum("gh pr create failed twice" in ln for ln in f.report()) == 1
+
+
+def test_a_run_opens_at_most_the_cap(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 2)
+    f = drafts(machine)
+    assert len(creates(machine)) == 2
+    assert sum("the cap of 2 is reached" in ln for ln in f.report()) == 1
+
+
+def test_a_branch_that_got_a_pr_since_the_scan_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = finder(machine)
+    f.scan()
+    machine.haspr.write_text("devx-nopr-mt-dddd4444\n", encoding="utf-8")
+    f.apply({"S3"})
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "it has a PR now" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_a_branch_that_moved_since_the_scan_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = finder(machine)
+    f.scan()
+    git(machine.repo, "checkout", "-q", "devx-nopr-mt-dddd4444")
+    commit(machine.repo, "more.txt", "more work", when=NOW)
+    git(machine.repo, "push", "-q", "origin", "devx-nopr-mt-dddd4444")
+    git(machine.repo, "checkout", "-q", "main")
+    f.apply({"S3"})
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "the branch moved since the scan" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_no_draft_opens_when_the_worktree_list_cannot_be_read(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+
+    def runner(argv, cwd, **kw):
+        if argv[2:4] == ["worktree", "list"]:
+            return 128, ""
+        return iw.run(argv, cwd, **kw)
+
+    f = drafts(machine, runner=runner)
+    assert creates(machine) == []
+    assert "the worktree list cannot be read" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+
+# ── IDLE-4: stop an idle session (S4), release a stale run (S5) ─────────────
+
+TASK_ID = "0000abcd-1111-2222-3333-444444444444"  # short id mt-0000abcd
+
+
+class Runs:
+    """The Metorite side: the open runs, and each release with its handoff."""
+
+    def __init__(self, runs=None, ok=True):
+        self.runs = runs if runs is not None else [
+            {"id": "run-idle", "task_id": TASK_ID, "status": "in_progress",
+             "agent_label": {"untrusted_text": "lane-idle"}, "agent_host": {"untrusted_text": "metorite-home"}},
+            {"id": "run-other-host", "task_id": TASK_ID, "status": "in_progress", "agent_label": "lane-idle",
+             "agent_host": "VJ laptop"},
+            {"id": "run-done", "task_id": TASK_ID, "status": "completed", "agent_label": "lane-idle",
+             "agent_host": "metorite-home"},
+        ]
+        self.ok = ok
+        self.released: list[tuple[str, dict]] = []
+
+    def release(self, run_id, handoff):
+        self.released.append((run_id, handoff))
+        return self.ok
+
+
+def stopped(m) -> list[str]:
+    return m.stopped.read_text(encoding="utf-8").split() if m.stopped.exists() else []
+
+
+def task_tree(m, when=OLD, dirty=False):
+    """The worktree of lane-idle's task: a branch that carries mt-0000abcd, pushed and with a PR."""
+    wt = m.tree("idle4", "devx-idle4-mt-0000abcd")
+    commit(wt, "w.txt", "work", when=when)
+    git(wt, "push", "-q", "origin", "devx-idle4-mt-0000abcd")
+    prs = m.gh_calls.parent / "prs.json"
+    prs.write_text(prs.read_text(encoding="utf-8") + "devx-idle4-mt-0000abcd\n", encoding="utf-8")
+    if dirty:
+        (wt / "wip.txt").write_text("unsaved", encoding="utf-8")
+        age(wt / "wip.txt", OLD)
+    return wt
+
+
+def stop_run(m, runs=None, states=("S4",), **kw):
+    runs = runs or Runs()
+    kw.setdefault("open_runs_reader", lambda: runs.runs)
+    f = finder(m, releaser=runs.release, **kw)
+    f.scan()
+    f.apply(set(states))
+    return f, runs
+
+
+def s4_row(f, name) -> str:
+    return next(ln for ln in f.report() if ln.split("\t")[2] == "S4" and ln.split("\t")[4] == name)
+
+
+def test_an_idle_session_is_stopped_and_its_run_released_with_a_handoff(machine):
+    task_tree(machine)
+    f, runs = stop_run(machine)
+    assert stopped(machine) == ["s1"]  # lane-idle only
+    assert [r for r, _ in runs.released] == ["run-idle"]  # not another host's run, not a done one
+    handoff = runs.released[0][1]
+    assert all(handoff[k] for k in ("done", "left", "next"))
+    row = s4_row(f, "lane-idle")
+    assert row.split("\t")[3] == "did" and "1 run(s) released with a handoff" in row
+
+
+def test_a_keeper_lane_and_a_keep_listed_session_are_never_stopped(machine):
+    """Rule 4 (keeper-lanes.txt) and rule 7 (idle-keep.txt)."""
+    task_tree(machine)
+    f, _runs = stop_run(machine)
+    assert "s2" not in stopped(machine) and "s3" not in stopped(machine)
+    assert "never stopped" in s4_row(f, "lane-keep") and "never stopped" in s4_row(f, "lane-keeper")
+    assert s4_row(f, "lane-keep").split("\t")[3] == "would"
+
+
+def test_on_a_persons_machine_nothing_is_stopped(machine):
+    task_tree(machine)
+    _f, runs = stop_run(machine, person=True)
+    assert stopped(machine) == [] and runs.released == []
+
+
+def test_a_session_whose_worktree_changed_in_the_last_hour_is_not_stopped(machine):
+    """Rule 2: the worktree of its task is clean and pushed, and its last change
+    (a commit) is 30 minutes old. Only the one-hour rule can stop the stop."""
+    task_tree(machine, when=NOW - 1800)
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "changed in the last hour (rule 2)" in s4_row(f, "lane-idle")
+
+
+def test_a_session_whose_task_worktree_holds_unsaved_work_is_not_stopped(machine):
+    task_tree(machine, dirty=True)
+    f, _runs = stop_run(machine)
+    assert stopped(machine) == []
+    assert "holds unsaved work" in s4_row(f, "lane-idle")
+
+
+def test_a_session_with_no_mapped_worktree_is_not_stopped(machine):
+    """Its cwd is the primary checkout, as on the box: with no worktree for its
+    runs' tasks there is nothing to check, so it keeps running."""
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "no worktree here maps to its runs' tasks" in s4_row(f, "lane-idle")
+
+
+def test_two_sessions_with_one_name_stop_nothing(machine):
+    """An old session and a new one share a name: their runs cannot be told
+    apart, so the stop of the old one could release the new one's run."""
+    task_tree(machine)
+    agents = json.loads(machine.agents_file.read_text(encoding="utf-8"))
+    agents.append({**next(a for a in agents if a["name"] == "lane-idle"), "sessionId": "s9", "id": "s9",
+                   "state": "working"})
+    machine.agents_file.write_text(json.dumps(agents), encoding="utf-8")
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "another session here has the same name" in s4_row(f, "lane-idle")
+
+
+def test_a_session_that_is_working_now_is_not_stopped(machine):
+    task_tree(machine)
+    agents = json.loads(machine.agents_file.read_text(encoding="utf-8"))
+    f = finder(machine, releaser=Runs().release, open_runs_reader=lambda: Runs().runs)
+    f.scan()
+    for a in agents:
+        if a["name"] == "lane-idle":
+            a["state"] = "working"
+    machine.agents_file.write_text(json.dumps(agents), encoding="utf-8")
+    f.apply({"S4"})
+    assert stopped(machine) == []
+    assert "it is working now" in s4_row(f, "lane-idle")
+
+
+def test_unreadable_runs_leave_the_session_running(machine):
+    task_tree(machine)
+    f, runs = stop_run(machine, open_runs_reader=lambda: None)
+    assert stopped(machine) == [] and runs.released == []
+    assert "its runs cannot be read" in s4_row(f, "lane-idle")
+
+
+def test_a_failed_release_is_reported_and_left_for_s5(machine):
+    task_tree(machine)
+    f, _runs = stop_run(machine, runs=Runs(ok=False))
+    assert stopped(machine) == ["s1"]
+    assert "1 release(s) failed (S5 next pass)" in s4_row(f, "lane-idle")
+
+
+def test_a_release_never_goes_out_without_a_handoff(machine, monkeypatch):
+    task_tree(machine)
+    monkeypatch.setattr(iw, "STOP_HANDOFF", {"done": "x", "left": "", "next": "y"})
+    f, runs = stop_run(machine)
+    assert runs.released == []  # the empty "left" stops the release itself
+    assert "1 release(s) failed" in s4_row(f, "lane-idle")
+
+
+def test_a_stale_run_whose_session_is_gone_is_released_with_a_handoff(machine):
+    stale = [{"id": "run-stale", "task_id": "t1", "stranded": True, "agent_label": "lane-gone",
+              "agent_host": "metorite-home"},
+             {"id": "run-live", "task_id": "t2", "stranded": True, "agent_label": "lane-idle",
+              "agent_host": "metorite-home"}]
+    runs = Runs()
+    f = finder(machine, runs_reader=lambda: stale, releaser=runs.release,
+               open_runs_reader=lambda: runs.runs)
+    f.scan()
+    f.apply({"S5"})
+    assert [r for r, _ in runs.released] == ["run-stale"]
+    assert all(runs.released[0][1][k] for k in ("done", "left", "next"))
+    assert stopped(machine) == []

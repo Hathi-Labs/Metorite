@@ -97,7 +97,7 @@ from sqlalchemy import text
 
 from gateway.db import current_tenant, tenant_session
 from gateway.jobs import queue, worker
-from gateway.kb_entities import registry
+from gateway.kb_entities import registry, visibility
 from gateway.routes.email.automation.identity import recipient_lists_sql
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.knowledge import core
@@ -790,8 +790,9 @@ ALIAS_BATCH = 1000
 
 
 #: An alias that looks like a host. On an entity of a CRM company, only the
-#: sweep writes such an alias, so the sweep owns it.
-_HOST_SHAPE = "^[a-z0-9-]+([.][a-z0-9-]+)+$"
+#: sweep writes such an alias, so the sweep owns it. The one shape lives in
+#: ``visibility.py``, which hides each such alias from every member (KG-31).
+_HOST_SHAPE = visibility.HOST_SHAPE
 
 
 def _alias_add_sql() -> str:

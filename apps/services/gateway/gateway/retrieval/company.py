@@ -189,6 +189,7 @@ from acb_common import get_logger, name_match
 from acb_common.name_match import NearName
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
+from gateway.kb_entities import visibility
 from gateway.retrieval import find, turn_vector
 from gateway.retrieval.sources import REGISTRY, Hit, email_meaning_on, holds
 
@@ -1122,8 +1123,8 @@ STORED_SKIP_KINDS = frozenset({"email"})
 async def _stored_edges(
     user: UserContext, chosen: list[str], until: float, *, verified: bool,
     failed: list[str] | None = None,
-) -> list[tuple[str, str]]:
-    """``(ref, neighbour ref)`` of the stored edges of *chosen* (CI-R1b).
+) -> list[Any]:
+    """The stored edges of *chosen*, as ``graph.Neighbour`` rows (CI-R1b).
 
     ``[]`` when ``GRAPH_SEARCH_ORGS`` does not name the org: then no edge is
     read. The kinds asked for are the kinds that some source's ``open`` gives
@@ -1136,6 +1137,9 @@ async def _stored_edges(
     address or a domain, and the live mail lanes read that same mail in the
     member's own mailboxes. Org-wide mail edges would fill the cap of a busy
     company with mail of other members (review of 2026-11-28, P2).
+
+    The rows are ids only, and no end is checked here. ``_related_step``
+    keeps a row only through ``visibility.shown_links`` (KG-31).
     """
     loop = asyncio.get_running_loop()
     try:
@@ -1168,7 +1172,7 @@ async def _stored_edges(
             if failed is not None:
                 failed.append("graph")
             return []
-    return [(f"{e.node_kind}:{e.node_id}", f"{e.kind}:{e.id}") for e in edges]
+    return list(edges)
 
 
 async def _related_step(
@@ -1208,7 +1212,8 @@ async def _related_step(
         _stored_edges(user, chosen, until, verified=verified, failed=failed))
     links, keys = find.sort_links(chosen, triples)
     live = {ref for owner in chosen for _e, ref in links[owner]}
-    find.add_stored(chosen, links, stored)
+    pairs = [ends[:2] for e in stored if (ends := visibility.link_ends(e)) is not None]
+    find.add_stored(chosen, links, pairs)
     linked = list(dict.fromkeys(ref for owner in chosen for _e, ref in links[owner]))
     # A ref that only a stored edge gives opens with no note, so the trace of
     # explain never shows that a hidden record exists (review P1). A record
@@ -1219,7 +1224,17 @@ async def _related_step(
                      opening=True, notes=None),
     )
     records = [*shown_live, *stored_only]
-    links, keys = find.only_opened(chosen, links, keys, {find.ref_of(h) for h in records})
+    opened_refs = {find.ref_of(h) for h in records}
+    # KG-31 (knowledge_graph.md §13.5): a stored link stays only when the
+    # member opened both ends, and never when it is AMBIGUOUS. The one rule is
+    # visibility.shown_links. The chosen hits are the member's own answer,
+    # opened through their apps. A live link stays under find.only_opened.
+    kept = {e[:2] for link in visibility.shown_links(stored, opened_refs | set(chosen))
+            if (e := visibility.link_ends(link)) is not None}
+    hidden = {p for p in pairs if p not in kept and p[1] not in live}
+    links = {owner: [(e, r) for e, r in mine if (owner, r) not in hidden]
+             for owner, mine in links.items()}
+    links, keys = find.only_opened(chosen, links, keys, opened_refs)
     asked_keys = find.key_refs(chosen, links, keys)
     mail = find.sort_mail(asked_keys, await _ask_sources(
         user, asked_keys, until, opening=False, notes=notes))
