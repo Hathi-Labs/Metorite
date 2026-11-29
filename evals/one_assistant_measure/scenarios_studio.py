@@ -23,7 +23,8 @@ from evals.one_assistant_measure.scenarios_work import page_for
 
 def pack_of(tool: str) -> str:
     """The pack that OWNS *tool*, read from ``tool_packs`` (never hard-coded). After
-    TS-1b the core ``studio`` holds 10 tools and ``studio-more`` the other 13."""
+    TS-1b the core ``studio`` holds 10 tools. After F10b-1 ``studio-records`` holds
+    the 4 record tools and ``studio-more`` the other 9."""
     from acb_skills import tool_packs
 
     return next(slug for slug, found in tool_packs.PACKS.items() if tool in found.tools)
