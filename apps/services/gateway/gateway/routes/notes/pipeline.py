@@ -73,8 +73,9 @@ async def run_transcription(
         from gateway.routes.notes.glossary import glossary_prompt
 
         # Task 4276: the terms of the request's own organization. The spawned
-        # task carries the binding of the request that started it, and an
-        # unbound job (the meeting-bot poller) gets no glossary.
+        # task carries the binding of the request that started it: an upload,
+        # a re-transcribe, or the meeting bot, whose poller a member request
+        # spawned. A job with no binding gets no glossary (fail closed).
         prompt = await glossary_prompt(
             owner.owner_email if owner else "", current_tenant(),
         )
