@@ -341,6 +341,8 @@ class FieldDef(_Strict):
     prefix: str | None = None
     pad: int | None = None
     reset: str | None = None
+    #: C23a. The code system of a `coded` field, as `ICD-10`.
+    system: str | None = None
 
 
 #: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
@@ -456,6 +458,7 @@ class TabDef(_Strict):
 #: region -> (block type, most views, required). ``manifest.ts`` holds the same table.
 LAYOUTS: tuple[str, ...] = (
     "table_workspace", "list_detail", "board", "dashboard", "work_queue", "approval_queue",
+    "app_home",
 )  # fmt: skip
 _LIST_DETAIL = {"list": ("table", 1, True), "detail": ("detail", 1, True)}
 PRESET_REGIONS: dict[str, dict[str, tuple[str, int, bool]]] = {
@@ -469,8 +472,15 @@ PRESET_REGIONS: dict[str, dict[str, tuple[str, int, bool]]] = {
     },
     "work_queue": _LIST_DETAIL,
     "approval_queue": _LIST_DETAIL,
+    # LOOK-1: the first screen of an app. No region is required, so an app can start with the
+    # greeting alone. `recent` is the only region name that is new.
+    "app_home": {
+        "kpis": ("stat", 4, False),
+        "worklist": ("table", 1, False),
+        "recent": ("table", 1, False),
+    },
 }
-REGION_NAMES: tuple[str, ...] = ("list", "main", "detail", "kpis", "charts", "worklist")
+REGION_NAMES: tuple[str, ...] = ("list", "main", "detail", "kpis", "charts", "worklist", "recent")
 MAX_REGION_VIEWS = 6
 
 
@@ -484,7 +494,8 @@ class PageDef(_Strict):
     #: A preset replaces the grid (owner, 2026-11-14). A page with a `layout` has `regions`
     #: and no tabs, cells or side. `_check_pages` holds the rest.
     layout: Literal[
-        "table_workspace", "list_detail", "board", "dashboard", "work_queue", "approval_queue"
+        "table_workspace", "list_detail", "board", "dashboard", "work_queue", "approval_queue",
+        "app_home",
     ] | None = None
     regions: dict[str, list[str]] = Field(default_factory=dict, max_length=len(REGION_NAMES))
 
@@ -1406,6 +1417,20 @@ def connection_item(raw: Any) -> tuple[str, str] | None:
             return None  # a stored `as` that the schema refuses fails closed
         return raw["name"], connection_as(raw["name"], declared)
     return None
+
+
+def connection_scopes(raw: Any) -> tuple[str, ...] | None:
+    """STU-I9b-1. The scopes that one item of ``connections`` asks, as written
+    in a stored manifest, in order. A text or an object with no ``scopes`` gives
+    ``()``. A ``scopes`` that is not a list of text, or is ``null``, gives None,
+    and a caller treats None as unmet (fail closed). The strings are kept exactly: no folding of case and
+    no trimming. Pure."""
+    if not isinstance(raw, Mapping) or "scopes" not in raw:
+        return ()
+    found = raw["scopes"]
+    if not isinstance(found, list) or not all(isinstance(x, str) for x in found):
+        return None
+    return tuple(found)
 
 
 def _check_connection_scopes(path: str, scopes: list[str], out: list[ManifestError]) -> None:

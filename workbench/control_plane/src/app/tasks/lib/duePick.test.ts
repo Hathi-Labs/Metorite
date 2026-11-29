@@ -61,6 +61,9 @@ const KEPT: Record<string, number> = {
   "app/notes/components/MeetingPrep.tsx": 1,
   // A count of milliseconds from the server.
   "lib/runActivity.ts": 1,
+  // A calendar day held as a UTC count of milliseconds, written back as the
+  // `YYYY-MM-DD` of a dashboard period. No member pick passes through it.
+  "lib/studio/periodModel.ts": 1,
 };
 
 function hitsOf(pattern: RegExp): Record<string, number> {

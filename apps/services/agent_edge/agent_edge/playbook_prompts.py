@@ -1,8 +1,8 @@
 """The playbook prompts (PB-2, D186, ``orchestration_playbook.md`` §5 and §7).
 
-Five MCP prompts that teach an organization how to set up and run agents:
-``set_up_agent_team``, ``plan_slices``, ``write_brief``, ``review_my_fleet``
-and ``run_retro``. Claude Code lists each as ``/mcp__metorite__<name>``.
+Six MCP prompts that teach an organization how to set up and run agents:
+``set_up_agent_team``, ``plan_slices``, ``write_brief``, ``review_my_fleet``,
+``run_retro`` and ``choose_topology``. Claude Code lists each as ``/mcp__metorite__<name>``.
 
 **Fixed text only (EA3-39 item 3).** A message holds server text, the text of
 the playbook topics (``acb_playbook``) and a validated argument. It makes no
@@ -154,6 +154,25 @@ PROMPTS: dict[str, PlaybookPrompt] = {p.name: p for p in (
             " Write \"unknown\" for anything that the tools do not report. Do not write zero.",
             "Name what worked, what failed and the one structural change to try next.",
             "Show me the retro as a short list.",
+        )),
+    PlaybookPrompt(
+        name="choose_topology",
+        title="Choose a topology",
+        description="Pick how agents work together on a task: one agent, or one of eight topologies, with the reason.",
+        scope=agent_oauth.PROJECTS_READ,
+        argument="task",
+        argument_about="The task: its id, or its number as #42 or 42. Leave it empty to describe the task to me.",
+        topics=("patterns/topologies", "patterns/one-agent-first"),
+        steps=(
+            "Find the task. If I gave an argument, call get_task_context for it."
+            " Otherwise ask me to describe the task, and wait for my answer.",
+            "Describe the shape of the task in three lines. Say whether the slices are independent,"
+            " whether the steps have a fixed order, and whether the split is known in advance.",
+            "Read the topology pattern below. You can also call read_playbook with the topic patterns/topologies.",
+            "Check the default first. Say whether one agent can do the task."
+            " Choose a topology only when it measurably helps, and name the measure.",
+            "Answer with ONE recommended topology, or one agent. Give the reason in two sentences"
+            " and the first step to take. Do not start any work.",
         )),
 )}
 

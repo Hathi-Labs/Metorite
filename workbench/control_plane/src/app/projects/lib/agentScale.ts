@@ -66,10 +66,52 @@ export const WINDOW_ROOM = 12;
 
 export const personNodeId = (person: string): string => `p:${person}`;
 export const sessionNodeId = (id: string): string => `s:${id}`;
+/** AMR-5b. The node of an orchestrator outside the project. It holds a slot of the bound too. */
+export const contextNodeId = (id: string): string => `c:${id}`;
+
+/** The context cards that must draw with a session (AMR-5b): one for each context that dispatched it. */
+const contextCards = (s: Pick<LensSession, "contexts">): string[] => s.contexts.map(contextNodeId);
 
 /** Active = needs you, failed, working and waiting (`DEFAULT_STATES`). */
 export function isActive(s: Pick<LensSession, "state">): boolean {
   return DEFAULT_STATES.includes(s.state);
+}
+
+/**
+ * AMR-10 (task 4228). A session leaves the canvas when it ended, or when it has
+ * been quiet for longer than this. It mirrors `MAP_ENDED_WINDOW_S` of the
+ * summary read (`agent_summary.py`): the read keeps an ended session for 24
+ * hours, and the map folds a quiet one after the same time.
+ */
+export const ENDED_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * True for a session of the ended fold: Done (the read sends it for 24 hours
+ * after its last run ended), or Idle with no event for `ENDED_AFTER_MS`. A
+ * Failed session keeps its card, because it needs a person (decision G3), and
+ * the read drops it after 24 hours. An Idle session with no time keeps its card.
+ */
+export function isEnded(s: Pick<LensSession, "state" | "lastAt">, nowMs: number): boolean {
+  if (s.state === "done") return true;
+  if (s.state !== "idle") return false;
+  const at = Date.parse(s.lastAt ?? "");
+  return !Number.isNaN(at) && nowMs - at > ENDED_AFTER_MS;
+}
+
+/** The ids of the sessions of the ended fold, of the sessions in scope. */
+export function endedIds(sessions: readonly LensSession[], nowMs: number): ReadonlySet<string> {
+  return new Set(sessions.filter((s) => isEnded(s, nowMs)).map((s) => s.id));
+}
+
+/**
+ * The ended fold: one pill "Ended (N)" in the toolbar. Folded, these sessions
+ * draw no card and count in no "idle or done" node. Open, each draws a card
+ * under Active and under All. The pill counts outside the bound of
+ * `CARDS_MAX`. A find, a station filter and the selection ignore the fold.
+ */
+export interface EndedFold {
+  ids: ReadonlySet<string>;
+  open: boolean;
 }
 
 /** The cards that an open state node of one person shows, from `start`. */
@@ -135,6 +177,19 @@ export interface PlanOptions extends MapView {
   me?: string;
   /** The selected session. It always draws. */
   pin: string | null;
+  /**
+   * AMR-9: the station filter, the ids of the cards that one station holds.
+   * Like a find, it shows each card it holds and ignores the folds. Both
+   * compose: a card draws when it matches the find AND the station holds it.
+   */
+  only?: ReadonlySet<string> | null;
+  /** AMR-10: the ended fold. Absent: no session folds as ended. */
+  ended?: EndedFold | null;
+}
+
+/** True while a find or a station filter narrows the map. Then the folds do not apply. */
+export function isFiltering(options: Pick<PlanOptions, "find" | "only">): boolean {
+  return Boolean(options.find.trim()) || Boolean(options.only);
 }
 
 /** One state node: the sessions of a state that draw no card. */
@@ -150,7 +205,11 @@ export interface PersonPlan {
   /** The sessions that the person card counts: all of them, or the matches of a find. */
   sessions: LensSession[];
   open: boolean;
-  /** The sessions that draw a card, an orchestrator included. */
+  /**
+   * The sessions that draw a card, an orchestrator included. AMR-5b: it also
+   * holds the `contextNodeId` of each context card that a drawn lane brings,
+   * so the bound counts it.
+   */
   shown: ReadonlySet<string>;
   /** The "idle or done" node of the Active switch, or `null`. */
   rest: { count: number; open: boolean } | null;
@@ -169,7 +228,7 @@ interface Draft {
   rankOf: (s: LensSession) => LensState;
   /** Session id to the orchestrator that must draw with it. */
   holder: Map<string, LensSession>;
-  /** How many cards the person needs: the ranked ones and their orchestrators. */
+  /** How many cards the person needs: the ranked ones, their orchestrators and their context cards. */
   cards: number;
   open: boolean;
   /** The idle and done sessions that the rest node stands for. */
@@ -209,12 +268,18 @@ export function orderGroups(groups: readonly LensGroup[], starts?: ReadonlyMap<s
 
 function draftOf(person: LensPerson, options: PlanOptions): Draft | null {
   const { mode, find, nameOf, folds, restOpen, pin } = options;
-  const q = find.trim();
+  const only = options.only ?? null;
+  const q = isFiltering(options);
   const all = personSessions(person);
-  const matches = q ? all.filter((s) => matchesFind(s, q, nameOf(s.person))) : all;
+  const hit = (s: LensSession): boolean => matchesFind(s, find, nameOf(s.person)) && (!only || only.has(s.id));
+  const matches = q ? all.filter(hit) : all;
   if (q && matches.length === 0 && !all.some((s) => s.id === pin)) return null;
   const everyState = mode === "all" || restOpen.has(person.person);
-  const visible = (s: LensSession): boolean => s.id === pin || (q ? matches.includes(s) : everyState || isActive(s));
+  const ended = options.ended ?? null;
+  /** AMR-10: a session of the ended fold. It never counts in the "idle or done" node. */
+  const gone = (s: LensSession): boolean => ended !== null && ended.ids.has(s.id);
+  const visible = (s: LensSession): boolean =>
+    s.id === pin || (q ? matches.includes(s) : gone(s) ? ended!.open : everyState || isActive(s));
   const wanted: LensSession[] = [];
   const held = new Map<string, LensState>();
   const rankOf = (s: LensSession): LensState => held.get(s.id) ?? s.state;
@@ -238,8 +303,8 @@ function draftOf(person: LensPerson, options: PlanOptions): Draft | null {
     // An orchestrator with a lane to show draws too, whatever its own state.
     const asContext = orch !== null && (drawn.length > 0 || (folded && lanes.length > 0));
     if (orch && (visible(orch) || asContext)) wanted.push(orch);
-    if (!folded) quiet.push(...group.sessions.filter((s) => !isActive(s)));
-    if (orch && !isActive(orch) && !(asContext && !everyState)) quiet.push(orch);
+    if (!folded) quiet.push(...group.sessions.filter((s) => !isActive(s) && !gone(s)));
+    if (orch && !isActive(orch) && !gone(orch) && !(asContext && !everyState)) quiet.push(orch);
   }
   const override = folds.get(personNodeId(person.person));
   const hasPin = pin !== null && all.some((s) => s.id === pin);
@@ -259,15 +324,20 @@ function draftOf(person: LensPerson, options: PlanOptions): Draft | null {
     ),
     rankOf,
     holder,
-    cards: wanted.length,
+    cards: wanted.length + new Set(wanted.flatMap(contextCards)).size,
     open,
     quiet: !q && mode === "active" && quiet.length > 0 ? quiet : null,
   };
 }
 
-/** Takes a session and the orchestrator that must draw with it, if both fit under `cap`. */
+/**
+ * Takes a session, the orchestrator and the context cards that must draw with
+ * it, if all fit under `cap`.
+ */
 function takeInto(shown: Set<string>, draft: Draft, s: LensSession, cap: number): boolean {
-  const need = [s.id, draft.holder.get(s.id)?.id].filter((id): id is string => id !== undefined && !shown.has(id));
+  const need = [...new Set([s.id, draft.holder.get(s.id)?.id, ...contextCards(s)])].filter(
+    (id): id is string => id !== undefined && !shown.has(id),
+  );
   if (shown.size + need.length > cap) return false;
   need.forEach((id) => shown.add(id));
   return true;
@@ -285,6 +355,7 @@ function roomFor(draft: Draft, state: LensState): number {
     ids.add(s.id);
     const orch = draft.holder.get(s.id);
     if (orch) ids.add(orch.id);
+    for (const id of contextCards(s)) ids.add(id);
   }
   return Math.min(WINDOW_ROOM, ids.size);
 }
@@ -417,7 +488,7 @@ function share(open: readonly Draft[], options: PlanOptions): Map<string, { show
 }
 
 /** The order of the people (decision G4): me, then Needs you, Failed and active counts. */
-function peopleOrder(model: LensModel, me: string): LensPerson[] {
+export function peopleOrder(model: LensModel, me: string): LensPerson[] {
   const mine = me.trim().toLowerCase();
   const rank = (p: LensPerson) => {
     const all = personSessions(p);
@@ -451,7 +522,11 @@ export function planMap(model: LensModel, options: PlanOptions): PersonPlan[] {
   return drafts.map((draft) => {
     const { person, sessions } = draft;
     const mine = shared?.get(person);
-    const shown = mine?.shown ?? new Set(draft.ranked.flatMap((s) => [s.id, ...(draft.holder.has(s.id) ? [draft.holder.get(s.id)!.id] : [])]));
+    const shown =
+      mine?.shown ??
+      new Set(
+        draft.ranked.flatMap((s) => [s.id, ...(draft.holder.has(s.id) ? [draft.holder.get(s.id)!.id] : []), ...contextCards(s)]),
+      );
     if (!draft.open || (draft.cards > 0 && shown.size === 0)) {
       return { person, sessions, open: false, shown: new Set<string>(), rest: null, buckets: [] };
     }

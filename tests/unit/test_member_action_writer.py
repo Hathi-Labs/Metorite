@@ -374,7 +374,7 @@ def _patch_draft_send(monkeypatch: pytest.MonkeyPatch, db: _SeamDb,
     monkeypatch.setattr(d, "_tenant_session", bind_db(db))
     monkeypatch.setattr(d, "_assert_account_owner", AsyncMock())
     monkeypatch.setattr(d, "provider_session", provider_session)
-    monkeypatch.setattr(d, "resolve_signature", AsyncMock(return_value=""))
+    monkeypatch.setattr(d, "signature_forms", AsyncMock(return_value=d._NO_FORMS))
     # The chat checks of ``expect`` read the provider text and the files.
     # Each has its own fence. Here they pass.
     monkeypatch.setattr(d, "_check_chat_send", AsyncMock())
@@ -475,13 +475,13 @@ async def test_the_send_route_records_no_refused_address(
     async def _provider_session(*_a: Any, **_k: Any):
         yield SimpleNamespace(provider=_Smtp())
 
-    async def _no_signature(*_a: Any, **_k: Any) -> str:
-        return ""
+    async def _no_signature(*_a: Any, **_k: Any) -> Any:
+        return signature.SignatureForms(stored="", full="")
 
     _flag(monkeypatch, ORG)
     monkeypatch.setattr(send, "_tenant_session", _session)
     monkeypatch.setattr(send, "provider_session", _provider_session)
-    monkeypatch.setattr(signature, "resolve_signature_for_send", _no_signature)
+    monkeypatch.setattr(signature, "signature_forms", _no_signature)
     req = send.SendEmailRequest(account_id=BOX, to=["Ravi@Contoso.test", "kim@contoso.test"],
                                 subject="Quote", body_text="Hi")
     out = await send.send_email(req, BackgroundTasks(), user=_member())
