@@ -20,6 +20,17 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BULK_RELEASE_ORGS` opens the release of a session on the Agents map
+(`agent_coordination.md` SW-62 item 4, task 4137). For each listed org,
+`POST /projects/agents/sessions/{node_id}/release` releases the open runs of
+one session, and the `session=` read of the map says `can_release: true`. `*`
+lists every org, and the default is empty. Empty means the route answers 404
+and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
+`AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
+owner preview.
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.

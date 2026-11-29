@@ -7,8 +7,8 @@ Spec: ``project-docs/specs/knowledge_curation.md`` §6.2 (aliases) and §6.4
 use: "the Penrose", "PX-1". :func:`resolve_alias` reads them through the
 owner rule of each type (``registry.directory_rows``), so an alias never
 reveals a record the caller cannot see. An alias that
-``visibility.alias_shown`` hides (a host that the KG-5 sweep wrote on a
-customer entity) never matches, here or in ``q`` (KG-31, D236.2). Both
+``visibility.alias_shown`` hides (any alias of a customer entity, which
+no code writes since KG-31b) never matches, here or in ``q`` (KG-31, D236.2). Both
 sides fold with ``fold()`` of PZ-5: NFKD, no combining mark, ``casefold``,
 one space.
 
