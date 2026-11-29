@@ -88,12 +88,13 @@ import { type GraphNode, type OpenSubs, type WholeInput, ROOT_ID, drawnContextId
 import {
   type LensSession,
   type LensState,
-  type SubRow,
   buildLensModel,
+  downRows,
   lensIcon,
   matchesFind,
   subRows,
 } from "../lib/agentLenses";
+import { type DownRow } from "../lib/agentDownstream";
 import {
   type MapMode,
   type MapView,
@@ -333,13 +334,21 @@ export function AgentLenses({
   /**
    * AMR-7: the sub-agent rows of the tree read, by session. A session with no
    * entry got no row from the caps. `null` when the answer is not a tree.
+   * AMR-6 (task 4205): the job rows join them, the most urgent first, and a
+   * job that ended more than 1 hour ago folds (`downRows`).
    */
   const treeSubs = useMemo(() => {
-    if (!treeOn || !map?.cut) return null;
+    if (!treeOn || !map?.cut || !model) return null;
     const by = new Map<string, typeof map.children>();
     for (const c of map.children) by.set(c.session_id, [...(by.get(c.session_id) ?? []), c]);
-    return new Map<string, SubRow[]>([...by].map(([id, list]) => [id, subRows(list)]));
-  }, [treeOn, map]);
+    const out = new Map<string, DownRow[]>();
+    for (const s of model.sessions) {
+      const subs = by.get(s.id);
+      if (!subs && s.jobRows.length === 0) continue;
+      out.set(s.id, downRows(subRows(subs ?? []), s.jobRows, nowMs));
+    }
+    return out;
+  }, [treeOn, map, model, nowMs]);
   const nameOf = useCallback(
     (email: string) => personLabels?.get(email) ?? personLabels?.get(email.toLowerCase()) ?? email,
     [personLabels],

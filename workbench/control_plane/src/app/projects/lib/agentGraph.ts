@@ -43,12 +43,14 @@ import {
   type StationRow,
   worse,
 } from "./agentBaton";
+import { type DownRow, type JobRow, isJobRow } from "./agentDownstream";
 import {
   type LensContext,
   type LensModel,
   type LensSession,
   type LensState,
   type SubRow,
+  hasDown,
   matchesFind,
   membersOf,
   waitedAgent,
@@ -58,6 +60,7 @@ import {
   type FindPath,
   type TreeFolds,
   type WholeTree,
+  cardRows,
   findPath,
   foldedOnMap,
   machineLabel,
@@ -131,6 +134,8 @@ export type GraphNode = {
   /** `next`: where a click starts the next cards of the state (`StateNode.next`). */
   | { kind: "bucket"; person: string; state: LensState; sessions: LensSession[]; next: number }
   | { kind: "sub"; sessionId: string; row: SubRow }
+  /** AMR-6: one external job of an agent, in the sub-agent column of the whole map. */
+  | { kind: "job"; sessionId: string; row: JobRow }
   | { kind: "submore"; sessionId: string; count: number }
   /** The open session's rows are loading, or did not load. */
   | { kind: "subnote"; sessionId: string; failed: boolean }
@@ -179,11 +184,11 @@ export interface Graph {
 export interface WholeInput {
   folds: TreeFolds;
   /**
-   * The sub-agent rows by session, from a good tree read. A session with no
-   * entry got no row from the caps, so it reads "+N more". `null` while the
-   * tree read loads.
+   * The child rows by session, from a good tree read: the sub-agents and,
+   * AMR-6, the jobs, in the order of `downRows`. A session with no entry got
+   * no row from the caps, so it reads "+N more". `null` while the tree read loads.
    */
-  subs: ReadonlyMap<string, readonly SubRow[]> | null;
+  subs: ReadonlyMap<string, readonly DownRow[]> | null;
   /** The answer is not a tree: the rows did not load, and each note says so. */
   failed?: boolean;
 }
@@ -624,9 +629,13 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
    * starts at its right edge, so no baton crosses the sub-agent column.
    */
   const lastSub = new Map<string, string>();
-  /** The sub-agent rows of a session, from `top` in the sub-agent column. Returns the bottom. */
+  /**
+   * The child rows of a session, from `top` in the sub-agent column: at most
+   * `DOWN_ROWS_MAX` sub-agents and jobs, the most urgent first, then "+N more"
+   * (AMR-6). Returns the bottom.
+   */
   const subRows = (s: LensSession, top: number): number => {
-    if (s.subs.total === 0 || folded(subsNodeId(s.id))) return top;
+    if (!hasDown(s) || folded(subsNodeId(s.id))) return top;
     const from = sessionNodeId(s.id);
     const h = GRAPH_H.sub * u;
     let at = top;
@@ -642,9 +651,12 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       return at;
     }
     // A good read that the caps cut to no row for this session: "+N more".
-    const rows = input.subs.get(s.id) ?? [];
-    for (const r of rows) row(`u:${s.id}:${r.id}`, { kind: "sub", sessionId: s.id, row: r });
-    const more = Math.max(s.subs.total - rows.length, 0);
+    const { shown, more } = cardRows(s, input.subs.get(s.id) ?? []);
+    for (const r of shown) {
+      const id = `u:${s.id}:${r.id}`;
+      if (isJobRow(r)) row(id, { kind: "job", sessionId: s.id, row: r });
+      else row(id, { kind: "sub", sessionId: s.id, row: r });
+    }
     if (more > 0) row(`u:${s.id}:more`, { kind: "submore", sessionId: s.id, count: more });
     return at;
   };
@@ -654,7 +666,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     const id = sessionNodeId(s.id);
     const fade = fadeOf(s);
     put(
-      { id, kind: "session", session: s, subsOpen: s.subs.total > 0 && !folded(subsNodeId(s.id)), ...(fade ? { fade } : {}) },
+      { id, kind: "session", session: s, subsOpen: hasDown(s) && !folded(subsNodeId(s.id)), ...(fade ? { fade } : {}) },
       TREE_X.session,
       GRAPH_W.session,
       GRAPH_H.session,
@@ -702,7 +714,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
                 hidden: oFolded ? unit.lanes.length : 0,
                 folded: oFolded,
                 canFold: unit.lanes.length > 0,
-                subsOpen: orch.subs.total > 0 && !folded(subsNodeId(orch.id)),
+                subsOpen: hasDown(orch) && !folded(subsNodeId(orch.id)),
                 ...(fade ? { fade } : {}),
               },
               TREE_X.orch,
