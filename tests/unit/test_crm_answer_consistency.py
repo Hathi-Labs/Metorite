@@ -827,6 +827,42 @@ def test_a_marked_value_still_makes_a_short_form_ambiguous(
     assert value_matches(asked, distinct) == [asked]
 
 
+def _many(*named: tuple[str, int], filler: int = 700) -> list[tuple[str, int]]:
+    """*named* values among *filler* values that each hold more records."""
+    return [*((f"Zone {i:04d}", 100) for i in range(filler)), *named]
+
+
+def test_a_short_form_reads_a_second_owner_past_five_hundred_values() -> None:
+    """Task 4339: "Mum" counted "Mumbai", because "Mumtaz Nagar" was not
+    read."""
+    from gateway.crm_sync.terms import value_matches
+    from gateway.routes.crm import field_sql
+
+    distinct = _many(("Mumbai", 2), ("Mumtaz Nagar", 1))
+    assert value_matches("Mum", distinct) == ["Mum"]
+    assert field_sql.ALIAS_VALUES >= 100_000
+
+
+def test_a_cut_read_counts_no_short_form() -> None:
+    from gateway.crm_sync.terms import value_index, value_matches
+
+    distinct = [("Mumbai", 9), ("mumbai", 3), ("MUM", 2), ("Mumbai West", 1)]
+    cut = value_index(distinct, complete=False)
+    assert value_matches("mumbai", cut) == ["Mumbai", "mumbai"]
+    assert value_matches("Mum", cut) == ["MUM"]
+    assert value_matches("Mumb", cut) == ["Mumb"]
+    assert "MUM" in value_matches("mumbai", value_index(distinct[:3]))
+
+
+def test_one_index_serves_each_value_of_a_call_alike() -> None:
+    from gateway.crm_sync.terms import value_index, value_matches
+
+    distinct = _many(("North East", 3), ("North-East", 2), ("NE", 1))
+    index = value_index(distinct)
+    for asked in ("north east", "NE", "Zone 0001", "nowhere"):
+        assert value_matches(asked, index) == value_matches(asked, distinct)
+
+
 def test_the_value_count_of_the_stage_questions_keeps_its_trim() -> None:
     """Task 4282: the questions group a record by its raw stage value, so a
     count that trims a no-break space closes a question and moves nothing."""
