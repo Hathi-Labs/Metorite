@@ -386,7 +386,7 @@ Task card (side panel)                     Board card
 ```
 
 - The chip reads "Needs you" for the addressee, and "Waiting for Priya" for every other reader. Two asks read "Waiting for 2". An open wait (§4.5) reads "Needs one of you" for its addressees, and "Waiting · open" for the other readers. It uses the amber accent of `AGENT_STATES.awaiting` (`statusAccent.ts:498`), with no new colour.
-- The chip opens the ask: its text, its age, and the acts of the reader.
+- The chip opens the ask: its text (only to the two parties), its age, and the acts of the reader.
 - Shortcut: `W` on a selected task opens "Wait on someone".
 
 ### 5.4 My Day
@@ -808,5 +808,5 @@ Each open question has a recommended answer. The build uses it as a working defa
 - 2026-11-08 — Fix round of AP-9a. The chip and the form draw only when `asks` is a list. A host with no form wiring (My Tasks) offers no form. Withdraw asks first. The flag probe reads the first loaded task once per page load, and stays advisory. B7 to B9 added for AP-9b.
 - 2026-11-29 — `main` merged into PR 1940 (task 4370, which replaces task 1859). The anchor of `agent_focus_clause` is now `filters.py:1819`. The menu holds "Start focus" (CC-4) and "Wait on someone…" together. AP-9a stays built and dark.
 - 2026-11-29 — AP-10a built in PR 1940 (task 4371, which replaces task 1860), beside AP-9a. PR 1944 is closed as replaced. It is dark behind `WAITING_ORGS` and `DECISIONS_ORGS`. The tools `ask_person` and `withdraw_ask` close gap G25 and pay the two Projects debt rows of AP-9a. §8 splits AP-10 into AP-10a and AP-10b (task 2227).
-- 2026-11-29 — Review fixes of AP-10a (task 4371). The route writes no comment for an open ask. So five places now say what the code does: the ask card, the withdraw card, the tool text, §6.7, §7.1 and the AP-10a row. The ask card shows each choice and the due date. A name with no "@" is refused before any read.
+- 2026-11-29 — Review fixes of AP-10a (task 4371). The route writes no comment for an open ask. So six places now say what the code does: the ask card, the withdraw card, the tool text, §6.7, §7.1 and the AP-10a row. The ask card shows each choice and the due date. A name with no "@" is refused before any read.
 - 2026-11-29 — The owner answered AP-Q5 (run answer `9f8eb28b`): "Keep the question private until an answer". This supersedes the accepted answer (a) of 2026-11-06. §6.1, §6.2, §6.7, §7.1 and §13 now say that the question stays with the two parties until the person answers. The answer then puts the question and the answer on the task as a comment.
