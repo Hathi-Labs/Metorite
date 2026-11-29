@@ -124,6 +124,12 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "SW-77a. `report_box_health` posts the health of a box. Only a box"
         " token with box:runner reaches it. It is not a Projects route."
     ),
+    # WS-MCP SW-77b (agent_coordination.md SW-77b): the read of the machine
+    # record. It is not a Projects route, and the chat never reaches it.
+    ("GET", "/agent/machines"): (
+        "SW-77b. `list_agent_machines` reads the health of the boxes that the"
+        " member may see. It is not a Projects route."
+    ),
     # WS-KG KG-8 (knowledge_graph.md §9 and §11 Q3): two named platform
     # tools. Neither route is a Projects route, and no manifest carries it.
     ("GET", "/search/company"): (

@@ -33,6 +33,18 @@ stamps the row, never a time of the box.
 **No rate cap of its own.** The write cap of a connection covers the report,
 and the upsert keeps one row for each box.
 
+**The read (SW-77b).** ``GET /agent/machines`` (``list_agent_machines`` on
+the MCP) lives here too, so one module still holds the record. It sits
+behind the same flag. A member reads the rows of the member's own
+connections (``member_email``), and a holder of ``data:org:read`` reads
+every row of the organization. The tenant is the bound one (R5), and the
+policy of the table holds it again. A row whose ``reported_at`` is older
+than ``agent_oauth.BOX_OFFLINE_AFTER_S`` reads ``offline: true``. The
+database clock decides, because the database clock stamps ``reported_at``.
+The read leaves out ``account_note``: it is the one free text of a box, and
+no reader of SW-77b needs it. A runner token never reaches the read:
+branch 0 gives it 403 ``box_runner_only``.
+
 Fence: ``tests/unit/test_agent_box_health_r8.py`` (R8, two orgs).
 """
 
@@ -40,6 +52,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from typing import Annotated, Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
@@ -71,6 +84,16 @@ router = APIRouter(
     prefix=agent_oauth.BOX_HEALTH_ROUTE, tags=["agent-box-health"],
     dependencies=[Depends(require_box_health), require_feature_router("projects")],
 )
+
+
+#: SW-77b. The read of the machine record, behind the same two gates.
+machines_router = APIRouter(
+    prefix=agent_oauth.BOX_MACHINES_ROUTE, tags=["agent-box-health"],
+    dependencies=[Depends(require_box_health), require_feature_router("projects")],
+)
+
+#: The permission that widens the read to every box of the organization.
+_ORG_READ = "data:org:read"
 
 
 class IdleCount(BaseModel):
@@ -228,9 +251,83 @@ async def report_box_health(
     return {"reported_at": row.reported_at.isoformat()}
 
 
+#: SW-77b. The read. The org is the bound tenant, and the policy of the table
+#: checks it again. ``:all`` is true only for a holder of ``data:org:read``.
+#: ``:now`` is ``NULL`` in production, so the database clock that stamped
+#: ``reported_at`` decides "offline". A test passes a fixed clock.
+_MACHINES_SQL = """
+SELECT CAST(connection_id AS text) AS connection_id, member_email, reported_at,
+       reported_at < COALESCE(CAST(:now AS timestamptz), now())
+                     - CAST(:offline_s AS integer) * interval '1 second' AS offline,
+       mem_free_mb, disk_free_mb, load_1m, sessions, sign_in_state, account_state,
+       quota_state, ci_lane_busy, leases, idle_counts
+  FROM agent_box_health
+ WHERE organization_id = CAST(:org AS uuid)
+   AND (CAST(:all AS boolean) OR member_email = :member)
+ ORDER BY reported_at DESC, connection_id
+ LIMIT :cap
+"""
+
+#: SW-77b. The fixed clock of a test, or ``None`` for the database clock.
+_fixed_now: datetime | None = None
+
+
+def _machine(row: Any) -> dict[str, Any]:
+    """One row of the read. Each value is untrusted display data of the box.
+    ``account_note`` stays out (see the module text)."""
+    return {
+        "connection_id": row.connection_id,
+        "member_email": row.member_email,
+        "reported_at": row.reported_at.isoformat(),
+        "offline": bool(row.offline),
+        "mem_free_mb": row.mem_free_mb,
+        "disk_free_mb": row.disk_free_mb,
+        "load_1m": None if row.load_1m is None else float(row.load_1m),
+        "sessions": row.sessions,
+        "sign_in_state": row.sign_in_state,
+        "account_state": row.account_state,
+        "quota_state": row.quota_state,
+        "ci_lane_busy": row.ci_lane_busy,
+        "leases": dict(row.leases or {}),
+        "idle_counts": dict(row.idle_counts or {}),
+    }
+
+
+@machines_router.get("")
+async def list_agent_machines(
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The machine record that the caller may see (SW-77b). A member sees the
+    boxes of the member's own connections, and a holder of ``data:org:read``
+    sees every box of the organization. The tenant and the member come from
+    the session, never from request input (R5)."""
+    member = str(user.email or "").strip().lower()
+    everyone = bool(user.has_permission(_ORG_READ))
+    if not member and not everyone:
+        return {"machines": [], "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
+                "truncated": False}
+    cap = agent_oauth.BOX_MACHINES_MAX
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(_MACHINES_SQL), {
+            "org": str(current_tenant()),
+            "all": everyone,
+            "member": member,
+            "now": _fixed_now,
+            "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
+            "cap": cap + 1,
+        })).all()
+    return {
+        "machines": [_machine(r) for r in rows[:cap]],
+        "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
+        "truncated": len(rows) > cap,
+    }
+
+
 __all__ = [
     "BoxHealthIn",
     "IdleCount",
+    "list_agent_machines",
+    "machines_router",
     "report_box_health",
     "require_box_health",
     "router",
