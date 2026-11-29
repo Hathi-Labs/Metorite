@@ -1848,11 +1848,13 @@ def _filter_value(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: 
     # holds a JSON array, and the array arm matches one of its options.
     # WS-53 §18.16 part 6: in any case, and each stored variant in *also*.
     # The CASE keeps the array read off a value that is no array.
+    # Task 4282: both sides trim a no-break space, as `_folded` does.
     wanted = sorted({_folded(x) for x in (value, *also) if _folded(x)})
     return (
-        f"(lower(btrim({column} ->> :{k})) = ANY(CAST(:{v} AS text[])) OR "
+        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) = ANY(CAST(:{v} AS text[])) OR "
         f"CASE WHEN jsonb_typeof({column} -> :{k}) = 'array' THEN EXISTS (SELECT 1 FROM "
-        f"jsonb_array_elements_text({column} -> :{k}) agf_e WHERE lower(btrim(agf_e)) = "
+        f"jsonb_array_elements_text({column} -> :{k}) agf_e "
+        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) = "
         f"ANY(CAST(:{v} AS text[]))) ELSE false END)",
         wanted or [""],
     )
@@ -3335,7 +3337,7 @@ def overlay_weighted(
 #: rule of the executor, so " Won " counts as "Won" and never shows as a value
 #: with no entry. An object or a list is no value, as there. Task 3127: the
 #: three reads of the field read the detoasted copy, so a row is read once.
-_TRIMMED = f"btrim({DETOAST_COLUMN} ->> :{_GROUP_KEY}, E' \\t\\r\\n\\f\\x0b')"
+_TRIMMED = f"btrim({DETOAST_COLUMN} ->> :{_GROUP_KEY}, {_TEXT_TRIM})"
 _VALUE_COUNTS_SQL = (
     f"SELECT {_TRIMMED} AS v, count(*) AS n "
     f"FROM crm_module_records{DETOAST_JOIN} "

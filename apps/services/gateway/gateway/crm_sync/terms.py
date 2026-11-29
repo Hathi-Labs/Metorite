@@ -281,12 +281,12 @@ def _initials(text: str) -> str:
 
 def _expands(short: str, long: str) -> bool:
     """True when *short* is a short form of *long*: its start (3 letters or
-    more, no space, and no letter cut from its marks), or the initials of a
-    value of two or more words."""
+    more, no space, no letter cut from its marks, and no meaning mark cut
+    off), or the initials of a value of two or more words."""
     if short == long or not short or " " in short:
         return False
     if (_letters(short) >= SHORT_MIN and long.startswith(short)
-            and not _is_mark(long[len(short)])):
+            and not _is_mark(long[len(short)]) and long[len(short)] not in MEANING_MARKS):
         return True
     return _letters(short) >= 2 and short == _initials(long)
 
@@ -297,15 +297,30 @@ def _value_words(text: Any) -> str:
     them. A mark with no letter or digit before it is dropped, so a symbol
     with an emoji selector is no word. :func:`words` keeps only a-z and 0-9,
     so it reads each value of another script as the same empty value, and
-    :func:`value_matches` would count them all (task 4280)."""
+    :func:`value_matches` would count them all (task 4280). A symbol that
+    changes a meaning stays (task 4282): each of :data:`MEANING_MARKS`, and a
+    minus before a number that starts a word, so "A+", "C#" and "-5" are not
+    "A", "C" and "5"."""
     text = _CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))).lower()
+    text = unicodedata.normalize("NFC", text)
     kept: list[str] = []
-    for ch in unicodedata.normalize("NFC", text):
-        if ch.isalnum() or (_is_mark(ch) and kept and kept[-1] != " "):
+    for i, ch in enumerate(text):
+        before = kept[-1] if kept else " "
+        if ch.isalnum() or (_is_mark(ch) and before != " " and before not in MEANING_MARKS):
             kept.append(ch)
+        elif ch in MEANING_MARKS:
+            kept.append(ch)
+        elif ch in _MINUS and text[i + 1:i + 2].isdigit() and not before.isalnum():
+            kept.append("-")
         else:
             kept.append(" ")
     return " ".join("".join(kept).split())
+
+
+#: The symbols that a filter value never loses (task 4282).
+MEANING_MARKS = ("+", "#")
+#: The hyphen and the minus sign, which are a sign before a number.
+_MINUS = ("-", "\u2212")
 
 
 def _is_mark(ch: str) -> bool:
@@ -332,7 +347,7 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     norm = {v: _value_words(v) for v, _n in distinct}
     classes = sorted(set(norm.values()))
     target = _value_words(asked)
-    if not target:
+    if not _letters(target):
         return [asked]
     longer = [c for c in classes if _expands(target, c)]
     # SHORT_MAX counts every character, marks too: counted by letters, a short
@@ -629,6 +644,7 @@ __all__ = [
     "KIND_TERM",
     "LINK_STEPS",
     "MAX_CANDIDATES",
+    "MEANING_MARKS",
     "MONEY_TYPES",
     "NEAR_MIN",
     "PERCENT_WORD",

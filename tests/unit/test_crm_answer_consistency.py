@@ -767,6 +767,37 @@ def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
     assert value_matches(asked, [(asked, 1), (other, 5)]) == [asked]
 
 
+@pytest.mark.parametrize(("asked", "others"), [
+    ("A+", ["A-", "A"]),
+    ("A-", ["A+"]),
+    ("C++", ["C", "C#"]),
+    ("C", ["C++", "C#"]),
+    ("C#", ["C", "C++"]),
+    ("-5", ["+5", "5"]),
+    ("+5", ["-5", "5"]),
+    ("5", ["-5", "+5"]),
+    ("\u22125", ["5"]),
+    ("Gold", ["Gold+"]),
+    ("Plan 100", ["Plan 100+"]),
+])
+def test_a_symbol_that_changes_a_meaning_stays(asked: str, others: list[str]) -> None:
+    """Task 4282: "C++" counted "C" and "C#", and "-5" counted "5"."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "same"), [
+    ("north east", "North-East"), ("A-1 Block", "A 1 block"), ("c++", "C++"),
+    ("Mumbai", "Mumbai\u00a0"), ("-5", "\u22125"),
+])
+def test_an_equal_value_still_counts(asked: str, same: str) -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    assert same in value_matches(asked, [(same, 1), ("Other", 5)])
+
+
 def test_a_value_reads_alike_in_nfc_and_nfd() -> None:
     import unicodedata
 
@@ -806,8 +837,8 @@ def test_the_text_filter_is_one_bound_list_in_any_case() -> None:
     where = field_sql.module_where(scope, "Invoices", [("Circle", "Mumbai")], zone="UTC",
                                    matches={0: ["Mumbai", "MUM", "MUMBAI"]})
     # Task 3127: a module filter reads the one detoasted copy of the row.
-    assert ("lower(btrim(agf_d.agf_fields ->> :agf_k0)) = ANY(CAST(:agf_v0 AS text[]))"
-            in where.sql)
+    assert (f"lower(btrim(agf_d.agf_fields ->> :agf_k0, {field_sql._TEXT_TRIM})) "
+            "= ANY(CAST(:agf_v0 AS text[]))" in where.sql)
     assert where.params["agf_v0"] == ["mum", "mumbai"]
     assert "Mumbai" not in where.sql  # every value is bound
 

@@ -8594,6 +8594,9 @@ total of each of the first 2 fields, with the call's filters.
   with no letter before it are dropped. A mark is no letter in the 3-letter
   rule. A value with no letter and no digit matches only itself (task 4280, a
   fault that counted every value of another script as one).
+- "+", "#" and a minus before a number stay part of a value, so "C++" is not
+  "C" and "-5" is not "5". A short form never drops "+" or "#". Both sides of
+  the filter trim a no-break space (task 4282).
 - `field_sql.text_matches` reads the distinct values of the field, and
   `terms.value_matches` counts each spelling of the value and each short
   form of it.
