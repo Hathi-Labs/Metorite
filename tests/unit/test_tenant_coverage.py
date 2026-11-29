@@ -404,7 +404,7 @@ def test_the_task_refs_table_is_tenant_scoped() -> None:
 
 
 def test_the_release_events_table_is_tenant_scoped() -> None:
-    """WS-MCP SW-72 (``agent_coordination.md`` row SW-72, migration 532).
+    """WS-MCP SW-72 (``agent_coordination.md`` row SW-72, migration 538).
     ``pm_release_events`` holds the releases of one organization, and the
     read joins it to that organization's task references. It must never be
     exempt, and the committed policy phase must carry it (R5)."""

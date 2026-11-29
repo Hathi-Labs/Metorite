@@ -58,7 +58,7 @@ never passes and never fails a stage.
   'merged'`` or ``merged_at``). Else a ``merge_queue`` job gives ``pending``
   "in queue", or ``pending`` "claimed failed" when it failed.
 * ``release`` and ``live``: the SW-72 release record (task 4251,
-  ``pm_release_events``, migration 532), read by :func:`release_records`.
+  ``pm_release_events``, migration 538), read by :func:`release_records`.
   The first record that lists a MERGED pull request reference of the task
   passes ``release`` at its ``released_at``, and ``live`` at its
   ``live_at``, each with the run URL as the link. A record that lists only a
@@ -460,7 +460,7 @@ SELECT t.id, s.category
 """
 
 
-#: The SW-72 release records of the tasks (migration 532). One row for each
+#: The SW-72 release records of the tasks (migration 538). One row for each
 #: pull request reference of a task that a record lists, earliest release
 #: first. ``pr_refs`` holds the key of ``pm_task_refs.ref``, so the join is
 #: on that key, through the GIN index of ``pr_refs``. The record comes from

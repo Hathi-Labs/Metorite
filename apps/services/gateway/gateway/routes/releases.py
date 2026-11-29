@@ -6,7 +6,7 @@ The deploy workflow job ``release-record`` posts one signed record after a
 release is live (``scripts/post_release_record.sh``). The record names the
 release commit, the commit that ``/version`` serves, the merged pull requests
 of the release (``pr_refs``) and the version line. This route only STORES it,
-in ``pm_release_events`` (migration 532). It writes no task status, no stage
+in ``pm_release_events`` (migration 538). It writes no task status, no stage
 and no comment. ``work_stage.release_records`` derives the stages ``release``
 and ``live`` when a task is read.
 
@@ -81,9 +81,9 @@ SIGNATURE_HEADER = "x-metorite-signature"
 
 #: Step 1. A record with 500 refs and a version line is far smaller.
 RELEASE_MAX_BYTES = 64 * 1024
-#: The most refs in one record (the CHECK of migration 532).
+#: The most refs in one record (the CHECK of migration 538).
 MAX_PR_REFS = 500
-#: The largest version line, in bytes of its JSON text (the CHECK of 532).
+#: The largest version line, in bytes of its JSON text (the CHECK of 538).
 MAX_VERSION_LINE_BYTES = 8192
 #: How far the ``at`` of a probe may be from the clock of the gateway. A
 #: captured probe stops working after this time.
@@ -104,7 +104,7 @@ router = APIRouter(tags=["releases"])
 
 class ReleaseRecord(BaseModel):
     """The body of ``POST /releases``. Every shape matches a CHECK of
-    migration 532, so a row of another shape never reaches the database."""
+    migration 538, so a row of another shape never reaches the database."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -187,7 +187,7 @@ def _same_org(value: Any, org: str) -> bool:
 
 #: Step 6. A conflict on the replay key MERGES. ``pr_refs`` becomes the
 #: stored refs, then each new ref in the order of the post, cut at 500 (the
-#: CHECK of 532). ``released_at`` and ``live_at`` keep the earliest value
+#: CHECK of 538). ``released_at`` and ``live_at`` keep the earliest value
 #: (``LEAST`` skips a NULL). The ``WHERE`` updates only when something
 #: changes, so a pure replay returns no row. ``xmax = 0`` is true only for a
 #: row that this statement inserted.
