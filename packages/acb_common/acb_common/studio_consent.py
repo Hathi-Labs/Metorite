@@ -120,7 +120,7 @@ NO_REACH: dict[str, str] = {
     "PageDef.layout": "layout", "PageDef.regions": "layout",
     "PageDef.header": "display text", "PageDef.sections": "layout",
     "HeaderDef.text": "display text", "HeaderDef.count": "display text",
-    "HeaderCount.object": "a count of the rows of an object through the door, as NavRow.count",
+    "HeaderCount.object": "a count of the rows of an object through an action that `actions` declares, counted under reads",
     "HeaderCount.label": "display text",
     "SectionDef.id": "layout", "SectionDef.title": "layout", "SectionDef.cells": "layout",
     "TabDef.id": "layout", "TabDef.title": "layout", "TabDef.cells": "layout",
