@@ -551,4 +551,17 @@ into a second home is a defect.
 | **MEM-11** | 4193 | The chat reads the guidance blocks of the task or the project, nearest first, as the MCP edge does. One reader serves both | `test_chat_reads_guidance.py` (new: the chat and the MCP get the same blocks for one task) | STANDARD · AGENT-SAFE, dark |
 | **MEM-12** | 4194 | The chat proposes a glossary term or an org fact. The proposal is a kind of the waiting seam, and an admin approves it | `test_org_memory_proposal_r8.py` (new: a proposal writes nothing until an admin approves), `test_waiting_seam_r8.py` | HIGH (fact writes) · AGENT-SAFE, dark |
 | **MEM-13** | 795 | Retire Mem0 and the `save_memory` and `save_org_memory` tools. This is KG-11 (task 795) in `knowledge_graph.md`. This row only places it on rung 4 | `test_no_second_memory_store.py` (new, KG-11) | HIGH · the owner confirms the retirement (D128.6) |
-| **MEM-14** | 4195 | One isolation fence for both kinds of memory: org A never reads the memory of org B, and member A never reads the concerns of member B | `test_memory_isolation_r8.py` (new) | HIGH (tenancy, personal data) · AGENT-SAFE |
+| **MEM-14** | 4195 | One isolation fence for both kinds of memory: org A never reads the memory of org B, and member A never reads the concerns of member B | `test_memory_isolation_r8.py` (new) | HIGH (tenancy, personal data) · AGENT-SAFE. **BUILT 2026-11-29.** The fence reads five homes and the concerns. KC-13, SEM-15 and CON-1 to CON-3 add their cases when they are built |
+
+**As built (MEM-14), the gaps that stay.** The fence reads four built homes:
+the glossary, guidance blocks, project rules and the meaning-model synonyms.
+For org facts it reads only the CRM provider. The Knowledge provider of KC-13
+is not built, and KC-13 adds its case.
+
+The transcription read of the glossary (`glossary_prompt`) binds no tenant,
+so it reads no row under FORCE RLS. Task 4276 fixes it, and then this fence
+also asserts that org A's own terms come back.
+
+MEM-10 (the chat glossary block) and MEM-11 (the chat reads guidance) add
+new readers of existing homes. Each of those slices adds its reader as a case
+here. The structure test catches a new home, but not a new reader.
