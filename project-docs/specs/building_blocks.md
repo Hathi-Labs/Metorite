@@ -141,6 +141,7 @@ A preset is a set of packages, settings, templates and setup items. It is data, 
 | **Manufacturer** | Inventory, procurement and MRP-lite apps, a deliveries project for won deals, AMC renewals | P Studio K3, K4. P 2783, 2754 |
 | **Agency** | Projects with phases, time as a typed field (D197.3), deal to project, client knowledge spaces | P 2755, 2716 |
 | **Installer** | Field visits app, site photos, a job hand-off from a won deal, warranty fields on a deal | P Studio §3.6 example, P 2368, 2783 |
+| **Software team** | An intake project with the Bug and Ticket types, the triage verdict, the GitHub connection with issues, a public report page, the factory line on the Agents map, the agent kit and its factory protocol (`software_factory.md`, D237) | P 4305 |
 
 A preset never adds a table. It installs packages and fills settings.
 
