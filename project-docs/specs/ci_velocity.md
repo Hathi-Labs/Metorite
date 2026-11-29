@@ -416,6 +416,10 @@ AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review.
 
 ### CIV-4d · The push batch runs in 8 shards (task 4065, HIGH: deploy path)
 
+**Status: BUILT (2026-11-29).** Branch `civ4d-build-mt-f93f43b2`. Task 4065.
+The live test on a test branch passed on 2026-11-29 (runs 46322013183,
+46322063059, 46322116580 and 46322416007). The merge waits for review.
+
 **Rung 0.** The batch unit job took 64 and 78 min on 2026-11-29, against a
 limit of 120 min. It grew from 37 min in 3 weeks. At the limit, `main` reads
 red and the release slot ships an older commit.
@@ -442,6 +446,18 @@ longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
   of `ci_unit_guard.py` match only "Unit tests (shard N)".
 - `needs.test.result` and `needs.test.outputs.tested` keep their meaning for
   `mark-green`, `release-window` and `publish-release`.
+
+**As built (2026-11-29).**
+
+- The file is `.github/workflows/unit-batch.yml`. Its jobs are `tip`,
+  `shard` and `aggregate`. `test` passes one input, `release_sha`.
+- Two more inputs keep their defaults in deploy.yml: `tip_branch` (`main`)
+  and `paths` (`tests/unit/`). The live test set them on its test branch.
+- The tip job and the aggregate each stop at 15 min. The aggregate also
+  fails when a shard report is missing.
+- The aggregate writes the "Tested commit" notice. The range step finds the
+  last green batch by the aggregate's name. It also takes the name of the
+  single job, for the runs from before CIV-4d.
 
 **Why not a matrix on `test`.** The group is on the job. Eight shards in one
 group cancel each other, and GitHub keeps one running and one pending.
