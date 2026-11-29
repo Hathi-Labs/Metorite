@@ -8,6 +8,8 @@
 # Usage:
 #   bash scripts/aroh/sql_test.sh preflight   # can this account do it?
 #   bash scripts/aroh/sql_test.sh create      # range, peering, instance, databases, password
+#   bash scripts/aroh/sql_test.sh --psc create   # the same through Private Service Connect:
+#                                                # subnet, instance, endpoint (no peering)
 #   bash scripts/aroh/sql_test.sh probe       # roles, extensions, limits
 #   bash scripts/aroh/sql_test.sh ladder      # tenant and console ladders, on each pair
 #   bash scripts/aroh/sql_test.sh r8          # the R8 suites, one shard on each pair
@@ -26,6 +28,9 @@
 #     Cloud SQL in a request body file, to Secret Manager on stdin, and to
 #     each client through PGPASSFILE.                          -> set_password,
 #                                                                 leaked
+#   * --psc (AROH-1b, task 4267): the endpoint must target the service
+#     attachment of THIS instance, and its address must be in 10.41.0.0/16.
+#                                                             -> instance_host
 # Fence: tests/unit/test_aroh_sql_test_script.py.
 set -euo pipefail
 
@@ -42,6 +47,14 @@ TIER="${AROH_SQL_TIER:-db-custom-1-3840}"
 DISK_GB="${AROH_SQL_DISK_GB:-10}"
 SHARDS="${AROH_SQL_SHARDS:-4}"
 SECRET="${AROH_SQL_SECRET:-aroh-sql-test-postgres}"
+# The Private Service Connect route (--psc, task 4267). It needs no VPC
+# peering, so no servicenetworking role. The subnet and the endpoint address
+# sit inside the range that docs/gcp_aroh.md §3 keeps for Cloud SQL.
+PSC=0
+SUBNET="${AROH_SQL_SUBNET:-aroh-sql}"
+SUBNET_RANGE="${AROH_SQL_SUBNET_RANGE:-10.41.0.0/24}"
+PSC_NAME="${AROH_SQL_PSC_NAME:-aroh-sql-test-psc}"
+PSC_ADDR="${AROH_SQL_PSC_ADDRESS:-10.41.0.10}"
 LANES="${AROH_SQL_LANES:-$HOME/lanes}"
 PGPASS_FILE="${AROH_SQL_PGPASS:-$LANES/aroh-sql-test.pgpass}"
 LOCK_FILE="${AROH_SQL_LOCK:-$LANES/aroh-sql-test.lock}"
@@ -65,7 +78,7 @@ guard_config() {
     local n
     [ "$PROJECT" = "metorite-513907" ] \
         || die "the project is '$PROJECT'. The aroh resources live in metorite-513907 only (docs/gcp_aroh.md §2)." 2
-    for n in "$INSTANCE" "$RANGE_NAME" "$SECRET"; do
+    for n in "$INSTANCE" "$RANGE_NAME" "$SECRET" "$SUBNET" "$PSC_NAME"; do
         case "$n" in
             aroh-*) ;;
             *) die "the name '$n' does not start with 'aroh-' (D229)." 2 ;;
@@ -77,6 +90,18 @@ guard_config() {
     [ "$RANGE" = "10.41.0.0/16" ] \
         || die "the range is '$RANGE'. docs/gcp_aroh.md §3 keeps 10.41.0.0/16 for Cloud SQL." 2
     case "$SHARDS" in [1-8]) ;; *) die "AROH_SQL_SHARDS must be 1 to 8, not '$SHARDS'." 2 ;; esac
+    # The PSC subnet must sit in 10.41.0.0/16, and the endpoint address in it.
+    python3 - "$SUBNET_RANGE" "$PSC_ADDR" <<'PY' || die "the PSC subnet '$SUBNET_RANGE' must be a /24 to /28 in 10.41.0.0/16, and the address '$PSC_ADDR' must be a host in it." 2
+import ipaddress, sys
+try:
+    net = ipaddress.ip_network(sys.argv[1], strict=True)
+    addr = ipaddress.ip_address(sys.argv[2])
+except ValueError:
+    sys.exit(1)
+ok = (net.subnet_of(ipaddress.ip_network("10.41.0.0/16")) and 24 <= net.prefixlen <= 28
+      and addr in net and addr not in (net.network_address, net.broadcast_address))
+sys.exit(0 if ok else 1)
+PY
 }
 
 # A run reaches only a private address of the Cloud SQL range. A Supabase
@@ -150,10 +175,20 @@ cmd_preflight() {
     # step makes a resource.
     gcloud beta --help >/dev/null 2>&1 \
         || die "the gcloud beta component is missing. Install it first: gcloud components install beta, or apt install google-cloud-cli."
-    local missing=0 p
-    for p in cloudsql.instances.create cloudsql.instances.update cloudsql.databases.create \
-             cloudsql.users.update compute.globalAddresses.create \
-             servicenetworking.services.addPeering compute.networks.get; do
+    local missing=0 p perms
+    perms="cloudsql.instances.create cloudsql.instances.update cloudsql.databases.create cloudsql.users.update compute.networks.get"
+    if [ "$PSC" = "1" ]; then
+        say "Route: Private Service Connect (subnet $SUBNET, endpoint $PSC_NAME at $PSC_ADDR)"
+        # Google registers each PSC endpoint in Service Directory (namespace
+        # goog-psc-default), so the forwarding rule also needs these two. Live
+        # run 2026-11-29 04:30 UTC: they were missing, and step 4 failed after
+        # the instance existed.
+        perms="$perms compute.subnetworks.create compute.subnetworks.use compute.addresses.create compute.forwardingRules.create compute.forwardingRules.use servicedirectory.namespaces.create servicedirectory.services.create"
+    else
+        say "Route: private services access (range $RANGE_NAME, VPC peering)"
+        perms="$perms compute.globalAddresses.create servicenetworking.services.addPeering"
+    fi
+    for p in $perms; do
         if has_permission "$p"; then say "  ok       $p"
         else say "  MISSING  $p"; missing=$((missing + 1)); fi
     done
@@ -236,31 +271,61 @@ run_pgpass() {
 
 # The private address. It refuses an instance that has a public one.
 instance_host() {
-    local json host
+    local json found host
     json="$(gc sql instances describe "$INSTANCE" --format=json 2>/dev/null)" \
         || die "the instance '$INSTANCE' does not exist, or this account cannot read it."
-    host="$(printf '%s' "$json" | python3 -c '
+    # One of: PUBLIC, "PRIVATE <ip>", "PSC <service attachment>", or NONE.
+    found="$(printf '%s' "$json" | python3 -c '
 import json, sys
-ips = json.load(sys.stdin).get("ipAddresses") or []
-if any(i.get("type") == "PRIMARY" for i in ips):
+d = json.load(sys.stdin)
+ips = d.get("ipAddresses") or []
+ipc = (d.get("settings") or {}).get("ipConfiguration") or {}
+if ipc.get("ipv4Enabled") or any(i.get("type") == "PRIMARY" for i in ips):
     print("PUBLIC")
+elif any(i.get("type") == "PRIVATE" for i in ips):
+    print("PRIVATE", next(i["ipAddress"] for i in ips if i.get("type") == "PRIVATE"))
+elif (ipc.get("pscConfig") or {}).get("pscEnabled") and d.get("pscServiceAttachmentLink"):
+    print("PSC", d["pscServiceAttachmentLink"])
 else:
-    print(next((i["ipAddress"] for i in ips if i.get("type") == "PRIVATE"), ""))
+    print("NONE")
 ')"
-    [ "$host" != "PUBLIC" ] || die "the instance '$INSTANCE' has a public IP. Aroh allows no public IP on Cloud SQL. Remove it first." 2
-    [ -n "$host" ] || die "the instance '$INSTANCE' has no private IP yet."
+    case "$found" in
+        PUBLIC) die "the instance '$INSTANCE' has a public IP. Aroh allows no public IP on Cloud SQL. Remove it first." 2 ;;
+        "PRIVATE "*) host="${found#PRIVATE }" ;;
+        # `|| exit`: this function runs in a command substitution, where bash
+        # does not apply set -e. Without it, a refusal of psc_host would go on
+        # to guard_host with an empty host and the wrong message.
+        "PSC "*) host="$(psc_host "${found#PSC }")" || exit $? ;;
+        *) die "the instance '$INSTANCE' has no private IP and no PSC endpoint yet." ;;
+    esac
     guard_host "$host"
     printf '%s' "$host"
+}
+
+# The address of the PSC endpoint, and only when the endpoint targets the
+# service attachment of THIS instance. Another rule of the same name that
+# points elsewhere would send the password to another server.
+psc_host() {
+    local attach="$1" have ip target
+    have="$(gc compute forwarding-rules describe "$PSC_NAME" --region="$REGION" \
+        --format='value(IPAddress,target)' 2>/dev/null)" \
+        || die "the instance '$INSTANCE' has PSC on, but the endpoint '$PSC_NAME' does not exist. Run: bash scripts/aroh/sql_test.sh --psc create"
+    ip="$(printf '%s' "$have" | awk '{print $1}')"
+    target="$(printf '%s' "$have" | awk '{print $2}')"
+    # Compare from "projects/" on: describe gives a full URL for the target,
+    # and the instance gives a relative link for the attachment.
+    [ -n "$attach" ] && [ "projects/${target#*projects/}" = "projects/${attach#*projects/}" ] \
+        || die "the endpoint '$PSC_NAME' targets '$target', not the attachment of '$INSTANCE' ('$attach'). Stop and check it." 2
+    printf '%s' "$ip"
 }
 
 # The database pairs: the main pair, then one pair for each R8 shard.
 tenant_dbs() { printf 'acb_tenant\n'; for i in $(seq 1 "$SHARDS"); do printf 'acb_tenant_s%s\n' "$i"; done; }
 console_dbs() { printf 'cc_platform\n'; for i in $(seq 1 "$SHARDS"); do printf 'cc_platform_s%s\n' "$i"; done; }
 
-cmd_create() {
-    guard_config
-    cmd_preflight
-
+# The private services access route: a global range, the VPC peering, and an
+# instance with a private IP from that range.
+create_psa() {
     say "1. The private services range $RANGE_NAME ($RANGE)"
     local have
     if have="$(gc compute addresses describe "$RANGE_NAME" --global \
@@ -294,20 +359,89 @@ cmd_create() {
         # PG16 defaults to Enterprise Plus, which has no custom tier.
         # The BETA track: in SDK 594 the GA command has no --labels and no
         # --allocated-ip-range-name, and it refuses both.
+        # --zone and no --region: gcloud takes at most one of the two, and it
+        # refuses both with "At most one of --region | --gce-zone". The zone
+        # sets the region (asia-south1-a is in asia-south1, guard_config).
         gc beta sql instances create "$INSTANCE" \
             --database-version=POSTGRES_16 --edition=enterprise --tier="$TIER" \
-            --region="$REGION" --zone="$ZONE" --availability-type=zonal \
+            --zone="$ZONE" --availability-type=zonal \
             --storage-type=SSD --storage-size="${DISK_GB}GB" --storage-auto-increase \
             --network="projects/$PROJECT/global/networks/$NETWORK" --no-assign-ip \
             --allocated-ip-range-name="$RANGE_NAME" \
             --ssl-mode=ENCRYPTED_ONLY --deletion-protection \
             --backup-start-time=20:00 --labels=app=aroh,env=test
     fi
+}
+
+# The Private Service Connect route (task 4267): a subnet, an instance with
+# PSC on and no IP of its own, and an endpoint in the subnet that targets the
+# service attachment of the instance. No VPC peering, so no servicenetworking role.
+create_psc() {
+    local have attach
+    say "1. The subnet $SUBNET ($SUBNET_RANGE) in $NETWORK"
+    if have="$(gc compute networks subnets describe "$SUBNET" --region="$REGION" \
+            --format='value(ipCidrRange,network.basename())' 2>/dev/null)"; then
+        [ "$(printf '%s' "$have" | tr -s '[:space:]' ' ' | sed 's/ $//')" = "$SUBNET_RANGE $NETWORK" ] \
+            || die "the subnet $SUBNET exists as '$have', not '$SUBNET_RANGE' on $NETWORK. Stop and check it."
+        say "   exists"
+    else
+        # A subnet takes no labels. Its name carries aroh- (D229).
+        gc compute networks subnets create "$SUBNET" --network="$NETWORK" --region="$REGION" \
+            --range="$SUBNET_RANGE"
+    fi
+
+    say "2. The instance $INSTANCE ($TIER, zonal, PSC only, no IP of its own)"
+    if gc sql instances describe "$INSTANCE" --format='value(name)' >/dev/null 2>&1; then
+        say "   exists"
+    else
+        # --no-assign-ip and no --network: the instance gets no public IP and
+        # no peered IP. It is reached only through the endpoint of step 4.
+        gc beta sql instances create "$INSTANCE" \
+            --database-version=POSTGRES_16 --edition=enterprise --tier="$TIER" \
+            --zone="$ZONE" --availability-type=zonal \
+            --storage-type=SSD --storage-size="${DISK_GB}GB" --storage-auto-increase \
+            --enable-private-service-connect --allowed-psc-projects="$PROJECT" --no-assign-ip \
+            --ssl-mode=ENCRYPTED_ONLY --deletion-protection \
+            --backup-start-time=20:00 --labels=app=aroh,env=test
+    fi
+    attach="$(gc sql instances describe "$INSTANCE" --format='value(pscServiceAttachmentLink)' 2>/dev/null)"
+    [ -n "$attach" ] || die "the instance '$INSTANCE' has no PSC service attachment. Is PSC on?"
+
+    say "3. The endpoint address $PSC_NAME ($PSC_ADDR) in $SUBNET"
+    if have="$(gc compute addresses describe "$PSC_NAME" --region="$REGION" \
+            --format='value(address,subnetwork.basename())' 2>/dev/null)"; then
+        [ "$(printf '%s' "$have" | tr -s '[:space:]' ' ' | sed 's/ $//')" = "$PSC_ADDR $SUBNET" ] \
+            || die "the address $PSC_NAME exists as '$have', not '$PSC_ADDR' in $SUBNET. Stop and check it."
+        say "   exists"
+    else
+        gc compute addresses create "$PSC_NAME" --region="$REGION" --subnet="$SUBNET" \
+            --addresses="$PSC_ADDR" --description="PSC endpoint of $INSTANCE (task 4267)"
+        gc compute addresses update "$PSC_NAME" --region="$REGION" --update-labels=app=aroh,env=test \
+            || say "   !! the address has no app=aroh label. Add it by hand."
+    fi
+
+    say "4. The endpoint (forwarding rule) $PSC_NAME to the service attachment"
+    if gc compute forwarding-rules describe "$PSC_NAME" --region="$REGION" --format='value(name)' >/dev/null 2>&1; then
+        say "   exists"
+    else
+        gc compute forwarding-rules create "$PSC_NAME" --region="$REGION" --network="$NETWORK" \
+            --address="$PSC_NAME" --target-service-attachment="$attach" \
+            --description="PSC endpoint of $INSTANCE (task 4267)"
+        gc compute forwarding-rules update "$PSC_NAME" --region="$REGION" --update-labels=app=aroh,env=test \
+            || say "   !! the endpoint has no app=aroh label. Add it by hand."
+    fi
+}
+
+cmd_create() {
+    guard_config
+    cmd_preflight
+
+    if [ "$PSC" = "1" ]; then create_psc; else create_psa; fi
     local host
     host="$(instance_host)"
-    say "   private address $host"
+    say "   the address to connect to: $host"
 
-    say "4. The password of $ADMIN_USER"
+    say "Then: the password of $ADMIN_USER"
     load_password
     if [ -n "$_AROH_PW" ]; then
         # Set it again: the PUT is safe to repeat, and a set that failed after
@@ -323,7 +457,7 @@ cmd_create() {
         set_password "$pw"
     fi
 
-    say "5. The databases"
+    say "Then: the databases"
     local db
     for db in $(tenant_dbs) $(console_dbs); do
         if gc sql databases describe "$db" --instance="$INSTANCE" --format='value(name)' >/dev/null 2>&1; then
@@ -568,7 +702,9 @@ PY
 cmd_status() {
     guard_config
     gc sql instances describe "$INSTANCE" \
-        --format='yaml(state,databaseVersion,settings.tier,settings.edition,settings.availabilityType,settings.ipConfiguration.ipv4Enabled,ipAddresses,settings.userLabels)'
+        --format='yaml(state,databaseVersion,settings.tier,settings.edition,settings.availabilityType,settings.ipConfiguration.ipv4Enabled,settings.ipConfiguration.pscConfig,pscServiceAttachmentLink,ipAddresses,settings.userLabels)'
+    gc compute forwarding-rules describe "$PSC_NAME" --region="$REGION" \
+        --format='yaml(name,IPAddress,target,labels)' 2>/dev/null || say "(no PSC endpoint $PSC_NAME)"
 }
 
 # The list price, read from cloud.google.com/sql/pricing for asia-south1 on
@@ -591,6 +727,14 @@ print(f"estimate: USD {hour:.3f} an hour for {vcpu} vCPU and {mem_mb / 1024:.2f}
 PY
 }
 
+# --psc counts in any place: `--psc create` and `create --psc` are the same.
+# A flag that only counted first would build the peering route silently.
+_args=()
+for _a in "$@"; do
+    if [ "$_a" = "--psc" ]; then PSC=1; else _args+=("$_a"); fi
+done
+set -- "${_args[@]+"${_args[@]}"}"
+
 TMP="$(mktemp -d)"
 chmod 700 "$TMP"
 
@@ -604,5 +748,5 @@ case "${1:-}" in
     status) cmd_status ;;
     cost) cmd_cost ;;
     guard) guard_config; say "the configuration passes the Aroh fences" ;;
-    *) say "usage: $0 preflight|create|probe|ladder|r8|summary|status|cost|guard"; exit 2 ;;
+    *) say "usage: $0 [--psc] preflight|create|probe|ladder|r8|summary|status|cost|guard"; exit 2 ;;
 esac

@@ -232,6 +232,11 @@ _CHILD_REPORT = (
     "signed agent starts or stops a child run, through its hook. MCP_ROUTES "
     "stays its allowlist."
 )
+_SESSION_RELEASE = (
+    "SW-62 item 4: a member releases the open runs of one session node of the "
+    "Agents map, in the map dock. SW-62 item 5 builds its chat tool. Until then "
+    "the typed tool release_agent_run releases one run at a time."
+)
 _PACKAGE_FIELDS = (
     "WS-PKG PKG-14a: the dark door of the extension values of a package "
     "(package_host.md §8.3). No chat tool reaches it yet. PKG-14b adds the "
@@ -513,6 +518,7 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
         Route("GET", "/projects/search/refs", "", "X", reason=_REFS),
         Route("GET", "/projects/export/tasks.csv", "export_tasks", "A", off_door=EXPORT),
+        Route("GET", "/projects/export/tasks.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/delta/tasks", "", "X", reason=_DELTA),
         # ── imports.py (§19.16, act 3): class X by §19.11 ──
@@ -639,6 +645,8 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
+        Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
+              reason=_SESSION_RELEASE),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),
         # ── agent_summary.py · needs_attention.py · agent_questions.py ──
         Route("GET", "/projects/{project_id}/agent-summary", "agent_summary", "A",

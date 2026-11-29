@@ -201,7 +201,7 @@ async def test_the_drafting_paths_send_the_drafts_own_message_id(monkeypatch):
     result = MagicMock()
     result.fetchone.return_value = row
     db.execute.return_value = result
-    monkeypatch.setattr(drafting, "_account_signature", AsyncMock(return_value=""))
+    monkeypatch.setattr(drafting, "_account_forms", AsyncMock(return_value=drafting._NO_FORMS))
     monkeypatch.setattr(drafting, "chat_draft_record",
                         AsyncMock(return_value=["my reply"]))
     monkeypatch.setattr(drafting, "_live_is_chat_text", AsyncMock(return_value=True))
