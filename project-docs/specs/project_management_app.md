@@ -1431,6 +1431,11 @@ when revisited is `plane_pm_research_2026-08.md` §6 Q1 — the anchor-capabilit
 physically separate route module with read-only models, no member-roster endpoint, per-board
 kill switch, and the RLS-bypass point that must be resolved before `SET LOCAL app.tenant_id`.
 Until then the gateway's posture is unchanged: no anonymous tenant-data read routes exist.
+*D237.1 (2026-11-29) does not reopen this for boards. It adds a write-only report page per
+project on the public door, with two narrow public reads: the bugs that an admin marked public,
+and the status page of one report (`software_factory.md` §7.3, §7.4). Those two reads (SF-17,
+SF-18) apply the risk analysis above: a capability URL, a separate route module, read-only
+models and the RLS-bypass point. Public boards stay deferred.*
 
 **D-PM-24 — The `inert` gap in `Modal` is ACCEPTED. We do not re-implement `markOthers`.**
 `DECISION (2026-08-11, owner-delegated).` WS-27ak slice 1's done-when said *"the background is

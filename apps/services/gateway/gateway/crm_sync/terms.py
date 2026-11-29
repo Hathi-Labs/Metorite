@@ -281,12 +281,44 @@ def _initials(text: str) -> str:
 
 def _expands(short: str, long: str) -> bool:
     """True when *short* is a short form of *long*: its start (3 letters or
-    more, and no space), or the initials of a value of two or more words."""
+    more, no space, and no letter cut from its marks), or the initials of a
+    value of two or more words."""
     if short == long or not short or " " in short:
         return False
-    if len(short) >= SHORT_MIN and long.startswith(short):
+    if (_letters(short) >= SHORT_MIN and long.startswith(short)
+            and not _is_mark(long[len(short)])):
         return True
-    return len(short) >= 2 and short == _initials(long)
+    return _letters(short) >= 2 and short == _initials(long)
+
+
+def _value_words(text: Any) -> str:
+    """The words of a stored value in any script: letters, digits and the
+    combining marks that follow them, in lower case, with one space between
+    them. A mark with no letter or digit before it is dropped, so a symbol
+    with an emoji selector is no word. :func:`words` keeps only a-z and 0-9,
+    so it reads each value of another script as the same empty value, and
+    :func:`value_matches` would count them all (task 4280)."""
+    text = _CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))).lower()
+    kept: list[str] = []
+    for ch in unicodedata.normalize("NFC", text):
+        if ch.isalnum() or (_is_mark(ch) and kept and kept[-1] != " "):
+            kept.append(ch)
+        else:
+            kept.append(" ")
+    return " ".join("".join(kept).split())
+
+
+def _is_mark(ch: str) -> bool:
+    """True for a combining mark that is part of a letter. An emoji selector
+    (U+FE00 to U+FE0F) and an enclosing mark are not."""
+    category = unicodedata.category(ch)
+    return category in ("Mn", "Mc") and not 0xFE00 <= ord(ch) <= 0xFE0F
+
+
+def _letters(text: str) -> int:
+    """The count of the letters and digits of *text*. A combining mark is no
+    letter, so it never makes a short form long enough."""
+    return sum(1 for ch in text if ch.isalnum())
 
 
 def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
@@ -294,11 +326,17 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     records first: each value equal to it in another case, and each short
     form of it. A short form counts only when it is the short form of ONE
     longer value, so a code that two values share counts for neither. With
-    no stored value like it, the list holds *asked* alone."""
-    norm = {v: _norm(v) for v, _n in distinct}
+    no stored value like it, or with no letter and no digit in *asked*, the
+    list holds *asked* alone. A value of any script keeps its letters
+    (:func:`_value_words`)."""
+    norm = {v: _value_words(v) for v, _n in distinct}
     classes = sorted(set(norm.values()))
-    target = _norm(asked)
+    target = _value_words(asked)
+    if not target:
+        return [asked]
     longer = [c for c in classes if _expands(target, c)]
+    # SHORT_MAX counts every character, marks too: counted by letters, a short
+    # name of another script reads as a code and takes a longer name.
     if len(longer) == 1 and (target not in classes or len(target) <= SHORT_MAX):
         # A code asked for reads the one value that it stands for. A whole
         # value that starts a longer one keeps itself.

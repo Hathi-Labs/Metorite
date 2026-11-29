@@ -5,13 +5,15 @@
  * row" turns red. Mutation 4: drop `e.stopPropagation()` in `takeFrameLink`. "one click does one act" turns red.
  * Mutation 5: stop every link click. "lets a link outside a cell editor go on" turns red. Mutation 2: drop the `error` test of `queueReadFailed`. "never All clear over a failed
  * read" turns red. Mutation 3: keep `rec` in `queueLinkBase`. "a queue link opens no record panel" turns red.
+ * Mutation 6: let `queueSteps` wrap round at an end. "stops at the ends" turns red. Mutation 7: drop the
+ * `more` word of the position. "says of the first N" turns red.
  */
 import { describe, expect, it } from "vitest";
 
 import { parseRecordLink, recordLinkBase } from "./recordPageModel";
 import {
   NOT_IN_LIST_SENTENCE, barLayoutsFor, focusDue, isQueue, parseQueueLink, queueLinkBase, queueListNode, queuePane,
-  queueReadFailed, takeFrameLink,
+  queueReadFailed, queueSteps, takeFrameLink,
 } from "./queueModel";
 
 const rows = [{ id: "r1", title: "Laptop" }, { id: "r2", title: "Desk lamp" }];
@@ -82,7 +84,7 @@ describe("the bar and the list of a queue", () => {
   it("turns off the box that filters rows in the browser, and keeps the rest of the node", () => {
     const node = { type: "template", props: { name: "dataGrid", source: { action: "a" }, data: { title: "T", filterable: true } } };
     const out = queueListNode(node);
-    expect(out.props.data).toEqual({ title: "T", filterable: false });
+    expect(out.props.data).toEqual({ title: "T", filterable: false, sortable: false });
     expect(out.props.source).toBe(node.props.source);
     expect(node.props.data.filterable).toBe(true);
   });
@@ -144,5 +146,25 @@ describe("takeFrameLink", () => {
     const { e, calls } = click();
     expect(takeFrameLink(e, "?sel=r2", false)).toBeNull();
     expect(calls.stop).toBe(0);
+  });
+});
+
+describe("queueSteps (STU-LY-6b)", () => {
+  const three = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  it("steps to the row before and after the shown one, and says its place", () => {
+    expect(queueSteps(three, "b")).toEqual({ prev: "a", next: "c", position: "2 of 3" });
+  });
+  it("stops at the ends, and never wraps", () => {
+    expect(queueSteps(three, "a")).toEqual({ prev: null, next: "b", position: "1 of 3" });
+    expect(queueSteps(three, "c")).toEqual({ prev: "b", next: null, position: "3 of 3" });
+  });
+  it("says of the first N when the list holds only the first rows of the store", () => {
+    expect(queueSteps(three, "c", true)?.position).toBe("3 of the first 3");
+  });
+  it("gives nothing with no item, no rows, or an id that the list does not hold", () => {
+    expect(queueSteps(three, null)).toBeNull();
+    expect(queueSteps(undefined, "a")).toBeNull();
+    expect(queueSteps([], "a")).toBeNull();
+    expect(queueSteps(three, "zzz")).toBeNull();
   });
 });
