@@ -267,25 +267,14 @@ The assistant captures it, runs the verdict and draws one card with Accept and
 Dismiss. These call the same act as the rail. An agent gets the same verdict
 over the MCP.
 
-The spec audit of 2026-11-29 split SF-5 in two. A chat tool and an MCP tool can
+The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
 name only a route that is on main. `test_projects_chat_coverage.py` and
 `test_mcp_edge_coverage.py` refuse a row for a missing route.
 
-**SF-5a: find similar tasks (task 4311).** It starts when SF-2 merges.
-
-- The chat read tool `find_similar_tasks` calls GET /projects/search/similar.
-  It is a class A read. Its answer is evidence in the trail, never a card.
-- The MCP tool `find_similar_tasks` calls the same route. Its route pair joins
-  `MCP_ROUTES` in `packages/acb_auth/acb_auth/agent_oauth.py`.
-- Both doors are dark through the route flag `SIMILAR_TASKS_ORGS`. A route
-  that answers 404 needs no second flag.
-- Files: `apps/skills/skill-projects/skill_projects/` (the tool, `manifest.py`),
-  `apps/services/agent_edge/agent_edge/tools.py`,
-  `workbench/control_plane/src/lib/chatPlacement.ts`, and a scripted case in
-  `evals/projects_ops/`.
-- Done when the fences below pass and the new scripted case passes in
-  `tests/unit/test_projects_ops_eval.py`. The case uses `ScriptedModel`, so it
-  spends no credits.
+**The similar-search doors are in SF-2 (task 4308).** SF-2 ships the route GET
+/projects/search/similar, the chat tool `find_similar_tasks` (pack
+`projects-reminders`) and the MCP tool `find_similar_tasks`. SF-5 builds none
+of them.
 
 **SF-5b: the verdict card (task 4385).** It starts when SF-3b and SF-4 merge.
 
@@ -304,7 +293,7 @@ name only a route that is on main. `test_projects_chat_coverage.py` and
   show the duplicate verdict and the new verdict. Each is in `/chat` and in the
   Projects rail chat, in dark and light, at 1440 and 390 px.
 
-**Fences.** Run them for each slice:
+**Fences.** Run them for SF-5b:
 
     uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py -q
     cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts src/lib/chatCardConformance.test.ts src/lib/cardFields.test.ts
@@ -631,7 +620,7 @@ the gaps as "not found", not "does not exist".
 | SF-2 | F1 | `find_similar_tasks` | HIGH | 4308 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
-| SF-5a | F1 | Find similar tasks in chat and over the MCP (after SF-2) | STANDARD | 4311 |
+| SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
