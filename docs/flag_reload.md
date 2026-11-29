@@ -580,6 +580,13 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
+(`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in
+E.164 form, and a number that 5 records or more share links nothing. Its
+one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
+`GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
+AGENT-SAFE under the `enforcement-flip` grant.
+
 `GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
 of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
 the related step reads the edges of the best hits, and each app opens a

@@ -85,6 +85,7 @@ from gateway.routes.projects.filters import (
     short_query_message,
     short_text_query,
     task_number,
+    task_short_id,
     text_match_clause,
 )
 from gateway.routes.projects.team_scope import check_team_value, resolve_team_scope
@@ -157,6 +158,8 @@ SELECT t.id, t.title, t.task_number, t.project_id, t.status_id, t.due_at,
        CASE
          WHEN CAST(:number AS bigint) IS NOT NULL
               AND t.task_number = CAST(:number AS bigint) THEN 0
+         WHEN CAST(:id_prefix AS text) IS NOT NULL
+              AND CAST(t.id AS text) LIKE CAST(:id_prefix AS text) THEN 0
          WHEN t.title ILIKE :prefix THEN 1
          WHEN t.title ILIKE :term THEN 2
          WHEN {title_words} THEN 3
@@ -242,6 +245,12 @@ SELECT h.id, h.title, h.task_number, h.project_id, h.status_id, h.due_at,
 #: A text query's arm is ``filters.text_match_clause``: every word, in the
 #: title or the description, the same predicate the list endpoint runs.
 _NUMBER_MATCH = "t.task_number = CAST(:number AS bigint)"
+
+#: The arm of a short id (``mt-`` and 8 hex digits, IDLE-1b, task 4234): the
+#: task id starts with those digits. It runs inside the same visibility,
+#: triage and archive clauses as every other arm, so it opens no new door.
+#: The prefix is 8 hex digits that the parser checked, never raw input.
+_SHORT_ID_MATCH = "CAST(t.id AS text) LIKE CAST(:id_prefix AS text)"
 
 #: The first rank that is a description match. Below it the title explains
 #: the hit, so no snippet is cut.
@@ -443,6 +452,7 @@ async def search_tasks(
     if short_text_query(term):
         raise HTTPException(status_code=422, detail=short_query_message(term))
     number = task_number(term)
+    short_id = task_short_id(term)
 
     cap = max(1, min(int(limit), MAX_HITS))
     escaped = like_escape(term)
@@ -476,7 +486,8 @@ async def search_tasks(
                 visible=visible,
                 triage="TRUE" if include_triage else triage_exclusion_clause(),
                 exclude=exclude_sql,
-                match=text_match if number is None else _NUMBER_MATCH,
+                match=(_SHORT_ID_MATCH if short_id is not None
+                       else text_match if number is None else _NUMBER_MATCH),
                 title_words=_title_words_clause(words),
             )),
             {
@@ -487,6 +498,7 @@ async def search_tasks(
                 "term": f"%{escaped}%",
                 "prefix": f"{escaped}%",
                 "number": number,
+                "id_prefix": f"{short_id}%" if short_id is not None else None,
                 # The whole query first, then each word: the snippet centres
                 # on the first of them the description holds.
                 "needles": list(dict.fromkeys([term, *words])),
@@ -502,7 +514,7 @@ async def search_tasks(
 
         # HRD-4: no task holds every word. Rank by how many words each holds.
         partial = False
-        if most_words and not rows and number is None and len(words) >= 2:
+        if most_words and not rows and number is None and short_id is None and len(words) >= 2:
             held, any_word = _partial_clauses(words)
             rows = (await db.execute(
                 text(_PARTIAL_SQL.format(
