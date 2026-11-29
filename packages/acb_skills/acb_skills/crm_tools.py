@@ -2222,7 +2222,8 @@ def _no_match(params: dict[str, Any], data: dict[str, Any], lead: str) -> str | 
         return f"{head}\n{EXACT_FILTER_LINE}" if plain else head
     lines = [head, NAME_FILTER_LINE] if plain else [head]
     for key, found in close.items():
-        shown = _names([_quoted_name(n) for n in list(found)[:3]])
+        # The route gives at most three names for one filter.
+        shown = _names([_quoted_name(n) for n in found])
         lines.append(f"Nearest stored names for {_quoted_name(key)}: {shown}. "
                      "Ask the member which one they mean.")
     return "\n".join(lines)
