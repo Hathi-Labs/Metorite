@@ -1436,6 +1436,40 @@ def _chat_guidance_block(agent_name: str) -> str:
         return ""
 
 
+async def _prime_chat_glossary(agent_name: str) -> None:
+    """Bind the member's glossary terms of the run's org into the run, or bind nothing.
+
+    MEM-10 (``memory_architecture.md`` §11.2). Only the orchestrator, and only
+    for the verified member of a solo room. The org and the member come from
+    the run boundary, never from the payload (R5). With ``CHAT_GLOSSARY_ORGS``
+    off, nothing is read or bound. Never raises, apart from a cancel of the
+    turn.
+    """
+    if agent_name != _EMAIL_CTX_AGENT:
+        return
+    try:
+        from orchestrator import chat_glossary
+    except ImportError:
+        return
+    await chat_glossary.prime(str(_current_run_org() or ""), _email_ctx_member())
+
+
+def _chat_glossary_block(agent_name: str) -> str:
+    """The orchestrator's block of the member's glossary terms, or ``""``.
+
+    It reads the run binding that :func:`_prime_chat_glossary` set, and no
+    database. ``chat_glossary.block`` checks each gate again. No exception
+    escapes."""
+    if agent_name != _EMAIL_CTX_AGENT:
+        return ""
+    try:
+        from orchestrator import chat_glossary
+
+        return chat_glossary.block(str(_current_run_org() or ""), _email_ctx_member())
+    except Exception:
+        return ""
+
+
 async def _record_chat_focus(owner: str, ctx: Any, calls: list[dict[str, Any]]) -> None:
     """Write the item in focus after the tool *calls* of *owner* (HRD-11a).
 
@@ -8473,6 +8507,11 @@ async def run_agent_stream(
             # task in focus, this binds nothing.
             await _prime_chat_guidance(agent_name)
             _laps.lap("guidance")
+            # MEM-10: the member's own glossary terms of the run's org, read
+            # through the reader of the Notes route. With the flag off, or a
+            # shared room, this binds nothing.
+            await _prime_chat_glossary(agent_name)
+            _laps.lap("glossary")
             # WS-63 PZ-34 (§15.4): the briefing of the member's other chats,
             # bound for this run only, for the sync context. A delegated, a
             # batch or a card-less run (WhatsApp) gets none. One second at
@@ -12618,6 +12657,12 @@ def _context_preamble_parts(
     # run binding that `_prime_chat_guidance` set, never from the payload
     # (R5). Off (CHAT_GUIDANCE_ORGS), nothing is added.
     parts.extend(filter(None, [_chat_guidance_block(agent_name)]))
+
+    # MEM-10 (memory_architecture.md §11.2): the member's own glossary terms
+    # of the run's org, as data, right after the guidance block. From the run
+    # binding that `_prime_chat_glossary` set, never from the payload (R5).
+    # Off (CHAT_GLOSSARY_ORGS), nothing is added.
+    parts.extend(filter(None, [_chat_glossary_block(agent_name)]))
 
     # Memory context (pre-enriched by the route handler from Mem0) —
     # inject as a system-level preamble so Tier 2 agents also benefit.
