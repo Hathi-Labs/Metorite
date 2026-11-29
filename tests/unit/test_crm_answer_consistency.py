@@ -21,7 +21,9 @@ R7 fences named here, one for each part:
    the confidence rule asks first only when the totals differ.
 5. ``crm-amount-ex-gst``: the amount pick prefers the most filled currency
    field that the evidence marks as excluding GST.
-6. ``crm-value-alias``: a filter value counts its case and short forms.
+6. ``crm-value-alias``: a filter value counts its case and short forms. A
+   value of another script counts only itself (task 4280). Mutation: the old
+   ASCII fold makes those cases red, here and in the R8 file.
 7. ``crm-filter-line``: each filter of a module total is stated.
 8. ``crm-generic-words``: no word of the incident's org reaches product code.
 """
@@ -732,6 +734,54 @@ def test_a_value_counts_its_case_and_its_one_short_form() -> None:
     assert value_matches("Andhra Pradesh", distinct) == ["Andhra Pradesh", "AP"]
     assert value_matches("Pune", distinct) == ["Pune"]
     assert value_matches("Nowhere", distinct) == ["Nowhere"]
+
+
+@pytest.mark.parametrize(("asked", "others"), [
+    ("मुंबई", ["दिल्ली", "Pune"]),
+    ("Café", ["Cafe", "Tea"]),
+    ("東京", ["大阪"]),
+    ("()", ["-", "*"]),
+])
+def test_a_value_of_another_script_counts_only_itself(asked: str, others: list[str]) -> None:
+    """Task 4280: each such value folded to one empty value, so a filter on one
+    counted them all."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "other"), [
+    ("\u26a0\ufe0f", "\u2764\ufe0f"),
+    ("#\ufe0f\u20e3", "*\ufe0f\u20e3"),
+    ("\u0915\u093e\u0932", "\u0915\u093e\u0932\u093e"),
+    ("\u092e\u0941\u0902", "\u092e\u0941\u0902\u092c\u0908"),
+    ("\u092e\u0941\u0902\u092c\u0908",
+     "\u092e\u0941\u0902\u092c\u0908 \u0909\u092a\u0928\u0917\u0930"),
+])
+def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
+    """An emoji selector never makes a word, and a combining mark never makes
+    a short form."""
+    from gateway.crm_sync.terms import value_matches
+
+    assert value_matches(asked, [(asked, 1), (other, 5)]) == [asked]
+
+
+def test_a_value_reads_alike_in_nfc_and_nfd() -> None:
+    import unicodedata
+
+    from gateway.crm_sync.terms import value_matches
+
+    nfc = "Mc\u00c9cole"
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert value_matches(nfc, [(nfd, 2), ("Other", 3)]) == [nfd]
+
+
+def test_a_value_of_another_script_still_counts_its_case() -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    upper, lower = "Łódź", "łódź"
+    assert value_matches(lower, [(upper, 2), (lower, 1), ("Krakow", 3)]) == [upper, lower]
 
 
 def test_a_short_form_of_two_values_counts_for_neither() -> None:

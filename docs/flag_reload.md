@@ -31,6 +31,14 @@ and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
 owner preview.
 
+`AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
+the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
+lists every org, and the default is empty. Empty means the edge does not list
+the tool and the route answers 404. Its one reader is
+`acb_auth.agent_oauth.box_health_allowed`. A reload applies a change on the
+gateway, and the edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -184,6 +192,18 @@ empty. Empty gives each prompt of before, byte for byte.
 
 Its one reader is `acb_skills.chat_focus.focus_on`. The executor asks it at
 the start of each turn, and each write and each block ask it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GUIDANCE_ORGS` turns on the guidance of the task in focus in the chat
+(`memory_architecture.md` §11.2 row MEM-11). For each listed org, the
+per-turn context of the chat shows the guidance blocks of the task in focus,
+nearest first, as data. The chat reads them as the member, through the reader
+of the MCP edge. The task in focus needs `CHAT_FOCUS_ORGS`, and the read
+needs `AGENT_GUIDANCE_ORGS`. `*` lists every org, and the default is empty.
+Empty gives each prompt of before, byte for byte.
+
+Its one reader is `gateway.routes.agent_guidance.chat_guidance_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_JOIN_SHADOW_ORGS` turns on the shadow join log

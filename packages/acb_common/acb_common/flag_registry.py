@@ -452,6 +452,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_focus_item.py.
     chat_focus_orgs: str = ""
 
+    # ── The chat reads guidance (MEM-11, memory_architecture.md §11.2) ──────
+    #
+    # CHAT_GUIDANCE_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default, and each turn keeps the bytes of its prompt. On, the
+    # per-turn context of the orchestrator shows the guidance blocks of the
+    # task in focus (CHAT_FOCUS_ORGS), nearest first, as data, after the focus
+    # block. The read is the reader of the MCP edge
+    # (`agent_guidance.read_task_guidance`), as the member, so it also needs
+    # AGENT_GUIDANCE_ORGS. The one reader is
+    # `gateway.routes.agent_guidance.chat_guidance_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). It calls no model.
+    # Fence: tests/unit/test_chat_reads_guidance.py.
+    chat_guidance_orgs: str = ""
+
     # ── The shadow join log (chat_organization.md §7, WS-CO CO-4) ──────────
     #
     # `chat_join_shadow_orgs` lists the organization ids where the first

@@ -124,6 +124,16 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "SW-77a. `report_box_health` posts the health of a box. Only a box"
         " token with box:runner reaches it. It is not a Projects route."
     ),
+    # WS-KG KG-8 (knowledge_graph.md §9 and §11 Q3): two named platform
+    # tools. Neither route is a Projects route, and no manifest carries it.
+    ("GET", "/search/company"): (
+        "KG-8. `search_company` asks every app as the member. The edge keeps the"
+        " records of the apps that the connection's scopes open (MCP-Q7, spec §9.1)."
+    ),
+    ("GET", "/search/names"): (
+        "KG-8. `get_entity` reads the card mode of `resolve_name` (D-FIND-3). The"
+        " edge asks only for the kinds of the apps that the scopes open (spec §9.1)."
+    ),
 }
 
 #: SW-77a. The tools whose scope is a box scope (``agent_oauth.BOX_SCOPES``),
@@ -829,6 +839,32 @@ def test_sw113_the_agent_map_is_a_read_of_the_one_overview_route():
     assert classes[pair] == "A"
 
 
+def test_kg8_company_search_and_the_card_are_reads_of_the_two_search_routes():
+    """WS-KG KG-8 (``knowledge_graph.md`` §9). ``search_company`` reads
+    ``GET /search/company`` and ``get_entity`` reads ``GET /search/names``,
+    and no other route. Each needs ``projects:read``, has the hints of a read,
+    shows with every flag off, and has no edge input. Both pairs are named
+    exceptions of rule 2, because no manifest carries them. Mutation: drop a
+    pair from ``MCP_ROUTES``, and this test and rule 4 fail."""
+    from acb_auth.agent_oauth import PROJECTS_READ
+    from agent_edge.tools import TOOLS
+
+    for name, route, params in (
+            ("search_company", "/search/company", {"query": "q", "per_app": "k"}),
+            ("get_entity", "/search/names", {"name": "name"})):
+        tool = TOOLS[name]
+        pair = ("GET", route)
+        assert (tool.method, tool.route) == pair and tool.routes == (route,), name
+        assert pair in MCP_ROUTES and pair in NAMED_EXCEPTIONS, name
+        assert pair not in MCP_WRITE_ROUTES, name
+        assert tool.required_scope == PROJECTS_READ, name
+        assert dict(tool.annotations) == READ_HINTS, name
+        assert dict(tool.params) == params, name
+        assert not tool.edge_inputs and not tool.prior_writes and not tool.alt_writes
+        assert not (tool.runs or tool.door or tool.playbook or tool.resources
+                    or tool.checks or tool.images or tool.marks or tool.switch), name
+
+
 def test_sw114_report_subagent_is_the_one_write_of_the_children_route():
     """WS-MCP SW-114 (``agent_coordination.md`` §3.12.7 rule 11). The tool
     writes the POST of the children of a run, and no other route. It needs
@@ -856,6 +892,12 @@ def test_sw114_report_subagent_is_the_one_write_of_the_children_route():
     assert classes[pair] == "X" and classes[("GET", pair[1])] == "X"
     reached = _reached(TOOLS)
     assert ("GET", pair[1]) not in reached
+    # SW-114c: run_id is optional. With none, the edge sends the path word
+    # `session`, and the pair's path shape takes only an id or that word.
+    from acb_auth.agent_oauth import CHILD_RUN_PATH_PATTERN, path_shapes
+
+    assert "run_id" not in tool.input_schema["required"]
+    assert dict(path_shapes(*pair)) == {"run_id": CHILD_RUN_PATH_PATTERN}
 
 
 def test_sw116_report_job_is_the_one_write_of_the_jobs_route():

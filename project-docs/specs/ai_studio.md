@@ -1300,7 +1300,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b-2** | 🔨 BUILT, dark (2026-11-13, task 3089) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-2.md) |
 | **J2b-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3.md) |
 | **J2b-4a** | 🔨 BUILT, dark (2026-11-13, task 3091) | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4a.md) |
-| **J2b-4b** | open | STD | see row | [row](ai_studio_rows/J2b-4b.md) |
+| **J2b-4b** | 🔨 BUILT, dark (2026-11-15, task 3377) | STD | UI, D145 preview first | [row](ai_studio_rows/J2b-4b.md) |
 | **J2b-4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4.md) |
 | **J2b-5** | 🔨 BUILT, dark (2026-11-13, task 3103) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-5.md) |
 | **J2c** | 🔨 BUILT, dark (2026-11-18, task 3421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2c.md) |
@@ -1699,6 +1699,8 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 ### 19.5 What a member may install, and how much
 
 **An install happens once, at build time, never at run time.** The build step has a network that reaches the registry proxy only. It writes one layer, which the store freezes by hash and ties to one package version. A change of a package is a new version and a new review.
+
+(Amended by `agent_sandbox.md` §12.6 decision 5.) The layer store of B8 does not exist yet. Until it does, the run step of a sandbox-built tool reinstalls the packages of its lock. It uses the lock hashes and the package hosts only. It installs no package that the lock does not name.
 
 | Rule | The limit |
 |---|---|

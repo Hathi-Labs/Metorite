@@ -300,6 +300,45 @@ async def _lock_ancestor_chain(db, node_id: str) -> None:
     await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
 
 
+async def hold_ancestor_chain(db: Any, node_id: str) -> None:
+    """Hold a share lock on *node_id* and every node above it, LATE.
+
+    The lock of :func:`_lock_ancestor_chain`, for a long writer that must not
+    hold it for its whole transaction. The apply of a template (task 2454)
+    takes it at the END of its fill, after its last task insert. Then it reads
+    the root and the status owner again.
+
+    * A move, a status-set switch or a rename above the new project that
+      committed during the fill shows in that read. The apply answers 409.
+    * A write of a node of the chain that starts after the lock waits for
+      the commit. Then it sees the new tasks: a status-set switch remaps them.
+
+    Before the lock, the fill holds no lock on the chain. Its inserts hold
+    only a key share lock on the space, through their foreign keys. So a
+    rename of the parent waits only for the end of the fill, never for the
+    whole fill.
+    """
+    await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
+
+
+async def check_new_child(db: Any, parent_row: Any, kind: str) -> None:
+    """The archived check and the grammar check of :func:`create_node_in`,
+    with no lock.
+
+    A caller that spends something before the create calls it first, so a
+    refused create spends nothing. The apply of a template reserves its task
+    numbers first (task 2454). ``create_node_in`` runs both checks again
+    after its lock, so a pass here only means "not refused yet".
+    """
+    assert_not_archived(parent_row, then="Create it in")
+    assert_node_grammar(
+        kind=kind,
+        parent_kind=node_kind(getattr(parent_row, "kind", None)),
+        parent_generation=await _project_generation(db, str(parent_row.id)),
+        subtree_depth=1 if kind == "project" else 0,
+    )
+
+
 #: The words of the 409 when the database refuses a tree write for a race.
 TREE_RACE_DETAIL = (
     "Someone else changed this part of the tree at the same moment. Try again."

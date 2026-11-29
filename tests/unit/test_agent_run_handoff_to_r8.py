@@ -53,6 +53,15 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``, ``S`` is
   ``test_a_newer_note_with_no_taker_ends_the_line``.
 * H9. ``E`` ``map_handoff``: give the person as a plain string.
   ``test_the_edge_wraps_the_person_and_shapes_each_node``.
+* H10. ``S`` ``_agent_map_session``: read the lines with no ``hand_task``.
+  ``test_session_gives_the_task_of_each_line_and_the_other_reads_do_not``.
+* H11. ``S`` ``_MAP_HANDOFFS_SQL``: join the giver to ``pm_agent_runs`` and
+  not to ``node_of``. ``test_session_gives_no_line_of_a_hidden_giver``.
+
+AMR-11 (task 4229): ``session=`` adds ``task_id`` to each line
+(``MAP_SESSION_HANDOFF_KEYS``), so the work path of the dock puts the line on
+the path of its task. The giver run is in ``seen``, so the task is one that the
+viewer sees already.
 """
 
 from __future__ import annotations
@@ -213,9 +222,17 @@ def _lines(body: dict[str, Any]) -> list[dict[str, Any]]:
     from gateway.routes.projects import agent_summary as m
 
     for line in body["handoffs"]:
-        assert tuple(line) == m.MAP_HANDOFF_KEYS, line
+        # AMR-11: ``session=`` adds the task of the note. The other reads do not.
+        keys = m.MAP_SESSION_HANDOFF_KEYS if "task_id" in line else m.MAP_HANDOFF_KEYS
+        assert tuple(line) == keys, line
         assert isinstance(line["at"], str), line
-    return [{k: v for k, v in line.items() if k != "at"} for line in body["handoffs"]]
+    return [{k: v for k, v in line.items() if k not in ("at", "task_id")}
+            for line in body["handoffs"]]
+
+
+def _tasks(body: dict[str, Any]) -> list[str | None]:
+    """AMR-11. The task of each handoff line, or None when the read gives none."""
+    return [line.get("task_id") for line in body["handoffs"]]
 
 
 def _note_row(w: Any, run: str) -> Any:
@@ -636,3 +653,62 @@ class TestTheMap:
             assert (await _release(call, second, again, {"done": "Nothing more."})
                     ).status_code == 200
             assert (await _map(call, w.admin))["handoffs"] == []
+
+
+# ── R8: the task of a line on ``session=`` (AMR-11, task 4229) ─────────────
+
+
+@_DB_GATE
+class TestTheTaskOfALine:
+
+    async def test_session_gives_the_task_of_each_line_and_the_other_reads_do_not(self, w):
+        """H10. Two notes of one giver node, on two tasks, to one taker. The
+        plain map and the summary keep one line with no task. ``session=`` of
+        the taker gives one line for each task, with its ``task_id``."""
+        first, second = _s(w.alice), _s(w.alice)
+        task_1, task_2 = _fresh(w), _fresh(w)
+        async with _session(w.p) as call:
+            run_1 = await _claim(call, first, task_1, label="giver")
+            run_2 = await _claim(call, second, task_2, label="giver")
+            taker = await _claim(call, _s(w.bob), _fresh(w))
+            before = await _map(call, w.admin)
+            src, dst = _node(before, run_1), _node(before, taker)
+            assert _node(before, run_2) == src
+            for run, user in ((run_1, first), (run_2, second)):
+                got = await _release(call, user, run, {"to": {"run_id": taker}})
+                assert got.status_code == 200, got.text
+            plain = await _map(call, w.admin)
+            summary = await _map(call, w.admin, "&detail=summary")
+            # A released giver leaves the summary, so read the open taker node.
+            takes = await _map(call, w.admin, f"&session={dst}")
+        for body in (plain, summary):
+            assert _lines(body) == [_agent_line(src, dst)], body["handoffs"]
+            assert _tasks(body) == [None]
+        assert _lines(takes) == [_agent_line(src, dst)] * 2, takes["handoffs"]
+        assert sorted(_tasks(takes)) == sorted([task_1, task_2]), takes["handoffs"]
+
+    async def test_session_gives_no_line_of_a_hidden_giver(self, w):
+        """H11. PEER sees the taker and not the giver. ``session=`` of the
+        taker node gives PEER no line and no task. The admin gets the line
+        with the task of the note. A project scope that holds only the taker
+        gives no line."""
+        alice = _s(w.alice)
+        bob = _s(w.bob)
+        task = _fresh(w, assignees=(VIEWER,))
+        taker_task = _fresh(w, assignees=(PEER,))
+        async with _session(w.p) as call:
+            run = await _claim(call, alice, task)
+            taker = await _claim(call, bob, taker_task)
+            got = await _release(call, alice, run, {"to": {"run_id": taker}})
+            assert got.status_code == 200, got.text
+            dst = _node(await _map(call, w.admin), taker)
+            admin = await _map(call, w.admin, f"&session={dst}")
+            peer = await _map(call, w.peer, f"&session={dst}")
+            scoped = await _map(
+                call, w.admin, f"&session={dst}&project_id={_project_of(w, taker_task)}")
+        assert _tasks(admin) == [task]
+        assert peer["runs"] and peer["handoffs"] == [], peer
+        assert task not in json.dumps(peer) and run not in json.dumps(peer)
+        # Each task of ``_fresh`` has its own project.
+        assert _project_of(w, taker_task) != _project_of(w, task)
+        assert scoped["runs"] and scoped["handoffs"] == [], scoped
