@@ -19,12 +19,15 @@ import { type AgentEdge, agentCardLook } from "./agentCardLook";
 import { type DownRow, type JobRow, type JobTally, JOB_LENS_STATE, jobFolded, jobWords, tallyRows } from "./agentDownstream";
 import {
   type AgentMap,
+  type LineKind,
   type MapChild,
   type MapContext,
   type MapJob,
   type MapRun,
   type MapSession,
   type MapTaskWords,
+  type RunRole,
+  type Topology,
   WAITS_ON_ANOTHER_AGENT,
   childrenOf,
   dispatchGraph,
@@ -273,6 +276,15 @@ export interface LensSession {
   jobs: MapSession["jobs"] | null;
   /** AMR-6: the job rows of the read (the tree, the plain map), newest first. Empty on the summary read. */
   jobRows: JobRow[];
+  /** AMR-8: the SW-59a role of its newest run, or `null`. Display data only. */
+  role: RunRole | null;
+  /** AMR-8: the SW-115 topology record of the team that it leads, or `null`. Display data only. */
+  topology: Topology | null;
+  /**
+   * AMR-8: its sub-agents of the SW-115 kinds `verifies` and `reviews`, from the
+   * child rows of the read. The summary read sends no row, so both read 0 there.
+   */
+  checks: { verifies: number; reviews: number };
 }
 
 /**
@@ -304,7 +316,12 @@ export interface LensModel {
   byId: Map<string, LensSession>;
   /** AMR-5b: the orchestrators outside the project, with at least one lane on the map. */
   contexts: LensContext[];
+  /** AMR-8: the SW-115 kind of each line, keyed by `lineKey(from, to)`. Absent: no kind. */
+  lineKinds?: ReadonlyMap<string, LineKind>;
 }
+
+/** AMR-8. The key of one line in `LensModel.lineKinds`. */
+export const lineKey = (from: string, to: string): string => `${from}\u0000${to}`;
 
 const STATE_OF_MAP = {
   waiting_on_person: "you",
@@ -491,6 +508,9 @@ export function buildLensModel(
       failedJobs: s.jobs?.failed ?? 0,
       jobs: s.jobs ?? null,
       jobRows: jobRows((map.jobs ?? []).filter((j) => j.session_id === s.id)),
+      role: s.role ?? null,
+      topology: s.topology ?? null,
+      checks: checksOf(map.children.filter((c) => c.session_id === s.id)),
     };
   });
   const byId = new Map(sessions.map((s) => [s.id, s]));
@@ -543,7 +563,17 @@ export function buildLensModel(
       urgency(a.groups.flatMap(membersOf)) - urgency(b.groups.flatMap(membersOf)) ||
       a.person.localeCompare(b.person),
   );
-  return { people: out, sessions, byId, contexts: outside.contexts };
+  const lineKinds = new Map<string, LineKind>();
+  for (const line of map.lines) if (line.kind) lineKinds.set(lineKey(line.from, line.to), line.kind);
+  return { people: out, sessions, byId, contexts: outside.contexts, lineKinds };
+}
+
+/** AMR-8. The sub-agents that verify or review, by their SW-115 kind. */
+function checksOf(children: readonly MapChild[]): LensSession["checks"] {
+  return {
+    verifies: children.filter((c) => c.kind === "verifies").length,
+    reviews: children.filter((c) => c.kind === "reviews").length,
+  };
 }
 
 /**

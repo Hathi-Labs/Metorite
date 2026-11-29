@@ -112,6 +112,11 @@ and the ``_meta`` version differ, or EA-3c-2: ``Mcp-Method`` or ``Mcp-Name``
 is missing or differs) and ``-32022`` (a version that the edge does
 not support), both with HTTP 400.
 
+**The codes (EA-3c-4, spec §5.3a P8).** For a 2026-07-28 request, an unknown
+resource is ``-32602`` (SEP-2164), and the older revisions keep ``-32002``.
+``MISSING_CLIENT_CAPABILITY`` (``-32021``) is a named constant only, because
+no edge path requires a client capability.
+
 **Methods (EA3-14).** Any other method gets ``-32601`` at once with HTTP 200.
 While ``agent_mcp_2026_enabled`` is off, that includes ``server/discover``.
 While it is on, the edge serves ``server/discover`` (:func:`discover`), and a
@@ -285,6 +290,10 @@ INTERNAL_ERROR = -32603
 #: sends them, and only while ``agent_mcp_2026_enabled`` is on.
 HEADER_MISMATCH = -32020
 UNSUPPORTED_PROTOCOL_VERSION = -32022
+#: EA-3c-4 (spec §5.3a P8). ``MissingRequiredClientCapability`` of the
+#: 2026-07-28 schema. No edge path requires a client capability today, so
+#: nothing sends it. The name is here for the first path that does.
+MISSING_CLIENT_CAPABILITY = -32021
 # The longest header echo in the -32022 data (the caller's own input).
 REQUESTED_MAX = 200
 
@@ -1150,8 +1159,13 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
 
 
 async def _resources_method(request_id: Any, method: str, params: dict[str, Any],
-                            caller: bearer.Caller, ctx: tools.Context) -> Response:
-    """The three resource methods of SW-34a (``agent_edge.resources``)."""
+                            caller: bearer.Caller, ctx: tools.Context, *,
+                            stateless: bool = False) -> Response:
+    """The three resource methods of SW-34a (``agent_edge.resources``).
+
+    EA-3c-4 (spec §5.3a P8): a resource that is not found is ``-32602`` for
+    a *stateless* (2026-07-28) request, and ``-32002`` for each older
+    revision. The text and the data are the same."""
     org = caller.lookup.organization_id
     if method == "resources/list":
         return _result(request_id, {"resources": resources.listed(caller.scopes, org)})
@@ -1163,7 +1177,8 @@ async def _resources_method(request_id: Any, method: str, params: dict[str, Any]
     except resources.ResourceBadParams as refused:
         return _rpc_error(request_id, INVALID_PARAMS, str(refused))
     except resources.ResourceNotFound as refused:
-        return _rpc_error(request_id, resources.NOT_FOUND, str(refused))
+        code = resources.NOT_FOUND_2026 if stateless else resources.NOT_FOUND
+        return _rpc_error(request_id, code, str(refused))
     except tools.GatewayUnauthorized:
         return challenge_401(sent=True)
     _log.info("agent_edge.resource_read", connection_id=caller.lookup.connection_id)
@@ -1270,7 +1285,8 @@ async def _answer(request_id: Any, method: str, params: dict[str, Any],
     if method.startswith("resources/"):
         return await _resources_method(
             request_id, method, params, caller,
-            tools.Context(caller=caller, key=key, session=session))
+            tools.Context(caller=caller, key=key, session=session),
+            stateless=stateless)
     if method == "prompts/get":
         try:
             result = prompts.get(caller.scopes, params, caller.lookup.organization_id)

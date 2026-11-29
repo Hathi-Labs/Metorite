@@ -31,6 +31,8 @@
 
 **AMR-11 (task 4229, the work path in the details dock, §3.12.15) is built, 2026-11-29, dark behind `AGENT_LENSES_ORGS`, on branch `amr11-mt-ec971ed1-work-path`. It stacks on AMR-6. The dock draws one path of the picked task. `session=` gives the task of each handoff line. The visual review and the owner preview are open.**
 
+**AMR-8 (task 4209, teams on the Agents map, §3.12.16) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr8-mt-1f1eb3fa-team-frames`. It stacks on AMR-11. It reads the SW-115 record and line kinds, and it adds no write. The visual review and the owner preview are open.**
+
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
 **SW-104 (the machine and the model on each run) is built, 2026-11-21 (task 3625). migration 470.**
@@ -1212,6 +1214,43 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 **The read.** `session=` adds `task_id` to each handoff line (`MAP_SESSION_HANDOFF_KEYS`). The statement groups the lines by task too (`_HANDOFF_BY_TASK`), so each task of a note gives its own line. The giver run is in `seen`, so the viewer sees that task already. The plain map, the summary and the edge keep `MAP_HANDOFF_KEYS`.
 
 **The record of a claim.** The map read gives each stage the key `record` (`MAP_STAGE_ITEM_KEYS`), with the rule of item 8. `get_task` and the MCP tool keep `STAGE_ITEM_KEYS`.
+
+#### 3.12.16 Teams on the Agents map (AMR-8, task 4209, 2026-11-29)
+
+**The ask.** The owner wants to see each kind of agent orchestration on the map (2026-11-28). A reviewer agent works with the developer agent. The map must show how the agents, the sub-agents and the peers group and work together.
+
+§3.12.10 holds the topologies, and §3.12.11 holds the data. This section holds the view. Where it differs from §3.12.13, this section wins.
+
+**The rules.**
+
+1. **A team.** A team is an orchestrator or a judge, its lanes of the same person, and their verifiers and reviewers. It is the group of `buildLensModel`, so the map adds no second grouping. A lane of another person stays under that person. Its line still joins the two. A session with no lane is a team of one when it holds a record. A sub-agent that verifies or reviews makes one too. `teamOf` in `lib/agentTeams.ts` holds the rule.
+2. **The frame.** On the whole map, the cards of a team draw inside ONE rounded frame, behind the cards and the lines. The frame has a chip with the topology name and a count, such as "4 agents · 2 reviewers". The reviewers are the lanes of the role `reviewer` and the sub-agents of the kind `reviews`. The verifiers count the same way. A frame is no node. It holds no line and counts in no bound, and only its chip and its chevron take a press. `layoutGraph` places it (`Graph.frames`).
+3. **The record first.** The chip reads the SW-115 record of the head (`topology` on the session node). With no record, `inferTopology` infers it from the SW-59a roles and the lines, and the chip says "Pipeline (inferred)". The rules, in order: a lane that leads lanes makes Hierarchical when it is an orchestrator, and else Swarm. An orchestrator with two or more lanes that all review makes Debate. A merger and two or more builders make Fan-out. A verifier lane makes Pipeline. One builder and one reviewer make Creator and critic. A builder and a reviewer make Pipeline. Any other team is Orchestrator and workers. A Router reads only from a record.
+   - **No filter changes a team.** The inference reads the whole group, before the station filter, "working now", a topology count and the ended fold. A filter changes only which cards draw.
+4. **The places inside a frame** (`Team.layout`):
+   - Orchestrator and workers, Router, Fan-out and Creator and critic: the head left, the lanes in a column. Fan-out puts the merger last. Creator and critic stand side by side.
+   - Pipeline: the head above, then a row of builder, verifier, reviewer and merger, from left to right. Each line leaves the head from its own point and ends at the top centre of its card.
+   - A row holds at most 3 cards on a line (`ROW_MAX`). More cards wrap to the next line, so the rail stays in its column.
+   - Debate: the sides in a row, with the judge above and centred.
+   - Swarm of three or more: the peers on a ring, the head at the top. `ringSpots` grows the ring until no two cards overlap.
+   - Hierarchical: the column, with a nested frame around each sub-orchestrator under the head and its lanes. A deeper sub-orchestrator stays in the block of its parent.
+   - In a row or a ring, the child rows of a card stand under the card. A ring can be wider than the sub-agent column. Then the rail stands right of it.
+   - The gap between the orchestrator column and the agent column is 94 px on the whole map, so a label fits between two cards.
+5. **The lines.** A line between two cards says its SW-115 kind: "hands off to", "verifies", "reviews" or "merges". A line of the kind `dispatched_by` has no label. In a frame, a lane that another member dispatched draws only the line of that member. The head draws no second line to it.
+   - **The label stands in a free spot** (`placeLabels`). It goes above the card for a line of a row, else in the gap left of the card. Then it tries above or under the card. A spot on a card, a row, a frame head or another label is not free. A line with no free spot draws no label.
+   - A labelled line between two cards of one column runs through the gap at their left. So it and its label stay clear of the sub-agent rows.
+6. **Roll up a team.** The chevron of the frame is the AMR-7 fold of the orchestrator. It rolls the team into the orchestrator card. That card keeps the place of the frame and says "Pipeline · 3 agents · working". A member that needs the viewer adds "1 needs you". The folds are the one `TreeFolds`. A team of one and a nested frame have no chevron.
+   - **The focus follows the fold.** A fold moves the chevron from the frame to the card, and an unfold moves it back. When a chevron had the focus, the focus moves to the chevron that holds the fold now (`foldHolder`).
+   - **The rollup fits.** The rolled-up card says its rollup on a line of its own, and its title holds the whole text. Under 60 % zoom it takes two large lines (`ROLLUP_FIT.team`), and "(inferred)" stays in the title.
+   - The frame chevron is a tab stop just before its head card. In the minimap, a frame is an outline only.
+7. **Filter by topology.** The scale group of AMR-7 adds a count for each topology, such as "2 pipelines · 1 fan-out" (`topologyFacts`). Its tip says how many the map inferred. A click narrows the map to the teams of that topology, and a second click clears it. The counts read the tree before the filters, so each count stays while a filter is on. A nested sub-team counts no team of its own. No second strip.
+8. **Display only.** The record, the inference and the line kind grant nothing and change no access (D140.2, §3.12.4 rule 2).
+9. **The phone.** In the AMR-7 outline, a team is one level. Its orchestrator row, or the row of a team of one, shows its topology chip. Its lanes follow the order of the frame.
+10. **Active.** The bounded map of Active draws no frame and no line label. It does not change.
+
+**The write.** SW-115 built it. `set_run_plan` (the edge tool and `PUT /projects/agent-runs/{id}/plan`) takes an optional `topology` on the caller's own open run, with the eight values. `tests/unit/test_mcp_edge_run_plan.py` and `test_agent_map_r8.py` fence it. AMR-8 adds no write, no read and no migration. `dispatch_task` takes the topology when SW-108b builds it.
+
+**The data gaps.** A team draws as its kind only when its lanes send `role` (SW-59a, task 4135) and its head records a topology (task 4138). Until then most teams read "Orchestrator and workers (inferred)". A sub-agent gives its kind only on the tree read, so a team of one shows only under All.
 
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
 
@@ -2745,6 +2784,17 @@ They keep their own gates.
 - **Risk.** STANDARD (UI), with HIGH care on the read, which is on the visibility seam. **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-6, SW-118, SW-119.
 - **Built, 2026-11-29.** Items 1 to 10 of §3.12.15 are built.
 
+#### AMR-8 · Teams on the Agents map
+
+- **Metorite task.** 4209. Epic 321.
+- **Scope.** §3.12.16. On the whole map, each team draws inside one frame with its topology chip and its count. The topology sets the places inside the frame. The lines say their SW-115 kind, and the orchestrator fold rolls the team up. The scale group counts and filters the topologies. The phone outline shows the chip.
+- **Non-goals.** No migration, no new read and no new write: SW-115 built the record and the line kinds. The bounded map of Active and "Agents at work" (AGA-8) do not change. A nested frame inside a nested frame waits.
+- **Done when.** Vitest covers the frame of each topology, the inference and the "(inferred)" chip. It also covers a rolled-up team that keeps its place and the line kinds. It covers the topology counts and filters too. tsc, eslint and the projects vitest pass.
+- **Fence.** `lib/agentTeams.test.ts` and `components/AgentTeamFrame.test.ts`. The write: `tests/unit/test_mcp_edge_run_plan.py` and `tests/unit/test_agent_map_r8.py` (SW-115).
+- **Risk.** STANDARD (UI, the one pure layout function). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-7, AMR-11, SW-115.
+- **Built, 2026-11-29.** Items 1 to 10 of §3.12.16 are built, client only.
+- **Review fixes, 2026-11-29.** The labels stand in free spots, and a filter changes no team and hides no count. The focus follows the fold, and a row wraps at 3 cards. The lines of a row leave the head from their own points, and the rollup fits.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -3136,6 +3186,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-7 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-6 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-11 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_run_handoff_to_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-8 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_run_plan.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -3349,6 +3400,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.
 - **2026-11-29, the work path.** Task 4229. It adds §3.12.15, the row AMR-11 and its verify row. The slice is built and dark. `session=` gives the task of each handoff line.
+- **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.
 - **2026-11-28, night.** Task 4225 builds SW-118, a handoff names its taker, with no migration. It corrects the row: a lane resolves for the same member only, and `dispatch_task` takes `to` later, with SW-108b.
