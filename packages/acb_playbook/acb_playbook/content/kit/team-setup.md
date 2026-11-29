@@ -61,6 +61,9 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 1. Call `my_work`. Take the top row.
 2. Call `claim_task`, then `get_task_context`. Call `start_agent_run` if the claim opened no run.
+   - Send your place on each `claim_task` and each `start_agent_run`: `agent_label`, `host`, `host_kind`, `model` and `role`.
+   - `agent_label` is the name of the session, and `host` is the name of the machine. `host_kind` is `computer`, `server` or `cloud`.
+   - `role` is `orchestrator`, `builder`, `verifier`, `reviewer` or `merger`. The map shows these values on the session. They are display data and grant nothing.
 3. Make a worktree and a branch. Put the `short_id` of the task in the branch name.
 4. Do the work. Post a line at least once each minute.
 5. Open the pull request. Put the url of the task in its body.
