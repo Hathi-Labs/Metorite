@@ -82,6 +82,7 @@ a second route.
   map answers 404 and the plain overview does not change.
 
     GET /projects/agents/overview?shape=map&detail=summary
+    GET /projects/agents/overview?shape=map&detail=tree
     GET /projects/agents/overview?shape=map&session=<node id>
 
 **The map at scale (WS-MCP AMR-4, ``agent_coordination.md`` §3.12.9).** Two
@@ -98,6 +99,11 @@ values are not read, and the answer is the map of SW-102.
   :data:`MAP_ENDED_WINDOW_S` seconds reads ``failed`` or ``done``.
 * ``session=<node id>``. The runs and the sub-agents of that one node. A node
   that the caller may not see gives the empty map, never an error of its own.
+* ``detail=tree`` (AMR-7, task 4208). The summary, and the sub-agent rows of
+  each listed session, at most :data:`MAP_TREE_SUBAGENTS_MAX` for a session
+  and :data:`MAP_TREE_NODES_MAX` nodes in all. ``truncated_counts`` says how
+  many sessions and sub-agents the caps left out. It is the ONE read of the
+  summary with one more statement, so the reach stays the ONE ``seen`` text.
 * AMR-5b (§3.12.8, G8). ``detail=summary`` with a ``project_id`` adds a context
   row (:data:`MAP_CONTEXT_KEYS`) for an orchestrator of a listed lane whose run
   is outside the project. The ONE ``seen`` text with no project filter decides
@@ -133,6 +139,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -297,12 +304,15 @@ _BUSY = ", ".join(f"'{s}'" for s in ("queued", *WORKING_STATES))
 #: ``agent_model``) are display data. ``box_checked`` is True when the
 #: connection of the run is a box token (``credential = 'box'``), the one
 #: proof of a machine (``agent_coordination.md`` §3.12.3). No ``WHERE`` arm
-#: reads any of them. Fence: ``test_agent_label_fence.py``.
+#: reads any of them. Fence: ``test_agent_label_fence.py``. SW-117: the holder
+#: of a wait (``waiting_ref_kind``, ``waiting_ref_target``) is display data
+#: too. No ``WHERE`` arm reads it, and :func:`_wait_ref_out` gives its target
+#: only to a viewer who may see it.
 _SEEN_RUNS_SQL = """
     SELECT r.id, r.client_via, r.status, r.created_at, r.task_id,
            r.member_email, r.connection_id, r.agent_label, r.session_key,
            r.agent_host, r.agent_host_kind, r.agent_model,
-           r.waiting_on, r.waiting_until,
+           r.waiting_on, r.waiting_until, r.waiting_ref_kind, r.waiting_ref_target,
            EXISTS (SELECT 1 FROM agent_connection bc WHERE bc.id = r.connection_id
                       AND bc.organization_id = r.organization_id
                       AND bc.credential = 'box') AS box_checked,
@@ -566,7 +576,8 @@ async def _map_shape(
             raise _not_found()
         wanted, node_id = extra
         if wanted is not None:
-            return await _agent_map_summary(user, project_id=pid)
+            return await _agent_map_summary(
+                user, project_id=pid, tree=wanted == MAP_DETAIL_TREE)
         if node_id is not None:
             return await _agent_map_session(user, project_id=pid, node_id=node_id)
     return await _agent_map(user, project_id=pid, show_quiet=quiet)
@@ -603,7 +614,11 @@ async def agents_overview(
     if not agents_view_allowed(org):
         raise _not_found()
     if shape == "map":
-        return await _map_shape(user, project_id, show_quiet, detail, session)
+        # SW-119: the stage of the task of each listed run (``work_stage``).
+        from gateway.routes.projects.work_stage import attach_map_stages
+
+        return await attach_map_stages(
+            await _map_shape(user, project_id, show_quiet, detail, session))
     if shape not in (None, ""):
         raise _not_found()
     me = actor(user).strip().lower()
@@ -697,8 +712,11 @@ MAP_SESSION_KEYS: tuple[str, ...] = (
 )
 MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
-    "last_at", "waiting_on", "waiting_until",
+    "last_at", "waiting_on", "waiting_until", "waiting_ref",
 )
+#: SW-117 (§3.12.12). The keys of ``waiting_ref`` of a run: the kind of the
+#: holder, and its target or null. It is null while the run does not wait.
+MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 #: SW-107. One line of who dispatched whom: from the dispatcher's session
 #: node to the session node of the run that it dispatched.
 MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
@@ -757,6 +775,7 @@ _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
            seen.life_at, seen.agent_label, lower(seen.member_email) AS person,
            seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
            seen.dispatched_by_run_id, seen.waiting_on, seen.waiting_until,
+           seen.waiting_ref_kind, seen.waiting_ref_target,
            """ + _NODE_SQL + """ AS node_id,
            (seen.life_at < now() - interval '{quiet_s} seconds'
             AND seen.state NOT IN ('awaiting', 'waiting')) AS quiet
@@ -802,6 +821,7 @@ SELECT node_id,
 _MAP_RUNS_SQL = _MAP_CTE + """
 SELECT live.id, live.node_id, live.task_id, live.state, live.run_at,
        live.life_at, live.quiet, live.waiting_on, live.waiting_until,
+       live.waiting_ref_kind, live.waiting_ref_target,
        t.task_number, t.title AS task_title
   FROM live
   JOIN pm_tasks t ON t.id = live.task_id
@@ -883,8 +903,19 @@ MAP_SUMMARY_TASKS_MAX = 20
 #: The keys of one task of a summary session. The title is untrusted text.
 MAP_TASK_KEYS: tuple[str, ...] = ("number", "title")
 
-#: The only value of ``detail``.
+#: The values of ``detail``.
 MAP_DETAIL_SUMMARY = "summary"
+#: AMR-7 (task 4208). The whole tree: the summary and the sub-agent rows.
+MAP_DETAIL_TREE = "tree"
+MAP_DETAILS: frozenset[str] = frozenset({MAP_DETAIL_SUMMARY, MAP_DETAIL_TREE})
+
+#: AMR-7. The most sub-agent rows of one session on the tree.
+MAP_TREE_SUBAGENTS_MAX = 50
+#: AMR-7. The most nodes of one tree: the sessions, the context rows and the
+#: sub-agent rows. The sessions keep the cap of the summary and come first.
+MAP_TREE_NODES_MAX = 2000
+#: AMR-7. The keys of ``truncated_counts``: how many of each the caps left out.
+MAP_TREE_CUT_KEYS: tuple[str, ...] = ("sessions", "subagents")
 
 #: The shape of a node id (:data:`_NODE_SQL`).
 MAP_NODE_ID = re.compile(r"[0-9a-f]{24}")
@@ -897,6 +928,7 @@ _MAP_CUR_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), cur AS (
            lower(seen.member_email) AS person,
            seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
            seen.dispatched_by_run_id, seen.waiting_on, seen.waiting_until,
+           seen.waiting_ref_kind, seen.waiting_ref_target,
            """ + _NODE_SQL + """ AS node_id,
            (seen.status IN ({open})) AS is_open,
            (seen.status IN ({open})
@@ -938,7 +970,8 @@ SELECT node_id,
        bool_or(is_open AND state = 'waiting') AS waiting,
        COALESCE(bool_and(quiet) FILTER (WHERE is_open), false) AS all_quiet,
        """ + _END_STATUS_SQL + """ AS end_status,
-       sum(count(*) FILTER (WHERE is_open)) OVER () AS total_runs
+       sum(count(*) FILTER (WHERE is_open)) OVER () AS total_runs,
+       count(*) OVER () AS total_nodes
   FROM cur
  WHERE {node}
  GROUP BY node_id
@@ -957,7 +990,7 @@ HAVING bool_or(is_open) OR """ + _END_STATUS_SQL + """ IN ('failed', 'completed'
 #: The columns of a listed run of the summary and of ``session=``. The last
 #: event of an ended run is its end.
 _CUR_RUN_COLUMNS = """cur.id, cur.node_id, cur.task_id, cur.state, cur.run_at, cur.quiet,
-       cur.waiting_on, cur.waiting_until,
+       cur.waiting_on, cur.waiting_until, cur.waiting_ref_kind, cur.waiting_ref_target,
        CASE WHEN cur.is_open THEN cur.life_at ELSE cur.ended_at END AS life_at,
        t.task_number, t.title AS task_title"""
 
@@ -1150,14 +1183,44 @@ SELECT """ + CHILD_COLUMNS + """, cur.node_id,
 """
 
 
+#: AMR-7 (task 4208). The sub-agents of the listed nodes for ``detail=tree``,
+#: by the reach rule of :data:`_MAP_CHILD_COUNTS_SQL`: a child is reachable
+#: ONLY through a run of ``cur``, so through the ONE ``seen`` text. A job is
+#: not a sub-agent (``job_kind IS NULL``). Each node keeps at most ``:per``
+#: rows: the open ones first, then the failed ones, then the newest. The nodes
+#: come in the order of ``:nodes``, the order of the summary, so the cap of
+#: ``:cap`` rows cuts the sub-agents of the last nodes first.
+_MAP_TREE_CHILDREN_SQL = _MAP_CUR_CTE + """, kids AS (
+    SELECT """ + CHILD_COLUMNS + """, cur.node_id,
+           CASE WHEN c.status IN ({open}) THEN """ + run_life_at_sql("c") + """
+                ELSE COALESCE(c.ended_at, c.last_activity_at) END AS life_at,
+           COALESCE(c.started_at, c.created_at) AS run_at,
+           (c.status IN ({open})) AS is_open,
+           row_number() OVER (PARTITION BY cur.node_id
+                              ORDER BY (c.status IN ({open})) DESC, (c.status = 'failed') DESC,
+                                       c.created_at DESC, c.id DESC) AS pos
+      FROM cur
+      JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = cur.id
+       AND c.job_kind IS NULL
+       AND c.organization_id = """ + BOUND_ORG_SQL + """
+     WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
+)
+SELECT *
+  FROM kids
+ WHERE pos <= :per
+ ORDER BY array_position(CAST(:nodes AS text[]), node_id), pos
+ LIMIT :cap
+"""
+
+
 def parse_map_extra(detail: Any, session: Any) -> tuple[str | None, str | None] | None:
     """``(detail, node id)`` of a map read at scale, or ``None`` for a bad value.
 
-    *detail* is absent, or ``summary``. *session* is absent, or a node id of
-    :data:`MAP_NODE_ID`. The two together are a bad value. The check reads
-    nothing, and it echoes nothing.
+    *detail* is absent, ``summary`` or ``tree`` (AMR-7). *session* is absent,
+    or a node id of :data:`MAP_NODE_ID`. The two together are a bad value. The
+    check reads nothing, and it echoes nothing.
     """
-    if detail is not None and (detail != MAP_DETAIL_SUMMARY or session is not None):
+    if detail is not None and (detail not in MAP_DETAILS or session is not None):
         return None
     if session is not None and (
         not isinstance(session, str) or MAP_NODE_ID.fullmatch(session) is None
@@ -1262,6 +1325,84 @@ def _wait_of(row: Any) -> dict[str, str | None]:
             "waiting_until": found["until"] if found else None}
 
 
+# ── WS-MCP SW-117: the holder of a wait (agent_coordination.md §3.12.12) ────
+
+#: SW-117. The runs of ``seen`` among the run holders of the listed runs. A
+#: holder run shows its id only when the viewer sees it through the ONE
+#: ``seen`` text, in the scope of ``project_id`` too. ``:targets`` holds ids
+#: that :func:`_ref_run_targets` parsed.
+_MAP_REF_RUNS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
+SELECT CAST(seen.id AS text) AS id
+  FROM seen
+ WHERE seen.id = ANY(CAST(:targets AS uuid[]))
+"""
+
+
+@dataclass(frozen=True)
+class _RefView:
+    """SW-117. What one viewer may see of the holders of the listed runs:
+    the admin level, the viewer's own address, and the holder runs that
+    ``seen`` gives the viewer."""
+
+    admin: bool
+    me: str
+    runs: frozenset[str] = frozenset()
+
+
+def _ref_run_targets(rows: list[Any]) -> list[str]:
+    """SW-117. The run holders of the rows that wait now, each a parsed id."""
+    found: set[str] = set()
+    for row in rows:
+        if getattr(row, "waiting_ref_kind", None) != "run" or _wait_of(row)["waiting_on"] is None:
+            continue
+        try:
+            found.add(str(uuid.UUID(str(row.waiting_ref_target))))
+        except (TypeError, ValueError):
+            continue
+    return sorted(found)
+
+
+async def _ref_view(db: Any, sql: str, params: dict[str, Any], rows: list[Any], *,
+                    admin: bool, me: str) -> _RefView:
+    """SW-117. The :class:`_RefView` of a map read. *sql* is
+    :data:`_MAP_REF_RUNS_SQL` through :func:`_map_sql`, with the reach of the
+    read. It runs only when a listed run waits on a run."""
+    targets = _ref_run_targets(rows)
+    if not targets:
+        return _RefView(admin=admin, me=me)
+    seen = (await db.execute(text(sql), {**params, "targets": targets})).fetchall()
+    return _RefView(admin=admin, me=me, runs=frozenset(str(r.id) for r in seen))
+
+
+def _wait_ref_out(row: Any, view: _RefView) -> dict[str, Any] | None:
+    """SW-117. ``waiting_ref`` of one run (:data:`MAP_WAIT_REF_KEYS`): the
+    kind of the holder, and its target only when *view* may see it (D12,
+    §3.12.12 rule 8). Null while the run does not wait, by the one rule of
+    :func:`waiting_of`, so a holder never outlives its wait on the map.
+
+    * ``run``: the target shows when ``seen`` gives the viewer that run.
+    * ``job``: the target shows. The gateway took only an open job of THIS
+      run (``agent_runs.wait_ref_of``), and a job never changes its parent.
+      The viewer sees this run, so the viewer sees its jobs.
+    * ``question``: the target shows. The gateway took only a question on
+      the task of THIS run, which the viewer sees.
+    * ``member``: the address shows only to that member and to an admin.
+      Another viewer gets the kind with no address, even when that viewer
+      can see the task. The rule is the conservative one."""
+    kind = getattr(row, "waiting_ref_kind", None)
+    target = getattr(row, "waiting_ref_target", None)
+    if (_wait_of(row)["waiting_on"] is None or kind not in agent_oauth.RUN_WAITING_REF_KINDS
+            or not isinstance(target, str) or not target):
+        return None
+    if kind == "run":
+        shown = target in view.runs
+    elif kind in ("job", "question"):
+        shown = True
+    else:
+        shown = view.admin or target.strip().lower() == view.me
+    return {"kind": kind, "target": target if shown else None}
+
+
 def _empty_map(viewer: str) -> dict[str, Any]:
     return {"people": [], "sessions": [], "runs": [], "lines": [], "children": [],
             "count": 0, "truncated": False, "viewer": viewer}
@@ -1292,8 +1433,9 @@ def _session_row(row: Any, state: str) -> dict[str, Any]:
     }
 
 
-def _run_row(row: Any) -> dict[str, Any]:
-    """One listed run of an answer (:data:`MAP_RUN_KEYS`)."""
+def _run_row(row: Any, view: _RefView) -> dict[str, Any]:
+    """One listed run of an answer (:data:`MAP_RUN_KEYS`). SW-117: *view*
+    decides the target of the holder of its wait (:func:`_wait_ref_out`)."""
     return {
         "run_id": str(row.id),
         "session_id": str(row.node_id),
@@ -1305,6 +1447,7 @@ def _run_row(row: Any) -> dict[str, Any]:
         "age": _age_s(row.run_at),
         "last_at": _when(row.life_at),
         **_wait_of(row),
+        "waiting_ref": _wait_ref_out(row, view),
     }
 
 
@@ -1397,7 +1540,9 @@ async def _map_scope(
     return vis, admin, led, _viewer(admin, led)
 
 
-async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> dict[str, Any]:
+async def _agent_map_summary(
+    user: UserContext, *, project_id: str | None, tree: bool = False,
+) -> dict[str, Any]:
     """``detail=summary`` (AMR-4, ``agent_coordination.md`` §3.12.9).
 
     The session nodes, ONE lead run of each, the lines, a count of the
@@ -1410,6 +1555,13 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
     AMR-5b: with a ``project_id``, ``sessions`` also holds a context row for
     each orchestrator of a listed lane whose run is outside the project
     (:func:`_outside_project`). It counts in no person, run or ``count``.
+
+    AMR-7 (task 4208): with *tree*, ``children`` holds the sub-agent rows of
+    each listed session (:data:`MAP_CHILD_KEYS`), at most
+    :data:`MAP_TREE_SUBAGENTS_MAX` for a session and :data:`MAP_TREE_NODES_MAX`
+    nodes in all, and ``truncated_counts`` says what the caps left out. The
+    rows come from :data:`_MAP_TREE_CHILDREN_SQL`, over the same ``cur`` and
+    the same ``seen`` text as the counts. So no rule of reach is added.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -1440,6 +1592,14 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
         counted = await read(_MAP_CHILD_COUNTS_SQL, nodes=nodes) if nodes else []
         outside = await _outside_project(db, vis, read, nodes) if scoped and nodes else None
         jobs_counted = await read(_MAP_JOB_COUNTS_SQL, nodes=nodes) if nodes else []
+        room = MAP_TREE_NODES_MAX - len(kept) - len(outside.contexts if outside else [])
+        kids = await read(
+            _MAP_TREE_CHILDREN_SQL, nodes=[str(s.node_id) for s in kept],
+            per=MAP_TREE_SUBAGENTS_MAX, cap=room,
+        ) if tree and nodes and room > 0 else []
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            [r for r in ranked if r.task_rank == 1], admin=admin, me=me)
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -1451,6 +1611,14 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
         tasks.setdefault(str(r.node_id), []).append(_task_words(r))
     pairs = sorted({(str(x.from_id), str(x.to_id)) for x in lines[:MAP_SUMMARY_SESSIONS_MAX]}
                    | (outside.lines if outside else set()))
+    extra: dict[str, Any] = {}
+    if tree:
+        # The sub-agents that the counts hold and the rows left out, so the map says so.
+        held = sum(int(c.total or 0) for c in counted)
+        extra["truncated_counts"] = {
+            "sessions": max(0, int(sessions[0].total_nodes or 0) - len(kept)) if sessions else 0,
+            "subagents": max(0, held - len(kids)),
+        }
     return {
         "people": _people_of(kept),
         "sessions": [{
@@ -1460,15 +1628,18 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
             "jobs": _job_counts(job_counts.get(str(s.node_id))),
             "tasks": tasks.get(str(s.node_id), []),
         } for s in kept] + (outside.contexts if outside else []),
-        "runs": [_run_row(r) for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
+        "runs": [_run_row(r, view)
+                 for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
         "lines": [{"from": f, "to": t} for f, t in pairs[:MAP_SUMMARY_SESSIONS_MAX]],
-        "children": [],
+        "children": [_child_row(c, _child_state(c, bool(c.is_open))) for c in kids],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(sessions) > MAP_SUMMARY_SESSIONS_MAX
                       or len(lines) > MAP_SUMMARY_SESSIONS_MAX
                       or len(pairs) > MAP_SUMMARY_SESSIONS_MAX
-                      or bool(outside and outside.truncated)),
+                      or bool(outside and outside.truncated)
+                      or any(extra.get("truncated_counts", {}).values())),
         "viewer": viewer,
+        **extra,
     }
 
 
@@ -1596,11 +1767,14 @@ async def _agent_map_session(
             return _empty_map(viewer)
         runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
         children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            runs[:MAP_RUNS_MAX], admin=admin, me=me)
 
     return {
         "people": _people_of(sessions),
         "sessions": [_session_row(s, _summary_state(s)) for s in sessions],
-        "runs": [_run_row(r) for r in runs[:MAP_RUNS_MAX]],
+        "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
         "lines": [],
         "children": [
             _child_row(c, _child_state(c, bool(c.is_open)))
@@ -1679,11 +1853,15 @@ async def _agent_map(
             text(_map_sql(_MAP_CHILDREN_SQL, vis=vis, admin=admin, scoped=scoped)),
             {**params, "parents": parents, "cap": MAP_CHILDREN_MAX + 1},
         )).fetchall()) if parents else []
+        # SW-117: the holder runs of the listed runs that ``seen`` gives.
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            listed, admin=admin, me=me)
 
     return {
         "people": _people_of(kept),
         "sessions": [_session_row(s, _session_state(s)) for s in kept],
-        "runs": [_run_row(r) for r in listed],
+        "runs": [_run_row(r, view) for r in listed],
         # SW-107: who dispatched whom, from session node to session node.
         "lines": [{"from": str(x.from_id), "to": str(x.to_id)}
                   for x in lines[:MAP_RUNS_MAX]],
