@@ -713,6 +713,27 @@ _CONNECTION_CANDIDATES = (
     "UNION ALL SELECT p.tk, p.t, 'p:' || p.k FROM (" + _E164_CANDIDATES + ") AS p"
 )
 
+#: The rows of the contact form. Two counts, two rules:
+#:
+#: * ``c.n`` counts the candidates of ONE key. A key that
+#:   :data:`SHARED_KEY_MIN` candidates or more hold gives no row (KG-21).
+#: * ``n`` counts the DISTINCT candidates of one customer across ALL its keys,
+#:   as the company form does. One national phone gives two keys (the digits
+#:   as written and the default code with them), and an address is one more
+#:   key. Counted by key, each key could meet one other record at n = 1, and
+#:   one customer would link two records at 1.0 (review of KG-20, P1). Counted
+#:   by customer, two candidates give AMBIGUOUS rows for each. A person counts
+#:   as a candidate too, as in KG-5, and the form keeps the contacts.
+_CONNECTION_CONTACTS = (
+    f"WITH ids AS ({_CONNECTION_IDS}), cand AS ({_CONNECTION_CANDIDATES}), "
+    "counted AS (SELECT c.tk, c.t, c.k, count(*) OVER (PARTITION BY c.k) AS n "
+    "FROM cand c WHERE c.k <> ''), "
+    "met AS (SELECT DISTINCT i.s, c.tk, c.t FROM ids i JOIN counted c ON c.k = i.k "
+    f"WHERE c.n < {int(SHARED_KEY_MIN)}), "
+    "per AS (SELECT m.s, m.tk, m.t, count(*) OVER (PARTITION BY m.s) AS n FROM met m) "
+    "SELECT p.s AS s, p.t AS t, p.n AS n FROM per p WHERE p.tk = 'contact'"
+)
+
 #: Each company that a domain of a customer names, by the one KG-5 host rule.
 #: ``n`` counts the companies of one customer, so two give AMBIGUOUS rows.
 _CONNECTION_COMPANIES = (
@@ -726,28 +747,27 @@ _CONNECTION_COMPANIES = (
 #: The two forms of ``books_customer`` (§4.1). One form for each target kind,
 #: because the reconcile of a form owns every row of its ends and relation.
 CONNECTION_FORMS: tuple[EdgeForm, ...] = (
-    EdgeForm("books_customer", "connection_record", "contact",
-             _resolve_select(_CONNECTION_IDS, _CONNECTION_CANDIDATES, "contact",
-                             shared_min=SHARED_KEY_MIN),
+    EdgeForm("books_customer", "connection_record", "contact", _CONNECTION_CONTACTS,
              ambiguous=True, identifier=True, calling=True),
     EdgeForm("books_customer", "connection_record", "company", _CONNECTION_COMPANIES,
              ambiguous=True, identifier=True),
 )
 
 
-async def write_connection_edges(db: Any, org: str, keys: list[tuple[str, str, str]],
-                                 *, full: bool) -> SweepResult:
-    """Write the ``books_customer`` rows of one pass of *org* (KG-20).
+async def write_connection_edges(db: Any, org: str,
+                                 keys: list[tuple[str, str, str]]) -> SweepResult:
+    """Write the ``books_customer`` rows of one FULL pass of *org* (KG-20).
 
     *keys* holds ``(source id, key kind, key)`` triples, the source id being
     ``<connection id>:<record key>``. A key kind is one of
     :data:`CONNECTION_KEY_KINDS`. *db* is a session bound to *org*.
 
-    With *full*, the pass read every record of the source. Then each form
-    first reconciles its own rows: a row whose record or match is gone is
-    deleted. Without *full*, the pass stopped early, and it deletes NOTHING
-    and changes no row. It only writes the new rows. A removed row keeps its
-    key, so no pass writes it again (§4.4).
+    ⚠️ Call it only after a read of EVERY record of the source. A pass that
+    stopped early writes nothing and calls no writer (review of KG-20, P2):
+    the shared rule and the counts need every customer. Each form first
+    reconciles its own rows: a row whose record or match is gone is deleted,
+    and each other row takes the count of today. A removed row keeps its key,
+    so no pass writes it again (§4.4).
     """
     contact_s: list[str] = []
     contact_k: list[str] = []
@@ -776,9 +796,7 @@ async def write_connection_edges(db: Any, org: str, keys: list[tuple[str, str, s
         name = f"{form.relation}:{form.target_kind}"
         try:
             async with db.begin_nested():
-                updated = deleted = 0
-                if full:
-                    updated, deleted = await _reconcile(db, org, form, extra)
+                updated, deleted = await _reconcile(db, org, form, extra)
                 made = await _write_edges(db, org, form, extra)
         except Exception as exc:  # one form must not stop the other
             _log.warning("graph.connections.form_failed", relation=form.relation,

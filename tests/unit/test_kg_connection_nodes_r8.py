@@ -196,7 +196,7 @@ async def test_a_full_pass_writes_ids_only(ns, world, app_engine) -> None:  # no
     assert len(_rows(ns, ns.org_a)) == len(rows)
 
 
-async def test_a_partial_pass_deletes_nothing_and_a_full_one_does(
+async def test_a_partial_pass_writes_nothing_and_a_full_one_deletes(
         ns, world, org_reads, monkeypatch) -> None:  # noqa: F811
     from gateway.connections import api_org_read
 
@@ -210,11 +210,13 @@ async def test_a_partial_pass_deletes_nothing_and_a_full_one_does(
     # A share of one call: page 2 meets `org_read_share`, so the pass is partial.
     org_reads.data.clear()
     monkeypatch.setattr(api_org_read, "org_read_share", lambda budget: 1)
-    ns.wire.answer = [_answer(FULL[:1], True), _answer(FULL[1:], False)]
+    fresh = _contact("4600005", "Fresh Buyer", email=f"buyer@{HOST}")
+    ns.wire.answer = [_answer([*FULL[:1], fresh], True), _answer(FULL[1:], False)]
     partial = await _pass(ns, ns.org_a)
     assert not partial.full and partial.stopped == "org_read_share"
     assert len(ns.wire.sent) == 2, "one call of the partial pass, none past the share"
-    assert _rows(ns, ns.org_a) == before, "a partial pass deletes nothing"
+    assert _rows(ns, ns.org_a) == before, "a partial pass writes and deletes nothing"
+    assert f"{cid}:4600005" not in {r["source_id"] for r in _rows(ns, ns.org_a)}
     # A full read with no 4600009: its rows go, and the others stay.
     org_reads.data.clear()
     ns.wire.answer = [_answer(FULL, False)]
@@ -309,3 +311,101 @@ async def test_org_b_reads_no_node_of_org_a(ns, world) -> None:  # noqa: F811
         a = _member("granted@kg20.test", ns.org_a, *f.ADMIN_PERMS)
         assert await graph_connections.open_records(a, [f"{cid}:4600001"]) == [
             (f"{cid}:4600001", "zoho_books")]
+
+
+async def test_the_page_cap_writes_nothing(ns, world, monkeypatch) -> None:  # noqa: F811
+    """An org above the page cap gets no node until a cursor that spans
+    nights lands (review of KG-20, P2)."""
+    from gateway.kb_entities import graph_connections
+
+    await _seed(ns, ns.org_a, f.credential())
+    monkeypatch.setattr(graph_connections, "MAX_PAGES_PER_NIGHT", 1)
+    ns.wire.answer = [_answer(FULL, True)]
+    result = await _pass(ns, ns.org_a)
+    assert not result.full and result.stopped == "page_cap"
+    assert _rows(ns, ns.org_a) == []
+
+
+# ── One count for each customer (review of KG-20, P1) ────────────────────────
+
+
+async def test_one_customer_with_two_candidates_is_ambiguous_for_both(
+        ns, world, app_engine) -> None:  # noqa: F811
+    """With a default code (+91, ten digits), one national phone gives two
+    keys. Case A: X holds `+91 91234 56780`, Y holds `9123456780`. Both meet
+    the customer `9123456780`, so both rows are AMBIGUOUS, never Y at 1.0.
+    Case B: `6591234567` meets an Indian contact by one key and a Singapore
+    contact by the other. Both rows are AMBIGUOUS. Case C: an address meets
+    one contact and the phone meets another. Both rows are AMBIGUOUS."""
+    _assert_non_priv(app_engine)
+    org = ns.org_a
+    made: dict[str, str] = {}
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO wa_accounts (user_id, phone_number, phone_number_id, "
+            "credentials_encrypted, organization_id) VALUES ('kg20@x.test', "
+            "'+91 99887 76655', :pn, 'x', CAST(:o AS uuid))"),
+            {"pn": f"pn-kg20-{TAG}", "o": org})
+        for name, phone, email in (
+                ("x", "+91 91234 56780", None), ("y", "9123456780", None),
+                ("india", "+91 65912 34567", None), ("singapore", "+65 9123 4567", None),
+                ("mail", None, f"mail@{HOST}"), ("phone", "+91 90000 11111", None)):
+            made[name] = str(c.execute(text(
+                "INSERT INTO crm_contacts (first_name, phone, email, organization_id) "
+                "VALUES (:n, :p, :e, CAST(:o AS uuid)) RETURNING id"),
+                {"n": f"kg20-{TAG}", "p": phone, "e": email, "o": org}).scalar_one())
+    try:
+        await _seed(ns, org, f.credential())
+        cid = _connection(ns, org)
+        ns.wire.answer = [_answer([
+            _contact("4700001", "Case A", phone="9123456780"),
+            _contact("4700002", "Case B", phone="6591234567"),
+            _contact("4700003", "Case C", email=f"mail@{HOST}", mobile="+91 90000 11111"),
+        ], False)]
+        result = await _pass(ns, org)
+        assert result.full
+        got = {(r["source_id"], r["target_id"]): (r["provenance"], round(r["confidence"], 2))
+               for r in _rows(ns, org) if r["target_kind"] == "contact"}
+        amb = ("AMBIGUOUS", 0.5)
+        assert got == {
+            (f"{cid}:4700001", made["x"]): amb, (f"{cid}:4700001", made["y"]): amb,
+            (f"{cid}:4700002", made["india"]): amb,
+            (f"{cid}:4700002", made["singapore"]): amb,
+            (f"{cid}:4700003", made["mail"]): amb, (f"{cid}:4700003", made["phone"]): amb,
+        }
+    finally:
+        with ns.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM wa_accounts WHERE phone_number_id = :pn"),
+                      {"pn": f"pn-kg20-{TAG}"})
+
+
+# ── One pass a night (review of KG-20, P2) ───────────────────────────────────
+
+
+async def test_a_restart_seeds_no_second_pass_on_one_day(
+        ns, world, monkeypatch) -> None:  # noqa: F811
+    """`queue.seen_key` reads a job of the day in ANY state on the real table.
+    A done job still stops the seed after a restart empties the memory."""
+    from datetime import UTC, datetime
+
+    from gateway.kb_entities import graph_connections
+
+    monkeypatch.setattr(graph_connections, "_SEEDED_DAY", {})
+    night = datetime(2026, 11, 29, 21, 15, tzinfo=UTC)
+    async with tenant_engine_scope(_app_dsn(ns)):
+        await graph_connections.seed(ns.org_a, night)
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE jobs SET state = 'done', finished_at = now() WHERE kind = :k "
+            "AND organization_id = CAST(:o AS uuid)"),
+            {"k": graph_connections.CONNECTION_KIND, "o": ns.org_a})
+    graph_connections._SEEDED_DAY.clear()
+    async with tenant_engine_scope(_app_dsn(ns)):
+        await graph_connections.seed(ns.org_a, night.replace(minute=45))
+    with ns.admin_engine.begin() as c:
+        rows = c.execute(text(
+            "SELECT state FROM jobs WHERE kind = :k AND organization_id = CAST(:o AS uuid)"),
+            {"k": graph_connections.CONNECTION_KIND, "o": ns.org_a}).all()
+        c.execute(text("DELETE FROM jobs WHERE kind = :k"),
+                  {"k": graph_connections.CONNECTION_KIND})
+    assert [r[0] for r in rows] == ["done"]

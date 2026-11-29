@@ -31,15 +31,22 @@ entry ``api_org_read.org_read``. It writes once, at the end.
    do an answer of a wrong shape, :data:`MAX_PAGES_PER_NIGHT` and
    :data:`PASS_SECONDS`. A stopped pass is PARTIAL.
 5. The write, in one short session: the claim of the job, the rows
-   (``graph.write_connection_edges``) and ``done``. A FULL pass also deletes
-   the rows of a customer that is gone. A PARTIAL pass deletes nothing.
+   (``graph.write_connection_edges``) and ``done``. Only a FULL pass writes.
+   It also deletes the rows of a customer that is gone. A PARTIAL pass writes
+   nothing and deletes nothing, so an org above the page cap gets no node
+   until a cursor that spans nights lands.
+
+**One pass a night.** :func:`seed` enqueues only when no job of this kind
+holds the key of the UTC day, in any state (``queue.seen_key``). So a
+restart of the gateway after the hour never runs a second pass.
 
 **The keys.** The address, the domain of the address, the host of the website
 and the E.164 phone and mobile (``graph.address_key``, ``graph.domain_key``,
 ``graph.website_key`` and ``graph.e164_keys``). The default calling code is
 the one of KG-21 (``graph.org_default_code``). A key that
 ``graph.SHARED_KEY_MIN`` customers of one pass hold gives no row, and the
-form gives no row for a key that as many candidates hold. The tax id waits on
+form gives no row for a key that as many candidates hold. Two distinct
+candidates of one customer, over all its keys, give AMBIGUOUS rows. The tax id waits on
 SEM-22.
 
 **Who sees a node.** The pass checks no member, because no member asks.
@@ -297,18 +304,21 @@ async def run_pass(org: str, claim: queue.Claim | None = None,
         return PassResult(stopped="no_connection")
     keys, result = await read_customers(org, default)
     result.records = len(keys)
-    triples = [(f"{connection}:{record}", kind, key)
-               for record, kind, key in shared_dropped(keys)]
+    # A partial pass writes NOTHING and deletes nothing (review of KG-20, P2).
+    # The shared rule and the count of each customer need every customer, so a
+    # row written from a part could stay at 1.0 for good.
+    triples = ([(f"{connection}:{record}", kind, key)
+                for record, kind, key in shared_dropped(keys)] if result.full else [])
     async with tenant_session(org) as db:
         if claim is not None and not await queue.hold(db, claim):
             _log.info("graph.connections.lease_lost")
             return result
         # The row again: a connection that went away or changed writes nothing.
-        if await _connection_id(db, org) == connection:
-            written = await graph.write_connection_edges(db, org, triples, full=result.full)
+        if result.full and await _connection_id(db, org) == connection:
+            written = await graph.write_connection_edges(db, org, triples)
             result.written, result.deleted = written.written, written.deleted
-        else:
-            result.full, result.stopped = False, result.stopped or "connection_changed"
+        elif result.full:
+            result.full, result.stopped = False, "connection_changed"
         if claim is not None:
             await queue.complete(db, claim, now=when)
     _log.info("graph.connections.done", pages=result.pages, records=result.records,
@@ -348,9 +358,14 @@ async def seed(org: str, now: datetime) -> None:
     day = at.date().isoformat()
     if _SEEDED_DAY.get(org) == day:
         return
+    key = f"graph_connections:{day}"
     async with tenant_session(org) as db:
-        await queue.enqueue(db, CONNECTION_KIND, {}, dedupe_key=f"graph_connections:{day}",
-                            now=now, max_attempts=1)
+        # A restart empties _SEEDED_DAY, and the dedupe key holds only a live
+        # job. A job of this day in ANY state stops a second pass, so a
+        # restart never spends the share twice (review of KG-20, P2).
+        if not await queue.seen_key(db, CONNECTION_KIND, key):
+            await queue.enqueue(db, CONNECTION_KIND, {}, dedupe_key=key, now=now,
+                                max_attempts=1)
     _SEEDED_DAY[org] = day
 
 

@@ -302,3 +302,117 @@ async def test_the_open_reader_is_closed_with_the_flag_off(monkeypatch) -> None:
     from gateway.retrieval.sources import REGISTRY
 
     assert REGISTRY["connections"].reaches(f.user()) is False
+
+
+# ── Review of KG-20: one count for each customer, no write on a part, one
+#    pass a night ────────────────────────────────────────────────────────────
+
+
+def test_a_national_phone_gives_two_keys_so_the_form_counts_by_customer() -> None:
+    """One national number gives two keys. So the contact form counts the
+    distinct candidates of each customer over ALL its keys, never of one key
+    (P1). The R8 half proves it on rows."""
+    _, keys = gc.record_keys(_contact("1", phone="9876543210"), INDIA)
+    assert keys == {("phone", "919876543210"), ("phone", "9876543210")}
+    (contact,) = [f for f in graph.CONNECTION_FORMS if f.target_kind == "contact"]
+    assert "SELECT DISTINCT i.s, c.tk, c.t FROM ids i" in contact.select
+    assert "count(*) OVER (PARTITION BY m.s) AS n" in contact.select
+    assert f"WHERE c.n < {graph.SHARED_KEY_MIN}" in contact.select
+
+
+def _pass_world(monkeypatch: Any, answers: list[Any]) -> dict[str, Any]:
+    """``run_pass`` with no database: the switches on, one connection, and a
+    record of each write and each settle."""
+    seen: dict[str, Any] = {"writes": [], "complete": 0}
+
+    class _Db:
+        pass
+
+    @asynccontextmanager
+    async def session(org: str) -> Any:
+        yield _Db()
+
+    async def connection_id(db: Any, org: str) -> str:
+        return "0b0e8c1e-5c7a-4f6e-9a35-c3d0c0de3a01"
+
+    async def default(db: Any, org: str) -> Any:
+        return None
+
+    async def write(db: Any, org: str, triples: Any) -> Any:
+        seen["writes"].append(list(triples))
+        return graph.SweepResult()
+
+    async def hold(db: Any, claim: Any) -> bool:
+        return True
+
+    async def complete(db: Any, claim: Any, *, now: Any) -> int:
+        seen["complete"] += 1
+        return 1
+
+    monkeypatch.setattr(gc, "pass_allowed", lambda org: True)
+    monkeypatch.setattr(gc, "tenant_session", session)
+    monkeypatch.setattr(gc, "_connection_id", connection_id)
+    monkeypatch.setattr(gc.graph, "org_default_code", default)
+    monkeypatch.setattr(gc.graph, "write_connection_edges", write)
+    monkeypatch.setattr(gc.queue, "hold", hold)
+    monkeypatch.setattr(gc.queue, "complete", complete)
+    _reads(monkeypatch, answers)
+    return seen
+
+
+@pytest.mark.parametrize("stop", [
+    api_egress.Refused(429, "org_read_share"),
+    "page_cap",
+])
+async def test_a_partial_pass_writes_nothing_and_settles(monkeypatch, stop) -> None:
+    if stop == "page_cap":
+        monkeypatch.setattr(gc, "MAX_PAGES_PER_NIGHT", 1)
+        answers = [_page([_contact("1", email="a@acme.example")], True)]
+    else:
+        answers = [_page([_contact("1", email="a@acme.example")], True), stop]
+    seen = _pass_world(monkeypatch, answers)
+    result = await gc.run_pass("org", claim=object())
+    assert not result.full and seen["writes"] == [] and seen["complete"] == 1
+
+
+async def test_a_full_pass_writes_once(monkeypatch) -> None:
+    seen = _pass_world(monkeypatch, [_page([_contact("1", email="a@acme.example")], False)])
+    result = await gc.run_pass("org", claim=object())
+    assert result.full and seen["complete"] == 1
+    (triples,) = seen["writes"]
+    assert triples == [("0b0e8c1e-5c7a-4f6e-9a35-c3d0c0de3a01:1", "address", "a@acme.example"),
+                       ("0b0e8c1e-5c7a-4f6e-9a35-c3d0c0de3a01:1", "domain", "acme.example")]
+
+
+async def test_a_restart_never_seeds_a_second_pass_on_one_day(monkeypatch) -> None:
+    """P2: the memory of the seeded day goes with a restart. A job of the day
+    in any state (done too) stops the seed."""
+    from datetime import UTC, datetime
+
+    held: set[str] = set()
+    made: list[str] = []
+
+    @asynccontextmanager
+    async def session(org: str) -> Any:
+        yield object()
+
+    async def seen_key(db: Any, kind: str, key: str) -> bool:
+        assert kind == gc.CONNECTION_KIND
+        return key in held
+
+    async def enqueue(db: Any, kind: str, payload: Any, **kw: Any) -> None:
+        made.append(kw["dedupe_key"])
+        held.add(kw["dedupe_key"])  # it runs and ends `done`: still seen
+
+    monkeypatch.setattr(gc, "pass_allowed", lambda org: True)
+    monkeypatch.setattr(gc, "tenant_session", session)
+    monkeypatch.setattr(gc.queue, "seen_key", seen_key)
+    monkeypatch.setattr(gc.queue, "enqueue", enqueue)
+    monkeypatch.setattr(gc, "_SEEDED_DAY", {})
+    night = datetime(2026, 11, 29, 21, 15, tzinfo=UTC)
+    await gc.seed("org", night)
+    gc._SEEDED_DAY.clear()  # a restart at the 21:30 release slot
+    await gc.seed("org", night.replace(minute=45))
+    assert made == ["graph_connections:2026-11-29"]
+    await gc.seed("org", datetime(2026, 11, 29, 20, 59, tzinfo=UTC))
+    assert len(made) == 1, "no seed before the hour"
