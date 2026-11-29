@@ -24,7 +24,7 @@ const PR = "https://github.com/acme/repo/pull/2971";
 
 const stages = (ci: Record<string, unknown> = { state: "passed", link: PR, since: "2026-11-29T15:20:00Z" }) => [
   { stage: "build", state: "passed", since: "2026-11-29T14:10:00Z", link: PR, detail: null },
-  { stage: "verify", state: "pending", since: "2026-11-29T14:30:00Z", link: null, detail: "claimed" },
+  { stage: "verify", state: "pending", since: "2026-11-29T14:30:00Z", link: null, detail: "claimed", record: "v2" },
   { stage: "review", state: "pending", since: "2026-11-29T15:00:00Z", link: null, detail: "claimed" },
   { stage: "ci", link: null, detail: null, ...ci },
   { stage: "merge", state: "pending", since: null, link: null, detail: null },
@@ -69,6 +69,16 @@ describe("the work path in the dock", () => {
     expect(out).toMatch(/data-agent-path-step="live" data-agent-path-status="no-data"/);
     expect(out).toContain("PR 2971");
     expect(out).toContain("builder");
+    // The reader hears the role too (F4).
+    expect(out).toMatch(/aria-label="Claimed \(lane-amr5, builder\)/);
+  });
+
+  it("reads a Released stage that is not tracked as no data (F5)", () => {
+    const map = answer({ stage: "release" });
+    map.runs[0].stages = map.runs[0].stages?.map((s) =>
+      s.stage === "live" ? { ...s, state: "na", detail: "not tracked yet" } : s,
+    );
+    expect(dock(map)).toMatch(/data-agent-path-step="live" data-agent-path-status="no-data"/);
   });
 
   it("draws a stuck step in the AMR-9 tone", () => {

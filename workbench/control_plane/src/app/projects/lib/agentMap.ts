@@ -105,13 +105,19 @@ export const WORK_STAGE_DETAILS = [
 ] as const;
 export type WorkStageDetail = (typeof WORK_STAGE_DETAILS)[number];
 
-/** SW-119. One stage of the task of a run. `link` is `null` unless `safeLink` kept it. */
+/**
+ * SW-119. One stage of the task of a run. `link` is `null` unless `safeLink` kept it.
+ * AMR-11: `record` is the id of the child run whose claim decides the stage. The
+ * server gives it only when that child is a row of the same answer (the ONE
+ * `seen` text), else `null`.
+ */
 export interface MapStage {
   stage: WorkStageKey;
   state: WorkStageState;
   since: string | null;
   link: string | null;
   detail: WorkStageDetail | null;
+  record: string | null;
 }
 
 /**
@@ -522,6 +528,7 @@ function stagesOf(value: unknown[]): MapStage[] {
       since: text(row.since) || null,
       link: safeLink(row.link),
       detail: (WORK_STAGE_DETAILS as readonly string[]).includes(detail) ? (detail as WorkStageDetail) : null,
+      record: text(row.record) || null,
     }];
   });
 }

@@ -16,15 +16,15 @@ const PR = "https://github.com/acme/repo/pull/2971";
 const RELEASE = "https://github.com/acme/repo/actions/runs/77";
 
 const stage = (key: string, state: string, over: Record<string, unknown> = {}) => ({
-  stage: key, state, since: null, link: null, detail: null, ...over,
+  stage: key, state, since: null, link: null, detail: null, record: null, ...over,
 });
 
 /** Every SW-119 stage passed or claimed: the full path of a released task. */
 const fullStages = () => [
   stage("audit", "na", { detail: "not tracked yet" }),
   stage("build", "passed", { since: "2026-11-29T14:10:00Z", link: PR }),
-  stage("verify", "pending", { since: "2026-11-29T14:30:00Z", detail: "claimed" }),
-  stage("review", "pending", { since: "2026-11-29T15:00:00Z", detail: "claimed" }),
+  stage("verify", "pending", { since: "2026-11-29T14:30:00Z", detail: "claimed", record: "v1" }),
+  stage("review", "pending", { since: "2026-11-29T15:00:00Z", detail: "claimed", record: "rv1" }),
   stage("preview", "na", { detail: "not tracked yet" }),
   stage("ci", "passed", { since: "2026-11-29T15:20:00Z", link: PR }),
   stage("merge", "passed", { since: "2026-11-29T16:00:00Z", link: PR }),
@@ -75,7 +75,7 @@ describe("the full path", () => {
     expect(all.map((s) => s.label)).toEqual([
       "Claimed", "Built", "Verified", "Reviewed", "PR 2971", "CI passed", "Merge queue", "Merged", "Released", "Live",
     ]);
-    expect(stepWords(byKey(all, "claimed"), NOW)).toBe("Claimed (lane-amr5) · 13:47");
+    expect(stepWords(byKey(all, "claimed"), NOW)).toBe("Claimed (lane-amr5, builder) · 13:47");
     expect(byKey(all, "claimed").role).toBe("builder");
     expect(stepWords(byKey(all, "verified"), NOW)).toBe("Verified (Sonnet 5.5, claimed) · 14:30");
     expect(stepWords(byKey(all, "reviewed"), NOW)).toBe("Reviewed (Opus 5.5, claimed) · 15:00");
@@ -101,6 +101,27 @@ describe("the full path", () => {
   it("draws no queue step after a merge that no queue job of the read holds", () => {
     const all = steps(read({ children: [] }));
     expect(all.map((s) => s.key)).not.toContain("queue");
+  });
+
+  it("draws the queue step done after a merge only when the queue job passed", () => {
+    const queue = (state: string) =>
+      byKey(steps(read({ children: [{ child_id: "q1", run_id: "r1", session_id: "a", name: "queue", state, age: 300,
+        last_at: "2026-11-29T15:40:00Z", job_kind: "merge_queue", link: null }] })), "queue");
+    expect(queue("completed")).toMatchObject({ status: "done", tone: "ok", at: "2026-11-29T15:40:00Z", note: null });
+    expect(queue("failed")).toMatchObject({ status: "done", tone: "failed", note: "failed" });
+    // `session=` says working for an open job: Open, not done, with no time.
+    expect(queue("working")).toMatchObject({ status: "todo", tone: "ok", at: null, note: "open" });
+    expect(queue("abandoned")).toMatchObject({ status: "todo", tone: "ok", at: null, note: "unknown" });
+  });
+
+  it("reads a Released or Live stage that is not tracked as no data", () => {
+    const stages = fullStages().map((s) =>
+      s.stage === "release" ? stage("release", "na", { detail: "not tracked yet" })
+        : s.stage === "live" ? stage("live", "pending", { detail: "not tracked yet" }) : s,
+    );
+    const all = steps(read({ stages, stage: null }));
+    expect(byKey(all, "released")).toMatchObject({ status: "todo", noData: true, note: null });
+    expect(byKey(all, "live")).toMatchObject({ status: "todo", noData: true, note: null });
   });
 
   it("returns no path when the read gives no stages (an older gateway)", () => {
@@ -198,21 +219,32 @@ describe("an inline handoff", () => {
 describe("a hidden step shows its kind only", () => {
   it("reads Reviewed with no name when the read holds no row of the reviewer", () => {
     // The stage says claimed: a reviewer under a run that the viewer cannot see.
-    const map = read({
-      children: [{ child_id: "v1", run_id: "r1", session_id: "a", name: "verifier", state: "completed", model: "Sonnet 5.5", age: 900 }],
-    });
+    // The server gives no record id for it. An older visible reviewer is not named.
+    const stages = fullStages().map((s) => (s.stage === "review" ? { ...s, record: null } : s));
+    const map = read({ stages });
     const reviewed = byKey(steps(map), "reviewed");
     expect(reviewed).toMatchObject({ label: "Reviewed", who: null, role: null, status: "done", note: "claimed" });
     expect(stepWords(reviewed, NOW)).toBe("Reviewed (claimed) · 15:00");
     expect(JSON.stringify(workPath(input(map)))).not.toContain("Opus");
   });
 
-  it("names no row of another task, and no row for a stage with no record", () => {
+  it("names the record of the stage, never the newest row that looks like one", () => {
+    // The verify record is v1. A newer row named "verifier" is not the record.
     const children = [
-      { child_id: "rv9", run_id: "r9", session_id: "a", name: "reviewer", state: "completed", model: "Other Model", age: 5 },
+      { child_id: "v1", run_id: "r1", session_id: "a", name: "first", state: "completed", model: "Haiku 5", age: 900 },
+      { child_id: "v9", run_id: "r1", session_id: "a", name: "verifier", state: "completed", model: "Other Model", age: 5 },
+    ];
+    expect(byKey(steps(read({ children })), "verified").who).toBe("Haiku 5");
+  });
+
+  it("names no row of another task, no id that the read lacks, and no row for a stage with no record", () => {
+    const children = [
+      { child_id: "rv1", run_id: "r9", session_id: "a", name: "reviewer", state: "completed", model: "Other Model", age: 5 },
     ];
     const reviewed = byKey(steps(read({ children })), "reviewed");
     expect(reviewed.who).toBeNull();
+    const ghost = fullStages().map((s) => (s.stage === "review" ? { ...s, record: "not-in-read" } : s));
+    expect(byKey(steps(read({ stages: ghost })), "reviewed").who).toBeNull();
     const stages = fullStages().map((s) => (s.stage === "verify" ? stage("verify", "pending") : s));
     expect(byKey(steps(read({ stages })), "verified").who).toBeNull();
   });
@@ -251,7 +283,7 @@ describe("the read", () => {
       stages: [stage("build", "passed", { detail: "<b>agent text</b>" }), stage("deploy", "passed"), stage("ci", "bogus")],
       role: "admin",
     });
-    expect(map.runs[0].stages).toEqual([{ stage: "build", state: "passed", since: null, link: null, detail: null }]);
+    expect(map.runs[0].stages).toEqual([{ stage: "build", state: "passed", since: null, link: null, detail: null, record: null }]);
     expect(map.sessions[0].role).toBeNull();
   });
 

@@ -15,16 +15,20 @@
  * Live have no data until SW-72 (task 4251).
  *
  * ⚠️ ONE visibility rule. A name comes only from a row of `session=`, which
- * the ONE `seen` text gives. A stage reads every run of the task, so a
- * reviewer under a run that the viewer cannot see gives the stage and no row.
- * Then the step shows its kind ("Reviewed") with no name. A taker or a giver
+ * the ONE `seen` text gives. The server names the record that decides each
+ * claim stage (`record`), and it gives the id only when that row is in the
+ * same answer. A stage reads every run of the task, so a reviewer under a run
+ * that the viewer cannot see gives the stage and no record. Then the step
+ * shows its kind ("Reviewed") with no name. The client has no classifier of
+ * its own: `work_stage.py` is the one seam. A taker or a giver
  * that the map does not name reads "another agent" or "a person".
  *
  * ⚠️ The stage order is the order of the server (`work_stage.STAGES`). This
  * file maps each stage to one step of the path and keeps no second order of
  * the stages.
  */
-import { type BatonTone, PERSON_LATE_S, PERSON_STUCK_S } from "./agentBaton";
+import { type BatonTone, PERSON_LATE_S, PERSON_STUCK_S, worse } from "./agentBaton";
+import { JOB_STATE_WORDS } from "./agentDownstream";
 import {
   A_PERSON,
   type MapChild,
@@ -123,14 +127,6 @@ const STEP_OF_STAGE: Record<WorkStageKey, PathStepKey | null> = {
   live: "live",
 };
 
-/**
- * The words in a sub-agent name that make it a verifier or a reviewer. They
- * mirror `VERIFY_WORD` and `REVIEW_WORD` of `work_stage.py`, so the dock names
- * the record that the stage reads. A word must start the match.
- */
-const VERIFY_WORD = /\bverif/i;
-const REVIEW_WORD = /\breview/i;
-
 /** "2971" from a pull request link, or "". */
 export function pullNumber(link: string | null): string {
   const hit = /\/pull\/(\d+)(?:[/?#]|$)/.exec(link ?? "");
@@ -207,8 +203,9 @@ function step(key: PathStepKey, over: Partial<PathStep> = {}): PathStep {
  */
 function fromStage(stage: MapStage | undefined): Partial<PathStep> {
   if (!stage) return { noData: true };
-  const note = stage.detail === "not tracked yet" || stage.detail === "no release record" ? null : stage.detail;
-  const noData = stage.state === "pending" && stage.detail === "no release record";
+  const untracked = stage.detail === "not tracked yet" || stage.detail === "no release record";
+  const note = untracked ? null : stage.detail;
+  const noData = (stage.state === "pending" || stage.state === "na") && untracked;
   if (stage.state === "passed" || stage.state === "waived") {
     return { status: "done", at: stage.since, link: stage.link, note };
   }
@@ -220,11 +217,6 @@ function fromStage(stage: MapStage | undefined): Partial<PathStep> {
   return { status: "todo", at: ran ? stage.since : null, link: stage.link, note, noData };
 }
 
-/** True when an agent record stands behind a claim stage (§3.11.7). Only then can a row name it. */
-function claimed(stage: MapStage | undefined): boolean {
-  return ["claimed", "claimed failed", "running", "unknown"].includes(stage?.detail ?? "");
-}
-
 /** The tone of the current step: a person wait reads late after 4 hours and stuck after 24 hours (AMR-9). */
 function waitTone(run: MapRun, nowMs: number): BatonTone {
   if (!run.waiting_on_person) return "ok";
@@ -232,11 +224,6 @@ function waitTone(run: MapRun, nowMs: number): BatonTone {
   if (Number.isNaN(at)) return "ok";
   const ageS = (nowMs - at) / 1000;
   return ageS >= PERSON_STUCK_S ? "stuck" : ageS >= PERSON_LATE_S ? "late" : "ok";
-}
-
-function worseTone(a: BatonTone, b: BatonTone): BatonTone {
-  const rank: Record<BatonTone, number> = { ok: 0, late: 1, stuck: 2, failed: 3 };
-  return rank[b] > rank[a] ? b : a;
 }
 
 /**
@@ -252,16 +239,17 @@ export function workPath(input: PathInput): WorkPath | null {
   const jobs = input.jobs.filter((j) => ours(j.run_id));
 
   /**
-   * The agent that the read names for a claim stage, or `null`. A record that
-   * the viewer cannot see has no row, so it gives `null`. A sub-agent holds no
-   * SW-59a role, so the step names no role.
+   * The agent of the record that decides a claim stage (`record`), or `null`.
+   * A record that the viewer cannot see has no id and no row, so it names no
+   * one. A sub-agent holds no SW-59a role, so the step names no role.
    */
-  const named = (word: RegExp, kind: MapJob["kind"] | null): Pick<PathStep, "who"> => {
-    const sub = newest(kids.filter((c) => word.test(c.name)));
-    const job = kind ? newest(jobs.filter((j) => j.kind === kind)) : null;
-    const pick = newest([sub, job].filter((r): r is MapChild | MapJob => r !== null));
-    if (!pick) return { who: null };
-    return { who: "model" in pick ? pick.model || pick.name : pick.name };
+  const named = (stage: MapStage | undefined): Pick<PathStep, "who"> => {
+    const id = stage?.record;
+    if (!id) return { who: null };
+    const sub = kids.find((c) => c.child_id === id);
+    if (sub) return { who: sub.model || sub.name };
+    const job = jobs.find((j) => j.child_id === id);
+    return { who: job ? job.name : null };
   };
 
   const build = stageOf("build");
@@ -278,8 +266,8 @@ export function workPath(input: PathInput): WorkPath | null {
       role: input.holder.role,
     }),
     step("built", { ...fromStage(build), link: null }),
-    step("verified", { ...fromStage(stageOf("verify")), ...(claimed(stageOf("verify")) ? named(VERIFY_WORD, null) : {}) }),
-    step("reviewed", { ...fromStage(stageOf("review")), ...(claimed(stageOf("review")) ? named(REVIEW_WORD, "review") : {}) }),
+    step("verified", { ...fromStage(stageOf("verify")), ...named(stageOf("verify")) }),
+    step("reviewed", { ...fromStage(stageOf("review")), ...named(stageOf("review")) }),
     step("pr", {
       label: prLink && pullNumber(prLink) ? `PR ${pullNumber(prLink)}` : STEP_WORDS.pr,
       status: prLink ? "done" : "todo",
@@ -293,7 +281,17 @@ export function workPath(input: PathInput): WorkPath | null {
   // none, the path draws no queue step, so it never claims one.
   if (!merged) steps.push(step("queue", fromStage(merge)));
   else if (queueJob) {
-    steps.push(step("queue", { status: "done", at: queueJob.last_at, link: queueJob.link, who: queueJob.name }));
+    // Only a passed queue job is done. A failed one draws failed. Any other
+    // state, then a merge by hand, is not done: the queue passed nothing.
+    const ended = queueJob.state === "passed" || queueJob.state === "failed";
+    steps.push(step("queue", {
+      status: ended ? "done" : "todo",
+      at: ended ? queueJob.last_at : null,
+      link: queueJob.link,
+      who: queueJob.name,
+      note: queueJob.state === "passed" ? null : JOB_STATE_WORDS[queueJob.state].toLowerCase(),
+      tone: queueJob.state === "failed" ? "failed" : "ok",
+    }));
   }
   steps.push(step("merged", merged ? fromStage(merge) : { noData: !merge }));
   steps.push(step("released", fromStage(stageOf("release"))));
@@ -304,7 +302,7 @@ export function workPath(input: PathInput): WorkPath | null {
     if (s.key !== current) continue;
     s.status = "current";
     s.noData = false;
-    s.tone = worseTone(s.tone, waitTone(run, nowMs));
+    s.tone = worse(s.tone, waitTone(run, nowMs));
   }
   return { items: placeHandoffs(steps, handoffsOf(input)), current: steps.some((s) => s.key === current) ? current : null };
 }
@@ -357,7 +355,7 @@ export function placeHandoffs(steps: readonly PathStep[], handoffs: readonly Pat
 
 /** "Verified (Sonnet 5.5, claimed) 13:47": the words of one step, for a reader. */
 export function stepWords(s: PathStep, nowMs: number): string {
-  const inner = [s.who, s.note].filter(Boolean).join(", ");
+  const inner = [s.who, s.role, s.note].filter(Boolean).join(", ");
   const when = stepTime(s.at, nowMs);
   const state = s.status === "current" ? "now" : s.noData ? "no data yet" : s.status === "todo" ? "not yet" : "";
   return [`${s.label}${inner ? ` (${inner})` : ""}`, when, state].filter(Boolean).join(" · ");
