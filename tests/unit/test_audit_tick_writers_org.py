@@ -1349,10 +1349,11 @@ def test_the_tree_scan_reads_a_file_that_names_no_audit_token(tmp_path: Path) ->
 
 
 # ==========================================================================
-# 6. A run with no thread id reads no org from ``_RUN_ORG`` (task 2221 slice 3
-#    review). ``_claim_run_org(None, org)`` keys a native sub-run under None,
-#    so a batch run with no org must not read that shared key, or it stamps
-#    the sub-run's tenant on its own row.
+# 6. A read of ``_RUN_ORG`` needs a thread id (task 2221 slice 3 review).
+#    Defence in depth: ``_run_agent_inner`` and ``run_agent_stream`` default
+#    the thread id before any read, so a None key cannot occur today. The
+#    guard keeps a later caller with no thread id from reading another run's
+#    org under a shared None key.
 # ==========================================================================
 _EXECUTOR = REPO / "apps/services/orchestrator/orchestrator/executor.py"
 #: The reads that may take ``thread_id`` as it is: the claim and its pop, and a
