@@ -4193,6 +4193,14 @@ async def _term_total(slug: str, params: dict[str, Any], page: int | None, term:
                "other, and it holds the most values")
     else:
         why = ""
+    if not why and body.get("other_word"):
+        # Task 4343: no card and no stored answer can hold this word.
+        totals = "\n".join(f"- {c['label']} (field {c['key']}): "
+                           f"{_term_figure(read[c['key']])}" for c in top)
+        return (f'{ASK_FIRST}: "{word}" can mean more than one field, and their totals '
+                "differ. Give no total yet. Ask the member which one, in your reply, "
+                f"with these:\n{totals}\nThen call crm_aggregate with field set to "
+                "the field that the member names.")
     q = body.get("ask") if isinstance(body.get("ask"), dict) else None
     if not why and q is not None and _one_question_open():
         figures = {c["key"]: _term_figure(read[c["key"]]) for c in top}
