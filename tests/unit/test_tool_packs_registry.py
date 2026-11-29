@@ -106,7 +106,8 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "email", "email-setup", "crm-records",
         "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "calendar-day",
-        "mail-tasks", "projects-cycles", "studio", "studio-more", "studio-approvals",
+        "mail-tasks", "projects-cycles", "studio", "studio-records", "studio-more",
+        "studio-approvals",
         "studio-workflows", "studio-repair", "studio-apps", "studio-share", "org-admin", "people",
         "calendar-connections", "notes", "chat-threads",
     )
@@ -326,9 +327,10 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
                           "projects-cycles": "projects",  # WS-39 SP-5a
                           "calendar-day": "projects",
                           "mail-tasks": "projects",  # P-1b (task 3922)
-                          "studio-more": "studio"}  # WS-67 TS-1b
+                          "studio-more": "studio",  # WS-67 TS-1b
+                          "studio-records": "studio"}  # WS-STU F10b-1
     # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
-    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more"}
+    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more", "studio-records"}
     for follower, parent in tp.FOLLOWS.items():
         assert tp.pack(follower) is not None and tp.pack(parent) is not None
         assert follower != parent and parent not in tp.FOLLOWS
@@ -692,14 +694,17 @@ STUDIO_TOOLS = ("studio_describe", "studio_draft", "studio_interview",
                 "studio_list_actions", "studio_outline", "studio_patch", "studio_plan",
                 "studio_validate", "studio_save", "studio_publish")
 #: WS-67 TS-1b: the ``studio-more`` pack. The three skill tools (STU-F2d), the
-#: delete (STU-A5c-2), the ready apps (STU-K1d), the two record reads (STU-D2b), the
-#: three record writes (STU-B2c-2b), the door read (STU-B2b-2c), then the one
-#: workflow read (STB-6a).
+#: delete (STU-A5c-2), the ready apps (STU-K1d), the package read (STU-D2b), the
+#: door read (STU-B2b-2c), then the one workflow read (STB-6a). WS-STU F10b-1
+#: moved the four record tools to ``studio-records``.
 STUDIO_MORE_TOOLS = ("studio_skill_list", "studio_skill_save", "studio_skill_state",
                      "studio_delete_package", "studio_template_list",
                      "studio_create_from_template", "studio_package_get",
-                     "studio_record_list", "studio_record_create", "studio_record_update",
-                     "studio_record_delete", "studio_app_read", "studio_workflow_read")
+                     "studio_app_read", "studio_workflow_read")
+#: WS-STU F10b-1: the ``studio-records`` pack. The record read (STU-D2b), then
+#: the three record writes (STU-B2c-2b).
+STUDIO_RECORDS_TOOLS = ("studio_record_list", "studio_record_create", "studio_record_update",
+                        "studio_record_delete")
 #: The rule lines that both Studio rules blocks hold. Each other rule is in one
 #: block only.
 STUDIO_SHARED_RULES = frozenset({
@@ -721,8 +726,8 @@ REPAIR_TOOLS = ("studio_skill_repair", "studio_skill_undo")
 APPS_TOOLS = ("custom_app_read", "custom_app_save", "custom_app_files", "custom_app_publish",
               "custom_app_share", "custom_app_data")
 #: Each pack of the Studio owner, in the order of ``PACKS``.
-STUDIO_PACKS = ("studio", "studio-more", "studio-approvals", "studio-workflows", "studio-repair",
-                "studio-apps", "studio-share")
+STUDIO_PACKS = ("studio", "studio-records", "studio-more", "studio-approvals",
+                "studio-workflows", "studio-repair", "studio-apps", "studio-share")
 
 
 def _studio_scope() -> set[str]:
@@ -736,12 +741,17 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     is the tools of its two packs."""
     family = sf.SKILL_FAMILIES["studio"]
     more = sf.SKILL_FAMILIES["studio-more"]
+    records = sf.SKILL_FAMILIES["studio-records"]
     assert family["owner"] == STUDIO and sf.is_pack("studio") and family["core"] is False
     assert more["owner"] == STUDIO and sf.is_pack("studio-more") and more["core"] is False
+    assert records["owner"] == STUDIO and sf.is_pack("studio-records")
+    assert records["core"] is False
     assert tuple(family["tools"]) == STUDIO_TOOLS
     assert tuple(more["tools"]) == STUDIO_MORE_TOOLS
+    assert tuple(records["tools"]) == STUDIO_RECORDS_TOOLS
     # STU-J2b-3a: the approval pack joins the owner's scope.
-    assert (set(family["tools"]) | set(more["tools"]) | set(APPROVAL_TOOLS)
+    assert (set(family["tools"]) | set(more["tools"]) | set(records["tools"])
+            | set(APPROVAL_TOOLS)
             | set(WORKFLOW_WRITES) | set(SHARE_TOOLS) | set(REPAIR_TOOLS)
             | set(APPS_TOOLS)) == _studio_scope()
     assert tuple(sf.SKILL_FAMILIES["studio-workflows"]["tools"]) == WORKFLOW_WRITES
@@ -750,9 +760,12 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     assert tuple(sf.SKILL_FAMILIES["studio-apps"]["tools"]) == APPS_TOOLS
     # STU-K1d added two ready-app tools (20 to 22), and STB-6a one workflow read (22 to 23).
     # WS-67 TS-1b split the 23 into a core of 10 and studio-more of 13, with no tool in both.
-    assert len(family["tools"]) == 10 and len(more["tools"]) == 13
+    # WS-STU F10b-1 moved the four record tools of studio-more to studio-records.
+    assert len(family["tools"]) == 10 and len(more["tools"]) == 9 and len(records["tools"]) == 4
     assert not set(family["tools"]) & set(more["tools"])
-    assert len(set(family["tools"]) | set(more["tools"])) == 23 <= tp.MAX_PACK_TOOLS == 35
+    assert not (set(family["tools"]) | set(more["tools"])) & set(records["tools"])
+    every = set(family["tools"]) | set(more["tools"]) | set(records["tools"])
+    assert len(every) == 23 and len(records["tools"]) <= tp.MAX_PACK_TOOLS == 35
 
 
 def test_the_studio_owner_is_in_no_registry_list() -> None:
@@ -802,6 +815,8 @@ def test_the_pack_loader_finds_the_owner_in_the_owner_list() -> None:
     assert tuple(tool_name(fn) for fn in tp.owner_tools("studio", module)) == STUDIO_TOOLS
     assert tuple(tool_name(fn) for fn in tp.owner_tools("studio-more", module)) == (
         STUDIO_MORE_TOOLS)
+    assert tuple(tool_name(fn) for fn in tp.owner_tools("studio-records", module)) == (
+        STUDIO_RECORDS_TOOLS)
 
 
 def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
@@ -814,6 +829,10 @@ def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
     more = tp.owner_tools("studio-more", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in more) == STUDIO_MORE_TOOLS
     assert all(inspect.iscoroutinefunction(fn) for fn in more)
+    # WS-STU F10b-1: and studio-records.
+    records = tp.owner_tools("studio-records", load_agent_module(STUDIO_DIR))
+    assert tuple(tool_name(fn) for fn in records) == STUDIO_RECORDS_TOOLS
+    assert all(inspect.iscoroutinefunction(fn) for fn in records)
     # STB-6b: the owner builds the second pack from the same module.
     writes = tp.owner_tools("studio-workflows", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in writes) == WORKFLOW_WRITES
@@ -831,6 +850,8 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     # WS-67 TS-1b: after a 422 on a skill save, studio-more says to load the
     # core with the load tool. It names no core tool.
     ("studio-more", STUDIO_MORE_TOOLS, frozenset({tp.LOAD_TOOL})),
+    # WS-STU F10b-1: the record pack names its four tools only.
+    ("studio-records", STUDIO_RECORDS_TOOLS, frozenset()),
     # TOF-3a F12c: the repair pack names its two tools only.
     ("studio-repair", REPAIR_TOOLS, frozenset()),
     # PAR-9: the Custom Apps pack names its six tools only.
@@ -875,13 +896,17 @@ def _rule_lines(rules: str) -> list[str]:
 
 def test_each_studio_rule_is_in_one_block_only() -> None:
     """WS-67 TS-1b: the split moved each rule of the old block to one of the two
-    blocks. Only the closing rule is in both. Mutation: copy a rule into the
-    other block -> red."""
+    blocks. Only the closing rule is in both. WS-STU F10b-1 moved the record
+    rules to a third block. Mutation: copy a rule into another block -> red."""
     core = _rule_lines(tp.PACKS["studio"].rules)
     more = _rule_lines(tp.PACKS["studio-more"].rules)
-    assert core and more
+    records = _rule_lines(tp.PACKS["studio-records"].rules)
+    assert core and more and records
     assert set(core) & set(more) == STUDIO_SHARED_RULES
-    assert len(core) == len(set(core)) and len(more) == len(set(more))
+    assert set(core) & set(records) == STUDIO_SHARED_RULES
+    assert set(more) & set(records) == STUDIO_SHARED_RULES
+    for block in (core, more, records):
+        assert len(block) == len(set(block))
 
 
 # -- 8a. The studio-approvals pack (STU-J2b-3a), a dark pack of the studio owner
@@ -944,7 +969,8 @@ def test_a_plain_turn_does_not_match_the_approval_words(words: str) -> None:
 
 
 def test_no_studio_tool_is_in_another_pack_or_an_injected_family() -> None:
-    for own_slug, own in (("studio", STUDIO_TOOLS), ("studio-more", STUDIO_MORE_TOOLS)):
+    for own_slug, own in (("studio", STUDIO_TOOLS), ("studio-more", STUDIO_MORE_TOOLS),
+                          ("studio-records", STUDIO_RECORDS_TOOLS)):
         for slug, fam in sf.SKILL_FAMILIES.items():
             if slug != own_slug:
                 assert not set(own) & set(fam["tools"]), (own_slug, slug)
@@ -952,16 +978,21 @@ def test_no_studio_tool_is_in_another_pack_or_an_injected_family() -> None:
 
 def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     """WS-67 TS-1b. studio-more is on wherever studio is on, with the same
-    surface and words. studio-workflows is not in FOLLOWS (owner-only, work_plan.md
-    section 6 D4). Mutation: drop the FOLLOWS entry, drop the surface, or add
-    studio-workflows to FOLLOWS -> red."""
+    surface and words. WS-STU F10b-1: so is studio-records, and it comes before
+    studio-more, so the cap drops studio-more first. studio-workflows is not in
+    FOLLOWS (owner-only, work_plan.md section 6 D4). Mutation: drop a FOLLOWS
+    entry, drop the surface, or add studio-workflows to FOLLOWS -> red."""
     assert tp.FOLLOWS["studio-more"] == "studio"
+    assert tp.FOLLOWS["studio-records"] == "studio"
     assert "studio-workflows" not in tp.FOLLOWS
     # STU-J2b-3a: the dark studio-approvals does not follow the core either.
-    assert tp.with_followers({"studio"}) == {"studio", "studio-more"}
+    assert tp.with_followers({"studio"}) == {"studio", "studio-records", "studio-more"}
     core, more = tp.PACKS["studio"], tp.PACKS["studio-more"]
-    assert more.surface_slugs == core.surface_slugs == ("studio",)
-    assert more.words == core.words
+    records = tp.PACKS["studio-records"]
+    assert more.surface_slugs == core.surface_slugs == records.surface_slugs == ("studio",)
+    assert more.words == core.words == records.words
+    order = list(tp.PACKS)
+    assert order.index("studio") < order.index("studio-records") < order.index("studio-more")
     # WS-STU J2d: the dark share pack is the last Studio pack, so the cap drops it
     # first of them. TOF-3a F12c: the dark repair pack is just before it. PAR-2a:
     # the dark org-admin pack comes after them all. P-5b-1 (task 3114): the dark
@@ -971,7 +1002,8 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # before the share pack.
     # PAR-11 part a (task 4012): the dark chat-threads pack of org-admin is last.
     # STU-J2b-3a: studio-approvals sits between studio-more and studio-workflows.
-    assert list(tp.PACKS)[-12:-5] == list(STUDIO_PACKS)
+    # WS-STU F10b-1: studio-records sits between studio and studio-more.
+    assert list(tp.PACKS)[-13:-5] == list(STUDIO_PACKS)
     assert list(tp.PACKS)[-5:] == ["org-admin", "people", "calendar-connections", "notes",
                                    "chat-threads"]
     assert "studio-share" not in tp.FOLLOWS
@@ -1104,7 +1136,8 @@ def test_the_studio_rules_tell_the_dark_and_the_lit_record_writes() -> None:
     resend with no data, and saved true as the only proof. The dark text: no
     write tool means record changes from chat are not open. The old line that
     no chat tool writes a record is gone. Mutation: drop either part -> red."""
-    rules = " ".join(tp.PACKS["studio-more"].rules.split())
+    # WS-STU F10b-1: the record rules moved to studio-records.
+    rules = " ".join(tp.PACKS["studio-records"].rules.split())
     lit = (
         "studio_record_create adds a record, studio_record_update changes one, and "
         "studio_record_delete deletes one.",
@@ -1125,7 +1158,13 @@ def test_the_studio_rules_tell_the_dark_and_the_lit_record_writes() -> None:
     for line in (*lit, dark):
         assert line in rules, line
     assert "No chat tool creates, changes or deletes a record" not in rules
-    assert "change the records of a package" in tp.PACKS["studio-more"].when
+    assert "change the records of a package" in tp.PACKS["studio-records"].when
+    # The rules of studio-more keep the package read and say nothing of a write.
+    more = " ".join(tp.PACKS["studio-more"].rules.split())
+    assert "Read the package first" in more and "studio_package_get" in more
+    assert "request_id" not in more and "studio_record_" not in more
+    # An app turn holds no studio_package_get, so the record rules never say to read it.
+    assert "studio_package_get" not in rules and "Read the package first" not in rules
 
 
 def test_the_studio_rules_tell_the_one_card_of_a_delete() -> None:
@@ -1220,6 +1259,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
         bullets={}, agent_name="orchestrator", no_egress=False, is_authorized=None)
     assert ("studio" in plan.offered) is offered, who
     assert ("studio-more" in plan.offered) is offered, who
+    assert ("studio-records" in plan.offered) is offered, who
     assert ("studio-approvals" in plan.offered) is offered, who
     assert ("studio-workflows" in plan.offered) is offered, who
     assert (STUDIO in plan.via_loader) is offered, who
@@ -1234,13 +1274,14 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-more" in alone.offered) is offered, who
     assert "studio-approvals" not in alone.offered, who
     assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
-    # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a
-    # member who holds Studio can hold the core, so only that row asks it.
+    # A run that holds the core still offers studio-more (WS-67 TS-1b), and
+    # studio-records (WS-STU F10b-1). Only a member who holds Studio can hold
+    # the core, so only that row asks it.
     if offered:
         held = await ti._plan_pack_loader(
             object(), lit, ["studio"], builds=[], current=50, pool=[], persona="",
             bullets={}, agent_name="orchestrator", no_egress=False, is_authorized=None)
-        assert held.offered == ("studio-more",), who
+        assert held.offered == ("studio-records", "studio-more"), who
 
 
 @pytest.mark.parametrize("who,open_,features,requests,core,more", [
@@ -1250,8 +1291,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     ("guest", True, GUEST, True, (), ()),
     ("denied member", True, DENIED, True, (), ()),
     # An open member in an org with no approval store: no record write.
-    ("no requests", True, HOLDER, False, STUDIO_TOOLS,
-     tuple(n for n in STUDIO_MORE_TOOLS if n not in RECORD_WRITES)),
+    ("no requests", True, HOLDER, False, STUDIO_TOOLS, STUDIO_MORE_TOOLS),
     ("all open", True, HOLDER, True, STUDIO_TOOLS, STUDIO_MORE_TOOLS),
 ])
 async def test_both_studio_packs_build_through_the_one_owner_filter(
@@ -1260,7 +1300,8 @@ async def test_both_studio_packs_build_through_the_one_owner_filter(
 ) -> None:
     """WS-67 TS-1b. The owner filter keys on the owner, so studio-more keeps
     STUDIO_ORGS, ``feature:studio`` and the drop of the record writes with no
-    code of its own. The real module and the real builder. Mutation: key the
+    code of its own. WS-STU F10b-1: so does studio-records, which now holds the
+    record writes. The real module and the real builder. Mutation: key the
     filter on the slug ``studio`` -> studio-more builds for a guest -> red."""
     monkeypatch.setattr(ti, "_studio_open", lambda: open_)
     monkeypatch.setattr(ti, "_studio_requests_open", lambda: requests)
@@ -1272,7 +1313,9 @@ async def test_both_studio_packs_build_through_the_one_owner_filter(
     monkeypatch.setattr(ti, "_pack_held", _clear)
     module = load_agent_module(STUDIO_DIR)
     ctx = {tp.PACK_RUN_KEY: "run-key-studio"}
-    for slug, want in (("studio", core), ("studio-more", more)):
+    records = () if not core else (
+        STUDIO_RECORDS_TOOLS if requests else ("studio_record_list",))
+    for slug, want in (("studio", core), ("studio-more", more), ("studio-records", records)):
         build = await ti._pack_tools(slug, ctx, module=module)
         assert build is not None and build.owner == STUDIO, (who, slug)
         assert tuple(tool_name(t) for t in build.tools) == want, (who, slug)
@@ -1491,6 +1534,7 @@ async def test_the_loader_offers_the_studio_pack_only_where_studio_orgs_holds_th
         no_egress=False, is_authorized=None)
     assert ("studio" in plan.offered) is open_
     assert ("studio-more" in plan.offered) is open_
+    assert ("studio-records" in plan.offered) is open_
     assert ("studio-approvals" in plan.offered) is open_
     assert ("studio-workflows" in plan.offered) is open_
     assert (STUDIO in plan.via_loader) is open_

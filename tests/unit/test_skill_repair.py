@@ -1629,7 +1629,8 @@ def test_flag_off_offers_no_repair_tool(monkeypatch) -> None:
 
     assert tp.PACKS["studio-repair"].owner == "studio-builder"
     assert "studio-repair" not in tp.FOLLOWS
-    assert tp.with_followers({"studio"}) == {"studio", "studio-more"}
+    # WS-STU F10b-1: studio-records follows the core too.
+    assert tp.with_followers({"studio"}) == {"studio", "studio-more", "studio-records"}
     assert "studio_skill_repair" not in tp.PACKS["studio-more"].tools
 
 

@@ -65,9 +65,11 @@ WHEN = {
     "studio": (
         "Load for AI Studio: build an app from a brief (manifest, actions), check it, "
         "show the plan card, save and publish it."),
+    # WS-STU F10b-1: studio-records holds the record tools, out of studio-more.
+    "studio-records": "Load for AI Studio: read and change the records of a package.",
     "studio-more": (
-        "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
-        "or read and change the records of a package."),
+        "Load for AI Studio: manage skills, ready apps, delete an app, read a package "
+        "or read workflows."),
     # STU-J2b-3a: the dark approval pack of the studio owner. It loads by its own words.
     "studio-approvals": "Load to ask for, list, approve or reject the approval of an AI Studio app version for the organization.",
     # STB-6b: the small pack of the workflow writes, of the studio owner.

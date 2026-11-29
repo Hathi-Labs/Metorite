@@ -362,15 +362,21 @@ def test_the_family_holds_both_new_tools_in_the_order_of_the_module() -> None:
     tools = tuple(sf.SKILL_FAMILIES["studio"]["tools"])
     assert "studio_interview" in tools and "studio_plan" in tools
     # WS-67 TS-1b: the core holds the builder tools, then save and publish.
-    # studio-more holds the skill tools, the other package tools, the record
-    # tools and the workflow read (STB-6a).
+    # studio-more holds the skill tools, the other package tools, the package
+    # read, the door read and the workflow read (STB-6a). WS-STU F10b-1:
+    # studio-records holds the record read and the three record writes.
     save_publish = (st.studio_save, st.studio_publish)
     assert tools == tuple(fn.__name__ for fn in (*st.STUDIO_TOOLS, *save_publish))
+    records = (st.studio_record_list, st.studio_record_create, st.studio_record_update,
+               st.studio_record_delete)
     more = tuple(sf.SKILL_FAMILIES["studio-more"]["tools"])
     assert more == tuple(fn.__name__ for fn in (
         *st.STUDIO_SKILL_TOOLS,
         *(fn for fn in st.STUDIO_PACKAGE_TOOLS if fn not in save_publish),
-        *st.STUDIO_RECORD_TOOLS, *st.STUDIO_WORKFLOW_TOOLS))
+        *(fn for fn in st.STUDIO_RECORD_TOOLS if fn not in records),
+        *st.STUDIO_WORKFLOW_TOOLS))
+    assert tuple(sf.SKILL_FAMILIES["studio-records"]["tools"]) == tuple(
+        fn.__name__ for fn in records)
     assert all(inspect.iscoroutinefunction(fn) for fn in st.STUDIO_TOOLS)
 
 

@@ -324,6 +324,8 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
     assert pack.studio_tool_names() == (
         frozenset(SKILL_FAMILIES["studio"]["tools"])
         | frozenset(SKILL_FAMILIES["studio-more"]["tools"])
+        # WS-STU F10b-1: the record tools of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-records"]["tools"])
         | frozenset(SKILL_FAMILIES["studio-workflows"]["tools"])
         | frozenset(SKILL_FAMILIES["studio-share"]["tools"])
         | frozenset(SKILL_FAMILIES["studio-repair"]["tools"])

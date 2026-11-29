@@ -553,9 +553,10 @@ def test_no_write_joins_the_workflows_family() -> None:
     in the studio pack only."""
     assert sf.SKILL_FAMILIES["workflows"]["tools"] == (
         "get_workflow_run", "list_workflows", "run_workflow")
-    # WS-67 TS-1b: the read sits in studio-more, the 13 tools beside the core of 10.
+    # WS-67 TS-1b: the read sits in studio-more, beside the core of 10. WS-STU
+    # F10b-1 moved the four record tools out, so studio-more holds 9.
     more = sf.SKILL_FAMILIES["studio-more"]["tools"]
-    assert more[-1] == "studio_workflow_read" and len(more) == 13
+    assert more[-1] == "studio_workflow_read" and len(more) == 9
     assert len(sf.SKILL_FAMILIES["studio"]["tools"]) == 10
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != "studio-more":
@@ -633,8 +634,12 @@ def test_a_studio_turn_that_loads_the_email_pack_keeps_the_studio_pack(
     production base (56) with the load tool (+1). Each pack stays: 56 + 1 + 31
     + 10 + 13 - 1 (the email specialist) = 110, which is ``MAX_REQUEST_TOOLS``.
     WS-67 TS-1b: the Studio tools are two packs, the core and studio-more. With
-    one more Studio tool the cap drops studio-more. Mutation: add one tool to a
-    Studio family -> red."""
+    one more Studio tool the cap drops studio-more.
+
+    WS-STU F10b-1: the Studio tools are three packs now, so the email pack is a
+    fourth pack. The cap of 3 packs drops studio-more (9 tools), and the turn
+    keeps the core and studio-records: 56 + 1 + 31 + 10 + 4 - 1 = 101.
+    Mutation: drop the core, or drop studio-records before studio-more -> red."""
     from acb_common import get_settings
     from acb_skills import tool_packs as tp
 
@@ -646,12 +651,12 @@ def test_a_studio_turn_that_loads_the_email_pack_keeps_the_studio_pack(
                        surface="studio")
     choice = tp.choose(turn, allowed=frozenset(sf.pack_slugs()), base_tools=PROD_BASE + 1,
                        specialists=SPECIALISTS)
-    assert set(choice.slugs) == {"email", "studio", "studio-more"}, choice
-    assert choice.skipped == () and choice.evicted == (), choice
+    assert set(choice.slugs) == {"email", "studio", "studio-records"}, choice
+    assert choice.skipped == ("studio-more",) and choice.evicted == (), choice
 
     def size(slug: str) -> int:
         return len(sf.SKILL_FAMILIES[slug]["tools"])
 
-    total = (PROD_BASE + 1 + size("email") + size("studio") + size("studio-more")
+    total = (PROD_BASE + 1 + size("email") + size("studio") + size("studio-records")
              - SPECIALISTS["email-assistant"])
-    assert total <= tp.MAX_REQUEST_TOOLS == 110, total
+    assert total == 101 <= tp.MAX_REQUEST_TOOLS == 110, total

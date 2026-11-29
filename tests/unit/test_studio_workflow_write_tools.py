@@ -854,11 +854,14 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # notes pack of that owner comes last of all.
     # PAR-9: the Custom Apps pack of the studio owner comes before the share pack.
     # PAR-11 part a (task 4012): the chat-threads pack of org-admin comes last of all.
-    assert sf.pack_slugs()[-12:-5] == ("studio", "studio-more", "studio-approvals", PACK,
-                                      "studio-repair", "studio-apps", "studio-share"), (
+    # WS-STU F10b-1: studio-records sits between the core and studio-more.
+    assert sf.pack_slugs()[-13:-5] == ("studio", "studio-records", "studio-more",
+                                      "studio-approvals", PACK, "studio-repair",
+                                      "studio-apps", "studio-share"), (
         "after studio, so the cap drops it first")
-    assert tp.owner_packs(STUDIO) == ("studio", "studio-more", "studio-approvals", PACK,
-                                      "studio-repair", "studio-apps", "studio-share")
+    assert tp.owner_packs(STUDIO) == ("studio", "studio-records", "studio-more",
+                                      "studio-approvals", PACK, "studio-repair",
+                                      "studio-apps", "studio-share")
     assert not set(fam["tools"]) & set(sf.SKILL_FAMILIES["studio-more"]["tools"])
     found = tp.PACKS[PACK]
     assert found.owner == STUDIO and found.delegation_refusal and not found.surface_slugs
@@ -939,8 +942,12 @@ def test_a_studio_turn_with_the_pack_stays_within_the_request_cap(
     """A turn on the Studio surface whose words ask to publish a workflow, at
     the production base (56) with the load tool (+1): 56 + 1 + 10 + 13 + 9 = 89
     tools, under ``MAX_REQUEST_TOOLS`` (82 before the seven tools of PAR-8a). WS-67 TS-1b: the two Studio packs and
-    this pack are the three places of ``MAX_PACKS``. Mutation: grow the pack
-    past the room -> red."""
+    this pack are the three places of ``MAX_PACKS``.
+
+    WS-STU F10b-1: the Studio tools are three packs now, so this pack is a
+    fourth pack. The cap of 3 packs drops studio-more (9 tools), and the turn
+    keeps the core and studio-records: 56 + 1 + 10 + 4 + 9 = 80 tools.
+    Mutation: grow the pack past the room -> red."""
     from acb_common import get_settings
 
     from tests.unit.test_pack_turn_keeps_used_packs import PROD_BASE, SPECIALISTS
@@ -950,10 +957,10 @@ def test_a_studio_turn_with_the_pack_stays_within_the_request_cap(
                        "publish the workflow Chase invoices", True, surface="studio")
     choice = tp.choose(turn, allowed=frozenset(sf.pack_slugs()), base_tools=PROD_BASE + 1,
                        specialists=SPECIALISTS)
-    assert choice.slugs == ("studio", "studio-more", PACK), choice
-    assert choice.skipped == () and choice.evicted == (), choice
+    assert choice.slugs == ("studio", "studio-records", PACK), choice
+    assert choice.skipped == ("studio-more",) and choice.evicted == (), choice
     total = PROD_BASE + 1 + sum(len(sf.SKILL_FAMILIES[s]["tools"]) for s in choice.slugs)
-    assert total <= tp.MAX_REQUEST_TOOLS == 110, total
+    assert total == 80 <= tp.MAX_REQUEST_TOOLS == 110, total
 
 
 def test_with_the_email_pack_the_three_packs_do_not_fit() -> None:
@@ -961,8 +968,10 @@ def test_with_the_email_pack_the_three_packs_do_not_fit() -> None:
     send 119 tools (112 before the seven tools of PAR-8a). The cap drops the pack that came by the surface alone first
     (task 1573), so the member's words keep the email and the workflow writes.
     WS-67 TS-1b: the last pack that came by the surface alone is studio-more,
-    so the core now stays (106 tools with PAR-8a). This test records the limit,
-    and it is an open item of the owner."""
+    so the core now stays (106 tools with PAR-8a). WS-STU F10b-1: studio-records
+    came by the surface alone too, so the cap drops studio-more, then
+    studio-records, and the core stays. The tools stay 106. This test records
+    the limit, and it is an open item of the owner."""
     from tests.unit.test_pack_turn_keeps_used_packs import PROD_BASE, SPECIALISTS
 
     turn = tp.PackTurn(ROOM_ORG, ROOM_SESSION, tp._member_part(MEMBER), 10, (),
@@ -970,12 +979,12 @@ def test_with_the_email_pack_the_three_packs_do_not_fit() -> None:
     choice = tp.choose(turn, allowed=frozenset(sf.pack_slugs()), base_tools=PROD_BASE + 1,
                        specialists=SPECIALISTS)
     assert choice.slugs == ("email", "studio", PACK), choice
-    assert choice.skipped == ("studio-more",), choice
+    assert choice.skipped == ("studio-more", "studio-records"), choice
     sizes = {s: len(sf.SKILL_FAMILIES[s]["tools"])
-             for s in ("email", "studio", "studio-more", PACK)}
+             for s in ("email", "studio", "studio-records", "studio-more", PACK)}
     every = PROD_BASE + 1 + sum(sizes.values()) - SPECIALISTS["email-assistant"]
     assert every == 119 > tp.MAX_REQUEST_TOOLS
-    kept = every - sizes["studio-more"]
+    kept = every - sizes["studio-more"] - sizes["studio-records"]
     assert kept == 106 <= tp.MAX_REQUEST_TOOLS
 
 

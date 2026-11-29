@@ -5873,7 +5873,8 @@ async def _pack_available(
 
     # STU-G1 and J1-1: the one check of the studio pack filter, read once for
     # the run. A run whose packs hold no ``studio`` reads no member.
-    # WS-67 TS-1b: it relies on FOLLOWS (``studio-more`` follows ``studio``).
+    # WS-67 TS-1b: it relies on FOLLOWS (``studio-more`` and, F10b-1,
+    # ``studio-records`` follow ``studio``).
     studio_ok = "studio" in allow and await _studio_member_open()
 
     def _available(owner: str) -> bool:

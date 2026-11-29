@@ -283,7 +283,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left"),
     # -- studio ready apps (STU-K1d) --
     "studio_template_list": ("list my studio app templates",),
-    "studio_create_from_template": ("create my studio app from a template",),
+    "studio_create_from_template": ("create my studio app from a template",
+                                    # WS-STU F10b-1: a request with no word of another pack.
+                                    "make a studio app from a ready app"),
     # -- studio records (STU-D2b) --
     "studio_package_get": ("list my studio packages",),
     "studio_record_list": ("show the records of my studio package",),
@@ -299,10 +301,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                              # STU-E4b: the run id mode, the steps of a run.
                              "list the steps of the playbook run in my studio app"),
     # -- studio-approvals, the dark approval pack of the studio owner (STU-J2b-3a) --
-    "studio_request_approval": ("ask for the org approval of my studio app",),
+    # WS-STU F10b-1: the second request of each names no Studio word.
+    "studio_request_approval": ("ask for the org approval of my studio app",
+                                "ask for the org approval of version 2"),
     "studio_list_approvals": ("list the pending approvals of studio apps",),
-    "studio_approve": ("approve version 2 of the studio app for the org",),
-    "studio_reject": ("reject version 2 of the studio app",),
+    "studio_approve": ("approve version 2 of the studio app for the org",
+                       "approve version 2 for the org"),
+    "studio_reject": ("reject version 2 of the studio app", "reject version 2 of the app"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -509,6 +514,23 @@ KNOWN_GAPS: dict[str, str] = {
     "unpin our page": "the bare 'unpin' is out, and no three-phrase form matches",
 }
 
+#: WS-STU F10b-1 (task 3762, ``ai_studio_rows/F10.md`` point 2): the requests whose
+#: words name the pack of the tool, where the cap of 3 packs then drops that pack.
+#: A Studio word now loads three Studio packs, the whole MAX_PACKS, so a fourth
+#: pack that the words name makes the cap drop one. Each tool has a second
+#: request in :data:`REQUESTS` that loads it. The fence still checks that the
+#: words of each request name a pack of the tool.
+CAP_TRADES: dict[tuple[str, str], str] = {
+    ("studio_create_from_template", "create my studio app from a template"):
+        "'template' loads projects-structure, a fourth pack, so the cap drops studio-more",
+    ("studio_request_approval", "ask for the org approval of my studio app"):
+        "'studio app' loads three Studio packs, so the cap drops studio-approvals",
+    ("studio_approve", "approve version 2 of the studio app for the org"):
+        "'studio app' loads three Studio packs, so the cap drops studio-approvals",
+    ("studio_reject", "reject version 2 of the studio app"):
+        "'studio app' loads three Studio packs, so the cap drops studio-approvals",
+}
+
 #: Ordinary turns and the packs that they load. A change of a word list must
 #: not move any of them.
 CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -559,7 +581,16 @@ def test_every_pack_tool_has_a_request() -> None:
     (tool, words) for tool, reqs in REQUESTS.items() for words in reqs])
 def test_a_plain_request_loads_a_pack_that_holds_the_tool(tool: str, words: str) -> None:
     """The class fence. Mutation: remove a word from a pack, or move a tool to
-    a pack that its request does not load -> that row is red."""
+    a pack that its request does not load -> that row is red. A row of
+    :data:`CAP_TRADES` names the pack, and the cap drops it: the pack is in the
+    skipped list. Mutation: drop the words of that pack -> red."""
+    if (tool, words) in CAP_TRADES:
+        turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True,
+                           surface="")
+        found = tp.choose(turn, allowed=EVERY, base_tools=BASE)
+        assert set(found.skipped) & holders(tool), (tool, words, found)
+        assert not set(found.slugs) & holders(tool), "a trade that no longer drops: remove it"
+        return
     slugs = _chosen(words)
     assert set(slugs) & holders(tool), (tool, words, slugs)
 

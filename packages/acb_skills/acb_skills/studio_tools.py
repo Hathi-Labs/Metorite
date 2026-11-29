@@ -6286,7 +6286,9 @@ async def studio_workflow_read(
 #: email pack sends 56 + 1 (the load tool) + 31 + 23 - 1 (the email
 #: specialist) = 110 tools, which is ``MAX_REQUEST_TOOLS``. WS-67 TS-1b split
 #: the 23 into the ``studio`` core (10) and ``studio-more`` (13), and this tool
-#: is in ``studio-more``. One more Studio tool makes the cap drop ``studio-more``. So the two writes of STB-6b
+#: is in ``studio-more``. One more Studio tool makes the cap drop ``studio-more``. WS-STU
+#: F10b-1 moved the four record tools to ``studio-records``, so ``studio-more`` holds 9,
+#: and a Studio turn with the email pack drops ``studio-more`` (101 tools). So the two writes of STB-6b
 #: (publish and live) sit in their own small pack, ``studio-workflows``
 #: (:data:`STUDIO_WORKFLOW_WRITE_TOOLS`), which ships dark. Fence:
 #: ``test_studio_workflow_tools.py::test_a_studio_turn_that_loads_the_email_pack_keeps_the_studio_pack``.

@@ -90,15 +90,17 @@ SESSION = "chat-ts2a-1"
 STUDIO = "studio-builder"
 STUDIO_DIR = "apps/agents/agent-studio-builder"
 #: The Studio packs that a ``TOOL_PACKS`` line with ``studio`` turns on: the
-#: core and each pack that follows it (``studio-more``), in the order of
-#: ``PACKS``. ``studio-workflows`` is not one: it follows nothing.
+#: core and each pack that follows it (``studio-records`` and ``studio-more``),
+#: in the order of ``PACKS``. ``studio-workflows`` is not one: it follows nothing.
 STUDIO_ON = tuple(slug for slug in tp.PACKS if slug in tp.with_followers({"studio"}))
-#: The follow pack of the core.
-MORE = next(slug for slug in STUDIO_ON if slug != "studio")
+#: The follow pack of the core that holds the 422 line.
+MORE = "studio-more"
+#: WS-STU F10b-1: the follow pack of the core that holds the record tools.
+RECORDS = "studio-records"
 CORE_TOOLS = tuple(sf.SKILL_FAMILIES["studio"]["tools"])
 MORE_TOOLS = tuple(sf.SKILL_FAMILIES[MORE]["tools"])
 #: Each tool of the Studio packs that production turns on.
-STUDIO_TOOLS = CORE_TOOLS + MORE_TOOLS
+STUDIO_TOOLS = tuple(name for slug in STUDIO_ON for name in sf.SKILL_FAMILIES[slug]["tools"])
 #: The tool that the held-drop case reads as an egress tool: the last tool of
 #: the core (``studio_publish`` today).
 HELD_TOOL = CORE_TOOLS[-1]
@@ -584,9 +586,12 @@ def test_the_studio_packs_come_from_the_registry() -> None:
     """The cases take the Studio packs from ``FOLLOWS`` and the tools from
     ``SKILL_FAMILIES``, never from a fixed count. Non-vacuity of each case of
     the split."""
-    assert STUDIO_ON == ("studio", MORE) and tp.FOLLOWS[MORE] == "studio"
+    assert STUDIO_ON == ("studio", RECORDS, MORE) and tp.FOLLOWS[MORE] == "studio"
+    assert tp.FOLLOWS[RECORDS] == "studio"  # WS-STU F10b-1
     assert WORKFLOWS not in STUDIO_ON and WORKFLOWS not in tp.FOLLOWS
     assert CORE_TOOLS and MORE_TOOLS and not set(CORE_TOOLS) & set(MORE_TOOLS)
+    records = set(sf.SKILL_FAMILIES[RECORDS]["tools"])
+    assert records and not records & (set(CORE_TOOLS) | set(MORE_TOOLS))
     for slug in (*STUDIO_ON, WORKFLOWS):
         assert tp.PACKS[slug].owner == STUDIO and STUDIO in tp.PACK_ONLY_OWNERS
 
@@ -603,8 +608,10 @@ async def test_the_query_helper_finds_tools_of_each_studio_pack(store, studio) -
         finder = _finder(record, await _setup(record, live))
     owner = finder.candidates.tools
     for slug in STUDIO_ON:
-        query, ranked = _query(finder, live, record, (slug,))
-        assert len(ranked) == tp.FIND_LIMIT and {owner[n] for n in ranked} == {slug}, query
+        # WS-STU F10b-1: studio-records holds four tools, fewer than FIND_LIMIT.
+        size = min(tp.FIND_LIMIT, sum(1 for name in owner if owner[name] == slug))
+        query, ranked = _query(finder, live, record, (slug,), limit=size)
+        assert len(ranked) == size and {owner[n] for n in ranked} == {slug}, query
         assert owner[ranked[0]] == slug, f"the top hit of {query!r} is not a tool of {slug}"
     _, ranked = _query(finder, live, record, STUDIO_ON, every=True)
     assert {owner[n] for n in ranked} == set(STUDIO_ON)
@@ -639,8 +646,11 @@ async def test_the_follow_pack_is_a_candidate_when_the_turn_loaded_only_the_core
         answer = await _find(finder, query, live)
     start = 40 + len(CORE_TOOLS)
     assert _names(live[40:start]) == list(CORE_TOOLS), "non-vacuity: layer (a) holds the core"
-    assert tp.search_packs(STUDIO_ON, record.holds(), owners=tp.PACK_ONLY_OWNERS) == (MORE,)
-    assert found.packs == (MORE,) and sorted(found.tools) == sorted(MORE_TOOLS)
+    # WS-STU F10b-1: studio-records is a follow pack of the core too.
+    rest = (RECORDS, MORE)
+    assert tp.search_packs(STUDIO_ON, record.holds(), owners=tp.PACK_ONLY_OWNERS) == rest
+    rest_tools = [name for slug in rest for name in sf.SKILL_FAMILIES[slug]["tools"]]
+    assert found.packs == rest and sorted(found.tools) == sorted(rest_tools)
     assert f"- {MORE}:" in finder.tool.description
     assert "- studio:" not in finder.tool.description
     added = live[start:]
@@ -701,7 +711,10 @@ async def test_the_core_is_a_candidate_when_the_turn_loaded_only_the_follow_pack
         query, _ = _query(finder, live, record, ("studio",))
         answer = await _find(finder, query, live)
     added = live[40 + len(MORE_TOOLS) :]
-    assert found.packs == ("studio",) and sorted(found.tools) == sorted(CORE_TOOLS)
+    # WS-STU F10b-1: studio-records is a candidate beside the core.
+    records = tuple(sf.SKILL_FAMILIES[RECORDS]["tools"])
+    assert found.packs == ("studio", RECORDS)
+    assert sorted(found.tools) == sorted(CORE_TOOLS + records)
     assert answer.startswith(f"Found {tp.FIND_LIMIT} tools."), answer
     assert added and set(_names(added)) <= set(CORE_TOOLS)
     assert answer.count(_header("studio")) == 1 and _header(MORE) not in answer
@@ -720,14 +733,14 @@ async def test_each_owning_pack_sends_its_rules_block_once(store, studio) -> Non
         finder = _finder(record, await _setup(record, live))
         core = await _find(finder, _query(finder, live, record, ("studio",))[0], live)
         more = await _find(finder, _query(finder, live, record, (MORE,))[0], live)
-        third = await _find(finder, _query(finder, live, record, STUDIO_ON)[0], live)
+        third = await _find(finder, _query(finder, live, record, ("studio", MORE))[0], live)
     assert core.count(_header("studio")) == 1 and _header(MORE) not in core, core
     assert more.count(_header(MORE)) == 1 and _header("studio") not in more, more
     assert third.startswith("Found"), third
     assert not any(_header(slug) in third for slug in STUDIO_ON), third
     assert _names_a_tool(more, CORE_TOOLS) == [], "the follower names no core tool"
     assert "load_skill_tools" in more, "non-vacuity: the 422 line rides in the block"
-    assert finder.ruled == dict.fromkeys(STUDIO_ON, False)
+    assert finder.ruled == {"studio": False, MORE: False}
 
 
 async def test_the_422_crossing_finds_the_core_tool_that_lists_the_actions(store, studio) -> None:
@@ -760,7 +773,7 @@ def test_studio_workflows_is_no_candidate_under_the_production_list(flag) -> Non
     on = flag(PRODUCTION)
     assert set(STUDIO_ON) <= on and WORKFLOWS not in on
     assert tp.search_packs(on, (), owners=tp.PACK_ONLY_OWNERS) == STUDIO_ON
-    assert tp.search_packs(on, ("studio",), owners=tp.PACK_ONLY_OWNERS) == (MORE,)
+    assert tp.search_packs(on, ("studio",), owners=tp.PACK_ONLY_OWNERS) == (RECORDS, MORE)
     assert tp.search_packs(on, STUDIO_ON, owners=tp.PACK_ONLY_OWNERS) == ()
     named = flag(PRODUCTION + "," + WORKFLOWS)
     assert WORKFLOWS in named
@@ -881,7 +894,7 @@ async def test_the_hold_note_comes_with_the_tools_of_a_held_chat(
         assert note not in first, "non-vacuity: open before the mark"
         assert second.endswith(note) and second.count(note) == 1, second
         assert not any(_header(slug) in second for slug in STUDIO_ON), "the note alone"
-        assert finder.ruled == {"studio": False, MORE: True}
+        assert finder.ruled == {**dict.fromkeys(STUDIO_ON, False), MORE: True}
     else:
         for slug in STUDIO_ON:
             assert first.count(_studio_rules(False, slug) + "\n\n" + note) == 1, (slug, first)
@@ -908,6 +921,7 @@ async def test_the_rank_skips_each_live_name_and_each_pack_of_the_run(store, stu
     assert not set(left) & set(CORE_TOOLS)
     assert not set(finder.rank(query, live, record, tp.FIND_LIMIT)) & set(CORE_TOOLS)
     record.add(MORE, False)
+    record.add(RECORDS, False)  # WS-STU F10b-1: the third Studio pack
     assert finder.rank(query, live, record, tp.FIND_LIMIT) == []
     assert finder.rank(other, live, record, tp.FIND_LIMIT) == []
     with _in_run(record):

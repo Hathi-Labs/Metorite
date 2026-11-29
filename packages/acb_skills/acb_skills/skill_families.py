@@ -912,6 +912,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # are two packs. ``studio`` keeps a core of 10 tools, the build of an app. ``studio-more``
     # holds the other 13, and it follows ``studio`` (tool_packs.FOLLOWS). A Studio turn takes
     # both by its surface. Beside the email pack that is 110 tools (MAX_REQUEST_TOOLS).
+    # WS-STU F10b-1 moved the four record tools to ``studio-records``, so a Studio turn takes
+    # three packs, the whole MAX_PACKS. A fourth pack makes the cap drop ``studio-more``.
     # STB-6b put its writes in studio-workflows.
     # STU-J2b-3a put the approval tools in `studio-approvals` below, a dark pack of the same owner.
     # A run loads a pack only where tool packs are on, and the pack builds nothing for an org that
@@ -948,25 +950,54 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
-    # WS-67 TS-1b: the other 13 Studio tools. The same owner, after ``studio``. It follows
+    # WS-STU F10b-1 (ai_studio_rows/F10.md): the four record tools, out of ``studio-more``.
+    # A package pack brings this pack alone, so an app turn holds no builder tool. It
+    # follows ``studio`` (tool_packs.FOLLOWS), with the same surface and words, so a
+    # builder turn holds it beside ``studio-more``. It sits before ``studio-more``, so
+    # the cap drops ``studio-more`` first. The owner filter applies to it too:
+    # STUDIO_ORGS, ``feature:studio`` and the drop of the three record writes.
+    "studio-records": {
+        "label": "AI Studio records",
+        "summary": (
+            "Read the records of an object of an AI Studio app, and add, change or delete "
+            "a record after the member approves."
+        ),
+        "description": (
+            "A tool pack: the record tools of AI Studio, for the main assistant to "
+            "load in a Studio turn or for the skill of an app. One read tool reads "
+            "the records of an object. Three write tools add, change and delete a "
+            "record, and each asks the member first. A run loads a pack only where "
+            "tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_record_list",
+            "studio_record_create",
+            "studio_record_update",
+            "studio_record_delete",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-67 TS-1b: the other Studio tools. The same owner, after ``studio``. It follows
     # ``studio`` (tool_packs.FOLLOWS), so it is on wherever ``studio`` is on, and the owner
-    # filter (``_tool_injection._PACK_OWNER_FILTERS``) applies to it too: STUDIO_ORGS,
-    # ``feature:studio`` and the drop of the three record writes.
+    # filter (``_tool_injection._PACK_OWNER_FILTERS``) applies to it too: STUDIO_ORGS and
+    # ``feature:studio``. F10b-1 moved its four record tools to ``studio-records``.
     "studio-more": {
-        "label": "AI Studio skills, records and workflows",
+        "label": "AI Studio skills, apps and workflows",
         "summary": (
             "Save, publish, pause and list your AI Studio skills, delete an app, start from a "
-            "ready app, read and change the records of a package, read from another app, and "
+            "ready app, read a package, read from another app, and "
             "list and read the organisation's workflows and the steps of a run."
         ),
         "description": (
             "A tool pack: the other tools of AI Studio, for the main assistant "
             "to load in a Studio turn. It holds the skill tools: save, publish, "
             "pause and list the skills of a member. It holds the tools to delete "
-            "an app after one card, and to list the ready apps and make one. Two "
-            "read tools list the packages of a member and read the records of an "
-            "object. Three write tools add, change and delete a record, and each "
-            "asks the member first. One read tool reads from another app through "
+            "an app after one card, and to list the ready apps and make one. One "
+            "read tool lists the packages of a member and reads one. "
+            "One read tool reads from another app through "
             "an action of a package. One read tool lists the workflows of the "
             "organization, reads one, or lists the human steps of one run. A run "
             "loads a pack only where tool packs are on, so until then this switch "
@@ -980,10 +1011,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "studio_template_list",
             "studio_create_from_template",
             "studio_package_get",
-            "studio_record_list",
-            "studio_record_create",
-            "studio_record_update",
-            "studio_record_delete",
             "studio_app_read",
             "studio_workflow_read",
         ),

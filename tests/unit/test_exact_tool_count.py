@@ -330,8 +330,16 @@ def test_at_the_cap_the_pin_tool_drops_studio_more_a_chosen_trade() -> None:
     the base the count is 111, so ``choose`` drops studio-more, the last pack
     that came by the surface alone. With the flag off nothing moves. With
     both flags on, studio-more stays out, and the request holds
-    59 + 31 + 10 - 1 = 99 tools. Mutation: ``choose`` keeps a pack past the
-    cap -> red."""
+    59 + 31 + 10 - 1 = 99 tools.
+
+    WS-STU F10b-1 (task 3762, ``ai_studio_rows/F10.md`` point 2) pins the new
+    trade. The four record tools left studio-more for ``studio-records``, and
+    a Studio turn takes three Studio packs. The email pack is a fourth pack,
+    so the cap of 3 packs drops studio-more (9 tools) with each flag off, and
+    the turn keeps the core and the record tools: 57 + 31 + 10 + 4 - 1 = 101.
+    With ``pin_chat`` the count is 102, and with both flags 103, so neither
+    flag drops another pack. Mutation: ``choose`` keeps a pack past the cap,
+    or drops studio-records before studio-more -> red."""
     from tests.unit.test_studio_split_matrix import (
         BASE,
         MEMBER,
@@ -344,16 +352,17 @@ def test_at_the_cap_the_pin_tool_drops_studio_more_a_chosen_trade() -> None:
 
     turn = tp.PackTurn(MATRIX_ORG, SESSION, tp._member_part(MEMBER), TURN, (),
                        "check my emails", True, surface="studio")
-    size = {slug: len(sf.SKILL_FAMILIES[slug]["tools"]) for slug in ("email", "studio", "studio-more")}
-    assert BASE == 57 and size == {"email": 31, "studio": 10, "studio-more": 13}
-    off = tp.choose(turn, allowed=_allowed(False), base_tools=BASE, specialists=SPECIALISTS)
-    assert off.slugs == ("email", "studio", "studio-more") and off.skipped == ()
-    pin = tp.choose(turn, allowed=_allowed(False), base_tools=BASE + 1, specialists=SPECIALISTS)
-    assert BASE + 1 + sum(size.values()) - 1 == 111 > tp.MAX_REQUEST_TOOLS == 110
-    assert pin.slugs == ("email", "studio") and pin.skipped == ("studio-more",)
-    both = tp.choose(turn, allowed=_allowed(False), base_tools=BASE + 2, specialists=SPECIALISTS)
-    assert both.slugs == ("email", "studio") and both.skipped == ("studio-more",)
-    assert BASE + 2 + size["email"] + size["studio"] - 1 == 99
+    size = {slug: len(sf.SKILL_FAMILIES[slug]["tools"])
+            for slug in ("email", "studio", "studio-records", "studio-more")}
+    assert BASE == 57 and size == {"email": 31, "studio": 10, "studio-records": 4,
+                                   "studio-more": 9}
+    kept = ("email", "studio", "studio-records")
+    for extra in (0, 1, 2):  # flags off, pin_chat alone, both flags
+        found = tp.choose(turn, allowed=_allowed(False), base_tools=BASE + extra,
+                          specialists=SPECIALISTS)
+        assert found.slugs == kept and found.skipped == ("studio-more",), extra
+        total = BASE + extra + sum(size[slug] for slug in kept) - 1
+        assert total == 101 + extra <= tp.MAX_REQUEST_TOOLS == 110, extra
 
 
 @pytest.mark.parametrize("held", ["", "*"], ids=["held-off", "held-on"])
@@ -372,6 +381,10 @@ def test_with_both_flags_on_the_core_studio_pack_leaves_a_chosen_trade_of_a_wors
     * pin_chat alone (BASE + 1): the same packs, 110 tools, at the cap.
     * both flags (BASE + 2): 111 tools, so ``choose`` drops the core pack
       ``studio`` by name. The request holds 59 + 31 + 13 - 2 = 101 tools.
+
+    WS-STU F10b-1: the cap of 3 packs drops studio-more first, then
+    studio-records, at each base, so the skipped list names both before the
+    core. The tool counts do not change.
 
     With both flags off, nothing changes. Mutation: expect ``studio-more`` in
     the place of ``studio``, or run at BASE + 1 -> red."""
@@ -392,7 +405,8 @@ def test_with_both_flags_on_the_core_studio_pack_leaves_a_chosen_trade_of_a_wors
     assert (rows[0]["tools"], rows[1]["tools"]) == (109, 110)
     assert "studio" in rows[1]["packs"] and "studio" not in rows[2]["packs"]
     assert rows[2]["packs"] == ["email", "crm-records"]
-    assert rows[2]["skipped"] == ["studio-more", "studio"]
+    assert rows[0]["skipped"] == rows[1]["skipped"] == ["studio-more", "studio-records"]
+    assert rows[2]["skipped"] == ["studio-more", "studio-records", "studio"]
     assert 59 + sum(size.values()) - 2 == 111 > tp.MAX_REQUEST_TOOLS == 110
     assert rows[2]["tools"] == 59 + size["email"] + size["crm-records"] - 2 == 101
 
@@ -404,7 +418,16 @@ def test_at_the_cap_find_tools_drops_studio_more_the_trade_of_decision_13() -> N
     email specialist, make 110 tools. With ``find_tools`` in the base the
     count would be 111, so ``choose`` drops studio-more, the last pack that
     came by the surface alone. The request then holds 58 + 31 + 10 - 1 = 98
-    tools. Mutation: ``choose`` keeps a pack past the cap -> red."""
+    tools.
+
+    WS-STU F10b-1 (task 3762, ``ai_studio_rows/F10.md`` point 2) pins the new
+    trade. A Studio turn takes three Studio packs, so the email pack is a
+    fourth pack, and the cap of 3 packs drops studio-more (9 tools) with the
+    flag off too. The turn keeps the core and ``studio-records``: 57 + 31 +
+    10 + 4 - 1 = 101 tools, and 102 with ``find_tools``. So the trade of
+    decision 13 now holds with the flag off, and the flag drops nothing more.
+    Mutation: ``choose`` keeps a pack past the cap, or drops studio-records
+    before studio-more -> red."""
     from tests.unit.test_studio_split_matrix import (
         BASE,
         MEMBER,
@@ -419,12 +442,15 @@ def test_at_the_cap_find_tools_drops_studio_more_the_trade_of_decision_13() -> N
                        "check my emails", True, surface="studio")
     off = tp.choose(turn, allowed=_allowed(False), base_tools=BASE, specialists=SPECIALISTS)
     on = tp.choose(turn, allowed=_allowed(False), base_tools=BASE + 1, specialists=SPECIALISTS)
-    size = {slug: len(sf.SKILL_FAMILIES[slug]["tools"]) for slug in ("email", "studio", "studio-more")}
-    assert BASE == 57 and size == {"email": 31, "studio": 10, "studio-more": 13}
-    assert off.slugs == ("email", "studio", "studio-more") and off.skipped == ()
-    assert BASE + sum(size.values()) - 1 == tp.MAX_REQUEST_TOOLS == 110
-    assert on.slugs == ("email", "studio") and on.skipped == ("studio-more",)
-    assert BASE + 1 + size["email"] + size["studio"] - 1 == 98
+    size = {slug: len(sf.SKILL_FAMILIES[slug]["tools"])
+            for slug in ("email", "studio", "studio-records", "studio-more")}
+    assert BASE == 57 and size == {"email": 31, "studio": 10, "studio-records": 4,
+                                   "studio-more": 9}
+    kept = ("email", "studio", "studio-records")
+    assert off.slugs == kept and off.skipped == ("studio-more",)
+    assert on.slugs == kept and on.skipped == ("studio-more",)
+    assert BASE + sum(size[slug] for slug in kept) - 1 == 101
+    assert BASE + 1 + sum(size[slug] for slug in kept) - 1 == 102 <= tp.MAX_REQUEST_TOOLS
 
 
 # ── 2. The choice subtracts the specialist tool that a pack replaces ────────
