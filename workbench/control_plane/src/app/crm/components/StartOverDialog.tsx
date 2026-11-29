@@ -36,6 +36,7 @@ import {
   type StartOverState,
 } from "../lib/startOver";
 import { invalidateCrmMode } from "../lib/useCrmMode";
+import { productName } from "@/lib/brand";
 
 const STEP_TITLES = ["Records", "Copy", "Confirm"] as const;
 
@@ -97,7 +98,7 @@ export function StartOverBody({
         <div className="flex flex-col items-start gap-2">
           <p className="text-xs text-muted-foreground">
             Download a copy first. The ZIP holds one CSV file for each kind of record, with every
-            row. Metorite cannot give the records back after the change.
+            row. {productName()} cannot give the records back after the change.
           </p>
           <Button
             variant="secondary"
