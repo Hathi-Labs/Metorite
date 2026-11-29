@@ -785,8 +785,8 @@ stops before these acts. The owner does them, or grants them by date in
 ### 4.0 The graph read (rows for KG-20, 2026-11-29)
 
 `knowledge_graph.md` KG-20 makes each Zoho Books customer a node of the
-company graph. It needs two rows here, because this spec owns the template,
-the call door and its egress steps. metorite-78 decided both on 2026-11-29
+company graph. It needs two rows here. This spec owns the template, the
+call door and its egress steps. metorite-78 decided both on 2026-11-29
 (lane log, 00:12 UTC). KG-20 depends on both.
 
 | Id | What | Tier | Label |
