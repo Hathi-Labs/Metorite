@@ -1,5 +1,5 @@
 -- ============================================================================
--- 529_app_versions_files.sql — the stored files of a tool version (SBX-5a).
+-- 534_app_versions_files.sql — the stored files of a tool version (SBX-5a).
 --
 -- What: two columns, one CHECK and one trigger on `app_versions`.
 --       `files` holds the files of a stored user tool, as one JSON object.
@@ -50,8 +50,8 @@
 -- block on pg_constraint for the CHECK (ADD CONSTRAINT has no IF NOT EXISTS),
 -- CREATE OR REPLACE FUNCTION, and DROP TRIGGER IF EXISTS before CREATE.
 --
--- The number is taken at build time (R1): 529 is the number for task 3804 on
--- 2026-11-28 (520 at build, renumbered above main's 527 by the merge gate). Check it again at merge. Pinned by
+-- The number is taken at build time (R1): 534 is the number for task 3804 on
+-- 2026-11-28 (520 at build, renumbered above main's 531). Check it again at merge. Pinned by
 -- tests/unit/test_app_versions_files_r8.py, which finds this file by
 -- CONTENT, never by number (R1).
 -- ============================================================================
