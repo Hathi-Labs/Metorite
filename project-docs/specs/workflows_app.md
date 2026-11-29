@@ -19,6 +19,7 @@
 > **Parent RFC:** [`docs/workflow-editor/README.md`](../../docs/workflow-editor/README.md) — stack selection (React Flow), the compile-to-MAF-Workflows decision, data model, editor UX, trigger taxonomy. Read it for *how*; this doc is *what, why, and why now*. Interactive mockup: `docs/workflow-editor/mockup.html`.
 > **Reference precedents:** [`task_manager_app.md`](task_manager_app.md) (app spec shape) · [`docs/app-workshop/README.md`](../../docs/app-workshop/README.md) §4.0 (the platform contract this app also enforces).
 > **Engine uplift backlog — §13 (added 2026-08-06).** A code-verified read of Paca's automation engine (`paca_pm_research_2026-08.md` §4–§6) against this engine, as eight scoped items **U1–U8** with done-whens, plus the `pm.*` binding that already ships and the five Paca features deliberately refused. §13 is **backlog, not built work**. It does not change Slice 3 (§8.3) or Slice 4 (§8.4).
+> **§15 added 2026-11-29 (D238.1, task 4350): PLANNED.** Email rules start workflows through `email.rule.matched`, and the rule action `ADD_TASK` adds a task. No slice is built.
 > **Policy amendment:** ADR-028 (see `system_architecture.md`) amends ADR-014 and `project_plan.md` C-09 / §2 non-goals — see §10.
 
 ---
@@ -658,23 +659,27 @@ Slices: OTW-11 (task 3027, rung 1) and OTW-12 (task 3028, rung 3).
 ### 15.2 The event `email.rule.matched`
 
 - **When.** A rule with the action `START_WORKFLOW` applies to one message. One message and one rule emit one event, also when the rule runs again on the same message.
+- **Beside `message.received`.** §14.2 plans `email` / `message.received` for one-time workflows: every inbound message, matched by its thread and its sender. `email.rule.matched` is a second topic on the same bus, and it fires only for a rule match. Both come from the one emit site. Neither replaces the other.
 - **The emit site.** The one emit site of the core events (`core_events.py`, `EMIT_SITES`), after the commit of the rule result, behind `CORE_EVENTS_ORGS`. It extends STU-E12 (task 2379), and it adds no second bus.
 - **The payload.** `organization_id`, `account_id`, `rule_id`, `thread_id`, `message_id`, the sender address and `mailbox_owner`. It holds no subject and no body. A workflow step that needs the text reads it through the email door, as the author of the workflow.
-- **The author check.** Mail is private. An event starts a workflow only when the author of the workflow may read that mailbox: its owner, or a member of a shared mailbox (`shared_mailbox.md`). The check runs in the org-bound session of `dispatch_event`, as the record trigger of STU-E3 does.
-- **The match.** A trigger on `email.rule.matched` must name `match.rule_id`. The trigger editor and the publish route refuse a trigger without it. So no workflow hears every mailbox of the org.
+- **The author check.** Mail is private. An event starts a workflow only when the author of the workflow may read that mailbox: its owner, or a member of a shared mailbox (`shared_mailbox.md`). The check runs in the org-bound session of `dispatch_event`, as the record trigger of STU-E3 does. It runs at each event, so an author who loses access to the mailbox starts no run from then on.
+- **The match.** A trigger on `email.rule.matched` must name `match.rule_id`. The trigger editor and the publish route refuse a trigger without it. So no workflow hears every mailbox of the org. The match uses the `match` field and the claim of OTW-1 (§14.1 items 2 and 3, task 3012). So ERW-1 waits on OTW-1, and it adds no second match grammar.
+- **Who may arm it.** The publish route accepts a trigger on `email.rule.matched` only when its author owns the rule, or is a member of the shared mailbox of the rule. Only the author of a workflow adds or changes its trigger. So a member cannot hang a workflow on the rule of another member.
+- **The flag.** An event run is an unattended run. It binds its org only for an org that `WORKFLOW_UNATTENDED_ORGS` lists, and that flip stays the owner's (the header of this spec).
 
 ### 15.3 The action `ADD_TASK`
 
 - It calls the mail-to-task seam of `capture_email.py`, for the mailbox owner, through `item_source()`. It writes no SQL of its own.
 - It keeps the idempotency of that seam: a second run on the same message returns the open task (`origin->>'email_id'`).
 - The option `project_id` names a project that the owner may write. With no option, the task goes in the owner's own inbox.
-- The AI draft of the title counts in the daily AI budget of the mailbox (`draft_budget.py`). With no budget left, the task gets the subject as its title and the run says so.
+- The AI draft of the title counts in the daily AI budget of the mailbox (`llm_slot` in `email_ingestion/llm_cap.py`, EM-T4b). With no budget left, the task gets the subject as its title and the run says so.
 - An "Undo" on the result card deletes the task, as the other rule results undo.
 
 ### 15.4 The chat
 
 - "When mail from Acme arrives, add it to my Sales project" makes one rule card with `ADD_TASK`.
 - "... and when it asks for a quote, add a note on the Acme deal" makes one card that holds a rule with `START_WORKFLOW` and a draft workflow with its trigger. The member approves both at once, and both commit in one transaction.
+- **A write step proposes.** A workflow run cannot yet write as a verified member (the header of this spec, "Still open after part (c)"). So the deal note is a held card in the author's "Needs you", the shape of §14.1 item 5. The author approves it, and the write runs in the author's own session through the one action door. Auto-apply waits on the same open item.
 - The card names the rule and the workflow, and the member sees one automation. The email app shows "Then: start <workflow>" on the rule. The workflow shows "When the mail rule <name> matches" on its trigger. Each links to the other.
 
 ### 15.5 The slices
@@ -682,13 +687,13 @@ Slices: OTW-11 (task 3027, rung 1) and OTW-12 (task 3028, rung 3).
 | Slice | Task | What it does | Tier | Fence |
 |---|---|---|---|---|
 | ERW-0 | 4350 | This section and D238 | LOW | `tests/unit/test_doc_names_resolve.py`, `tests/unit/test_decision_ids.py` |
-| ERW-1 | 4352 | The event, its emit site, the author check and the required `match.rule_id` (§15.2) | HIGH | R8 tests: one event per message and rule, the org of the event, no run for an author who cannot read the mailbox, a trigger with no rule id is refused |
+| ERW-1 | 4352 | The event, its emit site, the author check, the required `match.rule_id` and the arm rule (§15.2). Waits on OTW-1 (task 3012) | HIGH | R8 tests: one event per message and rule, the org of the event, no run for an author who cannot read the mailbox, no run after the author loses access, a trigger with no rule id is refused, a trigger on the rule of another member is refused |
 | ERW-2 | 4353 | The action `ADD_TASK` (§15.3) | STANDARD | R8 tests: one task for two runs on one message, a project that the owner cannot write is refused, the budget fallback |
 | ERW-3 | 4354 | The freeze: a test pins the set of rule action types | LOW | `tests/unit/test_email_rule_actions_frozen.py` fails when a new type appears, and its message names D238.1 |
 | ERW-4 | 4355 | The chat card that makes a rule alone, or a rule and a workflow in one transaction (§15.4) | STANDARD | Chat parity rows, an R8 test of one transaction, and two eval cases |
 | ERW-5 | 4356 | The two links in the UI: the rule shows its workflow, and the trigger shows its rule | STANDARD | A vitest and the visual review |
 
-The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. ERW-1 and ERW-2 block ERW-4, and ERW-4 blocks the demo.
+The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. OTW-1 (task 3012) blocks ERW-1. ERW-1 and ERW-2 block ERW-4, and ERW-4 blocks the demo. The demo needs `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` for the pilot org. Each flip is the `enforcement-flip` act.
 
 ## Board record (2026-08-09) — moved from work_plan.md §2
 
