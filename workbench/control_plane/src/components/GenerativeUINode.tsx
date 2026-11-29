@@ -33,6 +33,7 @@
  */
 
 import { createElement, useContext } from "react";
+import dynamic from "next/dynamic";
 
 import { EntityIndexContext } from "@/components/ChatEntityPill";
 import FencedText from "@/components/FencedText";
@@ -59,13 +60,20 @@ import StudioBoard from "@/components/studio/StudioBoard";
 import StudioChart from "@/components/studio/StudioChart";
 import StudioGallery from "@/components/studio/StudioGallery";
 import StudioStat from "@/components/studio/StudioStat";
-import StudioFlow from "@/components/studio/StudioFlow";
+import StudioFlowLoading from "@/components/studio/StudioFlowLoading";
 import { isFlowNode, parseFlowSource } from "@/lib/studio/flowModel";
 import { parseAggregate } from "@/lib/studio/aggregateModel";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { TypedActionButton } from "@/lib/studio/TypedActionButton";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { type AccentHue, accentForHue } from "@/lib/statusAccent";
+
+// STU-D8: the Process flow draws on a Studio page only (it needs a door), so the graph code, with
+// `@xyflow/react` and its style sheet, loads on that page alone and never rides in the chat bundle.
+const StudioFlow = dynamic(() => import("@/components/studio/StudioFlow"), {
+  ssr: false,
+  loading: () => <StudioFlowLoading />,
+});
 
 // ─── Schema ────────────────────────────────────────────────────────────────
 

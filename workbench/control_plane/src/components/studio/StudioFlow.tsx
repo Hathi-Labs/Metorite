@@ -26,7 +26,7 @@ import { ApiError, getRun, getWorkflow, listRuns } from "@/app/workflows/lib/api
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
-import { Skeleton } from "@/components/ui/Skeleton";
+import StudioFlowLoading from "@/components/studio/StudioFlowLoading";
 import {
   type FlowEdgeView, type FlowNodeView, type FlowRunFacts, type FlowSource, type NodeStates,
   applyRunEvent, flowCanRetry, flowGraph, flowReadError, isLive, paintFlow, runState, runStatusOf,
@@ -129,14 +129,7 @@ export function FlowGraph({
 export function FlowStatus({
   phase, error, onRetry,
 }: { phase: "loading" | "error" | "empty"; error?: string | null; onRetry?: () => void }) {
-  if (phase === "loading") {
-    return (
-      <div className="space-y-2" aria-busy="true" data-flow-state="loading">
-        <Skeleton className="h-6 w-full" />
-        <Skeleton className="h-24 w-full" />
-      </div>
-    );
-  }
+  if (phase === "loading") return <StudioFlowLoading />;
   if (phase === "error") {
     return (
       <div className="flex items-center gap-2 text-xs text-destructive" role="alert" data-flow-state="error">
