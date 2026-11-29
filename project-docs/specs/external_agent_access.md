@@ -2382,6 +2382,7 @@ While the flag is off, `yours` is false in every row. Fences: `test_mcp_edge_con
 - A request with both carriers, and two different keys, gets 400 with `-32602`.
 - The edge signs the key into `X-Agent-Session` as today. The gateway does not change. Branch 0 still reads the key only from the signed header (R5).
 - **A client-made key has the trust of the bearer.** The server does not sign a header key. So a client that knows a sibling's key can act as that sibling. It needs the same bearer for that, so it gets no more than §12.5 already allows ("It can only steal one, which is the trust level of the bearer token"). The key is bound to the connection, because the own run is member + stamp + connection + key.
+- **The binding (metorite-78, 2026-11-28 14:06 UTC).** Each carrier binds the key to the member and the connection, as the signed id does today. The fallback of SW-114c (`agent_coordination.md`) reads the same key. So a carrier never lets one session act on a run of another session.
 - **A request with no carrier runs with no session.** It keeps the transition rule only, as a client with no `Mcp-Session-Id` does today. So a model that forgets the handle meets the behaviour of the flag off, and never a new session for each call.
 
 **The instructions with no `initialize`.** `server/discover` gives the same `instructions` text as `initialize`, with the same budget of 4,096 characters (§5.3a P2, MCP-G16). The text says to call `open_session` once only when the client has no session header.
