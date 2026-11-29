@@ -12,6 +12,9 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   refuses every call. §2.3a holds its decisions. No live call ran with a real
   credential.
 - **API-5 is built dark (task 3791).** The connector row of Zoho Books, "Connect an API", the pick sheet, the result card and the used-by line (§2.12). It also closes gaps 1, 3 and 4 of §2.11.
+- **API-10a is built dark (task 4274).** The Zoho Books template has the
+  class A read `list_contacts`, with the page keys only. The status says
+  `operations_changed`. The console shows it in API-10a-ui (task 4278).
 - No chat tool calls a connection yet (API-4).
 
 Zoho Books is an owner priority and the first template. Verified
@@ -791,10 +794,12 @@ call door and its egress steps. metorite-78 decided both on 2026-11-29
 
 | Id | What | Tier | Label |
 |---|---|---|---|
-| API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | AGENT-SAFE dark behind `API_CONNECTIONS_ORGS` |
+| API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | **BUILT dark (task 4274).** The query takes `page` and `per_page` only, and a page holds at most 19 contacts, so a page with custom fields fits the answer cap. The status route sends `operations_changed`. The console shows it in API-10a-ui (task 4278). No live call ran with a real credential |
 | API-10b (task 4275) | A background org read with no member, for the graph sweep. Steps 6 to 9 of the route (the guard, the host check, the secret forms and the scrub) move into one shared function. The route and the new `org_read` entry both call it, so no second egress seam exists. `org_read` takes a tenant session, a connection name and a class A op. It refuses each class B or C op. It spends from its own capped share of the daily budget, and it logs one line with no credential. The grant mark of the connection still decides who sees a result: the graph hides a node from a member without the grant (KG-20). Fences: `test_api_call_egress.py`, `test_api_no_env_credentials.py`, `test_api_connections_r8.py` (extended: no read across orgs, no write, no spend past the share) | HIGH (egress, identity) | AGENT-SAFE dark behind `API_CONNECTIONS_ORGS` |
 
 The first live call with a real credential stays an owner act (§4).
+
+**Before API-4 (review of API-10a).** No console view shows the step yet. API-10a-ui (task 4278) shows "Connect again" in the dialog "Connect an API", the connection list and the member view (`my_integrations.py`, ACC-3). `granted` does not check `ops_hash`, so those views read the row as usable until then. API-10a-ui lands before the chat calls a connection.
 
 ### 4.1 Verify API-3
 

@@ -1994,6 +1994,24 @@ short id, it comes from a `Task:` line of its PR body. With neither, it comes
 from its latest commit message. With no task, S3, S6 and S7 report it and do
 nothing.
 
+**How IDLE-5 routes S6 and S7** (metorite-78, 2026-11-29). It reads the task of
+each rescue ref and each IDLE-3 draft, and takes the first rule that fits:
+
+1. **S7 by assignee.** The task has an `agent:<lane>` assignee. That lane gets
+   one NOTE in `~/lanes/merge-queue.log`, and the task gets one comment.
+2. **S7 by project.** `~/lanes/lane-projects.tsv` maps the task's project to a
+   lane (`project_id`, a TAB, the lane). The file is box-local, and lane-devx
+   owns it. A lane that is not on `keeper-lanes.txt` is ignored, and the report
+   says so.
+3. **S6.** An assignee is a person who is not the box member. That person gets
+   ONE digest a day, a task comment that names them and lists all their items.
+   A second digest never goes out on the same day. `ask_on_task` asks only the
+   member of the connection, so it cannot reach another person.
+4. **The digest of the report.** An item with no lane and no other person gets
+   a `DIGEST` line in the report, and nobody gets a question.
+
+Each item goes out once. `~/lanes/idle-routed.json` keeps what was sent.
+
 #### 7b.11.3 The rescue ref
 
 - The name is `rescue/<branch>/<YYYYMMDD>`. A detached HEAD uses the worktree

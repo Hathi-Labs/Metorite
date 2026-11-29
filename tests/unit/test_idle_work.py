@@ -308,7 +308,7 @@ def test_off_runs_nothing(monkeypatch, capsys):
 
 
 def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S6")
+    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S9")
     monkeypatch.setenv("IDLE_WORK_NOW", str(NOW))
     made = []
     real = iw.Finder
@@ -321,7 +321,7 @@ def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(iw, "Finder", make)
     out = tmp_path / "report.tsv"
     assert iw.main(["--report", str(out)]) == 0
-    assert "no action is built yet for S6" in capsys.readouterr().out
+    assert "no action is built yet for S9" in capsys.readouterr().out
     assert made and isinstance(made[0], real)
     rows = out.read_text(encoding="utf-8").splitlines()
     assert rows and all(r.split("\t")[3] == "would" for r in rows)
@@ -553,7 +553,7 @@ def test_s3_reads_every_pr_head_not_a_capped_list(machine):
         return iw.run(argv, cwd, **kw)
 
     finder(machine, runner=runner).scan()
-    [gh] = [a for a in calls if a[0] == machine.gh]
+    [gh] = [a for a in calls if a[0] == machine.gh and a[1] == "api"]
     assert "--paginate" in gh and not any("--limit" in x for x in gh)
 
 
@@ -1028,3 +1028,165 @@ def test_a_stale_run_whose_session_is_gone_is_released_with_a_handoff(machine):
     assert [r for r, _ in runs.released] == ["run-stale"]
     assert all(runs.released[0][1][k] for k in ("done", "left", "next"))
     assert stopped(machine) == []
+
+
+
+# ── IDLE-5: route each rescued item (S6 a person, S7 a lane) ────────────────
+
+BOX = "box@example.com"
+TASKS = {
+    "mt-ffff6666": {"id": "task-ffff", "project_id": "proj-x", "assignees": [BOX, "agent:lane-docx"]},
+    "mt-77778888": {"id": "task-7777", "project_id": "proj-mapped", "assignees": [BOX]},
+}
+
+
+class Board:
+    def __init__(self, tasks=None, ok=True):
+        self.tasks = tasks if tasks is not None else dict(TASKS)
+        self.ok = ok
+        self.comments: list[tuple[str, str]] = []
+
+    def read(self, short):
+        return self.tasks.get(short)
+
+    def comment(self, task_id, body):
+        self.comments.append((task_id, body))
+        return self.ok
+
+
+def route_run(m, board=None, states=("S6", "S7"), now=NOW, **kw):
+    board = board or Board()
+    f = finder(m, task_reader=board.read, commenter=board.comment, member=BOX, now=now, **kw)
+    f.scan()
+    f.apply(set(states))
+    return f, board
+
+
+def rows_of(f, state):
+    return [ln.split("\t") for ln in f.report() if ln.split("\t")[2] == state]
+
+
+def notes(m) -> list[str]:
+    p = m.lanes / "merge-queue.log"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def test_an_agent_assignee_routes_the_item_to_that_lane(machine):
+    f, board = route_run(machine)
+    [row] = [r for r in rows_of(f, "S7") if r[5] == "mt-ffff6666"]
+    assert row[3] == "did" and "landing lane lane-docx (its agent: assignee)" in row[6]
+    assert any("FOR lane-docx" in n and "rescue/devx-saved/20261128" in n for n in notes(machine))
+    assert ("task-ffff", board.comments[0][1]) == board.comments[0] and "lane-docx" in board.comments[0][1]
+
+
+def test_a_mapped_project_routes_to_its_lane_and_an_unknown_lane_is_ignored(machine):
+    (machine.lanes / "lane-projects.tsv").write_text(
+        "proj-mapped\tlane-keeper\nproj-other\tlane-nobody\n", encoding="utf-8")
+    f, _board = route_run(machine)
+    [row] = [r for r in rows_of(f, "S7") if r[5] == "mt-77778888"]
+    assert "landing lane lane-keeper (lane-projects.tsv)" in row[6]
+    errors = [r for r in rows_of(f, "ERROR") if "lane-nobody" in r[6]]
+    assert errors and "not on keeper-lanes.txt" in errors[0][6]
+
+
+def test_a_person_gets_one_digest_a_day_and_never_a_second(machine):
+    tasks = {"mt-ffff6666": {"id": "task-ffff", "project_id": "p", "assignees": [BOX, "ishaan@example.com"]},
+             "mt-77778888": {"id": "task-7777", "project_id": "p", "assignees": ["ishaan@example.com"]}}
+    f, board = route_run(machine, board=Board(tasks))
+    assert len(board.comments) == 1  # ONE digest for both items
+    body = board.comments[0][1]
+    assert body.startswith("@ishaan@example.com") and "mt-ffff6666" in body and "mt-77778888" in body
+    assert all(r[3] == "did" for r in rows_of(f, "S6"))
+    # The same day: no second digest.
+    _f2, board2 = route_run(machine, board=Board(tasks))
+    assert board2.comments == []
+    # The next day: one more.
+    _f3, board3 = route_run(machine, board=Board(tasks), now=NOW + 86400)
+    assert len(board3.comments) == 1
+
+
+def test_the_box_member_alone_is_never_asked(machine):
+    tasks = {"mt-ffff6666": {"id": "t1", "project_id": "p", "assignees": [BOX]},
+             "mt-77778888": {"id": "t2", "project_id": "p", "assignees": []}}
+    f, board = route_run(machine, board=Board(tasks))
+    assert board.comments == [] and rows_of(f, "S6") == []
+    assert len(rows_of(f, "DIGEST")) == 2
+
+
+def test_a_lane_note_goes_out_once_per_item(machine):
+    route_run(machine)
+    first = len(notes(machine))
+    f, board = route_run(machine)
+    assert len(notes(machine)) == first and board.comments == []
+    assert any("already sent to lane-docx" in r[6] for r in rows_of(f, "S7"))
+
+
+def test_a_failed_comment_sends_no_note_and_is_retried_next_run(machine):
+    f, _board = route_run(machine, board=Board(ok=False))
+    assert notes(machine) == []
+    assert any("the task comment failed" in r[6] for r in rows_of(f, "S7"))
+    _f2, board2 = route_run(machine)
+    assert board2.comments  # retried
+
+
+def test_no_token_means_no_route(machine):
+    f = finder(machine)
+    f.scan()
+    f.apply({"S6", "S7"})
+    assert rows_of(f, "S7") == [] and notes(machine) == []
+    assert any("no Metorite token" in r[6] for r in rows_of(f, "S6"))
+
+
+def test_an_idle3_draft_is_routed_too(machine, tmp_path):
+    drafts = tmp_path / "drafts.json"
+    drafts.write_text(json.dumps([{"number": 42, "title": "Rescue: devx-x-mt-ffff6666 (mt-ffff6666)",
+                                   "isDraft": True},
+                                  {"number": 43, "title": "Rescue: y (mt-77778888)", "isDraft": False}]),
+                      encoding="utf-8")
+
+    def runner(argv, cwd, **kw):
+        if argv[:3] == [machine.gh, "pr", "list"] and "isDraft" in " ".join(argv):
+            return 0, drafts.read_text(encoding="utf-8")
+        return iw.run(argv, cwd, **kw)
+
+    f, _board = route_run(machine, runner=runner)
+    targets = [r[4] for r in rows_of(f, "S7")]
+    assert "PR #42" in targets and "PR #43" not in targets
+
+
+def test_an_agent_assignee_wins_over_the_project_map(machine):
+    (machine.lanes / "lane-projects.tsv").write_text("proj-x\tlane-keeper\n", encoding="utf-8")
+    f, _board = route_run(machine)
+    [row] = [r for r in rows_of(f, "S7") if r[5] == "mt-ffff6666"]
+    assert "landing lane lane-docx" in row[6]
+
+
+
+def test_two_items_on_one_task_get_one_comment_and_one_note(machine):
+    """One question per task: the rescue ref and a draft of the same task share it."""
+    tasks = {"mt-ffff6666": {"id": "task-same", "project_id": "p", "assignees": ["agent:lane-docx"]},
+             "mt-77778888": {"id": "task-same", "project_id": "p", "assignees": ["agent:lane-docx"]}}
+    f, board = route_run(machine, board=Board(tasks))
+    assert len(board.comments) == 1
+    assert "rescue/devx-saved/20261128" in board.comments[0][1]
+    assert "rescue/box-wt-boxsave/20261128" in board.comments[0][1]
+    assert sum("FOR lane-docx" in n for n in notes(machine)) == 1
+    assert all(r[3] == "did" for r in rows_of(f, "S7"))
+
+
+def test_an_unknown_box_member_asks_nobody(machine):
+    """whoami failed: the box member could be any assignee, so no S6 at all."""
+    tasks = {"mt-ffff6666": {"id": "t1", "project_id": "p", "assignees": [BOX]},
+             "mt-77778888": {"id": "t2", "project_id": "p", "assignees": ["ishaan@example.com"]}}
+    board = Board(tasks)
+    f = finder(machine, task_reader=board.read, commenter=board.comment, member="")
+    f.scan()
+    f.apply({"S6", "S7"})
+    assert board.comments == [] and rows_of(f, "S6") == []
+
+
+def test_a_broken_state_file_is_replaced_not_a_crash(machine):
+    (machine.lanes / "idle-routed.json").write_text("[1, 2]", encoding="utf-8")
+    _f, board = route_run(machine)
+    assert board.comments
+    assert isinstance(json.loads((machine.lanes / "idle-routed.json").read_text(encoding="utf-8")), dict)

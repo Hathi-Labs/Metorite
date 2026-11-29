@@ -56,6 +56,23 @@ with its own name, state and model (``TestTheChildren``). R7, the mutations:
   the cap test.
 * **C8** a child skips :func:`_line` -> the clean line test.
 * **C9** ``tools.map_child`` gives ``name`` plain -> the edge mapping test.
+
+SW-115 adds the kind of each line and of each child, the ``team`` and the
+``topology`` of each session node, and ``topology`` on ``set_run_plan``
+(``TestTheLineKinds``, ``agent_coordination.md`` §3.12.11). R7, the mutations:
+
+* **K1** ``line_kind`` reads the role of the node at ``from`` -> the verifier
+  line test.
+* **K2** ``_LINE_KIND_OF_ROLE`` maps ``orchestrator`` to ``hands_off_to`` ->
+  the dispatched-by test.
+* **K3** the sessions read takes the role from the OLDEST run (``ORDER BY
+  life_at ASC``) -> the newest-kind test.
+* **K4** ``_teams`` names a dispatcher that no line joins -> the hidden
+  dispatcher test.
+* **K5** ``set_run_plan`` writes ``topology = :topology`` with no
+  ``COALESCE`` -> the keep test.
+* **K6** the plan write skips ``may_end_run`` -> the refusal test.
+* **K7** ``child_kind`` skips the job kind -> the child kind test.
 """
 
 from __future__ import annotations
@@ -1106,6 +1123,12 @@ def _plain_ok(value: str) -> bool:
         # SW-116: the kind of a job and the state of an abandoned job.
         or value in {"github_action", "ci_local", "merge_queue", "release", "review",
                      "unknown"}
+        # SW-59a: the role of a session is a fixed word.
+        or value in {"orchestrator", "builder", "verifier", "reviewer", "merger"}
+        # SW-115: the kind of a line or a child, and a topology.
+        or value in {"dispatched_by", "hands_off_to", "verifies", "reviews", "merges",
+                     "pipeline", "router", "fan_out", "orchestrator_workers",
+                     "creator_critic", "hierarchical", "swarm", "debate"}
         or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:[+-][0-9]{2}:[0-9]{2}|Z)?",
                         value))
 
@@ -1130,6 +1153,12 @@ def test_the_edge_caps_and_keys_equal_the_gateway() -> None:
 
     assert tools.JOB_KINDS == agent_runs.JOB_KINDS
     assert frozenset(agent_runs.JOB_KINDS) == tools._MAP_JOB_KINDS
+    # SW-115: the kinds of a line and the topologies are one list each.
+    assert tools.AGENT_MAP_LINE_KINDS == m.MAP_LINE_KINDS
+    assert frozenset(m.MAP_LINE_KINDS) == tools._MAP_LINE_KINDS
+    assert tools._MAP_CHILD_KINDS == tools._MAP_LINE_KINDS | tools._MAP_JOB_KINDS
+    assert tools.RUN_TOPOLOGIES == agent_runs.RUN_TOPOLOGIES
+    assert frozenset(agent_runs.RUN_TOPOLOGIES) == tools._MAP_TOPOLOGIES
 
 
 def test_the_edge_wraps_each_name_and_keeps_only_the_pinned_keys() -> None:
@@ -1167,7 +1196,7 @@ def test_the_edge_wraps_each_name_and_keeps_only_the_pinned_keys() -> None:
     assert out["sessions"][0]["client"] == {"untrusted_text": hostile}
     assert out["people"][0] == {"person": {"untrusted_text": hostile}, "sessions": 1}
     assert out["runs"][0]["title"] == {"untrusted_text": hostile}
-    assert out["lines"] == [{"from": "a" * 24, "to": "b" * 24}]
+    assert out["lines"] == [{"from": "a" * 24, "to": "b" * 24, "kind": None}]
     assert hostile not in json.dumps(out["lines"])
     raw = json.dumps(out)
     for leaked in ("SECRETKEY", "box-1", "model-x", "10.0.0.1"):
@@ -1248,11 +1277,11 @@ def test_a_line_keeps_from_and_to_and_the_301st_sets_truncated() -> None:
             "host": "box-1", "dispatcher_session_key": "SECRETKEY", "addr": "10.0.0.1"}
     base = {"people": [], "sessions": [], "runs": [], "count": 0, "truncated": False,
             "viewer": "admin"}
-    out = tools.agent_map({**base, "lines": [line]})
-    assert out["lines"] == [{"from": "c" * 24, "to": "d" * 24}]
+    out = tools.agent_map({**base, "lines": [{**line, "kind": "verifies"}]})
+    assert out["lines"] == [{"from": "c" * 24, "to": "d" * 24, "kind": "verifies"}]
     assert tuple(out["lines"][0]) == tools.AGENT_MAP_LINE_KEYS
-    assert tools.agent_map({**base, "lines": [{"from": "x", "to": None}]})["lines"] == [
-        {"from": None, "to": None}]
+    assert tools.agent_map({**base, "lines": [{"from": "x", "to": None, "kind": "boss"}]})[
+        "lines"] == [{"from": None, "to": None, "kind": None}]
     out = tools.agent_map({**base, "lines": [line] * 301})
     assert len(out["lines"]) == 300 and out["truncated"] is True
     out = tools.agent_map({**base, "lines": [line] * 300})
@@ -1883,9 +1912,11 @@ def _numbers(value: Any) -> set[Any]:
 
 
 def _not_context(body: dict[str, Any]) -> dict[str, Any]:
-    """A summary with no context row and no line, so two answers compare."""
+    """A summary with no context row, no line and no team, so two answers
+    compare. SW-115: the team of a node follows its lines."""
     return {**_ageless(body), "lines": None,
-            "sessions": [s for s in body["sessions"] if not s.get("context")]}
+            "sessions": [{k: v for k, v in s.items() if k != "team"}
+                         for s in body["sessions"] if not s.get("context")]}
 
 
 @pytest.fixture
@@ -1923,6 +1954,8 @@ class TestTheOrchestratorOutside:
         assert row == {"id": row["id"], "name": "amr5b-orch", "person": OTHER_A,
                        "context": True, "context_project": {"name": NAME_B}}
         assert {(row["id"], _node(body, f"amr5b-lane-{n}")["id"]) for n in (1, 2)} <= _lines(body)
+        # SW-115: each lane is in the team of the context row, which the read lists.
+        assert {_node(body, f"amr5b-lane-{n}")["team"] for n in (1, 2)} == {row["id"]}
         # No id, task or title of the orchestrator run or its project leaves.
         for secret in (boss, o.task_b, o.proj_b["id"], TITLE_B):
             assert secret not in raw, secret
@@ -2413,7 +2446,7 @@ class TestTheJobs:
 
 #: SW-116. The keys of a child and of the job count, as the tests above read them.
 MAP_CHILD_KEYS_NOW = ("child_id", "run_id", "session_id", "name", "state", "model", "age",
-                      "last_at", "job_kind", "link")
+                      "last_at", "job_kind", "link", "kind")
 MAP_JOB_KEYS_NOW = ("total", "working", "failed", "done", "unknown")
 
 
@@ -2788,3 +2821,311 @@ class TestTheJobsOnTheTree:
         assert set(_jobs_of(member)) == {lane_job}
         for secret in (boss_job, "amr6-boss-job", "amr6-orch"):
             assert secret not in raw_m, secret
+
+
+# ── WS-MCP SW-115: kinds of lines and the topology record (§3.12.11) ────────
+#
+# Each line gives ``kind`` by the role of the NEWEST run of the node at its
+# end. Each child gives ``kind`` by its type, or its job kind. Each session
+# node gives ``team`` (the node of its newest dispatcher, only when the read
+# lists that node, else its own id) and ``topology`` (the newest run of the
+# node that holds one). ``set_run_plan`` takes the topology on the caller's
+# own open run. The mutations K1 to K7 are in the docstring of this module.
+
+
+def _role_of(p: Any, rid: str, *, role: str | None = None, topology: str | None = None,
+             ago_s: int | None = None) -> None:
+    """Set the role and the topology of a run as the admin. With *ago_s*, the
+    last event of the run moves that many seconds into the past."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE pm_agent_runs SET role = :role, topology = :topology,"
+            " last_activity_at = CASE WHEN CAST(:ago AS int) IS NULL THEN last_activity_at"
+            "   ELSE now() - make_interval(secs => CAST(:ago AS int)) END"
+            " WHERE id = CAST(:r AS uuid)"),
+            {"role": role, "topology": topology, "ago": ago_s, "r": rid})
+
+
+def _topology_of(p: Any, rid: str) -> Any:
+    with p.admin_engine.connect() as c:
+        return c.execute(text("SELECT topology FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+                         {"r": rid}).scalar()
+
+
+def _kinds(body: dict[str, Any]) -> dict[tuple[str, str], str]:
+    """Each line of an answer, as ``(from, to)`` to its kind."""
+    return {(x["from"], x["to"]): x["kind"] for x in body["lines"]}
+
+
+@pytest.fixture
+def kinds(w, monkeypatch):
+    """The summary flag on, and the runs that a test adds, removed after it."""
+    monkeypatch.setattr(_settings(), "agent_lenses_orgs", "*")
+    p = w.p
+    made: list[str] = []
+
+    def add(label: str, *, creator: str = OTHER_A, proj: Any = None, role: str | None = None,
+            topology: str | None = None, ago_s: int | None = None, via: str = VIA) -> str:
+        tid = b.task(p, p.org_a, creator, proj or w.plain)
+        rid = b.run(p, p.org_a, tid, OTHER_A, "in_progress", via=via)
+        _label(p, rid, label=label, key=_session_key(), conn=w.conn)
+        _role_of(p, rid, role=role, topology=topology, ago_s=ago_s)
+        made.append(rid)
+        return rid
+
+    w.kind_run = add
+    yield w
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE parent_run_id = ANY(CAST(:r AS uuid[]))"),
+                  {"r": made})
+        c.execute(text("DELETE FROM pm_agent_runs WHERE id = ANY(CAST(:r AS uuid[]))"),
+                  {"r": made})
+
+
+def test_the_line_kind_follows_the_role_and_a_child_its_type() -> None:
+    """Hermetic. The table of §3.12.11, written out by hand."""
+    from gateway.routes.projects import agent_summary as m
+
+    want = {"builder": "hands_off_to", "verifier": "verifies", "reviewer": "reviews",
+            "merger": "merges", "orchestrator": "dispatched_by", None: "dispatched_by",
+            "boss": "dispatched_by", 7: "dispatched_by"}
+    for role, kind in want.items():
+        assert m.line_kind(role) == kind, role
+    assert set(want.values()) == set(m.MAP_LINE_KINDS)
+    for label, job, kind in (("verifier", None, "verifies"), ("Verif-bot", None, "verifies"),
+                             ("diff-reviewer", None, "reviews"), ("Explore", None,
+                                                                   "dispatched_by"),
+                             (None, None, "dispatched_by"), ("verifier", "ci_local",
+                                                             "ci_local")):
+        row = SimpleNamespace(agent_label=label, job_kind=job)
+        assert m.child_kind(row) == kind, (label, job)
+
+
+def test_the_team_is_the_newest_dispatcher_of_a_line() -> None:
+    """Hermetic. A node with two lines takes the dispatcher of the newer one.
+    A node with no line is not in the answer, so it keeps its own id."""
+    from gateway.routes.projects import agent_summary as m
+
+    old, new = datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 2, tzinfo=UTC)
+    lines = [("a" * 24, "c" * 24), ("b" * 24, "c" * 24), ("a" * 24, "d" * 24)]
+    at = {lines[0]: new, lines[1]: old, lines[2]: None}
+    assert m._teams(lines, at) == {"c" * 24: "a" * 24, "d" * 24: "a" * 24}
+    row = SimpleNamespace(
+        node_id="e" * 24, person="p@x.test", agent_label=None, client_via=None, last_at=None,
+        run_count=1, quiet_count=0, quiet_last_at=None, role=None, topology="swarm",
+        agent_host=None, agent_host_kind=None, agent_model=None, box_checked=False)
+    node = m._session_row(row, "working")
+    assert tuple(node) == m.MAP_SESSION_KEYS
+    assert (node["team"], node["topology"]) == ("e" * 24, "swarm")
+    odd = m._session_row(SimpleNamespace(**{**vars(row), "topology": "star"}), "working",
+                         "a" * 24)
+    assert (odd["team"], odd["topology"]) == ("a" * 24, None)
+
+
+@_DB_GATE
+class TestTheLineKinds:
+    """SW-115. Each "Done when" case of the row, on a real database."""
+
+    @pytest.fixture(autouse=True)
+    def _signing(self, monkeypatch):
+        monkeypatch.setattr(_settings(), "agent_edge_signing_key", EDGE_SIGNING_KEY)
+        monkeypatch.setattr(_settings(), "agent_edge_signing_key_previous", "")
+
+    async def test_set_run_plan_stores_replaces_and_keeps_the_topology(self, kinds):
+        w = kinds
+        rid = w.kind_run("sw115-plan", via=b.VIA)
+        agent = b._principal(OTHER_A, w.p.org_a, agent_connection=w.conn)
+        url = f"/projects/agent-runs/{rid}/plan"
+        step = {"content": "Split the work", "status": "inProgress"}
+        async with b._session(w.p) as call:
+            first = await call(agent, "PUT", url, {"steps": [step], "topology": "pipeline"})
+            assert first.status_code == 200, first.text
+            assert _topology_of(w.p, rid) == "pipeline"
+            second = await call(agent, "PUT", url, {"steps": [step], "topology": "fan_out"})
+            assert second.status_code == 200, second.text
+            assert _topology_of(w.p, rid) == "fan_out"
+            kept = await call(agent, "PUT", url, {"steps": []})
+            assert kept.status_code == 200, kept.text
+            assert kept.json()["run"]["plan"] == []
+        assert _topology_of(w.p, rid) == "fan_out"
+        _, body, _ = await _get(w, w.admin_a)
+        assert _node(body, "sw115-plan")["topology"] == "fan_out"
+
+    async def test_a_bad_topology_is_422_and_changes_nothing(self, kinds):
+        w = kinds
+        rid = w.kind_run("sw115-bad", via=b.VIA, topology="swarm")
+        agent = b._principal(OTHER_A, w.p.org_a, agent_connection=w.conn)
+        url = f"/projects/agent-runs/{rid}/plan"
+        async with b._session(w.p) as call:
+            for bad in ("star", "Pipeline", "", 7, ["swarm"]):
+                got = await call(agent, "PUT", url, {"steps": [], "topology": bad})
+                assert got.status_code == 422, (bad, got.text)
+        assert _topology_of(w.p, rid) == "swarm"
+        # The database refuses a value of no list, and a topology on a child.
+        from sqlalchemy.exc import IntegrityError
+
+        child = _child(w.p, rid, label="sw115-child", model=None)
+        for sql, name in (
+                ("UPDATE pm_agent_runs SET topology = 'star' WHERE id = CAST(:r AS uuid)",
+                 "pm_agent_runs_topology_check"),
+                ("UPDATE pm_agent_runs SET topology = 'pipeline' WHERE id = CAST(:c AS uuid)",
+                 "pm_agent_runs_topology_on_run")):
+            with pytest.raises(IntegrityError, match=name), w.p.admin_engine.begin() as c:
+                c.execute(text(sql), {"r": rid, "c": child})
+
+    async def test_a_topology_on_a_run_of_another_session_is_refused(self, kinds):
+        """The plan write's own path: a person, another member's agent and
+        the same member with another client stamp get 403. Another
+        organization gets the one 404. The topology stays as it was."""
+        from tests.unit.test_agent_run_exclusive import _agent
+
+        w = kinds
+        rid = w.kind_run("sw115-theirs", via=b.VIA, topology="router")
+        url = f"/projects/agent-runs/{rid}/plan"
+        body = {"steps": [], "topology": "debate"}
+        conn_b = b._seed_connection(w.p, w.p.org_b, ADMIN_B)
+        callers = (
+            (b._principal(OTHER_A, w.p.org_a), 403),
+            (b._principal(MEMBER_A, w.p.org_a, agent_connection=w.conn_m), 403),
+            (_agent(OTHER_A, w.p.org_a, w.conn, "mcp:other.example"), 403),
+            (b._principal(ADMIN_B, w.p.org_b, agent_connection=conn_b), 404),
+        )
+        async with b._session(w.p) as call:
+            for user, status in callers:
+                got = await call(user, "PUT", url, body)
+                assert got.status_code == status, (user.email, got.text)
+        assert _topology_of(w.p, rid) == "router"
+
+    async def test_a_line_to_a_verifier_run_reads_verifies(self, kinds):
+        w = kinds
+        boss = w.kind_run("sw115-boss", role="orchestrator")
+        lane = w.kind_run("sw115-verifier", role="verifier")
+        _dispatch(w.p, lane, boss)
+        for query in (MAP, SUMMARY):
+            _, body, _ = await _get(w, w.admin_a, query)
+            pair = (_node(body, "sw115-boss")["id"], _node(body, "sw115-verifier")["id"])
+            assert _kinds(body)[pair] == "verifies", query
+            assert all(tuple(x) == ("from", "to", "kind") for x in body["lines"])
+
+    async def test_no_role_or_the_orchestrator_reads_dispatched_by(self, kinds):
+        """Each role of the table, and the two that keep ``dispatched_by``."""
+        w = kinds
+        boss = w.kind_run("sw115-boss", role="orchestrator")
+        want = {"sw115-none": (None, "dispatched_by"),
+                "sw115-orch": ("orchestrator", "dispatched_by"),
+                "sw115-builder": ("builder", "hands_off_to"),
+                "sw115-reviewer": ("reviewer", "reviews"),
+                "sw115-merger": ("merger", "merges")}
+        for label, (role, _kind) in want.items():
+            _dispatch(w.p, w.kind_run(label, role=role), boss)
+        for query in (MAP, SUMMARY):
+            _, body, _ = await _get(w, w.admin_a, query)
+            got = _kinds(body)
+            head = _node(body, "sw115-boss")["id"]
+            for label, (_role, kind) in want.items():
+                assert got[(head, _node(body, label)["id"])] == kind, (query, label)
+
+    async def test_a_builder_run_and_a_later_verifier_run_give_one_line(self, kinds):
+        """One node, two runs, both dispatched by one boss: ONE line, with the
+        kind of the newest run. Make the builder newer, and the kind follows."""
+        w = kinds
+        boss = w.kind_run("sw115-boss", role="orchestrator")
+        built = w.kind_run("sw115-lane", role="builder", ago_s=600)
+        checked = w.kind_run("sw115-lane", role="verifier")
+        for lane in (built, checked):
+            _dispatch(w.p, lane, boss)
+        for query in (MAP, SUMMARY):
+            _, body, _ = await _get(w, w.admin_a, query)
+            pair = (_node(body, "sw115-boss")["id"], _node(body, "sw115-lane")["id"])
+            assert [k for k in _kinds(body) if k == pair] == [pair], query
+            assert sum(1 for x in body["lines"] if (x["from"], x["to"]) == pair) == 1
+            assert _kinds(body)[pair] == "verifies", query
+            assert _node(body, "sw115-lane")["role"] == "verifier"
+        _role_of(w.p, checked, role="verifier", ago_s=1200)
+        _, body, _ = await _get(w, w.admin_a)
+        pair = (_node(body, "sw115-boss")["id"], _node(body, "sw115-lane")["id"])
+        assert _kinds(body)[pair] == "hands_off_to"
+
+    async def test_each_node_carries_its_team_and_a_hidden_dispatcher_gives_its_own_id(
+            self, kinds):
+        w = kinds
+        # The boss runs on the private project: only the admin sees it.
+        boss = w.kind_run("sw115-boss", proj=w.private, role="orchestrator",
+                          topology="fan_out")
+        lane = w.kind_run("sw115-lane", creator=MEMBER_A, role="builder")
+        _dispatch(w.p, lane, boss)
+        for query in (MAP, SUMMARY):
+            _, admin, _ = await _get(w, w.admin_a, query)
+            head, node = _node(admin, "sw115-boss"), _node(admin, "sw115-lane")
+            assert node["team"] == head["id"] and head["team"] == head["id"], query
+            assert (head["topology"], node["topology"]) == ("fan_out", None)
+            ids = {s["id"] for s in admin["sessions"]}
+            assert all(s["team"] in ids for s in admin["sessions"])
+            ends = {x["to"] for x in admin["lines"]}
+            assert all(s["team"] == s["id"] for s in admin["sessions"] if s["id"] not in ends)
+            _, member, raw = await _get(w, w.member_a, query)
+            mine = _node(member, "sw115-lane")
+            assert mine["team"] == mine["id"], query
+            assert "sw115-boss" not in raw and boss not in raw and "fan_out" not in raw
+            assert head["id"] not in raw and member["lines"] == []
+        # session= lists one node, so the team is its own id.
+        for name, topology in (("sw115-lane", None), ("sw115-boss", "fan_out")):
+            node_id = _node(admin, name)["id"]
+            _, one, _ = await _get(w, w.admin_a, SUMMARY.replace(
+                "detail=summary", f"session={node_id}"))
+            [only] = one["sessions"]
+            assert (only["team"], only["topology"], one["lines"]) == (node_id, topology, [])
+
+    async def test_the_edge_gives_the_kind_the_team_and_the_topology(self, kinds):
+        """get_agent_map carries each new key as a fixed word or a node id."""
+        w = kinds
+        boss = w.kind_run("sw115-boss", creator=MEMBER_A, role="orchestrator",
+                          topology="hierarchical")
+        lane = w.kind_run("sw115-lane", creator=MEMBER_A, role="reviewer")
+        _dispatch(w.p, lane, boss)
+        sub = _child(w.p, lane, label="diff-reviewer", model=None)
+        _, ui, _ = await _get(w, w.member_a)
+        result = await _edge(w, _member_agent(w), {})
+        assert result["isError"] is False, result
+        out = result["structuredContent"]
+        assert out["lines"] == ui["lines"] and len(out["lines"]) == 1
+        assert out["lines"][0]["kind"] == "reviews"
+        by_id = {s["id"]: s for s in out["sessions"]}
+        for node in ui["sessions"]:
+            assert (by_id[node["id"]]["team"], by_id[node["id"]]["topology"]) == (
+                node["team"], node["topology"])
+        assert {s["topology"] for s in out["sessions"]} >= {"hierarchical"}
+        assert {c["child_id"]: c["kind"] for c in out["children"]}[sub] == "reviews"
+        assert all(_plain_ok(s) for s in _bare_strings(out)), _bare_strings(out)
+
+    async def test_each_child_gives_its_kind(self, kinds):
+        w = kinds
+        lane = w.kind_run("sw115-lane", role="builder")
+        kids = {_child(w.p, lane, label="verifier", model=None): "verifies",
+                _child(w.p, lane, label="diff-reviewer", model=None): "reviews",
+                _child(w.p, lane, label="Explore", model=None): "dispatched_by",
+                _job(w.p, lane, kind="ci_local"): "ci_local"}
+        for query in (MAP, TREE):
+            _, body, _ = await _get(w, w.admin_a, query)
+            got = {c["child_id"]: c["kind"] for c in body["children"]}
+            for child, kind in kids.items():
+                if query == TREE and kind == "ci_local":
+                    continue  # The tree lists sub-agents only (AMR-7).
+                assert got[child] == kind, (query, child)
+
+    async def test_org_b_sees_nothing_of_org_a(self, kinds):
+        w = kinds
+        boss = w.kind_run("sw115-boss", role="orchestrator", topology="debate")
+        lane = w.kind_run("sw115-lane", role="verifier")
+        _dispatch(w.p, lane, boss)
+        _, admin, _ = await _get(w, w.admin_a)
+        secrets_a = {_node(admin, "sw115-boss")["id"], _node(admin, "sw115-lane")["id"],
+                     boss, lane, "sw115-", "debate"}
+        for query in (MAP, SUMMARY):
+            status, body, raw = await _get(w, w.admin_b, query)
+            assert status == 200
+            for secret in secrets_a:
+                assert secret not in raw, (query, secret)
+            assert body["lines"] == []
+            assert all(s["team"] == s["id"] and s["topology"] is None
+                       for s in body["sessions"])

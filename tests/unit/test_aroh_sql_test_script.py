@@ -89,7 +89,13 @@ if cmd.startswith("sql instances describe"):
     if "--format=value(pscServiceAttachmentLink)" in args:
         print(ATTACH if os.environ.get("FAKE_PSC") else ""); sys.exit(0)
     sys.exit(0 if has("instance") else 1)
-if cmd.startswith("sql instances create"): touch("instance"); sys.exit(0)
+if cmd.startswith("sql instances create"):
+    # Real gcloud takes at most one of --region and --zone (SDK 594).
+    if any(a.startswith("--region") for a in args) and any(a.startswith("--zone") for a in args):
+        print("ERROR: argument --region: At most one of --region | --gce-zone | "
+              "--secondary-zone --zone can be specified.", file=sys.stderr)
+        sys.exit(2)
+    touch("instance"); sys.exit(0)
 if cmd.startswith("sql databases describe"): sys.exit(1)
 if cmd.startswith("sql databases create"): sys.exit(0)
 if cmd.startswith("secrets describe"): sys.exit(0 if has("secret") else 1)
@@ -258,7 +264,6 @@ def test_create_makes_a_private_zonal_instance_with_the_aroh_labels(box):
         "--no-assign-ip",
         "--network=projects/metorite-513907/global/networks/aroh-vpc",
         "--allocated-ip-range-name=aroh-sql-psa",
-        "--region=asia-south1",
         "--zone=asia-south1-a",
         "--availability-type=zonal",
         "--database-version=POSTGRES_16",
@@ -664,7 +669,7 @@ def test_psc_instance_has_psc_on_and_no_ip_of_its_own(box):
     assert box.run("--psc", "create", **PSC).returncode == 0
     args = _find(box, "beta", "sql", "instances", "create")
     for want in ("--enable-private-service-connect", "--allowed-psc-projects=metorite-513907",
-                 "--no-assign-ip", "--region=asia-south1", "--labels=app=aroh,env=test",
+                 "--no-assign-ip", "--zone=asia-south1-a", "--labels=app=aroh,env=test",
                  "--ssl-mode=ENCRYPTED_ONLY", "--edition=enterprise", "--availability-type=zonal"):
         assert want in args, f"{want} missing from {args}"
     assert not any(a.startswith(("--network", "--allocated-ip-range-name")) for a in args)
@@ -696,7 +701,8 @@ def test_psc_preflight_needs_no_peering_role(box):
 
 
 @pytest.mark.parametrize("perm", ["compute.forwardingRules.create", "compute.subnetworks.create",
-                                  "compute.addresses.create"])
+                                  "compute.addresses.create", "servicedirectory.namespaces.create",
+                                  "servicedirectory.services.create"])
 def test_psc_preflight_stops_on_a_missing_psc_permission(box, perm):
     r = box.run("--psc", "create", FAKE_DENY=perm, **PSC)
     assert r.returncode == 1
@@ -812,3 +818,15 @@ def test_psc_subnet_has_no_extra_settings(box):
     assert box.run("--psc", "create", **PSC).returncode == 0
     sub = _find(box, "compute", "networks", "subnets", "create")
     assert not any(a.startswith("--enable-private-ip-google-access") for a in sub)
+
+
+@pytest.mark.parametrize("route", [[], ["--psc"]])
+def test_the_instance_create_names_the_zone_and_not_the_region(box, route):
+    """gcloud refuses --region with --zone. The fake refuses it the same way,
+    and the zone alone sets the region."""
+    env = PSC if route else {}
+    r = box.run(*route, "create", **env)
+    assert r.returncode == 0, r.stderr
+    args = _find(box, "beta", "sql", "instances", "create")
+    assert "--zone=asia-south1-a" in args
+    assert not any(a.startswith("--region") for a in args)
