@@ -200,15 +200,50 @@ class TestToolBuildSwitch:
         assert "DEV_UP_TOOL_BUILD needs the demo data" in res.stderr, res.stderr
 
 
-def test_a_failed_env_function_stops_the_launch():
+def _function(name: str) -> str:
+    """The text of one shell function of the script, from its head to the
+    first line that holds only a closing brace."""
+    start = BODY.index(f"\n{name}() {{") + 1
+    return BODY[start:BODY.index("\n}\n", start) + 3]
+
+
+@needs_bash
+def test_a_failed_env_function_stops_the_launch(tmp_path):
     """Fix round, the dev_up note: a ``fail`` inside an env function ends its
     subshell only. ``launch`` reads the status of the function, so the
     stack does not start without the settings that DEV_UP_TOOL_BUILD asks
-    for. Mutation: read the function with ``mapfile < <(...)`` again -> red."""
-    text = SCRIPT.read_text(encoding="utf-8")
-    body = text[text.index("launch() {"):text.index("\n}\n", text.index("launch() {"))]
-    assert 'out="$("$envfn")" || fail' in body
-    assert "< <(\"$envfn\")" not in body
+    for. The test runs ``launch`` in bash with an env function that fails.
+    A control run with a good function reaches the start step.
+    Mutation: read the function with ``mapfile < <(...)`` again -> red."""
+    marker = tmp_path / "started"
+    state = tmp_path / "state"
+    state.mkdir()
+
+    def run(envfn_body: str) -> subprocess.CompletedProcess:
+        harness = "\n".join([
+            "set -euo pipefail",
+            f"WIN={'1' if os.name == 'nt' else '0'}",
+            f"STATE_DIR='{state.as_posix()}'",
+            _function("fail"),
+            _function("launch"),
+            f"envfn() {{ {envfn_body}; }}",
+            f"launch demo '{tmp_path.as_posix()}' envfn /bin/sh -c 'touch {marker.as_posix()}'",
+            "wait",
+        ])
+        return subprocess.run([_BASH, "-c", harness], capture_output=True, text=True,
+                              timeout=30, env={**os.environ})
+
+    stopped = run("fail 'the demo data is missing'")
+    assert stopped.returncode != 0, stopped.stderr
+    assert "the environment of demo did not build" in stopped.stderr, stopped.stderr
+    assert not marker.exists() and not (state / "demo.pid").exists()
+    run("echo A=1")
+    for _ in range(50):
+        if marker.exists():
+            break
+        import time
+        time.sleep(0.1)
+    assert marker.exists(), "the control run did not reach the start step"
 
 
 class TestStudioSwitch:

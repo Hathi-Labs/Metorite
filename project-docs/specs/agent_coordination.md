@@ -20,6 +20,7 @@
 
 **AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, the orchestrator outside the project, §3.12.8) is built, 2026-11-28, on branch `amr5b-mt-d7ef1c56-context-orchestrator`. The visual review and the owner preview are open.**
 
+**SW-62 item 4 (task 4137, the release of a session on the Agents map) is built and dark behind `AGENT_BULK_RELEASE_ORGS`, 2026-11-28, on branch `sw62-mt-1ac1acca`. The owner preview is open. Items 1 to 3 and 5 of SW-62 are open.**
 **AMR-9 (task 4227, the delivery rail and the baton) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr9-mt-605b1df1-baton-rail`. The visual review and the owner preview are open.**
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
@@ -50,7 +51,7 @@
 
 **Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 527) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-118 (a handoff names its taker, no migration) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** SW-119 is not built.
 
-**Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. Nothing of it is built.
+**Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. **SW-114c (the session fallback of `report_subagent`, task 4212) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-29, with no migration. The live check on a laptop with OAuth is open.**
 
 **ORCH-0 (task 4145) amended the map on 2026-11-28 (§3.12.10).** It names the four causes of "No orchestrator", the orchestrator rule, the dispatch record, the node lifetime and the topologies. The rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115 are new (tasks 4151 to 4154, 4136), and SW-59 is amended (task 4135). Nothing of it is built.
 
@@ -767,7 +768,7 @@ Read on 2026-11-17, from the code and from the 50 newest open runs of HathiLabs 
 | The model | No | Nothing stores it. AGA-9 leaves the model out of a built-in agent's run on purpose (`agent_summary.py`) | A field and a writer |
 | Who dispatched whom | No | A hand-off between two sessions happens outside Metorite. The run lines say only "at the orchestrator's ask" | A field. The HathiLabs orchestrator held no run on 2026-11-17, so it has no node |
 | A sub-agent | No | SW-39 (task 1065) plans child runs with `parent_run_id` (§3.11.9). A board search on 2026-11-17 did not find task 1065, so read its state before SW-110 starts. **2026-11-19:** SW-39 is task 3799, with its row in §5.12 | SW-39 |
-| The health of a machine | No | SW-77 (task 1923, in progress) plans the heartbeat of a box | SW-77 |
+| The health of a machine | No | SW-77a (task 1923) writes the heartbeat of a box, and SW-77b (task 4289) reads it. Neither is on main yet | SW-77a, SW-77b |
 
 #### 3.12.2 What the map shows
 
@@ -2133,6 +2134,7 @@ They keep their own gates.
 - **Done when.** R8: 36 candidate runs give 1 row and 0 nudges in the first pass. The bulk act releases the eligible runs only. A working run is never released. A second pass writes nothing.
 - **Fence.** `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`, `test_projects_chat_coverage.py`. A named mutation: a release of a working run turns the suite red.
 - **Risk.** HIGH (a migration, a write on many runs, the sweep). **Gate.** AGENT-SAFE dark. The click on production is the owner's. D145 owner preview for the row. **Depends on.** SW-10a, SW-48. SW-10b waits for it.
+- **As built, item 4 (task 4137, 2026-11-28).** The act is `POST /projects/agents/sessions/{node_id}/release`, on one session node of the map, and not the route `release-ended` of item 4. `agent_summary.session_open_runs` resolves the node through the ONE `seen` text. Each run goes through `agent_runs._release_locked`, the write of the release route, with a fixed handoff note. The lane rule reads the references only, so a task goes to To Do when work started, else to the lane that the claim left. The note sends no bell. The end rule of item 6 decides each run. A run that the caller may not end, and a working run, are skipped. A run in `awaiting` needs `confirm`, or the route answers 409 with the count. A live run parked on a pending wait is working, and `confirm` does not release it. The answer is `{released, skipped, waiting}`. A signed agent gets 403. The flag is `AGENT_BULK_RELEASE_ORGS`. The `session=` read carries `can_release`. It is true when the flag is on and the end rule lets the caller end one open run of the node (`agent_runs.may_end_any`). The dock of a session offers "Release all runs" when `can_release` is true and no open run works. A release that ends no run shows no success toast. The route is class X in the Projects manifest until item 5. Fence: `test_agent_bulk_release_r8.py`.
 
 #### SW-63 · A claim on an epic warns
 
@@ -2258,13 +2260,39 @@ They keep their own gates.
 - **Fence.** `test_github_webhook_r8.py` (new cases).
 - **Risk.** HIGH (a status write). **Gate.** AGENT-SAFE dark. **Depends on.** SW-53, GH-4, SW-94.
 
-#### SW-77 · The box heartbeat and the machine record
+#### SW-77a · The box heartbeat: the write of the machine record
 
-- **Metorite task.** 1923.
-- **Scope.** The table `agent_box_health`: connection, time, free memory, load, sessions, sign-in state, account state, CI lane busy, lease counts. The MCP tool `report_box_health`, for a box token only. It joins `MCP_WRITE_ROUTES`, with a named scope in the scope list of `external_agent_access.md` §10.9. SW-77 defines the scope `box:runner` for a box token. It covers `report_box_health`, `list_agent_queue` and the start of a run, and nothing else. It is added to the scope list of `external_agent_access.md` §10.9 with a one-line pointer. A box token authenticates at the edge (`agent_edge/bearer.py`), so there is no gateway REST route for it. The values are untrusted display data. A heartbeat older than 3 minutes reads "offline". Account state is best effort.
-- **Done when.** R8: a box token writes a heartbeat. An OAuth connection gets 403. A member reads only the boxes of the member's organization that the member may see. A revoked token writes nothing.
-- **Fence.** `test_agent_box_health_r8.py` (new), `test_mcp_edge_coverage.py`, `test_tenant_coverage.py`.
-- **Risk.** HIGH (a tenant table, token auth). **Gate.** AGENT-SAFE dark. **Depends on.** EA-19.
+- **Metorite task.** 1923. **Rung.** M4 (demo task 3622), R10.
+- **One channel.** SW-77 is the one channel that carries the health of a box to the app. No second channel, table or file read carries it. The fence is a structural test: the name `agent_box_health` appears in one writer module and in the migration only.
+- **Scope.** One expand-only migration adds the table `agent_box_health`, tenant-scoped with ENABLE and FORCE ROW LEVEL SECURITY. It holds one row for each box: the key is `(organization_id, connection_id)`, with a foreign key to `agent_connection` ON DELETE CASCADE. A report upserts that row. The fields and their ranges:
+  - `member_email`, copied from the connection row, and `reported_at`, the server time;
+  - `mem_free_mb` and `disk_free_mb`, integers from 0 to 10,000,000;
+  - `load_1m`, a number from 0 to 1,000, and `sessions`, an integer from 0 to 1,000;
+  - `sign_in_state`, `account_state` and `quota_state`, each from a closed list; account state is best effort;
+  - `account_note`, at most 200 characters with no control character;
+  - `ci_lane_busy`, a boolean, and `leases`, a JSON object of non-negative integers;
+  - `idle_counts`, a JSON object with the keys `S1` to `S7` and `UNKNOWN` only, each holding `did` and `would` as non-negative integers. These are counts only: no item detail leaves the box (`scripts/idle_work.py` keeps the detail).
+- **Write.** The MCP tool `report_box_health`, for a box token with the scope `box:runner` only. It joins `MCP_WRITE_ROUTES`. Every MCP tool is a gateway route behind the edge, so there is no route that a box calls outside `/mcp`. SW-77a defines `box:runner` in the ONE `agent_oauth.effective_scopes`: only the box mint grants it, it stands alone on its token (Q18), and `/authorize`, the consent page, `/oauth/token` and `read_only` never grant it. It covers `report_box_health`, `list_agent_queue` and the start of a run, and nothing else, with a one-line pointer in `external_agent_access.md` §10.9. The `organization_id` and `connection_id` come from the token row, never from the body. The values are untrusted display data.
+- **Flag.** `AGENT_BOX_HEALTH_ORGS`, default off. With the flag off, the tool is not listed and its route answers 404.
+- **Done when.**
+  1. R8: a box token with `box:runner` writes one row, and a second report updates the same row.
+  2. R8: an OAuth connection gets 403 `box_only`, and so does a box token without `box:runner`.
+  3. R8: a revoked or expired token gets 401 and writes nothing, and with the flag off nothing is written.
+  4. R8 (R5): a token of org A writes only an org A row, and org B's tenant reads 0 rows. A body `organization_id` or `connection_id` changes nothing.
+  5. A mint of `box:runner` with another scope gets 422 `box_runner_alone`.
+  6. An out-of-range number, a value outside a closed list, a control character, an unknown `idle_counts` key or a non-integer leaf gets 422.
+  7. The migration is expand only (R6), and its test finds the file by content (R1).
+  8. The one-channel structural test passes.
+- **Fence.** `test_agent_box_health_r8.py` (new), `test_mcp_edge_coverage.py`, `test_tenant_coverage.py`, `test_agent_box_token_store.py`, `test_mcp_edge_readonly.py`. Named red-first mutations: drop the credential check, drop the FORCE RLS line, and let `box:runner` through `parse_scope`.
+- **Risk.** HIGH (a tenant table, token auth). **Gate.** AGENT-SAFE dark. Minting `box:runner` on a live box is an owner act, and the flag flip is `enforcement-flip`. **Depends on.** EA-19.
+
+#### SW-77b · The machine record read and "offline"
+
+- **Metorite task.** 4289. **Rung.** M4.
+- **Scope.** The read `GET /agent/machines` (`list_agent_machines` on the MCP) returns the `agent_box_health` rows of the caller's organization. A member sees the boxes of the member's own connections, and a holder of `data:org:read` sees every box of the organization. A row whose `reported_at` is older than 3 minutes reads `offline: true`. SW-110b (the machine card), SW-81 (the Quota and Disk fields of the Health strip) and IDLE-6 (the "Idle work (M)" pill) read it.
+- **Done when.** R8: own boxes only, the holder of `data:org:read` sees all, org B's boxes never show, and a test with a fixed clock cuts "offline" at 3 minutes.
+- **Fence.** `test_agent_box_health_r8.py`, `test_tenant_coverage.py`.
+- **Risk.** HIGH (visibility). **Gate.** AGENT-SAFE dark behind `AGENT_BOX_HEALTH_ORGS`. **Depends on.** SW-77a.
 
 #### SW-78 · The runner
 
@@ -2710,7 +2738,7 @@ They keep their own gates.
 - **The data of today, by group.** A fact that no read gives draws its label and a muted "—", never a 0. A group with no fact draws its label and one "—".
   - **Flow today.** "—". Merged and released wait for the release record of SW-72 (task 1918). The next release has no row: the release slots are a rule of one organization, so a read must give them.
   - **Now.** Working counts the sessions in Working. On CI and Waits on people read the AMR-9 `batonBoard`, the one count of the rail. Waits on people adds the age of the oldest wait, after a comma: "Waits on people 2, oldest 30 h". Merge queue reads "—" until SW-117, SW-118 and SW-119 fill the station through `stationOf`. The read can be `truncated`, and then it holds only the first sessions. So each count reads "N+", and 0 reads "0+": a session past the cut can hold the count.
-  - **Health.** `isLive` in `lib/agentProgram.ts` judges a session by its own state from the read (`ownState`). SW-109 maps a quiet orchestrator with a live lane to Waiting, and the strip ignores that map. A session in `waiting` or `waiting_on_person` is live at every age, because the read never marks a wait quiet (`quiet` in `agent_summary.py`). A session in `working` is live when its `last_at` is at most 2 hours old (`MAP_QUIET_AFTER_S`). The strip names each machine with at least one live session, at most four, then "+N". A machine with no live session is left out. The orchestrator is a session that dispatched a lane and has no dispatcher on the map. It reads "live" when one orchestrator is live. When each is quiet, it reads "quiet" and the age of the newest event, in the warning tone. With no orchestrator on the map, it reads "—". Main green or red has no row yet, and reads "—". Quota and Disk wait for the heartbeat of SW-77 (task 1923), which needs a quota and a disk field too.
+  - **Health.** `isLive` in `lib/agentProgram.ts` judges a session by its own state from the read (`ownState`). SW-109 maps a quiet orchestrator with a live lane to Waiting, and the strip ignores that map. A session in `waiting` or `waiting_on_person` is live at every age, because the read never marks a wait quiet (`quiet` in `agent_summary.py`). A session in `working` is live when its `last_at` is at most 2 hours old (`MAP_QUIET_AFTER_S`). The strip names each machine with at least one live session, at most four, then "+N". A machine with no live session is left out. The orchestrator is a session that dispatched a lane and has no dispatcher on the map. It reads "live" when one orchestrator is live. When each is quiet, it reads "quiet" and the age of the newest event, in the warning tone. With no orchestrator on the map, it reads "—". Main green or red has no row yet, and reads "—". Quota and Disk wait for the machine record of SW-77a (task 1923), which carries `quota_state` and `disk_free_mb`, and its read SW-77b (task 4289).
   - **Plan.** "—". The Order view of WS-ORD (ORD-1 to ORD-5, epic task 4068) and a read of the current rung do not exist yet. The strip adds no second plan.
 - **One strip.** The strip is one row that wraps on a desktop and scrolls under 768 px. At `md` and wider it is a flex row that wraps to a second line, so no fact hides behind an arrow. Under `md` it is the shared `ScrollStrip`, so an edge with facts behind it fades and gets an arrow. The map line and the phone list use one order: Now, Health, Flow today and Plan. The first question of a PM is what moves now. Both draw every group and every fact, and a "—" fact reads dim in its place, with no tail. A dot stands between two facts. Each dot ends the span of its fact, so a wrapped line never starts with a dot. With no ready read, no strip draws.
 - **The numbers that filter.** A click on On CI sets the AMR-9 station filter, and a second click clears it. A click on Waits on people goes to the People row of the oldest wait, as a click on that row does. Every other number is plain text. On the phone, every number is plain text.
@@ -2866,6 +2894,7 @@ They keep their own gates.
 - **Done when.** A laptop session with OAuth dispatches a verifier, and the verifier shows under its run on the map. R8: a call with no `run_id` and no session key gets the not-found, and two sessions of one connection each get their own run.
 - **Fence.** `tests/unit/test_agent_child_runs_r8.py` (extended), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (the run seam). **Gate.** AGENT-SAFE. At dispatch, check on a real Claude Code that an `mcp_tool` hook calls through the session's own connection, and check the production value of `agent_mcp_sessions_enabled`. **Depends on.** SW-114b, SW-7.
+- **As built (task 4212), 2026-11-29.** No migration, dark behind `AGENT_MAP_ORGS`. The route stays `POST /projects/agent-runs/{run_id}/children`. With no `run_id`, the edge sends the path word `session` (`agent_oauth.CHILD_RUN_PATH_PATTERN`, on this one pair). `agent_runs._SESSION_RUN_SQL` picks the newest open task run of the member, the connection and the key of the signed `X-Agent-Session`. A run with no key never matches. The pick then takes the lock and the checks of a run id (`_parent_for_child`), and the lock re-checks the key and the connection. Each miss is the 404 of `CHILD_PARENT_REFUSED`. `.claude/settings.json` adds an `mcp_tool` hook on server `metorite` beside the command hook of SW-114b. On a box both hooks run, and the two can name two open runs of one session. The review of this slice (P2-1, P2-2, P1-1, P1-2) makes one child of each sub-agent in each session. The command hook sends no MCP session key. So the session of a write by run id is the key of the named run, never of the caller (`_child_session`). Each child write of a session takes a lock of the session (`_SESSION_LOCK_SQL`) before the lock of a parent. The write then checks that the locked run still carries the key. `_SESSION_CHILD_SQL` finds the open child of an `agent_id` under ANY open run of the same member, connection and key. A start by the word, or by the id of a run of that session, answers that child and writes nothing. The parent of that child takes the lock and the checks of a start first. A stop ends the open child under its own run first: the named run, or the pick of the word. Only when that run has none does it end the open child under another run of the session. So a newer run never hides a child, and each of two stops ends its own child. No match crosses two sessions or two connections. A run with no key keeps the rules of a run id. Each sub-agent costs four writes of the connection's cap of 120 in 10 minutes. Fences: `test_agent_child_runs_r8.py` (`TestTheSessionRun`, `TestTheSessionTwins`), `test_mcp_edge_report_subagent.py` (`TestTheSessionRun`), `subagent-report.test.mjs`. Open: the live check of "Done when" on a laptop with OAuth.
 
 #### SW-117 · A wait names what it waits on
 
@@ -3085,7 +3114,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip (new) |
 | SW-60 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_runs_r8.py tests/unit/test_agent_run_sweep_r8.py`, the webhook test (new), and the watcher test in `scripts/home_server/` (new) |
 | SW-61 | `node .claude/hooks/stop-children.test.mjs` (extended), and `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_context.py` |
-| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py` |
+| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py tests/unit/test_agent_bulk_release_r8.py` |
 | SW-63 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_claim.py tests/unit/test_agent_run_exclusive.py` |
 
 ### 7.1 Verify commands for P10
@@ -3104,7 +3133,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-74 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_questions_r8.py tests/unit/test_waiting_seam_r8.py` |
 | SW-75 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_auto_answer_r8.py` (new) |
 | SW-76 | `uv run pytest -q -p no:cacheprovider tests/unit/test_github_webhook_r8.py` |
-| SW-77 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_box_health_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
+| SW-77a, SW-77b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_box_health_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_box_token_store.py tests/unit/test_agent_box_token_routes.py tests/unit/test_mcp_edge_readonly.py tests/unit/test_tenant_request_binding.py` on the R8 database (new file first), then `uv run ruff check` and `uv run mypy` on the changed files |
 | SW-78, SW-79, SW-80, SW-85 | The runner tests in `scripts/home_server/` (new), and `uv run pytest -q -p no:cacheprovider tests/unit/test_runner_no_secret.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
 | SW-81, SW-86, SW-87, SW-88 | `npx vitest run` on the new component tests, and `uv run pytest -q -p no:cacheprovider tests/unit/test_projects_agent_focus_r8.py tests/unit/test_projects_ui_actions.py tests/unit/test_agent_runs_r8.py` |
 | SW-82, SW-83 | The node hook tests of the plugin (new), and `uv run pytest -q -p no:cacheprovider tests/unit/test_plugin_commands_match_prompts.py tests/unit/test_playbook_org_neutral.py` (new file first) |
@@ -3160,7 +3189,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip |
 | SW-115 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-116 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_label_fence.py`, and the tests of the lane hooks |
-| SW-114c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py` |
+| SW-114c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_report_subagent.py`, and `node --test .claude/hooks/subagent-report.test.mjs` |
 | SW-117 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-118 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_handoff_to_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` |
 | SW-119 | `uv run pytest -q -p no:cacheprovider tests/unit/test_delivery_stage.py tests/unit/test_agent_map_r8.py` |

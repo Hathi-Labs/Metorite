@@ -9,14 +9,17 @@ Against a REAL Postgres with the whole ladder, as the NON-privileged role of
 the phase-4 rehearsal (no superuser, no BYPASSRLS), through the real
 ``/knowledge`` router:
 
-1. a member with CRM access does not see a host alias that the sweep's
-   writer put on the customer entity, in the list, the GET by id, by-ref,
-   ``q`` and ``resolve_alias``. The typed alias of the same entity still
-   shows, so an empty answer cannot pass;
+1. a member with CRM access does not see a host alias stored on the
+   customer entity, in the list, the GET by id, by-ref, ``q`` and
+   ``resolve_alias``. An admin UPDATE writes it, as a sweep before KG-31b
+   did, because no code writes one now. The rule fails closed;
 2. a member-typed alias on a Knowledge-owned entity still shows, even when
    it looks like a host;
-3. a member who can open no owner row gets 404 on the GET and on a create
-   of a taken name, and no body names the entity;
+3. a member who can open no owner row gets 404 on the GET and on by-ref,
+   and no body names the entity. A create of a taken name in a space that
+   the member cannot open gets 404 too, but ``writable_space`` gives it
+   first. Only a race reaches the 404 of a hidden taken name, and the
+   hermetic test of ``test_kg_entity_visibility.py`` covers it;
 4. ``visible_links`` drops a link with one hidden end and every AMBIGUOUS
    row, and keeps the link whose two ends open. The Knowledge GET, the
    related step and the card give the same visible set for one member;
@@ -70,10 +73,15 @@ HOST = f"acme-{TAG}.test"
 
 
 async def _add_sweep_alias(p: Any, org: str, entity_id: str, *aliases: str) -> int:
-    """Add *aliases* through ``registry.add_aliases``, the writer the sweep calls."""
-    from gateway.kb_entities import registry
-
-    return await _in_tenant(p, org, lambda db: registry.add_aliases(db, entity_id, list(aliases)))
+    """Append *aliases* with an admin UPDATE, as the sweep wrote them before
+    KG-31b. No code writes an alias of a customer entity now, so the seed
+    writes it as the owner role. Answers the number added."""
+    with p.admin_engine.begin() as c:
+        done = c.execute(text(
+            "UPDATE kb_entities SET aliases = aliases || CAST(:a AS text[]) "
+            "WHERE id = CAST(:i AS uuid) AND organization_id = CAST(:o AS uuid)"),
+            {"a": list(aliases), "i": entity_id, "o": org})
+    return len(aliases) if done.rowcount == 1 else 0
 
 
 async def _as(p: Any, user: Any, fn: Any) -> Any:
@@ -143,9 +151,9 @@ async def test_a_crm_member_never_sees_the_host_alias(ns, customer, app_engine) 
     from gateway.kb_entities import resolver
 
     seller, eid = customer["seller"], customer["eid"]
-    # Only the sweep writes an alias of a customer entity, so EVERY alias of
-    # one hides, the dotted host and the plain "ACME-<tag>" alike (the Opus
-    # review of PR 3023: a shape rule leaked hosts that are not ASCII).
+    # EVERY alias of a customer entity hides, the dotted host and the plain
+    # "ACME-<tag>" alike (the Opus review of PR 3023: a shape rule leaked
+    # hosts that are not ASCII). No code writes one since KG-31b.
     want: list[str] = []
     listed = [r for r in await _listed(ns, seller, "customer") if r["id"] == eid]
     assert [r["aliases"] for r in listed] == [want]
@@ -207,7 +215,9 @@ async def test_no_owner_row_gives_404_and_no_body(ns, customer, app_engine) -> N
     assert refused.status_code == 404 and TAG not in refused.text
 
     # A create of a taken name in a space the member cannot open: 404 with no
-    # entity in the body, never a 409.
+    # entity in the body, never a 409. writable_space gives this 404 first,
+    # before the name check. Only a race reaches the 404 of the name check,
+    # and test_kg_entity_visibility.py reaches it with no database.
     admin = _principal(_address("admin"), ns.org_a, CAPABILITY)
     space = (await _ok(ns, admin, "POST", "/knowledge/spaces",
                        {"name": f"Closed {TAG}", "grants": []}, status=201))["id"]

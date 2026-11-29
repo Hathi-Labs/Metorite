@@ -159,6 +159,7 @@ from gateway.routes.projects.agent_runs import (
     AGENT_RUN_ROLES,
     CHILD_COLUMNS,
     RUN_TOPOLOGIES,
+    may_end_any,
 )
 from gateway.routes.projects.authority import led_projects
 from gateway.routes.projects.core import (
@@ -278,6 +279,25 @@ def agent_map_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "agent_map_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def agent_bulk_release_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_BULK_RELEASE_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of the release of a session (SW-62 item 4,
+    task 4137). Off, ``POST /projects/agents/sessions/{node_id}/release``
+    answers 404, and the ``session=`` read says ``can_release: false``. On, it
+    says true only to a caller who may end one open run of the node. The
+    org comes from the session, never from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_bulk_release_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 
@@ -2072,6 +2092,10 @@ async def _agent_map_session(
             return _empty_map(viewer)
         runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
         children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
+        # SW-62 item 4: offer the release of the session only when the flag
+        # is on and the end rule lets the caller end one open run of it.
+        can_release = agent_bulk_release_allowed(getattr(user, "organization_id", None)) and (
+            await may_end_any(db, user, [str(r.id) for r in runs[:MAP_RUNS_MAX]]))
         view = await _ref_view(
             db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
             runs[:MAP_RUNS_MAX], admin=admin, me=me)
@@ -2095,7 +2119,58 @@ async def _agent_map_session(
         "truncated": (len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
                       or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
+        # SW-62 item 4: the flag is on, and the caller may end at least one
+        # open run of the node (`agent_runs.may_end_any`, the one end rule).
+        # It grants nothing: the route checks each run again.
+        "can_release": bool(can_release),
     }
+
+
+#: SW-62 item 4 (task 4137). The runs of ONE node for the release of a
+#: session: each current run of ``cur``, open or ended in the window, through
+#: the ONE ``seen`` text (D12). An ended run keeps a released node known, so a
+#: second release answers 200 with nothing to do.
+_MAP_NODE_RELEASE_SQL = _MAP_CUR_CTE + """
+SELECT cur.id, cur.is_open
+  FROM cur
+ WHERE cur.node_id = :node_id
+ ORDER BY cur.is_open DESC, cur.id
+ LIMIT :cap
+"""
+
+#: The most open runs that one release of a session reads. A session with
+#: more keeps the rest open, and the next release takes them.
+SESSION_RELEASE_MAX = MAP_RUNS_MAX
+
+
+async def session_open_runs(
+    user: UserContext, *, node_id: str, project_id: str | None,
+) -> list[str] | None:
+    """The ids of the open runs of the node *node_id* that the caller may see
+    (SW-62 item 4), or ``None`` when the caller sees no current run of it.
+
+    The rows come through the ONE ``seen`` text in the scope of *project_id*,
+    as ``session=`` reads them, so a node id is a name and never a grant. A
+    node of another organization, a node that the caller may not see and an
+    id that no node has all give ``None``. A project that the caller cannot
+    see answers the one 404 of :func:`_not_found`. *node_id* must match
+    :data:`MAP_NODE_ID` (the caller checks it).
+    """
+    me = actor(user).strip().lower()
+    async with _tenant_session() as db:
+        vis, admin, led, _viewer_level = await _map_scope(db, user, project_id)
+        scoped = project_id is not None
+        params: dict[str, Any] = {**vis.params, "me": me, "led": led, "node_id": node_id,
+                                  "cap": SESSION_RELEASE_MAX}
+        if scoped:
+            params["pid"] = project_id
+        rows = list((await db.execute(
+            text(_map_sql(_MAP_NODE_RELEASE_SQL, vis=vis, admin=admin, scoped=scoped)),
+            params,
+        )).fetchall())
+    if not rows:
+        return None
+    return [str(r.id) for r in rows if r.is_open]
 
 
 async def _agent_map(

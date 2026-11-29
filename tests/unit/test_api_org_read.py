@@ -1,0 +1,267 @@
+"""API-10b: the background org read with no member, hermetic (task 4275, D228).
+
+Spec: ``project-docs/specs/api_connections.md`` §4.0, row API-10b. The entry is
+``gateway/connections/api_org_read.py``. ``outbound_guard.request_https`` runs
+for real. Only ``send``, the DNS lookup, the store, the credential and Redis
+are fakes (``tests/unit/_api_call_fakes.py``), so no socket opens. The tokens
+are sentinels.
+
+Mutation table. Each row names a mutation and the test that it breaks.
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| O1 | ``org_read`` drops the class check | ``test_a_class_b_op_is_refused_and_nothing_goes`` |
+| O2 | ``org_read`` drops the flag check | ``test_the_flag_off_refuses_before_any_read`` |
+| O3 | ``org_read`` trusts the *org* argument over the session | ``test_an_org_that_is_not_the_session_tenant_is_refused`` |
+| O4 | ``org_read`` drops the ``ops_hash`` check | ``test_a_changed_template_is_refused`` |
+| O5 | ``_spend`` skips the share counter | ``test_the_share_stops_the_org_read_and_the_members_keep_the_budget`` |
+| O6 | ``_spend`` counts the connection budget before the share | ``test_the_share_stops_the_org_read_and_the_members_keep_the_budget`` |
+| O7 | the log line takes the args or the error text | ``test_no_credential_reaches_the_log_or_the_error`` |
+| O8 | a Redis fault lets the read go | ``test_redis_down_fails_closed`` |
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("gateway.connections.api_org_read", reason="gateway not installed")
+
+import structlog
+from gateway import outbound_guard
+from gateway.connections import api_egress, api_org_read
+from gateway.connections.api import call
+from gateway.connections.api.template import Operation
+from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+from tests.unit import _api_call_fakes as f
+
+READ = "/connections/api/zoho_books/read"
+
+
+def _world(monkeypatch: Any, *, session_org: str = f.ORG_A) -> tuple[f.Rows, f.Wire, f.FakeRedis]:
+    """The hermetic world of the route, plus the seams of the org read."""
+    from acb_common.tenant_redis import TenantRedis
+
+    rows, wire, raw = f.hermetic(monkeypatch)
+    monkeypatch.setattr(api_org_read, "_redis", lambda: TenantRedis(raw))
+
+    async def _tenant(db: Any) -> str:
+        return session_org
+
+    monkeypatch.setattr(api_org_read, "_session_org", _tenant)
+    return rows, wire, raw
+
+
+def _no_sentinel(*texts: str) -> None:
+    for blob in texts:
+        for s in f.SENTINELS:
+            assert s not in blob, s
+
+
+def _budget_keys(raw: f.FakeRedis, namespace: str) -> list[str]:
+    return [k for k in raw.data if f":{namespace}:" in k]
+
+
+# ── The read ─────────────────────────────────────────────────────────────────
+
+
+async def test_a_class_a_read_goes_through_the_one_egress_seam(monkeypatch) -> None:
+    _, wire, raw = _world(monkeypatch)
+    with structlog.testing.capture_logs() as events:
+        out = await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts",
+                                          {"page": "1", "per_page": "19"})
+    assert out["connection"] == "zoho_books" and out["op"] == "list_contacts"
+    assert out["status"] == 200
+    (sent,) = wire.sent
+    assert sent.host == "www.zohoapis.in" and sent.url.startswith(f.API_HOST + "/")
+    assert sent.headers["Authorization"] == f"Zoho-oauthtoken {f.S_ACCESS}"
+    (line,) = [e for e in events if e.get("event") == "api.org_read"]
+    assert line["org"] == f.ORG_A and line["template"] == "zoho_books"
+    assert line["op"] == "list_contacts" and line["outcome"] == "ok" and line["connection"]
+    assert "args" not in line and "url" not in line and "headers" not in line
+    # One call of the org window, the share and the connection budget.
+    assert not [k for k in raw.data if ":rate:m:" in k]
+    assert len(_budget_keys(raw, api_org_read.SHARE_NAMESPACE)) == 1
+    assert len(_budget_keys(raw, api_egress.BUDGET_NAMESPACE)) == 1
+
+
+async def test_a_class_b_op_is_refused_and_nothing_goes(monkeypatch) -> None:
+    rows, wire, raw = _world(monkeypatch)
+    variant = f.with_op(ZOHO_BOOKS, Operation(
+        name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+        title="Make one invoice.", always_confirm=True))
+    f.use_template(monkeypatch, variant)
+    rows.put(f.ORG_A, f.credential(template=variant))
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "create_invoice", {})
+    assert caught.value.code == "wrong_class"
+    with pytest.raises(api_egress.Refused) as unknown:
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "no_such_op", {})
+    assert unknown.value.code == "operation_not_found"
+    assert wire.sent == [] and raw.data == {}
+
+
+async def test_the_flag_off_refuses_before_any_read(monkeypatch) -> None:
+    rows, wire, raw = _world(monkeypatch)
+    for value in ("", f.ORG_B):
+        f.flag(monkeypatch, value)
+        with pytest.raises(api_egress.Refused) as caught:
+            await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+        assert caught.value.code == "flag_off"
+    assert rows.reads == [] and wire.sent == [] and raw.data == {}
+
+
+@pytest.mark.parametrize("session_org", [f.ORG_B, ""])
+async def test_an_org_that_is_not_the_session_tenant_is_refused(monkeypatch, session_org) -> None:
+    rows, wire, raw = _world(monkeypatch, session_org=session_org)
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert caught.value.code == "tenant_mismatch"
+    assert rows.reads == [] and wire.sent == [] and raw.data == {}
+
+
+async def test_a_name_that_the_org_does_not_hold_is_not_found(monkeypatch) -> None:
+    rows, wire, _ = _world(monkeypatch)
+    for name in ("no_such_api", "Bad Name!"):
+        with pytest.raises(api_egress.Refused) as caught:
+            await api_org_read.org_read(object(), f.ORG_A, name, "list_contacts", {})
+        assert caught.value.code == api_egress.NOT_FOUND
+    rows.rows.clear()
+    with pytest.raises(api_egress.Refused) as missing:
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert missing.value.code == api_egress.NOT_FOUND
+    assert wire.sent == []
+
+
+async def test_a_changed_template_is_refused(monkeypatch) -> None:
+    rows, wire, raw = _world(monkeypatch)
+    older = f.with_op(ZOHO_BOOKS, Operation(
+        name="list_bills", method="GET", path="/books/v3/bills", cls="A", title="List the bills."))
+    rows.put(f.ORG_A, f.credential(template=older))
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert caught.value.code == "operations_changed"
+    assert wire.sent == [] and raw.data == {}
+
+
+async def test_an_argument_outside_the_row_is_refused_and_nothing_goes(monkeypatch) -> None:
+    _, wire, raw = _world(monkeypatch)
+    for args in ({"evil": "1"}, {"organization_id": f.BOOKS_ORG_B}, {"per_page": "0"}):
+        with pytest.raises(api_egress.Refused) as caught:
+            await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", args)
+        assert caught.value.code == "bad_argument"
+    assert wire.sent == [] and raw.data == {}
+
+
+# ── The budget share ─────────────────────────────────────────────────────────
+
+
+def test_the_share_is_a_quarter_of_the_daily_budget() -> None:
+    assert api_org_read.ORG_READ_SHARE_DIVISOR == 4
+    assert api_org_read.org_read_share(call.daily_budget(ZOHO_BOOKS)) == 125
+    assert api_org_read.org_read_share(1) == 1
+    assert api_org_read.SHARE_NAMESPACE != api_egress.BUDGET_NAMESPACE
+
+
+async def test_the_share_stops_the_org_read_and_the_members_keep_the_budget(monkeypatch) -> None:
+    rows, wire, raw = _world(monkeypatch)
+    # per_day 8 gives a budget of 4 and a share of 1.
+    small = replace(ZOHO_BOOKS, limits=replace(ZOHO_BOOKS.limits, per_day=8))
+    f.use_template(monkeypatch, small)
+    rows.put(f.ORG_A, f.credential(template=small))
+    await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert caught.value.code == "org_read_share" and caught.value.status == 429
+    assert caught.value.retry_after and caught.value.retry_after > 0
+    assert len(wire.sent) == 1
+    (budget,) = _budget_keys(raw, api_egress.BUDGET_NAMESPACE)
+    assert int(raw.data[budget]) == 1  # the refused read spent no budget call
+    # A member's chat read still has the rest of the budget.
+    for _ in range(3):
+        r = await f.call(f.user(), "POST", READ, body=f.read())
+        assert r.status_code == 200, r.text
+    r = await f.call(f.user(), "POST", READ, body=f.read())
+    assert (r.status_code, r.json()["detail"]["code"]) == (429, "daily_budget")
+    assert len(wire.sent) == 4
+
+
+@pytest.mark.parametrize("where", ["limiter", "budget"])
+async def test_redis_down_fails_closed(monkeypatch, where) -> None:
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections import mcp_tools
+
+    _, wire, _ = _world(monkeypatch)
+    down = f.FakeRedis(down=True)
+    target = mcp_tools if where == "limiter" else api_org_read
+    monkeypatch.setattr(target, "_redis", lambda: TenantRedis(down))
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert caught.value.code == {"limiter": "limiter_unavailable",
+                                 "budget": "budget_unavailable"}[where]
+    assert wire.sent == []
+
+
+# ── The credential ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("fault", ["status", "transport", "refused", "echo"])
+async def test_no_credential_reaches_the_log_or_the_error(
+        monkeypatch, fault, caplog: pytest.LogCaptureFixture) -> None:
+    import httpx
+
+    _, wire, _ = _world(monkeypatch)
+    wire.answer = {
+        "status": outbound_guard.Answer(status_code=401, body=json.dumps({
+            "code": 57, "message": f"bad token Zoho-oauthtoken {f.S_ACCESS}"}).encode()),
+        "transport": httpx.ConnectError(f"failed with {f.S_ACCESS} and {f.S_REFRESH}"),
+        "refused": outbound_guard.OutboundRefused("www.zohoapis.in", f"odd {f.S_ACCESS}"),
+        "echo": outbound_guard.Answer(status_code=200, body=json.dumps({
+            "code": 0, "contacts": [{"note": f"token {f.S_ACCESS}",
+                                     "other": f.S_REFRESH}]}).encode()),
+    }[fault]
+    caplog.set_level(logging.DEBUG)
+    shown = ""
+    with structlog.testing.capture_logs() as events:
+        try:
+            out = await api_org_read.org_read(object(), f.ORG_A, "zoho_books",
+                                              "list_contacts", {})
+            shown = json.dumps(out)
+        except api_egress.Refused as exc:
+            shown = json.dumps({"code": exc.code, **exc.extra}) + str(exc) + repr(exc.args)
+    if fault == "echo":
+        assert "[removed]" in shown
+    _no_sentinel(shown, json.dumps(events, default=str),
+                 "\n".join(rec.getMessage() for rec in caplog.records))
+    (line,) = [e for e in events if e.get("event") == "api.org_read"]
+    assert line["outcome"] == {"status": "upstream_error", "transport": "transport_error",
+                               "refused": "refused", "echo": "ok"}[fault]
+
+
+def test_nothing_calls_org_read_yet() -> None:
+    """API-10b ships no caller. KG-20 adds the first one, and changes this test."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "apps"
+    callers = []
+    for path in root.rglob("*.py"):
+        if path.name == "api_org_read.py":
+            continue
+        source = path.read_text(encoding="utf-8", errors="ignore")
+        if "org_read(" not in source and "api_org_read" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call):
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name == "org_read":
+                    callers.append(str(path))
+            if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("api_org_read"):
+                callers.append(str(path))
+    assert callers == []
