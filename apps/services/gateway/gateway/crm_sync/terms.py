@@ -429,10 +429,16 @@ def _name_form(words: str) -> str:
     return " ".join(out)
 
 
+def _fold_case(text: str) -> str:
+    """*text* with no letter case: a final sigma reads as a sigma, and the
+    Turkish capital I with a dot reads as "i"."""
+    return text.casefold().replace("i\u0307", "i")
+
+
 def _name_forms(text: str) -> set[str]:
     """Both readings of the letter case of a name: "PhonePe" as one word, and
     as "Phone Pe"."""
-    return {_name_form(_value_words(spelled.lower()))
+    return {_name_form(_value_words(_fold_case(spelled)))
             for spelled in (text, _NAME_CAMEL.sub(" ", text))}
 
 
@@ -440,7 +446,7 @@ def _name_key(text: str) -> tuple[str, tuple[str, ...]]:
     """What makes two stored names ONE name: the same words in any case, with
     any punctuation, and the same meaning marks. A space between two words of
     two letters or more stays, so "Vivek Anand" is not "Vivekanand"."""
-    words = _value_words(text.lower())
+    words = _value_words(_fold_case(text))
     return _name_form(words), tuple(_meaning(words))
 
 
@@ -461,7 +467,7 @@ def _spans(word: str, name: str) -> bool:
 def name_words(asked: Any) -> list[str]:
     """The words of *asked* with no letter case split. The caller narrows its
     read of the stored names with them."""
-    return _name_form(_value_words(str(asked or "").lower())).split()
+    return _name_form(_value_words(_fold_case(str(asked or "")))).split()
 
 
 def _starts_name(word: str, name: str) -> bool:

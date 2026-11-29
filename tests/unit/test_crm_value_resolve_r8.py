@@ -80,6 +80,10 @@ ROWS_A = [
     _row(11, "MU CORP\u2003", 101),
     _row(12, "Mu Corp\u3000", 102),
     _row(13, "Kappa Works\u202f", 23),
+    _row(14, "\u0130pek Yarn", 29),
+    _row(15, "ipek yarn", 31),
+    _row(16, "\u039f\u0394\u039f\u03a3 Cargo", 37),
+    _row(17, "\u03bf\u03b4\u03bf\u03c3 cargo", 41),
 ]
 #: Org B holds the same keys, and names that org A never holds.
 ROWS_B = [_row(1, "Bluewater Secret Holdings", 99999), _row(2, "Zenith Foreign", 55555)]
@@ -154,7 +158,17 @@ async def test_each_name_that_the_answer_states_is_counted(vr, app_engine) -> No
         assert len(got["matched"]["Customer"]) == 3, got
     got = await _by(vr, vr.org_a, "kappa")
     assert (got["total"], got["records"]) == (23, 1), got
-    assert (await _by(vr, vr.org_a, "mu", "field.Customer.not"))["total"] == 3390
+    assert (await _by(vr, vr.org_a, "mu", "field.Customer.not"))["total"] == 3528
+
+
+async def test_each_counted_name_of_another_script_is_stated(vr, app_engine) -> None:
+    """Postgres and Python lower some letters in two ways. The arm compares the
+    stated names as they are, and the matcher reads both forms as one name."""
+    for asked, total in (("ipek", 60), ("\u03bf\u03b4\u03bf\u03c3", 78),
+                         ("\u039f\u0394\u039f\u03a3 cargo", 78)):
+        got = await _by(vr, vr.org_a, asked)
+        assert (got["total"], got["records"]) == (total, 2), (asked, got)
+        assert len(got["matched"]["Customer"]) == 2, got
 
 
 async def test_a_cut_read_still_counts_a_full_stored_name(vr, app_engine, monkeypatch) -> None:
@@ -186,7 +200,7 @@ async def test_the_words_the_query_and_the_list_count_the_same(vr, app_engine) -
     assert (got["total"], got["records"]) == (2300, 3), got
     assert (await _by(vr, vr.org_a, "zenith,acme foods",
                       "field.Customer.in"))["total"] == 2300
-    assert (await _by(vr, vr.org_a, "zenith", "field.Customer.not"))["total"] == 3393
+    assert (await _by(vr, vr.org_a, "zenith", "field.Customer.not"))["total"] == 3531
     listed = await call(vr, member(vr.org_a), "GET",
                         "/crm/modules/Invoices/records?field.Customer=zenith")
     assert listed.status_code == 200, listed.text

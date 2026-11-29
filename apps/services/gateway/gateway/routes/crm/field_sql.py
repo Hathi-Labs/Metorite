@@ -1839,12 +1839,12 @@ def _by_names(column: str, k: str, v: str, also: Sequence[str],
               keys: dict[str, Any]) -> str:
     """The arm of a lookup filter that counts the stored names of *also*
     (SEM-3, :func:`lookup_names`), with its bound list in *keys*. Each name
-    is bound as the read gave it, and Postgres alone trims and lowers both
-    sides, so a name that the answer states is a name that the arm counts."""
+    is bound and compared as the read gave it, with no change of letter case.
+    So the arm counts exactly the names that the answer states."""
     n = f"{v}_sn"
     keys[n] = sorted({str(x) for x in also if str(x)})
-    return (f"lower(btrim({_lookup_name(column, k)}, {_TEXT_TRIM})) = ANY(ARRAY("
-            f"SELECT lower(agf_s) FROM unnest(CAST(:{n} AS text[])) AS agf_s))")
+    return (f"btrim({_lookup_name(column, k)}, {_TEXT_TRIM}) "
+            f"= ANY(CAST(:{n} AS text[]))")
 
 
 def _decimal(name: str, value: str, said: str | None = None) -> str:
@@ -3308,7 +3308,8 @@ def name_patterns(words: Sequence[str]) -> list[list[str]]:
 
     out: list[list[str]] = []
     for form in ("NFC", "NFD"):
-        found = ["%" + "%".join(like_pattern(ch)[1:-1]
+        # A sigma has two small forms, so it matches any one character.
+        found = ["%" + "%".join("_" if ch == "\u03c3" else like_pattern(ch)[1:-1]
                                 for ch in unicodedata.normalize(form, word)) + "%"
                  for word in words]
         if found and found not in out:

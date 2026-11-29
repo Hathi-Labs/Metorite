@@ -85,6 +85,17 @@ def test_dots_spaces_and_case_keep_one_customer_whole(asked: str, bound: list[st
     assert sorted(got.bound) == sorted(bound), got
 
 
+@pytest.mark.parametrize(("asked", "names"), [
+    ("ipek", ["\u0130pek Yarn", "ipek yarn"]),
+    ("\u03bf\u03b4\u03bf\u03c3", ["\u039f\u0394\u039f\u03a3 Cargo",
+                                "\u03bf\u03b4\u03bf\u03c2 cargo",
+                                "\u03bf\u03b4\u03bf\u03c3 cargo"]),
+])
+def test_the_letter_case_of_other_scripts_keeps_one_name(asked: str,
+                                                         names: list[str]) -> None:
+    assert sorted(name_binding(asked, names).bound) == sorted(names)
+
+
 @pytest.mark.parametrize(("asked", "fit"), [
     ("rk", ["R.K. Enterprises", "Ravi Kumar"]),
     ("lg", ["L.G. Electronics", "Lalit Gupta"]),
