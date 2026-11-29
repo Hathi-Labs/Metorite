@@ -286,9 +286,10 @@ describe("the queue (STU-LY-6)", () => {
     for (const actions of [ACTIONS, ACTIONS.filter((a) => a.id !== "peek")]) {
       nodes.length = 0;
       drawQueue("pkg=p1&page=q", ROWS, actions);
-      const data = nodes[0]?.props.data as { openBase?: string; filterable?: boolean };
+      const data = nodes[0]?.props.data as { openBase?: string; filterable?: boolean; sortable?: boolean };
       expect(data.openBase).toBe("?pkg=p1&page=q&sel=");
       expect(data.filterable).toBe(false);
+      expect(data.sortable).toBe(false);
     }
   });
 
@@ -299,5 +300,59 @@ describe("the queue (STU-LY-6)", () => {
     expect(html).not.toContain("data-queue-item");
     expect(html).toContain('aria-label="Loading the item"');
     expect(drawQueue("pkg=p1&page=q&sel=r1", null)).toContain('data-queue-item="r1"');
+  });
+});
+
+describe("Previous and Next of the queue item (STU-LY-6b)", () => {
+  const LIST = { action: "object:job.list", args: { limit: 100 } };
+  const ROWS = [
+    { id: "r1", title: "Fix the press" }, { id: "r2", title: "Oil the belt" }, { id: "r3", title: "Sweep the bay" },
+  ];
+  const QUEUE: PackageDetail = {
+    ...DETAIL,
+    objects: DETAIL.objects.map((o) => ({ ...o, fields: o.fields.map((f) => (f.key === "title" ? { ...f, hot: true } : f)) })),
+    views: [...DETAIL.views, { id: "item", block: "detail", object: "job", title: "The job" }],
+    pages: [{ id: "q", title: "Queue", layout: "work_queue", regions: { list: ["jobs"], detail: ["item"] }, cells: [] }],
+  };
+  const drawQueue = (query: string, rows: unknown[] | null) => {
+    if (rows) putCache(sourceKey(DOOR, LIST), rows);
+    nav.query = query;
+    return renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, actions: ACTIONS }, door: DOOR, controls: { owner: true, actions: ACTIONS },
+      onDeleted: () => {}, above: null,
+    }));
+  };
+  const button = (html: string, label: RegExp) => html.match(new RegExp(`<button[^>]*${label.source}[^>]*>`))?.[0] ?? "";
+  // The open tag of the Next button: the word comes first, and the arrow after it.
+  const nextTag = (html: string) => html.match(/(<button[^>]*>)Next<svg[^>]*lucide-chevron-right/)?.[1] ?? "";
+  beforeEach(() => clearCache());
+
+  it("says the place of the open item, and offers both steps in the middle", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", ROWS);
+    expect(html).toMatch(/data-queue-position="">2 of 3</);
+    expect(button(html, /aria-label="Previous item"/)).not.toContain('disabled=""');
+    expect(nextTag(html)).toMatch(/^<button/);
+    expect(nextTag(html)).not.toContain('disabled=""');
+  });
+
+  it("stops at the ends: no Previous on the first item, no Next on the last", () => {
+    expect(button(drawQueue("pkg=p1&page=q", ROWS), /aria-label="Previous item"/)).toContain('disabled=""');
+    expect(drawQueue("pkg=p1&page=q", ROWS)).toMatch(/data-queue-position="">1 of 3</);
+    const last = drawQueue("pkg=p1&page=q&sel=r3", ROWS);
+    expect(last).toMatch(/data-queue-position="">3 of 3</);
+    expect(nextTag(last)).toContain('disabled=""');
+    expect(button(last, /aria-label="Previous item"/)).not.toContain('disabled=""');
+  });
+
+  it("says of the first N when the list holds only the first rows of the store", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", withMeta([...ROWS], { total: 240 }));
+    expect(html).toMatch(/data-queue-position="">2 of the first 3</);
+  });
+
+  it("draws no step when the item is not in the list, while the list loads, or beside All clear", () => {
+    expect(drawQueue("pkg=p1&page=q&sel=gone", ROWS)).not.toContain("data-queue-position");
+    // With a search the list reads another key, which is not in the cache, so the list and the item load.
+    expect(drawQueue("pkg=p1&page=q&q=belt", ROWS)).not.toContain("data-queue-position");
+    expect(drawQueue("pkg=p1&page=q", [])).not.toContain("data-queue-position");
   });
 });
