@@ -10901,10 +10901,11 @@ SEARCH_COMPANY = Tool(
     name="search_company",
     title="Search the company",
     description=(
-        "Find records by words across the apps of the company, as this member:"
-        " tasks, and pages, mail and CRM records where this connection may read"
-        " that app. Only records that the member can open come back. Use it for a"
-        " customer, a deal or a topic; use search_tasks for tasks alone. hits are"
+        "Find records by words across the apps of the company, as this member."
+        " It searches only the apps that this connection may read: tasks, and"
+        " Knowledge pages when it may read Knowledge. Only records that the member"
+        " can open come back. Use it for a customer or a topic; use search_tasks"
+        " for tasks alone. hits are"
         " the records that match, best first. related are records linked to a hit,"
         " each with from (the hit) and edge. left_out names each app that this"
         " connection may not read, so its records are not here. skipped names each"

@@ -376,11 +376,14 @@ def door_serves(app_id: object) -> bool:
 # the read scope of that app. :func:`search_apps_open` is the ONE rule, and
 # the edge calls it. Fence: ``tests/unit/test_mcp_company_search.py``.
 
-#: The source keys of ``gateway.retrieval.sources.REGISTRY``, without
-#: ``chat``: the edge never sends ``current_chat``, so the past chats are
-#: never asked. A copy, because ``acb_auth`` may not import the gateway.
+#: The source keys of ``gateway.retrieval.sources.REGISTRY`` that
+#: ``left_out`` may name. Two keys are not here. ``chat``: the edge never
+#: sends ``current_chat``, so the past chats are never asked. ``studio``: it
+#: is dark while ``STUDIO_SEARCH_ORGS`` holds no org, and no text names a
+#: dark source (``company._never_open``). No scope opens either. A copy,
+#: because ``acb_auth`` may not import the gateway.
 SEARCH_APP_KEYS: tuple[str, ...] = (
-    "tasks", "email", "people", "crm", "artifacts", "whatsapp", "knowledge", "studio")
+    "tasks", "email", "people", "crm", "artifacts", "whatsapp", "knowledge")
 
 #: The search app that ``projects:read`` opens. Projects is a typed-tool app,
 #: not a door app.

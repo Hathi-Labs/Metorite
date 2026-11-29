@@ -20,10 +20,12 @@ The cases:
 
 1. ``me`` with ``projects:read`` finds the own task, and gets no private task
    of ``other``, no mail, no CRM record and no record of org B. The mail and
-   the CRM are in ``left_out``, because no scope opens them yet (MCP-Q7).
+   the CRM are in ``left_out``, because no scope opens them yet (MCP-Q7). The
+   gateway does not read them at all (``sources.agent_closed``).
 2. Org B finds its own task and no record of org A, with the word of A.
 3. With the mail and the CRM opened at the edge (a stand-in for the scopes of
-   MCP-P2a), the gateway still decides each record as the member: ``me``
+   MCP-P2a, patched once, so the gateway and the edge both see it), the
+   gateway still decides each record as the member: ``me``
    finds the own mail and never the mail of ``other``. ``me`` gets no CRM
    record, and the CRM is in ``skipped`` because its access rule refused.
    The admin finds the deal, so the gate is the reason.

@@ -183,7 +183,8 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 
 - WS-KG KG-8 (`knowledge_graph.md` §9, task 793) adds two reads of `projects:read`. `search_company` reads `GET /search/company`, and `get_entity` reads `GET /search/names` with `card=true`, the card mode of `resolve_name` (D-FIND-3). `NAMED_EXCEPTIONS` of the coverage fence names both pairs (rule 2).
   - The gateway answers as the member, so the member's visibility decides each record. One scope for each app stays true (D124.1, MCP-Q7): a record leaves only for an app that `agent_oauth.search_apps_open` opens. Do not copy that rule into `tools.py` (local contract rule 3).
-  - Today the rule opens the tasks, and Knowledge with `knowledge:read` and the door flag. `left_out` names each other app, from the scopes alone. A related record whose `from` hit stayed out stays out too.
+  - Today the rule opens the tasks, and Knowledge with `knowledge:read` and the door flag. `left_out` names each other app, from the scopes alone, and never `chat` or `studio`. A related record whose `from` hit stayed out stays out too.
+  - The gateway applies the rule first (`retrieval.sources.agent_closed`), so it never reads a closed app for an agent. For an agent it also embeds nothing and writes no gap row (AD-11). The edge filter is the second lock.
   - `get_entity` asks only for the kinds of the open apps (`agent_oauth.name_kinds_open`). With no open card kind, it sends no request and answers `reason: scope`. A 404 or an answer with no `card` gives `TEXT_ENTITY_OFF`.
   - Fences: `tests/unit/test_mcp_company_search.py` and `tests/unit/test_mcp_company_search_r8.py`.
 

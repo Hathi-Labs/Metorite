@@ -26,6 +26,14 @@ edge only when the connection holds the read scope of that app.
   ``test_a_card_of_an_app_that_is_not_open_says_scope``.
 * ``search_record`` returns the title as a bare string ->
   ``test_text_leaves_as_untrusted_text``.
+* The route drops ``agent_closed`` from ``order``, or ``Source.reaches``
+  drops it -> ``TestTheGatewayForAnAgent.test_an_agent_reads_only_the_open_apps``.
+* The route starts the embed or keeps ``vectors`` for an agent ->
+  ``test_an_agent_starts_no_embed_and_asks_no_vector``.
+* The route schedules the gap for an agent ->
+  ``test_an_agent_schedules_no_gap``.
+* ``/search/names`` asks a closed app or the saved names for an agent ->
+  ``test_the_names_route_asks_no_closed_app_for_an_agent``.
 """
 
 from __future__ import annotations
@@ -107,7 +115,8 @@ class TestTheScopeRule:
 
     def test_left_out_depends_on_the_scopes_alone(self):
         assert agent_oauth.search_left_out({"tasks"}) == [
-            "email", "people", "crm", "artifacts", "whatsapp", "knowledge", "studio"]
+            "email", "people", "crm", "artifacts", "whatsapp", "knowledge"]
+        assert "studio" not in agent_oauth.search_left_out(set())
         assert agent_oauth.search_left_out(set(agent_oauth.SEARCH_APP_KEYS)) == []
 
     def test_the_name_kinds_follow_the_open_apps(self):
@@ -122,8 +131,11 @@ class TestTheCopiesOfTheGateway:
     def test_the_search_apps_are_the_sources_of_the_registry(self):
         from gateway.retrieval import sources
 
-        assert set(agent_oauth.SEARCH_APP_KEYS) == set(sources.REGISTRY) - {"chat"}
-        assert list(agent_oauth.SEARCH_APP_KEYS) == [k for k in sources.REGISTRY if k != "chat"]
+        # `chat` is never asked, and `studio` is dark (`company._never_open`).
+        never = {"chat", "studio"}
+        assert set(agent_oauth.SEARCH_APP_KEYS) == set(sources.REGISTRY) - never
+        assert list(agent_oauth.SEARCH_APP_KEYS) == [k for k in sources.REGISTRY
+                                                     if k not in never]
         assert set(agent_oauth.SEARCH_APP_DOORS) <= set(agent_oauth.SEARCH_APP_KEYS)
         assert set(agent_oauth.CARD_KIND_APPS.values()) <= set(agent_oauth.SEARCH_APP_KEYS)
 
@@ -327,3 +339,147 @@ class TestGetEntity:
                          _hit("tasks", "task", TASK_ID, **{"from": ref, "edge": "task_link"}),
                      ]},
         }
+
+
+# ── The gateway half (review P1-a and P1-b) ─────────────────────────────────
+#
+# The gateway narrows an outside agent's search itself, so the edge filter is
+# a second lock. AD-11: no embed for an agent. A read writes no gap row. A
+# closed app is never read. A member's own request has no ``agent`` and
+# stays as it was.
+
+
+def _agent(*scopes: str):
+    import dataclasses
+
+    from acb_auth.roles import AgentScope
+
+    from tests.unit.test_company_search_sources import ALL, member
+
+    return dataclasses.replace(member(*ALL), agent=AgentScope(
+        connection_id="kg8-conn", scopes=tuple(scopes)))
+
+
+@pytest.fixture
+def fake_apps(monkeypatch):
+    from tests.unit.test_company_search_zero import World, _install
+
+    return _install(monkeypatch, World())
+
+
+def _search(user: Any, background: Any = None) -> dict[str, Any]:
+    import asyncio
+
+    from gateway.retrieval import company
+
+    return asyncio.run(company.company_search(
+        q="Attero", apps=None, k=5, user=user, background=background))
+
+
+class TestTheGatewayForAnAgent:
+    def test_an_agent_reads_only_the_open_apps(self, fake_apps, monkeypatch):
+        from tests.unit.test_company_search_sources import ALL, member
+
+        monkeypatch.setattr(get_settings(), "agent_door_apps", "", raising=False)
+        _search(_agent("projects:read"))
+        assert {key for key, _q, _o in fake_apps.calls} == {"tasks"}
+        fake_apps.calls.clear()
+        monkeypatch.setattr(get_settings(), "agent_door_apps", "knowledge", raising=False)
+        _search(_agent("projects:read", "knowledge:read"))
+        assert {key for key, _q, _o in fake_apps.calls} == {"tasks", "knowledge"}
+        fake_apps.calls.clear()
+        # A member's own request asks every app that the member holds.
+        _search(member(*ALL))
+        assert {key for key, _q, _o in fake_apps.calls} == {
+            "tasks", "email", "people", "crm", "artifacts", "whatsapp", "knowledge"}
+
+    def test_reaches_closes_each_read_of_a_closed_app(self):
+        from gateway.retrieval import sources
+
+        from tests.unit.test_company_search_sources import ALL, member
+
+        agent, human = _agent("projects:read"), member(*ALL)
+        for key in ("email", "crm", "people", "whatsapp"):
+            assert sources.agent_closed(agent, key) is True, key
+            assert sources.REGISTRY[key].reaches(agent) is False, key
+            assert sources.agent_closed(human, key) is False, key
+        assert sources.agent_closed(agent, "tasks") is False
+        assert sources.aliases_reach(agent) is False
+
+    def test_an_agent_starts_no_embed_and_asks_no_vector(self, fake_apps, monkeypatch):
+        from gateway.retrieval import company
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "context_recency", True, raising=False)
+        # KNOWLEDGE_EMBED is on for the org: the agent must turn it off itself.
+        monkeypatch.setattr(company, "_meaning_allowed", lambda user: True)
+        monkeypatch.setattr(settings, "email_semantic_search_enabled", True, raising=False)
+        monkeypatch.setattr(settings, "agent_door_apps", "knowledge", raising=False)
+        started: list[str] = []
+        monkeypatch.setattr(company, "_start_embed", lambda user, words: started.append(words))
+        _search(_agent("projects:read", "knowledge:read"))
+        assert started == []
+        assert fake_apps.calls, "non-vacuity: the open apps were asked"
+        for _key, _q, options in fake_apps.calls:
+            assert options.get("hybrid") is not True and "vectors" not in options
+        # The member's own search still embeds once and asks both halves.
+        from tests.unit.test_company_search_sources import ALL, member
+
+        fake_apps.calls.clear()
+        _search(member(*ALL))
+        assert started == ["Attero"]
+        asked = {key: options for key, _q, options in fake_apps.calls}
+        assert asked["knowledge"].get("hybrid") is True
+        assert asked["email"].get("vectors") is True
+
+    def test_an_agent_schedules_no_gap(self, fake_apps, monkeypatch):
+        from gateway.retrieval import company
+
+        from tests.unit.test_company_search_sources import ALL, member
+
+        seen: list[Any] = []
+        monkeypatch.setattr(company, "_note_gap",
+                            lambda bg, user, words, n: seen.append(bg))
+        tasks = object()
+        _search(_agent("projects:read"), background=tasks)
+        _search(member(*ALL), background=tasks)
+        assert seen == [None, tasks]
+
+    def test_the_names_route_asks_no_closed_app_for_an_agent(self, monkeypatch):
+        import asyncio
+        import dataclasses
+
+        from gateway.retrieval import names, sources
+
+        from tests.unit.test_company_search_sources import ALL, member
+
+        asked: list[str] = []
+
+        def recorder(key: str):
+            async def named(user, name, k):
+                asked.append(key)
+                return [], False
+            return named
+
+        for key, source in list(sources.REGISTRY.items()):
+            if source.named is not None:
+                monkeypatch.setitem(sources.REGISTRY, key, dataclasses.replace(
+                    source, named=recorder(key), gate=None))
+        monkeypatch.setattr(get_settings(), "find_orgs", "*", raising=False)
+        monkeypatch.setattr(sources, "saved_names", _no_saved_names(asked))
+
+        def ask(user):
+            return asyncio.run(names.resolve_names(name="Fracktal", kinds=None, card="",
+                                                   user=user))
+
+        ask(_agent("projects:read"))
+        assert asked == []
+        ask(member(*ALL))
+        assert {"email", "people", "crm"} <= set(asked)
+
+
+def _no_saved_names(asked: list[str]):
+    async def saved(user, name):
+        asked.append("alias")
+        return []
+    return saved
