@@ -474,6 +474,8 @@ async def _call(client: httpx.AsyncClient, method: str, host: str, url: str,
         async with asyncio.timeout(CALL_TIMEOUT_S):
             async with client.stream(method, url, json=body,
                                      follow_redirects=False) as resp:
+                # Advisory extra check: with follow_redirects=False the answer
+                # always comes from the host of the request, so no test reaches it.
                 if resp.url.host != host:
                     raise _Refused(WRONG_HOST)
                 if resp.status_code != 200:
@@ -546,9 +548,10 @@ async def _check_one(client: httpx.AsyncClient, gate: asyncio.Semaphore,
         except _Refused as refused:
             done[name] = refused.reason
             return
-        except Exception:
+        except Exception as exc:
             # Each fault refuses (fail closed). CancelledError is a BaseException, so the deadline still ends
-            # the task. The log names no body and no trace.
+            # the task. The log names the exception class only, with no body and no trace.
+            log.info("user tool package check fault package=%r error=%s", name[:100], type(exc).__name__)
             done[name] = INTERNAL
             return
     done[name] = None

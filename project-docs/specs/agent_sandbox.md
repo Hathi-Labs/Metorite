@@ -4891,6 +4891,9 @@ SBX-5b2 (task 4293) settles these points of decision 19:
   advisory has another usable severity: a v3 or v2 score, a number or a
   known label. An advisory whose only severity is a CVSS v4 vector
   refuses. A part vector or an unknown label refuses. This fails closed.
+  Accepted residual: the check does not see a v4 score that is higher
+  than the v3 score or the label of the same advisory. GHSA sets its label
+  from the v4 score, so the label carries the v4 band in practice.
 - OSV pages are read to the end, up to 5 pages. A sixth page refuses.
 - A name or a version that fails the strict pattern refuses before any
   call. The name takes its PEP 503 form. A version with a local part
