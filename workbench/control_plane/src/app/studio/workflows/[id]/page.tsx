@@ -73,8 +73,9 @@ import {
   updateWorkflow,
   validateWorkflow,
 } from "@/app/workflows/lib/api";
+import { agentLabel } from "@/app/workflows/lib/types";
 import { readOnlyNote } from "@/app/workflows/lib/humanStep";
-import { writerRole } from "@/app/workflows/lib/studioWrite";
+import { studioWriteSummary, writerRole } from "@/app/workflows/lib/studioWrite";
 import { newWorkflowGraph, normalizeTriggerId } from "@/app/workflows/lib/triggerId";
 import type {
   Catalog,
@@ -198,7 +199,9 @@ function describeNode(
         message ||
         clip(known?.description) ||
         (agent ? "Runs this agent with no instruction yet." : "No agent selected yet."),
-      detail: agent,
+      // The member's name of an offered step (WFC-2), and the stored name of
+      // a retired one, so the card shows which assistant an old step runs.
+      detail: known ? agentLabel(known) : agent,
       badges: model ? [model] : [],
     };
   }
@@ -282,15 +285,9 @@ function describeNode(
     };
   }
 
-  // WFC-4a-2a: a Studio write names its action. The owner approves each record.
-  if (type === "studio_write") {
-    const action = String(config.action ?? "").trim();
-    return {
-      summary: action ? "Adds a record after the owner approves it." : "No action picked yet.",
-      detail: action,
-      badges: ["needs approval"],
-    };
-  }
+  // WFC-4a-2a and 2b-1: a Studio write names its action. The owner approves each
+  // record. The words come from the config alone and never name the record.
+  if (type === "studio_write") return studioWriteSummary(config);
 
   // WFC-4a-1: a human step names its person, and the two types with no form
   // say why they cannot be set here.

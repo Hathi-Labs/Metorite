@@ -232,6 +232,9 @@ def test_one_channel_writes_the_machine_record() -> None:
                 hits.add(path.relative_to(_REPO).as_posix())
     assert hits == {
         "apps/services/gateway/gateway/routes/box_health.py",
+        # The member purge deletes the member's rows (task 1923 fix, PR 3087).
+        # It names the table in one delete clause, and it reads nothing.
+        "apps/services/gateway/gateway/routes/admin/members.py",
         _migration_path().relative_to(_REPO).as_posix(),
     }, sorted(hits)
 

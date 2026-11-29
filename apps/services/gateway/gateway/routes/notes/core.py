@@ -44,9 +44,11 @@ router = APIRouter(
     # Exempt: the meeting-bot worker's callbacks, machine-authed by
     # MEETING_BOT_TOKEN (live_transcript._check_bot_auth). The browser
     # recorder's twin route (/live/browser-segment) is user-authed and stays
-    # gated — that split is the point.
+    # gated — that split is the point. `/live/wanted` joined in task 4126,
+    # when it got a tenant resolver for the meeting (`live._meeting_org`).
     dependencies=[require_feature_router("notes", exempt=[
         "/notes/meetings/{meeting_id}/live/segment",
+        "/notes/meetings/{meeting_id}/live/wanted",
         "/notes/stt/bot-live-token",
     ])],
 )
