@@ -40,9 +40,11 @@ The rules of the rebuilt request:
   retrieval or URL context.
 * A message keeps its role, text, inline media, tool calls and tool call id.
   A thought signature travels inside the tool call id, as litellm writes it.
-* A schema is built again by :func:`_schema`. A pointer keyword must hold
-  ``#...``, a pointer inside the schema. Any other pointer is refused,
-  because no test shows what Vertex does with it. ``$schema`` and ``$id`` go.
+* A schema is built again by :func:`_schema`, from a CLOSED list of
+  keywords. Each value is a schema, a map of names to schemas, a scalar or a
+  list of scalars. Every other keyword goes. ``$ref`` must hold ``#...``, a
+  pointer inside the schema. Any other ``$ref`` is refused, because no test
+  shows what Vertex does with it.
 * ``response_format`` keeps the keys litellm reads for Vertex, and no more.
 
 A field that is not on the list is dropped. A part, role or tool that is not
@@ -65,11 +67,10 @@ environment. Vertex is not served while one is set (``_FORBIDDEN_ENV``).
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 __all__ = [
@@ -131,17 +132,31 @@ _FORBIDDEN_ENV = (
     "VERTEXAI_API_BASE", "VERTEX_API_BASE",
 )
 
-#: The schema keywords that point at another schema. Each one must hold ``#...``.
-_POINTER_KEYS = frozenset({"$ref", "$dynamicRef", "$recursiveRef", "ref"})
-#: The schema keywords whose value maps a NAME to a schema. A name is never a
-#: keyword, so ``{"properties": {"$ref": {...}}}`` names a property.
-_NAMED_SCHEMAS = frozenset({
-    "properties", "patternProperties", "$defs", "definitions", "defs", "dependentSchemas",
+# ── The schema keywords that a Vertex schema keeps (a CLOSED list) ──────────
+# Each value is a rebuilt schema, a map of names to rebuilt schemas, a scalar
+# or a list of scalars. No free object and no free list passes. Every other
+# keyword goes, for example ``default``, ``examples``, ``discriminator``,
+# ``dependencies``, ``not``, ``$id`` and ``x-*``.
+
+#: A name maps to a schema. A name is never a keyword, so
+#: ``{"properties": {"$ref": {...}}}`` names a property.
+_SCHEMA_MAPS = frozenset({"properties", "$defs", "definitions"})
+#: One schema. ``items`` can also hold a list of schemas.
+_SCHEMA_ONE = frozenset({"items", "additionalProperties"})
+#: A list of schemas.
+_SCHEMA_LISTS = frozenset({"prefixItems", "anyOf", "oneOf", "allOf"})
+_SCHEMA_TEXT = frozenset({"format", "title", "description", "pattern"})
+_SCHEMA_NUMBERS = frozenset({
+    "minItems", "maxItems", "minimum", "maximum", "minLength", "maxLength",
+    "minProperties", "maxProperties", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
 })
-#: The schema keywords whose value is data, kept as it is and never walked.
-_SCHEMA_DATA = frozenset({"default", "const", "enum", "examples", "example"})
-#: The schema keywords that go. Each one names a location outside the schema.
-_SCHEMA_DROPPED = frozenset({"$schema", "$id"})
+_SCHEMA_TEXT_LISTS = frozenset({"required", "propertyOrdering"})
+#: A plain anchor name. It cannot hold a ``:`` or a ``/``, so it names no location.
+_ANCHOR = re.compile(r"[A-Za-z_][A-Za-z0-9._-]*")
+#: A deeper schema is refused, so the rebuild never meets the recursion limit.
+_SCHEMA_DEPTH = 64
+#: The mark of a value that the rebuild drops.
+_DROP: Any = object()
 #: The ``response_format`` types that litellm 1.103.0 maps for Vertex.
 _RESPONSE_TYPES = frozenset({"text", "json_object", "json_schema"})
 
@@ -268,34 +283,106 @@ def _part(part: Any) -> dict[str, Any]:
     raise _refuse("this content part type is not allowed")
 
 
-def _schema(node: Any) -> Any:
-    """One JSON schema, built again. A pointer may point inside it only.
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
 
-    * The value of a :data:`_NAMED_SCHEMAS` key maps a name to a schema.
-    * The value of a :data:`_SCHEMA_DATA` key is data, kept as it is.
-    * A :data:`_SCHEMA_DROPPED` key goes.
-    * A :data:`_POINTER_KEYS` key must hold a text that starts with ``#``.
-    * Every other key is walked, and so is each item of a list.
-    """
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_anchor(value: Any) -> bool:
+    return isinstance(value, str) and _ANCHOR.fullmatch(value) is not None
+
+
+def _is_flag(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+#: A keyword that holds one scalar, and the test its value must pass.
+_SCALAR_RULES: dict[str, Callable[[Any], bool]] = {
+    **dict.fromkeys(_SCHEMA_TEXT, _is_text),
+    **dict.fromkeys(_SCHEMA_NUMBERS, _is_number),
+    "$anchor": _is_anchor,
+    "nullable": _is_flag,
+    "const": _is_scalar,
+}
+#: A keyword that holds a list of scalars, and the test each item must pass.
+_SCALAR_LIST_RULES: dict[str, Callable[[Any], bool]] = {
+    **dict.fromkeys(_SCHEMA_TEXT_LISTS, _is_text),
+    "enum": _is_scalar,
+}
+
+
+def _scalars(value: Any, test: Any) -> Any:
+    """A NEW list when every item passes *test*, else :data:`_DROP`."""
+    if isinstance(value, (list, tuple)) and all(test(item) for item in value):
+        return list(value)
+    return _DROP
+
+
+def _subschema(node: Any, depth: int) -> Any:
+    """One schema position: a rebuilt mapping or a bool. Anything else drops."""
+    if isinstance(node, bool):
+        return node
     if isinstance(node, Mapping):
-        out: dict[str, Any] = {}
-        for key, value in node.items():
-            if key in _SCHEMA_DROPPED:
-                continue
-            if key in _POINTER_KEYS:
-                if not (isinstance(value, str) and value.startswith("#")):
-                    raise _refuse("a schema may not point outside itself")
-                out[key] = value
-            elif key in _SCHEMA_DATA:
-                out[key] = copy.deepcopy(value)
-            elif key in _NAMED_SCHEMAS and isinstance(value, Mapping):
-                out[key] = {name: _schema(sub) for name, sub in value.items()}
-            else:
-                out[key] = _schema(value)
-        return out
-    if isinstance(node, (list, tuple)):
-        return [_schema(value) for value in node]
-    return node
+        return _schema(node, depth)
+    return _DROP
+
+
+def _subschemas(values: Any, depth: int) -> Any:
+    if not isinstance(values, (list, tuple)):
+        return _DROP
+    return [s for s in (_subschema(v, depth) for v in values) if s is not _DROP]
+
+
+def _keyword(key: Any, value: Any, depth: int) -> Any:
+    """The rebuilt value of one schema keyword, or :data:`_DROP`."""
+    if key == "$ref":
+        if not (isinstance(value, str) and value.startswith("#")):
+            raise _refuse("a schema may not point outside itself")
+        return value
+    if key in _SCHEMA_MAPS:
+        if not isinstance(value, Mapping):
+            return _DROP
+        named = {n: _subschema(s, depth) for n, s in value.items() if isinstance(n, str)}
+        return {n: s for n, s in named.items() if s is not _DROP}
+    if key in _SCHEMA_ONE:
+        if key == "items" and isinstance(value, (list, tuple)):
+            return _subschemas(value, depth)
+        return _subschema(value, depth)
+    if key in _SCHEMA_LISTS:
+        return _subschemas(value, depth)
+    if key == "type":
+        return value if _is_text(value) else _scalars(value, _is_text)
+    if key in _SCALAR_RULES:
+        return value if _SCALAR_RULES[key](value) else _DROP
+    if key in _SCALAR_LIST_RULES:
+        return _scalars(value, _SCALAR_LIST_RULES[key])
+    return _DROP
+
+
+def _schema(node: Mapping[str, Any], depth: int = 0) -> dict[str, Any]:
+    """One JSON schema, built again from a CLOSED list of keywords.
+
+    Each keyword of the lists above is rebuilt by its shape. A keyword that is
+    not on a list goes, and so does a value of the wrong shape. A schema
+    position that holds neither an object nor a bool goes too. Two cases
+    refuse: a ``$ref`` that does not start with ``#``, and a schema that
+    nests deeper than :data:`_SCHEMA_DEPTH`.
+    """
+    if depth >= _SCHEMA_DEPTH:
+        raise _refuse("a schema may not nest this deep")
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        kept = _keyword(key, value, depth + 1)
+        if kept is not _DROP:
+            out[key] = kept
+    return out
 
 
 def _response_format(value: Any) -> dict[str, Any]:

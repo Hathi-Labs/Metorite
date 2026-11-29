@@ -68,8 +68,20 @@ class _OwnRowTable(_EmptyTable):
     row = (1,)
 
 
+def _fake_default(scopes: Any = None, **_: Any) -> tuple[Any, str]:
+    return _FakeToken(), "not-this-project"
+
+
 @pytest.fixture(autouse=True)
-def _no_ambient_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_ambient_setting(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """No test can load a real Google identity (this box has real ADC).
+
+    Every test gets the fake token source, at both names that google-auth
+    exports. A test may set another fake over it. litellm's one token cache
+    is emptied before and after, so no token of another test is reused.
+    """
+    import google.auth._default
+
     for name in (
         vertex_identity.PROJECT_ENV, vertex_identity.LOCATION_ENV,
         "VERTEXAI_PROJECT", "VERTEXAI_LOCATION", "VERTEXAI_CREDENTIALS",
@@ -77,6 +89,19 @@ def _no_ambient_setting(monkeypatch: pytest.MonkeyPatch) -> None:
         "GOOGLE_APPLICATION_CREDENTIALS",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(google.auth, "default", _fake_default)
+    monkeypatch.setattr(google.auth._default, "default", _fake_default)
+    _clear_token_cache()
+    yield
+    _clear_token_cache()
+
+
+def test_no_test_can_load_a_real_identity() -> None:
+    import google.auth._default
+
+    for source in (google.auth.default, google.auth._default.default):
+        credentials, _project = source(scopes=["x"])
+        assert isinstance(credentials, _FakeToken)
 
 
 @pytest.fixture
@@ -89,9 +114,7 @@ def vendor(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The fake token source and the fake Vertex. Returns the requests sent."""
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
-    monkeypatch.setattr(
-        google.auth, "default", lambda scopes=None, **_: (_FakeToken(), "not-this-project")
-    )
+    monkeypatch.setattr(google.auth, "default", _fake_default)
     # litellm caches a token for each project on one shared object.
     _clear_token_cache()
     sent: list[dict[str, Any]] = []
@@ -687,83 +710,219 @@ class TestTheRebuiltShape:
                 {"role": "tool", "tool_call_id": call_id, "content": "x"},
             ]})
 
-    @pytest.mark.parametrize("pointer", ["$ref", "$dynamicRef", "$recursiveRef", "ref"])
     @pytest.mark.parametrize("value", [
         _GS, _HTTPS, "other.json#/a", "/etc/schema.json", "", 7, None, {"$ref": "#/a"},
     ])
-    @pytest.mark.parametrize("where", ["top", "in a property", "in a list", "in $defs"])
+    @pytest.mark.parametrize("where", [
+        "top", "in a property", "in a list", "in $defs", "in items", "in a tuple",
+    ])
     def test_a_schema_cannot_point_outside_itself(
-        self, vertex_on: None, pointer: str, value: Any, where: str
+        self, vertex_on: None, value: Any, where: str
     ) -> None:
-        bad = {pointer: value}
+        bad = {"$ref": value}
         schema = {
             "top": {"type": "object", **bad},
             "in a property": {"type": "object", "properties": {"default": bad}},
             "in a list": {"anyOf": [{"type": "string"}, bad]},
             "in $defs": {"$defs": {"enum": bad}, "$ref": "#/$defs/enum"},
+            "in items": {"type": "array", "items": bad},
+            "in a tuple": {"type": "array", "prefixItems": [{"type": "string"}, bad]},
         }[where]
         for extra in _schema_positions(schema):
             with pytest.raises(vertex_identity.VertexRefused):
                 vertex_identity.signed_call(_chat(**extra))
 
+    @pytest.mark.parametrize("pointer", ["$dynamicRef", "$recursiveRef", "ref", "$ref "])
+    def test_another_pointer_keyword_goes(self, vertex_on: None, pointer: str) -> None:
+        schema = {"type": "object", pointer: _GS, "items": {pointer: {"$ref": _GS}}}
+        for extra in _schema_positions(schema):
+            assert _rebuilt(vertex_identity.signed_call(_chat(**extra)), extra) == {
+                "type": "object", "items": {},
+            }
+
     def test_a_schema_is_built_again_whole(self, vertex_on: None) -> None:
-        """Names are names, data is data, and the two location keys go."""
+        """Every listed keyword, and many that go. The whole result is
+        compared, so a keyword added to or taken from the lists fails here."""
         schema = {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "$id": _HTTPS,
+            "$anchor": "root",
+            "$comment": _GS,
             "title": "Lookup",
+            "description": "One lookup",
             "type": "object",
+            "nullable": False,
             "$defs": {
-                "$ref": {"type": "string", "$id": "#inner"},
-                "ref": {"type": "integer"},
+                "$ref": {"type": "string", "$id": "#inner", "default": "x"},
+                "ref": {"type": "integer", "minimum": 0, "maximum": 9, "multipleOf": 1},
+                "not a schema": 7,
+                "Any": True,
             },
-            "definitions": {"$schema": {"type": "boolean"}},
+            "definitions": {"$schema": {"type": "boolean", "examples": [{"$ref": _GS}]}},
             "properties": {
                 "$ref": {"$ref": "#/$defs/$ref"},
-                "ref": {"ref": "#/$defs/ref"},
-                "$id": {"type": "string", "default": {"$ref": _GS, "$id": _HTTPS}},
-                "const": {"const": {"$schema": _GS}},
-                "kind": {"enum": [{"$ref": _GS}, "a"], "examples": [{"ref": _HTTPS}]},
-                "old": {"type": "string", "example": {"$dynamicRef": _GS}},
-                "list": {"type": "array", "items": {"$dynamicRef": "#node"}},
-                "either": {"anyOf": [{"type": "string"}, {"$recursiveRef": "#"}]},
+                "ref": {"ref": _GS, "allOf": [{"$ref": "#/$defs/ref"}, 7]},
+                "name": {
+                    "type": ["string", "null"], "minLength": 1, "maxLength": 9,
+                    "pattern": "^[a-z]+$", "format": "email",
+                    "default": {"$ref": _GS}, "examples": ["a"], "example": "b",
+                },
+                "kind": {"enum": ["a", 1, 2.5, True, None], "const": "a", "x-tag": {"$ref": _GS}},
+                "list": {
+                    "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3,
+                    "contains": {"$ref": _GS}, "unevaluatedItems": False,
+                },
+                "tuple": {
+                    "type": "array", "items": [{"type": "string"}, "x", {"type": "integer"}],
+                    "prefixItems": [{"type": "string"}, False],
+                },
+                "either": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "oneOf": [{"type": "integer"}, {"$ref": "#/$defs/ref"}],
+                    "discriminator": {"propertyName": "k", "mapping": {"a": _GS}},
+                },
+                "map": {
+                    "type": "object", "additionalProperties": {"type": "integer"},
+                    "minProperties": 0, "maxProperties": 5, "propertyOrdering": ["a"],
+                    "exclusiveMinimum": 0, "exclusiveMaximum": 9.5,
+                    "propertyNames": {"pattern": "^a"},
+                },
+                "wrong": {
+                    "type": {"$ref": _GS}, "title": 7, "minItems": True, "maximum": "9",
+                    "nullable": "yes", "required": ["a", 7], "enum": [{"$ref": _GS}],
+                    "const": [_GS], "$anchor": _GS, "items": _GS,
+                    "additionalProperties": [{"$ref": "#"}], "anyOf": {"$ref": _GS},
+                    "properties": [{"$ref": _GS}], "exclusiveMaximum": True,
+                },
+                "not a schema": [{"$ref": _GS}],
             },
-            "patternProperties": {"^x-": {"$id": _GS, "type": "string"}},
-            "dependentSchemas": {"properties": {"required": ["$ref"]}},
-            "defs": {"properties": {"type": "null"}},
             "required": ["$ref", "ref"],
             "additionalProperties": False,
+            "patternProperties": {"^x-": {"$ref": _GS}},
+            "dependentSchemas": {"a": {"$ref": _GS}},
+            "dependentRequired": {"a": [_GS]},
+            "dependencies": {"examples": {"$ref": _GS}},
+            "unevaluatedProperties": {"$ref": _GS},
+            "not": {"$ref": _GS},
+            "if": {"$ref": _GS}, "then": {"$ref": _GS}, "else": {"$ref": _GS},
+            "default": {"$ref": _GS},
+            "x-google": {"$ref": _GS},
+            "defs": {"a": {"$ref": _GS}},
+            "$dynamicAnchor": "node",
+            "strict": True,
         }
         rebuilt = {
+            "$anchor": "root",
             "title": "Lookup",
+            "description": "One lookup",
             "type": "object",
-            "$defs": {"$ref": {"type": "string"}, "ref": {"type": "integer"}},
+            "nullable": False,
+            "$defs": {
+                "$ref": {"type": "string"},
+                "ref": {"type": "integer", "minimum": 0, "maximum": 9, "multipleOf": 1},
+                "Any": True,
+            },
             "definitions": {"$schema": {"type": "boolean"}},
             "properties": {
                 "$ref": {"$ref": "#/$defs/$ref"},
-                "ref": {"ref": "#/$defs/ref"},
-                "$id": {"type": "string", "default": {"$ref": _GS, "$id": _HTTPS}},
-                "const": {"const": {"$schema": _GS}},
-                "kind": {"enum": [{"$ref": _GS}, "a"], "examples": [{"ref": _HTTPS}]},
-                "old": {"type": "string", "example": {"$dynamicRef": _GS}},
-                "list": {"type": "array", "items": {"$dynamicRef": "#node"}},
-                "either": {"anyOf": [{"type": "string"}, {"$recursiveRef": "#"}]},
+                "ref": {"allOf": [{"$ref": "#/$defs/ref"}]},
+                "name": {
+                    "type": ["string", "null"], "minLength": 1, "maxLength": 9,
+                    "pattern": "^[a-z]+$", "format": "email",
+                },
+                "kind": {"enum": ["a", 1, 2.5, True, None], "const": "a"},
+                "list": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3},
+                "tuple": {
+                    "type": "array", "items": [{"type": "string"}, {"type": "integer"}],
+                    "prefixItems": [{"type": "string"}, False],
+                },
+                "either": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "oneOf": [{"type": "integer"}, {"$ref": "#/$defs/ref"}],
+                },
+                "map": {
+                    "type": "object", "additionalProperties": {"type": "integer"},
+                    "minProperties": 0, "maxProperties": 5, "propertyOrdering": ["a"],
+                    "exclusiveMinimum": 0, "exclusiveMaximum": 9.5,
+                },
+                "wrong": {},
             },
-            "patternProperties": {"^x-": {"type": "string"}},
-            "dependentSchemas": {"properties": {"required": ["$ref"]}},
-            "defs": {"properties": {"type": "null"}},
             "required": ["$ref", "ref"],
             "additionalProperties": False,
         }
         tool = {"type": "function", "function": {"name": "f", "parameters": schema}}
         out = vertex_identity.signed_call(_chat(
             tools=[tool],
-            response_format={"type": "json_schema", "json_schema": {"schema": schema}},
+            response_format={
+                "type": "json_schema", "json_schema": {"schema": schema},
+                "response_schema": schema,
+            },
         ))
         assert out["tools"] == [{"type": "function", "function": {
             "name": "f", "parameters": rebuilt,
         }}]
-        assert out["response_format"] == {"type": "json_schema", "json_schema": {"schema": rebuilt}}
+        assert out["response_format"] == {
+            "type": "json_schema", "response_schema": rebuilt,
+            "json_schema": {"schema": rebuilt},
+        }
+        assert _GS not in json.dumps(out) and _HTTPS not in json.dumps(out)
+
+    def test_the_rebuild_makes_new_objects(self, vertex_on: None) -> None:
+        """litellm edits a schema in place, so the caller's schema stays as it was."""
+        schema = {"type": "object", "properties": {"a": {"enum": ["", "b"]}}, "required": ["a"]}
+        out = vertex_identity.signed_call(_chat(
+            response_format={"type": "json_object", "response_schema": schema},
+        ))
+        rebuilt = out["response_format"]["response_schema"]
+        assert rebuilt == schema
+        assert rebuilt["properties"]["a"]["enum"] is not schema["properties"]["a"]["enum"]
+        assert rebuilt["required"] is not schema["required"]
+
+    def test_a_schema_position_that_is_not_a_schema_goes(self, vertex_on: None) -> None:
+        """The choice: a position that holds neither an object nor a bool is
+        DROPPED, as a listed keyword of the wrong shape is. Only ``$ref`` refuses."""
+        schema = {
+            "type": "object",
+            "properties": {"a": 7, "b": {"type": "string"}, "c": None, "d": [], "e": True},
+            "$defs": {"x": "gs://x", "y": {}},
+            "anyOf": [7, {"type": "string"}, [{"type": "string"}], False],
+            "items": 7,
+            "additionalProperties": "no",
+        }
+        for extra in _schema_positions(schema):
+            assert _rebuilt(vertex_identity.signed_call(_chat(**extra)), extra) == {
+                "type": "object",
+                "properties": {"b": {"type": "string"}, "e": True},
+                "$defs": {"y": {}},
+                "anyOf": [{"type": "string"}, False],
+            }
+
+    @pytest.mark.parametrize("keyword", ["properties", "items", "anyOf", "$defs"])
+    def test_a_very_deep_schema_is_refused(self, vertex_on: None, keyword: str) -> None:
+        def _nest(levels: int) -> dict[str, Any]:
+            node: dict[str, Any] = {"type": "string"}
+            for _ in range(levels):
+                node = {
+                    "properties": {"properties": {"a": node}},
+                    "items": {"items": node},
+                    "anyOf": {"anyOf": [node]},
+                    "$defs": {"$defs": {"a": node}},
+                }[keyword]
+            return node
+
+        for extra in _schema_positions(_nest(40)):
+            vertex_identity.signed_call(_chat(**extra))
+        for levels in (64, 5000):
+            for extra in _schema_positions(_nest(levels)):
+                with pytest.raises(vertex_identity.VertexRefused):
+                    vertex_identity.signed_call(_chat(**extra))
+
+    def test_a_schema_that_holds_itself_is_refused(self, vertex_on: None) -> None:
+        schema: dict[str, Any] = {"type": "object"}
+        schema["properties"] = {"self": schema}
+        for extra in _schema_positions(schema):
+            with pytest.raises(vertex_identity.VertexRefused):
+                vertex_identity.signed_call(_chat(**extra))
 
     def test_response_format_keeps_the_keys_litellm_reads(self, vertex_on: None) -> None:
         schema = {"type": "object", "properties": {"a": {"type": "string"}}}
@@ -790,20 +949,12 @@ class TestTheRebuiltShape:
             vertex_identity.signed_call(_chat(response_format=response_format))
 
     @pytest.mark.parametrize("name", ["pydantic", "zod", "mcp"])
-    def test_a_normal_schema_passes_whole(self, vertex_on: None, name: str) -> None:
+    def test_a_normal_schema_still_works(self, vertex_on: None, name: str) -> None:
         schema, rebuilt = _NORMAL_SCHEMAS[name]
         for extra in _schema_positions(schema):
-            out = vertex_identity.signed_call(_chat(**extra))
-            if "tools" in extra:
-                assert out["tools"][0]["function"]["parameters"] == rebuilt
-            elif "response_schema" in extra["response_format"]:
-                assert out["response_format"] == {
-                    "type": "json_object", "response_schema": rebuilt,
-                }
-            else:
-                assert out["response_format"] == {
-                    "type": "json_schema", "json_schema": {"schema": rebuilt},
-                }
+            out = _rebuilt(vertex_identity.signed_call(_chat(**extra)), extra)
+            assert out == rebuilt
+            _assert_refs_resolve(out)
 
 
 def _schema_positions(schema: dict[str, Any]) -> list[dict[str, Any]]:
@@ -815,8 +966,52 @@ def _schema_positions(schema: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _rebuilt(out: dict[str, Any], extra: dict[str, Any]) -> Any:
+    """The rebuilt schema of one of :func:`_schema_positions`."""
+    if "tools" in extra:
+        return out["tools"][0]["function"]["parameters"]
+    form = out["response_format"]
+    return form["response_schema"] if "response_schema" in form else form["json_schema"]["schema"]
+
+
+def _assert_refs_resolve(schema: dict[str, Any]) -> None:
+    """Every ``$ref`` names a definition that the rebuilt schema holds."""
+    refs: list[str] = []
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("$ref"), str):
+                refs.append(node["$ref"])
+            for value in node.values():
+                _walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                _walk(value)
+
+    _walk(schema)
+    for ref in refs:
+        _hash, holder, name = ref.split("/")
+        assert name in schema[holder], ref
+
+
+def _without(node: Any, keyword: str) -> Any:
+    """*node* with *keyword* taken from each schema object (the test's oracle)."""
+    if isinstance(node, dict):
+        return {k: _without(v, keyword) for k, v in node.items() if k != keyword}
+    if isinstance(node, list):
+        return [_without(v, keyword) for v in node]
+    return node
+
+
 def _pydantic_schema() -> dict[str, Any]:
+    import enum
+    from typing import Literal
+
     import pydantic
+
+    class Colour(enum.Enum):
+        RED = "red"
+        BLUE = "blue"
 
     class Address(pydantic.BaseModel):
         city: str
@@ -825,7 +1020,13 @@ def _pydantic_schema() -> dict[str, Any]:
     class Lookup(pydantic.BaseModel):
         ref: str = pydantic.Field(default="#", description="A name, not a pointer")
         home: Address
+        work: Address | None = None
         others: list[Address] = []
+        colour: Colour
+        mode: Literal["read", "write"]
+        one: Literal["only"] = "only"
+        counts: dict[str, int] = {}
+        tags: list[str]
 
     return Lookup.model_json_schema()
 
@@ -835,12 +1036,17 @@ _ZOD = {
     "type": "object",
     "properties": {
         "query": {"type": "string", "minLength": 1},
+        "limit": {"type": "integer", "exclusiveMinimum": 0, "maximum": 50},
         "filter": {"$ref": "#/definitions/Filter"},
+        "tags": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
     },
     "required": ["query"],
     "additionalProperties": False,
     "definitions": {
-        "Filter": {"type": "object", "properties": {"tag": {"type": "string"}}},
+        "Filter": {
+            "type": "object", "properties": {"tag": {"type": "string"}},
+            "additionalProperties": False,
+        },
     },
 }
 _ZOD_REBUILT = {k: v for k, v in _ZOD.items() if k != "$schema"}
@@ -855,10 +1061,162 @@ _MCP = {
 }
 
 _NORMAL_SCHEMAS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
-    "pydantic": (_pydantic_schema(), _pydantic_schema()),
+    "pydantic": (_pydantic_schema(), _without(_pydantic_schema(), "default")),
     "zod": (_ZOD, _ZOD_REBUILT),
-    "mcp": (_MCP, _MCP),
+    "mcp": (_MCP, _without(_MCP, "default")),
 }
+
+
+# ── What reaches the Vertex body (the verification FAIL, closed) ────────────
+
+_OTHER = "gs://other-tenant/schema.json"
+_LEAK: dict[str, Any] = {"$ref": "gs://x"}
+_FREE: dict[str, Any] = {"a": {"b": ["gs://x", {"$ref": "gs://x"}]}, "$id": "gs://x"}
+
+#: The verifier's payload, and a ``discriminator.mapping`` payload.
+_FOUND = {
+    "dependencies": {
+        "type": "object",
+        "properties": {"q": {"type": "string"}},
+        "dependencies": {"examples": {"$ref": _OTHER}},
+    },
+    "discriminator": {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}},
+        "oneOf": [{"type": "object", "properties": {"kind": {"type": "string"}}}],
+        "discriminator": {"propertyName": "kind", "mapping": {"a": _OTHER, "b": _OTHER}},
+    },
+}
+
+#: Keywords that are not on the closed list. Each one goes, whatever it holds.
+_DROPPED_KEYWORDS = (
+    "$schema", "$id", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor",
+    "$comment", "$vocabulary", "ref", "defs", "dependencies", "dependentRequired",
+    "dependentSchemas", "patternProperties", "discriminator", "default", "examples",
+    "example", "not", "if", "then", "else", "contains", "propertyNames",
+    "unevaluatedProperties", "unevaluatedItems", "contentSchema", "externalDocs", "xml",
+    "readOnly", "deprecated", "strict", "x-ref", "x-google-file", "components",
+)
+
+#: A listed keyword with a value of the wrong shape. Each one goes.
+_WRONG_SHAPES: tuple[tuple[str, Any], ...] = (
+    *((k, v) for k in ("properties", "$defs", "definitions")
+      for v in ([_LEAK], "gs://x", 7, {"a": "gs://x"}, {"a": [_LEAK]}, {"a": 7})),
+    *((k, v) for k in ("items", "additionalProperties") for v in ("gs://x", 7, None)),
+    ("items", ["gs://x", [_LEAK]]),
+    ("additionalProperties", [_LEAK]),
+    *((k, v) for k in ("prefixItems", "anyOf", "oneOf", "allOf")
+      for v in (_LEAK, _FREE, "gs://x", ["gs://x", [_LEAK], 7])),
+    *(("type", v) for v in (_LEAK, [_LEAK], ["string", _LEAK], 7)),
+    *((k, v) for k in ("format", "title", "description", "pattern") for v in (_LEAK, [_LEAK])),
+    *(("$anchor", v) for v in ("gs://x", "a/b", "#a", _LEAK)),
+    *((k, v) for k in ("minItems", "maxItems", "minimum", "maximum", "minLength",
+                       "maxLength", "minProperties", "maxProperties", "exclusiveMinimum",
+                       "exclusiveMaximum", "multipleOf")
+      for v in (_LEAK, "gs://x", True, [1])),
+    *(("nullable", v) for v in (_LEAK, "gs://x", 1)),
+    *((k, v) for k in ("required", "propertyOrdering")
+      for v in (_LEAK, ["a", _LEAK], "gs://x")),
+    *(("enum", v) for v in ([_LEAK], _FREE, ["a", ["gs://x"]], "gs://x")),
+    *(("const", v) for v in (_LEAK, [_LEAK], ["gs://x"], _FREE)),
+)
+
+_CASES: tuple[dict[str, Any], ...] = (
+    *({k: v} for k in _DROPPED_KEYWORDS for v in (_LEAK, _FREE)),
+    *({k: v} for k, v in _WRONG_SHAPES),
+)
+
+
+def _places(case: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """*case* in each place where a schema can hold a schema."""
+    deep: dict[str, Any] = {"type": "string", **case}
+    for _ in range(10):
+        deep = {"type": "object", "properties": {"p": deep}}
+    return {
+        "top": {"type": "object", **case},
+        "a property": {"type": "object", "properties": {"p": {"type": "string", **case}}},
+        "items": {"type": "array", "items": {"type": "string", **case}},
+        "a tuple": {"type": "array", "items": [{"type": "string"}, case]},
+        "prefixItems": {"type": "array", "prefixItems": [case]},
+        "anyOf": {"anyOf": [{"type": "string"}, case]},
+        "oneOf": {"oneOf": [case]},
+        "allOf": {"allOf": [case]},
+        "$defs": {"$defs": {"d": case}, "$ref": "#/$defs/d"},
+        "definitions": {"definitions": {"d": case}, "$ref": "#/definitions/d"},
+        "additionalProperties": {"type": "object", "additionalProperties": case},
+        "deep": deep,
+    }
+
+
+class TestNoFreeValueReachesVertex:
+    """The closed list. A free object or list never reaches Vertex, so no
+    ``gs://`` link can ride in a schema."""
+
+    @pytest.mark.parametrize("name", list(_FOUND))
+    def test_the_found_payload_never_reaches_the_body(
+        self, vertex_on: None, vendor: list, name: str
+    ) -> None:
+        schema = _FOUND[name]
+        for extra in _schema_positions(schema):
+            asyncio.run(router_mod._litellm_call(**_chat(**extra)))
+            body = _sent_body(vendor)
+            assert "gs://" not in body and "other-tenant" not in body
+            assert "mapping" not in body and "dependencies" not in body
+            # The schema itself still reaches Vertex.
+            assert ('"q"' if name == "dependencies" else '"kind"') in body, extra
+        assert len(vendor) == 3
+
+    def test_the_schema_reaches_each_vertex_field(self, vertex_on: None, vendor: list) -> None:
+        """Each position lands where litellm 1.103.0 puts it for gemini-3."""
+        schema = _FOUND["discriminator"]
+        for extra in _schema_positions(schema):
+            asyncio.run(router_mod._litellm_call(**_chat(**extra)))
+        tool, as_json, as_schema = (json.loads(_sent_body([r])) for r in vendor)
+        (declaration,) = tool["tools"][0]["function_declarations"]
+        assert "kind" in declaration["parameters"]["properties"]
+        for body in (as_json, as_schema):
+            config = body["generationConfig"]
+            assert "kind" in json.dumps(config["response_json_schema"])
+
+    @pytest.mark.parametrize("case", _CASES, ids=lambda c: f"{next(iter(c))}={c[next(iter(c))]!r}")
+    def test_no_free_value_passes_in_any_place(self, vertex_on: None, case: dict) -> None:
+        for where, schema in _places(case).items():
+            for extra in _schema_positions(schema):
+                out = vertex_identity.signed_call(_chat(**extra))
+                assert "gs://" not in json.dumps(out), (where, extra)
+
+    def test_no_free_value_reaches_the_body(self, vertex_on: None, vendor: list) -> None:
+        """Every case in one schema, sent through the real litellm path.
+
+        ⚠️ litellm 1.103.0 raises in its tool transform, before any request,
+        on a list under ``items`` and on an empty ``anyOf``. Those shapes are
+        safe, and the test above covers them, so they stay out of this one."""
+        lists = ("items", "anyOf", "oneOf", "allOf", "prefixItems")
+        properties = {f"p{n}": {"type": "string", **case} for n, case in enumerate(_CASES)
+                      if next(iter(case)) not in lists}
+        schema = {"type": "object", "properties": properties}
+        for extra in _schema_positions(schema):
+            asyncio.run(router_mod._litellm_call(**_chat(**extra)))
+            body = _sent_body(vendor)
+            assert "gs://" not in body
+            assert '"p0"' in body
+
+    @pytest.mark.parametrize("name", ["pydantic", "zod", "mcp"])
+    def test_a_normal_schema_reaches_vertex(
+        self, vertex_on: None, vendor: list, name: str
+    ) -> None:
+        schema, _ = _NORMAL_SCHEMAS[name]
+        for extra in _schema_positions(schema):
+            asyncio.run(router_mod._litellm_call(**_chat(**extra)))
+        tool, as_json, as_schema = (json.loads(_sent_body([r])) for r in vendor)
+        (declaration,) = tool["tools"][0]["function_declarations"]
+        # litellm puts each definition in place for a tool.
+        assert set(declaration["parameters"]["properties"]) == set(schema["properties"])
+        assert "$ref" not in json.dumps(declaration)
+        for body in (as_json, as_schema):
+            sent = body["generationConfig"]["response_json_schema"]
+            assert set(sent["properties"]) == set(schema["properties"])
+            _assert_refs_resolve(sent)
 
 
 # ── A real agent turn still works ───────────────────────────────────────────

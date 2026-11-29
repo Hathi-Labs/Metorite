@@ -448,11 +448,12 @@ request that breaks a rule below is refused.
 - A tool is a plain function. A Vertex built-in tool, such as search or URL
   context, is refused.
 - The Router builds each JSON schema again, in a tool and in
-  `response_format`. A pointer such as `$ref` must start with `#`, so it
-  points inside the schema. Any other pointer is refused.
-- In a schema, the keys of `properties`, `$defs` and `definitions` are names
-  and never keywords. `default`, `const`, `enum` and `examples` hold data,
-  and the Router keeps them as they are. It drops `$schema` and `$id`.
+  `response_format`, from a closed list of keywords. Each kept value is a
+  schema, a map of names to schemas, a scalar or a list of scalars.
+  The Router drops every other keyword, for example `default`, `examples`,
+  `discriminator` and `dependencies`. It also drops a value of the wrong
+  shape. A `$ref` must start with `#`, so it points inside the schema.
+  The Router refuses any other `$ref`, and a schema deeper than 64 levels.
 - `response_format` keeps `type`, `response_schema` and `json_schema.schema`
   only. These are the keys that litellm reads for Vertex.
 - Plain text that mentions a link passes.
