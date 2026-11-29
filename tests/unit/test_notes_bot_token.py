@@ -27,6 +27,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -71,8 +72,18 @@ def calls(monkeypatch) -> dict[str, list[str]]:
         seen["minted"].append("t")
         return live.LiveToken(provider="assemblyai", token="t", model="", expires_in=60)
 
+    async def meeting_org(meeting_id: str) -> str:
+        # Task 4126: the route resolves the tenant of the meeting first.
+        return "00000000-0000-4000-8000-000000004126"
+
+    @asynccontextmanager
+    async def bound(organization_id: str | None = None):
+        yield None
+
     monkeypatch.setattr(lt, "publish_segment", publish)
     monkeypatch.setattr(live, "live_wanted", wanted)
+    monkeypatch.setattr(live, "_meeting_org", meeting_org)
+    monkeypatch.setattr(live, "_tenant_session", bound)
     monkeypatch.setattr(live, "_issue_live_token", mint)
     monkeypatch.setattr(lt, "_unset_logged", False, raising=False)
     return seen
@@ -83,8 +94,12 @@ def _segment(authorization: str | None) -> Any:
     return lt.ingest_live_segment("m-4113", seg, authorization=authorization)
 
 
+#: A UUID, because the route answers "unknown" to a non-UUID id (task 4126).
+_WANTED_ID = "7b0c6c56-0000-4000-8000-000000004113"
+
+
 def _wanted(authorization: str | None) -> Any:
-    return live.read_live_wanted("m-4113", authorization=authorization)
+    return live.read_live_wanted(_WANTED_ID, authorization=authorization)
 
 
 def _mint(authorization: str | None) -> Any:
@@ -165,10 +180,9 @@ def test_a_wrong_bearer_logs_no_token(calls, monkeypatch) -> None:
     assert all(TOKEN not in repr(line) for line in log.lines)
 
 
-#: The routes in ``core.router``'s ``exempt`` list. Each route keeps the
-#: feature gate of the router, so this HTTP test reaches the bot check only on
-#: these two. ``/live/wanted`` is not exempt, and the gate answers 401 first
-#: (filed in the gateway AGENTS.md). The direct calls above cover its check.
+#: Two of the routes in ``core.router``'s ``exempt`` list, over a bare router.
+#: ``/live/wanted`` joined the list in task 4126.
+#: ``test_notes_live_wanted_gate.py`` drives it through ``gateway.main.app``.
 HTTP_ROUTES = ("bot-live-token", "segment")
 
 

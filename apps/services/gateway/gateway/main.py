@@ -1084,6 +1084,10 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
     "/notes/stt/bot-live-token",
+    # Task 4126: the worker asks if it may stream. The route checks the bot
+    # token first, then binds the tenant of the meeting through the SECURITY
+    # DEFINER `notes_meeting_org`. The body is {wanted, reason} only.
+    "/notes/meetings/{meeting_id}/live/wanted",
 
     # Workflow webhook trigger — the unguessable per-workflow hook token IS
     # the credential (+ optional HMAC); rate-limited and it only fires
