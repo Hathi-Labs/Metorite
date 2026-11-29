@@ -684,6 +684,20 @@ CREATE POLICY gtd_rollover_log_tenant_isolation ON calendar_rollover_log
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
 
+ALTER TABLE pm_github_issues ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_github_issues FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_github_issues_tenant_isolation ON pm_github_issues;
+CREATE POLICY pm_github_issues_tenant_isolation ON pm_github_issues
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_github_repos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_github_repos FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_github_repos_tenant_isolation ON pm_github_repos;
+CREATE POLICY pm_github_repos_tenant_isolation ON pm_github_repos
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
 ALTER TABLE pm_import_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_import_runs FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_import_runs_tenant_isolation ON pm_import_runs;
