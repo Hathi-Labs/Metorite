@@ -1,0 +1,6 @@
+[Unit]
+Description=Metorite test pool: tests, builds and dev_up starts through heavy.sh (BOX-RES, task 4235)
+
+[Slice]
+CPUWeight=1000
+MemoryLow=8G

@@ -41,6 +41,15 @@ every kind folded into it (``most_urgent``). Two of the four rules of §7 apply 
 Rule 2 (a ``drop`` answer never hides a needs card) has no subject until
 MD-6a, and rule 4 (the order holds while the member reads) is the client's
 (MD-1b). Fence: ``tests/unit/test_feed_rank.py``.
+
+**A concern moves a card up** (PZ-57, ``personalization.md`` §20.1 item 3).
+:func:`by_concern` runs after :func:`order`, so the cut is already made and
+the set of cards stays the same. Inside its group and its seen band, a card
+whose title or why line holds a word of one of the member's concerns comes
+first. The rest keep their order. Code matches the words, and no model runs.
+The concerns come from ``assistant_profile.member_concerns``, the one reader.
+With no concern, the list is the list of :func:`order`. Fence:
+``tests/unit/test_concern_reads_no_access.py``.
 """
 
 from __future__ import annotations
@@ -49,6 +58,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from acb_common.name_match import same_word, words
 from acb_common.priority import CELL_META
 from gateway.routes.shell.needs import (
     ASKING_NOTIFICATIONS,
@@ -322,3 +332,58 @@ def order(cards: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
                   key=_sort_key)[:max(0, limit - len(own))]
     return sorted(own + rest, key=_sort_key)
 
+
+
+#: A word of a concern counts for a match only with this many letters or
+#: more (PZ-57). A shorter word ("of", "the", "due") matches too many cards.
+CONCERN_MIN_LETTERS = 4
+#: Common words of four letters or more that name no topic. A concern such
+#: as "watch the invoices from Acme" matches on "invoices" and "acme" only.
+CONCERN_STOP_WORDS = frozenset({
+    "about", "after", "again", "also", "always", "been", "before", "being", "does",
+    "from", "have", "into", "just", "keep", "like", "make", "more", "much", "need",
+    "only", "over", "some", "such", "than", "that", "their", "them", "then", "there",
+    "these", "they", "this", "those", "very", "want", "watch", "what", "when", "where",
+    "which", "while", "will", "with", "worry", "would", "your",
+})
+
+
+def concern_words(concerns: Iterable[str]) -> frozenset[str]:
+    """The words of *concerns* that may match a card (PZ-57): each word of
+    ``name_match.words`` with :data:`CONCERN_MIN_LETTERS` letters or more,
+    and not in :data:`CONCERN_STOP_WORDS`."""
+    out: set[str] = set()
+    for concern in concerns:
+        out.update(w for w in words(concern)
+                   if sum(ch.isalpha() for ch in w) >= CONCERN_MIN_LETTERS
+                   and w not in CONCERN_STOP_WORDS)
+    return frozenset(out)
+
+
+def matches_concern(card: Mapping[str, Any], topics: frozenset[str]) -> bool:
+    """True when a word of the card's title or why line is one of *topics*,
+    or its plural (``name_match.same_word``). A plain code match."""
+    if not topics:
+        return False
+    found = words(card.get("title")) + words(card.get("why"))
+    return any(same_word(topic, word) for topic in topics for word in found)
+
+
+def by_concern(cards: list[dict[str, Any]], concerns: Iterable[str]) -> list[dict[str, Any]]:
+    """The cards of :func:`order`, with each card that matches a concern
+    first inside its group and its seen band (PZ-57).
+
+    The same cards in, the same cards out: no card is added or removed, and
+    no card changes. The sort is stable, so the order of :func:`order` holds
+    among the matched cards and among the rest. With no concern word, the
+    answer is *cards* itself, so the bytes of the feed do not change."""
+    topics = concern_words(concerns)
+    if not topics:
+        return cards
+
+    def _key(card: dict[str, Any]) -> tuple[int, int, int]:
+        unseen = 0 if card.get("state", "new") == "new" else 1
+        return (GROUPS.index(card["group"]), unseen,
+                0 if matches_concern(card, topics) else 1)
+
+    return sorted(cards, key=_key)

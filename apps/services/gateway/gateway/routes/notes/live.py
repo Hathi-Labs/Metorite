@@ -28,12 +28,20 @@ appear. Spec: note_taker_app.md §5.2 / §6 (live captions).
 from __future__ import annotations
 
 import os
+import uuid
 
 import httpx
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Header, HTTPException
-from gateway.routes.notes.core import _log, _tenant_session, load_owned_meeting, router
+from gateway.routes.notes.core import (
+    _get_db,
+    _log,
+    _tenant_session,
+    load_owned_meeting,
+    router,
+)
 from pydantic import BaseModel
+from sqlalchemy import text
 
 _DG_API = "https://api.deepgram.com/v1"
 _AAI_STREAM = "https://streaming.assemblyai.com/v3"
@@ -210,14 +218,26 @@ async def _issue_live_token() -> LiveToken:
     )
 
 
-async def live_wanted(meeting_id: str) -> tuple[bool, str]:
+_LIVE_COPILOT_SQL = (
+    "SELECT copilot_enabled FROM live_session "
+    "WHERE meeting_id = CAST(:m AS UUID) AND status = 'live' "
+    "ORDER BY started_at DESC LIMIT 1"
+)
+
+
+async def live_wanted(meeting_id: str, db=None) -> tuple[bool, str]:
     """Should this meeting be streaming right now, and why/why not.
 
     Streaming ASR is billed per minute for the whole meeting; the archival
     recording produces the same transcript afterwards at batch prices. So with
     nothing reading the stream in real time, it is pure spend. Never raises —
     if we can't tell, allow it, because breaking live captions is worse than an
-    unexpected bill on one meeting."""
+    unexpected bill on one meeting.
+
+    Both routes pass a tenant-bound session ``db``. The member route binds
+    the tenant of the member (task 3966). The bot-token route binds the
+    tenant of the meeting, which ``_meeting_org`` resolves (task 4126). With
+    no ``db`` the read runs unbound, and FORCE RLS hides the meeting."""
     try:
         from gateway.routes.notes.core import _get_db
         from gateway.routes.notes.settings import (
@@ -226,21 +246,20 @@ async def live_wanted(meeting_id: str) -> tuple[bool, str]:
         )
         from sqlalchemy import text as _text
 
-        settings, _ = await load_for_meeting(meeting_id)
-        # H4/H6: service-identity route — `read_live_wanted` is called by the
-        # meeting-bot worker (MEETING_BOT_TOKEN, `system`-shaped identity, no
-        # ambient tenant); derive the tenant from the live_session/meeting row.
-        async with await _get_db() as db:
+        settings, _ = await load_for_meeting(meeting_id, db)
+        if db is not None:
             row = (
-                await db.execute(
-                    _text(
-                        "SELECT copilot_enabled FROM live_session "
-                        "WHERE meeting_id = CAST(:m AS UUID) AND status = 'live' "
-                        "ORDER BY started_at DESC LIMIT 1"
-                    ),
-                    {"m": meeting_id},
-                )
+                await db.execute(_text(_LIVE_COPILOT_SQL), {"m": meeting_id})
             ).fetchone()
+        else:
+            # H4/H6: no route reaches this branch since task 4126. The
+            # bot-token route binds the tenant of the meeting first. An
+            # unbound read sees no row under FORCE RLS
+            # (test_notes_meeting_owner_r8.py pins that).
+            async with await _get_db() as unbound:
+                row = (
+                    await unbound.execute(_text(_LIVE_COPILOT_SQL), {"m": meeting_id})
+                ).fetchone()
         copilot_on = bool(row.copilot_enabled) if row is not None else False
         if wants_live_transcription(settings.live_transcription, copilot_on):
             return True, "wanted"
@@ -260,33 +279,83 @@ class LiveWanted(BaseModel):
     reason: str
 
 
+#: The tenant of one meeting, through the SECURITY DEFINER resolver of the
+#: task 4126 migration. Only ``acb_app`` may run it.
+_MEETING_ORG_SQL = (
+    "SELECT organization_id FROM public.notes_meeting_org(CAST(:m AS uuid))"
+)
+
+#: The D-1 answer of task 4126: an id that does not resolve streams.
+_UNKNOWN = (True, "unknown")
+
+
+def _canonical_meeting_id(meeting_id: str) -> str | None:
+    """The id in the one form that Postgres reads, or None for a non-UUID."""
+    try:
+        return str(uuid.UUID(meeting_id))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+async def _meeting_org(meeting_id: str) -> str | None:
+    """Which tenant owns this meeting (task 4126).
+
+    Tenant DISCOVERY, so the read cannot run bound: the organization is its
+    answer. It runs on an unbound session and reads only through the SECURITY
+    DEFINER ``notes_meeting_org``, which sees through FORCE RLS and returns the
+    ``organization_id`` of the meeting and nothing else.
+
+    Returns ``None`` when no meeting has the id, when the row has no tenant,
+    or when the function cannot see through RLS (it then returns no row and
+    warns in the Postgres log). The caller passes a canonical UUID."""
+    db = await _get_db()
+    try:
+        rows = (
+            await db.execute(text(_MEETING_ORG_SQL), {"m": meeting_id})
+        ).fetchall()
+    finally:
+        await db.close()
+    if len(rows) != 1 or rows[0].organization_id is None:
+        return None
+    return str(rows[0].organization_id)
+
+
 @router.get("/meetings/{meeting_id}/live/wanted", response_model=LiveWanted)
 async def read_live_wanted(
     meeting_id: str,
     authorization: str | None = Header(default=None),
 ) -> LiveWanted:
-    """Cheap poll for the producers, so turning the copilot on mid-meeting
-    starts streaming and turning it off stops it. Bot-token authed because the
-    worker is the main caller.
+    """Should the meeting-bot worker stream this meeting. One boolean and a
+    settings-derived sentence, behind the bot token (task 4126).
 
-    **Deliberately NOT member-owner-scoped** (N1, 2026-08-04). This is a
-    machine entrypoint: the caller is the meeting-bot worker in its own
-    container, holding ``MEETING_BOT_TOKEN`` and no member identity at all —
-    which is why the route is in ``core.router``'s ``exempt`` list and in
-    ``test_org_access_enforcement.GATED_ROUTERS``. Bolting a member owner
-    predicate onto it would need an owner it does not have, and the honest
-    implementations of that (trust a client-supplied email, or fall back to
-    the meeting's own owner) would each turn the bot token into a way to
-    assert an identity. The bot token IS the authority here, exactly as it is
-    for ``/live/segment`` — which posts the transcript this route only decides
-    whether to keep paying for. What leaks without a member check is one
-    boolean plus a settings-derived sentence; no meeting content, no title,
-    and the same answer for a meeting id that does not exist (``live_wanted``
-    never raises and defaults to ``True``)."""
+    The route is in ``main.PUBLIC_ROUTES`` and in ``core.router``'s
+    ``exempt`` list, as its two siblings are. ``_check_bot_auth`` is the one
+    check, and it runs first. The worker has no member, so the route finds
+    the tenant of the meeting through ``_meeting_org``, then reads the setting
+    of the owner in ``tenant_session(org)``. The org id never leaves the
+    gateway: the body is ``{wanted, reason}`` only.
+
+    A non-UUID id, an id that no meeting holds, and a failed read all give
+    the D-1 answer ``(True, "unknown")``, never a 500. The worker then keeps
+    streaming, because losing captions is worse than one meeting's spend.
+
+    **Not member-owner-scoped** (N1, 2026-08-04). The caller is a machine
+    with ``MEETING_BOT_TOKEN`` and no member identity. An owner predicate
+    would need an owner it does not have."""
     from gateway.routes.notes.live_transcript import _check_bot_auth
 
     _check_bot_auth(authorization)
-    wanted, reason = await live_wanted(meeting_id)
+    mid = _canonical_meeting_id(meeting_id)
+    wanted, reason = _UNKNOWN
+    if mid is not None:
+        try:
+            org = await _meeting_org(mid)
+            if org is not None:
+                async with _tenant_session(org) as db:
+                    wanted, reason = await live_wanted(mid, db)
+        except Exception as exc:
+            _log.warning("notes.live_wanted_resolve_failed", error=str(exc)[:200])
+            wanted, reason = _UNKNOWN
     return LiveWanted(wanted=wanted, reason=reason)
 
 
@@ -311,7 +380,7 @@ async def live_token(
             await load_owned_meeting(
                 db, meeting_id, user.email, columns="m.id"
             )
-        wanted, reason = await live_wanted(meeting_id)
+            wanted, reason = await live_wanted(meeting_id, db)
         if not wanted:
             raise HTTPException(status_code=409, detail=reason)
     return await _issue_live_token()

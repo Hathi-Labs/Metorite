@@ -607,6 +607,31 @@ class TestTheInstructions:
         assert {"my_work", "get_task_context"} <= {t["name"] for t in listed}
 
 
+class TestTheDiscoverInstructions:
+    """EA-3c-1 (spec §5.3a P2, MCP-G16). With ``agent_mcp_2026_enabled`` on,
+    ``server/discover`` gives the text of ``initialize``, so each safety
+    sentence still ends before the cut of 4,096 characters."""
+
+    async def test_discover_keeps_the_safety_rules_before_the_cut(self, stack, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", True)
+        client = Client(CLIENT_PROFILES["claude_code"])
+        await client.connect()
+        r = await client.send(
+            {"jsonrpc": "2.0", "id": 7, "method": "server/discover",
+             "params": {"_meta": {mcp.META_VERSION_KEY: mcp.STATELESS_VERSION,
+                                  "io.modelcontextprotocol/clientCapabilities": {}}}},
+            {"mcp-protocol-version": mcp.STATELESS_VERSION,
+             "mcp-method": "server/discover"})
+        assert r.status_code == 200, r.text
+        found = r.json()["result"]["instructions"]
+        assert found == client.instructions
+        assert len(found) > CUT
+        kept = found[:CUT]
+        for sentence in SAFETY_SENTENCES:
+            at = kept.find(sentence)
+            assert at != -1 and at + len(sentence) < CUT, sentence
+
+
 class TestThePinnedListCanFail:
 
     async def test_the_pinned_list_can_fail(self, stack, monkeypatch):

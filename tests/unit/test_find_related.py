@@ -559,13 +559,21 @@ class TestNoTrace:
 # ── The abilities on Source ─────────────────────────────────────────────────
 
 class TestTheAbilities:
-    def test_three_sources_can_relate_and_open(self):
+    def test_three_sources_can_relate_and_eight_can_open(self):
         able = {k: (s.takes, s.kinds) for k, s in sources.REGISTRY.items()
                 if s.related is not None or s.open is not None}
+        # CI-R1b: tasks, artifacts, WhatsApp and Knowledge open the neighbours
+        # of a stored edge. They relate nothing of their own.
         assert able == {
+            "tasks": ((), ("task",)),
             "email": (("address", "domain"), ("email",)),
             "people": (("person",), ("person",)),
             "crm": (sources.CRM_REF_KINDS, sources.CRM_REF_KINDS),
+            "artifacts": ((), ("artifact",)),
+            "whatsapp": ((), ("whatsapp",)),
+            "knowledge": ((), ("page",)),
+            # KG-20: the nodes of an outside connection, with its grant.
+            "connections": ((), ("connection_record",)),
         }
 
     def test_a_member_without_the_feature_gets_no_call(self, monkeypatch):

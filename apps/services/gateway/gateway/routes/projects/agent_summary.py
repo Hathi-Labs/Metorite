@@ -80,6 +80,41 @@ a second route.
 * **Dark.** ``AGENTS_VIEW_ORGS`` is checked first, then
   :func:`agent_map_allowed`, the one reader of ``AGENT_MAP_ORGS``. Off, the
   map answers 404 and the plain overview does not change.
+* **Handoffs (SW-118).** ``handoffs`` lists the "handed to" lines of the
+  handoff notes of the last 24 hours (:data:`_MAP_HANDOFFS_SQL`), in each of
+  the three shapes. The giver and an agent taker come through the ONE
+  ``seen`` text. ``lines`` keeps the contract of SW-107.
+
+    GET /projects/agents/overview?shape=map&detail=summary
+    GET /projects/agents/overview?shape=map&detail=tree
+    GET /projects/agents/overview?shape=map&session=<node id>
+
+**The map at scale (WS-MCP AMR-4, ``agent_coordination.md`` §3.12.9).** Two
+more reads of the same map, for the Agents view of a large fleet. They act
+only for an org that ``AGENT_LENSES_ORGS`` holds. For any other org the two
+values are not read, and the answer is the map of SW-102.
+
+* ``detail=summary``. Each session node with ONE lead run, a count of its
+  sub-agents (:data:`MAP_SUBAGENT_KEYS`), a count of its jobs
+  (:data:`MAP_JOB_KEYS`, SW-116) and the number and the title of at
+  most :data:`MAP_SUMMARY_TASKS_MAX` of its tasks (:data:`MAP_TASK_KEYS`), so
+  the find box reaches each of them. ``children`` is empty. A session
+  with no open run whose newest ended run failed or completed in the last
+  :data:`MAP_ENDED_WINDOW_S` seconds reads ``failed`` or ``done``.
+* ``session=<node id>``. The runs and the sub-agents of that one node. A node
+  that the caller may not see gives the empty map, never an error of its own.
+* ``detail=tree`` (AMR-7, task 4208). The summary, and the sub-agent rows of
+  each listed session, at most :data:`MAP_TREE_SUBAGENTS_MAX` for a session
+  and :data:`MAP_TREE_NODES_MAX` nodes in all. ``truncated_counts`` says how
+  many sessions and sub-agents the caps left out. It is the ONE read of the
+  summary with one more statement, so the reach stays the ONE ``seen`` text.
+  AMR-6 (task 4205): the same statement gives the jobs of SW-116 as rows, in
+  the same caps. A job that ended more than :data:`MAP_TREE_JOB_FOLD_S`
+  seconds ago folds, and ``truncated_counts`` gains ``jobs``.
+* AMR-5b (§3.12.8, G8). ``detail=summary`` with a ``project_id`` adds a context
+  row (:data:`MAP_CONTEXT_KEYS`) for an orchestrator of a listed lane whose run
+  is outside the project. The ONE ``seen`` text with no project filter decides
+  it, so a dispatcher that the caller cannot see adds no row and no line.
 
     GET /projects/agents/{agent_key}/runs
 
@@ -111,13 +146,21 @@ from __future__ import annotations
 import re
 import unicodedata
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common import active_runs, get_settings
 from fastapi import Depends, HTTPException
-from gateway.routes.projects.agent_runs import AGENT_HOST_KINDS
+from gateway.agent_lenses_flag import agent_lenses_allowed
+from gateway.routes.projects.agent_runs import (
+    AGENT_HOST_KINDS,
+    AGENT_RUN_ROLES,
+    CHILD_COLUMNS,
+    RUN_TOPOLOGIES,
+    may_end_any,
+)
 from gateway.routes.projects.authority import led_projects
 from gateway.routes.projects.core import (
     _tenant_session,
@@ -127,17 +170,20 @@ from gateway.routes.projects.core import (
     router,
     task_visibility_clause,
     triage_exclusion_clause,
+    visible_project_paths,
 )
 from gateway.routes.projects.filters import (
     AGENT_FOCI,
     AGENT_FOCUS_ME,
     AGENT_RUN_OPEN_STATUSES,
     AGENT_RUN_STATE_SQL,
+    BOUND_ORG_SQL,
     WORKING_STATES,
     agent_focus_clause,
     agent_runs_enabled,
     connection_gone_sql,
     run_life_at_sql,
+    waiting_of,
 )
 from sqlalchemy import text
 
@@ -237,6 +283,25 @@ def agent_map_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def agent_bulk_release_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_BULK_RELEASE_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of the release of a session (SW-62 item 4,
+    task 4137). Off, ``POST /projects/agents/sessions/{node_id}/release``
+    answers 404, and the ``session=`` read says ``can_release: false``. On, it
+    says true only to a caller who may end one open run of the node. The
+    org comes from the session, never from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_bulk_release_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 #: The label of an agent that Metorite ships to each organization (§4).
 SHARED_LABEL = "shared by Metorite"
 
@@ -270,12 +335,18 @@ _BUSY = ", ".join(f"'{s}'" for s in ("queued", *WORKING_STATES))
 #: machine, its kind and the model (``agent_host``, ``agent_host_kind`` and
 #: ``agent_model``) are display data. ``box_checked`` is True when the
 #: connection of the run is a box token (``credential = 'box'``), the one
-#: proof of a machine (``agent_coordination.md`` §3.12.3). No ``WHERE`` arm
-#: reads any of them. Fence: ``test_agent_label_fence.py``.
+#: proof of a machine (``agent_coordination.md`` §3.12.3). SW-59a: ``role``
+#: is the role of the session, display data too. SW-115: ``topology`` is
+#: the topology record of a team, display data too. No ``WHERE`` arm reads
+#: any of them. Fence: ``test_agent_label_fence.py``. SW-117: the holder
+#: of a wait (``waiting_ref_kind``, ``waiting_ref_target``) is display data
+#: too. No ``WHERE`` arm reads it, and :func:`_wait_ref_out` gives its target
+#: only to a viewer who may see it.
 _SEEN_RUNS_SQL = """
     SELECT r.id, r.client_via, r.status, r.created_at, r.task_id,
            r.member_email, r.connection_id, r.agent_label, r.session_key,
-           r.agent_host, r.agent_host_kind, r.agent_model,
+           r.agent_host, r.agent_host_kind, r.agent_model, r.role, r.topology,
+           r.waiting_on, r.waiting_until, r.waiting_ref_kind, r.waiting_ref_target,
            EXISTS (SELECT 1 FROM agent_connection bc WHERE bc.id = r.connection_id
                       AND bc.organization_id = r.organization_id
                       AND bc.credential = 'box') AS box_checked,
@@ -517,11 +588,42 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail=NOT_FOUND)
 
 
+async def _map_shape(
+    user: UserContext, project_id: str | None, show_quiet: str | None,
+    detail: str | None, session: str | None,
+) -> dict[str, Any]:
+    """``shape=map``: the flag, the checks and the one of the three map reads.
+
+    ``detail`` and ``session`` act only for an org that ``AGENT_LENSES_ORGS``
+    holds (AMR-4). Each miss is the one 404 of :func:`_not_found`.
+    """
+    org = getattr(user, "organization_id", None)
+    if not agent_map_allowed(org):
+        raise _not_found()
+    parsed = parse_map_query(project_id, show_quiet)
+    if parsed is None:
+        raise _not_found()
+    pid, quiet = parsed
+    if agent_lenses_allowed(org):
+        extra = parse_map_extra(detail, session)
+        if extra is None:
+            raise _not_found()
+        wanted, node_id = extra
+        if wanted is not None:
+            return await _agent_map_summary(
+                user, project_id=pid, tree=wanted == MAP_DETAIL_TREE)
+        if node_id is not None:
+            return await _agent_map_session(user, project_id=pid, node_id=node_id)
+    return await _agent_map(user, project_id=pid, show_quiet=quiet)
+
+
 @router.get("/agents/overview")
 async def agents_overview(
     shape: str | None = None,
     project_id: str | None = None,
     show_quiet: str | None = None,
+    detail: str | None = None,
+    session: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Every agent that the caller may see, its state and its last run (AGA-7).
@@ -533,7 +635,11 @@ async def agents_overview(
     ``AGENT_MAP_ORGS`` too, and off it answers the same 404. ``project_id``
     and ``show_quiet`` act on the map only. Any other ``shape`` is 404.
 
-    The three query values are raw strings with no FastAPI check, so a bad
+    AMR-4: for an org that ``AGENT_LENSES_ORGS`` holds, ``detail=summary`` is
+    :func:`_agent_map_summary` and ``session`` is :func:`_agent_map_session`
+    (:func:`parse_map_extra`). For any other org, the two values are not read.
+
+    The query values are raw strings with no FastAPI check, so a bad
     value never answers 422 before the flags. The flags come first, then
     :func:`parse_map_query`. Each miss is the one 404 body, which echoes no
     input.
@@ -542,13 +648,11 @@ async def agents_overview(
     if not agents_view_allowed(org):
         raise _not_found()
     if shape == "map":
-        if not agent_map_allowed(org):
-            raise _not_found()
-        parsed = parse_map_query(project_id, show_quiet)
-        if parsed is None:
-            raise _not_found()
-        pid, quiet = parsed
-        return await _agent_map(user, project_id=pid, show_quiet=quiet)
+        # SW-119: the stage of the task of each listed run (``work_stage``).
+        from gateway.routes.projects.work_stage import attach_map_stages
+
+        return await attach_map_stages(
+            await _map_shape(user, project_id, show_quiet, detail, session))
     if shape not in (None, ""):
         raise _not_found()
     me = actor(user).strip().lower()
@@ -633,18 +737,89 @@ MAP_QUIET_AFTER_S = 2 * 60 * 60
 UNNAMED_SESSION = "Unnamed session"
 
 #: The top keys of a map answer, one session node and one listed run.
-MAP_KEYS: tuple[str, ...] = ("people", "sessions", "runs", "lines", "count", "truncated", "viewer")
+MAP_KEYS: tuple[str, ...] = (
+    "people", "sessions", "runs", "lines", "handoffs", "children", "count", "truncated",
+    "viewer",
+)
 MAP_SESSION_KEYS: tuple[str, ...] = (
     "id", "person", "name", "client", "state", "last_at", "run_count", "quiet_count",
-    "quiet_last_at", "host", "host_kind", "host_source", "model",
+    "quiet_last_at", "role", "team", "topology", "host", "host_kind", "host_source", "model",
 )
 MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
-    "last_at",
+    "last_at", "waiting_on", "waiting_until", "waiting_ref",
 )
+#: SW-117 (§3.12.12). The keys of ``waiting_ref`` of a run: the kind of the
+#: holder, and its target or null. It is null while the run does not wait.
+MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 #: SW-107. One line of who dispatched whom: from the dispatcher's session
-#: node to the session node of the run that it dispatched.
-MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
+#: node to the session node of the run that it dispatched. SW-115 adds
+#: ``kind``, one of :data:`MAP_LINE_KINDS` (:func:`line_kind`).
+MAP_LINE_KEYS: tuple[str, ...] = ("from", "to", "kind")
+#: SW-115 (§3.12.11). The kinds of a line and of a sub-agent, in snake case.
+#: The edge holds a copy (``tools.AGENT_MAP_LINE_KINDS``), and
+#: ``test_agent_map_r8.py`` pins the two equal. Display data only.
+MAP_LINE_KINDS: tuple[str, ...] = (
+    "dispatched_by", "hands_off_to", "verifies", "reviews", "merges")
+#: SW-115. The kind of a line to a node whose newest run has no role, or the
+#: role ``orchestrator``, and the kind of a sub-agent of any other type.
+MAP_LINE_DISPATCHED = "dispatched_by"
+#: SW-115. The kind of a line by the role of the newest run of the node at
+#: its end (``to``). A role that is not here reads :data:`MAP_LINE_DISPATCHED`.
+_LINE_KIND_OF_ROLE: dict[str, str] = {
+    "builder": "hands_off_to", "verifier": "verifies", "reviewer": "reviews",
+    "merger": "merges",
+}
+#: SW-118 (§3.12.12). One "handed to" line of a handoff note: from the session
+#: node of the run that wrote the note to the node of the taker. ``kind`` is
+#: always :data:`MAP_HANDOFF_KIND`. ``taker`` is ``agent`` or ``person``. An
+#: agent taker fills ``to`` and leaves ``person`` null. A person taker leaves
+#: ``to`` null and goes to the People station, and ``person`` is the address
+#: or null (:func:`_handoff_row`). ``at`` is the time of the note.
+MAP_HANDOFF_KEYS: tuple[str, ...] = ("kind", "from", "to", "taker", "person", "at")
+#: AMR-11 (task 4229). ``session=`` adds ``task_id`` to each handoff line: the
+#: task of the note. The giver run is in ``seen``, so the viewer already sees
+#: that task. The work path of the dock puts the line on the path of its task.
+#: The plain map and the summary keep :data:`MAP_HANDOFF_KEYS`.
+MAP_SESSION_HANDOFF_KEYS: tuple[str, ...] = (*MAP_HANDOFF_KEYS, "task_id")
+#: SW-118. The one value of ``kind`` of a handoff line.
+MAP_HANDOFF_KIND = "handed_to"
+#: SW-118. The two values of ``taker`` of a handoff line.
+MAP_HANDOFF_TAKERS: tuple[str, ...] = ("agent", "person")
+#: SW-118. The most handoff lines of one map. The read fetches one more, so
+#: the next one sets ``truncated``.
+MAP_HANDOFFS_MAX = 300
+#: SW-110. One child run (SW-39) of a listed run: the sub-agent, its state,
+#: its OWN model and its age. ``run_id`` is the parent run, the same id as in
+#: ``runs``, and ``session_id`` is the node of that run. No machine, session
+#: key, connection or address of the child is in it (§3.12.4 rules 4 and 5).
+#: SW-116 (§3.12.11) adds ``job_kind`` and ``link``: a job is a child too.
+#: Both are NULL for a sub-agent. They are display data only. SW-115 adds
+#: ``kind`` (:func:`child_kind`): a word of :data:`MAP_LINE_KINDS` for a
+#: sub-agent, and the job kind for a job.
+MAP_CHILD_KEYS: tuple[str, ...] = (
+    "child_id", "run_id", "session_id", "name", "state", "model", "age", "last_at",
+    "job_kind", "link", "kind",
+)
+
+#: SW-110. The most child runs that one map lists. The read fetches one more,
+#: so the next one sets ``truncated``.
+MAP_CHILDREN_MAX = 200
+
+#: SW-110. The name of a child run with no ``agent_label``.
+UNNAMED_CHILD = "Sub-agent"
+
+#: SW-110. The state of an open child run on the map, in the words of the run
+#: states (``filters.AGENT_RUN_STATE_SQL``). A child has no lease, no wait and
+#: no question of its own, so an open child is working. An ended child is not
+#: on the map.
+MAP_CHILD_STATE = "working"
+
+#: SW-116 (§3.12.11). The state of a job that its parent ended first
+#: (``abandoned``, ``agent_runs.JOB_ABANDONED_STATUS``). The status of the
+#: parent does not say how the job ended, so the read says ``unknown``. A
+#: sub-agent keeps the rule of SW-39 and shows its own status.
+MAP_JOB_UNKNOWN_STATE = "unknown"
 
 #: The ``{only}`` of the map with a ``project_id``: the runs on the tasks of
 #: the project and of each project under it (the CTE ``sub`` of
@@ -670,7 +845,9 @@ _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
     SELECT seen.id, seen.client_via, seen.task_id, seen.state, seen.run_at,
            seen.life_at, seen.agent_label, lower(seen.member_email) AS person,
            seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
-           seen.dispatched_by_run_id,
+           seen.role, seen.topology,
+           seen.dispatched_by_run_id, seen.waiting_on, seen.waiting_until,
+           seen.waiting_ref_kind, seen.waiting_ref_target,
            """ + _NODE_SQL + """ AS node_id,
            (seen.life_at < now() - interval '{quiet_s} seconds'
             AND seen.state NOT IN ('awaiting', 'waiting')) AS quiet
@@ -681,8 +858,11 @@ _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
 #: One row for each session node. The order is rule 9 of §3.12.7: a session
 #: that waits on a person, then a working one, then a quiet one. SW-106: the
 #: machine, its kind and the model come from the NEWEST open run of the node
-#: that ``seen`` gives the caller, all four from the one run. The read names
-#: no address (``last_seen_addr``) and no chat table (§3.12.4 rules 4 and 5).
+#: that ``seen`` gives the caller, all four from the one run. SW-59a: the
+#: role comes from that run too. SW-115: the topology comes from the newest
+#: open run of the node that holds one, with no ``WHERE``: a NULL sorts
+#: last. The read names no address
+#: (``last_seen_addr``) and no chat table (§3.12.4 rules 4 and 5).
 #: ``total_runs`` counts every open run of every node, before the cap.
 _MAP_SESSIONS_SQL = _MAP_CTE + """
 SELECT node_id,
@@ -693,6 +873,8 @@ SELECT node_id,
        (array_agg(agent_host_kind ORDER BY life_at DESC, id DESC))[1] AS agent_host_kind,
        (array_agg(agent_model ORDER BY life_at DESC, id DESC))[1] AS agent_model,
        (array_agg(box_checked ORDER BY life_at DESC, id DESC))[1] AS box_checked,
+       (array_agg(role ORDER BY life_at DESC, id DESC))[1] AS role,
+       (array_agg(topology ORDER BY topology IS NULL, life_at DESC, id DESC))[1] AS topology,
        count(*) AS run_count,
        count(*) FILTER (WHERE quiet) AS quiet_count,
        max(life_at) AS last_at,
@@ -709,15 +891,19 @@ SELECT node_id,
  LIMIT :cap
 """
 
-#: The runs that the map lists, newest event first. ``{fold}`` drops the
-#: quiet runs unless the caller asks for them (``show_quiet``).
+#: The runs that the map lists: the open runs first, newest event first, then
+#: the quiet ones. So the cap drops a quiet run before a run that waits, whose
+#: clock can be old. ``{fold}`` drops the quiet runs unless the caller asks for
+#: them (``show_quiet``).
 _MAP_RUNS_SQL = _MAP_CTE + """
 SELECT live.id, live.node_id, live.task_id, live.state, live.run_at,
-       live.life_at, live.quiet, t.task_number, t.title AS task_title
+       live.life_at, live.quiet, live.waiting_on, live.waiting_until,
+       live.waiting_ref_kind, live.waiting_ref_target,
+       t.task_number, t.title AS task_title
   FROM live
   JOIN pm_tasks t ON t.id = live.task_id
  WHERE {fold}
- ORDER BY live.life_at DESC NULLS LAST, live.id DESC
+ ORDER BY live.quiet, live.life_at DESC NULLS LAST, live.id DESC
  LIMIT :cap
 """
 
@@ -729,10 +915,14 @@ SELECT live.id, live.node_id, live.task_id, live.state, live.run_at,
 #: see gives no line and no node. ``:nodes`` holds the listed session nodes.
 #: It reads ONE step, never the whole chain: two concurrent claims can make
 #: a loop (``agent_runs.set_run_dispatcher``), and one step always ends.
+#: SW-115: ``last_at`` is the newest event of the runs of that pair, so the
+#: ``team`` of a node is its newest dispatcher (:func:`_teams`). The
+#: ``DISTINCT`` stays: one line for each pair of nodes.
 _MAP_LINES_SQL = _MAP_CTE + """, node_of AS (
     SELECT seen.id, """ + _NODE_SQL + """ AS node_id FROM seen
 )
-SELECT DISTINCT d.node_id AS from_id, live.node_id AS to_id
+SELECT DISTINCT d.node_id AS from_id, live.node_id AS to_id,
+       max(live.life_at) OVER (PARTITION BY d.node_id, live.node_id) AS last_at
   FROM live
   JOIN node_of d ON d.id = live.dispatched_by_run_id
  WHERE d.node_id <> live.node_id
@@ -741,6 +931,408 @@ SELECT DISTINCT d.node_id AS from_id, live.node_id AS to_id
  ORDER BY 1, 2
  LIMIT :cap
 """
+
+
+#: SW-110 (§3.12.4 rule 1). The child runs of SW-39 under the listed runs.
+#: A child is reachable ONLY through ``live``, the open runs of ``seen``. So a
+#: child shows only under a parent run that the viewer may see, in the scope
+#: of ``project_id``. ``:parents`` holds the ids of the runs that the map
+#: lists, so a child of a folded quiet run is not listed either. The child
+#: names its own subject, ``kind = 'child'``, and the org of the bound session
+#: (``filters.BOUND_ORG_SQL``) beside FORCE RLS. The column list is the one of
+#: ``agent_runs.CHILD_COLUMNS``. No reader puts the machine of a child in the
+#: answer. An ended child is not on the map.
+_MAP_CHILDREN_SQL = _MAP_CTE + """
+SELECT """ + CHILD_COLUMNS + """, live.node_id,
+       """ + run_life_at_sql("c") + """ AS life_at,
+       COALESCE(c.started_at, c.created_at) AS run_at
+  FROM live
+  JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = live.id
+   AND c.organization_id = """ + BOUND_ORG_SQL + """
+ WHERE c.status IN ({open})
+   AND CAST(live.id AS text) = ANY(CAST(:parents AS text[]))
+ ORDER BY c.created_at DESC, c.id DESC
+ LIMIT :cap
+"""
+
+
+# ── WS-MCP AMR-4: the map at scale (agent_coordination.md §3.12.9) ──────────
+
+#: A session with no open run stays on the summary while its newest run ended
+#: in this window, in seconds.
+MAP_ENDED_WINDOW_S = 24 * 60 * 60
+
+#: The most session nodes of one summary. One more sets ``truncated``.
+MAP_SUMMARY_SESSIONS_MAX = 1000
+
+#: The most distinct sub-agent names of one session on the summary, and the
+#: most labels that the read takes to find them.
+MAP_SUB_NAMES_MAX = 40
+MAP_SUB_NAMES_SCAN = 200
+
+#: The keys of the sub-agent count of a summary session.
+MAP_SUBAGENT_KEYS: tuple[str, ...] = ("total", "working", "failed", "done", "names")
+
+#: SW-116. The keys of the job count of a summary session. ``unknown`` counts
+#: the jobs that their parent ended first (:data:`MAP_JOB_UNKNOWN_STATE`).
+MAP_JOB_KEYS: tuple[str, ...] = ("total", "working", "failed", "done", "unknown")
+
+#: The most tasks that one summary session names. The first is the task of
+#: the lead run.
+MAP_SUMMARY_TASKS_MAX = 20
+
+#: The keys of one task of a summary session. The title is untrusted text.
+MAP_TASK_KEYS: tuple[str, ...] = ("number", "title")
+
+#: The values of ``detail``.
+MAP_DETAIL_SUMMARY = "summary"
+#: AMR-7 (task 4208). The whole tree: the summary and the sub-agent rows.
+MAP_DETAIL_TREE = "tree"
+MAP_DETAILS: frozenset[str] = frozenset({MAP_DETAIL_SUMMARY, MAP_DETAIL_TREE})
+
+#: AMR-7. The most sub-agent rows of one session on the tree.
+MAP_TREE_SUBAGENTS_MAX = 50
+#: AMR-7. The most nodes of one tree: the sessions, the context rows and the
+#: sub-agent rows. The sessions keep the cap of the summary and come first.
+MAP_TREE_NODES_MAX = 2000
+#: AMR-7. The keys of ``truncated_counts``: how many of each the caps left out.
+#: AMR-6 (task 4205) adds ``jobs``: the job rows that the caps left out.
+MAP_TREE_CUT_KEYS: tuple[str, ...] = ("sessions", "subagents", "jobs")
+#: AMR-6 (task 4205). A job that ended more than this many seconds ago folds:
+#: the tree gives no row for it. An open job always has a row. The job counts
+#: of the summary (:data:`MAP_JOB_KEYS`) still count it.
+MAP_TREE_JOB_FOLD_S = 60 * 60
+#: AMR-6. The state of an open job that has not started (``created``) on the
+#: tree. It is a word of the run states (``filters.AGENT_RUN_STATE_SQL``).
+MAP_JOB_QUEUED_STATE = "queued"
+
+#: The shape of a node id (:data:`_NODE_SQL`).
+MAP_NODE_ID = re.compile(r"[0-9a-f]{24}")
+
+#: The current runs of ``seen``: each open run, and each run that ended in the
+#: window. ``is_open`` splits the two. Only an open run can be quiet.
+_MAP_CUR_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), cur AS (
+    SELECT seen.id, seen.client_via, seen.task_id, seen.state, seen.status, seen.run_at,
+           seen.life_at, seen.ended_at, seen.agent_label,
+           lower(seen.member_email) AS person,
+           seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
+           seen.role, seen.topology,
+           seen.dispatched_by_run_id, seen.waiting_on, seen.waiting_until,
+           seen.waiting_ref_kind, seen.waiting_ref_target,
+           """ + _NODE_SQL + """ AS node_id,
+           (seen.status IN ({open})) AS is_open,
+           (seen.status IN ({open})
+            AND seen.life_at < now() - interval '{quiet_s} seconds'
+            AND seen.state NOT IN ('awaiting', 'waiting')) AS quiet
+      FROM seen
+     WHERE seen.status IN ({open})
+        OR seen.ended_at > now() - interval '{window_s} seconds'
+)"""
+
+#: The status of the newest ended run of a node.
+_END_STATUS_SQL = (
+    "(array_agg(status ORDER BY ended_at DESC, id DESC) FILTER (WHERE NOT is_open))[1]"
+)
+
+#: The newest run of a node: an open run before an ended one.
+_NEWEST_SQL = "ORDER BY is_open DESC, life_at DESC, id DESC"
+
+#: SW-115. The newest run of a node that holds a topology: a NULL sorts last,
+#: then the order of :data:`_NEWEST_SQL`. It needs no ``WHERE``.
+_TOPOLOGY_FIRST_SQL = "ORDER BY topology IS NULL, is_open DESC, life_at DESC, id DESC"
+
+#: One row for each session node of the summary. A node with an open run keeps
+#: the state rule of the map. A node with none is listed only when its newest
+#: ended run failed or completed: a stopped, released or superseded run adds
+#: nothing. The order is what needs a person, then the failed, the working, the
+#: quiet and the done ones. ``{node}`` keeps one node for ``session=``.
+_MAP_SUMMARY_SQL = _MAP_CUR_CTE + """
+SELECT node_id,
+       (array_agg(person """ + _NEWEST_SQL + """))[1] AS person,
+       (array_agg(agent_label """ + _NEWEST_SQL + """))[1] AS agent_label,
+       (array_agg(client_via """ + _NEWEST_SQL + """))[1] AS client_via,
+       (array_agg(agent_host """ + _NEWEST_SQL + """))[1] AS agent_host,
+       (array_agg(agent_host_kind """ + _NEWEST_SQL + """))[1] AS agent_host_kind,
+       (array_agg(agent_model """ + _NEWEST_SQL + """))[1] AS agent_model,
+       (array_agg(box_checked """ + _NEWEST_SQL + """))[1] AS box_checked,
+       (array_agg(role """ + _NEWEST_SQL + """))[1] AS role,
+       (array_agg(topology """ + _TOPOLOGY_FIRST_SQL + """))[1] AS topology,
+       count(*) FILTER (WHERE is_open) AS run_count,
+       count(*) FILTER (WHERE quiet) AS quiet_count,
+       COALESCE(max(life_at) FILTER (WHERE is_open), max(ended_at)) AS last_at,
+       max(life_at) FILTER (WHERE quiet) AS quiet_last_at,
+       bool_or(is_open) AS has_open,
+       bool_or(is_open AND state = 'awaiting') AS awaiting,
+       bool_or(is_open AND state = 'waiting') AS waiting,
+       COALESCE(bool_and(quiet) FILTER (WHERE is_open), false) AS all_quiet,
+       """ + _END_STATUS_SQL + """ AS end_status,
+       sum(count(*) FILTER (WHERE is_open)) OVER () AS total_runs,
+       count(*) OVER () AS total_nodes
+  FROM cur
+ WHERE {node}
+ GROUP BY node_id
+HAVING bool_or(is_open) OR """ + _END_STATUS_SQL + """ IN ('failed', 'completed')
+ ORDER BY CASE
+            WHEN bool_or(is_open AND state = 'awaiting') THEN 0
+            WHEN NOT bool_or(is_open) AND """ + _END_STATUS_SQL + """ = 'failed' THEN 1
+            WHEN NOT bool_or(is_open) THEN 4
+            WHEN bool_and(quiet) FILTER (WHERE is_open) THEN 3
+            ELSE 2 END,
+          COALESCE(max(life_at) FILTER (WHERE is_open), max(ended_at)) DESC NULLS LAST,
+          node_id
+ LIMIT :cap
+"""
+
+#: The columns of a listed run of the summary and of ``session=``. The last
+#: event of an ended run is its end.
+_CUR_RUN_COLUMNS = """cur.id, cur.node_id, cur.task_id, cur.state, cur.run_at, cur.quiet,
+       cur.waiting_on, cur.waiting_until, cur.waiting_ref_kind, cur.waiting_ref_target,
+       CASE WHEN cur.is_open THEN cur.life_at ELSE cur.ended_at END AS life_at,
+       t.task_number, t.title AS task_title"""
+
+#: The order of the runs of a node: the one that asks, then the one that
+#: waits, then the newest open one, then the newest ended one.
+_CUR_RUN_ORDER = """cur.is_open DESC, (cur.state = 'awaiting') DESC,
+          (cur.state = 'waiting') DESC, cur.quiet,
+          CASE WHEN cur.is_open THEN cur.life_at ELSE cur.ended_at END DESC NULLS LAST,
+          cur.id DESC"""
+
+#: The first run of each task of each listed node, in the order of
+#: :data:`_CUR_RUN_ORDER`, at most ``:cap`` tasks for a node. The first row of
+#: a node is its ONE lead run, so no session loses its title, its wait or its
+#: question. Each row names its task, so the find box reaches the other tasks
+#: of the session. The rows come from ``cur``, so from the ONE ``seen`` text.
+_MAP_TASK_RUNS_SQL = _MAP_CUR_CTE + """, ranked AS (
+    SELECT """ + _CUR_RUN_COLUMNS + """,
+           row_number() OVER (PARTITION BY cur.node_id
+                              ORDER BY """ + _CUR_RUN_ORDER + """) AS pos,
+           row_number() OVER (PARTITION BY cur.node_id, cur.task_id
+                              ORDER BY """ + _CUR_RUN_ORDER + """) AS of_task
+      FROM cur
+      JOIN pm_tasks t ON t.id = cur.task_id
+     WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
+), per_task AS (
+    SELECT ranked.*,
+           row_number() OVER (PARTITION BY node_id ORDER BY pos) AS task_rank
+      FROM ranked
+     WHERE of_task = 1
+)
+SELECT *
+  FROM per_task
+ WHERE task_rank <= :cap
+ ORDER BY node_id, task_rank
+"""
+
+#: The runs of one node (``session=``), with the quiet ones.
+_MAP_NODE_RUNS_SQL = _MAP_CUR_CTE + """
+SELECT """ + _CUR_RUN_COLUMNS + """
+  FROM cur
+  JOIN pm_tasks t ON t.id = cur.task_id
+ WHERE cur.node_id = :node_id
+ ORDER BY """ + _CUR_RUN_ORDER + """
+ LIMIT :cap
+"""
+
+#: The lines of the summary: the rule of :data:`_MAP_LINES_SQL`. The lines of a
+#: node with an open run come from its open runs. A node with none takes the
+#: lines of its ended runs, so a failed or done lane stays under its
+#: orchestrator.
+#: The runs of the listed nodes that can draw a line, and the node of each run
+#: of ``seen``. ONE text for the lines below and for the dispatchers of
+#: AMR-5b (:data:`_MAP_OUTSIDE_REFS_SQL`).
+_SUMMARY_SRC_CTE = """, node_of AS (
+    SELECT seen.id, """ + _NODE_SQL + """ AS node_id FROM seen
+), src AS (
+    SELECT cur.node_id, cur.is_open, cur.dispatched_by_run_id, cur.life_at,
+           bool_or(cur.is_open) OVER (PARTITION BY cur.node_id) AS node_open
+      FROM cur
+     WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
+)"""
+
+_MAP_SUMMARY_LINES_SQL = _MAP_CUR_CTE + _SUMMARY_SRC_CTE + """
+SELECT DISTINCT d.node_id AS from_id, src.node_id AS to_id,
+       max(src.life_at) OVER (PARTITION BY d.node_id, src.node_id) AS last_at
+  FROM src
+  JOIN node_of d ON d.id = src.dispatched_by_run_id
+ WHERE (src.is_open OR NOT src.node_open)
+   AND d.node_id <> src.node_id
+   AND d.node_id = ANY(CAST(:nodes AS text[]))
+ ORDER BY 1, 2
+ LIMIT :cap
+"""
+
+# ── WS-MCP AMR-5b: the orchestrator outside the project (§3.12.8, G8) ───────
+
+#: Step 1, in the scope of a project only. The dispatcher runs that the lines
+#: above do not resolve: a run that the scoped ``seen`` does not hold, or whose
+#: node is not listed. The rule of the lines holds: the same ``src`` rows, the
+#: same ``(src.is_open OR NOT src.node_open)``, and ONE step.
+#: It has no cap of its own: a cap here would count runs that the viewer cannot
+#: see. Step 2 resolves the runs first, and the cap counts what step 2 keeps.
+#: The rows are the dispatcher refs of the current runs of the listed nodes.
+_MAP_OUTSIDE_REFS_SQL = _MAP_CUR_CTE + _SUMMARY_SRC_CTE + """
+SELECT DISTINCT src.node_id AS to_id, src.dispatched_by_run_id AS ref,
+       max(src.life_at) OVER (PARTITION BY src.node_id, src.dispatched_by_run_id) AS last_at
+  FROM src
+ WHERE (src.is_open OR NOT src.node_open)
+   AND src.dispatched_by_run_id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM node_of d
+                    WHERE d.id = src.dispatched_by_run_id
+                      AND d.node_id = ANY(CAST(:nodes AS text[])))
+ ORDER BY 1, 2
+"""
+
+#: Step 2. The dispatcher runs of step 1, through the ONE ``seen`` text with NO
+#: project filter. ``{only}`` is :data:`_THESE_RUNS`, so the read takes only
+#: those runs. A run that the viewer cannot see gives no row, so it gives no
+#: node and no line.
+_MAP_DISPATCHERS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
+SELECT seen.id, """ + _NODE_SQL + """ AS node_id
+  FROM seen
+"""
+
+#: Step 4, only for the context nodes that step 3 keeps. The projects of the
+#: current runs of each node that are OUTSIDE the scoped subtree (the CTE
+#: ``sub``), one row for each project, the newest run first (:data:`_NEWEST_SQL`).
+#: It reads ``cur`` with the subtree in its head and no subtree filter in
+#: ``seen``, so the runs are those of the map of everyone. A project of the
+#: scope is never named. The project id stays in the server: only the name of
+#: the first project that the viewer may see leaves, through
+#: :func:`core.visible_project_paths`.
+_MAP_CONTEXT_PROJECTS_SQL = _MAP_CUR_CTE + """, outside AS (
+    SELECT DISTINCT ON (cur.node_id, t.project_id)
+           cur.node_id, t.project_id, cur.is_open, cur.life_at, cur.id
+      FROM cur
+      JOIN pm_tasks t ON t.id = cur.task_id
+     WHERE cur.node_id = ANY(CAST(:ctx AS text[]))
+       AND t.project_id NOT IN (SELECT id FROM sub)
+     ORDER BY cur.node_id, t.project_id, cur.is_open DESC, cur.life_at DESC, cur.id DESC
+)
+SELECT node_id, project_id
+  FROM outside
+ ORDER BY node_id, is_open DESC, life_at DESC, id DESC
+"""
+
+#: The ``{only}`` of step 2: the runs of ``:refs``.
+_THESE_RUNS = "\n       AND r.id = ANY(CAST(:refs AS uuid[]))"
+
+#: The ``{node}`` of step 3: the unscoped summary keeps the nodes of ``:ctx``.
+#: So a context node shows only when the map of everyone lists it.
+_CONTEXT_NODES = "node_id = ANY(CAST(:ctx AS text[]))"
+
+#: The keys of a context row (AMR-5b). No machine, model, state, clock, client,
+#: task, wait or question of the orchestrator leaves.
+MAP_CONTEXT_KEYS: tuple[str, ...] = ("id", "name", "person", "context", "context_project")
+
+#: The count of the sub-agents under the current runs of each listed node, and
+#: their labels for the find box. The reach rule of :data:`_MAP_CHILDREN_SQL`:
+#: a child is reachable ONLY through a run of ``seen``. SW-116: a job is not
+#: a sub-agent, so the count reads only ``job_kind IS NULL``.
+_MAP_CHILD_COUNTS_SQL = _MAP_CUR_CTE + """
+SELECT cur.node_id,
+       count(*) AS total,
+       count(*) FILTER (WHERE c.status IN ({open})) AS working,
+       count(*) FILTER (WHERE c.status = 'failed') AS failed,
+       count(*) FILTER (WHERE c.status = 'completed') AS done,
+       (array_agg(c.agent_label ORDER BY c.created_at DESC, c.id DESC)
+          FILTER (WHERE c.agent_label IS NOT NULL))[1:{names_scan}] AS names
+  FROM cur
+  JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = cur.id
+   AND c.job_kind IS NULL
+   AND c.organization_id = """ + BOUND_ORG_SQL + """
+ WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
+ GROUP BY cur.node_id
+"""
+
+#: SW-116 (§3.12.11). The count of the jobs under the current runs of each
+#: listed node, by the reach rule of :data:`_MAP_CHILD_COUNTS_SQL`. It reads
+#: only ``job_kind IS NOT NULL``. A job that its parent ended first counts as
+#: ``unknown``.
+_MAP_JOB_COUNTS_SQL = _MAP_CUR_CTE + """
+SELECT cur.node_id,
+       count(*) AS total,
+       count(*) FILTER (WHERE c.status IN ({open})) AS working,
+       count(*) FILTER (WHERE c.status = 'failed') AS failed,
+       count(*) FILTER (WHERE c.status = 'completed') AS done,
+       count(*) FILTER (WHERE c.status = 'abandoned') AS unknown
+  FROM cur
+  JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = cur.id
+   AND c.job_kind IS NOT NULL
+   AND c.organization_id = """ + BOUND_ORG_SQL + """
+ WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
+ GROUP BY cur.node_id
+"""
+
+#: The sub-agents of one node (``session=``), open and ended. The cap drops a
+#: done one before a failed one, and a failed one before an open one.
+_MAP_NODE_CHILDREN_SQL = _MAP_CUR_CTE + """
+SELECT """ + CHILD_COLUMNS + """, cur.node_id,
+       CASE WHEN c.status IN ({open}) THEN """ + run_life_at_sql("c") + """
+            ELSE COALESCE(c.ended_at, c.last_activity_at) END AS life_at,
+       COALESCE(c.started_at, c.created_at) AS run_at,
+       (c.status IN ({open})) AS is_open
+  FROM cur
+  JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = cur.id
+   AND c.organization_id = """ + BOUND_ORG_SQL + """
+ WHERE cur.node_id = :node_id
+ ORDER BY (c.status IN ({open})) DESC, (c.status = 'failed') DESC,
+          c.created_at DESC, c.id DESC
+ LIMIT :cap
+"""
+
+
+#: AMR-7 (task 4208). The sub-agents of the listed nodes for ``detail=tree``,
+#: by the reach rule of :data:`_MAP_CHILD_COUNTS_SQL`: a child is reachable
+#: ONLY through a run of ``cur``, so through the ONE ``seen`` text. Each node
+#: keeps at most ``:per`` rows: the open ones first, then the failed ones, then
+#: the newest. The nodes come in the order of ``:nodes``, the order of the
+#: summary, so the cap of ``:cap`` rows cuts the rows of the last nodes first.
+#:
+#: AMR-6 (task 4205). The jobs of SW-116 come back as rows too, by the same
+#: join and inside the same two caps. A job that ended more than
+#: :data:`MAP_TREE_JOB_FOLD_S` seconds ago folds: it has no row. A sub-agent
+#: never folds. ``jobs_held`` counts the job rows before the caps, so
+#: ``truncated_counts`` can say how many the caps left out.
+_MAP_TREE_CHILDREN_SQL = _MAP_CUR_CTE + """, kids AS (
+    SELECT """ + CHILD_COLUMNS + """, cur.node_id,
+           CASE WHEN c.status IN ({open}) THEN """ + run_life_at_sql("c") + """
+                ELSE COALESCE(c.ended_at, c.last_activity_at) END AS life_at,
+           COALESCE(c.started_at, c.created_at) AS run_at,
+           (c.status IN ({open})) AS is_open,
+           row_number() OVER (PARTITION BY cur.node_id
+                              ORDER BY (c.status IN ({open})) DESC, (c.status = 'failed') DESC,
+                                       c.created_at DESC, c.id DESC) AS pos,
+           count(*) FILTER (WHERE c.job_kind IS NOT NULL) OVER () AS jobs_held
+      FROM cur
+      JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = cur.id
+       AND (c.job_kind IS NULL OR c.status IN ({open})
+            OR COALESCE(c.ended_at, c.last_activity_at)
+               > now() - interval '{job_fold_s} seconds')
+       AND c.organization_id = """ + BOUND_ORG_SQL + """
+     WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
+)
+SELECT *
+  FROM kids
+ WHERE pos <= :per
+ ORDER BY array_position(CAST(:nodes AS text[]), node_id), pos
+ LIMIT :cap
+"""
+
+
+def parse_map_extra(detail: Any, session: Any) -> tuple[str | None, str | None] | None:
+    """``(detail, node id)`` of a map read at scale, or ``None`` for a bad value.
+
+    *detail* is absent, ``summary`` or ``tree`` (AMR-7). *session* is absent,
+    or a node id of :data:`MAP_NODE_ID`. The two together are a bad value. The
+    check reads nothing, and it echoes nothing.
+    """
+    if detail is not None and (detail not in MAP_DETAILS or session is not None):
+        return None
+    if session is not None and (
+        not isinstance(session, str) or MAP_NODE_ID.fullmatch(session) is None
+    ):
+        return None
+    return detail, session
 
 
 #: The longest ``project_id`` of the map, in characters. A longer value is
@@ -777,14 +1369,24 @@ def parse_map_query(project_id: Any, show_quiet: Any) -> tuple[str | None, bool]
     return pid, quiet
 
 
-def _map_sql(template: str, *, vis: Any, admin: bool, scoped: bool, fold: str = "true") -> str:
-    """One map statement over the ONE ``seen`` text (§3.12.4 rule 1)."""
+def _map_sql(
+    template: str, *, vis: Any, admin: bool, scoped: bool, fold: str = "true",
+    node: str = "true", only: str | None = None, hand_task: str = "",
+) -> str:
+    """One map statement over the ONE ``seen`` text (§3.12.4 rule 1).
+
+    *only* narrows ``seen`` further, as :data:`_ONE_AGENT` does for the
+    drill-down. ``None`` keeps the scope of *scoped*."""
+    if only is None:
+        only = _IN_SUBTREE if scoped else ""
     return template.format(
         head="WITH RECURSIVE " + _SUBTREE_SQL + ", " if scoped else "WITH ",
         state=AGENT_RUN_STATE_SQL, gone=connection_gone_sql("r"),
         visible=task_visibility_clause(vis), reach=_reach_sql(admin),
-        only=_IN_SUBTREE if scoped else "", open=_OPEN,
-        quiet_s=MAP_QUIET_AFTER_S, fold=fold,
+        only=only, open=_OPEN,
+        quiet_s=MAP_QUIET_AFTER_S, fold=fold, node=node,
+        window_s=MAP_ENDED_WINDOW_S, names_scan=MAP_SUB_NAMES_SCAN,
+        job_fold_s=MAP_TREE_JOB_FOLD_S, hand_task=hand_task,
     )
 
 
@@ -821,9 +1423,754 @@ def _place_of(row: Any) -> dict[str, str | None]:
             "model": _line(row.agent_model) or None}
 
 
+def _wait_of(row: Any) -> dict[str, str | None]:
+    """AMR-1: what a ``waiting`` run waits on, and until when, by the one rule
+    of :func:`waiting_of`. A run that does not wait gives two nulls. The word
+    is one of the CHECK of ``pm_agent_runs.waiting_on``, never agent text."""
+    found = waiting_of(row.state, row.waiting_on, row.waiting_until)
+    return {"waiting_on": found["on"] if found else None,
+            "waiting_until": found["until"] if found else None}
+
+
+# ── WS-MCP SW-117: the holder of a wait (agent_coordination.md §3.12.12) ────
+
+#: SW-117. The runs of ``seen`` among the run holders of the listed runs. A
+#: holder run shows its id only when the viewer sees it through the ONE
+#: ``seen`` text, in the scope of ``project_id`` too. ``:targets`` holds ids
+#: that :func:`_ref_run_targets` parsed.
+_MAP_REF_RUNS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
+SELECT CAST(seen.id AS text) AS id
+  FROM seen
+ WHERE seen.id = ANY(CAST(:targets AS uuid[]))
+"""
+
+
+@dataclass(frozen=True)
+class _RefView:
+    """SW-117. What one viewer may see of the holders of the listed runs:
+    the admin level, the viewer's own address, and the holder runs that
+    ``seen`` gives the viewer."""
+
+    admin: bool
+    me: str
+    runs: frozenset[str] = frozenset()
+
+
+def _ref_run_targets(rows: list[Any]) -> list[str]:
+    """SW-117. The run holders of the rows that wait now, each a parsed id."""
+    found: set[str] = set()
+    for row in rows:
+        if getattr(row, "waiting_ref_kind", None) != "run" or _wait_of(row)["waiting_on"] is None:
+            continue
+        try:
+            found.add(str(uuid.UUID(str(row.waiting_ref_target))))
+        except (TypeError, ValueError):
+            continue
+    return sorted(found)
+
+
+async def _ref_view(db: Any, sql: str, params: dict[str, Any], rows: list[Any], *,
+                    admin: bool, me: str) -> _RefView:
+    """SW-117. The :class:`_RefView` of a map read. *sql* is
+    :data:`_MAP_REF_RUNS_SQL` through :func:`_map_sql`, with the reach of the
+    read. It runs only when a listed run waits on a run."""
+    targets = _ref_run_targets(rows)
+    if not targets:
+        return _RefView(admin=admin, me=me)
+    seen = (await db.execute(text(sql), {**params, "targets": targets})).fetchall()
+    return _RefView(admin=admin, me=me, runs=frozenset(str(r.id) for r in seen))
+
+
+def _wait_ref_out(row: Any, view: _RefView) -> dict[str, Any] | None:
+    """SW-117. ``waiting_ref`` of one run (:data:`MAP_WAIT_REF_KEYS`): the
+    kind of the holder, and its target only when *view* may see it (D12,
+    §3.12.12 rule 8). Null while the run does not wait, by the one rule of
+    :func:`waiting_of`, so a holder never outlives its wait on the map.
+
+    * ``run``: the target shows when ``seen`` gives the viewer that run.
+    * ``job``: the target shows. The gateway took only an open job of THIS
+      run (``agent_runs.wait_ref_of``), and a job never changes its parent.
+      The viewer sees this run, so the viewer sees its jobs.
+    * ``question``: the target shows. The gateway took only a question on
+      the task of THIS run, which the viewer sees.
+    * ``member``: the address shows only to that member and to an admin.
+      Another viewer gets the kind with no address, even when that viewer
+      can see the task. The rule is the conservative one."""
+    kind = getattr(row, "waiting_ref_kind", None)
+    target = getattr(row, "waiting_ref_target", None)
+    if (_wait_of(row)["waiting_on"] is None or kind not in agent_oauth.RUN_WAITING_REF_KINDS
+            or not isinstance(target, str) or not target):
+        return None
+    if kind == "run":
+        shown = target in view.runs
+    elif kind in ("job", "question"):
+        shown = True
+    else:
+        shown = view.admin or target.strip().lower() == view.me
+    return {"kind": kind, "target": target if shown else None}
+
+
+# ── WS-MCP SW-118: the taker of a handoff (agent_coordination.md §3.12.12) ──
+
+#: SW-118. The "handed to" lines of the handoff notes of the last
+#: :data:`MAP_ENDED_WINDOW_S` seconds. No new store: a note is the
+#: ``response`` activity of SW-24, and its taker is ``content.handoff.to``,
+#: which ``agent_runs.handoff_to_of`` checked when it wrote.
+#:
+#: * ``hand`` is the NEWEST note of each task in the window, so a later note
+#:   with no taker ends the line of an older one. Only the tasks of the runs
+#:   of ``seen`` with an event in the window are read. Each write moves the
+#:   run clock, so a note in the window is always on such a run.
+#: * The giver is the run that wrote the note, and it must be in ``seen``. So
+#:   a giver that the viewer cannot see, or that is outside the scope of
+#:   ``project_id``, gives no line.
+#: * A ``run`` taker must be in ``seen`` too, and a hidden one gives no line.
+#: * A ``lane`` taker is the newest session node that ``seen`` gives, of that
+#:   label in any case and of the SAME member as the giver. The note stores
+#:   the label as the giver wrote it.
+#: * A ``member`` taker gives a line to the People station with the address.
+#:   :func:`_handoff_row` shows the address only to that member or an admin.
+#: * A line from a node to itself is not drawn. An end can be a node that
+#:   ``sessions`` does not list, such as an ended session.
+#:
+#: ``{node}`` keeps the lines of one node for ``session=``. ``{hand_task}``
+#: is empty, or :data:`_HANDOFF_BY_TASK` for ``session=`` (AMR-11): then each
+#: task of a note gives its own line, with its ``task_id``. The org predicate
+#: is defence in depth beside FORCE RLS, which the session binds.
+_MAP_HANDOFFS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
+    SELECT seen.id, seen.life_at, seen.agent_label,
+           lower(seen.member_email) AS person,
+           """ + _NODE_SQL + """ AS node_id
+      FROM seen
+), hand AS (
+    SELECT DISTINCT ON (a.task_id) a.task_id, a.run_id, a.created_at,
+           a.content -> 'handoff' -> 'to' ->> 'kind' AS to_kind,
+           a.content -> 'handoff' -> 'to' ->> 'target' AS to_target
+      FROM pm_agent_run_activities a
+     WHERE a.task_id IN (SELECT seen.task_id FROM seen
+                          WHERE seen.life_at > now() - interval '{window_s} seconds')
+       AND a.organization_id = """ + BOUND_ORG_SQL + """
+       AND a.type = 'response'
+       AND a.content -> 'handoff' IS NOT NULL
+       AND a.created_at > now() - interval '{window_s} seconds'
+     ORDER BY a.task_id, a.seq DESC
+), drawn AS (
+    SELECT g.node_id AS from_id, hand.to_kind, hand.created_at, hand.task_id,
+           CASE WHEN hand.to_kind = 'member' THEN lower(hand.to_target) END AS person,
+           CASE WHEN hand.to_kind = 'run' THEN tr.node_id
+                WHEN hand.to_kind = 'lane' THEN ln.node_id END AS to_id
+      FROM hand
+      JOIN node_of g ON g.id = hand.run_id
+      LEFT JOIN node_of tr ON hand.to_kind = 'run' AND CAST(tr.id AS text) = hand.to_target
+      LEFT JOIN LATERAL (
+          SELECT n.node_id FROM node_of n
+           WHERE hand.to_kind = 'lane' AND n.person = g.person
+             AND lower(n.agent_label) = lower(hand.to_target)
+           ORDER BY n.life_at DESC NULLS LAST, n.id DESC
+           LIMIT 1
+      ) ln ON true
+     WHERE hand.to_kind IN ('run', 'lane', 'member')
+)
+SELECT from_id, to_kind, to_id, person{hand_task}, max(created_at) AS at
+  FROM drawn
+ WHERE (CASE WHEN to_kind = 'member' THEN person IS NOT NULL
+             ELSE to_id IS NOT NULL AND to_id <> from_id END)
+   AND {node}
+ GROUP BY from_id, to_kind, to_id, person{hand_task}
+ ORDER BY max(created_at) DESC, from_id, to_id NULLS LAST, person NULLS LAST
+ LIMIT :cap
+"""
+
+#: SW-118. The ``{node}`` of :data:`_MAP_HANDOFFS_SQL` for ``session=``: the
+#: lines that start or end at that node.
+_HANDOFF_OF_NODE = "(from_id = :node_id OR to_id = :node_id)"
+
+#: AMR-11 (task 4229). The ``{hand_task}`` of :data:`_MAP_HANDOFFS_SQL` for
+#: ``session=``. It adds a column and a group key, and no ``WHERE`` arm.
+_HANDOFF_BY_TASK = ", task_id"
+
+
+def _handoff_row(row: Any, view: _RefView, *, by_task: bool = False) -> dict[str, Any]:
+    """SW-118. One "handed to" line (:data:`MAP_HANDOFF_KEYS`). An agent taker
+    gives its node. A ``member`` taker gives the People station: the address
+    only to that member and to an admin, the rule of
+    :func:`_wait_ref_out`. Another viewer reads "a person", with no name.
+    AMR-11: with *by_task* (``session=``), the line adds ``task_id``
+    (:data:`MAP_SESSION_HANDOFF_KEYS`)."""
+    if row.to_kind == "member":
+        person = str(row.person)
+        shown = person if (view.admin or person == view.me) else None
+        line = {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": None,
+                "taker": "person", "person": shown, "at": _when(row.at)}
+    else:
+        line = {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": str(row.to_id),
+                "taker": "agent", "person": None, "at": _when(row.at)}
+    if by_task:
+        line["task_id"] = str(row.task_id)
+    return line
+
+
+def _handoffs_out(rows: list[Any], view: _RefView, *, by_task: bool = False,
+                  ) -> list[dict[str, Any]]:
+    """SW-118. The handoff lines of a map, newest first, at most
+    :data:`MAP_HANDOFFS_MAX`. Two lines that read the same after the mask of
+    an address are one line, with the newer time. AMR-11: *by_task* keeps one
+    line for each task (:func:`_handoff_row`)."""
+    out: list[dict[str, Any]] = []
+    kept: set[tuple[Any, ...]] = set()
+    for row in rows[:MAP_HANDOFFS_MAX]:
+        line = _handoff_row(row, view, by_task=by_task)
+        key = (line["from"], line["to"], line["taker"], line["person"], line.get("task_id"))
+        if key not in kept:
+            kept.add(key)
+            out.append(line)
+    return out
+
+
 def _empty_map(viewer: str) -> dict[str, Any]:
-    return {"people": [], "sessions": [], "runs": [], "lines": [],
-            "count": 0, "truncated": False, "viewer": viewer}
+    return {"people": [], "sessions": [], "runs": [], "lines": [], "handoffs": [],
+            "children": [], "count": 0, "truncated": False, "viewer": viewer}
+
+
+def _summary_state(row: Any) -> str:
+    """The state of a summary node. With an open run, :func:`_session_state`.
+    With none, ``failed`` or ``done``, by its newest ended run."""
+    if row.has_open:
+        return _session_state(row)
+    return "failed" if row.end_status == "failed" else "done"
+
+
+def line_kind(role: Any) -> str:
+    """SW-115 (§3.12.11). The kind of a line, by the role of the newest run of
+    the node at its end. ``orchestrator``, no role and any other value read
+    :data:`MAP_LINE_DISPATCHED`."""
+    return _LINE_KIND_OF_ROLE.get(role, MAP_LINE_DISPATCHED) if isinstance(
+        role, str) else MAP_LINE_DISPATCHED
+
+
+def child_kind(row: Any) -> str:
+    """SW-115 (§3.12.11). The kind of one child. A job reads its job kind. A
+    sub-agent reads ``verifies`` when its type (``agent_label``) holds
+    ``verif``, ``reviews`` when it holds ``review``, and else
+    :data:`MAP_LINE_DISPATCHED`. The test ignores case."""
+    if row.job_kind is not None:
+        return str(row.job_kind)
+    kind = str(row.agent_label or "").lower()
+    if "verif" in kind:
+        return "verifies"
+    if "review" in kind:
+        return "reviews"
+    return MAP_LINE_DISPATCHED
+
+
+def _line_rows(lines: list[tuple[str, str]], role_of: dict[str, Any]) -> list[dict[str, Any]]:
+    """The lines of an answer (:data:`MAP_LINE_KEYS`). *role_of* holds the
+    role of each listed node, so ``kind`` reads the node at ``to``."""
+    return [{"from": f, "to": t, "kind": line_kind(role_of.get(t))} for f, t in lines]
+
+
+def _teams(lines: list[tuple[str, str]], at: dict[tuple[str, str], Any]) -> dict[str, str]:
+    """SW-115 (§3.12.11). The team of each node at the end of a line: the
+    node at ``from`` of its newest line, by *at* (the newest event of each
+    pair). Each line joins two listed nodes, so a team never names a node that
+    the viewer cannot see. A node with no line is not in the answer, and
+    :func:`_session_row` gives it its own id. The read takes one step."""
+    best: dict[str, tuple[float, str]] = {}
+    for f, t in lines:
+        when = at.get((f, t))
+        rank = (when.timestamp() if isinstance(when, datetime) else float("-inf"), f)
+        if t not in best or rank > best[t]:
+            best[t] = rank
+    return {t: rank[1] for t, rank in best.items()}
+
+
+def _session_row(row: Any, state: str, team: str | None = None) -> dict[str, Any]:
+    """One session node of an answer (:data:`MAP_SESSION_KEYS`). SW-115:
+    *team* is the node of its dispatcher (:func:`_teams`), else its own id."""
+    return {
+        "id": str(row.node_id),
+        "person": str(row.person),
+        "name": _line(row.agent_label, UNNAMED_SESSION),
+        # The one label seam, as on the run pill and the overview.
+        "client": _line(agent_oauth.client_label(row.client_via), "Agent"),
+        "state": state,
+        "last_at": _when(row.last_at),
+        "run_count": int(row.run_count or 0),
+        "quiet_count": int(row.quiet_count or 0),
+        "quiet_last_at": _when(row.quiet_last_at),
+        # SW-59a: the role of the newest run, one fixed word or None.
+        # Display data only: it grants nothing.
+        "role": row.role if row.role in AGENT_RUN_ROLES else None,
+        # SW-115: the team and the topology record. Display data only.
+        "team": team or str(row.node_id),
+        "topology": (getattr(row, "topology", None)
+                     if getattr(row, "topology", None) in RUN_TOPOLOGIES else None),
+        **_place_of(row),
+    }
+
+
+def _run_row(row: Any, view: _RefView) -> dict[str, Any]:
+    """One listed run of an answer (:data:`MAP_RUN_KEYS`). SW-117: *view*
+    decides the target of the holder of its wait (:func:`_wait_ref_out`)."""
+    return {
+        "run_id": str(row.id),
+        "session_id": str(row.node_id),
+        "task_id": str(row.task_id),
+        "task_number": row.task_number,
+        "title": _line(row.task_title, "Untitled task"),
+        "state": str(row.state),
+        "quiet": bool(row.quiet),
+        "age": _age_s(row.run_at),
+        "last_at": _when(row.life_at),
+        **_wait_of(row),
+        "waiting_ref": _wait_ref_out(row, view),
+    }
+
+
+def _task_words(row: Any) -> dict[str, Any]:
+    """The number and the title of one task of a summary session
+    (:data:`MAP_TASK_KEYS`)."""
+    return {"number": row.task_number, "title": _line(row.task_title, "Untitled task")}
+
+
+def _child_state(row: Any, is_open: bool) -> str:
+    """The state of one child of an answer. An open child is
+    :data:`MAP_CHILD_STATE`. An ended child shows its status, and a job that
+    its parent ended first shows :data:`MAP_JOB_UNKNOWN_STATE` (SW-116)."""
+    if is_open:
+        return MAP_CHILD_STATE
+    if row.job_kind is not None and row.status == "abandoned":
+        return MAP_JOB_UNKNOWN_STATE
+    return str(row.status)
+
+
+def _tree_child_state(row: Any, is_open: bool) -> str:
+    """AMR-6 (task 4205). The state of one row of ``detail=tree``. It is
+    :func:`_child_state`, except that an open job that has not started reads
+    :data:`MAP_JOB_QUEUED_STATE`. So the tree says queued, running, passed
+    and failed for a job. The plain map and ``session=`` do not change."""
+    if is_open and row.job_kind is not None and row.status == "created":
+        return MAP_JOB_QUEUED_STATE
+    return _child_state(row, is_open)
+
+
+def _child_row(row: Any, state: str) -> dict[str, Any]:
+    """One sub-agent or job of an answer (:data:`MAP_CHILD_KEYS`). SW-116: a
+    job adds its kind and its link, which the gateway cleaned when it wrote
+    them (``agent_runs.clean_job_link``). Both are display data."""
+    return {
+        "child_id": str(row.id),
+        "run_id": str(row.parent_run_id),
+        "session_id": str(row.node_id),
+        "name": _line(row.agent_label, UNNAMED_CHILD),
+        "state": state,
+        "model": _line(row.agent_model) or None,
+        "age": _age_s(row.run_at),
+        "last_at": _when(row.life_at),
+        "job_kind": row.job_kind,
+        "link": row.external_link if row.job_kind is not None else None,
+        "kind": child_kind(row),
+    }
+
+
+def _subagent_names(labels: Any) -> list[str]:
+    """The distinct sub-agent names of a node, each one :func:`_line`, newest
+    first, at most :data:`MAP_SUB_NAMES_MAX`."""
+    seen: dict[str, None] = {}
+    for label in labels or []:
+        name = _line(label)
+        if name:
+            seen.setdefault(name, None)
+        if len(seen) >= MAP_SUB_NAMES_MAX:
+            break
+    return list(seen)
+
+
+def _subagent_counts(row: Any) -> dict[str, Any]:
+    """The sub-agent count of one summary node (:data:`MAP_SUBAGENT_KEYS`)."""
+    if row is None:
+        return {"total": 0, "working": 0, "failed": 0, "done": 0, "names": []}
+    return {
+        "total": int(row.total or 0), "working": int(row.working or 0),
+        "failed": int(row.failed or 0), "done": int(row.done or 0),
+        "names": _subagent_names(row.names),
+    }
+
+
+def _job_counts(row: Any) -> dict[str, int]:
+    """The job count of one summary node (:data:`MAP_JOB_KEYS`, SW-116)."""
+    return {key: int(getattr(row, key, 0) or 0) if row is not None else 0
+            for key in MAP_JOB_KEYS}
+
+
+def _people_of(sessions: list[Any]) -> list[dict[str, Any]]:
+    people: dict[str, int] = {}
+    for s in sessions:
+        people[str(s.person)] = people.get(str(s.person), 0) + 1
+    return [{"person": p, "sessions": n} for p, n in people.items()]
+
+
+async def _map_scope(
+    db: Any, user: UserContext, project_id: str | None,
+) -> tuple[Any, bool, list[str], str]:
+    """``(visibility, admin, led, viewer)`` of a map read. A project that the
+    caller cannot see answers the one 404 of :func:`_not_found`."""
+    vis = await resolve_visibility(db, user)
+    if project_id is not None:
+        try:
+            await load_visible_project(db, vis, project_id)
+        except HTTPException:
+            # The same body as the flag off, so the 404 names no input.
+            raise _not_found() from None
+    admin = bool(vis.unrestricted)
+    led = sorted(await led_projects(db, user)) if not admin else []
+    return vis, admin, led, _viewer(admin, led)
+
+
+async def _agent_map_summary(
+    user: UserContext, *, project_id: str | None, tree: bool = False,
+) -> dict[str, Any]:
+    """``detail=summary`` (AMR-4, ``agent_coordination.md`` §3.12.9).
+
+    The session nodes, ONE lead run of each, the lines, a count of the
+    sub-agents of each and the words of its tasks (the number and the title, at
+    most :data:`MAP_SUMMARY_TASKS_MAX`). No sub-agent row leaves: ``session=``
+    reads those.
+    ``count`` counts the open runs, as the map does. The reach is that of the
+    map: every read goes through the ONE ``seen`` text.
+
+    AMR-5b: with a ``project_id``, ``sessions`` also holds a context row for
+    each orchestrator of a listed lane whose run is outside the project
+    (:func:`_outside_project`). It counts in no person, run or ``count``.
+
+    AMR-7 (task 4208): with *tree*, ``children`` holds the sub-agent rows of
+    each listed session (:data:`MAP_CHILD_KEYS`), at most
+    :data:`MAP_TREE_SUBAGENTS_MAX` for a session and :data:`MAP_TREE_NODES_MAX`
+    nodes in all, and ``truncated_counts`` says what the caps left out. The
+    rows come from :data:`_MAP_TREE_CHILDREN_SQL`, over the same ``cur`` and
+    the same ``seen`` text as the counts. So no rule of reach is added.
+
+    AMR-6 (task 4205): ``children`` also holds the job rows of SW-116, from
+    the same statement and inside the same caps. A job reads ``queued``,
+    ``working``, ``completed``, ``failed`` or ``unknown``
+    (:func:`_tree_child_state`). A job that ended more than
+    :data:`MAP_TREE_JOB_FOLD_S` seconds ago has no row.
+    ``truncated_counts.jobs`` counts the job rows that the caps left out.
+    """
+    me = actor(user).strip().lower()
+    async with _tenant_session() as db:
+        vis, admin, led, viewer = await _map_scope(db, user, project_id)
+        if not agent_runs_enabled():
+            return _empty_map(viewer)
+        scoped = project_id is not None
+        params: dict[str, Any] = {**vis.params, "me": me, "led": led}
+        if scoped:
+            params["pid"] = project_id
+
+        async def read(template: str, *, wide: bool = False, only: str | None = None,
+                       node: str = "true", **more: Any) -> list[Any]:
+            # ``wide``: the ONE ``seen`` text with no project filter (AMR-5b).
+            sql = _map_sql(template, vis=vis, admin=admin, scoped=scoped and not wide,
+                           only=only, node=node)
+            return list((await db.execute(text(sql), {**params, **more})).fetchall())
+
+        sessions = await read(_MAP_SUMMARY_SQL, cap=MAP_SUMMARY_SESSIONS_MAX + 1)
+        kept = sessions[:MAP_SUMMARY_SESSIONS_MAX]
+        nodes = sorted(str(s.node_id) for s in kept)
+        ranked = await read(
+            _MAP_TASK_RUNS_SQL, nodes=nodes, cap=MAP_SUMMARY_TASKS_MAX,
+        ) if nodes else []
+        lines = await read(
+            _MAP_SUMMARY_LINES_SQL, nodes=nodes, cap=MAP_SUMMARY_SESSIONS_MAX + 1,
+        ) if nodes else []
+        counted = await read(_MAP_CHILD_COUNTS_SQL, nodes=nodes) if nodes else []
+        outside = await _outside_project(db, vis, read, nodes) if scoped and nodes else None
+        jobs_counted = await read(_MAP_JOB_COUNTS_SQL, nodes=nodes) if nodes else []
+        room = MAP_TREE_NODES_MAX - len(kept) - len(outside.contexts if outside else [])
+        kids = await read(
+            _MAP_TREE_CHILDREN_SQL, nodes=[str(s.node_id) for s in kept],
+            per=MAP_TREE_SUBAGENTS_MAX, cap=room,
+        ) if tree and nodes and room > 0 else []
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            [r for r in ranked if r.task_rank == 1], admin=admin, me=me)
+        # SW-118: the "handed to" lines of the last 24 hours.
+        handoffs = await read(_MAP_HANDOFFS_SQL, cap=MAP_HANDOFFS_MAX + 1)
+
+    counts = {str(c.node_id): c for c in counted}
+    job_counts = {str(c.node_id): c for c in jobs_counted}
+    order = {str(s.node_id): i for i, s in enumerate(kept)}
+    # The first row of a node is its lead run. Each row names one task.
+    runs = [r for r in ranked if r.task_rank == 1]
+    tasks: dict[str, list[dict[str, Any]]] = {}
+    for r in ranked:
+        tasks.setdefault(str(r.node_id), []).append(_task_words(r))
+    pairs = sorted({(str(x.from_id), str(x.to_id)) for x in lines[:MAP_SUMMARY_SESSIONS_MAX]}
+                   | (outside.lines if outside else set()))
+    # SW-115: the newest event of each pair, for the team of each node.
+    line_at = dict(outside.times if outside else {})
+    for x in lines:
+        pair = (str(x.from_id), str(x.to_id))
+        seen_at = line_at.get(pair)
+        if seen_at is None or (x.last_at is not None and x.last_at > seen_at):
+            line_at[pair] = x.last_at
+    shown_lines = pairs[:MAP_SUMMARY_SESSIONS_MAX]
+    teams = _teams(shown_lines, line_at)
+    extra: dict[str, Any] = {}
+    if tree:
+        # The sub-agents that the counts hold and the rows left out, so the map says so.
+        held = sum(int(c.total or 0) for c in counted)
+        job_rows = sum(1 for c in kids if c.job_kind is not None)
+        # AMR-6: the job rows before the caps. With no row, the read did not run
+        # or held none. With no room at all, the open jobs are the floor.
+        jobs_held = (int(kids[0].jobs_held or 0) if kids
+                     else sum(int(c.working or 0) for c in jobs_counted) if room <= 0 else 0)
+        extra["truncated_counts"] = {
+            "sessions": max(0, int(sessions[0].total_nodes or 0) - len(kept)) if sessions else 0,
+            "subagents": max(0, held - (len(kids) - job_rows)),
+            "jobs": max(0, jobs_held - job_rows),
+        }
+    return {
+        "people": _people_of(kept),
+        "sessions": [{
+            **_session_row(s, _summary_state(s), teams.get(str(s.node_id))),
+            "subagents": _subagent_counts(counts.get(str(s.node_id))),
+            # SW-116: the jobs of the node, apart from its sub-agents.
+            "jobs": _job_counts(job_counts.get(str(s.node_id))),
+            "tasks": tasks.get(str(s.node_id), []),
+        } for s in kept] + (outside.contexts if outside else []),
+        "runs": [_run_row(r, view)
+                 for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
+        # SW-115: each line gives its kind, by the role of the node at ``to``.
+        "lines": _line_rows(shown_lines, {str(s.node_id): s.role for s in kept}),
+        "handoffs": _handoffs_out(handoffs, view),
+        "children": [_child_row(c, _tree_child_state(c, bool(c.is_open))) for c in kids],
+        "count": int(sessions[0].total_runs or 0) if sessions else 0,
+        "truncated": (len(sessions) > MAP_SUMMARY_SESSIONS_MAX
+                      or len(lines) > MAP_SUMMARY_SESSIONS_MAX
+                      or len(pairs) > MAP_SUMMARY_SESSIONS_MAX
+                      or len(handoffs) > MAP_HANDOFFS_MAX
+                      or bool(outside and outside.truncated)
+                      or any(extra.get("truncated_counts", {}).values())),
+        "viewer": viewer,
+        **extra,
+    }
+
+
+class _Outside:
+    """What AMR-5b adds to a summary in the scope of a project: the context
+    rows (:data:`MAP_CONTEXT_KEYS`), the lines to the listed lanes, and
+    whether its first read passed its cap. SW-115: *times* holds the newest
+    event of each line, for the team of each node (:func:`_teams`)."""
+
+    __slots__ = ("contexts", "lines", "times", "truncated")
+
+    def __init__(self, contexts: list[dict[str, Any]], lines: set[tuple[str, str]],
+                 truncated: bool, times: dict[tuple[str, str], Any] | None = None) -> None:
+        self.contexts = contexts
+        self.lines = lines
+        self.times = times or {}
+        self.truncated = truncated
+
+
+def _context_row(row: Any, project_name: str | None) -> dict[str, Any]:
+    """One context row (:data:`MAP_CONTEXT_KEYS`). It joins ``sessions`` and
+    nothing else: no person count, no run, no child and no ``count``."""
+    return {
+        "id": str(row.node_id),
+        "name": _line(row.agent_label, UNNAMED_SESSION),
+        "person": str(row.person),
+        "context": True,
+        "context_project": {"name": project_name} if project_name else None,
+    }
+
+
+def _leaf_name(paths: dict[str, list[dict[str, str]]], project_id: str) -> str | None:
+    """The name of *project_id* when the viewer may see it, else ``None``.
+    :func:`visible_project_paths` gives an empty path for a hidden project."""
+    path = paths.get(project_id) or []
+    if not path or path[-1].get("id") != project_id:
+        return None
+    return _line(path[-1].get("name")) or None
+
+
+async def _outside_project(db: Any, vis: Any, read: Any, nodes: list[str]) -> _Outside:
+    """AMR-5b (``agent_coordination.md`` §3.12.8, G8). The orchestrator of a
+    listed lane whose run is outside the project.
+
+    1. :data:`_MAP_OUTSIDE_REFS_SQL`: the dispatcher runs of the listed lanes
+       that the lines of the scope do not resolve. None: no other read.
+    2. :data:`_MAP_DISPATCHERS_SQL` resolves them through the ONE ``seen``
+       text with no project filter. A hidden run gives no row, so its line drops.
+       A dispatcher whose node is listed gives a line only. The cap of the lines
+       counts only these resolved lines, so a hidden run never sets ``truncated``
+       and never pushes a visible line out.
+    3. Only for a node that is not listed: :data:`_MAP_SUMMARY_SQL` with no
+       project filter, kept to those nodes. A node that it does not list
+       gives no row and no line. So the rule of a node stays ONE rule.
+    4. Only for the nodes of step 3: :data:`_MAP_CONTEXT_PROJECTS_SQL`.
+
+    The project of a context node is that of its newest current run outside
+    the scoped subtree whose project ``Visibility.project_clause`` keeps. With
+    no such run, it is ``None``. A project of the scope is never named.
+    """
+    refs = await read(_MAP_OUTSIDE_REFS_SQL, nodes=nodes)
+    if not refs:
+        return _Outside([], set(), False)
+    found = await read(_MAP_DISPATCHERS_SQL, wide=True, only=_THESE_RUNS,
+                       refs=sorted({str(r.ref) for r in refs}))
+    by_run = {str(d.id): str(d.node_id) for d in found}
+    resolved = sorted({(by_run[str(r.ref)], str(r.to_id)) for r in refs
+                       if str(r.ref) in by_run and by_run[str(r.ref)] != str(r.to_id)})
+    over = len(resolved) > MAP_SUMMARY_SESSIONS_MAX
+    pairs = resolved[:MAP_SUMMARY_SESSIONS_MAX]
+    listed = set(nodes)
+    wanted = sorted({f for f, _ in pairs if f not in listed})
+    contexts: list[dict[str, Any]] = []
+    if wanted:
+        rows = await read(_MAP_SUMMARY_SQL, wide=True, node=_CONTEXT_NODES,
+                          ctx=wanted, cap=len(wanted))
+        names = await _context_projects(db, vis, read, [str(c.node_id) for c in rows])
+        contexts = [_context_row(c, names.get(str(c.node_id))) for c in rows]
+    shown = listed | {c["id"] for c in contexts}
+    kept = {p for p in pairs if p[0] in shown}
+    times: dict[tuple[str, str], Any] = {}
+    for r in refs:
+        pair = (by_run.get(str(r.ref), ""), str(r.to_id))
+        if pair in kept and r.last_at is not None:
+            old = times.get(pair)
+            times[pair] = r.last_at if old is None else max(old, r.last_at)
+    return _Outside(contexts, kept, over, times)
+
+
+async def _context_projects(db: Any, vis: Any, read: Any, ctx: list[str]) -> dict[str, str]:
+    """Node id to the name of its project (step 4 of :func:`_outside_project`):
+    the newest current run outside the scope whose project the viewer may see."""
+    if not ctx:
+        return {}
+    rows = await read(_MAP_CONTEXT_PROJECTS_SQL, only="", ctx=ctx)
+    paths = await visible_project_paths(db, vis, [r.project_id for r in rows])
+    names: dict[str, str] = {}
+    for r in rows:
+        node = str(r.node_id)
+        if node in names:
+            continue
+        name = _leaf_name(paths, str(r.project_id))
+        if name:
+            names[node] = name
+    return names
+
+
+async def _agent_map_session(
+    user: UserContext, *, project_id: str | None, node_id: str,
+) -> dict[str, Any]:
+    """``session=<node id>`` (AMR-4, ``agent_coordination.md`` §3.12.9).
+
+    The runs and the sub-agents of ONE node, in the shape of the map. A node id
+    is a name for a node, never a grant: the rows come through the ONE ``seen``
+    text, so a node that the caller may not see gives the empty map, as an id
+    that no node has. ``lines`` is empty.
+    """
+    me = actor(user).strip().lower()
+    async with _tenant_session() as db:
+        vis, admin, led, viewer = await _map_scope(db, user, project_id)
+        if not agent_runs_enabled():
+            return _empty_map(viewer)
+        scoped = project_id is not None
+        params: dict[str, Any] = {**vis.params, "me": me, "led": led, "node_id": node_id}
+        if scoped:
+            params["pid"] = project_id
+
+        async def read(template: str, cap: int, node: str = "true",
+                       hand_task: str = "") -> list[Any]:
+            sql = _map_sql(template, vis=vis, admin=admin, scoped=scoped, node=node,
+                           hand_task=hand_task)
+            return list((await db.execute(text(sql), {**params, "cap": cap})).fetchall())
+
+        sessions = await read(_MAP_SUMMARY_SQL, 1, node="node_id = :node_id")
+        if not sessions:
+            return _empty_map(viewer)
+        runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
+        children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
+        # SW-62 item 4: offer the release of the session only when the flag
+        # is on and the end rule lets the caller end one open run of it.
+        can_release = agent_bulk_release_allowed(getattr(user, "organization_id", None)) and (
+            await may_end_any(db, user, [str(r.id) for r in runs[:MAP_RUNS_MAX]]))
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            runs[:MAP_RUNS_MAX], admin=admin, me=me)
+        # SW-118: the "handed to" lines that start or end at this node.
+        # AMR-11: one line for each task, with its ``task_id``.
+        handoffs = await read(_MAP_HANDOFFS_SQL, MAP_HANDOFFS_MAX + 1, node=_HANDOFF_OF_NODE,
+                              hand_task=_HANDOFF_BY_TASK)
+
+    return {
+        "people": _people_of(sessions),
+        # SW-115: the read lists one node, so its team is its own id.
+        "sessions": [_session_row(s, _summary_state(s)) for s in sessions],
+        "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
+        "lines": [],
+        "handoffs": _handoffs_out(handoffs, view, by_task=True),
+        "children": [
+            _child_row(c, _child_state(c, bool(c.is_open)))
+            for c in children[:MAP_CHILDREN_MAX]
+        ],
+        "count": int(sessions[0].total_runs or 0),
+        "truncated": (len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
+                      or len(handoffs) > MAP_HANDOFFS_MAX),
+        "viewer": viewer,
+        # SW-62 item 4: the flag is on, and the caller may end at least one
+        # open run of the node (`agent_runs.may_end_any`, the one end rule).
+        # It grants nothing: the route checks each run again.
+        "can_release": bool(can_release),
+    }
+
+
+#: SW-62 item 4 (task 4137). The runs of ONE node for the release of a
+#: session: each current run of ``cur``, open or ended in the window, through
+#: the ONE ``seen`` text (D12). An ended run keeps a released node known, so a
+#: second release answers 200 with nothing to do.
+_MAP_NODE_RELEASE_SQL = _MAP_CUR_CTE + """
+SELECT cur.id, cur.is_open
+  FROM cur
+ WHERE cur.node_id = :node_id
+ ORDER BY cur.is_open DESC, cur.id
+ LIMIT :cap
+"""
+
+#: The most open runs that one release of a session reads. A session with
+#: more keeps the rest open, and the next release takes them.
+SESSION_RELEASE_MAX = MAP_RUNS_MAX
+
+
+async def session_open_runs(
+    user: UserContext, *, node_id: str, project_id: str | None,
+) -> list[str] | None:
+    """The ids of the open runs of the node *node_id* that the caller may see
+    (SW-62 item 4), or ``None`` when the caller sees no current run of it.
+
+    The rows come through the ONE ``seen`` text in the scope of *project_id*,
+    as ``session=`` reads them, so a node id is a name and never a grant. A
+    node of another organization, a node that the caller may not see and an
+    id that no node has all give ``None``. A project that the caller cannot
+    see answers the one 404 of :func:`_not_found`. *node_id* must match
+    :data:`MAP_NODE_ID` (the caller checks it).
+    """
+    me = actor(user).strip().lower()
+    async with _tenant_session() as db:
+        vis, admin, led, _viewer_level = await _map_scope(db, user, project_id)
+        scoped = project_id is not None
+        params: dict[str, Any] = {**vis.params, "me": me, "led": led, "node_id": node_id,
+                                  "cap": SESSION_RELEASE_MAX}
+        if scoped:
+            params["pid"] = project_id
+        rows = list((await db.execute(
+            text(_map_sql(_MAP_NODE_RELEASE_SQL, vis=vis, admin=admin, scoped=scoped)),
+            params,
+        )).fetchall())
+    if not rows:
+        return None
+    return [str(r.id) for r in rows if r.is_open]
 
 
 async def _agent_map(
@@ -841,8 +2188,13 @@ async def _agent_map(
     (:func:`parse_map_query`). A project that the caller cannot see answers
     the one 404 of :func:`_not_found`.
 
-    ``truncated`` is True when the runs, the session nodes or the lines pass
-    their cap. For the runs it counts the LISTED runs only. When more than
+    SW-110: ``children`` lists the open child runs (SW-39) of the listed
+    runs, each with its own name, state and model (:data:`MAP_CHILD_KEYS`).
+    A child is reachable only through a listed run of ``live``, so a parent
+    that the caller cannot see leaves no child. ``count`` counts no child.
+
+    ``truncated`` is True when the runs, the session nodes, the lines or the
+    children pass their cap. For the runs it counts the LISTED runs only. When more than
     :data:`MAP_RUNS_MAX` runs are quiet and ``show_quiet`` is off,
     ``truncated`` is False while ``count`` is over the cap.
     """
@@ -881,43 +2233,42 @@ async def _agent_map(
             text(_map_sql(_MAP_LINES_SQL, vis=vis, admin=admin, scoped=scoped)),
             {**params, "nodes": sorted(nodes), "cap": MAP_RUNS_MAX + 1},
         )).fetchall()) if nodes else []
+        listed = [r for r in runs[:MAP_RUNS_MAX] if str(r.node_id) in nodes]
+        # SW-110: the children of the LISTED runs only, through ``live``.
+        parents = sorted({str(r.id) for r in listed})
+        children = list((await db.execute(
+            text(_map_sql(_MAP_CHILDREN_SQL, vis=vis, admin=admin, scoped=scoped)),
+            {**params, "parents": parents, "cap": MAP_CHILDREN_MAX + 1},
+        )).fetchall()) if parents else []
+        # SW-117: the holder runs of the listed runs that ``seen`` gives.
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            listed, admin=admin, me=me)
+        # SW-118: the "handed to" lines of the last 24 hours.
+        handoffs = list((await db.execute(
+            text(_map_sql(_MAP_HANDOFFS_SQL, vis=vis, admin=admin, scoped=scoped)),
+            {**params, "cap": MAP_HANDOFFS_MAX + 1},
+        )).fetchall())
 
-    listed = [r for r in runs[:MAP_RUNS_MAX] if str(r.node_id) in nodes]
-    people: dict[str, int] = {}
-    for s in kept:
-        people[str(s.person)] = people.get(str(s.person), 0) + 1
+    # SW-115: the kind of each line, and the team of each node.
+    pairs = [(str(x.from_id), str(x.to_id)) for x in lines[:MAP_RUNS_MAX]]
+    teams = _teams(pairs, {(str(x.from_id), str(x.to_id)): x.last_at for x in lines})
     return {
-        "people": [{"person": p, "sessions": n} for p, n in people.items()],
-        "sessions": [{
-            "id": str(s.node_id),
-            "person": str(s.person),
-            "name": _line(s.agent_label, UNNAMED_SESSION),
-            # The one label seam, as on the run pill and the overview.
-            "client": _line(agent_oauth.client_label(s.client_via), "Agent"),
-            "state": _session_state(s),
-            "last_at": _when(s.last_at),
-            "run_count": int(s.run_count or 0),
-            "quiet_count": int(s.quiet_count or 0),
-            "quiet_last_at": _when(s.quiet_last_at),
-            **_place_of(s),
-        } for s in kept],
-        "runs": [{
-            "run_id": str(r.id),
-            "session_id": str(r.node_id),
-            "task_id": str(r.task_id),
-            "task_number": r.task_number,
-            "title": _line(r.task_title, "Untitled task"),
-            "state": str(r.state),
-            "quiet": bool(r.quiet),
-            "age": _age_s(r.run_at),
-            "last_at": _when(r.life_at),
-        } for r in listed],
+        "people": _people_of(kept),
+        "sessions": [_session_row(s, _session_state(s), teams.get(str(s.node_id)))
+                     for s in kept],
+        "runs": [_run_row(r, view) for r in listed],
         # SW-107: who dispatched whom, from session node to session node.
-        "lines": [{"from": str(x.from_id), "to": str(x.to_id)}
-                  for x in lines[:MAP_RUNS_MAX]],
+        "lines": _line_rows(pairs, {str(s.node_id): s.role for s in kept}),
+        # SW-118: who handed work to whom, in the last 24 hours.
+        "handoffs": _handoffs_out(handoffs, view),
+        # SW-110: the sub-agents of the listed runs. ``count`` counts parent
+        # runs only. The model is the child's own, or None.
+        "children": [_child_row(c, MAP_CHILD_STATE) for c in children[:MAP_CHILDREN_MAX]],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(runs) > MAP_RUNS_MAX or len(sessions) > MAP_SESSIONS_MAX
-                      or len(lines) > MAP_RUNS_MAX),
+                      or len(lines) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
+                      or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
     }
 
