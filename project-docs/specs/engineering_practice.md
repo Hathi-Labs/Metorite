@@ -1492,7 +1492,10 @@ blockers, answered here). Not built. Two PRs:
 - **6b-1:** the flag, the reader, its session wrapper, the provider, the kind
   rows and the label. The card is the generic card: a why line and one act.
 - **6b-2:** a body of up to five lines in `FeedCard.tsx`, after the owner sees
-  6b-1 on the local stack.
+  6b-1 on the local stack. Tier STANDARD (client only). Done when: the card
+  shows one line for each PR, oldest first, at most 5, with "and N more".
+  Verify with `npx tsc --noEmit && npx vitest run` in
+  `workbench/control_plane`, and a `Visual review:` line in the PR body.
 
 Both ship dark behind `BUILT_NOT_LIVE_ORGS`. The slice merges on green, and the
 owner preview gates the flip (D145, D218). **One owner decision is open:** the
@@ -1554,8 +1557,9 @@ which counts every open PR in the repo.
   `agent_questions`. It joins the `needs_you` arm of `feed_rank.group`. It gets
   a why template in `feed.py`, because an unknown kind raises there. It gets a
   row in `reach/classes.py` (the owner decision above). Its prefix joins the
-  `SOURCE_APPS` of the brief. `prefs.MAX_KINDS` goes from 32 to 33, with its
-  two pins.
+  `SOURCE_APPS` of the brief. `prefs.MAX_KINDS` goes from 32 to 33. The
+  pin is `test_my_day_prefs.py` (`MAX_KINDS == 32`). Search the tests for
+  `32` before the build, because a count can pin it too.
 - **The golden.** `tests/unit/fixtures/my_day_feed_golden.json` stays
   byte-equal. EA-18c did not change it either.
 - **The UI.** "Built, not live" in `FEED_KIND_LABELS` (`lib/shell/feed.ts`).
@@ -1579,8 +1583,8 @@ bell (the card is feed-only). The flag flip.
 - `test_shell_feed.py` (the provider list and its order), `test_feed_rank.py`
   (the base and the group), `test_reach_plan.py` (the class),
   `test_feed_fold_fingerprint.py` (the age is not stable),
-  `test_brief_run.py` (`SOURCE_APPS`), `test_my_day_prefs.py` and
-  `test_kb_my_day.py` (`MAX_KINDS`).
+  `test_brief_run.py` (`SOURCE_APPS`) and `test_my_day_prefs.py`
+  (`MAX_KINDS`). `test_kb_my_day.py` reads the kinds of My Day.
 - `test_flag_reload.py` and `test_flag_registry.py`: the flag and its one
   reader.
 - `test_agent_label_fence.py`: unchanged, and green.
