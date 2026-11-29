@@ -74,6 +74,9 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_auth import UserContext, UserRole, build_access
+from fastapi import (
+    Request,  # module level: the annotations are strings, and FastAPI resolves them in the module
+)
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -190,7 +193,7 @@ async def _gateway(ns: Any):
     import httpx
     from acb_auth import get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
-    from fastapi import FastAPI, Request
+    from fastapi import FastAPI
     from gateway.routes import agent_guidance, project_rules
     from gateway.routes.notes import router as notes_router
 
