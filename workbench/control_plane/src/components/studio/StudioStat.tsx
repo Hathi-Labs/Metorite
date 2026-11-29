@@ -11,6 +11,9 @@
  * The value is one line, and it is never cut. A number that breaks between two digits reads as
  * another number (STU-LY-7). So the type size follows the width of the tile (`valueEms`), and a
  * dashboard gives a long value the full row (`data-stat-wide`).
+ *
+ * Under the period of a dashboard (`data.period`, STU-LY-7b) the tile draws the value only: no trend, no small
+ * line and no target. The period before and the target are not of the cut period, so they would mislead.
  */
 import { useMemo } from "react";
 
@@ -61,10 +64,11 @@ export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
   // An icon of the icon list before the heading (STU-LOOK-2). A name outside the list draws nothing.
   const iconName = typeof d.icon === "string" && (NAV_ICONS as readonly string[]).includes(d.icon) ? d.icon : null;
   // The share of a target (STU-LOOK-2b). A target of 0 or less, or a value that is not a number, draws no bar.
-  const target = typeof d.target === "number" && Number.isFinite(d.target) && d.target > 0 ? d.target : null;
+  const cut = d.period === true;
+  const target = !cut && typeof d.target === "number" && Number.isFinite(d.target) && d.target > 0 ? d.target : null;
   const share = target !== null && tile.raw !== null ? (tile.raw / target) * 100 : null;
   const goodDown = d.good === "down";
-  const t = tile.trend;
+  const t = cut ? null : tile.trend;
   const fine = t ? (t.delta > 0) !== goodDown : true;
   const tone = t && t.delta !== 0 ? accentForHue(fine ? "green" : "red").text : "text-muted-foreground";
   const ems = valueEms(tile.value);
@@ -96,7 +100,7 @@ export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
             <div data-stat-trend="none" aria-hidden className="text-xs text-muted-foreground">{"\u00a0"}</div>
           )}
         </div>
-        {tile.spark.length > 1 && (
+        {!cut && tile.spark.length > 1 && (
           <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden className="max-w-full shrink-0 text-primary">
             <polyline points={sparkPoints(tile.spark)} fill="none" stroke="currentColor" strokeWidth="2"
               strokeLinecap="round" strokeLinejoin="round" />

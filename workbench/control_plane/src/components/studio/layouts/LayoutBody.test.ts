@@ -126,6 +126,14 @@ describe("the dashboard", () => {
   it("says so when there is no stat", () => {
     expect(draw("dashboard", { charts: ["c1"] })).toContain("no stat to show");
   });
+  it("draws the header control above the stats, when the frame gives one (STU-LY-7b)", () => {
+    const withHeader = renderToStaticMarkup(createElement(LayoutBody, {
+      layout: "dashboard", regions: { kpis: ["k1"] }, renderView: (id) => createElement("div", { "data-view": id }, id),
+      titleOf: (id) => id, layoutHeader: createElement("div", { "data-dashboard-period": "" }, "Period"),
+    }));
+    expect(withHeader.indexOf("data-dashboard-period")).toBeLessThan(withHeader.indexOf("data-dashboard-kpis"));
+    expect(draw("dashboard", { kpis: ["k1"] })).not.toContain("data-dashboard-period");
+  });
 });
 
 describe("the frame", () => {
@@ -159,6 +167,13 @@ describe("the frame", () => {
     expect(frame).toContain('preset === "dashboard"');
     expect(frame).toContain('view?.block === "stat" || view?.block === "chart"');
     expect(frame).toMatch(/<LayoutList[^>]*tile shape="tile"/);
+  });
+  it("draws the period control and cuts each tile source by it, and links a tile to its list (STU-LY-7b)", () => {
+    expect(frame).toContain("data-dashboard-period");
+    expect(frame).toContain("periodNode(model.node, periodRange(");
+    expect(frame).toContain("dashboardPeriod(tiles)");
+    expect(frame).toContain("tileTarget(");
+    expect(frame).toContain("Open the list");
   });
   it("gives the worklist of a dashboard the same shared states and Retry", () => {
     expect(frame).toContain('preset === "dashboard" && src && built.page.regions.worklist?.includes(id)');
