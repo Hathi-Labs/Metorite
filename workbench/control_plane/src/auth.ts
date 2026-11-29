@@ -14,6 +14,7 @@ import {
   sendOtpEmail,
 } from "@/lib/emailOtp";
 import { emailOtpAdapter, reserveOtpSend } from "@/lib/emailOtpAdapter";
+import { refusesUnverifiedGoogleEmail } from "@/lib/googleEmailVerified";
 import { mailSender } from "@/lib/mailTransport";
 
 /**
@@ -319,7 +320,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     // `email` is Auth.js's own parameter name for the email-flow marker; it is
     // renamed on binding because the resolved address below is called `email`
     // and two things called that in one function is how the wrong one gets read.
-    async signIn({ profile, user, email: emailFlow }) {
+    async signIn({ account, profile, user, email: emailFlow }) {
       // ── CP-2d slice 2 · the email provider calls this callback TWICE ───────
       //
       // `@auth/core`'s `lib/actions/signin/send-token.js` invokes it once at
@@ -340,6 +341,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // `console-empty` → `signup_eligible` → limbo funnel, the same refusal
       // codes. See `customer_console.md` §CP-2d clause 13.
       if (emailFlow?.verificationRequest) return true;
+
+      // ── AROH-5 · a Google address must be verified (task 4242) ──────────
+      //
+      // Ships dark behind `AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED`. It runs BEFORE
+      // the resolve gate below, so it holds on a box with resolve off too: the
+      // address that this callback admits is the address that the `jwt`
+      // callback writes into the session, and the gateway trusts that.
+      // `lib/googleEmailVerified.ts` holds the rule and its reasons.
+      if (refusesUnverifiedGoogleEmail(process.env, account?.provider, profile)) {
+        return "/signin?error=EmailUnverified";
+      }
 
       if (process.env.CUSTOMER_CONSOLE_RESOLVE_ENABLED !== "true") return true;
 
