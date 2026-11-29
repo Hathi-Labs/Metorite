@@ -129,6 +129,10 @@ _MONTHS = frozenset(
 #: The words that name a time with no digit.
 _TIME_WORDS = frozenset({"today", "yesterday", "week", "month", "quarter", "year", "last",
                          "this", "current", "previous", "next"})
+#: The digits of a period and of a number.
+_DIGITS = frozenset("0123456789")
+#: A step from another script to a digit, and back: "\u5e742026" holds 2026.
+_SCRIPT_DIGIT = re.compile(r"(?<=[^\x00-\x7f])(?=[0-9])|(?<=[0-9])(?=[^\x00-\x7f])")
 _QUARTER = re.compile(r"^(\d{4})-?q([1-4])$", re.IGNORECASE)
 _MONTH = re.compile(r"^(\d{4})-(\d{2})$")
 _YEAR = re.compile(r"^\d{4}$")
@@ -350,15 +354,20 @@ def build_item(payload: SaveIn, by_module: Mapping[str, cat.Source], version: in
 
 
 def _hit(word: str, said: Sequence[str]) -> bool:
-    """The prefix rule of the term matcher (``terms._hit``)."""
-    return terms._hit(word, said)
+    """The prefix rule of the term matcher (``terms._hit``) for a word of
+    a-z and 0-9. A word with any other letter matches the same word only:
+    in another script, a longer word is often another word ("income" and
+    "income tax" in Hindi or Chinese), so no prefix of it counts."""
+    if not word.isascii():
+        return word in said
+    return terms._hit(word, [w for w in said if w.isascii()])
 
 
 def _kind_seen(kind: str, said: Sequence[str]) -> bool:
     """True when the words can hold a value of *kind*. A time needs a digit,
     a month name or a time word. A number needs a digit. Any other kind is
     a name, and words cannot show it."""
-    digit = any(w[0].isdigit() for w in said)
+    digit = any(w[0] in _DIGITS for w in said)
     if kind in DATE_KINDS:
         return digit or any(w in _MONTHS or w in _TIME_WORDS for w in said)
     if kind == "number":
@@ -371,7 +380,8 @@ def question_words(text: str) -> list[str]:
     (task 4349). :func:`terms.words` keeps a-z and 0-9 only, so two questions
     that differ in another script read alike. An ASCII text gives the words of
     :func:`terms.words`."""
-    found = (w.lstrip("-") for w in terms._value_words(text).split())
+    spaced = _SCRIPT_DIGIT.sub(" ", str(text or ""))
+    found = (w.lstrip("-") for w in terms._value_words(spaced).split())
     return [w for w in found if any(ch.isalnum() for ch in w)]
 
 

@@ -249,6 +249,28 @@ def test_a_question_of_another_script_matches_only_its_own_words(
     assert [i["key"] for i in vq.match(asked, items)] == keys
 
 
+@pytest.mark.parametrize(("saved", "asked"), [
+    ("\u0906\u092f", "\u0906\u092f\u0915\u0930"),
+    ("\u0915\u092e", "\u0915\u092e\u0940"),
+    ("\u0915\u093e", "\u0915\u093e\u092e"),
+    ("\u5229\u6da6", "\u5229\u6da6\u7387"),
+    ("gst", "gst\u0915"),
+])
+def test_a_longer_word_of_another_script_is_another_word(saved: str, asked: str) -> None:
+    items = [{"key": "a", "question": f"{saved} report", "params": []}]
+    assert vq.match(f"{asked} report", items) == []
+    assert [i["key"] for i in vq.match(f"{saved} report", items)] == ["a"]
+
+
+@pytest.mark.parametrize(("asked", "found"), [
+    ("rent \u5e742026", True), ("rent 2026\u5e74", True), ("rent \u0968\u0966\u0968\u096c", False),
+    ("rent plan", False),
+])
+def test_a_period_needs_the_digits_of_before(asked: str, found: bool) -> None:
+    items = [{"key": "a", "question": "rent {p}", "params": [{"name": "p", "kind": "year"}]}]
+    assert bool(vq.match(asked, items)) is found
+
+
 @pytest.mark.parametrize("text", [
     "What did we bill Acme-Traders in Sep 2026?", "GST on IPFCharges (u/s 194) is -5%",
     "can't pay_the A+ #12 rent, 2026-q1", "  ", "+ # - &",

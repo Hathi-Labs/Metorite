@@ -28,7 +28,8 @@ SEM-2a (task 3733) is BUILT, dark: the pure `link_field` in
 names it. SEM-4 (task 3734) is built: a refused total names the most filled
 fields, and each refusal is counted. SEM-5 (task 3735) is built: the tool text
 says that a word is fine. SEM-3 (task 4279) is BUILT, dark: a lookup filter
-by name counts the one stored name that its words mean. Nothing else is
+by name counts the one stored name that its words mean. SEM-8c (task 4349)
+is BUILT, dark: a saved question matches by the words of every script. Nothing else is
 built.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
