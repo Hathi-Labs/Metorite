@@ -191,7 +191,13 @@ LIST_GUARD = "PUBLIC_DEFAULT_SECRETS"
 
 #: ``path::function`` of a reader that names no guard, with the reason. Keep
 #: it empty. An entry that matches no reader fails the walk.
-ALLOWED: dict[str, str] = {}
+ALLOWED: dict[str, str] = {
+    # Task 574 (on main 2026-11-28): the REQUIRED registry names the setting
+    # in a module-level `Need(...)`. It reads no value. `check()` reads the
+    # value through `_value_usable`, which refuses the public defaults.
+    "packages/acb_auth/acb_auth/secret_check.py::<module>": (
+        "the REQUIRED registry names the setting; check() reads it through _value_usable"),
+}
 
 #: Readers the walk must find, so it cannot pass with nothing found.
 KNOWN = frozenset({
