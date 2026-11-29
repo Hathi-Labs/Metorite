@@ -2310,7 +2310,7 @@ _SEARCH_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "query": {"type": "string", "minLength": 1, "maxLength": 200,
-                  "description": "Words to find, or a task number such as 7."},
+                  "description": "Words to find, a task number such as 7, or a short id such as mt-ca6db440."},
         "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX,
                   "default": SEARCH_LIMIT_MAX, "description": "The most hits to return."},
     },
@@ -2380,7 +2380,7 @@ SEARCH_TASKS = Tool(
     name="search_tasks",
     title="Search tasks",
     description=(
-        "Find the tasks this member can see by words or by task number, best"
+        "Find the tasks this member can see by words, by task number or by short id (mt-<8 hex>), best"
         " match first. Returns at most 50 hits with the task id, number,"
         " title, project, status and due date, and truncated is true when"
         " more tasks match. A text query needs at least three letters."
@@ -4024,6 +4024,81 @@ def cycle_of(raw: Any) -> dict[str, Any] | None:
     }
 
 
+# ── SW-119: the system stages of the task (the read half of SW-71) ────────
+
+#: SW-119. The keys of ``work_stage`` of ``get_task``. The gateway derives them
+#: (``gateway/routes/projects/work_stage.py``), and the edge holds a copy of
+#: the stage words, the states and the details, as it does for the job kinds.
+WORK_STAGE_KEYS: tuple[str, ...] = (
+    "stages", "stage", "stage_since", "stage_link",
+    "waiting_on_person", "waiting_since", "waiting_link",
+)
+WORK_STAGE_ITEM_KEYS: tuple[str, ...] = ("stage", "state", "since", "link", "detail")
+WORK_STAGES: tuple[str, ...] = (
+    "audit", "build", "verify", "review", "preview", "ci", "merge", "release", "live",
+)
+WORK_STAGE_STATES: tuple[str, ...] = ("pending", "passed", "failed", "waived", "na")
+WORK_STAGE_DETAILS: tuple[str, ...] = (
+    "not tracked yet", "run open", "running", "unknown", "in queue",
+    "claimed", "claimed failed", "skipped", "no release record",
+)
+_STAGE_OR_NULL: dict[str, Any] = {"anyOf": [{"enum": list(WORK_STAGES)}, {"type": "null"}]}
+_WORK_STAGE_ITEM_SCHEMA = _object({
+    "stage": {"enum": list(WORK_STAGES)},
+    "state": {"enum": list(WORK_STAGE_STATES)},
+    "since": _NULLABLE_STRING,
+    "link": _SHAPED_OR_NULL,
+    "detail": {"anyOf": [{"enum": list(WORK_STAGE_DETAILS)}, {"type": "null"}]},
+})
+_WORK_STAGE_SCHEMA = _object({
+    "stages": {"type": "array", "items": _WORK_STAGE_ITEM_SCHEMA},
+    "stage": _STAGE_OR_NULL,
+    "stage_since": _NULLABLE_STRING,
+    "stage_link": _SHAPED_OR_NULL,
+    "waiting_on_person": {"type": "boolean"},
+    "waiting_since": _NULLABLE_STRING,
+    "waiting_link": _NULLABLE_STRING,
+})
+
+
+def _work_stage_item(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One stage of the gateway, or ``None`` when its stage or state is not a
+    known word. The link is shaped as a reference URL is."""
+    stage, state, detail = item.get("stage"), item.get("state"), item.get("detail")
+    if stage not in WORK_STAGES or state not in WORK_STAGE_STATES:
+        return None
+    return {
+        "stage": stage,
+        "state": state,
+        "since": _str_or_none(item.get("since")),
+        "link": _capped(item.get("link"), _URL_RE, MAX_LINK_CHARS),
+        "detail": detail if detail in WORK_STAGE_DETAILS else None,
+    }
+
+
+def work_stage(row: Mapping[str, Any]) -> dict[str, Any]:
+    """SW-119. The system stages of a task row of the gateway, the current
+    stage, and the flag of a person wait. A word that is not known reads null
+    or drops the stage, and each link is shaped as a reference URL is
+    (:func:`reference`). ``waiting_link`` is the edge's own :func:`task_url`
+    of the task, never a value of the gateway. While the gateway keeps the
+    read dark, each key is null, empty or false."""
+    raw = row.get("stages")
+    items = [_work_stage_item(i) for i in raw if isinstance(i, dict)] \
+        if isinstance(raw, list) else []
+    stage = row.get("stage")
+    waiting = row.get("waiting_on_person") is True
+    return {
+        "stages": [i for i in items if i is not None],
+        "stage": stage if stage in WORK_STAGES else None,
+        "stage_since": _str_or_none(row.get("stage_since")),
+        "stage_link": _capped(row.get("stage_link"), _URL_RE, MAX_LINK_CHARS),
+        "waiting_on_person": waiting,
+        "waiting_since": _str_or_none(row.get("waiting_since")) if waiting else None,
+        "waiting_link": task_url(str(row.get("id"))) if waiting and row.get("id") else None,
+    }
+
+
 _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "task": _TASK_SCHEMA,
     "subtasks": {"type": "array", "items": _SUBTASK_SCHEMA},
@@ -4033,6 +4108,8 @@ _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "cycle": _CYCLE_SCHEMA,
     # SP-8a: the contract of an epic, or null.
     "epic_contract": _EPIC_CONTRACT_SCHEMA,
+    # SW-119: where the work is.
+    "work_stage": _WORK_STAGE_SCHEMA,
     "rollup": _ROLLUP_SCHEMA,
 })
 # `rollup` is present for an epic only, so it is the one key that is not required.
@@ -4164,6 +4241,8 @@ async def _get_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "cycle": cycle_of(row.get("cycle")),
         # SP-8a: from the task row itself, so no request more.
         "epic_contract": epic_contract(row.get("epic_contract")),
+        # SW-119: where the work is, from the same task read.
+        "work_stage": work_stage(row),
     }
     # SP-9. The same read, the same visibility: the gateway counted for this
     # member, and a pin of the agent narrowed it there.
@@ -4199,7 +4278,13 @@ GET_TASK = Tool(
         " links itself to the task. epic_contract is the contract of an epic:"
         " the outcome, 3 to 7 acceptance checks, what is out of scope, the risk"
         " tier, the appetite in credits and review hours, the workstream and the"
-        " spec link. It is null for a task that is not an epic." + _UNTRUSTED_NOTE
+        " spec link. It is null for a task that is not an epic. work_stage holds"
+        " the nine delivery stages (audit, build, verify, review, preview, ci,"
+        " merge, release, live), each with a state: pending, passed, failed,"
+        " waived or na. A verify, a review or a job that an agent reports is a"
+        " claim and never passes. stage is the first stage after the furthest"
+        " passed stage that is not passed, waived or na. waiting_on_person is true while a question waits on a person, and"
+        " waiting_link opens the task." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_TASK_ID_INPUT,

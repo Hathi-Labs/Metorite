@@ -530,9 +530,11 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
         assert (r.aliases, r.aliases_removed) == (2, 1)
         assert _aliases(kg, o) == {a["client"]: [moved], taker: [CLIENT]}
         member = _principal(_address("crm"), o, "feature:crm", "admin:access:manage")
+        # KG-31 (D236.2): the host alias stays stored on the taker, but no
+        # member resolves it, because only the mail of the org proves it.
         hits = await _in_org(kg, o, lambda db: resolver.resolve_alias(
             db, member, CLIENT, "customer"))
-        assert [h["ref_id"] for h in hits] == [taker]
+        assert hits == []
         assert (await _sweep(kg, o)).changes == 0
     finally:
         with kg.admin_engine.begin() as c:
