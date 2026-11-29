@@ -11306,10 +11306,21 @@ TEXT_ATTACHMENT_NOT_IMAGE = "Each attachment_id must be a PNG, JPEG, GIF or WebP
 TEXT_ATTACHMENTS_NOT_ON_TYPE = (
     "Only a thought, an action or an elicitation takes attachment_ids. A response"
     " or an error becomes a comment, and a comment shows no image.")
-#: The fixed text of each coded 422 of the activity route: the wait, and the
-#: images of CIV-14b.
+#: AP-16 (``waiting_on_me.md`` §4.5, D239). The input of ``ask_on_task``
+#: that names the person that a question is for.
+ASK_FOR_INPUT = "for"
+#: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
+#: gateway wrote no question, so the call released a run that it started.
+TEXT_ASK_FOR_REFUSED = (
+    "for names nobody that this question may be for, so nothing was asked."
+    " Name a member who can open the task and who is the creator, an assignee,"
+    " a watcher or the lead of the task, or an owner, admin or manager. Or send"
+    " no for.")
+#: The fixed text of each coded 422 of the activity route: the wait, the
+#: images of CIV-14b, and ``for`` of AP-16.
 ACTIVITY_TEXTS: Mapping[str, str] = {
     **WAITING_TEXTS,
+    agent_oauth.RUN_ASK_FOR_REFUSED: TEXT_ASK_FOR_REFUSED,
     agent_oauth.IMAGE_UPLOAD_OFF: TEXT_IMAGES_OFF,
     ATTACHMENT_NOT_ON_TASK_CODE: TEXT_ATTACHMENT_NOT_ON_TASK,
     ATTACHMENT_NOT_IMAGE_CODE: TEXT_ATTACHMENT_NOT_IMAGE,
@@ -11436,6 +11447,16 @@ _ASK_INPUT: dict[str, Any] = {
         "external_link": _LINK_INPUT,
         "attachment_ids": _ATTACHMENT_IDS_INPUT,
         "idempotency_key": _KEY_INPUT,
+        "for": {
+            "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
+            "description": (
+                "Optional. The email of the person that the decision belongs to."
+                " When the decision belongs to another person, such as the owner"
+                " for a merge approval, a flip or money, or a reviewer for a"
+                " review, set for to that person's email. The person must be the"
+                " creator, an assignee, a watcher or the lead of the task, or an"
+                " owner, admin or manager, and must be able to open the task."),
+        },
     },
     "required": ["task_id", "question", "idempotency_key"],
     "additionalProperties": False,
@@ -11500,7 +11521,9 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(TEXT_BUSY)
     payload: dict[str, Any] = {"type": "elicitation", "body": str(args["question"]),
                                "idempotency_key": key}
-    for name in ("options", "allow_multiple"):
+    # AP-16: `for` names the person that the question is for. With no `for`,
+    # the body is as it was.
+    for name in ("options", "allow_multiple", ASK_FOR_INPUT):
         if name in args:
             payload[name] = args[name]
     _add_images(payload, args)
@@ -11541,7 +11564,11 @@ ASK_ON_TASK = Tool(
         " The my_work text holds the rule."
         " Send external_link, an https link to your session, when you have one."
         " When the member answers in another place, such as your chat, call"
-        " record_outside_decision at once.[[ASK_IMAGES]]"
+        " record_outside_decision at once. When the decision belongs to another"
+        " person, such as the owner for a merge approval, a flip or money, or a"
+        " reviewer for a review, set for to that person's email. That person"
+        " then sees the question under For me, gets the notification and may"
+        " answer. The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
@@ -11550,7 +11577,8 @@ ASK_ON_TASK = Tool(
     route=RUN_ACTIVITIES_ROUTE,
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
-            "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key"},
+            "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
+            ASK_FOR_INPUT: "for"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
     method="POST",

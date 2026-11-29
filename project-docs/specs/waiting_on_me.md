@@ -1,12 +1,14 @@
 # Waiting — one list of what waits on you, and of what you wait on (WS-AP)
 
-**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-11-27 · **Owner:** vjvarada
+**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-11-29 · **Owner:** vjvarada
 
 **Status:** 🟡 **SPEC, ACCEPTED. AP-1a MERGED, dark** (task 1616, `bf0ece44b`, PR 1797): the read seam of §7.3 with four kinds, behind `WAITING_ORGS` (empty by default). **AP-8a MERGED, dark** (task 1858, `f9b7969e2`, PR 1829, migration 359): the person ask of §7.1 and §7.2, behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8b is NO-GO until the spec answers §8 B4 to B6.
 
 **AP-2a BUILT, dark** (task 1617, branch `pro-ap2`, PR 1844): the page `/waiting` and its `preview` pane. **AP-BUG-1 and AP-BUG-2 are merged** (AP-BUG-2 is task 1896, the admin gate of `/actions`, PR 1811). The other slices are not built, except the parts that §2 names. The `/approvals` part of AP-2a is not built. It waits on AP-Q12, and the rule of its agent rows is AP-Q13 (§13).
 
-On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13). AP-Q9 has a working default. The owner answered AP-Q10, so AP-16 is open to build after AP-15.
+On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13). AP-Q9 has a working default.
+
+**AP-16 BUILT 2026-11-29, slice 1, not merged** (Metorite task 4346, branch `ea18e-mt-fddfa15d`). On 2026-11-29 the owner widened AP-Q10 (D239): an agent may name a person of the circle, or an owner, admin or manager. The named person may answer. AP-16 ships now on the lists of D-EA-14, before AP-15. No migration. The read routes stay dark behind `AGENT_QUESTIONS_ORGS`. Slice 2, the "Asks you" card, is not built.
 
 On 2026-11-08 the owner answered AP-Q11: "Needs attention" folds into "For you", as one "Needs you" (§5.8). AP-17 and AP-18 are not built. AP-BUG-3 is merged (task 2241, `c922445a9`).
 
@@ -75,7 +77,7 @@ people."
 3. **No auto-share.** An ask never opens a task to a person who cannot open it. The member shares the project first (D12).
 4. **No ask to a person outside the organization.** The private "Waiting for" of the overlay keeps that case (§3.3).
 5. **No new approval stack.** A held write keeps its own store (`pending_actions`) and its own exact-payload card (D124.2).
-6. **No ask from an agent to a new person in v1.** An agent asks its own member, as `ask_on_task` does today. AP-16 (AP-Q10) lets it name one person of the circle, who already gets the bell of its questions. AP-14 lets the member forward a question, later (AP-Q7).
+6. **No ask from an agent to a new person in v1.** An agent asks its own member, as `ask_on_task` does today. AP-16 (AP-Q10, widened by D239) lets it name one person of the circle, or an owner, admin or manager. AP-14 lets the member forward a question, later (AP-Q7).
 
 ---
 
@@ -206,7 +208,7 @@ Today the Projects filter "Waiting on me" also matches the assignees (§2.2 item
 | V8 | The text of an ask shows fenced as data, never as markup or an instruction | AP-4 test, the WAIT-2 rule |
 | V9 | A wait on a task always has a person who can open the task in its addressees. The ladder of §4.5 ends at the `data:org:read` holders | AP-15 R8 test: the member left the org, and the task has no assignee, no watcher and no lead |
 | V10 | The first answer closes an open wait for every addressee | AP-15 R8 test, two addressees |
-| V11 | An agent can name an addressee only from the circle. Else the tool refuses, and writes no row and no bell | AP-16 R8 test |
+| V11 | An agent can name an addressee only from the circle, or a member with the role owner, admin or manager. The person must be an active member of the org who can open the task. Else the tool refuses, and writes no row and no bell (D239) | `test_agent_ask_for_r8.py` |
 
 ### 4.5 A wait that no person owns
 
@@ -225,7 +227,7 @@ The owner asked this later on 2026-11-06 (§0). An external agent works on a tas
 
 | Step | The addressee | It applies when |
 |---|---|---|
-| 0 | The member that the agent names in `ask_on_task` (AP-16) | The agent names a person of the circle. Needs AP-Q10 |
+| 0 | The member that the agent names in `ask_on_task` (AP-16) | The agent names a person of the circle, or an owner, admin or manager (D239) |
 | 1 | The run's member | They can open the task, and `away_today` does not hold them |
 | 2 | The person assignees of the task | Step 1 fails |
 | 3 | The watchers of the task and of its project chain (`task_audience()`) | Steps 1 and 2 name nobody |
@@ -611,7 +613,7 @@ The rows come oldest first. Each source gives 15 rows at most.
 
 ### 7.4 What stays
 
-- The agent run stores do not change. AP-16 adds one optional field, `for`, to `ask_on_task` (AP-Q10). AP-14 waits on AP-Q7, which the owner answered "not now".
+- The agent run stores do not change. AP-16 adds one optional field, `for`, to `ask_on_task` (AP-Q10, D239). It goes in `content.for` of the question, so it needs no migration. AP-14 waits on AP-Q7, which the owner answered "not now".
 - The bell of a question keeps today's audience. AP-15 adds one bell to the circle when an owned wait opens after 24 hours.
 - `pending_actions` and `/approvals` stay the admin queue of held writes (D171.3).
 - The private overlay `waiting_on` stays for a hand-off and for a person outside the org.
@@ -645,7 +647,7 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | **AP-13** | 1863 | A hand-off to a member can also send an ask "Tell me when it is done" | The delegate form shows the choice and the line "Priya will see that you wait". The ask closes when the task closes | STANDARD |
 | **AP-14** | 1864 | Forward an agent question to a person | The forward makes a person ask that quotes the question. The answer returns to the run as the member's answer | HIGH. Deferred: the owner answered AP-Q7 "not now" |
 | **AP-15** | 1875 | A wait that no person owns: the ladder, the circle, the open wait, the opening after 24 hours, and the Team lens filter "Open" (§4.5) | R8 tests hold V9, V10 and V2 for the circle. A typed archive request stays the member's. The group "Near you" draws no count. UI gate for the open row and "Near you" | HIGH (visibility). Needs AP-1 |
-| **AP-16** | 1876 | An agent names the person its question is for: the field `for` on `ask_on_task`, inside the circle only | An R8 test holds V11. The MCP schema, `agent_edge/tools.py` and the route take the field. The answer still reaches the run's session | HIGH (identity). Needs AP-15. AP-Q10 is answered |
+| **AP-16** | 4346 (spec task 1876) | An agent names the person its question is for: the field `for` on `ask_on_task`. The person is in the circle, or holds the role owner, admin or manager (D239). The block below holds the detail | `test_agent_ask_for_r8.py` holds V11 and the answer rule. The MCP schema, `agent_edge/tools.py` and the route take the field. The answer still reaches the run's session. **Slice 1 BUILT 2026-11-29, not merged.** Slice 2, the "Asks you" card, is not built | HIGH (identity). Ships before AP-15 (D239, Q-C) |
 | **AP-BUG-1** | 1857 | The Projects bell draws a person's `nudge` as "has gone quiet … Resume or release it" | A person's nudge reads "{A} nudged you about {task}". A stranded-run nudge keeps its text. A vitest holds both. **BUILT** | LOW |
 | **AP-17** | 2302 | "Needs you", the server half (§5.8): the kinds `stalled`, `dangling` and `blocked`, the `group` and `counted` fields, and the count rule | R8 tests in `test_waiting_seam_r8.py`: each new kind comes with its group, V1 to V3 and V6 hold, a blocked row is listed and not counted, and a stalled row counts only for the run's member. The answer of `GET /projects/needs-attention` does not change | HIGH (visibility) |
 | **AP-18** | 2303 | "Needs you" in Projects (§5.8): one control in the place of "Waiting on me", the strip chip and "Needs attention", with "Mine \| Everyone" in a project | A vitest: the control replaces the old ones only with the flag on, and the groups keep their order. D145 preview and the UI gate. Needs AP-17 | MEDIUM |
@@ -658,6 +660,20 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 - **B5. Where the 24 h nudge state lives.** Option (a): `EXISTS` on `pm_notifications` of the kind `nudge` for the pair in the last 24 h. Option (b): a `nudged_at` column on `pm_decisions`. The bell text depends on AP-BUG-1 (PR 1812).
 - **B6. How an ask closes with its task.** Option (a): a sweep, as `agent_run_sweep` reads `closed_task_run_ids`. Option (b): a hook on each status write. `task_closed_sql` reads `alias.task_id`, and `pm_decisions` has `subject_id`.
 
+**AP-16: the person that a question is for (D239).** Task 4346 builds it. Task 1876 is its spec task. The id EA-18e is task 2964, so this slice keeps the id AP-16.
+
+- **The input.** `ask_on_task` takes one optional field, `for`: the email of a member. The edge sends it with the question only, and not with the start of the run. With no `for`, the body of the question is as it was.
+- **The text of the tool.** "When the decision belongs to another person, such as the owner for a merge approval, a flip or money, or a reviewer for a review, set `for` to that person's email." `lane-rules.md` rule 4 holds the same rule for the box lanes.
+- **The check (V11).** `agent_runs.ask_for_of` runs after the replay check and before any write. The named person must be an active member of the org of the session (R5), and must be able to open the task (`notifications.deliverable`). The person must also be in the circle, or hold the role owner, admin or manager. The circle is the run's member, the creator, `task_audience()` (the assignees, the task watchers and the watchers of the project chain) and the lead, with the walk of `authority.py`. Else the route answers 422 `ask_for_refused` with one fixed text. It writes no question, no comment and no bell. The edge then releases the run that it started.
+- **The storage.** The address goes in `content.for` of the elicitation, in lower case. It does not go in `content_metadata`, because a question with `content_metadata` is a typed request that only the run's member answers (`typed_question`). So the slice adds no migration.
+- **The answer set.** `answer_reason_sql` adds `asked_you` FIRST: the newest open question of the run names the reader in `for`. The named person is the one that the decision belongs to, so that reason is the truest one. `person_may_answer_sql` reads the same text, so "For me", `can_answer`, the write rule, "Waiting on me" and the My Day card all follow it. The name binds the open question only. A later question with no `for` drops it.
+- **The refusal.** A person outside the set gets 403. When the question names a person, the text names that person first: "Only <named>, whom the agent asked, <member>, the creator of the task, …". With no `for`, the text is as it was.
+- **The bell.** The named person joins the audience of the `agent_question` bell. The run's member keeps the bell too, because the answer returns to the member's session. The write and the bell read no flag. The read routes stay dark behind `AGENT_QUESTIONS_ORGS`.
+- **The fence.** `tests/unit/test_agent_ask_for_r8.py` on R8, with five named mutations (F1 to F5). The edge half is `TestTheForOfAnAsk` in `test_mcp_edge_agent_runs.py`.
+- **Verify.** `uv run pytest tests/unit/test_agent_ask_for_r8.py tests/unit/test_agent_questions_r8.py tests/unit/test_mcp_edge_agent_runs.py tests/unit/test_mcp_edge_coverage.py -rs`, with the dev database exported. No R8 test may skip.
+- **Rung and demo.** Rung 1. The demo: an agent asks the owner to approve a merge with `for`, and the question shows under "For me" for the owner, with a bell. The owner answers, and the agent goes on.
+- **Slice 2 (not built).** The "Asks you" card and the `asked_you` tag in the list (`agentQuestions.ts` reads an unknown `why` as no tag today).
+
 **Build order.**
 
 1. AP-BUG-1 at once (BUILT).
@@ -665,7 +681,7 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 3. AP-2a, AP-4 and AP-9. Then AP-2b after AP-1c and AP-8, and AP-2c after AP-1b.
 4. AP-3, AP-10 and AP-11.
 5. AP-15, then AP-12, AP-5 and AP-6.
-6. AP-13. Then AP-16, after AP-15 (AP-Q10 is answered). AP-14 waits (AP-Q7).
+6. AP-13. AP-16 does not wait for AP-15 (D239): it ships on the lists of D-EA-14, and AP-15 and AP-1b read the same field later. AP-14 waits (AP-Q7).
 7. AP-17 after AP-1a. AP-18 after AP-17. AP-17 can start now, because AP-1a is merged.
 
 **Task 1750 and PR 1741.** The PR fixes the bug that the owner hit on 2026-11-05. It merged as `c4c17132f`. AP-2 moves its section to `/waiting` (AP-Q8). EA-18c (§2.2 item 2b) then made that section the fallback of the Approvals tabs. So the move waits on AP-Q12.
@@ -721,7 +737,7 @@ A run that SKIPS the R8 suites proves nothing (843 tests skip with no database).
 | V7 | `tests/unit/test_waiting_seam_r8.py` (AP-12 cases) | Advisory until AP-12 |
 | V8 | `src/app/waiting/lib/waitCard.test.ts` (new, AP-4) | Advisory until AP-4 |
 | V9, V10, the circle half of V1 | `tests/unit/test_waiting_seam_r8.py` (AP-15 cases) | Advisory until AP-15 |
-| V11 | `tests/unit/test_agent_ask_for_r8.py` (new, AP-16) | Advisory until AP-16 |
+| V11 | `tests/unit/test_agent_ask_for_r8.py` (AP-16) | Binds when AP-16 merges |
 | A blocked row never counts. Each AP-Q11 kind keeps V1 to V3 and V6 | `tests/unit/test_waiting_seam_r8.py` (AP-17 cases) | Advisory until AP-17 |
 | One "Needs you" control, and the old controls only with the flag off | A vitest beside the control (AP-18) | Advisory until AP-18 |
 | The pane stays `preview` | `src/lib/nav.test.ts` (AP-2a case) | Binds when AP-2a merges |
@@ -752,6 +768,8 @@ No palette, bell, assistant rail or ⌘K listener of its own.
 
 At 10:33 UTC the owner answered AP-Q10: "Yes, a person of the circle only". AP-Q9 keeps its working default.
 
+On 2026-11-29 at 20:48 UTC the owner amended AP-Q10 on task 4346 (answer `d44d9e1d`): "Circle, plus the owner, admins and managers. The named person may answer." `work_plan.md` §3 records it as D239. The owner also chose Q-C: AP-16 ships now on the lists of D-EA-14 (For me, Waiting on me and My Day). The later Waiting seam (AP-15, AP-1b) reads the same field.
+
 On 2026-11-08, in chat, the owner asked AP-Q11 and accepted its recommended answer: "go ahead with your recomendation" (task 2300).
 
 Each open question has a recommended answer. The build uses it as a working default only where the row says so.
@@ -767,7 +785,7 @@ Each open question has a recommended answer. The build uses it as a working defa
 | **AP-Q7** | May a member forward an agent question to another person? | (a) Yes, AP-14. (b) Not now | **(b).** Forward needs the answer to go back to the run. Build it after AP-8 shows use | Yes |
 | **AP-Q8** | PR 1741 (task 1750)? | (a) Merge it now, and AP-2 moves its section. (b) Hold it for AP-2 | **(a).** It fixes the bug that the owner hit today | Yes |
 | **AP-Q9** | When does an owned wait with no answer open to its circle? | (a) After 24 hours. (b) Only when the member cannot act. (c) At once: the circle counts every wait | **(a).** The circle sees the wait at once in "Near you". The count and one bell come after a day, so the member gets the first chance | Yes |
-| **AP-Q10** | May an agent name the person its question is for? | (a) Yes, one person of the circle only (AP-16). (b) No. The question stays with the run's member | **(a).** The circle gets the bell of each question already, so the field reaches nobody new. It changes part of AP-Q4, so the owner decided. **ANSWERED 2026-11-06 10:33 UTC: "Yes, a person of the circle only" (a).** | No |
+| **AP-Q10** | May an agent name the person its question is for? | (a) Yes, one person of the circle only (AP-16). (b) No. The question stays with the run's member | **(a).** The circle gets the bell of each question already, so the field reaches nobody new. It changes part of AP-Q4, so the owner decided. **ANSWERED 2026-11-06 10:33 UTC: "Yes, a person of the circle only" (a). AMENDED 2026-11-29 20:48 UTC (task 4346, answer `d44d9e1d`, D239): "Circle, plus the owner, admins and managers. The named person may answer."** | No |
 | **AP-Q11** | Do "Needs attention" and "Waiting on you" become one? | (a) One "Needs you" in three groups (Now, Clean-up, Blocked), built on this seam. Yours by default, "Everyone" in a project, blocked rows not counted. (b) Keep two lists | **(a)** (§5.8). **ANSWERED 2026-11-08, in chat (a).** | No |
 | **AP-Q12** | When does the task 1750 section leave `/approvals`? EA-18c now draws it while `AGENT_QUESTIONS_ORGS` is off, or after a failed read | (a) At AP-2c, in the PR that makes `/waiting` live. A link to `/waiting` takes its place. The EA-18c tab "Agent questions" stays, as door 3 of D-EA-14. (b) In AP-2a, while `/waiting` is `preview`. A member then has no sidebar way to the list | **(a). OPEN.** | No. AP-2a leaves `/approvals` as it is |
 | **AP-Q13** | With `AGENT_QUESTIONS_ORGS` on, which rule lists the agent rows of `/waiting`? | (a) D-EA-14: the page reads `GET /projects/agent-questions?scope=mine`, so the page and the Approvals tab list one set. This also answers §2.2 item 2a for AP-1b. (b) AP-Q2: the run's member only, as AP-2a is built | **(a). OPEN.** Decide it before AP-2c | No. AP-2a keeps AP-Q2 |
@@ -784,4 +802,5 @@ Each open question has a recommended answer. The build uses it as a working defa
 - 2026-11-07 — AP-1a merged as `bf0ece44b`. AP-2a built on branch `pro-ap2` (task 1617). §8 splits AP-2 into AP-2a, AP-2b and AP-2c. §5.1 places the row in the Personal Center group, and it holds the lead's count rule (option (a)) and the dark rule. §9, §10 and §12 name the files of AP-2a.
 - 2026-11-08 — AP-BUG-3 (task 2241) merged as `c922445a9`. A run that leaves `awaiting` marks every recipient's question bell row read. 170 stale rows were repaired on production by hand.
 - 2026-11-08 — The owner answered AP-Q11 in chat (task 2300). Added §5.8, three kinds in §3.2, the AP-17 providers in §7.3, AP-17 (task 2302) and AP-18 (task 2303) in §8, and two fences in §11.
+- 2026-11-29 — The owner amended AP-Q10 (D239, task 4346). AP-16 slice 1 built on branch `ea18e-mt-fddfa15d`: the field `for`, its check, `asked_you`, the bell and the fence `test_agent_ask_for_r8.py`. V11, §4.5 step 0, §7.4, §8 and §11 follow the answer. Task 4346 builds AP-16, and task 1876 stays its spec task.
 - 2026-11-27 — `main` merged into PR 1844. EA-18c had changed `/approvals`, so the merge keeps the page of `main`, and the pure rules of its older section now live in `app/waiting/lib/waitingForYou.ts`. §5.8 says what AP-2a draws until AP-17. §8 marks the `/approvals` part of AP-2a as not met. §13 adds AP-Q12 and AP-Q13, both open.

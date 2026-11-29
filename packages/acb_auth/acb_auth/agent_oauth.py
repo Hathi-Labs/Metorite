@@ -389,6 +389,12 @@ RUN_HANDOFF_TO_KINDS: tuple[str, ...] = ("run", "lane", "member")
 #: SW-118. The code of the 422 of a taker that the gateway refuses. The detail
 #: names the kind too, and the edge maps each kind to one fixed text.
 RUN_HANDOFF_TO_REFUSED = "handoff_to_refused"
+#: AP-16 (``waiting_on_me.md`` §4.5, D239). The longest address in ``for`` of
+#: ``ask_on_task``: the person that the question is for.
+RUN_ASK_FOR_MAX = 254
+#: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
+#: maps it to one fixed text, and no text echoes the input.
+RUN_ASK_FOR_REFUSED = "ask_for_refused"
 
 
 def answer_change_enabled() -> bool:
