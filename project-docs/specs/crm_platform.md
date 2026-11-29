@@ -2,8 +2,10 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
 > **Built 2026-11-29, task 4282:** a filter value keeps "+", "#" and a leading minus, and a no-break space no longer hides a record (§18.16.6).
 > **Built 2026-11-29, task 4280:** a text or picklist filter of a module counts only the value that the member asked for, in every script (§18.16.6).
+> **Built 2026-11-29, task 4343:** a term answer decides only the word of its question (§18.16.4).
 > **Built 2026-11-18, CRM-Q34-12 (task 3761):** a module route takes the API name or the label of a module. `modules.resolve_module` is the one resolver. It tries the API name, the folded API name, then the label, plural label and singular label. It never guesses between two modules, and an unknown module answers a 404 that names up to 3 close ones. The list, record, timeline, field list, field search, term and aggregate paths use it. No flag, no new tool. Fence: `tests/unit/test_crm_module_resolver.py`.
 > **Built 2026-11-18, CRM-Q34-6 (task 3699):** `crm_list_fields` finds a field by its words in one module or in each mirrored module. It is dark behind `CRM_MODULE_FIND_ORGS`, empty by default.
 > **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
@@ -371,6 +373,16 @@ The slices, in Metorite under sub-epic CRM-Z10 of epic #477:
 | CRM-Z10f | ✅ Decided 2026-10-27 (D133). A cutover org keeps its source labels. The admin can rename them. It amends D95.2 for cutover orgs | Recorded in `work_plan.md` §3 |
 
 The production runs for Fracktal and Shaurrya Tele are the owner's (CRM-Z10-run). Fracktal goes first. Shaurrya Tele goes second, because its custom modules also need CRM-Z10d (D133).
+
+**The names of the core records, and presets (D238.6, 2026-11-29).** D238.6 amends D133.1. A new Native org may start with the names of its preset, for example Contacts as "Patients" in a clinic. The names go in `crm_settings.labels` through `PUT /crm/settings/labels`, the route of CRM-Z10g. A preset adds no store. Mirror mode keeps the names of the source, as the route already enforces. The ids, the API slugs, the door ops and the tool names stay.
+
+The CRM screens already read the names (`GET /crm/mode`, `useSourceLabels`). The chat does not: `apps/agents/agent-crm/agents.py` holds the fixed `ENTITY_LABELS`.
+
+| Slice | Task | What | Tier | Fence |
+|---|---|---|---|---|
+| PRN-1 | 4358 | The CRM chat reads the org's names through the reader of `GET /crm/mode`. The headers, the answers and the rules block of the CRM pack use them | STANDARD | A test: an org that names contacts "Patients" gets "Patients" in the search header, and an org with no names still gets "Contacts" |
+| PRN-2 | 4359 | The record names card offers name sets by industry, and one function writes a set through the one route. A preset install calls the same function later | STANDARD | A vitest of the set fill, and an R8 test of one write with one change history row |
+| PRN-3 | 4360 | The names reach each surface outside the CRM screens: search results, the command palette, My Day cards, notifications and Needs you rows | STANDARD | A vitest renders each surface for an org that names contacts "Patients", and finds no "Contact" text |
 
 ### 3.4.1 The watermark of auto-lead at the switch
 
@@ -8560,6 +8572,10 @@ total of each of the first 2 fields, with the call's filters.
 
 - On the web the question is a card (`ASK FIRST`). On WhatsApp the gateway
   asks it in numbered text, with each total (`text_asks.with_figures`).
+- One question id holds many words, such as "fee" and "fee %". So an answer
+  and a pick decide only the word of the question (`terms.same_term`). Another
+  word gets no card, and nothing is stored for it. When nothing decides and the
+  totals differ, the chat asks in its reply, once in a turn (task 4343).
 - The pick goes through `questions.reply_as`. An admin's pick is the org
   answer. Each other member's pick is the member's own preference, and the
   proposed org answer, so the next member is not asked.
@@ -8600,6 +8616,10 @@ total of each of the first 2 fields, with the call's filters.
   before it, so "-5" is not "5". A short form never drops "+" or "#", and a
   value with a mark still makes a short form ambiguous. Both sides of the
   filter trim a no-break space (task 4282).
+- The read takes **every** distinct value of the field, because a short form
+  is sure only when each value was seen. The guard is `ALIAS_VALUES`
+  (100,000). A read that passes it counts the values equal to the asked one,
+  and no short form (task 4339).
 - `field_sql.text_matches` reads the distinct values of the field, and
   `terms.value_matches` counts each spelling of the value and each short
   form of it.

@@ -4594,7 +4594,7 @@ Owner decision, 2026-10-25, in chat: take the recommendations. Board: **WS-67**.
 
 ### D117 — One chat for the whole app: tool packs in the one assistant, and dynamic sub-agents for parallel work (2026-10-26)
 
-> **Proposed amendment (2026-11-14):** D223 would remove "a workflow" from item 7. It binds only after the owner confirms it.
+> **Amendment (2026-11-14):** D223 removes "a workflow" from item 7. The owner confirmed it on task 3256.
 
 Owner decision, 2026-10-26, in chat. This is the OA-6 gate of D116. Board:
 **WS-67**. Owning spec: **`specs/one_assistant_context.md`**. It amends
@@ -4823,6 +4823,8 @@ Owner decision, 2026-10-27 (see D129). Metorite #820. It clears the WS-7 gate on
 ### D133 — A cutover org keeps its CRM labels. Fracktal cuts over first (2026-10-27)
 
 *Amended by D164 (2026-11-02): a trust ladder sets who approves a CRM change. Own-space changes act at once with Undo.*
+
+*Amended by D238.6 (2026-11-29): a new Native org may start with the names of its preset, for example Contacts as "Patients". Point 1 still holds for a cutover org.*
 
 Owner decision, 2026-10-27 (see D129). Metorite #805 and #806. It amends D95.2 for a cutover org only. `crm_platform.md` §18.9.1 already amended D95.2 for Mirror mode.
 
@@ -6344,19 +6346,20 @@ The audit of TS-2 on 2026-11-14 found it NO-GO as written. TS-2a (task 3222) is 
 
 Fence: each slice of `one_assistant_context.md` §4.2.9 (TS-1 to TS-9, tasks 3195 to 3203, TS-2a, task 3222, TS-1b, task 3207, and the optional TS-1c, task 3213) names its test. Until a slice lands, its rule is advisory (R7). A count test (TS-2a) asserts that the base count rises by 1 with the flag on, and does not change with the flag off. `tests/unit/test_decision_ids.py` fails when two D222 entries merge. **Re-check this number at merge.** On 2026-11-14, main held D221 at most, and no open PR or local worktree held D222 or higher.
 
-### D223 — A workflow offers one AI step, Ask Mira, and no specialist agent. It amends D117 item 7 for workflows (PROPOSED, 2026-11-14)
+### D223 — A workflow offers one AI step, Ask Mira, and no specialist agent. It amends D117 item 7 for workflows (DECIDED, 2026-11-14)
 
-**Status: PROPOSED.** It binds only after the owner confirms it on task 3256. Until then D117 item 7 stands as written. Board: task 3256 (WF-CLEAN). Owning spec: **`specs/ai_studio.md`** §14, rows WFC-0 to WFC-6.
+**Status: DECIDED.** The owner answered on task 3256 on 2026-11-14, 19:38 UTC: yes to Q1, and the recommendations for Q2, Q3, Q4 and Q7. D223 binds from that answer. Board: task 3256 (WF-CLEAN). Owning spec: **`specs/ai_studio.md`** §14, rows WFC-0 to WFC-6.
 
 The owner asked in chat on 2026-11-14 whether the workflow elements match the modules that Metorite has today. The owner also said that the old agents should be gone from the workflows: "I see them still there... I thought we'd deleted all of them." An audit of the code found that the palette, the catalog, the search, the node inspector and the Copilot offer the static agent list of `routes/agent.py`. Production holds 2 workflows in 2 orgs. Neither is published, and neither names an agent. So no data migration is needed.
 
 1. **One AI step.** The palette, the catalog, the search and the Copilot offer one step, "Ask Mira". No specialist agent is offered.
 2. **Old graphs keep working until the owner says otherwise.** `known_agent_names()` and the `agent` node type do not change (R6 expand). A graph that names a specialist still validates, publishes and runs. The inspector shows such a node read only, with an upgrade note.
 3. **A new node type, `ask_mira`,** takes a message and a list of packs. It is read only by default, it has a credit ceiling for each node, and it runs with no egress when nobody watches. It ships dark behind `WORKFLOW_ASK_MIRA_ORGS`.
+   Item 3 is the plan for WFC-3, not a decision to build it. WFC-3 is HIGH, and it asks the owner on its own task before it builds.
 4. **The retirement of a legacy step at run time** is a separate step, and it needs the owner's OK (WFC-5).
 5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". `one_assistant_context.md` OA-10 item 4 and the catalog line of `ai_studio.md` follow when the owner confirms.
 
-**Open for the owner on task 3256.** Q1 is this decision. Q2 asks for a read only default. Q3 asks which packs a node may use. Q4 asks for the credit ceiling. Q7 asks to hide the integrations that have no action.
+**Answered by the owner on task 3256 (2026-11-14).** Q1 is this decision: yes. Q2 (a read only default), Q3 (which packs a node may use), Q4 (the credit ceiling) and Q7 (hide the integrations that have no action) take the recommendations that the task states.
 
 **Revisit.** Only the owner confirms or reopens this. D117 names the owner as the one who reopens it.
 
@@ -6601,6 +6604,29 @@ Owner decision, 2026-11-29, in chat. The question stood on task 4291 (run `3fcdd
 This decision flips no flag. The switch that lets an org send mail to an outside person stays the owner's (`CLAUDE.md` §3a rule 3). SF-6 (the GitHub connection on production) stays an owner gate.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D237 entries exist. The fences of each SF row are in `software_factory.md` §13, advisory until each slice builds.
+
+### D238 — AI Studio boundaries: email rules start workflows, one rule for each field store, "Built-in tools", the chat runs app actions, presets name the CRM records, and a sub-app feels native in its host (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29, in chat, on task 4350. The owner asked for a review of how apps, workflows and skills fit. The agent answered with five recommendations and one question. The owner accepted all five and answered the question with yes.
+
+```text
+"Go ahead with your recommendations, and allow presets to rename."
+"Basically, a seamless integration between existing apps is what I'm looking for."
+```
+
+**The model stays (D127, D146, D205).** A Studio package holds up to five layers: objects, actions, workflows, views and a skill. An action is the unit that apps, workflows and the chat share. A skill tells Mira when and how to use actions. A tool that the chat builds on the fly is a sandbox tool, kept as a package (D187, the D235 map). This decision changes none of that.
+
+1. **D238.1: email rules match the mail, and workflows act across apps.** The email rule engine (`routes/email/automation/`) stays the one place that decides which mail matches. The workflow engine (D6) stays the one place for a step that reaches another app. One bridge joins them. A rule action `START_WORKFLOW` emits `email.rule.matched` on the one event bus, and a workflow starts on it. A rule action `ADD_TASK` puts the mail in the one task store through the mail-to-task seam (`routes/tasks/capture_email.py`). The rule engine gets no other new action type. `workflows_app.md` §15 holds the rows ERW-1 to ERW-5.
+2. **D238.2: the chat proposes the smallest setup.** When every step stays in the mailbox, or is "Add a task", Mira proposes a rule alone. When a step reaches another app, she proposes a rule and a workflow together. The member approves both on one card, and sees one automation. Row ERW-4.
+3. **D238.3: one rule picks the field store.** An admin's field on a built-in record goes in the store of that app. A field from a package or a preset on a built-in record goes in `package_field_value`. A new record kind, a file, a link to another record or a list of items is a Studio object. `app_data` holds the storage of a code-format app only. `building_blocks.md` §4.1 holds the rule. A merge of the stores stays a later decision.
+4. **D238.4: the admin page says "Built-in tools".** The tool families of WS-23 are tools, and a skill is a Studio skill. Only the words change. The code names and the ids stay.
+5. **D238.5: the chat runs the actions of a published app, as the member.** This answers the question of G7 in `chat_reach.md` with yes. The actions reach the chat as the catalog actions of the app's skill (F3), through the one action door. It is the next Studio priority after rung 0. Task 3762, HIGH tier.
+6. **D238.6: a preset may name the core records of the CRM.** For example, Contacts reads "Patients". The names go in `crm_settings.labels` through `PUT /crm/settings/labels`, the seam of CRM-Z10g, and a preset adds no store. This amends D133.1, so a new Native org may start with the names of its preset. Mirror mode keeps the names of the source. The ids, the API slugs, the door ops and the tool names stay. Every surface and the chat show the org's names. `crm_platform.md` §3.4 holds the rows PRN-1 to PRN-3.
+7. **D238.7: a sub-app feels native in its host.** A package with `extends` shows inside its host app: in the menu, on the record page, on the timeline, in search, in the chat and in workflows. `package_host.md` §8.5 holds the checklist, the state of each item and the demo.
+
+This decision flips no flag. Health data in a clinic app still waits on D174.6 and STU-Q11. A demo uses sample data only.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D238 entries exist. D238.1 gets the fence of ERW-3, which pins the set of rule action types. The other points are advisory until their rows build. Each row names its fence.
 
 ## 4. Single-owner registry (who owns duplicated work)
 

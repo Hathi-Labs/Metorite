@@ -83,6 +83,7 @@ import {
   uploadProblem,
 } from "../lib/importFlow";
 import { personDisplayName } from "@/lib/personName";
+import { productName } from "@/lib/brand";
 
 const UNASSIGNED = "__unassigned__";
 const NEW_SPACE = "__new_space__";
@@ -707,7 +708,7 @@ export default function ImportDialog({ open, onClose, roots, onDone, onOpenSpace
                     columns. On a phone each control carries its own label. */}
                 <div className="hidden items-center gap-2 px-2 pb-1 text-[11px] font-medium text-muted-foreground sm:flex">
                   <span className="min-w-0 flex-1">ClickUp status</span>
-                  <span className="w-[12rem]">Metorite status</span>
+                  <span className="w-[12rem]">{productName()} status</span>
                   <span className="w-[9rem]">Stage</span>
                 </div>
                 <ul className="divide-y divide-border rounded-md border border-border">
@@ -738,7 +739,7 @@ export default function ImportDialog({ open, onClose, roots, onDone, onOpenSpace
                           )}
                         </div>
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-[11px] text-muted-foreground sm:hidden">Metorite status</span>
+                          <span className="text-[11px] text-muted-foreground sm:hidden">{productName()} status</span>
                           <SelectButton
                             label={`What ${status.name} becomes`}
                             prefix="Becomes"
@@ -801,9 +802,9 @@ export default function ImportDialog({ open, onClose, roots, onDone, onOpenSpace
 
         {step === "map" && plan && (plan.columns?.length ?? 0) > 0 && (
           <section className="flex flex-col gap-2 text-sm">
-            <h3 className="text-xs font-semibold">Columns Metorite does not read</h3>
+            <h3 className="text-xs font-semibold">Columns {productName()} does not read</h3>
             <p className="text-xs text-muted-foreground">
-              The file has columns with no place in Metorite, often ClickUp custom fields. Keep one, and each task
+              The file has columns with no place in {productName()}, often ClickUp custom fields. Keep one, and each task
               lists its value at the end of its description.
             </p>
             <ul className="divide-y divide-border rounded-md border border-border">
@@ -950,7 +951,7 @@ function Review({ run }: { run: ImportRun | null }) {
       )}
       {plan.to_update > 0 && (
         <p className="text-xs">
-          <Badge tone="primary">{plan.to_update.toLocaleString()}</Badge> tasks are already in Metorite. Each one takes
+          <Badge tone="primary">{plan.to_update.toLocaleString()}</Badge> tasks are already in {productName()}. Each one takes
           ClickUp&apos;s changes, except where somebody edited it here: that edit is kept.
         </p>
       )}
