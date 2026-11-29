@@ -239,6 +239,68 @@ async def test_an_admin_answer_decides_for_everyone_and_another_org_sees_nothing
     assert bad.status_code == 422
 
 
+def _questions_row(p: Any, org: str) -> str:
+    """The stored state of ``zoho:questions`` of *org*, as text."""
+    with p.admin_engine.begin() as c:
+        found = c.execute(text(
+            "SELECT cursor_state::text FROM crm_sync_cursors WHERE organization_id = "
+            "CAST(:o AS uuid) AND module = 'zoho:questions'"), {"o": org}).scalar()
+    assert found and "ip-billing" in found, found
+    return str(found)
+
+
+@pytest.mark.parametrize("word", [
+    f"{TERM} \u092e\u093e\u0938\u093f\u0915", f"{TERM} %", f"\u0928\u092f\u093e {TERM}",
+])
+async def test_an_answer_decides_only_the_word_of_its_question(
+    af, app_engine, monkeypatch, word: str,
+) -> None:
+    """Task 4343: one question id holds many words, so an admin's answer of
+    "IP billing" reached each of them."""
+    from urllib.parse import quote
+
+    p = af
+    seed(p, p.org_a)
+    await _replay(p, member(p.org_a), monkeypatch, SCRIPT)
+    # The question is open: the other word gets no card.
+    open_read = (await call(p, member(p.org_a, 4), "GET",
+                            f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")
+                 ).json()
+    assert open_read["ask"] is None and open_read["other_word"] is True, open_read
+    # A member's own pick, and then an admin's answer.
+    picked = await call(p, member(p.org_a, 3), "POST", f"/crm/questions/{QID}/reply",
+                        {"choice": "IPF_Charges"})
+    assert picked.status_code == 200, picked.text
+    mine = (await call(p, member(p.org_a, 3), "GET",
+                       f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert mine["by"] is None and mine["field"] is None, mine
+    theirs = (await call(p, member(p.org_a, 5), "GET",
+                         f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert theirs["by"] is None, theirs
+    done = await call(p, _user(p.org_a), "POST", f"/crm/questions/{QID}/answer",
+                      {"value": "Total_IP_Infra"})
+    assert done.status_code == 200, done.text
+    before = _questions_row(p, p.org_a)
+    got = (await call(p, member(p.org_a, 3), "GET",
+                      f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert got["id"] == QID and got["by"] is None and got["field"] is None, got
+    assert got["ask"] is None and got["held"] is False and got["other_word"] is True
+    # The stored question and its answer stay as they were.
+    assert _questions_row(p, p.org_a) == before
+    # The word of the question still reads its answer, and the wire is as before.
+    same = (await call(p, member(p.org_a, 3), "GET",
+                       "/crm/terms/resolve?entity=module:Invoices&term=ip-BILLING")).json()
+    assert (same["by"], same["field"]) == ("admin", "Total_IP_Infra")
+    assert "other_word" not in same
+    out = await _replay(p, member(p.org_a, 3), monkeypatch, [
+        ("crm_aggregate", {"entity": "module:Invoices", "term": word,
+                           "field_filters": SEPTEMBER})])
+    from acb_skills import crm_tools
+
+    assert out[0].startswith(crm_tools.ASK_FIRST) and "Give no total yet" in out[0], out[0]
+    assert "and with no term" in out[0]
+
+
 async def test_a_text_filter_counts_each_spelling_and_seeds_the_alias_fact(
     af, app_engine,
 ) -> None:
