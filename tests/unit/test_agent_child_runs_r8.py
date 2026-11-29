@@ -76,6 +76,39 @@ the migration.
 * C19. ``acb_auth.agent_oauth.MCP_ROUTES``: add the GET of the children.
   ``test_mcp_edge_coverage.py``
   ``test_sw114_report_subagent_is_the_one_write_of_the_children_route``.
+
+SW-114c adds the path word ``session`` in place of a run id. The route then
+takes the newest open task run of the caller's member, connection AND MCP
+session key (``agent_runs._SESSION_RUN_SQL``), and else the one 404.
+``TestTheSessionRun`` pins each refusal of the condition of metorite-78.
+
+* S1. ``G`` ``_SESSION_RUN_SQL``: drop ``session_key = CAST(:sk AS text)``.
+  ``test_two_sessions_of_one_connection_each_get_their_own_run`` and
+  ``test_the_newest_open_run_of_that_session_gets_the_child``.
+* S2. ``G`` ``_SESSION_RUN_SQL``: drop ``connection_id = CAST(:cid AS uuid)``.
+  ``test_a_newer_run_outside_the_session_never_hides_its_own_run``. The
+  lock re-check of :func:`_parent_for_child` is a second wall, so
+  ``test_the_same_key_on_another_connection_is_the_one_404`` stays 404.
+* S3. ``G`` ``_SESSION_RUN_SQL``: drop ``member_email = :me``. No test
+  fails alone: a connection is of one member, so the connection test
+  covers it, and the member test of :func:`_parent_for_child` is a third
+  wall. ``test_another_member_with_the_same_key_is_the_one_404`` pins it.
+* S4. ``G`` ``_SESSION_RUN_SQL``: drop ``status = ANY(:open)``.
+  ``test_a_newer_run_outside_the_session_never_hides_its_own_run``. The
+  open test of :func:`_check_open_parent` is a second wall.
+* S5. ``G`` ``_child_target``: take a missing key as a key. No test fails:
+  the pick binds NULL, and ``session_key = NULL`` matches no row. That is
+  the second wall, and ``test_no_session_key_is_the_one_404_and_writes_nothing``
+  pins the answer.
+* S6. ``G`` ``_SESSION_RUN_SQL``: ``ORDER BY r.created_at ASC``.
+  ``test_the_newest_open_run_of_that_session_gets_the_child``.
+* S7. ``G`` ``_SESSION_RUN_SQL``: match ``session_key IS NULL OR`` the key.
+  ``test_a_newer_run_outside_the_session_never_hides_its_own_run``. The
+  lock re-check of the key is a second wall, so
+  ``test_a_run_with_no_session_key_is_never_picked`` stays 404.
+* S8. ``G`` ``_parent_for_child``: drop the SW-114c re-check of the key and
+  the connection. No R8 test fails alone: the pick is the first wall.
+  ``test_the_lock_re_checks_the_key_and_the_connection`` (hermetic) holds it.
 """
 
 from __future__ import annotations
@@ -941,6 +974,195 @@ class TestTheDarkRoute:
         assert len(_child_rows(w, theirs)) == 1
 
 
+_SESSION_PATH = "/projects/agent-runs/session/children"
+
+
+async def _session_child(call: Any, user: Any, label: str = "verifier",
+                         **extra: Any) -> Any:
+    """SW-114c. One start with no run id: the path word ``session``."""
+    body = {"agent_id": f"sub-{next(_agent_ids)}", "agent_label": label, **extra}
+    return await call(user, "POST", _SESSION_PATH, body)
+
+
+def _all_children(w: Any) -> list[Any]:
+    return _rows(w.p, "SELECT id, parent_run_id, status, idempotency_key FROM pm_agent_runs"
+                      " WHERE kind = 'child' ORDER BY created_at")
+
+
+@_DB_GATE
+class TestTheSessionRun:
+    """SW-114c (``agent_coordination.md`` SW-114c, the condition of
+    metorite-78). With no run id, the child goes under the newest open run
+    of the caller's member, connection AND MCP session. Each other case is
+    the one 404 of a run id that names no run, and nothing is written."""
+
+    async def test_the_newest_open_run_of_that_session_gets_the_child(self, w):
+        """A session that holds two open runs gives the child to the newer
+        one. A newer run of another session of the same connection does not
+        take it."""
+        key = _key()
+        mine = _in_session(w.alice, key)
+        async with _session(w.p) as call:
+            older = await _claim(call, mine, _fresh(w))
+            newer = await _claim(call, mine, _fresh(w))
+            other = await _claim(call, _in_session(w.alice, _key()), _fresh(w))
+            made = await _session_child(call, mine, agent_id="pick-1")
+        assert made.status_code == 201, made.text
+        assert made.json()["run"]["parent_run_id"] == newer
+        assert [str(r.parent_run_id) for r in _all_children(w)] == [newer]
+        assert _child_rows(w, older) == [] and _child_rows(w, other) == []
+        [row] = _child_rows(w, newer)
+        assert row.idempotency_key == f"child:{newer}:pick-1"
+        assert (row.session_key, str(row.connection_id)) == (None, w.conn_alice)
+
+    async def test_two_sessions_of_one_connection_each_get_their_own_run(self, w):
+        """The R8 "Done when" of SW-114c. Two terminals of one connection
+        each report under their own run, whichever run is newer."""
+        a, b = _in_session(w.alice, _key()), _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            run_a = await _claim(call, a, _fresh(w))
+            run_b = await _claim(call, b, _fresh(w))
+            by_a = await _session_child(call, a, agent_id="two-a")
+            by_b = await _session_child(call, b, agent_id="two-b")
+            stop_a = await call(a, "POST", _SESSION_PATH, {"agent_id": "two-a",
+                                                           "event": "stop"})
+        assert by_a.status_code == 201 and by_b.status_code == 201, (by_a.text, by_b.text)
+        assert by_a.json()["run"]["parent_run_id"] == run_a
+        assert by_b.json()["run"]["parent_run_id"] == run_b
+        assert stop_a.status_code == 200 and stop_a.json()["ended"] is True, stop_a.text
+        assert [r.status for r in _child_rows(w, run_a)] == ["completed"]
+        assert [r.status for r in _child_rows(w, run_b)] == ["in_progress"]
+
+    async def test_no_session_key_is_the_one_404_and_writes_nothing(self, w):
+        """The R8 "Done when" of SW-114c: a call with no run id and no session
+        key (the header is absent, or sessions are off) gets the not-found.
+        It never falls back to the member and the connection alone. A person
+        keeps the refusal of a person."""
+        async with _session(w.p) as call:
+            await _claim(call, w.alice, _fresh(w))
+            await _claim(call, _in_session(w.alice, _key()), _fresh(w))
+            bare = await _session_child(call, w.alice)
+            empty = await _session_child(call, _in_session(w.alice, ""))
+            stop = await call(w.alice, "POST", _SESSION_PATH, {"agent_id": "x",
+                                                               "event": "stop"})
+            person = await _session_child(call, w.alice_person)
+        for answer in (bare, empty, stop):
+            assert answer.status_code == 404, answer.text
+            assert answer.json() == {"detail": _REFUSED}
+        assert person.status_code == 422, person.text
+        assert _all_children(w) == []
+
+    async def test_a_run_with_no_session_key_is_never_picked(self, w):
+        """A run that a call outside an MCP session opened has no key. It is
+        of no session, so a session never takes it by the fallback."""
+        key = _key()
+        async with _session(w.p) as call:
+            keyless = await _claim(call, w.alice, _fresh(w))
+            answer = await _session_child(call, _in_session(w.alice, key))
+        [row] = _rows(w.p, "SELECT session_key FROM pm_agent_runs WHERE id = CAST(:i AS uuid)",
+                      i=keyless)
+        assert row.session_key is None
+        assert answer.status_code == 404 and answer.json() == {"detail": _REFUSED}
+        assert _all_children(w) == []
+
+    async def test_the_same_key_on_another_connection_is_the_one_404(self, w):
+        """A run of the same member and the same session key, but of another
+        connection, is not the caller's. It is the 404, never the 403 of a
+        run id, so the fallback says nothing of the other connection."""
+        key = _key()
+        async with _session(w.p) as call:
+            await _claim(call, _in_session(w.alice, key), _fresh(w))
+            start = await _session_child(call, _in_session(w.alice_2, key))
+            stop = await call(_in_session(w.alice_2, key), "POST", _SESSION_PATH,
+                              {"agent_id": "x", "event": "stop"})
+        for answer in (start, stop):
+            assert answer.status_code == 404 and answer.json() == {"detail": _REFUSED}
+        assert _all_children(w) == []
+
+    async def test_another_member_with_the_same_key_is_the_one_404(self, w):
+        """Another member of the same organization, and a member of another
+        organization, with the same session key find no run."""
+        key = _key()
+        async with _session(w.p) as call:
+            await _claim(call, _in_session(w.alice, key), _fresh(w))
+            by_bob = await _session_child(call, _in_session(w.bob, key))
+            by_other = await _session_child(call, _in_session(w.other, key))
+        for answer in (by_bob, by_other):
+            assert answer.status_code == 404 and answer.json() == {"detail": _REFUSED}
+        assert _all_children(w) == []
+
+    async def test_only_a_closed_run_in_the_session_is_the_one_404(self, w):
+        key = _key()
+        mine = _in_session(w.alice, key)
+        async with _session(w.p) as call:
+            run = await _claim(call, mine, _fresh(w))
+            fin = await call(mine, "POST", f"/projects/agent-runs/{run}/finish", {})
+            assert fin.status_code == 200, fin.text
+            answer = await _session_child(call, mine)
+        assert answer.status_code == 404 and answer.json() == {"detail": _REFUSED}
+        assert _all_children(w) == []
+
+    async def test_a_newer_run_outside_the_session_never_hides_its_own_run(self, w):
+        """Each decoy is newer than the session's own run: a run of the same
+        key on another connection, a run of another member with the same
+        key, a closed run of the session, and a run with no key. The pick
+        passes over each, so the child still goes under the session's run."""
+        key = _key()
+        mine = _in_session(w.alice, key)
+        async with _session(w.p) as call:
+            own = await _claim(call, mine, _fresh(w))
+            await _claim(call, _in_session(w.alice_2, key), _fresh(w))
+            await _claim(call, _in_session(w.bob, key), _fresh(w))
+            closed = await _claim(call, mine, _fresh(w))
+            fin = await call(mine, "POST", f"/projects/agent-runs/{closed}/finish", {})
+            assert fin.status_code == 200, fin.text
+            # An end clears the key. The admin puts it back, a state that no
+            # route makes, so only the status test of the pick passes it over.
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET session_key = :k"
+                               " WHERE id = CAST(:i AS uuid)"), {"k": key, "i": closed})
+            await _claim(call, w.alice, _fresh(w))
+            made = await _session_child(call, mine, agent_id="decoy-1")
+        assert made.status_code == 201, made.text
+        assert made.json()["run"]["parent_run_id"] == own
+        assert [str(r.parent_run_id) for r in _all_children(w)] == [own]
+
+    async def test_a_duplicate_start_by_both_ways_writes_one_child(self, w):
+        """The box hook names the run id, and the ``mcp_tool`` hook names
+        none. Both can report one sub-agent. The key of the parent and the
+        ``agent_id`` absorbs the second start, in either order."""
+        mine = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            run = await _claim(call, mine, _fresh(w))
+            by_session = await _session_child(call, mine, agent_id="dup-1")
+            by_id = await _child(call, mine, run, agent_id="dup-1")
+            by_id_2 = await _child(call, mine, run, agent_id="dup-2")
+            by_session_2 = await _session_child(call, mine, agent_id="dup-2")
+            stop_id = await _stop(call, mine, run, "dup-1")
+            stop_session = await call(mine, "POST", _SESSION_PATH,
+                                      {"agent_id": "dup-1", "event": "stop"})
+        assert by_session.status_code == 201, by_session.text
+        assert by_id.status_code == 200 and by_id.json()["created"] is False, by_id.text
+        assert by_id.json()["run"]["id"] == by_session.json()["run"]["id"]
+        assert by_id_2.status_code == 201, by_id_2.text
+        assert by_session_2.status_code == 200, by_session_2.text
+        assert by_session_2.json()["run"]["id"] == by_id_2.json()["run"]["id"]
+        assert stop_id.json()["ended"] is True
+        assert stop_session.status_code == 200 and stop_session.json()["ended"] is False
+        rows = _child_rows(w, run)
+        assert sorted(r.idempotency_key for r in rows) == [
+            f"child:{run}:dup-1", f"child:{run}:dup-2"]
+
+    async def test_the_flag_off_is_the_one_404_for_the_word_too(self, w, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_map_orgs", "")
+        mine = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            await _claim(call, mine, _fresh(w))
+            answer = await _session_child(call, mine)
+        assert answer.status_code == 404 and answer.json() == {"detail": _REFUSED}
+        assert _all_children(w) == []
+
+
 def _open_child_rows(c: Any, parent: str) -> list[Any]:
     return list(c.execute(text(
         "SELECT id FROM pm_agent_runs WHERE parent_run_id = CAST(:p AS uuid)"
@@ -994,3 +1216,45 @@ class TestTheEndOfTheChildren:
         sql = agent_runs._END_CHILDREN_SQL
         assert "parent_run_id = CAST(:rid AS uuid)" in sql and "kind = 'child'" in sql
         assert "status = ANY(:open)" in sql
+
+
+class TestTheSessionLockRecheck:
+    """Hermetic, SW-114c (S8). After the lock, :func:`agent_runs._parent_for_child`
+    re-checks that the picked run still carries the caller's session key and
+    connection. A pick that a concurrent write made stale is the one 404,
+    never the 403 of a run id."""
+
+    @staticmethod
+    def _db(row: Any) -> Any:
+        class _Db:
+            async def execute(self, statement: Any, params: dict) -> Any:
+                return SimpleNamespace(fetchone=lambda: row)
+
+        return _Db()
+
+    def _row(self, *, key: str | None, connection: str) -> Any:
+        return SimpleNamespace(id=uuid.uuid4(), kind="run", member_email=ALICE,
+                               connection_id=connection, session_key=key,
+                               status="in_progress", task_id=uuid.uuid4())
+
+    async def test_the_lock_re_checks_the_key_and_the_connection(self) -> None:
+        from fastapi import HTTPException
+        from gateway.routes.projects import agent_runs
+
+        conn = str(uuid.uuid4())
+        user = _in_session(_agent(ALICE, str(uuid.uuid4()), conn, R8_VIA), "K" * 22)
+        stale = (self._row(key="other-key", connection=conn),
+                 self._row(key=None, connection=conn),
+                 self._row(key="K" * 22, connection=str(uuid.uuid4())))
+        for row in stale:
+            with pytest.raises(HTTPException) as caught:
+                await agent_runs._parent_for_child(self._db(row), user, str(row.id),
+                                                   start=False, session="K" * 22)
+            assert caught.value.status_code == 404, row
+            assert caught.value.detail == _REFUSED
+        good = self._row(key="K" * 22, connection=conn)
+        assert await agent_runs._parent_for_child(
+            self._db(good), user, str(good.id), start=False, session="K" * 22) is good
+        # With a run id (no session), the key of the run is not read.
+        assert await agent_runs._parent_for_child(
+            self._db(stale[0]), user, str(stale[0].id), start=False) is stale[0]

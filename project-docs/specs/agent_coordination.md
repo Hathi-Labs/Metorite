@@ -44,7 +44,7 @@
 
 **Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 527) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-118 (a handoff names its taker, no migration) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** SW-119 is not built.
 
-**Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. Nothing of it is built.
+**Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. **SW-114c (the session fallback of `report_subagent`, task 4212) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-29, with no migration. The live check on a laptop with OAuth is open.**
 
 **ORCH-0 (task 4145) amended the map on 2026-11-28 (§3.12.10).** It names the four causes of "No orchestrator", the orchestrator rule, the dispatch record, the node lifetime and the topologies. The rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115 are new (tasks 4151 to 4154, 4136), and SW-59 is amended (task 4135). Nothing of it is built.
 
@@ -2742,6 +2742,7 @@ They keep their own gates.
 - **Done when.** A laptop session with OAuth dispatches a verifier, and the verifier shows under its run on the map. R8: a call with no `run_id` and no session key gets the not-found, and two sessions of one connection each get their own run.
 - **Fence.** `tests/unit/test_agent_child_runs_r8.py` (extended), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (the run seam). **Gate.** AGENT-SAFE. At dispatch, check on a real Claude Code that an `mcp_tool` hook calls through the session's own connection, and check the production value of `agent_mcp_sessions_enabled`. **Depends on.** SW-114b, SW-7.
+- **As built (task 4212), 2026-11-29.** No migration, dark behind `AGENT_MAP_ORGS`. The route stays `POST /projects/agent-runs/{run_id}/children`. With no `run_id`, the edge sends the path word `session` (`agent_oauth.CHILD_RUN_PATH_PATTERN`, on this one pair). `agent_runs._SESSION_RUN_SQL` picks the newest open task run of the member, the connection and the key of the signed `X-Agent-Session`. A run with no key never matches. The pick then takes the lock and the checks of a run id (`_parent_for_child`), and the lock re-checks the key and the connection. Each miss is the 404 of `CHILD_PARENT_REFUSED`. `.claude/settings.json` adds an `mcp_tool` hook on server `metorite` beside the command hook of SW-114b. When both run, the key of the parent and the `agent_id` absorbs the second start. Fences: `test_agent_child_runs_r8.py` (`TestTheSessionRun`), `test_mcp_edge_report_subagent.py` (`TestTheSessionRun`), `subagent-report.test.mjs`. Open: the live check of "Done when" on a laptop with OAuth.
 
 #### SW-117 · A wait names what it waits on
 
@@ -3033,7 +3034,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip |
 | SW-115 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-116 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_label_fence.py`, and the tests of the lane hooks |
-| SW-114c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py` |
+| SW-114c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_report_subagent.py`, and `node --test .claude/hooks/subagent-report.test.mjs` |
 | SW-117 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-118 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_handoff_to_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` |
 | SW-119 | `uv run pytest -q -p no:cacheprovider tests/unit/test_delivery_stage.py tests/unit/test_agent_map_r8.py` |
