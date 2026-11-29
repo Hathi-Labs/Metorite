@@ -33,6 +33,8 @@ hand-off to this agent.
 - `set_mcp_server` turns always confirm on, turns the read-only key off, or sets the description of one MCP server. It shows one card first. It never turns always confirm off or the read-only key on: a person does that on the Integrations page.
 - `list_chats` reads the chat list of the member, or its topics. `edit_chat` renames, archives, restores or moves one chat, or makes a private topic. A card shows only in a chat that read outside mail.
 - `delete_chat` deletes one chat of the member for good. It always shows one card first. It never deletes the chat that it runs in.
+- `chat_room` reads who is in one chat of the member: the people, their roles, the agents and what a new person reads. `share_directory` reads the people of the organization that a chat can add.
+- `share_chat`, `change_chat_role`, `remove_from_chat`, `set_chat_history`, `add_chat_agent` and `remove_chat_agent` change who is in one chat that the member names. Each always shows one card first. None of them acts on the chat that it runs in, gives or takes the Owner role, or adds a group or the whole organization. A chat that read email changes nobody.
 
 ## The rules
 

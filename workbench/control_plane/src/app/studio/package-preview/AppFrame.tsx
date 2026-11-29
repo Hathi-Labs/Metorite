@@ -20,6 +20,7 @@ import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 
 import GenerativeUINode from "@/components/GenerativeUINode";
+import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
@@ -69,7 +70,7 @@ import {
 import { usePageState } from "@/lib/studio/usePageState";
 import {
   NOT_IN_LIST_SENTENCE, type QueueChoice, barLayoutsFor, focusDue, isQueue, parseQueueLink, queueLinkBase,
-  queueListNode, queuePane, queueReadFailed, takeFrameLink,
+  queueListNode, queuePane, queueReadFailed, queueSteps, takeFrameLink,
 } from "@/lib/studio/queueModel";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -114,16 +115,18 @@ function DetailCell({ model, door, selected, onPick }: {
  * The open item of a queue (STU-LY-6). It reads the same source as the list, so it shows only a record
  * that the list shows, and its state follows the list (`queuePane`). A choice in the list moves the
  * focus here. Below the width where the list sits beside the item, "Back to the list" returns to the row.
+ * Previous and Next (STU-LY-6b) step through the rows of the list and choose as a row click does.
  */
-function QueuePane({ fields, source, door, selected, choice }: {
+function QueuePane({ fields, source, door, selected, choice, onChoose }: {
   fields: ViewDetail["fields"]; source: { action: string; args?: Record<string, unknown> }; door: StudioDataDoor;
-  selected: string | null; choice: QueueChoice | null;
+  selected: string | null; choice: QueueChoice | null; onChoose: (id: string) => void;
 }) {
   const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
   const pane = queuePane(rows, selected);
   const box = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const shownId = pane.kind === "item" ? String(pane.row.id) : null;
+  const steps = queueSteps(rows.data, shownId, moreLine(rows.data) !== null);
   // The choices that this pane has handled. It starts at the choice of an earlier visit, so a return to
   // the page does not move the focus.
   const handled = useRef(choice?.n ?? 0);
@@ -153,13 +156,26 @@ function QueuePane({ fields, source, door, selected, choice }: {
   return (
     // The scroll margins keep the item clear of the page edge and of the phone bar (`--phone-nav-h`).
     <div ref={box} className={`${PANEL} scroll-mt-3 scroll-mb-[var(--phone-nav-h)]`} data-queue-item={shownId ?? undefined}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {/* The steps keep one place for any title (STU-LY-6b). The title takes the free room and truncates.
+          Beside the list, the steps sit at the right end of the title row. Below that width they take a row
+          of their own under the title, at the right end, and "Back to the list" stays beside the title. */}
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h2 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
           {recordTitle(fields, pane.row)}
         </h2>
-        <span className="@4xl:hidden">
+        <span className="shrink-0 @4xl:hidden">
           <Button variant="ghost" size="sm" icon="ArrowUp" onClick={back}>Back to the list</Button>
         </span>
+        {steps ? (
+          <div role="group" aria-label="Move in the list" data-queue-steps=""
+            className="flex w-full shrink-0 items-center justify-end gap-1 @4xl:w-auto">
+            <span className="whitespace-nowrap text-xs text-muted-foreground" data-queue-position="">{steps.position}</span>
+            <Button variant="ghost" size="icon-sm" icon="ChevronLeft" aria-label="Previous item"
+              disabled={steps.prev === null} onClick={() => steps.prev !== null && onChoose(steps.prev)} />
+            <Button variant="secondary" size="sm" disabled={steps.next === null}
+              onClick={() => steps.next !== null && onChoose(steps.next)}>Next<Icon name="ChevronRight" size={14} /></Button>
+          </div>
+        ) : null}
       </div>
       <StudioDetail fields={fields} record={pane.row} />
     </div>
@@ -292,12 +308,16 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // A link of a row or a card does one act at once, with no page load: it chooses a queue item
   // (STU-LY-6), or it opens its record in the panel. A title link inside a cell editor stops there, so it
   // does not start the inline edit as well (`takeFrameLink`).
+  // A row click, Previous and Next choose an item the same way: `sel`, and the focus moves to the item.
+  const chooseItem = (id: string) => {
+    go((s) => ({ ...closeRecord(s), selected: id }));
+    setChoice((c) => ({ id, n: (c?.n ?? 0) + 1 }));
+  };
   const onLinkClick = (e: React.MouseEvent) => {
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
     const act = takeFrameLink(e, a?.getAttribute("href"), queueObject !== null, !!a?.closest("[data-cell-edit]"));
     if (act?.kind === "choose") {
-      go((s) => ({ ...closeRecord(s), selected: act.id }));
-      setChoice((c) => ({ id: act.id, n: (c?.n ?? 0) + 1 }));
+      chooseItem(act.id);
     } else if (act) {
       go((s) => openRecord(s, act.object, act.id));
     }
@@ -480,7 +500,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           if (viewObjectName(view!, controls.actions) !== viewObjectName(listView, controls.actions)) {
             return <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>The item and the list show different objects.</p>;
           }
-          return <QueuePane fields={model.fields} source={listSource} door={door} selected={state.selected} choice={choice} />;
+          return <QueuePane fields={model.fields} source={listSource} door={door} selected={state.selected} choice={choice}
+            onChoose={chooseItem} />;
         }
         return <DetailCell model={model} door={door} selected={state.selected} onPick={setSelected} />;
       }
