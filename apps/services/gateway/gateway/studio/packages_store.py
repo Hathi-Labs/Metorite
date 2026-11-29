@@ -58,6 +58,18 @@ is the backstop. Each writes its ``app_audit`` row in the same transaction.
 approval is J2. The install is WS-PKG, and ``apps.live_version`` is only the
 pointer of the author.
 
+**The files of a tool version (SBX-5a).** ``agent_sandbox.md`` §12.6,
+decision 1. The migration that adds ``app_versions.files`` is 534 (520 at build).
+A version may hold the files of a stored user tool: ``files`` is one JSON
+object of path to text, and ``files_sha256`` is the SHA-256 of
+:func:`files_text` (sorted keys, no whitespace). :func:`publish_version`
+takes ``files`` and computes the hash itself. It never takes a hash from a
+caller, so a caller cannot store a hash that does not match. With no files,
+both columns stay NULL. :func:`rollback` copies both columns from the old
+version in the INSERT itself, so the copy is the stored value. The CHECK
+``app_versions_files`` and the trigger ``app_versions_files_fixed`` hold the
+same rules on the database.
+
 **The approval for the org (J2, PKG-11b-2).** The owner decided on
 2026-11-07 (task 2174) that ``app_versions.review_status`` records it, and
 that this store writes it. ``package_host.md`` §6.2 holds the rules.
@@ -164,6 +176,9 @@ FORMAT = "manifest"
 #: The bound of the CHECK ``apps_manifest_package``: the JSON text of a
 #: manifest, in bytes (256 KiB). A2's ``MAX_DOC_BYTES`` is the same number.
 MAX_MANIFEST_BYTES = 262144
+#: The bound of the CHECK ``app_versions_files`` (SBX-5a): the jsonb text of
+#: the files of a version, in bytes (256 KiB).
+MAX_FILES_BYTES = 262144
 #: A float of this size or more is refused. See :func:`first_bad_value`.
 MAX_FLOAT = 1e15
 #: The tries of a new id when the slug is taken.
@@ -251,15 +266,45 @@ _VERSION_FIELDS = (
     "version, manifest, bundle_sha256, release_notes, published_by, "
     "published_at, review_status")
 
+_VERSION_INSERT_COLUMNS = (
+    "INSERT INTO app_versions (app_id, version, manifest, bundle_html, "
+    "bundle_sha256, release_notes, scope_set_hash, published_by, review_status, "
+    "files, files_sha256) "
+    "SELECT CAST(:id AS uuid), COALESCE(MAX(version), 0) + 1, "
+    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto', ")
+
 #: One statement takes the next number, so it never reads a stale maximum.
 #: The caller holds the package row lock. ``bundle_html`` is '' for a package.
+#: ``:files`` and ``:files_sha`` are both NULL, or both set (SBX-5a).
 _VERSION_INSERT_SQL = (
-    "INSERT INTO app_versions (app_id, version, manifest, bundle_html, "
-    "bundle_sha256, release_notes, scope_set_hash, published_by, review_status) "
-    "SELECT CAST(:id AS uuid), COALESCE(MAX(version), 0) + 1, "
-    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto' "
+    _VERSION_INSERT_COLUMNS
+    + "CAST(:files AS jsonb), :files_sha "
     "FROM app_versions WHERE app_id = CAST(:id AS uuid) "
     f"RETURNING app_id::text, {_VERSION_FIELDS}"
+)
+
+#: The INSERT of a rollback (SBX-5a). It copies ``files`` and
+#: ``files_sha256`` of version ``:from_v`` of the same package, in the
+#: statement itself. RLS binds the two reads as it binds the INSERT.
+_VERSION_COPY_SQL = (
+    _VERSION_INSERT_COLUMNS
+    + "(SELECT s.files FROM app_versions s "
+    "WHERE s.app_id = CAST(:id AS uuid) AND s.version = :from_v), "
+    "(SELECT s.files_sha256 FROM app_versions s "
+    "WHERE s.app_id = CAST(:id AS uuid) AND s.version = :from_v) "
+    "FROM app_versions WHERE app_id = CAST(:id AS uuid) "
+    f"RETURNING app_id::text, {_VERSION_FIELDS}"
+)
+
+#: True when the live version ``:v`` of a package of the member holds
+#: ``files`` (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12). The caller
+#: holds the package row lock. No row reads as no files.
+_LIVE_HAS_FILES_SQL = (
+    "SELECT v.files IS NOT NULL "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "AND v.version = :v"
 )
 
 #: One page of versions, newest first (STU-A5): at most ``:limit``, each older
@@ -497,6 +542,23 @@ class PackageStoreError(ValueError):
     def paths(self) -> list[str]:
         """The JSON path of each refusal."""
         return [e.path for e in self.errors]
+
+
+#: The refusal of a plain publish of a stored tool (SBX-5b1).
+TOOL_PUBLISH_REFUSED_TEXT = (
+    "This package is a stored tool, so a publish from the Studio cannot make its next "
+    "version. A build makes it. Nothing was written.")
+
+
+class ToolPublishRefused(Exception):
+    """A publish with no files of a package whose live version holds files.
+    Nothing was written (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12).
+
+    :func:`publish_version` raises it under the row lock, before the INSERT.
+    A copy of the live files would let a manifest change go out with no smoke
+    test and no package check, so the store refuses. A new version of a
+    stored tool comes from a build only. The route answers 409
+    ``sandbox_tool_publish_refused``."""
 
 
 class DraftChanged(Exception):
@@ -888,10 +950,69 @@ def _sha256(encoded: str) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str) -> PackageVersion:
-    row = (await db.execute(text(_VERSION_INSERT_SQL), {
-        "id": pid, "manifest": encoded, "sha": _sha256(encoded), "notes": notes,
-        "m": m})).first()
+def _bad_files(path: str, message: str) -> PackageStoreError:
+    return PackageStoreError(
+        "The files are not valid.", [ManifestError(path=path, message=message)])
+
+
+def files_text(files: Mapping[str, str]) -> str:
+    """The canonical JSON of *files*: sorted keys, no whitespace, UTF-8 text
+    as it is. ``files_sha256`` is the SHA-256 of this text. The caller
+    checks *files* with :func:`check_files` first."""
+    return json.dumps(dict(files), sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False)
+
+
+def check_files(files: object) -> tuple[str, str]:
+    """Validate the files of a tool version (SBX-5a). Answers the JSON text
+    for the database and its SHA-256 (of :func:`files_text`).
+
+    *files* is a map of path to text. A path is text that is not empty. No
+    path or text holds a NUL character or a lone surrogate, because jsonb
+    refuses the first and UTF-8 has no form for the second. The jsonb text
+    holds at most :data:`MAX_FILES_BYTES` bytes. With text values only, the
+    byte count of ``json.dumps`` with its default separators is the count of
+    ``octet_length(files::text)`` that the CHECK makes. Each refusal has the
+    path ``$.files``. It names no file path and no file text.
+    """
+    if not isinstance(files, Mapping):
+        raise _bad_files("$.files", "The files are a JSON object of path to text.")
+    for path, body in files.items():
+        if not isinstance(path, str) or not path:
+            raise _bad_files("$.files", "Each path must be text that is not empty.")
+        if not isinstance(body, str):
+            raise _bad_files("$.files", "The content of each file must be text.")
+        if "\x00" in path or "\x00" in body:
+            raise _bad_files("$.files", "A path or a file holds a NUL character. Remove it.")
+    plain = dict(files)
+    try:
+        encoded = json.dumps(plain, ensure_ascii=False)
+        size = len(encoded.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise _bad_files("$.files", "A path or a file holds a lone surrogate. Remove it.") from exc
+    if size > MAX_FILES_BYTES:
+        raise _bad_files(
+            "$.files", f"The files are larger than {MAX_FILES_BYTES // 1024} KiB. Shorten them.")
+    return encoded, _sha256(files_text(plain))
+
+
+async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *,
+                          files: tuple[str, str] | None = None,
+                          copy_from: int | None = None) -> PackageVersion:
+    """Insert version N+1. *files* is the answer of :func:`check_files`, or
+    None for no files. *copy_from* copies the files of that version (a
+    rollback), and then *files* must be None."""
+    params: dict[str, Any] = {
+        "id": pid, "manifest": encoded, "sha": _sha256(encoded), "notes": notes, "m": m}
+    if copy_from is not None:
+        if files is not None:  # pragma: no cover - a misuse of this private helper
+            raise PackageStoreError("A copy takes the files of the old version only.")
+        sql = _VERSION_COPY_SQL
+        params["from_v"] = copy_from
+    else:
+        sql = _VERSION_INSERT_SQL
+        params["files"], params["files_sha"] = files if files is not None else (None, None)
+    row = (await db.execute(text(sql), params)).first()
     if row is None:  # pragma: no cover - the INSERT .. SELECT always answers a row
         raise PackageStoreError("The version was not written.")
     return _version(row)
@@ -907,7 +1028,8 @@ async def _audit(db: Any, m: str, pid: str, version: int | None, kind: str,
 
 async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                           catalog: Mapping[str, str],
-                          expected_hash: str | None = None) -> PackageVersion | None:
+                          expected_hash: str | None = None,
+                          files: Mapping[str, str] | None = None) -> PackageVersion | None:
     """Publish the draft of the package *package_id* of *member* as version N+1.
 
     Answers None when no package of the member has the id. The call locks the
@@ -931,17 +1053,33 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     or :class:`DraftChanged` raises and nothing is written (STU-G1c review
     round 1). A chat publish names the draft that its approved plan names, so
     a save that lands after its read cannot go live in its place.
+
+    With *files* (SBX-5a), the version row also holds the files of a stored
+    user tool and their hash. :func:`check_files` validates them before any
+    statement, and the store computes ``files_sha256``. With no *files*,
+    both columns stay NULL.
+
+    With no *files*, when the live version holds files, it raises
+    :class:`ToolPublishRefused` under the row lock and writes nothing
+    (SBX-5b1, §12.6 decision 12). So a plain publish never makes a version
+    of a stored tool with no files, and never copies its files.
     """
     m = _member(member)
     pid = _package_id(package_id)
     note = _notes(notes)
     known = _catalog(catalog)
+    stored = None if files is None else check_files(files)
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
     _expect(current.manifest, expected_hash)
+    if stored is None and current.live_version is not None:
+        live = (await db.execute(text(_LIVE_HAS_FILES_SQL), {
+            "m": m, "id": pid, "v": current.live_version})).first()
+        if live is not None and live[0]:
+            raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
     encoded = _check_publishable(current.manifest, known)
-    version = await _append_version(db, m, pid, encoded, note)
+    version = await _append_version(db, m, pid, encoded, note, files=stored)
     await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     await _audit(db, m, pid, version.version, "publish", {
         "version": version.version, "sha256": version.bundle_sha256, "notes": note})
@@ -965,6 +1103,9 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     :func:`check_manifest` and A2's checks WITH the catalog before any write,
     so a version with an action that the catalog withdrew or reclassified is
     refused, and the draft stays as it is.
+
+    The new version copies ``files`` and ``files_sha256`` of *version* in the
+    INSERT itself (SBX-5a). A version with no files gives NULL in both.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -979,7 +1120,8 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     if current.live_version == version:
         raise PackageStoreError(ROLLBACK_LIVE)
     encoded = _check_publishable(old.manifest, known)
-    new = await _append_version(db, m, pid, encoded, f"Rollback to version {version}.")
+    new = await _append_version(db, m, pid, encoded, f"Rollback to version {version}.",
+                                copy_from=version)
     await db.execute(text(_ROLLBACK_POINT_SQL), {
         "m": m, "id": pid, "manifest": encoded, "name": old.manifest["name"],
         "desc": old.manifest["purpose"], "v": new.version})

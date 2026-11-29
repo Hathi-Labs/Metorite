@@ -239,6 +239,68 @@ async def test_an_admin_answer_decides_for_everyone_and_another_org_sees_nothing
     assert bad.status_code == 422
 
 
+def _questions_row(p: Any, org: str) -> str:
+    """The stored state of ``zoho:questions`` of *org*, as text."""
+    with p.admin_engine.begin() as c:
+        found = c.execute(text(
+            "SELECT cursor_state::text FROM crm_sync_cursors WHERE organization_id = "
+            "CAST(:o AS uuid) AND module = 'zoho:questions'"), {"o": org}).scalar()
+    assert found and "ip-billing" in found, found
+    return str(found)
+
+
+@pytest.mark.parametrize("word", [
+    f"{TERM} \u092e\u093e\u0938\u093f\u0915", f"{TERM} %", f"\u0928\u092f\u093e {TERM}",
+])
+async def test_an_answer_decides_only_the_word_of_its_question(
+    af, app_engine, monkeypatch, word: str,
+) -> None:
+    """Task 4343: one question id holds many words, so an admin's answer of
+    "IP billing" reached each of them."""
+    from urllib.parse import quote
+
+    p = af
+    seed(p, p.org_a)
+    await _replay(p, member(p.org_a), monkeypatch, SCRIPT)
+    # The question is open: the other word gets no card.
+    open_read = (await call(p, member(p.org_a, 4), "GET",
+                            f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")
+                 ).json()
+    assert open_read["ask"] is None and open_read["other_word"] is True, open_read
+    # A member's own pick, and then an admin's answer.
+    picked = await call(p, member(p.org_a, 3), "POST", f"/crm/questions/{QID}/reply",
+                        {"choice": "IPF_Charges"})
+    assert picked.status_code == 200, picked.text
+    mine = (await call(p, member(p.org_a, 3), "GET",
+                       f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert mine["by"] is None and mine["field"] is None, mine
+    theirs = (await call(p, member(p.org_a, 5), "GET",
+                         f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert theirs["by"] is None, theirs
+    done = await call(p, _user(p.org_a), "POST", f"/crm/questions/{QID}/answer",
+                      {"value": "Total_IP_Infra"})
+    assert done.status_code == 200, done.text
+    before = _questions_row(p, p.org_a)
+    got = (await call(p, member(p.org_a, 3), "GET",
+                      f"/crm/terms/resolve?entity=module:Invoices&term={quote(word)}")).json()
+    assert got["id"] == QID and got["by"] is None and got["field"] is None, got
+    assert got["ask"] is None and got["held"] is False and got["other_word"] is True
+    # The stored question and its answer stay as they were.
+    assert _questions_row(p, p.org_a) == before
+    # The word of the question still reads its answer, and the wire is as before.
+    same = (await call(p, member(p.org_a, 3), "GET",
+                       "/crm/terms/resolve?entity=module:Invoices&term=ip-BILLING")).json()
+    assert (same["by"], same["field"]) == ("admin", "Total_IP_Infra")
+    assert "other_word" not in same
+    out = await _replay(p, member(p.org_a, 3), monkeypatch, [
+        ("crm_aggregate", {"entity": "module:Invoices", "term": word,
+                           "field_filters": SEPTEMBER})])
+    from acb_skills import crm_tools
+
+    assert out[0].startswith(crm_tools.ASK_FIRST) and "Give no total yet" in out[0], out[0]
+    assert "and with no term" in out[0]
+
+
 async def test_a_text_filter_counts_each_spelling_and_seeds_the_alias_fact(
     af, app_engine,
 ) -> None:
@@ -268,6 +330,130 @@ async def test_a_text_filter_counts_each_spelling_and_seeds_the_alias_fact(
     else:
         meanings = [r["meaning"] for r in facts.json()["facts"]]
     assert any('Circle "Mumbai" also reads as MUM and MUMBAI' in m for m in meanings), meanings
+
+
+async def test_a_filter_of_another_script_counts_only_its_own_value(
+    af, app_engine, monkeypatch,
+) -> None:
+    """Task 4280: each value of another script folded to the same empty value,
+    so a filter on one city counted every other such city."""
+    from urllib.parse import quote
+
+    p = af
+    seed(p, p.org_a)
+    mumbai, delhi = "\u092e\u0941\u0902\u092c\u0908", "\u0926\u093f\u0932\u094d\u0932\u0940"
+    with p.admin_engine.begin() as c:
+        for row in (_row(100, mumbai, "2027-01-10", 100, 1, 1, 1),
+                    _row(101, delhi, "2027-01-11", 900, 1, 1, 1)):
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": p.org_a, "e": row["Name"], "f": json.dumps(row)})
+    got = await call(p, member(p.org_a), "GET",
+                     "/crm/aggregate?entity=module:Invoices&measure=sum&field=IPF_Charges"
+                     f"&field.Circle={quote(mumbai)}"
+                     "&field.Invoice_Date.from=2027-01-01&field.Invoice_Date.to=2027-01-31")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert (body["total"], body["records"]) == (100, 1), body
+    assert body["matched"] in (None, {"Circle": [mumbai]}), body
+    # The leaf of a `query` reads the same match (SEM-1b).
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "semantic_model_orgs", p.org_a, raising=False)
+    leaf = quote(json.dumps([{"field": "Circle", "op": "eq", "value": mumbai}]))
+    asked = await call(p, member(p.org_a), "GET",
+                       "/crm/aggregate?entity=module:Invoices&measure=sum"
+                       f"&field=IPF_Charges&query={leaf}")
+    assert asked.status_code == 200, asked.text
+    assert (asked.json()["total"], asked.json()["records"]) == (100, 1), asked.json()
+
+
+async def test_a_symbol_and_a_no_break_space_keep_each_value(
+    af, app_engine, monkeypatch,
+) -> None:
+    """Task 4282: "C++" counted "C" and "C#", and a value that ends in a
+    no-break space counted nothing."""
+    from urllib.parse import quote
+
+    p = af
+    seed(p, p.org_a)
+    rows = [("C", 1), ("C++", 10), ("C#", 100), ("Nashik\u00a0", 1000), ("Nashik", 20000)]
+    with p.admin_engine.begin() as c:
+        for i, (circle, ipf) in enumerate(rows):
+            row = _row(200 + i, circle, "2027-02-10", ipf, 1, 1, 1)
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": p.org_a, "e": row["Name"], "f": json.dumps(row)})
+
+    async def total(circle: str) -> tuple[Any, int]:
+        got = await call(p, member(p.org_a), "GET",
+                         "/crm/aggregate?entity=module:Invoices&measure=sum&field=IPF_Charges"
+                         f"&field.Circle={quote(circle)}"
+                         "&field.Invoice_Date.from=2027-02-01"
+                         "&field.Invoice_Date.to=2027-02-28")
+        assert got.status_code == 200, got.text
+        return got.json()["total"], got.json()["records"]
+
+    assert await total("C") == (1, 1)
+    assert await total("C++") == (10, 1)
+    assert await total("C#") == (100, 1)
+    assert await total("Nashik") == (21000, 2)
+    # The leaf of a `query` reads the same match (SEM-1b).
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "semantic_model_orgs", p.org_a, raising=False)
+    leaf = quote(json.dumps([{"field": "Circle", "op": "eq", "value": "C++"}]))
+    asked = await call(p, member(p.org_a), "GET",
+                       "/crm/aggregate?entity=module:Invoices&measure=sum"
+                       f"&field=IPF_Charges&query={leaf}")
+    assert (asked.json()["total"], asked.json()["records"]) == (10, 1), asked.json()
+
+
+async def test_a_filter_reads_every_value_of_a_large_field(
+    af, app_engine, monkeypatch,
+) -> None:
+    """Task 4339: the read took the 500 most frequent values, so a second
+    owner of a short form, and a rare spelling, were not seen."""
+    p = af
+    seed(p, p.org_a)
+    rows = [(f"Zone {i:04d}", 1) for i in range(600)] * 2
+    # "Nagpur" sits in the first 500 values by count, "Nagina Road" past them.
+    rows += [("Nagpur", 10)] * 4 + [("Nagina Road", 20), ("North East", 100),
+                                    ("North East", 100), ("North-East", 1000)]
+    with p.admin_engine.begin() as c:
+        for i, (circle, ipf) in enumerate(rows):
+            row = _row(1000 + i, circle, "2027-03-10", ipf, 1, 1, 1)
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": p.org_a, "e": row["Name"], "f": json.dumps(row)})
+
+    async def total(circle: str) -> tuple[Any, int]:
+        got = await call(p, member(p.org_a), "GET",
+                         "/crm/aggregate?entity=module:Invoices&measure=sum&field=IPF_Charges"
+                         f"&field.Circle={circle}&field.Invoice_Date.from=2027-03-01"
+                         "&field.Invoice_Date.to=2027-03-31")
+        assert got.status_code == 200, got.text
+        return got.json()["total"], got.json()["records"]
+
+    # Two values start with "Nag", so it counts neither.
+    assert (await total("Nag"))[1] == 0
+    assert await total("Nagp") == (40, 4)
+    # The rare spelling counts with the frequent one.
+    assert await total("north%20east") == (1200, 3)
+    # A read that passes the guard counts the equal values that it read, and
+    # no short form.
+    from gateway.routes.crm import field_sql
+
+    monkeypatch.setattr(field_sql, "ALIAS_VALUES", 400)
+    assert (await total("Nagp"))[1] == 0
+    assert await total("nagpur") == (40, 4)
+    assert await total("north%20east") == (200, 2)
 
 
 async def test_the_term_fact_reaches_the_facts(af, app_engine, monkeypatch) -> None:

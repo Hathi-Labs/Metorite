@@ -54,10 +54,24 @@ if cmd == "beta" or cmd.startswith("beta --help") or args == ["beta", "--help"]:
 if cmd.startswith("auth print-access-token"): print("tok-123"); sys.exit(0)
 if cmd.startswith("config get-value account"): print("fake@example.test"); sys.exit(0)
 if cmd.startswith("sql instances list"): sys.exit(1 if os.environ.get("FAKE_NO_SQL") else 0)
+ATTACH = os.environ.get("FAKE_ATTACH", "projects/tp-123/regions/asia-south1/serviceAttachments/a-1")
 if cmd.startswith("compute addresses describe"):
-    if not has("range"): sys.exit(1)
-    print(os.environ.get("FAKE_RANGE", "10.41.0.0\t16\taroh-vpc")); sys.exit(0)
-if cmd.startswith("compute addresses create"): touch("range"); sys.exit(0)
+    if "--global" in args:
+        if not has("range"): sys.exit(1)
+        print(os.environ.get("FAKE_RANGE", "10.41.0.0\t16\taroh-vpc")); sys.exit(0)
+    if not has("pscaddr"): sys.exit(1)
+    print(os.environ.get("FAKE_PSC_ADDR", "10.41.0.10\taroh-sql")); sys.exit(0)
+if cmd.startswith("compute addresses create"):
+    touch("range" if "--global" in args else "pscaddr"); sys.exit(0)
+if cmd.startswith("compute networks subnets describe"):
+    if not has("subnet"): sys.exit(1)
+    print(os.environ.get("FAKE_SUBNET", "10.41.0.0/24\taroh-vpc")); sys.exit(0)
+if cmd.startswith("compute networks subnets create"): touch("subnet"); sys.exit(0)
+if cmd.startswith("compute forwarding-rules describe"):
+    if not has("fwd"): sys.exit(1)
+    print(os.environ.get("FAKE_FWD", "10.41.0.10\thttps://www.googleapis.com/compute/v1/" + ATTACH))
+    sys.exit(0)
+if cmd.startswith("compute forwarding-rules create"): touch("fwd"); sys.exit(0)
 if cmd.startswith("services vpc-peerings list"):
     print("aroh-sql-psa" if has("peering") else ""); sys.exit(0)
 if cmd.startswith("services vpc-peerings connect"):
@@ -65,10 +79,23 @@ if cmd.startswith("services vpc-peerings connect"):
     touch("peering"); sys.exit(0)
 if cmd.startswith("sql instances describe"):
     if "--format=json" in args:
-        print(json.dumps({"ipAddresses": json.loads(os.environ.get("FAKE_IPS", "[]"))}))
+        d = {"ipAddresses": json.loads(os.environ.get("FAKE_IPS", "[]"))}
+        if os.environ.get("FAKE_PSC"):
+            d["settings"] = {"ipConfiguration": {"ipv4Enabled": bool(os.environ.get("FAKE_V4")),
+                                                 "pscConfig": {"pscEnabled": True}}}
+            d["pscServiceAttachmentLink"] = ATTACH
+        print(json.dumps(d))
         sys.exit(0)
+    if "--format=value(pscServiceAttachmentLink)" in args:
+        print(ATTACH if os.environ.get("FAKE_PSC") else ""); sys.exit(0)
     sys.exit(0 if has("instance") else 1)
-if cmd.startswith("sql instances create"): touch("instance"); sys.exit(0)
+if cmd.startswith("sql instances create"):
+    # Real gcloud takes at most one of --region and --zone (SDK 594).
+    if any(a.startswith("--region") for a in args) and any(a.startswith("--zone") for a in args):
+        print("ERROR: argument --region: At most one of --region | --gce-zone | "
+              "--secondary-zone --zone can be specified.", file=sys.stderr)
+        sys.exit(2)
+    touch("instance"); sys.exit(0)
 if cmd.startswith("sql databases describe"): sys.exit(1)
 if cmd.startswith("sql databases create"): sys.exit(0)
 if cmd.startswith("secrets describe"): sys.exit(0 if has("secret") else 1)
@@ -237,7 +264,6 @@ def test_create_makes_a_private_zonal_instance_with_the_aroh_labels(box):
         "--no-assign-ip",
         "--network=projects/metorite-513907/global/networks/aroh-vpc",
         "--allocated-ip-range-name=aroh-sql-psa",
-        "--region=asia-south1",
         "--zone=asia-south1-a",
         "--availability-type=zonal",
         "--database-version=POSTGRES_16",
@@ -593,3 +619,214 @@ def test_a_stopped_r8_run_stops_its_own_shards(box, tmp_path):
         alive = [pid for pid in shard_pids if _running(pid)]
         time.sleep(0.2)
     assert not alive, f"the shards {alive} still run after the stop"
+
+
+# ── --psc: Private Service Connect (AROH-1b, task 4267) ─────────────────────
+
+PSC = {"FAKE_PSC": "1", "FAKE_IPS": "[]"}
+
+
+def _verbs(box):
+    """Each call as its command words, without flags: ['compute', 'addresses', 'create', ...]."""
+    out = []
+    for c in box.calls():
+        words = [a for a in c if not a.startswith("--")]
+        out.append(words[1:] if words and words[0] == "beta" else words)
+    return out
+
+
+def _find(box, *head):
+    for c in box.calls():
+        words = [a for a in c if not a.startswith("--")]
+        if words[:len(head)] == list(head):
+            return c
+    raise AssertionError(f"no call {head} in {box.calls()}")
+
+
+def test_psc_create_makes_the_subnet_the_instance_and_the_endpoint_in_order(box):
+    r = box.run("--psc", "create", **PSC)
+    assert r.returncode == 0, r.stderr
+    kinds = [" ".join(v) for v in _verbs(box)
+             if "create" in v and v[0] in ("compute", "sql")]
+    order = [k for k in kinds if not k.startswith("sql databases")]
+    assert order == [
+        "compute networks subnets create aroh-sql",
+        "sql instances create aroh-sql-test",
+        "compute addresses create aroh-sql-test-psc",
+        "compute forwarding-rules create aroh-sql-test-psc",
+    ], order
+
+
+def test_psc_makes_no_peering_and_no_global_range(box):
+    r = box.run("--psc", "create", **PSC)
+    assert r.returncode == 0, r.stderr
+    joined = [" ".join(c) for c in box.calls()]
+    assert not any("vpc-peerings" in c for c in joined)
+    assert not any("--global" in c for c in joined)
+
+
+def test_psc_instance_has_psc_on_and_no_ip_of_its_own(box):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    args = _find(box, "beta", "sql", "instances", "create")
+    for want in ("--enable-private-service-connect", "--allowed-psc-projects=metorite-513907",
+                 "--no-assign-ip", "--zone=asia-south1-a", "--labels=app=aroh,env=test",
+                 "--ssl-mode=ENCRYPTED_ONLY", "--edition=enterprise", "--availability-type=zonal"):
+        assert want in args, f"{want} missing from {args}"
+    assert not any(a.startswith(("--network", "--allocated-ip-range-name")) for a in args)
+
+
+def test_psc_subnet_endpoint_flags_and_labels(box):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    sub = _find(box, "compute", "networks", "subnets", "create")
+    for want in ("aroh-sql", "--network=aroh-vpc", "--region=asia-south1", "--range=10.41.0.0/24"):
+        assert want in sub
+    addr = _find(box, "compute", "addresses", "create")
+    for want in ("aroh-sql-test-psc", "--region=asia-south1", "--subnet=aroh-sql",
+                 "--addresses=10.41.0.10"):
+        assert want in addr
+    fwd = _find(box, "compute", "forwarding-rules", "create")
+    for want in ("aroh-sql-test-psc", "--region=asia-south1", "--network=aroh-vpc",
+                 "--address=aroh-sql-test-psc",
+                 "--target-service-attachment=projects/tp-123/regions/asia-south1/serviceAttachments/a-1"):
+        assert want in fwd
+    for kind in ("addresses", "forwarding-rules"):
+        upd = _find(box, "compute", kind, "update")
+        assert "--update-labels=app=aroh,env=test" in upd and "--region=asia-south1" in upd
+
+
+def test_psc_preflight_needs_no_peering_role(box):
+    r = box.run("--psc", "create", FAKE_DENY="servicenetworking.services.addPeering", **PSC)
+    assert r.returncode == 0, r.stderr
+    assert "servicenetworking" not in r.stderr
+
+
+@pytest.mark.parametrize("perm", ["compute.forwardingRules.create", "compute.subnetworks.create",
+                                  "compute.addresses.create", "servicedirectory.namespaces.create",
+                                  "servicedirectory.services.create"])
+def test_psc_preflight_stops_on_a_missing_psc_permission(box, perm):
+    r = box.run("--psc", "create", FAKE_DENY=perm, **PSC)
+    assert r.returncode == 1
+    assert f"MISSING  {perm}" in r.stderr
+    assert not any("create" in c for c in box.calls())
+
+
+def test_psc_host_is_the_endpoint_address(box):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    r = box.run("probe", **PSC)
+    assert r.returncode == 0, r.stderr
+    hosts = {c["PGHOST"] for c in box.calls("psql.log")}
+    assert hosts == {"10.41.0.10"}
+
+
+def test_psc_password_file_names_the_endpoint_address(box):
+    r = box.run("--psc", "create", FAKE_DENY="secretmanager.secrets.create", **PSC)
+    assert r.returncode == 0, r.stderr
+    f = box.lanes / "aroh-sql-test.pgpass"
+    assert f.read_text(encoding="utf-8").startswith("10.41.0.10:5432:*:postgres:")
+
+
+def test_an_endpoint_to_another_attachment_is_refused(box):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    r = box.run("probe", FAKE_FWD="10.41.0.10\tprojects/evil/regions/asia-south1/serviceAttachments/x",
+                **PSC)
+    assert r.returncode == 2
+    assert "not the attachment" in r.stderr
+    assert box.log("psql.log") == ""
+
+
+@pytest.mark.parametrize("ip", ["10.0.0.5", "34.1.2.3", "10.41.0.10\nevil.example.com"])
+def test_an_endpoint_address_outside_the_range_is_refused(box, ip):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    attach = "projects/tp-123/regions/asia-south1/serviceAttachments/a-1"
+    r = box.run("probe", FAKE_FWD=f"{ip}\t{attach}", **PSC)
+    assert r.returncode == 2
+    assert box.log("psql.log") == ""
+
+
+def test_a_psc_instance_with_ipv4_on_is_refused(box):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    r = box.run("probe", FAKE_V4="1", **PSC)
+    assert r.returncode == 2
+    assert "public IP" in r.stderr
+
+
+def test_a_psc_instance_without_an_endpoint_says_how_to_make_it(box):
+    r = box.run("probe", **PSC)
+    assert r.returncode == 1
+    assert "--psc create" in r.stderr
+
+
+def test_an_old_subnet_with_another_range_is_refused(box):
+    (box.state / "subnet").write_text("", encoding="utf-8")
+    r = box.run("--psc", "create", FAKE_SUBNET="10.41.0.0/20\taroh-vpc", **PSC)
+    assert r.returncode == 1
+    assert "not '10.41.0.0/24' on aroh-vpc" in r.stderr
+    assert not any(c[2:6] == ["beta", "sql", "instances", "create"] for c in box.calls())
+
+
+@pytest.mark.parametrize("var,value", [
+    ("AROH_SQL_SUBNET", "sql-subnet"),
+    ("AROH_SQL_PSC_NAME", "psc-endpoint"),
+    ("AROH_SQL_SUBNET_RANGE", "10.0.0.0/24"),
+    ("AROH_SQL_SUBNET_RANGE", "10.41.0.0/16"),
+    ("AROH_SQL_PSC_ADDRESS", "10.41.1.10"),
+    ("AROH_SQL_PSC_ADDRESS", "10.41.0.0"),
+])
+def test_a_psc_value_outside_the_fences_stops_before_any_google_call(box, var, value):
+    r = box.run("--psc", "create", **{var: value}, **PSC)
+    assert r.returncode == 2, r.stderr
+    assert box.calls() == []
+
+
+def test_without_psc_the_peering_route_makes_no_subnet_or_endpoint(box):
+    assert box.run("create").returncode == 0
+    joined = [" ".join(c) for c in box.calls()]
+    assert not any("subnets" in c or "forwarding-rules" in c for c in joined)
+
+
+def test_psc_counts_in_any_place(box):
+    r = box.run("preflight", "--psc", **PSC)
+    assert "Route: Private Service Connect" in r.stderr, r.stderr
+    r = box.run("create", "--psc", **PSC)
+    assert r.returncode == 0, r.stderr
+    assert not any("vpc-peerings" in " ".join(c) for c in box.calls())
+
+
+def test_psc_create_changes_nothing_else(box):
+    """Every call that changes a resource, and no other one."""
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    writes = []
+    for v in _verbs(box):
+        verb = next((w for w in v if w in ("create", "update", "connect", "delete", "patch", "add")), None)
+        if verb and v[0] in ("compute", "sql", "services", "secrets"):
+            writes.append(" ".join(v[: v.index(verb) + 2]))
+    dbs = [w for w in writes if w.startswith("sql databases create")]
+    assert [w for w in writes if w not in dbs] == [
+        "compute networks subnets create aroh-sql",
+        "sql instances create aroh-sql-test",
+        "compute addresses create aroh-sql-test-psc",
+        "compute addresses update aroh-sql-test-psc",
+        "compute forwarding-rules create aroh-sql-test-psc",
+        "compute forwarding-rules update aroh-sql-test-psc",
+        "secrets create aroh-sql-test-postgres",
+        "secrets versions add aroh-sql-test-postgres",
+    ], writes
+    assert len(dbs) == 6
+
+
+def test_psc_subnet_has_no_extra_settings(box):
+    assert box.run("--psc", "create", **PSC).returncode == 0
+    sub = _find(box, "compute", "networks", "subnets", "create")
+    assert not any(a.startswith("--enable-private-ip-google-access") for a in sub)
+
+
+@pytest.mark.parametrize("route", [[], ["--psc"]])
+def test_the_instance_create_names_the_zone_and_not_the_region(box, route):
+    """gcloud refuses --region with --zone. The fake refuses it the same way,
+    and the zone alone sets the region."""
+    env = PSC if route else {}
+    r = box.run(*route, "create", **env)
+    assert r.returncode == 0, r.stderr
+    args = _find(box, "beta", "sql", "instances", "create")
+    assert "--zone=asia-south1-a" in args
+    assert not any(a.startswith("--region") for a in args)

@@ -13,6 +13,12 @@ import {
   revokeSession,
 } from "@/lib/console";
 import { proxyToConsole } from "@/lib/route";
+import { tokenSource } from "@/lib/googleSignin";
+import {
+  COOKIE_OPTIONS,
+  type IssuedSession,
+  writeOperatorSession,
+} from "@/lib/sessionCookie";
 
 export const dynamic = "force-dynamic";
 
@@ -25,15 +31,8 @@ export const dynamic = "force-dynamic";
 // been live on the passphrase since 2026-08-22, and removing it before the
 // owner has finished H-54 would lock the team out of a running console.
 
-//: Applied to BOTH cookies. `httpOnly` keeps them out of `document.cookie`,
-//: `secure` keeps them off plain HTTP, and `sameSite: lax` stops another site
-//: driving a cross-org console with the operator's own cookie.
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  sameSite: "lax",
-  secure: true,
-  path: "/",
-} as const;
+//: The cookie options and the session write live in `lib/sessionCookie.ts`,
+//: so this door and the Google door (AROH-5) write one cookie the same way.
 
 type Body = { secret?: string; access_token?: string };
 
@@ -61,6 +60,15 @@ export async function POST(request: Request): Promise<Response> {
       return json(400, { error: "access_token is required" });
     }
 
+    // ⚠️ **AROH-5: on a box that is not on Supabase, the browser never holds
+    // a sign-in token** (review finding P3, 2026-11-28). The Google door swaps
+    // its code for the ID token on this server (`api/operator/google`). So a
+    // token posted here by a browser is a replay or a mistake, and the Console
+    // must never see it.
+    if (tokenSource() !== "supabase") {
+      return json(400, { error: "this deployment signs in with Google" });
+    }
+
     let result;
     try {
       result = await exchangeSession(accessToken);
@@ -82,23 +90,8 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
 
-    const issued = JSON.parse(result.body) as {
-      token: string;
-      expires_at: string | null;
-      operator: { email: string; role: string };
-    };
-
-    // The token is written to the cookie and NOT returned to the browser. It
-    // is a bearer credential for a cross-customer console, so the less of it
-    // that reaches client JavaScript the better.
-    jar.set(SESSION_COOKIE, issued.token, {
-      ...COOKIE_OPTIONS,
-      ...(issued.expires_at
-        ? { expires: new Date(issued.expires_at) }
-        : {}),
-    });
-    // A stale interim cookie beside a live session is a second way in. Drop it.
-    jar.delete(STAFF_COOKIE);
+    const issued = JSON.parse(result.body) as IssuedSession;
+    writeOperatorSession(jar, issued);
 
     return json(200, { ok: true, operator: issued.operator });
   }
