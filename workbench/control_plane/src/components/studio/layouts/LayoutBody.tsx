@@ -133,13 +133,18 @@ function AppHome({ regions, renderView, titleOf, greeting }: Pick<LayoutBodyProp
     const node = renderView(id);
     return node ? <section key={id} aria-label={titleOf(id)} className="min-w-0">{node}</section> : null;
   };
-  const kpis = (regions.kpis ?? []).map(part);
+  // A number with a long value takes two columns, so it stays large enough to read (`StudioStat`), as on a dashboard.
+  const tile = (id: string) => {
+    const node = renderView(id);
+    return node ? <section key={id} aria-label={titleOf(id)} className="min-w-0 has-[[data-stat-wide]]:col-span-2">{node}</section> : null;
+  };
+  const kpis = (regions.kpis ?? []).map(tile);
   const work = (regions.worklist ?? []).map((id) => [id, part(id)] as const).filter(([, n]) => n !== null);
   const recent = (regions.recent ?? []).map((id) => [id, part(id)] as const).filter(([, n]) => n !== null);
   // A Home with no part asks the member for the next step, so the page is never blank (spec section 11.3).
   const empty = kpis.every((x) => x === null) && work.length === 0 && recent.length === 0;
   return (
-    <div data-layout="app_home" className="flex min-w-0 flex-col gap-4 sm:gap-5">
+    <div data-layout="app_home" className="@container flex min-w-0 flex-col gap-4 sm:gap-5">
       {greeting ? <p data-home-greeting className="text-lg font-semibold text-foreground sm:text-xl">{greeting}</p> : null}
       {empty ? (
         <p data-home-empty className="text-sm text-muted-foreground">
@@ -147,7 +152,8 @@ function AppHome({ regions, renderView, titleOf, greeting }: Pick<LayoutBodyProp
         </p>
       ) : null}
       {kpis.some((x) => x !== null) ? (
-        <div data-home-kpis className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">{kpis}</div>
+        // The width of the page decides, not of the window: the shell rail and the app rail take room (DESIGN_SYSTEM §6).
+        <div data-home-kpis className="grid grid-cols-2 gap-3 sm:gap-4 @3xl:grid-cols-4">{kpis}</div>
       ) : null}
       {work.map(([id, node]) => (
         <div key={id} data-home-worklist className="flex min-w-0 flex-col gap-2">

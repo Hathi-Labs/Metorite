@@ -216,11 +216,16 @@ describe("App Home (LOOK-1)", () => {
   it("gives each number, Needs you and Recent the shared states, and an empty Needs you says All clear", () => {
     const frame = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
     expect(frame).toContain('tiled && src && (view?.block === "stat" || view?.block === "chart")');
-    expect(frame).toContain('allClear={preset === "app_home"}');
+    expect(frame).toContain("allClear={home && !built.page.regions.recent?.includes(id)}");
+    expect(frame).toContain("pluralOf(object.label || object.name)");
     expect(frame).toContain('preset === "app_home" && src && built.page.regions.recent?.includes(id)');
   });
-  it("puts 2 numbers per row on a phone and 4 from a tablet", () => {
-    expect(home({ kpis: ["a"] })).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*sm:grid-cols-4/);
+  it("puts 2 numbers per row, and 4 when the page (not the window) is wide, and a long number takes 2", () => {
+    const html = home({ kpis: ["a"] });
+    expect(html).toMatch(/data-layout="app_home"[^>]*@container/);
+    expect(html).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*@3xl:grid-cols-4/);
+    expect(html).not.toMatch(/data-home-kpis[^>]*sm:grid-cols-4/);
+    expect(html).toContain("has-[[data-stat-wide]]:col-span-2");
   });
 });
 

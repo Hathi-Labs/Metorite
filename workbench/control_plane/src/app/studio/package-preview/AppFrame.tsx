@@ -297,9 +297,9 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // The signed-in member, for the `me` token of a view filter (STU-AF3b). The page and the rail counts both use it.
   const { data: session } = useSession();
   const email = session?.user?.email?.trim().toLowerCase() || null;
-  // The hour of the greeting of App Home (LOOK-1). It is set after the first paint, so the server and the client agree.
-  const [hour, setHour] = useState<number | null>(null);
-  useEffect(() => setHour(new Date().getHours()), []);
+  // The hour of the greeting of App Home (LOOK-1). The frame mounts only in the browser, after the app detail loads
+  // (`page.tsx`), so the first render reads it and the page does not move down after the first paint.
+  const [hour] = useState<number>(() => new Date().getHours());
   const ctx: ViewMapContext = useMemo(
     () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, lens: bar?.lens ?? null, recordBase, email }),
     [controls.actions, controls.owner, detail.objects, bar?.lens, recordBase, email]);
@@ -467,12 +467,16 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           );
         }
         // The worklist of a dashboard has the same states and the same Retry as a tile. On App Home it is
-        // "Needs you", and an empty one is a success: "All clear" (LOOK-1).
+        // "Needs you", and an empty one is a success: "All clear" (LOOK-1). A view that the page also names in
+        // `recent` draws in both parts, so it never says "All clear" there.
         if (tiled && src && built.page.regions.worklist?.includes(id)) {
+          const home = preset === "app_home";
+          const object = home ? detail.objects.find((o) => o.name === viewObjectName(view!, controls.actions)) : undefined;
+          const noun = home && object ? pluralOf(object.label || object.name) : (view!.title || view!.id).toLowerCase();
           return (
             <LayoutList source={src} door={door} active={0} tile shape="rows" period={periodText}
-              allClear={preset === "app_home"}
-              noun={(view!.title || view!.id).toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
+              allClear={home && !built.page.regions.recent?.includes(id)}
+              noun={noun} onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }
         // The recent rows of App Home have the same states and the same Retry (LOOK-1).
@@ -577,7 +581,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       <div className="min-h-0 flex-1">
       <StudioPage bare title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab}
-        homeGreeting={hour === null ? undefined : homeGreeting(session?.user?.name, hour)}
+        homeGreeting={homeGreeting(session?.user?.name, hour)}
         onCloseSide={() => setSelected(null)} renderView={renderView} toolbar={toolbarShown ? toolbar : undefined}
         tableHeader={tableHeader} layoutHeader={periodControl}
         record={opened && recordObject ? {
