@@ -280,6 +280,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_profile_pz32.py.
     assistant_profile_card_writes_orgs: str = ""
 
+    # ── The concerns of the member profile (WS-63 PZ-54, D235.1) ────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On for an org, the offer card of D-PZ-22 may keep a fact of
+    # the kind `concern`: what the member worries about, or asks Metorite to
+    # watch (`personalization.md` §20.1). The offer needs
+    # `assistant_profile_card_writes_orgs` too. Off, no path writes a concern,
+    # and every answer, prompt and tool list is as before PZ-54. Only the
+    # member reads a concern. The one reader is
+    # `acb_common.assistant_profile.concerns_for`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). Fences:
+    # tests/unit/test_profile_concern.py,
+    # tests/unit/test_assistant_profile_concern_r8.py.
+    assistant_profile_concerns_orgs: str = ""
+
     assistant_profile_orgs: str = ""
 
     # ── The authority page of a project (WS-ALN ALN-4) ───────────────────────

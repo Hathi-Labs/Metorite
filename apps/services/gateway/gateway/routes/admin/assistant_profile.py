@@ -79,6 +79,19 @@ PUT of ``learning`` itself is a 422, and a new fact takes the header as its
 ``source``. Without it, a write is a Settings write and ignores ``learning``.
 Any other value of the header is a 422. The web relay does not forward it.
 
+**A concern** (PZ-54, ``personalization.md`` §20.1). The kind ``concern``
+is what the member worries about, or asks Metorite to watch. Only the
+offer card of the web chat writes one: ``X-Profile-Via: chat`` and
+``X-Profile-Offer: 1``, while ``ASSISTANT_PROFILE_CONCERNS_ORGS`` names the
+session's org (``concerns_for``). The relay builds its own headers, so a
+browser cannot send either one. A Settings write, a WhatsApp write and a
+PATCH are a 422. A PATCH never changes a stored concern, and an undo never
+brings one back. A DELETE and Forget all remove one. Off, a concern is a 422
+as before PZ-54, byte for byte. Only the member's own GET and export show a
+concern. The block drops it (``without_concerns``). Fences:
+``tests/unit/test_assistant_profile.py`` and
+``tests/unit/test_assistant_profile_concern_r8.py`` (R8).
+
 The member comes from the session and the tenant from the bound session,
 never from the body (R5, R11). Each body forbids an extra field. The routes
 need no feature, as ``/auth/me/shell`` needs none. The routes take no flag.
@@ -110,6 +123,7 @@ from acb_common.assistant_profile import (  # noqa: F401 — re-exported names
     APP_PREFERENCES,
     APP_ROW_SQL_TEMPLATE,
     AREAS,
+    CONCERN,
     EMAIL_MAX,
     FACT_KINDS,
     FACT_MAX,
@@ -126,6 +140,7 @@ from acb_common.assistant_profile import (  # noqa: F401 — re-exported names
     NO_ANSWER_TEXT,
     NOTE_MAX,
     NOTES_MAX,
+    PLAIN_FACT_KINDS,
     PROFILE_MAX,
     PROFILE_VERSION,
     PUT_KEYS,
@@ -144,6 +159,7 @@ from acb_common.assistant_profile import (  # noqa: F401 — re-exported names
     apply_interview_mark,
     area_has_answer,
     clean_app_prefs,
+    concerns_for,
     empty_profile,
     mark_changed,
     may_ask,
@@ -168,6 +184,8 @@ logger = logging.getLogger(__name__)
 #: The most chat summaries that Settings lists (the store caps at the same 50).
 SUMMARIES_MAX = 50
 
+#: The kinds of a plain fact (``PLAIN_FACT_KINDS``). A concern is not one of
+#: them: :class:`ConcernIn` takes it, from the offer card only (PZ-54).
 FactKind = Literal["about", "routine", "preference", "work", "relationship"]
 #: The areas of the interview (PZ-26). ``AREAS`` is the one table.
 AreaId = Literal["name", "language", "role", "goals", "good_day", "decisions", "detail",
@@ -212,6 +230,23 @@ class FactIn(BaseModel):
     kind: FactKind
     #: The interview area that this fact answers (PZ-26, §14.3).
     area: AreaId | None = None
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _t(cls, v: Any) -> str:
+        return _text(v, FACT_MAX, "a fact")
+
+
+class ConcernIn(BaseModel):
+    """A concern of the offer card (PZ-54, ``personalization.md`` §20.1).
+
+    Only :func:`add_fact` reads it, and only through :func:`_concern_body`.
+    A concern answers no interview area, so the body has no ``area``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    kind: Literal["concern"]
 
     @field_validator("text", mode="before")
     @classmethod
@@ -402,6 +437,24 @@ def _item_update(expr: str) -> str:
 _PATCH_ITEM_SQL = _item_update(_PATCH_ITEM_EXPR)
 _DELETE_ITEM_SQL = _item_update(_DELETE_ITEM_EXPR)
 
+#: A PATCH never changes a concern (PZ-54): only the offer card writes one.
+#: The guard sits in the one ``UPDATE``, so no read comes before the write.
+_NOT_A_CONCERN = (
+    " AND NOT EXISTS ("
+    f"SELECT 1 FROM jsonb_array_elements({_LIST}) AS c(e) "
+    "WHERE c.e ->> 'id' = CAST(:iid AS text) "
+    f"AND c.e ->> 'kind' = '{CONCERN}')"
+)
+
+
+def _fact_update(expr: str) -> str:
+    """:func:`_item_update` for a fact, with :data:`_NOT_A_CONCERN`."""
+    return _item_update(expr).replace(" RETURNING assistant_profile",
+                                      f"{_NOT_A_CONCERN} RETURNING assistant_profile", 1)
+
+
+_PATCH_FACT_SQL = _fact_update(_PATCH_ITEM_EXPR)
+
 # ── The last chat change (PZ-6a fix round 1) ───────────────────────────────
 #
 # A write with ``X-Profile-Via`` records ONE ``last_change`` in the column,
@@ -439,6 +492,7 @@ def _with_last(expr: str, last: str) -> str:
 
 
 _PATCH_ITEM_CHAT_SQL = _item_update(_with_last(_PATCH_ITEM_EXPR, _item_last(True)))
+_PATCH_FACT_CHAT_SQL = _fact_update(_with_last(_PATCH_ITEM_EXPR, _item_last(True)))
 _DELETE_ITEM_CHAT_SQL = _item_update(_with_last(_DELETE_ITEM_EXPR, _item_last(False)))
 
 #: A chat write on an existing row writes only while ``learning`` is not
@@ -533,6 +587,15 @@ def _refuse(detail: str) -> HTTPException:
 #: The values of ``X-Profile-Via``, the channel of a chat write (PZ-6a).
 VIA_VALUES: tuple[str, ...] = ("chat", "whatsapp")
 
+#: The header that ``profile_tools`` sends with a concern, only after the
+#: member's yes on the offer card (PZ-54). Its one value is
+#: :data:`OFFER_YES`. The web relay builds its own headers and forwards no
+#: header of the browser, so only the chat tool can send it.
+OFFER_HEADER = "X-Profile-Offer"
+OFFER_YES = "1"
+#: The 422 of a concern that does not come from the offer card (PZ-54).
+CONCERN_OFFER_ONLY = "a concern is kept only from the offer card in the chat"
+
 #: The 409 detail of a chat write while the member's switch is off (§7.3).
 LEARNING_OFF = "learning_off"
 
@@ -601,6 +664,13 @@ def _last(record: dict[str, Any]) -> str:
 UNDO_NOTHING = "nothing_to_undo"
 UNDO_TOO_OLD = "too_old"
 UNDO_CHANGED = "changed_since"
+#: An undo that would bring a concern back (PZ-54). Only the offer card
+#: writes a concern, so an undo never does.
+UNDO_CONCERN = "concern_offer_only"
+
+
+def _is_concern(item: Any) -> bool:
+    return isinstance(item, dict) and item.get("kind") == CONCERN
 
 
 def _item_index(items: list[Any], item_id: Any) -> int:
@@ -621,7 +691,27 @@ def _reopen(out: dict[str, Any], area: Any) -> None:
                                                if k != area}}
 
 
+def _restores_concern(raw: Any) -> bool:
+    """True when the last chat change of *raw* removed or changed a concern,
+    so its undo would write that concern again (PZ-54)."""
+    base = _as_dict(raw)
+    last = base.get(LAST_CHANGE) if isinstance(base, dict) else None
+    return (isinstance(last, dict) and last.get("op") in ("delete", "patch")
+            and _is_concern(last.get("prior")))
+
+
 def undo_last_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
+    """The stored column with its last chat change undone, or ``(None, why)``.
+
+    An undo that would write a concern again refuses with
+    :data:`UNDO_CONCERN` (PZ-54): only the offer card writes a concern.
+    Else :func:`_undo_change` gives the answer."""
+    if _restores_concern(raw):
+        return None, UNDO_CONCERN
+    return _undo_change(raw, now)
+
+
+def _undo_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
     """The stored column with its last chat change undone, or ``(None, why)``.
 
     Pure. It applies :data:`LAST_CHANGE` only while it is younger than
@@ -1171,10 +1261,11 @@ async def _add(uid: str, key: str, item: dict[str, Any],
 async def _patch(uid: str, key: str, item_id: str, patch: dict[str, Any],
                  via: str | None = None) -> dict[str, Any]:
     params = {"uid": uid, "lkey": key, "iid": item_id, "patch": json.dumps(patch)}
-    sql = _PATCH_ITEM_SQL
+    fact = key == "facts"
+    sql = _PATCH_FACT_SQL if fact else _PATCH_ITEM_SQL
     if via is not None:
         params["last"] = _last({"op": "patch", "list": key, "id": item_id})
-        sql = _PATCH_ITEM_CHAT_SQL
+        sql = _PATCH_FACT_CHAT_SQL if fact else _PATCH_ITEM_CHAT_SQL
 
     async def _run(db: Any) -> Any:
         await _learning_gate(db, uid, via)
@@ -1182,12 +1273,48 @@ async def _patch(uid: str, key: str, item_id: str, patch: dict[str, Any],
             await _in_org(db, patch.get("email"))
         row = (await db.execute(_sql(sql), params)).first()
         if row is None:
+            if fact and await _holds_concern(db, uid, item_id):
+                raise _refuse(CONCERN_OFFER_ONLY)
             raise HTTPException(status_code=404, detail="Not found")
         stored = _as_dict(row[0])
         _check_caps(stored)
         return stored
 
     return _item(await _write(uid, "edit", _run), key, item_id)
+
+
+async def _holds_concern(db: Any, uid: str, item_id: str) -> bool:
+    """True when the member's fact *item_id* is a concern. Only a PATCH that
+    changed no row asks, so the answer can name why (PZ-54)."""
+    row = await _read(db, uid)
+    raw = _as_dict(row[0]) if row is not None else None
+    items = raw.get("facts") if isinstance(raw, dict) else None
+    return any(_is_concern(f) and f.get("id") == item_id
+               for f in (items if isinstance(items, list) else []))
+
+
+def _offer_yes(value: Any) -> bool:
+    """True when the chat tool says the member said yes on the offer card.
+    A direct call (a test) that passes no header gets the ``Header`` default
+    object, which is no header."""
+    return isinstance(value, str) and value == OFFER_YES
+
+
+def _concern_body(body: Any, org: Any, via: str | None, offer: Any) -> ConcernIn | None:
+    """The concern of *body*, or ``None`` when *body* is not a concern of an
+    org that has the concerns on (PZ-54, §20.1 item 2).
+
+    With ``ASSISTANT_PROFILE_CONCERNS_ORGS`` off for the org, a concern goes
+    to :class:`FactIn`, which refuses it as before PZ-54, byte for byte. On,
+    only the web chat tool after the offer card may write it: ``X-Profile-Via``
+    is ``chat`` and :data:`OFFER_HEADER` says yes. A Settings write, a
+    WhatsApp write and a chat save with no card are a 422. The org is the
+    session's, never the body's (R5)."""
+    if not (isinstance(body, dict) and body.get("kind") == CONCERN and concerns_for(org)):
+        return None
+    if via != "chat" or not _offer_yes(offer):
+        raise _refuse(CONCERN_OFFER_ONLY)
+    return _validate(ConcernIn, body)
 
 
 async def _remove(uid: str, key: str, item_id: str, via: str | None = None) -> Response:
@@ -1213,16 +1340,20 @@ async def add_fact(
     body: Any = Body(default=None),
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> dict[str, Any]:
     """Add one fact. The server sets ``id``, ``source`` and ``at``. The
-    source is the chat channel of ``X-Profile-Via``, else ``settings``."""
+    source is the chat channel of ``X-Profile-Via``, else ``settings``. A
+    concern comes only from the offer card (:func:`_concern_body`, PZ-54)."""
     uid = _member(user)
     via = _via(x_profile_via)
-    fact = _validate(FactIn, body)
+    concern = _concern_body(body, getattr(user, "organization_id", None), via,
+                            x_profile_offer)
+    fact = concern if concern is not None else _validate(FactIn, body)
     item = {"id": _new_id("f"), "text": fact.text, "kind": fact.kind,
             "source": via or "settings",
             "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
-    if fact.area is not None:
+    if getattr(fact, "area", None) is not None:
         item["area"] = fact.area
     return await _add(uid, "facts", item, via)
 
@@ -1238,9 +1369,14 @@ async def edit_fact(
     """Change the text, the kind or the area. 404 when the member has no
     such fact. A change that names an area is an interview answer, so the
     server sets ``at`` again: the interview reads its time (fix of
-    2026-10-27). The client never sends ``at``."""
+    2026-10-27). The client never sends ``at``. A PATCH never writes a
+    concern, and never changes one (PZ-54): only the offer card writes it."""
     uid = _member(user)
     via = _via(x_profile_via)
+    if (isinstance(body, dict) and body.get("kind") == CONCERN
+            and concerns_for(getattr(user, "organization_id", None))):
+        # Off, :class:`FactPatch` refuses the kind as before PZ-54.
+        raise _refuse(CONCERN_OFFER_ONLY)
     patch = _validate(FactPatch, body).model_dump(exclude_unset=True)
     if "area" in patch:
         patch["at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
