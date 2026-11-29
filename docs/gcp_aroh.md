@@ -77,6 +77,14 @@ workload identity federation. The policy allows a public IP on a VM.
 | Cloud Router `aroh-router` | `asia-south1`, on `aroh-vpc`. It carries the NAT below (task 3912, 2026-11-25) |
 | Cloud NAT `aroh-nat` | On `aroh-router`. Subnet list: `aroh-sandbox` only. Automatic external IPs. Logs: errors only. Outbound only, so it opens no inbound path (task 3912, Vijay's answer `e87c3a0c`) |
 | Firewall `aroh-vpc-allow-tailscale-udp` | UDP 41641 from anywhere to the tag `dev`, so Tailscale links direct and not through a relay (task 3899) |
+| Subnet `aroh-prod` | `asia-south1`, `10.40.16.0/20`, Private Google Access on. Production only (AROH-7, task 4257, 2026-11-29). Until task 4239 merges, `deploy/gcp/gcp.conf` on `main` still names this subnet for the test VM. Do not run `infra.sh vm` from `main` before then |
+| Firewall `aroh-vpc-allow-iap-ssh-prod` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `prod` only (task 4257) |
+| Firewall `aroh-vpc-allow-web-prod` | TCP 80 and 443 from anywhere to the tag `prod` only (task 4257) |
+| Firewall `aroh-vpc-deny-internal-to-prod` | DENY of all traffic, priority 900, to the tag `prod`, from `10.40.0.0/13` without `aroh-prod` itself. So `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` cannot reach the prod box (task 4257) |
+| Subnet `aroh-test` | `asia-south1`, `10.40.48.0/20`, Private Google Access on. The test box `aroh-app-test` (AROH-2, task 4239) |
+| Firewall `aroh-vpc-allow-web-app` | TCP 80 and 443 from `0.0.0.0/0` to the tag `aroh-app` only (AROH-2, task 4239) |
+| Firewall `aroh-vpc-deny-internal-to-app` | INGRESS DENY all, priority 900, to the tag `aroh-app`, from every aroh range except `aroh-test` (AROH-2, task 4239) |
+| Service account `sa-aroh-app-test` | The account of the VM `aroh-app-test`. No project role. It reads only `aroh-test-*` secrets, after the admin gives it the accessor role on each one (AROH-2, task 4239) |
 | Firewall `aroh-vpc-tmp-ssh-office` | **Deleted** (2026-11-22). The `ufw` rule for the office IP on the box is gone too. |
 
 **The address plan.** Keep `10.40.0.0/13` for aroh. No range may overlap
@@ -306,6 +314,98 @@ the R8 suites as a superuser.
 The SECURITY DEFINER lookups of the ladder (for example migration 230) need
 an owner with BYPASSRLS. `probe` reads `rolbypassrls`. Task 4238 records each
 failure and its cause.
+
+## 4c. The production box `aroh-prod-1` (task 4257)
+
+**Why it is here.** Ishaan decided on 2026-11-28 that `aroh-dev-1` is for
+development only. Aroh production runs on its own VM, in its own subnet. Nobody
+develops on this box. A script on the dev box deploys to it. The dev box holds
+no production secret.
+
+**The state on 2026-11-29.** The box exists and is stopped. `describe` shows
+the status `TERMINATED`. It has no service account, so it cannot read a
+secret, and it does not deploy. The app does not go live on it until the
+Google admin makes `sa-aroh-prod`, and go-live waits for Vijay. Task 4257
+records the decision and the evidence of each resource.
+
+| Setting | Value |
+|---|---|
+| Zone | `asia-south1-a` |
+| Machine | `e2-standard-4`: 4 vCPU, 16 GB. Task 4257 names this type. See the cost below |
+| OS | Ubuntu 24.04 LTS (image family `ubuntu-2404-lts-amd64`) |
+| Disk | `aroh-prod-1`, 100 GB `pd-balanced`, labels `app=aroh`, `env=prod`. It has `autoDelete` true, so a VM delete also deletes it. Only deletion protection keeps it. The dev disk of §4 is different, because it stays when the VM goes |
+| Network | `aroh-prod`, internal `10.40.16.2`, an ephemeral external IP. The IP changes at each start |
+| Service account | **None**, and no scopes. So no process on the box gets a Google token |
+| Startup script | None. `deploy/gcp/startup.sh` reads Secret Manager, so it waits for the account |
+| Protection | Shielded VM (secure boot, vTPM, integrity monitoring), deletion protection |
+| Labels and tag | `env=prod`, `app=aroh`, tag `prod` |
+| SSH keys | Instance metadata only, with `block-project-ssh-keys=TRUE`. The project metadata holds `ssh-keys`, so this block matters |
+
+**The firewall.** Three rules reach the tag `prod` (§3):
+
+- `aroh-vpc-allow-iap-ssh-prod` lets in TCP 22 from Google IAP only.
+- `aroh-vpc-allow-web-prod` lets in TCP 80 and 443 from `0.0.0.0/0`. That
+  source also holds every internal range of `aroh-vpc`.
+- So `aroh-vpc-deny-internal-to-prod` stops all traffic from the other Aroh
+  ranges first. Its priority is 900, and the two allow rules have 1000.
+
+As a result, `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` reach no port of
+the prod box on its internal address. The sandbox runs code that we do not
+trust, so this rule is load-bearing.
+
+Any internet host can open the public web address of the box on TCP 80 and
+443. The dev box, the sandbox box (through `aroh-nat`) and the test box can
+too. On the public path, the implied deny of GCP closes every other port. TCP
+22 opens from Google IAP only. On the internal path, the deny rule closes every
+port. The `startup.sh` deploy model needs no network path from the dev box,
+because `infra.sh redeploy` acts through the Compute API.
+
+A later door from the sandbox to a gateway on this box
+(`project-docs/specs/agent_sandbox.md` §4.6) needs its own allow rule. Give it
+a priority number below 900. Then GCP applies it before the deny rule. The
+rule takes only the address of the sandbox box and the one port of the door.
+
+**Re-check it:**
+
+```bash
+gcloud compute instances describe aroh-prod-1 --project=metorite-513907 --zone=asia-south1-a \
+  --format='yaml(status,machineType.basename(),labels,tags.items,serviceAccounts,deletionProtection,shieldedInstanceConfig,metadata.items,networkInterfaces[0].networkIP)'
+gcloud compute firewall-rules list --project=metorite-513907 --filter='network:aroh-vpc' \
+  --format='table(name,priority,sourceRanges.list(),allowed[].map().firewall_rule().list(),denied[].map().firewall_rule().list(),targetTags.list(),targetServiceAccounts.list())'
+```
+
+The first command passes when all of these hold:
+
+- It shows no `serviceAccounts`.
+- `deletionProtection` is true, and the three Shielded VM settings are true.
+- `metadata.items` holds only `block-project-ssh-keys` with the value `TRUE`.
+  It holds no `startup-script` and no `ssh-keys`.
+
+The second command lists every rule of the network. It passes when exactly
+three rows name the tag `prod`, as above, and no row has an empty target. A
+rule with no target reaches every VM.
+
+**Start and stop it.** `gcloud compute instances start aroh-prod-1
+--zone=asia-south1-a --project=metorite-513907`, and `stop` with the same
+flags. A stop keeps the disk and deletes nothing.
+
+**Cost, from the Mumbai prices of `docs/aroh_gcp_plan.md` §2.4.** Running, the
+machine costs about USD 117.5 a month, and the disk adds about USD 12. That is
+about USD 130 a month. Stopped, the box pays for the disk only.
+
+In Mumbai, E2 costs more than N2D. `n2d-standard-4` has the same 4 vCPU and
+16 GB for about USD 81.42 a month. A resize to it while the box is stopped is a choice for
+Ishaan, because task 4257 names `e2-standard-4`.
+
+**What waits, each with its owner.**
+
+| # | Item | Owner |
+|---|---|---|
+| P1 | The service account `sa-aroh-prod`. Task 4257 holds its role list. It is the shape of the ask in `docs/aroh_gcp_plan.md` §7.4, items 1 and 2, but on the production buckets. It is a separate account from the test account (`sa-aroh-app` in §7.4, `sa-aroh-app-test` live), so that a test identity never reads a production secret | The Google admin. Ishaan asks |
+| P2 | Preferred: a separate GCP project for production, so that the dev box login cannot reach it | The Google admin. Ishaan asks |
+| P3 | The production Cloud SQL instance, private IP only, reachable from `aroh-prod`. It is never the test instance of §4b | A later slice, after H-448 |
+| P4 | A production config for `deploy/gcp/infra.sh` (`gcp.prod.conf`) | AROH-7, after the `aroh-test` change of task 4239 merges |
+| P5 | Go-live: the app answers on the box, a domain, the Dewin repo | Vijay |
 
 ## 5. How to reach the box
 
