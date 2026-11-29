@@ -189,14 +189,16 @@ CALL_GUARDS = frozenset({"_usable", "verify_member", "sign_member"})
 #: An ``in`` or ``not in`` test against this list is a guard too.
 LIST_GUARD = "PUBLIC_DEFAULT_SECRETS"
 
-#: ``path::function`` of a reader that names no guard, with the reason. Keep
-#: it empty. An entry that matches no reader fails the walk.
+#: ``path::function`` of a reader that names no guard, with the reason. Add
+#: an entry only for a line that reads no value. An entry that matches no
+#: reader fails the walk.
 ALLOWED: dict[str, str] = {
     # Task 574 (on main 2026-11-28): the REQUIRED registry names the setting
     # in a module-level `Need(...)`. It reads no value. `check()` reads the
-    # value through `_value_usable`, which refuses the public defaults.
+    # value in `unusable_secrets` and `check_startup_secrets`, through
+    # `_value_usable`, which refuses the public defaults.
     "packages/acb_auth/acb_auth/secret_check.py::<module>": (
-        "the REQUIRED registry names the setting; check() reads it through _value_usable"),
+        "the REQUIRED registry names the setting; unusable_secrets() reads it through _value_usable"),
 }
 
 #: Readers the walk must find, so it cannot pass with nothing found.
