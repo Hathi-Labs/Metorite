@@ -518,7 +518,7 @@ here in the same pull request (R4).
 | **KG-28** (task 4183) | Later. Rung 5 pilot. After KG-27 | A causal hypothesis, only with a graph that a person draws and the refutation tests of DoWhy. No automatic causal discovery in the product. A cause is never claimed without a before-and-after or an experiment | A refutation test that fails stops the answer at the association level | `test_causal_pilot_refutes.py` (new) | `uv run pytest tests/unit/test_causal_pilot_refutes.py -q` | STANDARD · **OWNER-GATE** (a new dependency) |
 | **KG-29** (task 4213) | **Accepted (D236.3).** Rung 6 (task 4169). After KG-21 | Writes driven by events (§13.3). A change of a record puts one job on the job queue or the workflow engine. The job runs the resolver, the edge writer and the fact writer for that record only. The nightly `graph.sweep` stays, as the repair pass. No new bus | R8: a new CRM contact with a known address gets its edges within the job's run, with no sweep. A second job for the same record writes nothing new. The sweep repairs a lost job | `test_kg_event_writes_r8.py` (new), `test_job_effects_fence.py` | `uv run pytest tests/unit/test_kg_event_writes_r8.py tests/unit/test_job_effects_fence.py -p no:xdist -rs -q` | HIGH (writes, tenancy) · AGENT-SAFE, dark |
 | **KG-30** (task 4214) | **Accepted (D236.1).** Rung 6. After KG-29 and KC-9 | Typed signals on the timeline (§13.1, §13.8): `kb_facts` gains a signal kind with an event type from a closed list, a date, a state, and an amount only where a rule names it. No free-text column. Each signal is rebuilt from its app, and a purge drops it after its keep time | R8: a signal row has no text column. A purge drops a row past its keep time. Org B reads no signal of org A. A rebuild from the app gives the same rows | `test_kg_signals_r8.py` (new) | `uv run pytest tests/unit/test_kg_signals_r8.py -p no:xdist -rs -q` | HIGH (a migration, D105) · AGENT-SAFE, dark |
-| **KG-31** (task 4215) | **Accepted (D236.2).** Rung 2 (task 4165). After KG-23 | Strict visibility of what exists (§13.5): one function decides whether a member may see an entity, a link, a name, an alias or a merge reason. The map, search, `get_entity` and the MCP read call it | R8: a member who can open no source record of an entity gets no trace of it. An alias from a hidden record never shows. A link with one hidden end never shows. The four readers give the same result | `test_kg_entity_visibility_r8.py` (new) | `uv run pytest tests/unit/test_kg_entity_visibility_r8.py -p no:xdist -rs -q` | HIGH (visibility) · AGENT-SAFE |
+| **KG-31** (task 4215) | Open. **First in rung 2** (coordinator, 2026-11-29). KG-8, KG-22, KG-23 and a map call it later | Strict visibility of what exists (§13.5, D236.2). `kb_entities/visibility.py` holds `visible_entities(db, user, entity_ids)`, which composes `registry.directory_rows` and drops each host alias, and `visible_links(user, links)`, which opens both ends through the `open` of `REGISTRY` and drops every AMBIGUOUS row. Wire the Knowledge entity routes (list, by id, by ref, create and its 409 body), `resolver.resolve_alias` and `resolve_person`, and the `q` match. Route the stored-edge step and the card through `visible_links`. Non-goals: no map, no MCP read, no migration. No new flag, because it only removes what a member must not see | R8: a member with CRM access does not see a host alias on the customer entity in list, get, by ref or `q`. A member who can open no owner row gets 404 and no 409 body. `visible_links` drops a link with one hidden end and every AMBIGUOUS row. The Knowledge get, the search related step and the card give the same visible set for one seeded member. A fence fails when a new reader of `kb_entities.aliases` or `kb_links` appears outside `visibility.py`, the registry writers and the sweep | `test_kg_entity_visibility_r8.py` (new), `test_kg_entity_visibility.py` (new, the reader fence), `test_kc_entities.py`, `test_kc_entities_r8.py`, `test_find_stored_edges_r8.py` | `uv run pytest tests/unit/test_kg_entity_visibility_r8.py tests/unit/test_kg_entity_visibility.py tests/unit/test_kc_entities_r8.py -p no:xdist -rs -q` | HIGH (visibility) · AGENT-SAFE |
 
 A test file marked "new" does not exist yet. The slice that names it writes
 it, red first (R8).
@@ -698,9 +698,30 @@ strict for identity too:
 2. A member sees a link only when the member can open both ends.
 3. A name, an alias or a merge reason that comes from a record the member
    cannot open never shows. Existence is data.
-4. The map, search, `get_entity` and the MCP read apply the same function.
+4. Every reader of an entity, an alias or a link applies the same function,
+   in `gateway/kb_entities/visibility.py`. Today the readers are the Knowledge
+   entity routes and company search with its card. The MCP read (KG-8), a
+   map, KG-22 and KG-23 call the same function when they are built.
 
-Row KG-31 builds it. Rung 1 (task 4164) reads by §6 already.
+**The two kinds of alias (KG-31, 2026-11-29).** `kb_entities.aliases` holds
+no source for each alias. So the writer decides the rule:
+
+- A member typed the alias on a Knowledge-owned entity, under the space rule
+  (`ensure_entity`, `create_entity`). It shows with its entity.
+- The KG-5 sweep added a mail host to a customer entity, because mail of the
+  org came from that host. The member may not open that mail. So such an
+  alias **never shows**, and `q` never matches it. This fails closed.
+
+The next writer of a third kind of alias (KG-10, KG-20, KG-22 or KG-23) first
+adds a source column for each alias, as an expand migration (R6).
+
+**Merge reasons.** On main no merge exists yet. The reason of a link is its
+relation, its provenance and its confidence. An AMBIGUOUS row never shows.
+KG-22 and KG-23 call `visible_links`.
+
+Row KG-31 builds it. Rung 1 (task 4164) reads by §6 already. The KG-31 spec
+audit (2026-11-29) found the host alias live in the Knowledge entity routes,
+so KG-31 also closes that leak.
 
 ### 13.6 The traces
 
