@@ -753,7 +753,8 @@ jobs:
   #
   # Why a job of its own, and not two services on `test`: with both
   # databases set, the full suite takes 128 to 132 min of test time on one
-  # runner (two pr-check runs, 2026-11-05). `test` stops at 90 min. The R8
+  # runner (two pr-check runs, 2026-11-05). `test` stopped at 90 min then
+  # (120 since 2026-11-27, task 4065, and CIV-4d shards it). The R8
   # files take about 103 min of that, so six shards take about 20 min each,
   # beside `test`. CIV-9 makes the R8 files fast. Then R8 moves into the
   # push batch.

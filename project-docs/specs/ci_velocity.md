@@ -395,7 +395,7 @@ nowhere before production.
 - `r8_gate_files()` leaves out the process fences. pytest's `--ignore` does
   not drop a file that the command line names.
 - The `test` job, its group, its tip step and its timeout do not change. It
-  keeps `-x`.
+  keeps `-x`. CIV-4d (2026-11-29) amends this line: `test` runs in 8 shards.
 
 **The files that check for their own name** read the `r8` key of
 `tests/fences.json` through `tests/unit/_r8_lists.py` (CIV-33c-2). Both
@@ -413,6 +413,73 @@ covers the R8 rule.
 After the merge, the live evidence is the first 21:30 UTC run: six green R8
 shards, a green `r8-gate`, and a moved `release` ref.
 AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review.
+
+### CIV-4d · The push batch runs in 8 shards (task 4065, HIGH: deploy path)
+
+**Rung 0.** The batch unit job took 64 and 78 min on 2026-11-29, against a
+limit of 120 min. It grew from 37 min in 3 weeks. At the limit, `main` reads
+red and the release slot ships an older commit.
+
+**The measure.** The spec audit of 2026-11-29 read the `unit-junit` reports of
+two green push batches (runs 46304517617 and 46297974069). The test time was
+59 and 73 min, over 2,325 files. No test took more than 87 s, and no hang
+explains the growth. A simulated pytest-split over `.test_durations` gives a
+longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
+
+**The design.**
+
+- The job `test` keeps its id and its group expression. It becomes a caller
+  job that runs a reusable workflow (`uses: ./.github/workflows/<file>.yml`).
+- Inside that workflow, one tip job runs the tip and range steps once, and
+  gives `tested`. Then 8 shard jobs run pytest-split with the flags of
+  pr-check (`--splits 8 --group N --splitting-algorithm
+  duration_based_chunks`) and `.test_durations`. Then one aggregate job runs
+  `always()`. It fails unless each shard is `success`, runs the `r8-covered`
+  guard over each report, and uploads them all as `unit-junit`.
+- The shard count is `ci_unit_guard.ALL_SHARDS`, so one constant drives both
+  workflows. Each shard has `timeout-minutes: 45`.
+- The batch shards take the name "Unit batch (shard N/8)". The repair rounds
+  of `ci_unit_guard.py` match only "Unit tests (shard N)".
+- `needs.test.result` and `needs.test.outputs.tested` keep their meaning for
+  `mark-green`, `release-window` and `publish-release`.
+
+**Why not a matrix on `test`.** The group is on the job. Eight shards in one
+group cancel each other, and GitHub keeps one running and one pending.
+Groups for each shard let two runs fold out of step, so one run can lose some
+of its shards. That turns `main` red with no failure.
+
+**Readers to update.** The job names in the jobs API become "<caller> /
+<inner>". The range step (`SUITE_JOB`), `scripts/home_server/bisect_poll.sh`,
+`AGENTS.md` and `.claude/commands/next-ticket.md` name the job. bisect_poll
+reads the artifact `unit-junit` by name, and that name stays.
+
+**Done when:**
+
+- A push batch, a release and a dispatch each run `tests/unit` in 8 shards.
+- `needs.test.result` is `success` only when all 8 shards pass.
+- `needs.test.outputs.tested` is the one tip commit.
+- `unit-junit` holds each shard report, and `r8-covered` reads them all.
+- A live run on a test branch or a dispatch shows these points:
+  - The longest shard takes under 30 min.
+  - Two pushes during one batch give one green batch and one folded batch,
+    with no partial set of shards.
+  - `mark-green` moves `green/main`.
+  - `bisect_poll` downloads `unit-junit`.
+
+**Fences.** Change the pins in `test_deploy_pipeline.py`,
+`test_fence_lists.py`, `test_green_pointer.py`, `test_daily_release.py` and
+`test_green_slot.py`. Add these new fences:
+
+- The shard count equals `ALL_SHARDS`.
+- The shard step uses the split flags of pr-check.
+- The group is on the caller only.
+- The aggregate runs `always()` and needs each shard green.
+- Each shard has a timeout of 45 min or less.
+
+**Verify:** `uv run pytest tests/unit/test_deploy_pipeline.py tests/unit/test_daily_release.py tests/unit/test_fence_lists.py tests/unit/test_green_pointer.py tests/unit/test_green_slot.py tests/unit/test_ci_unit_guard.py -q`,
+then one `workflow_dispatch` of deploy.yml outside the release windows.
+AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review. A live
+test of the group must pass before the merge.
 
 ### CIV-4c · Every R8 skip of a release runs in the R8 gate (HIGH: deploy path)
 
