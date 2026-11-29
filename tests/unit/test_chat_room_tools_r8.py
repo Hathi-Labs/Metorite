@@ -64,6 +64,8 @@ pytestmark = _DB_GATE
 TOKEN = "internal-token-par11b-r8"
 THIS = "par11b-r8-this-chat"
 _GHOST = "nobody.here@co11.test"
+_ERIN = "erin.par11b@co11.test"  # org A, an owner that Share added
+_GROUP = "par11b-ops"
 
 
 @pytest.fixture
@@ -112,17 +114,42 @@ def tool(db, monkeypatch):  # noqa: F811 (a fixture)
     app.get("/chat/sessions/{session_id}/room")(room_routes.get_room)
     app.patch("/chat/sessions/{session_id}/room")(room_routes.patch_room)
     app.post("/chat/sessions/{session_id}/participants")(room_routes.add_participant)
+    app.delete("/chat/sessions/{session_id}/participants/{subject}")(
+        room_routes.remove_participant)
     app.get("/chat/directory")(room_routes.directory)
     app.dependency_overrides[get_current_user] = identity
     monkeypatch.setattr(cpt, "_transport", lambda: httpx.ASGITransport(app=app))
     monkeypatch.setattr(get_settings(), "gateway_internal_token", TOKEN, raising=False)
 
-    async def _approve(*_a: Any, **_k: Any) -> bool:
+    cards: list[str] = []
+
+    async def _approve(_title: str, detail: str = "", *_a: Any, **_k: Any) -> bool:
+        cards.append(detail)
         return True
 
     monkeypatch.setattr(ask_tools, "request_confirmation", _approve)
     db.seen = seen
-    return db
+    db.cards = cards
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+            "VALUES (:e, 'Erin', 'employee', 'active', CAST(:o AS uuid)) "
+            "ON CONFLICT DO NOTHING"), {"e": _ERIN, "o": db.org_a})
+        dana = c.execute(text("SELECT id FROM app_user WHERE email = :e"),
+                         {"e": _DANA}).scalar_one()
+        gid = c.execute(text(
+            "INSERT INTO org_group (organization_id, slug, display_name) "
+            "VALUES (CAST(:o AS uuid), :s, 'Ops R8') RETURNING id"),
+            {"o": db.org_a, "s": _GROUP}).scalar_one()
+        c.execute(text(
+            "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+            "VALUES (:g, :u, CAST(:o AS uuid))"), {"g": gid, "u": dana, "o": db.org_a})
+    try:
+        yield db
+    finally:
+        with db.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM org_group WHERE slug = :s"), {"s": _GROUP})
+            c.execute(text("DELETE FROM app_user WHERE email = :e"), {"e": _ERIN})
 
 
 @contextlib.contextmanager
@@ -141,6 +168,7 @@ def _pack_call(member: str, org: str) -> Iterator[None]:
             bind_run_context(run_id="r-par11b-r8", user=member, member_verified=True)
             bind_artifact_context(session_id=THIS, agent_name="orchestrator", member=member,
                                   run_id="r-par11b-r8", batch_thread=False, no_egress=False,
+                                  chat_marked=False,
                                   **{tp.PACK_RUN_KEY: "rk-par11b-r8"})
             binding = _bind_memory_user_id(member)
             token = _bind_solo_room(True)
@@ -241,4 +269,112 @@ async def test_c_an_address_outside_the_directory_gets_no_share(tool, person: st
     assert out == {"ok": False, "error": _NOT_IN_DIRECTORY}
     assert _subjects(tool, sid) == [(_ALICE, "owner")]
     assert ("GET", "/chat/directory") in tool.seen
+    assert not [p for m, p in tool.seen if m == "POST"]
+
+
+# ── d to g. Round 2: the cards say what the room rule does ──────────────────
+
+
+def _row(ns, sid: str, subject: str, role: str, *, shared: bool) -> None:
+    """A row as the share route writes it (``shared``, with a join mark of
+    now), or as the creator's own row and the backfills write it (no mark)."""
+    import time
+
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO chat_session_participant (session_id, subject, role, added_by, "
+            "join_message_ts, organization_id) VALUES (:s, :subject, :r, :by, :ts, "
+            "CAST(:o AS uuid))"),
+            {"s": sid, "subject": subject, "r": role, "by": _ALICE if shared else None,
+             "ts": int(time.time() * 1000) if shared else None, "o": ns.org_a})
+
+
+def _can_send(sid: str, who: str, org: str) -> bool:
+    from gateway.rooms import resolve_room_access
+
+    return resolve_room_access(sid, who, organization_id=org).can_send
+
+
+OLD = ["The old plan", "The old budget"]
+
+
+async def test_d_the_since_join_card_is_what_each_person_then_reads(tool) -> None:
+    """Bob (shared by the tool) and Erin (an OWNER that Share added) read
+    nothing older. Alice (the creator's row) and Dana (through a group row)
+    read it all. The card names each of them so."""
+    from acb_skills.chat_room_tools import set_chat_history, share_chat
+
+    sid = _chat(tool, org=tool.org_a, owner=_ALICE)
+    _turns(tool, sid, tool.org_a)
+    _row(tool, sid, _ERIN, "owner", shared=True)
+    _row(tool, sid, f"group:{_GROUP}", "viewer", shared=True)
+    with _pack_call(_ALICE, tool.org_a):
+        assert (await share_chat(chat_id=sid, person=_BOB))["ok"] is True
+        out = await set_chat_history(chat_id=sid, history="since_join")
+    assert out["ok"] is True, out
+    card = tool.cards[-1]
+    assert card == (
+        'In "Pin me", these people then read only the messages from when Share added '
+        f"them: {_ERIN} (Erin), {_BOB} (bob co11.test). These people still read the whole "
+        f"chat: you ({_ALICE}). A person who reads through the group group:{_GROUP} "
+        "(Ops R8), and whom no row names, still reads the whole chat. A person whom Share "
+        "adds later reads only from then on.")
+    assert _read(sid, _BOB, tool.org_a) == (True, [])
+    assert _read(sid, _ERIN, tool.org_a) == (True, [])
+    assert _read(sid, _ALICE, tool.org_a) == (True, OLD)
+    assert _read(sid, _DANA, tool.org_a) == (True, OLD)
+
+
+async def test_e_an_org_visible_chat_card_says_the_organization_reads_it_all(tool) -> None:
+    from acb_skills.chat_room_tools import set_chat_history, share_chat
+
+    sid = _chat(tool, org=tool.org_a, owner=_ALICE, visibility="org")
+    _turns(tool, sid, tool.org_a)
+    with _pack_call(_ALICE, tool.org_a):
+        assert (await share_chat(chat_id=sid, person=_BOB))["ok"] is True
+        assert (await set_chat_history(chat_id=sid, history="since_join"))["ok"] is True
+    assert ("A member of the organization whom no row names still reads the whole chat."
+            in tool.cards[-1])
+    assert _read(sid, _DANA, tool.org_a) == (True, OLD)
+    assert _read(sid, _BOB, tool.org_a) == (True, [])
+
+
+@pytest.mark.parametrize(("org_row", "tail", "reads", "sends"), [
+    (None, " They can no longer open it, read it or send in it.", False, False),
+    ("viewer", " But the row of the whole organization stays, so they can still open it "
+     "and read it, and they cannot send in it.", True, False),
+    ("member", " But the row of the whole organization stays, so they can still open it, "
+     "read it and send in it.", True, True),
+])
+async def test_f_the_remove_card_is_what_the_person_keeps(
+    tool, org_row: str | None, tail: str, reads: bool, sends: bool,
+) -> None:
+    from acb_skills.chat_room_tools import remove_from_chat, share_chat
+
+    sid = _chat(tool, org=tool.org_a, owner=_ALICE)
+    _turns(tool, sid, tool.org_a)
+    if org_row:
+        _row(tool, sid, "org", org_row, shared=True)
+    with _pack_call(_ALICE, tool.org_a):
+        assert (await share_chat(chat_id=sid, person=_BOB))["ok"] is True
+        out = await remove_from_chat(chat_id=sid, person=_BOB)
+    assert out["ok"] is True, out
+    assert tool.cards[-1].endswith(tail), tool.cards[-1]
+    assert _read(sid, _BOB, tool.org_a)[0] is reads
+    assert _can_send(sid, _BOB, tool.org_a) is sends
+
+
+async def test_g_a_mixed_case_address_and_a_marked_target_add_nobody(tool) -> None:
+    from acb_skills import egress
+    from acb_skills.chat_room_tools import _MIXED_CASE, _TARGET_MARKED, share_chat
+
+    sid = _chat(tool, org=tool.org_a, owner=_ALICE)
+    _turns(tool, sid, tool.org_a)
+    with _pack_call(_ALICE, tool.org_a):
+        mixed = await share_chat(chat_id=sid, person=_DANA)
+        assert await egress.mark_untrusted_answer({"session_id": sid, "member": _ALICE})
+        marked = await share_chat(chat_id=sid, person=_BOB)
+    assert mixed == {"ok": False, "error": _MIXED_CASE}
+    assert marked == {"ok": False, "error": _TARGET_MARKED}
+    assert _subjects(tool, sid) == [(_ALICE, "owner")]
     assert not [p for m, p in tool.seen if m == "POST"]

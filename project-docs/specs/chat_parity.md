@@ -452,8 +452,13 @@ holds the five decisions of the owner. Fences:
 - **Finding for the board: an address in mixed case.** The share route writes
   the subject in lower case. `resolve_room_access` compares the exact address
   of the reader. So a member whose address has a capital letter cannot open a
-  chat after Share adds that member, in the UI and in the chat. The R8 test
-  found it, and this slice does not change the route.
+  chat after Share adds that member. The R8 test found it, and this slice
+  does not change the route. The chat refuses to add such an address, with
+  plain words. The UI still adds it.
+- **Round 2 of the verify (2026-11-29).** The cards now say what the room
+  rule does, row by row. A card shows the address of the server first, and a
+  display name loses each `@`, bracket and quote. A write that widens who
+  reads refuses when the target chat itself read outside text.
 
 **P-1a (task 3112) is BUILT, 2026-11-22, with no flag.** The chat lists the
 connected calendars, and proposes a clearer title or the missing fields of a
@@ -1261,16 +1266,35 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
      A shared room, a WhatsApp run and a run with no verified member get
      words and no request.
   3. A role is `member` or `viewer`. No write changes or removes a row of the
-     role `owner`. The member never leaves as an owner.
+     role `owner`. The member never leaves as an owner. The test of an owner
+     compares the address with no case, and two rows of one address refuse.
   4. A share sends only the address that `GET /chat/directory` gives for one
      active person. A group, `org`, the member, a person in the chat and a
-     name that two people share get words and no write.
+     name that two people share get words and no write. An address with a
+     capital letter gets words and no write, because the room rule compares
+     the exact address and the route writes it in lower case.
   5. Each write reads the room and shows ONE card that the server built. The
      card is bound to the member, and its default is deny. After the approve
      the tool reads the room again, and sends nothing when the room changed.
      A share reads the directory again too.
   6. Each share card says if the person reads the whole chat or only from now
      on. It also says that Metorite deletes the summary of the chat.
+  6a. Each card shows the address of the server first, then the display name
+     in brackets. The name loses each `@`, bracket and quote, and a title
+     loses each quote. So the text of another member cannot fake an address.
+  6b. The history card names each row of the room, as
+     `gateway/rooms.py` `resolve_room_access` reads it. The limit of
+     `since_join` is the join mark of the row that names a person directly,
+     whatever its role. Only the share route writes a join mark, and it
+     writes `added_by` in the same row. So the card names each person row
+     with `addedBy` as limited, an owner too, and each other person row as
+     reading the whole chat. A person who reads through a group row, the row
+     of the organization or the visibility `org` has no direct row, so the
+     card says that such a person still reads the whole chat.
+  6c. The remove card and the leave card name what keeps the access of the
+     person: the visibility `org`, the row of the organization and its role,
+     or each group row. A card that does not fit in 500 characters shows
+     nothing, and the words send the member to Share.
   7. A name with a character that no person sees gets words and no card.
      Each read puts the text of other people in ONE `UntrustedFrame` block.
   8. The agent of an add must be in the agent list of the member
@@ -1283,9 +1307,17 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   2. The scope names `org-admin` as the agent.
   3. The run may send. It is in no covered chain, it is no batch run, and it
      delivers to no parent.
-  4. This process saw no mark of the session.
+  4. This process saw no mark of the session, and the answer that the run
+     boundary bound is not marked (`egress.chat_marked_now`).
   5. The frame names a tenant and a session.
   6. The mark store reads clear. A fault of the store refuses.
+- **The mark of the target chat (decision 4, the reading used).** A write that
+  widens who reads a chat refuses when the TARGET chat read outside text:
+  `share_chat`, `set_chat_history` to `full`, and `add_chat_agent`.
+  `_target_marked` reads the mark store for the id of the target chat, in the
+  bound tenant, with `fail_closed=True`. So a fault refuses. The tool reads it
+  before the card and again after the approve. The words send the member to
+  Share in the app.
 - **Why no `HELD_OFF_PACK_WRITES` entry.** An entry takes the whole family out
   of `egress._owner_tool_names()`. Then the test of a bare name would keep
   `edit_chat` and `delete_chat` too. The owner rule and `open_world=True`
@@ -1311,6 +1343,11 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
      that can reach the tool, with the switch empty and set.
   8. On a real database, a share reaches only the named person, and
      `since_join` hides the older turns from that person.
+  9. On a real database, each history card and each remove card says what
+     each person then reads, also an owner that Share added, a reader through a
+     group, a reader of an org-visible chat and the row of the organization.
+  10. A name cannot fake an address on a card. An address with a capital
+      letter and a target chat with its own mark add nobody.
 - **Done when** the commands below pass, and the owner approves the previews
   and the merge.
 
@@ -1763,3 +1800,9 @@ he approves the merge.
        the person reads the whole history or only from now on.
     5. This slice does not fix the outside addresses that the share route
        takes. Task 4116 owns that.
+
+    **The reading of decision 4 that the slice uses (coordinator, 2026-11-29).**
+    The risk that the owner accepted is that a new person reads the mail that a
+    chat holds. So a write that widens who reads also refuses when the target
+    chat has its own mark. Those writes are a share, a change of the history to
+    `full` and an agent add.
