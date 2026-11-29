@@ -44,10 +44,12 @@
 -- The old sweep can run once more. The deploy applies this file before it
 -- restarts the services, and the nightly `graph.sweep` of the old gateway
 -- can run in that gap. It can then write a few rows with an alias again.
--- The check after the release finds them, and a second run of this file
+-- The check after the release finds them. A manual psql run of this file
+-- (the ledger skips an applied file, so it is a production one-off)
 -- removes them:
 --     SELECT count(*) FROM kb_entities
---      WHERE ref_table = 'crm_companies' AND cardinality(aliases) > 0;
+--      WHERE ref_table = 'crm_companies'
+--        AND (page_id IS NULL OR cardinality(aliases) > 0);
 -- The answer must be 0. `visibility.alias_shown` hides each such alias in
 -- the meantime, so no member sees one (KG-31).
 --
