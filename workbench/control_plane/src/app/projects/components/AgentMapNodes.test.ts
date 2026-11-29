@@ -11,7 +11,8 @@ import { buildLensModel } from "../lib/agentLenses";
 import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails } from "./AgentDetails";
-import { CHEVRON_TIP, GraphCard, NODE_MOVE, readingOrder } from "./AgentGraphLens";
+import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
+import { GRAPH_H } from "../lib/agentGraph";
 import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
@@ -220,5 +221,39 @@ describe("a collapsed node of the whole map shows its rollup at every zoom (AMR-
     const g = layoutGraph(m, { ...base, whole: { folds, subs: new Map() } });
     const card = g.nodes.find((n) => n.id === `s:${agentWithSubs.id}`)!;
     expect(text(draw(card, true))).toContain("4 subagents · 2 working");
+  });
+});
+
+describe("the large rollup fits its card at the zoom of Fit (AMR-7)", () => {
+  // A five-part rollup with two-digit counts: the brief's own example, and worse.
+  const parts = ["12 need you", "14 machines", "47 agents", "96 subagents", "31 working"];
+  const out = renderToStaticMarkup(createElement(Rollup, { parts, large: true, lines: ROLLUP_FIT.person }));
+  it("keeps 'needs you' first, on its own line, in the warning tone, and never clamped", () => {
+    const need = out.slice(out.indexOf("data-agent-rollup-need"));
+    expect(need.slice(0, need.indexOf("</span>"))).toContain("12 need you");
+    expect(out.indexOf("data-agent-rollup-need")).toBeLessThan(out.indexOf("data-agent-rollup-rest"));
+    expect(out).toMatch(/data-agent-rollup-need="" class="[^"]*text-warning/);
+    expect(out).not.toMatch(/data-agent-rollup-need="" class="[^"]*line-clamp/);
+  });
+  it("clamps the other parts to the lines that the card holds, with the full text in the title", () => {
+    expect(out).toMatch(/data-agent-rollup-rest="" class="[^"]*line-clamp-2/);
+    expect(out).toContain('title="12 need you · 14 machines · 47 agents · 96 subagents · 31 working"');
+    const orch = renderToStaticMarkup(createElement(Rollup, { parts, large: true, lines: ROLLUP_FIT.orch }));
+    expect(orch).toMatch(/data-agent-rollup-rest="" class="[^"]*line-clamp-1/);
+  });
+  it("fits each card box: the name, the needs-you line and the clamped lines", () => {
+    const tall = (rest: number) => ROLLUP_FIT.pad + ROLLUP_FIT.nameLine + (1 + rest) * ROLLUP_FIT.line;
+    expect(tall(ROLLUP_FIT.person)).toBeLessThanOrEqual(GRAPH_H.card);
+    expect(tall(ROLLUP_FIT.orch)).toBeLessThanOrEqual(GRAPH_H.orch);
+  });
+  it("draws a person card of the whole map with the clamp", () => {
+    const fleetModel = buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" });
+    const g = layoutGraph(fleetModel, {
+      ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e,
+      whole: { folds: FOLDED_TREE, subs: new Map() },
+    });
+    const person = g.nodes.find((n) => n.id === "p:ana@x.test")!;
+    const html = renderToStaticMarkup(createElement(GraphCard, { data: data(person, { namesOnly: true }) }));
+    expect(html).toMatch(/data-agent-rollup-rest="" class="[^"]*line-clamp-2/);
   });
 });

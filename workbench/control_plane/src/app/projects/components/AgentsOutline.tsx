@@ -77,7 +77,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <PersonAvatar email={row.person} displayName={name} size={20} />
         <span className="min-w-0 truncate font-semibold text-foreground">{name}</span>
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{rollupText(row.sessions)}</span>
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{rollupText(row.sessions, { machines: row.machines })}</span>
       </>
     );
   }

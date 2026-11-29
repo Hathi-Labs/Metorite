@@ -6,6 +6,7 @@ import {
   foldsKey,
   prefsKey,
   readPrefs,
+  minimapKey,
   readMinimap,
   readTreeFolds,
   writeMinimap,
@@ -108,17 +109,18 @@ describe("the folds of the whole map (AMR-7)", () => {
 });
 
 describe("the minimap choice (AMR-7)", () => {
-  it("shows the minimap by default, and keeps the choice for each member", () => {
+  it("starts hidden, shows after the toggle, and keeps the choice for each member", () => {
     const s = store();
-    expect(readMinimap("ana@x.test", s)).toBe(true);
-    writeMinimap("Ana@x.test", false, s);
     expect(readMinimap("ana@x.test", s)).toBe(false);
-    expect(readMinimap("ben@x.test", s)).toBe(true);
-    writeMinimap("ana@x.test", true, s);
+    writeMinimap("Ana@x.test", true, s);
     expect(readMinimap("ana@x.test", s)).toBe(true);
+    expect(readMinimap("ben@x.test", s)).toBe(false);
+    writeMinimap("ana@x.test", false, s);
+    expect(readMinimap("ana@x.test", s)).toBe(false);
   });
-  it("works with a store that the browser blocks", () => {
-    expect(readMinimap("a@x.test", blocked)).toBe(true);
-    expect(() => writeMinimap("a@x.test", false, blocked)).not.toThrow();
+  it("reads a bad value as hidden, and works with a store that the browser blocks", () => {
+    expect(readMinimap("a@x.test", store({ [minimapKey("a@x.test")]: "maybe" }))).toBe(false);
+    expect(readMinimap("a@x.test", blocked)).toBe(false);
+    expect(() => writeMinimap("a@x.test", true, blocked)).not.toThrow();
   });
 });

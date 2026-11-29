@@ -254,7 +254,7 @@ describe("a click never removes a branch", () => {
 describe("the rollups and the scale counts", () => {
   it("says what a folded node holds", () => {
     const ana = tree.people.find((p) => p.person === ANA)!;
-    expect(rollupText(ana.sessions)).toBe("5 agents · 2 subagents · 2 working · 1 needs you");
+    expect(rollupText(ana.sessions)).toBe("1 needs you · 5 agents · 2 subagents · 2 working");
     expect(rollupText(ana.machines[0].sessions)).toBe("1 agent");
   });
   it("draws the rollup on a machine and on a folded orchestrator", () => {
@@ -530,19 +530,20 @@ describe("the batons of the whole map stay clear of the sub-agent column (AMR-7 
 describe("the rollup of each kind of folded node (AMR-7, point 5)", () => {
   const ana = tree.people.find((p) => p.person === ANA)!;
   const ben = tree.people.find((p) => p.person === BEN)!;
-  it("a person: machines, agents, subagents, working and needs you", () => {
+  it("a person: needs you, machines, agents, subagents and working", () => {
+    // "Needs you" comes first, so no cut of a card ever hides it.
     expect(rollupParts(ana.sessions, { machines: ana.machines.length })).toEqual([
+      "1 needs you",
       "3 machines",
       "5 agents",
       "2 subagents",
       "2 working",
-      "1 needs you",
     ]);
     expect(rollupText(ben.sessions, { machines: 1 })).toBe("1 machine · 3 agents · 3 subagents · 3 working");
   });
   it("a machine: what runs on it, with no part whose count is 0 but the agents", () => {
     expect(rollupText(ana.machines[0].sessions)).toBe("1 agent");
-    expect(rollupText(ana.machines[1].sessions)).toBe("3 agents · 2 subagents · 2 working · 1 needs you");
+    expect(rollupText(ana.machines[1].sessions)).toBe("1 needs you · 3 agents · 2 subagents · 2 working");
   });
   it("an orchestrator: its lanes", () => {
     const unit = ben.machines[0].units[0];
@@ -553,5 +554,15 @@ describe("the rollup of each kind of folded node (AMR-7, point 5)", () => {
     const b2 = model.byId.get("b-2")!;
     expect(agentRollupParts(b2)).toEqual(["3 subagents", "2 working"]);
     expect(agentRollupParts({ subs: { total: 4, working: 0, failed: 1, done: 3 } })).toEqual(["4 subagents", "1 failed"]);
+  });
+});
+
+describe("the phone outline reads the rollup of the canvas (AMR-7)", () => {
+  it("gives a person row its machines", () => {
+    const row = outlineRows(tree, FOLDED_TREE).find((r) => r.id === `p:${ANA}`)!;
+    expect(row.kind === "person" && row.machines).toBe(3);
+    if (row.kind === "person") {
+      expect(rollupText(row.sessions, { machines: row.machines })).toBe("1 needs you · 3 machines · 5 agents · 2 subagents · 2 working");
+    }
   });
 });

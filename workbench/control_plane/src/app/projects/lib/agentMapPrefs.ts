@@ -107,12 +107,15 @@ export function writeTreeFolds(
 
 export const minimapKey = (email: string): string => `metorite.agents-map-minimap:${email.trim().toLowerCase()}`;
 
-/** Whether the member shows the minimap. An empty or a bad store gives true. */
+/**
+ * Whether the member shows the minimap. It starts hidden: only a member who
+ * turned it on with the toggle sees it. An empty or a bad store gives false.
+ */
 export function readMinimap(email: string, store?: Store): boolean {
   try {
-    return storeOf(store)?.getItem(minimapKey(email)) !== "off";
+    return storeOf(store)?.getItem(minimapKey(email)) === "on";
   } catch {
-    return true;
+    return false;
   }
 }
 

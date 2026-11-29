@@ -373,7 +373,8 @@ export function AgentLenses({
   // The folds are kept for each member and each scope, so a new project reads its own.
   const foldScope = projectId ?? "";
   // AMR-7: the minimap, shown or hidden, kept for each member.
-  const [minimap, setMinimap] = useState(true);
+  // The minimap starts hidden. The toggle shows it, and the choice stays.
+  const [minimap, setMinimap] = useState(false);
   const [minimapRead, setMinimapRead] = useState<string | null>(null);
   if (mine && minimapRead !== mine) {
     setMinimapRead(mine);

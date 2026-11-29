@@ -198,24 +198,33 @@ export function hiddenBy(tree: WholeTree, id: string): ReadonlySet<string> {
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
- * The parts of the rollup of a folded node, in order: "2 machines", "12
- * agents", "20 subagents", "3 working" and "1 needs you". A part with no count
- * is left out, except the agents. `machines` is given for a person only.
+ * The parts of the rollup of a folded node, in order: "1 needs you" first, so
+ * no cut ever hides it, then "2 machines", "12 agents", "20 subagents" and "3
+ * working". A part with no count is left out, except the agents. `machines` is
+ * given for a person only.
  */
 export function rollupParts(sessions: readonly LensSession[], opts: { machines?: number } = {}): string[] {
   const subs = sessions.reduce((n, s) => n + s.subs.total, 0);
   const counts = countStates(sessions);
   const machines = opts.machines ?? 0;
   return [
+    counts.you > 0 ? needsYouPart(counts.you) : "",
     machines > 0 ? plural(machines, "machine", "machines") : "",
     plural(sessions.length, "agent", "agents"),
     subs > 0 ? plural(subs, "subagent", "subagents") : "",
     counts.working > 0 ? `${counts.working} working` : "",
-    counts.you > 0 ? `${counts.you} ${counts.you === 1 ? "needs" : "need"} you` : "",
   ].filter(Boolean);
 }
 
-/** The rollup of a folded node: "2 machines · 12 agents · 20 subagents · 3 working · 1 needs you". */
+/** "1 needs you", "3 need you": the part of a rollup that a view draws in the warning tone. */
+export function needsYouPart(n: number): string {
+  return `${n} ${n === 1 ? "needs" : "need"} you`;
+}
+
+/** True when a part of a rollup is the "needs you" part. */
+export const isNeedsYou = (part: string): boolean => / needs? you$/.test(part);
+
+/** The rollup of a folded node: "1 needs you · 2 machines · 12 agents · 20 subagents · 3 working · 1 needs you". */
 export function rollupText(sessions: readonly LensSession[], opts: { machines?: number } = {}): string {
   return rollupParts(sessions, opts).join(" · ");
 }
@@ -371,7 +380,8 @@ export type OutlineRow = {
   /** `quiet` for an idle or done agent, `miss` for a row that a find dims. */
   fade?: "quiet" | "miss";
 } & (
-  | { kind: "person"; person: string; sessions: LensSession[]; folded: boolean }
+  /** `machines`: the machines of the person, so its rollup reads as on the canvas. */
+  | { kind: "person"; person: string; sessions: LensSession[]; machines: number; folded: boolean }
   | { kind: "machine"; label: string; place: Place; sessions: LensSession[]; folded: boolean }
   /** The chevron folds its lanes. Its own sub-agents are a count on the row; its sheet lists them. */
   | { kind: "orch"; session: LensSession; lanes: LensSession[]; folded: boolean }
@@ -426,7 +436,9 @@ export function outlineRows(
   };
   for (const p of tree.people) {
     const pFolded = folded(p.id);
-    out.push(withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, folded: pFolded }, miss(p.id)));
+    out.push(
+      withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, machines: p.machines.length, folded: pFolded }, miss(p.id)),
+    );
     if (pFolded) continue;
     for (const m of p.machines) {
       const mFolded = folded(m.id);

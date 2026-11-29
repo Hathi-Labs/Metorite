@@ -85,7 +85,7 @@ import {
 import { NO_DATA, NO_ONE_WAITS, OLDEST_WORD, PEOPLE_STATION, STATION_WORDS, WAITS_ON_WORD, contextPlace } from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
-import { agentRollupParts, rollupParts, rollupText } from "../lib/agentTree";
+import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
 import { EVERYONE } from "./AgentDetails";
 import { CARD_FACE, CHIP, CardFact, CountLine, STATE_PILL, SessionCard, SubShort, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
@@ -156,26 +156,46 @@ export const restWord = (node: { count: number; open: boolean }): string =>
 export const CHEVRON_TIP = "Shift and click: the whole branch";
 
 /**
- * AMR-7. The rollup of a folded node of the whole map. Under 60 % zoom the
- * card shows its name only, so the rollup draws large and wraps by part: a
- * folded node always says what it holds, at the zoom of Fit too.
+ * AMR-7. The large rollup must fit its card at the zoom of Fit. These are the
+ * line heights in px of the classes that draw it (`text-xl` for the name,
+ * `text-lg leading-tight` for the rollup), and the lines that each card gives
+ * the parts after "needs you". Fence: `AgentMapNodes.test.ts`.
  */
-export function Rollup({ parts, large }: { parts: readonly string[]; large: boolean }) {
+export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 1 } as const;
+
+/**
+ * AMR-7. The rollup of a folded node of the whole map. Under 60 % zoom the
+ * card shows its name only, so the rollup draws large. "Needs you" comes
+ * first, on a line of its own in the warning tone, so no cut ever hides it.
+ * The other parts wrap and clamp to `lines` lines. The title holds the full
+ * text.
+ */
+export function Rollup({ parts, large, lines = 2 }: { parts: readonly string[]; large: boolean; lines?: 1 | 2 }) {
+  const full = parts.join(" · ");
   if (!large) {
     return (
-      <span data-agent-rollup="" className="truncate text-[11px] text-muted-foreground">
-        {parts.join(" · ")}
+      <span data-agent-rollup="" title={full} className="truncate text-[11px] text-muted-foreground">
+        {parts.map((part, i) => (
+          <span key={part} className={isNeedsYou(part) ? "text-warning" : undefined}>
+            {part}
+            {i < parts.length - 1 ? " · " : ""}
+          </span>
+        ))}
       </span>
     );
   }
+  const need = parts.find(isNeedsYou);
+  const rest = parts.filter((part) => !isNeedsYou(part)).join(" · ");
   return (
-    <span data-agent-rollup="large" className="flex min-w-0 flex-wrap gap-x-2 text-lg leading-tight text-muted-foreground">
-      {parts.map((part, i) => (
-        <span key={part} className="whitespace-nowrap">
-          {part}
-          {i < parts.length - 1 ? " ·" : ""}
+    <span data-agent-rollup="large" title={full} className="flex min-w-0 flex-col text-lg leading-tight">
+      {need ? (
+        <span data-agent-rollup-need="" className="truncate text-warning">
+          {need}
         </span>
-      ))}
+      ) : null}
+      <span data-agent-rollup-rest="" className={`text-muted-foreground ${lines === 1 ? "line-clamp-1" : "line-clamp-2"}`}>
+        {rest}
+      </span>
     </span>
   );
 }
@@ -356,7 +376,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           </span>
           {whole && node.folded ? (
             namesOnly ? (
-              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large />
+              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large lines={ROLLUP_FIT.person} />
             ) : (
               <>
                 <TileCounts counts={counts} />
@@ -478,7 +498,7 @@ export function GraphCard({ data }: { data: NodeData }) {
             {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
           </span>
           {namesOnly && node.folded && node.subsOpen !== undefined ? (
-            <Rollup parts={rollupParts(node.members.slice(1))} large />
+            <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
           ) : null}
           {namesOnly ? null : (
             <>
@@ -1067,7 +1087,7 @@ export function AgentGraphLens({
   subs = null,
   actions,
   focus = null,
-  minimap = true,
+  minimap = false,
   onMinimap,
 }: AgentGraphLensProps) {
   const { resolvedTheme } = useTheme();
