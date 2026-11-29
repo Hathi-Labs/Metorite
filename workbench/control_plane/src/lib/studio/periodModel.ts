@@ -223,12 +223,17 @@ export function periodNode<T extends NodeLike>(node: T, filters: readonly Period
  * workspace and a board). The other presets draw no full list. A page of cells draws its cells, or the cells of
  * its first tab. The side view opens only on a pick, so it does not count.
  */
-export function drawnViews(page: Pick<PageModel, "layout" | "regions" | "cells" | "tabs">): string[] {
+export function drawnViews(
+  page: Pick<PageModel, "layout" | "regions" | "cells" | "tabs"> & { sections?: PageModel["sections"] },
+): string[] {
   if (page.layout) {
     const main = page.regions.main?.[0];
     return (page.layout === "table_workspace" || page.layout === "board") && main ? [main] : [];
   }
-  return page.tabs.length > 0 ? page.tabs[0].cells.map((c) => c.view) : page.cells.map((c) => c.view);
+  if (page.tabs.length > 0) return page.tabs[0].cells.map((c) => c.view);
+  // A page of sections (STU-AF7) draws the cells of each section, folded or open.
+  if (page.sections && page.sections.length > 0) return page.sections.flatMap((x) => x.cells.map((c) => c.view));
+  return page.cells.map((c) => c.view);
 }
 
 export interface TilePage { id: string; viewIds: readonly string[] }
