@@ -294,9 +294,24 @@ async def test_glossary_org_b_reads_no_term_of_org_a(promoted) -> None:
             made_b = await call(in_b, "POST", "/notes/glossary", {"term": TERM_B})
             read_a = await call(in_a, "GET", "/notes/glossary")
             read_b = await call(in_b, "GET", "/notes/glossary")
-            # The transcription reader, with the tenant of org B bound.
+            # The transcription reader (task 4276): the tenant of each org
+            # bound, then each org passed by value with nothing bound, then
+            # no org at all (fail closed: the address alone picks nothing).
+            with _tenant(promoted.org_a):
+                prompt_a = await glossary_prompt(address)
             with _tenant(promoted.org_b):
                 prompt_b = await glossary_prompt(address)
+            passed_a = await glossary_prompt(address, promoted.org_a)
+            passed_b = await glossary_prompt(address, promoted.org_b)
+            # The in-process transport can leave the last request's tenant
+            # bound in this task, so open an empty scope for the no-org case.
+            from acb_common.db import clear_tenant, release_tenant
+
+            scope = clear_tenant()
+            try:
+                unbound = await glossary_prompt(address)
+            finally:
+                release_tenant(scope)
         # Read the stored rows back BEFORE the cleanup below deletes them.
         with promoted.admin_engine.connect() as c:
             stored = dict(c.execute(text(
@@ -310,6 +325,11 @@ async def test_glossary_org_b_reads_no_term_of_org_a(promoted) -> None:
     assert [t["term"] for t in read_a.json()] == [TERM_A]
     assert [t["term"] for t in read_b.json()] == [TERM_B]
     assert TERM_A not in read_b.text and TERM_A not in prompt_b
+    assert TERM_A in prompt_a and TERM_B not in prompt_a, prompt_a
+    assert TERM_B in prompt_b, prompt_b
+    assert TERM_A in passed_a and TERM_B not in passed_a, passed_a
+    assert TERM_B in passed_b and TERM_A not in passed_b, passed_b
+    assert unbound == ""
     assert stored == {TERM_A: promoted.org_a, TERM_B: promoted.org_b}
 
 
