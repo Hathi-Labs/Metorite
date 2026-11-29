@@ -25,7 +25,7 @@
  * - Health, main green or red: no row yet. A server read of the CI state of
  *   main is needed.
  * - Health, quota and disk of each machine: the heartbeat of SW-77 (task
- *   1923, `agent_box_health`), which needs a quota and a disk field too.
+ *   1923, the machine record), which needs a quota and a disk field too.
  * - Plan, the current rung and its demo: the Order view of WS-ORD (ORD-1 to
  *   ORD-5, epic task 4068) and a read of the rung. Neither exists today.
  */
