@@ -11,6 +11,11 @@
  * "Expand all" sit at the top. A tap on an agent opens it in the bottom sheet.
  * Find opens the path to each match and dims the rest.
  *
+ * AMR-6 (task 4205): an agent unfolds to its sub-agents and its jobs, one
+ * line for each child, at most 8, then "+N more". A job line says its kind,
+ * its name and its state. A tap opens the sheet, which lists every child and
+ * the link of each job.
+ *
  * ⚠️ It reads nothing and keeps no fold of its own. The rows come from
  * `outlineRows`, and the folds are the one `TreeFolds` of the whole map, so a
  * fold made on the canvas holds here too. Every name is untrusted text.
@@ -20,9 +25,11 @@ import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 
-import { type LensSession, type SubRow, lensWord, subWords } from "../lib/agentLenses";
+import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
+import { type LensSession, lensWord } from "../lib/agentLenses";
 import { hostKindIcon } from "../lib/agentPlace";
-import { type OutlineRow, type TreeFolds, type WholeTree, outlineRows, rollupText } from "../lib/agentTree";
+import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, outlineRows, rollupText } from "../lib/agentTree";
+import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
 import { pressKeys } from "./AgentSessionCard";
 import { Square } from "./AgentSquares";
@@ -40,8 +47,8 @@ const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
 export interface AgentsOutlineProps {
   tree: WholeTree;
   folds: TreeFolds;
-  /** The sub-agent rows of the tree read. `null` while it loads. */
-  subs: ReadonlyMap<string, readonly SubRow[]> | null;
+  /** The sub-agent and job rows of the tree read (AMR-6). `null` while it loads. */
+  subs: ReadonlyMap<string, readonly DownRow[]> | null;
   /** The answer is not a tree: each sub-agent row says it did not load. */
   failed?: boolean;
   find: string;
@@ -110,7 +117,17 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <span className="min-w-0 truncate text-foreground">{s.name}</span>
         <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
-          {row.folded ? `${lensWord(s.state)} · ${subWords(s.subs)}` : lensWord(s.state)}
+          {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
+        </span>
+      </>
+    );
+  }
+  if (row.kind === "job") {
+    return (
+      <>
+        <JobLine row={row.row} compact />
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground" data-agent-job-state={row.row.jobState}>
+          {JOB_STATE_WORDS[row.row.jobState]}
         </span>
       </>
     );
@@ -168,7 +185,8 @@ export function AgentsOutline(props: AgentsOutlineProps) {
             row.kind === "person" || row.kind === "machine" || (row.kind === "orch" && row.lanes.length > 0) || (row.kind === "agent" && row.folded !== null);
           const folded = foldable && "folded" in row ? Boolean(row.folded) : false;
           const foldId = row.kind === "agent" ? `u:${row.session.id}` : row.id;
-          const session = row.kind === "orch" || row.kind === "agent" || row.kind === "sub" || row.kind === "subrest" ? row.session : null;
+          const session =
+            row.kind === "orch" || row.kind === "agent" || row.kind === "sub" || row.kind === "job" || row.kind === "subrest" ? row.session : null;
           // A tap on a person or a machine folds it. A tap on an agent opens its sheet.
           const press = session ? () => onOpenSession(session) : () => onFold(foldId, false);
           return (

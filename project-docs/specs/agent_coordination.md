@@ -20,11 +20,14 @@
 
 **AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, the orchestrator outside the project, §3.12.8) is built, 2026-11-28, on branch `amr5b-mt-d7ef1c56-context-orchestrator`. The visual review and the owner preview are open.**
 
+**SW-62 item 4 (task 4137, the release of a session on the Agents map) is built and dark behind `AGENT_BULK_RELEASE_ORGS`, 2026-11-28, on branch `sw62-mt-1ac1acca`. The owner preview is open. Items 1 to 3 and 5 of SW-62 are open.**
 **AMR-9 (task 4227, the delivery rail and the baton) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr9-mt-605b1df1-baton-rail`. The visual review and the owner preview are open.**
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
 **AMR-7 (task 4208, the whole Agents map, §3.12.13) is built, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds, the scale group and the phone outline are in. The visual review and the owner preview are open.**
+
+**AMR-6 (task 4205, the downstream work, §3.12.14) is built, 2026-11-29, dark behind `AGENT_LENSES_ORGS`, on branch `amr6-mt-d6cabb83-downstream`. The tree read gives the job rows, and the map, the dock, the foot and the phone outline draw them. The fixes of metorite-78 and P2 are in: plain kind names, the release stages, queued apart from running, and a foot that does not clip. The verifier fixes F1 to F3 are in: a job that only `session=` holds reads "Open", never "Running". The owner preview is open.**
 
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
@@ -1129,7 +1132,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
    - **The "+" marks.** A count reads "N+" only when the read left out what it counts. The session counts take "+" when `truncated_counts.sessions` is above 0. The sub-agent count takes "+" when `truncated_counts.subagents` is above 0. The Now counts of the strip follow the same rule.
 4. **Expand in place, never re-root.** A click on a node selects it and opens the details dock. It never changes the scope. "Only this person" stays the People choice. A machine has no details of its own, so a click on a machine opens the details of its person.
 5. **The chevrons.** The root, a person, a machine, an orchestrator and an agent with sub-agents each have one. A folded node keeps its place and shows its rollup. For a person: "1 needs you · 2 machines · 12 agents · 20 subagents · 3 working". "Needs you" comes first, in the warning tone, so no cut hides it. A machine and an orchestrator leave out the machines. An agent says "20 subagents · 3 working · 1 failed". A part whose count is 0 is left out, except the agents. Under 60 % zoom, a folded node still shows its rollup, in a large type. So the rollup reads at the zoom of Fit. There, "needs you" takes its own line, and the other parts clamp to the lines that the card holds. The title holds the full text. The phone outline shows the same parts. The other branches stay. Shift and a click on a chevron folds or opens the whole branch. "Collapse all" folds each person and keeps the root open. "Expand all" opens every node. Both sit beside Active or All, under All only. The folds stay for each member in `localStorage`, under a key of their own (`readTreeFolds` in `lib/agentMapPrefs.ts`). The key holds the member and the scope (the project). So one project never erases the folds of another. Each write drops the folds of nodes that are gone, and past 2,000 the newest folds stay. A fold, "Collapse all" or a level of the scale group that hides the selected session closes its details.
-6. **One read for the whole tree.** `GET /projects/agents/overview?shape=map&detail=tree` is the summary of §3.12.9, and the sub-agent rows of each listed session. Each row has the keys of `MAP_CHILD_KEYS`: the name, the state, the model and the age. A job is not a sub-agent row.
+6. **One read for the whole tree.** `GET /projects/agents/overview?shape=map&detail=tree` is the summary of §3.12.9, and the sub-agent rows of each listed session. Each row has the keys of `MAP_CHILD_KEYS`: the name, the state, the model and the age. AMR-6 adds the job rows (§3.12.14).
    - **The caps.** At most 50 sub-agent rows for one session (`MAP_TREE_SUBAGENTS_MAX`) and 2,000 nodes in all (`MAP_TREE_NODES_MAX`). The sessions keep the cap of the summary and come first. The rows of the first sessions in the order of the summary come next. `truncated_counts` holds `sessions` and `subagents`: how many of each the caps left out.
    - **Visibility.** The read is the ONE summary read with one more statement (`_MAP_TREE_CHILDREN_SQL`). It reads `cur`, so the ONE `seen` text (`_SEEN_RUNS_SQL`, `{only}`, `_reach_sql`, `task_visibility_clause`). It has the same flag (`AGENT_LENSES_ORGS`) and the same `project_id` scope, with the AMR-5b context rows. A context row holds no sub-agent. It adds no visibility rule and no connection site.
    - **One read for each refresh.** Under All, the page reads only `detail=tree`, because the tree holds the whole summary. Under Active, it reads only the summary. A pick of the switch tells the page (`refreshMap`, `mapDetail`). The first read waits until the access read settles, so a kept All never reads the summary first.
@@ -1157,6 +1160,34 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 - Sub-agents draw only when the hooks call `report_subagent` (task 4136).
 - Machines draw only when the claims send `host` and `host_kind` (SW-105). Until then most sessions go under "Machine not named".
 - A sub-agent row has no role. The child run has no role column before SW-59, and the kind of a child waits for SW-115.
+
+#### 3.12.14 Downstream activity on the map (AMR-6, task 4205, 2026-11-29)
+
+**The ask.** The owner wants to see the downstream work of each agent: its sub-agents, an adversarial review, GitHub Actions and the release to production (2026-11-28). §3.12.11 holds the data. This section holds the view. Where it differs from §3.12.13, this section wins.
+
+**The rules.**
+
+1. **The children of a card.** On the whole map, each agent card unfolds to its children: its sub-agents and its jobs. The most urgent come first, in the order of the lens states, then the newest. At most 8 rows show (`DOWN_ROWS_MAX`), then one "+N more" row. "+N" also counts the sub-agents that the caps of the read did not send. The rows stand in the sub-agent column of AMR-7, under the one `u:<id>` fold.
+   - **A sub-agent row** shows its state square, its name and its state. Its title adds the model and the age. A sub-agent has no role field on `main`, so the row shows no role chip.
+   - **A job row** shows its state square, the icon of its kind, its title, its state and a link. The kinds are `github_action`, `ci_local`, `merge_queue`, `review` and `release`. A job has one of five states: queued, running, passed, failed and unknown. A read that is not the tree adds a sixth, open (rule 6). Each state maps to a lens state, so a job row adds no colour.
+   - **The title of a job** (`jobTitle` in `lib/agentDownstream.ts`) is the plain word of its kind: "GitHub Actions", "Local CI", "Merge queue", "Release" or "Review". The own name of the job follows when it has one that is not the kind again: "GitHub Actions · pr-check". A view never draws a raw kind such as `github_action`. The map row, the dock and the phone line use the one title.
+2. **The link.** A job link draws only when it is http or https (`safeLink` in `lib/agentDownstream.ts`). A link with a user name or a password does not draw. It opens in a new tab with `rel="noopener noreferrer"`. A click on the link never opens the row.
+3. **Waits.** A waiting card keeps its wait chip (`cardFact`) and its one AMR-9 baton. With the rows open, the baton starts at the right edge of the last row.
+4. **The foot.** The foot of each card says its children: "2 subagents · 1 working · 1 job running · 1 queued · 1 failed" (`downWords`). A queued job never counts as running. A card whose jobs all ended says "3 jobs". Under Active, the foot reads the SW-116 job counts of the summary, and only the sub-agents unfold.
+   - **Open, not running.** The counts of the summary hold no queued count. When the job rows hold each open job of the counts, the rows split them into running and queued. Else the foot says "2 jobs open", so it never claims too much (`jobTally`).
+   - **The short form.** The chip of the foot shows the job icon and the bare count of the open jobs, with no word. The job count never shrinks, and the sub-agent words cut first. The title of the chip holds the full words.
+5. **The release.** The Flow group of the AMR-10 strip gains the fact "Release". It shows the stage of the newest job of the kind `release` in the tree read. The words are "Release running", "Release queued", "Release failed" and "Release done 21:30". The time is the UTC time of the end of the job. A job that its parent ended first tells no stage, so it does not count. With no such job, and under Active, it reads "Release —". The tree read folds a job that ended more than 1 hour ago (rule 7). So "Release done 21:30" shows for at most 1 hour after the release ends, and then the strip reads "Release —". SW-72 (task 4251) reads the newest release from its release record, outside the fold. The lane wiring that reports the release job is task 4223. The map adds no second strip.
+6. **The dock.** The details of the selected agent list every sub-agent and every job, the folded ones too, from the `session=` read. `session=` says `working` for each open job, and a job that has not started is open too. So the dock reads each open job of `session=` as "Open" (`jobStateOf`). It counts the job as open, never as running. Only a tree row says "Running" or "Queued". An open job of `session=` takes the state of its tree row when the tree holds it (`reconcileJobs`). Then the dock and the map row agree. Under Active, the job stays "Open", and the header says "1 job open". A job that the caps of the tree left out does the same. An ended state of `session=` wins, because it is newer.
+7. **A finished job folds after 1 hour.** A passed, failed or unknown job that ended more than 1 hour ago has no row on the map. A job that is open does not fold. The dock still lists it, and the counts still count it.
+8. **The phone.** The AMR-7 outline gives one line for each child, at most 8, then "+N more". A job line shows its square, its kind icon, its title and its state. A tap opens the sheet, which lists each child and each link.
+
+**The read.** `detail=tree` gives the job rows in `children`, from the same statement as the sub-agent rows (`_MAP_TREE_CHILDREN_SQL`).
+- **Visibility.** A job row is reachable only through a run of `cur`, so through the ONE `seen` text. The read adds no visibility rule and no connection site. A context row of AMR-5b gets no job row.
+- **The fields.** Each row has the keys of `MAP_CHILD_KEYS`. A job adds `job_kind` and `link`, which SW-116 already gives.
+- **The caps.** A job counts in the 50 rows of one session and in the 2,000 nodes. `truncated_counts` gains `jobs`: the job rows that the caps left out.
+- **The fold.** The read gives no row for a job that ended more than `MAP_TREE_JOB_FOLD_S` seconds (1 hour) ago.
+- **The state.** An open job that has not started reads `queued` in the tree read. The plain map and `session=` keep `working`.
+- `detail=summary`, `get_agent_map` and the plain map do not change.
 
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
 
@@ -2040,6 +2071,7 @@ They keep their own gates.
 - **Done when.** R8: 36 candidate runs give 1 row and 0 nudges in the first pass. The bulk act releases the eligible runs only. A working run is never released. A second pass writes nothing.
 - **Fence.** `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`, `test_projects_chat_coverage.py`. A named mutation: a release of a working run turns the suite red.
 - **Risk.** HIGH (a migration, a write on many runs, the sweep). **Gate.** AGENT-SAFE dark. The click on production is the owner's. D145 owner preview for the row. **Depends on.** SW-10a, SW-48. SW-10b waits for it.
+- **As built, item 4 (task 4137, 2026-11-28).** The act is `POST /projects/agents/sessions/{node_id}/release`, on one session node of the map, and not the route `release-ended` of item 4. `agent_summary.session_open_runs` resolves the node through the ONE `seen` text. Each run goes through `agent_runs._release_locked`, the write of the release route, with a fixed handoff note. The lane rule reads the references only, so a task goes to To Do when work started, else to the lane that the claim left. The note sends no bell. The end rule of item 6 decides each run. A run that the caller may not end, and a working run, are skipped. A run in `awaiting` needs `confirm`, or the route answers 409 with the count. A live run parked on a pending wait is working, and `confirm` does not release it. The answer is `{released, skipped, waiting}`. A signed agent gets 403. The flag is `AGENT_BULK_RELEASE_ORGS`. The `session=` read carries `can_release`. It is true when the flag is on and the end rule lets the caller end one open run of the node (`agent_runs.may_end_any`). The dock of a session offers "Release all runs" when `can_release` is true and no open run works. A release that ends no run shows no success toast. The route is class X in the Projects manifest until item 5. Fence: `test_agent_bulk_release_r8.py`.
 
 #### SW-63 · A claim on an epic warns
 
@@ -2635,6 +2667,16 @@ They keep their own gates.
 - **Risk.** STANDARD (UI, and one read on an existing visibility seam). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-10.
 - **Built, 2026-11-28.** Items 1 to 11 of §3.12.13 are built. The phone outline (item 10) came in a second commit.
 
+#### AMR-6 · Downstream activity on the map
+
+- **Metorite task.** 4205. Epic 321.
+- **Scope.** §3.12.14. The tree read gives the job rows of SW-116. The whole map draws the children of each card, the foot summary, the release fact, the dock list and the phone lines.
+- **Non-goals.** No migration and no new read. `detail=summary`, `get_agent_map` and "Agents at work" (AGA-8) do not change. A role chip on a sub-agent waits for a role field (SW-59 and SW-115).
+- **Done when.** R8: a viewer gets only the jobs of the runs they see, and the project scope holds. A job counts in the caps and in `truncated_counts.jobs`. A job that ended over 1 hour ago has no row, and a context row has no job. Vitest: the order, the cap of 8 and "+N more", the 1-hour fold and the foot summary. Vitest also covers each kind and state, a link that is only http or https, and names that draw as text.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (`TestTheJobsOnTheTree`, and T4 of `TestTheWholeTree`), `tests/unit/test_agent_label_fence.py`, `lib/agentDownstream.test.ts` and `components/AgentJobs.test.ts`.
+- **Risk.** STANDARD (UI), with HIGH care on the read, which is on the visibility seam. **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-7, SW-116.
+- **Built, 2026-11-29.** Items 1 to 8 of §3.12.14 are built. The release fact reads "—" until task 4223 reports a release job.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -2962,7 +3004,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip (new) |
 | SW-60 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_runs_r8.py tests/unit/test_agent_run_sweep_r8.py`, the webhook test (new), and the watcher test in `scripts/home_server/` (new) |
 | SW-61 | `node .claude/hooks/stop-children.test.mjs` (extended), and `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_context.py` |
-| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py` |
+| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py tests/unit/test_agent_bulk_release_r8.py` |
 | SW-63 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_claim.py tests/unit/test_agent_run_exclusive.py` |
 
 ### 7.1 Verify commands for P10
@@ -3023,6 +3065,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-9 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-10 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-7 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-6 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -3234,6 +3277,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
+- **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-28, night.** Task 4225 builds SW-118, a handoff names its taker, with no migration. It corrects the row: a lane resolves for the same member only, and `dispatch_task` takes `to` later, with SW-108b.
 - **2026-11-28, evening.** The program view, from brief 315078ad. It adds §3.12.12, the rows SW-117 to SW-119 and their verify rows, and the binding condition of SW-114c. Task 4224 builds SW-117 in the same change.

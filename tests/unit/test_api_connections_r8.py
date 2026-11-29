@@ -19,7 +19,9 @@ What it proves:
 - ``read`` runs class A only, and ``write`` refuses every call;
 - the flag off is 404 for each route, before any read of the row;
 - no answer, error text or log line holds a credential, also when the API
-  echoes it, when the API fails with it, and when the transport fails.
+  echoes it, when the API fails with it, and when the transport fails;
+- API-10b: ``org_read`` (no member) in org B's session cannot read org A's
+  connection, cannot run a write op, and cannot spend past its share.
 
 Mutation table. Each row names a mutation and the test that it breaks.
 
@@ -32,6 +34,9 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | R5 | the router drops the flag dependency | ``test_the_flag_off_is_404_for_each_route`` |
 | R6 | ``_fetch`` drops ``call.clean`` | ``test_an_echoed_credential_never_reaches_the_answer_or_the_log`` |
 | R7 | a transport fault passes ``str(exc)`` | ``test_a_failed_call_never_shows_the_credential`` |
+| R8 | ``org_read`` trusts its *org* argument over the session tenant | ``test_org_read_in_org_b_cannot_read_the_connection_of_org_a`` |
+| R9 | ``org_read`` drops the class check | ``test_org_read_cannot_write`` |
+| R10 | ``org_read`` skips its share of the daily budget | ``test_org_read_cannot_spend_past_its_share`` |
 """
 
 from __future__ import annotations
@@ -323,3 +328,104 @@ async def test_a_failed_call_never_shows_the_credential(
     detail = r.json()["detail"]
     assert detail["code"] == {"status": "upstream_error", "transport": "transport_error",
                               "refused": "refused"}[fault]
+
+
+# ── API-10b: the org read with no member (task 4275) ─────────────────────────
+
+
+@pytest.fixture
+def org_reads(ns, monkeypatch):
+    """The seams of ``org_read``: the fake Redis of the budget. The session
+    tenant, the store and the credential are real."""
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections import api_org_read
+
+    raw = f.FakeRedis()
+    f.use_redis(monkeypatch, raw)
+    monkeypatch.setattr(api_org_read, "_redis", lambda: TenantRedis(raw))
+    return raw
+
+
+async def _org_read(ns: Any, session_org: str, org: str, op: str = "list_contacts",
+                    args: dict[str, Any] | None = None) -> Any:
+    from acb_common.db import tenant_session
+    from gateway.connections import api_org_read
+
+    async with tenant_engine_scope(_app_dsn(ns)), tenant_session(session_org) as db:
+        return await api_org_read.org_read(db, org, "zoho_books", op, args or {})
+
+
+async def test_org_read_in_org_b_cannot_read_the_connection_of_org_a(
+        ns, org_reads, app_engine) -> None:  # noqa: F811
+    from gateway.connections import api_egress
+
+    _assert_non_priv(app_engine)
+    await _seed(ns, ns.org_a, f.credential())
+    # RLS hides org A's row from org B's session.
+    with pytest.raises(api_egress.Refused) as hidden:
+        await _org_read(ns, ns.org_b, ns.org_b)
+    assert hidden.value.code == api_egress.NOT_FOUND
+    # An org argument that is not the session tenant is refused, both ways.
+    for session_org, org in ((ns.org_b, ns.org_a), (ns.org_a, ns.org_b)):
+        with pytest.raises(api_egress.Refused) as caught:
+            await _org_read(ns, session_org, org)
+        assert caught.value.code == "tenant_mismatch"
+    assert ns.wire.sent == []
+    # Org A's own session reads with org A's row and token.
+    out = await _org_read(ns, ns.org_a, ns.org_a)
+    assert out["op"] == "list_contacts"
+    (sent,) = ns.wire.sent
+    assert _sent_org(sent) == [f.BOOKS_ORG] and sent.headers["Authorization"].endswith(f.S_ACCESS)
+
+
+async def test_org_read_cannot_write(ns, org_reads, monkeypatch) -> None:
+    from gateway.connections import api as api_templates
+    from gateway.connections import api_egress
+    from gateway.connections.api.template import Operation, validate
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    variant = f.with_op(ZOHO_BOOKS, Operation(
+        name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+        title="Make one invoice.", always_confirm=True))
+    validate(variant, api_templates.CLIENT_HOSTS)
+    monkeypatch.setattr(api_templates, "template",
+                        lambda name: variant if name == "zoho_books" else None)
+    await _seed(ns, ns.org_a, f.credential(template=variant))
+    with ns.admin_engine.connect() as c:
+        before = c.execute(text(
+            "SELECT updated_at, status FROM integration_connections "
+            "WHERE organization_id = CAST(:o AS uuid)"), {"o": ns.org_a}).all()
+    with pytest.raises(api_egress.Refused) as caught:
+        await _org_read(ns, ns.org_a, ns.org_a, "create_invoice")
+    assert caught.value.code == "wrong_class"
+    assert ns.wire.sent == [] and org_reads.data == {}
+    with ns.admin_engine.connect() as c:
+        after = c.execute(text(
+            "SELECT updated_at, status FROM integration_connections "
+            "WHERE organization_id = CAST(:o AS uuid)"), {"o": ns.org_a}).all()
+    assert after == before
+
+
+async def test_org_read_cannot_spend_past_its_share(ns, org_reads, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from gateway.connections import api_egress, api_org_read
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    # per_day 8: the budget is 4 and the share of the org read is 1.
+    small = replace(ZOHO_BOOKS, limits=replace(ZOHO_BOOKS.limits, per_day=8))
+    f.use_template(monkeypatch, small)
+    await _seed(ns, ns.org_a, f.credential(template=small))
+    await _org_read(ns, ns.org_a, ns.org_a)
+    for _ in range(2):
+        with pytest.raises(api_egress.Refused) as caught:
+            await _org_read(ns, ns.org_a, ns.org_a)
+        assert caught.value.code == "org_read_share"
+    assert len(ns.wire.sent) == 1
+    budget = [k for k in org_reads.data if f":{api_egress.BUDGET_NAMESPACE}:" in k]
+    assert [int(org_reads.data[k]) for k in budget] == [1]
+    share = [k for k in org_reads.data if f":{api_org_read.SHARE_NAMESPACE}:" in k]
+    assert len(share) == 1
+    # The members keep the rest of the budget.
+    r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=f.read())
+    assert r.status_code == 200, r.text

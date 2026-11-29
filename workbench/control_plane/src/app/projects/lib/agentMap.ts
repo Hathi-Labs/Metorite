@@ -26,6 +26,7 @@ import {
   type Place,
   placeOfRow,
 } from "./agentPlace";
+import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
 import { type AgentWaitingOn, WAITING_ON_LABELS } from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
 
@@ -125,6 +126,23 @@ export interface MapChild {
 }
 
 /**
+ * AMR-6 (task 4205). One external job (SW-116, a child run with a `job_kind`)
+ * of a listed run. The name is untrusted text. `link` is `null` unless
+ * `safeLink` kept it. It is never in `children`, so no sub-agent count holds it.
+ */
+export interface MapJob {
+  child_id: string;
+  run_id: string;
+  session_id: string;
+  name: string;
+  kind: JobKind;
+  state: JobState;
+  link: string | null;
+  age: number | null;
+  last_at: string | null;
+}
+
+/**
  * AMR-5b (`agent_coordination.md` §3.12.8, G8). The orchestrator of a listed
  * lane whose run is outside the project. The name and the project name are
  * untrusted text. `project` is `null` when the viewer may not see the project.
@@ -148,9 +166,21 @@ export interface AgentMap {
   lines: MapLine[];
   /** SW-110. The open sub-agents of the listed runs. Not in `count`. */
   children: MapChild[];
+  /**
+   * AMR-6 (task 4205): the external jobs of the listed runs, apart from the
+   * sub-agents. The tree read sends the open ones and the ones that ended in
+   * the last hour. The plain map sends the open ones, and `session=` each one.
+   */
+  jobs?: MapJob[];
   count: number;
   truncated: boolean;
   viewer: string;
+  /**
+   * SW-62 item 4: the `session=` read says that the release of a session is on
+   * for the org (`AGENT_BULK_RELEASE_ORGS`). It grants nothing: the route
+   * checks each run. Absent on every other read.
+   */
+  canRelease?: boolean;
   /**
    * AMR-7 (task 4208): present on the tree read (`detail=tree`) only. How many
    * sessions and sub-agent rows the caps of the read left out.
@@ -158,10 +188,12 @@ export interface AgentMap {
   cut?: MapCut;
 }
 
-/** AMR-7. What the caps of the tree read left out. */
+/** AMR-7. What the caps of the tree read left out. AMR-6 adds the job rows. */
 export interface MapCut {
   sessions: number;
   subagents: number;
+  /** AMR-6. An older gateway sends none. */
+  jobs?: number;
 }
 
 /** What the Map shows. `dark` means the map read answered 404, 401 or 403. */
@@ -232,6 +264,8 @@ export function contextPlace(project: string | null | undefined): string {
 }
 /** SW-110. The name of a sub-agent that reported no name. */
 export const UNNAMED_CHILD = "Sub-agent";
+/** AMR-6. The name of a job that reported no name. `agentDownstream.ts` owns it. */
+export { JOB_UNNAMED };
 
 /** SW-110. The name of a sub-agent in a spoken label. An unnamed one is not doubled: "Sub-agent", not "Sub-agent Sub-agent". */
 export function childSpokenName(name: string): string {
@@ -513,18 +547,38 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
   const cutRow = record(body.truncated_counts);
   const sessionOfRun = new Map(runs.map((r) => [r.run_id, r.session_id]));
   const children: MapChild[] = [];
+  const jobs: MapJob[] = [];
   const seenChildren = new Set<string>();
   for (const item of rows(body.children)) {
     const row = record(item);
     if (!row) continue;
-    // SW-116. A child with a `job_kind` is an external job, not a sub-agent.
-    // The map draws no job until AMR-6 (task 4205) gives jobs their own rows.
-    if (text(row.job_kind)) continue;
     const child_id = text(row.child_id);
     const run_id = text(row.run_id);
     const listed = sessionOfRun.get(run_id);
     const session_id = cutRow && !listed && sessionIds.has(text(row.session_id)) ? text(row.session_id) : listed;
     if (!child_id || !run_id || !session_id || text(row.session_id) !== session_id || seenChildren.has(child_id)) continue;
+    const age = typeof row.age === "number" && Number.isFinite(row.age) && row.age >= 0 ? Math.floor(row.age) : null;
+    // SW-116. A child with a `job_kind` is an external job, not a sub-agent.
+    // AMR-6 (task 4205): it goes to `jobs`, so no sub-agent count holds it. A
+    // kind that is not one of the five is dropped.
+    if (text(row.job_kind)) {
+      const kind = jobKindOf(text(row.job_kind));
+      if (!kind) continue;
+      seenChildren.add(child_id);
+      jobs.push({
+        child_id,
+        run_id,
+        session_id,
+        name: text(row.name) || JOB_UNNAMED,
+        kind,
+        // Only the tree read (it alone sends `truncated_counts`) tells queued from running.
+        state: jobStateOf(text(row.state), cutRow ? "tree" : "read"),
+        link: safeLink(row.link),
+        age,
+        last_at: text(row.last_at) || null,
+      });
+      continue;
+    }
     seenChildren.add(child_id);
     children.push({
       child_id,
@@ -533,7 +587,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       name: text(row.name) || UNNAMED_CHILD,
       state: text(row.state) || "working",
       model: text(row.model) || null,
-      age: typeof row.age === "number" && Number.isFinite(row.age) && row.age >= 0 ? Math.floor(row.age) : null,
+      age,
       last_at: text(row.last_at) || null,
     });
   }
@@ -558,10 +612,14 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     runs,
     lines,
     children,
+    jobs,
     count: whole(body.count),
     truncated: body.truncated === true,
     viewer: text(body.viewer),
-    ...(cutRow ? { cut: { sessions: whole(cutRow.sessions), subagents: whole(cutRow.subagents) } } : {}),
+    ...(body.can_release === true ? { canRelease: true } : {}),
+    ...(cutRow
+      ? { cut: { sessions: whole(cutRow.sessions), subagents: whole(cutRow.subagents), jobs: whole(cutRow.jobs) } }
+      : {}),
   };
 }
 

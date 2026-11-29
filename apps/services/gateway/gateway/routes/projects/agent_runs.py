@@ -10,6 +10,9 @@ decisions EA12-1 to EA12-13) and row EA-12a of §15.
     POST /projects/agent-runs/{run_id}/activities → {activity, run, created}
     POST /projects/agent-runs/{run_id}/finish     → {run, activity}
     POST /projects/agent-runs/{run_id}/release    → {run, released}   (EA-14a)
+    POST /projects/agents/sessions/{node_id}/release
+                                                  → {released, skipped, waiting}
+                                                                      (SW-62 item 4)
     POST /projects/agent-runs/{run_id}/resume     → {run, activity, resumed, created}
                                                                       (SW-11a)
     POST /projects/tasks/{task_id}/archive-request    → {activity, run, created}
@@ -177,6 +180,7 @@ from gateway.routes.projects.filters import (
     holder_free,
     holder_free_sql,
     lease_expired,
+    lease_held_sql,
     live_answer_sql,
     open_recovery_sql,
     open_strand_sql,
@@ -587,6 +591,23 @@ class ReleaseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     handoff: HandoffIn | None = None
+
+
+class SessionReleaseIn(BaseModel):
+    """``POST /projects/agents/sessions/{node_id}/release`` (SW-62 item 4,
+    task 4137). The node is the path, and the actor is the context.
+
+    ``confirm`` releases a run that waits on a person (``awaiting``) too.
+    Without it, such a run makes the route answer 409 with their count, and
+    nothing is released. A run parked on a pending wait (``waiting``) with a
+    live lease is working, so no ``confirm`` releases it.
+    ``project_id`` keeps the scope of the map that the member sees, as the
+    ``session=`` read takes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    project_id: str | None = None
 
 
 class ResumeIn(BaseModel):
@@ -4672,6 +4693,90 @@ async def _settle_task_lane(
     }
 
 
+class _Released:
+    """What one release did, for the answer and for the events after commit
+    (:func:`_release_locked`, :func:`_after_release`)."""
+
+    __slots__ = ("cleared", "lane", "move", "written")
+
+    def __init__(self, written: _Written | None, cleared: list[str],
+                 lane: dict[str, Any] | None, move: dict[str, Any] | None) -> None:
+        self.written = written
+        self.cleared = cleared
+        self.lane = lane
+        self.move = move
+
+
+async def _release_locked(
+    db: Any, run: Any, user: UserContext, handoff: dict[str, Any] | None, *,
+    note_is_work: bool = True, quiet: bool = False, to: HandoffToIn | None = None,
+) -> _Released:
+    """Release ONE locked run in the caller's transaction: the one release
+    write. The route of one run (:func:`release_agent_run`) and the release of
+    a session (:func:`release_session_runs`, SW-62 item 4) both call it, so a
+    release has one SQL path and one lane rule (:func:`_settle_task_lane`).
+
+    The caller locked *run* and checked :func:`may_end_run`. A run that is
+    already ``released`` writes nothing, and ``lane`` is ``None``.
+
+    *note_is_work* passes *handoff* to :func:`_settle_task_lane`, which reads
+    its ``done`` as started work. The release of a session passes False,
+    because its fixed note records no work. So the lane rule reads only the
+    references of the task. *quiet* keeps the timeline comment of the note
+    and sends no bell.
+
+    *to* is the SW-118 taker of the handoff. :func:`handoff_to_of` checks it
+    after the replay check and before any write, so a refused taker is 422
+    with nothing written. It applies only with a *handoff*. The release of a
+    session passes none.
+    """
+    via = _agent_via(user)
+    me = _member(user)
+    if run.status == "released":
+        return _Released(None, [], None, None)
+    if handoff is not None and to is not None:
+        # SW-118. The taker is checked before any write, so a refused
+        # `to` is a 422 and the release does not happen.
+        handoff["to"] = await handoff_to_of(db, run, to)
+    written: _Written | None = None
+    if handoff is not None:
+        # SW-24. The note and the release are ONE move, in this
+        # transaction: the `response` is written under the event
+        # `release`, so it sets `released` itself.
+        written = await _write_activity(
+            db, run, user, kind="response", key=None,
+            body=_handoff_body(handoff), event="release",
+            extra={"handoff": handoff}, quiet=quiet,
+        )
+        cleared = written.cleared
+    else:
+        new_status = transition(run.status, "release")
+        ts = await _clock(db)
+        cleared = await _move_run(db, run, new_status, ts=ts, user=user, via=via)
+    client = agent_oauth.client_label(via) if via else "the app"
+    await _system_activity(
+        db, run, actor_email=me, via=via,
+        body=f"Released by {await _member_name(db, me)}/{client}",
+    )
+    # Task 3648: the task goes to the right lane in the same
+    # transaction, so a released task is never left In progress with
+    # nobody on it.
+    lane, move = await _settle_task_lane(db, run, user, handoff if note_is_work else None)
+    return _Released(written, cleared, lane, move)
+
+
+async def _after_release(user: UserContext, done: _Released, task_id: str | None) -> None:
+    """After the commit of one release: the events and the My Day moves."""
+    # AP-BUG-3: a release of an awaiting run closes its question, and a
+    # release emits no `pm.*` event, so each cleared member's My Day moves here.
+    if done.written is not None and done.written.commented and task_id is not None:
+        await emit("pm.task.comment_added", {"task_id": task_id})
+    await _bump_cleared(user, done.cleared)
+    if done.move is not None:
+        await emit("pm.task.updated", {"task_id": done.move["task_id"]})
+        await emit("pm.task.status_changed", done.move)
+
+
 @router.post("/agent-runs/{run_id}/release", dependencies=_ENABLED)
 async def release_agent_run(
     run_id: str, payload: ReleaseIn, user: UserContext = Depends(get_current_user),
@@ -4698,13 +4803,7 @@ async def release_agent_run(
     """
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
-    via = _agent_via(user)
-    me = _member(user)
     handoff = _handoff_of(payload.handoff)
-    cleared: list[str] = []
-    written: _Written | None = None
-    lane: dict[str, Any] | None = None
-    move: dict[str, Any] | None = None
     async with _tenant_session() as db:
         await _load_visible_run(db, user, run_id)
         run = await _lock_run(db, run_id)
@@ -4712,36 +4811,12 @@ async def release_agent_run(
             raise HTTPException(
                 status_code=403, detail="You may not release this agent run.",
             )
-        if run.status != "released":
-            if handoff is not None and payload.handoff is not None \
-                    and payload.handoff.to is not None:
-                # SW-118. The taker is checked before any write, so a refused
-                # `to` is a 422 and the release does not happen.
-                handoff["to"] = await handoff_to_of(db, run, payload.handoff.to)
-            if handoff is not None:
-                # SW-24. The note and the release are ONE move, in this
-                # transaction: the `response` is written under the event
-                # `release`, so it sets `released` itself.
-                written = await _write_activity(
-                    db, run, user, kind="response", key=None,
-                    body=_handoff_body(handoff), event="release",
-                    extra={"handoff": handoff},
-                )
-                cleared = written.cleared
-            else:
-                new_status = transition(run.status, "release")
-                ts = await _clock(db)
-                cleared = await _move_run(db, run, new_status, ts=ts, user=user, via=via)
-            client = agent_oauth.client_label(via) if via else "the app"
-            await _system_activity(
-                db, run, actor_email=me, via=via,
-                body=f"Released by {await _member_name(db, me)}/{client}",
-            )
-            # Task 3648: the task goes to the right lane in the same
-            # transaction, so a released task is never left In progress with
-            # nobody on it.
-            lane, move = await _settle_task_lane(db, run, user, handoff)
+        # SW-118: the taker rides into the one release body, which checks
+        # it after the replay check and before any write.
+        to = payload.handoff.to if payload.handoff is not None else None
+        done = await _release_locked(db, run, user, handoff, to=to)
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
+        lane = done.lane
         if lane is None:
             # A second release of a released run: no write, the lane as it is.
             held = None
@@ -4752,15 +4827,189 @@ async def release_agent_run(
                     if held is not None
                     else {"name": None, "category": None, "moved": False,
                           "reason": "no_task"})
-    # AP-BUG-3: a release of an awaiting run closes its question, and a
-    # release emits no `pm.*` event, so each cleared member's My Day moves here.
-    if written is not None and written.commented:
-        await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
-    await _bump_cleared(user, cleared)
-    if move is not None:
-        await emit("pm.task.updated", {"task_id": move["task_id"]})
-        await emit("pm.task.status_changed", move)
+    await _after_release(user, done, out_run["task_id"])
     return {"run": out_run, "released": True, "task_status": lane}
+
+
+# ── The release of a session (SW-62 item 4, task 4137) ──────────────────────
+
+#: The handoff note of each run that the release of a session ends. ``{who}``
+#: is the name of the member who released it and ``{date}`` the day in UTC,
+#: as ``YYYY-MM-DD``.
+SESSION_RELEASE_DONE = "Released in bulk by {who} on {date}: the session ended."
+SESSION_RELEASE_LEFT = "Whatever the run did not finish."
+SESSION_RELEASE_NEXT = "Claim the task again with my_work."
+
+#: The 409 of a release of a session that holds a run that waits on a person.
+#: The route releases nothing until the member confirms.
+SESSION_RELEASE_WAITING = (
+    "{n} of these runs wait on a person. Confirm to release them too."
+)
+SESSION_RELEASE_WAITING_ONE = "1 of these runs waits on a person. Confirm to release it too."
+
+
+def session_release_waiting(n: int) -> str:
+    """The message of the 409 for *n* runs that wait on a person."""
+    return SESSION_RELEASE_WAITING_ONE if n == 1 else SESSION_RELEASE_WAITING.format(n=n)
+
+def _session_class_sql() -> str:
+    """The class of each open run of a session, in one statement.
+
+    ``may_end`` is the person half of the end rule (:func:`person_may_end_sql`).
+    ``waits`` is a run that waits on a person (``awaiting``). ``live``
+    is a run whose lease holds on a live connection (:func:`lease_held_sql`).
+    A run with ``live`` and not ``waits`` is working, and no release of a
+    session ends it. A run parked on a pending wait (task 1045a) is
+    ``in_progress``, so its lease decides it: a live park is working. The lease is read when the text is built, never at import.
+    """
+    return (
+        "SELECT r.id, r.status,"
+        f" {person_may_end_sql('r')} AS may_end,"
+        " (r.status = 'awaiting') AS waits,"
+        f" (COALESCE({lease_held_sql('r')}, false) AND NOT {connection_gone_sql('r')}) AS live"
+        " FROM pm_agent_runs r"
+        " WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
+        " ORDER BY r.id"
+    )
+
+
+def _session_kind(row: Any, *, admin: bool) -> str:
+    """``closed``, ``refused``, ``waits``, ``working`` or ``free``: what the
+    release of a session does with the run *row* of :func:`_session_class_sql`.
+    An admin passes the end rule by :data:`RELEASE_ADMIN_PERMISSION`."""
+    if row.status not in OPEN_STATUSES:
+        return "closed"
+    if not (admin or row.may_end):
+        return "refused"
+    if row.waits:
+        return "waits"
+    return "working" if row.live else "free"
+
+
+async def may_end_any(db: Any, user: UserContext, ids: list[str]) -> bool:
+    """True when the person *user* may end at least one OPEN task run of *ids*
+    (SW-62 item 4). The ``session=`` read of the map reads it for
+    ``can_release``, so the view never offers a release that ends nothing.
+
+    The rule is the end rule of :func:`may_end_run`: the admin permission, or
+    the ONE text :func:`person_may_end_sql`. A signed agent ends no run of a
+    session, so it is False.
+    """
+    if not ids or _agent_via(user) is not None:
+        return False
+    open_ = ", ".join(f"'{st}'" for st in AGENT_RUN_OPEN_STATUSES)
+    if user.has_permission(RELEASE_ADMIN_PERMISSION):
+        held = (await db.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pm_agent_runs r WHERE r.id = ANY(CAST(:ids AS uuid[]))"
+            f" AND r.task_id IS NOT NULL AND r.status IN ({open_}))"), {"ids": ids})).scalar()
+        return bool(held)
+    held = (await db.execute(text(
+        "SELECT EXISTS (SELECT 1 FROM pm_agent_runs r WHERE r.id = ANY(CAST(:ids AS uuid[]))"
+        f" AND r.task_id IS NOT NULL AND r.status IN ({open_}) AND {person_may_end_sql('r')})"),
+        {"ids": ids, "me": _member(user), "lead_runs": lead_runs_param(user)},
+    )).scalar()
+    return bool(held)
+
+
+async def _session_classes(db: Any, user: UserContext, ids: list[str]) -> dict[str, str]:
+    rows = (await db.execute(text(_session_class_sql()), {
+        "ids": ids, "me": _member(user), "lead_runs": lead_runs_param(user),
+    })).fetchall()
+    admin = user.has_permission(RELEASE_ADMIN_PERMISSION)
+    return {str(r.id): _session_kind(r, admin=admin) for r in rows}
+
+
+@router.post("/agents/sessions/{node_id}/release", dependencies=_ENABLED)
+async def release_session_runs(
+    node_id: str, payload: SessionReleaseIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Release each open run of one session node of the Agents map (SW-62
+    item 4, ``agent_coordination.md`` §3.12.10 cause 4). Answers
+    ``{released, skipped, waiting}``.
+
+    * Dark: ``agent_runs_enabled``, ``AGENTS_VIEW_ORGS``, ``AGENT_MAP_ORGS``
+      and ``AGENT_BULK_RELEASE_ORGS`` must hold the org, or it is 404, as the
+      dark map is. A bad node id and a bad ``project_id`` are the same 404.
+    * A person only. A signed agent gets 403: it releases its own run.
+    * The node resolves to its open runs through the ONE ``seen`` text of the
+      map (``agent_summary.session_open_runs``, D12). A node that the caller
+      sees no current run of is 404.
+    * Each run takes the end rule (:func:`may_end_run`, SW-62 item 6). A run
+      that the caller may not end is skipped. A working run is skipped, and
+      it is never released. ``skipped`` counts both.
+    * A run that waits on a person (``awaiting``) is released only with
+      ``confirm``. Without it, the route answers 409 with their count in
+      ``detail.waiting`` and releases nothing. ``waiting`` counts them.
+    * Each run is released by :func:`_release_locked`, the one release write,
+      in its own transaction, with the fixed handoff note. The lane rule reads
+      the references of the task only (To Do when work started, else the lane
+      that the claim left). The note sends no bell.
+    * A second call finds no open run, so it releases nothing.
+    """
+    from gateway.routes.projects.agent_summary import (
+        MAP_NODE_ID,
+        agent_bulk_release_allowed,
+        agent_map_allowed,
+        agents_view_allowed,
+        parse_map_query,
+        session_open_runs,
+    )
+
+    org = getattr(user, "organization_id", None)
+    if not (agents_view_allowed(org) and agent_map_allowed(org)
+            and agent_bulk_release_allowed(org)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if MAP_NODE_ID.fullmatch(node_id) is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    parsed = parse_map_query(payload.project_id, None)
+    if parsed is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if _agent_via(user) is not None:
+        raise HTTPException(status_code=403, detail="Only a member releases a session.")
+    ids = await session_open_runs(user, node_id=node_id, project_id=parsed[0])
+    if ids is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not ids:
+        return {"released": 0, "skipped": 0, "waiting": 0}
+
+    me = _member(user)
+    async with _tenant_session() as db:
+        kinds = await _session_classes(db, user, ids)
+        who = await _member_name(db, me)
+        day = (await _clock(db)).date().isoformat()
+    waiting = sum(1 for k in kinds.values() if k == "waits")
+    if waiting and not payload.confirm:
+        raise HTTPException(status_code=409, detail={
+            "error": "runs_wait", "waiting": waiting,
+            "message": session_release_waiting(waiting),
+        })
+    note = {"done": SESSION_RELEASE_DONE.format(who=who, date=day),
+            "left": SESSION_RELEASE_LEFT, "next": SESSION_RELEASE_NEXT}
+    released = skipped = 0
+    for rid, kind in kinds.items():
+        if kind == "closed":
+            continue
+        if kind in ("refused", "working"):
+            skipped += 1
+            continue
+        async with _tenant_session() as db:
+            try:
+                run = await _lock_run(db, rid)
+            except HTTPException:
+                continue  # A delete took the run since the read.
+            # Read again under the lock: the run may have moved since.
+            now_kind = (await _session_classes(db, user, [rid])).get(rid, "closed")
+            if now_kind == "closed":
+                continue
+            if (now_kind not in ("free", "waits") or not await may_end_run(db, run, user)
+                    or (now_kind == "waits" and not payload.confirm)):
+                skipped += 1
+                continue
+            done = await _release_locked(db, run, user, dict(note), note_is_work=False,
+                                         quiet=True)
+        await _after_release(user, done, str(run.task_id))
+        released += 1
+    return {"released": released, "skipped": skipped, "waiting": waiting}
 
 
 # ── Resume (WS-55 SW-11a, spec §12.7) ───────────────────────────────────────

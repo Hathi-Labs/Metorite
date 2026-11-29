@@ -108,6 +108,9 @@ values are not read, and the answer is the map of SW-102.
   and :data:`MAP_TREE_NODES_MAX` nodes in all. ``truncated_counts`` says how
   many sessions and sub-agents the caps left out. It is the ONE read of the
   summary with one more statement, so the reach stays the ONE ``seen`` text.
+  AMR-6 (task 4205): the same statement gives the jobs of SW-116 as rows, in
+  the same caps. A job that ended more than :data:`MAP_TREE_JOB_FOLD_S`
+  seconds ago folds, and ``truncated_counts`` gains ``jobs``.
 * AMR-5b (§3.12.8, G8). ``detail=summary`` with a ``project_id`` adds a context
   row (:data:`MAP_CONTEXT_KEYS`) for an orchestrator of a listed lane whose run
   is outside the project. The ONE ``seen`` text with no project filter decides
@@ -156,6 +159,7 @@ from gateway.routes.projects.agent_runs import (
     AGENT_RUN_ROLES,
     CHILD_COLUMNS,
     RUN_TOPOLOGIES,
+    may_end_any,
 )
 from gateway.routes.projects.authority import led_projects
 from gateway.routes.projects.core import (
@@ -275,6 +279,25 @@ def agent_map_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "agent_map_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def agent_bulk_release_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_BULK_RELEASE_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of the release of a session (SW-62 item 4,
+    task 4137). Off, ``POST /projects/agents/sessions/{node_id}/release``
+    answers 404, and the ``session=`` read says ``can_release: false``. On, it
+    says true only to a caller who may end one open run of the node. The
+    org comes from the session, never from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_bulk_release_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 
@@ -968,7 +991,15 @@ MAP_TREE_SUBAGENTS_MAX = 50
 #: sub-agent rows. The sessions keep the cap of the summary and come first.
 MAP_TREE_NODES_MAX = 2000
 #: AMR-7. The keys of ``truncated_counts``: how many of each the caps left out.
-MAP_TREE_CUT_KEYS: tuple[str, ...] = ("sessions", "subagents")
+#: AMR-6 (task 4205) adds ``jobs``: the job rows that the caps left out.
+MAP_TREE_CUT_KEYS: tuple[str, ...] = ("sessions", "subagents", "jobs")
+#: AMR-6 (task 4205). A job that ended more than this many seconds ago folds:
+#: the tree gives no row for it. An open job always has a row. The job counts
+#: of the summary (:data:`MAP_JOB_KEYS`) still count it.
+MAP_TREE_JOB_FOLD_S = 60 * 60
+#: AMR-6. The state of an open job that has not started (``created``) on the
+#: tree. It is a word of the run states (``filters.AGENT_RUN_STATE_SQL``).
+MAP_JOB_QUEUED_STATE = "queued"
 
 #: The shape of a node id (:data:`_NODE_SQL`).
 MAP_NODE_ID = re.compile(r"[0-9a-f]{24}")
@@ -1247,11 +1278,16 @@ SELECT """ + CHILD_COLUMNS + """, cur.node_id,
 
 #: AMR-7 (task 4208). The sub-agents of the listed nodes for ``detail=tree``,
 #: by the reach rule of :data:`_MAP_CHILD_COUNTS_SQL`: a child is reachable
-#: ONLY through a run of ``cur``, so through the ONE ``seen`` text. A job is
-#: not a sub-agent (``job_kind IS NULL``). Each node keeps at most ``:per``
-#: rows: the open ones first, then the failed ones, then the newest. The nodes
-#: come in the order of ``:nodes``, the order of the summary, so the cap of
-#: ``:cap`` rows cuts the sub-agents of the last nodes first.
+#: ONLY through a run of ``cur``, so through the ONE ``seen`` text. Each node
+#: keeps at most ``:per`` rows: the open ones first, then the failed ones, then
+#: the newest. The nodes come in the order of ``:nodes``, the order of the
+#: summary, so the cap of ``:cap`` rows cuts the rows of the last nodes first.
+#:
+#: AMR-6 (task 4205). The jobs of SW-116 come back as rows too, by the same
+#: join and inside the same two caps. A job that ended more than
+#: :data:`MAP_TREE_JOB_FOLD_S` seconds ago folds: it has no row. A sub-agent
+#: never folds. ``jobs_held`` counts the job rows before the caps, so
+#: ``truncated_counts`` can say how many the caps left out.
 _MAP_TREE_CHILDREN_SQL = _MAP_CUR_CTE + """, kids AS (
     SELECT """ + CHILD_COLUMNS + """, cur.node_id,
            CASE WHEN c.status IN ({open}) THEN """ + run_life_at_sql("c") + """
@@ -1260,10 +1296,13 @@ _MAP_TREE_CHILDREN_SQL = _MAP_CUR_CTE + """, kids AS (
            (c.status IN ({open})) AS is_open,
            row_number() OVER (PARTITION BY cur.node_id
                               ORDER BY (c.status IN ({open})) DESC, (c.status = 'failed') DESC,
-                                       c.created_at DESC, c.id DESC) AS pos
+                                       c.created_at DESC, c.id DESC) AS pos,
+           count(*) FILTER (WHERE c.job_kind IS NOT NULL) OVER () AS jobs_held
       FROM cur
       JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = cur.id
-       AND c.job_kind IS NULL
+       AND (c.job_kind IS NULL OR c.status IN ({open})
+            OR COALESCE(c.ended_at, c.last_activity_at)
+               > now() - interval '{job_fold_s} seconds')
        AND c.organization_id = """ + BOUND_ORG_SQL + """
      WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
 )
@@ -1342,6 +1381,7 @@ def _map_sql(
         only=only, open=_OPEN,
         quiet_s=MAP_QUIET_AFTER_S, fold=fold, node=node,
         window_s=MAP_ENDED_WINDOW_S, names_scan=MAP_SUB_NAMES_SCAN,
+        job_fold_s=MAP_TREE_JOB_FOLD_S,
     )
 
 
@@ -1685,6 +1725,16 @@ def _child_state(row: Any, is_open: bool) -> str:
     return str(row.status)
 
 
+def _tree_child_state(row: Any, is_open: bool) -> str:
+    """AMR-6 (task 4205). The state of one row of ``detail=tree``. It is
+    :func:`_child_state`, except that an open job that has not started reads
+    :data:`MAP_JOB_QUEUED_STATE`. So the tree says queued, running, passed
+    and failed for a job. The plain map and ``session=`` do not change."""
+    if is_open and row.job_kind is not None and row.status == "created":
+        return MAP_JOB_QUEUED_STATE
+    return _child_state(row, is_open)
+
+
 def _child_row(row: Any, state: str) -> dict[str, Any]:
     """One sub-agent or job of an answer (:data:`MAP_CHILD_KEYS`). SW-116: a
     job adds its kind and its link, which the gateway cleaned when it wrote
@@ -1780,6 +1830,13 @@ async def _agent_map_summary(
     nodes in all, and ``truncated_counts`` says what the caps left out. The
     rows come from :data:`_MAP_TREE_CHILDREN_SQL`, over the same ``cur`` and
     the same ``seen`` text as the counts. So no rule of reach is added.
+
+    AMR-6 (task 4205): ``children`` also holds the job rows of SW-116, from
+    the same statement and inside the same caps. A job reads ``queued``,
+    ``working``, ``completed``, ``failed`` or ``unknown``
+    (:func:`_tree_child_state`). A job that ended more than
+    :data:`MAP_TREE_JOB_FOLD_S` seconds ago has no row.
+    ``truncated_counts.jobs`` counts the job rows that the caps left out.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -1844,9 +1901,15 @@ async def _agent_map_summary(
     if tree:
         # The sub-agents that the counts hold and the rows left out, so the map says so.
         held = sum(int(c.total or 0) for c in counted)
+        job_rows = sum(1 for c in kids if c.job_kind is not None)
+        # AMR-6: the job rows before the caps. With no row, the read did not run
+        # or held none. With no room at all, the open jobs are the floor.
+        jobs_held = (int(kids[0].jobs_held or 0) if kids
+                     else sum(int(c.working or 0) for c in jobs_counted) if room <= 0 else 0)
         extra["truncated_counts"] = {
             "sessions": max(0, int(sessions[0].total_nodes or 0) - len(kept)) if sessions else 0,
-            "subagents": max(0, held - len(kids)),
+            "subagents": max(0, held - (len(kids) - job_rows)),
+            "jobs": max(0, jobs_held - job_rows),
         }
     return {
         "people": _people_of(kept),
@@ -1862,7 +1925,7 @@ async def _agent_map_summary(
         # SW-115: each line gives its kind, by the role of the node at ``to``.
         "lines": _line_rows(shown_lines, {str(s.node_id): s.role for s in kept}),
         "handoffs": _handoffs_out(handoffs, view),
-        "children": [_child_row(c, _child_state(c, bool(c.is_open))) for c in kids],
+        "children": [_child_row(c, _tree_child_state(c, bool(c.is_open))) for c in kids],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(sessions) > MAP_SUMMARY_SESSIONS_MAX
                       or len(lines) > MAP_SUMMARY_SESSIONS_MAX
@@ -2008,6 +2071,10 @@ async def _agent_map_session(
             return _empty_map(viewer)
         runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
         children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
+        # SW-62 item 4: offer the release of the session only when the flag
+        # is on and the end rule lets the caller end one open run of it.
+        can_release = agent_bulk_release_allowed(getattr(user, "organization_id", None)) and (
+            await may_end_any(db, user, [str(r.id) for r in runs[:MAP_RUNS_MAX]]))
         view = await _ref_view(
             db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
             runs[:MAP_RUNS_MAX], admin=admin, me=me)
@@ -2029,7 +2096,58 @@ async def _agent_map_session(
         "truncated": (len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
                       or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
+        # SW-62 item 4: the flag is on, and the caller may end at least one
+        # open run of the node (`agent_runs.may_end_any`, the one end rule).
+        # It grants nothing: the route checks each run again.
+        "can_release": bool(can_release),
     }
+
+
+#: SW-62 item 4 (task 4137). The runs of ONE node for the release of a
+#: session: each current run of ``cur``, open or ended in the window, through
+#: the ONE ``seen`` text (D12). An ended run keeps a released node known, so a
+#: second release answers 200 with nothing to do.
+_MAP_NODE_RELEASE_SQL = _MAP_CUR_CTE + """
+SELECT cur.id, cur.is_open
+  FROM cur
+ WHERE cur.node_id = :node_id
+ ORDER BY cur.is_open DESC, cur.id
+ LIMIT :cap
+"""
+
+#: The most open runs that one release of a session reads. A session with
+#: more keeps the rest open, and the next release takes them.
+SESSION_RELEASE_MAX = MAP_RUNS_MAX
+
+
+async def session_open_runs(
+    user: UserContext, *, node_id: str, project_id: str | None,
+) -> list[str] | None:
+    """The ids of the open runs of the node *node_id* that the caller may see
+    (SW-62 item 4), or ``None`` when the caller sees no current run of it.
+
+    The rows come through the ONE ``seen`` text in the scope of *project_id*,
+    as ``session=`` reads them, so a node id is a name and never a grant. A
+    node of another organization, a node that the caller may not see and an
+    id that no node has all give ``None``. A project that the caller cannot
+    see answers the one 404 of :func:`_not_found`. *node_id* must match
+    :data:`MAP_NODE_ID` (the caller checks it).
+    """
+    me = actor(user).strip().lower()
+    async with _tenant_session() as db:
+        vis, admin, led, _viewer_level = await _map_scope(db, user, project_id)
+        scoped = project_id is not None
+        params: dict[str, Any] = {**vis.params, "me": me, "led": led, "node_id": node_id,
+                                  "cap": SESSION_RELEASE_MAX}
+        if scoped:
+            params["pid"] = project_id
+        rows = list((await db.execute(
+            text(_map_sql(_MAP_NODE_RELEASE_SQL, vis=vis, admin=admin, scoped=scoped)),
+            params,
+        )).fetchall())
+    if not rows:
+        return None
+    return [str(r.id) for r in rows if r.is_open]
 
 
 async def _agent_map(
