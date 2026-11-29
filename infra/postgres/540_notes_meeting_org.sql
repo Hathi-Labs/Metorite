@@ -1,5 +1,5 @@
 -- ============================================================================
--- 539_notes_meeting_org.sql — the read that tells the bot route which tenant
+-- 540_notes_meeting_org.sql — the read that tells the bot route which tenant
 -- owns a meeting.
 --
 -- What: one SECURITY DEFINER function, `notes_meeting_org(p_meeting_id uuid)`.
