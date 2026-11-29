@@ -149,6 +149,7 @@ Fence: ``tests/unit/test_feed_crm_kinds_r8.py``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -169,6 +170,7 @@ from acb_common.number_sense import (
     part_period,
 )
 from acb_common.number_sense import findings as number_findings
+from acb_common.tool_refusals import record_semantic_refusal
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
@@ -225,11 +227,13 @@ from gateway.routes.crm.field_sql import (
     label_resolved,
     link_names,
     lookup_ids,
+    lookup_names,
     matched_values,
     measure_sql,
     module_measure,
     module_scope,
     module_where,
+    near_values,
     one_group_order,
     overlay_amount,
     overlay_close,
@@ -244,6 +248,7 @@ from gateway.routes.crm.field_sql import (
     q_refusal,
     query_core_refusal,
     query_off_refusal,
+    query_probe,
     query_ranges,
     query_where,
     split_sql,
@@ -624,6 +629,11 @@ class AggregateResponse(BaseModel):
     #: CRM-Q34-7: ``q`` counted no record. At most 3 stored names nearest to
     #: ``q``, for the next call. Absent otherwise.
     nearest: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: SEM-3: a total that counted no record, on SEMANTIC_MODEL_ORGS: each
+    #: name filter whose value no record stores → the stored names nearest to
+    #: it. An empty map says that none is near. Absent otherwise.
+    near_values: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     #: CRM-Q34-10: the second group field, its label and its stored type.
     #: Absent with one group field.
     group_field2: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1004,6 +1014,8 @@ class _Read:
     #: the nearest stored names of a ``q`` that counted no record.
     near: list[str] | None = None
     nearest: list[str] | None = None
+    #: SEM-3: the stored names near each name filter of a total of no record.
+    near_values: dict[str, list[str]] | None = None
     #: CRM-Q34-11: each text field that the read took as a number, with its
     #: counts (``field_sql.admit_text_numbers``).
     text_numbers: dict[str, TextNumbers] = dc_field(default_factory=dict)
@@ -1319,6 +1331,12 @@ async def _read(
         values, near, nearest = await _near_pass(db, scope, words, plain, bound, fetch,
                                                   values)
         _take_back(kept, near, periods, days)
+    close_names = None
+    if module is not None and scope is not None and not sum(
+            acc.rows for acc in values.values()):
+        probe = [*filter_probe(scope, pairs, finding)[0], *query_probe(scope, nodes)]
+        close_names = await near_values(db, str(current_tenant()), scope, module, probe,
+                                        matched)
     labels = await _labels(db, found, group_by) if found and group_by else {}
     order = (
         await _status_order(db, found) if found and group_by == "status" else {}
@@ -1331,7 +1349,8 @@ async def _read(
     )
     return _Read(values, labels, order, measured, grouped, zone, keys, matched=matched,
                  currency=currency, codes=codes, split=split, day=day, days=days,
-                 near=near, nearest=nearest, text_numbers=text_numbers,
+                 near=near, nearest=nearest, near_values=close_names,
+                 text_numbers=text_numbers,
                  filter_words=filter_words, base=base, periods=periods,
                  statuses=statuses, linked=linked, group_field=group_field)
 
@@ -1514,10 +1533,12 @@ async def _module_filters(
     matches = await text_matches(db, str(current_tenant()), scope, module, probe)
     # Task 3128: a lookup filter by a Metorite id also matches its Zoho id.
     ids = await lookup_ids(db, str(current_tenant()), scope, probe)
-    where = module_where(scope, module, pairs, zone=zone, matches=matches, ids=ids,
-                         words=finding)
+    # SEM-3: a lookup filter by name counts the one stored name that it means.
+    stored = await lookup_names(db, str(current_tenant()), scope, module, probe, ids)
+    where = module_where(scope, module, pairs, zone=zone, matches={**matches, **stored},
+                         ids=ids, words=finding)
     where_sql, bound, source = where.sql, dict(where.params), where.source
-    matched = matched_values(pairs, owners, matches)
+    matched = matched_values(pairs, owners, {**matches, **stored})
     await _seed_aliases(db, module, probe, matches)
     # SEM-1b-1: the query joins the old filters by AND.
     where_sql, source = await _with_query(db, scope, module, nodes, zone, where_sql,
@@ -1981,18 +2002,48 @@ async def aggregate(
     group_field, bucket = group_field or None, bucket or None
     fields, group_field2 = fields or None, group_field2 or None
     query = query or None
-    _found, module = _check(entity, measure, group_by, group_field, field, bucket, fields)
-    # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
-    # overlay they filter the module. With none, compute refuses them.
-    pairs = (field_pairs(request.query_params) if module is None
-             else _check_filters(module, request))
-    return await compute(
-        entity, measure=measure, group_by=group_by, field=field,
-        group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
-        fields=fields, long_read=long_read, group_field2=group_field2,
-        group_page=group_page, group_page_size=group_page_size, query=query,
-        link=True,
-    )
+    # SEM-4: the entity key that a refusal line may hold. A core slug once it
+    # is checked, and a module once the read resolved its name.
+    seen = _SEEN_ENTITY.set("")
+    try:
+        found, module = _check(entity, measure, group_by, group_field, field, bucket,
+                               fields)
+        if found is not None:
+            _SEEN_ENTITY.set(found.slug)
+        # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
+        # overlay they filter the module. With none, compute refuses them.
+        pairs = (field_pairs(request.query_params) if module is None
+                 else _check_filters(module, request))
+        return await compute(
+            entity, measure=measure, group_by=group_by, field=field,
+            group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
+            fields=fields, long_read=long_read, group_field2=group_field2,
+            group_page=group_page, group_page_size=group_page_size, query=query,
+            link=True,
+        )
+    except HTTPException as exc:
+        await _count_refusal(_SEEN_ENTITY.get(), exc)
+        raise
+    finally:
+        _SEEN_ENTITY.reset(seen)
+
+
+async def _count_refusal(entity: str, exc: HTTPException) -> None:
+    """SEM-4: the log line and the daily count of a refused query of a member:
+    a 422 or a 404 that the route raises. FastAPI refuses a parameter of the
+    wrong type before the route runs, and that is not counted. The code is the
+    ``detail.code``, else ``invalid`` (a 404: ``not_found``). *entity* is a
+    real entity key or empty, which reads as ``unknown``, so no text of the
+    caller is logged. The digest and a verified question call :func:`compute`,
+    so they count nothing."""
+    if exc.status_code not in (404, 422):
+        return
+    detail = exc.detail
+    code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
+    missing = exc.status_code == 404
+    await record_semantic_refusal(
+        current_tenant(), "crm", code or ("not_found" if missing else "invalid"),
+        entity or "unknown")
 
 
 async def compute(
@@ -2050,6 +2101,12 @@ async def compute(
     )
 
 
+#: SEM-4: the entity key of the aggregate of this request, for its refusal
+#: line: empty until it names a real entity.
+_SEEN_ENTITY: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "crm_aggregate_entity", default="")
+
+
 def _query_nodes(query: str | None, module: str | None) -> tuple[QueryNode, ...] | None:
     """SEM-1b-1: the checked nodes of *query*, or None with no query. From an
     org off ``SEMANTIC_MODEL_ORGS``, and on a core entity, a query is a 422
@@ -2095,6 +2152,7 @@ async def _compute(
         # CRM-Q34-12: the paged path takes the API name too.
         async with _tenant_session() as db:
             module = resolve_module(await mirrored_modules(db), module)
+        _SEEN_ENTITY.set(f"{MODULE_PREFIX}{module}")
         paged = await _compute_pages(
             module, measure=measure, field=field, group_field=group_field,
             group_field2=group_field2, bucket=bucket, pairs=pairs, params=params,
@@ -2108,6 +2166,7 @@ async def _compute(
                 # CRM-Q34-12: a label or a plural gives the API name, and a
                 # miss is the 404 that names the close modules.
                 module = resolve_module(await mirrored_modules(db), module)
+                _SEEN_ENTITY.set(f"{MODULE_PREFIX}{module}")
             # CRM-Q20-3a: a core entity whose slot has an approved overlay
             # reads the module. With none, the read of today, unchanged.
             overlay = (
@@ -2235,6 +2294,7 @@ async def _compute(
         matched=read.matched or None,
         near=read.near,
         nearest=read.nearest,
+        near_values=read.near_values,
         filter_words=read.filter_words or None,
         linked_as=_linked_as(read.linked),
         split=_split_totals(read, measure, total, values, empty, [acc for _g, acc in rest]),

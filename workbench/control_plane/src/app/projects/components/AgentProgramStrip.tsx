@@ -29,7 +29,7 @@ import ScrollStrip from "@/components/ScrollStrip";
 import Button from "@/components/ui/Button";
 
 import { type StationKey } from "../lib/agentBaton";
-import { NO_DATA } from "../lib/agentMap";
+import { NO_DATA, type Topology } from "../lib/agentMap";
 import {
   PROGRAM_LABEL,
   SCALE_LABEL,
@@ -60,6 +60,8 @@ export interface AgentProgramStripProps {
   onScale?: (filter: ScaleFilter) => void;
   /** AMR-7: "working now" narrows the map now, so its number reads as on. */
   workingOn?: boolean;
+  /** AMR-8: the topology whose count narrows the map now, so its number reads as on. */
+  topologyOn?: Topology | null;
 }
 
 /** AMR-7. The scale group: each count is a text button, and the note of the done fold is text. */
@@ -67,11 +69,13 @@ function ScaleGroup({
   facts,
   onScale,
   workingOn,
+  topologyOn,
   wrap,
 }: {
   facts: readonly ScaleFact[];
   onScale?: (f: ScaleFilter) => void;
   workingOn: boolean;
+  topologyOn: Topology | null;
   /** At md and wider the group wraps with the line. Under md it stays one row in the ScrollStrip. */
   wrap: boolean;
 }) {
@@ -91,7 +95,7 @@ function ScaleGroup({
                 variant="text"
                 size="none"
                 layout="inline-flex items-center gap-1 whitespace-nowrap rounded px-1 text-xs"
-                selected={filter.kind === "working" && workingOn}
+                selected={(filter.kind === "working" && workingOn) || (filter.kind === "topology" && filter.topology === topologyOn)}
                 data-agent-scale-fact={fact.key}
                 title={fact.title}
                 onClick={() => onScale(filter)}
@@ -193,6 +197,7 @@ export function AgentProgramStrip({
   scale = null,
   onScale,
   workingOn = false,
+  topologyOn = null,
 }: AgentProgramStripProps) {
   // No read, no strip: never an empty bordered line.
   if (groups.length === 0) return null;
@@ -227,7 +232,7 @@ export function AgentProgramStrip({
   );
   // AMR-7: the scale group comes first in both forms, before Now: it says how big the map is.
   const scaleOf = (wrap: boolean) =>
-    scale && scale.length > 0 ? <ScaleGroup facts={scale} onScale={onScale} workingOn={workingOn} wrap={wrap} /> : null;
+    scale && scale.length > 0 ? <ScaleGroup facts={scale} onScale={onScale} workingOn={workingOn} topologyOn={topologyOn} wrap={wrap} /> : null;
   return (
     <div data-agent-program="map" className="shrink-0 border-b border-border px-3 py-1.5 text-xs">
       {/* At md and wider: a row that wraps, so no fact hides behind an arrow. */}

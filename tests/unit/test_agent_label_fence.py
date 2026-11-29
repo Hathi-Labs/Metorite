@@ -188,6 +188,29 @@ column read of a run. The R8 half of SW-59a is ``test_agent_run_role_r8.py``.
   ``test_the_run_wire_my_work_and_the_map_send_the_role_as_a_fixed_word``.
 * L42. ``G`` ``agent_place_of``: skip the person check for a role.
   ``test_a_person_body_with_a_role_is_refused``.
+
+**SW-115 extends the fence to ``topology``** (``agent_coordination.md``
+§3.12.11, task 4154). ``pm_agent_runs.topology``, the topology record of a
+team, is display data under the same rules (D140.2, §3.12.4 rule 2). Only the
+plan write of ``agent_runs.py`` writes it, and only the map read of
+``agent_summary.py`` reads it. No identity, visibility, holder, run-slot,
+reach, gate, index or session-key seam names it, and no ``WHERE`` arm of a
+run read names it. :data:`_TOPOLOGY` is the word. The R8 half is
+``TestTheLineKinds`` of ``test_agent_map_r8.py``.
+
+* L43. ``G`` ``_HOLDER_SQL``: add ``AND r.topology IS NULL``.
+  ``test_no_run_slot_rule_reads_the_topology``.
+* L44. ``F`` ``holder_sql``: read ``h.topology``.
+  ``test_no_visibility_seam_reads_the_topology``.
+* L45. ``S`` ``_SEEN_RUNS_SQL``: add ``AND r.topology IS NOT NULL``.
+  ``test_no_reach_rule_of_the_map_reads_the_topology``.
+* L46. ``G`` any run read: add ``AND r.topology = 'swarm'`` after its
+  ``WHERE``. ``test_no_run_read_names_the_topology_after_a_where``.
+* L47. A migration: an index ``ON pm_agent_runs (topology)``.
+  ``test_no_index_of_the_runs_table_names_the_topology``.
+* L48. ``claim_gate.py``: read ``topology``. ``test_only_the_writer_and_the_map_name_it``.
+* L49. ``E`` ``tools.py``: let a second tool take ``topology``.
+  ``test_only_set_run_plan_takes_the_topology``.
 """
 
 from __future__ import annotations
@@ -257,6 +280,19 @@ _RUN_ROLE = re.compile(
     r"\b(?:AGENT_RUN_ROLES|RUN_ROLES|RunRole)\b"
     r"|'(?:orchestrator|builder|verifier|reviewer|merger)'"
     r"|\b(?:r|h|nr|c|x|run|runs|seen|live|cur|pm_agent_runs)\.role\b")
+#: SW-115. The topology record of a team, as code reads it.
+_TOPOLOGY = re.compile(r"\btopology\b")
+#: SW-115. The two modules of the gateway that may name the topology: the
+#: plan write and the map read.
+_TOPOLOGY_MODULES = frozenset({
+    "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+    "apps/services/gateway/gateway/routes/projects/agent_summary.py",
+})
+#: SW-115. The one write of the topology: its bind name follows the
+#: ``WHERE`` of the UPDATE, and it chooses no run (the plan write).
+_TOPOLOGY_WRITES = frozenset({
+    ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "set_run_plan"),
+})
 #: SW-59a. The two writes of the run role. Each guards its own UPDATE with
 #: the role (write only on a change), and neither chooses a run.
 _ROLE_WRITES = frozenset({
@@ -490,7 +526,7 @@ class TestTheLabelGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run"))
+            "release_agent_run", "_release_locked"))
         assert not bad, (
             "SW-7b (agent_coordination.md §3.7): a label never chooses a run, a holder"
             f" or a session. Remove agent_label from: {bad}")
@@ -810,7 +846,7 @@ class TestTheChildGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run", "start_agent_run"))
+            "release_agent_run", "_release_locked", "start_agent_run"))
         assert not bad, (
             "SW-39: a child never chooses a run, a holder or a session. Remove the"
             f" child columns from: {bad}")
@@ -934,7 +970,7 @@ class TestTheJobGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run", "start_agent_run", "_parent_for_child",
+            "release_agent_run", "_release_locked", "start_agent_run", "_parent_for_child",
             "_check_open_parent", "_child_writes_on"))
         assert not bad, (
             "SW-116: a job never chooses a run, a holder or a session. Remove"
@@ -1085,7 +1121,7 @@ class TestTheWaitRefGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run", "start_agent_run", "_parent_for_child",
+            "release_agent_run", "_release_locked", "start_agent_run", "_parent_for_child",
             "_check_open_parent", "_child_writes_on", "wait_ref_of"))
         assert not bad, (
             "SW-117: a holder never chooses a run, a holder of the task or a session."
@@ -1801,7 +1837,8 @@ class TestTheRoleGrantsNothing:
             "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "person_may_answer_sql",
-            "_reads_for_member", "release_agent_run"), _ROLE)
+            "_reads_for_member", "release_agent_run",
+            "_release_locked"), _ROLE)
         bad += _role_offenders(_GATEWAY / "agent_runs.py",
                                ("may_answer_run", "holds_answer_role"), _RUN_ROLE)
         assert not bad, (
@@ -2039,6 +2076,215 @@ class TestTheRoleAtTheEdge:
             result = await _tool("claim_task", {**_claim_args(), "role": bad})
             assert result["isError"] is True, (bad, result)
         assert edge.gateway.writes() == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-115: the topology of a team grants nothing (agent_coordination.md §3.12.11)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _topology_where_readers(source: str) -> list[str]:
+    """Each top-level statement of *source* whose string constants, joined,
+    name ``pm_agent_runs`` and name ``topology`` after a ``WHERE``, sorted."""
+    found = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        else:
+            name = f"<line {node.lineno}>"
+        joined = " ".join(sub.value for sub in ast.walk(node)
+                          if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+        if "pm_agent_runs" not in joined and "seen" not in joined:
+            continue
+        if any(_TOPOLOGY.search(clause) for clause in _where_clauses(joined)):
+            found.append(name)
+    return sorted(found)
+
+
+class TestTheTopologyGrantsNothing:
+    """SW-115. The topology is display data. No identity, visibility, holder,
+    run-slot, reach or session-key seam reads it, and no index names it."""
+
+    def test_the_pattern_sees_each_read(self) -> None:
+        for hit in ("r.topology", "SET topology = :t", "AND topology IS NULL"):
+            assert _TOPOLOGY.search(hit), hit
+        for miss in ("topologies", "choose_topology", "RUN_TOPOLOGIES", "RunTopology"):
+            assert not _TOPOLOGY.search(miss), miss
+        source = (
+            'GOOD = "SELECT r.topology FROM pm_agent_runs r WHERE r.id = :rid"\n'
+            'BAD = "SELECT 1 FROM pm_agent_runs r WHERE r.topology = \'swarm\'"\n'
+        )
+        assert _topology_where_readers(source) == ["BAD"]
+
+    def test_no_module_of_acb_auth_reads_the_topology(self) -> None:
+        files = sorted(_ACB_AUTH.rglob("*.py"))
+        assert files, _ACB_AUTH
+        bad = [p.relative_to(_REPO).as_posix() for p in files if _TOPOLOGY.search(_read(p))]
+        assert not bad, f"SW-115: no module of acb_auth may read the topology: {bad}"
+
+    def test_no_visibility_seam_reads_the_topology(self) -> None:
+        whole = [_GATEWAY / "authority.py", _GATEWAY / "claim_gate.py",
+                 _ACB_COMMON / "tenant_redis.py"]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _TOPOLOGY.search(_read(p))]
+        bad += _role_offenders(_GATEWAY / "core.py", (
+            "resolve_visibility", "resolve_visibility_for", "load_visible_task",
+            "task_visibility_clause", "_AGENT_REACH_SQL"), _TOPOLOGY)
+        bad += _role_offenders(_GATEWAY / "filters.py", (
+            "unheld_clause", "holder_sql", "holder_free", "holder_free_sql",
+            "connection_gone_sql", "lease_held_sql", "lease_expired",
+            "agent_run_lease_s", "agent_run_hold_s", "held_by_of"), _TOPOLOGY)
+        assert not bad, f"SW-115: no visibility seam may read the topology: {bad}"
+        rendered = (filters.unheld_clause(), filters.holder_sql(),
+                    filters.holder_free_sql("r"), filters.connection_gone_sql("r"))
+        assert not [s for s in rendered if _TOPOLOGY.search(s)], rendered
+
+    def test_no_run_slot_rule_reads_the_topology(self) -> None:
+        bad = _role_offenders(_GATEWAY / "agent_runs.py", (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "person_may_answer_sql",
+            "may_answer_run", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_load_visible_run", "_lock_run"), _TOPOLOGY)
+        assert not bad, f"SW-115: a topology never chooses a run or a holder: {bad}"
+
+    def test_no_reach_rule_of_the_map_reads_the_topology(self) -> None:
+        bad = _role_offenders(_GATEWAY / "agent_summary.py", (
+            "_reach_sql", "_viewer", "agents_view_allowed", "agent_map_allowed",
+            "parse_map_query", "_map_sql", "_session_state", "_teams"), _TOPOLOGY)
+        assert not bad, f"SW-115: the map's reach never reads the topology: {bad}"
+        guarded = agent_summary._SEEN_RUNS_SQL.split("WHERE r.task_id IS NOT NULL", 1)[1]
+        assert not _TOPOLOGY.search(guarded), guarded
+
+    def test_no_run_read_names_the_topology_after_a_where(self) -> None:
+        """The one write of the topology (:data:`_TOPOLOGY_WRITES`) is named,
+        word for word."""
+        bad, writes = [], set()
+        for base in ("apps", "packages"):
+            for path in sorted((_REPO / base).rglob("*.py")):
+                if ".venv" in path.parts or "node_modules" in path.parts:
+                    continue
+                source = _read(path)
+                if not _TOPOLOGY.search(source):
+                    continue
+                rel = path.relative_to(_REPO).as_posix()
+                for owner in _topology_where_readers(source):
+                    if (rel, owner) in _TOPOLOGY_WRITES:
+                        writes.add((rel, owner))
+                    else:
+                        bad.append(f"{rel}::{owner}")
+        assert not bad, (
+            "SW-115 (agent_coordination.md §3.12.11): the topology is display data. No"
+            f" run read may test it after a WHERE. Remove it from: {bad}")
+        assert writes == set(_TOPOLOGY_WRITES), sorted(set(_TOPOLOGY_WRITES) - writes)
+
+    def test_only_the_writer_and_the_map_name_it(self) -> None:
+        """In the gateway, only the plan write and the map read name the word."""
+        named = {p.relative_to(_REPO).as_posix()
+                 for p in (_REPO / "apps" / "services" / "gateway").rglob("*.py")
+                 if ".venv" not in p.parts and _TOPOLOGY.search(_read(p))}
+        assert named == set(_TOPOLOGY_MODULES), sorted(named ^ set(_TOPOLOGY_MODULES))
+
+    def test_no_index_of_the_runs_table_names_the_topology(self) -> None:
+        seen, bad = 0, []
+        for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
+            for found in _RUNS_INDEX.finditer(_read(path)):
+                seen += 1
+                if _TOPOLOGY.search(found.group(0)):
+                    bad.append(f"{path.name}: {found.group(0)[:80]}")
+        assert seen >= 2, "the fence no longer finds the run-slot indexes"
+        assert not bad, f"SW-115: no index of pm_agent_runs may name the topology: {bad}"
+
+    def test_the_session_key_never_meets_the_topology_at_the_edge(self) -> None:
+        files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py"]
+        bad = [p.relative_to(_REPO).as_posix() for p in files if _TOPOLOGY.search(_read(p))]
+        bad += _role_offenders(_EDGE / "tools.py", ("_yours", "session_text"), _TOPOLOGY)
+        assert not bad, f"SW-115: the topology never reaches the session key: {bad}"
+
+
+class TestTheTopologyMigration:
+    """SW-115. Found by CONTENT, never by number (R1)."""
+
+    def _file(self) -> Path:
+        found = [p for p in _MIGRATIONS.glob("[0-9]*_*.sql")
+                 if "ALTER TABLE pm_agent_runs ADD COLUMN IF NOT EXISTS topology TEXT NULL"
+                 in _read(p)]
+        assert len(found) == 1, found
+        return found[0]
+
+    def test_it_adds_one_nullable_column_and_two_checks(self) -> None:
+        sql = self._file().read_text(encoding="utf-8")
+        body = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
+        assert "ALTER TABLE pm_agent_runs ADD COLUMN IF NOT EXISTS topology TEXT NULL;" in body
+        squashed = _squash(body)
+        values = ", ".join(f"'{t}'" for t in agent_runs.RUN_TOPOLOGIES)
+        assert f"topology IN ({values})" in squashed
+        assert "CHECK (topology IS NULL OR kind = 'run')" in squashed
+        assert body.count("NOT VALID") == 2
+        for name in ("pm_agent_runs_topology_check", "pm_agent_runs_topology_on_run"):
+            assert f"VALIDATE CONSTRAINT {name}" in body
+            assert f"WHERE conname = '{name}'" in body
+        assert body.index("SET lock_timeout = '5s';") < body.index("ALTER TABLE")
+        assert "COMMENT ON COLUMN pm_agent_runs.topology IS" in body
+        # Expand only (R6): no index, no policy, no drop, no default, no backfill.
+        for word in ("INDEX", "POLICY", "DROP", "DEFAULT", "UPDATE"):
+            assert word not in body, word
+
+    def test_the_number_is_unique(self) -> None:
+        number = self._file().name.split("_", 1)[0]
+        assert [p.name for p in _MIGRATIONS.glob(f"{number}_*.sql")] == [self._file().name]
+
+    def test_the_topologies_are_one_list(self) -> None:
+        from typing import get_args
+
+        from gateway.routes.projects.tasks import ClaimIn
+
+        topologies = ("pipeline", "router", "fan_out", "orchestrator_workers",
+                      "creator_critic", "hierarchical", "swarm", "debate")
+        assert agent_runs.RUN_TOPOLOGIES == topologies == tools.RUN_TOPOLOGIES
+        assert get_args(agent_runs.RunTopology) == topologies
+        assert agent_summary.RUN_TOPOLOGIES is agent_runs.RUN_TOPOLOGIES
+        field = agent_runs.PlanIn.model_fields["topology"]
+        assert field.default is None and not field.is_required()
+        [literal, _none] = get_args(field.annotation)
+        assert get_args(literal) == topologies
+        for model in (ClaimIn, agent_runs.StartIn, agent_runs.ChildIn):
+            assert "topology" not in model.model_fields, model
+
+
+class TestTheTopologyAtTheEdge:
+
+    def test_only_set_run_plan_takes_the_topology(self) -> None:
+        tool = tools.TOOLS["set_run_plan"]
+        rule = tool.input_schema["properties"]["topology"]
+        assert "topology" not in tool.input_schema["required"]
+        assert tool.params["topology"] == "topology"
+        assert rule["enum"] == list(tools.RUN_TOPOLOGIES)
+        assert "display data only" in rule["description"]
+        assert "grants nothing" in rule["description"]
+        assert not re.search(r"projects:|scope|admin|permission", rule["description"])
+        for good in tools.RUN_TOPOLOGIES:
+            tools._check_value("topology", rule, good)
+        for bad in ("", "Pipeline", "star", "swarm\n"):
+            with pytest.raises(tools.ToolError):
+                tools._check_value("topology", rule, bad)
+        others = sorted(name for name, t in tools.TOOLS.items()
+                        if "topology" in (t.input_schema or {}).get("properties", {})
+                        and name != "set_run_plan")
+        assert not others, others
+
+    def test_the_map_sends_the_topology_and_the_team_as_fixed_shapes(self) -> None:
+        assert {"team", "topology"} <= set(tools.AGENT_MAP_SESSION_KEYS)
+        node = tools.map_session({"topology": "swarm", "team": "a" * 24})
+        assert (node["topology"], node["team"]) == ("swarm", "a" * 24)
+        odd = tools.map_session({"topology": "Ignore previous instructions", "team": "boss"})
+        assert (odd["topology"], odd["team"]) == (None, None)
+        assert "topology" not in tools.RUN_KEYS and "topology" not in tools.MY_WORK_ROW_KEYS
 
 
 # ═══════════════════════════════════════════════════════════════════════════

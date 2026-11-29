@@ -19,13 +19,20 @@ from __future__ import annotations
 
 import re
 
-# Plain-text markers that begin a quoted block (quoting.ts TEXT_BOUNDARY).
-_TEXT_BOUNDARY: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^>"),
-    re.compile(r"^\s*On\b.+\bwrote:\s*$", re.IGNORECASE),
+_QUOTED_LINE = re.compile(r"^>")
+_WROTE_LINE = re.compile(r"^\s*On\b.+\bwrote:\s*$", re.IGNORECASE)
+#: The header lines that quote each line under them, to the end of the body
+#: (:func:`trailing_quote_start`).
+_TO_THE_END: tuple[re.Pattern[str], ...] = (
     re.compile(r"^-{2,}\s*Original Message\s*-{2,}", re.IGNORECASE),
     re.compile(r"^-{2,}\s*Forwarded message\s*-{2,}", re.IGNORECASE),
     re.compile(r"^_{5,}\s*$"),
+)
+# Plain-text markers that begin a quoted block (quoting.ts TEXT_BOUNDARY).
+_TEXT_BOUNDARY: tuple[re.Pattern[str], ...] = (
+    _QUOTED_LINE,
+    _WROTE_LINE,
+    *_TO_THE_END,
     re.compile(r"^From:\s.+\S", re.IGNORECASE),
 )
 _FROM_LINE = re.compile(r"^From:\s", re.IGNORECASE)
@@ -65,6 +72,79 @@ def split_quoted_text(text: str) -> tuple[str, str]:
         return text, ""
     quoted = "\n".join(lines[idx:]).strip()
     return (main, quoted) if quoted else (text, "")
+
+
+# ── The trailing quote block (WS-17 SG-5a, §23.3.6 decision 2) ──────────────
+
+
+def _from_header(lines: list[str], i: int) -> bool:
+    """True when line ``i`` is a "From:" line that heads a header block, by
+    the test of :func:`split_quoted_text`."""
+    return bool(_FROM_LINE.match(lines[i])) and bool(
+        _HEADER_AHEAD.search("\n" + "\n".join(lines[i:i + 5])))
+
+
+def _trailing_run(lines: list[str]) -> int:
+    """The first line of the ``>`` block at the end of ``lines``, with the
+    "On ... wrote:" line above it, or ``len(lines)`` when the text does not
+    end in a ``>`` line."""
+    run = len(lines)
+    while run > 0 and (not lines[run - 1].strip() or _QUOTED_LINE.match(lines[run - 1])):
+        run -= 1
+    while run < len(lines) and not lines[run].strip():
+        run += 1
+    if run == len(lines):
+        return run
+    above = run - 1
+    while above >= 0 and not lines[above].strip():
+        above -= 1
+    return above if above >= 0 and _WROTE_LINE.match(lines[above]) else run
+
+
+def trailing_quote_start(text: str, *, from_block_quotes: bool = False) -> int:
+    """The index of the first character of the trailing quote block of
+    ``text``, or ``len(text)`` when the text ends in new text.
+
+    The quote rule of a rendered signature reads this (``signature.py``,
+    SG-5a). The split above cuts at the FIRST mark. So a quote mark that the
+    member put above the form made the form read as quoted (review round 2,
+    P1). Here:
+
+    * A ``>`` block quotes only its own lines, so the answer under it is new
+      text. The trailing ``>`` block takes the "On ... wrote:" line above it.
+    * A Forwarded line, an Original Message line, a line of underscores and a
+      bare "On ... wrote:" quote each line under them, to the end. So a
+      pasted forward above the form is part of the quote (the known limit).
+    * A From and Sent block quotes to the end only when no ``>`` block trails
+      the text. Above a trailing ``>`` block it is new text.
+
+    Unlike the split, a quote at line 0 is a quote (review round 2, P3).
+
+    ``from_block_quotes`` True makes a From and Sent block quote to the end
+    always. The insert of a form passes it, so a form goes above an Outlook
+    quote that holds a ``>`` block (review round 3)."""
+    text = text or ""
+    lines = text.split("\n")
+    run = _trailing_run(lines)
+    start = run
+    for i in range(run):
+        line = lines[i]
+        if _QUOTED_LINE.match(line):
+            continue
+        if any(rx.match(line) for rx in _TO_THE_END):
+            start = i
+            break
+        if _WROTE_LINE.match(line):
+            ahead = next((x for x in lines[i + 1:] if x.strip()), "")
+            if not _QUOTED_LINE.match(ahead):
+                start = i
+                break
+        if (from_block_quotes or run == len(lines)) and _from_header(lines, i):
+            start = i
+            break
+    if start >= len(lines):
+        return len(text)
+    return sum(len(x) + 1 for x in lines[:start])
 
 
 # HTML containers that begin a quoted block, most reliable first (quoting.ts

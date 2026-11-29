@@ -109,18 +109,21 @@ const ARTIFACT_WRITES: ReadonlySet<string> = new Set([
  * when a resend runs the approved change, so an open app re-reads. A first
  * call only asks, and its re-read finds nothing new. The delete of a package
  * (STU-A5c-2) takes an app out of the library, so the library re-reads. The
+ * ask, the approve and the reject of an approval for the org (STU-J2b-3a)
+ * change the review state of a version, so the library re-reads. The
  * two workflow writes (STB-6b, the `studio-workflows` pack) publish, roll back,
  * pause and turn on a workflow of the Studio library, so the library re-reads.
  * The four workflow writes of PAR-8a (run, save, build, module) do the same.
  * The five Custom Apps writes of PAR-9 (the `studio-apps` pack) change an app
  * of the Apps view of the library, so the library re-reads.
  * The read tools (draft, validate, patch, outline, plan, describe, list_actions,
- * package_get, record_list, skill_list, interview, workflow_read) change nothing
- * stored.
+ * package_get, record_list, skill_list, interview, workflow_read,
+ * list_approvals) change nothing stored.
  */
 const STUDIO_WRITES: ReadonlySet<string> = new Set([
   "studio_save", "studio_publish", "studio_delete_package", "studio_create_from_template", "studio_skill_save",
   "studio_skill_state", "studio_record_create", "studio_record_update", "studio_record_delete",
+  "studio_request_approval", "studio_approve", "studio_reject",
   "studio_workflow_publish", "studio_workflow_live",
   // PAR-8a: a run, a make, a rename, a copy, a delete, a change of the draft and a
   // code module change what the Workflows view of the library shows.

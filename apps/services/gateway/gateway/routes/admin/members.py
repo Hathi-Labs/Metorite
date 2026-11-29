@@ -905,6 +905,13 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # so the same address in another org keeps its sessions. The task stays.
     _PersonRows("focus_sessions", "focus_sessions",
                 f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # SW-77a (task 1923, migration 539): the last health report of each box
+    # that the member connected in THIS organization. It is telemetry about
+    # the member's own machine, so a purged member leaves none behind. The
+    # connection row stays (task 1993 sorts it), and its next heartbeat
+    # writes a new report. The clause names the bound org, as `reminders` does.
+    _PersonRows("box_health", "agent_box_health",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-BRIEF BR-4: the member's briefs and close-outs of THIS organization.
     # A brief is the member's own text, and only the member reads it, so a
     # purged member leaves none behind. The clause names the bound org beside

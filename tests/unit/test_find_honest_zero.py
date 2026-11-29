@@ -1144,7 +1144,8 @@ class TestTheListsAgree:
     lists of the route. Each copy must equal the route's list."""
 
     def test_the_app_keys_are_the_sources(self):
-        assert set(cst.APP_KEYS) == set(sources.REGISTRY)
+        # KG-20: a source that only opens graph nodes is no app key.
+        assert set(cst.APP_KEYS) == {k for k, s in sources.REGISTRY.items() if s.searched}
 
     def test_the_trace_words_cover_each_value(self):
         assert set(cst.OUTCOME_WORDS) == set(find.OUTCOMES)
@@ -1266,7 +1267,8 @@ class TestTheTool:
         rows = [
             {"rung": rung, "source": key, "ran": True, "hits": company.MAX_K, "ms": ms,
              "outcome": "timed_out"}
-            for rung in find.TRACE_RUNGS for key in sources.REGISTRY if key != find.CHAT_KEY
+            for rung in find.TRACE_RUNGS for key, source in sources.REGISTRY.items()
+            if key != find.CHAT_KEY and source.searched
         ] + [{"rung": "chat", "source": "chat", "ran": True, "hits": company.MAX_K, "ms": ms,
               "outcome": "timed_out"}]
         near = [{"word": w * name_match.NEAR_MAX_CHARS, "as": f"{w}{s}" * 20, "over_floor": True}

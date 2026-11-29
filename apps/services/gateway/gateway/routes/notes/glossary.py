@@ -4,13 +4,26 @@ Terms (product names, people, customers, acronyms) are injected into the STT
 prompt so the engine spells them right — fixing the most common transcript
 errors before they propagate into notes/actions/search (spec §4 Tier-1 item 6).
 The pipeline calls ``glossary_prompt(owner_email)`` at transcription time.
+
+⚠️ The list is PER MEMBER in one organization: a row is keyed by
+``(organization_id, user_id, lower(term))``. No list of the whole org exists.
+
+ONE READER (MEM-10, ``memory_architecture.md`` §11.2). :func:`read_glossary_terms`
+is the one query of the terms. Three callers use it: the route
+``GET /notes/glossary``, the transcription reader :func:`glossary_prompt`, and
+the chat (``orchestrator.chat_glossary``, behind ``CHAT_GLOSSARY_ORGS``, whose
+one reader is :func:`chat_glossary_allowed`).
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 from acb_auth import UserContext, get_current_user
+from acb_common import get_settings
+from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, router
+from gateway.routes.notes.core import _log, _tenant_session, router
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -29,20 +42,56 @@ class AddTermRequest(BaseModel):
     term: str
 
 
+def chat_glossary_allowed(organization_id: str | None) -> bool:
+    """True when ``CHAT_GLOSSARY_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    MEM-10 (``memory_architecture.md`` §11.2). THE reader of the chat switch.
+    On, the chat shows the member's own glossary terms of the run's org in its
+    per-turn context (``orchestrator.chat_glossary``). The org is the run's
+    bound tenant, never request input (R5). It reads ``get_settings()`` on
+    each call, so a flag reload applies a change with no restart. No org is
+    False.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "chat_glossary_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+async def read_glossary_terms(db: Any, user_id: str, organization_id: str | None) -> list[Any]:
+    """THE reader of the glossary: the rows ``(id, term)`` of ONE member in ONE org.
+
+    The rows sort by ``lower(term)``. *db* is a session of the tenant
+    *organization_id*. The SQL names the org too, so a role that bypasses RLS
+    still reads one org only. No member or no org gives ``[]`` (fail closed).
+    Callers: :func:`list_glossary`, :func:`glossary_prompt` and
+    ``orchestrator.chat_glossary.terms_for_member`` (MEM-10). Fences:
+    ``tests/unit/test_chat_glossary_block.py`` and
+    ``tests/unit/test_memory_isolation_r8.py``.
+    """
+    if not user_id or not organization_id:
+        return []
+    return list(
+        (
+            await db.execute(
+                text(
+                    "SELECT id, term FROM notes_glossary WHERE user_id = :u "
+                    "AND organization_id = CAST(:o AS uuid) ORDER BY lower(term)"
+                ),
+                {"u": user_id, "o": str(organization_id)},
+            )
+        ).fetchall()
+    )
+
+
 @router.get("/glossary")
 async def list_glossary(
     user: UserContext = Depends(get_current_user),
 ) -> list[GlossaryTerm]:
     async with _tenant_session() as db:
-        rows = (
-            await db.execute(
-                text(
-                    "SELECT id, term FROM notes_glossary WHERE user_id=:u "
-                    "ORDER BY lower(term)"
-                ),
-                {"u": user.email or "anonymous"},
-            )
-        ).fetchall()
+        rows = await read_glossary_terms(db, user.email or "anonymous", current_tenant())
     return [GlossaryTerm(id=str(r.id), term=r.term) for r in rows]
 
 
@@ -100,22 +149,30 @@ def format_glossary_prompt(terms: list[str]) -> str:
     return f"Glossary of terms that may be used: {joined}."
 
 
-async def glossary_prompt(user_id: str) -> str:
-    """Load a user's glossary and format it for the STT prompt. Best-effort —
-    returns '' if unavailable so transcription never blocks on it."""
+async def glossary_prompt(user_id: str, organization_id: str | None = None) -> str:
+    """Load a user's glossary in ONE organization and format it for the STT
+    prompt. Best-effort: returns '' if unavailable, so transcription never
+    blocks on it.
+
+    Task 4276 (R5). The read runs in ``tenant_session(org)``. ``org`` is
+    *organization_id*, else the tenant bound to this context. A member request
+    binds it, and ``asyncio.create_task`` copies that binding into the spawned
+    ``pipeline.run_transcription``. With no organization, the answer is '':
+    an address can be a member of several orgs, so the address alone never
+    picks the terms (fail closed). The SQL names the organization too, so a
+    role that bypasses RLS still reads one org only. ``meeting`` has no
+    ``organization_id`` column, so the meeting row cannot give it.
+    Fence: ``tests/unit/test_memory_isolation_r8.py::
+    test_glossary_org_b_reads_no_term_of_org_a``.
+    """
     if not user_id:
         return ""
+    org = organization_id or current_tenant()
+    if not org:
+        return ""
     try:
-        # H4: called from the background transcription pipeline
-        # (`pipeline.run_transcription`, a spawned task) — no ambient tenant;
-        # derive it from the meeting row's owner.
-        async with await _get_db() as db:
-            rows = (
-                await db.execute(
-                    text("SELECT term FROM notes_glossary WHERE user_id=:u"),
-                    {"u": user_id},
-                )
-            ).fetchall()
+        async with _tenant_session(str(org)) as db:
+            rows = await read_glossary_terms(db, user_id, str(org))
         return format_glossary_prompt([r.term for r in rows])
     except Exception as exc:
         _log.warning("notes.glossary_prompt_failed", error=str(exc)[:200])
