@@ -77,6 +77,7 @@ SPELLED = [
     ("iphone", ["iPhone Store"]),
     ("ms gupta", ["M/s Gupta Traders"]),
     ("sector 12", ["Sector 12"]),
+    ("Phone Pe Pvt Ltd", ["PhonePe Pvt. Ltd.", "PHONEPE PVT LTD"]),
     ("sector 1 2", ["Sector 1 2"]),
 ])
 def test_dots_spaces_and_case_keep_one_customer_whole(asked: str, bound: list[str]) -> None:
@@ -94,8 +95,28 @@ def test_dotted_initials_never_hide_a_second_customer(asked: str, fit: list[str]
     assert got.bound == () and sorted(got.fit) == sorted(fit), got
 
 
-def test_a_number_is_never_cut_by_a_letter() -> None:
-    assert name_binding("Plot 1", SPELLED).bound == ()
+@pytest.mark.parametrize("stored", [
+    ["Plot 1A"], ["Plot 1-A"], ["Plot 1 A", "Plot 1A"], ["Plot 10"], ["Plot 1 2"],
+])
+def test_a_number_is_never_cut(stored: list[str]) -> None:
+    assert name_binding("Plot 1", stored).bound == ()
+
+
+@pytest.mark.parametrize(("one", "other"), [
+    ("Vivek Anand", "Vivekanand"),
+    ("Amit Anand", "Amita Nand"),
+    ("Shiv Anand Traders", "Shivanand Traders"),
+    ("Unit 1B 2", "Unit 1 B2"),
+    ("A+B Traders", "AB+ Traders"),
+])
+def test_one_space_apart_is_another_customer(one: str, other: str) -> None:
+    assert list(name_binding(one, [one, other]).bound) == [one]
+    assert list(name_binding(other, [one, other]).bound) == [other]
+
+
+def test_a_loose_first_word_asks_between_two_such_customers() -> None:
+    got = name_binding("vivek", ["Vivek Anand", "Vivekanand"])
+    assert got.bound == () and len(got.fit) == 2
 
 
 @pytest.mark.parametrize("asked", [

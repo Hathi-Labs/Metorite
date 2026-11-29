@@ -408,17 +408,18 @@ class NameBinding:
 #: A capital that starts a word inside a name: "PhonePe". A digit before a
 #: capital splits no word, so "Plot 1A" keeps "1a".
 _NAME_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
-#: The spaces of a name key: each one that does not stand between two digits.
-_KEY_SPACE = re.compile(r"(?<![0-9]) | (?![0-9])")
-
 
 def _name_form(words: str) -> str:
     """The words of a name as :func:`name_binding` compares them: no meaning
     mark, and a run of one-letter words as one word, so "R.K." reads as
-    "RK"."""
+    "RK". A mark ends a run."""
     out: list[str] = []
     joins = False
-    for part in _plain(words).split():
+    for raw in words.split():
+        if raw in MEANING_MARKS:
+            joins = False
+            continue
+        part = raw.lstrip("-")
         one = len(part) == 1 and part.isalpha()
         if one and joins:
             out[-1] += part
@@ -436,11 +437,11 @@ def _name_forms(text: str) -> set[str]:
 
 
 def _name_key(text: str) -> tuple[str, tuple[str, ...]]:
-    """What makes two stored names ONE name: the same letters and digits in
-    any case, with any spaces and punctuation, and the same meaning marks.
-    Two numbers stay apart: "Plot 1 2" is not "Plot 12"."""
+    """What makes two stored names ONE name: the same words in any case, with
+    any punctuation, and the same meaning marks. A space between two words of
+    two letters or more stays, so "Vivek Anand" is not "Vivekanand"."""
     words = _value_words(text.lower())
-    return _KEY_SPACE.sub("", _plain(words)), tuple(_meaning(words))
+    return _name_form(words), tuple(_meaning(words))
 
 
 def name_words(asked: Any) -> list[str]:
@@ -451,12 +452,14 @@ def name_words(asked: Any) -> list[str]:
 
 def _starts_name(word: str, name: str) -> bool:
     """True when *name* starts with *word*, as its first words or as a short
-    form. A number is never cut: "Plot 1" starts no "Plot 10" and no
-    "Plot 1A"."""
+    form. A number is never cut: "Plot 1" starts no "Plot 10", no "Plot 1A",
+    no "Plot 1-A" and no "Plot 1 2"."""
     if name.startswith(word) and len(name) > len(word):
         rest = name[len(word)]
-        if word[-1].isdigit() and rest.isalnum():
-            return False
+        if word[-1].isdigit():
+            after = name[len(word):].split()
+            if rest != " " or (after and (len(after[0]) == 1 or after[0].isdigit())):
+                return False
         if rest == " " or (_letters(word) >= SHORT_MIN and not _is_mark(rest)):
             return True
     return " " not in word and _letters(word) >= 2 and word == _initials(name)
@@ -489,7 +492,7 @@ def name_binding(asked: Any, names: Sequence[str], *, complete: bool = True) -> 
     leads: set[tuple[str, tuple[str, ...]]] = set()
     for found, members in classes.items():
         forms = {form for member in members for form in _name_forms(member) if form}
-        if any(_starts_name(a, n) for a in asks for n in forms):
+        if any(a == n or _starts_name(a, n) for a in asks for n in forms):
             leads.add(found)
             holds.append(found)
         elif any(set(a.split()) <= set(n.split()) for a in asks for n in forms):
