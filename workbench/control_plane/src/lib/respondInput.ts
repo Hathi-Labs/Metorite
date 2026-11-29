@@ -42,6 +42,7 @@
 import { restartedCardDisplay, restartedCardMessage } from "@/lib/chatRecovery";
 import type { CardAnswer } from "@/lib/cardAnswer";
 import { runCapFromRaw } from "@/lib/runErrors";
+import { productName } from "@/lib/brand";
 
 export type RespondOutcome = "ok" | "drop" | "retry" | "answered";
 
@@ -208,7 +209,7 @@ function refusalDetail(body: string): string | null {
  * only to the console.
  */
 export function respondFailureText(status: number | undefined, body = ""): string {
-  if (status === undefined) return "Metorite could not be reached. Check the connection, then try again.";
+  if (status === undefined) return `${productName()} could not be reached. Check the connection, then try again.`;
   if (status >= 500) return "The server could not take the answer. Try again.";
   if (status === 409 && answeredOnceOf(body)) {
     return answeredByOf(body) === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT;
