@@ -9,6 +9,7 @@ graph migration is 521 (CI-R1c).
 KG-3a (`a373b0152`, migration 314), KG-3b (`d7cc083d4`) and KG-4 (`8d9e643ea`,
 migration 355) are merged. KG-5 (`5b290f2cd`, no migration) is merged,
 dark. KG-9 is built, dark. KG-6 to KG-8 and KG-10 to KG-14 are not built.
+
 The kb_links edges are written in production (`GRAPH_SWEEP_ORGS=*`). CI-R1b
 reads them dark in company search, through `graph.neighbour_edges`, behind
 `GRAPH_SEARCH_ORGS` (checked 2026-11-29).
