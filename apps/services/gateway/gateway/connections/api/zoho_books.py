@@ -63,12 +63,15 @@ _PAGE_SIZE = 49
 #: it refuses ``0``.
 _PER_PAGE = r"[1-4]{0,1}[0-9]{1}"
 
-#: The page of ``list_contacts``. A contact of the list read carries about 30
-#: fields, near 1.5 KiB, so 29 contacts stay well inside the answer cap of
-#: 64 KiB. A cut answer is refused, so the page must fit. The size shape takes
-#: 0 to 29, and ``build`` refuses ``0`` as for the invoices.
-_CONTACTS_PAGE_SIZE = 29
-_CONTACTS_PER_PAGE = r"[1-2]{0,1}[0-9]{1}"
+#: The page of ``list_contacts``. A plain contact of the list read is near
+#: 1.3 KiB. Each filled custom field comes twice (``custom_fields`` and
+#: ``custom_field_hash``), so a contact with five of them is near 2.8 KiB. A
+#: page of 19 such contacts stays inside the answer cap of 64 KiB, and a cut
+#: answer is refused, so the page must fit (review of API-10a). The size shape
+#: takes 0 to 19 (the closed grammar has no number bound), and ``build``
+#: refuses ``0``.
+_CONTACTS_PAGE_SIZE = 19
+_CONTACTS_PER_PAGE = r"[1]{0,1}[0-9]{1}"
 
 ZOHO_BOOKS = Template(
     id="zoho_books",
