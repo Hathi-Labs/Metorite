@@ -136,8 +136,9 @@ reaches it (task 4267). A copy of the instance needs its own endpoint.
    `aroh-dev-1`, use `/snap/bin/gcloud` when `gcloud` is not found.
 2. The instance `aroh-sql-test` must exist, with the ladder applied
    (task 4238, `scripts/aroh/sql_test.sh --psc`).
-3. No test run of task 4238 may use the instance at that time. Its script
-   holds a lock. This command must print `free`:
+3. No run of task 4238 may use the instance at that time. An `r8` run holds a
+   lock, so this command must print `free`. A `create` or a `ladder` run takes
+   no lock. Ask on task 4238 that none runs.
 
    ```bash
    flock -n ~/lanes/aroh-sql-test.lock echo free || echo busy
@@ -192,9 +193,14 @@ exists.
      -Atc 'SELECT count(*) FROM schema_migrations'
    ```
 
-   Write the number down. If the secret does not exist, the script kept the
-   password in `~/lanes/aroh-sql-test.pgpass`. Then use
-   `export PGPASSFILE=~/lanes/aroh-sql-test.pgpass` in place of `PGPASSWORD`.
+   Write the number down. If the `gcloud secrets` command fails, the script
+   kept the password in `~/lanes/aroh-sql-test.pgpass`. That file names the
+   source address only, so the copy cannot use it as a password file. Read the
+   password from it into the same variable:
+
+   ```bash
+   export PGPASSWORD="$(cut -d: -f5- < ~/lanes/aroh-sql-test.pgpass | head -1)"
+   ```
 
    Run `unset PGPASSWORD` when you stop, also after a failed check.
 
