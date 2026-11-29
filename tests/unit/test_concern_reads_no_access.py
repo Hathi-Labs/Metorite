@@ -265,6 +265,18 @@ class TestTheFeed:
         sessions["rows"], sessions["fail"] = MINE, True
         assert _ids(await _answer()) == _ids(plain)
 
+    async def test_f5_a_failed_read_is_served_and_never_stored(
+            self, flags, feed_run, sessions):
+        """Review P2: one short fault never keeps the order without the
+        concerns in the My Day cache."""
+        user = _user()
+        with _tenant(ORG):
+            good = await feed.feed_answer(user, 40)
+        sessions["fail"] = True
+        with _tenant(ORG):
+            failed = await feed.feed_answer(user, 40)
+        assert good.storable is True and failed.storable is False
+
 
 class TestTheCacheKey:
     def test_c1_the_key_moves_with_the_flag_only(self, flags):
@@ -376,3 +388,38 @@ async def test_r8_the_reader_gives_a_concern_to_its_member_only(ladder) -> None:
     assert other == [] and crossed == [] and elsewhere == []
     # B's own concern in org B reads in org B only.
     assert b_there == ["Acme invoices"]
+
+
+class TestTheWriteClearsMyDay:
+    """Review P1: a profile write drops the member's cached My Day answer, so
+    a concern added, edited or forgotten moves the order at once. Only for an
+    org of the flag."""
+
+    async def _write(self, monkeypatch, flags_on: bool) -> list[tuple[str, str]]:
+        from gateway.routes.admin import assistant_profile as route
+        from gateway.routes.shell import cache as feed_cache
+
+        bumped: list[tuple[str, str]] = []
+
+        async def _bump(org: Any, email: Any) -> None:
+            bumped.append((str(org), str(email)))
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield object()
+
+        async def _fn(db: Any) -> str:
+            return "ok"
+
+        monkeypatch.setattr(feed_cache, "bump_member_safe", _bump)
+        monkeypatch.setattr(route, "_tenant_session", _session)
+        monkeypatch.setattr(route, "concerns_for", lambda org: flags_on and org == ORG)
+        with _tenant(ORG):
+            assert await route._write(ME, "test", _fn) == "ok"
+        return bumped
+
+    async def test_a_write_bumps_the_members_my_day(self, monkeypatch):
+        assert await self._write(monkeypatch, True) == [(ORG, ME)]
+
+    async def test_flag_off_a_write_bumps_nothing(self, monkeypatch):
+        assert await self._write(monkeypatch, False) == []

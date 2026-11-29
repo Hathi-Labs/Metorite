@@ -1034,6 +1034,25 @@ def concerns_on(user: UserContext) -> bool:
     return concerns_for(getattr(user, "organization_id", None))
 
 
+async def concern_read(user: UserContext) -> tuple[list[str], bool]:
+    """:func:`concerns`, and True when the read worked (PZ-57 review P2).
+
+    A failed or slow read gives ``([], False)``, so ``feed.feed_answer``
+    serves its answer and does not store it. Then one short fault never keeps
+    the order without the concerns in the My Day cache."""
+    from acb_common.assistant_profile import member_concerns
+
+    async def _read() -> list[str]:
+        async with _tenant_session() as db:
+            return await member_concerns(db, user.organization_id, user.email)
+
+    try:
+        return await asyncio.wait_for(_read(), CONCERN_TIMEOUT_S), True
+    except Exception as exc:  # a timeout too: the same fallback
+        logger.warning("shell.feed concern read failed", extra={"error": type(exc).__name__})
+        return [], False
+
+
 async def concerns(user: UserContext) -> list[str]:
     """The session member's own concerns, for the order of My Day (PZ-57,
     ``personalization.md`` §20.1 item 3).
@@ -1044,17 +1063,8 @@ async def concerns(user: UserContext) -> list[str]:
     concern: a failed or slow read keeps the order of ``feed_rank.order``.
     ``feed_rank.by_concern`` uses the texts, and no text leaves the gateway.
     """
-    from acb_common.assistant_profile import member_concerns
-
-    async def _read() -> list[str]:
-        async with _tenant_session() as db:
-            return await member_concerns(db, user.organization_id, user.email)
-
-    try:
-        return await asyncio.wait_for(_read(), CONCERN_TIMEOUT_S)
-    except Exception as exc:  # a timeout too: the same fallback
-        logger.warning("shell.feed concern read failed", extra={"error": type(exc).__name__})
-        return []
+    found, _ok = await concern_read(user)
+    return found
 
 
 async def apply_state(user: UserContext, cards: list[dict[str, Any]],
