@@ -751,6 +751,30 @@ def test_a_value_of_another_script_counts_only_itself(asked: str, others: list[s
     assert value_matches(asked, distinct) == [asked]
 
 
+@pytest.mark.parametrize(("asked", "other"), [
+    ("\u26a0\ufe0f", "\u2764\ufe0f"),
+    ("#\ufe0f\u20e3", "*\ufe0f\u20e3"),
+    ("\u0915\u093e\u0932", "\u0915\u093e\u0932\u093e"),
+    ("\u092e\u0941\u0902", "\u092e\u0941\u0902\u092c\u0908"),
+])
+def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
+    """An emoji selector never makes a word, and a combining mark never makes
+    a short form."""
+    from gateway.crm_sync.terms import value_matches
+
+    assert value_matches(asked, [(asked, 1), (other, 5)]) == [asked]
+
+
+def test_a_value_reads_alike_in_nfc_and_nfd() -> None:
+    import unicodedata
+
+    from gateway.crm_sync.terms import value_matches
+
+    nfc = "Mc\u00c9cole"
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert value_matches(nfc, [(nfd, 2), ("Other", 3)]) == [nfd]
+
+
 def test_a_value_of_another_script_still_counts_its_case() -> None:
     from gateway.crm_sync.terms import value_matches
 

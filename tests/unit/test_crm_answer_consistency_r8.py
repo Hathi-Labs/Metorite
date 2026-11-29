@@ -271,7 +271,7 @@ async def test_a_text_filter_counts_each_spelling_and_seeds_the_alias_fact(
 
 
 async def test_a_filter_of_another_script_counts_only_its_own_value(
-    af, app_engine,
+    af, app_engine, monkeypatch,
 ) -> None:
     """Task 4280: each value of another script folded to the same empty value,
     so a filter on one city counted every other such city."""
@@ -296,6 +296,16 @@ async def test_a_filter_of_another_script_counts_only_its_own_value(
     body = got.json()
     assert (body["total"], body["records"]) == (100, 1), body
     assert body["matched"] in (None, {"Circle": [mumbai]}), body
+    # The leaf of a `query` reads the same match (SEM-1b).
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "semantic_model_orgs", p.org_a, raising=False)
+    leaf = quote(json.dumps([{"field": "Circle", "op": "eq", "value": mumbai}]))
+    asked = await call(p, member(p.org_a), "GET",
+                       "/crm/aggregate?entity=module:Invoices&measure=sum"
+                       f"&field=IPF_Charges&query={leaf}")
+    assert asked.status_code == 200, asked.text
+    assert (asked.json()["total"], asked.json()["records"]) == (100, 1), asked.json()
 
 
 async def test_the_term_fact_reaches_the_facts(af, app_engine, monkeypatch) -> None:
