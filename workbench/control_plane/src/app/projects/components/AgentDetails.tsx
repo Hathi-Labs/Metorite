@@ -14,6 +14,9 @@
  * AMR-6 (task 4205): the jobs of the session list under its sub-agents, each
  * with its kind, its state, its age and its link. So the dock holds the full
  * child tree of the agent.
+ *
+ * AMR-11 (task 4229): the picked task shows its work path, from Claimed to
+ * Live, under the task rows (`workPath`, `AgentWorkPath`).
  */
 import { useEffect, useState } from "react";
 
@@ -56,10 +59,12 @@ import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
 import { useWindowedList } from "../lib/windowedList";
+import { workPath } from "../lib/agentWorkPath";
 import { AgentJobs } from "./AgentJobs";
 import { AgentRunPanel } from "./AgentRunPanel";
 import { STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
+import { AgentWorkPath } from "./AgentWorkPath";
 
 export const EVERYONE = "Everyone";
 
@@ -322,6 +327,21 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
     model: session.model,
   });
   const lanes = names(session.dispatched).sort(compareSessions);
+  // AMR-11: the path of the picked task. Each name comes from a row of the read (the ONE `seen` text).
+  const ready = read?.kind === "ready" ? read : null;
+  const path = run
+    ? workPath({
+        run,
+        holder: { name: session.name, role: ready?.role ?? null },
+        children: ready ? ready.children : session.children,
+        jobs: ready?.jobs ?? [],
+        taskRuns: new Set(runs.filter((r) => r.task_id === run.task_id).map((r) => r.run_id)),
+        handoffs: ready?.handoffs ?? [],
+        nodeName: (id) => model.byId.get(id)?.name ?? model.contexts.find((c) => c.id === id)?.name ?? null,
+        personName: nameOf,
+        nowMs,
+      })
+    : null;
   return (
     <div className="flex flex-col gap-3" data-agent-details="session">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -365,6 +385,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
           />
         </section>
       ) : null}
+      <AgentWorkPath path={path} nowMs={nowMs} />
       {run ? <TaskRunPanel taskId={run.task_id} personLabels={personLabels} /> : null}
       <AgentSubagents
         counts={session.subs}
