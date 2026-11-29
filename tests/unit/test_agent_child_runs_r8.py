@@ -1594,3 +1594,53 @@ class TestTheSessionLockRecheck:
             assert agent_runs._parent_session(SimpleNamespace(session_key=key),
                                               "R" * 22) is None
         assert agent_runs._parent_session(SimpleNamespace(session_key=None), None) is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-5 (task 4159, spec §12.5a, metorite-78): the fallback of SW-114c reads
+# the key of each 2026-07-28 carrier, through the REAL edge (R8)
+#
+# Mutations (R7), each red here. M is ``agent_edge/mcp.py``.
+#
+# * E1. M ``_carried_session``: drop the header. The call of terminal A
+#   signs no key, so the fallback is the one 404.
+# * E2. M ``_carried_session``: never read the handle. The same for B.
+# * S1 above (``_SESSION_RUN_SQL`` with no ``session_key``): B's child goes
+#   under the newer run of the connection, A's run.
+# ═══════════════════════════════════════════════════════════════════════════
+
+from tests.unit.test_agent_run_exclusive import EDGE_KEY, edge_2026, edge_claim  # noqa: E402
+
+
+@_DB_GATE
+class TestTheSessionRunOf2026Carriers:
+
+    async def test_no_run_id_takes_the_run_of_the_carrier_key(self, w, monkeypatch):
+        """Terminal A sends the header ``Metorite-Session``, and terminal B an
+        ``open_session`` handle, on ONE connection. B claims after A, so B's
+        run is newer. Each ``report_subagent`` with no ``run_id`` goes under
+        the run of its own carrier key, never under the sibling's run."""
+        from acb_auth import agent_signing
+
+        key_a = "TerminalA_2026-sw114c_"
+        async with edge_2026(w, monkeypatch, w.alice) as call:
+            handle = (await call("open_session", {}))["structuredContent"]["session"]
+            key_b = agent_signing.read_mcp_session(handle, w.conn_alice, [EDGE_KEY])
+            claimed_a = await edge_claim(call, _fresh(w), header=key_a)
+            claimed_b = await edge_claim(call, _fresh(w), session=handle)
+            run_a = claimed_a["structuredContent"]["agent_run_id"]
+            run_b = claimed_b["structuredContent"]["agent_run_id"]
+            by_a = await call("report_subagent", {"agent_id": "c2026-a", "event": "start",
+                                                  "agent_type": "verifier"}, header=key_a)
+            by_b = await call("report_subagent", {"agent_id": "c2026-b", "event": "start",
+                                                  "agent_type": "verifier",
+                                                  "session": handle})
+        assert by_a["isError"] is False, by_a
+        assert by_b["isError"] is False, by_b
+        assert run_a and run_b and run_a != run_b
+        assert [r.idempotency_key for r in _child_rows(w, run_a)] == [f"child:{run_a}:c2026-a"]
+        assert [r.idempotency_key for r in _child_rows(w, run_b)] == [f"child:{run_b}:c2026-b"]
+        keys = {str(r.id): r.session_key for r in _rows(
+            w.p, "SELECT id, session_key FROM pm_agent_runs WHERE id = ANY(CAST(:i AS uuid[]))",
+            i=[run_a, run_b])}
+        assert keys == {run_a: key_a, run_b: key_b}
