@@ -35,6 +35,12 @@ the manifest in ``_approval_row``. Check 6 goes red. Fix round 1 (review P1,
 P2): M4, show the card only when ``_must_ask`` is true. M5, drop the refusal of
 a cut manifest. M6, POST the id of another row than the card's. Each turns
 check 5 red.
+
+**The summary on the card (owner decision cc2152c7, 2026-11-29), section 6b.**
+M7: build the card from ``rows[0]``. M8: drop ``_package_rows`` from the card.
+M9: drop the hash check of ``_move_card``. M10: drop ``_visible`` from
+``_outline_of``. M11: raise ``MAX_OUTLINE_LINE_CHARS`` to 4000. M12: keep the
+rows of the last list in a cache. Each turns a test of 6b red.
 """
 
 from __future__ import annotations
@@ -860,6 +866,131 @@ def test_the_hidden_count_reads_keys_and_depth() -> None:
         deep = [deep]
     assert st._hidden_in({f"a{_ZWSP}": [{"b": f"c{_RLO}"}], "d": deep}) == 2
     assert st._hidden_in(None) == 0 and st._hidden_in(7) == 0
+
+
+# ── 6b. The summary on the card (owner decision cc2152c7, 2026-11-29) ─────
+
+
+def _summary(manifest: dict[str, Any]) -> list[str]:
+    """The rows of the ONE package summary for *manifest*, with no head."""
+    from acb_common.studio_manifest import manifest_hash
+
+    return [line for _key, line in st._package_rows(manifest, manifest_hash(manifest))]
+
+
+def _other_manifest() -> dict[str, Any]:
+    return {"studio": 1, "id": "payroll", "name": "Payroll export", "purpose": "Pay people.",
+            "objects": [{"name": "payslip", "fields": [{"key": "net", "type": "number"},
+                                                       {"key": "iban", "type": "text"}]}],
+            "actions": [{"id": "send", "uses": "object:payslip.list"}]}
+
+
+@pytest.mark.parametrize("tool", ["approve", "reject"])
+async def test_the_card_shows_the_summary_of_the_row_that_the_post_moves(
+        world: _World, tool: str) -> None:
+    """The fleet card rule: card row == written row. Two rows wait, each with
+    its own manifest. The card of row A holds each row of ``_package_rows``
+    for the manifest of A, and its hash is the hash of the manifest that the
+    store holds for the version that the POST moves. Nothing of row B shows.
+    Mutation: build the card from ``rows[0]``, or drop ``_package_rows`` -> red."""
+    from acb_common.studio_manifest import manifest_hash
+
+    b_pid = "00000000-0000-4000-8000-000000000001"
+    a_pid = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+    world.store.state = {(a_pid, 3): "pending", (b_pid, 7): "pending"}
+    world.store.meta = {a_pid: ("Site visits", OWEN), b_pid: ("Payroll export", OWEN)}
+    world.store.manifests = {a_pid: _manifest(), b_pid: _other_manifest()}
+    world.as_(ADA)
+    out = await (st.studio_approve if tool == "approve" else st.studio_reject)(a_pid, 3)
+    assert out["ok"] is True and (out["package_id"], out["version"]) == (a_pid, 3), out
+    [shown] = world.card.shown
+    context = shown["context"]
+    for line in _summary(world.store.manifests[a_pid]):
+        assert line in context.split("\n"), (line, context)
+    written = world.store.manifests[a_pid]  # what the store moves for (a_pid, 3)
+    assert f"Hash: {manifest_hash(written)[:12]}" in context
+    assert manifest_hash(_other_manifest())[:12] not in context
+    assert "payslip" not in context and "Payroll" not in context
+    assert [p for m, p in world.seen if m == "POST"] == [
+        f"/studio/packages/{a_pid}/versions/3/approval/{tool}"]
+
+
+async def test_the_card_reads_the_row_at_the_move_and_never_an_earlier_list(
+        world: _World) -> None:
+    """The card reads ``GET /studio/approvals`` when the member moves. A list
+    from earlier in the chat, with another manifest, never reaches the card.
+    Mutation: keep the rows of the last list in a cache -> red."""
+    from acb_common.studio_manifest import manifest_hash
+
+    pid = world.store.pid
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.as_(ADA)
+    [early] = _rows(await st.studio_list_approvals())
+    assert early["manifest_hash"] == manifest_hash(_manifest())
+    world.store.manifests = {pid: _other_manifest()}
+    out = await st.studio_approve(pid, 1)
+    assert out["ok"] is True, out
+    [shown] = world.card.shown
+    assert f"Hash: {manifest_hash(_other_manifest())[:12]}" in shown["context"]
+    assert early["manifest_hash"][:12] not in shown["context"]
+    assert "«payslip»" in shown["context"] and "«visit»" not in shown["context"]
+
+
+@pytest.mark.parametrize("tool", ["approve", "reject"])
+async def test_a_row_whose_hash_is_not_its_manifest_shows_no_card(
+        world: _World, tool: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hash on the card binds the summary to the version. A row whose hash
+    is not the hash of its manifest shows no card and sends nothing.
+    Mutation: drop the hash check in ``_move_card`` -> red."""
+    pid = world.store.pid
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    monkeypatch.setattr(packages, "manifest_hash", lambda _m: "0" * 64)
+    world.as_(ADA)
+    out = await (st.studio_approve if tool == "approve" else st.studio_reject)(pid, 1)
+    assert out["ok"] is False and _msg(out) == st._APV_SHAPE, out
+    assert world.card.shown == [] and _APPROVE not in _sent(world) and _REJECT not in _sent(world)
+    assert world.store.state[(pid, 1)] == "pending"
+
+
+async def test_the_reject_card_shows_no_hidden_character_in_the_summary(world: _World) -> None:
+    """Text that the publisher wrote goes through the rule of ``_visible``, as
+    in the list. The names of the outline hold characters that no person sees,
+    and the reject card shows none of them. Mutation: drop ``_visible`` in
+    ``_outline_of`` -> red."""
+    pid = world.store.pid
+    world.store.manifests = {pid: {
+        **_manifest(), "objects": [{"name": f"vi{_ZWSP}sit{_RLO}\ufe0f", "fields": []}],
+        "actions": [{"id": f"fi{_LRI}nd", "uses": "object:visit.list"}]}}
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.as_(ADA)
+    out = await st.studio_reject(pid, 1)
+    assert out["ok"] is True and out["review_status"] == "rejected", out
+    [shown] = world.card.shown
+    text = shown["title"] + shown["context"]
+    assert st._visible(text) == text and _invisible_in(text) == []
+    assert "«visit» (0 fields)" in shown["context"] and "«find»" in shown["context"]
+
+
+async def test_a_reject_card_at_the_caps_still_fits(world: _World) -> None:
+    """Each row of the summary is capped, so the card fits for any manifest,
+    and a reject is never refused for room. Mutation: raise
+    ``MAX_OUTLINE_LINE_CHARS`` far past the room of the card -> red."""
+    pid = world.store.pid
+    long = "N" * 90
+    world.store.manifests = {pid: {
+        "studio": 1, "id": long, "name": long, "skill": {"actions": []},
+        **{part: [{"id": f"{long}{i}"} for i in range(50)]
+           for part in ("actions", "views", "workflows", "pages")},
+        "objects": [{"name": f"{long}{i}", "fields": []} for i in range(50)],
+        "connections": [f"{long}{i}" for i in range(50)], "nav": [{"rows": [{"count": True}]}]}}
+    world.store.meta = {pid: (long, "o" * 110 + "@j2b3a.test")}  # the row's owner and asker
+    assert (await st.studio_request_approval(pid, 1))["ok"]
+    world.as_(ADA)
+    out = await st.studio_reject(pid, 1)
+    assert out["ok"] is True and out["review_status"] == "rejected", out
+    [shown] = world.card.shown
+    for line in _summary(world.store.manifests[pid]):
+        assert line in shown["context"].split("\n")
 
 
 # ── 7. The copies match the route ─────────────────────────────────────────

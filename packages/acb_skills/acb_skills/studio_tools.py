@@ -5717,11 +5717,14 @@ async def studio_list_approvals() -> dict[str, Any]:
 
 async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None:
     """The ONE card of an approve or a reject (*move*), in every chat. Return
-    None to go on, or the answer. The card shows the row of the list: the
-    name, the version, the owner, who asked and the manifest hash. With no
-    such row, no card shows and nothing moves. An approve of a row whose
-    manifest the list cuts, or does not show, is refused with no card: the
-    approver could not read all that they approve."""
+    None to go on, or the answer. The card shows the row of the list that
+    this call reads: the name, the version, the owner and who asked, then the
+    summary of :func:`_package_rows` (owner decision cc2152c7, 2026-11-29).
+    The summary and the hash come from the manifest of that row, which is the
+    version that the POST moves. With no such row, no card shows and nothing
+    moves. An approve of a row whose manifest the list cuts, or does not
+    show, is refused with no card: the approver could not read all that they
+    approve. A row whose hash is not the hash of its manifest is refused."""
     act = "approved" if move == "approve" else "rejected"
     reply, rows = await _pending_rows()
     if not reply.ok:
@@ -5746,11 +5749,18 @@ async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None
         alone = _shown_approvals([rows[at]])[1]
         return _refusal(_APV_LEFT_OUT if alone else _APV_TOO_LONG)
     row = rows[at]
+    manifest = row.get("manifest")
+    if not isinstance(manifest, dict) or row.get("manifest_hash") != manifest_hash(manifest):
+        # The hash on the card binds the summary to the version that the POST
+        # moves. A row that does not agree with itself shows no card.
+        return _refusal(_APV_SHAPE)
     name = _title_name(row.get("name", "?"))
-    card = [("app", f"App: {name}"), ("version", f"Version: {version}"),
+    head = [("app", f"App: {name}"), ("version", f"Version: {version}"),
             ("owner", f"Owner: {_shown(_tag(row.get('owner_email'), 120))}"),
-            ("asked", f"Asked by: {_shown(_tag(row.get('requested_by'), 120))}"),
-            ("hash", _hash_line(str(_tag(row.get("manifest_hash"), 64) or "")))]
+            ("asked", f"Asked by: {_shown(_tag(row.get('requested_by'), 120))}")]
+    # The ONE summary of a package card, from the manifest of the row that this
+    # call read, never from the model or from an earlier list.
+    card = _package_rows(manifest, manifest_hash(manifest), head)
     if hidden:
         # Only a reject comes here. The card says what it cannot show.
         parts = ", ".join(f"{n} in {_APV_FIELD_WORDS.get(field, field)}"
@@ -5762,6 +5772,8 @@ async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None
     else:
         note, title = _APV_REJECT_NOTE, f"Reject the app {name} for the organization?"
         detail = f"Version {version}. The organization cannot install it, and it stays rejected."
+    # Each row is short and capped, so the card fits for any manifest (about
+    # 3,100 of 4,000 characters at the caps). A reject is never refused for room.
     context = await _card(note, card, _APV_WONT_FIT.format(act=act))
     decision = await _decide(title, detail, context)
     if decision != "approved":
