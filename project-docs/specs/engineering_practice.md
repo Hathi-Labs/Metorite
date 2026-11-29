@@ -2088,7 +2088,7 @@ S4 limit on a person's machine and the retention rule. Each rule has a fence (R7
 | IDLE-3 (task 4218) | S3: the draft PR | HIGH | A draft PR with `Task:` and `Rescue: no review` lines. Rule 3 of 7b.11.4 skips a person's branch |
 | IDLE-4 (task 4219) | S4 and S5: stop a session, release its runs | HIGH | Rules 2, 4 and 7 of 7b.11.4 each have a test. A test holds a keep-listed session and a PC host, and nothing stops. A run is released only with a handoff |
 | IDLE-5 (task 4220) | S6 and S7: a question to the person, or a NOTE to the landing lane | STANDARD | One question per task, never a second while one is open |
-| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner and a section of the Agents map | STANDARD, UI | Written in `agent_coordination.md` with lane-mcp. It reads the report, and adds no second store |
+| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner, and the pill "Idle work (M)" beside "Ended (N)" on the Agents map | STANDARD, UI | It reads the idle counts from the machine record of SW-77 (task 1923), the one channel for box health, and adds no second store. The report on the box keeps the item detail |
 
 **First real inputs.** The 8 rescue refs of the laptop (the comment on task
 4204) and the 12 box rescue refs of 2026-11-28. IDLE-1 reports them as S6 or
