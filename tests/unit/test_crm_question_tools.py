@@ -666,9 +666,28 @@ async def test_a_dismissal_says_where_to_undo_it(monkeypatch) -> None:
     cards = approve(monkeypatch)
     _gateway(monkeypatch)
     out = await _M.crm_dismiss_question("purpose:Collection")
-    assert "An admin can undo it in the chat." in cards[0]["context"]
+    assert "or when an admin undoes the dismissal" in cards[0]["context"]
+    assert "crm_undo_dismissal" not in cards[0]["context"]
     assert "To undo it, use crm_undo_dismissal." in out
     assert "cannot undo" not in out
+
+
+async def test_a_held_chat_names_no_tool_that_it_does_not_have(monkeypatch) -> None:
+    """A held chat drops the three tools of P-3e. The texts of the kept
+    dismissal and answer then name none of them. Mutation: name the tool
+    always -> red."""
+    approve(monkeypatch)
+    _gateway(monkeypatch)
+
+    async def held() -> bool:
+        return True
+
+    monkeypatch.setattr(_M, "_chat_held", held)
+    out = await _M.crm_dismiss_question("purpose:Collection")
+    assert "crm_undo_dismissal" not in out
+    out = await _M.crm_answer_setup_question("purpose:Collection", "Payment received")
+    assert "crm_change_setup_answer" not in out
+    assert _M._CHANGE_PLACE in out
 
 
 def _async(value: Any) -> Any:

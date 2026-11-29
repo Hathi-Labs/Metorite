@@ -147,3 +147,37 @@ async def test_the_change_card_names_the_answer_that_the_plan_gets(
     assert after.get("amount") == before.get("amount")
     assert after["by"]["purpose"] == "admin"
     assert "Changed the answer about" in out, out
+
+
+async def test_the_change_card_names_the_picks_that_the_route_clears(
+    af, app_engine, monkeypatch,
+) -> None:
+    """F1: ``PUT /crm/catalogue/{module}`` clears each waiting pick on the
+    question (``questions.after_admin_write``). The card names the picks that
+    the read shows, and after the write those picks are gone."""
+    p = af
+    seed_dewin(p, p.org_a)
+    admin = _user(p.org_a)
+    qid = "purpose:Payment_Received"
+    m1, m2 = member(p.org_a, 1), member(p.org_a, 2)
+    for who, value in ((m1, "invoice"), (m2, "receivable")):
+        got = await call(p, who, "POST", f"/crm/questions/{qid}/reply", {"choice": value})
+        assert got.status_code == 200 and got.json()["result"] == "proposal", got.text
+    body = (await call(p, admin, "GET", "/crm/questions?limit=200&all=1")).json()
+    q = next(x for x in body["answered"] if x["id"] == qid)
+    shown = [(x["name"], x["label"]) for x in q["proposals"]]
+    assert len(shown) == 2, q
+    cards = approve(monkeypatch)
+
+    out = await _as_tool(p, admin, monkeypatch,
+                         lambda: _M.crm_change_setup_answer(qid, "invoice"))
+
+    assert len(cards) == 1, out
+    context = cards[0]["context"]
+    assert "picks that go: 2 picks of members that wait for an admin go:" in context, context
+    for name, label in shown:
+        assert f"«{name}» («{label}»)" in context, context
+    # The written row: each pick on the card is gone, and the answer is in use.
+    left = (cursor_state(p, p.org_a, "zoho:questions") or {}).get("proposals") or {}
+    assert qid not in left, left
+    assert item_of(p, p.org_a, "Payment_Received")["purpose"] == "invoice"

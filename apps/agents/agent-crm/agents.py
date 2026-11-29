@@ -4049,26 +4049,52 @@ _DRAFT_ANSWER_NOTE = (
 
 #: The first line of the card of a dismissal. The UI undoes a dismissal only
 #: from the toast of its own click (``OpenQuestions.tsx``). The chat undoes it
-#: with :func:`crm_undo_dismissal`, which a held chat does not have. The
-#: question also opens again when its hash changes (``crm_sync/questions.py``).
+#: with :func:`crm_undo_dismissal`, which a held chat does not have, so the
+#: card names no tool. The question also opens again when its hash changes
+#: (``crm_sync/questions.py``).
 _DISMISS_NOTE = (
-    "The CRM stops asking this question. An admin can undo it in the chat. The "
-    "CRM also asks again when the Zoho data behind it changes."
+    "The CRM stops asking this question. It asks again when the Zoho data "
+    "behind it changes, or when an admin undoes the dismissal."
 )
 
-#: Where a member changes or undoes an answer in use. The answer tools take
-#: only open questions. :func:`crm_change_setup_answer` sends
-#: ``PUT /crm/catalogue/{module}``, and a held chat does not have it.
+#: Where a member changes or undoes an answer in use, for a held chat. The
+#: answer tools take only open questions. A held chat does not have
+#: :func:`crm_change_setup_answer`, so this text names no tool.
 _CHANGE_PLACE = (
+    "To change or undo an answer, use the tab Your answers of the Open "
+    "questions section of the CRM settings."
+)
+
+#: The same place, for a chat that has :func:`crm_change_setup_answer`.
+_CHANGE_PLACE_TOOL = (
     "To change or undo an answer, use crm_change_setup_answer, or the tab Your "
     "answers of the Open questions section of the CRM settings."
 )
 
 
+async def _chat_held() -> bool:
+    """True in a held chat (``egress.chat_is_held``), which drops the three
+    tools of P-3e. A text of a kept tool then names none of them. With no
+    platform package, no run can be checked, so it reads as held."""
+    try:
+        from acb_skills.egress import chat_is_held
+    except ImportError:
+        return True
+    try:
+        return bool(await chat_is_held())
+    except Exception:  # the reader fails closed
+        return True
+
+
+async def _change_place() -> str:
+    return _CHANGE_PLACE if await _chat_held() else _CHANGE_PLACE_TOOL
+
+
 def _picks_line(qs_: list[dict[str, Any]]) -> str:
     """The card line of the members' picks that a write removes, or "".
 
-    An admin answer, a dismissal and a batch each clear the picks that wait
+    An admin answer, a dismissal, a batch and a change of an answer in use
+    (``after_admin_write``) each clear the picks that wait
     on their questions (``questions.clear_proposals``). The question wire
     names each pick by its member's display name, never an email."""
     parts: list[str] = []
@@ -4193,11 +4219,12 @@ async def crm_list_questions(
     them.
 
     Each question shows its id, its choices, the best guess and the picks of
-    members. With ``include_answered``, the answers in use follow. The setup
-    tools take open questions only. A member changes an answer in use on the
-    tab Your answers of the Open questions section of the CRM settings.
-    Where the chat asks questions first, crm_answer_question can show the
-    card of an answered question again. The answer is one page. ``offset`` reads the next page, as
+    members. With ``include_answered``, the answers in use follow. The answer
+    tools take open questions only. crm_change_setup_answer changes an answer
+    in use, where the chat has it. Else an admin uses the tab Your answers of
+    the Open questions section of the CRM settings. Where the chat asks
+    questions first, crm_answer_question can show the card of an answered
+    question again. The answer is one page. ``offset`` reads the next page, as
     its last line says. Use it before crm_answer_setup_question,
     crm_dismiss_question and crm_accept_best_guesses."""
     body = await _read_questions(bool(include_answered))
@@ -4225,7 +4252,8 @@ async def crm_my_question_picks(offset: int = 0, limit: int = _QUESTION_PAGE) ->
     """Read the answers that the person you act for picked in the chat for an
     open CRM question, and that wait for a CRM admin. It shows only the
     member's own picks, never the pick of another member. Each member with
-    CRM access can read their own. A member clears a pick in the section
+    CRM access can read their own. crm_clear_my_question_pick clears one,
+    where the chat has it. Else a member clears a pick in the section
     Business rules of the CRM settings, under "Your choices in the chat"."""
     body = await _get("/crm/questions/mine")
     choices = [c for c in (body or {}).get("choices") or [] if isinstance(c, dict)] \
@@ -4480,11 +4508,12 @@ async def crm_answer_setup_question(
         payload["version"] = body.get("plan")
     made = await _post(f"/crm/questions/{record}/answer", payload)
     row = made if isinstance(made, dict) else {}
-    return _answered_text(q, shown, card["what changes"], plan["value"], row)
+    return _answered_text(q, shown, card["what changes"], plan["value"], row,
+                          await _change_place())
 
 
 def _answered_text(q: dict[str, Any], shown: str, change: str, value: Any,
-                   row: dict[str, Any]) -> str:
+                   row: dict[str, Any], place: str = _CHANGE_PLACE) -> str:
     """The result of an answer, with the place that changes or undoes it."""
     out = f"Answered the question about {_question_label(q)}: {shown}. {change}"
     kind = str(q.get("kind"))
@@ -4508,14 +4537,14 @@ def _answered_text(q: dict[str, Any], shown: str, change: str, value: Any,
                       "settings shows this answer and cannot change it. Where the "
                       "chat asks questions first, crm_answer_question can show the "
                       "question card again.")
-    return f"{out} {_CHANGE_PLACE}"
+    return f"{out} {place}"
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True, card_write=True)
 async def crm_dismiss_question(question_id: str) -> str:
     """Mark one open setup question of a CRM that mirrors Zoho as "Not
-    relevant", so the CRM stops asking it. crm_undo_dismissal undoes it. The
-    settings do not. The CRM also asks again when the Zoho data behind it changes: for
+    relevant", so the CRM stops asking it. crm_undo_dismissal undoes it, where
+    the chat has it. The settings do not. The CRM also asks again when the Zoho data behind it changes: for
     a module, a new field, a changed type or a fill that moves by a step of
     10%. Only a CRM admin can, and the person you act for
     approves it on a card first. The meaning of revenue takes no dismissal,
@@ -4553,9 +4582,9 @@ async def crm_dismiss_question(question_id: str) -> str:
                                               "stays open.")
     record = _question_segment(q.get("id"))
     await _post(f"/crm/questions/{record}/dismiss", {})
-    return (f"Dismissed the question about {_question_label(q)}. To undo it, use "
-            "crm_undo_dismissal. The CRM also asks again when the Zoho data behind it "
-            "changes.")
+    undo = ("" if await _chat_held() else " To undo it, use crm_undo_dismissal.")
+    return (f"Dismissed the question about {_question_label(q)}.{undo} The CRM also "
+            "asks again when the Zoho data behind it changes.")
 
 
 #: The kind of a question from its id, for a line of the dry run.
@@ -4736,7 +4765,7 @@ async def crm_accept_best_guesses(question_ids: list[str] | None = None) -> str:
     if left:
         out += (f" {len(left)} questions had no best guess that joins a batch, and stay "
                 f"open: {', '.join(data(q) for q in left)}.")
-    return f"{out} {_CHANGE_PLACE}"
+    return f"{out} {await _change_place()}"
 
 
 # ── P-3e (task 3955): the Undo of a dismissal, the clear of a pick, and the ──
@@ -4777,16 +4806,31 @@ _UNDISMISS_NOTE = (
     "no dismissal of it, nothing changes."
 )
 
-#: The first line of the card of the clear of a member's own pick.
+#: The first line of the card of the clear of a member's own pick. The route
+#: also drops the member's hold of "keep this for now" (``questions.unhold``)
+#: and the member's late answer of a question card (``forget_late_answers``).
+#: No read shows the hold, so the card says it as a condition.
 _CLEAR_PICK_NOTE = (
     "This clears only your own pick. The answer of the organization does not "
     "change."
 )
 
-#: The first line of the card of a change of an answer in use.
+#: What else the clear of a pick removes.
+_CLEAR_PICK_ALSO = (
+    "if you kept the default for now, that hold goes, and the CRM can ask you "
+    "again. A card of this question in your chat takes no answer after this"
+)
+
+#: The first line of the card of a change of an answer in use. The route
+#: clears each waiting pick of a member on this question
+#: (``questions.after_admin_write``), a pick that equals the answer in use
+#: too, which the read does not show. It also closes each question card of
+#: the question that waits in a chat (``forget_late_answers``).
 _CATALOGUE_NOTE = (
     "This changes an answer for the whole organization. Each total, count and "
-    "list of the CRM that uses this part reads it from the next read on."
+    "list of the CRM that uses this part reads it from the next read on. Each "
+    "pick of a member that waits on this question goes, and a card of this "
+    "question in the chat of a member takes no answer after this."
 )
 
 
@@ -4868,8 +4912,11 @@ async def crm_undo_dismissal(question_id: str) -> str:
         title="Ask the CRM question again?",
         detail=f"{data(record)} · undo Not relevant",
         context=await _held_fields_block({
+            # No read gives a dismissed question, so the card of a stage
+            # names the list and not the stage value (the id holds a hash).
             "question": _id_words(record, labels or {}),
-            "what changes": "The dismissal goes, and the CRM asks the question again.",
+            "what changes": ("The dismissal goes, and the CRM asks the question again. "
+                             "The open count of Sync health counts it again."),
         }, note=_UNDISMISS_NOTE),
     )
     if not answer:
@@ -4917,11 +4964,21 @@ async def crm_clear_my_question_pick(question_id: str) -> str:
         context=await _held_fields_block({
             "question": data(mine.get("question")),
             "your pick": pick,
-            "what changes": "Your pick goes, and a CRM admin does not see it any more.",
+            "what changes": ("Your pick goes, and a CRM admin does not see it any "
+                             f"more. Also: {_CLEAR_PICK_ALSO}."),
         }, note=_CLEAR_PICK_NOTE),
     )
     if not answer:
         return _not_written(answer, unchanged=f"Your pick {pick} stays.")
+    # The card is consent for the pick that it showed. Read again, and refuse
+    # when the pick went or changed in the meantime.
+    again = await _get("/crm/questions/mine")
+    now = next((c for c in ((again or {}).get("choices") or [] if isinstance(again, dict)
+                            else []) if isinstance(c, dict) and c.get("id") == record), None)
+    if now is None or [now.get(k) for k in ("value", "label", "at")] != [
+            mine.get(k) for k in ("value", "label", "at")]:
+        return ("Your pick changed after the card, so nothing was changed. Read your picks "
+                "again with crm_my_question_picks.")
     made = await _delete(f"/crm/questions/{record}/mine")
     if isinstance(made, dict) and made.get("cleared") is False:
         return "The CRM held no pick of yours for this question now, so nothing was changed."
@@ -4965,6 +5022,12 @@ def _catalogue_target(q: dict[str, Any]) -> tuple[str, str] | None:
     if kind == "key_field" and q.get("module") and q.get("part") in _KEY_PART_WORDS:
         return str(q.get("module")), str(q.get("part"))
     return None
+
+
+def _proposals(q: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """The waiting picks of members on *q*, as the read shows them."""
+    return [(p.get("name"), p.get("value"), p.get("label"), p.get("at"))
+            for p in q.get("proposals") or [] if isinstance(p, dict)]
 
 
 def _answered(body: dict[str, Any], qid: str) -> dict[str, Any] | None:
@@ -5040,6 +5103,11 @@ async def crm_change_setup_answer(
         "new answer": plan["label"],
         "what changes": plan["effect"],
     }
+    # The route clears each waiting pick on this question, for revenue and a
+    # key field as for a purpose (``catalogue.part_question_ids``).
+    picks = _picks_line([q])
+    if picks:
+        card["picks that go"] = picks
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
@@ -5053,10 +5121,16 @@ async def crm_change_setup_answer(
                                               "did not change.")
     # The card is consent for the answer in use that it showed. A sync or
     # another admin can change it in the meantime, so the tool reads again.
+    # A pick of a member that arrived or changed after the card is not on it,
+    # so the tool refuses then too.
     again = _answered(await _read_questions(everything=True), qid)
     if again is None or (again.get("current"), again.get("by")) != (current, q.get("by")):
         return ("The answer in use changed after the card, so nothing was changed. Read "
                 "the answers again with crm_list_questions, and call this tool again.")
+    if _proposals(again) != _proposals(q):
+        return ("The picks of members on this question changed after the card, so nothing "
+                "was changed. Read the answers again with crm_list_questions, and call "
+                "this tool again.")
     # Only the one part that the card shows.
     made = await _put(f"/crm/catalogue/{slug}", {part: plan["value"]})
     row = made if isinstance(made, dict) else {}

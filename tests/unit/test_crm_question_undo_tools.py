@@ -114,6 +114,8 @@ class _State:
             {"module": "Invoices", "label": "Invoices"}]}
         self.dismiss_status = 200
         self.cleared = True
+        self.mine_reads = 0
+        self.mine_after: Any = None  # the pick from the second read on
 
 
 class _Refused(dict):
@@ -133,10 +135,13 @@ def _responder_for(state: _State) -> Any:
             return {"open": 1, "more": 0, "plan": 7, "shown": [_OPEN],
                     "answered": answered if (call["params"] or {}).get("all") else []}
         if path == "/crm/questions/mine" and method == "GET":
-            return {"choices": [{"id": "key:Invoices:amount",
-                                 "question": "Which field holds the amount of Invoices?",
-                                 "value": "Sub_Total", "label": "Sub Total",
-                                 "at": "2026-11-27"}]}
+            state.mine_reads += 1
+            pick = {"id": "key:Invoices:amount",
+                    "question": "Which field holds the amount of Invoices?",
+                    "value": "Sub_Total", "label": "Sub Total", "at": "2026-11-27"}
+            if state.mine_after is not None and state.mine_reads > 1:
+                return {"choices": state.mine_after}
+            return {"choices": [pick]}
         if path == "/crm/catalogue" and method == "GET":
             return state.catalogue
         if method == "DELETE" and path.endswith("/dismiss"):
@@ -289,7 +294,8 @@ async def test_a_clear_deletes_the_pick_after_one_card(monkeypatch) -> None:
     calls = _gateway(monkeypatch)
     out = await _M.crm_clear_my_question_pick("key:Invoices:amount")
     assert len(cards) == 1
-    assert _wire(calls) == [("GET", "/crm/questions/mine"),
+    # A read before the card, a read after the click, then the write.
+    assert _wire(calls) == [("GET", "/crm/questions/mine"), ("GET", "/crm/questions/mine"),
                             ("DELETE", "/crm/questions/key:Invoices:amount/mine")]
     assert "Cleared your pick «Sub Total»" in out
 
@@ -446,3 +452,68 @@ async def test_a_declined_change_writes_nothing(monkeypatch) -> None:
     out = await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
     assert writes(calls) == []
     assert "did not change" in out
+
+
+async def test_the_clear_card_says_what_else_goes(monkeypatch) -> None:
+    """The route also drops the hold of "keep this for now" and the late
+    answer of the member's card (``questions.clear_my_choice``)."""
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch)
+    await _M.crm_clear_my_question_pick("key:Invoices:amount")
+    assert _M._CLEAR_PICK_ALSO in cards[0]["context"]
+
+
+@pytest.mark.parametrize("after", [[], [{"id": "key:Invoices:amount", "question": "q",
+                                         "value": "Tax", "label": "Tax", "at": "2026-11-28"}]])
+async def test_a_pick_that_changed_after_the_card_is_not_cleared(after: list, monkeypatch) -> None:
+    """Mutation: drop the read after the click -> a DELETE -> red."""
+    approve(monkeypatch)
+    state = _State()
+    state.mine_after = after
+    calls = _gateway(monkeypatch, state)
+    out = await _M.crm_clear_my_question_pick("key:Invoices:amount")
+    assert writes(calls) == []
+    assert "Your pick changed after the card" in out
+
+
+_PICK = {"name": "Asha Rao", "value": "Sub_Total", "label": "Sub Total", "at": "2026-11-27"}
+
+
+@pytest.mark.parametrize(("qid", "choice", "base"), [
+    ("key:Invoices:amount", "Sub Total", _AMOUNT),
+    ("purpose:Invoices", "Payment received", _PURPOSE),
+    ("revenue", "Collected", _REVENUE),
+])
+async def test_the_change_card_names_the_picks_that_go(
+    qid: str, choice: str, base: dict, monkeypatch,
+) -> None:
+    """F1: the PUT clears each waiting pick on the question, for a key field,
+    a purpose and revenue alike (``after_admin_write``). Mutation: drop the
+    picks line -> red."""
+    cards = approve(monkeypatch)
+    state = _State()
+    state.answered = [{**base, "proposals": [_PICK]} if q is base else q
+                      for q in state.answered]
+    _gateway(monkeypatch, state)
+    await _M.crm_change_setup_answer(qid, choice)
+    context = cards[0]["context"]
+    assert "picks that go: 1 pick of members that wait for an admin go: «Asha Rao» " \
+           "(«Sub Total»)" in context, context
+    assert "Each pick of a member that waits on this question goes" in context
+
+
+@pytest.mark.parametrize("after", [[_PICK], [{**_PICK, "value": "Tax", "label": "Tax"}]])
+async def test_a_pick_that_arrived_or_changed_after_the_card_writes_nothing(
+    after: list, monkeypatch,
+) -> None:
+    """F1: a pick on the second read that the card did not show refuses.
+    Mutation: drop the compare of the picks -> a PUT -> red."""
+    approve(monkeypatch)
+    state = _State()
+    start = [_PICK] if after[0] is not _PICK else []
+    state.answered = [{**_AMOUNT, "proposals": start}, _PURPOSE, _REVENUE]
+    state.change_after = [{**_AMOUNT, "proposals": after}, _PURPOSE, _REVENUE]
+    calls = _gateway(monkeypatch, state)
+    out = await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
+    assert writes(calls) == []
+    assert "The picks of members on this question changed after the card" in out
