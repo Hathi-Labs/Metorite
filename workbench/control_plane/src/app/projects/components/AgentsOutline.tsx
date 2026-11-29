@@ -36,7 +36,7 @@ import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, outl
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
-import { STATE_PILL, pressKeys } from "./AgentSessionCard";
+import { pressKeys } from "./AgentSessionCard";
 import { Square } from "./AgentSquares";
 
 export const OUTLINE_LABEL = "Outline of the whole map";
@@ -56,6 +56,18 @@ const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
  * It never pushes the row past the edge of a 390 px screen.
  */
 export const COUNT_CLASS = "ml-auto min-w-[5rem] max-w-[60%] text-right text-[11px] text-muted-foreground [overflow-wrap:anywhere]";
+/**
+ * A cell that holds only a status ("Working", "Open") never wraps and never
+ * shrinks. A topology chip, a name or a count gives way first (task 4341).
+ */
+/**
+ * The topology chip of a row is the part that gives way: it may shrink (no
+ * `shrink-0`, so it is not `STATE_PILL`), it cuts with an ellipsis, and its
+ * title holds the whole name.
+ */
+export const TEAM_CHIP_CLASS =
+  "inline-block min-w-0 max-w-[40%] shrink truncate rounded-full bg-secondary px-1.5 py-px text-[11px] font-medium text-secondary-foreground";
+export const STATUS_CLASS = "ml-auto shrink-0 whitespace-nowrap text-right text-[11px] text-muted-foreground";
 
 export interface AgentsOutlineProps {
   tree: WholeTree;
@@ -92,7 +104,11 @@ function Chevron({ folded, name, onFold }: { folded: boolean; name: string; onFo
 /** AMR-8. The topology chip of the row of a team. */
 function TeamChip({ team }: { team: Team }) {
   return (
-    <span data-agent-outline-team={team.topology} className={`${STATE_PILL} max-w-[45%] truncate bg-secondary text-secondary-foreground`}>
+    <span
+      data-agent-outline-team={team.topology}
+      title={topologyChip(team)}
+      className={TEAM_CHIP_CLASS}
+    >
       {topologyChip(team)}
     </span>
   );
@@ -127,7 +143,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className={COUNT_CLASS}>
+        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
           {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
         </span>
       </>
@@ -140,7 +156,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <span className="min-w-0 truncate text-foreground">{s.name}</span>
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className={COUNT_CLASS}>
+        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
           {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
         </span>
       </>
@@ -150,7 +166,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
     return (
       <>
         <JobLine row={row.row} compact />
-        <span className={COUNT_CLASS} data-agent-job-state={row.row.jobState}>
+        <span className={STATUS_CLASS} data-agent-job-state={row.row.jobState}>
           {JOB_STATE_WORDS[row.row.jobState]}
         </span>
       </>
@@ -161,7 +177,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <Square state={row.row.state} />
         <span className="min-w-0 truncate text-foreground">{row.row.name}</span>
-        <span className={COUNT_CLASS}>{lensWord(row.row.state)}</span>
+        <span className={STATUS_CLASS}>{lensWord(row.row.state)}</span>
       </>
     );
   }

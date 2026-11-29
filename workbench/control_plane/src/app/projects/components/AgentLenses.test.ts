@@ -1,4 +1,4 @@
-import { COUNT_CLASS } from "./AgentsOutline";
+import { COUNT_CLASS, STATUS_CLASS, TEAM_CHIP_CLASS } from "./AgentsOutline";
 import { readFileSync } from "node:fs";
 
 import { createElement } from "react";
@@ -422,7 +422,7 @@ describe("the phone outline (AMR-7 item 10)", () => {
   it("keeps the count of a row inside the row, and gives each name an overflow tip (task 4341)", () => {
     const out = lenses({ phone: true, initialMode: "all" });
     // Every row count is in the bounded, wrapping column. None keeps `shrink-0` and no wrap.
-    const counts = out.match(/class="[^"]*ml-auto[^"]*text-\[11px\][^"]*"/g) ?? [];
+    const counts = (out.match(/class="[^"]*ml-auto[^"]*text-\[11px\][^"]*"/g) ?? []).filter((c) => !c.includes("whitespace-nowrap"));
     expect(counts.length).toBeGreaterThan(0);
     for (const c of counts) {
       expect(c).toContain("max-w-[60%]");
@@ -437,6 +437,32 @@ describe("the phone outline (AMR-7 item 10)", () => {
     // The name of a person row cuts with an ellipsis, so a long name leaves room for the count.
     const person = out.slice(out.indexOf('data-agent-outline-row="person"'));
     expect(person.slice(0, person.indexOf("</li>"))).toMatch(/class="truncate [^"]*font-semibold/);
+  });
+  it("never wraps a status, and lets the topology chip give way first (task 4341, metorite-78)", () => {
+    // A status cell is no-wrap and never shrinks, so "Working" cannot break into W / or / ki / n / g.
+    expect(STATUS_CLASS).toContain("whitespace-nowrap");
+    expect(STATUS_CLASS).toContain("shrink-0");
+    expect(STATUS_CLASS).not.toContain("[overflow-wrap:anywhere]");
+    expect(STATUS_CLASS).not.toContain("max-w-");
+    // The chip is the part that gives way: it may shrink, cuts with an ellipsis, and has a max width.
+    expect(TEAM_CHIP_CLASS).toContain("shrink");
+    expect(TEAM_CHIP_CLASS).not.toContain("shrink-0");
+    expect(TEAM_CHIP_CLASS).toContain("truncate");
+    expect(TEAM_CHIP_CLASS).toContain("min-w-0");
+    expect(TEAM_CHIP_CLASS).toMatch(/max-w-\[\d+%\]/);
+    // In the drawn outline: every cell that holds only a status uses the status class, and every chip
+    // carries its whole name in a title.
+    const out = lenses({ phone: true, initialMode: "all" });
+    const statusCells = out.match(/<span class="[^"]*whitespace-nowrap[^"]*"[^>]*>(Working|Waiting|Idle|Done|Quiet|Failed|Needs you|Open|Queued|Running)/g) ?? [];
+    for (const c of statusCells) {
+      expect(c).toContain("shrink-0");
+      expect(c).not.toContain("max-w-[60%]");
+    }
+    for (const chip of out.match(/<span[^>]*data-agent-outline-team="[^"]*"[^>]*>/g) ?? []) {
+      expect(chip).toContain('title="');
+      expect(chip).toContain("truncate");
+      expect(chip).not.toContain("shrink-0");
+    }
   });
   it("keeps the level view under Active, with the switch to reach the outline", () => {
     const out = lenses({ phone: true });
