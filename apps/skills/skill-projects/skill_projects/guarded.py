@@ -3044,12 +3044,15 @@ async def ask_person(
     due_at: str | None = None,
 ) -> str:
     """Ask one member a question about one task. ONE task per call. The
-    addressee is an email. The question is plain words. choices is nothing,
-    or two to three {key, label} rows. due_at is an ISO time with a zone. A run
-    that no person watches cannot ask, and the tool refuses it before any card.
-    The card shows the addressee, the question and the task. The ask is also a
-    comment, so each reader of the task reads the question. The server takes
-    the asker from the session, and it refuses a person who cannot open the task."""
+    addressee is an email, never a name: find the email with people_for. The
+    question is plain words. choices is nothing, or two to three {key, label}
+    rows. due_at is an ISO time with a zone. A run that no person watches
+    cannot ask, and the tool refuses it before any card. The card shows the
+    addressee, the question, each choice, the due date and the task. Only the
+    addressee reads the question while the ask is open. Other readers of the
+    task see only that the member waits on that person. An answer puts the
+    question and the answer on the task as a comment. The server takes the
+    asker from the session, and it refuses a person who cannot open the task."""
     if no_person_present():
         return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
     if _many(task_id):
@@ -3059,6 +3062,13 @@ async def ask_person(
     words = str(question or "").strip()
     if not who or not words:
         return "ask_person needs an addressee and a question. Nothing was done."
+    if "@" not in who:
+        # AP-10a review: a name or a guess reaches the server as an address,
+        # and its refusal ("share the project") sends the member the wrong way.
+        return (
+            "ask_person needs the email of the addressee, not a name. Find the "
+            "email with people_for, then ask again. Nothing was done."
+        )
     probe = await _asks_of_task(task)
     if isinstance(probe, str):
         return probe
@@ -3069,16 +3079,25 @@ async def ask_person(
             return f"{REFUSED} The task was not found, or you cannot open it. Nothing was changed."
         raise
     impact = (
-        "your question goes on the task as a comment, so every reader of the task "
-        "reads it. The person gets 1 bell row and can answer or say it is not them"
+        "Only this person reads your question now. Other readers of the task see "
+        "that you wait on them. When they answer, the question and the answer go "
+        "on the task as a comment. The person gets 1 bell row and can answer or "
+        "say it is not them"
     )
+    # AP-10a review: the card shows all that the addressee gets. A picked
+    # label goes on the task in the answer comment, so the member sees it here.
+    shown: dict[str, Any] = {"person": data(who), "question": data(words)}
+    if choices:
+        shown["options"] = ", ".join(
+            data(c.get("label") if isinstance(c, dict) else c) for c in choices
+        )
+    if due_at:
+        shown["due"] = data(due_at)
+    shown["task"] = title
     if not await _confirm(
         title="Ask this person?",
         detail=f"{data(who)} · {title}",
-        context=_guard_card(
-            impact,
-            {"person": data(who), "question": data(words), "task": title},
-        ),
+        context=_guard_card(impact, shown),
     ):
         return _not_confirmed()
     body: dict[str, Any] = {"addressee": who, "question": words}
@@ -3133,8 +3152,8 @@ async def withdraw_ask(task_id: str, ask_id: str | None = None) -> str:
         title="Withdraw this ask?",
         detail=f"{person} · {title}",
         context=_guard_card(
-            "1 open ask closes. The person no longer waits on you for it, and their bell row closes. "
-            "The comment on the task stays",
+            "1 open ask closes. You no longer wait on this person. Their bell row "
+            "closes. Nothing goes on the task",
             {"person": person, "task": title},
         ),
     ):

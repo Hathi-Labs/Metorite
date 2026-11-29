@@ -819,6 +819,10 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "task_detail": frozenset({"recurrence"}),
     # D-OP-10 (OP-7): the card lists the subtasks it offers before it asks.
     "delete_task": frozenset({"task_detail"}),
+    # WS-AP AP-10a: each ask tool reads the asks of the member on the task
+    # (`GET /projects/decisions?task_id=`) before its one card.
+    "ask_person": frozenset({"my_decisions"}),
+    "withdraw_ask": frozenset({"my_decisions"}),
     "add_subtasks": frozenset({"create_task"}),
     # WS-55 EA-18d (spec §12.8): the member answers one agent question under
     # one card. The write is ONE `prompt` on `POST …/agent-runs/{id}/activities`,
@@ -1294,6 +1298,11 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     ("POST", "/projects/cycles/{cycle_id}/tasks"): {"task_id": "plan_cycle.add_task_ids"},
     ("POST", "/projects/cycles/{cycle_id}/start"): {"goal": "start_cycle.goal"},
     ("POST", "/projects/cycles/{cycle_id}/close"): {"choices": "close_cycle.carry_over"},
+    # WS-AP AP-10a: the two ask tools read the asks of the member on ONE task.
+    # my_decisions lists the decisions that name the member, across tasks.
+    ("GET", "/projects/decisions"): {
+        "task_id": ("ask_person.task_id", "withdraw_ask.task_id"),
+    },
     # WS-ALN ALN-2a: the one field of an answer.
     ("POST", "/projects/decisions/{decision_id}/answer"): {
         "answer_key": "answer_decision.answer_key"
@@ -1677,10 +1686,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("PATCH", "/projects/statuses/{status_id}"): {
         "slot": _STATUS_PLACE_REASON,
         "after": _STATUS_PLACE_REASON,
-    },
-    # WS-ALN ALN-2a: the list is the member's own, and the chat reads only that.
-    ("GET", "/projects/decisions"): {
-        "task_id": "my_decisions lists the decisions that name the member, across tasks."
     },
     ("POST", "/projects/decisions/{decision_id}/answer"): {
         "reason": "The chat answer carries no reason. The card shows the option only."

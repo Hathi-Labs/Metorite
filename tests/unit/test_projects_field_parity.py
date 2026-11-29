@@ -317,6 +317,8 @@ _BASE: dict[str, dict[str, Any]] = {
     # and the question are the witnesses of their own fields.
     "ask_person": {"task_id": tw.LIVE, "addressee": "priya@x.io",
                    "question": "Is the drawing final?"},
+    # The withdraw with no ask_id reads the asks of the task first.
+    "withdraw_ask": {"task_id": tw.LIVE},
     # WS-64 OP-6d: the report is the one of the write fence.
     "add_report_recipient": {"report_id": UUID},
     "set_report_schedule": {"report_id": UUID},
