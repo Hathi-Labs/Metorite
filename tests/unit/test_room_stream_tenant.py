@@ -23,7 +23,6 @@ from typing import Any
 
 import pytest
 from acb_common.tenant_redis import TenantRedis, organization_bound
-
 from gateway import room_stream
 
 ORG_A = "org-aaaaaaaa"

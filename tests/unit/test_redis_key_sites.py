@@ -33,8 +33,8 @@ when no caller in the tree passes it a raw client: it does not know the
 parameter is a client. ``invalidate_session_memory`` had that shape. The
 taint finds such a site when a caller first passes a raw client.
 
-Spec: ``project-docs/specs/saas_multitenancy.md`` §11 MT-1e, appendix
-"Raw Redis key sites (task 570)".
+Spec: ``project-docs/specs/saas_multitenancy.md`` §11 MT-1e, the note
+"Converted (task 570, slice 1)".
 """
 
 from __future__ import annotations
@@ -103,6 +103,7 @@ ALLOWED: dict[str, Allow] = {
     f"{_SR}::keep_parked_stream": Allow("a", "2", {"key:expire": 1}, _RUN),
     f"{_SR}::parked_end_of": Allow("a", "2", {"key:xrevrange": 1, "key:xrange": 1}, _RUN),
     f"{_SR}::stream_head_ms": Allow("a", "2", {"key:xrange": 1}, _RUN),
+    f"{_SR}::stream_head": Allow("a", "2", {"key:xrange": 1}, _RUN),
     f"{_SR}::is_active": Allow("a", "2", {"key:get": 1}, _RUN),
     f"{_SR}::touch_active": Allow("a", "2", {"key:set": 1, "key:expire": 1}, _RUN),
     f"{_SR}::list_live_runs": Allow(
@@ -241,6 +242,13 @@ ALLOWED: dict[str, Allow] = {
     ),
 }
 
+#: The baseline: the number of raw sites that the tree holds. Main held 131
+#: on 2026-11-29. Slice 1 moved 12, so 119 are left. Lower it when a site
+#: moves. Never raise it: a new raw site goes through the wrapper instead.
+#: ``test_the_baseline_only_goes_down`` fails when the tree and the list
+#: disagree with this figure.
+BASELINE_SITES = 119
+
 _WRAPPER_HINT = (
     "Reach Redis through acb_common.tenant_redis: get_tenant_redis(), then "
     "key(namespace, *parts) under organization_scope(org), with the org of "
@@ -299,6 +307,28 @@ def test_no_stale_entries(tree_sites) -> None:
     """A moved site must leave the list, so the list can only shrink."""
     stale = [v for v in violations(tree_sites, ALLOWED) if v.startswith("STALE")]
     assert not stale, "\n".join(stale)
+
+
+def test_the_baseline_only_goes_down(tree_sites) -> None:
+    """The allow-list holds exactly the baseline, and the tree holds no more.
+
+    A new entry in ALLOWED raises the sum above the figure, so a new raw site
+    cannot pass by a new entry alone. A moved site lowers the tree count, and
+    the figure must go down with it.
+    """
+    allowed = sum(n for allow in ALLOWED.values() for n in allow.sites.values())
+    assert allowed <= BASELINE_SITES, (
+        f"ALLOWED holds {allowed} raw sites, above the baseline {BASELINE_SITES}. "
+        f"Do not add a raw site. {_WRAPPER_HINT}"
+    )
+    assert len(tree_sites) <= BASELINE_SITES, (
+        f"The tree holds {len(tree_sites)} raw sites, above the baseline "
+        f"{BASELINE_SITES}. {_WRAPPER_HINT}"
+    )
+    assert allowed == BASELINE_SITES == len(tree_sites), (
+        f"The tree holds {len(tree_sites)} raw sites and ALLOWED holds {allowed}. "
+        f"Lower BASELINE_SITES ({BASELINE_SITES}) to the new figure."
+    )
 
 
 def test_each_entry_has_a_class_a_slice_and_a_reason() -> None:

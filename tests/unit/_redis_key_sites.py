@@ -360,7 +360,9 @@ class Scanner:
                 changed |= self._spread(mod)
             reach = self._reach()
             if self._pending and reach:
-                changed |= self._admit(lambda rel, text: self._reaches(rel, text, reach))
+                changed |= self._admit(
+                    lambda rel, text, reach=reach: self._reaches(rel, text, reach),
+                )
         for mod in list(self.modules.values()):
             if mod.path == WRAPPER:
                 continue
@@ -369,9 +371,12 @@ class Scanner:
 
     def _seed_globals(self, mod: _Module) -> None:
         for node in mod.tree.body:
-            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                if self._is_raw_type(mod, node.annotation, None):
-                    mod.raw_globals.add(node.target.id)
+            if (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and self._is_raw_type(mod, node.annotation, None)
+            ):
+                mod.raw_globals.add(node.target.id)
 
     def _functions(self, mod: _Module) -> Iterable[tuple[str, ast.AST, str | None]]:
         """Each function with its qualname and its class, plus module code."""
@@ -447,7 +452,7 @@ class Scanner:
                 break
         return local
 
-    def _spread(self, mod: _Module) -> bool:
+    def _spread(self, mod: _Module) -> bool:  # noqa: C901 — one pass of the fixed point
         changed = False
         for qual, fn, cls in self._functions(mod):
             local = self._locals(mod, qual, fn, cls)
@@ -481,10 +486,13 @@ class Scanner:
             for node in summary["call"]:
                 if node.args or node.keywords:
                     changed |= self._pass_into(mod, node, local, cls)
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fq not in self.factories:
-                if self._is_raw_type(mod, fn.returns, cls):
-                    self.factories.add(fq)
-                    changed = True
+            if (
+                isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and fq not in self.factories
+                and self._is_raw_type(mod, fn.returns, cls)
+            ):
+                self.factories.add(fq)
+                changed = True
         return changed
 
     def _callee(self, mod: _Module, call: ast.Call, cls: str | None, *, lazy: bool = False):
@@ -558,9 +566,8 @@ class Scanner:
                     continue
                 if self._callee(mod, node, cls, lazy=True):
                     continue
-                if True:
-                    name = callee.rsplit(".", 1)[-1] if callee else ast.unparse(func)[:40]
-                    self.sites.append(Site(mod.path, node.lineno, qual, "handoff", name, text(node)))
+                name = callee.rsplit(".", 1)[-1] if callee else ast.unparse(func)[:40]
+                self.sites.append(Site(mod.path, node.lineno, qual, "handoff", name, text(node)))
             for node in summary["url"]:
                 if id(node) not in ctor_args:
                     self.sites.append(Site(mod.path, node.lineno, qual, "connect", "redis_url", text(node)))

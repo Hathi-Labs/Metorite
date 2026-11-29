@@ -30,10 +30,13 @@ session as ``organization_id``, never a request field. The org binds around
 each command only, never across a ``yield``. With no org, a write writes
 nothing and a read reads nothing. The live tail blocks for 15 s, so it reads
 on the blocking pool (``get_tenant_redis(blocking=True)``), as the activity
-feed does. Keys of the old shape ``cc:room:*`` and ``cc:presence:*`` are not
-read. The transcript (``chat_message``) is the durable record, presence lives
-45 s, and the room stream is a live layer, so the release drops nothing that
-a member needs. Fence: ``tests/unit/test_room_stream_tenant.py``.
+feed does. This module reads no key of the old shape ``cc:room:*`` or
+``cc:presence:*``. A dual read would cross the tenant boundary
+(``tenant_redis``'s docstring, MT-1e). So the release empties the rail's list
+of recent room events once for each room. A heartbeat refills presence in
+15 s. Postgres keeps the room state and the transcript (``chat_message``).
+Fences: ``tests/unit/test_room_stream_tenant.py`` and, on a real server,
+``tests/unit/test_tenant_keys_real_redis.py``.
 """
 from __future__ import annotations
 
