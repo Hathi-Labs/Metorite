@@ -15,17 +15,14 @@ module copies no owner rule. A missing id in the answer means hidden.
 ``kb_entities.aliases`` holds no source for each alias, so the writer
 decides the rule:
 
-* the KG-5 sweep (``graph._sync_domain_aliases``) adds a mail host to the
-  entity of a CRM company, because mail of the org came from that host. The
-  member may not open that mail, so such an alias never shows, and ``q``
-  never matches it. The sweep owns each host-shaped alias of a
-  ``crm_companies`` entity (``graph._alias_remove_sql``), and the fence
-  ``test_the_sweep_is_the_only_writer_of_company_aliases`` keeps it the one
-  writer. So this module hides EVERY alias of a :data:`SWEEP_ALIAS_TABLE`
-  entity. A shape test is not enough: the sweep writes a host with no shape
-  test, so a host that is not ASCII (``пример.рф``), one with ``_`` or one
-  with a trailing dot passed the old :data:`HOST_SHAPE` rule and leaked (the
-  Opus review of PR 3023, proved by a real sweep on a scratch database);
+* an alias of a :data:`SWEEP_ALIAS_TABLE` entity never shows, and ``q``
+  never matches it. No code writes such an alias now. Until KG-31b the KG-5
+  sweep wrote a mail host there, from mail that the member may not open.
+  KG-31b deleted that writer, and its migration cleared the stored aliases.
+  The rule stays because it fails closed: an alias that a stale sweep writes
+  again, between that migration and the restart, still never shows. The
+  fence ``test_no_code_writes_an_alias_of_a_company_entity`` keeps the
+  writer gone;
 * every other alias was typed by a member (``ensure_entity`` through
   ``POST /knowledge/entities``, under the space rule), or set by an operator.
   It shows with its entity.
@@ -37,10 +34,11 @@ column for each alias (§13.5).
 **A link** (:func:`visible_links`, :func:`shown_links`). A member sees a
 link only when the member can open both ends, through the ``open`` of each
 source of ``retrieval/sources.REGISTRY``. Every AMBIGUOUS row and every
-removed row drops. The related step of company search and the card of
-``resolve_name`` (``retrieval/company._related_step``) call
-:func:`shown_links` with the refs that the step opened already, so no end
-opens twice.
+removed row drops. ``retrieval/company._related_step``, the related step of
+company search and of the card of ``resolve_name``, calls
+:func:`shown_links` as a second check, with the refs that the step opened
+already. :func:`visible_links` and :func:`open_refs` have no production
+caller until KG-8, KG-22 and KG-23.
 
 **The readers.** ``tests/unit/test_kg_entity_visibility.py`` fails when a
 new module reads ``kb_entities.aliases`` or ``kb_links`` outside the listed
@@ -59,7 +57,6 @@ from acb_auth import UserContext
 
 __all__ = [
     "AMBIGUOUS",
-    "HOST_SHAPE",
     "MAX_ENTITIES",
     "SWEEP_ALIAS_TABLE",
     "alias_shown",
@@ -72,12 +69,8 @@ __all__ = [
     "visible_links",
 ]
 
-#: An alias that looks like a host. ``graph._alias_remove_sql`` reads this
-#: constant, so the sweep and this rule share one shape. No quote and no
-#: colon, so it sits in SQL as a literal.
-HOST_SHAPE = "^[a-z0-9-]+([.][a-z0-9-]+)+$"
-
-#: The owner table of the entities whose host aliases the sweep writes.
+#: The owner table whose entity aliases never show. Until KG-31b the sweep
+#: wrote a mail host there. No code writes one now, and the rule fails closed.
 SWEEP_ALIAS_TABLE = "crm_companies"
 
 #: The provenance of a row that one identifier gave to two candidates or
@@ -94,7 +87,7 @@ def alias_shown(ref_table: Any, alias: Any) -> bool:
     """True when a member may see *alias* on an entity of *ref_table*.
 
     Every alias of a :data:`SWEEP_ALIAS_TABLE` entity hides, whatever its
-    shape, because only the sweep writes them.
+    shape. No code writes one now, so the rule fails closed.
     """
     if not isinstance(alias, str):
         return False
