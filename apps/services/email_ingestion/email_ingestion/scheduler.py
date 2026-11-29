@@ -56,6 +56,7 @@ from acb_common.db import (
 from sqlalchemy import text
 
 from email_ingestion import body_backfill, email_embeddings, import_window, storage
+from email_ingestion.auth_failure import AUTH_WAIT_LOG_ROWS, auth_wait_left
 from email_ingestion.persist import upsert_message
 from email_ingestion.post_sync import (
     hooks,
@@ -77,7 +78,8 @@ from email_ingestion.reconcile import (
 # ``sync_interval_secs`` (300s) just burns a failing auth handshake and a Graph
 # call twelve times an hour, forever. Back off exponentially from the normal
 # interval up to this cap (~1h), and reset to the interval the moment a sync
-# succeeds again.
+# succeeds again. A sign-in failure also waits on the ladder of
+# ``auth_failure`` (1 h, 6 h, 24 h), which a restart keeps (task 4211).
 _MAX_SYNC_BACKOFF_SECS = 3600
 
 logger = logging.getLogger(__name__)
@@ -498,6 +500,72 @@ def _next_backoff(current: int, interval: int, *, failed: bool) -> int:
     if not failed:
         return 0
     return min(current * 2 if current else interval * 2, _MAX_SYNC_BACKOFF_SECS)
+
+
+#: The read of the sign-in wait (task 4211): the account status, the clock of
+#: the database, and the newest finished sync-log rows. The log rows come only
+#: for an account in ``error``, so a healthy mailbox reads one row. The index
+#: ``idx_email_sync_log_account (account_id, started_at DESC)`` serves the
+#: inner read. RLS binds both tables to the tenant of the session, and the
+#: filter on ``organization_id`` binds the account on a catalog without RLS.
+#: The log rows join on the account id, so they follow the account.
+_AUTH_WAIT_ROWS = text(
+    """SELECT a.sync_status, a.sync_error, clock_timestamp() AS db_now,
+              l.status, l.error_message, l.started_at
+       FROM email_accounts a
+       LEFT JOIN LATERAL (
+           SELECT s.status, s.error_message, s.started_at
+           FROM email_sync_log s
+           WHERE s.account_id = a.id AND a.sync_status = 'error'
+             AND s.status <> 'running'
+           ORDER BY s.started_at DESC
+           LIMIT :log_rows
+       ) l ON true
+       WHERE a.id = :id AND a.organization_id = CAST(:org AS uuid)
+       ORDER BY l.started_at DESC NULLS LAST"""
+)
+
+
+async def _auth_wait_left(account_id: str, organization_id: str) -> float | None:
+    """The seconds until the loop tries a mailbox with a sign-in failure
+    again, or None to sync now (task 4211).
+
+    The wait comes from the database, so a gateway restart keeps it:
+    1 hour after the first sign-in failure in a row, then 6 hours, then
+    24 hours (``auth_failure.auth_wait_left``). A reconnect clears
+    ``sync_error``, and a success does too, so each ends the wait at once.
+    A failed read logs and returns None, so the loop syncs as before."""
+    try:
+        async with tenant_session(organization_id) as db:
+            rows = (await db.execute(
+                _AUTH_WAIT_ROWS,
+                {"id": account_id, "org": organization_id,
+                 "log_rows": AUTH_WAIT_LOG_ROWS},
+            )).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("sync.auth_wait_read_failed account_id=%s error=%s",
+                       account_id, type(exc).__name__)
+        return None
+    if not rows:
+        return None
+    head = rows[0]
+    logs = [r for r in rows if r.status is not None]
+    return auth_wait_left(head.sync_status, head.sync_error, logs, head.db_now)
+
+
+async def _wait_out_sign_in(
+    account_id: str, organization_id: str, interval_secs: int,
+) -> None:
+    """Sleep while the mailbox waits after a sign-in failure (task 4211).
+
+    Each tick of the wait reads ``_auth_wait_left`` once, logs one
+    ``sync.auth_wait`` line and sleeps up to one interval. It calls no sync
+    and no hook, writes no log row and keeps ``sync_error``. A success of a
+    manual sync or a reconnect ends the wait at the next tick."""
+    while (left := await _auth_wait_left(account_id, organization_id)):
+        logger.info("sync.auth_wait account_id=%s next_try_in=%d",
+                    account_id, int(left))
+        await asyncio.sleep(min(left, interval_secs))
 
 
 def _rate_limit_is_soft(account_id: str, *, progress: bool) -> bool:
@@ -2078,6 +2146,10 @@ async def _account_sync_loop(
     runs bound, so ``_ensure_subscription`` can create the Graph push
     subscription again (§10.4.1 risk R-3).
 
+    Task 4211. Before each sync, ``_wait_out_sign_in`` reads the sign-in
+    wait from the database, and sleeps while it runs. The
+    manual sync of a member never comes through here, so it never waits.
+
     EM-T4f part 2. A tick skips when another sync holds the mailbox
     (``if_busy="skip"``): the skip is a success with nothing synced, so it
     adds no backoff. When the account row is gone, the loop stops. It removes
@@ -2096,6 +2168,11 @@ async def _account_sync_loop(
             sync_failed = False
             resume_soon = False
             try:
+                # Task 4211: a mailbox whose sign-in failed waits on the
+                # ladder (1 h, 6 h, 24 h) before the sync. It runs inside
+                # the try, so an error of the wait cannot end this task.
+                await _wait_out_sign_in(
+                    account_id, organization_id, interval_secs)
                 result = await _sync_account(
                     account_id, organization_id=organization_id,
                     if_busy="skip", from_loop=True)

@@ -79,6 +79,8 @@ class _Harness:
         body_html: str | None = "<html><body><p>The <b>BQ</b> quote.</p></body></html>",
         body_text: str = "The BQ quote.", signature: str = "",
         native: bool = False, send_error: BaseException | None = None,
+        settings: Any = None,
+        refused: tuple[str, ...] = (),
     ) -> None:
         self.files = files if files is not None else {PDF: b"%PDF-1.7 quote", SHEET: b"PK sheet"}
         self.sizes = sizes or {}
@@ -107,6 +109,8 @@ class _Harness:
             for aid, data in self.files.items()
         }
         self.signature = signature
+        #: The ``email_signature_settings`` row (WS-17 SG-5a).
+        self.settings = settings
         h = self
 
         class _Result:
@@ -131,6 +135,8 @@ class _Harness:
                     return _Result(row if params["user_id"] == OWNER else None)
                 if hits(sql, "FROM email_assistant_settings"):
                     return _Result(SimpleNamespace(signature=h.signature) if h.signature else None)
+                if hits(sql, "FROM email_signature_settings"):
+                    return _Result(h.settings)
                 raise AssertionError(f"unexpected SQL: {sql}")
 
         @asynccontextmanager
@@ -149,6 +155,7 @@ class _Harness:
 
         class _SendProvider:
             forwards_natively = native
+            last_refused = frozenset(refused)
 
             async def send_message(self, **kw: Any) -> str:
                 if send_error is not None:
@@ -227,6 +234,106 @@ class TestTheForwardRoute:
         await _forward(note="See below.")
         text = h.sent[0]["body_text"]
         assert text.index("See below.") < text.index("Fracktal Works") < text.index("Forwarded message")
+
+    @pytest.mark.parametrize("reply_mode", ["full", "short"])
+    async def test_a_note_that_holds_a_layout_form_carries_one_signature(
+        self, monkeypatch, reply_mode: str,
+    ) -> None:
+        """WS-17 SG-5a (§23.3.6, done-when a). The flag is on and the row is
+        ``template``. The note holds the compact form or the full form. The
+        forward keeps that form, once in the text and once in the HTML, with
+        the table above the forwarded header. On main a note with the compact
+        form in ``full`` mode carried the name two times."""
+        from acb_common import get_settings
+        from gateway.routes.email import signature_render
+
+        monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*",
+                            raising=False)
+        fields = {"name": "Dana Iyer", "title": "Buyer", "company": "Fracktal Works"}
+        row = SimpleNamespace(mode="template", layout="classic", fields=fields,
+                              reply_mode=reply_mode)
+        for layout in ("compact", "classic"):
+            h = _Harness(monkeypatch, settings=row)
+            form = signature_render.render(layout, fields)[1]
+            await _forward(note=f"Geo, see below.\n\n{form}")
+            text, html = h.sent[0]["body_text"], h.sent[0]["body_html"]
+            assert text.count("Dana Iyer") == 1, text
+            assert html.count("Dana Iyer") == 1, html
+            assert html.count('role="presentation"') == 1, html
+            assert html.index('role="presentation"') < html.index("Forwarded message")
+
+    async def test_a_form_only_in_a_quote_of_the_note_goes_above_that_quote(
+        self, monkeypatch,
+    ) -> None:
+        """WS-17 SG-5a (done-when b). The note quotes an earlier mail that
+        holds the compact form, and the new text of the note holds none. The
+        forward adds the compact form above that quote, not inside it."""
+        from acb_common import get_settings
+        from gateway.routes.email import signature_render
+
+        monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*",
+                            raising=False)
+        fields = {"name": "Dana Iyer", "title": "Buyer", "company": "Fracktal Works"}
+        row = SimpleNamespace(mode="template", layout="classic", fields=fields,
+                              reply_mode="short")
+        h = _Harness(monkeypatch, settings=row)
+        short = signature_render.render("compact", fields)[1]
+        await _forward(note=f"Geo, see below.\n\nOn Mon, Kim wrote:\n> Sure.\n> {short}")
+        html = h.sent[0]["body_html"]
+        assert html.count('role="presentation"') == 1, html
+        assert html.index('role="presentation"') < html.index("Kim wrote:"), html
+
+    @pytest.mark.parametrize("layout", ["compact", "classic"])
+    async def test_a_note_that_answers_a_quote_above_its_form_carries_one_signature(
+        self, monkeypatch, layout: str,
+    ) -> None:
+        """WS-17 SG-5a review round 2, P1. The note answers a quoted line of
+        the mail above its form. A ``>`` block quotes only itself, so the form
+        under the answer counts, and the forward adds no second one. Before
+        the fix the name came out two times."""
+        from acb_common import get_settings
+        from gateway.routes.email import signature_render
+
+        monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*",
+                            raising=False)
+        fields = {"name": "Dana Iyer", "title": "Buyer", "company": "Fracktal Works"}
+        row = SimpleNamespace(mode="template", layout="classic", fields=fields,
+                              reply_mode="short")
+        h = _Harness(monkeypatch, settings=row)
+        form = signature_render.render(layout, fields)[1]
+        await _forward(note=f"Geo,\n\n> Can you check the price?\n\nYes, see below.\n\n{form}")
+        text, html = h.sent[0]["body_text"], h.sent[0]["body_html"]
+        assert text.count("Dana Iyer") == 1, text
+        assert html.count("Dana Iyer") == 1, html
+        assert html.index('role="presentation"') < html.index("Forwarded message")
+
+    async def test_the_act_record_reads_the_sender_of_the_jsonb_dict(self, monkeypatch) -> None:
+        """WS-PZ MM-1 review P1: ``from_address`` is JSONB, a dict, so the
+        domain came out None. The row also holds no address that the SMTP
+        server refused. Mutation: pass ``row.from_address`` straight to
+        ``domain_of``, or pass ``req.to`` with no refused filter -> red."""
+        from acb_common import member_actions as ma
+
+        _Harness(monkeypatch, refused=("kim@fracktal.test",))
+        seen: list[dict[str, Any]] = []
+
+        async def spy(_db: Any, **kw: Any) -> bool:
+            seen.append(kw)
+            return True
+
+        monkeypatch.setattr(ma, "record_act", spy)
+        await _forward(to=["geo@fracktal.test", "Kim@Fracktal.test"], include_attachments=False)
+        [kw] = seen
+        row = ma.build_row(**{k: v for k, v in kw.items() if k != "org"})
+        assert json.loads(row["features"]) == {"sender_domain": "contoso.test"}
+        assert row["act"] == "forward" and row["targets"] == ["geo@fracktal.test"]
+
+    def test_the_sender_reads_from_each_stored_shape(self) -> None:
+        assert fwd._sender_address({"name": "Ravi", "email": "ravi@contoso.test"}) ==             "ravi@contoso.test"
+        assert fwd._sender_address('{"email": "ravi@contoso.test"}') == "ravi@contoso.test"
+        assert fwd._sender_address("ravi@contoso.test") == "ravi@contoso.test"
+        assert fwd._sender_address({"name": "Ravi"}) is None
+        assert fwd._sender_address(None) is None
 
     async def test_a_mail_of_another_member_is_404_before_any_fetch(self, monkeypatch) -> None:
         h = _Harness(monkeypatch)

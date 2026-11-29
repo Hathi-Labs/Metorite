@@ -193,6 +193,61 @@ def test_the_template_path_shape_refuses_a_value_that_leaves_its_place(value):
     assert caught.value.why in ("shape", "missing")
 
 
+# ── API-10a: the contacts read ──────────────────────────────────────────────
+
+
+def test_list_contacts_is_a_paged_class_a_read_with_no_total():
+    op = ZOHO_BOOKS.op("list_contacts")
+    assert op is not None
+    assert (op.cls, op.method, op.path) == ("A", "GET", "/books/v3/contacts")
+    assert op.path_shapes == ()
+    assert op.total is None and op.always_confirm is False
+    assert op.paging == Paging(page_key="page", size_key="per_page", size=op.paging.size)
+    assert 1 <= op.paging.size <= MAX_PAGE_SIZE
+    validate(ZOHO_BOOKS, CLIENT_HOSTS)
+
+
+def test_list_contacts_takes_the_page_keys_only():
+    op = ZOHO_BOOKS.op("list_contacts")
+    assert [k for k, _ in op.query] == ["page", "per_page"]
+    call = build(ZOHO_BOOKS, "list_contacts", {"page": 3, "per_page": op.paging.size})
+    assert call.method == "GET" and call.path == "/books/v3/contacts"
+    assert call.query == (("page", "3"), ("per_page", str(op.paging.size)))
+    assert build(ZOHO_BOOKS, "list_contacts", {}).query == ()
+    for key in ("contact_name", "search_text", "filter_by", "email", "contact_id"):
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, "list_contacts", {key: "x"})
+        assert (caught.value.name, caught.value.why) == (key, "unknown")
+    with pytest.raises(BadCall) as caught:
+        build(ZOHO_BOOKS, "list_contacts", {"organization_id": "60001"})
+    assert caught.value.why == "context"
+
+
+def test_list_contacts_refuses_a_page_size_over_its_cap():
+    size = ZOHO_BOOKS.op("list_contacts").paging.size
+    for value in (0, size + 1, "99", 200, "0"):
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, "list_contacts", {"per_page": value})
+        assert caught.value.name == "per_page"
+        assert caught.value.why in ("shape", "size"), value
+
+
+@pytest.mark.parametrize("value", [
+    "..", "%2e%2e", "1/2", "1?x", "1#x", "1%", "1&x=2", "1=2", "\uff0f", "1\x00", "1\n",
+])
+def test_list_contacts_refuses_a_value_that_leaves_its_place(value):
+    for key in ("page", "per_page"):
+        with pytest.raises(BadCall) as caught:
+            build(ZOHO_BOOKS, "list_contacts", {key: value})
+        assert caught.value.why == "shape", (key, value)
+
+
+def test_each_query_shape_of_list_contacts_is_closed_for_the_path_and_the_query():
+    for key, pattern in ZOHO_BOOKS.op("list_contacts").query:
+        assert query_shape_is_closed(pattern), key
+        assert path_shape_is_closed(pattern), key
+
+
 # ── Path shapes ─────────────────────────────────────────────────────────────
 
 
@@ -630,5 +685,5 @@ def test_the_flag_has_one_reader():
                 readers.append(path.relative_to(ROOT).as_posix())
     assert sorted(readers) == [
         "packages/acb_common/acb_common/api_connections_flag.py",
-        "packages/acb_common/acb_common/settings.py",
+        "packages/acb_common/acb_common/flag_registry.py",
     ]
