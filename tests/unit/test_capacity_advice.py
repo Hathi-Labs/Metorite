@@ -293,3 +293,14 @@ def test_the_rules_use_only_known_box_states():
     )
     used = set(re.findall(r'_state\s*[!=]=\s*"(\w+)"', source))
     assert used and used <= known, used - known
+
+
+def test_the_thresholds_are_the_values_of_the_spec() -> None:
+    """§6.2 sets a floor of 5 items, the `review` station, more than half of
+    the approvals and a first-pass rate below one half. The other tests build
+    their boundaries from these constants, so this test pins the values.
+    Mutation: set ``FLOOR_ITEMS = 4`` -> red."""
+    assert capacity_advice.FLOOR_ITEMS == 5
+    assert capacity_advice.REVIEW_STATION == "review"
+    assert capacity_advice.APPROVAL_SHARE_MAX == 0.5
+    assert capacity_advice.FIRST_PASS_RATE_MIN == 0.5
