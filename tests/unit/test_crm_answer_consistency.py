@@ -23,7 +23,7 @@ R7 fences named here, one for each part:
    field that the evidence marks as excluding GST.
 6. ``crm-value-alias``: a filter value counts its case and short forms. A
    value of another script counts only itself (task 4280). Mutation: the old
-   ASCII fold gives 5 red tests, here and in the R8 file.
+   ASCII fold makes those cases red, here and in the R8 file.
 7. ``crm-filter-line``: each filter of a module total is stated.
 8. ``crm-generic-words``: no word of the incident's org reaches product code.
 """
@@ -756,6 +756,8 @@ def test_a_value_of_another_script_counts_only_itself(asked: str, others: list[s
     ("#\ufe0f\u20e3", "*\ufe0f\u20e3"),
     ("\u0915\u093e\u0932", "\u0915\u093e\u0932\u093e"),
     ("\u092e\u0941\u0902", "\u092e\u0941\u0902\u092c\u0908"),
+    ("\u092e\u0941\u0902\u092c\u0908",
+     "\u092e\u0941\u0902\u092c\u0908 \u0909\u092a\u0928\u0917\u0930"),
 ])
 def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
     """An emoji selector never makes a word, and a combining mark never makes

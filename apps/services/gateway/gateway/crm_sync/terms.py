@@ -335,7 +335,9 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     if not target:
         return [asked]
     longer = [c for c in classes if _expands(target, c)]
-    if len(longer) == 1 and (target not in classes or _letters(target) <= SHORT_MAX):
+    # SHORT_MAX counts every character, marks too: counted by letters, a short
+    # name of another script reads as a code and takes a longer name.
+    if len(longer) == 1 and (target not in classes or len(target) <= SHORT_MAX):
         # A code asked for reads the one value that it stands for. A whole
         # value that starts a longer one keeps itself.
         target = longer[0]
