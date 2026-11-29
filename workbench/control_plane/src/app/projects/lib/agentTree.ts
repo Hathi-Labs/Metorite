@@ -14,7 +14,7 @@
  * `agentMap.ts`), the one of "Group by machine". It adds no second grouping.
  */
 import { type DownRow, type JobRow, DOWN_ROWS_MAX, capRows, isJobRow, jobWords } from "./agentDownstream";
-import { NO_MACHINE_KEY, groupMachines } from "./agentMap";
+import { NO_MACHINE_KEY, TOPOLOGIES, type Topology, groupMachines } from "./agentMap";
 import { type Place } from "./agentPlace";
 import {
   type LensModel,
@@ -26,6 +26,7 @@ import {
   matchesFind,
 } from "./agentLenses";
 import { type EndedFold, orderGroups, peopleOrder, personNodeId, sessionNodeId } from "./agentScale";
+import { type Team, teamOf } from "./agentTeams";
 
 /** The id of the root node. The same id as `ROOT_ID` of `agentGraph.ts`. */
 export const TREE_ROOT_ID = "root";
@@ -85,6 +86,14 @@ const unitPlace = (unit: TreeUnit) => {
 
 const unitSessions = (unit: TreeUnit): LensSession[] =>
   unit.kind === "group" ? [unit.orch, ...unit.lanes] : [unit.session];
+
+/**
+ * AMR-8 (task 4209). The team of one unit of the tree: an orchestrator and its
+ * lanes, or a team of one (`teamOf`). `null` when the unit is no team.
+ */
+export function unitTeam(unit: TreeUnit): Team | null {
+  return unit.kind === "group" ? teamOf(unit.orch, unit.lanes) : teamOf(unit.session, []);
+}
 
 /**
  * The whole tree: each person, their machines, the orchestrators and the lanes
@@ -281,6 +290,41 @@ export function scaleCounts(tree: WholeTree): ScaleCounts {
   };
 }
 
+/** AMR-8. How many teams of one topology the tree holds, and how many of them the map inferred. */
+export interface TopologyCount {
+  topology: Topology;
+  teams: number;
+  inferred: number;
+}
+
+/**
+ * AMR-8 (task 4209). The teams of the tree by topology, in the order of
+ * `TOPOLOGIES`. A topology with no team is left out. A nested sub-team of a
+ * hierarchy is part of its team, so it counts no team of its own.
+ */
+export function topologyCounts(tree: WholeTree): TopologyCount[] {
+  const by = new Map<Topology, TopologyCount>();
+  for (const unit of tree.people.flatMap((p) => p.machines).flatMap((m) => m.units)) {
+    const team = unitTeam(unit);
+    if (!team) continue;
+    const c = by.get(team.topology) ?? { topology: team.topology, teams: 0, inferred: 0 };
+    c.teams += 1;
+    if (team.inferred) c.inferred += 1;
+    by.set(team.topology, c);
+  }
+  return TOPOLOGIES.flatMap((t) => (by.has(t) ? [by.get(t)!] : []));
+}
+
+/** AMR-8. The sessions of the teams of one topology: a count of the scale group narrows the map to them. */
+export function topologySessions(tree: WholeTree, topology: Topology): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const unit of tree.people.flatMap((p) => p.machines).flatMap((m) => m.units)) {
+    const team = unitTeam(unit);
+    if (team?.topology === topology) for (const s of team.members) out.add(s.id);
+  }
+  return out;
+}
+
 /** The level that a number of the scale strip opens the map to. */
 export type ScaleLevel = "people" | "machines" | "orchestrators" | "agents" | "subagents";
 
@@ -405,10 +449,13 @@ export type OutlineRow = {
   /** `machines`: the machines of the person, so its rollup reads as on the canvas. */
   | { kind: "person"; person: string; sessions: LensSession[]; machines: number; folded: boolean }
   | { kind: "machine"; label: string; place: Place; sessions: LensSession[]; folded: boolean }
-  /** The chevron folds its lanes. Its own sub-agents are a count on the row; its sheet lists them. */
-  | { kind: "orch"; session: LensSession; lanes: LensSession[]; folded: boolean }
-  /** `folded`: its sub-agent rows. `null` when it has none, so it has no chevron. */
-  | { kind: "agent"; session: LensSession; folded: boolean | null }
+  /**
+   * The chevron folds its lanes. Its own sub-agents are a count on the row; its sheet lists them.
+   * AMR-8: `team` is the team that it leads. The row is the level of the team and shows its chip.
+   */
+  | { kind: "orch"; session: LensSession; lanes: LensSession[]; folded: boolean; team?: Team }
+  /** `folded`: its sub-agent rows. `null` when it has none, so it has no chevron. AMR-8: `team`, a team of one. */
+  | { kind: "agent"; session: LensSession; folded: boolean | null; team?: Team }
   | { kind: "sub"; session: LensSession; row: SubRow }
   /** AMR-6: one external job of the agent, on one line. */
   | { kind: "job"; session: LensSession; row: JobRow }
@@ -447,10 +494,12 @@ export function outlineRows(
     path ? (path.matches.has(s.id) ? undefined : ("miss" as const)) : s.state === "idle" || s.state === "done" ? ("quiet" as const) : undefined;
   const out: OutlineRow[] = [];
   const withFade = <R extends OutlineRow>(row: R, fade: OutlineRow["fade"]): R => (fade ? { ...row, fade } : row);
-  const agentRows = (s: LensSession, depth: number) => {
+  const agentRows = (s: LensSession, depth: number, team: Team | null = null) => {
     const sid = subsNodeId(s.id);
     const subsFolded = hasDown(s) ? folded(sid) : null;
-    out.push(withFade({ id: sessionNodeId(s.id), depth, kind: "agent", session: s, folded: subsFolded }, fadeOf(s)));
+    out.push(
+      withFade({ id: sessionNodeId(s.id), depth, kind: "agent", session: s, folded: subsFolded, ...(team ? { team } : {}) }, fadeOf(s)),
+    );
     if (subsFolded !== false) return;
     if (options.failed || !options.subs) {
       out.push({ id: `u:${s.id}:rest`, depth: depth + 1, kind: "subrest", session: s, count: null, ...(options.failed ? { failed: true } : {}) });
@@ -482,15 +531,22 @@ export function outlineRows(
       out.push(withFade({ id: m.id, depth: 1, kind: "machine", label: machineLabel(m), place: m.place, sessions: m.sessions, folded: mFolded }, miss(m.id)));
       if (mFolded) continue;
       for (const u of m.units) {
+        // AMR-8: a team is one level, with its topology chip, and its lanes in the order of its frame.
+        const team = unitTeam(u);
         if (u.kind === "lane") {
-          agentRows(u.session, 2);
+          agentRows(u.session, 2, team);
           continue;
         }
         const oid = sessionNodeId(u.orch.id);
         const oFolded = u.lanes.length > 0 && folded(oid);
-        out.push(withFade({ id: oid, depth: 2, kind: "orch", session: u.orch, lanes: u.lanes, folded: oFolded }, fadeOf(u.orch)));
+        out.push(
+          withFade(
+            { id: oid, depth: 2, kind: "orch", session: u.orch, lanes: u.lanes, folded: oFolded, ...(team ? { team } : {}) },
+            fadeOf(u.orch),
+          ),
+        );
         if (oFolded) continue;
-        for (const s of u.lanes) agentRows(s, 3);
+        for (const s of team?.lanes ?? u.lanes) agentRows(s, 3);
       }
     }
   }

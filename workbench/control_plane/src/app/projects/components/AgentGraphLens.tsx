@@ -21,6 +21,12 @@
  * click on a node selects it and never changes the scope. A minimap shows
  * where the view is, and only the nodes on screen draw.
  *
+ * AMR-8 (task 4209): on the whole map, each team draws inside one frame, with
+ * the chip of its topology and its count. The chevron of the frame rolls the
+ * team into its orchestrator card, which says "Pipeline · 3 agents · working".
+ * A line between two cards says its SW-115 kind: hands off to, verifies,
+ * reviews or merges.
+ *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click selects a node,
  * and the details open beside the map.
  */
@@ -48,6 +54,7 @@ import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
 import { agentLineStroke } from "@/lib/statusAccent";
+import { TYPE } from "@/lib/typeScale";
 import { relativeTime } from "@/lib/taskCard";
 
 import {
@@ -64,6 +71,7 @@ import {
 import {
   type Graph,
   type GraphEdgeKind,
+  type GraphFrame,
   type GraphNode,
   type GraphOptions,
   layoutGraph,
@@ -98,6 +106,7 @@ import {
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
+import { lineLabel, teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
 import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
@@ -511,9 +520,13 @@ export function GraphCard({ data }: { data: NodeData }) {
   const place = `${machineWord(s)}${s.model ? ` · ${s.model}` : ""}`;
   const fact = cardFact(s, nowMs, data.reach);
   // AMR-7: a folded orchestrator of the whole map says what it holds, as a rollup.
+  // AMR-8: a rolled-up team says its topology, its agents and its most urgent state.
+  const teamParts = node.team ? teamRollupParts(node.team) : null;
   const folded =
     node.subsOpen !== undefined
-      ? rollupText(node.members.slice(1))
+      ? teamParts
+        ? teamParts.join(" · ")
+        : rollupText(node.members.slice(1))
       : `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
   const age = relativeTime(s.lastAt, nowMs);
   // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
@@ -537,7 +550,7 @@ export function GraphCard({ data }: { data: NodeData }) {
             {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
           </span>
           {namesOnly && node.folded && node.subsOpen !== undefined ? (
-            <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
+            <Rollup parts={teamParts ?? rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
           ) : null}
           {namesOnly ? null : (
             <>
@@ -698,6 +711,57 @@ function RailCard({ data }: { data: NodeData }) {
   );
 }
 
+/** AMR-8. What a frame can ask of the map: the chevron folds the orchestrator node of its team. */
+interface FrameData extends Record<string, unknown> {
+  frame: GraphFrame;
+  /** The orchestrator node whose fold rolls the team up, or `null`: no chevron. */
+  lead: GraphNode | null;
+  onFold: NodeActions["onFold"];
+  namesOnly: boolean;
+}
+
+/**
+ * AMR-8. The frame of one team, behind its cards. Only its chip and its
+ * chevron take a press: the rest lets each press reach the cards and the pane.
+ */
+export function TeamFrame({ data }: { data: FrameData }) {
+  const { frame, lead, onFold, namesOnly } = data;
+  const chip = topologyChip(frame.team);
+  const teamWords = teamCountWords(frame.team);
+  return (
+    <div
+      role="group"
+      aria-label={`Team ${frame.team.head.name}: ${chip}. ${teamWords}.`}
+      data-agent-team={frame.team.topology}
+      data-agent-team-nested={frame.nested ? "" : undefined}
+      data-agent-team-inferred={frame.team.inferred ? "" : undefined}
+      data-agent-fade={frame.fade}
+      style={{ width: frame.w, height: frame.h }}
+      className={`pointer-events-none relative rounded-xl border ${frame.nested ? "border-dashed border-border" : "border-border bg-muted/30"} ${frame.fade === "miss" ? "opacity-25" : ""}`}
+    >
+      <span className="pointer-events-auto absolute left-2 top-1 flex max-w-[calc(100%-2.5rem)] items-center gap-1.5">
+        <span data-agent-team-chip="" className={`${STATE_PILL} bg-secondary text-secondary-foreground ${namesOnly ? "text-sm" : ""}`}>
+          {chip}
+        </span>
+        {namesOnly ? null : (
+          <span data-agent-team-count="" className="truncate text-[11px] text-muted-foreground">
+            {teamWords}
+          </span>
+        )}
+      </span>
+      {lead ? (
+        <span className="pointer-events-auto">
+          <Chevron folded={false} name={`team of ${frame.team.head.name}`} onClick={(deep) => onFold(lead, deep)} />
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function FrameNode({ data }: NodeProps<Node<FrameData>>) {
+  return <TeamFrame data={data} />;
+}
+
 function FlowNode({ data }: NodeProps<Node<NodeData>>) {
   const { node, dim, onHover } = data;
   return (
@@ -719,11 +783,14 @@ function FlowNode({ data }: NodeProps<Node<NodeData>>) {
       <Handle id="r" type="source" position={Position.Right} isConnectable={false} className="!opacity-0" />
       {/* The end of a line between two sessions of the same column. */}
       <Handle id="rt" type="target" position={Position.Right} isConnectable={false} className="!opacity-0" />
+      {/* AMR-8: a line from a head down to a card of the row under it. */}
+      <Handle id="b" type="source" position={Position.Bottom} isConnectable={false} className="!opacity-0" />
+      <Handle id="t" type="target" position={Position.Top} isConnectable={false} className="!opacity-0" />
     </>
   );
 }
 
-const NODE_TYPES = { agentGraph: FlowNode };
+const NODE_TYPES = { agentGraph: FlowNode, agentFrame: FrameNode };
 /** The order of the tab stops: column by column, from the top, as the map reads. */
 export function readingOrder<N extends { x: number; y: number }>(nodes: readonly N[]): N[] {
   return [...nodes].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -1149,6 +1216,26 @@ export function AgentGraphLens({
     () => (hover && graph.nodes.some((n) => n.id === hover) ? relatedNodes(graph, hover) : null),
     [graph, hover],
   );
+  // AMR-8: the frames draw behind the cards and the lines. They take no tab stop.
+  const frames: Node<FrameData>[] = useMemo(
+    () =>
+      (graph.frames ?? []).map((frame) => ({
+        id: frame.id,
+        type: "agentFrame",
+        position: { x: frame.x, y: frame.y },
+        width: frame.w,
+        height: frame.h,
+        zIndex: -1,
+        className: NODE_MOVE,
+        style: { pointerEvents: "none" },
+        data: { frame, lead: frame.head ? (graph.nodes.find((n) => n.id === frame.head) ?? null) : null, onFold, namesOnly },
+        draggable: false,
+        connectable: false,
+        selectable: false,
+        focusable: false,
+      })),
+    [graph, onFold, namesOnly],
+  );
   const nodes: Node<NodeData>[] = useMemo(
     () =>
       readingOrder(graph.nodes).map((node) => ({
@@ -1198,12 +1285,23 @@ export function AgentGraphLens({
         const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
         // A baton into a trunk node has no arrow: the trunk carries it on.
         const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
+        // AMR-8: a line between two cards says its SW-115 kind.
+        const label = lineLabel(edge.line);
         return {
           id: edge.id,
           source: edge.from,
           target: edge.to,
-          sourceHandle: "r",
-          targetHandle: edge.side ? "rt" : "l",
+          sourceHandle: edge.down ? "b" : "r",
+          targetHandle: edge.down ? "t" : edge.side ? "rt" : "l",
+          ...(label
+            ? {
+                label,
+                labelStyle: { fill: "var(--muted-foreground)", fontSize: TYPE.caption },
+                labelBgStyle: { fill: "var(--background)" },
+                labelBgPadding: [4, 2] as [number, number],
+                labelBgBorderRadius: 4,
+              }
+            : {}),
           focusable: false,
           selectable: false,
           style: {
@@ -1236,7 +1334,7 @@ export function AgentGraphLens({
     >
       <ReactFlowProvider>
         <ReactFlow
-          nodes={nodes}
+          nodes={[...frames, ...nodes] as Node[]}
           edges={edges}
           nodeTypes={NODE_TYPES}
           nodesDraggable={false}

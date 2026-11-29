@@ -53,7 +53,7 @@ import {
   writePrefs,
   writeTreeFolds,
 } from "../lib/agentMapPrefs";
-import { type ProgramFilter, type ScaleFilter, programStrip, scaleFacts, sessionsCut } from "../lib/agentProgram";
+import { type ProgramFilter, type ScaleFilter, programStrip, scaleFacts, sessionsCut, topologyFacts } from "../lib/agentProgram";
 import {
   type TreeFolds,
   FOLDED_TREE,
@@ -71,6 +71,8 @@ import {
   scaleCounts,
   subsNodeId,
   toggleFold,
+  topologyCounts,
+  topologySessions,
   treeNodeCount,
   wholeTree,
 } from "../lib/agentTree";
@@ -82,6 +84,7 @@ import {
   MAP_RESPONSE_MARK,
   MAP_TRUNCATED_COPY,
   STATION_WORDS,
+  type Topology,
 } from "../lib/agentMap";
 import { type GraphNode, type OpenSubs, type WholeInput, ROOT_ID, drawnContextIds } from "../lib/agentGraph";
 import {
@@ -310,6 +313,8 @@ export function AgentLenses({
   /** AMR-7: the folds of the whole map, and "working now" of the scale group. */
   const [treeFolds, setTreeFolds] = useState<TreeFolds>(OPEN_TREE);
   const [workingOnly, setWorkingOnly] = useState(false);
+  /** AMR-8: a topology count of the scale group narrows the map to the teams of that topology. */
+  const [topologyOnly, setTopologyOnly] = useState<Topology | null>(null);
   const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const signedIn = useAccess().access.email;
@@ -469,10 +474,18 @@ export function AgentLenses({
   const ended = useMemo(() => ({ ids: endedSet, open: endedOpen && !doneFolded }), [endedSet, endedOpen, doneFolded]);
   /** AMR-7: "working now" of the scale group narrows the map, with the station filter. */
   const narrowed = useMemo(() => {
-    if (!whole || !workingOnly || !model) return only;
-    const working = model.sessions.filter((s) => s.state === "working" && (!only || only.has(s.id))).map((s) => s.id);
-    return new Set(working);
-  }, [whole, workingOnly, model, only]);
+    if (!whole || !model || (!workingOnly && !topologyOnly)) return only;
+    // AMR-8: the members of the teams of the picked topology, in the tree of the station filter.
+    const teams = topologyOnly
+      ? topologySessions(wholeTree(model, { person: scope, only, ended, pin: selected, starts: seenStarts, me: mine }), topologyOnly)
+      : null;
+    // A topology with no team left filters nothing.
+    const inTeam = teams && teams.size > 0 ? teams : null;
+    const kept = model.sessions.filter(
+      (s) => (!workingOnly || s.state === "working") && (!only || only.has(s.id)) && (!inTeam || inTeam.has(s.id)),
+    );
+    return new Set(kept.map((s) => s.id));
+  }, [whole, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine]);
   const wholeInput = useMemo<WholeInput | null>(
     () => (whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed } : null),
     [whole, treeFolds, treeSubs, treeFailed],
@@ -646,12 +659,20 @@ export function AgentLenses({
   const onScale = useCallback(
     (filter: ScaleFilter) => {
       if (filter.kind === "working") setWorkingOnly((old) => !old);
+      else if (filter.kind === "topology") setTopologyOnly((old) => (old === filter.topology ? null : filter.topology));
       else if (shape) foldTo(foldsToLevel(shape, filter.level));
     },
     [shape, foldTo],
   );
   const scale = useMemo(
-    () => (shape ? scaleFacts(scaleCounts(shape), { cut: shown?.cut ?? null, truncated: shown?.truncated ?? false, doneFolded }) : null),
+    () =>
+      shape
+        ? [
+            ...scaleFacts(scaleCounts(shape), { cut: shown?.cut ?? null, truncated: shown?.truncated ?? false, doneFolded }),
+            // AMR-8: the topology counts join the one scale group. They add no second strip.
+            ...topologyFacts(topologyCounts(shape)),
+          ]
+        : null,
     [shape, shown, doneFolded],
   );
   const onStation = useCallback(
@@ -989,6 +1010,7 @@ export function AgentLenses({
           scale={scale}
           onScale={onScale}
           workingOn={workingOnly}
+          topologyOn={topologyOnly}
         />
         {emptyWords ? (
           <p data-agent-lens-empty="" className="p-4 text-sm text-muted-foreground">
