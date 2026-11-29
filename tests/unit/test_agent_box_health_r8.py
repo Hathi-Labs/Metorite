@@ -910,6 +910,32 @@ class TestOffline:
         offline = {m["connection_id"]: m["offline"] for m in out["machines"]}
         assert offline == {live.c["box_a"]: False, live.c["box_a2"]: True}
 
+    async def test_exactly_three_minutes_is_not_yet_offline(self, live, monkeypatch):
+        """"Older than 3 minutes" is strict: a row of exactly 180 s is online
+        (verifier finding 3: a `<=` would pass every other test)."""
+        fixed = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
+        monkeypatch.setattr(box_health, "_fixed_now", fixed)
+        _seed_row(live, "box_a", OWNER_A,
+                  at=f"CAST('{(fixed - timedelta(seconds=180)).isoformat()}' AS timestamptz)")
+        boxes = _boxes(await _person_get(live, ADMIN_A))
+        assert boxes[live.c["box_a"]]["offline"] is False
+
+    async def test_the_cap_cuts_the_list_and_says_so(self, live, monkeypatch):
+        """Verifier finding 2 (R7): with a cap of 1 and two boxes, the read
+        returns one box and `truncated: true`, through the route and the tool."""
+        monkeypatch.setattr(agent_oauth, "BOX_MACHINES_MAX", 1)
+        _seed_row(live, "box_a", OWNER_A)
+        _seed_row(live, "box_a2", MEMBER_A2)
+        r = await _person_get(live, ADMIN_A)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert len(body["machines"]) == 1 and body["truncated"] is True
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        assert len(out["machines"]) == 1 and out["truncated"] is True
+        monkeypatch.setattr(agent_oauth, "BOX_MACHINES_MAX", 2)
+        body = (await _person_get(live, ADMIN_A)).json()
+        assert len(body["machines"]) == 2 and body["truncated"] is False
+
     async def test_the_database_clock_decides_in_production(self, live):
         assert box_health._fixed_now is None
         _seed_row(live, "box_a", OWNER_A, at="now() - interval '10 seconds'")
