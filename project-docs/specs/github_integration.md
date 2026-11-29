@@ -23,7 +23,7 @@ The owner decided G-1 to G-9 on 2026-10-18 (§3). No owner question is open (§2
 
 **Not in scope:**
 
-- **A write to GitHub.** The App asks for read permissions only (§13.2). It posts no comment, no check and no status. A later slice that needs a write names its permission and its reason first.
+- **A write to GitHub.** The App asks for read permissions, and one write: Issues (§13.2, SF-6). GH-0 to GH-8 post no comment, no check and no status. SF-8 posts the issue comment. A later slice that needs a write names its permission and its reason first.
 - **More than one installation for each organization.** One org maps to one installation in v1. The unique index of `integration_connections` already allows one `github` row for each org (§9.3). The owner confirmed this rule on 2026-10-18 (G-6).
 - **User-to-server tokens for a session.** WS-56 (`external_agent_dispatch.md` D-DX-2) proposes them. This App is the App that WS-56 would use, and its manifest already names a callback URL. This spec uses a user token only once, to check an installation (§7.3), and keeps none.
 - **GitLab and Bitbucket.** `task_references.md` reads only GitHub, and so does this spec.
@@ -518,9 +518,11 @@ An open agent run on the task stays open. The agent finishes it. Nothing moves a
 | Checks | read | `check_suite` and `check_run` events and `GET …/check-runs` |
 | Commit statuses | read | `status` events and `GET …/status` |
 | Members (organization) | read | `GET /user/memberships/orgs/{org}` for the admin check of §7.3 step 7. Only a user token uses it |
+| Issues | write | SF-8 posts one status comment for each step and closes the issue on Live. Added by SF-6 (task 4313), D237 |
+| Dependabot alerts (`vulnerability_alerts`) | read | The factory reads the open security alerts of a repository. Added by SF-6 (task 4313), D237 |
 | Contents | none | Not needed (G-9). `GET …/pulls/{n}` works with Pull requests (read) (§4.2 fact 12) |
 
-No permission is `write`. GitHub lists `GET /user/memberships/orgs/{org}` under Members (read), for user tokens only (<https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps>). The App subscribes to `pull_request`, `check_suite`, `check_run` and `status`. The two installation events need no subscription.
+One permission is `write`: Issues, for the SF-8 write-back (D237). Every other permission is read. GitHub lists `GET /user/memberships/orgs/{org}` under Members (read), for user tokens only (<https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps>). The App subscribes to `pull_request`, `check_suite`, `check_run`, `status` and `issues`. The `issues` event is added by SF-6 (task 4313), D237. The two installation events need no subscription.
 
 ### 13.3 R5, item by item
 
