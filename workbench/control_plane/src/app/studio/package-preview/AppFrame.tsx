@@ -447,8 +447,10 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
               allClear={queue} onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }
-        // A tile of a dashboard (STU-LY-7): its own loading, error and empty state, so one tile never blanks the page.
-        if (preset === "dashboard" && src && (view?.block === "stat" || view?.block === "chart")) {
+        // A tile of a dashboard (STU-LY-7) or of App Home (LOOK-1): its own loading, error and empty state, so one
+        // tile never blanks the page.
+        const tiled = preset === "dashboard" || preset === "app_home";
+        if (tiled && src && (view?.block === "stat" || view?.block === "chart")) {
           // The tile opens the page that draws a list of its object, when the app has one (STU-LY-7b). Back returns.
           // A loading, refused or failed tile draws no link (`footer`).
           const to = linkOf(view.id);
@@ -464,10 +466,19 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
             </div>
           );
         }
-        // The worklist of a dashboard has the same states and the same Retry as a tile.
-        if (preset === "dashboard" && src && built.page.regions.worklist?.includes(id)) {
+        // The worklist of a dashboard has the same states and the same Retry as a tile. On App Home it is
+        // "Needs you", and an empty one is a success: "All clear" (LOOK-1).
+        if (tiled && src && built.page.regions.worklist?.includes(id)) {
           return (
             <LayoutList source={src} door={door} active={0} tile shape="rows" period={periodText}
+              allClear={preset === "app_home"}
+              noun={(view!.title || view!.id).toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
+          );
+        }
+        // The recent rows of App Home have the same states and the same Retry (LOOK-1).
+        if (preset === "app_home" && src && built.page.regions.recent?.includes(id)) {
+          return (
+            <LayoutList source={src} door={door} active={0} tile shape="rows"
               noun={(view!.title || view!.id).toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }

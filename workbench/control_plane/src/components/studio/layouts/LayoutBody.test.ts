@@ -176,7 +176,8 @@ describe("the frame", () => {
     expect(frame).toContain("Open the list");
   });
   it("gives the worklist of a dashboard the same shared states and Retry", () => {
-    expect(frame).toContain('preset === "dashboard" && src && built.page.regions.worklist?.includes(id)');
+    expect(frame).toContain('const tiled = preset === "dashboard" || preset === "app_home";');
+    expect(frame).toContain("tiled && src && built.page.regions.worklist?.includes(id)");
     expect(frame).toMatch(/<LayoutList[^>]*tile shape="rows"/);
   });
 });
@@ -211,6 +212,12 @@ describe("App Home (LOOK-1)", () => {
   it("gives the page no list bar, as for a dashboard", () => {
     const src = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
     expect(src).toMatch(/layout === "dashboard" \|\| built\.page\.layout === "app_home"\) return null/);
+  });
+  it("gives each number, Needs you and Recent the shared states, and an empty Needs you says All clear", () => {
+    const frame = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
+    expect(frame).toContain('tiled && src && (view?.block === "stat" || view?.block === "chart")');
+    expect(frame).toContain('allClear={preset === "app_home"}');
+    expect(frame).toContain('preset === "app_home" && src && built.page.regions.recent?.includes(id)');
   });
   it("puts 2 numbers per row on a phone and 4 from a tablet", () => {
     expect(home({ kpis: ["a"] })).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*sm:grid-cols-4/);
