@@ -147,8 +147,6 @@ def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     monkeypatch.setattr(agents, "_request", fake_request)
     monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", card)
     monkeypatch.setattr("acb_skills.ask_tools.confirmation_channel_open", lambda: True)
-    monkeypatch.setattr(agents.get_settings(), "email_shared_mailbox", False,
-                        raising=False)
     return g
 
 
@@ -401,18 +399,24 @@ async def test_a_shared_mailbox_refuses_the_removal_before_any_card(
     assert not any(p.endswith("/storage/older") for _m, p, _b, _q in gw.calls)
 
 
-async def test_with_the_shared_switch_on_a_row_with_no_field_refuses(
-    gw: Gateway, chat, monkeypatch,
-) -> None:
-    """The list has no ``shared`` field before SM-7. While the switch is on,
-    the tool cannot tell, so it refuses (fail closed)."""
-    monkeypatch.setattr(agents.get_settings(), "email_shared_mailbox", True, raising=False)
-    out = await agents.update_account(BOX, remove_before="2025-01-01")
-    assert "is a shared mailbox" in out
-    assert gw.cards == [] and gw.writes == []
+async def test_a_row_that_says_it_is_private_removes(gw: Gateway, chat) -> None:
+    """Non-vacuity of the shared tests: ``shared`` false removes."""
     gw.accounts[0]["shared"] = False
     await agents.update_account(BOX, remove_before="2025-01-01")
-    assert len(gw.writes) == 1, "a row that says it is private still refused"
+    assert len(gw.writes) == 1
+
+
+def test_no_shared_mailbox_exists_that_the_list_cannot_name() -> None:
+    """Decision 4, the fence of the gap. The tool knows a shared mailbox only
+    by the ``shared`` field of ``GET /email/accounts`` (SM-7). No route makes
+    a mailbox shared before SM-3. So this fails when a share route exists and
+    the list still has no ``shared`` field: build SM-7 first, or refuse here."""
+    from gateway.routes.email.core import router
+    from gateway.routes.email.transport.accounts import EmailAccountModel
+
+    share = [r.path for r in router.routes
+             if getattr(r, "path", "").rstrip("/").endswith(("/share", "/grants"))]
+    assert "shared" in EmailAccountModel.model_fields or not share, share
 
 
 # ── 3. The hold: a chat that read mail, and a no-egress run (decision 2) ─────

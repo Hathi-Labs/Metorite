@@ -1173,9 +1173,10 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
 - **The mailbox.** The id from the model must be in the member's own list
   (`GET /email/accounts`) before any card. A failed read refuses. No argument
   names a member or an organization. A shared mailbox refuses the removal
-  before any card (decision 4). The list has no field for a shared mailbox
-  before SM-7 (`shared_mailbox.md` §9). So while `EMAIL_SHARED_MAILBOX` is on,
-  a row with no `shared` field refuses too.
+  before any card (decision 4). The tool reads the `shared` field of the list,
+  which SM-7 adds (`shared_mailbox.md` §9). Today no route makes a mailbox
+  shared, so no shared mailbox exists. A test fails when a share route exists
+  and the list has no `shared` field.
 - **Acceptance.**
   1. The three rows are COVERED, and the email ceiling is 2
      (`test_chat_parity.py`).

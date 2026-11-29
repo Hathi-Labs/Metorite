@@ -119,7 +119,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "sync_account"):
             "373ec990878c08145278a158244c474faf944b894696d6a819e27c039f285995",
         (EA, "update_account"):
-            "0d71757c89b7f80296d0e8d04ebdb72dc1bb2b0abe16ade729c347b293a4cd48",
+            "6f14bdf9341f8f9f76c45bda259a45894f8c0f7a75122c9a262b08f88a820b15",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -153,7 +153,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "sync_account"):
             "cef10ee4f7132210b985861ff53483513495252afde4d68aba92cb2a6adefa53",
         (EA, "update_account"):
-            "e826298bbf2eefa158d5592ab59e29f16931d7d494448d1726b5e8a7b7daab6f",
+            "2b7e15c226dcc02a5b9b26e07e9e39ee85d178af16be3f12b453b8b92f4c4e33",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },

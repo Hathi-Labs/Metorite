@@ -19,7 +19,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Awaitable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
@@ -1341,22 +1341,17 @@ async def _own_mailbox_row(account_id: str | None, tool: str) -> tuple[dict[str,
 
 
 def _mailbox_is_shared(row: dict[str, Any]) -> bool:
-    """True when the mailbox *row* is shared, or when the tool cannot tell
-    (decision 4). It fails closed.
+    """True when the mailbox *row* is shared (decision 4).
 
-    ``GET /email/accounts`` has no field for a shared mailbox today.
-    ``shared_mailbox.md`` §9 adds ``shared`` to it in slice SM-7. Until then,
-    no member reaches a shared mailbox while ``EMAIL_SHARED_MAILBOX`` is off
-    (``mailbox_access.py``). So a row with no ``shared`` field reads as shared
-    while that switch is on, or when the switch cannot be read."""
-    if row.get("shared_since") or row.get("shared") not in (None, False):
-        return True
-    if "shared" in row:
-        return False
-    try:
-        return bool(getattr(get_settings(), "email_shared_mailbox", False))
-    except Exception:  # fail closed: the removal refuses
-        return True
+    ``GET /email/accounts`` has no field for a shared mailbox today, and no
+    route makes a mailbox shared: slice SM-3 builds the share route, and
+    slice SM-7 adds ``shared`` to the list (``shared_mailbox.md`` §9). So any
+    truthy ``shared`` or ``shared_since`` of the row refuses. The tool does not
+    read ``EMAIL_SHARED_MAILBOX``: ``mailbox_access.py`` is its one reader.
+    ``test_email_p2b_writes.py`` fails when a share route exists while the
+    list has no ``shared`` field, so a shared mailbox never reaches this
+    test unseen."""
+    return bool(row.get("shared_since")) or row.get("shared") not in (None, False)
 
 
 def _past_day(value: Any) -> bool:
@@ -1380,9 +1375,17 @@ def _count(value: Any) -> int | None:
         return None
 
 
-def _utc_text(iso: str) -> str:
-    """"2025-01-01 00:00 UTC" of an ISO time that the server gave in UTC."""
-    return f"{iso[:16].replace('T', ' ')} UTC"
+def _utc_parts(iso: str) -> tuple[str, str] | None:
+    """``("2025-01-01", "2025-01-01 00:00 UTC")`` of an ISO time of the
+    server, or None when the text is no time with a zone."""
+    try:
+        when = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    when = when.astimezone(UTC)
+    return when.date().isoformat(), when.strftime("%Y-%m-%d %H:%M UTC")
 
 
 async def _older_preview(box: str, remove_before: str) -> tuple[dict[str, Any] | None, str]:
@@ -1403,13 +1406,14 @@ async def _older_preview(box: str, remove_before: str) -> tuple[dict[str, Any] |
     preview = preview if isinstance(preview, dict) else {}
     cutoff = preview.get("before")
     shown, size = _count(preview.get("messages")), _count(preview.get("bytes"))
-    if not isinstance(cutoff, str) or not _past_day(cutoff) or shown is None \
-            or size is None:
+    parts = _utc_parts(cutoff) if isinstance(cutoff, str) else None
+    if parts is None or shown is None or size is None:
         return None, _OLDER_NO_COUNT
-    return {"before": cutoff, "messages": shown, "bytes": size}, ""
+    return {"before": cutoff, "day": parts[0], "when": parts[1],
+            "messages": shown, "bytes": size}, ""
 
 
-async def _send_removal(box: str, cutoff: str) -> tuple[int | None, str]:
+async def _send_removal(box: str, cutoff: str, day: str) -> tuple[int | None, str]:
     """``(removed, "")`` of ``POST .../storage/remove-older`` with *cutoff*,
     once. ``(None, answer)`` for a 409 or a late answer. ``(None, "")`` when
     the route gave no count."""
@@ -1422,7 +1426,7 @@ async def _send_removal(box: str, cutoff: str) -> tuple[int | None, str]:
             return None, _OLDER_BUSY
         raise
     except httpx.TimeoutException:
-        return None, _OLDER_LATE.format(before=cutoff[:10])
+        return None, _OLDER_LATE.format(before=day)
     try:
         done = resp.json() if resp.content else {}
     except ValueError:
@@ -1463,7 +1467,7 @@ async def _remove_older_mail(account_id: str, remove_before: str, *, alone: bool
     if preview is None:
         return refusal
     cutoff, shown, size = preview["before"], preview["messages"], preview["bytes"]
-    when = _utc_text(cutoff)
+    day, when = preview["day"], preview["when"]
     if shown == 0:
         return (f"Nothing to remove. Metorite keeps no mail of {label} received "
                 f"before {when}, drafts aside.")
@@ -1486,13 +1490,13 @@ async def _remove_older_mail(account_id: str, remove_before: str, *, alone: bool
     )
     if refusal:
         return refusal
-    removed, said = await _send_removal(box, cutoff)
+    removed, said = await _send_removal(box, cutoff, day)
     if said:
         return said
     if removed is None:
         return (f"Metorite took the removal of the mail of {label} received before "
                 f"{when}, and gave no count. Read the count again with "
-                f"get_account_overview and older_than={cutoff[:10]}.")
+                f"get_account_overview and older_than={day}.")
     lines = [
         f"Removed {removed} email(s) of {label} received before {when} from "
         "Metorite. The provider keeps them.",
