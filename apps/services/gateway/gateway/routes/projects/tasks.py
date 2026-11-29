@@ -1265,6 +1265,12 @@ async def get_task(
             result["cycle"] = await cycles.task_open_cycle(db, vis, row.id)
         # SP-8a — the contract of an epic, or null (§13.3).
         result["epic_contract"] = await epic_contract_of(db, row)
+        # SW-119 — where the work is: stage, stage_since and stage_link. Dark
+        # behind AGENT_MAP_ORGS, the flag of the map read.
+        from gateway.routes.projects.work_stage import attach_work_stage
+
+        await attach_work_stage(db, [result],
+                                organization_id=getattr(user, "organization_id", None))
         return result
 
 

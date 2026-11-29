@@ -11,7 +11,9 @@ import { buildLensModel } from "../lib/agentLenses";
 import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails } from "./AgentDetails";
-import { GraphCard, NODE_MOVE, readingOrder } from "./AgentGraphLens";
+import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
+import { GRAPH_H } from "../lib/agentGraph";
+import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const model = buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" });
@@ -135,5 +137,123 @@ describe("the node cards of the map", () => {
     expect(card.props.word).toBe("+0 working");
     card.props.onOpen();
     expect(onBucket).toHaveBeenCalledWith("ana@x.test", "working", 12);
+  });
+});
+
+describe("the cards of the whole map (AMR-7)", () => {
+  const whole = layoutGraph(
+    buildLensModel(
+      {
+        ...splitFleet(),
+        sessions: splitFleet().sessions.map((s, i) => (i < 3 ? { ...s, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const } : s)),
+      },
+      new Map(),
+      { email: "ana@x.test" },
+    ),
+    { ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: OPEN_TREE, subs: new Map() } },
+  );
+  const machine = whole.nodes.find((n) => n.kind === "machine" && n.label === "metorite-home")!;
+  const unnamed = whole.nodes.find((n) => n.kind === "machine" && n.machineKey === "none")!;
+  const drawNode = (node: GraphNode, over: Partial<Data> = {}) =>
+    renderToStaticMarkup(createElement(GraphCard, { data: data(node, over) }));
+  it("draws a machine with its name, its kind icon and its rollup", () => {
+    const out = drawNode(machine);
+    expect(out).toContain('data-agent-graph-machine="open"');
+    expect(text(out)).toContain("metorite-home");
+    expect(out).toContain('data-agent-rollup=""');
+    expect(out).toMatch(/aria-label="Machine metorite-home, Server, reported\. \d+ agents?/);
+    expect(text(drawNode(unnamed))).toContain(NO_MACHINE_WORD);
+  });
+  it("gives each parent node a chevron, and Shift and a click folds the whole branch", () => {
+    const onFold = vi.fn();
+    const out = drawNode(machine, { onFold });
+    expect(out).toContain("data-agent-chevron");
+    expect(out).toContain(`title="${CHEVRON_TIP}"`);
+    for (const id of ["root", "p:ana@x.test"]) expect(drawNode(whole.nodes.find((n) => n.id === id)!)).toContain("data-agent-chevron");
+  });
+  it("hides the rollup line under 60 % zoom, and keeps the name", () => {
+    const out = drawNode(machine, { namesOnly: true });
+    expect(out).not.toContain("data-agent-rollup");
+    expect(text(out)).toContain("metorite-home");
+  });
+});
+
+describe("a collapsed node of the whole map shows its rollup at every zoom (AMR-7)", () => {
+  const m = buildLensModel(
+    {
+      ...splitFleet(),
+      sessions: splitFleet().sessions.map((x, i) =>
+        i < 3
+          ? { ...x, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const, subagents: { total: 4, working: 2, failed: 0, done: 2, names: [] } }
+          : x,
+      ),
+    },
+    new Map(),
+    { email: "ana@x.test" },
+  );
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  const collapsed = layoutGraph(m, { ...base, whole: { folds: FOLDED_TREE, subs: new Map() } });
+  const draw = (node: GraphNode, namesOnly: boolean) =>
+    renderToStaticMarkup(createElement(GraphCard, { data: data(node, { namesOnly }) }));
+  const person = collapsed.nodes.find((n) => n.id === "p:ana@x.test")!;
+  it("draws the rollup of a collapsed person card, under 60 % zoom too", () => {
+    for (const namesOnly of [false, true]) {
+      const out = text(draw(person, namesOnly));
+      expect(out).toContain("ana@x.test");
+      expect(out).toMatch(/\d+ machines? ·/);
+      expect(out).toMatch(/\d+ agents/);
+    }
+    expect(draw(person, true)).toContain('data-agent-rollup="large"');
+  });
+  it("draws the rollup of a collapsed machine and orchestrator under 60 % zoom", () => {
+    const toOrch = layoutGraph(m, { ...base, whole: { folds: foldsToLevel(wholeTree(m, { person: "" }), "orchestrators"), subs: new Map() } });
+    const orch = toOrch.nodes.find((n) => n.kind === "orch" && n.folded)!;
+    expect(draw(orch, true)).toContain('data-agent-rollup="large"');
+    const toMachines = layoutGraph(m, { ...base, whole: { folds: foldsToLevel(wholeTree(m, { person: "" }), "machines"), subs: new Map() } });
+    const machine = toMachines.nodes.find((n) => n.kind === "machine")!;
+    expect(draw(machine, true)).toContain('data-agent-rollup="large"');
+    expect(text(draw(machine, true))).toMatch(/\d+ agents?/);
+  });
+  it("draws the rollup of an agent whose sub-agent rows are folded", () => {
+    const tree = wholeTree(m, { person: "" });
+    const agentWithSubs = tree.sessions.find((x) => x.subs.total > 0 && x.dispatchers.length > 0)!;
+    const folds = toggleFold(OPEN_TREE, tree, subsNodeId(agentWithSubs.id), false);
+    const g = layoutGraph(m, { ...base, whole: { folds, subs: new Map() } });
+    const card = g.nodes.find((n) => n.id === `s:${agentWithSubs.id}`)!;
+    expect(text(draw(card, true))).toContain("4 subagents · 2 working");
+  });
+});
+
+describe("the large rollup fits its card at the zoom of Fit (AMR-7)", () => {
+  // A five-part rollup with two-digit counts: the brief's own example, and worse.
+  const parts = ["12 need you", "14 machines", "47 agents", "96 subagents", "31 working"];
+  const out = renderToStaticMarkup(createElement(Rollup, { parts, large: true, lines: ROLLUP_FIT.person }));
+  it("keeps 'needs you' first, on its own line, in the warning tone, and never clamped", () => {
+    const need = out.slice(out.indexOf("data-agent-rollup-need"));
+    expect(need.slice(0, need.indexOf("</span>"))).toContain("12 need you");
+    expect(out.indexOf("data-agent-rollup-need")).toBeLessThan(out.indexOf("data-agent-rollup-rest"));
+    expect(out).toMatch(/data-agent-rollup-need="" class="[^"]*text-warning/);
+    expect(out).not.toMatch(/data-agent-rollup-need="" class="[^"]*line-clamp/);
+  });
+  it("clamps the other parts to the lines that the card holds, with the full text in the title", () => {
+    expect(out).toMatch(/data-agent-rollup-rest="" class="[^"]*line-clamp-2/);
+    expect(out).toContain('title="12 need you · 14 machines · 47 agents · 96 subagents · 31 working"');
+    const orch = renderToStaticMarkup(createElement(Rollup, { parts, large: true, lines: ROLLUP_FIT.orch }));
+    expect(orch).toMatch(/data-agent-rollup-rest="" class="[^"]*line-clamp-1/);
+  });
+  it("fits each card box: the name, the needs-you line and the clamped lines", () => {
+    const tall = (rest: number) => ROLLUP_FIT.pad + ROLLUP_FIT.nameLine + (1 + rest) * ROLLUP_FIT.line;
+    expect(tall(ROLLUP_FIT.person)).toBeLessThanOrEqual(GRAPH_H.card);
+    expect(tall(ROLLUP_FIT.orch)).toBeLessThanOrEqual(GRAPH_H.orch);
+  });
+  it("draws a person card of the whole map with the clamp", () => {
+    const fleetModel = buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" });
+    const g = layoutGraph(fleetModel, {
+      ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e,
+      whole: { folds: FOLDED_TREE, subs: new Map() },
+    });
+    const person = g.nodes.find((n) => n.id === "p:ana@x.test")!;
+    const html = renderToStaticMarkup(createElement(GraphCard, { data: data(person, { namesOnly: true }) }));
+    expect(html).toMatch(/data-agent-rollup-rest="" class="[^"]*line-clamp-2/);
   });
 });

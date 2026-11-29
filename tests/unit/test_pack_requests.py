@@ -403,6 +403,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_templates": ("list the meeting templates",),
     "notes_glossary": ("show my notes glossary",),
     "notes_copilot_instructions": ("show my copilot instructions",),
+    # P-5b-5 (task 3946): the send of my own brief, on one card each time.
+    "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
     # -- notes: four writes of the Note Taker setup (task 4117) --
     "notes_update_settings": ("change my note taker settings",
                               "turn off live transcription"),
