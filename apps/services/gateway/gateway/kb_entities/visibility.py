@@ -21,15 +21,18 @@ decides the rule:
   never matches it. The sweep owns each host-shaped alias of a
   ``crm_companies`` entity (``graph._alias_remove_sql``), and the fence
   ``test_the_sweep_is_the_only_writer_of_company_aliases`` keeps it the one
-  writer. So this module hides exactly the aliases that the sweep owns:
-  :data:`HOST_SHAPE` on :data:`SWEEP_ALIAS_TABLE`;
+  writer. So this module hides EVERY alias of a :data:`SWEEP_ALIAS_TABLE`
+  entity. A shape test is not enough: the sweep writes a host with no shape
+  test, so a host that is not ASCII (``пример.рф``), one with ``_`` or one
+  with a trailing dot passed the old :data:`HOST_SHAPE` rule and leaked (the
+  Opus review of PR 3023, proved by a real sweep on a scratch database);
 * every other alias was typed by a member (``ensure_entity`` through
   ``POST /knowledge/entities``, under the space rule), or set by an operator.
   It shows with its entity.
 
-The Python test fails closed: an alias hides when its ``lower()``, its
-``casefold()`` or its form with no marks is host-shaped. The next writer of a
-third kind of alias first adds a source column for each alias (§13.5).
+No member can type an alias on a ``crm_companies`` entity, so this hides no
+typed alias. The next writer of a third kind of alias first adds a source
+column for each alias (§13.5).
 
 **A link** (:func:`visible_links`, :func:`shown_links`). A member sees a
 link only when the member can open both ends, through the ``open`` of each
@@ -49,8 +52,6 @@ registry can import it at load time with no cycle.
 
 from __future__ import annotations
 
-import re
-import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
@@ -75,7 +76,6 @@ __all__ = [
 #: constant, so the sweep and this rule share one shape. No quote and no
 #: colon, so it sits in SQL as a literal.
 HOST_SHAPE = "^[a-z0-9-]+([.][a-z0-9-]+)+$"
-_HOST_RE = re.compile(HOST_SHAPE)
 
 #: The owner table of the entities whose host aliases the sweep writes.
 SWEEP_ALIAS_TABLE = "crm_companies"
@@ -90,19 +90,15 @@ MAX_ENTITIES = 200
 
 # ── The alias rule ──────────────────────────────────────────────────────────
 
-def _host_shaped(alias: str) -> bool:
-    """True when any lower-case form of *alias* is host-shaped. Fails closed."""
-    plain = "".join(c for c in unicodedata.normalize("NFKD", alias)
-                    if not unicodedata.combining(c))
-    return any(_HOST_RE.match(form) for form in
-               (alias.lower(), alias.casefold(), plain.lower(), plain.casefold()))
-
-
 def alias_shown(ref_table: Any, alias: Any) -> bool:
-    """True when a member may see *alias* on an entity of *ref_table*."""
+    """True when a member may see *alias* on an entity of *ref_table*.
+
+    Every alias of a :data:`SWEEP_ALIAS_TABLE` entity hides, whatever its
+    shape, because only the sweep writes them.
+    """
     if not isinstance(alias, str):
         return False
-    return not (ref_table == SWEEP_ALIAS_TABLE and _host_shaped(alias))
+    return ref_table != SWEEP_ALIAS_TABLE
 
 
 def shown_aliases(ref_table: Any, aliases: Iterable[Any] | None) -> list[str]:
@@ -113,11 +109,13 @@ def shown_aliases(ref_table: Any, aliases: Iterable[Any] | None) -> list[str]:
 def alias_shown_sql(ref_table: str, alias: str) -> str:
     """The SQL twin of :func:`alias_shown`, for the ``q`` match.
 
-    *ref_table* and *alias* are code expressions, never input. A NULL gives
-    no match, so it fails closed.
+    *ref_table* and *alias* are code expressions, never input. It matches
+    :func:`alias_shown`: an alias of a :data:`SWEEP_ALIAS_TABLE` entity never
+    matches, and an entity with no ``ref_table`` keeps its typed aliases.
+    *alias* stays in the signature so each caller names the alias it guards.
     """
-    return (f"NOT ({ref_table} = '{SWEEP_ALIAS_TABLE}' "
-            f"AND lower({alias}) ~ '{HOST_SHAPE}')")
+    del alias  # the rule reads the table only
+    return f"({ref_table} IS DISTINCT FROM '{SWEEP_ALIAS_TABLE}')"
 
 
 # ── The entity rule ─────────────────────────────────────────────────────────

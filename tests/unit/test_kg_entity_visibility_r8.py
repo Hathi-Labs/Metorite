@@ -143,7 +143,10 @@ async def test_a_crm_member_never_sees_the_host_alias(ns, customer, app_engine) 
     from gateway.kb_entities import resolver
 
     seller, eid = customer["seller"], customer["eid"]
-    want = [f"ACME-{TAG}"]
+    # Only the sweep writes an alias of a customer entity, so EVERY alias of
+    # one hides, the dotted host and the plain "ACME-<tag>" alike (the Opus
+    # review of PR 3023: a shape rule leaked hosts that are not ASCII).
+    want: list[str] = []
     listed = [r for r in await _listed(ns, seller, "customer") if r["id"] == eid]
     assert [r["aliases"] for r in listed] == [want]
     got = await _ok(ns, seller, "GET", f"/knowledge/entities/{eid}")
@@ -153,17 +156,18 @@ async def test_a_crm_member_never_sees_the_host_alias(ns, customer, app_engine) 
     assert by_ref["id"] == eid and by_ref["aliases"] == want
     everything = (await _ok(ns, seller, "GET", "/knowledge/entities"))["entities"]
     assert HOST not in str(everything)
+    assert f"ACME-{TAG}" not in str(everything)
 
-    # q never matches the host alias, and still matches the typed one.
+    # q never matches an alias of a customer entity, and still matches its name.
     assert await _listed(ns, seller, "customer", HOST) == []
     assert await _listed(ns, seller, "customer", f"acme-{TAG}.") == []
-    assert [r["id"] for r in await _listed(ns, seller, "customer", f"acme-{TAG}")] == [eid]
-    # resolve_alias never matches the host alias either.
+    assert eid in [r["id"] for r in await _listed(ns, seller, "customer", f"Acme {TAG}")]
+    # resolve_alias never returns an alias of a customer entity either.
     assert await _in_tenant(ns, ns.org_a,
                             lambda db: resolver.resolve_alias(db, seller, HOST)) == []
     hits = await _in_tenant(ns, ns.org_a,
                             lambda db: resolver.resolve_alias(db, seller, f"acme-{TAG}"))
-    assert [h["id"] for h in hits] == [eid] and hits[0]["aliases"] == want
+    assert all(h["aliases"] == [] for h in hits if h["id"] == eid)
 
 
 # ── 2. A member-typed alias on a Knowledge entity still shows ───────────────

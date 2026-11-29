@@ -164,12 +164,20 @@ def test_the_fence_flags_a_new_reader() -> None:
     ("crm_companies", "acme.co.in", False),
     ("crm_companies", "ACME.com", False),
     ("crm_companies", "mail-1.acme.io", False),
-    # The sweep owns each host-shaped alias of a customer entity, so a dotted
-    # name fails closed too.
     ("crm_companies", "J.P.Morgan", False),
     ("crm_companies", "Ácme.com", False),
-    ("crm_companies", "ACME-1", True),
-    ("crm_companies", "the Penrose", True),
+    # Only the sweep writes an alias of a customer entity, so EVERY alias of
+    # one hides, whatever its shape. A shape rule leaked these (the Opus
+    # review of PR 3023 proved each through a real sweep): a host that is
+    # not ASCII, a host with "_", a host with a trailing dot.
+    ("crm_companies", "пример.рф", False),
+    ("crm_companies", "कंपनी.भारत", False),
+    ("crm_companies", "例え.jp", False),
+    ("crm_companies", "acme_co.com", False),
+    ("crm_companies", "acme.com.", False),
+    ("crm_companies", "ACME-1", False),
+    ("crm_companies", "the Penrose", False),
+    (None, "the Penrose", True),
     ("kb_entities", "acme.co.in", True),
     ("kb_entities", "PX-1", True),
     ("pm_projects", "px.1", True),
@@ -194,8 +202,7 @@ def test_the_sweep_and_the_rule_share_one_host_shape() -> None:
 
 def test_the_sql_twin_names_the_table_and_the_shape() -> None:
     sql = visibility.alias_shown_sql("e.ref_table", "ke_a.v")
-    assert sql == ("NOT (e.ref_table = 'crm_companies' "
-                   f"AND lower(ke_a.v) ~ '{visibility.HOST_SHAPE}')")
+    assert sql == "(e.ref_table IS DISTINCT FROM 'crm_companies')"
     assert "'" not in visibility.HOST_SHAPE and ":" not in visibility.HOST_SHAPE
 
 
@@ -222,13 +229,15 @@ def test_a_row_dict_drops_the_host_alias() -> None:
     row = type("Row", (), {"entity_id": "e", "ref_id": "r", "name": "Acme",
                            "aliases": ["acme.com", "ACME-1"], "space_id": None,
                            "page_id": None})()
-    assert registry._row_dict(rule, row)["aliases"] == ["ACME-1"]
+    # Only the sweep writes an alias of a customer entity, so none shows.
+    assert registry._row_dict(rule, row)["aliases"] == []
 
 
 def test_the_resolver_never_matches_a_hidden_alias() -> None:
     row = {"name": "Acme", "ref_table": "crm_companies", "aliases": ["acme.com", "ACME-1"]}
     assert not resolver.matches_query(row, resolver.fold("acme.com"))
-    assert resolver.matches_query(row, resolver.fold("acme-1"))
+    assert not resolver.matches_query(row, resolver.fold("acme-1"))
+    assert resolver.matches_query(row, resolver.fold("acme"))  # the name still matches
     assert resolver._alias_hits([row], resolver.fold("acme.com")) == []
     mine = {"name": "X", "ref_table": "kb_entities", "aliases": ["acme.com"]}
     assert resolver._alias_hits([mine], resolver.fold("acme.com")) == [mine]
@@ -270,7 +279,7 @@ def test_visible_entities_composes_the_owner_rule(monkeypatch) -> None:
     got = asyncio.run(visibility.visible_entities(
         None, object(), [*rows, hidden, "not-an-id", *rows]))
     assert list(got) == list(rows)
-    assert got[next(iter(rows))]["aliases"] == ["ACME-1"]
+    assert got[next(iter(rows))]["aliases"] == []
     assert asked == [*rows, hidden]
 
 
