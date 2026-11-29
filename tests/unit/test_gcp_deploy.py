@@ -261,7 +261,19 @@ def test_dbuser_keeps_the_password_off_the_command_line():
 
 def test_the_web_rule_opens_80_and_443_only():
     text = _read(GCP / "infra.sh")
-    allows = re.findall(r"--action=ALLOW[^\n]*\n[^\n]*--rules=(\S+)", text)
+    # Join each command across its "\\" line breaks, then check every
+    # firewall-rules create that is not a DENY: it must name --action=ALLOW
+    # and open 80 and 443, or IAP 22, and nothing more.
+    joined = re.sub(r"\\\n\s*", " ", text)
+    creates = [ln for ln in joined.splitlines() if "firewall-rules create" in ln]
+    assert len(creates) >= 3
+    allows = []
+    for c in creates:
+        assert "--allow=" not in c, c
+        if "--action=DENY" in c:
+            continue
+        assert "--action=ALLOW" in c, c
+        allows += re.findall(r"--rules=(\S+)", c)
     assert "tcp:80,tcp:443" in allows
     assert set(allows) <= {"tcp:80,tcp:443", "tcp:22"}, "an ALLOW rule opens more than 80, 443 and IAP 22"
     # SSH only from the IAP range, and only on request.

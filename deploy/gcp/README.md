@@ -166,7 +166,8 @@ AROH-5 (task 4242) owns Google sign-in for real members.
 - **Two firewall layers.** The VPC rule `aroh-vpc-allow-web-app` opens TCP 80
   and 443 only. A source of `0.0.0.0/0` also admits the internal ranges of the
   VPC. So the rule `aroh-vpc-deny-internal-to-app` (priority 900) refuses every
-  other aroh range, and `aroh-sandbox-1` above all. `ufw` on the VM opens the same, and TCP 22 from Google IAP only.
+  other aroh range on the internal path, `aroh-sandbox-1` included. The sandbox
+  can still reach ports 80 and 443 through the internet, as any host can. `ufw` on the VM opens the same, and TCP 22 from Google IAP only.
   The gateway listens on `0.0.0.0:8080`, and both layers close that port.
 - **No SSH by default.** `startup.sh` deploys at boot, so nobody needs a shell.
   `infra.sh apply --with-iap-ssh` adds a rule for IAP, which needs the IAP role (H-446).
