@@ -80,6 +80,10 @@ a second route.
 * **Dark.** ``AGENTS_VIEW_ORGS`` is checked first, then
   :func:`agent_map_allowed`, the one reader of ``AGENT_MAP_ORGS``. Off, the
   map answers 404 and the plain overview does not change.
+* **Handoffs (SW-118).** ``handoffs`` lists the "handed to" lines of the
+  handoff notes of the last 24 hours (:data:`_MAP_HANDOFFS_SQL`), in each of
+  the three shapes. The giver and an agent taker come through the ONE
+  ``seen`` text. ``lines`` keeps the contract of SW-107.
 
     GET /projects/agents/overview?shape=map&detail=summary
     GET /projects/agents/overview?shape=map&detail=tree
@@ -704,7 +708,8 @@ UNNAMED_SESSION = "Unnamed session"
 
 #: The top keys of a map answer, one session node and one listed run.
 MAP_KEYS: tuple[str, ...] = (
-    "people", "sessions", "runs", "lines", "children", "count", "truncated", "viewer",
+    "people", "sessions", "runs", "lines", "handoffs", "children", "count", "truncated",
+    "viewer",
 )
 MAP_SESSION_KEYS: tuple[str, ...] = (
     "id", "person", "name", "client", "state", "last_at", "run_count", "quiet_count",
@@ -720,6 +725,20 @@ MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 #: SW-107. One line of who dispatched whom: from the dispatcher's session
 #: node to the session node of the run that it dispatched.
 MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
+#: SW-118 (§3.12.12). One "handed to" line of a handoff note: from the session
+#: node of the run that wrote the note to the node of the taker. ``kind`` is
+#: always :data:`MAP_HANDOFF_KIND`. ``taker`` is ``agent`` or ``person``. An
+#: agent taker fills ``to`` and leaves ``person`` null. A person taker leaves
+#: ``to`` null and goes to the People station, and ``person`` is the address
+#: or null (:func:`_handoff_row`). ``at`` is the time of the note.
+MAP_HANDOFF_KEYS: tuple[str, ...] = ("kind", "from", "to", "taker", "person", "at")
+#: SW-118. The one value of ``kind`` of a handoff line.
+MAP_HANDOFF_KIND = "handed_to"
+#: SW-118. The two values of ``taker`` of a handoff line.
+MAP_HANDOFF_TAKERS: tuple[str, ...] = ("agent", "person")
+#: SW-118. The most handoff lines of one map. The read fetches one more, so
+#: the next one sets ``truncated``.
+MAP_HANDOFFS_MAX = 300
 #: SW-110. One child run (SW-39) of a listed run: the sub-agent, its state,
 #: its OWN model and its age. ``run_id`` is the parent run, the same id as in
 #: ``runs``, and ``session_id`` is the node of that run. No machine, session
@@ -1403,9 +1422,112 @@ def _wait_ref_out(row: Any, view: _RefView) -> dict[str, Any] | None:
     return {"kind": kind, "target": target if shown else None}
 
 
+# ── WS-MCP SW-118: the taker of a handoff (agent_coordination.md §3.12.12) ──
+
+#: SW-118. The "handed to" lines of the handoff notes of the last
+#: :data:`MAP_ENDED_WINDOW_S` seconds. No new store: a note is the
+#: ``response`` activity of SW-24, and its taker is ``content.handoff.to``,
+#: which ``agent_runs.handoff_to_of`` checked when it wrote.
+#:
+#: * ``hand`` is the NEWEST note of each task in the window, so a later note
+#:   with no taker ends the line of an older one. Only the tasks of the runs
+#:   of ``seen`` with an event in the window are read. Each write moves the
+#:   run clock, so a note in the window is always on such a run.
+#: * The giver is the run that wrote the note, and it must be in ``seen``. So
+#:   a giver that the viewer cannot see, or that is outside the scope of
+#:   ``project_id``, gives no line.
+#: * A ``run`` taker must be in ``seen`` too, and a hidden one gives no line.
+#: * A ``lane`` taker is the newest session node that ``seen`` gives, of that
+#:   label in any case and of the SAME member as the giver. The note stores
+#:   the label as the giver wrote it.
+#: * A ``member`` taker gives a line to the People station with the address.
+#:   :func:`_handoff_row` shows the address only to that member or an admin.
+#: * A line from a node to itself is not drawn. An end can be a node that
+#:   ``sessions`` does not list, such as an ended session.
+#:
+#: ``{node}`` keeps the lines of one node for ``session=``. The org predicate
+#: is defence in depth beside FORCE RLS, which the session binds.
+_MAP_HANDOFFS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
+    SELECT seen.id, seen.life_at, seen.agent_label,
+           lower(seen.member_email) AS person,
+           """ + _NODE_SQL + """ AS node_id
+      FROM seen
+), hand AS (
+    SELECT DISTINCT ON (a.task_id) a.task_id, a.run_id, a.created_at,
+           a.content -> 'handoff' -> 'to' ->> 'kind' AS to_kind,
+           a.content -> 'handoff' -> 'to' ->> 'target' AS to_target
+      FROM pm_agent_run_activities a
+     WHERE a.task_id IN (SELECT seen.task_id FROM seen
+                          WHERE seen.life_at > now() - interval '{window_s} seconds')
+       AND a.organization_id = """ + BOUND_ORG_SQL + """
+       AND a.type = 'response'
+       AND a.content -> 'handoff' IS NOT NULL
+       AND a.created_at > now() - interval '{window_s} seconds'
+     ORDER BY a.task_id, a.seq DESC
+), drawn AS (
+    SELECT g.node_id AS from_id, hand.to_kind, hand.created_at,
+           CASE WHEN hand.to_kind = 'member' THEN lower(hand.to_target) END AS person,
+           CASE WHEN hand.to_kind = 'run' THEN tr.node_id
+                WHEN hand.to_kind = 'lane' THEN ln.node_id END AS to_id
+      FROM hand
+      JOIN node_of g ON g.id = hand.run_id
+      LEFT JOIN node_of tr ON hand.to_kind = 'run' AND CAST(tr.id AS text) = hand.to_target
+      LEFT JOIN LATERAL (
+          SELECT n.node_id FROM node_of n
+           WHERE hand.to_kind = 'lane' AND n.person = g.person
+             AND lower(n.agent_label) = lower(hand.to_target)
+           ORDER BY n.life_at DESC NULLS LAST, n.id DESC
+           LIMIT 1
+      ) ln ON true
+     WHERE hand.to_kind IN ('run', 'lane', 'member')
+)
+SELECT from_id, to_kind, to_id, person, max(created_at) AS at
+  FROM drawn
+ WHERE (CASE WHEN to_kind = 'member' THEN person IS NOT NULL
+             ELSE to_id IS NOT NULL AND to_id <> from_id END)
+   AND {node}
+ GROUP BY from_id, to_kind, to_id, person
+ ORDER BY max(created_at) DESC, from_id, to_id NULLS LAST, person NULLS LAST
+ LIMIT :cap
+"""
+
+#: SW-118. The ``{node}`` of :data:`_MAP_HANDOFFS_SQL` for ``session=``: the
+#: lines that start or end at that node.
+_HANDOFF_OF_NODE = "(from_id = :node_id OR to_id = :node_id)"
+
+
+def _handoff_row(row: Any, view: _RefView) -> dict[str, Any]:
+    """SW-118. One "handed to" line (:data:`MAP_HANDOFF_KEYS`). An agent taker
+    gives its node. A ``member`` taker gives the People station: the address
+    only to that member and to an admin, the rule of
+    :func:`_wait_ref_out`. Another viewer reads "a person", with no name."""
+    if row.to_kind == "member":
+        person = str(row.person)
+        shown = person if (view.admin or person == view.me) else None
+        return {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": None,
+                "taker": "person", "person": shown, "at": _when(row.at)}
+    return {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": str(row.to_id),
+            "taker": "agent", "person": None, "at": _when(row.at)}
+
+
+def _handoffs_out(rows: list[Any], view: _RefView) -> list[dict[str, Any]]:
+    """SW-118. The handoff lines of a map, newest first, at most
+    :data:`MAP_HANDOFFS_MAX`. Two lines that read the same after the mask of
+    an address are one line, with the newer time."""
+    out: list[dict[str, Any]] = []
+    kept: set[tuple[Any, ...]] = set()
+    for row in rows[:MAP_HANDOFFS_MAX]:
+        line = _handoff_row(row, view)
+        key = (line["from"], line["to"], line["taker"], line["person"])
+        if key not in kept:
+            kept.add(key)
+            out.append(line)
+    return out
+
+
 def _empty_map(viewer: str) -> dict[str, Any]:
-    return {"people": [], "sessions": [], "runs": [], "lines": [], "children": [],
-            "count": 0, "truncated": False, "viewer": viewer}
+    return {"people": [], "sessions": [], "runs": [], "lines": [], "handoffs": [],
+            "children": [], "count": 0, "truncated": False, "viewer": viewer}
 
 
 def _summary_state(row: Any) -> str:
@@ -1600,6 +1722,8 @@ async def _agent_map_summary(
         view = await _ref_view(
             db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
             [r for r in ranked if r.task_rank == 1], admin=admin, me=me)
+        # SW-118: the "handed to" lines of the last 24 hours.
+        handoffs = await read(_MAP_HANDOFFS_SQL, cap=MAP_HANDOFFS_MAX + 1)
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -1631,11 +1755,13 @@ async def _agent_map_summary(
         "runs": [_run_row(r, view)
                  for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
         "lines": [{"from": f, "to": t} for f, t in pairs[:MAP_SUMMARY_SESSIONS_MAX]],
+        "handoffs": _handoffs_out(handoffs, view),
         "children": [_child_row(c, _child_state(c, bool(c.is_open))) for c in kids],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(sessions) > MAP_SUMMARY_SESSIONS_MAX
                       or len(lines) > MAP_SUMMARY_SESSIONS_MAX
                       or len(pairs) > MAP_SUMMARY_SESSIONS_MAX
+                      or len(handoffs) > MAP_HANDOFFS_MAX
                       or bool(outside and outside.truncated)
                       or any(extra.get("truncated_counts", {}).values())),
         "viewer": viewer,
@@ -1770,18 +1896,22 @@ async def _agent_map_session(
         view = await _ref_view(
             db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
             runs[:MAP_RUNS_MAX], admin=admin, me=me)
+        # SW-118: the "handed to" lines that start or end at this node.
+        handoffs = await read(_MAP_HANDOFFS_SQL, MAP_HANDOFFS_MAX + 1, node=_HANDOFF_OF_NODE)
 
     return {
         "people": _people_of(sessions),
         "sessions": [_session_row(s, _summary_state(s)) for s in sessions],
         "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
         "lines": [],
+        "handoffs": _handoffs_out(handoffs, view),
         "children": [
             _child_row(c, _child_state(c, bool(c.is_open)))
             for c in children[:MAP_CHILDREN_MAX]
         ],
         "count": int(sessions[0].total_runs or 0),
-        "truncated": len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX,
+        "truncated": (len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
+                      or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
     }
 
@@ -1857,6 +1987,11 @@ async def _agent_map(
         view = await _ref_view(
             db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
             listed, admin=admin, me=me)
+        # SW-118: the "handed to" lines of the last 24 hours.
+        handoffs = list((await db.execute(
+            text(_map_sql(_MAP_HANDOFFS_SQL, vis=vis, admin=admin, scoped=scoped)),
+            {**params, "cap": MAP_HANDOFFS_MAX + 1},
+        )).fetchall())
 
     return {
         "people": _people_of(kept),
@@ -1865,12 +2000,15 @@ async def _agent_map(
         # SW-107: who dispatched whom, from session node to session node.
         "lines": [{"from": str(x.from_id), "to": str(x.to_id)}
                   for x in lines[:MAP_RUNS_MAX]],
+        # SW-118: who handed work to whom, in the last 24 hours.
+        "handoffs": _handoffs_out(handoffs, view),
         # SW-110: the sub-agents of the listed runs. ``count`` counts parent
         # runs only. The model is the child's own, or None.
         "children": [_child_row(c, MAP_CHILD_STATE) for c in children[:MAP_CHILDREN_MAX]],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(runs) > MAP_RUNS_MAX or len(sessions) > MAP_SESSIONS_MAX
-                      or len(lines) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX),
+                      or len(lines) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
+                      or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
     }
 

@@ -1321,9 +1321,12 @@ class TestTheHandoffNote:
             schema = tool.input_schema
             assert "handoff" in schema["properties"] and "handoff" not in schema["required"]
             note = schema["properties"]["handoff"]
-            assert set(note["properties"]) == {"done", "left", "evidence", "next"}
+            # SW-118 adds `to`, who takes the work (test_agent_run_handoff_to_r8.py).
+            assert set(note["properties"]) == {"done", "left", "evidence", "next", "to"}
             assert note["additionalProperties"] is False
-            assert all(p["maxLength"] == 1000 for p in note["properties"].values())
+            assert all(p["maxLength"] == 1000 for k, p in note["properties"].items()
+                       if k != "to")
+            assert note["properties"]["to"] is tools._HANDOFF_TO_INPUT
         out = tools.GET_TASK_CONTEXT.output_schema
         assert "handoff" in out["properties"] and "handoff" not in out["required"]
 

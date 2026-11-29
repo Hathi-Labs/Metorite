@@ -38,7 +38,7 @@
 
 **SW-114 (the edge tool `report_subagent`) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-22 (task 3797), with no migration. The edge lists the tool for every org, and the tool answers not found where the flag is off. The hooks of the plugin are not built.**
 
-**Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 527) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** SW-118 and SW-119 are not built.
+**Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 527) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-118 (a handoff names its taker, no migration) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** SW-119 is not built.
 
 **Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. Nothing of it is built.
 
@@ -1103,7 +1103,7 @@ The orchestrator metorite-78 wrote the binding brief as comment 315078ad on the 
 **Three new facts, and no new store.**
 
 - **SW-117, the wait target.** `post_agent_activity` `waiting` takes an optional `ref`. Its kind is one of `run`, `job`, `member` and `question`. With no ref, the baton goes to the station of `waiting_on`, with no name.
-- **SW-118, the handoff target.** The handoff note of SW-24 takes an optional `to`: a `run_id`, a lane label or a `member`. `release_task`, `finish_agent_run` and `dispatch_task` write it. The map draws "handed to" from the giver to the taker for 24 hours (`MAP_ENDED_WINDOW_S`).
+- **SW-118, the handoff target.** The handoff note of SW-24 takes an optional `to`: a `run_id`, a lane label of the same member or a `member`. `release_task` and `finish_agent_run` write it, and `dispatch_task` writes it later (SW-108b). The map draws "handed to" from the giver to the taker for 24 hours (`MAP_ENDED_WINDOW_S`).
 - **SW-119, where the work is.** A read, not a write. One function derives the stage of each task. It reads the open run and its children, the references, the task status and the release record of SW-72.
 
 **The order (metorite-78, 2026-11-28 16:00 UTC, owner: "build and deploy this asap").** SW-117, then SW-118, then SW-119, before 4135, 4154 and 4138. Each slice merges alone. The lane lane-amr5 builds the UI: AMR-9 (the baton and the rail, task 4227), AMR-10 (the strip and the fold) and AMR-11 (the work path).
@@ -2755,10 +2755,16 @@ They keep their own gates.
 #### SW-118 · A handoff names who takes the work
 
 - **Metorite task.** 4225.
-- **Scope.** §3.12.12. The handoff note of SW-24 takes an optional `to`: a `run_id`, a lane label or a `member`. `release_task`, `finish_agent_run` and `dispatch_task` (SW-108b) take it. The map read gives a `handed to` line from the giver's node to the taker's node for 24 hours (`MAP_ENDED_WINDOW_S`). The viewer must see both. A label resolves to the newest session node of that name in the organization. A `member` resolves to the People station. `lane-rules.md` and the kit ask for `to` on each handoff.
-- **Done when.** R8: a release with `to` set to a run draws the line for 24 hours and not after. A `to` that names a hidden run draws no line. A `to` of another organization gets 422.
-- **Fence.** `tests/unit/test_agent_map_r8.py` (a new class), `tests/unit/test_agent_label_fence.py`.
+- **Scope.** §3.12.12. No new store and no migration. The handoff note of SW-24 takes an optional `to` with exactly one of `run_id`, `lane` and `member`. The taker rides on the `response` of the note, as `content.handoff.to`. `release_task` and `finish_agent_run` take it. `dispatch_task` takes it later, with SW-108b. The gateway checks the taker before any write:
+  - A `run_id` is a task run of the same organization, and not the giver's run.
+  - A `lane` is a session label of the same member. The write checks only its shape, by the rules of `agent_label`.
+  - A `member` is a member who can see the task (`notifications.deliverable`).
+
+  A bad taker gets 422, and the release or the finish does not happen. The map read gives a `handed to` line from the giver's session node to the taker's node for 24 hours (`MAP_ENDED_WINDOW_S`). The viewer must see both runs. A `lane` resolves to the newest session node of that label of the SAME member, not of the whole organization. A `member` resolves to the People station. `lane-rules.md` and the kit ask for `to` on each handoff.
+- **Done when.** R8: a release with `to` set to a run draws the line for 24 hours and not after. A `to` that names a hidden run draws no line and no name. A `to` of another organization gets 422, and the gateway writes nothing. A lane resolves to the newest node of that member. A member address shows only to that member and to an admin. The project scope holds. `finish_agent_run` works the same.
+- **Fence.** `tests/unit/test_agent_run_handoff_to_r8.py` (new), `tests/unit/test_agent_label_fence.py` (`TestTheHandoffTakerGrantsNothing`).
 - **Risk.** HIGH (a visibility read). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-24, SW-117.
+- **As built (task 4225), 2026-11-28.** No migration. `agent_runs.handoff_to_of` checks the taker after the replay check and before any write. Its run and member checks are the helpers of SW-117 (`_other_task_run`, `_member_who_sees`). Each refusal is 422 `handoff_to_refused` with its kind. The map gives a new list, `handoffs` (`MAP_HANDOFF_KEYS`: `kind`, `from`, `to`, `taker`, `person`, `at`), in the plain map, the summary and `session=`. `lines` keeps the contract of SW-107. The map reads the newest note of each task. A member taker shows its address only to that member and to an admin. Each other reader reads "a person". The comment of the note says "another agent" or "a person", never the taker. The run read gives a member taker with a null target. An end of a line can be a node that `sessions` does not list, such as an ended session. A lane matches its label in any case, and the note keeps the label as written. A note with only `to` has no text, so the note read of `get_task_context` skips it and keeps the newest note with text.
 
 #### SW-119 · Where the work is
 
@@ -3023,7 +3029,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-116 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_label_fence.py`, and the tests of the lane hooks |
 | SW-114c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-117 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
-| SW-118 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` |
+| SW-118 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_handoff_to_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` |
 | SW-119 | `uv run pytest -q -p no:cacheprovider tests/unit/test_delivery_stage.py tests/unit/test_agent_map_r8.py` |
 
 ---
@@ -3222,6 +3228,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
+- **2026-11-28, night.** Task 4225 builds SW-118, a handoff names its taker, with no migration. It corrects the row: a lane resolves for the same member only, and `dispatch_task` takes `to` later, with SW-108b.
 - **2026-11-28, evening.** The program view, from brief 315078ad. It adds §3.12.12, the rows SW-117 to SW-119 and their verify rows, and the binding condition of SW-114c. Task 4224 builds SW-117 in the same change.
 - **2026-11-28, afternoon.** The data side of AMR-6 and AMR-8, for task 4206. It adds §3.12.11, the rows SW-116 and SW-114c, and their verify rows. It amends SW-115, which is no longer later work. It adds no code.
 - **2026-11-28.** ORCH-0 for task 4145. It adds §3.12.10, the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115, Q23 and their verify rows. It amends §3.10.10, §3.12.3, SW-59, SW-62, SW-107, SW-108, SW-114 and Q20. It adds no code.

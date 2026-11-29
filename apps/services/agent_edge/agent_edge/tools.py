@@ -10265,7 +10265,8 @@ AGENT_MAP_CHILDREN_MAX = 200
 
 #: The top keys of a map answer, in the order of ``agent_summary.MAP_KEYS``.
 AGENT_MAP_KEYS: tuple[str, ...] = (
-    "people", "sessions", "runs", "lines", "children", "count", "truncated", "viewer")
+    "people", "sessions", "runs", "lines", "handoffs", "children", "count", "truncated",
+    "viewer")
 AGENT_MAP_SESSION_KEYS: tuple[str, ...] = (
     "id", "person", "name", "client", "state", "last_at", "run_count", "quiet_count",
     "quiet_last_at", "host", "host_kind", "host_source", "model",
@@ -10283,6 +10284,15 @@ AGENT_MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 #: dispatcher and of the agent it dispatched. A copy of ``MAP_LINE_KEYS`` of
 #: SW-107. Any other key of a line never leaves the edge.
 AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
+
+#: SW-118. The keys of one "handed to" line of a handoff note. A copy of
+#: ``MAP_HANDOFF_KEYS`` of the gateway, and the most lines of one answer, a
+#: copy of ``MAP_HANDOFFS_MAX``. ``test_agent_map_r8.py`` pins them equal.
+AGENT_MAP_HANDOFF_KEYS: tuple[str, ...] = ("kind", "from", "to", "taker", "person", "at")
+AGENT_MAP_HANDOFFS_MAX = 300
+#: SW-118. The one kind of a handoff line, and the two kinds of its taker.
+_MAP_HANDOFF_KINDS = frozenset({"handed_to"})
+_MAP_HANDOFF_TAKERS = frozenset({"agent", "person"})
 
 #: SW-110. The keys of one child run (a sub-agent) of a listed run. A copy of
 #: ``MAP_CHILD_KEYS`` of the gateway. Any other key of a child never leaves.
@@ -10345,6 +10355,13 @@ _MAP_RUN_SCHEMA = _object({
     }), {"type": "null"}]},
 })
 _MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING})
+# SW-118: a "handed to" line. The kind and the taker are fixed words. The
+# person is a member address as untrusted text, or null when the viewer may
+# not see it.
+_MAP_HANDOFF_SCHEMA = _object({
+    "kind": _NULLABLE_STRING, "from": _NULLABLE_STRING, "to": _NULLABLE_STRING,
+    "taker": _NULLABLE_STRING, "person": _UNTRUSTED_OR_NULL, "at": _NULLABLE_STRING,
+})
 # SW-110: a sub-agent. Its name and its model are text that an agent wrote.
 _MAP_CHILD_SCHEMA = _object({
     "child_id": _NULLABLE_STRING, "run_id": _NULLABLE_STRING, "session_id": _NULLABLE_STRING,
@@ -10360,6 +10377,8 @@ _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "runs": {"type": "array", "items": _MAP_RUN_SCHEMA},
     # SW-107 fills the lines of who dispatched whom: two node ids each.
     "lines": {"type": "array", "items": _MAP_LINE_SCHEMA},
+    # SW-118: who handed work to whom, in the last 24 hours.
+    "handoffs": {"type": "array", "items": _MAP_HANDOFF_SCHEMA},
     # SW-110: the sub-agents (child runs) of the listed runs.
     "children": {"type": "array", "items": _MAP_CHILD_SCHEMA},
     "count": {"type": "integer"},
@@ -10466,6 +10485,21 @@ def map_line(row: Mapping[str, Any]) -> dict[str, Any]:
     return {key: _map_node(row.get(key)) for key in AGENT_MAP_LINE_KEYS}
 
 
+def map_handoff(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One "handed to" line (SW-118), with the pinned keys only. ``from`` and
+    ``to`` leave only as node ids. ``person`` is a member address, so it
+    leaves as untrusted text. The kind and the taker are fixed words."""
+    person = row.get("person")
+    return {
+        "kind": _map_word(row.get("kind"), _MAP_HANDOFF_KINDS),
+        "from": _map_node(row.get("from")),
+        "to": _map_node(row.get("to")),
+        "taker": _map_word(row.get("taker"), _MAP_HANDOFF_TAKERS),
+        "person": untrusted(person) if isinstance(person, str) and person else None,
+        "at": _map_time(row.get("at")),
+    }
+
+
 def map_child(row: Mapping[str, Any]) -> dict[str, Any]:
     """One child run of a listed run (SW-110), with the pinned keys only. The
     name of the sub-agent and its model are untrusted text (§3.12.4 rule 3).
@@ -10501,9 +10535,11 @@ def agent_map(body: Any) -> dict[str, Any]:
 
     people, sessions, runs = rows("people"), rows("sessions"), rows("runs")
     lines, children = rows("lines"), rows("children")
+    handoffs = rows("handoffs")
     viewer = body.get("viewer")
     cut = (len(runs) > AGENT_MAP_RUNS_MAX or len(sessions) > AGENT_MAP_SESSIONS_MAX
-           or len(lines) > AGENT_MAP_RUNS_MAX or len(children) > AGENT_MAP_CHILDREN_MAX)
+           or len(lines) > AGENT_MAP_RUNS_MAX or len(children) > AGENT_MAP_CHILDREN_MAX
+           or len(handoffs) > AGENT_MAP_HANDOFFS_MAX)
     return {
         "people": [{"person": untrusted(p.get("person")),
                     "sessions": _map_count(p.get("sessions"))} for p in people],
@@ -10511,6 +10547,8 @@ def agent_map(body: Any) -> dict[str, Any]:
         "runs": [map_run(r) for r in runs[:AGENT_MAP_RUNS_MAX]],
         # SW-107 fills the lines. Each keeps ``from`` and ``to`` only.
         "lines": [map_line(line) for line in lines[:AGENT_MAP_RUNS_MAX]],
+        # SW-118: the "handed to" lines, each with the pinned keys only.
+        "handoffs": [map_handoff(h) for h in handoffs[:AGENT_MAP_HANDOFFS_MAX]],
         # SW-110: the sub-agents of the listed runs, each under its run_id.
         "children": [map_child(c) for c in children[:AGENT_MAP_CHILDREN_MAX]],
         "count": _map_count(body.get("count")),
@@ -10545,7 +10583,9 @@ GET_AGENT_MAP = Tool(
         " lists at most 300 runs, and truncated is true when it cut some. count"
         " counts every open run that you can see. children lists the open"
         " sub-agents of the listed runs, each under the run_id of its run, with"
-        " its own model; count does not count them. The map changes nothing."
+        " its own model; count does not count them. handoffs lists who handed"
+        " work to whom in the last 24 hours: from a session to the session of"
+        " the agent that takes it, or to a person. The map changes nothing."
         + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
@@ -11632,6 +11672,32 @@ LIST_AGENT_RUNS = Tool(
 #: plain strings of at most 1000 characters. ``left`` names work that remains,
 #: so it needs ``next`` (the gateway answers 422, and the edge says why).
 _HANDOFF_TEXT_INPUT: dict[str, Any] = {"type": "string", "minLength": 1, "maxLength": 1000}
+#: SW-118 (``agent_coordination.md`` §3.12.12). The keys of ``handoff.to``, in
+#: the order of ``agent_oauth.RUN_HANDOFF_TO_KINDS``. A pin test holds the
+#: copy equal to ``agent_runs.HANDOFF_TO_KEYS`` of the gateway.
+HANDOFF_TO_KEYS: tuple[str, ...] = tuple(
+    "run_id" if kind == "run" else kind for kind in agent_oauth.RUN_HANDOFF_TO_KINDS)
+#: SW-118. Who takes the work, with exactly one key. The gateway checks it.
+_HANDOFF_TO_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {"type": "string", "pattern": _UUID_PATTERN,
+                   "description": "Another agent run of your organization that takes"
+                                  " the work. An id from get_agent_map."},
+        "lane": {**{k: v for k, v in _LABEL_INPUT.items() if k != "description"},
+                 "description": "The agent_label of another session of your member"
+                                " that takes the work, such as lane-merge."},
+        "member": {"type": "string", "minLength": 3,
+                   "maxLength": agent_oauth.RUN_WAITING_REF_TARGET_MAX,
+                   "description": "The email address of a member who can see the task."},
+    },
+    "minProperties": 1,
+    "maxProperties": 1,
+    "additionalProperties": False,
+    "description": (
+        "Optional. Who takes the work, with exactly one key. The map then draws"
+        " a handed-to line for 24 hours. It is display data only."),
+}
 _HANDOFF_INPUT: dict[str, Any] = {
     "type": "object",
     "description": "Optional. What you leave for the next agent. Plain text, at"
@@ -11641,9 +11707,36 @@ _HANDOFF_INPUT: dict[str, Any] = {
         "left": {**_HANDOFF_TEXT_INPUT, "description": "What is left. Needs next."},
         "evidence": {**_HANDOFF_TEXT_INPUT, "description": "The proof: a PR, a test."},
         "next": {**_HANDOFF_TEXT_INPUT, "description": "The next step."},
+        "to": _HANDOFF_TO_INPUT,
     },
     "additionalProperties": False,
 }
+
+
+#: SW-118. The fixed text of each refused taker, by the kind that the gateway
+#: names. Nothing changed: the finish or the release did not happen.
+HANDOFF_TO_TEXTS: Mapping[str, str] = {
+    "run": ("handoff.to names no agent run that takes the work, so nothing changed."
+            " A run_id must be another agent run of your organization."),
+    "lane": ("handoff.to names no session, so nothing changed. A lane must be a"
+             " session name, as agent_label takes it."),
+    "member": ("handoff.to names no member who takes the work, so nothing changed."
+               " A member must be a member who can see the task."),
+}
+TEXT_HANDOFF_TO_REFUSED = (
+    "handoff.to names no taker that this note may name, so nothing changed.")
+
+
+def _handoff_to_text(detail: Mapping[str, Any]) -> str:
+    """SW-118. The text of a refused taker: one fixed text for each kind that
+    the gateway names in its detail. The detail itself never leaves."""
+    kind = detail.get("kind")
+    return HANDOFF_TO_TEXTS.get(kind, TEXT_HANDOFF_TO_REFUSED) if isinstance(
+        kind, str) else TEXT_HANDOFF_TO_REFUSED
+
+
+#: SW-118. The coded 422 of ``finish_agent_run`` and ``release_task``.
+_HANDOFF_CODED: Mapping[str, Any] = {agent_oauth.RUN_HANDOFF_TO_REFUSED: _handoff_to_text}
 
 _FINISH_INPUT: dict[str, Any] = {
     "type": "object",
@@ -11666,13 +11759,21 @@ _FINISH_OUTPUT: dict[str, Any] = _object({
 _FINISHED_STATUSES: frozenset[str] = frozenset({"completed", "stopped"})
 
 
-def _handoff_payload(args: Mapping[str, Any]) -> dict[str, str] | None:
+def _handoff_payload(args: Mapping[str, Any]) -> dict[str, Any] | None:
     """The ``handoff`` of a call as the gateway takes it, or ``None`` (SW-24).
-    Only the four known keys with a string value go on."""
+    Only the four known keys with a string value go on. SW-118: ``to`` goes
+    on with its known keys of a string value only. The schema already holds
+    it to exactly one."""
     raw = args.get("handoff")
     if not isinstance(raw, dict):
         return None
-    note = {k: raw[k] for k in HANDOFF_TEXT_KEYS if isinstance(raw.get(k), str)}
+    note: dict[str, Any] = {
+        k: raw[k] for k in HANDOFF_TEXT_KEYS if isinstance(raw.get(k), str)}
+    to = raw.get("to")
+    if isinstance(to, dict):
+        taker = {k: to[k] for k in HANDOFF_TO_KEYS if isinstance(to.get(k), str)}
+        if taker:
+            note["to"] = taker
     return note or None
 
 
@@ -11692,7 +11793,8 @@ async def _finish_agent_run(ctx: Context, args: dict[str, Any]) -> dict[str, Any
             ctx, "POST", RUN_FINISH_ROUTE, TEXT_RUN_NOT_FOUND,
             path_params={"run_id": run_id}, json_body=payload,
             texts={409: TEXT_RUN_CONFLICT},
-            details={(422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT})
+            details={(422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT},
+            coded=_HANDOFF_CODED)
     except ToolError as exc:
         if exc.text != TEXT_RUN_CONFLICT or "summary" in args or handoff is not None:
             raise
@@ -11716,7 +11818,8 @@ FINISH_AGENT_RUN = Tool(
         "Finish your agent run when your work on the task is done. Put what"
         " you did and what is left in summary. It becomes a comment on the"
         " task. Send handoff {done, left, evidence, next} to leave a note for"
-        " the next agent. If left has text, next is required. The run status"
+        " the next agent. If left has text, next is required. Add handoff.to"
+        " with one of run_id, lane or member to name who takes the work. The run status"
         " becomes completed, or stopped when a person pressed Stop. This does not change the status of the task: use"
         " set_task_status for that. A member can reply on the task later. The"
         " reply opens the run again, and list_agent_runs with needs_agent true"
@@ -11785,7 +11888,8 @@ async def _release_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         json_body={"handoff": handoff} if (handoff := _handoff_payload(args)) else {},
         texts={409: TEXT_RUN_CONFLICT},
         details={(403, "You may not release this agent run."): TEXT_RELEASE_FORBIDDEN,
-                 (422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT})
+                 (422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT},
+        coded=_HANDOFF_CODED)
     return {"run": agent_run(_run_body(body)), "released": True,
             "task_status": _task_status(body)}
 
@@ -11798,7 +11902,8 @@ RELEASE_TASK = Tool(
         " task that you claimed and you will not finish it. Send the run_id"
         " from claim_task or start_agent_run. Send handoff {done, left, evidence,"
         " next} so the next agent starts with a note. If left has text, next is"
-        " required. The run becomes released. The assignees stay, and another"
+        " required. Add handoff.to with one of run_id, lane or member to name who"
+        " takes the work. The run becomes released. The assignees stay, and another"
         " AI session may claim the task. The release undoes your claim: when"
         " your claim moved the task into In progress, it moves again, and"
         " task_status names the lane. An open pull request keeps it in"
@@ -13409,6 +13514,8 @@ __all__ = [
     "AGENT_LINK_TYPES",
     "AGENT_MAP_CHILDREN_MAX",
     "AGENT_MAP_CHILD_KEYS",
+    "AGENT_MAP_HANDOFFS_MAX",
+    "AGENT_MAP_HANDOFF_KEYS",
     "AGENT_MAP_KEYS",
     "AGENT_MAP_LINE_KEYS",
     "AGENT_MAP_ROUTE",
@@ -13868,6 +13975,7 @@ __all__ = [
     "listed_for",
     "looks_like_text",
     "map_child",
+    "map_handoff",
     "map_line",
     "map_run",
     "map_session",
