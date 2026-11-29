@@ -14,6 +14,9 @@ This module is the ONE parser of the stored profile. Two callers use it:
 * ``GET /auth/me/assistant-profile/address`` (PZ-4), the name that My Day
   greets. It runs :data:`ADDRESS_SQL_TEMPLATE` and
   :func:`resolve_address_name`.
+* ``gateway.routes.shell.feed`` (PZ-57), the order of My Day. It runs
+  :func:`member_concerns`, the one reader of the member's concerns for a
+  ranking.
 
 The precedent is ``acb_common.number_system``. This module opens no
 connection and imports no web framework. :data:`READ_SQL` runs in the
@@ -54,6 +57,8 @@ PROFILE_MAX = 6_000
 NAME_MAX = 40
 #: ``style.language``, a BCP 47 tag.
 LANGUAGE_MAX = 16
+#: Most tags in ``style.languages`` (PZ-52, ``personalization.md`` 5.3a).
+LANGUAGES_MAX = 6
 #: ``style.notes``: the most items, and the longest item.
 NOTES_MAX = 5
 NOTE_MAX = 200
@@ -70,7 +75,17 @@ PUT_KEYS: tuple[str, ...] = ("learning", "address", "style", "celebrations")
 FORMALITY: tuple[str, ...] = ("casual", "neutral", "formal")
 GREETING: tuple[str, ...] = ("none", "brief", "warm")
 LENGTH: tuple[str, ...] = ("short", "default", "detailed")
-FACT_KINDS: tuple[str, ...] = ("about", "routine", "preference", "work", "relationship")
+#: The kind of a concern (PZ-54, ``personalization.md`` §20.1): what the member
+#: worries about, or asks Metorite to watch, in the member's own words. Only the
+#: member sees it. A row exists only after the yes on the offer card of
+#: D-PZ-22, and only while ``ASSISTANT_PROFILE_CONCERNS_ORGS`` names the org
+#: (:func:`concerns_for`). It counts in :data:`FACTS_MAX`.
+CONCERN = "concern"
+#: The kinds that a plain save takes, from the chat or from Settings. A
+#: concern is not one of them: it comes only from the offer card.
+PLAIN_FACT_KINDS: tuple[str, ...] = ("about", "routine", "preference", "work", "relationship")
+#: Every kind that the stored profile holds. An unknown kind reads as ``about``.
+FACT_KINDS: tuple[str, ...] = (*PLAIN_FACT_KINDS, CONCERN)
 FACT_SOURCES: tuple[str, ...] = ("chat", "whatsapp", "settings")
 
 #: The preferences that an app reads from the profile, and declares here
@@ -87,7 +102,11 @@ APP_PREFERENCES: dict[str, dict[str, Any]] = {
     # WS-63 PZ-35 (``personalization.md`` §15.5): "Keep chat summaries". The
     # job of PZ-33b reads ``app_prefs(raw, "chat")["summaries"]`` and writes
     # no new summary while it reads False.
-    "chat": {"summaries": True},
+    # Task 4002: "Show follow-up suggestions", off by default (Ishaan,
+    # 2026-11-26). While it reads False, the chat draws no "Follow up" pills
+    # and sends no request to ``/api/chat/suggestions``. Change the default
+    # here to show them to each member who made no choice.
+    "chat": {"summaries": True, "follow_up_suggestions": False},
 }
 
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -382,18 +401,58 @@ def _clean_address(value: Any) -> dict[str, Any]:
     return out
 
 
+def _clean_tag(value: Any, what: str) -> str:
+    """One BCP 47 tag, trimmed. The shape, length and number rules of
+    ``style.language`` (PZ-6b, P3): a tag is exempt from grounding, so it
+    may not carry a number. A run of 3 digits or more is refused."""
+    lang = _text(value, LANGUAGE_MAX, what)
+    if not _LANGUAGE.match(lang) or _language_has_number(lang):
+        raise ValueError(f"{what} is a BCP 47 tag")
+    return lang
+
+
+def _clean_languages(value: Any) -> list[str]:
+    """``style.languages`` (PZ-52): an ordered list of at most
+    :data:`LANGUAGES_MAX` tags. Each tag is lowercased, and a repeat drops
+    (the first place stays). The cap counts the tags that are left, so a
+    repeat is never a seventh tag. A seventh tag is a ValueError."""
+    if not isinstance(value, list):
+        raise ValueError("style.languages is a list of BCP 47 tags")
+    if len(value) > LANGUAGES_MAX * 4:
+        raise ValueError(f"style.languages holds at most {LANGUAGES_MAX} tags")
+    out: list[str] = []
+    for item in value:
+        tag = _clean_tag(item, "style.languages").lower()
+        if tag not in out:
+            out.append(tag)
+    if len(out) > LANGUAGES_MAX:
+        raise ValueError(f"style.languages holds at most {LANGUAGES_MAX} tags")
+    return out
+
+
 def _clean_style(value: Any) -> dict[str, Any]:
-    raw = _object(value, ("length", "language", "language_fixed", "notes"), "the style")
+    raw = _object(value, ("length", "language", "languages", "language_fixed", "notes"),
+                  "the style")
     out: dict[str, Any] = {}
     if "length" in raw:
         out["length"] = _choice(raw["length"], LENGTH, "style.length")
+    # PZ-52 (R6, expand and contract): ``language`` always holds the first
+    # tag of ``languages``. A write of ``languages`` sets ``language``. A
+    # write of ``language`` alone gives a list of one. When one write holds
+    # both and they disagree, ``languages`` wins. An empty list clears both.
+    # The case of a lone ``language`` stays as the member typed it, as it did
+    # before PZ-52. Only the list lowercases.
+    tags: list[str] | None = None
+    first: str | None = None
     if "language" in raw:
-        lang = _text(raw["language"], LANGUAGE_MAX, "style.language")
-        # PZ-6b (P3): a tag is exempt from grounding, so it may not carry a
-        # number. A run of 3 digits or more is refused ("en-48213").
-        if not _LANGUAGE.match(lang) or _language_has_number(lang):
-            raise ValueError("style.language is a BCP 47 tag")
-        out["language"] = lang
+        first = _clean_tag(raw["language"], "style.language")
+        tags = [first.lower()]
+    if "languages" in raw:
+        tags = _clean_languages(raw["languages"])
+        first = tags[0] if tags else None
+    if tags and first:
+        out["language"] = first
+        out["languages"] = tags
     if "language_fixed" in raw:
         # The member's order about the answer language (personalization.md 5.3).
         if raw["language_fixed"] is not True:
@@ -427,7 +486,8 @@ def _stored_fact(item: Any) -> dict[str, Any] | None:
         return None
     # A kind this build does not know (a later slice may add one) reads as
     # ``about``. The fact still counts against the caps, so the member must
-    # see it to delete it (PZ-1 verify, finding 2).
+    # see it to delete it (PZ-1 verify, finding 2). A concern reads as a
+    # concern (PZ-54), so :func:`without_concerns` can drop it.
     kind = item.get("kind") if item.get("kind") in FACT_KINDS else "about"
     out: dict[str, Any] = {"id": item["id"], "text": text, "kind": kind}
     if item.get("source") in FACT_SOURCES:
@@ -463,6 +523,26 @@ def _stored_keys(raw: Any, clean: Any) -> dict[str, Any]:
     return out
 
 
+def _stored_style(raw: Any) -> dict[str, Any]:
+    """The stored ``style``, as the routes answer it (PZ-52). Each key that
+    passes its own check stays. ``language`` and ``languages`` are read as a
+    pair. An old profile with only ``language`` reads as a list of one. When
+    ``language`` differs from the first tag of ``languages``, an old build
+    wrote ``language`` last. Then ``language`` wins and the list is one tag."""
+    if not isinstance(raw, dict):
+        return {}
+    out = _stored_keys({k: v for k, v in raw.items() if k not in ("language", "languages")},
+                       _clean_style)
+    one = _lenient(lambda v: _clean_tag(v, "style.language"), raw.get("language"))
+    many = _lenient(_clean_languages, raw.get("languages")) or []
+    if one and (not many or many[0] != one.lower()):
+        many = [one.lower()]
+    if many:
+        out["language"] = one or many[0]
+        out["languages"] = many
+    return out
+
+
 def _as_dict(raw: Any) -> Any:
     if isinstance(raw, str):
         try:
@@ -494,7 +574,7 @@ def stored_profile(raw: Any) -> dict[str, Any]:
     if celebrations.has_content(one):
         out[celebrations.KEY] = one
     out["address"] = _stored_keys(raw.get("address"), _clean_address)
-    out["style"] = _stored_keys(raw.get("style"), _clean_style)
+    out["style"] = _stored_style(raw.get("style"))
     for key, one, cap in (("facts", _stored_fact, FACTS_MAX),
                           ("aliases", _stored_alias, ALIASES_MAX)):
         items = raw.get(key)
@@ -745,6 +825,58 @@ def briefing_for(org_id: str | None) -> bool:
         return enabled_for(org)
     except Exception:
         return False
+
+
+def concerns_for(org_id: str | None) -> bool:
+    """True when the concerns of PZ-54 are on for *org_id*. Fails closed.
+
+    ``ASSISTANT_PROFILE_CONCERNS_ORGS`` (``assistant_profile_concerns_orgs``)
+    is a comma list of organization ids, or ``*`` for each one. Empty means
+    off, which is the default. It is the one reader of the flag
+    (``personalization.md`` §20.1). On for an org, the offer card of D-PZ-22
+    may keep a :data:`CONCERN`. Off, no path writes a concern, and the chat
+    and the routes answer as before PZ-54. The offer needs the card writes
+    too (:func:`card_writes_for`), and the tool asks them at each call.
+
+    The caller passes the bound tenant of the run or the server-side
+    ``UserContext``, never an id from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload
+    (``gateway/flag_reload.py``) applies a change with no restart. Fences:
+    ``tests/unit/test_assistant_profile.py`` and
+    ``tests/unit/test_profile_concern.py``.
+    """
+    try:
+        org = str(org_id or "").strip().lower()
+        if not org:
+            return False
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "assistant_profile_concerns_orgs", "") or "")
+        orgs = _parse_orgs(raw, star=True)
+        return "*" in orgs or org in orgs
+    except Exception:
+        return False
+
+
+def without_concerns(profile: dict[str, Any]) -> dict[str, Any]:
+    """*profile*, a value of :func:`stored_profile`, with no :data:`CONCERN`.
+
+    The ONE filter of §20.1 item 1 (PZ-54). A concern is for the member's own
+    eyes only. So each reader that is not the member's own read of their own
+    profile calls this: the per-turn block (:func:`render_block`, so the
+    executor, the brief and "What the assistant sees" too), and any later
+    reader of facts for a model, a colleague or a shared room. Only the
+    member's own ``GET`` and export of ``/auth/me/assistant-profile`` show a
+    concern. Code that orders the member's own records reads the concerns
+    through :func:`member_concerns` (PZ-57), and no text goes to a model.
+    Pure, and it does not change *profile*. Fence:
+    ``tests/unit/test_assistant_profile_concern_r8.py``.
+    """
+    facts = profile.get("facts")
+    if not isinstance(facts, list):
+        return dict(profile)
+    return {**profile, "facts": [f for f in facts
+                                 if not (isinstance(f, dict) and f.get("kind") == CONCERN)]}
 
 
 def address_forms_for(org_id: str | None) -> bool:
@@ -1107,8 +1239,11 @@ def sent_words() -> str:
 
     That is the sent text of the request (:data:`MEMBER_SENT`), then the
     member's own typed steers that the run read, as :func:`typed_words` reads
-    them. Only the tool-pack chooser reads it (D-PZ-37). ⚠️ Never ground a
-    write in it: a tapped pill holds words that the member did not type.
+    them. Only the tool-pack chooser reads it (D-PZ-37). TOF-3a F12b: the
+    live writer of skill runs reads the same words through ``PackTurn.words``,
+    and keeps only their hash (``orchestrator._tool_injection``). ⚠️ Never
+    ground a write in it: a tapped pill holds words that the member did not
+    type.
     :func:`typed_words` is the one value that grounds a write."""
     own = MEMBER_SENT.get()
     holder = _STEERS.get()
@@ -1485,6 +1620,43 @@ ADDRESS_SQL_TEMPLATE = (
 #: :data:`ADDRESS_SQL_TEMPLATE` with the run's org as a bind, ``:org``.
 ADDRESS_SQL = ADDRESS_SQL_TEMPLATE.replace("{org}", "CAST(:org AS uuid)")
 
+
+async def member_concerns(db: Any, org: str | None, member: str | None) -> list[str]:
+    """The texts of the member's own concerns, in stored order, or ``[]``.
+
+    PZ-57 (``personalization.md`` §20.1 item 3). The ONE reader of the
+    concerns for a ranking. My Day calls it, and a later reader of the lead
+    of an answer calls it too. A concern changes the order, and never the
+    set of records that a read gives (D12).
+
+    It fails closed. It gives ``[]`` when :func:`concerns_for` or
+    :func:`enabled_for` is off for *org*, when *org* is not the bound tenant
+    of the context, and when the member has no row. With the flag off it
+    sends no statement.
+
+    *org* is the organization of the server-side ``UserContext``, and
+    *member* is the session's own address, never a value from request input
+    (R5). The read is :data:`READ_SQL` in the caller's session, so RLS and
+    the ``WHERE`` both name the org, and the row is the member's own. The
+    text goes to code only, never to a prompt or to another member. Fences:
+    ``tests/unit/test_concern_reads_no_access.py`` (with its R8 case).
+    """
+    org_id = str(org or "").strip()
+    who = str(member or "").strip()
+    if not org_id or not who or not (concerns_for(org_id) and enabled_for(org_id)):
+        return []
+    from acb_common.db import current_tenant
+
+    bound = current_tenant()
+    if bound and str(bound).strip().lower() != org_id.lower():
+        return []
+    from sqlalchemy import text
+
+    row = (await db.execute(text(READ_SQL), {"org": org_id, "m": who})).first()
+    if row is None:
+        return []
+    return [f["text"] for f in stored_profile(row[0])["facts"] if f["kind"] == CONCERN]
+
 #: The removal of a member forgets their profile (PZ-9, §7 point 6). The
 #: column becomes NULL, and the row and its other columns stay, because a
 #: removal can be reversed. ``{org}`` is the one placeholder, and the
@@ -1786,8 +1958,9 @@ def put_areas(last_change: Any) -> frozenset[str]:
         return frozenset({"name"}) if changed & _NAME_FIELDS else frozenset()
     if key != "style":
         return frozenset()
-    out = {"language"} if "language" in changed else set()
-    if changed - {"language"}:
+    pair = {"language", "languages"}
+    out = {"language"} if changed & pair else set()
+    if changed - pair:
         out.add("detail")
     return frozenset(out)
 
@@ -1979,41 +2152,55 @@ LANGUAGE_RULE_LINE = (
     "language in that record, such as \"write this email in Hindi\"."
 )
 
-# Accepts "kn" and "Kannada (kn)". The group is always the TAG.
+# Accepts "kn" and "Kannada (kn)". The group is always the TAG. The second
+# pattern reads the first tag of the list line of PZ-52.
 _BLOCK_LANGUAGE = re.compile(r"Language: (?:[^.()]*?\()?([^\s.()]+?)\)?\. Answer in ")
+_BLOCK_LANGUAGES = re.compile(r"Languages: (?:[^.(),]*?\()?([^\s.(),]+?)\)?[,.]")
 
 
 def block_language(block: str) -> str | None:
     """The ``style.language`` tag that :func:`_style_line` wrote into *block*,
     or None. The part-of-day line reads it (PZ-39). It never guesses a
     language from a name or a region."""
-    m = _BLOCK_LANGUAGE.search(block or "")
+    m = _BLOCK_LANGUAGE.search(block or "") or _BLOCK_LANGUAGES.search(block or "")
     return m.group(1) if m else None
+
+
+def _language_label(tag: str) -> str:
+    name = LANGUAGE_NAMES.get(tag.lower())
+    return f"{name} ({tag})" if name else tag
 
 
 def _style_line(style: dict[str, Any], notes: list[str]) -> str:
     bits: list[str] = []
     if style.get("length"):
         bits.append(LENGTH_LINES[style["length"]])
-    if style.get("language"):
-        tag = _one_line(style["language"])
-        name = LANGUAGE_NAMES.get(tag.lower())
-        label = f"{name} ({tag})" if name else tag
+    tags = [_one_line(t) for t in style.get("languages") or [] if _one_line(t)]
+    if len(tags) < 2:
+        tags = [_one_line(style["language"])] if style.get("language") else []
+    if tags:
+        # PZ-52: one language, or the list in order.
+        head = ("Languages: " if len(tags) > 1 else "Language: ") + ", then ".join(
+            _language_label(t) for t in tags)
         if style.get("language_fixed") is True:
-            # The member ordered this language (personalization.md 5.3). It
-            # holds when they write in another one.
-            answer = LANGUAGE_NAMES.get(tag.lower().split("-")[0], label)
+            # The member ordered the first language (personalization.md 5.3).
+            # It holds when they write in another one.
+            answer = LANGUAGE_NAMES.get(tags[0].lower().split("-")[0],
+                                        _language_label(tags[0]))
             if answer == "English":
                 tail = "writes in Hindi or another language"
             elif answer == "Hindi":
                 tail = "writes in English or another language"
             else:
                 tail = "writes in another language"
-            bits.append(f"Language: {label}. Answer in {answer}, even when "
-                        f"the member {tail}.")
+            bits.append(f"{head}. Answer in {answer}, even when the member {tail}.")
+        elif len(tags) > 1:
+            # The PZ-51 rule line decides the reply language. The list is only
+            # the fallback order.
+            bits.append(f"{head}. Answer in the language of their message. "
+                        "When that is unclear, use the first in the list.")
         else:
-            bits.append(f"Language: {label}. Answer in it, "
-                        "unless they write in another language.")
+            bits.append(f"{head}. Answer in it, unless they write in another language.")
     if notes:
         bits.append("Notes: " + " ".join(_sentence(n) for n in notes))
     return " ".join(bits)
@@ -2054,7 +2241,8 @@ def render_block(raw: Any, fallback_name: str = "", *, forms: bool = False) -> s
     Pure, apart from one log line when the cap sheds an item. It reads the
     value through :func:`stored_profile`, so an item of the wrong shape
     drops. ``learning`` off still renders: it stops new learning (PZ-6),
-    and the member's saved words still apply.
+    and the member's saved words still apply. A concern never goes in the
+    block (:func:`without_concerns`, PZ-54).
 
     **The name** (§5.2, PZ-4). A stored ``address.name`` wins, else
     *fallback_name*, which the caller resolves with
@@ -2078,7 +2266,8 @@ def render_block(raw: Any, fallback_name: str = "", *, forms: bool = False) -> s
     header, the address line and the style line. The same value always
     gives the same bytes, so the block sits well in a cached prefix.
     """
-    profile = stored_profile(raw)
+    # PZ-54: the block goes to a model, so no concern goes in it (§20.1).
+    profile = without_concerns(stored_profile(raw))
     address = {k: v for k, v in profile["address"].items()}
     style = {k: v for k, v in profile["style"].items()}
     notes = [_one_line(n) for n in style.pop("notes", []) if _one_line(n)]
@@ -2323,6 +2512,9 @@ def render_export(raw: Any) -> str:
         for key, label in (("length", "Answer length"), ("language", "Language")):
             if style.get(key):
                 lines.append(f"- {label}: {_one_line(style[key])}")
+        if len(style.get("languages") or []) > 1:
+            lines.append("- Languages, in order: "
+                         + ", ".join(_one_line(t) for t in style["languages"]))
         if style.get("language_fixed") is True and style.get("language"):
             lines.append("- The language holds even when you write in another one")
         lines += [f"- Note: {n}" for n in notes]

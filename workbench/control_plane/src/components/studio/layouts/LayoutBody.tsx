@@ -10,12 +10,11 @@
  * fence of `StudioBlockState.test.ts` refuses a local copy in this folder.
  *
  * Built: `table_workspace` (LY-2) and `board` (LY-4), which draw the one view of their `main` region, and
- * `dashboard` (LY-7): the `kpis` in a grid (2 columns on a phone, 4 from a tablet), the `charts` in a grid
+ * `dashboard` (LY-7): the `kpis` in a grid (2 columns on a phone and a tablet, 4 in a wide page), the `charts` in a grid
  * (one column on a phone, 2 on a wide screen) and the `worklist` table. The other presets name a block or a
  * bar that a later slice builds, and each one says so in a plain sentence until then. `work_queue` and
- * `approval_queue` (LY-6) draw the `list` and the `detail` side by side from a wide screen (35 and 65 percent),
- * and one under the other below it. The decision bar of an approval queue is not built (it waits on an owner
- * decision, task 3319).
+ * `approval_queue` (LY-6) draw the `list` and the `detail` side by side when the page is wide (35 and 65 percent),
+ * and one under the other below that. The decision bar of an approval queue is a later part of LY-6 (task 3319).
  */
 
 import type { ReactNode } from "react";
@@ -29,12 +28,14 @@ export interface LayoutBodyProps {
   renderView: (id: string) => ReactNode;
   /** The title of a view, for the label of its region. */
   titleOf: (id: string) => string;
+  /** A control row above the table of a table workspace, such as the Columns menu (STU-LY-2b). */
+  tableHeader?: ReactNode;
 }
 
 /** The presets that this file draws. A later slice adds one. */
 export const DRAWN_LAYOUTS: readonly LayoutName[] = ["table_workspace", "board", "dashboard", "work_queue", "approval_queue"];
 
-export default function LayoutBody({ layout, regions, renderView, titleOf }: LayoutBodyProps) {
+export default function LayoutBody({ layout, regions, renderView, titleOf, tableHeader }: LayoutBodyProps) {
   if (!DRAWN_LAYOUTS.includes(layout)) {
     return <p data-layout-pending={layout} className="text-sm text-muted-foreground">This layout is not drawn yet.</p>;
   }
@@ -48,6 +49,7 @@ export default function LayoutBody({ layout, regions, renderView, titleOf }: Lay
     <div data-layout={layout} className="flex min-w-0 flex-col gap-3">
       {main && node ? (
         <section aria-label={titleOf(main)} className="min-w-0">
+          {layout === "table_workspace" && tableHeader ? <div className="mb-2">{tableHeader}</div> : null}
           {layout === "table_workspace" ? (
             // With the record panel open the page is narrow. The table keeps a readable width and scrolls
             // inside its own strip, so no column shrinks to one character (capture finding, task 3315).
@@ -69,7 +71,8 @@ export default function LayoutBody({ layout, regions, renderView, titleOf }: Lay
 function Dashboard({ regions, renderView, titleOf }: Pick<LayoutBodyProps, "regions" | "renderView" | "titleOf">) {
   const tile = (id: string) => {
     const node = renderView(id);
-    return node ? <section key={id} aria-label={titleOf(id)} className="min-w-0">{node}</section> : null;
+    // A stat with a long value takes two columns, so its number stays large enough to read (`StudioStat`).
+    return node ? <section key={id} aria-label={titleOf(id)} className="min-w-0 has-[[data-stat-wide]]:col-span-2">{node}</section> : null;
   };
   const kpis = (regions.kpis ?? []).map(tile);
   const charts = (regions.charts ?? []).map(tile);
@@ -78,8 +81,9 @@ function Dashboard({ regions, renderView, titleOf }: Pick<LayoutBodyProps, "regi
     return <p className="text-sm text-muted-foreground">This page has no stat to show.</p>;
   }
   return (
-    <div data-layout="dashboard" className="flex min-w-0 flex-col gap-3 sm:gap-4">
-      <div data-dashboard-kpis className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">{kpis}</div>
+    <div data-layout="dashboard" className="@container flex min-w-0 flex-col gap-3 sm:gap-4">
+      {/* The width of the page decides, not of the window: the shell rail and the app rail take room (DESIGN_SYSTEM §6). */}
+      <div data-dashboard-kpis className="grid grid-cols-2 gap-3 sm:gap-4 @3xl:grid-cols-4">{kpis}</div>
       {charts.length > 0 ? <div data-dashboard-charts className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-2">{charts}</div> : null}
       {work.length > 0 ? <div data-dashboard-worklist>{work}</div> : null}
     </div>
@@ -88,22 +92,27 @@ function Dashboard({ regions, renderView, titleOf }: Pick<LayoutBodyProps, "regi
 
 /**
  * The queue (L7, L8): the list of the items beside the open item. The list comes first in reading order, so
- * the Tab order and a phone both go list, then item.
+ * the Tab order and a phone both go list, then item. The width of the page decides, not of the window, because
+ * the shell rail and a record panel take room (DESIGN_SYSTEM §6).
  */
-function Queue({ layout, regions, renderView, titleOf }: LayoutBodyProps) {
-  const pane = (id: string | undefined) => {
+function Queue({ layout, regions, renderView, titleOf }: Pick<LayoutBodyProps, "layout" | "regions" | "renderView" | "titleOf">) {
+  // "Back to the list" of the item finds the list by `data-queue-region`, and the list takes the focus.
+  const pane = (id: string | undefined, region: "list" | "item") => {
     const node = id ? renderView(id) : null;
-    return id && node ? <section aria-label={titleOf(id)} className="min-w-0">{node}</section> : null;
+    return id && node ? (
+      <section aria-label={titleOf(id)} data-queue-region={region} tabIndex={region === "list" ? -1 : undefined}
+        className="min-w-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">{node}</section>
+    ) : null;
   };
-  const list = pane(regions.list?.[0]);
-  const detail = pane(regions.detail?.[0]);
+  const list = pane(regions.list?.[0], "list");
+  const detail = pane(regions.detail?.[0], "item");
   if (!list) return <p className="text-sm text-muted-foreground">This page has no list to show.</p>;
   return (
-    <div data-layout={layout} className="grid min-w-0 grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-[minmax(0,35fr)_minmax(0,65fr)]">
-      {list}
-      {/* Below lg the screen is too narrow for two panes. A row opens the record sheet of the frame, which is the
-          overlay on a tablet and the item with Back on a phone (STU-LY-6b). */}
-      {detail ? <div className="hidden min-w-0 lg:block" data-queue-item="">{detail}</div> : null}
+    <div className="@container min-w-0">
+      <div data-layout={layout} className="grid min-w-0 grid-cols-1 gap-3 sm:gap-4 @4xl:grid-cols-[minmax(0,35fr)_minmax(0,65fr)]">
+        {list}
+        {detail}
+      </div>
     </div>
   );
 }
