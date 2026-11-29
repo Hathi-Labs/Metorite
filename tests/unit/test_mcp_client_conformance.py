@@ -620,7 +620,8 @@ class TestTheDiscoverInstructions:
             {"jsonrpc": "2.0", "id": 7, "method": "server/discover",
              "params": {"_meta": {mcp.META_VERSION_KEY: mcp.STATELESS_VERSION,
                                   "io.modelcontextprotocol/clientCapabilities": {}}}},
-            {"mcp-protocol-version": mcp.STATELESS_VERSION})
+            {"mcp-protocol-version": mcp.STATELESS_VERSION,
+             "mcp-method": "server/discover"})
         assert r.status_code == 200, r.text
         found = r.json()["result"]["instructions"]
         assert found == client.instructions

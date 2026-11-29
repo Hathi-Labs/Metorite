@@ -52,6 +52,19 @@ once: :func:`_serve_body` takes the caller that it found.
    ``params._meta`` version names ``2026-07-28`` is a 2026-07-28 request.
    It needs no ``initialize``, and its header and its ``_meta`` version must
    both be present and equal, or 400 ``-32020``.
+   EA-3c-2 (spec §5.3a P5): a 2026-07-28 request must also carry one
+   ``Mcp-Method`` equal to its ``method``. A ``tools/call`` or a
+   ``prompts/get`` must carry one ``Mcp-Name`` equal to ``params.name``, and
+   a ``resources/read`` one equal to ``params.uri``. A missing, doubled or
+   different header is 400 ``-32020`` (:func:`_method_headers_of`). The
+   edge compares the exact strings. The edge parses the body to learn the
+   method, but this check runs right after the version and before the
+   session, the scope, the dispatch and each gateway call. So for the edge,
+   "reads both headers before it reads the body" means that no part of the
+   body acts before the headers pass. Another method needs no ``Mcp-Name``,
+   and the edge ignores one that it sends. A notification and a response get
+   no check. The edge declares no ``x-mcp-header`` in a tool schema, so it
+   reads no ``Mcp-Param-{Name}`` header.
 7b. Session (SW-7): after ``initialize``, an ``Mcp-Session-Id`` must be
    absent or one that this connection's session minted. Two of them are
    400. One that does not verify is 404. A 2026-07-28 request skips 7b: the
@@ -74,7 +87,8 @@ narrowed scopes, so a write tool gets the 403 of check 8 there.
 with ``id: null``. The code is ``-32700`` for a body that is not JSON,
 ``-32603`` for a 503, and ``-32600`` for every other case. While
 ``agent_mcp_2026_enabled`` is on, check 7 also sends ``-32020`` (the header
-and the ``_meta`` version differ) and ``-32022`` (a version that the edge does
+and the ``_meta`` version differ, or EA-3c-2: ``Mcp-Method`` or ``Mcp-Name``
+is missing or differs) and ``-32022`` (a version that the edge does
 not support), both with HTTP 400.
 
 **Methods (EA3-14).** Any other method gets ``-32601`` at once with HTTP 200.
@@ -175,6 +189,16 @@ UPLOAD_TOOL = "upload_task_image"
 
 #: The header of the MCP session (SW-7, spec §12.5).
 SESSION_HEADER = "Mcp-Session-Id"
+
+#: EA-3c-2 (spec §5.3a P5). The two headers of a 2026-07-28 request that
+#: repeat the body. Starlette reads a header name with no regard to case.
+METHOD_HEADER = "Mcp-Method"
+NAME_HEADER = "Mcp-Name"
+
+#: EA-3c-2. The methods that also need :data:`NAME_HEADER`, and the key of
+#: ``params`` that the header must equal.
+NAMED_METHODS: dict[str, str] = {"tools/call": "name", "prompts/get": "name",
+                                 "resources/read": "uri"}
 
 #: The ``Retry-After`` of a missing signing key (EA3-18).
 NO_KEY_RETRY_AFTER_S = 30
@@ -656,7 +680,9 @@ def _version_of(request: Request, method: str | None, params: Any,
     request is *stateless* (a 2026-07-28 request) when its header or its
     ``_meta`` version names :data:`STATELESS_VERSION`. Then both must be
     present and equal, or 400 ``-32020``. The edge does not read
-    ``clientCapabilities`` or ``clientInfo`` here (EA-3c-4).
+    ``clientCapabilities`` or ``clientInfo`` here (EA-3c-4). Then
+    :func:`_method_headers_of` checks ``Mcp-Method`` and ``Mcp-Name``
+    (EA-3c-2), so a 2026-07-28 request passes check 7 only with both.
     """
     if method == "initialize":
         return False, None
@@ -682,7 +708,42 @@ def _version_of(request: Request, method: str | None, params: Any,
         return False, http_error(
             400, HEADER_MISMATCH,
             "Header mismatch: MCP-Protocol-Version must equal the _meta protocolVersion.")
+    # EA-3c-2 (spec §5.3a P5): a 2026-07-28 request also needs its two method
+    # headers. Only a stateless request comes here.
+    refused = _method_headers_of(request, str(method), params)
+    if refused is not None:
+        return False, refused
     return True, None
+
+
+def _method_headers_of(request: Request, method: str,
+                       params: Any) -> Response | None:
+    """Check 7, EA-3c-2 (spec §5.3a P5): None, or the 400 ``-32020``.
+
+    Only for a 2026-07-28 request. :func:`_version_of` runs it at its end,
+    before the session, the scope and the dispatch. So
+    no part of the body acts before both headers pass, and a refusal sends
+    nothing to the gateway. ``Mcp-Method`` must be one header equal to
+    *method*. For a method of :data:`NAMED_METHODS`, ``Mcp-Name`` must be
+    one header equal to ``params.name`` or ``params.uri``. The compare is
+    exact, so a value that is not a string never matches. Another method
+    needs no ``Mcp-Name``: P5 names three methods, and a header that P5
+    does not give to a method states nothing to check, so the edge ignores
+    it.
+    """
+    sent = request.headers.getlist(METHOD_HEADER)
+    if len(sent) != 1 or sent[0] != method:
+        return http_error(400, HEADER_MISMATCH,
+                          "Header mismatch: send one Mcp-Method equal to the method.")
+    key = NAMED_METHODS.get(method)
+    if key is None:
+        return None
+    names = request.headers.getlist(NAME_HEADER)
+    value = params.get(key) if isinstance(params, dict) else None
+    if len(names) != 1 or not isinstance(value, str) or names[0] != value:
+        return http_error(400, HEADER_MISMATCH,
+                          f"Header mismatch: send one Mcp-Name equal to params.{key}.")
+    return None
 
 
 def _session_of(request: Request, caller: bearer.Caller,
@@ -858,7 +919,9 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
         caller = bearer.read_only(caller)
 
     method = message.get("method") if kind != "response" else None
-    # 7. The version (EA-3c-1: and the 2026-07-28 request).
+    # 7. The version (EA-3c-1: and the 2026-07-28 request). EA-3c-2: for a
+    # 2026-07-28 request, also the two method headers, before any part of
+    # the body acts.
     stateless, refused = _version_of(request, method, message.get("params"),
                                      is_request=kind == "request")
     if refused is not None:
@@ -1017,6 +1080,9 @@ __all__ = [
     "MAX_BODY_BYTES",
     "MAX_UPLOAD_BODY_BYTES",
     "META_VERSION_KEY",
+    "METHOD_HEADER",
+    "NAMED_METHODS",
+    "NAME_HEADER",
     "NO_KEY_RETRY_AFTER_S",
     "READONLY_SEGMENT",
     "ROUTE_METHODS",

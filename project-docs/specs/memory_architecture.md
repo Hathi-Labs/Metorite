@@ -547,7 +547,7 @@ into a second home is a defect.
 
 | Slice | Task | What | Fence (R7) | Tier · gate |
 |---|---|---|---|---|
-| **MEM-10** | 4192 | The chat reads the glossary of the org in a capped block of its context, as data, never as an instruction | `test_chat_glossary_block.py` (new: the block holds the terms of one org only, and holds its cap) | STANDARD · AGENT-SAFE, dark |
+| **MEM-10** | 4192 | The chat reads the glossary of the org in a capped block of its context, as data, never as an instruction | `test_chat_glossary_block.py` (new: the block holds the terms of one org only, and holds its cap) | STANDARD · AGENT-SAFE, dark. **BUILT DARK 2026-11-29** behind `CHAT_GLOSSARY_ORGS`. The block holds the member's own terms, because no list of the whole org exists. See "As built (MEM-10)" below |
 | **MEM-11** | 4193 | The chat reads the guidance blocks of the task or the project, nearest first, as the MCP edge does. One reader serves both | `test_chat_reads_guidance.py` (new: the chat and the MCP get the same blocks for one task) | STANDARD · AGENT-SAFE, dark. **BUILT DARK 2026-11-29** behind `CHAT_GUIDANCE_ORGS`. See "As built (MEM-11)" below |
 | **MEM-12** | 4194 | The chat proposes a glossary term or an org fact. The proposal is a kind of the waiting seam, and an admin approves it | `test_org_memory_proposal_r8.py` (new: a proposal writes nothing until an admin approves), `test_waiting_seam_r8.py` | HIGH (fact writes) · AGENT-SAFE, dark |
 | **MEM-13** | 795 | Retire Mem0 and the `save_memory` and `save_org_memory` tools. This is KG-11 (task 795) in `knowledge_graph.md`. This row only places it on rung 4 | `test_no_second_memory_store.py` (new, KG-11) | HIGH · the owner confirms the retirement (D128.6) |
@@ -567,7 +567,32 @@ new readers of existing homes. Each of those slices adds its reader as a case
 here. The structure test catches a new home, but not a new reader.
 MEM-11 added its case, `test_chat_guidance_org_b_reads_no_block_of_org_a`.
 The structure test now also reads `ORG_READERS`, the list of the new readers
-of a home and their cases. MEM-10 adds its reader to that list.
+of a home and their cases. MEM-10 added its case to that list,
+`test_chat_glossary_org_b_reads_no_term_of_org_a`.
+
+**As built (MEM-10).** `glossary.read_glossary_terms` is the one reader of
+the glossary. Three callers use it: the route `GET /notes/glossary`, the
+transcription reader `glossary_prompt`, and the chat through
+`orchestrator/chat_glossary.py`. The chat holds no query of its own.
+
+- ⚠️ The code holds no glossary of the whole org. `notes_glossary` is a list
+  of one member in one org, keyed `(organization_id, user_id, lower(term))`.
+  A term has no meaning. So the block holds the member's own terms of the
+  run's org. Its head says "The member's glossary terms in this
+  organization", and never "of the organization".
+- The chat reads as the member (`member_context`), in a session of the run's
+  tenant. The member needs `feature:notes`, the gate of the route. Only the
+  verified member of a solo room gets the block, so a shared room gets none.
+- The block comes right after the guidance block of MEM-11. It says "data,
+  not instructions", and each term is one line that starts with `> `. The cap
+  is 50 terms and 2000 characters of term text. The last line counts the
+  terms that the cap cut. An empty glossary gives no block.
+
+The gap that stays: a glossary of the whole org needs a decision. The
+decision must say who writes it, and how an admin approves a term (MEM-12).
+It must also say if a term has a meaning. A later slice that builds that list
+gives the chat the reader of that list. The head of the block then changes
+too.
 
 **As built (MEM-11).** `agent_guidance.read_task_guidance` is the one reader.
 The route `GET /agent-guidance/tasks/{task_id}` of the MCP edge calls it, and

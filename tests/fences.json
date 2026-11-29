@@ -29,6 +29,7 @@
       "tests/unit/test_card_act.py",
       "tests/unit/test_card_record.py",
       "tests/unit/test_card_revise.py",
+      "tests/unit/test_chat_glossary_block.py",
       "tests/unit/test_chat_hardening.py",
       "tests/unit/test_chat_join_shadow.py",
       "tests/unit/test_chat_packs_batch.py",
