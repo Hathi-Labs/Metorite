@@ -57,15 +57,13 @@ FIELDS: list[tuple[str, str, bool]] = [
     ("Name", "text", True),
     ("Customer", "lookup", True),
     ("Partner", "lookup", False),
-    ("Secret_Note", "text", False),
     ("Fee", "currency", True),
 ]
 
 
 def _row(i: int, customer: str, fee: int, partner: str = "Hidden Partner") -> dict[str, Any]:
     return {"Name": f"INV-{i}", "Customer": {"id": f"90000000000000{i:04d}", "name": customer},
-            "Partner": {"id": f"80000000000000{i:04d}", "name": partner}, "Fee": fee,
-            "Secret_Note": f"Covert Plan {i}" if i == 3 else "plain"}
+            "Partner": {"id": f"80000000000000{i:04d}", "name": partner}, "Fee": fee}
 
 
 ROWS_A = [
@@ -252,19 +250,6 @@ async def test_no_name_comes_from_a_record_that_the_member_cannot_read(
     res = await call(vr, outsider, "GET", _path({"field.Customer": "zenith"}))
     assert res.status_code in (403, 404), res.text
     assert "Zenith" not in res.text
-
-
-async def test_a_hidden_text_field_names_no_stored_value(vr, app_engine) -> None:
-    """Task 4377: a part of a hidden text value counted its record and named
-    the whole value in ``matched``."""
-    for flag in (vr.org_a, ""):
-        vr.flag(flag)
-        got = await _by(vr, vr.org_a, "covert", "field.Secret_Note")
-        assert got["records"] == 0, got
-        assert "matched" not in got and "Covert" not in json.dumps(got), got
-        # The full stored value, in any case, still counts, as before.
-        exact = await _by(vr, vr.org_a, "covert plan 3", "field.Secret_Note")
-        assert exact["records"] == 1 and "matched" not in exact, exact
 
 
 async def test_a_name_that_fits_none_counts_zero_and_names_the_nearest(

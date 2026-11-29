@@ -166,18 +166,18 @@ def test_a_text_field_that_holds_numbers_takes_a_range_and_each_word() -> None:
 #: pins of a text filter: it trims a no-break space, and nothing else differs.
 #: Task 4377 moved the four pins of a text filter again: it binds each value as
 #: it is, and Postgres lowers and trims both sides. A script showed that the
-#: SQL differs only by that bound side.
+#: SQL differs only by that bound side. Each value is bound in two forms.
 #: SEM-3 moved the third pin: this call gives stored names to a lookup filter,
 #: and the filter now counts them. Only SEMANTIC_MODEL_ORGS gives any.
 _OLD = [
-    ([("Notes", "Abc")], "51834a0dbef40004223edb7fabd79d888beb82cb01e01e617fdac7545f85e4a0"),
+    ([("Notes", "Abc")], "f187572a4fe41da1165cf50a08cf2b5e55673d106d3ab848cebc03c6e56a0950"),
     ([("Amount", "5"), ("Amount.from", "1"), ("Amount.to", "9")],
      "0335614d439870b55914f693dc3804cd4f0c78ee6d90bc4e7580ba790e5a75bd"),
     ([("Site", "Acme"), ("Status", "Open"), ("Paid", "true"), ("Due", "2026-01-02")],
-     "03cfb1bf38b4cd79bb2b3c8a15ccc9acdb919401d87e0da14d34ece755197f32"),
+     "d9859bee99e9e100fcec699753749ca6457edbed507576ad7ff1a86c33ae17e0"),
     ([("Due.from", "2026-01-01"), ("Due.to", "2026-02-01")],
      "d82dbf9304607f16fda565d7c7de205da3d6e38d4fe0a14752840ca828503645"),
-    ([("Notes.has", "x")], "2e79ece1975642b937041fde63eeaa2f748fadbb96bfb0643eb5b09c241a5f37"),
+    ([("Notes.has", "x")], "f24ae6cce314e72b4706ab6da87af9014ea0666916c0a87e823b7afc32a8ccaa"),
 ]
 _BASE_FIELDS = {k: v for k, v in _FIELDS.items() if k not in ("Qty", "When", "Tags")}
 
@@ -217,7 +217,7 @@ _SCOPE_MORE = fs.FieldScope(column="fields", owner="module:Invoices", fields={
     "Tags": R("Tags", "multiselect", "Tags"), "When": R("When", "datetime", "When"),
     "T": R("T", "text", "T", text_number=True)})
 _OLD_MORE = [
-    ([("Tags", "Red")], "96faf1529c01c5adc50e5bae802b0bb3b9883cb31e5a9eea397763a2b9adbbb5"),
+    ([("Tags", "Red")], "bad36ec7526eb21293384f256d1c92c694bbddae5b9ba5b5e8b9858bb3197eb9"),
     ([("When", "2026-01-05")], "7ad865597a0845bc424b2651ef72f7fcbe785a9e642050391b05301bf8610f54"),
     ([("T.from", "5"), ("T.to", "9")],
      "fafe1d87753adf65abe115da944d485ed22f5cb178344b6260e3a214ddcdef5e"),

@@ -459,7 +459,7 @@ async def test_a_filter_reads_every_value_of_a_large_field(
 async def test_a_text_filter_counts_each_value_that_the_answer_states(
     af, app_engine, monkeypatch,
 ) -> None:
-    """Task 4351: Python and Postgres lower some letters in two ways, and
+    """Task 4377: Python and Postgres lower some letters in two ways, and
     Python trims more spaces. The filter bound the Python form, so a value
     that the answer stated was not always counted."""
     from urllib.parse import quote
@@ -504,6 +504,61 @@ async def test_a_text_filter_counts_each_value_that_the_answer_states(
     assert (await read("istanbul", ".not"))["total"] == whole - one["total"]
     both = await read("istanbul,mu", ".in")
     assert both["total"] == one["total"] + (await read("mu"))["total"]
+
+
+async def test_a_field_with_no_stated_values_matches_as_before(af, app_engine) -> None:
+    """Task 4377: a multiselect has no ``matched``. A value with a wide space,
+    a dotted capital I or a last capital sigma still finds the records that it
+    found before, and its own."""
+    from urllib.parse import quote
+
+    p = af
+    seed(p, p.org_a)
+    stored = {"\u039f\u0394\u039f\u03a3": 1, "\u03bf\u03b4\u03bf\u03c2": 10,
+              "Mu": 100, "Mu\u2003": 1000, "\u0130stanbul": 10000,
+              "i\u0307stanbul": 100000}
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, "
+            "source, provider_api_name, position) VALUES (CAST(:o AS uuid), "
+            "'module:Invoices', 'Tags', 'Tags', 'multiselect', 'zoho', 'Tags', 90)"),
+            {"o": p.org_a})
+        for i, (tag, ipf) in enumerate(stored.items()):
+            row = _row(4000 + i, "Z", "2027-05-10", ipf, 1, 1, 1, Tags=[tag])
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": p.org_a, "e": row["Name"], "f": json.dumps(row)})
+
+    async def total(tag: str) -> Any:
+        got = await call(p, member(p.org_a), "GET",
+                         "/crm/aggregate?entity=module:Invoices&measure=sum&field=IPF_Charges"
+                         f"&field.Tags={quote(tag)}&field.Invoice_Date.from=2027-05-01"
+                         "&field.Invoice_Date.to=2027-05-31")
+        assert got.status_code == 200, got.text
+        assert "matched" not in got.json(), got.json()
+        return got.json()["total"]
+
+    assert await total("\u039f\u0394\u039f\u03a3") == 11
+    assert await total("Mu\u2003") == 1100
+    assert await total("mu") == 100
+    assert await total("\u0130stanbul") == 110000
+
+
+async def test_a_query_in_of_a_text_field_states_each_part(af, app_engine, monkeypatch) -> None:
+    from urllib.parse import quote
+
+    from acb_common import get_settings
+
+    p = af
+    seed(p, p.org_a)
+    monkeypatch.setattr(get_settings(), "semantic_model_orgs", p.org_a, raising=False)
+    leaf = quote(json.dumps([{"field": "Circle", "op": "in", "value": ["Mumbai", "Pune"]}]))
+    got = (await call(p, member(p.org_a), "GET",
+                      "/crm/aggregate?entity=module:Invoices&measure=count"
+                      f"&query={leaf}")).json()
+    assert {"Mumbai", "MUM", "MUMBAI", "Pune"} <= set(got["matched"]["Circle"]), got
 
 
 async def test_the_term_fact_reaches_the_facts(af, app_engine, monkeypatch) -> None:
