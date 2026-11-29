@@ -110,7 +110,9 @@ export function signedLine(step: Row | undefined): string | null {
   const by = typeof step?.updated_by === "string" ? step.updated_by.trim() : "";
   const at = typeof step?.updated_at === "string" ? Date.parse(step.updated_at) : NaN;
   if (!by || Number.isNaN(at)) return null;
-  const time = new Date(at).toISOString().slice(0, 16).replace("T", " ");
+  // The server stamped an instant, so it is read back as an instant. No member picked this value.
+  const stamp = new Date(at);
+  const time = stamp.toISOString().slice(0, 16).replace("T", " ");
   return `Signed by ${by} at ${time} UTC`;
 }
 
