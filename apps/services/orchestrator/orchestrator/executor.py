@@ -1470,6 +1470,43 @@ def _chat_glossary_block(agent_name: str) -> str:
         return ""
 
 
+async def _prime_chat_concerns(
+    agent_name: str, *, delegated: bool, shows_cards: bool, batch_thread: bool,
+) -> None:
+    """Bind the topics that the member watches into the run, or bind nothing.
+
+    PZ-57b (``personalization.md`` §20.1 item 3). Only the orchestrator, in
+    the member's own web chat: a run that shows cards, not a batch run and
+    not a delegated run, for the verified member of a solo room. The org and
+    the member come from the run boundary, never from the payload (R5). With
+    ``ASSISTANT_PROFILE_CONCERNS_ORGS`` off, nothing is read or bound. Never
+    raises, apart from a cancel of the turn.
+    """
+    if agent_name != _PROFILE_AGENT or delegated or batch_thread or not shows_cards:
+        return
+    try:
+        from orchestrator import chat_concern
+    except ImportError:
+        return
+    await chat_concern.prime(str(_current_run_org() or ""), _email_ctx_member())
+
+
+def _chat_concern_block(agent_name: str) -> str:
+    """The orchestrator's block of the topics that the member watches, or ``""``.
+
+    It reads the run binding that :func:`_prime_chat_concerns` set, and no
+    database. ``chat_concern.block`` checks each gate again. No exception
+    escapes."""
+    if agent_name != _PROFILE_AGENT:
+        return ""
+    try:
+        from orchestrator import chat_concern
+
+        return chat_concern.block(str(_current_run_org() or ""), _email_ctx_member())
+    except Exception:
+        return ""
+
+
 async def _record_chat_focus(owner: str, ctx: Any, calls: list[dict[str, Any]]) -> None:
     """Write the item in focus after the tool *calls* of *owner* (HRD-11a).
 
@@ -8512,6 +8549,15 @@ async def run_agent_stream(
             # shared room, this binds nothing.
             await _prime_chat_glossary(agent_name)
             _laps.lap("glossary")
+            # PZ-57b: the topics that the member watches, read through the one
+            # reader of the concerns. Only the member's own web chat. With the
+            # flag off, a shared room, a batch or a delegated run, this binds
+            # nothing.
+            await _prime_chat_concerns(
+                agent_name, delegated=_delegated_run, shows_cards=shows_cards,
+                batch_thread=_batch_thread,
+            )
+            _laps.lap("concerns")
             # WS-63 PZ-34 (§15.4): the briefing of the member's other chats,
             # bound for this run only, for the sync context. A delegated, a
             # batch or a card-less run (WhatsApp) gets none. One second at
@@ -12663,6 +12709,12 @@ def _context_preamble_parts(
     # binding that `_prime_chat_glossary` set, never from the payload (R5).
     # Off (CHAT_GLOSSARY_ORGS), nothing is added.
     parts.extend(filter(None, [_chat_glossary_block(agent_name)]))
+
+    # PZ-57b (personalization.md §20.1 item 3): the topics that the member
+    # watches, as data, right after the glossary block. Only the member's own
+    # chat, from the run binding that `_prime_chat_concerns` set, never from
+    # the payload (R5). Off (ASSISTANT_PROFILE_CONCERNS_ORGS), nothing is added.
+    parts.extend(filter(None, [_chat_concern_block(agent_name)]))
 
     # Memory context (pre-enriched by the route handler from Mem0) —
     # inject as a system-level preamble so Tier 2 agents also benefit.

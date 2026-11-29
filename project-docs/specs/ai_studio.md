@@ -1298,6 +1298,8 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b.md) |
 | **J2b-1** | 🔨 BUILT, dark (2026-11-13, task 3088) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-1.md) |
 | **J2b-2** | 🔨 BUILT, dark (2026-11-13, task 3089) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-2.md) |
+| **J2b-3a** | 🔨 BUILT, dark (2026-11-13, task 3090) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3a.md) |
+| **J2b-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3b.md) |
 | **J2b-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3.md) |
 | **J2b-4a** | 🔨 BUILT, dark (2026-11-13, task 3091) | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4a.md) |
 | **J2b-4b** | 🔨 BUILT, dark (2026-11-15, task 3377) | STD | UI, D145 preview first | [row](ai_studio_rows/J2b-4b.md) |
@@ -1310,7 +1312,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
 | **J3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
-| **J6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
+| **J6** | J6a model built, screen open | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
 | **J7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |

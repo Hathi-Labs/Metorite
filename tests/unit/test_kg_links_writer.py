@@ -50,7 +50,7 @@ _INSERT = re.compile(r"\bINSERT\s+INTO\s+kb_links\b", re.IGNORECASE)
 #: `RELATIONS`.
 PINNED = ("links_to", "deal_contact", "deal_company", "contact_company",
           "activity_on", "origin", "task_link", "attendee", "participant",
-          "domain_company")
+          "domain_company", "books_customer")
 
 
 def _migration() -> str:
@@ -112,7 +112,7 @@ def test_every_relation_is_extracted_or_ambiguous_as_the_spec_says() -> None:
     # A host that two companies share gives no row, so `domain_company` is
     # never AMBIGUOUS (KG-5 review).
     assert {r.name for r in graph.RELATIONS.values() if r.ambiguous} == {
-        "attendee", "participant"}
+        "attendee", "participant", "books_customer"}
 
 
 def test_every_relation_names_its_evidence_end() -> None:
@@ -132,10 +132,13 @@ def test_every_relation_names_its_evidence_end() -> None:
 
 def test_each_sweep_form_is_a_listed_relation_and_passes_the_check() -> None:
     seen = set()
-    for form in graph.SWEEP_FORMS:
+    for form in (*graph.SWEEP_FORMS, *graph.CONNECTION_FORMS):
         assert graph.check_form(form).name == form.relation
         seen.add(form.relation)
+    # KG-20: `books_customer` comes from an outside read, not from the sweep.
     assert seen == set(PINNED) - {"links_to"}
+    assert {f.relation for f in graph.CONNECTION_FORMS} == {"books_customer"}
+    assert "books_customer" not in {f.relation for f in graph.SWEEP_FORMS}
     assert graph.SWEEP_FORMS == graph.STRUCTURAL_FORMS + graph.RESOLVE_FORMS
 
 
@@ -286,6 +289,22 @@ def test_each_form_names_the_org_in_its_own_where() -> None:
     for form in graph.SWEEP_FORMS:
         assert "organization_id = CAST(:org AS uuid)" in form.select, form
         assert re.search(r"\bAS s\b", form.select) and re.search(r"\bAS t\b", form.select)
+
+
+def test_the_books_customer_forms_pass_the_check_and_name_the_org() -> None:
+    """KG-20: one form for each target kind, each an identifier form of the
+    resolver, each AMBIGUOUS-able. The contact form holds the shared rule."""
+    ends = []
+    for form in graph.CONNECTION_FORMS:
+        rel = graph.check_form(form)
+        assert rel.name == "books_customer" and form.identifier and form.ambiguous
+        assert "organization_id = CAST(:org AS uuid)" in form.select
+        assert "CAST(:org AS uuid) IS NOT NULL" in form.select
+        ends.append((form.source_kind, form.target_kind))
+    assert ends == [("connection_record", "contact"), ("connection_record", "company")]
+    (contact,) = [f for f in graph.CONNECTION_FORMS if f.target_kind == "contact"]
+    assert f"c.n < {graph.SHARED_KEY_MIN}" in contact.select
+    assert graph._params("o", contact, graph.check_form(contact))["by"] == graph.RESOLVER
 
 
 def test_the_attendee_form_checks_each_id_against_people() -> None:

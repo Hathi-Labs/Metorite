@@ -432,7 +432,14 @@ def _known(user: UserContext) -> list[str]:
     app are the ones of before HRD-21, byte for byte, and no text names a
     dark source."""
     named = find.chat_search_named(user.organization_id)
-    return [key for key in REGISTRY if key != find.CHAT_KEY or named]
+    return [key for key in _searched_keys() if key != find.CHAT_KEY or named]
+
+
+def _searched_keys() -> list[str]:
+    """The keys of the sources that the route searches, in registry order. A
+    source that only opens graph neighbours (``searched=False``, KG-20) is
+    never asked, named or traced, so the answer is the one of before it."""
+    return [key for key, source in REGISTRY.items() if source.searched]
 
 
 def _order(apps: str | None, user: UserContext) -> list[str]:
@@ -1449,7 +1456,7 @@ def _not_open(user: UserContext) -> list[str]:
     not named, so a member who holds ``feature:studio`` reads the same lines
     as one who does not. The past chats have their own line (``past_chats``,
     HRD-21), so ``chat`` is never named here."""
-    return [key for key in REGISTRY
+    return [key for key in _searched_keys()
             if key != find.CHAT_KEY and not REGISTRY[key].reaches(user)
             and not _never_open(user, key)]
 
@@ -1531,7 +1538,7 @@ def _explained(answer: dict[str, Any], user: UserContext, skipped: list[str],
     title, no snippet, no id, no link and no word of the query but the near
     words that the member typed.
     """
-    closed = {key for key in REGISTRY if not REGISTRY[key].reaches(user)}
+    closed = {key for key in _searched_keys() if not REGISTRY[key].reaches(user)}
     return {
         "query": answer["query"],
         "hits": [],
@@ -1540,7 +1547,7 @@ def _explained(answer: dict[str, Any], user: UserContext, skipped: list[str],
         "skipped_why": why,
         "meaning": answer["meaning"],
         "trace": {
-            "rungs": find.trace_rows(ladder.notes, list(REGISTRY), closed),
+            "rungs": find.trace_rows(ladder.notes, _searched_keys(), closed),
             "near": ladder.weighed,
             "meaning": answer["meaning"],
             "flags_off": _flags_off(user, hybrid),

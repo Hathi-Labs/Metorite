@@ -1046,11 +1046,13 @@ class TestThe2026RevisionOn:
         found = await _post(_rpc26("server/discover"), version=V2026)
         assert found.status_code == 200, found.text
         result = found.json()["result"]
-        assert set(result) == {"supportedVersions", "capabilities", "serverInfo",
-                               "instructions"}
+        # EA-3c-3: the identity moved into `_meta`, and the result gained the
+        # three fields of a `DiscoverResult` (spec §5.3a P2, P6, P7).
+        assert set(result) == {"supportedVersions", "capabilities", "instructions",
+                               "resultType", "ttlMs", "cacheScope", "_meta"}
         assert result["supportedVersions"] == THE_THREE
         assert result["capabilities"] == mcp.CAPABILITIES
-        assert result["serverInfo"] == mcp.SERVER_INFO
+        assert result["_meta"] == {"io.modelcontextprotocol/serverInfo": mcp.SERVER_INFO}
         assert "mcp-session-id" not in found.headers
         listed = await _post(_rpc26("tools/list"), version=V2026)
         assert listed.status_code == 200, listed.text
@@ -1379,6 +1381,154 @@ class TestThe2026Headers:
         assert tools.TOOLS
         for tool in tools.TOOLS.values():
             assert not walk(tool.input_schema), tool.name
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-3 (spec §5.3a P6, P7): the result fields of a 2026-07-28 answer.
+#
+# Mutations, each red on this class:
+# * R1. M `_dispatch`: stamp every answer, not only a stateless one.
+#   test_r1_a_2025_answer_holds_none_of_the_fields.
+# * R2. M `_stamp_2026`: drop `resultType`. Each `test_*_holds_the_fields`.
+# * R3. M `_stamp_2026`: stamp an error. test_an_error_holds_none_of_the_fields.
+# * R4. M `_stamp_2026`: replace `_meta`, and lose its keys.
+#   test_r4_a_key_in_meta_stays.
+# ═══════════════════════════════════════════════════════════════════════════
+
+SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
+NEW_FIELDS = {"resultType", "ttlMs", "cacheScope", "_meta"}
+
+#: The six methods of `CacheableResult` in the 2026-07-28 schema, each with a
+#: body that the edge answers with a result.
+CACHEABLE = [
+    ("server/discover", None),
+    ("tools/list", None),
+    ("prompts/list", None),
+    ("resources/list", None),
+    ("resources/templates/list", None),
+    ("resources/read", {"uri": f"metorite://task/{T_ONE}"}),
+]
+CACHEABLE_IDS = [m for m, _ in CACHEABLE]
+
+#: The served methods whose result is a plain `Result`.
+PLAIN = [
+    ("tools/call", {"name": "list_tasks", "arguments": {}}),
+    ("prompts/get", {"name": "work_on_task", "arguments": {"task": "42"}}),
+]
+PLAIN_IDS = [m for m, _ in PLAIN]
+
+
+@pytest.fixture
+def served26(on2026, monkeypatch):
+    """The 2026-07-28 edge, with each method able to answer a result: the
+    resources on, and a write token so that `work_on_task` is offered."""
+    monkeypatch.setattr(get_settings(), "agent_resources_orgs", "*")
+    monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+    scopes = ("projects:read", "projects:write")
+    on2026.store.tokens[GOOD] = _lookup(scope=" ".join(scopes), scopes=scopes)
+    return on2026
+
+
+class TestThe2026ResultFields:
+    """``agent_mcp_2026_enabled`` on: the fields of EA-3c-3."""
+
+    @pytest.mark.parametrize("method,params", CACHEABLE, ids=CACHEABLE_IDS)
+    async def test_a_cacheable_result_holds_the_fields(self, served26, method, params):
+        r = await _post(_rpc26(method, params), version=V2026)
+        assert r.status_code == 200, r.text
+        result = r.json()["result"]
+        assert result["resultType"] == "complete"
+        assert type(result["ttlMs"]) is int
+        # A list may be cached for a minute. A read is a live read (0).
+        assert result["ttlMs"] == (0 if method == "resources/read" else 60_000)
+        assert result["cacheScope"] == "private"
+        assert result["_meta"][SERVER_INFO_KEY] == mcp.SERVER_INFO
+        assert "serverInfo" not in result
+
+    @pytest.mark.parametrize("method,params", PLAIN, ids=PLAIN_IDS)
+    async def test_a_plain_result_holds_the_fields_but_no_cache_hint(
+            self, served26, method, params):
+        r = await _post(_rpc26(method, params), version=V2026)
+        assert r.status_code == 200, r.text
+        result = r.json()["result"]
+        assert result["resultType"] == "complete"
+        assert result["_meta"] == {SERVER_INFO_KEY: mcp.SERVER_INFO}
+        assert "ttlMs" not in result
+        assert "cacheScope" not in result
+
+    def test_the_six_are_the_schema_list_and_each_is_served(self):
+        """P6, read 2026-11-29 from the 2026-07-28 schema page."""
+        assert set(mcp.CACHE_TTL_MS) == set(CACHEABLE_IDS)
+        assert set(mcp.CACHE_TTL_MS) - {mcp.DISCOVER_METHOD} <= mcp.SERVED_METHODS
+        assert mcp.LIST_TTL_MS == 60_000
+        assert mcp.READ_TTL_MS == 0
+
+    async def test_a_tool_result_keeps_its_shape(self, served26):
+        """``tools/call`` gains only ``resultType`` and ``_meta``."""
+        old = await _post(_call("list_tasks", {}), version="2025-11-25")
+        new = await _post(_call26("list_tasks", {}), version=V2026)
+        before, after = old.json()["result"], new.json()["result"]
+        assert set(after) == set(before) | {"resultType", "_meta"}
+        assert {k: after[k] for k in before} == before
+
+    @pytest.mark.parametrize("method,params", CACHEABLE + PLAIN,
+                             ids=CACHEABLE_IDS + PLAIN_IDS)
+    async def test_r1_a_2025_answer_holds_none_of_the_fields(
+            self, served26, method, params):
+        """The row's fence: a ``2025-11-25`` answer holds none of them, with
+        the flag on."""
+        r = await _post(_rpc(method, params), version="2025-11-25")
+        assert r.status_code == 200, r.text
+        result = r.json()["result"]
+        assert not NEW_FIELDS & set(result)
+
+    @pytest.mark.parametrize("method,params", [m for m in CACHEABLE + PLAIN
+                                               if m[0] != "server/discover"],
+                             ids=[m for m in CACHEABLE_IDS + PLAIN_IDS
+                                  if m != "server/discover"])
+    async def test_the_flag_off_holds_none_of_the_fields(
+            self, served26, monkeypatch, method, params):
+        monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", False)
+        r = await _post(_rpc(method, params), version="2025-11-25")
+        assert r.status_code == 200, r.text
+        assert not NEW_FIELDS & set(r.json()["result"])
+
+    async def test_initialize_and_ping_on_2025_hold_none_of_the_fields(self, served26):
+        init = await _post(_rpc("initialize", {"protocolVersion": "2025-11-25"}),
+                           version=None)
+        assert not NEW_FIELDS & set(init.json()["result"])
+        assert init.json()["result"]["serverInfo"] == mcp.SERVER_INFO
+        ping = await _post(_rpc("ping"), version="2025-11-25")
+        assert ping.json()["result"] == {}
+
+    async def test_an_error_holds_none_of_the_fields(self, served26):
+        for body in (_rpc26("ping"), _rpc26("logging/setLevel"),
+                     _rpc26("prompts/get", {"name": "no_such_prompt"}),
+                     _rpc26("resources/read", {"uri": "metorite://nope"}),
+                     _call26("no_such_tool", {})):
+            r = await _post(body, version=V2026)
+            assert r.status_code == 200, r.text
+            answer = r.json()
+            assert "result" not in answer
+            assert set(answer) == {"jsonrpc", "id", "error"}
+            assert set(answer["error"]) == {"code", "message"}
+
+    async def test_the_content_length_matches_the_body(self, served26):
+        r = await _post(_rpc26("tools/list"), version=V2026)
+        assert int(r.headers["content-length"]) == len(r.content)
+
+    async def test_r4_a_key_in_meta_stays(self, monkeypatch):
+        """A result with its own ``_meta`` keeps each key."""
+        from fastapi.responses import JSONResponse
+
+        answer = JSONResponse({"jsonrpc": "2.0", "id": 1,
+                               "result": {"tools": [], "_meta": {"x/y": 1}}},
+                              headers={"Retry-After": "7"})
+        stamped = mcp._stamp_2026(answer, "tools/list")
+        result = json.loads(bytes(stamped.body))["result"]
+        assert result["_meta"] == {"x/y": 1, SERVER_INFO_KEY: mcp.SERVER_INFO}
+        assert stamped.headers["retry-after"] == "7"
+        assert stamped.headers["content-length"] == str(len(stamped.body))
 
 
 # ═══════════════════════════════════════════════════════════════════════════

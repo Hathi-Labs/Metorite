@@ -628,10 +628,16 @@ _ORG_NUMBERS_SQL = (
 )
 
 
+async def org_default_code(db: Any, org: str) -> DefaultCode | None:
+    """The default calling code of *org*, from its own WhatsApp numbers
+    (:func:`default_code`). KG-20 reads it for the phones of a Books customer."""
+    rows = (await db.execute(text(_ORG_NUMBERS_SQL), {"org": org})).fetchall()
+    return default_code([str(r[0] or "") for r in rows])
+
+
 async def _calling_params(db: Any, org: str) -> dict[str, Any]:
     """``:cc`` and ``:nsn`` of a ``calling`` form for *org*."""
-    rows = (await db.execute(text(_ORG_NUMBERS_SQL), {"org": org})).fetchall()
-    found = default_code([str(r[0] or "") for r in rows])
+    found = await org_default_code(db, org)
     return {"cc": found.code if found else None,
             "nsn": found.national if found else NATIONAL_DIGITS}
 
@@ -652,6 +658,155 @@ def sweep_forms(organization_id: str | None) -> tuple[EdgeForm, ...]:
     if not keys_allowed(organization_id):
         return SWEEP_FORMS
     return tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
+
+# ── The KG-20 forms: the customers of a Books connection ────────────────────
+#
+# The keys of a Books customer come from an outside read, never from a table.
+# So each form reads them from bound arrays, and the keys live only in the
+# memory of the pass and in the parameters of one statement. No row holds a
+# key, a name or any field value: a row holds the two ids only (§3.4).
+# ``gateway/kb_entities/graph_connections.py`` runs the pass.
+
+def address_key(raw: Any) -> str:
+    """An address in its match form, as :func:`_address_key` makes it:
+    trimmed of spaces and in lower case. Empty unless it is ``LIKE
+    '%_@_%'``, the test of the address candidates."""
+    key = str(raw or "").strip(" ").lower()
+    return key if re.search(r".@.", key, re.S) else ""
+
+
+def domain_key(address: str) -> str:
+    """The domain of an address key, after its last ``@``
+    (:func:`_domain_of_sql`). Empty for a free-mail domain or no domain."""
+    found = re.search(r"@([^@]+)$", address or "")
+    host = found.group(1) if found else ""
+    if not re.fullmatch(r".+[.].+", host) or host in CONSUMER_DOMAINS:
+        return ""
+    return host
+
+
+def website_key(raw: Any) -> str:
+    """The host of a website, as :data:`_WEBSITE_HOST` reads it: lower case
+    first, then no scheme, no ``www.``, no port and no path."""
+    host = str(raw or "").strip(" ").lower()
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", host, count=1)
+    host = re.sub(r"^www[.]|[/:?#].*$", "", host)
+    if not re.fullmatch(r".+[.].+", host) or host in CONSUMER_DOMAINS:
+        return ""
+    return host
+
+
+#: The kinds of key of a Books customer, and the prefix of each in the
+#: contact form. The prefix keeps an address and a phone apart.
+CONNECTION_KEY_KINDS: tuple[str, ...] = ("address", "phone", "domain")
+
+#: The source end and its keys of the contact form: two bound arrays.
+_CONNECTION_IDS = (
+    "SELECT i.s AS s, i.k AS k FROM unnest(CAST(:conn_s AS text[]), "
+    "CAST(:conn_k AS text[])) AS i(s, k) WHERE CAST(:org AS uuid) IS NOT NULL"
+)
+
+#: The candidates of the contact form: the address candidates of KG-5 and the
+#: E.164 phone candidates of KG-21, each key with its prefix.
+_CONNECTION_CANDIDATES = (
+    "SELECT a.tk, a.t, 'a:' || a.k AS k FROM (" + _ADDRESS_CANDIDATES + ") AS a "
+    "UNION ALL SELECT p.tk, p.t, 'p:' || p.k FROM (" + _E164_CANDIDATES + ") AS p"
+)
+
+#: The rows of the contact form. Two counts, two rules:
+#:
+#: * ``c.n`` counts the candidates of ONE key. A key that
+#:   :data:`SHARED_KEY_MIN` candidates or more hold gives no row (KG-21).
+#: * ``n`` counts the DISTINCT candidates of one customer across ALL its keys,
+#:   as the company form does. One national phone gives two keys (the digits
+#:   as written and the default code with them), and an address is one more
+#:   key. Counted by key, each key could meet one other record at n = 1, and
+#:   one customer would link two records at 1.0 (review of KG-20, P1). Counted
+#:   by customer, two candidates give AMBIGUOUS rows for each. A person counts
+#:   as a candidate too, as in KG-5, and the form keeps the contacts.
+_CONNECTION_CONTACTS = (
+    f"WITH ids AS ({_CONNECTION_IDS}), cand AS ({_CONNECTION_CANDIDATES}), "
+    "counted AS (SELECT c.tk, c.t, c.k, count(*) OVER (PARTITION BY c.k) AS n "
+    "FROM cand c WHERE c.k <> ''), "
+    "met AS (SELECT DISTINCT i.s, c.tk, c.t FROM ids i JOIN counted c ON c.k = i.k "
+    f"WHERE c.n < {int(SHARED_KEY_MIN)}), "
+    "per AS (SELECT m.s, m.tk, m.t, count(*) OVER (PARTITION BY m.s) AS n FROM met m) "
+    "SELECT p.s AS s, p.t AS t, p.n AS n FROM per p WHERE p.tk = 'contact'"
+)
+
+#: Each company that a domain of a customer names, by the one KG-5 host rule.
+#: ``n`` counts the companies of one customer, so two give AMBIGUOUS rows.
+_CONNECTION_COMPANIES = (
+    "SELECT m.s AS s, m.t AS t, count(*) OVER (PARTITION BY m.s) AS n FROM ("
+    "SELECT DISTINCT i.s, o.t FROM unnest(CAST(:conn_ds AS text[]), "
+    "CAST(:conn_dk AS text[])) AS i(s, k) "
+    f"JOIN ({_ONE_COMPANY_HOSTS}) AS o ON o.k = i.k "
+    "WHERE CAST(:org AS uuid) IS NOT NULL) AS m"
+)
+
+#: The two forms of ``books_customer`` (§4.1). One form for each target kind,
+#: because the reconcile of a form owns every row of its ends and relation.
+CONNECTION_FORMS: tuple[EdgeForm, ...] = (
+    EdgeForm("books_customer", "connection_record", "contact", _CONNECTION_CONTACTS,
+             ambiguous=True, identifier=True, calling=True),
+    EdgeForm("books_customer", "connection_record", "company", _CONNECTION_COMPANIES,
+             ambiguous=True, identifier=True),
+)
+
+
+async def write_connection_edges(db: Any, org: str,
+                                 keys: list[tuple[str, str, str]]) -> SweepResult:
+    """Write the ``books_customer`` rows of one FULL pass of *org* (KG-20).
+
+    *keys* holds ``(source id, key kind, key)`` triples, the source id being
+    ``<connection id>:<record key>``. A key kind is one of
+    :data:`CONNECTION_KEY_KINDS`. *db* is a session bound to *org*.
+
+    ⚠️ Call it only after a read of EVERY record of the source. A pass that
+    stopped early writes nothing and calls no writer (review of KG-20, P2):
+    the shared rule and the counts need every customer. Each form first
+    reconciles its own rows: a row whose record or match is gone is deleted,
+    and each other row takes the count of today. A removed row keeps its key,
+    so no pass writes it again (§4.4).
+    """
+    contact_s: list[str] = []
+    contact_k: list[str] = []
+    domain_s: list[str] = []
+    domain_k: list[str] = []
+    for source_id, kind, key in keys:
+        if not source_id or not key:
+            continue
+        if kind == "address":
+            contact_s.append(source_id)
+            contact_k.append("a:" + key)
+        elif kind == "phone":
+            contact_s.append(source_id)
+            contact_k.append("p:" + key)
+        elif kind == "domain":
+            domain_s.append(source_id)
+            domain_k.append(key)
+        else:
+            raise ValueError(f"not a key kind: {kind!r}")
+    extra = await _calling_params(db, org) | {
+        "conn_s": contact_s, "conn_k": contact_k,
+        "conn_ds": domain_s, "conn_dk": domain_k}
+    result = SweepResult()
+    for form in CONNECTION_FORMS:
+        check_form(form)  # a bad form is a code defect: it raises, never logs
+        name = f"{form.relation}:{form.target_kind}"
+        try:
+            async with db.begin_nested():
+                updated, deleted = await _reconcile(db, org, form, extra)
+                made = await _write_edges(db, org, form, extra)
+        except Exception as exc:  # one form must not stop the other
+            _log.warning("graph.connections.form_failed", relation=form.relation,
+                         target_kind=form.target_kind, error=type(exc).__name__)
+            continue
+        result.written[name] = made
+        result.updated[name] = updated
+        result.deleted[name] = deleted
+    return result
+
 
 #: The pairs of one form, with the lowest ``n`` of each pair. ``{count}`` is
 #: ``1`` for a form that is not ``ambiguous``, or ``x.n``.
@@ -1083,6 +1238,8 @@ async def neighbour_edges(
 
 __all__ = [
     "APP_KINDS",
+    "CONNECTION_FORMS",
+    "CONNECTION_KEY_KINDS",
     "INFERRED_FLOOR",
     "KEY_FORMS",
     "MAX_EDGES",
@@ -1104,12 +1261,15 @@ __all__ = [
     "Neighbour",
     "Relation",
     "SweepResult",
+    "address_key",
     "calling_code",
     "check_form",
     "default_code",
+    "domain_key",
     "e164_keys",
     "keys_allowed",
     "neighbour_edges",
+    "org_default_code",
     "read_edges",
     "remove_edge",
     "search_allowed",
@@ -1118,4 +1278,6 @@ __all__ = [
     "sweep_forms",
     "sweep_job",
     "sweep_org",
+    "website_key",
+    "write_connection_edges",
 ]

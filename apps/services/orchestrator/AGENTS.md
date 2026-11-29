@@ -185,6 +185,11 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - `chat_glossary.py` holds no SQL. It reads through `glossary.read_glossary_terms`, the one reader of the Notes route. Never add a second query of `notes_glossary` here.
    - `_prime_chat_glossary` runs after the guidance prime (lap `glossary`). Only the verified member of a solo room gets the block. `_chat_glossary_block` goes right after the guidance block.
    - Fences: `test_chat_glossary_block.py`, `test_memory_isolation_r8.py` (R8), `test_setup_laps.py`.
+25c. **The orchestrator's per-turn context carries the topics that the member watches** (PZ-57b, spec `personalization.md` §20.1 item 3). It ships dark behind `ASSISTANT_PROFILE_CONCERNS_ORGS`, with no new flag.
+   - `chat_concern.py` holds no SQL. It reads through `assistant_profile.member_concerns`, the one reader that My Day calls too. Never add a second read of a concern.
+   - `_prime_chat_concerns` runs after the glossary prime (lap `concerns`). It needs the orchestrator, a run that shows cards, not a batch run, not a delegated run, and the verified member of a solo room. `_chat_concern_block` goes right after the glossary block.
+   - This block is the ONLY way that a concern reaches a model. `without_concerns` still strips each concern from the profile block, the brief and "What the assistant sees". No log line holds a topic.
+   - Fences: `test_chat_concern_block.py`, `test_memory_isolation_r8.py` (R8), `test_setup_laps.py`.
 26. **A pack tool acts as its owner acts in a sub-run of this chat** (spec `one_assistant_context.md` §4.2.3). `_tool_injection._pack_tools(slug, run_ctx)` is the one builder. Since OA-7c its live caller is `_apply_tool_packs` (contract 27).
    - STRICT within a turn (the owner confirmed it on 2026-10-27): the first email call marks the chat. Each later call of the turn runs held. An egress tool then does not run, and it answers `egress.EGRESS_HELD_PACK_ANSWER`.
    - The run check of each call keys on `tool_packs.PACK_RUN_KEY`, which the server mints for each run. It never keys on `run_id`, which a client can set.
