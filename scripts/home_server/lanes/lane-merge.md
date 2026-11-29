@@ -40,11 +40,14 @@ A lane hands a pull request over with
 The tier is `LOW`, `STANDARD` or `HIGH`. The script appends one line to
 `~/lanes/merge-bot-queue.tsv`. The fields are the pull request, the task, the
 worktree, the lane, the head SHA, the tier and a note, with tabs between them.
-A `#` header line names them. Nothing else writes this queue.
+A `#` header line names them. Nothing else writes this queue. A session on
+the PC hands over with `bash scripts/hand_over.sh` (CIV-28c). Its line has
+`-` as the worktree, so step d makes a worktree for it.
 
 The bot writes one result line to `~/lanes/merge-bot.log` for each hand-over:
 `DONE <pull request> <merge sha>` or `BACK <pull request> <reason>`. Before
-that line, it can write `RESOLVED <pull request> <rules>` (CIV-34a). **Only
+that line, it can write `RESOLVED <pull request> <rules>` (CIV-34a), or
+`RENUMBERED <pull request> <old>-><new>` (CIV-RN, step d). **Only
 the bot writes this log.** Do not append to it, and no lane appends to it. A
 manual merge does not go in it.
 
@@ -91,16 +94,27 @@ Your part is the Metorite side. Read `~/lanes/merge-bot.log` in each loop.
 it over with the task `0`. Its note names the culprit's task. Never close the
 culprit's task: the revert takes its change out of `main`.
 
-- `DONE`: open the culprit's task again with `set_task_status`, to a status
-  that is not done. Comment the revert PR and the failed tests. The `REVERT`
-  line of `~/lanes/auto-revert.log` names both. Skip step f.
+**The pass opens the culprit's task again, not you** (CIV-31c). After each
+`REVERTED` line, `auto_revert.py` runs one `claude -p` call. That call uses
+the Metorite sign-in of the box. It moves the task to a status of the
+category `in_progress`. It comments the revert PR, the culprit and the failed
+tests. Then `~/lanes/auto-revert.log` has a `REOPENED` line.
+
+- `DONE`: change no task, and skip step f. The pass reads the `DONE` line,
+  then writes `REVERTED` and `REOPENED`.
 - A `REVERTED ... by=hand` line in `~/lanes/auto-revert.log`: a person merged
-  the revert PR. First look for a `DONE` line of that pull request in
-  `~/lanes/merge-bot.log`. When there is no `DONE` line, do the same as for
-  `DONE`. When there is one, do nothing more, because you acted on the `DONE`.
+  the revert PR. Change no task. The pass opens the culprit's task.
+- A `PERSON` line with `reopen=failed` or `reopen=none`: the pass could not
+  open the culprit's task. Open it again yourself with `set_task_status`, to a
+  status that is not done. Comment the revert PR and the failed tests. The
+  `REVERT` line of `~/lanes/auto-revert.log` names both.
 - `BACK`: change no task. The pass writes a `PERSON` line for it, and a
   person acts. When a fix lands on `main` first, the pass closes the revert PR
   and writes a `SKIP` line. Then `BACK <pull request> closed` needs nothing.
+- `HOLD <pull request> <reason>` in `~/lanes/merge-bot.log`: the auto-revert
+  mode is not `on`. Only mode `on` opens the culprit's task after a merge, so
+  the bot holds the PR. Change no task. Do not merge the PR by hand. Tell a
+  person, who sets the mode to `on` or closes the PR.
 
 Keep a note of the last log line that you handled. Then you never repeat one.
 The steps a to e stay here as the rule of the bot. They are also the manual
@@ -129,11 +143,31 @@ c. When the pull request is a draft and step b passed, run `gh pr ready <n>`.
 d. **The gate**, in the pull request's worktree. When the lane left none, make
    one with `bash scripts/worktree.sh new merge-<n>`. Then fetch and check out
    the branch there.
+   - First, set the migration number at merge (CIV-RN). Run the bot's own
+     copy, never the copy in the worktree:
+     `bash ~/lanes/merge-bot-src/scripts/home_server/merge_bot.sh --renumber <n> <head sha> --lane lane-merge --task <task>`.
+     - It prints `nothing to renumber`: go on to premerge.
+     - It prints one 40-character SHA: the bot pushed a renumber, and the log
+       has a `RENUMBERED` line. Do not merge in this loop. Comment the line on
+       the task, with each `check by hand` line that it names. Run
+       `git pull --ff-only` in the worktree. Wait for pr-check on the new
+       head. Then start again at step a.
+     - It prints something else, or nothing, and exits 0: stop. Comment the
+       output on the task, and do not merge. Empty output means that the bot's
+       checkout is older than CIV-RN and ran a queue pass. Move
+       `~/lanes/merge-bot-src` forward to main first (docs/home_box.md §3.8).
+     - Exit 1 with `number ... is taken`: run it again in the next loop. When
+       it fails again, comment the reason on the task and release it.
+     - Exit 1 for another reason: comment the reason on the task, release it,
+       and go on.
+     - Exit 75: a pass of the bot holds the lock. Run it again in the next loop.
    - Run `cd <worktree> && git fetch -q origin && timeout 900 bash scripts/premerge.sh`.
    - Exit 0: go on to e.
    - Exit 1: the merge with today's `main` fails a fence or conflicts. Comment
      the output on the task, release it, and go on. Do not resolve
      conflicts yourself.
+   - Exit 75: the release freeze (`scripts/release_freeze.sh`). Do not merge.
+     Run the gate again after the release run of the slot starts.
 e. **Merge.** Right before the merge, run `git fetch origin main`. When `main`
    moved since step d, run `premerge.sh` again. Then run
    `gh pr merge <n> --squash`. Never pass `--admin` or `--auto`.
@@ -149,10 +183,10 @@ f. **Close it.** Move the task to Done with `set_task_status`, using the
 g. **Watch `main`.** Every 3 merges, or every 30 minutes, read
    `gh run list --branch main --limit 10`. When a required job of a `main` run
    is red, find the merged pull request that caused it. Comment on that task.
-   - Read the mode first:
-     `systemctl --user show -p Environment --value metorite-auto-revert.service | tr ' ' '\n' | grep '^AUTO_REVERT_MODE='`.
-     systemd merges each drop-in into one value, so this gives one line. No
-     line means the mode is `off`, or the unit is not installed.
+   - Read the mode first: `bash scripts/home_server/auto_revert_mode.sh`.
+     It is the one reader of the mode, and the pass and the merge bot run it
+     too. It prints `on`, `dry` or `off`. An empty line or another word means
+     `off`, or the unit is not installed.
    - Mode `on`: make no revert yourself. Read `~/lanes/auto-revert.log`. The
      pass opens the revert PR, or it writes a `PERSON` line. Act only on a
      `PERSON` line. Then one culprit never gets two revert PRs.

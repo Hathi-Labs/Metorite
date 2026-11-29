@@ -1,52 +1,45 @@
 /**
- * WFC-2 fence (task 3256, D223 proposed): the inspector of the AI step.
+ * WFC-4a-1 fence: the inspector of a human step, and the note of a step
+ * with no form.
  *
- * An Ask Mira node shows the step and its message, with nothing to choose. A
- * node that names a retired agent (a graph of before) shows that name read
- * only, with the upgrade note, and no select. No node shows the free-text
- * "Model tier" field, because the platform picks the model (D90).
+ * A human step shows a person picker over the directory of active members,
+ * a title and an optional description. It shows no `{{ref}}` hint, because
+ * the step takes fixed words only. The form writes through `humanStepEdit`
+ * alone, so it writes the three keys and never a value with `{{`
+ * (`lib/humanStep.test.ts` holds that rule).
  *
- * Mutation 1: draw a `<select>` of the agents again. "no select" turns red.
- * Mutation 2: put the "Model tier" field back. "no model field" turns red.
- * Mutation 3: drop the note of a retired node. "the upgrade note" turns red.
+ * Mutation 1: call `onConfig({ [key]: value })` in `HumanStepForm` before the
+ * check. "writes only through humanStepEdit" turns red.
+ * Mutation 2: show the "Available data" hint for a human step. "shows no
+ * {{ref}} hint" turns red.
  */
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import NodeInspector, { retiredAgentNote } from "./NodeInspector";
-import type { Catalog, WorkflowGraphNode } from "../lib/types";
+import { clearAll, put } from "@/lib/dataCache";
+import type { DirectoryEntry } from "@/lib/rooms";
 
-const catalog: Catalog = {
-  node_types: [],
-  condition_ops: ["equals"],
-  agents: [
-    {
-      name: "orchestrator",
-      label: "Ask Mira",
-      description: "Give Mira, the Metorite assistant, a message about the data of this run.",
-      tags: [],
-      integrations: [],
-    },
-  ],
-  integrations: [],
-  tools: [],
-  modules: [],
-};
+import NodeInspector from "./NodeInspector";
+import { DIRECTORY_KEY } from "../lib/humanStep";
+import type { NodeType, WorkflowGraphNode } from "../lib/types";
 
-const agentNode = (config: Record<string, unknown>, label = "Step"): WorkflowGraphNode => ({
-  id: "step_1",
-  type: "agent",
+beforeEach(() => clearAll());
+
+const node = (type: NodeType, config: Record<string, unknown> = {}): WorkflowGraphNode => ({
+  id: `${type}_1`,
+  type,
   position: { x: 0, y: 0 },
-  data: { label, config },
+  data: { label: type, config },
 });
 
-const draw = (node: WorkflowGraphNode) =>
+const draw = (n: WorkflowGraphNode) =>
   renderToStaticMarkup(
     createElement(NodeInspector, {
-      node,
-      catalog,
-      upstreamIds: [],
+      node: n,
+      catalog: null,
+      upstreamIds: ["start"],
       issues: [],
       triggerKinds: [],
       onConfig: () => {},
@@ -55,37 +48,70 @@ const draw = (node: WorkflowGraphNode) =>
     }),
   );
 
-describe("NodeInspector, the AI step", () => {
-  it("shows Ask Mira and its message, with nothing to choose", () => {
-    const html = draw(agentNode({ agent: "orchestrator", message: "Sort {{trigger.body}}" }));
-    expect(html).toContain("Ask Mira");
-    expect(html).toContain("<textarea");
-    expect(html).not.toContain("<select");
-    expect(html).not.toContain(retiredAgentNote("Ask Mira"));
+const people: DirectoryEntry[] = [
+  { subject: "ravi@acme.test", displayName: "Ravi", kind: "person" },
+  { subject: "group:sales", displayName: "Sales", kind: "group" },
+];
+
+describe("the human step form", () => {
+  it("shows the person, the title and the description, and no {{ref}} hint", () => {
+    const html = draw(node("human_step", { assignee: "", title: "", description: "" }));
+    expect(html).toContain("Person");
+    expect(html).toContain("Title");
+    expect(html).toContain("Description (optional)");
+    expect(html).not.toContain("Available data");
+    expect(html).not.toContain("{{trigger.*}}");
   });
 
-  it("shows a retired agent read only, with the upgrade note and no select", () => {
-    const html = draw(agentNode({ agent: "crm-assistant", message: "Score this lead" }));
-    expect(html).toContain("crm-assistant");
-    expect(html).toContain(
-      "This step uses an assistant that Metorite retired. Replace it with Ask Mira.",
-    );
-    expect(html).toContain("Score this lead");
-    expect(html).not.toContain("<select");
-    expect(html).not.toContain("<textarea");
+  it("says that it loads the members before the first answer", () => {
+    const html = draw(node("human_step"));
+    expect(html).toContain("Loading the members of your organization");
+    expect(html).toContain('role="status"');
   });
 
-  it("shows no model field, even when an old node stores a model", () => {
-    for (const agent of ["orchestrator", "crm-assistant"]) {
-      const html = draw(agentNode({ agent, message: "", model: "tier-balanced" }));
-      expect(html, agent).not.toContain("Model tier");
-      expect(html, agent).not.toContain("tier-balanced");
-    }
+  it("offers the picker once the members are read", () => {
+    put(DIRECTORY_KEY, people);
+    const html = draw(node("human_step", { assignee: "", title: "Check it" }));
+    expect(html).toContain("Pick a member");
+    expect(html).not.toContain("Loading the members");
+    expect(html).toContain('value="Check it"');
   });
 
-  it("offers Ask Mira to a node with no agent", () => {
-    const html = draw(agentNode({ agent: "", message: "" }));
-    expect(html).toContain("Use Ask Mira");
-    expect(html).not.toContain(retiredAgentNote("Ask Mira"));
+  it("names the picked person on the picker", () => {
+    put(DIRECTORY_KEY, people);
+    const html = draw(node("human_step", { assignee: "ravi@acme.test", title: "Check it" }));
+    expect(html).toContain("Ravi");
+    expect(html).not.toContain("Pick a member");
+  });
+});
+
+describe("a step with no form", () => {
+  it.each(["pm_task", "pm_lifecycle"] as const)("%s says it cannot run", (type) => {
+    const html = draw(node(type, { task_id: "t1" }));
+    expect(html).toContain("This step cannot run in a workflow yet.");
+    expect(html).not.toContain("Available data");
+  });
+
+  it("a step with a form keeps the {{ref}} hint", () => {
+    const html = draw(node("approval", { message: "" }));
+    expect(html).toContain("Available data");
+  });
+});
+
+describe("the source of the form", () => {
+  const src = readFileSync(new URL("./HumanStepForm.tsx", import.meta.url), "utf8");
+
+  it("writes only through humanStepEdit", () => {
+    expect(src.match(/onConfig\(/g) ?? []).toHaveLength(1);
+    expect(src).toContain("onConfig(result.patch)");
+  });
+
+  it("reads the people through the one directory client", () => {
+    expect(src).toContain("fetchDirectory");
+    expect(src).not.toMatch(/fetch\(\s*["'`]/);
+  });
+
+  it("uses the shared controls", () => {
+    expect(src).not.toMatch(/<(input|select|textarea|button)\b/);
   });
 });

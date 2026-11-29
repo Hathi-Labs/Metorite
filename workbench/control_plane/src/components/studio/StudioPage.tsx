@@ -24,6 +24,7 @@ import { AppTopBar, type AppTopBarBack } from "@/components/AppTopBar";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import LayoutBody from "@/components/studio/layouts/LayoutBody";
 import type { ViewDef } from "@/lib/studio/manifest";
 import { buildPage, type PageManifest } from "@/lib/studio/pageModel";
 import type { PageState } from "@/lib/studio/pageState";
@@ -85,8 +86,14 @@ export interface StudioPageProps {
   onCloseSide: () => void;
   /** Draw one view, or return `null` when its block is not built. */
   renderView: (viewId: string) => ReactNode;
+  /** The first line of an App Home page (LOOK-1). */
+  homeGreeting?: ReactNode;
   /** Controls above the grid, such as a filter. */
   toolbar?: ReactNode;
+  /** A control row above the table of a table workspace, such as the Columns menu (STU-LY-2b). */
+  tableHeader?: ReactNode;
+  /** A control row above the stats of a dashboard, such as the period (STU-LY-7b). */
+  layoutHeader?: ReactNode;
   /** The list bar (STU-AF4) in its own row under the toolbar, over the table or board. */
   filterBar?: ReactNode;
   /**
@@ -107,8 +114,11 @@ export interface RecordShell {
   body: ReactNode;
   full: boolean;
   onClose: () => void;
-  /** Move the panel to the full page, or the full page back to the panel. */
-  onFull: (full: boolean) => void;
+  /**
+   * Move the panel to the full page, or the full page back to the panel. Absent, the record has
+   * the full page only, and no button moves it (the floor view, STU-D23a).
+   */
+  onFull?: (full: boolean) => void;
   /** The label of the way back from the full page, such as the page title. */
   backLabel: string;
 }
@@ -136,7 +146,7 @@ function NotBuilt({ view, label }: { view: string; label: string }) {
 }
 
 export default function StudioPage({
-  title, subtitle, back, manifest, pageId, state, onTab, onCloseSide, renderView, toolbar, filterBar, record, bare = false,
+  title, subtitle, back, manifest, pageId, state, onTab, onCloseSide, renderView, homeGreeting, toolbar, tableHeader, layoutHeader, filterBar, record, bare = false,
 }: StudioPageProps) {
   const built = buildPage(manifest, pageId, state.tab);
   const { page, cells } = built;
@@ -168,7 +178,9 @@ export default function StudioPage({
             </div>
             <div className="flex items-center justify-between gap-2">
               <h2 className="min-w-0 truncate text-base font-semibold text-foreground">{record.title}</h2>
-              <Button variant="ghost" size="icon-sm" icon="Minimize2" aria-label="Show in the side panel" onClick={() => record.onFull(false)} />
+              {record.onFull ? (
+                <Button variant="ghost" size="icon-sm" icon="Minimize2" aria-label="Show in the side panel" onClick={() => record.onFull?.(false)} />
+              ) : null}
             </div>
             <div className={PANEL}>{record.body}</div>
           </div>
@@ -182,7 +194,9 @@ export default function StudioPage({
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{record.title}</h2>
         <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon-sm" icon="Maximize2" aria-label="Open full page" onClick={() => record.onFull(true)} />
+          {record.onFull ? (
+            <Button variant="ghost" size="icon-sm" icon="Maximize2" aria-label="Open full page" onClick={() => record.onFull?.(true)} />
+          ) : null}
           <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close record" onClick={record.onClose} />
         </div>
       </div>
@@ -202,7 +216,11 @@ export default function StudioPage({
           className="@container min-w-0 flex-1 overflow-y-auto px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-6 sm:py-4">
           {toolbar && <div className="mb-3 flex flex-wrap items-center gap-2 sm:mb-4">{toolbar}</div>}
           {filterBar && <div className="mb-3 sm:mb-4">{filterBar}</div>}
-          {cells.length === 0 ? (
+          {page.layout ? (
+            <LayoutBody layout={page.layout} regions={page.regions} renderView={renderView}
+              titleOf={(id) => titleOf(manifest.views, id)} tableHeader={tableHeader}
+              layoutHeader={layoutHeader} greeting={homeGreeting} />
+          ) : cells.length === 0 ? (
             <p className="text-sm text-muted-foreground">This page has no views.</p>
           ) : (
             <div className={`grid gap-3 sm:gap-4 ${GRID[page.cols] ?? GRID[1]}`} data-page-grid>
@@ -241,9 +259,11 @@ export default function StudioPage({
         // The sheet has its own title and its own close, so only the full-page button is added.
         <Modal open onClose={record.onClose} title={record.title} placement="sheet" size="lg">
           <div data-record-page="panel" className="overflow-y-auto p-3">
-            <div className="mb-2 flex justify-end">
-              <Button variant="ghost" size="sm" icon="Maximize2" onClick={() => record.onFull(true)}>Open full page</Button>
-            </div>
+            {record.onFull ? (
+              <div className="mb-2 flex justify-end">
+                <Button variant="ghost" size="sm" icon="Maximize2" onClick={() => record.onFull?.(true)}>Open full page</Button>
+              </div>
+            ) : null}
             {record.body}
           </div>
         </Modal>

@@ -70,7 +70,11 @@ def _field(spec: dict[str, Any]) -> FieldSpec:
         key=spec["key"], type=spec["type"], required=spec.get("required", False),
         many=spec.get("many", False), options=tuple(opts) if opts else None,
         min=spec.get("min"), max=spec.get("max"),
-        units=tuple(spec["units"]) if spec.get("units") else None, format=spec.get("format"))
+        units=tuple(spec["units"]) if spec.get("units") else None, format=spec.get("format"),
+        normal=sf.range_of(spec.get("normal")), critical=sf.range_of(spec.get("critical")),
+        conversions=sf.conversions_of(spec.get("conversions")),
+        prefix=spec.get("prefix"), pad=spec.get("pad"), reset=spec.get("reset"),
+        system=spec.get("system"))
 
 
 OPEN_CLOSED = ["Open", "Closed"]
@@ -178,6 +182,28 @@ VALUES.update({
         "4006381333931", "4006381333932", "400638133393", "40063813339311",
         "400638133393a", 4006381333931, None,
     ]),
+    # C15a. The store fills the stored form: a prefix, then digits. A caller sends none.
+    "autonumber": ({"prefix": "FV-", "pad": 4}, [
+        "FV-0042", "0001", "FV-12345", "fv_9.A/b-3", "FV-", "", "FV-0042x", "ABCDEFGHIJKL0001",
+        "ABCDEFGHIJKLM0001", "123456789012345", "FV 0042", 42, None,
+    ]),
+    # C23a. {system, code}. The codes are made up: no data of a code system ships.
+    "coded": ({"system": "X-SYS"}, [
+        {"system": "X-SYS", "code": "X-0001"}, {"system": "X-SYS", "code": "a"},
+        {"system": "X-SYS", "code": "Z9.99 b"}, {"system": "X-SYS", "code": Rep("c", 64)},
+        {"system": "X-SYS", "code": Rep("c", 65)}, {"system": "X-SYS", "code": ""},
+        {"system": "OTHER", "code": "X-0001"}, {"system": "x-sys", "code": "X-0001"},
+        {"system": "X-SYS", "code": "X-0001", "display": "A"}, {"system": "X-SYS"},
+        {"code": "X-0001"}, {"system": "X-SYS", "code": "X\t1"},
+        {"system": "X-SYS", "code": "X\u007f1"}, {"system": "X-SYS", "code": " X-0001"},
+        {"system": "X-SYS", "code": "X-0001 "}, {"system": "X-SYS", "code": "X-0001\u00a0"},
+        {"system": "X-SYS", "code": 1},
+        {"system": 1, "code": "X-0001"}, "X-0001", None,
+        # The limit counts code points, not UTF-16 units: 64 astral characters pass, 65
+        # fail, in Python and in the TypeScript twin (verifier P2 of C23a).
+        {"system": "X-SYS", "code": Rep("\U0001F600", 64)},
+        {"system": "X-SYS", "code": Rep("\U0001F600", 65)},
+    ]),
 })
 # A barcode of the other two formats, and a rating with its own bounds.
 EXTRA_CASES: list[tuple[str, dict[str, Any], list[Any]]] = [
@@ -187,6 +213,8 @@ EXTRA_CASES: list[tuple[str, dict[str, Any], list[Any]]] = [
 ]
 
 MANY_CASES: list[tuple[str, dict[str, Any], Any]] = [
+    ("coded", {"system": "X-SYS"}, [{"system": "X-SYS", "code": "X-1"}, {"system": "X-SYS", "code": "X-2"}]),
+    ("coded", {"system": "X-SYS"}, [{"system": "X-SYS", "code": "X-1"}, {"system": "OTHER", "code": "X-2"}]),
     ("text", {}, ["a", "b"]),
     ("text", {}, []),
     ("text", {}, "a"),
@@ -200,6 +228,65 @@ MANY_CASES: list[tuple[str, dict[str, Any], Any]] = [
     ("text", {}, ["a"] * 500),
     ("text", {}, ["a"] * 501),
 ]
+
+def _q(value: str, unit: str) -> dict[str, str]:
+    return {"value": value, "unit": unit}
+
+
+_GLU = _spec(
+    "quantity", units=["mmol/L", "mg/dL", "mEq"],
+    normal={"low": "3.9", "high": "5.6"}, critical={"low": "2.8", "high": "10"},
+    conversions=[{"from": "mg/dL", "to": "mmol/L", "factor": "0.0555"}])
+_MASS = _spec(
+    "quantity", units=["kg", "g"], normal={"low": "1", "high": "2"},
+    conversions=[{"from": "g", "to": "kg", "factor": "0.001"}])
+_BIG = _spec(
+    "quantity", units=["kg", "g"], normal={"low": None, "high": "999999999.999999"},
+    conversions=[{"from": "g", "to": "kg", "factor": "0.000001"}])
+_FACT = _spec(
+    "quantity", units=["a", "b"], normal={"high": "123456999999999.876543"},
+    conversions=[{"from": "b", "to": "a", "factor": "0.123457"}])
+
+# C24a. (id, field spec, value, the flag). The flag is stated here, by hand, and
+# `build_cases` asserts that `quantity_flag` returns it. `fieldCheck.test.ts` holds
+# the TypeScript twin to the same list.
+FLAG_CASES: list[tuple[str, dict[str, Any], dict[str, str], str]] = [
+    ("normal-low-bound", _GLU, _q("3.9", "mmol/L"), "normal"),
+    ("normal-high-bound", _GLU, _q("5.6", "mmol/L"), "normal"),
+    ("just-below-normal", _GLU, _q("3.899999", "mmol/L"), "low"),
+    ("just-above-normal", _GLU, _q("5.600001", "mmol/L"), "high"),
+    ("critical-low-bound-is-low", _GLU, _q("2.8", "mmol/L"), "low"),
+    ("just-below-critical", _GLU, _q("2.799999", "mmol/L"), "critical_low"),
+    ("critical-high-bound-is-high", _GLU, _q("10", "mmol/L"), "high"),
+    ("just-above-critical", _GLU, _q("10.000001", "mmol/L"), "critical_high"),
+    ("negative-value", _GLU, _q("-1", "mmol/L"), "critical_low"),
+    ("converted-low", _GLU, _q("70", "mg/dL"), "low"),
+    ("converted-normal", _GLU, _q("100.9", "mg/dL"), "normal"),
+    ("unit-without-conversion", _GLU, _q("5", "mEq"), "unchecked"),
+    ("converted-on-the-low-edge", _MASS, _q("1000", "g"), "normal"),
+    ("converted-just-below-the-edge", _MASS, _q("999.999", "g"), "low"),
+    ("converted-on-the-high-edge", _MASS, _q("2000", "g"), "normal"),
+    ("converted-just-above-the-edge", _MASS, _q("2000.001", "g"), "high"),
+    ("no-range", _spec("quantity", units=["kg", "g"]), _q("5", "kg"), "none"),
+    ("only-low-below", _spec("quantity", units=["kg"], normal={"low": "1"}), _q("0.999999", "kg"), "low"),
+    ("only-low-far-above", _spec("quantity", units=["kg"], normal={"low": "1"}), _q("999999999999999", "kg"), "normal"),
+    ("only-high-above", _spec("quantity", units=["kg"], normal={"high": "1"}), _q("1.000001", "kg"), "high"),
+    ("critical-only", _spec("quantity", units=["kg"], critical={"high": "9"}), _q("9.000001", "kg"), "critical_high"),
+    ("fifteen-digit-value-exact", _BIG, _q("999999999999999", "g"), "normal"),
+    ("fifteen-digit-value-over", _BIG, _q("999999999999999", "kg"), "high"),
+    ("six-decimal-factor-exact", _FACT, _q("999999999999999", "b"), "normal"),
+    ("six-decimal-factor-over", _FACT, _q("999999999999999", "a"), "high"),
+]
+
+
+def _flag_cases() -> list[dict[str, Any]]:
+    out = []
+    for case_id, spec, value, want in FLAG_CASES:
+        got = sf.quantity_flag(_field(spec), value)
+        assert got == want, (case_id, got, want)
+        out.append({"id": f"flag-{case_id}", "field": spec, "value": value, "flag": got})
+    return out
+
 
 RECORD_FIELDS = [
     {"key": "title", "type": "text", "required": True},
@@ -262,6 +349,7 @@ def build_cases() -> dict[str, Any]:
     return {
         "note": "Written by tests/unit/test_studio_field_cases_parity.py. Do not edit by hand.",
         "values": values,
+        "flags": _flag_cases(),
         "records": records,
     }
 
@@ -325,6 +413,11 @@ def test_ts_limits_equal_the_python_constants():
         "MAX_UNIT_CHARS": sf.MAX_UNIT_CHARS,
         "MAX_CODE_CHARS": sf.MAX_CODE_CHARS,
         "MAX_QR_CHARS": sf.MAX_QR_CHARS,
+        "MAX_AUTONUMBER_PREFIX": sf.MAX_AUTONUMBER_PREFIX,
+        "MAX_AUTONUMBER_PAD": sf.MAX_AUTONUMBER_PAD,
+        "MAX_AUTONUMBER": sf.MAX_AUTONUMBER,
+        "MAX_CODE_SYSTEM_CHARS": sf.MAX_CODE_SYSTEM_CHARS,
+        "MAX_CODED_CHARS": sf.MAX_CODED_CHARS,
     }
     assert found == want
 

@@ -771,7 +771,7 @@ async def _commit_stage(db: Any, org: str, by: str, approved: Any, slot: str,
                        others=merge_kinds(others, [{**stage, "values": values}]), by=by,
                        based_on=int(approved.version))
     if draft is not None:
-        await carry_draft(db, draft, row)
+        await carry_draft(db, draft, row, org=org)
     return row, stage
 
 
@@ -1606,6 +1606,13 @@ def _cands_entry(src: Any, cands: Sequence[Any]) -> str:
     parts += ["|tds"] + [str(getattr(f, "key", f)) for f in tds]
     digest = hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:16]
     return f"{src.module}:cands:{digest}"
+
+
+async def cached_evidence(org: str, module: str) -> dict[str, tuple[str, ...]] | None:
+    """The evidence of *module* from its cache only, or None (SEM-2b). It
+    never runs the check, so a total never waits for it."""
+    found, _left = await _cached_evidence(org, module)
+    return found
 
 
 async def module_evidence(db: Any, org: str, src: Any,

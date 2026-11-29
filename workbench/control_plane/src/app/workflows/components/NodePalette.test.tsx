@@ -1,110 +1,111 @@
 /**
- * WFC-2 fence (task 3256, D223 proposed): the palette offers ONE AI step,
- * Ask Mira, and no specialist agent. A dropped Ask Mira node takes the label
- * "Ask Mira", never the runtime name `orchestrator`.
+ * WFC-4a-1 fence: the palette offers the human step, and no step that
+ * cannot run or has no form (`pm_task`, `pm_lifecycle`, `studio_write`).
  *
- * The gateway decides the offer (`catalog._agent_entries`, fenced by
- * `tests/unit/test_workflows_catalog_offer.py`). This file holds the palette
- * to the served shape: it draws the label, it keeps no agent list of its own,
- * and its drops carry the runtime name in the config only.
+ * The gateway leaves those three out of the search
+ * (`catalog.UNOFFERED_NODE_TYPES`, fenced by
+ * `tests/unit/test_workflows_node_offer.py`). This file holds the palette's
+ * own list and its drops to the same offer, so a stale search answer still
+ * drops nothing.
  *
- * Mutation 1: draw `a.name` as the title. "shows Ask Mira" turns red.
- * Mutation 2: set the drop label to the runtime name. "a dropped node" turns red.
- * Mutation 3: put "crm-assistant" back in the source. "keeps no agent list" turns red.
+ * Mutation 1: add a `pm_task` item to the Logic section. "no item" turns red.
+ * Mutation 2: map `pm_task` in `dropForResult`. "drops nothing" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import NodePalette, { dropForAgent, dropForResult } from "./NodePalette";
-import type { Catalog, CatalogAgent, SearchResult } from "../lib/types";
+import NodePalette, { dropForResult, humanStepDrop, studioWriteDrop } from "./NodePalette";
+import type { Catalog, SearchResult } from "../lib/types";
 
-const ASK_MIRA: CatalogAgent = {
-  name: "orchestrator",
-  label: "Ask Mira",
-  description: "Give Mira, the Metorite assistant, a message about the data of this run.",
-  tags: [],
-  integrations: [],
-};
-
-/** The shape that the gateway serves since WFC-2. */
 const catalog: Catalog = {
   node_types: [],
   condition_ops: ["equals"],
-  agents: [ASK_MIRA],
+  agents: [],
   integrations: [],
-  tools: [
-    {
-      action: "http.request",
-      label: "HTTP request",
-      description: "Call an external HTTP API.",
-      integration: null,
-      args_schema: {},
-      args: [],
-      read_only: false,
-      destructive: false,
-      open_world: true,
-    },
-  ],
+  tools: [],
   modules: [],
 };
 
-/** Each specialist of the registry, and the dead CommandCenter names. */
-const RETIRED = [
-  "task-manager", "apis-config", "email-assistant", "app-builder",
-  "whatsapp-assistant", "crm-assistant", "projects-assistant",
-  "sales", "delivery", "triage", "reconciler", "billing", "strategy",
-];
+const UNOFFERED = ["pm_task", "pm_lifecycle", "studio_write"] as const;
 
-const draw = () =>
-  renderToStaticMarkup(createElement(NodePalette, { catalog, onAdd: () => {} }));
+const nodeResult = (key: string, label: string): SearchResult => ({
+  kind: "node",
+  key,
+  label,
+  description: "",
+  category: "logic",
+  score: 4,
+});
+
+const draw = (studioWriteOffered?: boolean) =>
+  renderToStaticMarkup(createElement(NodePalette, { catalog, onAdd: () => {}, studioWriteOffered }));
 
 describe("NodePalette", () => {
-  it("shows Ask Mira under the AI step, and no runtime name", () => {
+  it("offers the human step in the Logic section", () => {
     const html = draw();
-    expect(html).toContain("Ask Mira");
-    expect(html).toContain("AI step");
-    expect(html).not.toContain(">Agents<");
-    expect(html).not.toContain("orchestrator");
+    expect(html).toContain("Human step");
+    expect(html).toContain("give a member a task, wait until it is done");
   });
 
-  it("shows no specialist agent", () => {
+  it("has no item for a step that cannot run or has no form", () => {
     const html = draw();
-    for (const name of RETIRED) expect(html, name).not.toContain(name);
+    for (const words of ["Update task", "Lifecycle sweep", "Task clean-up", "Write a record"]) {
+      expect(html, words).not.toContain(words);
+    }
   });
 
-  it("names the search in plain words", () => {
-    const html = draw();
-    expect(html).toContain('placeholder="Search steps"');
-    expect(html).not.toContain("Search agents");
-  });
-
-  it("labels a dropped node Ask Mira, and runs the offered agent", () => {
-    expect(dropForAgent(ASK_MIRA)).toEqual({
-      nodeType: "agent",
-      label: "Ask Mira",
-      config: { agent: "orchestrator", message: "" },
+  it("drops a human step with the three keys, empty", () => {
+    expect(humanStepDrop()).toEqual({
+      nodeType: "human_step",
+      label: "Human step",
+      config: { assignee: "", title: "", description: "" },
     });
   });
 
-  it("labels a node dropped from the search Ask Mira", () => {
-    const found: SearchResult = {
-      kind: "agent", key: "orchestrator", label: "Ask Mira",
-      description: ASK_MIRA.description, category: "agent", score: 6,
-    };
-    expect(dropForResult(found, catalog)).toEqual({
-      nodeType: "agent",
-      label: "Ask Mira",
-      config: { agent: "orchestrator", message: "" },
+  it("drops a human step that the search found", () => {
+    expect(dropForResult(nodeResult("human_step", "Human step"), catalog)).toEqual(humanStepDrop());
+  });
+
+  it.each(UNOFFERED)("drops nothing for %s from a search answer", (type) => {
+    expect(dropForResult(nodeResult(type, type), catalog)).toBeNull();
+  });
+});
+
+describe("the pair that adds a record (WFC-4a-2a)", () => {
+  it("is not in the palette of a member who is not the owner", () => {
+    expect(draw()).not.toContain("Add a record");
+    expect(draw(false)).not.toContain("Add a record");
+  });
+
+  it("is in the palette of the owner", () => {
+    const html = draw(true);
+    expect(html).toContain("Add a record");
+    expect(html).toContain("approval, then a new record in your app");
+  });
+
+  it("drops a Human approval, then the write, as one chain", () => {
+    const drop = studioWriteDrop();
+    expect(drop.nodeType).toBe("approval");
+    expect(drop.then).toHaveLength(1);
+    expect(drop.then?.[0]).toMatchObject({
+      nodeType: "studio_write",
+      config: { package_id: "", action: "", data: {} },
     });
   });
 });
 
 describe("the source", () => {
   const src = readFileSync(new URL("./NodePalette.tsx", import.meta.url), "utf8");
-  it("keeps no agent list of its own", () => {
-    for (const name of RETIRED) expect(src, name).not.toContain(`"${name}"`);
-    expect(src).not.toContain('"orchestrator"');
+  it.each(["pm_task", "pm_lifecycle"] as const)("names no %s drop", (type) => {
+    expect(src).not.toContain(`nodeType: "${type}"`);
+    expect(src).not.toContain(`"logic:${type}"`);
+  });
+
+  it("shows the pair only when the editor says the member is the owner", () => {
+    expect(src).toContain("studioWriteOffered &&");
+    expect(src).not.toContain('nodeType: "studio_write"');
+    expect(src).not.toContain('r.key === "studio_write"');
   });
 });

@@ -20,8 +20,9 @@ c. A holder of ``feature:studio`` passes the gate on each route. With the
 d. The router carries one feature gate, ``feature:studio``. No route adds a
    second gate. Only the org and group install of WS-PKG PKG-8b, its
    uninstall of PKG-8e, the member of a run with no viewer of WS-STU B6a, the
-   share with people of J2b-2, and the list, the approve and the reject of
-   WS-STU J2b-1 read ``studio:publish``, in their handlers. Such an install
+   share with people of J2b-2, the list, the approve and the reject of
+   WS-STU J2b-1, and the list, the approve, the reject and the unshare of the
+   skill share of J2c read ``studio:publish``, in their handlers. Such an install
    is a share to others (D180.3, ``package_host.md`` §6.1), and J2b-1 is its
    review. No other route reads it. The fence reads the syntax tree, so a second read
    in another quote style fails too.
@@ -99,12 +100,28 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # F2a, the skill routes.
     ("GET", "/studio/skills"),
     ("POST", "/studio/skills"),
+    # TOF rung 1 (task 3830): does a saved skill match these words.
+    ("POST", "/studio/skills/match"),
     ("GET", "/studio/skills/{skill_id}"),
     ("GET", "/studio/skills/{skill_id}/versions/{version}"),
     ("POST", "/studio/skills/{skill_id}/versions"),
     ("GET", "/studio/skills/{skill_id}/versions"),
     ("POST", "/studio/skills/{skill_id}/undo"),
     ("PATCH", "/studio/skills/{skill_id}/state"),
+    # WS-STU J2c, the share of a skill with the org.
+    ("POST", "/studio/skills/{skill_id}/versions/{version}/share"),
+    ("GET", "/studio/skill-shares"),
+    ("POST", "/studio/skills/{skill_id}/versions/{version}/share/approve"),
+    ("POST", "/studio/skills/{skill_id}/versions/{version}/share/reject"),
+    ("DELETE", "/studio/skills/{skill_id}/share"),
+    # WS-STU J2d (TOF-4b), the owner's read of the share. It reads no right.
+    ("GET", "/studio/skills/{skill_id}/share"),
+    # TOF-3b F4b, the test run of a skill.
+    ("POST", "/studio/skills/{skill_id}/tests/run"),
+    # TOF-3a F12c, the history, the repair and the approve of a skill.
+    ("GET", "/studio/skills/{skill_id}/runs"),
+    ("POST", "/studio/skills/{skill_id}/repairs"),
+    ("POST", "/studio/skills/{skill_id}/repairs/{proposal_id}/approve"),
     # A5, the package routes.
     ("POST", "/studio/packages"),
     # K1a, the template list and the one-step create from a template.
@@ -113,6 +130,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}"),
     ("PUT", "/studio/packages/{package_id}/draft"),
+    # C11b, the CSV import of an object.
+    ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
+    ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
+    # WS-STU D13b, the file of one record.
+    ("GET", "/studio/packages/{package_id}/objects/{object_name}/records/{record_id}/files/{file_id}"),
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),
@@ -127,6 +149,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
     # WS-STU J2b-2, the share with people.
     ("POST", "/studio/packages/{package_id}/share"),
+    # WS-STU J2b-5, the per-person unshare.
+    ("DELETE", "/studio/packages/{package_id}/share/{email}"),
     # WS-PKG PKG-10d, Keep and Restore of the private install.
     ("POST", "/studio/packages/{package_id}/keep"),
     ("POST", "/studio/packages/{package_id}/restore"),
@@ -139,6 +163,9 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
+    # I8b-1a, the ask of an admin and its withdraw.
+    ("POST", "/studio/packages/{package_id}/connections/ask"),
+    ("DELETE", "/studio/packages/{package_id}/connections/ask"),
     # AF-10a, the saved views of an app.
     ("GET", "/studio/packages/{package_id}/views"),
     ("POST", "/studio/packages/{package_id}/views"),
@@ -146,6 +173,12 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/studio/packages/{package_id}/views/{view_id}"),
     # B2a to B2c, the action door.
     ("POST", "/studio/apps/{app_id}/actions/{action}"),
+    # B1b-2, the refresh of the tools of one MCP server.
+    ("POST", "/studio/mcp/{server}/refresh"),
+    # B1b-3, the approval of the text of one MCP tool.
+    ("POST", "/studio/mcp/{server}/tools/{tool}/approve"),
+    # SBX-1a, the gap view of an approver (agent_sandbox.md §9.2).
+    ("GET", "/studio/tool-gaps"),
 )
 
 _PARAMS = {
@@ -154,7 +187,15 @@ _PARAMS = {
     "app_id": str(uuid.uuid4()),
     "version": "1",
     "action": "peek",
+    "email": "ben@example.test",
     "view_id": str(uuid.uuid4()),
+    "server": "github",
+    "tool": "get_issue",
+    "object_name": "ledger",
+    # D13b, the file of one record.
+    "record_id": str(uuid.uuid4()),
+    "file_id": str(uuid.uuid4()),
+    "proposal_id": str(uuid.uuid4()),
 }
 
 STUDIO = ["feature:studio"]
@@ -163,8 +204,9 @@ GUEST = ["feature:chat", "apps:use:*"]
 
 
 def _router_routes() -> list[tuple[str, str]]:
-    return sorted((m, r.path) for r in actions.router.routes
-                  if isinstance(r, APIRoute) for m in r.methods)
+    return sorted(
+        (m, r.path) for r in actions.router.routes if isinstance(r, APIRoute) for m in r.methods
+    )
 
 
 def _url(path: str) -> str:
@@ -176,8 +218,12 @@ def _client(grants: list[str], overrides: list[tuple[str, str]] | None = None) -
     app.include_router(actions.router)
 
     def _user() -> UserContext:
-        return UserContext(email=ANA, role=UserRole.EMPLOYEE, organization_id=ORG,
-                           access=build_access(grants, overrides or []))
+        return UserContext(
+            email=ANA,
+            role=UserRole.EMPLOYEE,
+            organization_id=ORG,
+            access=build_access(grants, overrides or []),
+        )
 
     app.dependency_overrides[get_current_user] = _user
     return TestClient(app, raise_server_exceptions=False)
@@ -198,14 +244,28 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         def _fn(*_a: Any, **_k: Any) -> Any:
             reached.append(name)
             raise RuntimeError(f"{name} ran")
+
         return _fn
 
-    from gateway.routes.studio import connections, invoke, packages, skills, views
+    from gateway.routes.studio import (
+        connections,
+        files,
+        invoke,
+        packages,
+        skills,
+        tool_gaps,
+        views,
+    )
 
-    for module in (actions, connections, invoke, packages, skills, views):
+    for module in (actions, connections, files, invoke, packages, skills, tool_gaps, views):
         if hasattr(module, "_tenant_session"):
             monkeypatch.setattr(module, "_tenant_session", _trip(f"{module.__name__}.session"))
     monkeypatch.setattr(actions, "catalog_rows", _trip("catalog_rows"))
+    # B1b-2: the refresh and the cache read of the MCP tools.
+    monkeypatch.setattr(actions.mcp_tools, "refresh", _trip("mcp_tools.refresh"))
+    monkeypatch.setattr(actions.mcp_tools, "catalog_tools", _trip("mcp_tools.catalog_tools"))
+    # B1b-3: the approval of the text of one tool.
+    monkeypatch.setattr(actions.mcp_tools, "approve_tool", _trip("mcp_tools.approve_tool"))
     monkeypatch.setattr(actions, "package_rows", _trip("package_rows"))
     return reached
 
@@ -220,7 +280,8 @@ def _open(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
 def test_expected_routes_are_the_routes_of_the_router() -> None:
     assert _router_routes() == sorted(EXPECTED_ROUTES), (
         "The Studio router changed. Add the new route to EXPECTED_ROUTES, so "
-        "the 403 tests of J1 cover it.")
+        "the 403 tests of J1 cover it."
+    )
 
 
 # ── d. One gate, and it is `feature:studio` ───────────────────────────────
@@ -260,8 +321,11 @@ def test_the_router_carries_one_feature_gate_and_it_is_studio() -> None:
 
 @pytest.mark.parametrize("method,path", EXPECTED_ROUTES)
 def test_no_route_adds_a_second_gate_or_the_share_verb(method: str, path: str) -> None:
-    route = next(r for r in actions.router.routes
-                 if isinstance(r, APIRoute) and r.path == path and method in r.methods)
+    route = next(
+        r
+        for r in actions.router.routes
+        if isinstance(r, APIRoute) and r.path == path and method in r.methods
+    )
     assert _gates_of(route) == ["feature:studio"], (method, path)
 
 
@@ -271,7 +335,11 @@ def test_no_route_adds_a_second_gate_or_the_share_verb(method: str, path: str) -
 @pytest.mark.parametrize("listed", ["", "*"])
 @pytest.mark.parametrize("method,path", EXPECTED_ROUTES)
 def test_a_workflows_member_gets_403_on_each_route(
-    monkeypatch: pytest.MonkeyPatch, no_store: list[str], method: str, path: str, listed: str,
+    monkeypatch: pytest.MonkeyPatch,
+    no_store: list[str],
+    method: str,
+    path: str,
+    listed: str,
 ) -> None:
     """B1's interim gate is gone. The 403 comes before the 404 of the switch."""
     _open(monkeypatch, listed)
@@ -281,16 +349,27 @@ def test_a_workflows_member_gets_403_on_each_route(
     assert no_store == []
 
 
-@pytest.mark.parametrize("who,grants,overrides", [
-    ("guest", GUEST, []),
-    ("denied member", ["feature:*"], [("feature:studio", "deny")]),
-    ("workflows yes, studio no", ["feature:*"],
-     [("feature:workflows", "allow"), ("feature:studio", "deny")]),
-])
+@pytest.mark.parametrize(
+    "who,grants,overrides",
+    [
+        ("guest", GUEST, []),
+        ("denied member", ["feature:*"], [("feature:studio", "deny")]),
+        (
+            "workflows yes, studio no",
+            ["feature:*"],
+            [("feature:workflows", "allow"), ("feature:studio", "deny")],
+        ),
+    ],
+)
 @pytest.mark.parametrize("method,path", EXPECTED_ROUTES)
 def test_a_member_without_studio_gets_403_on_each_route(
-    monkeypatch: pytest.MonkeyPatch, no_store: list[str], method: str, path: str,
-    who: str, grants: list[str], overrides: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    no_store: list[str],
+    method: str,
+    path: str,
+    who: str,
+    grants: list[str],
+    overrides: list[tuple[str, str]],
 ) -> None:
     _open(monkeypatch, "*")
     r = _call(_client(grants, overrides), method, path)
@@ -304,7 +383,10 @@ def test_a_member_without_studio_gets_403_on_each_route(
 @pytest.mark.parametrize("grants", [STUDIO, ["feature:*"], ["*"]])
 @pytest.mark.parametrize("method,path", EXPECTED_ROUTES)
 def test_a_studio_holder_passes_the_gate_on_each_route(
-    monkeypatch: pytest.MonkeyPatch, no_store: list[str], method: str, path: str,
+    monkeypatch: pytest.MonkeyPatch,
+    no_store: list[str],
+    method: str,
+    path: str,
     grants: list[str],
 ) -> None:
     """Past the gate, the switch of each handler answers 404 for an org
@@ -319,7 +401,10 @@ def test_a_studio_holder_passes_the_gate_on_each_route(
 
 @pytest.mark.parametrize("method,path", EXPECTED_ROUTES)
 def test_a_workflows_deny_override_no_longer_closes_studio(
-    monkeypatch: pytest.MonkeyPatch, no_store: list[str], method: str, path: str,
+    monkeypatch: pytest.MonkeyPatch,
+    no_store: list[str],
+    method: str,
+    path: str,
 ) -> None:
     """The edge that the owner accepted on 2026-11-06 (task 1199, D180). Before
     J1-1, a member with a ``feature:workflows`` deny override got 403 here.
@@ -335,7 +420,8 @@ def test_an_anonymous_caller_gets_401() -> None:
     app = FastAPI()
     app.include_router(actions.router)
     app.dependency_overrides[get_current_user] = lambda: UserContext(
-        email=None, role=UserRole.EMPLOYEE, access=build_access(STUDIO))
+        email=None, role=UserRole.EMPLOYEE, access=build_access(STUDIO)
+    )
     assert TestClient(app).get("/studio/actions").status_code == 401
 
 
@@ -356,18 +442,20 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Any:
     app = FastAPI()
     app.include_router(actions.router)
     app.dependency_overrides[get_current_user] = lambda: UserContext(
-        email=ANA, role=UserRole.EMPLOYEE, organization_id=ORG,
-        access=build_access(box["grants"]))
+        email=ANA, role=UserRole.EMPLOYEE, organization_id=ORG, access=build_access(box["grants"])
+    )
     real = httpx.AsyncClient
-    monkeypatch.setattr(st.httpx, "AsyncClient",
-                        lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw))
+    monkeypatch.setattr(
+        st.httpx, "AsyncClient", lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw)
+    )
     monkeypatch.setattr(st, "_current_user_email", lambda: ANA)
     box["st"] = st
     return box
 
 
 def test_a_chat_tool_of_a_member_without_the_feature_gets_the_refusal(
-    chat: Any, no_store: list[str],
+    chat: Any,
+    no_store: list[str],
 ) -> None:
     import asyncio
 
@@ -382,7 +470,8 @@ def test_a_chat_tool_of_a_member_without_the_feature_gets_the_refusal(
 
 
 def test_a_chat_tool_of_a_holder_reaches_the_handler(
-    chat: Any, monkeypatch: pytest.MonkeyPatch,
+    chat: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
 

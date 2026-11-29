@@ -1,0 +1,13 @@
+# WFC-2
+
+Tier: STD
+
+Gate: AGENT-SAFE. D223 is confirmed (2026-11-14)
+
+## What
+
+🔨 **BUILT, owner preview pending (2026-11-14).** The owner confirmed D223 on task 3256 on 2026-11-14 (19:38 UTC), so it binds. **As built:** `catalog.OFFERED_AGENTS` holds `orchestrator` only. `_agent_entries` gives that one agent with the label "Ask Mira" and a description in member words, and it reads no dynamic agent. `_offered_integrations` hides a row with no action, and `_integration_entries` still lists each service. The search skips the node meta of `agent`, so Ask Mira shows once. The Copilot prompt names Ask Mira only, with no dynamic agent text. `copilot.retired_agent_issues` refuses a NEW agent node that names another registered agent, with the words "Use Ask Mira: Metorite retired this assistant." A node that the stored graph holds with the same id and the same agent stays. The inspector shows the agent and the message of a retired node read only, with the note "This step uses an assistant that Metorite retired. Replace it with Ask Mira." The kind label of an agent card reads "AI step". No node type, route, flag or migration changed. So `test_studio_workflow_tools.py`, `test_workflows_author_gate.py` and the `lead_triage_*.json` fixtures did not change, because the fixtures pin their own agent set. **One AI step in the palette (task 3256).** Rung 1. The palette, the catalog, the search and the Copilot offer one AI step, "Ask Mira" (the `orchestrator` agent, relabelled), and no specialist. `known_agent_names()` and `_AGENT_REGISTRY` do not change, so every old graph still validates, publishes and runs (R6 expand). The inspector shows a legacy node read only with an upgrade note, and it drops the free-text "Model tier" field (D90). The palette hides an integration row that has no action (owner Q7). **Files:** `routes/workflows/catalog.py`, `routes/workflows/search.py`, `routes/workflows/copilot.py`, `NodePalette.tsx`, `NodeInspector.tsx`, `types.ts`
+
+## Done when
+
+`tests/unit/test_workflows_catalog_offer.py` (new): the catalog agents and the `agent` entries hold only Ask Mira. The Copilot offers no legacy name, refuses a NEW legacy node and keeps an old one. `known_agent_names()` still holds each `_AGENT_REGISTRY` name. No CommandCenter name of `agent_registry.json` appears. `NodePalette.test.tsx` and `NodeInspector.test.tsx` (new, vitest). Update `test_studio_workflow_tools.py` (node types), `test_workflows_author_gate.py` (`EXPECTED_ROUTES`), `test_workflows_copilot.py` (the `{"triage"}` stub) and the `lead_triage_*.json` fixtures. The owner previews it with four captures (D145)

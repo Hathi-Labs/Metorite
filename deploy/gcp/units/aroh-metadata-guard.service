@@ -1,0 +1,32 @@
+# The metadata guard of the Aroh VM (AROH-2, task 4239).
+#
+# On Google Cloud, any process can ask 169.254.169.254 for the VM's OAuth
+# token. The gateway runs agent children (the Copilot CLI shell), and a prompt
+# injection can steer one. With the token it could read every secret that
+# the VM's service account can read. The Hostinger box has no such server,
+# so its BH-2 sandbox does not cover this.
+#
+# This rule refuses each packet from the user acb to the metadata server.
+# Root still reaches it, and only root reads Secret Manager (render_env.sh).
+# AROH-4 (Vertex with the VM's identity) must change this rule in review if
+# the gateway needs the token.
+# Fence: tests/unit/test_gcp_deploy.py.
+[Unit]
+Description=Aroh: the user acb cannot reach the Google metadata server
+Before=acb-gateway.service acb-workbench.service acb-operator-console.service acb-customer-console.service
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C OUTPUT -d 169.254.169.254/32 -m owner --uid-owner acb -j REJECT 2>/dev/null || iptables -I OUTPUT 1 -d 169.254.169.254/32 -m owner --uid-owner acb -j REJECT'
+# Google serves the metadata on fd20:ce::254 too, on a subnet with IPv6.
+# aroh-prod is IPv4 only today. The rule loads on an IPv4 box too, so a failed
+# insert stops the guard, and the gateway with it (RequiredBy=).
+ExecStart=/bin/sh -c 'ip6tables -C OUTPUT -d fd20:ce::254/128 -m owner --uid-owner acb -j REJECT 2>/dev/null || ip6tables -I OUTPUT 1 -d fd20:ce::254/128 -m owner --uid-owner acb -j REJECT'
+ExecStop=/bin/sh -c 'iptables -D OUTPUT -d 169.254.169.254/32 -m owner --uid-owner acb -j REJECT 2>/dev/null || true'
+ExecStop=/bin/sh -c 'ip6tables -D OUTPUT -d fd20:ce::254/128 -m owner --uid-owner acb -j REJECT 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=acb-gateway.service

@@ -50,7 +50,9 @@ describe("StudioRecord", () => {
   });
 
   it("opens the panel from a record link with no page load, and keeps the full page one column", () => {
-    expect(frame).toContain("parseRecordLink");
+    // The frame reads a link through `takeFrameLink` (STU-LY-6), which opens a record by `parseRecordLink`.
+    expect(frame).toContain('takeFrameLink(e, a?.getAttribute("href")');
+    expect(read("../../lib/studio/queueModel.ts")).toContain("parseRecordLink(href)");
     expect(frame).toContain("onClickCapture");
     expect(page).toContain("max-w-3xl");
     expect(page).toContain('data-record-page="full"');
@@ -62,10 +64,29 @@ describe("StudioRecord", () => {
     expect(read("./StudioDetail.tsx")).toContain('field.type === "file" ? fileLabel(value)');
   });
 
+  it("draws the Lines tab with the sheet of each lines field (STU-D17a)", () => {
+    expect(record).toContain('active === "lines"');
+    expect(record).toContain("linesFields(object.name, objects)");
+    expect(record).toContain('from "@/components/studio/StudioSheet"');
+    expect(model).toContain('"details" | "lines" | "related" | "files"');
+  });
+
   it("adds no flag: it hangs on the frame flag only", () => {
     for (const src of [record, page, frame, model]) {
       const flags = (src.match(/NEXT_PUBLIC_STUDIO_[A-Z_]+/g) ?? []).filter((f) => f !== "NEXT_PUBLIC_STUDIO_APP_FRAME");
       expect(flags).toEqual([]);
     }
+  });
+});
+
+describe("the record header (STU-LY-3)", () => {
+  const src = readFileSync(resolve(__dirname, "StudioRecord.tsx"), "utf-8");
+  it("draws the key facts above the tabs, and says one sentence for a missing record", () => {
+    expect(src).toContain("data-record-facts");
+    expect(src.indexOf("data-record-facts")).toBeLessThan(src.indexOf("<Tabs"));
+    expect(src).toMatch(/<StudioBlockState[^>]*missing/);
+    expect(src).toContain("fileCount(");
+    // The Details tab already lists every field, so the facts do not repeat it there.
+    expect(src).toMatch(/facts\.length > 0 && active !== "details"/);
   });
 });

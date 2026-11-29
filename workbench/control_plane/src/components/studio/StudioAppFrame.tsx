@@ -19,6 +19,7 @@ import { useMobileDrawer } from "@/components/AppShell";
 import Button from "@/components/ui/Button";
 import RailRow from "@/components/ui/RailRow";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { FloorContext } from "@/lib/floorContext";
 import { railClass, useRailFold } from "@/lib/railFold";
 import type { RailSectionModel } from "@/lib/studio/railModel";
 
@@ -27,6 +28,8 @@ export interface StudioAppRail {
   /** The id of the page on screen. */
   activePage: string;
   onPick: (page: string) => void;
+  /** The ready text of a count, by page id (STU-AF3b). A page with no entry shows no count. */
+  counts?: ReadonlyMap<string, string>;
 }
 
 export interface StudioAppFrameProps {
@@ -36,6 +39,15 @@ export interface StudioAppFrameProps {
   actions?: ReactNode;
   /** Absent: the frame draws no rail and no toggle. */
   rail?: StudioAppRail;
+  /** The scope line beside the name, such as the member of the floor view (STU-D23a). */
+  subtitle?: ReactNode;
+  /**
+   * The floor view (STU-D23a, `lib/studio/floorView.ts`). The root takes `data-floor`, so each
+   * control inside it takes its touch size (the `pointer-coarse` variant of `globals.css`).
+   * The frame also gives `FloorContext` to its children (`lib/floorContext.ts`, STU-D23a-2).
+   * Off, the root has no attribute and no class changes.
+   */
+  floor?: boolean;
   children: ReactNode;
 }
 
@@ -54,6 +66,7 @@ function RailRows({ rail, onChoose }: { rail: StudioAppRail; onChoose: (page: st
               label={row.label}
               icon={<Icon name={row.icon} size={15} />}
               selected={row.page === rail.activePage}
+              meta={rail.counts?.get(row.page)}
               onSelect={() => onChoose(row.page)}
               buttonProps={row.page === rail.activePage ? { "aria-current": "page" } : undefined}
             />
@@ -64,7 +77,7 @@ function RailRows({ rail, onChoose }: { rail: StudioAppRail; onChoose: (page: st
   );
 }
 
-export default function StudioAppFrame({ title, back, actions, rail, children }: StudioAppFrameProps) {
+export default function StudioAppFrame({ title, back, actions, rail, subtitle, floor = false, children }: StudioAppFrameProps) {
   const { isMobile } = useViewMode();
   const { open: openDrawer, close: closeDrawer } = useMobileDrawer();
   const fold = useRailFold();
@@ -91,10 +104,14 @@ export default function StudioAppFrame({ title, back, actions, rail, children }:
     </span>
   ) : title;
 
+  // The context reaches the parts that the root cannot: a dialog in its portal, and the back
+  // link and the cell edit button, which have no touch size outside the floor view (STU-D23a-2).
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+    <FloorContext.Provider value={floor}>
+    <div data-floor={floor ? "" : undefined} className="flex h-full w-full flex-col overflow-hidden bg-background">
       <AppTopBar
         title={barTitle}
+        subtitle={subtitle}
         back={back}
         actions={actions}
         rail={rail ? { open: fold.open, onToggle: fold.toggle, noun: "the pages" } : undefined}
@@ -108,5 +125,6 @@ export default function StudioAppFrame({ title, back, actions, rail, children }:
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
       </div>
     </div>
+    </FloorContext.Provider>
   );
 }

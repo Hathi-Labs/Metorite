@@ -4,12 +4,14 @@
  *
  * A record opens in the side panel, or as a full page with its own URL. Its tabs are Details (the
  * Detail block), Related (a table for each relation field of another object that points to this
- * object) and Files (the `file` fields). The Activity tab joins when D22 is built.
+ * object), Lines (the sheet of each `lines` field, STU-D17a) and Files (the `file` fields). The
+ * Activity tab joins when D22 is built.
  *
  * **The tabs.** An object may declare `record: { tabs: [...] }`. The tab ids it names, in its
- * order, win. The manifest schema has no `record` key yet, so no app declares one today. Without
- * it, §5.5 rule 3 gives the default: Details always, Related when a relation points here, Files
- * when the object has a file field.
+ * order, win. The manifest schema has the `record` key (STU-AF5b). Without
+ * it, §5.5 rule 3 gives the default: Details always, Lines when the object has a `lines` field,
+ * Related when a relation points here, Files when the object has a file field. A declared Lines
+ * tab on an object with no `lines` field is dropped, because it would be empty.
  *
  * **The URL.** `rec` is the record id and `ro` is its object. `rtab` is the record tab, and `full=1`
  * is the full page. `rtab` is not `tab`: `tab` belongs to the tabs of the page. `pageState.ts` bounds
@@ -22,14 +24,20 @@
 import type { StudioDataDoor } from "./dataDoor";
 import type { PageState } from "./pageState";
 
-export type RecordTabId = "details" | "related" | "files";
+export type RecordTabId = "details" | "lines" | "related" | "files" | "activity";
 
-export const RECORD_TAB_IDS: readonly RecordTabId[] = ["details", "related", "files"];
+/**
+ * The tab ids that a manifest may name in `record.tabs`: the enum of `studio_manifest.schema.json`
+ * (`recordCaps.test.ts` holds the two equal). Activity is not one of them. `recordTabs` adds it.
+ */
+export const RECORD_TAB_IDS: readonly RecordTabId[] = ["details", "lines", "related", "files"];
 
 export const RECORD_TAB_TITLES: Readonly<Record<RecordTabId, string>> = {
   details: "Details",
+  lines: "Lines",
   related: "Related",
   files: "Files",
+  activity: "Activity",
 };
 
 /** The most children that a related table reads. The store gives at most 100. */
@@ -50,7 +58,7 @@ export interface RecordObject {
   name: string;
   label?: string | null;
   fields?: readonly RecordField[];
-  /** The tabs of the record page. The manifest schema has no such key yet (see the file header). */
+  /** The tabs of the record page. The manifest schema holds it as `RecordDef` (STU-AF5b). The model reads it loosely, so a stored value that is wrong gives the defaults. */
   record?: { tabs?: readonly unknown[] } | null;
 }
 
@@ -73,14 +81,40 @@ const text = (v: unknown, fallback: string): string => (typeof v === "string" &&
  */
 export function relatedLists(name: string, objects: readonly RecordObject[]): RelatedList[] {
   const out: RelatedList[] = [];
+  // The back-link of a lines child shows in the Lines tab. Related would show the same rows twice.
+  const backLinks = new Set(linesFields(name, objects).map((l) => `${l.child}.${l.back}`));
   for (const o of objects) {
     if (o.name === name) continue;
     for (const f of o.fields ?? []) {
       if (f.type !== "relation" || f.many === true || typeof f.lines === "string" || f.to !== name) continue;
+      if (backLinks.has(`${o.name}.${f.key}`)) continue;
       const objectLabel = text(o.label, o.name);
       const fieldLabel = text(f.label, f.key);
       out.push({ object: o.name, objectLabel, field: f.key, fieldLabel, title: `${objectLabel} by ${fieldLabel}` });
     }
+  }
+  return out;
+}
+
+/** One lines field of a parent object (C13): its sheet is one child object, joined by the back-link. */
+export interface LinesField {
+  /** The lines field of the parent. */
+  key: string;
+  label: string;
+  /** The line object. */
+  child: string;
+  /** The relation field of the line object that points back to the parent. */
+  back: string;
+}
+
+/** The lines fields of the object `name`, in field order. A target that names no object of the app is left out. */
+export function linesFields(name: string, objects: readonly RecordObject[]): LinesField[] {
+  const parent = objects.find((o) => o.name === name);
+  const out: LinesField[] = [];
+  for (const f of parent?.fields ?? []) {
+    if (f.type !== "relation" || typeof f.lines !== "string" || typeof f.to !== "string") continue;
+    if (!objects.some((o) => o.name === f.to)) continue;
+    out.push({ key: f.key, label: text(f.label, f.key), child: f.to, back: f.lines });
   }
   return out;
 }
@@ -107,14 +141,25 @@ function declared(object: RecordObject): RecordTabId[] | null {
   return out.length ? out : null;
 }
 
-/** The tabs of the record page of `object`. Never empty: Details is always there. */
-export function recordTabs(object: RecordObject, objects: readonly RecordObject[]): RecordTab[] {
+/**
+ * The tabs of the record page of `object`. Never empty: Details is always there.
+ *
+ * `historyDeclared` is true when the app declares `object:<name>.history`. Then Activity is the last
+ * tab, also for an object that names its own tabs and leaves it out. With no such action the tab is
+ * dropped. A `record.tabs` list cannot name it, because the schema does not allow it.
+ */
+export function recordTabs(object: RecordObject, objects: readonly RecordObject[], historyDeclared = false): RecordTab[] {
   const ids = declared(object) ?? [
     "details" as const,
+    ...(linesFields(object.name, objects).length ? ["lines" as const] : []),
     ...(relatedLists(object.name, objects).length ? ["related" as const] : []),
     ...(fileFields(object).length ? ["files" as const] : []),
   ];
-  return ids.map((id) => ({ id, title: RECORD_TAB_TITLES[id] }));
+  const hasLines = linesFields(object.name, objects).length > 0;
+  const kept = ids.filter((id) => (id !== "lines" || hasLines) && id !== "activity");
+  if (historyDeclared) kept.push("activity");
+  if (kept.length === 0) kept.push("details");
+  return kept.map((id) => ({ id, title: RECORD_TAB_TITLES[id] }));
 }
 
 /** The tab to show: the wanted one when the object has it, else the first. */
@@ -214,4 +259,47 @@ export function fileLabel(value: unknown): string {
 /** What "New" on a related table does: `hidden` for a viewer, `off` with no declared create, else `on`. */
 export function newButtonState(owner: boolean, createDeclared: boolean): "hidden" | "off" | "on" {
   return !owner ? "hidden" : createDeclared ? "on" : "off";
+}
+
+/** The most facts in the header of a record (spec `studio_layouts.md` L6: 3 to 5). */
+export const MAX_FACTS = 4;
+
+export interface RecordFact {
+  key: string;
+  label: string;
+  /** The field, so the header draws the value as the Detail sheet does. */
+  field: { key: string; type: string; label?: string; many?: boolean; options?: readonly string[] };
+  value: unknown;
+}
+
+/**
+ * The facts of a record header: up to `MAX_FACTS` fields that hold a value, a select first (it is the
+ * status of the record), then the others in the order of the object. The title field, a long text, a rich
+ * text, a file and a lines relation stay out: the title is the heading, and the others are tall or hold
+ * no short value. A field with no value stays out, so the header never shows a row of dashes.
+ */
+export function recordFacts(
+  fields: readonly RecordFact["field"][],
+  record: Record<string, unknown>,
+  titleKey: string | null,
+  max: number = MAX_FACTS,
+): RecordFact[] {
+  const long = new Set(["longText", "richText", "file"]);
+  const held = fields.filter((f) => {
+    if (f.key === titleKey || long.has(f.type) || typeof (f as { lines?: unknown }).lines === "string") return false;
+    const v = record[f.key];
+    return !(v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0));
+  });
+  const ordered = [...held.filter((f) => f.type === "select"), ...held.filter((f) => f.type !== "select")];
+  return ordered.slice(0, Math.max(0, max)).map((f) => ({ key: f.key, label: f.label || f.key, field: f, value: record[f.key] }));
+}
+
+/** The number of files that a record holds, over its file fields. */
+export function fileCount(fields: readonly { key: string; type: string }[], record: Record<string, unknown> | undefined): number {
+  if (!record) return 0;
+  return fields.filter((f) => f.type === "file").reduce((n, f) => {
+    const v = record[f.key];
+    const items = Array.isArray(v) ? v : v === null || v === undefined ? [] : [v];
+    return n + items.filter((x) => typeof x === "object" && x !== null && typeof (x as { id?: unknown }).id === "string").length;
+  }, 0);
 }

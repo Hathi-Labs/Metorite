@@ -65,6 +65,10 @@ class InstalledApp:
     id: str
     version: int
     manifest: dict[str, Any]
+    #: WS-STU I9a. The scope of the install and the review status of its
+    #: version. The action door reads them for an ``org`` connection need.
+    scope_kind: str | None = None
+    review_status: str | None = None
 
     @property
     def name(self) -> str:
@@ -100,6 +104,17 @@ class InstalledApp:
             return frozenset()
         return frozenset(f["key"] for f in fields
                          if isinstance(f, Mapping) and isinstance(f.get("key"), str))
+
+    def field_types(self, object_name: str) -> dict[str, str]:
+        """The type of each field that the installed version declares for
+        *object_name*, by key. A viewer takes the type from here, never from
+        the draft row, so a draft that retypes a field changes nothing."""
+        entry = self._objects().get(object_name)
+        fields = entry.get("fields") if entry is not None else None
+        if not isinstance(fields, list):
+            return {}
+        return {f["key"]: str(f.get("type")) for f in fields
+                if isinstance(f, Mapping) and isinstance(f.get("key"), str)}
 
     def _rules(self, object_name: str) -> tuple[Rule, ...]:
         """The rules that the installed version declares for *object_name*,
@@ -155,7 +170,8 @@ def installed(rows: list[resolve.InstallRow], app_id: str) -> InstalledApp | Non
         manifest = _manifest(row.manifest)
         if row.version is None or manifest is None:
             return None
-        return InstalledApp(id=row.app_id, version=row.version, manifest=manifest)
+        return InstalledApp(id=row.app_id, version=row.version, manifest=manifest,
+                            scope_kind=row.scope_kind, review_status=row.review_status)
     return None
 
 

@@ -37,6 +37,44 @@ run (D218). It is not live until the orchestrator installs the unit. §8.8
 holds the design. A review round on 2026-11-14 added the HIGH stop, the second
 read of `main`, 3 runs per tree and the task `0` of the hand-over.
 
+**CIV-31c is BUILT on 2026-11-14** (task 3228, branch `civ31c-mt-99515257`).
+HIGH tier. It is the last code before `AUTO_REVERT_MODE=on`. The pass opens
+the culprit's task again, and a pure revert PR verifies itself. §8.8 holds it.
+Fix round 1 (same day): a guard hook and a check of the tool calls hold the
+reopen to one task, and the merge bot holds a revert PR while the mode is not on.
+
+**CIV-31d is BUILT on 2026-11-15** (task 3307, branch `civ31d-mt-b4984c11`).
+HIGH tier. It is the last code before `AUTO_REVERT_MODE=on`. The guard fails
+closed and checks the status, the mode has one reader, and one supervised
+reopen comes before `on`. §8.8 holds it.
+
+**CIV-31e is BUILT on 2026-11-15** (task 3359, branch `civ31e-mt-f772bcaf`).
+The probe of the bisect and of the pass leaves out a failed test that is not
+in the probed tree. So a commit before the culprit added the test is good, and
+the revert tree passes. Stdout of `bisect_main.sh` holds only the answer line.
+CIV-5 and §8.8 hold it.
+
+**CIV-31f is BUILT on 2026-11-15** (task 3379, branch `civ31f-mt-c7e389ac`).
+HIGH tier. It must merge before `on`. A probe that ran no test is not a pass.
+The pass calls it `absent`. On a tip of `main`, `absent` goes to a person and is
+never a fix. On the parent and the revert tree, it makes the case vacuous, and
+a vacuous revert PR gets no `VERIFY: PASS` and no hand-over. The helper judges
+each file, so a module-level skip is no longer absent. CIV-5 and §8.8 hold it.
+
+**CIV-RN is BUILT on 2026-11-26** (task 4055, branch `devx-migration-at-merge`).
+HIGH tier. lane-merge sets the migration number at merge with
+`merge_bot.sh --renumber <pr> <sha>`. §8.10 holds the rule and the fence.
+
+**CIV-ORCH is BUILT on 2026-11-27** (task 4058, branch `devx-orch-off-pc`).
+HIGH tier (the box path). The orchestrator watch runs on the box, and the lane
+keeper wakes `lane-orch` for each new batch of events. The timer ships
+disabled. §5 CIV-ORCH holds it.
+
+**CIV-LIVE is BUILT on 2026-11-27** (task 4060, branch `devx-lane-liveness`,
+stacked on CIV-ORCH). HIGH tier (the box path). The lane keeper names why a
+lane stopped, and it wakes a lane after a network error or a usage reset. The
+weekly review shows the time lost. §5 CIV-LIVE holds it.
+
 **Shell manifest:** none. This is CI, not an app, so R9 does not apply.
 
 **Owning spec** for how much CI runs, and where. `engineering_practice.md` §7a
@@ -147,7 +185,9 @@ under `infra/postgres/` adds only `test_migration_prefixes.py`. The CLI has
   - `pyproject.toml`, `uv.lock`, `.test_durations`.
   - `.github/`, `scripts/affected_tests.py`, `scripts/fences.py`,
     `scripts/ci_unit_guard.py`, `scripts/ci_local.sh`, `scripts/ci_pc/`.
-  - `packages/acb_common/` (the DB seam and the shared settings).
+  - `packages/acb_common/` (the DB seam and the shared settings). CIV-33c-3
+    (2026-11-14) replaced this prefix with narrower rules. The comment above
+    `ACB_COMMON` in `scripts/affected_tests.py` names them.
   - a changed module that more than 40 test files import directly.
 - A change under `infra/postgres/` selects every R8 file, plus
   `test_migration_prefixes.py`. CIV-4b widened the R8 rule to
@@ -437,6 +477,36 @@ owner has not installed the timer.
   A probe exit code of 0 is good and 1 is bad. Any other code skips the commit.
   Adjacent commits that cannot be judged give exit 4 and the range. The cap
   is 12 probes (exit 5). It prints `FIRST_BAD <sha> <subject> PR=<n or none>`.
+- **A test that is not in the tree** (CIV-31e, 2026-11-15). The default probe
+  is `scripts/probe_present_tests.sh`. The bisect calls it by the absolute
+  path of the running checkout, because the probed commit can be older than
+  the helper. An id is absent when its file (the text before the first `::`)
+  is not in the tree. It is also absent when the collection exits 0 or 5, its
+  file gives at least one node id, and its exact node id is not one of them
+  (CIV-31f: the rule applies to each file). A file that gives no node id keeps
+  its ids. A module-level skip (`pytest.importorskip`, or `pytest.skip` with
+  `allow_module_level=True`) is such a file, and so is a file whose tests the
+  `-m` filter deselects. pytest then runs those ids and exits 4 or 5, so the
+  bisect cannot judge the commit. When every id is absent, the commit is good. A
+  collection that exits with another code leaves nothing out. So while the
+  file of an id is in the tree, a collection error never makes the commit
+  good. An id whose file is not in the tree passes with no pytest run, also
+  when the conftest does not load. CIV-31f: the helper removes a trailing CR
+  from each id first. On 2026-11-14, 5 of 7 red runs stopped with exit 3,
+  because each failed test was new in the range.
+- **A known limit: a moved test** (CIV-31f). The bisect calls an absent test
+  good. When a PR moves or renames the failed test, the commits before it do
+  not hold the new name, so the bisect names the move and not the break. The
+  automatic revert finds that its proof ran no test (§8.8, vacuous), and a
+  person acts.
+- **The two absent notes are a contract** (CIV-31f). The helper writes
+  `these ids are absent from this tree, so they do not run:` with each id
+  after it, and `ALL_ABSENT:` when no id is left. `auto_revert.py` reads both.
+  Each text lives in one place on each side. Fence:
+  `test_civ31f_the_absent_notes_are_one_contract`.
+- **Stdout is the answer line** (CIV-31e). The output of each probe goes to
+  stderr. Exits 3 and 5 print their reason as the one stdout line, so the
+  poller result names the reason and not a line of pytest.
 - `scripts/home_server/bisect_poll.sh` is one poll pass. It acts only when the
   newest completed batch run is red and new. It finds the last green batch as
   the good sha, reads the failed ids with `scripts/junit_failed_ids.py`, runs
@@ -444,11 +514,15 @@ owner has not installed the timer.
   `~/.cache/metorite-bisect`. It never reruns or cancels a run.
 - `scripts/home_server/systemd/metorite-bisect-poll.{service,timer}` are unit
   files. Nobody installed them.
-- Fence: `tests/unit/test_bisect_main.py` (18 tests, a fixture repo and a
-  shimmed `gh_cmd`).
+- Fence: `tests/unit/test_bisect_main.py` (21 tests, a fixture repo and a
+  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (16 tests,
+  the absent rule, the rule for each file, the CR, the exact match, and one
+  bisect with the default probe).
 
 **By hand.** `bash scripts/bisect_main.sh <good> <bad> tests/unit/test_x.py::test_y`.
-The default probe is `uv run python -m pytest -x -q -p no:cacheprovider "$@"`.
+The default probe is `bash <checkout>/scripts/probe_present_tests.sh "$@"`. It
+runs `uv run python -m pytest -x -q -p no:cacheprovider -- <the ids in the tree>`.
+`PROBE_PYTEST_CMD` sets its pytest command.
 Set `BISECT_TEST_CMD` to reuse a prepared lane or venv. `BISECT_TIMEOUT_S` and
 `BISECT_MAX_PROBES` set the limits.
 
@@ -737,6 +811,70 @@ supplies it.
 `scripts/home_server/metorite-lane-keeper.timer`.
 **Fence:** `tests/unit/test_lane_keeper.py`.
 
+### CIV-ORCH: the orchestrator watch on the box (task 4058)
+
+**Status: BUILT 2026-11-27** (task 4058). HIGH tier, because it changes the
+box path. The timer ships disabled.
+
+The orchestrator and its watch loop ran on the owner's PC. When the PC shut
+down, nothing watched the lanes. Now the box does it, in two parts.
+
+`metorite-orch-watch.timer` runs `orch_watch.py` every 5 minutes. One pass
+checks three rules. (a) A listed lane is idle for more than 30 minutes, or
+active for more than 60, and it is not on `~/lanes/orch_resting.txt`. (b) A
+new `BACK`, `HOLD` or `RED` line is in `~/lanes/merge-queue.log`, or a new
+`BACK` or `RED` line is in `~/lanes/merge-bot.log`. (c) Lane-merge
+wrote no NOTE line and no transcript record for 90 minutes.
+
+Each new event is one line in `~/lanes/orch-events.log`. A state file stops a
+repeat while the condition stays the same.
+
+The lane keeper wakes `lane-orch` when that log has lines after the cursor of
+lane-orch. It wakes it one time for each new batch, and never while it is
+busy. Only events wake lane-orch. The plain keeper wake leaves it out. `lanes/lane-orch.md` is its role. It never merges, deploys or flips a flag.
+
+To start it, the owner or lane-devx installs and enables the timer, and adds
+`lane-orch` to `keeper-lanes.txt` (`docs/home_box.md` §3.10).
+
+**Files:** `scripts/home_server/orch_watch.py`, `orch_watch.sh`,
+`metorite-orch-watch.service`, `metorite-orch-watch.timer`, `lane_keeper.py`,
+`lanes/lane-orch.md`.
+**Fence:** `tests/unit/test_orch_watch.py` and the `test_civ_orch_*` tests of
+`tests/unit/test_lane_keeper.py`. The first file tests each rule, the repeat,
+the resting list and the timer. The keeper tests check one wake for each batch.
+
+### CIV-LIVE: the lane keeper brings a lane back by itself (task 4060)
+
+**Status: BUILT 2026-11-27** (task 4060). HIGH tier, because it changes the
+box path. Stacked on CIV-ORCH.
+
+Owner, 2026-11-26: lanes stopped on usage limits, network drops, memory kills
+and sign-outs, and each one waited for a person. Now the keeper reads why the
+last turn of a lane ended. `stop_cause()` reads the transcript tail. The
+causes are `network`, `usage`, `signout`, `memory` and `normal`.
+
+- `network`: a wake at the first keeper pass after 2, 5, 15 and 30 minutes,
+  for each lane. The timer runs every 10 minutes. A good turn resets the wait.
+- `usage`: no wake before the reset time plus 2 minutes, or 60 minutes with no
+  reset time.
+- `signout`: no wake, and one NOTE line in `~/lanes/merge-queue.log`. The
+  NOTE names §5.1 of `docs/home_box.md` for a Claude account, and §5.2 and
+  §5.3 for the Metorite MCP. Only an error result of a `mcp__metorite__*`
+  tool counts.
+- `memory` and `normal`: the CIV-19 rules.
+
+- `lane-orch` keeps its event wake, but not on a sign-out or before a usage
+  reset.
+
+The keeper writes `~/lanes/lane-stops.tsv`, one row for each stop of a fault
+cause. It removes a closed row after 30 days. The weekly review (CIV-10) puts
+a table of the hours lost by lane and cause into the prompt of its session. `docs/home_box.md` §3.7 holds the operator view.
+
+**Files:** `scripts/home_server/lane_keeper.py`,
+`scripts/home_server/delivery_review.sh`, `.claude/commands/delivery-review.md`.
+**Fence:** the `test_civ_live_*` tests of `tests/unit/test_lane_keeper.py`, and
+`tests/unit/test_delivery_review.py`.
+
 ### CIV-10: the weekly delivery review (task 1643)
 
 **Status: BUILT 2026-11-07** (task 1643, branch `civ10-review`). STANDARD tier.
@@ -822,6 +960,8 @@ AGENT-SAFE. STANDARD tier, with an Opus diff review.
 | CIV-20 | 2207 | | |
 | CIV-22 | 2288 | | |
 | CIV-19 | 2206 | | |
+| CIV-ORCH | 4058 | | |
+| CIV-LIVE | 4060 | | |
 
 The slices of §8 have their own table in §8.5.
 
@@ -832,6 +972,8 @@ The slices of §8 have their own table in §8.5.
 **Owner request, 2026-11-12:** "push code as fast as we develop it". The three
 release slots stay (D194). Testing and the merge to `main` go as fast as the
 quality allows. Task 3051 (CIV-26) holds this plan.
+
+**Land before build (2026-11-26).** The owner directive that built work must reach production before new work starts is `engineering_practice.md` §7b. It holds the claim gate, the landing sweeper, zero orphans at a stop, done means live and the "built, not live" view (tasks 4040 to 4046).
 
 ### 8.1 The rule
 
@@ -925,17 +1067,18 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 |---|---|---|---|---|
 | CIV-26 | 3051 | – | LOW | This section and D218 |
 | CIV-27 | 3052 | 0 | LOW | `ci_local.sh` is optional. A lane pushes once per round |
-| CIV-28 | 3053 | 0 | STANDARD | The merge bot. CIV-28b (task 3070): a tier floor from the diff, a retry on "Base branch was modified", and BACK after a second cancel |
+| CIV-28 | 3053 | 0 | STANDARD | The merge bot. CIV-28b (task 3070): a tier floor from the diff, a retry on "Base branch was modified", and BACK after a second cancel. CIV-28c BUILT 2026-11-14 (task 3229): `scripts/hand_over.sh` hands a PR to the bot from any machine, and `--wait` keeps the session as the actor until the bot's DONE or BACK line. The box refuses early what the bot would send back, and the bot posts each BACK on the PR. |
 | CIV-29 | 3054 | 0 | STANDARD | Browser suite: inherited failures, the specs of the changed area, the full suite after merge. CIV-29a BUILT. CIV-29b BUILT 2026-11-14 (tasks 3054 and 3145): the diff of `changes` is `HEAD^1..HEAD` on the merge ref. So a later change on main no longer starts the suite. The unit gate (`--gate --base`) reads the same range. The Visual review step reads the same range (CIV-39). CIV-29d BUILT 2026-11-14 (task 3054): `scripts/e2e_spec_map.json` maps a changed path to its browser specs, and `scripts/e2e_select.py` picks them for the 3 shards. A shared or unknown path runs every spec, and a diff with no web code runs none. `tests/unit/test_e2e_select.py` fences it. |
 | CIV-36 | 3061 | 0 | LOW | The preview gates the flag |
 | CIV-37 | 3062 | 0 | LOW | Model routing by job |
 | CIV-38 | 3063 | 0 | LOW | The quality numbers and the rollback rule |
 | CIV-30 | 3055 | 1 | HIGH | The green pointer. A release ships green. CIV-30c BUILT 2026-11-14 (task 3121): the status `green/main` marks a batch when GitHub refuses the ref, and a slot run picks at its slot (§8.7) |
-| CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on` |
+| CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on` |
 | CIV-32 | 3057 | 2 | STANDARD | **BUILT 2026-11-13.** A repair round tests what failed and what the fix reaches (`ci_unit_guard.py repair`) |
-| CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits) CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
+| CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
 | CIV-34 | 3059 | 2 | STANDARD | Conflict rules in the merge bot, tested on the merged tree. CIV-34a BUILT 2026-11-14 (§8.9): the rules, the checks on the merged tree, and the trailer. The fix round of the PR 2266 review (same day) removed `rerere`, `rebuild` and the markdown `union`, and added the ref checks and the `ls-remote` check. CIV-34b (a model proposal) is open |
 | CIV-35 | 3060 | 2 | LOW | A proposal: review depth by file class. It needs an owner decision |
+| CIV-SMOKE-TURN | 4061 | 0 | HIGH | **BUILT 2026-11-27, dark.** The release smoke runs one real model turn with tools on, in the smoke org. It checks the `done` event and a saved answer with text. A Traceback of the turn's own thread id is red with `LOG_FORMAT=json` only. Today T4 warns, and another Traceback is a warning. Two guards hold a monthly cap: the smoke's own count of turns, and the metered spend. `SMOKE_CHAT_TURN` is off, and the owner sets `SMOKE_CHAT_TURN_CAP_USD` before it goes on. `projects_ai_chat.md` §21.10 holds the design |
 
 The demo tasks: rung 0 is task 3064, rung 1 is task 3065, and rung 2 is task
 3066. Each slice task holds its full done-when and its fence.
@@ -1069,11 +1212,51 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
   every check and the local revert. It writes one line in
   `~/lanes/auto-revert.log` and one report in `~/lanes/auto-revert/`. It
   writes nothing to GitHub and nothing to `main`. The unit file sets `dry`.
+- **One source and one reader of the mode** (CIV-31d). The source is the line
+  `Environment=AUTO_REVERT_MODE=` of `metorite-auto-revert.service`, as
+  `systemctl --user show` merges the unit file and each drop-in. The reader is
+  `scripts/home_server/auto_revert_mode.sh`. The pass, the merge bot and step g
+  of `lane-merge.md` run it. The pass does not read the mode from its own env,
+  so the pass and the bot cannot see two modes. `docs/home_box.md` §3.8 gives
+  the steps to set it. Fence: `test_civ31d_one_reader_of_the_mode`.
 - **The pass.** It runs the CIV-5 poller. When the poller names the first bad
   commit of a red push batch, the pass checks that commit. It runs the failed
   tests 3 times each on the tip of `main`, on the culprit and on its parent.
   Each run must give the same answer. It makes the revert on the tip in a temp
-  worktree. The failed tests must pass on that revert tree.
+  worktree. The failed tests must pass on that revert tree 3 times (CIV-31c).
+- **A test that the culprit added** (CIV-31e). The default probe of the pass is
+  the one of the bisect, `scripts/probe_present_tests.sh`, by its absolute
+  path in the box checkout. A failed test that is not in the probed tree does
+  not run. When the file of a failed test is in the tree and pytest cannot
+  collect it, the probe still gives `unknown`, and the pass stops.
+- **A probe that ran no test is not a pass** (CIV-31f). The helper exits 0
+  when it left out a failed test and no other test failed. Its stderr note
+  then makes the answer of `probe()` `absent`, not `pass`. Exit 1 stays `fail`,
+  also when the helper did not run some of the ids. Each check reads `absent`
+  by what it wants:
+  - **A tip of `main`** (the first check, the recheck of an open revert PR,
+    and the check of a new tip): `absent` counts as `unknown`, so a person
+    acts. It is never a fix. When `main` moves or renames a failed test, the
+    test can still fail under its new name. So the pass makes no `SKIP`, and
+    it does not close an open revert PR. It writes one `PERSON` line.
+  - **The culprit** (want fail): `absent` counts as `unknown`, and the pass
+    stops.
+  - **The parent and the revert tree** (want pass): `absent` counts as a pass,
+    and the case is **vacuous**. The `WOULD-REVERT` line and the report carry
+    `vacuous=yes`. The PR body says that the proof ran no test there, and it
+    names the absent ids. The revert commit makes no claim that the tests
+    pass. A vacuous revert PR gets no `VERIFY: PASS` line, and the pass does
+    not hand it over. It takes the path of a revert that is not pure: the
+    `REVERT` line, the state file, and one `PERSON` line with `vacuous=yes`.
+    The merge bot never sees the PR, because only a hand-over puts a PR in
+    its queue, and `lane_handover.sh` refuses a body with no `VERIFY: PASS`.
+    A PR in the queue with no such line goes `BACK` before `revert_tested`.
+    The vacuous cases: the culprit added the failed test, or it moved or
+    renamed the test while an earlier PR broke the code. The bisect names the
+    move in the second case (CIV-5, a known limit).
+  - Fence: the `test_civ31f_*` tests of `tests/unit/test_auto_revert.py`.
+    They run the real helper, the real bisect, and the default probe of the
+    pass.
 - **Main moves.** The probes can take hours, and `main` can move. Before the
   revert goes out, the pass reads `main` again. When the failed tests pass on
   the new tip, a fix landed, and the pass makes no revert (`SKIP`). Else it
@@ -1088,14 +1271,22 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
   changes, and the next pass reads it again. A PR can merge while the merge
   bot queue still waits on its hand-over. Then the bot writes `DONE` on its
   next pass, and the pass writes no `by=hand` line.
+- **The pass waits for `DONE` only while the merge bot runs** (CIV-31c). Only
+  the lock of the merge bot counts. Each pass opens the lock file
+  `~/.cache/metorite-merge-bot/lock`, so its mtime is the start of the last
+  pass. The unit stops a pass at 2 hours, so the window is 2 hours and 15
+  minutes. A mkdir lock (`lock.d`) that is less than 3 hours old counts too.
+  A timer is a schedule and not a pass, and a log line is no sign. With no
+  sign, the pass writes `REVERTED ... by=hand` and does not wait (fix round 1).
 - **A fix lands while the revert PR waits.** pr-check takes about 32 minutes
   on the revert PR. While the PR is open, each pass runs the failed tests on
   each new tip of `main`, 3 times. When each run passes, a fix landed. The pass
   closes the PR with `gh pr close` and writes `SKIP` with `fixed_at=<tip>`. A
   failed close writes one `PERSON` line, and each later pass tries it again. A
   fail on the first run keeps the PR. Any other answer writes one `PERSON`
-  line. Such an answer comes from a flake, a fix in part, a deleted test, or a
-  probe that cannot start. Then the watch belongs to a person, and the pass runs no
+  line. Such an answer comes from a flake, a fix in part, a probe that cannot
+  start, or `absent`: a failed test that `main` moved, renamed or deleted
+  (CIV-31f). Then the watch belongs to a person, and the pass runs no
   more probes for that PR. A file in `~/.cache/metorite-auto-revert/open/`
   keeps the failed tests and the last tip with a sure answer. The pass writes
   it to a temp file and moves it in place with `os.replace`, so no reader sees
@@ -1103,25 +1294,120 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
 - **The merge bot waits for the test of the tip.** The merge bot merges a PR
   with the head branch `auto-revert/...` only when its file in `open/` holds
   the tip of `main` now. It reads the tip with `git ls-remote` before the
-  checks and the gate, so a held PR costs no trial merge and no premerge. It
-  reads the tip again right before the merge, because `main` can move during
-  premerge. Another tip waits in the queue for the next auto-revert pass, and
-  so does a file that does not parse. A PR with no file goes `BACK`.
+  checks and the gate, so a held PR costs no trial merge and no premerge.
+  CIV-31c: it runs `ls-remote` in its own checkout (`$ROOT`), so a held PR
+  needs no workdir. It reads the tip again right before the merge, because
+  `main` can move during premerge. Another tip waits in the queue for the
+  next auto-revert pass, and so does a file that does not parse. A PR with no
+  file goes `BACK`.
+- **The merge bot holds a revert PR while the mode is not `on`** (CIV-31c fix
+  round 1). Only mode `on` opens the culprit's task again after the merge. So
+  the bot reads `AUTO_REVERT_MODE` with the one reader of the mode,
+  `auto_revert_mode.sh` (CIV-31d).
+  When the mode is not `on`, or systemctl gives no mode, the bot holds each
+  `auto-revert/...` PR. It writes one `HOLD <pr> <reason>` line in
+  `~/lanes/merge-bot.log`, and no second one until the mode was `on` again.
 - **The merge bot holds a revert PR on a doubt.** A failed close or a doubt
   keeps the old tip in the file, so the merge bot holds the PR. GitHub can
   answer "Base branch was modified" to the merge call. Then the bot does not
   try the merge again in the same pass, because the new tip is not tested.
 - **The limit.** A probe stops at 30 minutes. A bisect holds at most 12 probes,
-  and the pass adds 10 to 18. The unit stops a pass at 14 hours
+  and the pass adds 12 to 24. The unit stops a pass at 14 hours
   (`TimeoutStartSec=14h`), and a lock is stale after 15 hours.
 - **`on`.** The pass pushes the branch `auto-revert/<sha>`. It opens a PR with
   the title `Revert "<subject>"` and the trailer `Auto-Revert: <sha>` in the
-  commit and the body. The body has a `VERIFY: PASS` line, because the revert
-  tree passed the failed tests. `lane_handover.sh` hands the PR to the merge
-  bot as STANDARD, with the task `0`. The note names the culprit's task. So
-  `lane-merge` opens the culprit's task again after the merge, and never closes
-  it (`scripts/home_server/lanes/lane-merge.md`). Then the pass comments on
-  the culprit's PR with the failed tests and the task.
+  commit and the body. `lane_handover.sh` hands the PR to the merge bot as
+  STANDARD, with the task `0`. The note names the culprit's task, so no lane
+  closes it (`scripts/home_server/lanes/lane-merge.md`). Then the pass
+  comments on the culprit's PR with the failed tests and the task.
+- **The revert PR verifies itself** (CIV-31c, owner decision 2026-11-14). The
+  body has a `VERIFY: PASS` line only for a pure `git revert`. The patch of
+  the revert must be the reverse of the culprit's patch, with no context lines
+  (`git diff -U0 | git patch-id --stable`, as `premerge.sh` reads it). And the
+  failed tests must pass in 3 of 3 runs on the revert tree. The line gives
+  those numbers. pr-check still gates the PR. Another revert, such as one with
+  an edit on top, gets no `VERIFY: PASS` line. The pass does not hand it over,
+  and it writes a `PERSON` line. A HIGH or migration culprit still stops first.
+  CIV-31f: a vacuous case takes the same path (see "A probe that ran no test
+  is not a pass").
+- **The author of a revert** (CIV-31c, owner decision). The revert commit has
+  the author and committer name `Metorite auto-revert`. The email is the
+  `user.email` of the checkout that the pass runs in (`AUTO_REVERT_REPO_DIR`,
+  by default `~/Metorite`). The commit sets both with `git -c`, and it changes
+  no git config. A `GIT_AUTHOR_NAME` in the env does not win.
+- **The pass opens the culprit's task again** (CIV-31c, owner decision
+  2026-11-14, answer `ab354a4d`). After each `REVERTED` line, mode `on` runs
+  one `claude -p` call with the Metorite sign-in that the box already has. It
+  adds no secret and no token. The call has a limit of 180 seconds and a cap of
+  USD 0.50. The guard approves only `get_task`, `get_project`,
+  `set_task_status` and `add_comment` of the Metorite server, and refuses each
+  other tool (CIV-31d). `--tools ""` removes
+  each built-in tool. `--strict-mcp-config` loads only the `metorite` entry of
+  `.mcp.json`. The call runs in an empty folder with
+  `--setting-sources project`, so it reads no settings file. The prompt names
+  the task id and gives the comment: the revert PR, the culprit sha and the
+  failed tests. The session moves the task to a status of the category
+  `in_progress`, and adds the comment.
+- **Mechanism holds the call to the one task** (CIV-31c fix round 1). An
+  allow list names tools, not inputs, and each of the four tools takes any id.
+  A task text or a test id could ask the session for another task. So:
+  - **A guard.** `--settings` adds a PreToolUse hook on each call and a
+    PostToolUse hook on `get_task` and `get_project`. The pass writes the
+    guard script and its config beside the empty folder. The guard refuses a
+    call on another task. It refuses `get_project` for any project but the one
+    that `get_task` gave for the task. It refuses a comment with another text
+    or another key, and any other tool. An error refuses the call too.
+  - **The guard checks the status** (CIV-31d, P3). After `get_project`, the
+    guard keeps the ids of the statuses of the category `in_progress`. It
+    refuses `set_task_status` before `get_project`, and with any other status.
+  - **The guard fails closed** (CIV-31d, G1). The command has no
+    `--allowedTools`. `--permission-mode dontAsk` refuses each call that
+    nothing approves. The guard approves an allowed call with one output on
+    stdout:
+    `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`.
+    A guard that is slow, killed or broken prints no such output, so Claude
+    Code refuses the call. Before CIV-31d, an allow list approved the four
+    tools first, and only a guard exit 2 refused a call. Before the session,
+    the pass runs the guard twice. It wants a refusal with no allow output for
+    another task, and the allow output for the task. Another answer means no
+    session.
+  - **The tool calls decide.** The call uses `--output-format stream-json`.
+    The pass writes `REOPENED` only when exactly the allowed calls on that one
+    task succeeded. The status must have the category `in_progress`. A call on
+    another task is a `PERSON` line, also when the guard refused it. The last
+    line of the answer counts for nothing.
+  - **No free text in the prompt.** A test id reaches the prompt only when it
+    has the characters `[A-Za-z0-9_./:[]-]`, at most 200 of them. The comment
+    lists at most 20 ids, and the prompt calls the comment data to post word
+    for word. So no id holds an instruction or an `@` mention.
+  - **A pinned MCP entry.** The `metorite` entry of `.mcp.json` must be type
+    `http`, with an `https` URL on `mcp.metorite.com` and no other key. Any
+    other entry writes a `PERSON` line, and the pass runs nothing.
+  - The guard ran under Claude Code 2.1.325, the version on the box, with
+    these flags. It passed `get_task` of the task and refused another task and
+    another project. The check called only read tools.
+  - **The live check of CIV-31d** (2026-11-15). The real `claude` 2.1.325 ran
+    the production command with Haiku against a fake stdio MCP server, never
+    against Metorite. The guard passed the four calls of a reopen, and the
+    audit passed. It refused five calls of a forced prompt: two calls on
+    another task, `delete_task`, a `done` status on the task, and another
+    project. A hook that slept past its 20 s limit let no call reach the
+    server. A hook that exited 1 let no call reach it either. The four runs
+    cost USD 0.011.
+- **The task id.** It comes only from a task URL in the culprit's PR body or
+  in its commit message. A task number or a branch name is not enough. Two task
+  ids in one text are a doubt. A PR body and a commit message that name two
+  tasks are a doubt too (fix round 1). With no single id, the pass writes a
+  `PERSON` line with `reopen=none`. When the call fails, runs past its limit, or meets a broken
+  sign-in, the pass writes one `PERSON` line with `reopen=failed`. The revert
+  stands in each case, and
+  `lane-merge` opens the task by hand. `dry` prints the command in its report
+  and runs nothing.
+- **A drop from `on`** (CIV-31c). Only `on` watches a revert PR. When the mode
+  drops to `dry`, to `off` or to an unknown value while a revert PR is open,
+  the pass writes one `PERSON` line with `watch=off` for it. It writes no
+  second line for that PR. Mode `off` takes no lock and runs no poller for
+  this check (fix round 1). The merge bot holds the PR until the mode is `on`.
 - **The brakes.** The log counts the reverts, and a fourth in one hour stops.
   A culprit that is a revert is never reverted. A second red run of the same
   culprit opens no second PR. An open PR that names `This reverts commit
@@ -1155,7 +1441,11 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     credits (`store.py`, `main.py`), the money path (`payments.py`), the keys
     (`keys.py`, `deployment_keys.py`, `provider_keys.py`), `apps.py` and
     `operators.py`. It added `token_endpoint.py` and `bearer.py` of the agent
-    edge too.
+    edge too. CIV-31c added four authorization files. `lifecycle.py` of the
+    operator console holds `capabilities_of`. `mcp.py` of the agent edge holds
+    the read-only narrowing and the `insufficient_scope` check. `app.py` holds
+    `EdgeGate`. `workbench/control_plane/src/lib/gateway.ts` is the identity
+    door of the BFF. The list now matches 683 tracked files (679 before).
   - `main` moves on each of 3 reads after the probes.
   - The revert PR of the culprit merged or closed, and a later run is red
     again. A run of a tree from before that merge or that fix is an old run,
@@ -1176,9 +1466,9 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     90 seconds after SIGTERM.
 - **Never.** The pass never pushes to `main` and never force-pushes. It never
   merges and never dispatches a workflow. The merge bot merges the revert PR.
-- **A known limit: no task reopen by the pass.** The box has no Metorite write
-  credential. So `lane-merge` opens the culprit's task again after the merge of
-  the revert PR. The log line, the report and the queue note name the task.
+- **A known limit: a stop during the reopen.** A stop of the unit during the
+  `claude -p` call leaves the `REVERTED` line with no `REOPENED` or `PERSON`
+  line after it. A person reads the log and opens the task.
 - **A known limit: the bad commit.** The poller takes the head sha of the red
   run as the bad commit. The batch tests the tip of `main`, which can be
   newer. Then the bisect can exit 3, and the pass writes a `PERSON` line.
@@ -1190,8 +1480,19 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
   runs no recheck, so the revert PR waits in the queue until that pass ends.
   On a busy `main`, each new tip needs a new test, so a revert PR can wait for
   several passes.
+- **Before `on`: one supervised reopen** (CIV-31d). A person runs
+  `python3 scripts/home_server/auto_revert.py reopen-check <task id>` once on
+  the box, as `dev`, on a scratch task. It runs the reopen of mode `on` with
+  the real sign-in, whatever the mode of the unit is. It never writes the log
+  of the pass. It keeps a folder with its line (`check.log`), the stream
+  (`stream.jsonl`) and the guard log (`calls.jsonl`). The person checks the
+  status of the task, the one comment, and the four approved calls on that
+  task. Exit 0 means `REOPENED`. The owner's long-lived Claude token
+  (`claude setup-token`) is a precondition, because the box sign-in can
+  expire. `docs/home_box.md` §3.8 holds the exact steps.
 - **Go `on`.** After the week of `dry`, read the log and the reports. CIV-38
-  lands first (§8.5). Then set `AUTO_REVERT_MODE=on` in the unit and reload it.
+  lands first (§8.5), CIV-31f lands too, and the supervised reopen passes.
+  Then set the mode to `on` with the steps of `docs/home_box.md` §3.8.
 
 ### 8.9 CIV-34a as built: conflict rules in the merge bot (2026-11-14)
 
@@ -1254,3 +1555,88 @@ on the new head. A conflicted PR never gets checks. So the bot looks for a
 conflict while a PR waits on checks. A lane that reads a `RESOLVED` line pulls
 its branch before its next commit. CIV-34b (a model-written proposal for a
 conflict that no rule fits) is open.
+
+### 8.10 CIV-RN as built: the merge gate sets the migration number (2026-11-26)
+
+A builder books a number with `reserve_migration.sh`. When `main` takes that
+number while the PR waits, premerge step 1 refuses the PR (R1). Before this
+slice, the PR went back to its lane for a renumber by hand.
+
+**The rule.** The builder keeps the number that it booked. lane-merge runs
+the bot's own copy, `~/lanes/merge-bot-src/scripts/home_server/merge_bot.sh
+--renumber <pr> <sha>`, right before premerge (`lane-merge.md` step d). The
+copy in a PR branch can be old or changed, so lane-merge never runs it. The
+sub-command does these steps:
+
+1. It refuses a PR that is not open, a fork, or a base that is not `main`.
+   It also refuses a protected head branch, and a head that is not `<sha>`.
+2. It checks out `<sha>` on the bot branch `merge-bot/pr-<n>`, in the bot
+   workdir, under the lock of the bot.
+3. It reads the `.sql` files that the PR adds at the top level of
+   `infra/postgres/`. Main's highest number comes from the same files. A
+   subfolder such as `infra/postgres/generated/` never counts.
+4. When one added file has a number at or below main's highest, every added
+   file from that number up moves. So the PR keeps its own order (R6). An
+   `ALTER` never lands before its `CREATE`.
+5. It runs main's `scripts/renumber_migration.py`, from `git show
+   origin/main:...` into the bot state folder. A PR cannot change the tool
+   that runs with the push reach of the bot.
+6. Each file first moves to a work number (900000 and up). Then, lowest first,
+   it moves to the next number of `~/lanes/reserve_migration.sh <lane> <task>
+   <pr>`, at the width of its old name. So no booked number meets a file of
+   the PR. Each move rewrites each reference to the file name.
+7. One commit holds all the moves:
+   `merge gate: renumber migration <old> to <new> above main's <top> (R1)`.
+8. `push_head` pushes it with no force. It is the one push of the bot
+   (CIV-34a). It pushes only when the head branch on GitHub is still `<sha>`.
+9. The log gets `RENUMBERED <pr> <old>-><new>[, ...]`. When a prose line still
+   says `migration <old>`, the line ends with `check by hand: <file>:<line>`.
+   The sub-command prints the new head SHA, and nothing else, on stdout.
+
+The ledger books the number, so premerge step 0b names no other pull request.
+A PR with no low number prints `nothing to renumber`, and nothing changes.
+Each failure exits 1, resets the workdir to `<sha>` and pushes nothing. A
+refused push, a moved head, a failed booking, a taken number and a dirty tree
+are failures. A number that the ledger booked before the failure stays
+booked, because only `reserve_migration.sh` writes the ledger.
+
+When a pass of
+the bot holds the lock, the sub-command waits up to `MERGE_BOT_RENUMBER_WAIT`
+seconds (600). Then it exits 75. The flock lock and the mkdir lock both wait.
+
+The sub-command never merges. The new head needs its own pr-check. lane-merge
+waits for it, and then starts again at the first step of `lane-merge.md`. The
+bot pass is the same as before, because a migration PR is HIGH tier (D218,
+CIV-28b).
+
+**Fence:** `tests/unit/test_merge_bot_renumber.py`. It covers a low number that
+moves to the ledger's next number, with a rewritten reference. Then the real
+premerge passes.
+
+The fence also covers the order of a low and a high file, and a subfolder.
+It covers main's copy of the tool, and two PRs with the same number. It covers a PR
+with no migration, and each refusal that leaves the PR as it was. Exit 75
+has a test for each lock. A second `git push` in the bot fails the test of the
+push seam. `tests/unit/test_renumber_migration.py` covers `--file` and
+`--width`.
+
+### 8.11 SW-72 as built: the release record job (2026-11-29)
+
+`deploy.yml` has the job `release-record`. `agent_coordination.md` row SW-72
+owns it. This section is only a pointer.
+
+- The job runs after `deploy`, `pull-delivery` and `release-commit`. It has
+  `continue-on-error: true` and `timeout-minutes: 5`, and no job needs it. A
+  failure of the job never turns a release red.
+- The output `stale` of the `deploy` job tells the job to skip a stale run.
+  The pull request window starts at the newest stored record, which the
+  script reads through the signed `POST /releases/last`. It never starts at
+  what the box served before the apply.
+- The job runs `scripts/post_release_record.sh`. The script posts a signed
+  record to `POST /releases` only when `/version` `sha` and `applied_sha`
+  both contain the release commit. Each fault prints a warning and exits 0.
+- The key is the secret `METORITE_RELEASE_KEY`, and the organization is the
+  variable `METORITE_RELEASE_ORG`. With either one empty, the script prints a
+  notice and posts nothing. The owner sets both.
+
+**Fence:** `tests/unit/test_deploy_release_record.py`.

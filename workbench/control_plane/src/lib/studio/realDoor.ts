@@ -13,7 +13,8 @@
  * Two guards hold, and each one alone is not enough.
  *
  * 1. The client guard: `door.read` accepts only `object:<name>.list`,
- *    `object:<name>.get` and `object:<name>.aggregate` (STU-D4b), and refuses every
+ *    `object:<name>.get`, `object:<name>.aggregate` (STU-D4b), `object:<name>.tree`
+ *    (STU-D18-2b) and `object:<name>.history` (STU-C4b), and refuses every
  *    other source with no network call. It
  *    holds for the manifest that the page read at open. The door maps a verb to the
  *    action id of that manifest. A later draft can re-point an id at a write, and the
@@ -26,6 +27,9 @@
  * 3. The aggregate body: the door sends only `filter`, `group_by` and `measures` of
  *    `source.args` (`AGGREGATE_KEYS`). So an aggregate body never holds `id` or
  *    `data`, and a re-pointed id cannot match the keys of a write.
+ * 4. The history body (STU-C4b): the door takes only `id`, `after` and `limit`, and refuses a
+ *    `read` marker. So the body holds `id` and ALWAYS a `limit` (`historyBody`). A delete takes
+ *    exactly `{id}`, an update `{id, data}`, so a re-pointed id still cannot match a write.
  *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
@@ -40,19 +44,27 @@ import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
 /** The one shape of a source that a read may name. */
-const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate)$/;
+const READ_SOURCE = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history)$/;
 /**
  * The keys of an aggregate body: the C2b input schema (`AGGREGATE_INPUT_KEYS` of
  * `gateway/routes/studio/invoke.py`). `realDoor.test.ts` holds the two equal.
  */
 export const AGGREGATE_KEYS = ["filter", "group_by", "measures"] as const;
+/**
+ * The keys of a tree body: `TREE_INPUT_KEYS` of `gateway/routes/studio/invoke.py` (D18-2a).
+ * `realDoor.test.ts` holds the two equal.
+ */
+export const TREE_KEYS = ["root_id", "depth", "limit"] as const;
 /** A write that a click may name. */
 const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
 /** A declared action id (A2). */
 const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
 
-export const NOT_DECLARED_SENTENCE = "This package does not declare that action, so it cannot run here.";
+export const NOT_DECLARED_SENTENCE =
+  "This app does not declare that action yet, so it cannot run here. Ask Mira to add the action to the app.";
+export const NEEDS_CONNECTION_SENTENCE =
+  "This app needs a connection first. Connect it on the card at the top of the app, then try again.";
 export const NOT_OPEN_SENTENCE = "This action is not open on this page.";
 export const APPROVAL_SENTENCE =
   "Direct edits are not on for your workspace yet, so this change was not saved.";
@@ -69,6 +81,16 @@ export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";
  * refuses each write of a viewer with 403 `read_only`.
  */
 export const READ_ONLY_SENTENCE = "You can read this app. Only its owner can change it.";
+
+/**
+ * What a failed read means for the member, from the sentence of `mapAnswer` (a cached read keeps
+ * the sentence only). A 401 is `sign-in`. A 403 is `forbidden`. Any other failure is `null`.
+ */
+export function refusalOf(message: string | null | undefined): "sign-in" | "forbidden" | null {
+  if (message === SIGN_IN_SENTENCE) return "sign-in";
+  if (message === NOT_OPEN_SENTENCE || message === NOT_DECLARED_SENTENCE || message === READ_ONLY_SENTENCE) return "forbidden";
+  return null;
+}
 
 /** Does `source` name a read? The only test the guard makes. */
 export function isReadSource(action: unknown): action is string {
@@ -138,6 +160,53 @@ export function aggregateBody(args: Record<string, unknown> | undefined): Record
   const out: Record<string, unknown> = {};
   for (const k of AGGREGATE_KEYS) if (args && args[k] !== undefined) out[k] = args[k];
   return out;
+}
+
+/** The keys of a history body: the C4a-2 input (`HISTORY_INPUT_KEYS` of `invoke.py`). */
+export const HISTORY_KEYS = ["id", "after", "limit"] as const;
+/** The page size of a history read. The door allows 1 to 25. */
+export const HISTORY_LIMIT = 20;
+
+/**
+ * The body of a history read: `id`, `after` when a cursor is given, and ALWAYS a `limit`, so the
+ * body is never the `{id}` of a delete (see the file header, guard 4).
+ */
+export function historyBody(args: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of HISTORY_KEYS) if (args && args[k] !== undefined && args[k] !== null) out[k] = args[k];
+  if (typeof out.limit !== "number") out.limit = HISTORY_LIMIT;
+  return out;
+}
+
+/** The body of a tree read: the keys of `TREE_KEYS` of the args, and no other. */
+export function treeBody(args: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of TREE_KEYS) if (args && args[k] !== undefined) out[k] = args[k];
+  return out;
+}
+
+/** The key of a tree row that holds the id of its parent in the read, or null. */
+export const TREE_PARENT = "__parent";
+/** The key of a tree row that holds its level in the read. A root is level 1. */
+export const TREE_LEVEL = "__level";
+
+/**
+ * The rows of a tree answer, `{nodes:[{record:{id,data}, level, parent_id}], truncated}`.
+ * A row is `{...data, id, __parent, __level}`. `__parent` is the `parent_id` of the node, the
+ * parent that the viewer reads (the door cuts a hidden subtree), or null for a root.
+ * An answer with no `nodes` list gives `null`, so the caller can fail. A node with no
+ * string id is left out.
+ */
+export function flattenTree(answer: unknown): Row[] | null {
+  if (!isObject(answer) || !Array.isArray(answer.nodes)) return null;
+  const rows: Row[] = [];
+  for (const node of answer.nodes) {
+    if (!isObject(node) || !isObject(node.record) || typeof node.record.id !== "string") continue;
+    const data = isObject(node.record.data) ? node.record.data : {};
+    const parent = typeof node.parent_id === "string" && node.parent_id !== "" ? node.parent_id : null;
+    rows.push({ ...data, id: node.record.id, [TREE_PARENT]: parent, [TREE_LEVEL]: typeof node.level === "number" ? node.level : 1 });
+  }
+  return rows;
 }
 
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
@@ -211,6 +280,7 @@ export function mapAnswer(status: number, body: unknown, retryAfter?: string | n
     return { ok: false, message: d.code === "not_declared" ? NOT_DECLARED_SENTENCE : NOT_OPEN_SENTENCE };
   }
   if (status === 401) return { ok: false, message: SIGN_IN_SENTENCE };
+  if (status === 409 && d.code === "needs_connection") return { ok: false, message: NEEDS_CONNECTION_SENTENCE };
   if (status === 404) return { ok: false, message: d.code === "object_missing" ? UNPUBLISHED_SENTENCE : GONE_SENTENCE };
   return { ok: false, message: ACTION_FAILED };
 }
@@ -264,8 +334,13 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       // The marker is the second guard (see the file header). Only a get carries it.
       const isGet = source.action.endsWith(".get");
       const isAggregate = source.action.endsWith(".aggregate");
+      const isTree = source.action.endsWith(".tree");
+      const isHistory = source.action.endsWith(".history");
+      // A tree body holds `root_id`, `depth` and `limit` only, as the aggregate body holds its keys.
       const out = await post(id, isGet ? { ...(source.args ?? {}), read: true }
-        : isAggregate ? aggregateBody(source.args) : (source.args ?? {}));
+        : isAggregate ? aggregateBody(source.args)
+          : isTree ? treeBody(source.args)
+            : isHistory ? historyBody(source.args) : (source.args ?? {}));
       if (out.status < 200 || out.status >= 300) {
         const failed = mapAnswer(out.status, out.body, out.wait);
         throw new DoorReadError(failed.message ?? ACTION_FAILED, out.status);
@@ -278,6 +353,17 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       // An aggregate answers ONE row, the C2b result, as `parseAggregate` reads it.
       if (isAggregate) {
         if (!isObject(out.body) || !Array.isArray(out.body.measures)) throw new DoorReadError(ACTION_FAILED, 502);
+        return [out.body];
+      }
+      // A tree answers its nodes, each with the id of its parent in the read.
+      if (isTree) {
+        const nodes = flattenTree(out.body);
+        if (!nodes) throw new DoorReadError(ACTION_FAILED, 502);
+        return withMeta(nodes, { truncated: isObject(out.body) && out.body.truncated === true });
+      }
+      // A history answers ONE row, `{history, next}`, as `parseHistory` reads it.
+      if (isHistory) {
+        if (!isObject(out.body) || !Array.isArray(out.body.history)) throw new DoorReadError(ACTION_FAILED, 502);
         return [out.body];
       }
       const rows = flattenRecords(out.body);
@@ -346,6 +432,14 @@ export interface ObjectRow {
     options: string[] | null; to: string | null; hot: boolean;
     // STU-C14: the bounds of a rating, the units of a quantity, the format of a barcode.
     min?: number | null; max?: number | null; units?: string[] | null; format?: string | null;
+    // STU-C15a: the parts of an autonumber.
+    prefix?: string | null; pad?: number | null; reset?: string | null;
+    // STU-C23a: the code system of a coded field.
+    system?: string | null;
+    // STU-C24a: the ranges and conversions of a quantity.
+    normal?: { low?: string | null; high?: string | null } | null;
+    critical?: { low?: string | null; high?: string | null } | null;
+    conversions?: Array<{ from: string; to: string; factor: string }> | null;
     /** C13. A lines relation names the field of its line object that points back. */
     lines?: string | null;
   }>;
@@ -370,6 +464,8 @@ export interface PackageDetail {
   pages: PageDef[];
   /** The rail of the manifest (AF-2a). Empty when the manifest has none. */
   nav: NavSection[];
+  /** The `access` of each object of the manifest, by object name (C8a). Absent when the answer has none. */
+  objectAccess?: Record<string, Record<string, unknown>[] | null>;
 }
 
 /**
@@ -470,5 +566,9 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   const views = Array.isArray(manifest.views) ? (manifest.views.filter(isObject) as unknown as ViewDef[]) : [];
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
-  return { id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects, views, pages, nav };
+  const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
+  for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
+    if (typeof o.name === "string") objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
+  }
+  return { id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects, views, pages, nav, objectAccess };
 }
