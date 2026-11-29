@@ -3969,6 +3969,23 @@ def _chat_tools_open() -> bool:
         return False
 
 
+def _app_skills_open() -> bool:
+    """True when ``STUDIO_APP_SKILLS_ORGS`` holds the org of this run (WS-STU
+    F10b-1).
+
+    The reader is ``gateway.routes.studio.flags.app_skills_allowed``. The org
+    is the run's own (:func:`_run_org_or_none`), never an argument (R5). It
+    fails closed: no org, no gateway or an error reads as closed.
+    :func:`_turn_with_skills` asks it once a turn, and with it closed the turn
+    runs no read of an app skill."""
+    try:
+        from gateway.routes.studio.flags import app_skills_allowed
+        return bool(app_skills_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.studio_app_skills_flag_unread", error_type=type(exc).__name__)
+        return False
+
+
 async def _studio_member_open() -> bool:
     """True when the org is open (:func:`_studio_open`) AND the member of the
     run holds ``feature:studio`` (STU-J1-1).
@@ -4667,7 +4684,9 @@ async def _apply_tool_packs(
         return None
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
     # its parent off, as it is on where the pack flag names its parent.
-    disabled = tool_packs.with_followers(_load_disabled_skill_families(agent_name))
+    # F10b-1: a toggle of ``studio-more`` binds the record tools that left it.
+    disabled = tool_packs.with_followers(
+        tool_packs.with_moved(_load_disabled_skill_families(agent_name)))
     allow = frozenset(allowed) - disabled
     # TOF-3a F12c: the repair pack is off for an org off the switches of the
     # repair, so neither ``choose`` nor the loader offers it there.
@@ -4939,7 +4958,19 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
 
     WS-STU F4b: in a skill test, the turn holds the forced pack of the test
     and only that pack. The words choose nothing, and no store read runs.
-    The MCP lookahead does not run either."""
+    The MCP lookahead does not run either.
+
+    WS-STU F10b-1: for an org on ``STUDIO_APP_SKILLS_ORGS``
+    (:func:`_app_skills_open`), the same session also reads the skill of the
+    live version of each app that the member owns
+    (``packages_store.list_app_skills``), in a SAVEPOINT
+    (:func:`_app_skill_rows`). The name of the app as one whole phrase names
+    it. When no name of a skill or an app matches, the description pass of
+    TOF-1c reads the app descriptions too. Each named app goes through
+    ``skill_packs.build_app`` (:func:`_build_app_skill`), at most
+    ``tool_packs.MAX_PACKS`` of them. An app pack keeps no fact of F12b. With
+    the flag off, the turn runs no more statement, and the corpus of the
+    description pass does not change."""
     from acb_common.db import current_tenant
     from acb_skills import skill_packs, tool_packs, tool_search
     from acb_skills.skill_dry_run import current_dry_run
@@ -4965,13 +4996,22 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         flag: bool | None = None
         async with tenant_session() as db:
             heads = await skills_store.list_loadable(db, member)
+            # F10b-1: the app skills of the member, only for an org on the flag.
+            apps = await _app_skill_rows(db, member) if _app_skills_open() else []
             named = [h.id for h in heads if skill_packs.matches(h.name, h.slug, words)]
+            named_apps = [a for a in apps if skill_packs.matches(a.name, "", words)]
+            app_texts = _app_descriptions(apps)
             # TOF-1c: a name wins. The pass needs a description and the flag.
-            if not named and any(h.description for h in heads):
+            if not named and not named_apps and (
+                    any(h.description for h in heads) or app_texts):
                 flag = _chat_tools_open()
-                found = tool_search.match_skill_descriptions(
-                    words, {h.id: h.description for h in heads}) if flag else None
-                if found is not None:
+                corpus = {h.id: h.description for h in heads}
+                corpus.update({key: text for key, (_app, text) in app_texts.items()})
+                found = tool_search.match_skill_descriptions(words, corpus) if flag else None
+                if found is not None and found[0] in app_texts:
+                    named_apps = [app_texts[found[0]][0]]
+                    _log.info("executor.skill_matched", skill=found[0], hits=found[1])
+                elif found is not None:
                     named = [found[0]]
                     _log.info("executor.skill_matched", skill=found[0], hits=found[1])
             pairs = (await skills_store.loadable_versions(
@@ -5012,7 +5052,74 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         packs.append(built)
         bodies.append((built, version.body))
     _note_skill_facts(bodies)  # TOF-3a F12b
+    # F10b-1: an app pack keeps no fact of F12b, so it is not in ``bodies``.
+    for app in named_apps[:tool_packs.MAX_PACKS]:
+        app_pack = _build_app_skill(app)
+        if app_pack is not None:
+            packs.append(app_pack)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
+
+
+async def _app_skill_rows(db: Any, member: str) -> list[Any]:
+    """WS-STU F10b-1. The app skills of *member* in the tenant session *db* of
+    the turn (``packages_store.list_app_skills``), or [].
+
+    The read runs in a SAVEPOINT, so a failed statement leaves the session
+    of the turn usable, and the ``studio_skills`` skills of the turn still
+    load. A fault gives [], and the log line names the class only."""
+    try:
+        from gateway.studio import packages_store
+
+        async with db.begin_nested():
+            return list(await packages_store.list_app_skills(db, member))
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.app_skills_unread", error_type=type(exc).__name__)
+        return []
+
+
+def _app_descriptions(apps: Sequence[Any]) -> dict[str, tuple[Any, str]]:
+    """WS-STU F10b-1. The skill description of each app of *apps* for the
+    description pass of TOF-1c, by the skill id of its pack
+    (``skill_packs.app_skill_id``), with the app. An app whose skill has no
+    description text, or whose id is no UUID, gives no entry."""
+    from acb_skills import skill_packs
+
+    out: dict[str, tuple[Any, str]] = {}
+    for app in apps:
+        skill = getattr(app, "skill", None)
+        text = skill.get("description") if isinstance(skill, Mapping) else None
+        if not isinstance(text, str) or not text.strip():
+            continue
+        try:
+            out[skill_packs.app_skill_id(app.package_id)] = (app, text)
+        except ValueError:
+            continue
+    return out
+
+
+def _build_app_skill(app: Any) -> Any | None:
+    """WS-STU F10b-1. The pack of the skill of the live app *app*
+    (``skill_packs.build_app``), or None.
+
+    A refusal of the build writes one ``executor.skill_refused`` line, as for
+    a ``studio_skills`` skill. A manifest that is not in the shape of the
+    grammar writes one ``studio.app_skill.skipped`` line with the package id
+    and the class of the error only. The other packages and the turn go on."""
+    from acb_skills import skill_packs, tool_packs
+
+    try:
+        built = skill_packs.build_app(
+            app.package_id, app.name, app.version, app.content_hash, app.skill, app.objects,
+            max_tools=tool_packs.MAX_PACK_TOOLS)
+    except Exception as exc:  # the class only: the text can echo a value
+        _log.info("studio.app_skill.skipped", package=str(getattr(app, "package_id", "")),
+                  error_type=type(exc).__name__)
+        return None
+    if isinstance(built, str):
+        _log.info("executor.skill_refused", skill=skill_packs.app_skill_id(app.package_id),
+                  version=app.version, reason=built)
+        return None
+    return built
 
 
 def _skill_mcp_ids(pairs: Sequence[Any]) -> tuple[str, ...]:

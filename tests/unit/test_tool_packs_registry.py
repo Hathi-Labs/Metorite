@@ -351,6 +351,56 @@ def test_with_followers_adds_each_following_pack_of_a_parent_and_nothing_else() 
     assert tp.with_followers(()) == frozenset()
 
 
+def test_a_toggle_of_studio_more_binds_the_record_tools_that_left_it() -> None:
+    """WS-STU F10b-1. ``studio-records`` took the four record tools of
+    ``studio-more``. An admin who turned ``studio-more`` off for an agent
+    turned those tools off, so ``with_moved`` adds ``studio-records`` to the
+    toggles of the run. A toggle can still only narrow: a toggle of
+    ``studio-records`` adds nothing. Mutation: return the slugs as they are
+    -> the record tools come back on -> red."""
+    assert tp.MOVED_FROM == {"studio-records": "studio-more"}
+    assert tp.with_moved({"studio-more"}) == {"studio-more", "studio-records"}
+    assert tp.with_moved({"studio-records"}) == {"studio-records"}
+    assert tp.with_moved({"email"}) == {"email"} and tp.with_moved(()) == frozenset()
+    for new, old in tp.MOVED_FROM.items():
+        assert tp.pack(new) is not None and tp.pack(old) is not None
+        assert sf.SKILL_FAMILIES[new]["owner"] == sf.SKILL_FAMILIES[old]["owner"]
+
+
+async def test_the_run_reads_the_toggle_of_the_old_pack_for_the_new_pack(monkeypatch) -> None:
+    """WS-STU F10b-1. ``_apply_tool_packs`` reads the admin's toggles through
+    ``with_moved``, so an agent with ``studio-more`` off gets no
+    ``studio-records`` either. Mutation: read the toggles with
+    ``with_followers`` alone -> ``studio-records`` is allowed -> red."""
+    from types import SimpleNamespace
+
+    from acb_common.db import bind_tenant, release_tenant
+
+    seen: dict[str, frozenset[str]] = {}
+
+    def _choose(_turn: Any, *, allowed: Any, **_k: Any) -> Any:
+        seen["allowed"] = frozenset(allowed)
+        raise RuntimeError("stop after the choice")
+
+    monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _n: frozenset({"studio-more"}))
+    monkeypatch.setattr(ti, "_pack_base_count", lambda *_a, **_k: 40)
+    monkeypatch.setattr(ti, "_pack_base_names", lambda *_a, **_k: set())
+    monkeypatch.setattr(tp, "choose", _choose)
+    agent = SimpleNamespace(default_options={"tools": [], "instructions": "BASE"})
+    turn = tp.PackTurn(ORG_A, "chat-f10b", tp._member_part("ana@acme.test"), 1, (), "hello",
+                       True)
+    token = bind_tenant(ORG_A)
+    try:
+        with pytest.raises(RuntimeError, match="stop after the choice"):
+            await ti._apply_tool_packs(
+                [agent], turn, {"session_id": "chat-f10b"},
+                allowed=tp.with_followers({"studio"}), agent_name="orchestrator",
+                tool_scope=None, agent_config=None, bullets={}, read_only=True)
+    finally:
+        release_tenant(token)
+    assert seen["allowed"] == {"studio"}
+
+
 def test_packs_on_fails_closed_on_a_settings_fault(monkeypatch) -> None:
     """Mutation: the reader lets a fault through, or answers a pack on it."""
     import acb_common

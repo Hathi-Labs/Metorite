@@ -429,6 +429,7 @@
       "tests/unit/test_package_lifetime_r8.py",
       "tests/unit/test_package_lifetime_read_r8.py",
       "tests/unit/test_package_promotion_r8.py",
+      "tests/unit/test_package_skill_packs_r8.py",
       "tests/unit/test_pending_ask_prune_r8.py",
       "tests/unit/test_people_events_r8.py",
       "tests/unit/test_people_not_reachable_r8.py",

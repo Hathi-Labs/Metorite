@@ -1698,3 +1698,295 @@ def test_the_mcp_loader_names_are_the_names_of_maf() -> None:
         assert sp.is_reserved_local(local, frozenset(), "crm"), local
     assert not sp.is_reserved_local("crm_load_tools", frozenset(), "crm")
     assert not sp.is_reserved_local("crm_load_tool", frozenset(), "crm-2")
+
+
+# ── WS-STU F10b-1: the skill of an app (ai_studio_rows/F10.md) ─────────────
+
+_PKG = "00000000-0000-4000-8000-0000000000aa"
+_APP_OBJECTS = [["claim", ["title", "amount"]], ["receipt", ["file"]]]
+
+
+def _app_skill(**over: Any) -> dict[str, Any]:
+    skill: dict[str, Any] = {
+        "description": "Use for expense claims: file one or find one.",
+        "instructions": "Ask for the title and the amount first.",
+        "actions": ["object:claim.create", "object:claim.list"],
+    }
+    skill.update(over)
+    return skill
+
+
+def _app(**over: Any) -> sp.SkillPack | str:
+    return sp.build_app(_PKG, "Expense claims", 3, "e" * 64, _app_skill(**over),
+                        _APP_OBJECTS, max_tools=tp.MAX_PACK_TOOLS)
+
+
+def test_an_app_pack_has_its_own_slug_that_no_skill_can_take() -> None:
+    """Row point 1. The slug is ``skill:app:<package_id>``, so ``is_skill_slug``
+    holds, and it never equals ``skill:<id>`` of a ``studio_skills`` skill,
+    also for the same UUID. Mutation: give the app pack ``skill_slug(id)`` ->
+    the two slugs are equal -> red."""
+    built = _app()
+    assert isinstance(built, sp.SkillPack), built
+    assert built.slug == f"skill:app:{_PKG}" == sp.app_slug(_PKG)
+    assert built.skill_id == f"app:{_PKG}" == sp.app_skill_id(_PKG)
+    assert sp.is_skill_slug(built.slug) and sp.is_app_slug(built.slug)
+    assert built.slug != sp.skill_slug(_PKG) and not sp.is_app_slug(sp.skill_slug(_PKG))
+    with pytest.raises(ValueError):
+        sp.app_slug("not-a-uuid")
+
+
+def test_an_app_pack_names_the_app_its_package_id_and_its_objects() -> None:
+    """Row, "The package id". The rules name the app, its package id and each
+    object with its field keys, so the model needs no package read. Mutation:
+    drop the app lines from ``rules_text`` -> red."""
+    built = _app()
+    assert isinstance(built, sp.SkillPack), built
+    assert built.tools == ("studio_record_create", "studio_record_list")
+    assert built.version == 3 and built.content_hash == "e" * 64
+    assert f"Package id: {_PKG}." in built.rules
+    assert "Objects and their field keys: claim (title, amount); receipt (file)." in built.rules
+    assert built.rules.startswith("SKILL: Expense claims (version 3).")
+    assert built.rules.endswith("Ask for the title and the amount first.")
+
+
+@pytest.mark.parametrize("action", [
+    "close_visit",  # a named action of the manifest: F10b-2
+    "object:claim.get",  # a verb with no record tool
+    "object:invoice.list",  # an object that the manifest does not declare
+    "workflow:0f0f0f0f-0000-4000-8000-000000000001",
+    "knowledge.get_page",  # a door op
+    "tool:create_lead",
+])
+def test_only_a_plain_object_verb_of_a_declared_object_serves(action: str) -> None:
+    """Row, "The tools". Each action that is not ``object:<name>.<verb>`` of a
+    declared object fails the skill with ``action_unserved``. Mutation: let
+    ``_app_action`` pass a door op or an undeclared object -> red."""
+    assert _app(actions=["object:claim.list", action]) == "action_unserved", action
+
+
+def test_an_app_skill_strips_a_hidden_character_and_refuses_a_variable() -> None:
+    """Fence case 5, the hermetic half. The strip and the refusal of ``build``
+    bind the app pack, its name too. Mutation: build the app pack outside
+    ``build`` -> the hidden character stays -> red."""
+    hidden = _app(instructions=f"Ask{_ZWSP} for the title first.")
+    assert isinstance(hidden, sp.SkillPack) and _ZWSP not in hidden.rules
+    assert "Ask for the title first." in hidden.rules
+    assert _app(instructions="Use {{title}} first.") == "unresolved_variable"
+    named = sp.build_app(_PKG, f"Expense{_ZWSP} claims", 1, "", _app_skill(), _APP_OBJECTS,
+                         max_tools=tp.MAX_PACK_TOOLS)
+    assert isinstance(named, sp.SkillPack) and named.name == "Expense claims"
+
+
+@pytest.mark.parametrize(("skill", "objects"), [
+    (["not", "a", "mapping"], _APP_OBJECTS),
+    ({"description": 7, "instructions": "x", "actions": []}, _APP_OBJECTS),
+    ({"description": "x", "instructions": "x", "actions": "object:claim.list"}, _APP_OBJECTS),
+    ({"description": "x", "instructions": "x", "actions": [1]}, _APP_OBJECTS),
+    (_app_skill(), "claims"),
+    (_app_skill(), [["Claim", ["title"]]]),
+    (_app_skill(), [["claim", ["Title {{x}}"]]]),
+    (_app_skill(), [[None, []]]),
+])
+def test_a_bad_manifest_raises_so_the_reader_gives_no_pack(skill: Any, objects: Any) -> None:
+    """Row point 4. A manifest that is not in the shape of the grammar raises
+    ``ValueError`` in ``build_app``, and the loader then gives no pack for
+    that package. Mutation: let a bad name pass into the rules -> red."""
+    with pytest.raises(ValueError):
+        sp.build_app(_PKG, "Expense claims", 1, "", skill, objects, max_tools=tp.MAX_PACK_TOOLS)
+
+
+def test_a_record_tool_of_an_app_pack_brings_studio_records_and_a_skill_brings_none() -> None:
+    """Row point 3. ``pack_needs`` gains one rule: a record tool of an app pack
+    brings ``studio-records``. A ``studio_skills`` skill with the same record
+    tool still brings no ``studio_`` pack. A run that holds the tool brings
+    none. Mutation: key the rule on the tool alone -> the skill brings
+    ``studio-records`` -> red."""
+    app = _app()
+    assert isinstance(app, sp.SkillPack)
+    skill = _pack(actions=["object:items.list"])
+    assert skill.tools == ("studio_record_list",)
+    assert sp.pack_needs([app, skill], set()) == {app.slug: (sp.RECORD_PACK,)}
+    held = {"studio_record_create", "studio_record_list"}
+    assert sp.pack_needs([app], held) == {}
+
+
+def test_the_record_pack_holds_the_record_tools() -> None:
+    """The one pack that ``pack_needs`` names for an app holds each record tool
+    of ``OBJECT_VERB_TOOLS``, and its owner is the Studio builder, so the
+    owner filter binds it. Mutation: move a record tool out of the pack ->
+    red."""
+    from acb_skills import skill_families as sf
+
+    family = sf.SKILL_FAMILIES[sp.RECORD_PACK]
+    assert tuple(family["tools"]) == tuple(sp.OBJECT_VERB_TOOLS.values())
+    assert family["owner"] == "studio-builder" and tp.FOLLOWS[sp.RECORD_PACK] == "studio"
+
+
+def test_an_app_pack_and_its_record_pack_take_two_places_or_none() -> None:
+    """Row point 5. An app pack is a skill pack. On no surface it brings
+    ``studio-records`` last, with the layer "skill". With two places taken,
+    the app pack and its pack do not fit, so the app pack is refused with
+    ``pack_cap``, and the code packs stay. Mutation: let a brought pack move a
+    code pack out -> red."""
+    app = _app()
+    assert isinstance(app, sp.SkillPack)
+    needs = sp.pack_needs([app], set())
+    allow = tp.with_followers({"studio", "email", "crm-records"})
+    alone = tp.choose(_turn("show my expense claims", (app,)), allowed=allow, base_tools=40,
+                      skill_packs=needs)
+    assert alone.slugs == (sp.RECORD_PACK,) and alone.layers == {sp.RECORD_PACK: "skill"}
+    assert [s.slug for s in alone.skills] == [app.slug]
+    full = tp.choose(_turn("check my inbox and the crm deals for my expense claims", (app,)),
+                     allowed=allow, base_tools=40, skill_packs=needs)
+    assert full.slugs == ("email", "crm-records") and full.skills == ()
+    assert [(s.slug, why) for s, why, _p in full.skills_refused] == [(app.slug, "pack_cap")]
+
+
+def _app_row(**over: Any) -> Any:
+    from types import SimpleNamespace
+
+    row = {"package_id": _PKG, "name": "Expense claims", "version": 3,
+           "content_hash": "e" * 64, "skill": _app_skill(), "objects": _APP_OBJECTS}
+    row.update(over)
+    return SimpleNamespace(**row)
+
+
+@pytest.fixture
+def apps_ti(ti, monkeypatch) -> Any:
+    """``ti`` with a store of app skills that records each read."""
+    reads: list[str] = []
+    rows: list[Any] = []
+
+    async def _rows(_db: Any, member: str) -> list[Any]:
+        reads.append(member)
+        return list(rows)
+
+    class _Db:
+        @contextlib.asynccontextmanager
+        async def begin_nested(self) -> Any:
+            yield None
+
+    @contextlib.asynccontextmanager
+    async def _session(*_a: Any, **_k: Any) -> Any:
+        yield _Db()
+
+    import acb_common.db as db
+    from gateway.studio import packages_store
+
+    monkeypatch.setattr(db, "tenant_session", _session)
+    monkeypatch.setattr(packages_store, "list_app_skills", _rows)
+    ti._app_reads = reads  # type: ignore[attr-defined]
+    ti._app_rows = rows  # type: ignore[attr-defined]
+    return ti
+
+
+async def test_with_the_flag_off_no_app_skill_is_read(apps_ti, monkeypatch) -> None:
+    """Fence case 4, the hermetic half, and "ship dark". With
+    ``STUDIO_APP_SKILLS_ORGS`` off, the turn runs no read of an app skill and
+    loads no app pack. Mutation: drop the flag check -> a read -> red."""
+    from gateway.routes.studio import flags
+
+    apps_ti._app_rows.append(_app_row())
+    monkeypatch.setattr(apps_ti, "_run_org_or_none", lambda: ORG)
+    monkeypatch.setattr(flags, "app_skills_allowed", lambda _org: False)
+    with _tenant():
+        turn = await apps_ti._turn_with_skills(_turn("show my expense claims"))
+    assert apps_ti._app_reads == [] and turn.skills == ()
+    monkeypatch.setattr(flags, "app_skills_allowed", lambda org: org == ORG)
+    with _tenant():
+        turn = await apps_ti._turn_with_skills(_turn("show my expense claims"))
+    assert apps_ti._app_reads == [MEMBER], "non-vacuity: the flag opens the read"
+    assert [s.slug for s in turn.skills] == [sp.app_slug(_PKG)]
+
+
+async def test_a_bad_app_row_skips_that_package_and_logs_its_class(
+    apps_ti, monkeypatch,
+) -> None:
+    """Row point 4 through the loader. A bad manifest gives no pack for that
+    package and one ``studio.app_skill.skipped`` line with the package id and
+    the class of the error only. The other package still loads. Mutation:
+    let the error leave ``_build_app_skill`` -> no pack at all -> red."""
+    other = "00000000-0000-4000-8000-0000000000bb"
+    apps_ti._app_rows.extend([
+        _app_row(skill={"description": "x", "instructions": "x", "actions": "bad"}),
+        _app_row(package_id=other, name="Visit log"),
+    ])
+    monkeypatch.setattr(apps_ti, "_app_skills_open", lambda: True)
+    lines: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(apps_ti._log, "info", lambda event, **kw: lines.append((event, kw)))
+    with _tenant():
+        turn = await apps_ti._turn_with_skills(_turn("show my expense claims and my visit log"))
+    assert [s.slug for s in turn.skills] == [sp.app_slug(other)]
+    skipped = [kw for event, kw in lines if event == "studio.app_skill.skipped"]
+    assert skipped == [{"package": _PKG, "error_type": "ValueError"}]
+
+
+async def test_a_fault_of_the_app_read_keeps_the_skills_of_the_turn(
+    apps_ti, monkeypatch,
+) -> None:
+    """The read of the app skills runs in a SAVEPOINT. A fault there gives no
+    app pack, and the ``studio_skills`` read of the same turn still counts.
+    Mutation: let the error leave ``_app_skill_rows`` -> the whole read fails
+    -> red."""
+    from gateway.studio import packages_store
+
+    async def _boom(_db: Any, _member: str) -> list[Any]:
+        raise RuntimeError("relation does not exist")
+
+    monkeypatch.setattr(packages_store, "list_app_skills", _boom)
+    monkeypatch.setattr(apps_ti, "_app_skills_open", lambda: True)
+    lines: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(apps_ti._log, "warning", lambda event, **kw: lines.append((event, kw)))
+    with _tenant():
+        turn = await apps_ti._turn_with_skills(_turn("show my expense claims"))
+    assert turn.skills == () and apps_ti._reads == [MEMBER]
+    assert lines == [("executor.app_skills_unread", {"error_type": "RuntimeError"})]
+
+
+async def test_an_app_pack_keeps_no_fact_of_the_skill_runs(apps_ti, monkeypatch) -> None:
+    """An app pack has no ``studio_skills`` row, so it keeps no fact of F12b,
+    and no skill run row names it. Mutation: pass the app pack to
+    ``_note_skill_facts`` -> a fact -> red."""
+    apps_ti._app_rows.append(_app_row())
+    monkeypatch.setattr(apps_ti, "_app_skills_open", lambda: True)
+    monkeypatch.setattr(apps_ti, "_skill_repair_open", lambda: True)
+    token = apps_ti._SKILL_FACTS.set({})
+    try:
+        with _tenant():
+            turn = await apps_ti._turn_with_skills(_turn("show my expense claims"))
+        facts = apps_ti._SKILL_FACTS.get()
+    finally:
+        apps_ti._SKILL_FACTS.reset(token)
+    assert [s.slug for s in turn.skills] == [sp.app_slug(_PKG)] and facts == {}
+
+
+async def test_an_app_description_joins_the_description_pass_only_with_the_flag(
+    apps_ti, monkeypatch,
+) -> None:
+    """TOF-1c. When no name matches, the description of an app skill joins the
+    pass, where ``STUDIO_CHAT_TOOLS_ORGS`` opens it. With the app flag off the
+    corpus holds no app text. Mutation: add the app texts with the flag off
+    -> a match -> red."""
+    from acb_skills import tool_search
+
+    seen: list[dict[str, str]] = []
+    real = tool_search.match_skill_descriptions
+
+    def _spy(words: str, texts: Any) -> Any:
+        seen.append(dict(texts))
+        return real(words, texts)
+
+    monkeypatch.setattr(tool_search, "match_skill_descriptions", _spy)
+    monkeypatch.setattr(apps_ti, "_chat_tools_open", lambda: True)
+    apps_ti._app_rows.append(_app_row())
+    words = "file one expense claim for the taxi"
+    monkeypatch.setattr(apps_ti, "_app_skills_open", lambda: False)
+    with _tenant():
+        dark = await apps_ti._turn_with_skills(_turn(words))
+    assert dark.skills == () and seen == []
+    monkeypatch.setattr(apps_ti, "_app_skills_open", lambda: True)
+    with _tenant():
+        lit = await apps_ti._turn_with_skills(_turn(words))
+    assert seen == [{sp.app_skill_id(_PKG): _app_skill()["description"]}]
+    assert [s.slug for s in lit.skills] == [sp.app_slug(_PKG)]

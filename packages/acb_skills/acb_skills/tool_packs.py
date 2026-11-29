@@ -2141,6 +2141,24 @@ FOLLOWS: dict[str, str] = {
 }
 
 
+#: WS-STU F10b-1. A pack whose tools came out of another pack, by the pack
+#: that held them before. ``studio-records`` took the four record tools of
+#: ``studio-more``. An admin who turned the old pack off for an agent turned
+#: those tools off, so the run reads that toggle for the new pack too
+#: (:func:`with_moved`). Fence: ``tests/unit/test_tool_packs_registry.py``.
+MOVED_FROM: dict[str, str] = {"studio-records": "studio-more"}
+
+
+def with_moved(slugs: Iterable[str]) -> frozenset[str]:
+    """*slugs*, and each pack of :data:`MOVED_FROM` whose old pack is in them.
+
+    The one reader of :data:`MOVED_FROM`. Its one caller is the read of the
+    admin's toggles in ``orchestrator._tool_injection._apply_tool_packs``, so
+    a toggle can still only narrow (``skills_registry.md`` rule 1)."""
+    base = frozenset(slugs)
+    return base | {pack for pack, old in MOVED_FROM.items() if old in base}
+
+
 def with_followers(slugs: Iterable[str]) -> frozenset[str]:
     """*slugs*, and each pack of :data:`FOLLOWS` whose parent is in them.
 
