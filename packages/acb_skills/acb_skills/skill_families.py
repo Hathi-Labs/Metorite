@@ -1297,23 +1297,35 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # topic. A delete always shows one card. The owner is org-admin, which never
     # runs as an agent. It is NOT in FOLLOWS: only the owner's pack list turns it
     # on (tool_packs.packs_on). Fence: test_chat_thread_tools.py.
+    # PAR-11 part b (task 4013): eight tools of who is in a chat join the same
+    # pack (chat_room_tools.py). Each write shows one card. Fence:
+    # test_chat_room_tools.py.
     "chat-threads": {
         "label": "Chat list",
         "summary": (
             "List your chats and topics, rename, archive, restore, delete or move a chat, "
-            "or make a topic."
+            "make a topic, and see or change who is in a chat."
         ),
         "description": (
             "A tool pack: the chat list of the member, for the main assistant to load when "
-            "a turn asks to list, rename, archive, restore, delete or move a chat, or to "
-            "make a topic. A delete always shows one card, and the route acts as the "
-            "member. A run loads a pack only where tool packs are on, so until then this "
-            "switch has no effect."
+            "a turn asks to list, rename, archive, restore, delete or move a chat, to "
+            "make a topic, or to see or change who is in a chat. A delete and each change "
+            "of who is in a chat always show one card, and the route acts as the member. "
+            "A run loads a pack only where tool packs are on, so until then this switch "
+            "has no effect."
         ),
         "tools": (
             "list_chats",
             "edit_chat",
             "delete_chat",
+            "chat_room",
+            "share_directory",
+            "share_chat",
+            "change_chat_role",
+            "remove_from_chat",
+            "set_chat_history",
+            "add_chat_agent",
+            "remove_chat_agent",
         ),
         "owner": "org-admin",
         "core": False,
