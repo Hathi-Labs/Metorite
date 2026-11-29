@@ -3485,7 +3485,11 @@ async def test_two_smoke_calls_at_once_run_one_round_at_a_time(engine: Any) -> N
     overlap, and the build keeps the copy and the token of a round that
     passed.
 
-    Mutation: drop the lock of ``run_smoke`` -> the commands overlap -> red."""
+    A call that waited while a round passed runs no command, so its clean
+    cannot delete ``site/`` (review P3 of d45fabb01b).
+
+    Mutation: drop the lock of ``run_smoke`` -> the commands overlap -> red.
+    Mutation: drop the ``passed`` check -> a second round runs -> red."""
     from acb_auth import agent_tokens
 
     ute = engine.ute
@@ -3506,7 +3510,8 @@ async def test_two_smoke_calls_at_once_run_one_round_at_a_time(engine: Any) -> N
         first, second = await asyncio.gather(build.run_smoke(), build.run_smoke())
     assert first.passed and second.passed
     assert state["most"] == 1, "two rounds ran their commands at the same time"
-    assert build.rounds == 2
+    assert build.rounds == 1, "a call after a pass ran a second round (and its clean)"
+    assert second is first
     assert build.checked is not None and build.checked.files == _texts(package_files())
     assert build.smoke_token == agent_tokens.hash_token(DOOR_TOKEN)
 
@@ -3531,3 +3536,36 @@ async def test_a_member_mismatch_stops_before_the_card(
     assert told.startswith("build_tool could not start the build"), told
     assert w.ute.MEMBER_MISMATCH in told
     assert w.cards == [] and w.reads == 0 and _acquired(w) == 0
+
+
+async def test_no_bound_run_answers_no_run_bound(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no run bound, the answer never says ``member_mismatch`` (review
+    P3 of d45fabb01b), and nothing starts. The gate of the chat refuses
+    first today. ``_member_refusal`` answers ``no_run_bound`` if a later
+    change lets the call reach it."""
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+
+    def unbound() -> Any:
+        raise sb.SandboxError("no run is bound")
+
+    monkeypatch.setattr(sb, "read_tool_binding", unbound)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert "Nothing started" in told or w.ute.NO_RUN_BOUND in told, told
+    assert w.ute.MEMBER_MISMATCH not in told
+    assert w.cards == [] and w.reads == 0 and _acquired(w) == 0
+
+
+def test_member_refusal_names_no_run_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_member_refusal`` answers ``no_run_bound`` when no run is bound, and
+    ``member_mismatch`` only when the binding names another member."""
+    from acb_skills import user_tool_build as ute
+
+    monkeypatch.setattr(ute, "_binding_member", lambda: None)
+    assert ute._member_refusal("a@example.com") == ute.NO_RUN_BOUND
+    monkeypatch.setattr(ute, "_binding_member", lambda: "b@example.com")
+    assert ute._member_refusal("a@example.com") == ute.MEMBER_MISMATCH
+    monkeypatch.setattr(ute, "_binding_member", lambda: "a@example.com")
+    assert ute._member_refusal("a@example.com") is None

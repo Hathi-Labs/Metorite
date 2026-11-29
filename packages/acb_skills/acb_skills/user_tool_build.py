@@ -202,6 +202,7 @@ LOCK_UNREADABLE = "pkgcheck_lock_unreadable"
 CATALOG_UNAVAILABLE = "catalog_unavailable"
 PERSIST_FAILED = "persist_failed"
 MEMBER_MISMATCH = "member_mismatch"
+NO_RUN_BOUND = "no_run_bound"
 
 
 class PackageRefused(ValueError):
@@ -627,7 +628,13 @@ class ToolBuild:
         no time left raises :class:`BuildBudgetExceeded`. Neither runs a
         command. Each round writes one ``smoke`` row.
         """
+        waited = self._round_lock.locked()
         async with self._round_lock:
+            if waited and self.passed:
+                # A call that waited on the lock while a round passed runs no
+                # command. Its clean would delete the ``site/`` that the first
+                # run keeps (review P3, d45fabb01b). It gets the pass.
+                return next(r for r in reversed(self.results) if r.passed)
             return await self._run_smoke()
 
     async def _run_smoke(self) -> RoundResult:
@@ -1178,14 +1185,24 @@ SAVED = ("The tool of the gap {gap} passed its smoke test in round {rounds} and 
          "the first run follows as data: {result}")
 
 
-def _binding_member() -> str:
-    """The member of the broker binding, in lower case, or ``""``."""
+def _binding_member() -> str | None:
+    """The member of the broker binding, in lower case. ``None`` when no run
+    is bound, so the caller answers ``no_run_bound`` and not a mismatch."""
     from orchestrator import sandbox_broker as sb
 
     try:
         return str(sb.read_tool_binding().member or "").strip().lower()
     except sb.SandboxError:
-        return ""
+        return None
+
+
+def _member_refusal(member: str) -> str | None:
+    """The code that stops a build before the card: ``no_run_bound`` when no
+    run is bound, ``member_mismatch`` when the binding names another member."""
+    bound = _binding_member()
+    if bound is None:
+        return NO_RUN_BOUND
+    return MEMBER_MISMATCH if bound != member else None
 
 
 def _risk() -> dict[str, bool]:
@@ -1506,9 +1523,10 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         return REFUSED_GAP.format(gap="(none)", why="not_a_gap_id")
     # The persist checks the member again. This early check spares the card
     # and the build when the broker binding names another member.
-    if _binding_member() != member:
-        _log_build(org, run, gap, f"refused_{MEMBER_MISMATCH}", 0, 0)
-        return NOT_STARTED.format(gap=gap, why=MEMBER_MISMATCH)
+    why = _member_refusal(member)
+    if why is not None:
+        _log_build(org, run, gap, f"refused_{why}", 0, 0)
+        return NOT_STARTED.format(gap=gap, why=why)
     # One build_tool call for each gap at a time (fix round P3-2, P3-3). The
     # check and the add have no await between them, so a second call for the
     # gap shows no card and starts nothing. The marker holds through the
