@@ -4,7 +4,8 @@
 
 **Status:** the dev box `aroh-dev-1` runs, and its setup is finished
 (2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
-only) to H-449 hold the open work.
+only) to H-449 hold the open work. The Cloud SQL test instance (§4b, task
+4238) has a script, and the instance does not exist yet (2026-11-28).
 **Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
 `project-docs/work_plan.md` §3.
@@ -84,9 +85,9 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the app box, later |
+| `10.40.16.0/20` | `aroh-prod`, the app box. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
-| `10.41.0.0/16` | Cloud SQL private IP, later |
+| `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
 
 Do not use these ranges. Local machines use them.
 
@@ -211,6 +212,93 @@ sign-in on this box. It holds no credentials.
 To check it: `gcloud compute routers nats describe aroh-nat --router=aroh-router
 --region=asia-south1 --project=metorite-513907`. The subnet list must hold
 `aroh-sandbox` and nothing else.
+
+## 4b. The Cloud SQL test instance `aroh-sql-test` (task 4238)
+
+**Why it is here.** H-448 asks where the production database runs. Before
+that choice, AROH-1 tests the whole migration ladder and the R8 suites on
+Cloud SQL. The instance holds scratch data only. It never holds a copy of
+Metorite data.
+
+**The state on 2026-11-28.** The instance does not exist yet. At 21:38 UTC,
+gcloud on the box signed in as `vijay.v@dewin.in`. That account has the Cloud
+SQL rights, but not `servicenetworking.services.addPeering`. So the peering
+route stops in `preflight`, and the PSC route below needs no new role. The
+ask for the peering role stays open as the backup (task 4238).
+
+**Two routes to the private IP.** Both give no public IP.
+
+| Route | Command | What it makes | Role it needs |
+|---|---|---|---|
+| Private services access | `sql_test.sh create` | the global range `aroh-sql-psa` (`10.41.0.0/16`), the VPC peering, the instance | `servicenetworking.services.addPeering` |
+| Private Service Connect (task 4267) | `sql_test.sh --psc create` | the subnet `aroh-sql` (`10.41.0.0/24`), the instance with PSC on, the address and the forwarding rule `aroh-sql-test-psc` (`10.41.0.10`) | compute subnet, address and forwarding-rule rights only |
+
+`--psc` changes only `preflight` and `create`. The other commands find the
+route from the instance. With PSC on, the address is the one of the forwarding
+rule. The script connects only when that rule targets the service attachment
+of `aroh-sql-test`. A subnet takes no labels, so `aroh-sql` has none. The
+address and the rule get `app=aroh,env=test`.
+
+| Setting | Value |
+|---|---|
+| Engine | PostgreSQL 16, Cloud SQL Enterprise edition |
+| Tier | `db-custom-1-3840`: 1 vCPU, 3.75 GB |
+| Placement | `asia-south1-a`, zonal (no standby) |
+| Disk | 10 GB SSD, automatic increase |
+| Network | `aroh-vpc`, private IP only, from the range `aroh-sql-psa` (`10.41.0.0/16`) |
+| TLS | `ENCRYPTED_ONLY` |
+| Labels | `app=aroh`, `env=test` |
+| Protection | deletion protection |
+| Databases | `acb_tenant`, `cc_platform`, and the shard pairs `acb_tenant_s1` to `_s4` and `cc_platform_s1` to `_s4` |
+| Password of `postgres` | Secret Manager `aroh-sql-test-postgres`. Without Secret Manager rights: `~/lanes/aroh-sql-test.pgpass`, mode 0600 |
+
+**Why this tier.** `db-f1-micro` has 0.6 GB and a shared core. That is too
+small for about 760 R8 files. PostgreSQL 16 defaults to Enterprise Plus, and
+Enterprise Plus has no custom tier. So the script sets the Enterprise edition.
+If the R8 run is too slow, change to `db-custom-2-7680`.
+
+**Cost, estimate.** About USD 0.08 an hour, or USD 2 a day with the disk.
+That is about USD 60 a month. The PSC endpoint adds about USD 0.01 an hour,
+plus a small charge for each GB. `bash scripts/aroh/sql_test.sh cost` prints
+the figure for the tier. Nobody read it from the billing report yet.
+
+**The script.** `scripts/aroh/sql_test.sh` does each step. Its fence is
+`tests/unit/test_aroh_sql_test_script.py`.
+
+```bash
+bash scripts/aroh/sql_test.sh preflight   # the account and each permission
+bash scripts/aroh/sql_test.sh create      # range, peering, instance, databases, password
+bash scripts/aroh/sql_test.sh --psc create   # subnet, instance, PSC endpoint, databases, password
+bash scripts/aroh/sql_test.sh probe       # role attributes, extensions, max_connections
+bash scripts/aroh/sql_test.sh ladder      # both ladders on each database pair
+bash scripts/aroh/sql_test.sh r8          # the R8 suites, one shard on each pair
+bash scripts/aroh/sql_test.sh summary     # pass, fail and skip counts, and a cause for each failure
+```
+
+**The rules that the script keeps:**
+
+- It refuses a name without `aroh-`, a region other than `asia-south1`, a
+  network other than `aroh-vpc`, and a range other than `10.41.0.0/16`.
+- It creates the instance with no public IP. A run refuses an instance that
+  has a public IP.
+- A run connects only to a private address in `10.41.0.0/16`. So a run can
+  never reach Supabase or Metorite production.
+- The password is never in argv, in a DSN or in a log. Cloud SQL gets it in
+  a request body file. Secret Manager gets it on stdin. Each client reads it
+  through `PGPASSFILE`. The script empties a log that holds it, and stops.
+- The ladder uses the repo's own runners: `scripts/apply_migrations.sh`
+  with `PG_MODE=local`, and `scripts/apply_customer_console_migrations.sh`.
+  The runner of the tenant ladder runs twice. The second pass must apply nothing.
+- One R8 run at a time holds `~/lanes/aroh-sql-test.lock`. The run does not
+  use an `r8run` slot, because it uses no local scratch database.
+
+**What a run must check first.** The Cloud SQL user `postgres` is in
+`cloudsqlsuperuser`. It is not a superuser, and it has no REPLICATION. CI runs
+the R8 suites as a superuser.
+
+The SECURITY DEFINER lookups of the ladder (for example migration 230) need
+an owner with BYPASSRLS. `probe` reads `rolbypassrls`. Task 4238 records each
+failure and its cause.
 
 ## 5. How to reach the box
 

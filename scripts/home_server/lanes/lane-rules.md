@@ -61,6 +61,9 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
 8. **Post progress on your task at least once a minute**
    (`post_agent_activity`), as CLAUDE.md requires. Metorite is the source of
    truth for progress.
+   Before each wait, send `waiting` with `ref` when you know who holds the
+   work. Send one key: `run_id`, `job` (from `report_job`), `member` or
+   `question`. The map then names the holder (SW-117).
 9. **Keep going.** After each slice that you merge or hand to lane-merge, take
    the next free task in your lane. Stop only when your lane has no free
    AGENT-SAFE task, or at an account usage limit. Before you stop, release or
@@ -152,3 +155,15 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
     Take main's side of the file and add your entry anywhere in its list. Then run
     `python scripts/sort_fence_lists.py`. It sorts both files in place. Do not sort by
     hand. `--check` only reports.
+19. **Run each heavy job through `heavy.sh` (BOX-RES, task 4235).** The owner
+    keeps CPU, RAM and disk in reserve for tests on this box (2026-11-28).
+    - A heavy job is an R8 suite, `affected_tests.py --run`, a full vitest or
+      `tsc`, a `next build`, a `dev_up.sh` start, or a `ci_local.sh` run. Run it
+      as `bash scripts/home_server/heavy.sh -- <command>`. It waits for one of
+      3 slots and for 4 GB of free memory, and then runs the job in the test
+      pool. Each run is one line in `~/lanes/heavy.tsv`.
+    - Take your dev stack down (`bash scripts/dev_up.sh --down`) when your
+      captures are done. On the box its database lives in RAM, and `--stop`
+      leaves it running. At most 2 dev stacks and 3 scratch sets run at once.
+    - Do not run a full `affected_tests.py --run` while more than 4 lanes are
+      live. `~/lanes/box-health.tsv` shows the live lanes each minute.

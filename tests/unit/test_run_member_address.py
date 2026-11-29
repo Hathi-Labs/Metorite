@@ -187,6 +187,9 @@ def _tools() -> list[Any]:
                      {"ok": False, "error": pt._W_SHARED}, id="people.add_my_absence"),
         pytest.param(pt.remove_my_absence, ("00000000-0000-0000-0000-000000000001",),
                      {"ok": False, "error": pt._W_SHARED}, id="people.remove_my_absence"),
+        pytest.param(pt.reach_send_brief, (),
+                     {"ok": False, "error": pt._SHARED_ROOM + " Nothing was sent.",
+                      "sent": False}, id="people.reach_send_brief"),
     ]
 
 

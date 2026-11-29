@@ -133,6 +133,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
+    # WS-STU D13b, the file of one record.
+    ("GET", "/studio/packages/{package_id}/objects/{object_name}/records/{record_id}/files/{file_id}"),
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),
@@ -190,6 +192,9 @@ _PARAMS = {
     "server": "github",
     "tool": "get_issue",
     "object_name": "ledger",
+    # D13b, the file of one record.
+    "record_id": str(uuid.uuid4()),
+    "file_id": str(uuid.uuid4()),
     "proposal_id": str(uuid.uuid4()),
 }
 
@@ -242,9 +247,17 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         return _fn
 
-    from gateway.routes.studio import connections, invoke, packages, skills, tool_gaps, views
+    from gateway.routes.studio import (
+        connections,
+        files,
+        invoke,
+        packages,
+        skills,
+        tool_gaps,
+        views,
+    )
 
-    for module in (actions, connections, invoke, packages, skills, tool_gaps, views):
+    for module in (actions, connections, files, invoke, packages, skills, tool_gaps, views):
         if hasattr(module, "_tenant_session"):
             monkeypatch.setattr(module, "_tenant_session", _trip(f"{module.__name__}.session"))
     monkeypatch.setattr(actions, "catalog_rows", _trip("catalog_rows"))

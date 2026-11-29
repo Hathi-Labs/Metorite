@@ -2310,7 +2310,7 @@ _SEARCH_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "query": {"type": "string", "minLength": 1, "maxLength": 200,
-                  "description": "Words to find, or a task number such as 7."},
+                  "description": "Words to find, a task number such as 7, or a short id such as mt-ca6db440."},
         "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX,
                   "default": SEARCH_LIMIT_MAX, "description": "The most hits to return."},
     },
@@ -2380,7 +2380,7 @@ SEARCH_TASKS = Tool(
     name="search_tasks",
     title="Search tasks",
     description=(
-        "Find the tasks this member can see by words or by task number, best"
+        "Find the tasks this member can see by words, by task number or by short id (mt-<8 hex>), best"
         " match first. Returns at most 50 hits with the task id, number,"
         " title, project, status and due date, and truncated is true when"
         " more tasks match. A text query needs at least three letters."
@@ -10187,8 +10187,12 @@ AGENT_MAP_SESSION_KEYS: tuple[str, ...] = (
 )
 AGENT_MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
-    "last_at", "waiting_on", "waiting_until",
+    "last_at", "waiting_on", "waiting_until", "waiting_ref",
 )
+#: SW-117. The keys of ``waiting_ref`` of a run. A copy of
+#: ``MAP_WAIT_REF_KEYS`` of the gateway, pinned equal by
+#: ``test_agent_run_wait_ref_r8.py``.
+AGENT_MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 
 #: The keys of one line of who dispatched whom: the node id of the
 #: dispatcher and of the agent it dispatched. A copy of ``MAP_LINE_KEYS`` of
@@ -10247,6 +10251,13 @@ _MAP_RUN_SCHEMA = _object({
     "last_at": _NULLABLE_STRING,
     # AMR-1: what a waiting run waits on (a fixed word), and until when.
     "waiting_on": _NULLABLE_STRING, "waiting_until": _NULLABLE_STRING,
+    # SW-117: the holder of the wait. The kind is a fixed word. The target is
+    # an id, or a member address as untrusted text, or null when the viewer
+    # may not see it.
+    "waiting_ref": {"anyOf": [_object({
+        "kind": {"type": "string", "enum": list(agent_oauth.RUN_WAITING_REF_KINDS)},
+        "target": _SHAPED_OR_NULL,
+    }), {"type": "null"}]},
 })
 _MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING})
 # SW-110: a sub-agent. Its name and its model are text that an agent wrote.
@@ -10322,9 +10333,31 @@ def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+#: SW-117. The kinds of holder whose target is an id. The target of any other
+#: kind is a member address, and it leaves as untrusted text.
+_MAP_REF_ID_KINDS = frozenset({"run", "job", "question"})
+
+
+def _map_wait_ref(raw: Any) -> dict[str, Any] | None:
+    """``waiting_ref`` of a run (SW-117): the kind, one of the fixed words,
+    and the target. The target of a run, a job or a question leaves only in
+    the shape of an id. A member address leaves as untrusted text. A kind
+    that the edge does not know gives null."""
+    if not isinstance(raw, dict):
+        return None
+    kind = _map_word(raw.get("kind"), frozenset(agent_oauth.RUN_WAITING_REF_KINDS))
+    if kind is None:
+        return None
+    target = raw.get("target")
+    if kind in _MAP_REF_ID_KINDS:
+        return {"kind": kind, "target": _id(target)}
+    return {"kind": kind,
+            "target": untrusted(target) if isinstance(target, str) and target else None}
+
+
 def map_run(row: Mapping[str, Any]) -> dict[str, Any]:
     """One listed run of the map, with the pinned keys only. The task title is
-    untrusted text."""
+    untrusted text. SW-117: the holder of a wait (:func:`_map_wait_ref`)."""
     return {
         "run_id": _id(row.get("run_id")),
         "session_id": _map_node(row.get("session_id")),
@@ -10337,6 +10370,7 @@ def map_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "last_at": _map_time(row.get("last_at")),
         "waiting_on": _map_word(row.get("waiting_on"), frozenset(agent_oauth.RUN_WAITING_ON)),
         "waiting_until": _map_time(row.get("waiting_until")),
+        "waiting_ref": _map_wait_ref(row.get("waiting_ref")),
     }
 
 
@@ -10644,6 +10678,37 @@ MAX_WAITING_MINUTES = agent_oauth.RUN_WAITING_MAX_MIN
 MAX_WAITING_NOTE = 200
 #: The types of an activity that take ``waiting``.
 WAITING_TYPES: tuple[str, ...] = ("thought", "action", "response")
+#: SW-117. The bound and the shape of ``waiting.ref.job``: those of the
+#: ``job_id`` of ``report_job`` (:data:`JOB_ID_MAX`, defined further down),
+#: which the id of a job also fits. A pin test holds the copies equal.
+WAITING_REF_JOB_MAX = 64
+WAITING_REF_JOB_PATTERN = r"^[A-Za-z0-9._:-]+$"
+#: SW-117 (``agent_coordination.md`` §3.12.12). The holder of the work that
+#: the agent waits on, with exactly one key. The gateway checks the target.
+_WAITING_REF_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {"type": "string", "pattern": _UUID_PATTERN,
+                   "description": "Another agent run of your organization that holds"
+                                  " the work. An id from get_agent_map."},
+        "job": {"type": "string", "minLength": 1, "maxLength": WAITING_REF_JOB_MAX,
+                "pattern": WAITING_REF_JOB_PATTERN,
+                "description": "An open job of this run: the id that report_job"
+                               " returned, or the job_id that you reported."},
+        "member": {"type": "string", "minLength": 3,
+                   "maxLength": agent_oauth.RUN_WAITING_REF_TARGET_MAX,
+                   "description": "The email address of a member who can see the task."},
+        "question": {"type": "string", "pattern": _UUID_PATTERN,
+                     "description": "An open question on the task: the id of its"
+                                    " activity."},
+    },
+    "minProperties": 1,
+    "maxProperties": 1,
+    "additionalProperties": False,
+    "description": (
+        "Optional. Who holds the work that you wait on, with exactly one key."
+        " Send it when you know the holder. It is display data only."),
+}
 _WAITING_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -10654,6 +10719,7 @@ _WAITING_INPUT: dict[str, Any] = {
                           "description": "How long you expect to wait, 1 to 120 minutes."},
         "note": {"type": "string", "maxLength": MAX_WAITING_NOTE,
                  "description": "A short note about the wait."},
+        "ref": _WAITING_REF_INPUT,
     },
     "required": ["on", "until_minutes"],
     "additionalProperties": False,
@@ -10667,6 +10733,12 @@ WAITING_TEXTS: Mapping[str, str] = {
     "waiting_too_long": (
         "until_minutes passes the lease of this server. Send a shorter wait,"
         " then send a new waiting line when it ends."),
+    # SW-117: one fixed text for each refused holder. Nothing changed.
+    agent_oauth.RUN_WAITING_REF_REFUSED: (
+        "The ref names no holder that this wait may name, so nothing changed."
+        " A run_id must be another agent run of your organization. A job must be"
+        " an open job of this run. A member must be a member who can see the"
+        " task. A question must be an open question on the task."),
 }
 
 #: CIV-14b (spec §12.9 item 2). The codes of a 422 of ``attachment_ids``:
@@ -10782,7 +10854,9 @@ POST_AGENT_ACTIVITY = Tool(
         " sub-agents work, send a thought at least once a minute. The run then"
         " stays working. Before a wait of more than 2 minutes on CI, a review,"
         " a deploy, a member or another agent, add waiting with on and"
-        " until_minutes (at most 120). The run then reads waiting, not idle. A wait on a person for longer than 120"
+        " until_minutes (at most 120). The run then reads waiting, not idle. When you"
+        " know who holds the work, add waiting.ref with one of run_id, job, member"
+        " or question. A wait on a person for longer than 120"
         " minutes is a question: use ask_on_task.[[LINE_IMAGES]]" + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,

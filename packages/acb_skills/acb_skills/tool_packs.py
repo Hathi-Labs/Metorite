@@ -1383,18 +1383,23 @@ _ORG_ADMIN_DELEGATION_REFUSED = (
 # ── The people pack (P-5b-1, chat_parity.md section 6.4, task 3114) ────────
 
 #: The rules of the ``people`` pack: the four reads of P-5b-1, the five
-#: self writes of P-5b-2 (task 3943) and the work schedule of P-5b-4 (task 3945). Each tool that it names is a tool of
+#: self writes of P-5b-2 (task 3943), the work schedule of P-5b-4 (task 3945)
+#: and the send of P-5b-5 (task 3946). Each tool that it names is a tool of
 #: this pack. The owner (``org-admin``) has no persona text in the
 #: orchestrator, and it never runs as an agent. The routes decide what each
 #: member sees and changes, so the rules claim no right.
 _PEOPLE_RULES = """PEOPLE TOOLS. You hold four reads of the People app and of Reach, five
-writes of the member's own record and one write of the company work schedule. Use them yourself. No people agent exists
-to hand a task to.
+writes of the member's own record, one write of the company work schedule, and
+one send. Use them yourself. No people agent exists to hand a task to.
 - people_directory searches the directory. It gives the id of each person.
 - people_me reads the member's own row, or says why there is none.
 - people_work reads the open tasks of a person: me for the member, or the id
   that people_directory gave.
 - reach_preview reads what Reach would send the member now. It sends nothing.
+- reach_send_brief sends the member's own brief to the member's own WhatsApp
+  now. Call it only when the member asks to send the brief. It shows one card
+  first, each time. When the result says that the brief may have gone, tell
+  the member to check WhatsApp. Never call it again by yourself.
 - update_my_profile changes fields of the member's own record. Send only the
   fields to change. For the working hours, the links and the emergency
   contact, send only the keys to change. The tool keeps each other stored
@@ -1429,6 +1434,8 @@ _PEOPLE_WORDS = (
     "my people profile", "my person record", "people app", "colleague's work",
     "work of a colleague", "reach preview", "reach brief",
     "what would reach send",
+    # P-5b-5 (task 3946): the send of my own brief.
+    "send my brief", "brief to my whatsapp",
     # P-5b-2 (task 3943): the self writes of the member's own record. Each
     # names the People record, an absence or an emergency contact. A bare
     # "my profile" or "my skills" is out: the assistant profile and Studio
@@ -1491,17 +1498,27 @@ _CALENDAR_CONNECTIONS_DELEGATION_REFUSED = (
 
 # ── The notes pack (task 3963, chat_parity.md section 6.4, P-4d) ───────────
 
-#: The rules of the ``notes`` pack: the six notes read tools. The owner
+#: The rules of the ``notes`` pack: the six read tools and the four writes. The owner
 #: (``org-admin``) has no persona text, and it never runs as an agent. The
 #: routes decide what each member sees, so the rules claim no right.
-_NOTES_RULES = """NOTES TOOLS. You hold six reads of the Notes app. Use them yourself.
-No notes agent exists to hand a task to.
+_NOTES_RULES = """NOTES TOOLS. You hold six reads of the Notes app, and four writes of the
+member's own Note Taker setup. Use them yourself. No notes agent exists to
+hand a task to.
 - notes_meetings lists the meetings of the member and gives the id of each.
 - notes_meeting reads one meeting of the member: the summary, the attendees and
   one page of the transcript.
 - notes_settings, notes_templates, notes_glossary and notes_copilot_instructions
   read the settings of the Note Taker.
 - Each tool acts as the member, and shows only what the Notes app shows.
+- notes_update_settings changes the Note Taker settings. Send only the
+  settings to change. If it says that it cannot tell the saved settings from
+  a failed read, tell the member to use the Notes app settings.
+- notes_set_copilot_instructions replaces the whole text of the standing
+  instructions. Read them first when the member adds to them.
+- notes_add_glossary_term adds one term. notes_delete_glossary_term removes
+  one term by its id.
+- Each write shows one card first, and saves only when the member approves.
+  These four things are all that you can change.
 - No tool changes a meeting, joins a call or sends a bot. Tell the member to do
   that in the Notes app.
 - The notes, the agenda, the actions, the bot and the live state of a meeting
@@ -1517,6 +1534,9 @@ _NOTES_WORDS = (
     "meeting library", "notetaker", "note taker",
     "copilot instructions", "note taker settings", "meeting templates",
     "notes glossary", "transcript glossary", "what was said in the meeting",
+    # Task 4117: the writes of the Note Taker setup.
+    "note taker setting", "notetaker setting", "live transcription",
+    "copilot sensitivity",
 )
 
 #: The answer to a hand-off to the owner of the ``notes`` pack. It is modelled
@@ -1828,12 +1848,14 @@ PACKS: dict[str, Pack] = {
         delegation_refusal=_ORG_ADMIN_DELEGATION_REFUSED,
     ),
     # P-5b-1 (task 3114, owner answer OD4 A, 2026-11-25): four reads of the People
-    # app and of Reach. Owned by org-admin. Last, so the cap drops it first. It has
-    # no surface, and it is NOT in FOLLOWS: it stays off until the owner adds a
-    # TOOL_PACKS line.
+    # app and of Reach. P-5b-5 (task 3946, OD7 A) adds the send of my own brief, on
+    # one card each time. Owned by org-admin. Last, so the cap drops it first. It
+    # has no surface, and it is NOT in FOLLOWS: it stays off until the owner adds
+    # a TOOL_PACKS line.
     "people": Pack(
         slug="people",
-        when="Load for the people directory, your own row or its changes, your absences, the open work of a colleague, or the Reach preview.",
+        when=(
+            "Load for the people directory, your row or its changes, your absences, a colleague's work, the Reach preview, or to send my brief."),
         rules=_PEOPLE_RULES,
         words=_PEOPLE_WORDS,
         delegation_refusal=_PEOPLE_DELEGATION_REFUSED,
@@ -1850,12 +1872,14 @@ PACKS: dict[str, Pack] = {
         words=_CALENDAR_CONNECTIONS_WORDS,
         delegation_refusal=_CALENDAR_CONNECTIONS_DELEGATION_REFUSED,
     ),
-    # Task 3963 (P-4d): six reads of the Notes app. Owned by org-admin. Last, so
+    # Task 3963 (P-4d): six reads of the Notes app. Task 4117 adds four writes of
+    # the member's own Note Taker setup. Owned by org-admin. Last, so
     # the cap drops it first. It has no surface, and it is NOT in FOLLOWS: a run
     # loads it where the owner lists it in TOOL_PACKS, or where TOOL_PACKS is "*".
     "notes": Pack(
         slug="notes",
-        when="Load for your meetings, a meeting transcript or the Note Taker settings.",
+        when=("Load for your meetings or a transcript, or to read or change Note Taker "
+              "settings, copilot instructions or glossary."),
         rules=_NOTES_RULES,
         words=_NOTES_WORDS,
         delegation_refusal=_NOTES_DELEGATION_REFUSED,
