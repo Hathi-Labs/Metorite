@@ -64,8 +64,10 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from acb_auth import UserContext, get_current_user
+from acb_auth import UserContext, agent_oauth, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.db import current_tenant
+from gateway.routes.projects import similar
 from gateway.routes.projects.core import (
     MAX_DEPTH,
     _tenant_session,
@@ -88,6 +90,7 @@ from gateway.routes.projects.filters import (
     task_short_id,
     text_match_clause,
 )
+from gateway.routes.projects.flags import similar_tasks_allowed
 from gateway.routes.projects.team_scope import check_team_value, resolve_team_scope
 from sqlalchemy import text
 
@@ -582,6 +585,89 @@ async def search_tasks(
         return answer
 
 
+# ── Similar tasks (WS-SF SF-2, software_factory.md §3.2) ───────────────────
+#
+# "Is this report a known task?" The read is `similar.find_similar_tasks`, in
+# three layers: the same capture source, the SF-1 vector and the plain-text
+# search. This route is its door for the app, the chat tool and the MCP tool
+# `find_similar_tasks`.
+#
+# **The flag comes first.** An org outside `SIMILAR_TASKS_ORGS` gets 404 with
+# `agent_oauth.SIMILAR_TASKS_OFF`, before any SQL and any embed call. The
+# handler checks its inputs itself, after the flag, so a bad mix of inputs
+# gets that 404 too.
+#
+# **The vector comes before the session.** For a text search,
+# `similar.query_vector` makes the vector with no session open, because no
+# session may stay open across a call of the embed door. It makes no call for
+# an outside agent (AD-11) or an org off `TASK_VECTORS_ORGS`. A search by a
+# task reads the stored vector of that task, so it makes no call either.
+
+#: The most characters of `q` that the route reads. It clips a longer text.
+SIMILAR_QUERY_CHARS = similar.QUERY_CHARS
+
+#: The 422 of a request that names no text and no task, or both.
+SIMILAR_ONE_INPUT = "Give q or task_id, and not both."
+
+#: The 422 of a search by a task that names a source too.
+SIMILAR_SOURCE_WITH_TASK = (
+    "A search by task_id takes the source of its own capture. Leave out source "
+    "and source_ref."
+)
+
+#: The 422 of a task id that is not an id.
+SIMILAR_BAD_TASK = "task_id is not a task id."
+
+
+@router.get("/search/similar")
+async def search_similar(
+    q: str = "",
+    task_id: str = "",
+    source: str = "",
+    source_ref: str = "",
+    limit: int = similar.DEFAULT_LIMIT,
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """The tasks most like ``q`` or the task ``task_id``, best first.
+
+    Each row is ``{task_id, number, title, project: {id, name}, status: {id,
+    name, category}, reporters, match, score}``. ``match`` is ``exact``,
+    ``similar`` or ``lexical``, and ``score`` runs from 0 to 1. ``limit``
+    is held to 1 to ``similar.MAX_LIMIT``."""
+    # The org of the session (R5), never a value of the request. The flag
+    # FIRST: an org outside it costs no SQL and no embed call.
+    org = current_tenant()
+    if not similar_tasks_allowed(org):
+        raise HTTPException(status_code=404, detail=agent_oauth.SIMILAR_TASKS_OFF)
+    term = clean_query(q).strip()[:SIMILAR_QUERY_CHARS]
+    seed = clean_query(task_id)
+    if bool(term) == bool(seed):
+        raise HTTPException(status_code=422, detail=SIMILAR_ONE_INPUT)
+    if seed:
+        if clean_query(source) or clean_query(source_ref):
+            raise HTTPException(status_code=422, detail=SIMILAR_SOURCE_WITH_TASK)
+        try:
+            seed = str(uuid.UUID(seed))
+        except ValueError:
+            raise HTTPException(status_code=422, detail=SIMILAR_BAD_TASK) from None
+    cap = max(1, min(int(limit), similar.MAX_LIMIT))
+
+    # No session is open here. The read below opens the one session.
+    vector = await similar.query_vector(org, user, term) if term else None
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        try:
+            rows = await similar.find_similar_tasks(
+                db, vis, text=term or None, task_id=seed or None,
+                source=clean_query(source) or None,
+                source_ref=clean_query(source_ref) or None,
+                limit=cap, vector=vector,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"rows": rows}
+
+
 # ── The read by id of company retrieval (CI-R1b) ───────────────────────────
 #
 # The graph neighbours of `GET /search/company` are opened through this read, as
@@ -782,6 +868,6 @@ async def task_refs(
 
 __all__ = [
     "DESCRIPTION_RANK", "MAX_HITS", "MAX_REFS", "MIN_QUERY", "REF_HITS_PER_NUMBER",
-    "SNIPPET_CHARS", "lookup_task_refs", "ref_numbers", "ref_root", "relative_task_ids",
-    "snippet_of", "task_number",
+    "SIMILAR_QUERY_CHARS", "SNIPPET_CHARS", "lookup_task_refs", "ref_numbers", "ref_root",
+    "relative_task_ids", "snippet_of", "task_number",
 ]

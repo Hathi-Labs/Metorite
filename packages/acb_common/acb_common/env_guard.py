@@ -696,6 +696,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # SF-1 (task 4307): TASK_VECTORS_ORGS opens the task embeddings for an org,
     # so a tenant that set it could open them for every org on the box.
     "TASK_VECTORS_",
+    # SF-2 (task 4308): SIMILAR_TASKS_ORGS opens the similar-tasks route for
+    # an org, so a tenant that set it could open it for every org on the box.
+    "SIMILAR_TASKS_",
     # WS-OB GD-5a: GUIDE_ORGS opens the tour's entries for an org, so a
     # tenant that set it could open them for every org on the box.
     "GUIDE_",

@@ -1501,6 +1501,12 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # the id in the list of THIS task, and sends no bytes call otherwise.
     ("GET", "/projects/attachments/{attachment_id}/{filename}"),
     ("GET", "/projects/search"),
+    # WS-SF SF-2 (software_factory.md §3.2): `find_similar_tasks`. A read. For
+    # an agent the route embeds nothing (AD-11): a text search runs the exact
+    # and the lexical layers, and a search by a task reads its stored vector.
+    # It answers 404 with SIMILAR_TASKS_OFF while SIMILAR_TASKS_ORGS leaves the
+    # org out.
+    ("GET", "/projects/search/similar"),
     ("GET", "/projects/tasks/{task_id}/agent-runs"),
     ("GET", "/projects/agent-runs"),
     ("GET", "/projects/agent-runs/{run_id}"),
@@ -1582,6 +1588,12 @@ MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType(
 #: the edge maps it to a tool text that says the feature is off. ONE copy:
 #: the gateway may not be imported by the edge.
 PROJECT_UPDATES_OFF = "Project updates are off for this organization."
+
+#: WS-SF SF-2. The ``detail`` of the 404 of ``GET /projects/search/similar``
+#: while ``SIMILAR_TASKS_ORGS`` does not hold the org. The gateway sends it, and
+#: the edge and the chat tool map it to a text that says the feature is off.
+#: ONE copy: the gateway may not be imported by the edge.
+SIMILAR_TASKS_OFF = "Similar tasks are off for this organization."
 
 #: The ``detail`` of the 403 of a door call for an app that the door flag
 #: does not name (§19.6). The edge maps it to a fixed tool error.
@@ -2046,6 +2058,7 @@ __all__ = [
     "SEQUENCE_MARK_FINAL",
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
+    "SIMILAR_TASKS_OFF",
     "SUPPORTED_SCOPES",
     "WRITES_DISABLED_CODE",
     "WRITE_BATCH_NAMESPACE",

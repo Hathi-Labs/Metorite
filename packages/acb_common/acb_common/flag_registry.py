@@ -1581,6 +1581,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_task_vectors_r8.py.
     task_vectors_orgs: str = ""
 
+    # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
+    #
+    # SIMILAR_TASKS_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, `GET /projects/search/similar`
+    # answers the tasks most like a text or a task: the same capture source,
+    # the SF-1 vector and the plain-text search, inside the member's
+    # visibility. Off, the route answers 404 with no SQL and no embed call.
+    # The flag gates the route, not the read. The vector half also needs
+    # TASK_VECTORS_ORGS. The one reader is
+    # `gateway.routes.projects.flags.similar_tasks_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_similar_tasks.py and
+    # tests/unit/test_similar_tasks_r8.py.
+    similar_tasks_orgs: str = ""
+
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
