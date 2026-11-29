@@ -1,3 +1,4 @@
+import { COUNT_CLASS } from "./AgentsOutline";
 import { readFileSync } from "node:fs";
 
 import { createElement } from "react";
@@ -417,6 +418,22 @@ describe("the phone outline (AMR-7 item 10)", () => {
     expect(out).toContain('aria-label="Expand all"');
     expect(out).not.toContain("data-agent-graph");
     expect(out).not.toContain('role="toolbar"');
+  });
+  it("keeps the count of a row inside the row, and gives each name an overflow tip (task 4341)", () => {
+    const out = lenses({ phone: true, initialMode: "all" });
+    // Every row count is in the bounded, wrapping column. None keeps `shrink-0` and no wrap.
+    const counts = out.match(/class="[^"]*ml-auto[^"]*text-\[11px\][^"]*"/g) ?? [];
+    expect(counts.length).toBeGreaterThan(0);
+    for (const c of counts) {
+      expect(c).toContain("max-w-[60%]");
+      expect(c).toContain("min-w-0");
+      expect(c).toContain("[overflow-wrap:anywhere]");
+      expect(c).not.toContain("shrink-0");
+    }
+    expect(COUNT_CLASS).toContain("max-w-[60%]");
+    // The name of a person row cuts with an ellipsis, so a long name leaves room for the count.
+    const person = out.slice(out.indexOf('data-agent-outline-row="person"'));
+    expect(person.slice(0, person.indexOf("</li>"))).toMatch(/class="truncate [^"]*font-semibold/);
   });
   it("keeps the level view under Active, with the switch to reach the outline", () => {
     const out = lenses({ phone: true });
