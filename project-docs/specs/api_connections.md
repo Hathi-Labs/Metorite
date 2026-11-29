@@ -804,6 +804,13 @@ call door and its egress steps. metorite-78 decided both on 2026-11-29
 
 The first live call with a real credential stays an owner act (§4).
 
+**Rules for the first caller of `org_read` (KG-20, review of API-10b).**
+
+- Stop the pass at the code `org_read_share`. The share counts after the per-minute window that members share, so a loop that goes on blocks the chat.
+- Read the grant mark of the row again before a node shows. `org_read` returns no grant mark.
+- Close the database session before the outside fetch, as the route does. `org_read` holds the caller's transaction open during the fetch.
+- Keep the fence `test_nothing_calls_org_read_yet` true for each new path. It scans `apps/` only.
+
 **Before API-4 (review of API-10a).** No console view shows the step yet. API-10a-ui (task 4278) shows "Connect again" in the dialog "Connect an API", the connection list and the member view (`my_integrations.py`, ACC-3). `granted` does not check `ops_hash`, so those views read the row as usable until then. API-10a-ui lands before the chat calls a connection.
 
 ### 4.1 Verify API-3
