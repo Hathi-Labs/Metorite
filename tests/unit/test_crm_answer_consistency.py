@@ -21,7 +21,9 @@ R7 fences named here, one for each part:
    the confidence rule asks first only when the totals differ.
 5. ``crm-amount-ex-gst``: the amount pick prefers the most filled currency
    field that the evidence marks as excluding GST.
-6. ``crm-value-alias``: a filter value counts its case and short forms.
+6. ``crm-value-alias``: a filter value counts its case and short forms. A
+   value of another script counts only itself (task 4280). Mutation: the old
+   ASCII fold makes those cases red, here and in the R8 file.
 7. ``crm-filter-line``: each filter of a module total is stated.
 8. ``crm-generic-words``: no word of the incident's org reaches product code.
 """
@@ -360,6 +362,76 @@ async def test_a_run_with_no_holder_has_no_budget(gateway: list) -> None:
         assert "BUDGET" not in await crm_tools.crm_aggregate("deals")
 
 
+@pytest.fixture()
+def refusing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """CRM-Q34-3: a gateway whose total refuses with a 422 while
+    ``state["refuse"]`` is true, and answers otherwise."""
+    state: dict[str, Any] = {"refuse": True, "calls": 0}
+
+    async def _get(path: str, params: dict | None = None) -> Any:
+        state["calls"] += 1
+        if path == "/crm/aggregate" and state["refuse"]:
+            raise crm_tools._GatewayError(
+                "CRM GET /crm/aggregate failed (422)", detail="Unknown field 'Nope'.",
+                status=422, route="/crm/aggregate")
+        if path == "/crm/aggregate":
+            return {"total": 10, "records": 1, "groups": []}
+        return {}
+
+    monkeypatch.setattr(crm_tools, "_get", _get)
+    monkeypatch.setattr(crm_tools, "_short_note", _no_note)
+    return state
+
+
+async def test_a_refused_total_spends_no_aggregate_count(
+    run_holder: Any, refusing: dict[str, Any],
+) -> None:
+    """CRM-Q34-3 item 2: eight 422s leave every total of the run open."""
+    for _ in range(crm_tools.AGGREGATE_BUDGET):
+        out = await crm_tools.crm_aggregate("module:Invoices", measure="sum", field="Nope")
+        assert out.startswith("Refused:") and "BUDGET" not in out
+    assert run_holder.reads.aggregates == 0
+    assert run_holder.reads.total == crm_tools.AGGREGATE_BUDGET
+    refusing["refuse"] = False
+    assert "BUDGET" not in await crm_tools.crm_aggregate("deals")
+    assert run_holder.reads.aggregates == 1
+
+
+async def test_the_ninth_answered_total_still_gets_the_budget_line(
+    run_holder: Any, refusing: dict[str, Any],
+) -> None:
+    for _ in range(3):
+        await crm_tools.crm_aggregate("module:Invoices", measure="sum", field="Nope")
+    refusing["refuse"] = False
+    for _ in range(crm_tools.AGGREGATE_BUDGET):
+        assert "BUDGET" not in await crm_tools.crm_aggregate("deals")
+    calls = refusing["calls"]
+    assert (await crm_tools.crm_aggregate("deals")).startswith("BUDGET:")
+    assert refusing["calls"] == calls
+
+
+async def test_the_read_budget_still_stops_a_run_of_refusals(
+    run_holder: Any, refusing: dict[str, Any],
+) -> None:
+    """The give-back never lets a run loop: the 21st read is refused."""
+    for _ in range(crm_tools.READ_BUDGET):
+        out = await crm_tools.crm_aggregate("module:Invoices", measure="sum", field="Nope")
+        assert out.startswith("Refused:")
+    calls = refusing["calls"]
+    assert (await crm_tools.crm_aggregate("module:Invoices")).startswith("BUDGET:")
+    assert refusing["calls"] == calls
+
+
+async def test_a_client_refusal_keeps_its_aggregate_count(
+    run_holder: Any, refusing: dict[str, Any],
+) -> None:
+    """A refusal of the tool itself reads no gateway, and keeps its count."""
+    out = await crm_tools.crm_aggregate("nonsense")
+    assert out.startswith("Refused:")
+    assert refusing["calls"] == 0
+    assert run_holder.reads.aggregates == 1
+
+
 def test_the_budget_numbers_are_the_spec_s() -> None:
     assert (crm_tools.AGGREGATE_BUDGET, crm_tools.READ_BUDGET) == (8, 20)
     assert crm_tools.FOLLOW_UP_PARK_SECONDS == 2.0
@@ -664,6 +736,161 @@ def test_a_value_counts_its_case_and_its_one_short_form() -> None:
     assert value_matches("Nowhere", distinct) == ["Nowhere"]
 
 
+@pytest.mark.parametrize(("asked", "others"), [
+    ("मुंबई", ["दिल्ली", "Pune"]),
+    ("Café", ["Cafe", "Tea"]),
+    ("東京", ["大阪"]),
+    ("()", ["-", "*"]),
+])
+def test_a_value_of_another_script_counts_only_itself(asked: str, others: list[str]) -> None:
+    """Task 4280: each such value folded to one empty value, so a filter on one
+    counted them all."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "other"), [
+    ("\u26a0\ufe0f", "\u2764\ufe0f"),
+    ("#\ufe0f\u20e3", "*\ufe0f\u20e3"),
+    ("\u0915\u093e\u0932", "\u0915\u093e\u0932\u093e"),
+    ("\u092e\u0941\u0902", "\u092e\u0941\u0902\u092c\u0908"),
+    ("\u092e\u0941\u0902\u092c\u0908",
+     "\u092e\u0941\u0902\u092c\u0908 \u0909\u092a\u0928\u0917\u0930"),
+])
+def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
+    """An emoji selector never makes a word, and a combining mark never makes
+    a short form."""
+    from gateway.crm_sync.terms import value_matches
+
+    assert value_matches(asked, [(asked, 1), (other, 5)]) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "others"), [
+    ("A+", ["A-", "A"]),
+    ("A-", ["A+"]),
+    ("C++", ["C", "C#"]),
+    ("C", ["C++", "C#"]),
+    ("C#", ["C", "C++"]),
+    ("-5", ["+5", "5"]),
+    ("+5", ["-5", "5"]),
+    ("5", ["-5", "+5"]),
+    ("\u22125", ["5"]),
+    ("Gold", ["Gold+"]),
+    ("Gold", ["Gold +"]),
+    ("Gol", ["Gold+"]),
+    ("CD", ["C++ Developer"]),
+    ("Tier", ["Tier #2"]),
+    ("Plan 100", ["Plan 100+"]),
+])
+def test_a_symbol_that_changes_a_meaning_stays(asked: str, others: list[str]) -> None:
+    """Task 4282: "C++" counted "C" and "C#", and "-5" counted "5"."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "same"), [
+    ("north east", "North-East"), ("A-1 Block", "A 1 block"), ("c++", "C++"),
+    ("Mumbai", "Mumbai\u00a0"), ("-5", "\u22125"), ("Mumbai+Pune", "Mumbai + Pune"),
+    ("A+", "A +"), ("Plot #5", "Plot#5"), ("10 -20", "10-20"), ("Phase -2", "Phase-2"),
+    ("Sec.-5", "Sec 5"), ("(A)-1", "A 1"),
+    ("\u0926\u093f\u0932\u094d\u0932\u0940-6", "\u0926\u093f\u0932\u094d\u0932\u0940 6"),
+])
+def test_an_equal_value_still_counts(asked: str, same: str) -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    assert same in value_matches(asked, [(same, 1), ("Other", 5)])
+
+
+@pytest.mark.parametrize(("asked", "others"), [
+    ("Tata", ["Tata Motors", "Tata Steel+"]),
+    ("Tata Motors", ["Tata", "Tata Steel+"]),
+    ("TM", ["Tata Motors", "Tech Mahindra+"]),
+    ("Tata Motors", ["TM", "Tech Mahindra+"]),
+    ("Pune", ["Pune Plant", "Pune Plant #2"]),
+    ("Pune Plant", ["Pune", "Pune Plant #2"]),
+    ("Store Pune", ["Store", "Store #2"]),
+    ("500", ["5000", "-5001"]),
+    ("CD", ["Cable Duct", "C++ Developer"]),
+])
+def test_a_marked_value_still_makes_a_short_form_ambiguous(
+    asked: str, others: list[str],
+) -> None:
+    """Task 4282: a short form that two values share counts for neither, also
+    when one of the two holds a meaning mark."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+def _many(*named: tuple[str, int], filler: int = 700) -> list[tuple[str, int]]:
+    """*named* values among *filler* values that each hold more records."""
+    return [*((f"Zone {i:04d}", 100) for i in range(filler)), *named]
+
+
+def test_a_short_form_reads_a_second_owner_past_five_hundred_values() -> None:
+    """Task 4339: "Mum" counted "Mumbai", because "Mumtaz Nagar" was not
+    read."""
+    from gateway.crm_sync.terms import value_matches
+    from gateway.routes.crm import field_sql
+
+    distinct = _many(("Mumbai", 2), ("Mumtaz Nagar", 1))
+    assert value_matches("Mum", distinct) == ["Mum"]
+    assert field_sql.ALIAS_VALUES >= 100_000
+
+
+@pytest.mark.parametrize(("asked", "whole", "cut"), [
+    ("mumbai", ["Mumbai", "mumbai", "MUM"], ["Mumbai", "mumbai"]),
+    ("Mum", ["Mumbai", "mumbai", "MUM"], ["MUM"]),
+    ("Mumb", ["Mumbai", "mumbai", "MUM"], ["Mumb"]),
+])
+def test_a_cut_read_counts_no_short_form(asked: str, whole: list[str],
+                                         cut: list[str]) -> None:
+    from gateway.crm_sync.terms import value_index, value_matches
+
+    distinct = [("Mumbai", 9), ("mumbai", 3), ("MUM", 2)]
+    assert value_matches(asked, value_index(distinct)) == whole
+    assert value_matches(asked, value_index(distinct, complete=False)) == cut
+
+
+def test_one_index_serves_each_value_of_a_call_alike() -> None:
+    from gateway.crm_sync.terms import value_index, value_matches
+
+    distinct = _many(("North East", 3), ("North-East", 2), ("NE", 1))
+    index = value_index(distinct)
+    for asked in ("north east", "NE", "Zone 0001", "nowhere"):
+        assert value_matches(asked, index) == value_matches(asked, distinct)
+
+
+def test_the_value_count_of_the_stage_questions_keeps_its_trim() -> None:
+    """Task 4282: the questions group a record by its raw stage value, so a
+    count that trims a no-break space closes a question and moves nothing."""
+    from gateway.routes.crm import field_sql
+
+    assert "chr(160)" not in field_sql._TRIMMED
+
+
+def test_a_value_reads_alike_in_nfc_and_nfd() -> None:
+    import unicodedata
+
+    from gateway.crm_sync.terms import value_matches
+
+    nfc = "Mc\u00c9cole"
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert value_matches(nfc, [(nfd, 2), ("Other", 3)]) == [nfd]
+
+
+def test_a_value_of_another_script_still_counts_its_case() -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    upper, lower = "Łódź", "łódź"
+    assert value_matches(lower, [(upper, 2), (lower, 1), ("Krakow", 3)]) == [upper, lower]
+
+
 def test_a_short_form_of_two_values_counts_for_neither() -> None:
     from gateway.crm_sync.terms import value_matches
 
@@ -685,7 +912,9 @@ def test_the_text_filter_is_one_bound_list_in_any_case() -> None:
         "Circle": field_sql.FieldRef(key="Circle", type="text", label="Circle")})
     where = field_sql.module_where(scope, "Invoices", [("Circle", "Mumbai")], zone="UTC",
                                    matches={0: ["Mumbai", "MUM", "MUMBAI"]})
-    assert "lower(btrim(fields ->> :agf_k0)) = ANY(CAST(:agf_v0 AS text[]))" in where.sql
+    # Task 3127: a module filter reads the one detoasted copy of the row.
+    assert (f"lower(btrim(agf_d.agf_fields ->> :agf_k0, {field_sql._TEXT_TRIM})) "
+            "= ANY(CAST(:agf_v0 AS text[]))" in where.sql)
     assert where.params["agf_v0"] == ["mum", "mumbai"]
     assert "Mumbai" not in where.sql  # every value is bound
 

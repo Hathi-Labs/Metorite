@@ -40,6 +40,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from customer_console import vertex_identity
 from customer_console.credits import RateCard, TierRate, UnpricedModel
 
 _log = logging.getLogger(__name__)
@@ -593,7 +594,24 @@ def provider_credential(
     (§3.4): a customer insisting on their own provider account is metered but
     not charged for tokens, which also caps our exposure on the largest
     accounts. Falls back to the platform's account (``organization_id IS NULL``).
+
+    ⚠️ **Vertex has no key** (AROH-4). While its setting is on, the machine's
+    Google identity signs the call, so the answer holds an empty secret and
+    the account is ours. A platform row is not read.
+
+    🔴 **An organization's own row stops the machine's identity.** That
+    organization chose to pay Google itself, so the call must not bill our
+    project. The answer is None, so the chain skips the step, and one warning
+    names the vendor and the organization. It never names a secret.
     """
+    if provider in vertex_identity.machine_identity_vendors():
+        if org_id is not None and _has_own_credential(conn, provider=provider, org_id=org_id):
+            _log.warning(
+                "router.vertex_byok_skipped",
+                extra={"vendor": provider, "organization_id": org_id},
+            )
+            return None
+        return Credential("", None, False)
     row = conn.execute(
         text(
             """
@@ -610,6 +628,23 @@ def provider_credential(
     if row is None:
         return None
     return Credential(decrypt_secret(row[0]), row[1], bool(row[2]))
+
+
+def _has_own_credential(conn: Connection, *, provider: str, org_id: str) -> bool:
+    """True when the organization holds a live row of its own for *provider*."""
+    row = conn.execute(
+        text(
+            """
+            SELECT 1
+            FROM provider_credential
+            WHERE provider = :provider AND revoked_at IS NULL
+              AND organization_id = CAST(:org AS uuid)
+            LIMIT 1
+            """
+        ),
+        {"provider": provider, "org": org_id},
+    ).first()
+    return row is not None
 
 
 # ── The provider call, behind a seam ────────────────────────────────────────
@@ -635,6 +670,10 @@ ProviderCall = Callable[..., Awaitable[Any]]
 #: It is the first NATIVE value. ``POST /v1/decide`` serves it, and
 #: :func:`_default_provider_call` sends it to ``handlers.NATIVE_HANDLERS``
 #: and never to litellm.
+#:
+#: 🔴 **``native_sarvam`` joined on 2026-11-08** (VOX-2,
+#: ``projects_ai_chat.md`` §31). ``POST /v1/audio/transcriptions`` serves it,
+#: and it is the first native verb for ``transcribe``.
 SERVING_INVOCATIONS = frozenset(
     {
         "acompletion",
@@ -646,6 +685,10 @@ SERVING_INVOCATIONS = frozenset(
         # CP-13h (2026-09-24): Jev through the AI/ML API reseller. The same
         # door and the same wire class, with a second instance.
         "native_aimlapi",
+        # VOX-2 (2026-11-08): Sarvam speech to text, on the transcribe door.
+        "native_sarvam",
+        # VOX-6 (2026-11-08): AssemblyAI Sync speech to text, same door.
+        "native_assemblyai",
     }
 )
 
@@ -691,6 +734,11 @@ async def _litellm_call(**kwargs: Any) -> Any:
             f"no serving route calls {invocation!r}; this Router serves "
             f"{', '.join(sorted(SERVING_INVOCATIONS))}"
         )
+    # AROH-4: a Vertex step is signed with the machine's identity. Every
+    # other vendor's kwargs come back unchanged. The token is made fresh on a
+    # thread first, so litellm never takes its loop-bound lock (review P1).
+    kwargs = vertex_identity.signed_call(kwargs, invocation)
+    await vertex_identity.fresh_token(kwargs)
     return await getattr(litellm, invocation)(**kwargs)
 
 
@@ -705,7 +753,9 @@ async def _default_provider_call(**kwargs: Any) -> Any:
     real vendor.
 
     A ``native_*`` verb goes to its handler in ``handlers.NATIVE_HANDLERS``.
-    Every other verb goes to :func:`_litellm_call`, exactly as before.
+    Every other verb goes to :func:`_litellm_call`, exactly as before. The
+    transcribe door sends ``native_sarvam`` here too (VOX-2), with a
+    ``TranscribePayload`` in place of the litellm kwargs.
     """
     invocation = kwargs.get("invocation", DEFAULT_INVOCATION)
     if isinstance(invocation, str) and invocation.startswith(NATIVE_PREFIX):
@@ -1363,6 +1413,54 @@ TERMINAL_STATUSES = frozenset({400, 404, 413, 422})
 CREDENTIAL_STATUSES = frozenset({401, 402, 403})
 
 
+#: The phrases that mark a vendor refusal as a BILLING refusal. A closed list
+#: of specific vendor sentences, matched in lower case against the message.
+#:
+#: 🔴 **Why this exists (2026-11-17).** The Anthropic account ran dry and
+#: Anthropic answered HTTP 400, not 402. A 400 is terminal, so the walk never
+#: reached the DeepSeek steps behind it, for over two hours.
+#: ⚠️ A bare word such as ``billing`` is left out on purpose. A vendor 400 can
+#: quote the request back, and a customer can write that word. Only a whole
+#: vendor phrase may mark a refusal as billing.
+BILLING_PHRASES: dict[str, tuple[str, ...]] = {
+    "anthropic": (
+        "credit balance is too low",  # HTTP 400, an empty balance
+        "you have reached your specified api usage limits",  # HTTP 400, our own cap
+    ),
+    # ⚠️ Not ``insufficient_quota``: litellm drops the error code from str(exc)
+    # for ``openai/``, so only the sentence survives. Gemini sends the SAME
+    # sentence on a per-minute 429, so the phrase must stay OpenAI-only.
+    "openai": ("exceeded your current quota",),
+    "deepseek": ("insufficient balance",),
+    "openrouter": ("insufficient credits", "requires more credits"),
+}
+
+#: Statuses that a billing phrase may lift to 402. Other statuses keep their own.
+_BILLING_LIFTED = frozenset({400, 403, 429})
+
+
+def effective_status(exc: BaseException, vendor: str | None = None) -> int | None:
+    """The status that the failover policy reads for a vendor error.
+
+    402 when the error is a billing refusal, else the error's own status. A
+    billing refusal is a 400, 403 or 429 whose message holds a
+    :data:`BILLING_PHRASES` entry for THIS vendor. An unknown vendor never lifts.
+
+    🔴 **The message is read to MATCH it and is never kept.** Nothing here
+    logs, stores or returns it (the rule of :func:`describe_failure`). Only
+    the status leaves.
+    """
+    status = getattr(exc, "status_code", None)
+    phrases = BILLING_PHRASES.get(vendor or "")
+    if status not in _BILLING_LIFTED or not phrases:
+        return status
+    try:
+        text = str(exc).lower()
+    except Exception:  # an odd error must not break the walk
+        return status
+    return 402 if any(p in text for p in phrases) else status
+
+
 def is_retryable(status: int | None) -> bool:
     """Is another step worth trying?
 
@@ -1446,6 +1544,9 @@ def describe_failure(failed: UpstreamFailed) -> dict[str, Any]:
         except Exception:  # an odd error must not break the log line
             text = ""
         hints = [w for w in ERROR_HINTS if re.search(rf"\b{w}\b", text)]
+    # OUR word, set by the classification and never by a match on the message.
+    if failed.status == 402:
+        hints.insert(0, "billing")
     return {
         "upstream_status": failed.status,
         "vendor": failed.vendor or "none",
@@ -1500,13 +1601,19 @@ async def walk_chain(
         try:
             answer = await attempt(step)
         except Exception as exc:
-            status = getattr(exc, "status_code", None)
+            # ⚠️ The effective status, so a billing 400 reads as the 402 it is.
+            status = effective_status(exc, vendor)
             if on_refusal is not None:
                 # Best effort. Recording a refusal must never become a second
                 # failure on a call that is already failing.
                 with contextlib.suppress(Exception):
                     on_refusal(step, status)
-            if status in CREDENTIAL_STATUSES:
+            # 🔴 **An error may declare that its whole VENDOR cannot serve
+            # the request** (AROH-4, ``VertexRefused``). The walk strikes
+            # the vendor and goes on, whatever the status says. Read here
+            # and in no other function, like ``terminal``.
+            skip_vendor = getattr(exc, "skip_vendor", False) is True
+            if status in CREDENTIAL_STATUSES or skip_vendor:
                 dead_vendors.add(vendor)
             remaining = [
                 s for s in attempts[position + 1 :] if s.model.split("/", 1)[0] not in dead_vendors
@@ -1516,7 +1623,11 @@ async def walk_chain(
             # already been PAID. A second step would pay a second vendor for
             # the same request, so the walk stops here. The flag is read in
             # this function and in no other, like every other failover rule.
-            if not is_retryable(status) or not remaining or getattr(exc, "terminal", False) is True:
+            if (
+                (not is_retryable(status) and not skip_vendor)
+                or not remaining
+                or getattr(exc, "terminal", False) is True
+            ):
                 raise UpstreamFailed(status, vendor=vendor) from exc
             if on_failover is not None:
                 on_failover(step, remaining[0], status)

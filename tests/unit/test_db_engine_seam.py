@@ -471,7 +471,26 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: session of its own (-1). The one new unbound read is
 #: `service._organization_ids`, a tenant-discovery site that is not counted
 #: here (+1 in H2_TENANT_DISCOVERY_SITES). Measured drop: 5.
-H2_BASELINE_ELSEWHERE = 62
+#: 62 → 58: H-328 part (c) (2026-11-12). The base measured 60 already: two
+#: sites left in earlier work, and no PR banked them. In routes/workflows,
+#: the hook door (`hooks.workflow_hook`) and the event door
+#: (`triggers.dispatch_event`) moved their read to `_tenant_session(org)`
+#: (-2). The hook door finds the org through `service._organization_ids`,
+#: which is already a discovery site, so it adds no new one. Measured: 58.
+#: `test_workflows_triggers_r8.py` fences both doors under FORCE RLS.
+#: 58 → 55: H2 (task 566, 2026-11-22). `routes/agent_skills.py` held three
+#: unbound sites (a helper and two request handlers). The handlers run in a
+#: member's request, so they now open the ambient `tenant_session()`. The
+#: file has no `get_db()` left. `test_agent_skills_per_org_r8.py` fences it
+#: under FORCE RLS with two orgs.
+#: 55 → 48: task 3966 (2026-11-27). In routes/notes, `meeting_bot` keeps one
+#: unbound site in `_bot_session` for the poller, and the 5 inline sites of
+#: `_refresh_bot` and `_ingest_recording` go through it (-5). `dispatch`
+#: keeps one in `_dispatch_session` for `auto_dispatch`, and the sites of
+#: `_dispatch_document`, `_mark` and the task write go through it (-2). A
+#: member request passes `bound=True` and opens `tenant_session()`.
+#: `test_notes_meeting_owner_r8.py` fences the request paths under FORCE RLS.
+H2_BASELINE_ELSEWHERE = 48
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files
@@ -485,12 +504,16 @@ H2_BASELINE_ELSEWHERE = 62
 #:     helpers are dual-audience: the HTTP route AND the orchestrator's
 #:     in-process agent tools (``orchestrator/app_tools.py``), which run with
 #:     no request and no bound tenant.
-#:   * ``_common.py`` (1) — ``record_app_audit``, reached from that same
-#:     agent path; converting it would silently drop agent-action audit rows.
 #:   * ``tools.py`` (1) — ``_apply_publish_review``, an Action Broker
 #:     handler that runs when an admin approves a queued proposal.
+#:
+#: ``_common.py`` (1 → 0): task 1317 (2026-11-11) removed the unbound
+#: ``record_app_audit``. Under FORCE RLS its insert wrote no row as
+#: ``acb_app``. The request handlers now write through
+#: ``record_app_audit_bound``, and ``execute_app_action`` writes through
+#: ``tenant_session(<the org of the app row>)``. Fence:
+#: ``test_app_audit_bound_r8.py``.
 H2_APPS_EXEMPT_SITES: dict[str, int] = {
-    "apps/services/gateway/gateway/routes/apps/_common.py": 1,
     "apps/services/gateway/gateway/routes/apps/actions.py": 4,
     "apps/services/gateway/gateway/routes/apps/tools.py": 1,
 }
@@ -607,7 +630,7 @@ def _tenant_session_functions(module_rel: str) -> frozenset[str]:
 
     AST calls, not source text — an H4 marker comment that merely *mentions*
     tenant_session must not read as an opener (first version's false positive:
-    `record_app_audit`'s own exemption comment).
+    the old `record_app_audit`'s own exemption comment).
     """
     path = _REPO / module_rel
     if not path.exists():
@@ -769,6 +792,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "blind. It runs only when `KNOWLEDGE_EMBED` names an org, and every "
         "chunk read and write after it binds one organization with "
         "`tenant_session`",
+    ("apps/services/gateway/gateway/calendar_sync/scheduler.py",
+     "_organization_ids"):
+        "WS-CAL CE-10: which organizations the calendar sync loop looks at. "
+        "It lists the RLS-EXEMPT `organization` table, so it does not go "
+        "blind. It keeps the orgs that `CALENDAR_SYNC_READ` names, and every "
+        "connection read and write after it binds one organization with "
+        "`tenant_session`",
     ("apps/services/gateway/gateway/kb_sync/scheduler.py",
      "_organization_ids"):
         "WS-61 KC-3: which organizations the Knowledge sync loop looks at. It "
@@ -788,6 +818,22 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "not go blind. Every read and write after it binds one organization "
         "with `tenant_session`, and the sweep starts only while "
         "`agent_run_sweep_enabled` is on",
+    ("apps/services/gateway/gateway/package_host/expiry_loop.py",
+     "_organization_ids"):
+        "WS-PKG PKG-10b: which organizations the daily expiry of the package "
+        "host looks at. It lists the RLS-EXEMPT `organization` table, so it "
+        "does not go blind. It keeps the orgs that `PACKAGE_HOST_ORGS` names, "
+        "and each call of `expire_due` after it binds one organization with "
+        "`tenant_session`. The loop starts only while "
+        "`PACKAGE_EXPIRY_ENABLED` is on",
+    ("apps/services/gateway/gateway/routes/notes/live.py",
+     "_meeting_org"):
+        "Task 4126: which org owns the meeting that the meeting-bot worker "
+        "asks about on `/live/wanted`. The worker has no member, so the read "
+        "cannot run bound. It reads only through the SECURITY DEFINER "
+        "`notes_meeting_org`, granted to `acb_app` alone, AFTER the bot-token "
+        "check. The route binds the org it returns with `tenant_session`, and "
+        "the org never leaves the gateway",
     ("apps/services/gateway/gateway/routes/github/webhook.py",
      "_installation_org"):
         "WS-54 GH-4: which org owns the GitHub installation of a webhook. "
@@ -915,8 +961,9 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "as benign); `resolve_access`'s role-leg unbound FALLBACK (bound via "
         "`tenant_session()` when the cutover is on + a tenant is bound — slice "
         "3b); `resolve_identity`'s tenant-DISCOVERY read (must be unbound — it "
-        "resolves WHICH tenant); `org_owner_of` / `membership_of` (EXEMPT "
-        "organization/shadow, UX-only reads); and the two H6-hardened sites — "
+        "resolves WHICH tenant); `org_owner_of` (the EXEMPT `organization` slug "
+        "read; its owner read then runs in `tenant_session(org)`, task 4174) / "
+        "`membership_of` (EXEMPT shadow, a UX-only read); and the two H6-hardened sites — "
         "`resolve_session_access` (reads via `tenant_session()` when a tenant is "
         "bound, raw+fail-closed otherwise) and `ensure_owner_bootstrap` "
         "(EXEMPT-`organization` probe, then `tenant_session(default_org)` for "
@@ -970,8 +1017,9 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "WS-55 EA-1 — the outside-agent token store. ONE helper (`_session`) "
         "that only the token acts open, and it MUST start unbound: an outside "
         "agent sends only an opaque token, so the edge finds the token BEFORE "
-        "it knows the tenant. The first read touches only `agent_token`, which "
-        "is RLS-EXEMPT (`gen_tenant_migration.EXEMPT`, external_agent_access.md "
+        "it knows the tenant. The first read touches only `agent_token`, or "
+        "`sandbox_capabilities` for the sandbox door (SBX-2), which both "
+        "are RLS-EXEMPT (`gen_tenant_migration.EXEMPT`, external_agent_access.md "
         "§10.3). Before it touches the tenant-scoped `agent_connection`, the "
         "act binds the tenant FROM THE TOKEN ROW inside the same transaction, "
         "with the seam's own `set_config(..., true)` statement (the "

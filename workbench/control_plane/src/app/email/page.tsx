@@ -1,5 +1,6 @@
 "use client";
 
+import { usePhoneBar, useSheetTab } from "@/lib/shell/phoneBarEvent";
 import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { Suspense, useState, useEffect, useRef, useCallback, useMemo } from "react";
@@ -33,10 +34,14 @@ import { updateEmailAccount } from "./lib/api";
 import { OnboardingPanel } from "./components/OnboardingPanel";
 import { OnboardingRulesStep } from "./components/OnboardingRulesStep";
 import { RemoveOlderMailDialog } from "./components/RemoveOlderMailDialog";
+import { AutoRunNotice } from "./components/AutoRunNotice";
 import { StorageNotice } from "./components/StorageNotice";
 import { StorageStep } from "./components/StorageStep";
 import { SyncBanner } from "./components/SyncBanner";
 import { EmailDeepLink } from "./components/EmailDeepLink";
+import { useMarkDone } from "./components/useMarkDone";
+import { useUndo } from "@/components/UndoProvider";
+import { MARK_DONE_KEY } from "./lib/markDone";
 import Modal from "@/components/ui/Modal";
 import {
   useEmailStore, isRealFolder, backfillKey, scopeBusy, ALL_INBOXES,
@@ -56,6 +61,7 @@ import {
   type ConnectProviderId,
 } from "./lib/connect";
 import { importPanelShows, importProgress, onboardingStage, syncBanners } from "./lib/onboarding";
+import { reconnectSentence } from "./lib/reconnectBanner";
 import { pickSettingsMailbox } from "./lib/mailboxSettings";
 import { folderLabel } from "./lib/utils";
 import {
@@ -108,7 +114,8 @@ export default function EmailPage() {
   // other way into an automation view clears it too.
   const [processPastFrom, setProcessPastFrom] = useState<string | null>(null);
 
-  const { open: openDrawer, close: closeDrawer } = useMobileDrawer();
+  const { open: openDrawer, close: closeDrawer, isOpen: drawerOpen, shows: drawerShows } = useMobileDrawer();
+  const [sheetTab, markSheetTab] = useSheetTab(drawerOpen, drawerShows);
 
   // ── Zustand store ──
   const {
@@ -353,16 +360,12 @@ export default function EmailPage() {
   const noAccounts = surface === "empty";
 
   // Tell the mobile bottom bar, so it hides the email tabs that would open
-  // empty sheets (AppShell listens for `cc-email-empty`).
-  useEffect(() => {
-    window.dispatchEvent(new CustomEvent("cc-email-empty", { detail: noAccounts }));
-  }, [noAccounts]);
-  useEffect(
-    () => () => {
-      window.dispatchEvent(new CustomEvent("cc-email-empty", { detail: false }));
-    },
-    []
-  );
+  // empty sheets (`cc-phone-bar`, MOB-12). Write holds the compose button
+  // that the list toolbar drops on a phone.
+  usePhoneBar({
+    active: sheetTab,
+    hide: noAccounts ? ["email-accounts", "email-automation", "email-compose", "email-ai"] : [],
+  });
 
   // ── First sync ──
   // A new mailbox reports initial_sync_done=false until its first sync ends.
@@ -585,11 +588,17 @@ export default function EmailPage() {
     const handler = (e: Event) => {
       const tab = (e as CustomEvent<string>).detail;
       if (tab === "email-accounts" && accountsDrawerRef.current) {
-        // "Inbox" — folders/labels only (no automation section).
+        // "Mailboxes" — folders/labels only (no automation section).
+        markSheetTab("email-accounts");
         openDrawer(accountsDrawerRef.current);
       } else if (tab === "email-automation" && automationDrawerRef.current) {
         // "Automation" — the email-automation app list.
+        markSheetTab("email-automation");
         openDrawer(automationDrawerRef.current);
+      } else if (tab === "email-compose") {
+        // "Write" — the compose window. It holds the list toolbar's New button.
+        closeDrawer();
+        openCompose();
       } else if (tab === "email-ai" && ONE_ASSISTANT) {
         closeDrawer();
         openAssistant();
@@ -602,7 +611,7 @@ export default function EmailPage() {
     };
     window.addEventListener("cc-mobile-nav", handler);
     return () => window.removeEventListener("cc-mobile-nav", handler);
-  }, [openDrawer, closeDrawer]);
+  }, [openDrawer, closeDrawer, markSheetTab, openCompose]);
 
   // Opening an email from a chat card (EmailToolCards) must leave any open
   // automation scene — the full-screen Chat otherwise covers the inbox so the
@@ -711,6 +720,19 @@ export default function EmailPage() {
 
   const handleBack = () => setMobileView("inbox");
 
+  // Mark done (task 3995): the gateway says whether this organization has it.
+  const { enabled: canMarkDone, markDone } = useMarkDone();
+  // Ctrl+Z reaches the acts of this app only (`UndoProvider`). With Mark done
+  // off, Email puts nothing on the stack, so it claims no scope: a claim would
+  // clear the history of the surface the member came from.
+  const { setScope: setUndoScope } = useUndo();
+  useEffect(() => {
+    if (canMarkDone) setUndoScope("email");
+  }, [canMarkDone, setUndoScope]);
+  useEffect(() => {
+    void useEmailStore.getState().fetchMarkDone();
+  }, []);
+
   // ── Keyboard shortcuts (Gmail/Superhuman style) ──
   const navigateList = useCallback(
     (dir: 1 | -1) => {
@@ -768,6 +790,10 @@ export default function EmailPage() {
         case "u":
           if (em) { e.preventDefault(); updateEmail(em.id, { isRead: !em.isRead }); }
           break;
+        case MARK_DONE_KEY:
+          // A held key must not run down the list.
+          if (em && canMarkDone && !e.repeat) { e.preventDefault(); void markDone([em]); }
+          break;
         case "#":
         case "Delete":
           if (em) { e.preventDefault(); deleteEmail(em.id); }
@@ -780,6 +806,7 @@ export default function EmailPage() {
     selectedEmail, navigateList, openCompose, handleToolbarAction,
     updateEmail, deleteEmail, composeOpen, showAddModal, noAccounts,
     disconnecting, editingMailbox, removingAccount, automationFeature,
+    canMarkDone, markDone,
   ]);
 
   // ── Render ──
@@ -1125,22 +1152,33 @@ export default function EmailPage() {
         {/* ── Reconnect banner: account auth/sync is failing ──
             In All inboxes it names the first mailbox that needs it, so a
             second mailbox cannot fail out of sight (EM-T8d review). */}
-        {attentionAccount && (
+        {attentionAccount && (() => {
+          // EM-G8-f1: a Gmail mailbox gets no button while the capability
+          // read says Gmail is not live. Outlook keeps its button.
+          const action = reconnectAction(attentionAccount, liveConnect);
+          return (
           <div className="flex items-start gap-2 px-3 py-2 border-b border-warning/30 bg-warning/10 flex-shrink-0">
             <AppIcon name="AlertCircle" size={14} className="text-warning mt-0.5 flex-shrink-0" />
             <div className="flex-1 min-w-0">
-              <p className="text-xs text-foreground">
-                <span className="font-medium">{attentionAccount.emailAddress}</span>{" "}can&apos;t
-                reach the provider — message bodies, folders and statuses may be stale.
-              </p>
-              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                {attentionAccount.syncError || authErrors[attentionAccount.id] || "The connection may have expired. Reconnect to restore full access."}
-              </p>
+              {attentionAccount.needsReconnect ? (
+                // Task 4211: a failed sign-in gets one plain sentence, with
+                // the cause and the day. The raw sync error stays out.
+                <p className="text-xs text-foreground break-words">
+                  {reconnectSentence(attentionAccount, { canReconnect: action.kind === "button" })}
+                </p>
+              ) : (
+                <>
+                  <p className="text-xs text-foreground">
+                    <span className="font-medium">{attentionAccount.emailAddress}</span>{" "}can&apos;t
+                    reach the provider — message bodies, folders and statuses may be stale.
+                  </p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                    {attentionAccount.syncError || authErrors[attentionAccount.id] || "The connection may have expired. Reconnect to restore full access."}
+                  </p>
+                </>
+              )}
             </div>
             {(() => {
-              // EM-G8-f1: a Gmail mailbox gets no button while the capability
-              // read says Gmail is not live. Outlook keeps its button.
-              const action = reconnectAction(attentionAccount, liveConnect);
               if (action.kind !== "button") {
                 return (
                   <span className="text-[11px] text-muted-foreground flex-shrink-0 max-w-[40%]">
@@ -1161,7 +1199,8 @@ export default function EmailPage() {
               );
             })()}
           </div>
-        )}
+          );
+        })()}
 
         {/* ── The sync banner (EM-S9, §14.4.6, D-EM-58) ──
             One row for each mailbox whose import runs, with its chip and a
@@ -1180,6 +1219,14 @@ export default function EmailPage() {
             named={accounts.length > 1}
             onRemove={() => setRemovingId(storageAccount.id)}
           />
+        )}
+
+        {/* ── Auto-run notice (task 2267, EM-G11c2) ──
+            For the Gmail mailbox in view that has an enabled rule and no
+            stored Auto-run choice. The rules step shows its own switch, so
+            the notice waits until the setup ends. */}
+        {selectedAccount && selectedAccount.provider === "gmail" && setupStage !== "rules" && (
+          <AutoRunNotice key={`auto-run-notice-${selectedAccount.id}`} account={selectedAccount} />
         )}
 
         {/* ── The first import of the mailbox in view ──
@@ -1341,7 +1388,7 @@ export default function EmailPage() {
             })
           : null;
         return (
-          <div className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
+          <div className="fixed bottom-[calc(var(--phone-bar-h)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
             <span className="text-foreground">
               {isMessage ? (
                 n.title
@@ -1373,7 +1420,7 @@ export default function EmailPage() {
 
       {/* Undo-send toast — on mobile, sits above the fixed bottom nav bar */}
       {pendingSend && (
-        <div className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
+        <div className="fixed bottom-[calc(var(--phone-bar-h)+1rem)] sm:bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 bg-card border border-border shadow-xl rounded-lg px-4 py-2.5 text-xs">
           <span className="text-foreground">Sending message…</span>
           <button
             onClick={() => useEmailStore.getState().undoSend()}

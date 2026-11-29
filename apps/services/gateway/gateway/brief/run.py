@@ -26,8 +26,10 @@ The order, for the run of *member* on *local_date*:
    that is past ``planned`` ends the job with no second gather.
 6. ``loop.snapshot``. An incomplete read raises, so the queue retries, and
    no claim comes from a read that lost a source.
-7. One claim for each shown card (``gather.claims``), then ``gathered``, the
-   template lead (``plan.brief_lead``), and ``ready``. With the in-app
+7. One claim for each shown card (``gather.claims``), then at most 3 counts
+   of the ``numbers`` section (``gather.number_claims``, BR-4c), only when a
+   line exists. Then ``gathered``, the template lead (``plan.brief_lead``),
+   and ``ready``. With the in-app
    surface on (``flags.in_app``), the run then moves ``ready`` to
    ``delivered`` (guarded) and stamps ``delivered_at``. Off, it stays
    ``ready``. No card: ``empty``, no lead and no claims. The writes and
@@ -45,6 +47,13 @@ Handled read that is not ok raises :class:`HandledIncomplete`, and the queue
 retries. The lead is the template lead (``gather.closeout_lead``), and
 :func:`_composes` is False for a close-out, so it makes no model call.
 
+**The acts** (BR-7b-2, ``core_brief.md`` §8). After ``done`` and ``moved``,
+the close-out reads the acts of the member's day (:func:`_acted_reads`):
+the allow-listed ``audit_event`` rows and the sent ``reach_outbox`` rows,
+from 00:00 to 24:00 in the offset of the slot. They make the section
+``acted`` (``gather.acted_claims``). A read that fails raises
+:class:`ActedIncomplete`, and the queue retries.
+
 **The ledger slot goes back** (``unattended.release``) when the run gathered
 nothing: an exception, a cancel (the worker's ``HANDLER_TIMEOUT``), a skip,
 or a lost claim. So a retry or a moved slot can begin it again. The release
@@ -61,13 +70,15 @@ never opens the app still has ``delivered_at``. BR-2d compares
 
 **The phrase step** (BR-2a-2, ``core_brief.md`` §4.4). It runs only when
 ``flags.compose(org)`` is on, the run has ``phrase.MIN_CLAIMS`` claims or
-more, and ``acb_llm.routed.routing_is_on()``. Else step 7 is as above, byte
-for byte, and no call runs. On:
+more (a count of ``numbers`` does not count), and
+``acb_llm.routed.routing_is_on()``. Else step 7 is as above, byte for byte,
+and no call runs. On:
 
 7a. ONE session commits the claims, ``gathered``, the template lead, and
     ``phrasing`` with ``model_request_id`` (``store.mark_phrasing``, the
     intent mark). The job stays claimed, and the session closes.
-7b. ``phrase.phrase`` makes the ONE call, with NO session open.
+7b. ``phrase.phrase`` makes the ONE call, with NO session open. It gets the
+    lines only (``gather.line_claims``), never a count of ``numbers``.
 7c. A new session holds the job claim, moves ``phrasing`` to ``ready``,
     writes the model lead with its claim ids, delivers when
     ``flags.in_app`` is on, and completes the job. A fence refusal
@@ -88,7 +99,7 @@ the seed hook and the prune hook.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from acb_common import assistant_profile, get_logger
@@ -123,6 +134,11 @@ class SnapshotIncomplete(Exception):
 class HandledIncomplete(Exception):
     """A Handled read of the close-out failed (``HandledRun.ok`` is False),
     so the ``done`` list is not the truth. The queue retries the run."""
+
+
+class ActedIncomplete(Exception):
+    """A read of the acts of the close-out failed (BR-7b-2), so the
+    ``acted`` list is not the truth. The queue retries the run."""
 
 
 class IdentityReadFailed(Exception):
@@ -205,37 +221,84 @@ def _why_not(prefs: dict[str, Any], slot_at: datetime, kind: str = planner.KIND)
     return None
 
 
-async def _closeout_reads(member: str, user: Any, run: store.Run, snap: Any,
-                          now: datetime) -> tuple[list[store.ClaimIn], str | None]:
+def day_window(local_date: date, slot_at: datetime) -> tuple[datetime, datetime]:
+    """The member's day of *local_date*, from 00:00 to 24:00, in the offset
+    of *slot_at*. The planner made the slot in the member's zone, so its
+    offset is the member's (BR-7b-2)."""
+    if slot_at.tzinfo is None:
+        raise ValueError("the day window needs an aware slot")
+    since = datetime.combine(local_date, time.min, tzinfo=slot_at.tzinfo)
+    return since, since + timedelta(days=1)
+
+
+async def _acted_reads(org: str, member: str, local_date: date,
+                       slot_at: datetime) -> tuple[list[Any], list[Any]]:
+    """The acts of the member's day (BR-7b-2): the allow-listed
+    ``audit_event`` rows (``acb_audit.read.acts``) and the sent
+    ``reach_outbox`` rows (``outbox.sent_rows``). The org comes from the
+    worker and the member from the payload, never from request input. A
+    read that fails raises :class:`ActedIncomplete`, so the queue retries,
+    as a Handled read that is not ok does."""
+    from acb_audit import read as audit_read
+
+    from gateway.reach.outbox import sent_rows
+
+    since, until = day_window(local_date, slot_at)
+    try:
+        acts = await asyncio.to_thread(audit_read.acts, org, member, since, until)
+        sent = await sent_rows(org, member, since, until)
+    except Exception as exc:
+        _log.warning("brief.acted_read_failed", error=type(exc).__name__)
+        raise ActedIncomplete(member) from exc
+    return acts, sent
+
+
+async def _closeout_reads(org: str, member: str, user: Any, run: store.Run, snap: Any,
+                          now: datetime, slot_at: datetime,
+                          ) -> tuple[list[store.ClaimIn], str | None]:
     """The claims and the template lead of a close-out (BR-2b-1). The
     Handled read runs here, as the member, because ``loop.snapshot`` does not
-    run it. A read that is not ok raises, so the queue retries."""
+    run it. A read that is not ok raises, so the queue retries. Then the
+    acts of the day (BR-7b-2, :func:`_acted_reads`) make the section
+    ``acted``, after ``done`` and ``moved``."""
     from gateway.routes.shell import handled
 
     closed = await handled.handled_run(user, now, budget_s=HANDLED_BUDGET_S)
     if not closed.ok:
         raise HandledIncomplete(member)
     claims = gather.closeout_claims(closed.closed, snap.cards, now)
-    return claims, gather.closeout_lead(run.local_date, claims)
+    acts, sent = await _acted_reads(org, member, run.local_date, slot_at)
+    acted = gather.acted_claims(acts, sent, snap.cards, closed.closed, len(claims))
+    if acted.claims:
+        _log.info("brief.acted", lines=len(acted.claims), acts=acted.total, shown=acted.shown,
+                  no_policy=gather.no_policy_count(acted.claims))
+    claims += acted.claims
+    return claims, gather.closeout_lead(run.local_date, claims, acted)
 
 
 async def _gather(org: str, member: str, user: Any, run: store.Run, claim: queue.Claim,
-                  now: datetime) -> str:
+                  now: datetime, slot_at: datetime) -> str:
     """Steps 6 and 7. Answers ``ready``, ``delivered``, ``empty``,
     ``exists`` or ``lost``. A close-out takes the claims of
-    :func:`_closeout_reads`, and the rest is the same."""
+    :func:`_closeout_reads`, and the rest is the same. *slot_at* is the
+    aware slot of the payload, in the member's offset."""
     from gateway.reach import loop
 
     snap = await loop.snapshot(org, user, now)
     if not snap.complete:
         raise SnapshotIncomplete(member)
     if run.kind == planner.CLOSEOUT:
-        claims, lead = await _closeout_reads(member, user, run, snap, now)
+        claims, lead = await _closeout_reads(org, member, user, run, snap, now, slot_at)
     else:
         claims = gather.claims(snap.cards, now)
         parts = plan.brief_parts(snap.cards, run.local_date, now=now)
         lead = plan.brief_lead(parts) if parts is not None else None
-    if claims and lead is not None and _composes(org, len(claims), run.kind):
+        if claims and lead is not None:
+            # BR-4c: the counts go after the lines, and only with a line. So a
+            # run with no line stays ``empty``.
+            claims += gather.number_claims(snap.cards, claims[-1].position + 1, snap.capped)
+    if claims and lead is not None and _composes(
+            org, len(gather.line_claims(claims)), run.kind):
         return await _gather_and_phrase(org, member, run, claim, claims, lead, now)
     async with tenant_session(org) as db:
         if not await queue.hold(db, claim):
@@ -317,7 +380,10 @@ async def _gather_and_phrase(org: str, member: str, run: store.Run, claim: queue
     # The session is closed: the call holds no connection and no lock.
     phrased: phrase.Phrased | None = None
     try:
-        phrased = await phrase.phrase(member, stored, ref=ref, block=block)
+        # BR-4c: the model reads and cites the lines only. The fence checks
+        # numbers, so a cited count could lose its "At least".
+        phrased = await phrase.phrase(member, gather.line_claims(stored), ref=ref,
+                                      block=block)
     except routed.RoutedRefusal as exc:
         _log.warning("brief.phrase_failed", error="RoutedRefusal", router_status=exc.status)
     except Exception as exc:
@@ -350,8 +416,9 @@ async def _ready(db: Any, org: str, member: str, run_id: str, now: datetime,
 def _stored_lead(run: store.Run, claims: list[store.Claim]) -> str | None:
     """The template lead of a run from its stored claims, as
     ``chat_brief.stored_parts`` reads a stored run: the date title, one
-    line for each claim, and no "more" count. None with no claim."""
-    lines = [c.text for c in sorted(claims, key=lambda c: c.position)]
+    line for each claim, and no "more" count. A count of the ``numbers``
+    section is not a line. None with no line."""
+    lines = [c.text for c in sorted(gather.line_claims(claims), key=lambda c: c.position)]
     if not lines:
         return None
     title = f"Your day, {plan._date_words(run.local_date)}"
@@ -406,7 +473,7 @@ async def _run_slot(org: str, member: str, local_date: date, slot_at: datetime,
         _log.info("brief.run_exists", state=created.run.state)
         await _settle_done(org, claim, now)
         return "exists"
-    return await _gather(org, member, user, created.run, claim, now)
+    return await _gather(org, member, user, created.run, claim, now, slot_at)
 
 
 async def run(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:

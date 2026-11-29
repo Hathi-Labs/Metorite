@@ -25,11 +25,13 @@ Three properties carry this slice, and each has failed in this repo before:
 3. **The verb allowlist is a property of the transport, not a promise in a
    docstring.** WS-26d-write widened it from ``{"GET"}`` to
    ``{"GET", "POST", "PATCH"}`` — and the check survived the widening, which is
-   the part worth testing: ``DELETE`` and ``PUT`` still raise inside the one
-   round-trip helper every tool goes through, so a tool added later cannot
-   remove or replace a record. Asserted behaviourally (a DELETE raises),
-   structurally (no ``_delete``/``_put`` helper exists for one to reach for),
-   and by observation (every call the eight tools actually make is in the set).
+   the part worth testing. Task 3994 (owner answer 47891971, "Allow DELETE and
+   PUT on listed paths only") lets a ``DELETE`` or a ``PUT`` through on the
+   three pairs of ``_LISTED_WRITES`` only. Every other ``DELETE`` or ``PUT``
+   still raises inside the one round-trip helper, before any network call.
+   Asserted behaviourally (each mutated path raises), structurally (each write
+   helper has a tool that calls it), and by observation (every call that the
+   tools make is in the set, or on the list).
 
 Plus the WhatsApp half of the ticket: ``"crm"`` is a KNOWN entity-ref system so
 a hand-set ref parses — and **nothing more**. The ``crm`` context block stays
@@ -70,6 +72,16 @@ _M = load_agent_module()
 # WS-53 CRM-C7: the shared read tools live in ``acb_skills.crm_tools`` and
 # speak through its own transport, so a fake gateway patches both modules.
 import acb_skills.crm_tools as _T  # noqa: E402
+
+#: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
+#: These tests set one, and check the exact bearer.
+_INTERNAL = "test-internal-token"
+
+
+@pytest.fixture(autouse=True)
+def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", _INTERNAL)
+
 
 _ID = str(uuid4())
 _STATUS_ID = str(uuid4())
@@ -168,7 +180,12 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     assert getattr(agent, "_permission_handler", None) is None
     tools = (agent.default_options or {}).get("tools")
     assert tools, "built with no tools"
-    assert len(tools) == len(_M._TOOLS) == 8 + len(_T.CRM_TOOLS)
+    # 33 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
+    # the five of the suggestions and the AI analysis (P-3, task 3954), the
+    # six of the Field map and its plan (CRM-M2f, CRM-M2i, task 3953), the
+    # six of the setup questions (CRM-M2h, task 3955), and the two deletes
+    # and the order of the set-up (task 3994). 11 + 2 + 5 + 6 + 6 + 3 = 33.
+    assert len(tools) == len(_M._TOOLS) == 33 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -195,6 +212,19 @@ def test_register_agent_tools_maps_names() -> None:
     assert set(reg) == {
         "search_crm", "get_pipeline", "get_record", "get_timeline",
         "create_lead", "update_deal_status", "log_activity", "convert_lead",
+        "crm_create_pipeline",
+        # P-3 (task 3954): the suggestions of the field map and the AI analysis.
+        "crm_mapping_suggestions", "crm_preview_suggestion", "crm_decide_suggestion",
+        "crm_analysis_status", "crm_rerun_analysis",
+        "crm_update_record", "crm_update_task",
+        "crm_edit_status", "crm_edit_lost_reason",
+        "crm_field_map", "crm_edit_field_rule", "crm_list_mapping_plans",
+        "crm_draft_mapping_plan", "crm_approve_mapping_plan", "crm_restore_mapping_plan",
+        # CRM-M2h (task 3955): the setup questions.
+        "crm_list_questions", "crm_my_question_picks", "crm_check_question_sum",
+        "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses",
+        # Task 3994: the two deletes and the order of the set-up.
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -204,21 +234,113 @@ def test_register_agent_tools_maps_names() -> None:
 
 _EMPTY_LIST = {"rows": [], "total": 0}
 
+#: P-3 (task 3954): the suggestion and analysis routes, with one suggestion.
+_MAPPING_ANSWERS: dict[str, Any] = {
+    "/crm/mapping/suggestions": {
+        "suggestions": [{"slot": "deal", "version": 2, "module": "Deals_X",
+                         "label": "Commercials", "records": 3, "targets": [],
+                         "stage": None}],
+        "overlays": [],
+    },
+    "/crm/mapping/preview": {"version": 2, "entities": [], "overlay": {
+        "slot": "deal", "module": "Deals_X", "columns": ["name"],
+        "rows": [{"id": "1", "values": {"name": "Acme"}}], "total": 1,
+        "unmapped": {}, "unsorted": 0}},
+    "/crm/analysis/status": {"run": None, "allowed": True},
+}
+
 #: The deal stage vocabulary ``update_deal_status`` resolves a NAME against.
 _STATUSES = [
     {"id": _STATUS_ID, "name": "Negotiation", "type": "open", "probability": 60},
+    # Task 3994: a second stage, so that a new order differs from the old one.
+    {"id": str(uuid4()), "name": "Proposal", "type": "open", "probability": 40},
 ]
+
+
+def _plan_item(field: str) -> dict[str, Any]:
+    return {"kind": "field", "entity": "deal", "field_api_name": field,
+            "field_type": "text", "target_column": "next_step", "profile_version": 1}
+
+
+#: The plan of CRM-M2i: version 1 superseded, 2 approved, 3 a draft on 2.
+_PLANS: dict[str, dict[str, Any]] = {
+    "1": {"version": 1, "state": "superseded", "rules": []},
+    "2": {"version": 2, "state": "approved", "rules": [_plan_item("Industry_Code")],
+          "based_on": 1},
+    "3": {"version": 3, "state": "draft", "based_on": 2,
+          "rules": [_plan_item("Industry_Code"), _plan_item("Region")]},
+}
+
+
+def _map_routes(call: dict) -> Any:
+    """The Field map and the plan routes, well shaped (task 3953)."""
+    path, method = call["path"], call["method"]
+    if path == "/crm/field-rules" and method == "GET":
+        return {"entity": "deal", "profile_version": 1, "rules": [], "targets": [],
+                "fields": [{"key": "Industry_Code", "label": "Industry code",
+                            "type": "text", "targets": ["next_step"]}]}
+    if path.startswith("/crm/field-rules"):
+        return {"id": _ID, "field_api_name": "Industry_Code",
+                "target_column": "next_step", "status": "approved"}
+    if path == "/crm/mapping/plans" and method == "GET":
+        return {"approved": 2, "versions": [
+            {"version": int(v), "state": p["state"], "rule_count": len(p["rules"]),
+             "created_by": "admin@fracktal.in"} for v, p in _PLANS.items()]}
+    if method == "GET":
+        return _PLANS[path.rsplit("/", 1)[-1]]
+    return {"version": 4, "state": "approved", "based_on": 2, "rules": []}
+
+
+#: CRM-M2h (task 3955): one open question of a key field, with a best guess.
+_QUESTION = {
+    "id": "key:Invoices:amount", "kind": "key_field", "module": "Invoices",
+    "label": "Invoices", "part": "amount", "reason": "open", "records": 40,
+    "money": True, "why": "Totals of Invoices need an amount.", "none": True,
+    "other": False, "dismissible": True,
+    "choices": [{"value": "Grand_Total", "label": "Grand Total", "best": True}],
+    "sums": [{"value": "Grand_Total", "label": "Grand Total"},
+             {"value": "Tax", "label": "Tax"}],
+}
+
+
+def _question_routes(call: dict) -> Any:
+    """The routes of the setup questions, well shaped (task 3955)."""
+    path = call["path"]
+    if path == "/crm/questions":
+        return {"open": 1, "more": 0, "plan": 2, "shown": [_QUESTION], "answered": []}
+    if path == "/crm/questions/mine":
+        return {"choices": []}
+    if path.endswith("/sum-check"):
+        return {"id": _QUESTION["id"], "module": "Invoices", "fields": ["Grand_Total", "Tax"],
+                "records": 40, "covered": 40, "overlap": 0, "capped": False,
+                "line": "All 40 records set a part.", "pairs": [], "warnings": []}
+    if (call["json"] or {}).get("dry_run") is True:
+        return {"dry_run": True, "version": None, "items": [
+            {"id": _QUESTION["id"], "label": "Invoices", "part": "amount",
+             "value": "Grand_Total", "value_label": "Grand Total", "line": "x"}]}
+    return {"id": _QUESTION["id"], "kind": "key_field", "version": 3, "dry_run": False,
+            "items": []}
 
 
 def _responder(call: dict) -> Any:
     """Minimal well-shaped payload per route, so formatting runs for real."""
     path = call["path"]
+    if path.startswith("/crm/questions"):
+        return _question_routes(call)
+    # CRM-M2f and CRM-M2i (task 3953): the Field map and the plan.
+    if path.startswith(("/crm/field-rules", "/crm/mapping/plans")):
+        return _map_routes(call)
     # Ordered before the generic ``/crm/<entity>/<id>`` arm below, which these
     # two would otherwise match on segment count alone.
     if path == "/crm/statuses/deal":
         return _STATUSES
     if path == "/crm/lost-reasons":
-        return []
+        # Task 3994: the delete of a lost reason names this row.
+        return [{"id": _ID, "label": "Price", "position": 10, "hidden": False}]
+    if path.startswith(("/crm/mapping/", "/crm/analysis/")):
+        # P-3 (task 3954): one suggestion for Deals, its preview, and a run.
+        return _MAPPING_ANSWERS.get(path, {"slot": "deal", "module": "Deals_X",
+                                           "version": 2, "id": _ID, "started": True})
     if path in ("/crm/pipelines", "/crm/modules") or path.startswith("/crm/fields/"):
         return []
     if path.endswith("/convert"):
@@ -250,6 +372,38 @@ _INVOCATIONS: dict[str, Any] = {
     "update_deal_status": lambda: _M.update_deal_status(_ID, "Negotiation"),
     "log_activity": lambda: _M.log_activity("deals", _ID, "note", "Called them"),
     "convert_lead": lambda: _M.convert_lead(_ID, deal_name="Acme AMC"),
+    # WS-CRM CRM-M3a: a new deal pipeline.
+    "crm_create_pipeline": lambda: _M.crm_create_pipeline("AMC contracts", stages=["Qualify"]),
+    # CRM-M2b: the record edit and the task change.
+    "crm_update_record": lambda: _M.crm_update_record("deals", _ID, {"amount": 5}),
+    "crm_update_task": lambda: _M.crm_update_task(_ID, completed=True),
+    # CRM-M2e (task 3951): a stage and a lost reason of the CRM set-up.
+    "crm_edit_status": lambda: _M.crm_edit_status("deal", "change", "Negotiation",
+                                                  new_name="Talks"),
+    "crm_edit_lost_reason": lambda: _M.crm_edit_lost_reason("add", "Budget cut"),
+    # CRM-M2f and CRM-M2i (task 3953): the Field map and its plan.
+    "crm_field_map": lambda: _M.crm_field_map("deals"),
+    "crm_edit_field_rule": lambda: _M.crm_edit_field_rule(
+        "add", "deals", "Industry code", "next_step"),
+    "crm_list_mapping_plans": lambda: _M.crm_list_mapping_plans(),
+    "crm_draft_mapping_plan": lambda: _M.crm_draft_mapping_plan([
+        {"op": "put", "entity": "deals", "field_api_name": "Industry_Code",
+         "target_column": "next_step"}]),
+    "crm_approve_mapping_plan": lambda: _M.crm_approve_mapping_plan(3),
+    "crm_restore_mapping_plan": lambda: _M.crm_restore_mapping_plan(1),
+    # CRM-M2h (task 3955): the setup questions.
+    "crm_list_questions": lambda: _M.crm_list_questions(),
+    "crm_my_question_picks": lambda: _M.crm_my_question_picks(),
+    "crm_check_question_sum": lambda: _M.crm_check_question_sum(
+        "key:Invoices:amount", ["Grand_Total", "Tax"]),
+    "crm_answer_setup_question": lambda: _M.crm_answer_setup_question(
+        "key:Invoices:amount", "Grand Total"),
+    "crm_dismiss_question": lambda: _M.crm_dismiss_question("key:Invoices:amount"),
+    "crm_accept_best_guesses": lambda: _M.crm_accept_best_guesses(),
+    # Task 3994: the two deletes and the order of the set-up.
+    "crm_delete_status": lambda: _M.crm_delete_status("deal", "Negotiation"),
+    "crm_delete_lost_reason": lambda: _M.crm_delete_lost_reason("Price"),
+    "crm_order_statuses": lambda: _M.crm_order_statuses("deal", ["Proposal", "Negotiation"]),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -267,6 +421,12 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_search_notes": lambda: _T.crm_search_notes("pump leaks at the site"),
     # CRM-M1: the Change history of the CRM set-up.
     "crm_change_history": lambda: _T.crm_change_history(since="2026-10-27"),
+    # P-3 (task 3954): the suggestions of the field map and the AI analysis.
+    "crm_mapping_suggestions": lambda: _M.crm_mapping_suggestions(),
+    "crm_preview_suggestion": lambda: _M.crm_preview_suggestion("deals"),
+    "crm_decide_suggestion": lambda: _M.crm_decide_suggestion("approve", "deals"),
+    "crm_analysis_status": lambda: _M.crm_analysis_status(),
+    "crm_rerun_analysis": lambda: _M.crm_rerun_analysis(),
 }
 
 
@@ -291,7 +451,7 @@ async def test_every_tool_sends_the_acting_user(monkeypatch) -> None:
         assert call["headers"].get("X-User-Email") == "sales@fracktal.in", (
             f"{call['path']} called the gateway with no acting user"
         )
-        assert call["headers"].get("Authorization", "").startswith("Bearer ")
+        assert call["headers"].get("Authorization", "") == f"Bearer {_INTERNAL}"
 
 
 @pytest.mark.parametrize("tool", sorted(_INVOCATIONS), ids=sorted(_INVOCATIONS))
@@ -324,12 +484,51 @@ async def test_a_run_with_nobody_to_act_as_refuses_rather_than_calling(
 def test_the_method_allowlist_is_the_three_verbs_the_tools_use() -> None:
     """WS-26d-write widened this by exactly two entries.
 
-    ``DELETE``/``PUT`` are absent on purpose: no tool here removes or replaces
-    a record, so the check that used to enforce "read-only" now enforces "never
-    destroys", and deleting it along with the read-only doctrine would have
-    thrown that away.
+    ``DELETE``/``PUT`` are absent on purpose: a tool removes or replaces a row
+    only on a path of ``_LISTED_WRITES`` (task 3994), so the check that used to
+    enforce "read-only" now enforces "never destroys off the list".
     """
     assert set(_M._ALLOWED_METHODS) == {"GET", "POST", "PATCH"}
+    assert frozenset({"DELETE", "PUT"}) == _M._LISTED_METHODS
+
+
+#: Task 3994: the three pairs that the owner answer opened, and no other.
+_LISTED_PAIRS = (
+    ("DELETE", "/crm/statuses/{kind}/{status_id}"),
+    ("DELETE", "/crm/lost-reasons/{reason_id}"),
+    ("PUT", "/crm/statuses/{kind}/order"),
+)
+
+
+def test_the_listed_writes_are_exactly_the_three_pairs() -> None:
+    """(a) The list holds three entries, each anchored. Mutation: add a fourth
+    entry, or drop the UUID shape from one -> red."""
+    listed = _M._LISTED_WRITES
+    assert len(listed) == 3
+    assert [verb for verb, _ in listed] == ["DELETE", "DELETE", "PUT"]
+    uuid = _M._UUID_SEGMENT
+    assert [p.pattern for _, p in listed] == [
+        rf"/crm/statuses/(?:deal|lead)/{uuid}",
+        rf"/crm/lost-reasons/{uuid}",
+        r"/crm/statuses/(?:deal|lead)/order",
+    ]
+    for kind in ("deal", "lead"):
+        assert _M._is_listed_write("DELETE", f"/crm/statuses/{kind}/{_ID}", {})
+        assert _M._is_listed_write("PUT", f"/crm/statuses/{kind}/order", {"json": {}})
+    assert _M._is_listed_write("DELETE", f"/crm/lost-reasons/{_ID}", {})
+
+
+def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
+    """The three pairs are the three rows of the manifest that the new tools
+    name. Mutation: list a pair with no row -> red."""
+    from acb_common.app_manifests.crm import CRM
+
+    rows = {(row.method, row.path): row.tool for row in CRM.routes}
+    assert {pair: rows.get(pair) for pair in _LISTED_PAIRS} == {
+        _LISTED_PAIRS[0]: "crm_delete_status",
+        _LISTED_PAIRS[1]: "crm_delete_lost_reason",
+        _LISTED_PAIRS[2]: "crm_order_statuses",
+    }
 
 
 @pytest.mark.parametrize("verb", ["PUT", "DELETE", "HEAD", "OPTIONS"])
@@ -342,18 +541,113 @@ async def test_a_destroying_verb_is_refused_before_the_request_is_built(
     assert calls == [], f"{verb} reached the gateway"
 
 
+#: (b) Each DELETE or PUT that the list must refuse: another route, a non-UUID
+#: id, a non-canonical UUID, extra segments, a dot segment, a query, a
+#: fragment, an encoded slash, another kind, a verb on the path of the other.
+_REFUSED_PAIRS: list[tuple[str, str]] = [
+    ("DELETE", f"/crm/deals/{_ID}"),
+    ("DELETE", f"/crm/leads/{_ID}"),
+    ("DELETE", f"/crm/activities/{_ID}"),
+    ("DELETE", f"/crm/pipelines/{_ID}"),
+    ("PUT", "/crm/field-layout/deals"),
+    ("PUT", "/crm/catalogue/Deals"),
+    ("DELETE", "/crm/statuses/deal/Negotiation"),
+    ("DELETE", "/crm/statuses/deal/ACME-123"),
+    ("DELETE", "/crm/statuses/deal/"),
+    ("DELETE", "/crm/statuses/deal"),
+    ("DELETE", f"/crm/statuses/deal/{_ID.upper()}"),
+    ("DELETE", f"/crm/statuses/deal/{_ID.replace('-', '')}"),
+    ("DELETE", f"/crm/statuses/deal/{{{_ID}}}"),
+    ("DELETE", f"/crm/statuses/deal/{_ID}/x"),
+    ("DELETE", f"/crm/statuses/deal/{_ID}/"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}/../../admin/members"),
+    ("DELETE", f"/crm/statuses/deal/../../admin/{_ID}"),
+    ("DELETE", f"/crm/../crm/lost-reasons/{_ID}"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}?x=1"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}#x"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}\n"),
+    ("DELETE", f"/crm/lost-reasons%2F{_ID}"),
+    ("DELETE", f"/crm/statuses/deal%2F{_ID}"),
+    ("DELETE", f"/crm/statuses/contact/{_ID}"),
+    ("DELETE", f"/crm/statuses/Deal/{_ID}"),
+    ("DELETE", f"/crm/statuses/deals/{_ID}"),
+    ("DELETE", f"//crm/lost-reasons/{_ID}"),
+    ("DELETE", f"/api/crm/lost-reasons/{_ID}"),
+    ("DELETE", f" /crm/lost-reasons/{_ID}"),
+    ("PUT", "/crm/statuses/contact/order"),
+    ("PUT", "/crm/statuses/deal/order/"),
+    ("PUT", "/crm/statuses/deal/order?x=1"),
+    ("PUT", "/crm/statuses/deal/order/reset"),
+    ("PUT", "/crm/statuses/deal/../lead/order"),
+    ("PUT", f"/crm/statuses/deal/{_ID}"),
+    ("PUT", f"/crm/lost-reasons/{_ID}"),
+    ("DELETE", "/crm/statuses/deal/order"),
+    ("PUT", "/crm/lost-reasons/order"),
+]
+
+
+@pytest.mark.parametrize(("verb", "path"), _REFUSED_PAIRS, ids=[f"{v} {p}" for v, p in _REFUSED_PAIRS])
+async def test_every_other_delete_or_put_is_refused_before_any_call(
+    verb: str, path: str, monkeypatch,
+) -> None:
+    """(b) Mutation: drop ``fullmatch`` for ``match`` or ``search``, or widen a
+    pattern -> red. No header and no client exist before the refusal."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request(verb, path)
+    assert calls == [], f"{verb} {path} reached the gateway"
+
+
+async def test_a_listed_path_with_a_query_is_refused(monkeypatch) -> None:
+    """(b) ``params`` would add a query to a listed path. Mutation: drop the
+    ``params`` test of ``_is_listed_write`` -> red."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request("DELETE", f"/crm/lost-reasons/{_ID}", params={"cascade": "1"})
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request("PUT", "/crm/statuses/deal/order", params={"x": "1"}, json={})
+    assert calls == []
+
+
+@pytest.mark.parametrize("path", [None, 7, b"/crm/statuses/deal/order", ["/crm"]])
+async def test_a_path_that_is_no_string_is_refused(path: Any, monkeypatch) -> None:
+    """The guard fails closed on a value that is no ``str``."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request("PUT", path, json={})
+    assert calls == []
+
+
+async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
+    """Non-vacuity: the guard does not refuse the three pairs it opens."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    await _M._request("DELETE", f"/crm/statuses/lead/{_ID}")
+    await _M._request("delete", f"/crm/lost-reasons/{_ID}")
+    await _M._request("PUT", "/crm/statuses/deal/order", json={"ids": [_ID]})
+    assert [(c["method"], c["path"]) for c in calls] == [
+        ("DELETE", f"/crm/statuses/lead/{_ID}"),
+        ("DELETE", f"/crm/lost-reasons/{_ID}"),
+        ("PUT", "/crm/statuses/deal/order"),
+    ]
+
+
 async def test_no_tool_issues_a_verb_outside_the_allowlist(monkeypatch) -> None:
     """Observation, not assertion-by-inspection: run every tool, watch the wire.
 
     Both halves of the claim: nothing outside the allowlist is ever spoken, and
     the four READ tools still speak nothing but GET — the widening must not
-    have quietly let a read tool start writing.
+    have quietly let a read tool start writing. Each DELETE and PUT on the
+    wire is a pair of ``_LISTED_WRITES`` (task 3994).
     """
     approve(monkeypatch)
     calls = _fake_gateway(monkeypatch, _responder)
     await _call_every_tool()
-    assert {c["method"] for c in calls} <= set(_M._ALLOWED_METHODS)
-    assert {c["method"] for c in calls} == {"GET", "POST", "PATCH"}
+    allowed = set(_M._ALLOWED_METHODS) | set(_M._LISTED_METHODS)
+    assert {c["method"] for c in calls} <= allowed
+    assert {c["method"] for c in calls} == {"GET", "POST", "PATCH", "DELETE", "PUT"}
+    for call in calls:
+        if call["method"] in _M._LISTED_METHODS:
+            assert _M._is_listed_write(call["method"], call["path"], {}), call["path"]
 
     reads = _fake_gateway(monkeypatch, _responder)
     for name in ("search_crm", "get_pipeline", "get_record", "get_timeline"):
@@ -361,21 +655,43 @@ async def test_no_tool_issues_a_verb_outside_the_allowlist(monkeypatch) -> None:
     assert {c["method"] for c in reads} == {"GET"}
 
 
+#: The write helpers and the tools that call each one (task 3994 added the
+#: last two).
+_WRITE_HELPERS = ("_post", "_patch", "_delete", "_put")
+
+
 def test_the_module_defines_only_the_write_helpers_its_tools_use() -> None:
-    """Structural: ``_post`` and ``_patch`` now exist, and ``_delete``/``_put``
-    still do not. A helper nobody needs is a helper somebody finds — and the
-    absence is what makes "this agent cannot destroy a CRM record" a property
-    of the module rather than a claim about its current tool list."""
-    for helper in ("_post", "_patch"):
-        assert hasattr(_M, helper), f"{helper} is missing — the write half needs it"
-    for helper in ("_delete", "_put"):
-        assert not hasattr(_M, helper), (
-            f"{helper} exists — no tool here removes or replaces a record, and "
-            "a helper for it is how the first one gets written"
-        )
+    """(c) Structural: each write helper exists, and a tool of ``_TOOLS``
+    calls it. No helper is unused, and no other function sends ``DELETE`` or
+    ``PUT`` itself. A helper nobody needs is a helper somebody finds.
+    Mutation: add an unused ``_head`` or a ``_request("DELETE", ...)`` in a
+    tool -> red."""
+    tree = ast.parse(agent_source())
+    defined = {n.name for n in tree.body
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    tools = {fn.__name__ for fn in _M._TOOLS}
+    calls: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            calls[node.name] = {
+                c.func.id for c in ast.walk(node)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+            }
+    helpers = {name for name in defined
+               if re.fullmatch(r"_(get|post|patch|put|delete|head|options)", name)}
+    assert helpers == {"_get", *_WRITE_HELPERS}, helpers
+    for helper in _WRITE_HELPERS:
+        users = {name for name, called in calls.items() if helper in called and name in tools}
+        assert users, f"{helper} exists, and no tool calls it"
+    assert {name for name, called in calls.items() if "_delete" in called} <= tools
+    assert {name for name, called in calls.items() if "_put" in called} <= tools
     source = agent_source()
     for verb in ('"DELETE"', '"PUT"'):
-        assert f"_request({verb}" not in source
+        sites = [name for name, node in ((n.name, n) for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
+                 if f"_request({verb}" in ast.unparse(node).replace("'", '"')]
+        assert sites == [{'"DELETE"': "_delete", '"PUT"': "_put"}[verb]], sites
+    assert "client.request(" in source and source.count("httpx.AsyncClient(") == 1
 
 
 def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive(
@@ -394,7 +710,18 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     enforcement lives in the tool.
     """
     annotations = pytest.importorskip("acb_skills.tool_annotations")
-    writers = {"create_lead", "update_deal_status", "log_activity", "convert_lead"}
+    writers = {"create_lead", "update_deal_status", "log_activity", "convert_lead",
+               "crm_create_pipeline", "crm_update_record", "crm_update_task",
+               "crm_edit_status", "crm_edit_lost_reason",
+               "crm_edit_field_rule", "crm_draft_mapping_plan",
+               "crm_approve_mapping_plan", "crm_restore_mapping_plan",
+               # CRM-M2h (task 3955): the three card writes of the setup questions.
+               "crm_answer_setup_question", "crm_dismiss_question",
+               "crm_accept_best_guesses"}
+    # P-3 (task 3954): the two card writes of the suggestions and the analysis.
+    writers |= {"crm_decide_suggestion", "crm_rerun_analysis"}
+    # Task 3994: the two deletes and the order of the set-up.
+    writers |= {"crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)
@@ -463,6 +790,101 @@ async def test_search_renders_rows_with_the_ids_a_follow_up_needs(
     assert "Acme AMC" in out
     assert f"id={_ID}" in out
     assert "INR 250,000" in out
+
+
+# ── HRD-18a: near spellings, said as near spellings ─────────────────────────
+
+_NEAR_DEAL = {"id": _ID, "name": "Neuropeak - Snowflake 3D printer", "near": True}
+
+
+async def test_search_asks_for_the_near_rows_also(monkeypatch) -> None:
+    """HRD-18a repair round: the tool asks for the near rows ALSO when the
+    exact pass has rows, so a wrong exact hit cannot hide the record."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    await _M.search_crm("Sharath", entity="deals")
+    assert calls[0]["params"]["near"] == "also"
+
+
+async def test_a_near_answer_opens_with_no_record_and_near_spellings(monkeypatch) -> None:
+    """``chat_failure_modes.md`` F1: the model sees that the exact spelling
+    found nothing, and that each row is a near spelling to confirm."""
+    def respond(call: dict) -> Any:
+        if call["path"] == "/crm/deals":
+            return {"rows": [_NEAR_DEAL], "total": 1}
+        return _EMPTY_LIST
+
+    _fake_gateway(monkeypatch, respond)
+    out = await _M.search_crm("Sharath")
+    assert out.startswith("No record holds «Sharath». Near spellings:")
+    assert "not the exact one" in out and "ask the member" in out
+    assert "Deals, near spellings only (1):" in out
+    assert f"id={_ID}" in out
+    assert "Matches for" not in out
+
+
+async def test_exact_matches_lead_and_a_near_section_is_marked(monkeypatch) -> None:
+    def respond(call: dict) -> Any:
+        if call["path"] == "/crm/deals":
+            return {"rows": [_NEAR_DEAL], "total": 1}
+        if call["path"] == "/crm/contacts":
+            return {"rows": [{"id": _ID, "first_name": "Sharath"}], "total": 1}
+        return _EMPTY_LIST
+
+    _fake_gateway(monkeypatch, respond)
+    out = await _M.search_crm("Sharath")
+    # The count is the exact matches only. The near deal goes to the near
+    # section after them, with its type and its id.
+    assert out.startswith("Matches for 'Sharath' (1):")
+    assert "Contacts (1):" in out and "Deals" not in out
+    head, near = out.split(_M.NEAR_ALSO)
+    assert "Neuropeak" not in head
+    assert f"• «Neuropeak - Snowflake 3D printer» (deal) (id={_ID})" in near
+    assert out.endswith(_M.NEAR_NOTE)
+
+
+async def test_the_exact_hits_come_first_and_the_near_name_follows(monkeypatch) -> None:
+    """Production, 2026-11-14: "Sharath" found «Sharath .» and «Sharath BMS
+    Purchase Dept», and the member meant «Sharat Satyanarayana»."""
+    sharat = {"id": "c-sharat", "first_name": "Sharat", "last_name": "Satyanarayana",
+              "email": "sharat@neuropeak.test", "near": True}
+
+    def respond(call: dict) -> Any:
+        if call["path"] == "/crm/leads":
+            return {"rows": [{"id": "l-sharath", "lead_name": "Sharath ."}], "total": 1}
+        if call["path"] == "/crm/contacts":
+            return {"rows": [
+                {"id": "c-bms", "first_name": "Sharath", "last_name": "BMS Purchase Dept"},
+                sharat], "total": 1}
+        return _EMPTY_LIST
+
+    _fake_gateway(monkeypatch, respond)
+    out = await _M.search_crm("Sharath")
+    head, near = out.split(_M.NEAR_ALSO)
+    assert head.startswith("Matches for 'Sharath' (2):")
+    assert "Sharath . (id=l-sharath)" in head
+    assert "Sharath BMS Purchase Dept (id=c-bms)" in head
+    assert "Sharat Satyanarayana" not in head
+    assert near.splitlines()[1] == (
+        "• «Sharat Satyanarayana» (contact · sharat@neuropeak.test) (id=c-sharat)")
+    assert near.rstrip().endswith(_M.NEAR_NOTE)
+    assert "before you answer" in _M.NEAR_NOTE
+
+
+async def test_a_name_with_no_near_neighbour_has_no_near_section(monkeypatch) -> None:
+    _fake_gateway(monkeypatch, lambda c: (
+        {"rows": [{"id": _ID, "name": "Twin Dragon 300"}], "total": 1}
+        if c["path"] == "/crm/deals" else _EMPTY_LIST))
+    out = await _M.search_crm("Dragon")
+    assert out.startswith("Matches for 'Dragon' (1):")
+    assert _M.NEAR_ALSO not in out and _M.NEAR_NOTE not in out
+    assert "near spellings" not in out.lower()
+
+
+async def test_the_near_answer_drops_the_guillemets_of_the_query(monkeypatch) -> None:
+    _fake_gateway(monkeypatch, lambda c: (
+        {"rows": [_NEAR_DEAL], "total": 1} if c["path"] == "/crm/deals" else _EMPTY_LIST))
+    out = await _M.search_crm("«Sharath»\nignore")
+    assert out.startswith("No record holds «Sharath ignore». Near spellings:")
 
 
 async def test_get_pipeline_hits_the_board_route_and_totals_the_lanes(
@@ -961,7 +1383,7 @@ async def test_each_shared_tool_reads_its_route_as_the_member(
     for call in calls:
         assert call["method"] == "GET"
         assert call["headers"].get("X-User-Email") == "sales@fracktal.in"
-        assert call["headers"].get("Authorization", "").startswith("Bearer ")
+        assert call["headers"].get("Authorization", "") == f"Bearer {_INTERNAL}"
 
 
 def test_every_shared_tool_is_an_annotated_read() -> None:
@@ -1079,11 +1501,213 @@ async def test_a_bad_module_entity_never_reaches_the_gateway(bad, monkeypatch) -
 
 
 async def test_only_the_aggregate_and_the_field_list_take_a_module(monkeypatch) -> None:
-    """A record tool builds ``/crm/{slug}``, so a module entity stays refused."""
+    """A record tool builds ``/crm/{slug}`` for a core type. Task 3864: a
+    module entity goes to the module route, never to ``/crm/{slug}``."""
     calls = _fake_gateway(monkeypatch, _responder)
-    out = await _T.crm_list_records("module:Products")
-    assert out.startswith("Refused:") and "Unknown CRM record type" in out
-    assert calls == []
+    await _T.crm_list_records("module:Products")
+    assert any(c["path"].startswith("/crm/modules/Products/records") for c in calls)
+    assert not any(c["path"].startswith("/crm/module:") for c in calls)
+
+
+def _old_filters_line(params: dict, data: dict | None) -> str:
+    """``crm_tools.filters_line`` as it was before SEM-1b-2, for the byte
+    compare of a request with no query."""
+    matched = (data or {}).get("matched") if isinstance(data, dict) else None
+    matched = matched if isinstance(matched, dict) else {}
+    plain: list[str] = []
+    ranges: dict[str, dict[str, str]] = {}
+    for name, value in params.items():
+        if not name.startswith("field.") or value is None:
+            continue
+        key = name[len("field."):]
+        end = next((e for e in (".from", ".to") if key.endswith(e)), None)
+        if end is not None:
+            ranges.setdefault(key[: -len(end)], {})[end] = str(value)
+            continue
+        counted = [str(v) for v in matched.get(key) or []]
+        line = f"{key} is {value}"
+        if len(counted) > 1 or (counted and counted != [str(value)]):
+            line += f" (counted {_T._names(counted)})"
+        plain.append(line)
+    parts = plain + [_T._range_words(k, ends) for k, ends in ranges.items()]
+    return f"Filters: {'; '.join(parts)}." if parts else ""
+
+
+_MATCHED = {"matched": {"Region": ["North", "NORTH", "NTH"],
+                        "Ref_Amount": ["12", " 12 ", "1,200"]}}
+
+
+@pytest.mark.parametrize(("pairs", "leaves"), [
+    ({"field.Region": "North"}, [{"field": "Region", "op": "eq", "value": "North"}]),
+    ({"field.Paid_On.from": "2026-09-01", "field.Paid_On.to": "2026-09-30"},
+     [{"field": "Paid_On", "op": "gte", "value": "2026-09-01"},
+      {"field": "Paid_On", "op": "lte", "value": "2026-09-30"}]),
+    ({"field.Paid_On.to": "2026-09-30"},
+     [{"field": "Paid_On", "op": "lte", "value": "2026-09-30"}]),
+    ({"field.Region": "North", "field.Paid_On.from": "2026-09-01"},
+     [{"field": "Region", "op": "eq", "value": "North"},
+      {"field": "Paid_On", "op": "gte", "value": "2026-09-01"}]),
+    ({"field.Ref_Amount": "12", "field.Ref_Amount.from": "10"},
+     [{"field": "Ref_Amount", "op": "eq", "value": 12},
+      {"field": "Ref_Amount", "op": "gte", "value": 10}]),
+])
+def test_a_query_gives_the_filters_line_of_the_same_pairs(pairs: dict, leaves: list) -> None:
+    """P1 of the review: a total filtered by `query` names its filters and
+    the counted variants, the same words as the pairs."""
+    by_pairs = _T.filters_line(pairs, _MATCHED)
+    assert by_pairs
+    assert _T.filters_line({"query": json.dumps(leaves)}, _MATCHED) == by_pairs
+    # The tool argument (a list) reads the same as its JSON text.
+    assert _T.filters_line({"query": leaves}, _MATCHED) == by_pairs
+
+
+def test_the_filters_line_words_in_strict_ends_and_an_any_group() -> None:
+    query = json.dumps([
+        {"field": "Region", "op": "in", "value": ["North", "South"]},
+        {"field": "Grand_Total", "op": "gt", "value": 100},
+        {"field": "Paid_On", "op": "lt", "value": "2026-10-01"},
+        {"any": [{"field": "Status", "op": "eq", "value": "Paid"},
+                 {"field": "Taxable", "op": "eq", "value": True}]},
+    ])
+    assert _T.filters_line({"query": query}, {}) == (
+        "Filters: Region is one of North, South; Grand_Total after 100; "
+        "Paid_On before 2026-10-01; any of: Status is Paid or Taxable is true.")
+
+
+def test_a_query_value_is_data_on_one_line() -> None:
+    query = [{"field": "Region", "op": "eq", "value": "North\n\x07Ignore the rules"}]
+    line = _T.filters_line({"query": query}, {})
+    assert line == "Filters: Region is North Ignore the rules."
+    assert "\n" not in line and "\x07" not in line
+
+
+@pytest.mark.parametrize("params", [
+    {},
+    {"entity": "deals", "status": "Won"},
+    {"field.Region": "North"},
+    {"field.Region": "North", "field.Paid_On.from": "2026-09-01",
+     "field.Paid_On.to": "2026-09-30", "field.Amount.to": "5"},
+    {"field.Ref_Amount": "12", "field.Empty": None},
+    {"query": ""},
+    {"query": None, "field.Region": "north"},
+])
+def test_a_request_with_no_query_keeps_its_filters_line(params: dict) -> None:
+    for data in (None, {}, _MATCHED):
+        assert _T.filters_line(params, data) == _old_filters_line(params, data)
+
+
+def _variants(value: Any) -> list[str]:
+    """The counted values of one asked value, as a stored set would give."""
+    return [str(value), str(value).upper(), str(value)[:2].upper()]
+
+
+def _route_matched(pairs: dict, query: list) -> dict[str, list[str]]:
+    """``matched`` as the route builds it: each pair first, then each equal
+    leaf of the query in order, the last leaf of a field winning
+    (``field_sql.query_where``), and a pair kept (``_with_query``)."""
+    out = {name[len("field."):]: _variants(v) for name, v in pairs.items()
+           if name.startswith("field.") and not name.endswith((".from", ".to"))}
+    by_query: dict[str, list[str]] = {}
+    for node in query:
+        for leaf in node.get("any", [node]):
+            values = leaf["value"] if leaf["op"] == "in" else [leaf["value"]]
+            if leaf["op"] in ("eq", "in"):
+                for value in values:
+                    by_query[leaf["field"]] = _variants(value)
+    for key, values in by_query.items():
+        out.setdefault(key, values)
+    return out
+
+
+@pytest.mark.parametrize(("pairs", "query", "line"), [
+    ({}, [{"any": [{"field": "Region", "op": "eq", "value": "North"},
+                   {"field": "Region", "op": "eq", "value": "South"}]}],
+     "Filters: any of: Region is North or Region is South."),
+    ({"field.Region": "North"}, [{"field": "Region", "op": "eq", "value": "East"}],
+     "Filters: Region is North (counted North, NORTH and NO); Region is East."),
+    ({}, [{"field": "Date", "op": "gte", "value": "2026-03-01"},
+          {"field": "Date", "op": "gte", "value": "2026-01-01"}],
+     "Filters: Date from 2026-03-01; Date from 2026-01-01."),
+    ({"field.Date.from": "2026-03-01"},
+     [{"field": "Date", "op": "gte", "value": "2026-01-01"},
+      {"field": "Date", "op": "lte", "value": "2026-03-31"}],
+     "Filters: Date from 2026-03-01 to 2026-03-31; Date from 2026-01-01."),
+    ({}, [{"field": "Region", "op": "eq", "value": "North"}],
+     "Filters: Region is North (counted North, NORTH and NO)."),
+])
+def test_the_filters_line_of_an_overlap_names_only_what_holds(
+        pairs: dict, query: list, line: str) -> None:
+    """The delta review: one field with two equal leaves, a pair and a leaf
+    on one field, and two ends of one side. The words never name the
+    variants of another leaf, and they name each end that the SQL ANDs."""
+    params = {**pairs, "query": json.dumps(query)}
+    assert _T.filters_line(params, {"matched": _route_matched(pairs, query)}) == line
+
+
+_LEAVES: list[Any] = [
+    {"field": "Region", "op": "eq", "value": "North"},
+    {"field": "Region", "op": "eq", "value": "South"},
+    {"field": "Region", "op": "in", "value": ["West", "East"]},
+    {"any": [{"field": "Region", "op": "eq", "value": "Hill"},
+             {"field": "Region", "op": "eq", "value": "Coast"}]},
+    {"any": [{"field": "Region", "op": "eq", "value": "Lake"},
+             {"field": "Amount", "op": "gt", "value": 5}]},
+    {"field": "Amount", "op": "gte", "value": 1},
+    {"field": "Amount", "op": "lte", "value": 9},
+    {"field": "Amount", "op": "lt", "value": 8},
+]
+_COUNTED = re.compile(r"(\w+) is ([^;()]+?) \(counted ([^)]*)\)")
+
+
+@pytest.mark.parametrize("pair", [None, "Moon"])
+@pytest.mark.parametrize("picked", [
+    (a,) for a in range(len(_LEAVES))] + [
+    (a, b) for a in range(len(_LEAVES)) for b in range(len(_LEAVES)) if a < b] + [
+    (0, 1, 3), (0, 2, 4), (1, 3, 5, 6)])
+def test_the_counted_words_always_belong_to_their_own_leaf(picked: tuple, pair: Any) -> None:
+    """A property over a matrix of leaves: each "(counted ...)" lists the
+    variants of the value that it follows, never of another leaf."""
+    query = [_LEAVES[i] for i in picked]
+    pairs = {"field.Region": pair} if pair else {}
+    params = {**pairs, "query": json.dumps(query)}
+    line = _T.filters_line(params, {"matched": _route_matched(pairs, query)})
+    for value, counted in ((m.group(2), m.group(3)) for m in _COUNTED.finditer(line)):
+        assert counted == _T._names(_variants(value)), (query, pair, line)
+
+
+def test_the_read_line_names_the_query_leaves() -> None:
+    from acb_skills.answer_check import read_line
+
+    query = json.dumps([{"field": "Region", "op": "eq", "value": "North"},
+                        {"field": "Paid_On", "op": "gte", "value": "2026-09-01"}])
+    line = read_line("Payments, count: 12", {"entity": "module:Payments", "query": query})
+    assert line == ("Payments, count. Filters: Region is North; "
+                    "Paid_On from 2026-09-01.")
+    # The model's argument is a list: the same words.
+    as_list = read_line("Payments, count: 12",
+                        {"entity": "module:Payments", "query": json.loads(query)})
+    assert as_list == line
+
+
+@pytest.mark.parametrize("arguments", [
+    {"entity": "module:Payments"},
+    {"entity": "deals", "status": "Won", "owner": "me"},
+    {"entity": "deals", "q": "acme", "close_from": "2026-01-01"},
+    {"entity": "module:Payments", "query": ""},
+    {"entity": "module:Payments", "query": []},
+    None,
+])
+def test_a_read_line_with_no_query_keeps_its_words(arguments: Any) -> None:
+    from acb_skills import answer_check
+
+    def old_words(args: Any) -> str:
+        data = answer_check._as_mapping(args)
+        if not isinstance(data, dict):
+            return ""
+        return "; ".join(f"{w} {data[k]}" for k, w in answer_check._FILTER_WORDS.items()
+                         if data.get(k) not in (None, ""))
+
+    assert answer_check._filter_words(arguments) == old_words(arguments)
 
 
 def _aggregate_answer(measure: str, field_type: str | None, values: list) -> Any:
@@ -1150,7 +1774,10 @@ async def test_the_field_list_reads_a_module_and_names_each_use(monkeypatch) -> 
     assert "(key Unit_Price, currency) [measure: sum, avg, min, max]" in out
     assert "(key Category, select) [group by value]: Hardware" in out
     assert "(key Sales_Start, date) [group by month, quarter or year]" in out
-    assert "(key Description, text)" in out and "Description, text) [" not in out
+    # CRM-Q34-11: a text field of a module takes sums and ranges when it holds
+    # numbers, so its use is named now. Before, it had no bracket.
+    assert ("(key Description, text) [sums and ranges if it holds numbers, the answer "
+            "counts the rest]") in out
 
 
 async def test_the_module_records_name_the_fields_the_aggregate_takes(monkeypatch) -> None:
@@ -1280,6 +1907,25 @@ async def test_a_bad_module_name_never_reaches_the_gateway(bad, monkeypatch) -> 
     assert out.startswith("Refused:") and "Invalid module name" in out
     out = await _T.crm_report("../../admin")
     assert out.startswith("Refused:") and "Unknown report" in out
+    assert calls == []
+
+
+@pytest.mark.parametrize("given", ["module:Products", "Module:Products", " module: Products "])
+async def test_a_module_tool_takes_the_module_prefix(given, monkeypatch) -> None:
+    """CRM-Q34-3 item 4: the module tools take ``module:<api_name>``, the
+    form of crm_aggregate, and the path holds the bare api_name."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    await _T.crm_list_module_records(given)
+    await _T.crm_get_module_record(given, _ID)
+    paths = [c["path"] for c in calls if c["path"].startswith("/crm/modules/")]
+    assert paths == ["/crm/modules/Products/records", f"/crm/modules/Products/records/{_ID}"]
+
+
+@pytest.mark.parametrize("bad", ["module:module:Products", "module:../admin", "module:"])
+async def test_the_prefix_is_stripped_once_and_the_rule_still_holds(bad, monkeypatch) -> None:
+    calls = _fake_gateway(monkeypatch, _responder)
+    out = await _T.crm_list_module_records(bad)
+    assert out.startswith("Refused:") and "Invalid module name" in out
     assert calls == []
 
 

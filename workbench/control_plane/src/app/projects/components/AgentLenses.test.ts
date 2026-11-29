@@ -1,0 +1,488 @@
+import { readFileSync } from "node:fs";
+
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+
+import { buildLensModel } from "../lib/agentLenses";
+import { BEN, BATON_NOW, endedFleet, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
+import { AgentDetails, firstRun } from "./AgentDetails";
+import {
+  AgentLenses,
+  type AgentLensesProps,
+  COLLAPSE_ALL,
+  EXPAND_ALL,
+  NO_AGENT_OF_YOURS,
+  NO_AGENT_WORKS,
+  TREE_FAILED_COPY,
+  endedPillText,
+} from "./AgentLenses";
+import { type AgentMapQuery, agentMapQuery, mapDetail } from "../lib/api";
+import { Legend, panToShow, startViewport } from "./AgentGraphLens";
+import { refreshMap } from "./AgentsAtWork";
+import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
+
+const NOW = Date.parse("2026-11-26T12:00:00Z");
+const lenses = (over: Partial<AgentLensesProps> = {}) =>
+  renderToStaticMarkup(
+    createElement(AgentLenses, {
+      read: { kind: "ready", map: fleet() },
+      onOpenTask: () => {},
+      emptyCopy: "Nothing here.",
+      nowMs: NOW,
+      phone: false,
+      viewerEmail: BEN.email,
+      ...over,
+    }),
+  );
+const phone = (over: Partial<AgentsPhoneProps> = {}) =>
+  renderToStaticMarkup(
+    createElement(AgentsPhone, {
+      model: buildLensModel(fleet(), new Map(), BEN),
+      nowMs: NOW,
+      nameOf: (e: string) => e,
+      onOpenSession: () => {},
+      onOpenTask: () => {},
+      onOpenProject: () => {},
+      questionsOn: false,
+      ...over,
+    }),
+  );
+/**
+ * The markup inside the toolbar: after its own tag, up to the tag that opens
+ * the map. AMR-10: the program strip stands between them, so it ends there.
+ */
+const toolbar = (out: string) => {
+  const strip = out.indexOf('data-agent-program="map"');
+  const end = strip >= 0 ? strip : out.indexOf('data-agent-graph=""');
+  return out.slice(out.indexOf(">", out.indexOf('role="toolbar"')) + 1, out.lastIndexOf("<", end));
+};
+/** The accessible names and the words of the controls of a piece of markup. */
+const words = (html: string) => html.replace(/<[^>]*>/g, "|").split("|").map((w) => w.trim()).filter(Boolean);
+
+describe("the toolbar (AMR-5)", () => {
+  it("holds People, Active or All, and Find, and no other control", () => {
+    const out = toolbar(lenses());
+    expect(words(out)).toEqual(["Everyone", "Active", "All"]);
+    // In a narrow column the words of the switch hide, and stay its names.
+    expect(out).toContain('<span class="@max-[32rem]:sr-only">Active</span>');
+    expect(out).toContain('aria-label="Agents shown"');
+    expect(out).toContain('aria-label="Find a session, task or subagent"');
+    expect(out).toContain("People");
+    // The People button, the two sides of the switch, and the find box.
+    expect(out.split("<button").length - 1).toBe(3);
+    expect(out.split("<input").length - 1).toBe(1);
+  });
+  it("starts on Active", () => {
+    expect(toolbar(lenses())).toMatch(/aria-pressed="true"[^>]*title="Needs you, failed, working and waiting"|title="Needs you, failed, working and waiting"[^>]*aria-pressed="true"/);
+  });
+  it("draws no lens switch, no state chip, no breadcrumb and no Waits-on toggle", () => {
+    const out = lenses();
+    for (const gone of [">Board<", ">Graph<", ">List<", "data-agent-chip", "data-agent-crumbs", "Waits on<", "Fold all", "All agents", "data-agent-overview"]) {
+      expect(out).not.toContain(gone);
+    }
+  });
+  // The questions arrive after a read, so the server render holds no pager.
+  it("shows Needs you N, with back and next, only when a question waits", () => {
+    expect(lenses()).not.toContain("data-agent-question-pager");
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("{stops.length > 0 ? (");
+    expect(source).toContain('<span className="@max-[32rem]:sr-only">{NEEDS_YOU}</span> {stops.length}');
+    for (const way of ["goQuestion(-1)", "goQuestion(1)"]) expect(source).toContain(way);
+  });
+  it("opens the legend from one button, and keeps it shut at the start", () => {
+    const source = readFileSync(new URL("./AgentGraphLens.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("{legend ? <Legend /> : null}");
+    expect(source).toContain('e.key === "Escape" && legend');
+    expect(source).toContain("useState(false);\n  const [hover");
+    expect(typeof Legend).toBe("function");
+  });
+});
+
+describe("the map on the canvas", () => {
+  it("draws the one map for each state of the switch", () => {
+    for (const initialMode of ["active", "all"] as const) {
+      const out = lenses({ initialMode });
+      expect(out).toContain('data-agent-graph=""');
+      expect(out).toContain('data-agent-lenses="map"');
+    }
+  });
+  it("draws the empty words for a map with no session", () => {
+    expect(lenses({ read: { kind: "ready", map: mapOf([]) } })).toContain("Nothing here.");
+  });
+  it("says that no agent is yours for Me with none", () => {
+    const out = lenses({ viewerEmail: "nobody@x.test", initialPerson: "me" });
+    expect(out).toContain(NO_AGENT_OF_YOURS);
+    expect(out).not.toContain('data-agent-graph=""');
+  });
+  it("draws only my agents for Me, and nobody for Me with no address", () => {
+    expect(lenses({ viewerEmail: "ben@x.test", initialPerson: "me" })).toContain('data-agent-graph=""');
+    expect(lenses({ viewerEmail: "", initialPerson: "me" })).toContain(NO_AGENT_OF_YOURS);
+  });
+  it("changes no filter of the phone view from the details", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain('!phone && next.kind === "session" ? goToSession(next.id)');
+  });
+  it("opens a session of the details through the way to its card", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain('? goToSession(next.id) : setSelection(next))}');
+  });
+  it("draws untrusted names as text", () => {
+    const map = fleet();
+    map.sessions[0].name = "<img src=x onerror=1>";
+    expect(lenses({ read: { kind: "ready", map }, phone: true })).not.toContain("<img src=x");
+  });
+  it("reads no session on the first draw", () => {
+    const readSession = vi.fn();
+    lenses({ readSession, read: { kind: "ready", map: splitFleet() } });
+    expect(readSession).not.toHaveBeenCalled();
+  });
+  it("builds and draws 500 agents within two seconds on a loaded box", () => {
+    const from = performance.now();
+    lenses({ read: { kind: "ready", map: workingFleet(500) } });
+    // A server render. The browser time (under 1 s) is in the AMR-5 captures.
+    expect(performance.now() - from).toBeLessThan(2000);
+  });
+});
+
+describe("the empty state (decision G6)", () => {
+  const quiet = mapOf([session("a", { state: "quiet" }), session("b", { state: "done" })]);
+  it("says that no agent works now, and offers them all", () => {
+    const out = lenses({ read: { kind: "ready", map: quiet } });
+    expect(out).toContain(NO_AGENT_WORKS);
+    expect(out.replace(/<[^>]*>|<!-- -->/g, "")).toContain("Show all 2");
+    expect(out).not.toContain('data-agent-graph=""');
+  });
+  it("draws the map under All", () => {
+    const out = lenses({ read: { kind: "ready", map: quiet }, initialMode: "all" });
+    expect(out).not.toContain(NO_AGENT_WORKS);
+    expect(out).toContain('data-agent-graph=""');
+  });
+});
+
+describe("the phone view", () => {
+  it("never draws the map or the toolbar", () => {
+    const out = lenses({ phone: true });
+    expect(out).toContain("data-agent-phone");
+    expect(out).not.toContain("data-agent-graph");
+    expect(out).not.toContain('role="toolbar"');
+  });
+  it("draws four counts, the idle link and the people with their squares on the first screen", () => {
+    const out = phone();
+    for (const state of ["you", "failed", "working", "waiting"]) expect(out).toContain(`data-agent-phone-tile="${state}"`);
+    expect(out).toContain("2 idle");
+    expect(out).toContain('data-agent-square="you"');
+    expect(out).toContain("ben@x.test");
+    expect(out).not.toContain("data-agent-session=");
+  });
+  it("draws the one question list when it is on, and none when it is off", () => {
+    expect(phone({ questionsOn: true })).toContain("data-questions");
+    expect(phone()).not.toContain("data-questions");
+  });
+  it("names the sessions that no orchestrator started (G7)", () => {
+    const out = phone({ initialPath: [{ kind: "person", person: "ana@x.test" }] });
+    expect(out).toContain("Started directly");
+    expect(out).toContain('title="Sessions that a person started, not an orchestrator."');
+    expect(out).not.toContain("No orchestrator");
+  });
+  it("draws one level: the orchestrators of a person, then their sessions", () => {
+    const person = phone({ initialPath: [{ kind: "person", person: "ana@x.test" }] });
+    expect(person).toContain("Orchestrator boss");
+    expect(person).toContain("data-agent-phone-back");
+    const group = phone({
+      initialPath: [
+        { kind: "person", person: "ana@x.test" },
+        { kind: "group", person: "ana@x.test", key: "ana@x.test|boss" },
+      ],
+    });
+    expect(group).toContain("lane-a");
+    expect(group).toContain('data-agent-phone-section="waiting"');
+    expect(group).toContain('aria-label="1 idle"');
+  });
+});
+
+describe("the run that the details open on", () => {
+  it("is the run that asks, not the newest one", () => {
+    const map = mapOf(
+      [session("s", { state: "waiting_on_person" })],
+      [run("new", "s", { age: 1 }), run("ask", "s", { state: "awaiting", age: 900 })],
+    );
+    expect(firstRun(buildLensModel(map).sessions[0])?.run_id).toBe("ask");
+  });
+  it("is the newest run when none asks, and none with no run", () => {
+    const map = mapOf([session("s")], [run("old", "s", { age: 900 }), run("new", "s", { age: 1 })]);
+    expect(firstRun(buildLensModel(map).sessions[0])?.run_id).toBe("new");
+    expect(firstRun({ runs: [] })).toBeNull();
+  });
+});
+
+describe("a question of another member (EA3-50)", () => {
+  it("reads Waiting for them, and no card needs the viewer", () => {
+    const out = lenses({ viewerEmail: "ana@x.test", phone: true });
+    expect(out).not.toContain('data-agent-square="you"');
+    expect(lenses({ phone: true })).toContain('data-agent-square="you"');
+  });
+  it("never reads Needs you on a run in the details", () => {
+    const details = (email: string) =>
+      renderToStaticMarkup(
+        createElement(AgentDetails, {
+          model: buildLensModel(fleet(), new Map(), { email }),
+          selection: { kind: "session", id: "lane-b" },
+          onSelect: () => {},
+          onOpenTask: () => {},
+          nameOf: (e: string) => e,
+          nowMs: NOW,
+        }),
+      );
+    expect(details("ana@x.test")).not.toContain("Needs you");
+    expect(details("ana@x.test")).toContain("Waiting for Ben");
+    expect(details(BEN.email)).toContain("Needs you");
+  });
+  // No DOM runs in this suite, so the pin is read from the source.
+  it("pins the first run of the details, so a re-read does not swap the panel", () => {
+    const source = readFileSync(new URL("./AgentDetails.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("useState<string | null>(() => firstRun(session)?.run_id ?? null)");
+    // AMR-4: the rows come from the read of the session, else from the map.
+    expect(source).toContain("runs.find((r) => r.run_id === picked) ?? firstRun({ runs })");
+  });
+});
+
+describe("the view of the graph", () => {
+  it("starts a tall graph at its top, at a readable size", () => {
+    const view = startViewport([{ x: 0, y: 0, w: 900, h: 3000 }], { width: 1000, height: 600 });
+    expect(view.zoom).toBe(0.85);
+    expect(view.y).toBeCloseTo(24 * 0.85);
+  });
+  it("never starts wider than the box", () => {
+    expect(startViewport([{ x: 0, y: 0, w: 1952, h: 100 }], { width: 1000, height: 600 }).zoom).toBeCloseTo(0.5);
+  });
+  it("pans a selected node past the right edge into view, and leaves a visible one", () => {
+    expect(panToShow({ x: 500, w: 300 }, { x: 0, zoom: 1 }, 600)).toBe(-224);
+    expect(panToShow({ x: 100, w: 300 }, { x: 0, zoom: 1 }, 600)).toBeNull();
+  });
+});
+
+describe("the program strip and the ended fold (AMR-10)", () => {
+  const ended = (over: Partial<AgentLensesProps> = {}) =>
+    lenses({ read: { kind: "ready", map: endedFleet() }, nowMs: BATON_NOW, initialMode: "all", ...over });
+  /** The two forms of the map line: the wrapping row (md and wider) and the ScrollStrip (under md). */
+  const forms = (out: string) => {
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    const scroll = line.indexOf('data-agent-program-line="scroll"');
+    return { wrap: line.slice(line.indexOf('data-agent-program-line="wrap"'), scroll), scroll: line.slice(scroll) };
+  };
+  const ALL_FACTS = ["working", "ci", "merge", "people", "main", "quota", "disk", "orch"];
+  it("draws the strip between the toolbar and the map, with every group", () => {
+    const out = ended();
+    const strip = out.indexOf('data-agent-program="map"');
+    expect(strip).toBeGreaterThan(out.indexOf('role="toolbar"'));
+    expect(strip).toBeLessThan(out.indexOf('data-agent-graph=""'));
+    // Flow today and Plan have no data today. The map line still draws them, with a dim "—".
+    for (const key of ["now", "health", "flow", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+  });
+  it("wraps the map line at md and wider, and scrolls it under md", () => {
+    const { wrap, scroll } = forms(ended());
+    // At md and wider: a row that wraps, with no ScrollStrip, so no fact hides behind an arrow.
+    const out = ended();
+    expect(out).toContain(
+      '<div role="group" aria-label="Delivery and health" data-agent-program-line="wrap" class="hidden flex-wrap items-center gap-x-5 gap-y-1 md:flex">',
+    );
+    expect(wrap).not.toContain("overflow-x-auto");
+    // Under md: the one ScrollStrip, which never wraps.
+    expect(scroll).toContain('class="flex md:hidden"');
+    expect(scroll).toContain("overflow-x-auto");
+    expect(scroll).toContain("flex-nowrap");
+    // A dot ends the span of its fact, so a wrapped line never starts with a dot.
+    const now = wrap.slice(wrap.indexOf('data-agent-program-group="now"'));
+    expect(now).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span></span>');
+    expect(now).not.toContain('gap-x-1.5"><span aria-hidden="true" class="text-muted-foreground">·');
+  });
+  it("puts Now first, as the phone does, and draws each \"—\" fact dim in its place with no tail", () => {
+    const out = ended();
+    for (const form of Object.values(forms(out))) {
+      const order = [...form.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]);
+      expect(order).toEqual(["now", "health", "flow", "plan"]);
+      for (const key of ALL_FACTS) expect(form).toContain(`data-agent-program-fact="${key}"`);
+      // Merge queue has no data: it reads a dim "—" between On CI and Waits on people.
+      expect(form).toContain(
+        'data-agent-program-fact="merge" class="whitespace-nowrap text-muted-foreground">Merge queue <span aria-hidden="true">—</span>',
+      );
+      expect(form.indexOf('data-agent-program-fact="ci"')).toBeLessThan(form.indexOf('data-agent-program-fact="merge"'));
+      expect(form.indexOf('data-agent-program-fact="merge"')).toBeLessThan(form.indexOf('data-agent-program-fact="people"'));
+      expect(form).not.toContain("data-agent-program-missing");
+      expect(form).not.toContain("No data yet:");
+    }
+    const phoneOut = phone({ model: buildLensModel(endedFleet(), new Map(), BEN), nowMs: BATON_NOW });
+    const list = phoneOut.slice(phoneOut.indexOf('data-agent-program="phone"'));
+    expect([...list.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]).slice(0, 4)).toEqual(["now", "health", "flow", "plan"]);
+  });
+  it("draws no strip while the read loads, fails or is dark", () => {
+    for (const read of [{ kind: "loading" }, { kind: "error" }, { kind: "dark" }] as const) {
+      expect(lenses({ read })).not.toContain("data-agent-program");
+    }
+  });
+  it("puts the pill in the toolbar, folded, with the count", () => {
+    const bar = toolbar(ended());
+    expect(bar).toContain('data-agent-ended-fold="folded"');
+    expect(bar).toContain(endedPillText(2));
+    expect(bar).toContain('aria-pressed="false"');
+  });
+  it("draws no pill when nothing ended", () => {
+    expect(lenses()).not.toContain("data-agent-ended-fold");
+  });
+  it("gives the phone the same four groups as a list", () => {
+    const out = phone({ model: buildLensModel(endedFleet(), new Map(), BEN), nowMs: BATON_NOW });
+    expect(out).toContain('data-agent-program="phone"');
+    for (const key of ["flow", "now", "health", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+    // The phone has no map to filter, so no number is a button.
+    const list = out.slice(out.indexOf('data-agent-program="phone"'), out.indexOf("data-agent-phone-rail"));
+    expect(list).not.toContain("<button");
+    expect(list).toContain('data-agent-program-fact="merge"');
+    // Every group, and every fact of a group with data, with no tail. A group
+    // with no data reads its label and one "—".
+    for (const key of ["working", "ci", "merge", "people", "main", "quota", "disk", "orch"]) {
+      expect(list).toContain(`data-agent-program-fact="${key}"`);
+    }
+    expect(list).not.toContain("data-agent-program-missing");
+    // A dot ends the span of its fact, so a wrapped line never starts with a dot.
+    expect(list).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span></span>');
+    expect(list).not.toContain('gap-x-1.5"><span aria-hidden="true" class="text-muted-foreground">·');
+  });
+});
+
+describe("the whole map (AMR-7)", () => {
+  it("puts Collapse all and Expand all beside the switch under All only", () => {
+    const all = toolbar(lenses({ initialMode: "all" }));
+    expect(all).toContain(`aria-label="${COLLAPSE_ALL}"`);
+    expect(all).toContain(`aria-label="${EXPAND_ALL}"`);
+    expect(all.indexOf(COLLAPSE_ALL)).toBeGreaterThan(all.indexOf('aria-label="Agents shown"'));
+    const active = toolbar(lenses());
+    expect(active).not.toContain(COLLAPSE_ALL);
+    expect(active).not.toContain(EXPAND_ALL);
+  });
+  it("adds the scale group to the one strip under All, first in the line", () => {
+    const out = lenses({ initialMode: "all" });
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    expect(line).toContain('data-agent-program-scale=""');
+    expect(line.indexOf("data-agent-program-scale")).toBeLessThan(line.indexOf("data-agent-program-group"));
+    // Both forms hold it first: the wrap row at md and wider, and the ScrollStrip under md.
+    expect(line.split("data-agent-program-scale").length - 1).toBe(2);
+    const wrapRow = line.slice(line.indexOf('data-agent-program-line="wrap"'), line.indexOf('data-agent-program-line="scroll"'));
+    const scrollRow = line.slice(line.indexOf('data-agent-program-line="scroll"'));
+    for (const row of [wrapRow, scrollRow]) {
+      expect(row.indexOf("data-agent-program-scale")).toBeGreaterThan(-1);
+      expect(row.indexOf("data-agent-program-scale")).toBeLessThan(row.indexOf('data-agent-program-group="now"'));
+    }
+    expect(line).not.toContain("data-agent-program-missing");
+    for (const key of ["people", "machines", "orchestrators", "agents", "subagents", "working"]) {
+      expect(line).toContain(`data-agent-scale-fact="${key}"`);
+    }
+    // Each number is a text button: it opens the map to its level, or narrows it.
+    expect(line).toMatch(/<button[^>]*data-agent-scale-fact="machines"/);
+    // One strip: no second strip of the map.
+    expect(out.split('data-agent-program="map"').length - 1).toBe(1);
+    expect(lenses()).not.toContain("data-agent-program-scale");
+  });
+  it("never changes the scope on a click of a node", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    const pick = source.slice(source.indexOf("const onPick = useCallback"), source.indexOf("/** Unfolds the way to a session"));
+    expect(pick).toContain("setSelection");
+    expect(pick).not.toMatch(/setPerson|keep\(|setMode|setFind/);
+  });
+  it("makes exactly one read for each refresh: the tree under All, the summary under Active", async () => {
+    const read = vi.fn(async (q: AgentMapQuery) => (agentMapQuery(q) ? fleet() : null));
+    const pid = "0b1c2d3e-0000-4000-8000-000000000001";
+    await refreshMap(mapDetail(true, "all"), { projectId: pid }, read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(agentMapQuery(read.mock.calls[0][0])).toBe(`shape=map&project_id=${pid}&detail=tree`);
+    await refreshMap(mapDetail(true, "active"), { projectId: pid }, read);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(agentMapQuery(read.mock.calls[1][0])).toBe(`shape=map&project_id=${pid}&detail=summary`);
+    await refreshMap(mapDetail(false, "all"), { showQuiet: true }, read);
+    expect(agentMapQuery(read.mock.calls[2][0])).toBe("shape=map&show_quiet=true");
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the phone outline (AMR-7 item 10)", () => {
+  it("draws the outline under All on a phone, with chevrons and the fold buttons", () => {
+    const out = lenses({ phone: true, initialMode: "all" });
+    expect(out).toContain('data-agent-outline=""');
+    expect(out).toContain('role="tree"');
+    expect(out).toContain('data-agent-outline-row="person"');
+    expect(out).toContain('data-agent-outline-row="machine"');
+    expect(out).toContain('data-agent-outline-row="orch"');
+    expect(out).toContain("data-agent-outline-chevron");
+    expect(out).toContain('aria-label="Collapse all"');
+    expect(out).toContain('aria-label="Expand all"');
+    expect(out).not.toContain("data-agent-graph");
+    expect(out).not.toContain('role="toolbar"');
+  });
+  it("keeps the level view under Active, with the switch to reach the outline", () => {
+    const out = lenses({ phone: true });
+    expect(out).not.toContain("data-agent-outline");
+    expect(out).toContain('aria-label="Agents shown"');
+  });
+  it("draws untrusted names as text in the outline", () => {
+    const map = fleet();
+    map.sessions[0].name = "<img src=x onerror=1>";
+    expect(lenses({ read: { kind: "ready", map }, phone: true, initialMode: "all" })).not.toContain("<img src=x");
+  });
+});
+
+describe("the + marks follow the cut of the tree read (AMR-7)", () => {
+  const scaleLine = (out: string) => out.slice(out.indexOf("data-agent-program-scale"), out.indexOf('data-agent-program-group="now"'));
+  it("puts no + on any count when the per-session cap cut only sub-agents", () => {
+    const map = { ...fleet(), truncated: true, cut: { sessions: 0, subagents: 4 } };
+    const out = lenses({ read: { kind: "ready", map }, initialMode: "all" });
+    const line = scaleLine(out);
+    expect(line).not.toMatch(/\d\+ (people|person|machines?|orchestrators?|agents?)\b/);
+    expect(line).toMatch(/\d\+ subagents?/);
+    // The Now counts of the program strip read no + either.
+    const now = out.slice(out.indexOf('data-agent-program-group="now"'));
+    expect(now.slice(0, now.indexOf("</div>"))).not.toContain("+");
+  });
+  it("puts + on the session counts when the read left out sessions", () => {
+    const map = { ...fleet(), truncated: true, cut: { sessions: 3, subagents: 0 } };
+    const line = scaleLine(lenses({ read: { kind: "ready", map }, initialMode: "all" }));
+    expect(line).toMatch(/\d\+ agents/);
+    expect(line).not.toMatch(/\d\+ subagents?/);
+  });
+});
+
+describe("a failed or a changing read keeps the switch (AMR-7)", () => {
+  it("keeps the switch and Read again on the error view", () => {
+    const onRefresh = vi.fn();
+    const out = lenses({ read: { kind: "error" }, initialMode: "all", onRefresh });
+    expect(out).toContain('data-agent-lenses="error"');
+    expect(out).toContain('aria-label="Agents shown"');
+    expect(out).toContain("The map did not load.");
+    expect(out).toContain(">Read again<");
+  });
+  it("draws the summary that stands in for a failed tree, with the switch, the note and Read again", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), treeFailed: true }, initialMode: "all", onRefresh: () => {} });
+    expect(out).toContain('data-agent-tree-failed=""');
+    expect(out).toContain(TREE_FAILED_COPY);
+    expect(out).toContain(">Read again<");
+    expect(out).toContain('aria-label="Agents shown"');
+    expect(out).toContain('data-agent-graph=""');
+    // The whole map draws: its fold buttons are there.
+    expect(out).toContain('aria-label="Collapse all"');
+  });
+  it("keeps the last map, the toolbar and the switch while a new choice loads, with a small cue", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), stale: true }, initialMode: "all" });
+    expect(out).toContain('data-agent-loading-cue=""');
+    expect(out).toContain('role="toolbar"');
+    // The cue sits inline in the toolbar, beside the switch: it adds no row above the canvas.
+    expect(toolbar(out)).toContain('data-agent-loading-cue=""');
+    expect(out).not.toContain("data-agent-read-note");
+    expect(out).toContain('data-agent-graph=""');
+    expect(out).not.toContain('data-agent-lenses="loading"');
+    expect(lenses()).not.toContain("data-agent-loading-cue");
+  });
+  it("says the tree did not load on the phone outline too", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), treeFailed: true }, initialMode: "all", phone: true, onRefresh: () => {} });
+    expect(out).toContain('data-agent-outline=""');
+    expect(out).toContain(TREE_FAILED_COPY);
+  });
+});

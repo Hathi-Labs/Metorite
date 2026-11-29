@@ -36,7 +36,9 @@ Usage by agents:
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
+from collections.abc import Iterator
 
 from acb_common import get_logger
 
@@ -89,6 +91,70 @@ def _set_memory_user_id(user_id: str) -> None:
 def _get_memory_user_id() -> str:
     """Return the current user ID, or empty string if not set."""
     return _memory_user_id.get()
+
+
+#: Task 4017. The prefixes of a memory id that names no member. A shared room
+#: binds ``room:<thread id>`` (``acb_memory.resolve_clearance``, the gateway's
+#: stream route). The others are the reserved compartments of
+#: ``acb_memory.compartments`` and the grant subject ``group:<slug>`` (D12).
+#: The thread id is the client's chosen chat id, so ``room:team@x`` is a real
+#: shape, and a bare ``"@" in`` test reads it as a member.
+SHARED_ID_PREFIXES: tuple[str, ...] = ("room:", "group:", "agent:", "prefs:", "org:")
+
+#: The longest address that a member can have (RFC 5321 path limit).
+_ADDRESS_MAX = 320
+
+_FROM_RUN = object()
+
+
+def run_member_address(value: object = _FROM_RUN) -> str | None:
+    """The member address of this run, or ``None`` when the run names no member.
+
+    Task 4017. The one test of "is this run a member's own, or a shared room".
+    With no argument it reads the run's memory id (:func:`_get_memory_user_id`).
+    A caller that holds another run-bound value (the verified ``user`` of the
+    run context, the billed member) passes it, and the same rules apply.
+
+    ``None`` for each of these:
+
+    * not a string, or empty after a strip
+    * a value with a prefix of :data:`SHARED_ID_PREFIXES`, in any case
+    * not exactly one ``@``, an empty local part or an empty domain
+    * a ``:``, a space or a control character anywhere, or over 320 characters
+
+    Else the value, stripped.
+
+    ⚠️ **Only the memory id carries the room signal.** In a shared web room
+    the gateway binds the memory id ``room:<thread>``, and this helper refuses
+    it. The verified ``user`` of the run context and the billed member are the
+    TYPER's real address in that same room. For those values the helper checks
+    only the shape of the address, and it cannot detect a room. So a caller
+    that reads one of them, and that prints the member's own data, must also
+    ask ``orchestrator.executor.run_is_solo()`` and refuse when it is False
+    (``home_tools._solo_run``, ``company_search_tools``).
+
+    ``run_is_solo`` is False for a shared room and also for each unattended
+    run (a workflow, a headless turn). So a caller that reads the memory id
+    does not need it, and must not use it alone to say "shared". Fence:
+    ``tests/unit/test_run_member_address.py``.
+    """
+    if value is _FROM_RUN:
+        value = _memory_user_id.get()
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > _ADDRESS_MAX:
+        return None
+    if text.lower().startswith(SHARED_ID_PREFIXES):
+        return None
+    if text.count("@") != 1 or ":" in text:
+        return None
+    if any(ch.isspace() or not ch.isprintable() for ch in text):
+        return None
+    local, _, domain = text.partition("@")
+    if not local or not domain:
+        return None
+    return text
 
 
 def _bind_memory_user_id(user_id: str) -> MemoryUserBinding:
@@ -175,6 +241,42 @@ def _set_memory_permission(predicate) -> None:
     _memory_permission.set(predicate)
 
 
+def enter_memory_permission() -> contextvars.Token:
+    """Open a scope of the memory gate. Pass the token to
+    :func:`reset_memory_permission` when the run ends.
+
+    MCP-C3 review: a delegated run awaits on its parent's task, and its own
+    access lookup arms this gate there. Without a scope, the parent kept the
+    child's gate after the hand-off. In a shared room whose participant read
+    failed in the child, that gate was the typer's alone, which is wider than
+    the room. Fence: ``tests/unit/test_delegated_integration_filter.py``.
+    """
+    return _memory_permission.set(_memory_permission.get())
+
+
+def reset_memory_permission(token: contextvars.Token) -> None:
+    """Close a :func:`enter_memory_permission` scope. Never raises.
+
+    A token of another context does not apply. The gate of this frame then
+    goes back to the value that the scope opened with.
+    """
+    try:
+        _memory_permission.reset(token)
+    except (ValueError, RuntimeError):
+        old = token.old_value
+        _memory_permission.set(None if old is contextvars.Token.MISSING else old)
+
+
+@contextlib.contextmanager
+def memory_permission_scope() -> Iterator[None]:
+    """Give this frame its memory gate back when the block ends."""
+    token = enter_memory_permission()
+    try:
+        yield
+    finally:
+        reset_memory_permission(token)
+
+
 def _may(permission: str) -> bool:
     """True when the acting member holds *permission* (or none is attached)."""
     predicate = _memory_permission.get()
@@ -256,10 +358,6 @@ async def recall_timeline(entity_name: str, query: str) -> str:
         "2026-05-12: Deal Acme-ABC moved to Awaiting PO [source: agent-sales]"
         "2026-05-28: Follow-up sent by Vijay after 16 days stale"
         Returns "(no timeline facts found)" if Graphiti is disabled or nothing matches.
-
-    Examples:
-        history = await recall_timeline("ABC Corp", "all deal stage changes")
-        history = await recall_timeline("Rahul Kumar", "meetings and follow-ups")
     """
     _close_profile_writes()
     try:
@@ -303,14 +401,10 @@ async def save_memory(fact: str) -> str:
 
     Returns:
         "Memory saved." on success. MEMORY_OFF when Mem0 is off, because then
-        nothing is kept (personalization.md §2.1, WS-63 PZ-1). Otherwise an
-        error description. The tool never says "Memory saved." when Mem0 is
-        off. Fence: ``tests/unit/test_memory_tools_dark.py``.
-
-    Examples:
-        await save_memory("Vijay wants all financial figures in INR lakhs, not crores")
-        await save_memory("ABC Corp prefers communication via WhatsApp, not email")
+        nothing is kept. Otherwise an error description. The tool never says
+        "Memory saved." when Mem0 is off.
     """
+    # personalization.md §2.1, WS-63 PZ-1. Fence: tests/unit/test_memory_tools_dark.py.
     try:
         from acb_memory import add_memories_background  # noqa: PLC0415
 
@@ -366,18 +460,6 @@ async def save_episode(
 
     Returns:
         "Episode recorded." on success, or an error description on failure.
-
-    Examples:
-        await save_episode(
-            "Deal closed",
-            "ABC Corp signed the PO worth ₹50L for 10 printers. Contact: Rahul Kumar.",
-            source="agent-sales",
-        )
-        await save_episode(
-            "Meeting follow-up",
-            "Meeting with Delhi NCR prospects on June 14. Action items: send quotes to 3 companies.",
-            source="agent-meeting-notes",
-        )
     """
     try:
         from acb_memory import add_episode  # noqa: PLC0415

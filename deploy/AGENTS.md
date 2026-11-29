@@ -9,11 +9,13 @@ Hostinger VPS deployment scripts, Caddy reverse proxy config, and CI/CD pipeline
 - hostinger/README.md -- setup instructions
 - hostinger/acb.service -- systemd unit: the docker compose stack, `--profile core` only (WS-49 BH-8)
 - hostinger/acb-gateway.service -- systemd unit: FastAPI gateway on :8080
+- hostinger/gateway-drain.sh -- the stop step of the gateway. RESUME-5 (`chat_run_continuity.md` §4.12.5) added its first call. It calls `POST /internal/drain/park` once. Then it polls `GET /internal/drain` for up to 60 s. Each call has its own bound. The park time is inside the 60 s. The script always exits 0. Fence: `tests/unit/test_gateway_drain.py`
 - hostinger/acb-workbench.service -- systemd unit: Next.js workbench on :3001
 - hostinger/acb-operator-console.service -- systemd unit: the staff Operator Console. It is the unit that ran on the box, byte for byte (WS-49 BH-2)
 - hostinger/acb-agent-edge.service -- systemd unit: the MCP edge for outside agents on 127.0.0.1:8091 (WS-55 EA-10a). It runs as a systemd `DynamicUser`, never as `acb`, so file permissions close each 0600 file of `acb` to it. systemd loads its own env file as root. Its drop-in `50-hardening.conf` also hides the root `.env`, the workbench tree and the gateway data. The deploy restarts it only when the unit is enabled. Caddy serves it as `mcp.metorite.com`. Spec: `project-docs/specs/external_agent_access.md` §15.3. Fence: `tests/unit/test_agent_edge_deploy.py`
 - hostinger/staging/acb-staging-flag -- the root script that sets or clears an allowlisted feature flag in the STAGING `.env` only (HANDOFF H-358). The owner installs it to `/usr/local/sbin` with one sudoers line for `dev`. Root does no file work in it, because each read and write runs as `acb`. It names each key it sets in `/opt/acb/app/.staging-flags`, and `scripts/staging_refresh.sh` step 6 skips those keys. Fences: `tests/unit/test_acb_staging_flag.py` and `tests/unit/test_staging_box.py`
 - caddy/ -- Caddy reverse proxy configuration
+- gcp/ -- the Aroh test stack on Google Cloud (AROH-2, task 4239): the VM `aroh-app-test` on Cloud SQL. `gcp/README.md` is the runbook. Metorite production never reads this folder, and the folder edits no file of `hostinger/`. It installs the Hostinger units as they are, with `60-aroh-*.conf` drop-ins. Fence: `tests/unit/test_gcp_deploy.py`
 - secrets/manifest.json -- the secrets-drop manifest that `scripts/secrets.sh` reads. It holds names, paths and modes, and never a value. Git tracks only this file in `secrets/`. Reference: `docs/secrets_drop.md`
 - ../.github/workflows/deploy.yml -- CI/CD: push-to-deploy (lint → test → SSH → deploy → smoke)
 - ../.github/workflows/pr-check.yml -- PR validation (lint + test only)

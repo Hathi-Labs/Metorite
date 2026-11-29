@@ -32,12 +32,15 @@
 
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
+import ExportMenu from "@/components/ExportMenu";
 import Button from "@/components/ui/Button";
+import type { ExportFormat } from "@/lib/export";
 import { Input } from "@/components/ui/Input";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useRef, useState } from "react";
 
+import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { FieldRow, TagRow, ViewRow } from "../lib/api";
 import {
   type BoardLanes,
@@ -225,7 +228,7 @@ export interface Props {
    * chosen: an Export button anywhere else would look like it exported the
    * project rather than the view.
    */
-  onExport: () => Promise<void>;
+  onExport: (format: ExportFormat) => Promise<void>;
   /**
    * WS-55 EA-12c — the "Waiting on me" filter: tasks whose agent waits for
    * the viewer. Absent while the agent-run routes are off, and then the bar
@@ -235,12 +238,27 @@ export interface Props {
   waitingOnMe?: boolean;
   onWaitingOnMe?: (next: boolean) => void;
   /**
+   * SP-2a — the Epic filter: the epic whose tasks the board shows, or "".
+   * Page state, not a saved-view key. Absent when the project holds no epic,
+   * and then the bar draws no control.
+   */
+  epic?: string;
+  epics?: readonly { value: string; label: string }[];
+  onEpic?: (next: string) => void;
+  /**
    * WS-55 EA-13e (EA3-43, EA3-49) — the "Agent work" filter: tasks that an
    * agent worked on, by the rule of `agent_worked.py`. Page state like
    * "Waiting on me", and it shows with it.
    */
   agentWork?: boolean;
   onAgentWork?: (next: boolean) => void;
+  /**
+   * SW-5 — "Held by an agent" and "Free": who holds the task. The server
+   * filters by the lease (`agent_focus=held|free`). Page state, never a
+   * saved-view key, and it shows with "Waiting on me".
+   */
+  holdFocus?: HoldFocus | null;
+  onHoldFocus?: (next: HoldFocus | null) => void;
 }
 
 export function FilterBar({
@@ -272,8 +290,13 @@ export function FilterBar({
   onExport,
   waitingOnMe = false,
   onWaitingOnMe,
+  epic = "",
+  epics = [],
+  onEpic,
   agentWork = false,
   onAgentWork,
+  holdFocus = null,
+  onHoldFocus,
 }: Props) {
   const subGroupBy = lanes.subGroupBy;
 
@@ -308,8 +331,7 @@ export function FilterBar({
   const [pickingFields, setPickingFields] = useState(false);
   // WS-27ae — the export is a round trip that can REFUSE (a filter wider than
   // the server's row cap answers 422 rather than handing back a partial file),
-  // so the button has to be able to say "working" and cannot be a link.
-  const [exporting, setExporting] = useState(false);
+  // so `ExportMenu` says "working" while it runs, and it is never a link.
 
   useEffect(() => setDraft(filters.q), [filters.q]);
 
@@ -476,6 +498,16 @@ export function FilterBar({
               : []),
           ]}
         />
+        {onEpic && epics.length ? (
+          <SelectButton
+            label="Epic"
+            widthClass="w-40"
+            className={epic ? OFF_DEFAULT : AT_DEFAULT}
+            value={epic}
+            onChange={onEpic}
+            options={[{ value: "", label: "Any epic" }, ...epics]}
+          />
+        ) : null}
         <Button
           variant={filters.overdue ? "primary" : "secondary"}
           size="sm"
@@ -529,6 +561,22 @@ export function FilterBar({
             Agent work
           </Button>
         ) : null}
+        {onHoldFocus
+          ? HOLD_FILTERS.map((item) => (
+              <Button
+                key={item.focus}
+                variant={holdFocus === item.focus ? "primary" : "secondary"}
+                size="sm"
+                icon={item.icon}
+                aria-pressed={holdFocus === item.focus}
+                title={item.title}
+                data-hold-filter={item.focus}
+                onClick={() => onHoldFocus(holdFocus === item.focus ? null : item.focus)}
+              >
+                {item.label}
+              </Button>
+            ))
+          : null}
         {/*
           The archive, as a place you can go. Owner request, 2026-09-20.
 
@@ -700,23 +748,13 @@ export function FilterBar({
         {/* WS-27ae — what you export is what you are looking at: these
             filters, those columns. The house `Button`, never an `<a download>`
             dressed as one: this is a fetch whose refusal has to be shown. */}
-        <Button
+        {/* Task 4139: the same export as Excel or CSV, from one menu. */}
+        <ExportMenu
           variant="secondary"
           size="sm"
-          icon="Download"
-          disabled={exporting}
-          title="Export these filters and columns as a CSV"
-          onClick={async () => {
-            setExporting(true);
-            try {
-              await onExport();
-            } finally {
-              setExporting(false);
-            }
-          }}
-        >
-          {exporting ? "Exporting…" : "Export"}
-        </Button>
+          onExport={onExport}
+          what="these filters and columns"
+        />
 
         {isFiltered(filters) ? (
           <Button

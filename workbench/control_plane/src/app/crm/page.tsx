@@ -31,6 +31,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { CARD_PAGE_ATTR } from "@/components/CardPanel";
+import SidePanelMotion from "@/components/ui/SidePanelMotion";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useAccess } from "@/components/AccessProvider";
 import { ShellJob } from "@/lib/shell/doJob";
@@ -150,6 +151,8 @@ import {
   useFieldDefs,
   useFieldLayout,
   useOwners,
+  useLeadPipelines,
+  usePipelineCreate,
   usePipelines,
   useSyncStatus,
 } from "./lib/useCrmMode";
@@ -226,6 +229,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // The deal pipelines (CRM-Q3). Null until read, and null when the gateway
   // has no pipelines route: then there is one implicit pipeline and no picker.
   const { pipelines, loading: pipelinesLoading } = usePipelines(true);
+  // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
+  const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
+  // CRM-M4a: the lead pipelines of a Native CRM, for the Lead statuses card
+  // of CRM settings. No other tab reads them yet.
+  const { pipelines: leadPipelines } = useLeadPipelines(
+    ctx.mode === "native" && view.tab === "settings",
+  );
   const [remembered, setRemembered] = useState<string | null>(() => readRemembered());
   /** The pipeline a request filters by, or null for "no filter". */
   const pipelineId = resolvePipeline(pipelines, view.pipelineId, remembered);
@@ -982,14 +992,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
                 }
                 onExport={
-                  listEntity
-                    ? async () => {
+                  // Task 4139: the board exports too. The file holds every record
+                  // of the filter (the server reads them all), never a lane's page.
+                  filterEntity
+                    ? async (format) => {
                         // Fetched rather than navigated to (see lib/api.exportRecords).
                         // The endpoint REFUSES a filter wider than its row cap, naming
                         // the matched count, and a navigation would turn that refusal
                         // into a tab full of JSON instead of a sentence in the banner.
                         setExporting(true);
-                        await store.exportList(listEntity, loadView);
+                        await store.exportList(filterEntity, loadView, format);
                         setExporting(false);
                       }
                     : null
@@ -1143,8 +1155,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               questions={questions.gate === "on" ? <OpenQuestionsCard /> : undefined}
               rules={rules.gate === "on" ? <BusinessRulesCard /> : undefined}
               pipelines={pipelines}
+              leadPipelines={leadPipelines}
               pipelineId={pipelineId}
               showAdminCards={ctx.isAdmin}
+              pipelineCreate={ctx.isAdmin && pipelineCreate}
               dealStatuses={store.dealStatuses}
               leadStatuses={store.leadStatuses}
               lostReasons={store.lostReasons}
@@ -1200,7 +1214,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
         {/* The record card (ORC-1, D181): one mount, here in the row. At the
             side stop it is a column beside `<main>`. At the full stop and on
-            a phone it stands over the page, and it keeps its state. */}
+            a phone it stands over the page, and it keeps its state. At the
+            side stop it opens and closes with the one side-panel motion
+            (task 7). */}
+        <SidePanelMotion>
         {view.record && (
           <RecordSheet
             entity={view.record.entity}
@@ -1286,7 +1303,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             onOpenRelated={(entity, id) => openAlone(openRecord(view, PARAM_FOR[entity], id))}
           />
         )}
+        </SidePanelMotion>
 
+        <SidePanelMotion>
         {view.moduleRecord && (
           // A generic record (CRM-Q6b), on the same record page shell.
           <ModuleRecordSheet
@@ -1299,6 +1318,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             onOpenLink={openLink}
           />
         )}
+        </SidePanelMotion>
       </div>
 
       <ShellJob
