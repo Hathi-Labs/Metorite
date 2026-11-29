@@ -117,9 +117,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "6d3b067ec477141c904ca801d561e4c0592b46cefd0b58b4fba66cbc38454fac",
         (EA, "sync_account"):
-            "373ec990878c08145278a158244c474faf944b894696d6a819e27c039f285995",
+            "4794096b0ca9536078f4e40a3741370393ab8e1ef1c9c6da47bf097cc12b3b0d",
         (EA, "update_account"):
-            "6f14bdf9341f8f9f76c45bda259a45894f8c0f7a75122c9a262b08f88a820b15",
+            "38753a54d69bb284f56794e02fddb4d0d6c46e76d424ab7c15a8220a654a357f",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -151,9 +151,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "034bbfb4d0dfcc468900d19ba44a4eb8234eaef8fa945bf4f9952d5ca48df5c4",
         (EA, "sync_account"):
-            "cef10ee4f7132210b985861ff53483513495252afde4d68aba92cb2a6adefa53",
+            "7dfce8a220967a3600c40e6e2c520576c314c80dbc67fd27279329cc92c27e91",
         (EA, "update_account"):
-            "2b7e15c226dcc02a5b9b26e07e9e39ee85d178af16be3f12b453b8b92f4c4e33",
+            "1e9703238c4d84137e6f5a9dc321717f21a1e3565b6cf9849f5c76b7c58c83bf",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },

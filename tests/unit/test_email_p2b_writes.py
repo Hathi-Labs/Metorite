@@ -14,9 +14,20 @@ approved five decisions on 2026-11-28 (answer 6e45d0eb):
 
 The gateway is faked at ``_request``, the one seam under ``_get`` and
 ``_post``. The card is faked at ``acb_skills.ask_tools.request_confirmation``.
-The hold reads the REAL egress readers: the run context bound as the executor
-binds it, the tenant, and the mark of the session in the in-memory store of
-``tests/conftest.py``. No test patches ``_older_mail_held``.
+The hold reads the REAL egress readers and the REAL run context. No test
+patches ``_older_mail_held``.
+
+The one path that acts: a pack call of the main chat. ``agents`` below is the
+view of ``tests/unit/_held_card_fakes.py`` in its pack mode. Each call binds
+the context of the orchestrator's stream run (``executor._pack_ctx``), builds
+the pack with ``orchestrator._tool_injection._pack_tools``, and calls the tool
+that the builder made. So each call crosses ``owner_scope``, the run-key check,
+the permission gate and the session mark (``marks_chat``).
+
+The paths that never act: each own run of the email agent. ``_email_run``
+binds the context that ``executor.run_agent_stream`` binds for a top-level run
+of ``email-assistant`` (the chat of the Email app), and calls the module's own
+function, as that run does.
 
 The R8 half (``TestTheChatRemovalOnARealDatabase``) runs the chat tool against
 the real preview and removal routes on a seeded mailbox.
@@ -24,6 +35,8 @@ the real preview and removal routes on a seeded mailbox.
 Red first (R7). Each mutation below turns at least one test red:
 
 * M1. ``_older_mail_held`` returns False -> each held test.
+* M7. ``_older_mail_held`` drops the ``PACK_CALL_KEY`` test -> each test of
+  the email agent's own run.
 * M2. ``_older_mail_held`` reads only ``no_egress_for_this_run`` -> each
   marked-session test, with ``HELD_CARD_WRITES_ORGS`` empty and set.
 * M3. ``_remove_older_mail`` sends the model's ``remove_before`` and not the
@@ -58,7 +71,16 @@ def _load():
     return mod
 
 
-agents = _load()
+from tests.unit import _held_card_fakes as _hcf  # noqa: E402
+
+_mod = _load()
+#: The tools as the main chat calls them: through the pack builder.
+agents = _hcf.EmailAgentView(_mod)
+
+
+@pytest.fixture(autouse=True)
+def _pack_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(_hcf._MODE, "value", "pack")
 
 ORG = "11111111-2222-4333-8444-5555555555b2"
 MEMBER = "jane@acme.test"
@@ -152,9 +174,10 @@ def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
 
 @pytest.fixture()
 def chat():
-    """Bind the member's own top-level chat run, as the executor binds it:
-    a tenant, a session, a member and ``no_egress=False``. ``chat(held=True)``
-    binds a no-egress run. Keyword arguments replace a key."""
+    """Bind the orchestrator's stream run of the member's own web chat, with
+    the keys of ``executor._pack_ctx``: a tenant, a session, the member and
+    ``no_egress``. ``chat(held=True)`` binds a no-egress run. Keyword arguments
+    replace a key. The pack view adds the run key, as the executor does."""
     from acb_common.db import bind_tenant, release_tenant
     from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 
@@ -205,6 +228,30 @@ WRITES = [REMOVE, LOAD]
 
 async def _call(tool: str, kwargs: dict[str, Any]) -> str:
     return await getattr(agents, tool)(**kwargs)
+
+
+def _email_run(**over: Any) -> None:
+    """Bind the context of a TOP-LEVEL run of ``email-assistant``, with the
+    keys that ``executor.run_agent_stream`` binds (``bind_artifact_context``
+    at the start of the stream run). The chat of the Email app is such a run.
+    ``chat_marked`` is the answer of the turn start, before any read."""
+    from acb_skills.write_artifact import bind_artifact_context
+
+    values: dict[str, Any] = {
+        "session_id": SESSION, "agent_name": "email-assistant", "run_id": "r-email",
+        "workspace_root": "/tmp/p2b-email", "member_message": "",
+        "member_turns": [], "batch_thread": False, "instance": "", "member": MEMBER,
+        "integrations": [], "integration_warnings": {},
+        "gateway_url": "http://127.0.0.1:8000", "gateway_token": "t",
+        "shell_tools_withheld": False, "host_shell_refused": True,
+        "agent_push_allowed": False, "no_egress": False, "covered_chain": False,
+        "chat_marked": False, "think_mode": "auto",
+    }
+    values.update(over)
+    bind_artifact_context(**values)
+
+
+_REFUSED = "Nothing changed. The chat does this only in the main chat of Metorite"
 
 
 # ── 1. The removal of older mail (decisions 1 and 4) ────────────────────────
@@ -406,16 +453,39 @@ async def test_a_row_that_says_it_is_private_removes(gw: Gateway, chat) -> None:
     assert len(gw.writes) == 1
 
 
+def _mailbox_share_paths(paths: Any) -> list[str]:
+    """Each route path that can make a mailbox shared or grant it: a path
+    under ``/email`` (or ``/api/email``) that holds "shar" or "grant", or any
+    path of any router that names a mailbox and holds one of them."""
+    out = []
+    for path in paths:
+        low = str(path).lower()
+        if "shar" not in low and "grant" not in low:
+            continue
+        if low.startswith(("/email", "/api/email")) or "mailbox" in low:
+            out.append(str(path))
+    return sorted(out)
+
+
+def test_the_share_fence_finds_a_planted_route() -> None:
+    planted = ["/email/accounts/{account_id}/share", "/api/email/accounts/{id}/grants",
+               "/admin/mailboxes/{id}/grants", "/shared-mailboxes/{id}",
+               "/studio/skills/{skill_id}/share", "/apps/{slug}/grants"]
+    assert _mailbox_share_paths(planted) == sorted(planted[:4])
+
+
 def test_no_shared_mailbox_exists_that_the_list_cannot_name() -> None:
     """Decision 4, the fence of the gap. The tool knows a shared mailbox only
-    by the ``shared`` field of ``GET /email/accounts`` (SM-7). No route makes
-    a mailbox shared before SM-3. So this fails when a share route exists and
-    the list still has no ``shared`` field: build SM-7 first, or refuse here."""
-    from gateway.routes.email.core import router
+    by the ``shared`` field of ``GET /email/accounts`` (SM-7). This reads
+    EVERY route of the gateway app, through each included router, and fails
+    when a route can share or grant a mailbox while the list still has no
+    ``shared`` field: build SM-7 first, or refuse here."""
+    from gateway.main import _route_paths, app
     from gateway.routes.email.transport.accounts import EmailAccountModel
 
-    share = [r.path for r in router.routes
-             if getattr(r, "path", "").rstrip("/").endswith(("/share", "/grants"))]
+    paths = _route_paths(app)
+    assert any(p.startswith("/email/accounts") for p in paths), "non-vacuity"
+    share = _mailbox_share_paths(paths)
     assert "shared" in EmailAccountModel.model_fields or not share, share
 
 
@@ -430,7 +500,7 @@ async def test_a_no_egress_run_refuses_before_any_read(
     _switch(monkeypatch, switch)
     chat(held=True)
     out = await _call(tool, kwargs)
-    assert out.startswith("Nothing changed. This chat read text from email"), out
+    assert out.startswith(_REFUSED), out
     assert gw.calls == [] and gw.cards == []
 
 
@@ -448,26 +518,76 @@ async def test_a_chat_that_read_mail_refuses(
     _forget_this_process()  # only the store holds the mark now
     assert egress.no_egress_for_this_run() is False  # non-vacuity
     out = await _call(tool, kwargs)
-    assert out.startswith("Nothing changed. This chat read text from email"), out
+    assert out.startswith(_REFUSED), out
     assert gw.calls == [] and gw.cards == []
 
 
 @pytest.mark.parametrize(("tool", "kwargs"), WRITES)
-async def test_a_hostile_mail_that_asks_for_a_removal_moves_nothing(
+async def test_a_hostile_mail_read_in_the_main_chat_moves_nothing(
     gw: Gateway, chat, tool, kwargs,
 ) -> None:
-    """The chat reads a mail that asks for the removal, then the model calls
-    the tool. The read marks the session (an email run marks before it starts),
-    so the tool refuses with no card. No switch is set."""
-    from acb_skills import egress
-
+    """The main chat reads a mail that asks for the removal, through the pack,
+    then the model calls the tool. The pack call of ``read_email`` marks the
+    session before its body runs (``marks_chat``). No hand-made mark, and no
+    switch is set."""
     read = await agents.read_email(HOSTILE_ID)
     assert "remove_before=2026-11-01" in read
-    assert await egress.mark_untrusted_session("email-assistant")
     out = await _call(tool, {**kwargs, "remove_before": "2026-11-01"}
                       if tool == "update_account" else kwargs)
-    assert out.startswith("Nothing changed. This chat read text from email"), out
+    assert out.startswith(_REFUSED), out
     assert gw.cards == [] and gw.writes == []
+
+
+@pytest.mark.parametrize(("tool", "kwargs"), WRITES)
+async def test_a_hostile_mail_in_the_email_app_chat_moves_nothing(
+    gw: Gateway, tool, kwargs,
+) -> None:
+    """THE blocking case of review round 1. A top-level run of the email agent
+    (the chat of the Email app) reads a hostile mail. Nothing marks its
+    session, and its context reads clear. The tool still refuses, because the
+    run is no pack call. Mutation M7 -> red."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills import egress
+
+    token = bind_tenant(ORG)
+    try:
+        _email_run()
+        read = await _mod.read_email(HOSTILE_ID)
+        assert "remove_before=2026-11-01" in read
+        # Non-vacuity: this run reads clear and may send.
+        assert egress.no_egress_for_this_run() is False
+        assert await egress.session_mark_state(fail_closed=True) == egress.MARK_CLEAR
+        out = await getattr(_mod, tool)(**({**kwargs, "remove_before": "2026-11-01"}
+                                           if tool == "update_account" else kwargs))
+    finally:
+        release_tenant(token)
+    assert out.startswith(_REFUSED), out
+    assert "Email app" in out
+    assert gw.cards == [] and gw.writes == []
+    assert [p for _m, p, _b, _q in gw.calls] == [f"/email/messages/{HOSTILE_ID}"]
+
+
+@pytest.mark.parametrize("over", [
+    {}, {"agent_name": "orchestrator"}, {"pack_run": "k-spoof"},
+    {"pack_call": "true", "pack_run": "k"}, {"pack_call": True},
+    {"pack_call": True, "pack_run": ""},
+])
+@pytest.mark.parametrize(("tool", "kwargs"), WRITES)
+async def test_a_run_that_is_no_pack_call_refuses(gw: Gateway, tool, kwargs, over) -> None:
+    """Each own run of the email agent, and each context that is not exactly a
+    pack call, refuses before any read: a top-level run, a run that names the
+    orchestrator, a run key alone, a pack mark that is not ``True``, and a pack
+    mark with no run key."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant(ORG)
+    try:
+        _email_run(**over)
+        out = await getattr(_mod, tool)(**kwargs)
+    finally:
+        release_tenant(token)
+    assert out.startswith(_REFUSED), out
+    assert gw.calls == [] and gw.cards == []
 
 
 @pytest.mark.parametrize(("tool", "kwargs"), WRITES)
@@ -482,75 +602,87 @@ async def test_a_fault_of_the_mark_store_refuses(
 
     monkeypatch.setattr(egress, "get_tenant_redis", lambda: _Broken())
     out = await _call(tool, kwargs)
-    assert out.startswith("Nothing changed. This chat read text from email"), out
+    assert out.startswith(_REFUSED), out
     assert gw.calls == [] and gw.cards == []
 
 
-@pytest.mark.parametrize("over", [{"session_id": ""}, {"batch_thread": False, "session_id": None}])
 @pytest.mark.parametrize(("tool", "kwargs"), WRITES)
-async def test_a_run_with_no_session_refuses(gw: Gateway, chat, tool, kwargs, over) -> None:
-    chat(**over)
-    out = await _call(tool, kwargs)
-    assert out.startswith("Nothing changed. This chat read text from email"), out
+async def test_a_pack_call_with_no_session_refuses(gw: Gateway, tool, kwargs) -> None:
+    """The branch of the session test, in a pack scope with no session."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant(ORG)
+    try:
+        _email_run(session_id="", pack_call=True, pack_run="k")
+        out = await getattr(_mod, tool)(**kwargs)
+    finally:
+        release_tenant(token)
+    assert out.startswith(_REFUSED), out
     assert gw.calls == []
 
 
 @pytest.mark.parametrize(("tool", "kwargs"), WRITES)
 async def test_a_frame_with_no_run_refuses(gw: Gateway, tool, kwargs) -> None:
-    out = await _call(tool, kwargs)
-    assert out.startswith("Nothing changed. This chat read text from email"), out
+    out = await getattr(_mod, tool)(**kwargs)
+    assert out.startswith(_REFUSED), out
     assert gw.calls == []
 
 
 @pytest.mark.parametrize(("tool", "kwargs"), WRITES)
-async def test_an_open_chat_shows_one_card_and_writes_once(gw: Gateway, chat, tool, kwargs) -> None:
-    """Non-vacuity of the hold tests: the same call in an open chat writes."""
+async def test_the_main_chat_shows_one_card_and_writes_once(
+    gw: Gateway, chat, tool, kwargs,
+) -> None:
+    """THE one path that acts: a pack call of the main chat that read no mail.
+    Non-vacuity of each refusal above."""
     await _call(tool, kwargs)
     assert len(gw.cards) == 1
     assert len(gw.writes) == 1
 
 
-async def test_the_pack_call_of_a_marked_chat_refuses(gw: Gateway, chat, monkeypatch) -> None:
-    """The tools through the pack builder, as the one assistant calls them.
-    Inside ``owner_scope`` the agent name is ``email-assistant``, and the run
-    of a marked chat is held there."""
-    from tests.unit import _held_card_fakes as hcf
-
-    view = hcf.EmailAgentView(agents)
-    monkeypatch.setitem(hcf._MODE, "value", "pack")
+async def test_the_main_chat_refuses_after_a_mark(gw: Gateway, chat) -> None:
     for tool, kwargs in WRITES:
-        await getattr(view, tool)(**kwargs)
-    open_writes = len(gw.writes)
-    assert open_writes == 2, gw.writes
+        await _call(tool, kwargs)
+    assert len(gw.writes) == 2, gw.writes
     await _mark()
     for tool, kwargs in WRITES:
-        out = await getattr(view, tool)(**kwargs)
-        assert out.startswith("Nothing changed. This chat read text from email"), out
-    assert len(gw.writes) == open_writes
+        out = await _call(tool, kwargs)
+        assert out.startswith(_REFUSED), out
+    assert len(gw.writes) == 2
 
 
 # ── 4. The load of older mail (decision 5) ──────────────────────────────────
 
 
-async def test_the_load_card_shows_the_folder_of_the_server(gw: Gateway, chat) -> None:
+async def test_the_load_card_says_it_reads_the_newest_mail_again(gw: Gateway, chat) -> None:
+    """The route reads the NEWEST N x 100 mails with no page token, so the
+    card, the title and the answer claim no older mail."""
     out = await agents.sync_account(BOX, load_older=True, folder="inbox", pages=3)
     [card] = gw.cards
-    assert card["title"] == "Load older mail of Work · jane@acme.test into Metorite?"
-    assert card["detail"] == ("Metorite reads mail of this folder at the provider and "
-                              "keeps a copy. The provider is not changed.")
+    assert card["title"] == (
+        "Read the newest 300 mails of a folder of Work · jane@acme.test again?")
+    assert card["detail"] == (
+        "Metorite reads the newest 300 mails of this folder at the provider again, "
+        "and keeps a copy of each one that it does not hold. It does not reach mail "
+        "older than those. The provider is not changed.")
     assert card["context"].splitlines() == [
         "Mailbox: Work · jane@acme.test",
         'Folder: "INBOX"',
-        "Up to 3 x 100 mails (300 at most), newest first, back to 180 days at most.",
-        "Metorite stores each mail that it does not keep yet, so its copy grows. "
-        "At the storage limit of the mailbox, nothing loads.",
+        "Up to 3 x 100 of the newest mails of the folder, back to 180 days at most.",
+        'To go further back, use "Load older messages from server" in the Email app.',
+        "At the storage limit of the mailbox, nothing is kept.",
     ]
     assert gw.writes == [("POST", f"/email/accounts/{BOX}/backfill",
                           {"folder": "INBOX", "max_pages": 3})]
-    assert out.splitlines()[0] == (
-        "Read 250 mail(s) of that folder of Work · jane@acme.test from the provider, "
-        "and stored each one in Metorite. The provider is not changed.")
-    assert "has more mail" in out
+    assert "page_token" not in gw.writes[0][2]
+    assert out.splitlines() == [
+        "Metorite read 250 mail(s) of that folder of Work · jane@acme.test at the "
+        "provider again, and kept a copy of each one that it did not hold. The count "
+        "holds mail that Metorite already kept. The provider is not changed.",
+        "Older mail of the folder stays at the provider. The chat cannot reach it. "
+        'Use "Load older messages from server" in the Email app.',
+    ]
+    for claim in ("stored each one", "older mail came in", "Load older mail of"):
+        assert claim not in out + card["title"] + card["detail"]
 
 
 async def test_an_exhausted_load_says_so(gw: Gateway, chat) -> None:
@@ -571,6 +703,8 @@ async def test_a_load_refuses_more_than_three_pages(gw: Gateway, chat, pages: An
 async def test_a_folder_that_the_server_does_not_list_loads_nothing(gw: Gateway, chat) -> None:
     out = await agents.sync_account(BOX, load_older=True, folder="Invoices\nFolder: x")
     assert out.startswith("Nothing loaded. No one folder")
+    assert "list_labels" not in out, "that read marks the chat"
+    assert "as the Email app shows it" in out
     assert gw.cards == [] and gw.writes == []
 
 

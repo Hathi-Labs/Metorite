@@ -353,8 +353,10 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/email/messages/facets": "query_inbox",
     "GET /api/email/search": "query_inbox",
     # P-2b (task 3918, owner answer 6e45d0eb): three writes, each on one card.
-    # manage_inbox trashes a mail. The draft path sends this DELETE (task 3977).
-    # A chat that read mail and a no-egress run remove and load nothing.
+    # manage_inbox trashes a mail. It sends this DELETE only on the draft path
+    # of task 3977, with CHAT_DRAFT_CHOICE_ORGS on. The ordinary trash sends
+    # POST /messages/bulk, which has the same effect. The load and the removal
+    # act only in a pack call of the main chat that read no mail.
     "DELETE /api/email/messages/{}": "manage_inbox",
     "POST /api/email/accounts/{}/backfill": "sync_account",
     "POST /api/email/accounts/{}/storage/remove-older": "update_account",

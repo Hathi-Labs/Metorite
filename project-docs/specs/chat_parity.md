@@ -440,10 +440,13 @@ it from 10 to 5. §6.4, rung 4, names the reads and the next slice.
 
 **P-2b (task 3918) is BUILT, 2026-11-29, with no flag, in review.** It pays
 three email writes, each on one card, so the email debt goes from 5 rows to 2.
-The chat removes older mail from Metorite (`update_account(remove_before=...)`)
-and loads older mail of one folder (`sync_account(load_older=true)`).
-`manage_inbox` already sends the delete of a mail. A chat that read mail
-removes and loads nothing. §6.4 holds the slice, and §7 item 15 holds the five
+The main chat removes older mail from Metorite
+(`update_account(remove_before=...)`). It also reads the newest mail of one
+folder again (`sync_account(load_older=true)`). `manage_inbox` already sends
+the delete of a mail.
+
+A chat that read mail removes and loads nothing. The chat of the Email app
+never removes or loads. §6.4 holds the slice, and §7 item 15 holds the five
 owner decisions.
 
 The fence of P-2b is `tests/unit/test_email_p2b_writes.py`.
@@ -1134,10 +1137,11 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
   `update_account`, `sync_account` and `manage_inbox`.
 - **Scope.** Three debt rows become COVERED, so the email ceiling goes from 5
   to 2.
-  - `DELETE /api/email/messages/{}`: `manage_inbox(action="trash")`. The
-    draft path of task 3977 sends this route, and the other trash goes through
-    the bulk route with the same effect. No code changed, only the card text
-    (decision 3).
+  - `DELETE /api/email/messages/{}`: `manage_inbox(action="trash")`. Only
+    the draft path of task 3977 sends this route, with
+    `CHAT_DRAFT_CHOICE_ORGS` on. The ordinary trash sends
+    `POST /email/messages/bulk`, which has the same effect. No code changed,
+    only the card text (decision 3).
   - `POST /api/email/accounts/{}/backfill`: `sync_account(load_older=true,
     folder=..., pages=1..3)`.
   - `POST /api/email/accounts/{}/storage/remove-older`:
@@ -1153,30 +1157,51 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
   sends exactly the `before` of the preview, once. The answer gives the count
   that the route removed, and names a difference from the card. A 409 says that
   a sync runs. A late answer claims no count.
-- **The load.** The tool reads the folders of the mailbox
-  (`GET .../folders`). The folder must be one of them, and the card and the
-  request use the name of the server. The card says "up to N x 100 mails,
-  newest first, back to 180 days at most". It says that Metorite's copy grows,
-  and that the provider is not changed. The tool sends one request with `max_pages` N
-  and no page token. So each load starts at the newest mail of the folder at
-  the provider. The answer gives `synced` and says when the folder has no more
-  mail.
-- **The hold (decision 2).** The email tools are not in
+- **The load reads the newest mail again.** With no page token, the backfill
+  route reads the NEWEST N x 100 mails of the folder. Its `synced` counts each
+  mail that it writes, also mail that Metorite already kept. The first click of
+  "Load older messages from server" in the Email app sends the same request.
+  Only the app keeps the page token of a later click, and a token is no
+  bounded value, so the chat sends none. So the chat load reaches no mail
+  older than the newest N x 100.
+  - The tool reads the folders of the mailbox (`GET .../folders`). The folder
+    must be one of them, and the card and the request use the name of the
+    server. An unknown folder asks for the name as the Email app shows it. It
+    does not send the model to `list_labels`, because that read marks the chat.
+  - The title is "Read the newest N mails of a folder of <mailbox> again?".
+    The card says that Metorite keeps a copy of each mail that it does not
+    hold, and that it does not reach older mail. It sends the member to "Load
+    older messages from server" to go further back.
+  - The answer says that the count holds mail that Metorite already kept.
+- **The hold (decision 2, strict).** The email tools are not in
   `egress.HELD_WRITE_OWNERS`, so a chat that read mail keeps them. Each of the
   two writes refuses at call time, before any read and any card
-  (`_older_mail_held`). It refuses in four cases. The run is no-egress. This
-  process saw the session marked. The frame has no tenant or no session. The
-  mark of the session is not clear (`session_mark_state` with
-  `fail_closed=True`). It does not read `HELD_CARD_WRITES_ORGS`. It does not
-  use `egress.write_must_show_card`: inside a pack call the agent is
-  `email-assistant`, and `run_holds_mail` is always true for that agent.
+  (`_older_mail_held`). The writes act ONLY in a pack call of the main chat
+  whose session reads clear. Review round 1 found the gap: a top-level run of
+  the email agent marks no session after `read_email`.
+  - The run must be a pack call. `egress.PACK_CALL_KEY` is `True` and
+    `tool_packs.PACK_RUN_KEY` names a run key. Only `tool_packs.owner_scope`
+    sets the first, inside the pack tool, after the run key check. Packs load
+    only in the stream run of the orchestrator, in the member's own web chat.
+  - So the chat of the Email app never removes or loads. A sub-run, a batch
+    run and a WhatsApp run never do either. No tool argument reaches the
+    context.
+  - Then the run may send, this process saw no mark, the frame names a tenant
+    and a session, and `session_mark_state(fail_closed=True)` reads clear. A
+    pack call of a tool that reads mail marks the session before its body runs.
+  - It does not read `HELD_CARD_WRITES_ORGS`. It does not use
+    `egress.write_must_show_card`, because `run_holds_mail` is always true for
+    the email agent.
+  - The refusal names the place in the Email app: "Remove older mail from
+    Metorite", or "Load older messages from server".
 - **The mailbox.** The id from the model must be in the member's own list
   (`GET /email/accounts`) before any card. A failed read refuses. No argument
   names a member or an organization. A shared mailbox refuses the removal
   before any card (decision 4). The tool reads the `shared` field of the list,
   which SM-7 adds (`shared_mailbox.md` §9). Today no route makes a mailbox
-  shared, so no shared mailbox exists. A test fails when a share route exists
-  and the list has no `shared` field.
+  shared, so no shared mailbox exists. A test reads each route of the gateway
+  app. It fails when a route can share or grant a mailbox, and the list has no
+  `shared` field.
 - **Acceptance.**
   1. The three rows are COVERED, and the email ceiling is 2
      (`test_chat_parity.py`).
@@ -1184,14 +1209,18 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
      closed card, `refuse_cards` and a run with no person send no write.
   3. A no-egress run and a chat that read mail refuse both writes before any
      read, with `HELD_CARD_WRITES_ORGS` empty and set. A mail that asks for a
-     removal moves nothing. A fault of the mark store refuses.
+     removal moves nothing, in the main chat and in the chat of the Email app.
+     A run of the email agent, with the context that the executor binds,
+     refuses. A fault of the mark store refuses.
+  3a. The one path that acts is a pack call of the main chat that read no
+     mail. The tests call it through the real pack builder.
   4. The removal card shows the values of the preview, and the removal sends
      the `before` of the preview. On a seeded mailbox (R8), the count on the
      card equals the removed count, the drafts stay, and an insight of a
      removed mail goes.
   5. A foreign id and a shared mailbox refuse before any card.
   6. A load refuses more than 3 pages, and a folder that the server does not
-     list.
+     list. Its title, card and answer claim no older mail.
   7. The trash card says that the mail goes to Trash in Metorite and at the
      provider, and that Gmail deletes a draft for good. It promises no undo.
 - **Verify P-2b.** Run these commands in the worktree.
@@ -1203,9 +1232,9 @@ uv run ruff check apps/agents/agent-email-assistant/agents.py tests/unit/test_em
 ```
 
 - **Non-goals.** No route, no BFF path, no migration, no flag, no SQL, no
-  `TOOL_PACKS` line and no `FOLLOWS` entry. No page token from the chat, so a
-  second load does not go on from where the first stopped. The Email app keeps
-  that.
+  `TOOL_PACKS` line and no `FOLLOWS` entry. No page token from the chat, so
+  the chat does not reach mail older than the newest N x 100. The Email app
+  keeps that. No change to the marking of a session.
 
 **P-1c: Sync now and the switch (task 3923, rung 4, HIGH).**
 
@@ -1724,7 +1753,9 @@ he approves the merge.
       agent must not run the removal route on a production mailbox". The
       removal still runs only after the member's own approve.
     - (2) A chat that read mail, and a no-egress run, cannot remove older mail
-      or load older mail. The trash of one mail keeps its card.
+      or load older mail. The trash of one mail keeps its card. The build
+      applies it strictly: only a pack call of the main chat with a clear
+      session acts. So the chat of the Email app never removes or loads.
     - (3) The trash card promises no undo. It says that the mail goes to Trash
       in Metorite and at the provider, and that Gmail deletes a draft for good.
     - (4) The chat does not remove the older mail of a shared mailbox. The
