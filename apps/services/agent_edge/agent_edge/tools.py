@@ -12016,6 +12016,10 @@ SUBAGENT_EVENTS: tuple[str, ...] = ("start", "stop")
 #: the edge may not import the gateway. A pin test holds each copy equal.
 SUBAGENT_ID_MAX = 64
 SUBAGENT_ID_PATTERN = r"^[A-Za-z0-9._:-]+$"
+#: SW-114c. The path word that the edge sends in place of a run id when the
+#: call names no run_id. The gateway then takes the newest open run of this
+#: MCP session. A copy of ``agent_runs.CHILD_SESSION_RUN``, held by a pin test.
+SUBAGENT_SESSION_RUN = "session"
 #: The body keys of the POST, and no other (agent edge rule 18).
 SUBAGENT_BODY_KEYS: tuple[str, ...] = ("agent_id", "event", "agent_label", "model")
 #: Copies of the gateway's fixed details, read to choose a text and never
@@ -12031,7 +12035,7 @@ CHILD_KEY_USED_DETAIL = "That agent_id is the key of another run of yours."
 TEXT_SUBAGENT_RUN_NOT_FOUND = (
     "No open run of this session holds a task with that run_id, or sub-agent"
     " reports are off for this organization. Send the run_id of your own open"
-    " run.")
+    " run. With no run_id, this MCP session must hold an open run.")
 TEXT_SUBAGENT_OTHER_CONNECTION = (
     "That run belongs to another connection of this member. Report a sub-agent"
     " only under a run of this connection.")
@@ -12051,8 +12055,11 @@ _SUBAGENT_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "run_id": {**_RUN_ID_INPUT,
-                   "description": "Your open run that the sub-agent works under. The"
-                                  " run_id from claim_task or start_agent_run."},
+                   "description": (
+                       "Your open run that the sub-agent works under. The run_id"
+                       " from claim_task or start_agent_run. Optional: with no"
+                       " run_id, Metorite uses the newest open run of this MCP"
+                       " session. It never uses a run of another session.")},
         "agent_id": {"type": "string", "minLength": 1, "maxLength": SUBAGENT_ID_MAX,
                      "pattern": SUBAGENT_ID_PATTERN,
                      "description": (
@@ -12069,7 +12076,7 @@ _SUBAGENT_INPUT: dict[str, Any] = {
             "The model of the sub-agent, when its definition names one. It is"
             " display data only.")},
     },
-    "required": ["run_id", "agent_id", "agent_type", "event"],
+    "required": ["agent_id", "agent_type", "event"],
     "additionalProperties": False,
 }
 
@@ -12111,7 +12118,11 @@ async def _report_subagent(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
     """POST one event of a sub-agent (SW-114). The body holds the keys of
     :data:`SUBAGENT_BODY_KEYS` only, and ``agent_type`` goes as
     ``agent_label``. The gateway takes the member, the connection and the
-    organization from the signed context. Each refusal maps to a fixed text."""
+    organization from the signed context. Each refusal maps to a fixed text.
+
+    SW-114c: with no ``run_id``, the path holds :data:`SUBAGENT_SESSION_RUN`.
+    The gateway then takes the newest open run of the signed MCP session,
+    which ``_write`` sends as ``X-Agent-Session`` as for every write."""
     _refuse_nul(args, ("agent_type", "model"))
     payload: dict[str, Any] = {"agent_id": str(args["agent_id"]),
                                "event": str(args["event"]),
@@ -12120,8 +12131,8 @@ async def _report_subagent(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
         payload["model"] = str(args["model"])
     _, body = await _write(
         ctx, "POST", RUN_CHILDREN_ROUTE, TEXT_SUBAGENT_RUN_NOT_FOUND,
-        path_params={"run_id": str(args["run_id"])}, json_body=payload,
-        details=_SUBAGENT_DETAILS)
+        path_params={"run_id": str(args.get("run_id") or SUBAGENT_SESSION_RUN)},
+        json_body=payload, details=_SUBAGENT_DETAILS)
     found = body if isinstance(body, dict) else {}
     return {"child": subagent_child(found.get("run")),
             "created": found.get("created") is True,
@@ -12136,6 +12147,7 @@ REPORT_SUBAGENT = Tool(
         " own open run. People then see the sub-agent under your run. A hook"
         " of your client calls it, and you do not need to call it yourself."
         " The run must be of this connection, and it must hold its task."
+        " With no run_id, it uses the newest open run of this MCP session."
         " A run holds at most 20 open sub-agents. A sub-agent holds no task"
         " and no claim. It works only where the agent map is on for the"
         " organization, and elsewhere it answers not found." + _UNTRUSTED_NOTE
@@ -13833,6 +13845,7 @@ __all__ = [
     "SUBAGENT_BODY_KEYS",
     "SUBAGENT_CHILD_KEYS",
     "SUBAGENT_EVENTS",
+    "SUBAGENT_SESSION_RUN",
     "SUBTASK_KEYS",
     "SUBTASK_NOT_BELOW",
     "SUBTASK_WORDS",
