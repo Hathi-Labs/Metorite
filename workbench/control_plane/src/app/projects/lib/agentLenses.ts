@@ -176,7 +176,7 @@ export const hasDown = (s: Pick<LensSession, "subs" | "jobRows">): boolean => s.
 export function jobTally(s: Pick<LensSession, "jobs" | "jobRows">): JobTally {
   const rows = tallyRows(s.jobRows);
   if (!s.jobs) return rows;
-  if (rows.running + rows.queued === s.jobs.working) return { ...rows, open: 0, failed: s.jobs.failed };
+  if (rows.running + rows.queued + rows.open === s.jobs.working) return { ...rows, failed: s.jobs.failed };
   return { running: 0, queued: 0, open: s.jobs.working, failed: s.jobs.failed };
 }
 

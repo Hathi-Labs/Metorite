@@ -565,8 +565,8 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
         session_id,
         name: text(row.name) || JOB_UNNAMED,
         kind,
-        // A read that gives the run status `created` names a job that has not started.
-        state: jobStateOf(text(row.status) === "created" ? "created" : text(row.state)),
+        // Only the tree read (it alone sends `truncated_counts`) tells queued from running.
+        state: jobStateOf(text(row.state), cutRow ? "tree" : "read"),
         link: safeLink(row.link),
         age,
         last_at: text(row.last_at) || null,

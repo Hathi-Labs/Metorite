@@ -187,6 +187,7 @@ function orchFact(sessions: readonly LensSession[], nowMs: number): ProgramFact 
 export const RELEASE_WORDS: Record<Exclude<JobState, "unknown">, string> = {
   running: "running",
   queued: "queued",
+  open: "open",
   failed: "failed",
   passed: "done",
 };

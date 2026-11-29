@@ -24,9 +24,14 @@ import type { LensState, SubRow } from "./agentLenses";
 export type JobKind = "github_action" | "ci_local" | "merge_queue" | "release" | "review";
 export const JOB_KINDS: readonly JobKind[] = ["github_action", "ci_local", "merge_queue", "release", "review"];
 
-/** SW-116: the four states of a job, and `unknown` for a job that its parent ended first. */
-export type JobState = "queued" | "running" | "passed" | "failed" | "unknown";
-export const JOB_STATES: readonly JobState[] = ["queued", "running", "passed", "failed", "unknown"];
+/**
+ * SW-116: the four states of a job, and `unknown` for a job that its parent
+ * ended first. `open`: an open job of a read that is not the tree. That read
+ * cannot tell a queued job from a running one, so only a tree row says
+ * Running or Queued.
+ */
+export type JobState = "queued" | "running" | "open" | "passed" | "failed" | "unknown";
+export const JOB_STATES: readonly JobState[] = ["queued", "running", "open", "passed", "failed", "unknown"];
 
 export const JOB_KIND_WORDS: Record<JobKind, string> = {
   github_action: "GitHub Actions",
@@ -47,6 +52,7 @@ export const JOB_KIND_ICONS: Record<JobKind, string> = {
 export const JOB_STATE_WORDS: Record<JobState, string> = {
   queued: "Queued",
   running: "Running",
+  open: "Open",
   passed: "Passed",
   failed: "Failed",
   unknown: "Unknown",
@@ -56,6 +62,7 @@ export const JOB_STATE_WORDS: Record<JobState, string> = {
 export const JOB_LENS_STATE: Record<JobState, LensState> = {
   queued: "waiting",
   running: "working",
+  open: "working",
   passed: "done",
   failed: "failed",
   unknown: "idle",
@@ -100,19 +107,19 @@ export function jobKindOf(value: string): JobKind | null {
 }
 
 /**
- * The state of a job from the words of a read. The tree read says `queued`,
- * `working`, `completed`, `failed` or `unknown`. The plain map and `session=`
- * say `working` for an open job. Any other word is `unknown`.
+ * The state of a job from the words of a read. The tree read (`from` is
+ * `tree`) says `queued`, `working`, `completed`, `failed` or `unknown`. The
+ * plain map and `session=` say `working` for each open job, queued or not, so
+ * there an open job is `open`. Any other word is `unknown`.
  */
-export function jobStateOf(value: string): JobState {
+export function jobStateOf(value: string, from: "tree" | "read"): JobState {
   switch (value) {
     case "queued":
-    case "created":
-      return "queued";
+      return from === "tree" ? "queued" : "open";
     case "working":
     case "running":
     case "in_progress":
-      return "running";
+      return from === "tree" ? "running" : "open";
     case "completed":
     case "passed":
       return "passed";
@@ -143,7 +150,7 @@ export function safeLink(raw: unknown): string | null {
 
 /** True when a finished job ended more than `JOB_FOLD_AFTER_MS` before `nowMs`. An open job never folds. */
 export function jobFolded(row: Pick<JobRow, "jobState" | "lastAt">, nowMs: number): boolean {
-  if (row.jobState === "queued" || row.jobState === "running") return false;
+  if (row.jobState === "queued" || row.jobState === "running" || row.jobState === "open") return false;
   const at = Date.parse(row.lastAt ?? "");
   return !Number.isNaN(at) && nowMs - at > JOB_FOLD_AFTER_MS;
 }
@@ -158,9 +165,9 @@ export function capRows<T>(rows: readonly T[], extra = 0, max = DOWN_ROWS_MAX): 
 }
 
 /**
- * The job counts that a card says. `running` and `queued` come from the job
- * rows. `open` counts the open jobs that the summary counts hold, which cannot
- * tell a queued job from a running one.
+ * The job counts that a card says. `running` and `queued` come from the tree
+ * rows. `open` counts the open jobs that cannot tell a queued job from a
+ * running one: those of the summary counts, and the `open` rows of a read.
  */
 export interface JobTally {
   running: number;
@@ -174,12 +181,12 @@ export const NO_JOBS: JobTally = { running: 0, queued: 0, open: 0, failed: 0 };
 /** How many jobs of a tally are open: running, queued, or open with no split. */
 export const openJobs = (t: JobTally): number => t.running + t.queued + t.open;
 
-/** The tally of some job rows. A queued job counts as queued, never as running. */
+/** The tally of some job rows. A queued or an open job never counts as running. */
 export function tallyRows(rows: readonly Pick<JobRow, "jobState">[]): JobTally {
   return {
     running: rows.filter((r) => r.jobState === "running").length,
     queued: rows.filter((r) => r.jobState === "queued").length,
-    open: 0,
+    open: rows.filter((r) => r.jobState === "open").length,
     failed: rows.filter((r) => r.jobState === "failed").length,
   };
 }
@@ -225,15 +232,16 @@ export function jobRowWords(row: Pick<JobRow, "name" | "job" | "jobState">, when
 
 /**
  * The jobs of the `session=` read, with the state of the tree row when the
- * tree holds the job. `session=` says `working` for a job that has not started,
- * and the tree says `queued`. So an open job takes the open state of the tree.
- * An ended state of the read wins, because it is newer and final.
+ * tree holds the job. `session=` says `open` for each open job, and the tree
+ * says `queued` or `running`. So an open job takes the open state of the tree
+ * row. With no tree row, it stays `open`. An ended state of the read wins,
+ * because it is newer and final.
  */
 export function reconcileJobs(read: readonly JobRow[], tree: readonly JobRow[]): JobRow[] {
   const byId = new Map(tree.map((j) => [j.id, j]));
   return read.map((r) => {
     const t = byId.get(r.id);
-    if (!t || r.jobState !== "running" || (t.jobState !== "queued" && t.jobState !== "running")) return r;
+    if (!t || r.jobState !== "open" || (t.jobState !== "queued" && t.jobState !== "running")) return r;
     return { ...r, jobState: t.jobState, state: t.state };
   });
 }

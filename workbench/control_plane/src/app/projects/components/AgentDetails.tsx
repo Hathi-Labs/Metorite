@@ -307,7 +307,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   const subs =
     read?.kind === "ready" ? subRows(read.children) : session.children.length > 0 ? subRows(session.children) : null;
   // AMR-6 (task 4205): every job of the session, open and ended, the most urgent first. No job folds here.
-  // `session=` says Running for a job that has not started, so a job of the tree keeps its tree state (`reconcileJobs`).
+  // `session=` says Open for each open job, so a job of the tree keeps its tree state (`reconcileJobs`).
   const jobs = downRows(
     [],
     read?.kind === "ready" && read.jobs ? reconcileJobs(jobRows(read.jobs), session.jobRows) : session.jobRows,

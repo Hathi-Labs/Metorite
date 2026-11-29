@@ -183,6 +183,50 @@ describe("the details dock lists the full child tree", () => {
     expect(out).toContain("2 jobs · 1 job running · 1 queued");
     expect(out).not.toContain("2 jobs running");
   });
+  /** The `session=` read of session `a`: each open job says working, queued or not. */
+  const sessionReadOf = (ids: string[]) =>
+    sessionRead(
+      parseAgentMap({
+        sessions: [session("a")],
+        runs: [{ run_id: "r1", session_id: "a", task_id: "t1", title: "T", state: "working" }],
+        lines: [], count: 1, truncated: false, viewer: "admin",
+        children: ids.map((id, i) => ({
+          child_id: id, run_id: "r1", session_id: "a", name: id, state: "working", age: 5 + i, job_kind: "github_action", link: null,
+        })),
+      })!,
+      "a",
+    );
+  const dock = (m: ReturnType<typeof map>, ids: string[]) =>
+    renderToStaticMarkup(
+      createElement(AgentDetails, {
+        model: buildLensModel(m, new Map(), { email: "ana@x.test" }), selection: { kind: "session", id: "a" },
+        onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW, read: sessionReadOf(ids),
+      }),
+    );
+  it("says Open, never Running, for a job that only `session=` holds under Active (F1)", () => {
+    // Active reads the plain map, which holds no job row.
+    const active = parseAgentMap({
+      sessions: [session("a", { jobs: { total: 1, working: 1, failed: 0, done: 0, unknown: 0 } })],
+      runs: [{ run_id: "r1", session_id: "a", task_id: "t1", title: "T", state: "working" }],
+      lines: [], children: [], count: 1, truncated: false, viewer: "admin",
+    })!;
+    expect(active.jobs).toEqual([]);
+    const out = dock(active, ["j-q"]);
+    expect(out).toContain('data-agent-detail-job="open"');
+    expect(out).toContain(">Open<");
+    expect(out).toContain("1 job · 1 job open");
+    expect(out).not.toContain(">Running<");
+    expect(out).not.toContain("running");
+  });
+  it("says Open for a job that the caps of the tree left out under All (F1)", () => {
+    const m = map([
+      { child_id: "j-r", run_id: "r1", session_id: "a", name: "box", state: "working", age: 9, job_kind: "ci_local", link: null },
+    ]);
+    const out = dock(m, ["j-r", "j-cut"]);
+    const states = [...out.matchAll(/data-agent-detail-job="(\w+)"/g)].map((x) => x[1]).sort();
+    expect(states).toEqual(["open", "running"]);
+    expect(out).toContain("2 jobs · 1 job running · 1 open");
+  });
   it("draws no job section for a session with no job", () => {
     expect(renderToStaticMarkup(createElement(AgentJobs, { rows: [], nowMs: NOW }))).toBe("");
   });

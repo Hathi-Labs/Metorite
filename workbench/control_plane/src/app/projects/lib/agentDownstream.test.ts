@@ -97,15 +97,25 @@ describe("the job words (SW-116)", () => {
     expect(jobKindOf("")).toBeNull();
   });
   it("reads each state word of the tree read, and any other word as unknown", () => {
-    expect(JOB_STATES).toEqual(["queued", "running", "passed", "failed", "unknown"]);
-    expect(jobStateOf("queued")).toBe("queued");
-    expect(jobStateOf("working")).toBe("running");
-    expect(jobStateOf("completed")).toBe("passed");
-    expect(jobStateOf("failed")).toBe("failed");
-    expect(jobStateOf("unknown")).toBe("unknown");
-    expect(jobStateOf("abandoned")).toBe("unknown");
-    expect(jobStateOf("")).toBe("unknown");
+    expect(JOB_STATES).toEqual(["queued", "running", "open", "passed", "failed", "unknown"]);
+    expect(jobStateOf("queued", "tree")).toBe("queued");
+    expect(jobStateOf("working", "tree")).toBe("running");
+    expect(jobStateOf("completed", "tree")).toBe("passed");
+    expect(jobStateOf("failed", "tree")).toBe("failed");
+    expect(jobStateOf("unknown", "tree")).toBe("unknown");
+    expect(jobStateOf("abandoned", "tree")).toBe("unknown");
+    expect(jobStateOf("", "tree")).toBe("unknown");
     for (const s of JOB_STATES) expect(JOB_STATE_WORDS[s]).toBeTruthy();
+  });
+  it("reads an open job of the plain map or `session=` as open, never as running or queued (F1)", () => {
+    expect(jobStateOf("working", "read")).toBe("open");
+    expect(jobStateOf("queued", "read")).toBe("open");
+    expect(jobStateOf("completed", "read")).toBe("passed");
+    expect(jobStateOf("failed", "read")).toBe("failed");
+    expect(JOB_STATE_WORDS.open).toBe("Open");
+    const plain: Record<string, unknown> = treeBody([jobChild("j1"), jobChild("j2", { state: "completed" })]);
+    delete plain.truncated_counts;
+    expect(parseAgentMap(plain)!.jobs!.map((j) => j.state)).toEqual(["open", "passed"]);
   });
   it("parses a job of each kind and state into `jobs`, never into `children`", () => {
     const children = [
@@ -158,12 +168,9 @@ describe("the plain name of a job kind (metorite-78)", () => {
 });
 
 describe("a queued job reads queued on the map and in the dock (Opus review P2)", () => {
-  it("reads a job of the run status created as queued, whatever the state word", () => {
-    const map = parseAgentMap(treeBody([jobChild("j1", { state: "working", status: "created" }), jobChild("j2", { state: "working" })]))!;
-    expect(map.jobs!.map((j) => j.state)).toEqual(["queued", "running"]);
-  });
   it("takes the open state of the tree row when the tree holds the job", () => {
-    const read = [job("q"), job("r"), job("f", { jobState: "failed", state: "failed" }), job("solo")];
+    const open = { jobState: "open", state: "working" } as const;
+    const read = [job("q", open), job("r", open), job("f", { jobState: "failed", state: "failed" }), job("solo", open)];
     const tree = [
       job("q", { jobState: "queued", state: "waiting" }),
       job("r"),
@@ -175,9 +182,11 @@ describe("a queued job reads queued on the map and in the dock (Opus review P2)"
       ["r", "running", "working"],
       // An ended state of the read is newer than the tree, so it stays.
       ["f", "failed", "failed"],
-      ["solo", "running", "working"],
+      // No tree row: the read cannot tell queued from running, so it stays open.
+      ["solo", "open", "working"],
     ]);
-    expect(tallyRows(out)).toEqual({ running: 2, queued: 1, open: 0, failed: 1 });
+    expect(tallyRows(out)).toEqual({ running: 1, queued: 1, open: 1, failed: 1 });
+    expect(jobWords(tallyRows(out))).toBe("1 job running · 1 queued · 1 open · 1 failed");
   });
 });
 
