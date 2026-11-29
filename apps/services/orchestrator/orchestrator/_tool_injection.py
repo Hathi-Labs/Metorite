@@ -4972,7 +4972,7 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
     the flag off, the turn runs no more statement, and the corpus of the
     description pass does not change."""
     from acb_common.db import current_tenant
-    from acb_skills import skill_packs, tool_packs, tool_search
+    from acb_skills import skill_packs, tool_packs
     from acb_skills.skill_dry_run import current_dry_run
 
     if (dry := current_dry_run()) is not None:
@@ -5000,20 +5000,9 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
             apps = await _app_skill_rows(db, member) if _app_skills_open() else []
             named = [h.id for h in heads if skill_packs.matches(h.name, h.slug, words)]
             named_apps = [a for a in apps if skill_packs.matches(a.name, "", words)]
-            app_texts = _app_descriptions(apps)
             # TOF-1c: a name wins. The pass needs a description and the flag.
-            if not named and not named_apps and (
-                    any(h.description for h in heads) or app_texts):
-                flag = _chat_tools_open()
-                corpus = {h.id: h.description for h in heads}
-                corpus.update({key: text for key, (_app, text) in app_texts.items()})
-                found = tool_search.match_skill_descriptions(words, corpus) if flag else None
-                if found is not None and found[0] in app_texts:
-                    named_apps = [app_texts[found[0]][0]]
-                    _log.info("executor.skill_matched", skill=found[0], hits=found[1])
-                elif found is not None:
-                    named = [found[0]]
-                    _log.info("executor.skill_matched", skill=found[0], hits=found[1])
+            if not named and not named_apps:
+                named, named_apps, flag = _named_by_description(words, heads, apps)
             pairs = (await skills_store.loadable_versions(
                 db, member, named[:tool_packs.MAX_PACKS]) if named else [])
             # TOF-5a-1: the flags, then the approvals in THIS session, only
@@ -5075,6 +5064,35 @@ async def _app_skill_rows(db: Any, member: str) -> list[Any]:
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("executor.app_skills_unread", error_type=type(exc).__name__)
         return []
+
+
+def _named_by_description(
+    words: str, heads: Sequence[Any], apps: Sequence[Any],
+) -> tuple[list[str], list[Any], bool | None]:
+    """TOF-1c. The skill or the app that the description pass names, as
+    ``(skill ids, apps, flag)``. At most one of the two lists holds one entry.
+
+    The pass runs only when a head or an app (F10b-1) has a description, and
+    then it reads :func:`_chat_tools_open` once. *flag* is that answer, or
+    None when the pass did not run. An app joins the corpus by the skill id
+    of its pack (:func:`_app_descriptions`). With no app, the corpus is the
+    corpus of TOF-1c. A match writes one ``executor.skill_matched`` line with
+    the id and the hit count, and never a word of the text."""
+    from acb_skills import tool_search
+
+    app_texts = _app_descriptions(apps)
+    if not (any(h.description for h in heads) or app_texts):
+        return [], [], None
+    flag = _chat_tools_open()
+    corpus = {h.id: h.description for h in heads}
+    corpus.update({key: text for key, (_app, text) in app_texts.items()})
+    found = tool_search.match_skill_descriptions(words, corpus) if flag else None
+    if found is None:
+        return [], [], flag
+    _log.info("executor.skill_matched", skill=found[0], hits=found[1])
+    if found[0] in app_texts:
+        return [], [app_texts[found[0]][0]], flag
+    return [found[0]], [], flag
 
 
 def _app_descriptions(apps: Sequence[Any]) -> dict[str, tuple[Any, str]]:

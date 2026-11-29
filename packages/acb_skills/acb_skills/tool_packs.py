@@ -3168,6 +3168,21 @@ def _follower_first(
     return max(tied, key=lambda entry: place.get(entry.slug, -1)) if tied else victim
 
 
+def _sticky_victim(
+    olds: Sequence[Sticky], order: Sequence[str], layers: Mapping[str, str], words: str,
+    key: Callable[[Sticky], tuple[bool, int, tuple[int, int]]],
+) -> tuple[str, bool]:
+    """The pack that the cap moves out while sticky packs are left, and True
+    when it is a hint that came by the surface alone (F10b-1).
+
+    The sticky pack is the least recently used one, or a tied twin of it
+    (:func:`_follower_first`). When a twin of that pack came by the surface
+    alone, the twin leaves first (:func:`_hinted_twin`)."""
+    victim = _follower_first(min(olds, key=key), olds, key).slug
+    hint = _hinted_twin(victim, order, layers, words)
+    return (hint, True) if hint else (victim, False)
+
+
 def _hinted_twin(
     parent: str, order: Sequence[str], layers: Mapping[str, str], words: str,
 ) -> str:
@@ -3420,9 +3435,13 @@ def choose(
         # Fix round 2 (P2): drop the core pack only when the order WITHOUT it
         # fits both caps. Else keep it, and the cap loop skips the specific
         # pack as before (a mixed email turn keeps email and the core pack).
+        # F10b-1: a twin follow pack that came with its parent is not counted,
+        # because the cap moves it out first (``studio-more``, then
+        # ``studio-records``). So the third Studio pack keeps the trade of main.
         rest = [s for s in order if s != core]
-        if (len(rest) <= MAX_PACKS
-                and _total(rest) <= MAX_REQUEST_TOOLS):
+        fit = [s for s in rest if s in sticky or not _twin_follower(s)]
+        if (len(fit) <= MAX_PACKS
+                and _total(fit) <= MAX_REQUEST_TOOLS):
             order.remove(core)
             layers.pop(core, None)
             skipped.append(core)
@@ -3437,15 +3456,10 @@ def choose(
         olds = [sticky[slug] for slug in order if slug in sticky]
         if olds:
             # TS-1b: a follow pack that ties with its parent leaves first.
-            victim = _follower_first(min(olds, key=_sticky_key), olds, _sticky_key).slug
             # F10b-1: a twin of that parent that came by the surface alone is a
-            # hint, so it leaves before the sticky parent.
-            hint = _hinted_twin(victim, order, layers, turn.words)
-            if hint:
-                victim = hint
-                skipped.append(victim)
-            else:
-                evicted.append(victim)
+            # hint, so it leaves before the sticky parent, as a skipped pack.
+            victim, hint = _sticky_victim(olds, order, layers, turn.words, _sticky_key)
+            (skipped if hint else evicted).append(victim)
         else:
             # Task 1573: the open app is only a hint. A pack that came in by
             # the surface alone leaves before a pack the member's words asked for.
