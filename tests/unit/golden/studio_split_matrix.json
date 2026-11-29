@@ -62,7 +62,8 @@
     "sync_account"
    ],
    "offered": [
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "calendar-day",
@@ -147,6 +148,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
+    "calendar-day-state",
     "studio"
    ],
    "packs": [
@@ -217,7 +219,8 @@
     "crm-records",
     "projects-authority",
     "projects-cycles",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reports",
@@ -295,6 +298,7 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
+    "calendar-day-state",
     "studio"
    ],
    "packs": [
@@ -366,7 +370,8 @@
     "crm-records",
     "projects-authority",
     "projects-cycles",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reports",
@@ -444,6 +449,7 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
+    "calendar-day-state",
     "studio"
    ],
    "packs": [
@@ -502,7 +508,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio"
@@ -560,7 +567,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio"
@@ -846,7 +854,8 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",
@@ -1014,7 +1023,8 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",
@@ -1182,7 +1192,8 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "crm-records",
@@ -1338,6 +1349,7 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
+    "calendar-day-state",
     "studio"
    ],
    "packs": [
@@ -1501,7 +1513,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "email",
@@ -1639,7 +1652,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reminders",
@@ -1788,7 +1802,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reminders",
@@ -2013,7 +2028,8 @@
     "projects-reports",
     "projects-authority",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "crm-records",
@@ -2071,7 +2087,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio"
@@ -2129,7 +2146,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio"
@@ -2262,7 +2280,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",
@@ -2341,7 +2360,8 @@
     "sync_account"
    ],
    "offered": [
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "calendar-day",
@@ -2426,6 +2446,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
+    "calendar-day-state",
     "studio",
     "studio-more"
    ],
@@ -2498,6 +2519,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
+    "calendar-day-state",
     "studio"
    ],
    "packs": [
@@ -2576,6 +2598,7 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
+    "calendar-day-state",
     "studio",
     "studio-more"
    ],
@@ -2649,6 +2672,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
+    "calendar-day-state",
     "studio"
    ],
    "packs": [
@@ -2727,6 +2751,7 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
+    "calendar-day-state",
     "studio",
     "studio-more"
    ],
@@ -2787,7 +2812,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",
@@ -2847,7 +2873,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",
@@ -3083,6 +3110,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
+    "calendar-day-state",
     "studio-more"
    ],
    "packs": [
@@ -3236,6 +3264,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
+    "calendar-day-state",
     "studio"
    ],
    "packs": [
@@ -3381,6 +3410,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
+    "calendar-day-state",
     "studio-more"
    ],
    "packs": [
@@ -3550,6 +3580,7 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
+    "calendar-day-state",
     "studio-more"
    ],
    "packs": [
@@ -3717,7 +3748,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "email",
@@ -3859,7 +3891,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reminders",
@@ -4001,7 +4034,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reminders",
@@ -4211,7 +4245,8 @@
     "projects-reports",
     "projects-authority",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "projects-cycles",
@@ -4270,7 +4305,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",
@@ -4330,7 +4366,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",
@@ -4452,7 +4489,8 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks"
+    "mail-tasks",
+    "calendar-day-state"
    ],
    "packs": [
     "studio",

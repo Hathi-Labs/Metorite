@@ -55,6 +55,11 @@ P-1c (task 3923) added the dark pack ``calendar-connections`` of one tool,
 with no surface and the owner ``org-admin``. :func:`_allowed` leaves it out
 for the same reason, so no row of the golden file changed.
 
+CAL-6a (task 1680) added the pack ``calendar-day-state`` of two reads. It
+follows ``projects``, as ``mail-tasks`` does, so :func:`_allowed` holds it.
+Each row whose loader offer held ``mail-tasks`` gained ``calendar-day-state``
+after it in ``offered``, in BOTH columns. No other field of a row changed.
+
 PAR-11 part a (task 4012) added the dark pack ``chat-threads`` of three tools,
 with no surface and the owner ``org-admin``. :func:`_allowed` leaves it out
 for the same reason, so no row of the golden file changed.
