@@ -13,10 +13,19 @@ life of the refusal counter: the seconds left of the row, plus
 before the client reads the 5xx. It runs once for each request.
 
 **A lost count.** When the INCR fails, :func:`count_fault` sets the mark
-``refusal_count_lost`` on the row of the token, through the writer of
-SBX-5b1 (``sandbox_capabilities._mark_lost_count``). A persist reads that
-mark and refuses. So a lost 5xx count never reads as 0. It never raises,
-because the middleware calls it inside ``send``.
+``refusal_count_lost`` on the row of the token (:func:`_mark_lost_fault`).
+It runs the UPDATE of SBX-5b1 (``sandbox_capabilities._MARK_SQL``, with its
+time limit) through the one unbound session of ``agent_tokens``. A persist
+reads that mark and refuses. So a lost 5xx count never reads as 0. A failed
+mark logs ``sandbox.door_fault_mark_failed``, so an operator can tell it
+from ``sandbox.door_refusal_mark_failed``. It never raises, because the
+middleware calls it inside ``send``.
+
+**Accepted residual (decision 20).** A 5xx before ``lookup`` noted a row
+(for example the 503 of ``deps`` when the database is down) counts
+nothing. The key needs the org of the row. A database fault at the lookup
+also stops the persist transaction in most cases, and the call count of
+the token shows the gap.
 
 **The reader.** :func:`door_faults` reads the count of one token. A read
 error raises, and the persist refuses on it.
@@ -28,11 +37,13 @@ Fence: ``tests/unit/test_user_tool_build.py::test_a_door_5xx_stops_the_persist``
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
+from typing import Any
 
 from acb_common import get_logger, tenant_redis
 
-from acb_auth import sandbox_capabilities
+from acb_auth import agent_tokens, sandbox_capabilities
 
 _log = get_logger("acb_auth.sandbox_door_faults")
 
@@ -66,8 +77,29 @@ async def count_fault(holder: sandbox_capabilities.DoorCall) -> None:
     except Exception as exc:
         _log.warning("sandbox.door_fault_count_failed", org=holder.token_org or None,
                      error=type(exc).__name__)
-        # The writer of the mark catches every exception itself.
-        await sandbox_capabilities._mark_lost_count(holder, type(exc).__name__)
+        await _mark_lost_fault(holder, type(exc).__name__)
+
+
+async def _mark_lost_fault(holder: sandbox_capabilities.DoorCall, count_error: str) -> None:
+    """Set ``refusal_count_lost`` on the row of the token of *holder*, after
+    a lost 5xx count. The statement and its limit are those of SBX-5b1. It
+    is keyed on the hash and the org that ``lookup`` noted, never on a value
+    of the request. It catches every exception, and a failed mark logs
+    ``sandbox.door_fault_mark_failed`` with the org and the two error
+    classes only."""
+    from sqlalchemy import text
+
+    async def _work(session: Any) -> None:
+        await session.execute(text(sandbox_capabilities._MARK_LIMIT_SQL))
+        await session.execute(text(sandbox_capabilities._MARK_SQL), {
+            "hash": holder.token_sha256, "org": holder.token_org})
+
+    try:
+        await asyncio.wait_for(agent_tokens._run(_work),
+                               timeout=sandbox_capabilities._MARK_TIMEOUT_S)
+    except Exception as exc:
+        _log.warning("sandbox.door_fault_mark_failed", org=holder.token_org or None,
+                     error=count_error, mark_error=type(exc).__name__)
 
 
 async def door_faults(org: str, token_sha256: str) -> int:

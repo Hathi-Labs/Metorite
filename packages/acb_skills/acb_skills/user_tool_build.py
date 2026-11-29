@@ -55,9 +55,12 @@ before the run.
 The host keeps a checked copy of the five files at the check of each round
 (:class:`CheckedCopy`). Persist stores that copy only. It refuses when the
 files of ``pkg/`` changed after the check, when a capability of the run
-carries the mark of a lost count, when a door call answered 5xx
-(``acb_auth.sandbox_door_faults``), when a count cannot be read, and when
-the host package check (``user_tool_pkgcheck.check_lock``) refuses. Then
+carries the mark of a lost count, when a door call of the first run
+answered 5xx (``acb_auth.sandbox_door_faults``), when a count cannot be
+read, and when the host package check (``user_tool_pkgcheck.check_lock``)
+refuses. The 5xx count of a smoke round is read at the end of that round,
+because its key lives only 180 + 60 s. A count above 0, or a read fault,
+fails the round (decision 20). Then
 ``packages_store.persist_tool`` writes the package, version 1 and the move
 of the gap to ``built``, in one transaction. Each refusal moves the gap to
 ``build_failed`` and persists nothing.
@@ -164,6 +167,7 @@ CALL_CAP = "smoke_call_cap"
 QUOTA = "smoke_quota"
 SCOPE_REFUSAL = "smoke_scope_refusal"
 COUNTS_UNREADABLE = "smoke_counts_unreadable"
+DOOR_FAULT = "smoke_door_5xx"
 SANDBOX_FAILED = "sandbox_failed"
 ROUND_FAULT = "smoke_round_fault"
 # The fixed codes of a build row.
@@ -564,6 +568,18 @@ def _run_id(thread: str) -> str:
     return str(artifact_context().get("run_id") or thread)
 
 
+async def _read_faults(org: str, token_sha256: str) -> int | None:
+    """The 5xx count of one token (decision 20), or None when it cannot be
+    read. The org is of the run binding (R5e)."""
+    from acb_auth import sandbox_door_faults
+
+    try:
+        return await sandbox_door_faults.door_faults(org, token_sha256)
+    except Exception as exc:
+        _log.warning("user_tool_build.faults_unreadable", error=type(exc).__name__)
+        return None
+
+
 @dataclass
 class ToolBuild:
     """One build: its container, its approval, its rounds and its clock."""
@@ -592,6 +608,9 @@ class ToolBuild:
     run_result: RoundResult | None = None
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
+    #: One round at a time. MAF can run two tool calls at once, and a round
+    #: keeps its copy and its token on this build until it ends.
+    _round_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     @property
     def tool_data(self) -> Path:
@@ -608,6 +627,11 @@ class ToolBuild:
         no time left raises :class:`BuildBudgetExceeded`. Neither runs a
         command. Each round writes one ``smoke`` row.
         """
+        async with self._round_lock:
+            return await self._run_smoke()
+
+    async def _run_smoke(self) -> RoundResult:
+        """:meth:`run_smoke` under the lock of the round."""
         if self.rounds >= MAX_ROUNDS:
             raise SmokeRoundsExhausted(f"A build has at most {MAX_ROUNDS} smoke rounds.")
         if self.remaining() <= 0:
@@ -783,6 +807,7 @@ class ToolBuild:
         minted = False
         ran: Any = None
         counts: Any = None
+        faults: int | None = None
         try:
             async with asyncio.timeout(budget):
                 await self._write_input(package)
@@ -803,6 +828,9 @@ class ToolBuild:
                         self.org, agent_tokens.hash_token(capability.token))
                 except Exception as exc:
                     _log.warning("user_tool_build.counts_failed", error=type(exc).__name__)
+                # Decision 20: the 5xx key of the smoke token lives 180 + 60
+                # s, so the round reads it now, never the persist.
+                faults = await _read_faults(self.org, agent_tokens.hash_token(capability.token))
         except TimeoutError:
             return RoundResult(False, "timeout", SMOKE_TIMEOUT,
                                getattr(ran, "exit_code", None))
@@ -810,11 +838,14 @@ class ToolBuild:
             return RoundResult(False, "failed", SANDBOX_FAILED)
         finally:
             await asyncio.shield(self._revoke(minted))
-        return await self._judge(package, ran, counts)
+        return await self._judge(package, ran, counts, faults)
 
-    async def _judge(self, package: Package, ran: Any, counts: Any) -> RoundResult:
+    async def _judge(self, package: Package, ran: Any, counts: Any,
+                     faults: int | None = 0) -> RoundResult:
         """The four conditions of §6.3, in order. The first that fails names
-        the error class."""
+        the error class. *faults* is the 5xx count of the token (decision
+        20): None when it cannot be read. The first run passes 0, because the
+        persist reads the count of the run token."""
         reads = int(counts.calls) if counts is not None else 0
         refusals = int(counts.refusals) if counts is not None else 0
         exit_code = ran.exit_code
@@ -838,8 +869,11 @@ class ToolBuild:
         if not ok or not _valid(package.output_schema, value):
             return RoundResult(False, "failed", OUTPUT_SCHEMA, exit_code, reads, refusals,
                                output=output)
-        if counts is None:
+        if counts is None or faults is None:
             return RoundResult(False, "failed", COUNTS_UNREADABLE, exit_code, output=output)
+        if faults > 0:
+            return RoundResult(False, "failed", DOOR_FAULT, exit_code, reads, refusals,
+                               output=output)
         if refusals:
             return RoundResult(False, "failed", SCOPE_REFUSAL, exit_code, reads, refusals,
                                output=output)
@@ -1144,6 +1178,16 @@ SAVED = ("The tool of the gap {gap} passed its smoke test in round {rounds} and 
          "the first run follows as data: {result}")
 
 
+def _binding_member() -> str:
+    """The member of the broker binding, in lower case, or ``""``."""
+    from orchestrator import sandbox_broker as sb
+
+    try:
+        return str(sb.read_tool_binding().member or "").strip().lower()
+    except sb.SandboxError:
+        return ""
+
+
 def _risk() -> dict[str, bool]:
     # It reaches PyPI from the sandbox, so it is an egress tool (H-236).
     return {"read_only": False, "destructive": False, "idempotent": False,
@@ -1276,10 +1320,13 @@ def _log_build(org: str, run: str, gap: str, outcome: str, wall_ms: int, rounds:
 async def _persist_refusal(build: ToolBuild, member: str) -> str | None:
     """The gates of a persist after a good first run (§12.6 decisions 8, 10
     and 20), or None. A capability of the run that carries the mark of a
-    lost refusal count refuses. A door call that answered 5xx refuses. A
-    count or a mark that cannot be read refuses. Each read takes the org
-    and the run of the run binding (R5e)."""
-    from acb_auth import sandbox_capabilities, sandbox_door_faults
+    lost refusal count refuses. A door call of the first run that answered
+    5xx refuses. A count or a mark that cannot be read refuses. The smoke
+    round that passed read its own 5xx count already (:meth:`_judge`),
+    because that key expires 240 s after the mint. The key of the run token
+    lives 900 + 60 s. Each read takes the org and the run of the run binding
+    (R5e)."""
+    from acb_auth import sandbox_capabilities
 
     if build.member != member:
         return MEMBER_MISMATCH
@@ -1289,16 +1336,13 @@ async def _persist_refusal(build: ToolBuild, member: str) -> str | None:
     except Exception as exc:
         _log.warning("user_tool_build.mark_unreadable", error=type(exc).__name__)
         return DOOR_COUNTS_UNREADABLE
-    for token in (build.smoke_token, build.run_token):
-        if not token:
-            return DOOR_COUNTS_UNREADABLE
-        try:
-            faults = await sandbox_door_faults.door_faults(build.org, token)
-        except Exception as exc:
-            _log.warning("user_tool_build.faults_unreadable", error=type(exc).__name__)
-            return DOOR_COUNTS_UNREADABLE
-        if faults > 0:
-            return DOOR_5XX
+    if not build.smoke_token or not build.run_token:
+        return DOOR_COUNTS_UNREADABLE
+    faults = await _read_faults(build.org, build.run_token)
+    if faults is None:
+        return DOOR_COUNTS_UNREADABLE
+    if faults > 0:
+        return DOOR_5XX
     return None
 
 
@@ -1460,6 +1504,11 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
     gap = tool_gaps_id(gap_id)
     if gap is None:
         return REFUSED_GAP.format(gap="(none)", why="not_a_gap_id")
+    # The persist checks the member again. This early check spares the card
+    # and the build when the broker binding names another member.
+    if _binding_member() != member:
+        _log_build(org, run, gap, f"refused_{MEMBER_MISMATCH}", 0, 0)
+        return NOT_STARTED.format(gap=gap, why=MEMBER_MISMATCH)
     # One build_tool call for each gap at a time (fix round P3-2, P3-3). The
     # check and the add have no await between them, so a second call for the
     # gap shows no card and starts nothing. The marker holds through the

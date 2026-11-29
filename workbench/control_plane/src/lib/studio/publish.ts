@@ -21,8 +21,7 @@ export const PUBLISH_UNKNOWN =
   "The publish got no answer. It may have worked. Press Reload to check the live version before you press Publish again.";
 export const PUBLISH_FAILED = "Studio could not publish. Nothing was published. Press Publish again, or check the Problems panel.";
 /** 409 `sandbox_tool_publish_refused` (agent_sandbox.md §12.6 decision 12): a stored tool gets a new version from a build only. */
-export const PUBLISH_TOOL_REFUSED =
-  "This app is a tool that the assistant built and tested. A publish from Studio cannot make its next version. Nothing was published. To change the tool, ask the assistant in the chat to build it again.";
+export const PUBLISH_TOOL_REFUSED = "Nothing was published. To change this tool, ask the assistant in the chat to build it again.";
 export const LIVE_READ_FAILED = "The live version did not load, so the page cannot list what changes. Close this box, then press Publish again.";
 export const HONEST_LINE =
   "Each new record type becomes a table in your organization. No member can remove a published record type or field yet.";

@@ -4933,6 +4933,27 @@ SBX-5b2 (task 4293) settles these points of decision 19:
 its own key, beside the refusal counter, with the same life. Persist
 refuses a run with a count above 0, and when the count cannot be read.
 
+SBX-5b3 (task 4294) settles where the engine reads each count.
+
+- The key of a token lives as long as the refusal counter, the life of
+  the capability plus 60 seconds. So the key of a smoke token ends 240
+  seconds after its mint, and it can end before the persist.
+- The smoke round reads the count of its own token at its end, beside
+  `door_counts`. A count above 0 fails the round with `smoke_door_5xx`. A
+  read fault fails the round too. Then no first run starts.
+- Persist reads the count of the token of the first run only. That key
+  lives 900 + 60 s.
+- A lost count (the INCR fails) sets the mark of decision 10 on the row of
+  the token. A failed mark logs `sandbox.door_fault_mark_failed`.
+
+**Accepted residual.** The door counts no 5xx that comes before the
+lookup notes a capability row, such as the 503 of `deps` when the database
+is down. The key needs the org of the row, and the record holds no row
+yet. A database fault at the lookup also stops the persist transaction in
+most cases. The call count of the token shows the gap.
+
+No rule refuses a run with zero calls.
+
 #### Done when
 
 SBX-5a (merged dark 2026-11-29, PR 2982, `541b395f37`, migration 534):

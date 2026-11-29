@@ -334,6 +334,9 @@ class Stores:
         self.counts = (2, 0)
         self.counts_error = False
         self.live: set[str] = set()
+        #: The 5xx count of each token hash (SBX-5b3), and a read fault.
+        self.faults: dict[str, int] = {}
+        self.faults_error = False
 
 
 @pytest.fixture
@@ -376,9 +379,19 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
         stores.rows.append(kw)
         return "row"
 
+    async def door_faults(org: str, token_sha256: str) -> int:
+        if stores.faults_error:
+            raise ConnectionError("redis is down")
+        return int(stores.faults.get(token_sha256, 0))
+
     @contextlib.asynccontextmanager
     async def tenant_session(org: Any = None) -> Any:
         yield SimpleNamespace(org=org)
+
+    from acb_auth import sandbox_door_faults
+
+    _keep_real_door_faults()
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
 
     monkeypatch.setattr(sandbox_capabilities, "mint", mint)
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
@@ -1272,6 +1285,20 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         release_tenant(token)
 
 
+_REAL: dict[str, Any] = {}
+
+
+def _keep_real_door_faults() -> Any:
+    """The real ``sandbox_door_faults.door_faults``, kept before any fake
+    replaces it."""
+    from acb_auth import sandbox_door_faults
+
+    found = sandbox_door_faults.door_faults
+    if found.__module__ == sandbox_door_faults.__name__:
+        _REAL.setdefault("door_faults", found)
+    return _REAL["door_faults"]
+
+
 def _persist_fakes(monkeypatch: pytest.MonkeyPatch, p: Any = None) -> Any:
     """Stand-ins for the gates of the persist and the store (SBX-5b3): the
     mark, the 5xx count, the host package check, the catalog and
@@ -1287,7 +1314,7 @@ def _persist_fakes(monkeypatch: pytest.MonkeyPatch, p: Any = None) -> Any:
                         "persisted": [], "events": [], "persist_error": None,
                         "mark_reads": [], "fault_reads": []}.items():
         setattr(p, name, value)
-    p.real_door_faults = sandbox_door_faults.door_faults
+    p.real_door_faults = _keep_real_door_faults()
 
     async def refusal_marked(org: str, run_id: str) -> bool:
         p.mark_reads.append((org, run_id))
@@ -1312,7 +1339,8 @@ def _persist_fakes(monkeypatch: pytest.MonkeyPatch, p: Any = None) -> Any:
         p.events.append(("persist", kw["gap_id"]))
         if p.persist_error is not None:
             raise p.persist_error
-        p.persisted.append({"member": member, **kw})
+        # The org of the tenant session that the persist opened (R5).
+        p.persisted.append({"member": member, "org": getattr(db, "org", None), **kw})
         version = SimpleNamespace(package_id=PERSISTED_PKG, version=1)
         return SimpleNamespace(id=PERSISTED_PKG), version
 
@@ -2883,6 +2911,7 @@ async def test_a_good_first_run_persists_version_1(
     assert data('{"pages": 2}') in told
     [call] = w.persisted
     assert call["member"] == ENGINE_MEMBER and call["gap_id"] == GAP
+    assert call["org"] == ENGINE_ORG, "the persist session binds the org of the run binding"
     assert call["files"] == _texts(package_files())
     assert set(call["files"]) == set(w.ute.PACKAGE_FILES)
     assert call["catalog"] == {}
@@ -3239,20 +3268,23 @@ async def test_a_package_changed_after_the_check_does_not_persist(
     assert "changed" not in repr(logs.events("user_tool.package_changed"))
 
 
-@pytest.mark.parametrize("case", ["smoke_5xx", "run_5xx", "unreadable", "marked",
+@pytest.mark.parametrize("case", ["smoke_5xx", "run_5xx", "smoke_unreadable", "unreadable",
+                                  "marked",
                                   "mark_unreadable", "counts_fault", "middleware"])
 async def test_a_door_5xx_stops_the_persist(chat: Any, case: str,
                                             monkeypatch: pytest.MonkeyPatch) -> None:
     """SBX-5b done-when 33 (§12.6 decision 20), and the persist half of
-    done-when 18 on fakes (decisions 8 and 10). A door call that answered
-    5xx stops the persist, for the token of the smoke round and of the first
-    run. A count that cannot be read stops it, and so do the mark of a lost
-    refusal count, a mark that cannot be read, and a fault of
+    done-when 18 on fakes (decisions 8 and 10). A door call of the smoke
+    round that answered 5xx fails that round, and the round reads the count
+    before its key expires, so no first run starts. A 5xx of the first run
+    stops the persist. A count that cannot be read stops it, and so do the
+    mark of a lost refusal count, a mark that cannot be read, and a fault of
     ``door_counts`` in the first run. The middleware counts a 5xx answer
     under its own key, with the life of the refusal counter, before it
     forwards the status.
 
-    Mutations: ignore the 5xx count, or ignore the mark -> red."""
+    Mutations: ignore the 5xx count in the round or in the persist, or
+    ignore the mark -> red."""
     from acb_auth import agent_tokens, sandbox_capabilities, sandbox_door_faults
 
     w = chat
@@ -3260,10 +3292,18 @@ async def test_a_door_5xx_stops_the_persist(chat: Any, case: str,
         await _door_counts_a_5xx(monkeypatch, w.real_door_faults)
         return
     token = agent_tokens.hash_token(DOOR_TOKEN)
-    if case in ("smoke_5xx", "run_5xx"):
+    if case == "smoke_5xx":
         w.faults[token] = 1
-    elif case == "unreadable":
+    elif case == "run_5xx":
+        # The fakes mint one token for each phase, so the 5xx lands only
+        # while the first run runs.
+        _session_then(w, lambda build: _on_run(
+            w, lambda c, e: w.faults.__setitem__(token, 1)))
+    elif case == "smoke_unreadable":
         w.faults_error = True
+    elif case == "unreadable":
+        _session_then(w, lambda build: _on_run(
+            w, lambda c, e: setattr(w, "faults_error", True)))
     elif case == "marked":
         w.marked_run = True
     elif case == "mark_unreadable":
@@ -3274,12 +3314,15 @@ async def test_a_door_5xx_stops_the_persist(chat: Any, case: str,
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap"), told
     assert w.persisted == [] and w.moves == ["build_failed"]
-    code = {"smoke_5xx": w.ute.DOOR_5XX, "run_5xx": w.ute.DOOR_5XX,
+    code = {"smoke_5xx": w.ute.DOOR_FAULT, "run_5xx": w.ute.DOOR_5XX,
+            "smoke_unreadable": w.ute.COUNTS_UNREADABLE,
             "unreadable": w.ute.DOOR_COUNTS_UNREADABLE, "marked": w.ute.DOOR_MARKED,
             "mark_unreadable": w.ute.DOOR_COUNTS_UNREADABLE,
             "counts_fault": "run_counts_unreadable"}[case]
     assert code in told, told
-    if case != "counts_fault":
+    if case in ("smoke_5xx", "smoke_unreadable"):
+        assert len(_main_execs(w)) == 1 and w.mark_reads == [], "no first run, no persist"
+    elif case != "counts_fault":
         assert w.mark_reads == [(ENGINE_ORG, CHAT_RUN)], "the org and the run of the binding"
     assert sandbox_door_faults.FAULTS_NAMESPACE != sandbox_capabilities.REFUSALS_NAMESPACE
 
@@ -3332,15 +3375,34 @@ async def _door_counts_a_5xx(monkeypatch: pytest.MonkeyPatch, door_faults: Any) 
     assert redis.counts == {key: 2}
     assert await door_faults(kit.ORG_A, cap.token_sha256) == 2
     assert await door_faults(kit.ORG_B, cap.token_sha256) == 0
+    import structlog
+    from acb_auth import agent_tokens
+
     marks: list[Any] = []
 
-    async def mark(holder: Any, error: str) -> None:
-        marks.append((holder.token_sha256, error))
+    class _Session:
+        async def execute(self, statement: Any, params: Any = None) -> None:
+            marks.append((str(statement), params))
 
-    monkeypatch.setattr(sandbox_capabilities, "_mark_lost_count", mark)
+    async def run(work: Any) -> Any:
+        return await work(_Session())
+
+    monkeypatch.setattr(agent_tokens, "_run", run)
     redis.down = True
     await call(500)
-    assert marks == [(cap.token_sha256, "ConnectionError")], "a lost 5xx count marks the row"
+    assert marks[-1] == (sandbox_capabilities._MARK_SQL, {
+        "hash": cap.token_sha256, "org": cap.organization_id}), "a lost 5xx count marks the row"
+
+    async def broken(work: Any) -> Any:
+        raise ConnectionError("the database is down")
+
+    monkeypatch.setattr(agent_tokens, "_run", broken)
+    with structlog.testing.capture_logs() as logs:
+        await call(500)
+    events = [line["event"] for line in logs]
+    assert "sandbox.door_fault_mark_failed" in events
+    assert "sandbox.door_refusal_mark_failed" not in events, "an operator tells them apart"
+    assert cap.token_sha256 not in repr(logs)
     with pytest.raises(ConnectionError):
         await door_faults(kit.ORG_A, cap.token_sha256)
     with pytest.raises(ValueError):
@@ -3374,3 +3436,98 @@ async def test_a_store_fault_persists_nothing_and_closes_the_gap(chat: Any) -> N
     assert told.startswith("The build of the gap") and w.ute.PERSIST_FAILED in told
     assert "SECRET-SQL-TEXT" not in told
     assert w.events == [("persist", GAP), ("move", "build_failed")]
+
+
+async def test_the_smoke_5xx_count_is_read_before_its_key_expires(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """§12.6 decision 20, the life of the key. The 5xx key of a smoke token
+    lives 180 + 60 s from its mint, so it can expire before the persist.
+    This fake gives each mint its own token and lets the smoke key expire
+    when the first run mints. A 5xx of the smoke round must still stop the
+    build: the round reads its count at its end, and the first run never
+    starts.
+
+    Mutation: skip the 5xx read at the end of the smoke round -> the persist
+    reads 0 for the expired key and the tool persists -> red."""
+    from acb_auth import agent_tokens, sandbox_capabilities, sandbox_door_faults
+
+    w = chat
+    stores = w.engine.stores
+    tokens: list[str] = []
+    live: dict[str, int] = {}
+
+    async def mint(**kw: Any) -> Any:
+        stores.mints.append(kw)
+        raw = "msbx_" + str(len(tokens)) * 43
+        tokens.append(raw)
+        stores.live.add(raw)
+        if kw["phase"] == "smoke":
+            live[agent_tokens.hash_token(raw)] = 1  # one door call answered 503
+        else:
+            live.clear()  # 240 s passed: the smoke key expired
+        return sandbox_capabilities.Minted(token=raw, expires_at=None)  # type: ignore[arg-type]
+
+    async def door_faults(org: str, token_sha256: str) -> int:
+        return live.get(token_sha256, 0)
+
+    monkeypatch.setattr(sandbox_capabilities, "mint", mint)
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The build of the gap") and w.ute.DOOR_FAULT in told, told
+    assert [m["phase"] for m in stores.mints] == ["smoke"], "no first run started"
+    assert w.persisted == [] and w.moves == ["build_failed"]
+
+
+async def test_two_smoke_calls_at_once_run_one_round_at_a_time(engine: Any) -> None:
+    """§12.6 decision 16, the race. MAF can run two tool calls at the same
+    time. A round keeps its checked copy and its token on the build, so the
+    rounds run one at a time under a lock. No two commands of two rounds
+    overlap, and the build keeps the copy and the token of a round that
+    passed.
+
+    Mutation: drop the lock of ``run_smoke`` -> the commands overlap -> red."""
+    from acb_auth import agent_tokens
+
+    ute = engine.ute
+    passing(engine.broker)
+    plain = engine.broker.on_exec
+    state = {"now": 0, "most": 0}
+
+    async def slow(command: str, env_file: Any) -> Any:
+        state["now"] += 1
+        state["most"] = max(state["most"], state["now"])
+        await asyncio.sleep(0.05)
+        state["now"] -= 1
+        return plain(command, env_file)
+
+    engine.broker.on_exec = slow
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(engine.tool_data / "pkg", package_files())
+        first, second = await asyncio.gather(build.run_smoke(), build.run_smoke())
+    assert first.passed and second.passed
+    assert state["most"] == 1, "two rounds ran their commands at the same time"
+    assert build.rounds == 2
+    assert build.checked is not None and build.checked.files == _texts(package_files())
+    assert build.smoke_token == agent_tokens.hash_token(DOOR_TOKEN)
+
+
+async def test_a_member_mismatch_stops_before_the_card(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the broker binding names another member than the chat turn,
+    nothing starts: no card, no gap read and no acquire. The persist checks
+    the member again (``_persist_refusal``)."""
+    import dataclasses
+
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    real = sb.read_tool_binding()
+    if hasattr(real, "__dataclass_fields__"):
+        other = dataclasses.replace(real, member="other@example.com")
+    else:
+        other = SimpleNamespace(**{**vars(real), "member": "other@example.com"})
+    monkeypatch.setattr(sb, "read_tool_binding", lambda: other)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("build_tool could not start the build"), told
+    assert w.ute.MEMBER_MISMATCH in told
+    assert w.cards == [] and w.reads == 0 and _acquired(w) == 0
