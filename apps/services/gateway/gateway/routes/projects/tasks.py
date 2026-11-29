@@ -180,6 +180,7 @@ from gateway.routes.projects.relations import (
     insert_task_link,
 )
 from gateway.routes.projects.tags import apply_task_tags
+from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
@@ -1540,6 +1541,11 @@ async def create_task_in(
     # Fence: `test_the_seam_*` in `test_align_trigger.py`.
     if align and not getattr(target, "personal_owner", None):
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1 (`software_factory.md` §3.1). The vector job, in THIS
+    # transaction. A bulk creator (`align` False) leaves it to the reconcile.
+    # Fence: `test_task_vectors.py`.
+    if align:
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
     return CreatedTask(row=row, assigned=assigned)
 
 
@@ -1745,6 +1751,9 @@ async def patch_task(
         # project, because no row here says whether the task is personal.
         # Fence: `test_align_trigger.py`.
         await enqueue_check(db, task_id, current_tenant(), row=after, before=before)
+        # WS-SF SF-1. Given `before`, nothing happens unless the title, the
+        # description, the status or the type changed. Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=after, before=before)
 
         result = row_to_dict(after, TaskModel)
         # WS-55 EA-12c — the pill survives an edit. The client merges this
@@ -2068,6 +2077,9 @@ async def move_task_in(
     # `test_align_trigger.py`.
     if promoted:
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1. A move can remap the status and the type, so each move
+    # enqueues the vector job. Fence: `test_task_vectors.py`.
+    await enqueue_embed(db, task_id, current_tenant(), row=row)
 
     result = row_to_dict(row, TaskModel)
     result["notified"] = notified["notified"]

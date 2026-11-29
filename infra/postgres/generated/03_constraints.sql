@@ -3145,3 +3145,15 @@ ALTER TABLE kb_source_includes ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE kb_source_includes ADD CONSTRAINT kb_source_includes_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS kb_source_includes_org_idx ON kb_source_includes (organization_id);
+
+-- pm_task_vectors
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_task_vectors WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_task_vectors still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_task_vectors ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_task_vectors ADD CONSTRAINT pm_task_vectors_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_task_vectors_org_idx ON pm_task_vectors (organization_id);

@@ -2,7 +2,8 @@
 
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
-is task 4306. Nothing in §3 to §8 is built.
+is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
+(§3.1). Nothing else in §3 to §8 is built.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -150,6 +151,65 @@ The builder extends the one retrieval seam and names the choice in the PR:
 
 The read filters by the member's task visibility (D12) in SQL, never after the
 fetch. HIGH: migration and tenancy.
+
+**Status: BUILT (task 4307), dark.** `TASK_VECTORS_ORGS` is empty by default.
+A flip is gate `enforcement-flip`, and the job also needs `JOB_QUEUE`.
+
+**The seam is (b), a per-app vector table.** `kb_chunks` cannot hold a task
+for three reasons:
+- its `space_id` is NOT NULL, and a task has no Knowledge space
+- its `source_kind` CHECK takes `page`, `file` and `document` only
+- `tests/unit/test_kb_visibility_one_seam.py` makes each read of it join
+  `kb_pages`
+
+So the table is `pm_task_vectors`, in the shape of `crm_note_vectors`. It
+uses the one embed door, `gateway/kb_index/embed.embed`. `search_company`
+does not change, and this slice adds no route and no UI. SF-2 is the first
+reader.
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The table: `task_id` key, `organization_id`, `content_md5`, `embedding` VECTOR(1536), `embedded_at`, `failures`, `closed_at`. FORCE RLS, a partial HNSW cosine index | `infra/postgres/537_pm_task_vectors.sql`, and the four files of `infra/postgres/generated/` |
+| The trigger, the job, the prune and the read, in one module | `gateway/routes/projects/task_vectors.py` |
+| The write sites, beside the ALN-1 trigger | `tasks.create_task_in`, `tasks.patch_task`, `tasks.move_task_in`, `intake.capture_intake` |
+| The flag | `routes/projects/flags.task_vectors_allowed`, `acb_common/flag_registry.py` |
+
+**The rules:**
+1. A task gets a vector when its status is open and its type NAME is Bug or
+   Ticket. Open means a category other than done and cancelled. The match
+   ignores case, because types are the vocabulary of the org.
+2. The text is the title and the description. The job skips the door when
+   the md5 of the text did not change.
+3. A write enqueues one `task.embed` job in its own transaction, in a
+   savepoint. A failed enqueue never fails the write.
+4. The job reads the current row. It calls the door with no session open.
+   The payer is an active member of the org: the creator, or an assignee.
+5. A task that closes keeps its row, and `closed_at` starts its 90 days. A
+   task whose type changes away loses its row.
+6. A daily prune hook deletes each row closed more than 90 days ago. With the
+   flag on, it also enqueues each task that a write site did not see. Examples
+   are a file import, a template and an automation.
+7. The read joins `pm_tasks` and puts `core.task_visibility_clause` in its
+   WHERE. A task in the personal tree of another member never matches. Its
+   assignee still matches it.
+
+**Gap, recorded and not fixed:** `capture_intake` writes no `type_id`, and no
+"Ticket" type is seeded (TKT-4, task 3521). So a capture alone does not make
+a task with a vector today. A member must set the type.
+
+**Done when:** an R8 test on a real database shows these five facts:
+- two orgs never see the rows of each other
+- a private task never matches for another member
+- an edit writes a new md5 and a new vector
+- a row closed more than 90 days ago is removed, and a younger row stays
+- with the flag off, no row is written and the door gets no call
+
+**Verify:**
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_task_vectors.py tests/unit/test_task_vectors_r8.py -rs
 
 ### 3.2 `find_similar_tasks` (SF-2, task 4308)
 
@@ -556,7 +616,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | Rule | Fence | State |
 |---|---|---|
 | One door: no new route writes a task outside `capture_intake` | `tests/unit/test_mcp_edge_coverage.py`, `tests/unit/test_chat_parity.py` for the doors that SF-2, SF-5 and SF-14 add | Binds per slice |
-| No second vector store | `tests/unit/test_company_search_sources.py` | Binds at SF-1 |
+| No second vector store | `tests/unit/test_company_search_sources.py` | Binds now |
+| The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
