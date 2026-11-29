@@ -1,16 +1,16 @@
 # Waiting — one list of what waits on you, and of what you wait on (WS-AP)
 
-**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-11-06 · **Owner:** vjvarada
+**Product:** Metorite · **Feature:** one list of what waits on a member, and of what the member waits on · **Updated:** 2026-11-29 · **Owner:** vjvarada
 
-**Status:** 🟡 **SPEC, ACCEPTED. AP-1a MERGED, dark** (task 1616, `bf0ece44b`, PR 1797): the read seam of §7.3 with four kinds, behind `WAITING_ORGS` (empty by default).
+**Status:** 🟡 **SPEC, ACCEPTED. AP-1a MERGED, dark** (task 1616, `bf0ece44b`, PR 1797): the read seam of §7.3 with four kinds, behind `WAITING_ORGS` (empty by default). **AP-8a MERGED, dark** (task 1858, `f9b7969e2`, PR 1829, migration 359): the person ask of §7.1 and §7.2, behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8b is NO-GO until the spec answers §8 B4 to B6.
 
-**AP-8a MERGED, dark** (task 1858, `f9b7969e2`, PR 1829, migration 359): the person ask of §7.1 and §7.2, behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8b is NO-GO until the spec answers §8 B4 to B6.
+**AP-9a BUILT, dark, not merged** (task 4370, branch `pro-ap9`, PR 1940). Task 4370 replaces task 1859. AP-9a holds the form "Wait on someone", the chip and the extended read of §7.2. Both `WAITING_ORGS` and `DECISIONS_ORGS` must hold the org. AP-9b (task 2225) is NO-GO until the spec answers §8 B7 to B9.
 
-**AP-9a BUILT, dark, not merged** (task 1859, branch `pro-ap9`): the form, the chip and the read of §7.2. AP-9b (task 2225) is NO-GO until the spec answers §8 B7 to B9.
-
-AP-BUG-2 is built (task 1896). The other slices are not built.
+**AP-2a BUILT, dark** (task 1617, branch `pro-ap2`, PR 1844): the page `/waiting` and its `preview` pane. **AP-BUG-1 and AP-BUG-2 are merged** (AP-BUG-2 is task 1896, the admin gate of `/actions`, PR 1811). The other slices are not built, except the parts that §2 names. The `/approvals` part of AP-2a is not built. It waits on AP-Q12, and the rule of its agent rows is AP-Q13 (§13).
 
 On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13). AP-Q9 has a working default. The owner answered AP-Q10, so AP-16 is open to build after AP-15.
+
+On 2026-11-08 the owner answered AP-Q11: "Needs attention" folds into "For you", as one "Needs you" (§5.8). AP-17 and AP-18 are not built. AP-BUG-3 is merged (task 2241, `c922445a9`).
 
 **Verified against code on 2026-11-06 at `97da742ae`.** Each path in §2 and §9 was read on that commit. The open branch `l6s-waiting-list` (task 1750) was read at its head on the same day.
 
@@ -18,7 +18,7 @@ On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13
 
 **Metorite:** project "Proactive Intelligence", epic 1615. This spec is task 1855 (AP-0). The slices are listed in §8 with their task numbers.
 
-**Gate summary:** every slice is AGENT-SAFE to build dark. The owner accepted the new sidebar row (AP-Q1), so AP-2 adds the live pane to `launch_surface.md` §2 in its PR. Each production flag flip is named in its PR with the box and the evidence.
+**Gate summary:** every slice is AGENT-SAFE to build dark. The owner accepted the new sidebar row (AP-Q1), so AP-2c adds the live pane to `launch_surface.md` §2 in its PR. Each production flag flip is named in its PR with the box and the evidence.
 
 ---
 
@@ -102,7 +102,8 @@ Each fact was read on `97da742ae`.
 1. **No list crosses projects for agent questions.** `GET /projects/agent-runs` is scoped to `member_email = :me`, newest first (`agent_runs.py:1835-1891`). The project panel lists one scope at a time (`analytics_waiting.py:341-349`).
 2. **Task 1750 (PR 1741) merged as `c4c17132f`.** It adds `order=oldest` and `with_task=true` to that route. It draws "Waiting for you (N)" above the held writes on `/approvals`. Each question answers in place with `ElicitationCard`. It lists the caller's own runs only.
 2a. **EA-18a merged as `4dfbe3b13`** (WS-55, D-EA-14, dark behind `AGENT_QUESTIONS_ORGS`). `routes/projects/agent_questions.py` serves `GET /projects/agent-questions`, a second list of agent questions. ⚠️ **It conflicts with AP-Q2.** D-EA-14 point 1 lists a question for the task creator, the assignees and the run's member. AP-Q2 lists it for the run's member only. The owner must choose one rule before AP-1b builds the `agent_question` kind (§8).
-3. **The Projects filter "Waiting on me"** keeps a task when a run is `awaiting`. The caller must be the run's member or an assignee (`filters.py:1487`). It covers agent runs only.
+2b. **EA-18c merged as `4b00f346d`** (task 1808, PR 2130). With `AGENT_QUESTIONS_ORGS` on, `/approvals` draws the tabs "Actions" and "Agent questions". With the flag off, or after a failed first read, it draws the task 1750 section (`approvals/lib/approvalTabs.ts`).
+3. **The Projects filter "Waiting on me"** keeps a task when a run is `awaiting`. The caller must be the run's member or an assignee (`agent_focus_clause`, `filters.py:1819`). It covers agent runs only.
 4. **A person cannot mark "waiting on X" and keep the task.** Delegate replaces every assignee (`lens.ts:941-944`, `tasks.py:2221-2227`). The overlay route takes `waiting_on` alone (`personal.py:175-189`), but the read side names the current assignees minus me (D77, `personal.py:1180-1208`).
 5. **The nudge** writes one bell row of kind `nudge` (`personal.py:3147-3276`). It has no rate limit, because nothing reads `last_nudged_at` before a send.
 6. **BUILT (task 1857, AP-BUG-1).** Before the fix, the Projects bell drew every `nudge` as "{A} has gone quiet on {task}. Resume or release it." (`notifications.ts:79,97`). That text belongs to the stranded-run nudge of `agent_run_sweep.py:100-102`. So a person's nudge read wrong. `describe()` now tells the two apart by the actor. The sweep stamps an `mcp:` or `agent:` client. A person stamps their address. No producer changed.
@@ -144,8 +145,11 @@ A wait ends in one of five ways: **answered**, **declined** ("Not me"), **withdr
 | `decision` | `pm_decisions`, source `align` or `auto` | The alignment check, or an unattended run | The named decider | The options | Built, dark |
 | `person_ask` | `pm_decisions`, source `person` | A member | Another member | Reply, a choice, or Not me | **New, AP-8** |
 | `waiting_for` | `pm_task_personal.waiting_on` | The member | A person, private | Nudge, or Got it | Built, private |
+| `stalled` | `pm_agent_run_strands`, an open recovery record (`filters.open_recovery_sql`) | An agent that went quiet | The run's member | Resume, or Close the run | Built in Needs attention. **AP-17** |
+| `dangling` | `pm_agent_runs`, an open run of a closed task (`filters.task_closed_sql`) | An agent still open on a closed task | The run's member | Close the run | Built in Needs attention. **AP-17** |
+| `blocked` | `links`, an open block by a parked task (`filters.open_block_sql`) | A task blocked by parked work | The assignees of the blocked task. **Never counted** | Open the blocker | Built in Needs attention. **AP-17** |
 
-The first seven kinds fill "For you". `person_ask` (as the waiter) and `waiting_for` fill "On others".
+The first seven kinds fill "For you". `person_ask` (as the waiter) and `waiting_for` fill "On others". AP-Q11 adds `stalled`, `dangling` and `blocked` to "For you" (§5.8).
 
 ### 3.3 Two verbs for a person: Ask and Hand off
 
@@ -269,12 +273,18 @@ If Vijay had left the org at step 1, step 1 of the ladder fails. The task has no
 
 A new row **"Waiting"** in Personal Center, right under My Day. Its count is the number of open waits in "For you". The count never shows 0, and it shows "99+" past 99, as the needs pill does.
 
+**Where the row goes.** The row is a `NavPane` in `nav.ts`, with team `personal`. It is the first item of the Personal Center group, so it sits under My Day. It is not a row of the top block beside `MyDayRow`. Team `across` puts a pane in "Across teams" (`shellNav.ts` `byTeam`), so the pane does not use `across`.
+
+**The count, until AP-1b lands.** The lead decided option (a). The count holds the AP-1a kinds only, and it equals `GET /shell/waiting/count`. The client never adds the agent-run total to the seam count (§7.3, one count path). AP-2c, the live flip, waits for AP-1b or an owner word.
+
+**Dark.** The pane stays `preview` until AP-2c. `proactive_loop.md` §2.2 and its parts table record `WAITING_ORGS` as `*` in production. So only the `preview` pane keeps the page out of the sidebar. No second nav filter hides the row on a 404 (`launch_surface.md` §8.4). On a 404 the row shows no count. The pane has no gate, as `/integrations` has none.
+
 ```text
 ┌──────────────────────────┐
 │  ◉ Metorite              │
 │                          │
-│  PERSONAL                │
 │  ☀ My Day            12  │   ← the feed total, minus the waits (AP-3)
+│  PERSONAL                │
 │  ⏳ Waiting           4  │   ← NEW. Open waits "For you". Amber pill
 │  🗓 Calendar          2  │
 │  ✉ My Email              │
@@ -385,6 +395,7 @@ Task card (side panel)                     Board card
 
 - The filter "Waiting on me" adds person asks addressed to the caller (AP-9).
 - The panel "Waiting on people" adds a section "Asks with no answer" for the scope (AP-9). It lists, oldest first, with no count for each person.
+- **AP-Q11 (§5.8).** One control, "Needs you", takes the place of the filter "Waiting on me", the agent strip chip "Waiting on you" and the view "Needs attention" (AP-18).
 
 ### 5.6 The chat
 
@@ -407,6 +418,51 @@ The ask shows a card, because it reaches another person (D124). It never sends f
 ### 5.7 The phone (390 px)
 
 The row stacks: who and age on line 1, the ask on line 2, the acts as full-width buttons on line 3. The tabs become a segmented control. The Team lens filter becomes a sheet.
+
+### 5.8 One "Needs you": Needs attention folds into "For you" (AP-Q11)
+
+The owner, 2026-11-08, in chat:
+
+```text
+"does it not make sense to combine 'attention needed' and 'waiting on you' into the same field?
+So, just so that, again, any task that needs attention, even agents that need your attention,
+basically need your attention."
+```
+
+Then, on the recommendation below: "go ahead with your recomendation". This is AP-Q11 (§13).
+
+**The problem.** One idea had four names. "Waiting on you" is the agent strip chip, and "Waiting on me" is the Projects filter. "Needs attention" is a Projects view (SW-11a), and "Needs you" is the My Day card. Each lists work that cannot move until a person acts.
+
+**The answer.**
+
+1. **One set, three groups.** "For you" holds every row that needs the caller. The page, My Day "Needs you", the sidebar count and the Projects control read it from the one seam (§7.3). No third list.
+
+   | Group | Kinds | Counted | Why it is there |
+   |---|---|---|---|
+   | **Now** | The first seven kinds of §3.2 | Yes, when the caller is an addressee (V1) | A person or an agent is stopped on you now |
+   | **Clean-up** | `stalled`, `dangling` | Yes, for the run's member | Your agent went quiet, or stays open on a closed task |
+   | **Blocked** | `blocked` | **No** | Your task waits on parked work. Others may need to move it |
+
+2. **The order.** Now, then Clean-up, then Blocked. Inside a group: overdue first, then oldest first (§5.2).
+3. **One act on each row.** Answer (the act of its kind), Resume, Close the run, or Open the blocker. Each row says why it is there.
+4. **A blocked row never counts.** The count means "only you can unblock these" (AP-Q2). A task blocked by parked work often waits on another person's call. So it lists at the bottom, with no count.
+5. **Yours by default.** In a project, a switch reads "Mine | Everyone". "Everyone" shows the rows of each task in the project that the reader can open. A reader of a task already sees each of these facts on the task. They are the agent pill, the "Waiting for Priya" chip and the Needs attention rows of today. "Everyone" shows no count for each person and no filter by person (V6). The filter by person stays the Team lens (AP-12, AP-Q3).
+
+**The surfaces.**
+
+- **Projects (AP-18).** One control, "Needs you", with the count. It takes the place of the filter "Waiting on me" and the agent strip chip "Waiting on you". It also takes the place of the view "Needs attention", its My tasks lens tab and its header badge. On a board or a list, it narrows the cards to the tasks of the rows. In its own view, it lists the rows in their groups.
+- **The page `/waiting` (AP-2).** "For you" draws the three groups. "Near you" (§4.5) stays under them, with no count.
+- **My Day (AP-3).** "Needs you" keeps the top 5 rows of the Now and Clean-up groups. AP-3 reads the seam, so it needs no change of its own.
+- **The sidebar count (AP-2).** The count of "For you", as AP-17 counts it.
+- **The chat (AP-10).** `my_waits` lists the three new kinds. Resume and Close the run already work in the chat, through the class A read `needs_attention` and the routes of `external_agent_access.md` §12.7.
+
+**Until AP-17 is built.** AP-2a draws the rows of the group "Now" only: the four kinds of AP-1a and the member's own agent questions. It draws no group heading, because the seam sends no `group` field. Its sidebar count is the count of the server, with no rule of its own. The page reads "For you" from the seam, so AP-17 adds the groups with no second list.
+
+**What stays.**
+
+- `GET /projects/needs-attention` stays, with no change. The AP-17 providers read it with `mine=true`. Its rules stay in `filters.py`, one text each.
+- With `WAITING_ORGS` off, Projects keeps "Waiting on me" and "Needs attention" as today. A later slice removes them once the flag holds for every org (R6: never in place).
+- "Needs attention" sends no bell (§12.7, "no needs_attention storm"). The new kinds send no bell either. They change a list and a count.
 
 ---
 
@@ -560,6 +616,7 @@ The rows come oldest first. Each source gives 15 rows at most.
 - `on_others`: `pm_decisions` of source `person` where `asked_by = :me`, and the caller's overlay rows with `waiting_on`.
 - `scope=team`: every open wait of the first five kinds, on a task inside `reader_scope`. `member` filters by the addressee. With no `data:org:read` and no lead role, the route answers 403.
 - My Day "Needs you" and the sidebar count read the same providers. No second list exists.
+- **AP-17 (AP-Q11, §5.8).** Three providers more in `for_you`: `stalled`, `dangling` and `blocked`. Each calls the read of `routes/projects/needs_attention.py` with `mine=true`, so the rules stay one text each in `filters.py`. Each row of the seam gets `group` (`now`, `cleanup` or `blocked`) and `counted`. `GET /shell/waiting/count` counts the `now` and `cleanup` rows where the caller is an addressee. A `blocked` row never counts.
 
 ### 7.4 What stays
 
@@ -580,7 +637,9 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | **AP-1a** | 1616 | The read seam of §7.3, with its count, for four kinds: `held_write` (admins only), `chat_ask`, `app_request` and `decision` | The 4 kinds come from one route, each with kind, title (as data), waiter, href, since and acts. Each act is a link. A failed source reads `failed`. R8 tests hold V1, V2, V3 and V6. **Merged, dark** (`bf0ece44b`, PR 1797) | HIGH (tenancy, identity) |
 | **AP-1b** | 1616 | The kinds `agent_question` and `archive_request` | The same shape. **Waits on an owner decision:** D-EA-14 point 1 or AP-Q2 (§2.2 item 2a) | HIGH (identity) |
 | **AP-1c** | 1616 | The kind `person_ask` | The same shape. Needs AP-8 | HIGH (identity) |
-| **AP-2** | 1617 | The page `/waiting` and the sidebar row. The PR 1741 section on `/approvals` moves here, and `/approvals` links to it | The row shows the count of "For you". The page lists both directions and answers in place. `nav.test.ts` holds the new live pane, and `launch_surface.md` §2 lists it. Captures at 1440 and 390, light and dark, compact, a changed accent | MEDIUM |
+| **AP-2a** | 1617 | The page `/waiting` ("For you" only) and the sidebar row, as a `preview` pane. `/approvals` does not change (AP-Q12) | `/waiting` lists the AP-1a kinds and the member's own awaiting agent runs, oldest first. A failed source reads failed. A 404 shows the off state. The row's count equals `/shell/waiting/count`. The pane is `preview`. Captures at 1440 and 390, light and dark, compact, a changed accent. **Built, dark.** **Not met, held for AP-Q12:** "`/approvals` shows no agent question list and links to `/waiting`" | MEDIUM |
+| **AP-2b** | 2000 | "On others" on the page | The list shows the person asks that the member sent, and the member's private hand-offs. Needs AP-1c, AP-8 and a `waiting_for` provider | MEDIUM |
+| **AP-2c** | 2001 | The live flip: the pane goes `live` | `nav.test.ts` `LIVE_SET` holds the pane, and `launch_surface.md` §2 lists it. The `answer-wait` link job ships (§12). Waits for AP-1b or an owner word (§5.1) | MEDIUM |
 | **AP-3** | 1618 | My Day "Needs you" reads AP-1, top 5, "See all". The My Day row stops counting waits | No wait counts in two rows. A test reads both counts from one fixture | STANDARD |
 | **AP-4** | 1623 | One `WaitCard` for every kind, with the acts of its kind | The card draws in My Day, on the page and in the chat. The text is fenced (V8) | MEDIUM |
 | **AP-5** | 1624 | Reach for waits (= BUD-7). An agent question and a person ask that is due today or overdue are interrupts. Other person asks are brief | The class table of `reach/classes.py` holds `waiting_on_you`. The 3-a-day budget holds | HIGH |
@@ -588,7 +647,7 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | **AP-7** | 1626 | Later: an approver on each held write | Unchanged | — |
 | **AP-8a** | 1858 | The person ask: the migration of §7.1 (359), the ask route and the withdraw of §7.2, and the closed state on the answer and the reads | R8 tests (`test_person_asks_r8.py`): guards 1 to 5, one answer, two concurrent answers, withdraw, no answer after a withdraw, the trigger in SQL, each flag off, org isolation, V4 and V5. `test_decisions.py` still passes. **Merged, dark** (PR 1829) | HIGH (migration, identity) |
 | **AP-8b** | 1994 | The bell of the asker on an answer, the nudge route (once in 24 h), and the close with the task (`task_closed`) | R8 tests: the nudge once in 24 h, the close with the task, the bell of the asker. **NO-GO until the spec answers B4 to B6 below** | HIGH (identity) |
-| **AP-9a** | 1859 | "Wait on someone" on the task card (the form, the refusals of §6.5, "Withdraw", the key `W` and the menu entry), the chip "Needs you" or "Waiting for Priya", and the extended read of §7.2 | The chip reads right for the addressee ("Needs you"), for another reader ("Waiting for Priya") and for two asks ("Waiting for 2"). The wire never holds the question for a person who is not a party. Each refusal of §6.5 shows its text. A send writes one ask. A withdraw removes the chip. With either flag off, the form and the chip draw nothing. R8 tests of the read. UI gate. **Built, dark, not merged** | MEDIUM |
+| **AP-9a** | 4370 | "Wait on someone" on the task card (the form, the refusals of §6.5, "Withdraw", the key `W` and the menu entry), the chip "Needs you" or "Waiting for Priya", and the extended read of §7.2 | The chip reads right for the addressee ("Needs you"), for another reader ("Waiting for Priya") and for two asks ("Waiting for 2"). The wire never holds the question for a person who is not a party. Each refusal of §6.5 shows its text. A send writes one ask. A withdraw removes the chip. With either flag off, the form and the chip draw nothing. R8 tests of the read. UI gate. **Built, dark, not merged** | MEDIUM |
 | **AP-9b** | 2225 | The board chip, the filter "Waiting on me" with person asks (`agent_focus_clause`), and the section "Asks with no answer" of the panel | Each needs a decision first: whether the count of the agent strip holds person asks, which field per row feeds the board chip, and the scope rule of the panel. The filter lists a person ask. UI gate. **NO-GO until the spec answers B7 to B9 below** | MEDIUM |
 | **AP-10** | 1860 | The chat tools `ask_person`, `withdraw_ask`, `my_waits` and `answer_wait` | Each tool calls the AP-8 or AP-1 route. `ask_person` raises a card. The new-chat-tool fence set passes | STANDARD |
 | **AP-11** | 1861 | "Wait for Priya's reply" in the comment box | One Send writes the comment and the ask. A reply from Priya in the thread answers it | STANDARD |
@@ -598,6 +657,9 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | **AP-15** | 1875 | A wait that no person owns: the ladder, the circle, the open wait, the opening after 24 hours, and the Team lens filter "Open" (§4.5) | R8 tests hold V9, V10 and V2 for the circle. A typed archive request stays the member's. The group "Near you" draws no count. UI gate for the open row and "Near you" | HIGH (visibility). Needs AP-1 |
 | **AP-16** | 1876 | An agent names the person its question is for: the field `for` on `ask_on_task`, inside the circle only | An R8 test holds V11. The MCP schema, `agent_edge/tools.py` and the route take the field. The answer still reaches the run's session | HIGH (identity). Needs AP-15. AP-Q10 is answered |
 | **AP-BUG-1** | 1857 | The Projects bell draws a person's `nudge` as "has gone quiet … Resume or release it" | A person's nudge reads "{A} nudged you about {task}". A stranded-run nudge keeps its text. A vitest holds both. **BUILT** | LOW |
+| **AP-17** | 2302 | "Needs you", the server half (§5.8): the kinds `stalled`, `dangling` and `blocked`, the `group` and `counted` fields, and the count rule | R8 tests in `test_waiting_seam_r8.py`: each new kind comes with its group, V1 to V3 and V6 hold, a blocked row is listed and not counted, and a stalled row counts only for the run's member. The answer of `GET /projects/needs-attention` does not change | HIGH (visibility) |
+| **AP-18** | 2303 | "Needs you" in Projects (§5.8): one control in the place of "Waiting on me", the strip chip and "Needs attention", with "Mine \| Everyone" in a project | A vitest: the control replaces the old ones only with the flag on, and the groups keep their order. D145 preview and the UI gate. Needs AP-17 | MEDIUM |
+| **AP-BUG-3** | 2241 | ✅ MERGED (`c922445a9`). An answered agent question stayed in My Day: the answer never marked its bell row read | A run that leaves `awaiting` marks every recipient's `agent_question` row read (`agent_runs._close_question_bells`, in `_move_run` and `_take_over`). R8 tests in `test_mcp_edge_outside_decision.py` | STANDARD |
 | **AP-BUG-2** | 1896 | ✅ BUILT. `GET /actions/pending` gave the whole tenant queue to any member (§2.1) | A member gets 403 on the list, on approve and on reject. An admin gets the whole queue of the org. Two orgs do not cross. `/approvals` shows a member no queue and no error. R8 tests hold each | HIGH (visibility) |
 
 **AP-8b: the three open points.** Write each one before AP-8b starts.
@@ -616,12 +678,13 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 
 1. AP-BUG-1 at once (BUILT).
 2. AP-1 and AP-8, in parallel.
-3. AP-2, AP-4 and AP-9.
+3. AP-2a, AP-4 and AP-9. Then AP-2b after AP-1c and AP-8, and AP-2c after AP-1b.
 4. AP-3, AP-10 and AP-11.
 5. AP-15, then AP-12, AP-5 and AP-6.
 6. AP-13. Then AP-16, after AP-15 (AP-Q10 is answered). AP-14 waits (AP-Q7).
+7. AP-17 after AP-1a. AP-18 after AP-17. AP-17 can start now, because AP-1a is merged.
 
-**Task 1750 and PR 1741.** The PR fixes the bug that the owner hit on 2026-11-05. It merged as `c4c17132f`. AP-2 moves its section to `/waiting` (AP-Q8).
+**Task 1750 and PR 1741.** The PR fixes the bug that the owner hit on 2026-11-05. It merged as `c4c17132f`. AP-2 moves its section to `/waiting` (AP-Q8). EA-18c (§2.2 item 2b) then made that section the fallback of the Approvals tabs. So the move waits on AP-Q12.
 
 ---
 
@@ -637,9 +700,13 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 | App requests | `apps/services/gateway/gateway/routes/agent_requests.py`, `workbench/control_plane/src/app/integrations/components/WaitingRequests.tsx` |
 | Chat cards | `infra/postgres/237_chat_pending_ask.sql`, `orchestrator/pending_ask.py` |
 | The overlay wait and the nudge | `apps/services/gateway/gateway/routes/projects/personal.py` (`set_personal` `:1009`, `nudge_task` `:3154`), `infra/postgres/188_projects_personal_overlay_fields.sql` |
-| The filter and the panel | `routes/projects/filters.py:1487`, `routes/projects/analytics_waiting.py`, `workbench/control_plane/src/app/projects/lib/waiting.ts` |
+| The filter and the panel | `routes/projects/filters.py:1819`, `routes/projects/analytics_waiting.py`, `workbench/control_plane/src/app/projects/lib/waiting.ts` |
 | The bell | `routes/projects/notifications.py` (`NOTIFICATION_KINDS` `:75`, `notify`, `deliverable`), `workbench/control_plane/src/app/projects/lib/notifications.ts:79` |
-| The sidebar | `workbench/control_plane/src/lib/nav.ts`, `nav.test.ts`, `src/lib/shell/Sidebar.tsx` (`MyDayRow` `:1322`, `paneBadge` `:1053`) |
+| Agent runs, the list of the member | `apps/services/gateway/gateway/routes/projects/agent_runs.py` (`list_my_agent_runs`), read by `agentRunsApi.waiting()` in `workbench/control_plane/src/app/projects/lib/api.ts` |
+| The read seam | `apps/services/gateway/gateway/routes/shell/waiting.py`. The BFF routes are `workbench/control_plane/src/app/api/shell/waiting/route.ts` and `waiting/count/route.ts` |
+| The page | `workbench/control_plane/src/app/waiting/page.tsx`, with its rules in `src/app/waiting/lib/` |
+| The sidebar | `workbench/control_plane/src/lib/nav.ts`, `nav.test.ts`, `src/components/Sidebar.tsx` (`MyDayRow`, `paneBadge`), `src/lib/shell/useNavNeeds.ts`, `src/lib/shell/navNeeds.ts`, `e2e/sidebar-row-counts.spec.ts` |
+| The shell manifest | `packages/acb_common/acb_common/app_manifests/shell/waiting.json`, `scripts/gen_shell_manifests.py`, the `*.generated.ts` files of `workbench/control_plane/src/lib/shell/`, `src/lib/shell/registry.ts`, `apps/services/gateway/gateway/routes/shell/intent.py`, `tests/unit/test_shell_manifests.py`, `tests/unit/test_shell_intent.py` |
 | The chat tools | `apps/skills/skill-projects/skill_projects/reads.py:1834`, `writes.py`, `guarded.py`, `manifest.py` |
 | Reach classes | `apps/services/gateway/gateway/reach/classes.py` |
 
@@ -651,7 +718,8 @@ Each slice ships dark behind `WAITING_ORGS`, empty by default, unless the row sa
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_decisions.py tests/unit/test_waiting_seam_r8.py tests/unit/test_person_asks_r8.py -q
 uv run pytest tests/unit/test_agent_runs_r8.py -q
-cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/nav.test.ts src/app/waiting src/lib/shell
+uv run pytest tests/unit/test_shell_manifests.py tests/unit/test_shell_intent.py -q
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/nav.test.ts src/app/waiting src/app/approvals src/app/api/shell src/lib/shell
 uv run python scripts/affected_tests.py --run
 ```
 
@@ -670,7 +738,10 @@ A run that SKIPS the R8 suites proves nothing (843 tests skip with no database).
 | V8 | `src/app/waiting/lib/waitCard.test.ts` (new, AP-4) | Advisory until AP-4 |
 | V9, V10, the circle half of V1 | `tests/unit/test_waiting_seam_r8.py` (AP-15 cases) | Advisory until AP-15 |
 | V11 | `tests/unit/test_agent_ask_for_r8.py` (new, AP-16) | Advisory until AP-16 |
-| The live pane | `src/lib/nav.test.ts` `LIVE_SET` | Binds when AP-2 merges |
+| A blocked row never counts. Each AP-Q11 kind keeps V1 to V3 and V6 | `tests/unit/test_waiting_seam_r8.py` (AP-17 cases) | Advisory until AP-17 |
+| One "Needs you" control, and the old controls only with the flag off | A vitest beside the control (AP-18) | Advisory until AP-18 |
+| The pane stays `preview` | `src/lib/nav.test.ts` (AP-2a case) | Binds when AP-2a merges |
+| The live pane | `src/lib/nav.test.ts` `LIVE_SET` | Binds when AP-2c merges |
 | No app-local bell or palette | `src/lib/shell/seams.test.ts` | Binds now |
 
 ---
@@ -679,11 +750,11 @@ A run that SKIPS the R8 suites proves nothing (843 tests skip with no database).
 
 | Field | Value |
 |---|---|
-| Team | `across` |
+| Team | `personal`. The pane is the first item of the Personal Center group (§5.1) |
 | Purpose | "Everything that waits on you, and everyone you wait on." |
-| Jobs | `ask-person`: verb "Ask", fields who, need and by when, form on the task card. `answer-wait`: verb "Answer", from the row |
+| Jobs | AP-2a declares none. AP-2c adds `answer-wait`: a link job, verb "Answer", that opens `/waiting`. AP-9 adds `ask-person`: verb "Ask", fields who, need and by when, a form on the task card |
 | Search provider | None. ⌘K finds the task |
-| Needs | The kinds of §3.2 that fill "For you". They feed the one needs registry (§7.3) |
+| Needs | The kinds of §3.2 that fill "For you". They come from the read seam of §7.3, which does not register in `needs.REGISTRY`. AP-3 decides how My Day reads them |
 | Home cards | My Day "Needs you", altitude `me` |
 | Agent | Mira, through the AP-10 tools |
 
@@ -696,6 +767,8 @@ No palette, bell, assistant rail or ⌘K listener of its own.
 **Answered.** On 2026-11-06 at 09:43 UTC, the owner chose "Accept all 8 recommendations" on task 1855 (run `ce35d443`). So AP-Q1 to AP-Q8 hold their recommended answers below. AP-Q1 amends D171.1 (`work_plan.md` §3). Later the same day, in chat, the owner asked for §4.5. AP-Q9 and AP-Q10 come from it.
 
 At 10:33 UTC the owner answered AP-Q10: "Yes, a person of the circle only". AP-Q9 keeps its working default.
+
+On 2026-11-08, in chat, the owner asked AP-Q11 and accepted its recommended answer: "go ahead with your recomendation" (task 2300).
 
 Each open question has a recommended answer. The build uses it as a working default only where the row says so.
 
@@ -711,6 +784,9 @@ Each open question has a recommended answer. The build uses it as a working defa
 | **AP-Q8** | PR 1741 (task 1750)? | (a) Merge it now, and AP-2 moves its section. (b) Hold it for AP-2 | **(a).** It fixes the bug that the owner hit today | Yes |
 | **AP-Q9** | When does an owned wait with no answer open to its circle? | (a) After 24 hours. (b) Only when the member cannot act. (c) At once: the circle counts every wait | **(a).** The circle sees the wait at once in "Near you". The count and one bell come after a day, so the member gets the first chance | Yes |
 | **AP-Q10** | May an agent name the person its question is for? | (a) Yes, one person of the circle only (AP-16). (b) No. The question stays with the run's member | **(a).** The circle gets the bell of each question already, so the field reaches nobody new. It changes part of AP-Q4, so the owner decided. **ANSWERED 2026-11-06 10:33 UTC: "Yes, a person of the circle only" (a).** | No |
+| **AP-Q11** | Do "Needs attention" and "Waiting on you" become one? | (a) One "Needs you" in three groups (Now, Clean-up, Blocked), built on this seam. Yours by default, "Everyone" in a project, blocked rows not counted. (b) Keep two lists | **(a)** (§5.8). **ANSWERED 2026-11-08, in chat (a).** | No |
+| **AP-Q12** | When does the task 1750 section leave `/approvals`? EA-18c now draws it while `AGENT_QUESTIONS_ORGS` is off, or after a failed read | (a) At AP-2c, in the PR that makes `/waiting` live. A link to `/waiting` takes its place. The EA-18c tab "Agent questions" stays, as door 3 of D-EA-14. (b) In AP-2a, while `/waiting` is `preview`. A member then has no sidebar way to the list | **(a). OPEN.** | No. AP-2a leaves `/approvals` as it is |
+| **AP-Q13** | With `AGENT_QUESTIONS_ORGS` on, which rule lists the agent rows of `/waiting`? | (a) D-EA-14: the page reads `GET /projects/agent-questions?scope=mine`, so the page and the Approvals tab list one set. This also answers §2.2 item 2a for AP-1b. (b) AP-Q2: the run's member only, as AP-2a is built | **(a). OPEN.** Decide it before AP-2c | No. AP-2a keeps AP-Q2 |
 
 ---
 
@@ -721,5 +797,10 @@ Each open question has a recommended answer. The build uses it as a working defa
 - 2026-11-06 — The owner accepted AP-Q1 to AP-Q8 on task 1855. The owner then asked, in chat, that a wait on a task with no assignee reach the right people. Added §4.5 (the ladder, the circle and the open wait), V9 to V11, AP-15 (task 1875), AP-16 (task 1876), AP-Q9 and AP-Q10.
 - 2026-11-06 — AP-1a built on branch `pro-ap1` (task 1616), dark behind `WAITING_ORGS`. Four kinds: `held_write`, `chat_ask`, `app_request` and `decision`. §7.3 now says that the providers stay in `waiting.py` and holds the wire shape. §8 splits AP-1 into AP-1a, AP-1b and AP-1c. §5.2 shows no question text for `chat_ask`. §2.2 records that PR 1741 and EA-18a merged, and the conflict of D-EA-14 with AP-Q2.
 - 2026-11-07 — AP-8a built on branch `pro-ap8` (task 1858), dark behind `WAITING_ORGS` and `DECISIONS_ORGS`. Migration 359 widens the source CHECK and adds `due_at`, `closed_at` and `closed_reason`. §7.2 names both flags and the rule of guard 5. §8 splits AP-8 into AP-8a and AP-8b, and AP-8b holds B4 to B6. AP-1a merged as `bf0ece44b`.
-- 2026-11-08 — AP-9a built on branch `pro-ap9` (task 1859), dark behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8a merged as `f9b7969e2`. §8 splits AP-9 into AP-9a and AP-9b (task 2225). §7.2 holds the wire shape of the extended read. The anchor of `agent_focus_clause` is `filters.py:1487`.
+- 2026-11-07 — AP-1a merged as `bf0ece44b`. AP-2a built on branch `pro-ap2` (task 1617). §8 splits AP-2 into AP-2a, AP-2b and AP-2c. §5.1 places the row in the Personal Center group, and it holds the lead's count rule (option (a)) and the dark rule. §9, §10 and §12 name the files of AP-2a.
+- 2026-11-08 — AP-BUG-3 (task 2241) merged as `c922445a9`. A run that leaves `awaiting` marks every recipient's question bell row read. 170 stale rows were repaired on production by hand.
+- 2026-11-08 — The owner answered AP-Q11 in chat (task 2300). Added §5.8, three kinds in §3.2, the AP-17 providers in §7.3, AP-17 (task 2302) and AP-18 (task 2303) in §8, and two fences in §11.
+- 2026-11-27 — `main` merged into PR 1844. EA-18c had changed `/approvals`, so the merge keeps the page of `main`, and the pure rules of its older section now live in `app/waiting/lib/waitingForYou.ts`. §5.8 says what AP-2a draws until AP-17. §8 marks the `/approvals` part of AP-2a as not met. §13 adds AP-Q12 and AP-Q13, both open.
+- 2026-11-08 — AP-9a built on branch `pro-ap9` (task 1859), dark behind `WAITING_ORGS` and `DECISIONS_ORGS`. AP-8a merged as `f9b7969e2`. §8 splits AP-9 into AP-9a and AP-9b (task 2225). §7.2 holds the wire shape of the extended read. The anchor of `agent_focus_clause` was `filters.py:1487`.
 - 2026-11-08 — Fix round of AP-9a. The chip and the form draw only when `asks` is a list. A host with no form wiring (My Tasks) offers no form. Withdraw asks first. The flag probe reads the first loaded task once per page load, and stays advisory. B7 to B9 added for AP-9b.
+- 2026-11-29 — `main` merged into PR 1940 (task 4370, which replaces task 1859). The anchor of `agent_focus_clause` is now `filters.py:1819`. The menu holds "Start focus" (CC-4) and "Wait on someone…" together. AP-9a stays built and dark.

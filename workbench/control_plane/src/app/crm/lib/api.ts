@@ -10,7 +10,7 @@
 // a refusal, which is the difference between a rule and a bug.
 
 import { invalidate } from "@/lib/dataCache";
-import { filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
+import { type ExportFormat, filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
 import { moveRequest, type DealMove, type MoveExtras } from "./board";
 import { queryString, type ListQuery } from "./filters";
 import type { ConnectionInfo, CrmSettings, SyncStatus } from "./connect";
@@ -259,8 +259,8 @@ export async function listOwners(): Promise<CrmOwner[]> {
 // ── The CSV export (WS-26i-export) ────────────────────────────────────────
 
 /** What a download is called when the proxy dropped the server's header. */
-export function exportFilename(entity: EntitySlug): string {
-  return `crm-${entity}.csv`;
+export function exportFilename(entity: EntitySlug, format: ExportFormat = "csv"): string {
+  return `crm-${entity}.${format}`;
 }
 
 /**
@@ -279,9 +279,10 @@ export function exportFilename(entity: EntitySlug): string {
  */
 export async function exportRecords(
   entity: EntitySlug,
-  query: ListQuery
+  query: ListQuery,
+  format: ExportFormat = "csv"
 ): Promise<void> {
-  const res = await fetch(`/api/crm/export/${entity}.csv${queryString(query)}`);
+  const res = await fetch(`/api/crm/export/${entity}.${format}${queryString(query)}`);
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       detail?: unknown;
@@ -293,7 +294,7 @@ export async function exportRecords(
     await res.blob(),
     filenameFromDisposition(
       res.headers.get("content-disposition"),
-      exportFilename(entity)
+      exportFilename(entity, format)
     )
   );
 }
@@ -322,6 +323,16 @@ export function getPipeline(
  */
 export function listPipelines(): Promise<DealPipeline[] | null> {
   return orNullOn404(call<DealPipeline[]>("/pipelines"));
+}
+
+/**
+ * The lead pipelines, each with its lead statuses in order (WS-CRM CRM-M4a).
+ * Only a row that says `kind: "lead"` counts, so a gateway from before
+ * CRM-M4a, which reads no `kind`, gives none and never its deal pipelines.
+ */
+export async function listLeadPipelines(): Promise<DealPipeline[] | null> {
+  const rows = await orNullOn404(call<DealPipeline[]>("/pipelines?kind=lead"));
+  return rows ? rows.filter((row) => row.kind === "lead") : null;
 }
 
 /**

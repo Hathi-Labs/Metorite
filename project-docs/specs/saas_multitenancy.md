@@ -1,5 +1,7 @@
 # SaaS multi-tenancy — selling Metorite to other companies
 
+> **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 51 and 1187.
+
 **Status:** Architecture of record (owner-requested 2026-08-08) · **Board row: `work_plan.md` §2 → WS-29 · Decision: D15** · **§11 is the dispatchable ticket list — start there; [`saas_multitenancy_implementation.md`](saas_multitenancy_implementation.md) is its child and holds the build shapes** · **Owner:** vjvarada ·
 **Supersedes:** `tenancy_and_visibility.md` §1 and §6 · **Verified against code:** 2026-08-08,
 working tree at `b09093a`; **§11's MT-1 anchors re-verified 2026-08-19** ·
@@ -2169,7 +2171,7 @@ constructed without one **refuses to run** rather than defaulting.
 > belongs to WS-29's H4 slice, not to Projects. Fence:
 > `tests/unit/test_workflows_lifecycle_rls_r8.py`.
 
-#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, ONE CALL SITE CONVERTED (EM-T2b, BUILT, not merged)**
+#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, SITES CONVERTING: task 570 slice 1 BUILT, not merged. 119 raw sites left (the ratchet's baseline)**
 
 > **Built:** `acb_common/tenant_redis.py` — a client that *cannot* express an unprefixed key,
 > plus two AST ratchets (a direct `redis` import, and a hand-written `cc:` literal).
@@ -2189,6 +2191,35 @@ constructed without one **refuses to run** rather than defaulting.
 > There is no dual read of the old `cc:cost:{day}`. `activity.py` stays on the import
 > allow-list for its one-shot no-loop clients, and on the literal allow-list for the
 > unattributed key only. Fence: `tests/unit/test_cost_rollup_tenant.py`.
+>
+> **Converted (task 570, slice 1, 2026-11-29, BUILT, not merged):** the room layer and the
+> session memory cache. The room stream is `cc:<org>:room:<thread>`. The presence hash is
+> `cc:<org>:presence:<thread>`, and the memory block is
+> `cc:<org>:session-mem:<thread>[:<clearance>]`. Each caller passes the org of the session.
+> With no org, the code touches no key, and the memory block builds each turn.
+>
+> **The deploy (R6).** There is no dual read of the old keys, as the rule below says. The
+> release costs one rebuild of each open memory block (a cache of 600 s). A presence rail
+> fills again at the next heartbeat (15 s). The rail's list of recent room events starts
+> empty, because the release reads no old stream. Postgres keeps the room state and the
+> transcript. No lock, claim, rate limit or queue moved.
+>
+> **The ratchet.** `tests/unit/test_redis_key_sites.py` scans the tree with an AST taint
+> pass (`tests/unit/_redis_key_sites.py`). A raw site is one of three things. A module
+> builds a raw client, or it sends a command on one, or it gives one to a third party. Main held 131 raw
+> sites on 2026-11-29. Slice 1 moved 12, and 119 are left. `BASELINE_SITES` holds the
+> figure, and it only goes down. A new site fails with its file, its line and the wrapper.
+>
+> Each left site has a class. Class `a` holds tenant data, and it names slice 2 or a
+> decision. Class `b` is global on purpose. Class `c` is dead code or a manual script.
+> Real Redis fence: `tests/unit/test_tenant_keys_real_redis.py`.
+>
+> **Left for slice 2 (class a).** `stream_relay.py` holds the run stream, `cc:active`,
+> `cc:runactor`, `cc:runsource`, `cc:runfloor` and `cc:control`. `run_liveness.py` holds
+> `cc:run-owner` and `cc:recover`. `steer.py` holds `cc:steer` and `cc:steer-stopped`.
+> These hold claims and the typed steer of a member, so slice 2 needs a deploy plan for
+> each one. The ingestion streams wait for a decision: no code maps a webhook to an org.
+>
 > **NOT converted:** the other key sites, across 9 clients. Deliberately separate — the docstring
 > carries the migration path, including *not* writing a dual-read shim (every key is cache,
 > presence or a bounded stream, so conversion is a cache-cold event, not a data migration).
@@ -2430,6 +2461,7 @@ claim as a filter.
   join-vs-create chooser (AccessGate); `/signup` declares it creates a NEW
   organization; `/signin` states the fork. No selection UI yet — every member is
   single-org today, so the "list" auto-selects trivially.
+- ⚠️ **Moved before the launch by D152, 2026-11-02.** The owner directed that one person may belong to many orgs and create more. Slice C is PLN-26 (Metorite task 1489), and slice B is PLN-27 (task 1490). `seat_plans.md` §8a owns the screens and the signup check. This section keeps the binding.
 - **Slice B — the session claim (UNBUILT).** At sign-in completion, when the
   registry resolve returns MORE than one admissible organization (today that arm
   REFUSES with `WorkspaceChooserRequired`), render the chooser and carry the

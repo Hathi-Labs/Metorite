@@ -35,9 +35,59 @@ urgent does not move.
 ``needs`` before the join, so a dismissed or snoozed needs-kind card still
 counts in the bell.
 
+**The feed learns from the member** (MD-9, LOOP-4a, ``proactive_loop.md``
+§7.2), only for an org in ``MY_DAY_LEARN_ORGS`` (:func:`learn_allowed`). The
+join then reads two things, in :func:`learned`:
+
+* **The kind mutes** of ``user_settings.my_day_prefs`` (§6.6). A muted kind
+  leaves the answer before the order (§6.8 item 7). A mute keys on the main
+  kind of the card (P4). A needs card never leaves: a muted needs card goes
+  to Later, and its own Dismiss, Snooze and "Not useful" still hide it (P3).
+* **The affinity of each kind** (§7), from the one count read
+  (``feed_decide._habits``) and the formula (``feed_rank.affinity``). The
+  join adds it beside fatigue. The affinity of a needs card never goes below
+  0 in the score, so the per-app cut of ``feed_rank.order`` cannot drop it
+  (P3). The day value stays in Redis under
+  ``key("my_day", "affinity", <member>, <feed day>)`` for 26 hours, so the
+  first read of the member's day computes it (P6).
+
+With the org off, the join reads nothing more and the answer keeps its bytes
+(P5). A failed prefs read or count read gives no mute and no affinity, and a
+Redis fault gives the affinity 0, as a failed state read keeps the feed. A
+learned fault sets ``Applied.cacheable`` False and never ``Applied.ok``. The
+member comes from the session, and the org from the bound session (R5).
+
+**What the join hands on** (LOOP-4b). For a listed org, ``Applied`` also
+holds ``taught``, what the join learned, and ``acted``, the cards whose row is
+``acted``. ``feed.feed_answer`` reads both for the sentences of "Why am I
+seeing this" (``feed_why.explain``). The join itself adds no card key for it.
+
+**Who reads the learned join.** ``feed.feed_cards`` is the one compute, so
+the reach loop, the briefs and the chat brief read the same join as My Day
+(``reach.loop.snapshot``). A muted kind leaves them too. A muted needs card in
+Later is no interrupt and is in no brief. The read cache keys on the flag
+(``cache.features_hash``).
+
+**The lowered set** (LOOP-5, ``proactive_loop.md`` §7.3 L1, L6 and L7). The
+same count read gives ``Learned.lowered``: each kind with ``LOWER_AFTER`` or
+more "Not useful" in 30 days. It stays beside the day value, under
+``key("my_day", "lowered", <member>, <feed day>)`` with the same life. A read
+that finds the affinity and no set computes both again. A fault gives the
+empty set. ``Applied.lowered`` carries it to ``reach.loop.Snapshot``, and
+``reach.plan.interrupt_candidates`` lowers the class of each kind of the set
+by one step. The join reads none of it, so the feed answer keeps its bytes.
+
+**The member's concerns** (PZ-57, ``personalization.md`` §20.1 item 3).
+:func:`concerns` reads the member's own concerns through
+``assistant_profile.member_concerns``, the one reader, in a session of the
+seam. ``feed.feed_answer`` starts it beside the providers, and
+``feed_rank.by_concern`` moves a matched card up after the cut. With
+``ASSISTANT_PROFILE_CONCERNS_ORGS`` off for the org, :func:`concerns_on` is
+False, and no read starts. Fence: ``tests/unit/test_concern_reads_no_access.py``.
+
 Fences: ``tests/unit/test_my_day_state.py`` (each rule, their order, the
-POST contract) and ``tests/unit/test_my_day_state_r8.py`` (a real Postgres,
-FORCE RLS, two organizations).
+POST contract, the learned join) and ``tests/unit/test_my_day_state_r8.py``
+(a real Postgres, FORCE RLS, two organizations).
 """
 
 from __future__ import annotations
@@ -46,16 +96,18 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_auth import UserContext, get_current_user
+from acb_common.settings import get_settings
 from fastapi import Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.shell import cache, feed_rank, needs
+from gateway.routes.shell.finding_contract import DEFAULT_LOWER_AFTER
 from gateway.routes.shell.needs import _instant
 from gateway.routes.shell.search import router
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -99,6 +151,16 @@ COLUMNS = ("kind", "state", "dismiss_reason", "fingerprint", "visits", "visits_d
 #: Seconds the state join may take. It runs after the providers, so a slow
 #: pool must not cost the feed, or the needs view the bell reads with it.
 STATE_TIMEOUT_S = 1.5
+
+#: Seconds the learned read may take (LOOP-4a): the prefs row, the Redis day
+#: value and, once a day, the counts. Past it, nothing is learned this read.
+LEARN_TIMEOUT_S = 0.5
+#: The life of the day value of the affinity, in seconds (P6: 26 hours).
+AFFINITY_TTL_S = 26 * 3600
+#: The count of "Not useful" in 30 days that lowers the reach class of a kind
+#: for one member (LOOP-5, ``proactive_loop.md`` §7.3 L1). It is the default
+#: ``lower_after`` of the finding contract (§6.2), so the two never differ.
+LOWER_AFTER = DEFAULT_LOWER_AFTER
 
 
 def state_fp(signal_id: str, facts: dict[str, Any]) -> str:
@@ -393,31 +455,80 @@ def expired(card: dict[str, Any], now: datetime) -> bool:
     return at is not None and at <= now
 
 
+@dataclass(frozen=True)
+class Learned:
+    """What the feed learned of one member for one read (LOOP-4a).
+
+    ``mutes`` are the kinds the member muted (§6.6). ``affinity`` holds the
+    term of each kind that is not 0 (§7). ``ok`` is False when a read of the
+    learned path failed. Then ``Applied.cacheable`` is False, so the read
+    cache keeps nothing. ``Applied.ok`` stays the state read's own bit, so a
+    learned fault never makes the snapshot of reach or a brief incomplete.
+    """
+
+    mutes: frozenset[str] = frozenset()
+    affinity: Mapping[str, int] = field(default_factory=dict)
+    ok: bool = True
+    #: The kinds that Reach lowers one class for this member (LOOP-5,
+    #: ``proactive_loop.md`` §7.3 L1 and L6): :data:`LOWER_AFTER` or more
+    #: "Not useful" in 30 days. A fault gives the empty set (L7). The join
+    #: reads none of it, so no card and no answer changes.
+    lowered: frozenset[str] = frozenset()
+
+
 def join(cards: list[dict[str, Any]], rows: dict[str, dict[str, Any]],
-         ctx: Context) -> list[dict[str, Any]]:
+         ctx: Context, taught: Learned | None = None) -> list[dict[str, Any]]:
     """The state join (§6.8 item 7): after the fold, before the order. A
     snoozed, dismissed or expired card leaves here, so it takes no slot. Each
     card that stays gains ``state``, ``updated``, ``still_open``, ``visits``
-    and ``state_fp`` (§14.1a), and loses its fatigue (§7)."""
+    and ``state_fp`` (§14.1a), and loses its fatigue (§7).
+
+    With ``taught`` (LOOP-4a, :func:`learned`), a card of a muted main kind
+    leaves here too, before the order (P4). A needs card never leaves for a
+    mute. It goes to Later, unless its own Dismiss, Snooze or "Not useful"
+    hides it (P3). Each card that stays gains the affinity of its main kind.
+    The affinity of a needs card never goes below 0 in the score, so the
+    per-app cut of ``feed_rank.order`` cannot drop it under a kind of lower
+    base (P3). With no ``taught``, the join is the join of before, to the
+    byte (P5)."""
+    is_needs: Callable[[Mapping[str, Any]], bool] | None = None
+    mutes: frozenset[str] = frozenset()
+    affinity: Mapping[str, int] = {}
+    if taught is not None:
+        # feed_decide imports feed, and feed imports this module.
+        from gateway.routes.shell import feed_decide
+
+        is_needs = feed_decide.is_needs_card
+        mutes, affinity = taught.mutes, taught.affinity
     out: list[dict[str, Any]] = []
     for card in cards:
         card = {**card, "state_fp": state_fp(card["signal_id"], card.get("facts") or {})}
         if expired(card, ctx.now):
             continue
+        muted = card.get("kind") in mutes
+        needs_card = muted and is_needs is not None and is_needs(card)
+        if muted and not needs_card:
+            continue  # §6.8 item 7: a muted kind takes no slot
         row = rows.get(card["signal_id"])
         outcome = decide(card, row, ctx)
         if not outcome.visible:
             continue
         acted = row is not None and row.get("state") == "acted"
+        term = int(affinity.get(str(card.get("kind")), 0))
+        if term < 0 and is_needs is not None and is_needs(card):
+            term = 0  # P3: a needs card never sinks under the per-app cut
         card.update({
             "state": outcome.state,
             "updated": outcome.updated,
             "still_open": outcome.still_open,
             "visits": outcome.visits,
-            "score": int(card["score"]) - (0 if acted else feed_rank.fatigue(outcome.visits)),
+            "score": int(card["score"]) - (0 if acted else feed_rank.fatigue(outcome.visits))
+            + term,
         })
         if outcome.group is not None:
             card["group"] = outcome.group
+        if needs_card:
+            card["group"] = "later"  # P3: a muted needs card goes to Later, at worst
         out.append(card)
     return out
 
@@ -664,13 +775,32 @@ class Applied:
     ``snoozed_until`` of a time snooze that hides a card now: the instant
     that card comes back. ``day`` is the member's day as the join read it.
     ``ok`` is False when the read failed, so the read cache does not keep an
-    answer in which every card reads as new.
+    answer in which every card reads as new. The snapshot of reach and of
+    the briefs reads ``ok`` too (``reach.loop.snapshot``).
+
+    ``cacheable`` is False when the read cache must not keep the answer for
+    another reason: a fault of the learned path (LOOP-4a). It never changes
+    ``ok``, so a learned fault never makes a snapshot incomplete. The read
+    cache stores an answer only when both are True (``feed.feed_answer``).
+
+    ``taught`` is what the join learned, and None with the org off
+    ``MY_DAY_LEARN_ORGS`` or after a failed state read. ``acted`` holds the
+    signal ids whose state row is ``acted``. The sentences of "Why am I seeing
+    this" read both (LOOP-4b, ``feed_why.explain``).
+
+    ``lowered`` is ``Learned.lowered``, and empty with the org off or after a
+    fault. ``reach.loop.Snapshot.lowered`` carries it to the interrupt gate
+    (LOOP-5, ``proactive_loop.md`` §7.3 L6).
     """
 
     cards: list[dict[str, Any]]
     snooze_edge: datetime | None = None
     day: Day | None = None
     ok: bool = True
+    cacheable: bool = True
+    taught: Learned | None = None
+    acted: frozenset[str] = frozenset()
+    lowered: frozenset[str] = frozenset()
 
 
 def snooze_edge(rows: dict[str, dict[str, Any]], now: datetime) -> datetime | None:
@@ -683,6 +813,260 @@ def snooze_edge(rows: dict[str, dict[str, Any]], now: datetime) -> datetime | No
     return min(ends) if ends else None
 
 
+# ── What the feed learns (MD-9, LOOP-4a, ``proactive_loop.md`` §7.2) ─────────
+
+
+def learn_allowed(organization_id: str | None) -> bool:
+    """True when ``MY_DAY_LEARN_ORGS`` holds the org, or holds ``*``. Default
+    OFF.
+
+    The one reader of the flag. The org comes from the session, never from
+    request input (R5). It reads ``get_settings()`` on each call, so a flag
+    reload applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "my_day_learn_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def affinities(counts: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+    """The affinity of each kind (``feed_rank.affinity``), from the counts of
+    ``feed_decide._habits``. A kind whose term is 0 is left out."""
+    out: dict[str, int] = {}
+    for kind, one in counts.items():
+        value = feed_rank.affinity(one)
+        if value:
+            out[str(kind)] = value
+    return out
+
+
+def lowered_kinds(counts: Mapping[str, Mapping[str, Any]]) -> frozenset[str]:
+    """The kinds that Reach lowers one class for the member (LOOP-5,
+    ``proactive_loop.md`` §7.3 L1): each kind with a ``not_useful`` count of
+    :data:`LOWER_AFTER` or more in ``feed_decide._habits``. No floor of shown
+    cards applies, because each "Not useful" is an act of the member."""
+    out: set[str] = set()
+    for kind, one in counts.items():
+        value = one.get("not_useful", 0)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= LOWER_AFTER:
+            out.add(str(kind))
+    return frozenset(out)
+
+
+def lowered_key(member: str, feed_day: date) -> Any:
+    """``key("my_day", "lowered", <member>, <feed day>)`` (L6). The caller
+    binds the org with ``organization_scope``."""
+    from acb_common.tenant_redis import key
+
+    return key(cache.NAMESPACE, "lowered", member, feed_day.isoformat())
+
+
+def _stored_lowered(raw: Any) -> frozenset[str] | None:
+    """A stored set, or None when it is not one."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(value, list) or not all(isinstance(k, str) for k in value):
+        return None
+    return frozenset(value)
+
+
+async def _day_lowered(org: str, member: str, feed_day: date) -> tuple[frozenset[str] | None, bool]:
+    """The stored set of the day, and whether Redis answered. A miss is
+    ``(None, True)``. A Redis fault is ``(None, False)`` (L6, L7)."""
+    from acb_common.tenant_redis import get_tenant_redis, organization_scope
+
+    try:
+        with organization_scope(org):
+            raw = await get_tenant_redis().get(lowered_key(member, feed_day))
+    except Exception as exc:
+        logger.warning("shell.feed lowered read failed", extra={"error": type(exc).__name__})
+        return None, False
+    return (_stored_lowered(raw) if raw else None), True
+
+
+async def _keep_day_lowered(org: str, member: str, feed_day: date,
+                            value: frozenset[str]) -> bool:
+    """Store the set of the day with the life of the affinity. False on a
+    Redis fault."""
+    from acb_common.tenant_redis import get_tenant_redis, organization_scope
+
+    try:
+        with organization_scope(org):
+            await get_tenant_redis().set(lowered_key(member, feed_day),
+                                         json.dumps(sorted(value)), ex=AFFINITY_TTL_S)
+    except Exception as exc:
+        logger.warning("shell.feed lowered store failed", extra={"error": type(exc).__name__})
+        return False
+    return True
+
+
+def affinity_key(member: str, feed_day: date) -> Any:
+    """``key("my_day", "affinity", <member>, <feed day>)`` (P6). The caller
+    binds the org with ``organization_scope``."""
+    from acb_common.tenant_redis import key
+
+    return key(cache.NAMESPACE, "affinity", member, feed_day.isoformat())
+
+
+def _stored_affinity(raw: Any) -> dict[str, int] | None:
+    """A stored day value, or None when it is not one. Each term is held
+    inside -20 to +20 again, so a bad value can never move a card far."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    top = feed_rank.AFFINITY_MAX
+    return {str(k): max(-top, min(top, v)) for k, v in value.items()
+            if isinstance(v, int) and not isinstance(v, bool) and v}
+
+
+async def _day_affinity(org: str, member: str, feed_day: date) -> tuple[dict[str, int] | None, bool]:
+    """The stored day value, and whether Redis answered. A miss is
+    ``(None, True)``. A Redis fault is ``(None, False)`` (P6)."""
+    from acb_common.tenant_redis import get_tenant_redis, organization_scope
+
+    try:
+        with organization_scope(org):
+            raw = await get_tenant_redis().get(affinity_key(member, feed_day))
+    except Exception as exc:
+        logger.warning("shell.feed affinity read failed", extra={"error": type(exc).__name__})
+        return None, False
+    return (_stored_affinity(raw) if raw else None), True
+
+
+async def _keep_day_affinity(org: str, member: str, feed_day: date,
+                             value: Mapping[str, int]) -> bool:
+    """Store the day value for 26 hours. False on a Redis fault."""
+    from acb_common.tenant_redis import get_tenant_redis, organization_scope
+
+    try:
+        with organization_scope(org):
+            await get_tenant_redis().set(affinity_key(member, feed_day),
+                                         json.dumps(dict(value), sort_keys=True),
+                                         ex=AFFINITY_TTL_S)
+    except Exception as exc:
+        logger.warning("shell.feed affinity store failed", extra={"error": type(exc).__name__})
+        return False
+    return True
+
+
+async def _learn_read(member: str, *, counts: bool) -> tuple[list[str], dict[str, Any] | None]:
+    """The member's stored mutes, and the counts of each kind when *counts*
+    is True. One session of the seam, in the bound tenant. The prefs read is
+    the one of ``prefs.py``, and the count read is ``feed_decide._habits``,
+    the one read of the counts. A failure raises to :func:`learned`."""
+    # prefs and feed_decide each import feed, and feed imports this module.
+    from gateway.routes.shell import feed_decide, prefs
+
+    async with _tenant_session() as db:
+        row = await prefs._read(db, member)
+        found = await feed_decide._habits(db, member) if counts else None
+    stored = prefs.stored_prefs(row[0] if row is not None else None)
+    return list(stored.get("mutes") or ()), found
+
+
+async def _learn(user: UserContext, now: datetime, day: Day) -> Learned:
+    from gateway.routes.shell.feed_decide import member_of
+
+    member = member_of(user)
+    org = str(user.organization_id or "")
+    feed_day = day.feed_day(now)
+    stored, redis_ok = await _day_affinity(org, member, feed_day)
+    # L6: the lowered set lives beside the day value. A read that finds the
+    # affinity and no set computes both again.
+    kept, kept_ok = await _day_lowered(org, member, feed_day) if redis_ok else (None, False)
+    fresh = redis_ok and kept_ok and (stored is None or kept is None)
+    mutes, counts = await _learn_read(member, counts=fresh)
+    if not fresh:
+        # A hit of both, or a Redis fault. P6: a fault gives the affinity 0,
+        # and L7: a fault gives the empty set.
+        value: dict[str, int] = stored if stored is not None else {}
+        return Learned(frozenset(mutes), value, ok=redis_ok and kept_ok,
+                       lowered=kept if kept is not None else frozenset())
+    # The first read of the member's day computes the day value and the set.
+    value = affinities(counts or {})
+    low = lowered_kinds(counts or {})
+    ok = await _keep_day_affinity(org, member, feed_day, value)
+    ok = await _keep_day_lowered(org, member, feed_day, low) and ok
+    if not ok:
+        value, low = {}, frozenset()
+    return Learned(frozenset(mutes), value, ok=ok, lowered=low)
+
+
+async def learned(user: UserContext, now: datetime, day: Day) -> Learned | None:
+    """What the feed learned of the member, or None when the member's org is
+    off ``MY_DAY_LEARN_ORGS``. With None, the read makes no other read and
+    the join keeps its bytes (P5).
+
+    Fail open, as the state read does (P5). A failed or slow prefs read or
+    count read gives no mute and no affinity. A Redis fault gives the
+    affinity 0 and keeps the mutes (P6). Each sets ``ok`` False here, and
+    the state join then sets ``Applied.cacheable`` False. So the read cache
+    keeps nothing, and the next read tries again. ``Applied.ok`` stays True.
+    """
+    if not learn_allowed(getattr(user, "organization_id", None)):
+        return None
+    try:
+        return await asyncio.wait_for(_learn(user, now, day), LEARN_TIMEOUT_S)
+    except Exception as exc:  # a timeout too: the same fallback
+        logger.warning("shell.feed learn read failed", extra={"error": type(exc).__name__})
+        return Learned(ok=False)
+
+
+#: Seconds the concern read of My Day may take (PZ-57). The read runs beside
+#: the providers (``feed.feed_answer``), so it adds nothing to the worst case.
+CONCERN_TIMEOUT_S = 1.0
+
+
+def concerns_on(user: UserContext) -> bool:
+    """True when the concerns of the profile are on for the session's org
+    (``assistant_profile.concerns_for``). It reads settings only, so the
+    feed starts no read and opens no session with the flag off."""
+    from acb_common.assistant_profile import concerns_for
+
+    return concerns_for(getattr(user, "organization_id", None))
+
+
+async def concern_read(user: UserContext) -> tuple[list[str], bool]:
+    """:func:`concerns`, and True when the read worked (PZ-57 review P2).
+
+    A failed or slow read gives ``([], False)``, so ``feed.feed_answer``
+    serves its answer and does not store it. Then one short fault never keeps
+    the order without the concerns in the My Day cache."""
+    from acb_common.assistant_profile import member_concerns
+
+    async def _read() -> list[str]:
+        async with _tenant_session() as db:
+            return await member_concerns(db, user.organization_id, user.email)
+
+    try:
+        return await asyncio.wait_for(_read(), CONCERN_TIMEOUT_S), True
+    except Exception as exc:  # a timeout too: the same fallback
+        logger.warning("shell.feed concern read failed", extra={"error": type(exc).__name__})
+        return [], False
+
+
+async def concerns(user: UserContext) -> list[str]:
+    """The session member's own concerns, for the order of My Day (PZ-57,
+    ``personalization.md`` §20.1 item 3).
+
+    The read is ``assistant_profile.member_concerns``, the one reader, in a
+    session of the seam. The org and the member come from the session's
+    ``UserContext``, never from request input (R5). It fails open to no
+    concern: a failed or slow read keeps the order of ``feed_rank.order``.
+    ``feed_rank.by_concern`` uses the texts, and no text leaves the gateway.
+    """
+    found, _ok = await concern_read(user)
+    return found
+
+
 async def apply_state(user: UserContext, cards: list[dict[str, Any]],
                       now: datetime) -> Applied:
     """The state join of ``GET /shell/feed``. The read writes nothing.
@@ -691,6 +1075,11 @@ async def apply_state(user: UserContext, cards: list[dict[str, Any]],
     goes to the log. A blank My Day would cost more than a dismissed card
     that shows again for one poll. ``Applied.ok`` says so, and the read
     cache then keeps nothing, so it stays one poll.
+
+    For an org in ``MY_DAY_LEARN_ORGS``, the join also takes what the feed
+    learned (:func:`learned`). A failed state read learns nothing. A failed
+    learned read sets ``cacheable`` False and leaves ``ok`` True, because the
+    state read itself succeeded.
     """
     member = user.email or ""
     ids = [c["signal_id"] for c in cards]
@@ -708,7 +1097,13 @@ async def apply_state(user: UserContext, cards: list[dict[str, Any]],
     except Exception as exc:  # a timeout too: the same fallback
         logger.warning("shell.feed state read failed", extra={"error": type(exc).__name__})
         return Applied(join(cards, {}, Context(now, Day(ZoneInfo("UTC")))), ok=False)
-    return Applied(join(cards, rows, Context(now, day)), snooze_edge(rows, now), day)
+    taught = await learned(user, now, day)
+    acted = frozenset(sid for sid, row in rows.items() if row.get("state") == "acted")
+    if taught is None:  # the org is off MY_DAY_LEARN_ORGS: the join of before
+        return Applied(join(cards, rows, Context(now, day)), snooze_edge(rows, now), day,
+                       acted=acted)
+    return Applied(join(cards, rows, Context(now, day), taught), snooze_edge(rows, now), day,
+                   cacheable=taught.ok, taught=taught, acted=acted, lowered=taught.lowered)
 
 
 async def write_state(user: UserContext, items: list[StateItem], now: datetime) -> int:

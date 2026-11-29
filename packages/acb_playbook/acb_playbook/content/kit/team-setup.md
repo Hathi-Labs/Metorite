@@ -1,6 +1,6 @@
 ---
 slug: kit/team-setup
-version: 2
+version: 8
 title: Kit: set up a team of people and agents on one board
 summary: The concrete setup for several people who each run one or more agents on one Metorite board.
 audience: both
@@ -42,6 +42,7 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 - **The coordinator** is the one session that has the connection. It holds the claim, posts the progress line and moves the status.
 - **The implementer, the verifier and the reviewer** are sub-agents of the coordinator. They need no connection to Metorite. They do not claim tasks or write on the board. The coordinator reports for them.
+- **Show the sub-agents on the map.** Add the sub-agent hooks of `kit/hooks-example`. The map then shows each implementer, verifier and reviewer under the run of its coordinator.
 - The verifier is never the implementer. A second agent, or a person, checks the work.
 - Give each sub-agent a brief (`brief-contract`). The summary that comes back is the proof, so ask for evidence and not for an opinion.
 - Start with one agent (`patterns/one-agent-first`). Add a role only for a named bottleneck.
@@ -50,15 +51,19 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 - Plan the work before anyone builds: a goal, its epics and their slices, with an approval at each gate (`kit/plan-the-work`).
 - Give each person a set of projects. A project has one owner at a time.
-- `my_work` lists only the tasks that are assigned to the member of the connection, and the runs of that connection. So assign a task to the person whose agent must build it.
+- `my_work` lists only the tasks that are assigned to the member of the connection, and the runs of that connection. So assign a task to the person whose agent must build it. `list_members` gives the addresses that you may assign.
 - Two sessions never hold one task. A refusal with `409 task_held` means another session holds it. Take the next row.
-- An agent can assign only a person who can already open the task. Other assignments are made in Metorite by a person.
+- An agent can assign only a person who can already open the task. `list_members` lists exactly those people for a project. Other assignments are made in Metorite by a person.
+- Before you make a tag, read `list_tags`, and reuse a name that exists. Two agents then do not make near-duplicate tags.
 - Use one worktree for each session. Never run two sessions in one checkout.
 
 ## The session loop
 
 1. Call `my_work`. Take the top row.
 2. Call `claim_task`, then `get_task_context`. Call `start_agent_run` if the claim opened no run.
+   - Send your place on each `claim_task` and each `start_agent_run`: `agent_label`, `host`, `host_kind`, `model` and `role`.
+   - `agent_label` is the name of the session, and `host` is the name of the machine. `host_kind` is `computer`, `server` or `cloud`.
+   - `role` is `orchestrator`, `builder`, `verifier`, `reviewer` or `merger`. The map shows these values on the session. They are display data and grant nothing.
 3. Make a worktree and a branch. Put the `short_id` of the task in the branch name.
 4. Do the work. Post a line at least once each minute.
 5. Open the pull request. Put the url of the task in its body.
@@ -69,6 +74,8 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 - The progress line is the heartbeat of the hold. After 5 minutes with no line, the card shows the run as idle. After 2 hours with no activity, the next claim takes the task.
 - Before each wait, post what you wait on and for how long. Do this on every open run of the session. A person who watches the board cannot see a silent wait.
+- When you know who holds the work, add `ref` to the `waiting` of `post_agent_activity`. Send one key: `run_id`, `job`, `member` or `question`. The map then names the holder. A holder grants nothing, and a bad holder gets 422 with no change.
+- Show each external job under your run with `report_job`. A job is a check run, a test run, the merge queue or a release. Report each change of state, never each poll. Keep the run id of the claim, and give it to each job script. With no run id, the script reports nothing (`kit/hooks-example`).
 - If a run reads `stopping`, stop at once and end the run.
 - Set a time limit on each wait, and stop what you started when you finish.
 
@@ -100,11 +107,13 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 
 1. Comment what is done, what is left and the next step.
 2. End with one result: the task in review or done, a question that waits on a named person, or `release_task`.
+   On each handoff of `release_task` or `finish_agent_run`, send `handoff.to` with one key: `run_id`, `lane` (a session label of your member) or `member`. The map then draws who takes the work. A taker grants nothing, and a bad taker gets 422 with no change.
 3. Call `finish_agent_run` with a summary.
 4. Remove the worktree, and stop each process that you started.
 
 ## Hooks and the rules file
 
+- Start from the core: `kit/agents-md` as the rules file, and the folder `kit/skill` for detail (planning, dispatch, orchestration, bulk writes, review). A client with neither takes the block of `kit/paste-in`.
 - Put the block of `kit/paste-in` in the rules file. Add your own rules below it (`kit/agents-md`).
 - A hook can check the rules that a text cannot enforce (`kit/hooks-example`). Use one to refuse a commit on the main branch, for example.
 - Metorite does not install a hook for you.
@@ -121,4 +130,3 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 ## Not built yet
 
 - A tool to read this playbook through the connection. Until then, paste `kit/paste-in`.
-- A tool to set a link between two tasks.

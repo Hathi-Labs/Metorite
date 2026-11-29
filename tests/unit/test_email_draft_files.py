@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from gateway.routes.email.automation import draft_files as df
@@ -263,8 +264,10 @@ async def test_draft_with_ai_reads_the_files_of_a_new_reply(monkeypatch, body, r
 
 
 async def test_a_streamed_draft_sends_no_image(monkeypatch) -> None:
-    """The composer streams with no Router hop, so no model is chosen for an
-    image (review round 1, P1-c). The image is named as not read."""
+    """The composer streams, and the streamed call sends no ``vision`` task.
+    So the Router does not pick a model that reads an image (review round 1,
+    P1-c). Neither task 3541 nor task 3542 added one. The drafter names the
+    image as not read."""
     seen: list[dict[str, Any]] = []
 
     async def fake(*, model, messages, on_delta=None, **kw):
@@ -328,7 +331,7 @@ async def test_a_saved_reply_draft_keeps_every_to(monkeypatch) -> None:
 
     monkeypatch.setattr(dr, "_tenant_session", session)
     monkeypatch.setattr(dr, "_assert_account_owner", nothing)
-    monkeypatch.setattr(dr, "_account_signature", nothing)
+    monkeypatch.setattr(dr, "_account_forms", AsyncMock(return_value=dr._NO_FORMS))
     monkeypatch.setattr(dr, "provider_session", provider_session)
     monkeypatch.setattr(dr, "_reply_to_list", two)
     monkeypatch.setattr(dr, "_upsert_local_draft", upsert)
