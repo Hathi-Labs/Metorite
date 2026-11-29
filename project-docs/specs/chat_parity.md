@@ -21,6 +21,10 @@ flag and no migration.** Eight read tools of the dark pack `notes` pay eight
 Notes GET rows (41 to 33). Five GET rows stay for their side effects. §6.2
 names them.
 
+**Task 4345 (P-4e-2, the meeting writes of Notes) is BUILT, 2026-11-29, with
+no flag and no migration.** Seven card tools of the dark pack `notes` pay the
+`PATCH` and the six `PUT` rows of one meeting (33 to 26). §6.2 names them.
+
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
@@ -885,6 +889,55 @@ Five GET rows stay debt, each for its side effect on current `main`:
 Fences: `tests/unit/test_notes_read_tools.py` and
 `tests/unit/test_notes_meeting_read_tools_r8.py`.
 
+**Task 4345 (P-4e-2) is BUILT, 2026-11-29, with no flag, in the dark pack
+`notes`.** Seven card tools pay the seven write rows of one meeting (33 to 26).
+The module is `acb_skills/notes_meeting_write_tools.py`.
+
+| Tool | Gateway route |
+|---|---|
+| `notes_update_meeting` | `PATCH /notes/meetings/{}` |
+| `notes_set_meeting_note` | `PUT /notes/meetings/{}/note` |
+| `notes_set_meeting_scratch` | `PUT /notes/meetings/{}/scratch` |
+| `notes_set_meeting_brief` | `PUT /notes/meetings/{}/brief` |
+| `notes_set_meeting_agenda` | `PUT /notes/meetings/{}/agenda` |
+| `notes_set_meeting_attendees` | `PUT /notes/meetings/{}/attendees` |
+| `notes_name_meeting_speakers` | `PUT /notes/meetings/{}/speakers` |
+
+Each route checks the owner with `core.load_owned_meeting`, or with
+`OWNED_MEETING_PREDICATE` inside its `UPDATE`. Each route opens its session
+with `tenant_session`, which binds the tenant. A meeting of another member
+answers 404, and the tool then shows no card.
+
+Each tool reads the stored row first and shows ONE card with the old value and
+the new value. A whole-list `PUT` shows each row now, each row after, and the
+rows that the save removes. A new text shows whole, or the tool shows no card.
+An old text that is too long shows its first part, and the card says how many
+characters it does not show. The tool reads again after the approve, and it
+writes nothing when the row moved.
+
+The tool refuses each value that the route would cut or change. Four examples
+are a brief over 1200 characters and an agenda over 12 items. The other two are
+a bullet at the start of an agenda title and an attendee row with no name and
+no address. The speaker route
+replaces the whole map. So the tool sends each name that the member did not
+name as it read it.
+
+No route reaches a person, spends money, writes memory or acts with a bot. The
+agenda and the brief routes drop the copilot cache of the meeting. Each card
+names an effect that comes later. The copilot of a live meeting costs money.
+An action email goes to an attendee address. The notes use the speaker names.
+
+The brief had no read without a side effect. So the meeting detail
+(`GET /notes/meetings/{}`) now also returns `copilot_brief`, the column that
+`PUT /brief` writes. The route already read the column, and it is the owner's own text.
+
+A meeting with no owner (a row from before migration 95) is open to each
+member with the feature. That is the rule of `OWNED_MEETING_PREDICATE`, and
+these tools do not change it.
+
+Fences: `tests/unit/test_notes_meeting_write_tools.py` and
+`tests/unit/test_notes_meeting_write_tools_r8.py`.
+
 **Later than this reading (2026-11-25).** The table does not change after its
 date. For the debt of today, read `DEBT_CEILING`.
 
@@ -897,12 +950,13 @@ took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and t
 to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
-3963 took notes to 45, task 4117 took it to 41, and task 4271 took it to 33.
+3963 took notes to 45, task 4117 took it to 41, task 4271 took it to 33, and
+task 4345 took it to 26.
 P-5b-5 took people to 5. PAR-11 part a took chat to 19, and PAR-11 part b took
 it to 11. SBX-1b took studio to 4, AP-2a took shell to 9, and ACC-2 took admin
 to 12 (the next paragraph).
 
-The total of `DEBT_CEILING` is 202. The "Today" column above does not show
+The total of `DEBT_CEILING` is 195, counted from the rows after task 4345. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
 3951, 3954, 3953, 3955 and 3994.
 

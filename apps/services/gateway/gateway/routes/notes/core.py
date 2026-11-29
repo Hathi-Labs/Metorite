@@ -128,6 +128,10 @@ class MeetingDetail(MeetingListItem):
     # indices) — powers tap-to-verify provenance in the UI.
     summary_json: dict | None = None
     scratch_notes: str | None = None
+    #: The briefing of the copilot, as ``PUT /brief`` stored it. Task 4345: the
+    #: chat card of that PUT reads the old text here, because ``/context``
+    #: fills the copilot cache.
+    copilot_brief: str | None = None
     attendees: list[Attendee] = []
     # Human names for diarized speaker labels, {"S1": "Alex Rivera", …}.
     speaker_names: dict[str, str] = {}

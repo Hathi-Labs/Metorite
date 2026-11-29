@@ -15,7 +15,8 @@ name of the org. PAR-4c: the removal and the purge of a member. PAR-4d: the
 seats), ``acb_skills.integrations_admin_tools`` (PAR-6a) and
 ``acb_skills.people_tools`` (P-5b-1 and P-5b-5, the pack ``people``) and
 ``acb_skills.notes_read_tools`` (tasks 3963 and 4271, the pack ``notes``), with its four
-writes in ``acb_skills.notes_write_tools`` (task 4117). The one act of
+writes in ``acb_skills.notes_write_tools`` (task 4117) and its seven meeting
+writes in ``acb_skills.notes_meeting_write_tools`` (task 4345). The one act of
 the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
 ``my_tasks_calendar_connection`` (P-1c, task 3923). The three tools of the
 dark pack ``chat-threads`` are in ``acb_skills.chat_thread_tools`` (PAR-11
@@ -42,6 +43,7 @@ from acb_common import get_settings
 from acb_skills.chat_room_tools import CHAT_ROOM_TOOLS
 from acb_skills.chat_thread_tools import CHAT_THREAD_TOOLS
 from acb_skills.integrations_admin_tools import INTEGRATIONS_ADMIN_TOOLS
+from acb_skills.notes_meeting_write_tools import NOTES_MEETING_WRITE_TOOLS
 from acb_skills.notes_read_tools import NOTES_READ_TOOLS
 from acb_skills.notes_write_tools import NOTES_WRITE_TOOLS
 from acb_skills.org_admin_more_tools import ORG_ADMIN_MORE_TOOLS, ORG_ADMIN_SEAT_TOOLS
@@ -71,6 +73,7 @@ except ImportError:
 
 _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPLE_TOOLS,
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
+          *NOTES_MEETING_WRITE_TOOLS,
           *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
 
 

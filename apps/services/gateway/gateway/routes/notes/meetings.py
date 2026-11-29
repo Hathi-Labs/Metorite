@@ -205,6 +205,7 @@ async def get_meeting(
             m.summary_json if isinstance(getattr(m, "summary_json", None), dict) else None
         ),
         scratch_notes=m.scratch_notes,
+        copilot_brief=getattr(m, "copilot_brief", None),
         attendees=attendees,
         speaker_names=speaker_names,
         recordings=[row_to_recording(r) for r in recs],
