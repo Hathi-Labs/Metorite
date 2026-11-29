@@ -48,8 +48,26 @@
 #   NEXT: Fill in the task id: call search_tasks with N, then call
 #   add_task_reference with that task_id, the url <PR URL> and landing queued.
 # Make those calls. Without it, the claim gate counts the PR as not queued.
+# SW-116b (task 4223). With METORITE_RUN_ID set (a lane sets it when it claims
+# a task), the hand-over reports a `merge_queue` job under that run on the
+# Agents map: `queued`, with the PR link. The job id is merge_queue:<PR>:<n>,
+# where n is the number of the hand-over. The lane field of the queue line
+# carries " run=<run id> job=<job id>" after the lane name, so the merge bot
+# ends the job: `passed` on its DONE line, `failed` on its BACK line. The queue
+# line keeps its 7 fields. --wait and --status end the job too when they read
+# the line, because the bot may not reach the run. With no METORITE_RUN_ID,
+# nothing is reported and the lane field does not change. A failed report never
+# changes the output or the exit code (scripts/report_job_lib.sh).
 # Fence: tests/unit/test_hand_over.py.
 set -uo pipefail
+# shellcheck source=report_job_lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/report_job_lib.sh" 2>/dev/null || report_job() { :; }
+RUN_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+# end_job <pr> <slot> <passed|failed>: end the merge_queue job of hand-over <slot>.
+end_job() {
+  [[ "${METORITE_RUN_ID:-}" =~ $RUN_RE ]] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || return 0
+  report_job merge_queue "merge_queue:$1:$2" "$3" "merge queue"
+}
 
 usage() {
   echo "usage: hand_over.sh <PR> <task> <LOW|STANDARD|HIGH> <note>" >&2
@@ -123,8 +141,8 @@ status_of() {
   read_box "$pr" || { echo "hand_over: cannot read the queue and the log on $HOST (exit $RC)." >&2; exit 3; }
   judge "$pr"
   case "$VERDICT" in
-    done) echo "$LINE"; exit 0 ;;
-    back) echo "$LINE"; exit 1 ;;
+    done) end_job "$pr" "$TARGET" passed; echo "$LINE"; exit 0 ;;
+    back) end_job "$pr" "$TARGET" failed; echo "$LINE"; exit 1 ;;
     wait) echo "WAITING: hand-over $TARGET of PR $pr is in the queue, with no DONE or BACK line yet."; exit 5 ;;
     none) echo "NOT QUEUED: the queue holds $N hand-over(s) of PR $pr, so hand-over ${TARGET/#0/1} is not in it."; exit 6 ;;
   esac
@@ -154,8 +172,9 @@ wait_for() {
         told="$(wc -l <<< "$resolved")"
       fi
       case "$VERDICT" in
-        done) echo "$LINE"; exit 0 ;;
+        done) end_job "$pr" "$TARGET" passed; echo "$LINE"; exit 0 ;;
         back)
+          end_job "$pr" "$TARGET" failed
           echo "$LINE"
           echo "hand_over: the bot sent PR $pr back. The reason is on the PR as a comment too." >&2
           exit 1 ;;
@@ -188,7 +207,6 @@ TASK_NUM="${TASK//[!0-9]/}"
 LIMIT="${HAND_OVER_TIMEOUT:-600}"
 me="$(printf '%s' "${HOSTNAME:-unknown}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-')"
 LANE="${HAND_OVER_LANE:-session@${me:-unknown}}"
-ARGS_Q="$(printf ' %q' --pr "$PR" "$TASK" "$LANE" "$TIER" "$NOTE")"
 OLD_Q="$(printf '%q' "hand_over: origin/main's $REL has no --pr mode, so CIV-28c is not on main yet. Merge the PR yourself.")"
 
 # The box runs origin/main's script, never the copy in the bot's checkout.
@@ -210,12 +228,21 @@ read_box "$PR" || { echo "hand_over: cannot read the queue on $HOST (exit $RC). 
 SLOT=$((N + 1))
 mkdir -p "$STATE_DIR" && printf '%s\n' "$SLOT" > "$STATE_DIR/pr-$PR" \
   || { echo "hand_over: cannot write $STATE_DIR/pr-$PR. Nothing was handed over." >&2; exit 3; }
+# SW-116b: the run and the job ride in the lane field, so the queue line keeps
+# its 7 fields and an older bot reads it as it is.
+JOB=""
+if [[ "${METORITE_RUN_ID:-}" =~ $RUN_RE ]]; then
+  JOB="merge_queue:$PR:$SLOT"
+  LANE="$LANE run=$(tr '[:upper:]' '[:lower:]' <<< "$METORITE_RUN_ID") job=$JOB"
+fi
+ARGS_Q="$(printf ' %q' --pr "$PR" "$TASK" "$LANE" "$TIER" "$NOTE")"
 
 run_box "$LIMIT" "$(handover_script)"
 rc=$?
 case "$rc" in
   0)
     echo "hand_over: this is hand-over $SLOT of PR $PR. Wait for the bot with: bash scripts/hand_over.sh --wait $PR"
+    [ -n "$JOB" ] && report_job merge_queue "$JOB" queued "merge queue" "$REPO_URL/pull/$PR"
     # LBB-2 (engineering_practice.md section 7b.2): the server must know that a
     # merger has the PR, or the claim gate counts it. The last line says what
     # to fill in and holds no placeholder (LBB-2b, section 7b.8).

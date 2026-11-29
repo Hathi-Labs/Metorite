@@ -634,7 +634,7 @@ Scopes are coarse on purpose. A member must be able to read the consent page in 
 
 | Scope | Lets the agent | Tools |
 |---|---|---|
-| `projects:read` | Read projects, tasks, comments and the timeline the member can see | `list_projects`, `get_project`, `list_tasks`, `get_task`, `get_task_timeline`, `search_tasks` |
+| `projects:read` | Read projects, tasks, comments and the timeline the member can see | `list_projects`, `get_project`, `list_tasks`, `get_task`, `get_task_timeline`, `search_tasks`, and `search_company` and `get_entity` (KG-8) for the apps that the other scopes open |
 | `projects:write` | Create tasks, change fields and status, comment, assign members, add references, make and change projects, and move tasks to another project | `create_task`, `update_task`, `update_tasks`, `set_task_status`, `add_comment`, `claim_task`, `set_assignees`, `add_task_reference`, `create_project`, `update_project`, `preview_move_tasks`, `move_tasks` |
 | `context:read` | Read the company context of D-EA-6 | `get_company_context`, plus the matching resources |
 | `offline_access` | Receive a refresh token | none. Per the MCP spec the server does not advertise this scope as a resource need |
@@ -753,6 +753,19 @@ The timeline rule stays. MCP-G18 adds one separate key, by owner decision (2026-
 - `list_tasks` makes at most 1 + N. N is the count of distinct projects on the page, and the edge caps N at 10. The 10 are the first 10 distinct `project_id` values, in page order. The edge reads those statuses at most four at a time. A task in a project past the cap gets a status `name` of null, as a task in a project that the member cannot open does. Since OP-11 the default `include_subtree` brings many subprojects into one page. So the cap applies more often, and more status `name` values are null.
 
 `get_company_context` is not in EA-3. EA-5 adds it, with the `context:read` scope (§13). It makes one call, `GET /auth/me`. It returns `name` (U) and `slug` (S, the shape of the signup slug rule), and no other key. The organization of the answer must be the organization of the token row, or the tool gives the busy text. It shows only for an organization of `agent_resources_orgs`.
+
+**`search_company` and `get_entity` (WS-KG KG-8, task 793, built 2026-11-29).** `knowledge_graph.md` §9 owns the slice, and its §11 Q3 makes them two named platform tools beside the four tools of the app door.
+
+- **The routes.** `search_company` calls `GET /search/company` once. `query` maps to `q` and `per_app` maps to `k`. `get_entity` calls `GET /search/names` once, with `card=true`: the card mode of `resolve_name` (`find_engine.md` D-FIND-3), not a second name tool. `name` maps to `name`. Neither tool has an edge input.
+- **The member.** Each source runs as the member of the connection, through branch 0. So the member's own visibility decides each record (D128.3). Each tool needs `projects:read`, has the hints of a read and takes no approval (D124.1).
+- **One scope for each app (MCP-Q7).** The gateway reads an app for an agent only when the connection holds the read scope of that app. Tasks need `projects:read`. A door app needs `<id>:read` while the door flag serves the app. `agent_oauth.search_apps_open` is the one rule. Today that opens the tasks, and Knowledge pages with `knowledge:read`. The mail, the CRM and People open when their scopes exist (MCP-P2a).
+- **`left_out`.** It names each app that the scopes leave out. It depends on the scopes alone, never on what an app holds. It never names `chat` or a dark `studio`.
+- **The gateway narrows first.** For a caller with `user.agent`, `GET /search/company` asks only the open apps. `sources.agent_closed` also closes each other read of a closed app. That covers the related step, the stored edges, the near names and the card. `GET /search/names` asks no closed app and no saved name. The edge applies the same rule a second time. A member's own request has no `agent`, so its answer does not change.
+- **No model call and no write (AD-11).** For an agent, the route turns off the vector half of each source and starts no query embed. It also writes no `kb_gaps` row, so a read writes nothing.
+- **`search_company` returns** `hits` and `related`, each record with `app`, `kind`, `id`, `title` (U), `hint` (U), `snippet` (U), `when` and `url`. A related record also has `from` and `edge`. A related record whose `from` hit stayed out stays out too. The answer also has `skipped` (the open apps that did not answer) and `left_out`.
+- **`get_entity` returns** `card`, `reason`, `note` and `left_out`. The edge asks only for the kinds of the open apps. With no open card kind, it sends no request and answers `reason: scope`. `reason` is `not_one`, `kind` or `scope` when `card` is null. A card holds `record` (`app`, `kind`, `id`, `name` (U), `url`), `related`, `loaded`, `cut` and `more`. `more` counts only the kinds of the open apps. While `FIND_ORGS` or `GRAPH_SEARCH_ORGS` leaves the organization out, the tool gives the one off text.
+- **`url`.** The edge prefixes `app_public_url` to a path of the app. Any other link gives null.
+- **The fences.** `tests/unit/test_mcp_company_search.py`, `tests/unit/test_mcp_company_search_r8.py` and `tests/unit/test_mcp_edge_coverage.py`.
 
 **`list_templates` (WS-39 TPL-1a).** It needs `projects:read`. It calls `GET /projects/templates` once, and returns each template of the organization with its id, its kind, its counts and the date it was made. The input `template_id` reads one template by its id. The name and the description leave as `untrusted_text`. The route answers 404 while `PROJECTS_TEMPLATES_ORGS` does not hold the organization. A connection with pins or a left-out list sees only a template whose source project it can see (`project_management_app.md` §14.8).
 
@@ -1152,6 +1165,8 @@ SW-31a (`agent_coordination.md` SW-31) adds two read pairs: `GET /agent-guidance
 - **The wrap.** Each block body and each source name leaves as `{"untrusted_text": ...}` (§9.4). A block of a project that the member cannot see has the source `{"hidden": true}`, with no name and no project id.
 - **`dropped`.** It counts the farthest blocks that the cap of the gateway cut. A value above 0 tells the agent that the answer does not hold all the rules.
 - **`guidance_ref`.** Each `my_work` row gains `guidance_ref`: the id and the version of the nearest block, or null. It holds no body. A project that the member cannot see gets null, as an unknown id does.
+
+WS-KG KG-8 (`knowledge_graph.md` §9) adds two read pairs: `GET /search/company` and `GET /search/names`. They are not Projects routes, and no manifest carries them, so `NAMED_EXCEPTIONS` of the fence names each one (rule 2). Neither pair changes branch 0. §9.1 holds the scope rule of each record.
 
 **What stays untouched.** Do not edit `apps/skills/skill-projects/skill_projects/manifest.py`, with one exception. Do not edit `tests/unit/test_projects_chat_coverage.py` or `tests/unit/test_projects_field_parity.py`.
 

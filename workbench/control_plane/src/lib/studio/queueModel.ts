@@ -14,6 +14,9 @@
  * 4. **No Table and Board switch.** A queue is a list of items, so its bar offers no layout.
  * 5. **One click, one act.** `takeFrameLink` is the link handler of the whole frame, for a queue, a table
  *    and a board. A link click chooses or opens, and it never starts the inline edit of its cell as well.
+ * 6. **Previous and Next follow the list** (STU-LY-6b). They step through the rows that the list shows, in
+ *    its order, and stop at the ends. They choose the way a row click chooses. The list of a queue has no
+ *    sort by a column header, because the pane cannot see that order. The bar sort is the one sort.
  *
  * Fence: `queueModel.test.ts`.
  */
@@ -89,6 +92,32 @@ export function queuePane(read: QueueRead, selected: string | null): QueuePane {
   return hit ? { kind: "item", row: hit, chosen: true } : { kind: "missing" };
 }
 
+/** Previous and Next of the open item (STU-LY-6b): the ids they choose, and the place of the item. */
+export interface QueueSteps {
+  prev: string | null;
+  next: string | null;
+  /** "3 of 12", or "3 of the first 50" when the list holds only the first rows of the store. */
+  position: string;
+}
+
+/**
+ * Previous and Next of the open item, in the order of the rows that the list shows (STU-LY-6b, L7). They
+ * stop at the first and the last row, and never wrap. When the list holds only the first rows of the
+ * store (`more`), the position says "of the first N", so it never gives a count that the store does not
+ * hold. `null` when the pane shows no item, or when the list does not hold the shown id.
+ */
+export function queueSteps(rows: readonly Row[] | undefined, shownId: string | null, more = false): QueueSteps | null {
+  if (!rows || rows.length === 0 || !shownId) return null;
+  const at = rows.findIndex((r) => String(r.id) === shownId);
+  if (at < 0) return null;
+  const idAt = (i: number) => (i >= 0 && i < rows.length ? String(rows[i].id) : null);
+  return {
+    prev: idAt(at - 1),
+    next: idAt(at + 1),
+    position: `${at + 1} of ${more ? "the first " : ""}${rows.length}`,
+  };
+}
+
 /** One choice in the list: the id that the member chose, and a count that grows with each choice. */
 export interface QueueChoice {
   id: string;
@@ -147,11 +176,15 @@ export function barLayoutsFor<L extends string>(layout: LayoutName | null | unde
 }
 
 /**
- * The list of a queue draws no box of its own that filters the rows in the browser. The pane cannot
- * see that box, so the bar search is the one search, and the pane reads the same rows.
+ * The list of a queue draws no box of its own that filters the rows in the browser, and no column header
+ * that sorts them there. The pane cannot see that box or that order. So the bar search and the bar sort
+ * are the one search and the one sort, and the pane and Previous and Next read the same rows.
  */
 export function queueListNode<T extends { props: Record<string, unknown> }>(node: T): T {
   const data = node.props.data;
   if (!data || typeof data !== "object") return node;
-  return { ...node, props: { ...node.props, data: { ...(data as Record<string, unknown>), filterable: false } } };
+  return {
+    ...node,
+    props: { ...node.props, data: { ...(data as Record<string, unknown>), filterable: false, sortable: false } },
+  };
 }
