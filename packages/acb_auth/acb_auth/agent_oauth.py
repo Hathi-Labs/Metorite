@@ -1317,6 +1317,11 @@ ATTACHMENT_FILENAME_PATTERN = r"(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9._ -]{0,119}"
 #: letter, then up to 39 lowercase letters, digits, ``_`` or ``-``.
 SEQUENCE_NAME_PATTERN = r"[a-z][a-z0-9_-]{0,39}"
 
+#: WS-MCP SW-114c. The run of the children path: a run id, or the word
+#: ``session`` (``agent_runs.CHILD_SESSION_RUN``). The edge sends the word
+#: when ``report_subagent`` names no run.
+CHILD_RUN_PATH_PATTERN = rf"(?:{app_manifests.UUID_PATTERN}|session)"
+
 #: The path parameters of a pair of :data:`MCP_ROUTES` that are not ids, each
 #: with its pattern (MCP-P1a). The edge client refuses every other value.
 MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType({
@@ -1327,6 +1332,11 @@ MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType(
         {"filename": ATTACHMENT_FILENAME_PATTERN}),
     ("POST", "/projects/nodes/{project_id}/sequences/{name}/reserve"): MappingProxyType(
         {"name": SEQUENCE_NAME_PATTERN}),
+    # WS-MCP SW-114c: `report_subagent` with no run_id sends the word
+    # `session`. The gateway then takes the newest open run of the caller's
+    # member, connection and signed MCP session key, else the one 404.
+    ("POST", "/projects/agent-runs/{run_id}/children"): MappingProxyType(
+        {"run_id": CHILD_RUN_PATH_PATTERN}),
 })
 
 # ── The app door (MCP-P1a, spec §19.3 to §19.7) ─────────────────────────────
