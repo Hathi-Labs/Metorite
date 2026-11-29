@@ -2415,3 +2415,205 @@ class TestTheJobs:
 MAP_CHILD_KEYS_NOW = ("child_id", "run_id", "session_id", "name", "state", "model", "age",
                       "last_at", "job_kind", "link")
 MAP_JOB_KEYS_NOW = ("total", "working", "failed", "done", "unknown")
+
+
+# ── WS-MCP AMR-7: the whole tree (task 4208, ``agent_coordination.md`` §3.12) ─
+#
+# ``detail=tree`` is the summary, and the sub-agent rows of each listed
+# session. It reads through the ONE ``seen`` text of the summary, with the
+# same flag and the same ``project_id`` scope.
+#
+# R7, the mutations (each turns a test here red):
+#
+# * **T1** ``_MAP_TREE_CHILDREN_SQL`` joins the parent from ``pm_agent_runs``
+#   and not from ``cur`` -> the member and the scope tests (a hidden parent
+#   gives its sub-agent).
+# * **T2** the read drops ``pos <= :per`` -> the cap test.
+# * **T3** the read drops ``LIMIT :cap`` -> the node cap test.
+# * **T4** the read drops ``c.job_kind IS NULL`` -> the job test.
+# * **T5** ``truncated_counts`` counts the sent rows and not the held ones ->
+#   the cap test.
+
+TREE = MAP + "&detail=tree"
+
+
+def _kid_ids(body: dict[str, Any]) -> set[str]:
+    return {c["child_id"] for c in body["children"]}
+
+
+@pytest.mark.parametrize(("detail", "want"), [("tree", ("tree", None)), ("TREE", None),
+                                              ("tree ", None)])
+def test_the_tree_query_parse(detail, want) -> None:
+    from gateway.routes.projects import agent_summary as m
+
+    assert m.parse_map_extra(detail, None) == want
+    assert m.parse_map_extra(detail, "0123456789abcdef01234567") is None
+
+
+@_DB_GATE
+class TestTheWholeTree:
+    async def test_the_tree_is_the_summary_and_the_sub_agent_rows(self, lenses):
+        from gateway.routes.projects import agent_summary as m
+
+        _, summary, _ = await _get(lenses, lenses.admin_a, SUMMARY)
+        status, body, raw = await _get(lenses, lenses.admin_a, TREE)
+        assert status == 200
+        # The same sessions, runs and lines as the summary: one rule of a node.
+        tree_part = {k: v for k, v in _ageless(body).items()
+                     if k not in ("children", "truncated_counts")}
+        assert tree_part == {k: v for k, v in _ageless(summary).items() if k != "children"}
+        assert body["truncated_counts"] == {"sessions": 0, "subagents": 0}
+        assert tuple(body["truncated_counts"]) == m.MAP_TREE_CUT_KEYS
+        node = _node(body, LABEL_1)["id"]
+        mine = {c["child_id"] for c in body["children"] if c["session_id"] == node}
+        # r_own: c_own, c_null, c_done (ended in the window). r_led: c_led.
+        assert mine == {lenses.c_own, lenses.c_null, lenses.c_done, lenses.c_led}
+        assert len(mine) == _node(body, LABEL_1)["subagents"]["total"]
+        for child in body["children"]:
+            assert tuple(child) == m.MAP_CHILD_KEYS
+            assert child["job_kind"] is None and child["link"] is None
+        kids = _children(body)
+        assert kids[lenses.c_done]["state"] == "completed"
+        assert kids[lenses.c_own]["state"] == "working" and kids[lenses.c_own]["age"] is not None
+        # No session key, connection or machine of a child leaves.
+        assert not [k for k in lenses.keys if k in raw] and lenses.conn not in raw
+        assert CHILD_HOST not in raw
+        # The summary itself still sends no child row.
+        assert summary["children"] == [] and "truncated_counts" not in summary
+
+    async def test_a_viewer_gets_no_node_and_no_sub_agent_of_a_run_they_cannot_see(
+            self, lenses):
+        """T1. The member, the lead and org B each get the sub-agents of the
+        runs that the summary lists for them, and nothing else."""
+        for user, want in ((lenses.member_a, {lenses.c_own, lenses.c_null, lenses.c_done}),
+                           (lenses.lead_a, {lenses.c_led}),
+                           (lenses.admin_b, {lenses.c_b})):
+            _, summary, _ = await _get(lenses, user, SUMMARY)
+            _, body, raw = await _get(lenses, user, TREE)
+            assert {s["id"] for s in body["sessions"]} == {s["id"] for s in summary["sessions"]}
+            got = _kid_ids(body)
+            # The quiet child (no name) is under a run that only the admin sees.
+            assert got == want, user
+            listed = {s["id"] for s in body["sessions"]}
+            assert {c["session_id"] for c in body["children"]} <= listed
+        _, _, raw = await _get(lenses, lenses.member_a, TREE)
+        for secret in (CHILD_SECRET, CHILD_SECRET_MODEL, "led-sub", "b-sub", "hidden",
+                       CHILD_HOST, lenses.r_private, lenses.r_led, lenses.c_private,
+                       lenses.c_led):
+            assert secret not in raw, secret
+        _, _, raw_b = await _get(lenses, lenses.admin_b, TREE)
+        assert CHILD_OWN not in raw_b and lenses.c_own not in raw_b
+
+    async def test_a_loner_gets_the_empty_tree(self, lenses):
+        status, body, _ = await _get(lenses, lenses.loner_a, TREE)
+        assert status == 200
+        assert body["sessions"] == [] and body["children"] == []
+        assert body["truncated_counts"] == {"sessions": 0, "subagents": 0}
+
+    async def test_the_project_scope_keeps_the_sub_agents_of_its_runs(self, lenses):
+        """T1. In the scope of the led project, the session of worker-1 holds
+        the run on the led project only, so only its sub-agent shows."""
+        scope = TREE + f"&project_id={lenses.led['id']}"
+        _, body, raw = await _get(lenses, lenses.admin_a, scope)
+        assert _kid_ids(body) == {lenses.c_led}
+        assert CHILD_OWN not in raw and CHILD_SECRET not in raw
+        _, summary, _ = await _get(lenses, lenses.admin_a,
+                                   SUMMARY + f"&project_id={lenses.led['id']}")
+        assert {s["id"] for s in body["sessions"]} == {s["id"] for s in summary["sessions"]}
+        # A project that the member cannot see is the one 404, as for the summary.
+        status, got, raw = await _get(
+            lenses, lenses.member_a, TREE + f"&project_id={lenses.private['id']}")
+        assert (status, got) == (404, NOT_FOUND)
+        assert lenses.private["id"] not in raw
+
+    async def test_the_caps_and_the_truncated_counts(self, lenses, monkeypatch):
+        """T2, T3 and T5."""
+        from gateway.routes.projects import agent_summary as m
+
+        assert (m.MAP_TREE_SUBAGENTS_MAX, m.MAP_TREE_NODES_MAX) == (50, 2000)
+        _, full, _ = await _get(lenses, lenses.admin_a, TREE)
+        held = sum(s["subagents"]["total"] for s in full["sessions"] if not s.get("context"))
+        assert len(full["children"]) == held
+        monkeypatch.setattr(m, "MAP_TREE_SUBAGENTS_MAX", 1)
+        _, body, _ = await _get(lenses, lenses.admin_a, TREE)
+        per: dict[str, int] = {}
+        for c in body["children"]:
+            per[c["session_id"]] = per.get(c["session_id"], 0) + 1
+        assert per and max(per.values()) == 1
+        # The open sub-agent comes before the ended one.
+        node = _node(body, LABEL_1)["id"]
+        first = next(c for c in body["children"] if c["session_id"] == node)
+        assert first["state"] == "working"
+        assert body["truncated_counts"] == {"sessions": 0,
+                                            "subagents": held - len(body["children"])}
+        assert body["truncated"] is True
+        # The node cap: the sessions first, then one sub-agent row only.
+        monkeypatch.setattr(m, "MAP_TREE_SUBAGENTS_MAX", 50)
+        sessions = len(full["sessions"])
+        monkeypatch.setattr(m, "MAP_TREE_NODES_MAX", sessions + 1)
+        _, one, _ = await _get(lenses, lenses.admin_a, TREE)
+        assert len(one["children"]) == 1
+        # The first session in the order of the summary that holds a sub-agent.
+        order = [s["id"] for s in one["sessions"] if s["subagents"]["total"] > 0]
+        assert one["children"][0]["session_id"] == order[0]
+        assert one["truncated_counts"]["subagents"] == held - 1
+        # No room at all: no sub-agent row, and no extra read.
+        monkeypatch.setattr(m, "MAP_TREE_NODES_MAX", sessions)
+        _, none, _ = await _get(lenses, lenses.admin_a, TREE)
+        assert none["children"] == [] and none["truncated_counts"]["subagents"] == held
+        # The session cap of the summary: the count of the sessions it left out.
+        monkeypatch.setattr(m, "MAP_TREE_NODES_MAX", 2000)
+        monkeypatch.setattr(m, "MAP_SUMMARY_SESSIONS_MAX", 2)
+        _, cut, _ = await _get(lenses, lenses.admin_a, TREE)
+        assert len(cut["sessions"]) == 2
+        assert cut["truncated_counts"]["sessions"] == sessions - 2
+        assert {c["session_id"] for c in cut["children"]} <= {s["id"] for s in cut["sessions"]}
+
+    async def test_a_job_is_not_a_sub_agent_row(self, lenses):
+        """T4."""
+        job = _job(lenses.p, lenses.r_own, name="amr7-job")
+        try:
+            _, body, raw = await _get(lenses, lenses.admin_a, TREE)
+            assert job not in _kid_ids(body) and "amr7-job" not in raw
+        finally:
+            with lenses.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+                          {"r": job})
+
+    async def test_no_leak_of_a_hidden_project_or_its_sub_agents(self, outside):
+        """The AMR-5b context row of the tree is the one of the summary. A
+        context row holds no sub-agent, and a viewer who cannot see B gets no
+        trace of B, its run or the sub-agents of that run."""
+        o = outside
+        boss = o.add("amr7-orch", "in_progress", on=o.task_b)
+        sub = _child(o.p, boss, label="amr7-boss-sub", model=None)
+        lane = o.add("amr7-lane", "in_progress", on=o.on_a())
+        lane_sub = _child(o.p, lane, label="amr7-lane-sub", model=None)
+        _dispatch(o.p, lane, boss)
+        scope = o.scope_a.replace("detail=summary", "detail=tree")
+        _, admin, raw_admin = await _get(o, o.admin_a, scope)
+        assert set(_contexts(admin)) == {"amr7-orch"}
+        assert _contexts(admin)["amr7-orch"]["context_project"] == {"name": NAME_B}
+        assert _kid_ids(admin) == {lane_sub}
+        assert sub not in raw_admin and "amr7-boss-sub" not in raw_admin
+        _, member, raw = await _get(o, o.member_a, scope)
+        assert _named(member) == {"amr7-lane": "working"}
+        assert _contexts(member) == {} and member["lines"] == []
+        assert _kid_ids(member) == {lane_sub}
+        for secret in ("amr7-orch", NAME_B, TITLE_B, o.proj_b["id"], o.task_b, boss, sub,
+                       "amr7-boss-sub"):
+            assert secret not in raw, secret
+
+    async def test_with_the_lens_flag_off_tree_changes_nothing(self, w, monkeypatch):
+        monkeypatch.setattr(_settings(), "agent_lenses_orgs", "")
+        for user in (w.admin_a, w.member_a):
+            _, plain, _ = await _get(w, user)
+            status, body, _ = await _get(w, user, TREE)
+            assert status == 200
+            assert _ageless(body) == _ageless(plain)
+            assert "truncated_counts" not in body
+
+    async def test_the_map_flag_off_wins(self, lenses, monkeypatch):
+        monkeypatch.setattr(_settings(), "agent_map_orgs", "")
+        status, body, _ = await _get(lenses, lenses.admin_a, TREE)
+        assert (status, body) == (404, NOT_FOUND)

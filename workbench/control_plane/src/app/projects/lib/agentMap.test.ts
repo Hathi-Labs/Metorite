@@ -20,6 +20,10 @@ import {
   childToggleLabel,
   dispatchGraph,
   groupByMachine,
+  groupMachines,
+  machineKey,
+  NO_MACHINE_KEY,
+  sessionPlace,
   layoutAgentMap,
   parseAgentMap,
   quietLine,
@@ -1005,3 +1009,58 @@ describe("childToggleLabel", () => {
 function childrenSorted(nodes: { runId?: string; y: number; id: string }[], runId: string) {
   return nodes.filter((n) => n.runId === runId).sort((a, b) => a.y - b.y);
 }
+
+describe("parseAgentMap: the tree read (AMR-7)", () => {
+  const body = (extra: Record<string, unknown> = {}) => ({
+    sessions: [
+      { id: "s1", person: "ana@x.test", name: "one", client: "C", state: "working" },
+      { id: "s2", person: "ana@x.test", name: "two", client: "C", state: "working" },
+    ],
+    runs: [{ run_id: "r1", session_id: "s1", task_id: "t1", title: "T", state: "working" }],
+    lines: [],
+    children: [
+      { child_id: "c1", run_id: "r1", session_id: "s1", name: "lead child", state: "working" },
+      { child_id: "c2", run_id: "r9", session_id: "s1", name: "other run", state: "completed" },
+      { child_id: "c3", run_id: "r1", session_id: "s2", name: "wrong session", state: "working" },
+      { child_id: "c4", run_id: "r8", session_id: "nope", name: "no session", state: "working" },
+      { child_id: "c5", run_id: "r9", session_id: "s1", name: "a job", state: "working", job_kind: "ci_local" },
+    ],
+    count: 1,
+    truncated: false,
+    viewer: "admin",
+    ...extra,
+  });
+  it("keeps a child of any run of a listed session, and reads the cut", () => {
+    const map = parseAgentMap(body({ truncated_counts: { sessions: 2, subagents: 7 } }))!;
+    expect(map.children.map((c) => c.child_id)).toEqual(["c1", "c2"]);
+    expect(map.cut).toEqual({ sessions: 2, subagents: 7 });
+  });
+  it("keeps the rule of SW-110 on any other read: a child names a listed run", () => {
+    const map = parseAgentMap(body())!;
+    expect(map.children.map((c) => c.child_id)).toEqual(["c1"]);
+    expect(map.cut).toBeUndefined();
+  });
+});
+
+describe("groupMachines (AMR-7): the one machine grouping", () => {
+  it("gives the same groups as Group by machine", () => {
+    const sessions = parseAgentMap({
+      sessions: [
+        { id: "a", person: "p", name: "a", client: "C", state: "working", host: "Box", host_kind: "server", host_source: "reported" },
+        { id: "b", person: "p", name: "b", client: "C", state: "working" },
+        { id: "c", person: "p", name: "c", client: "C", state: "working", host: "box", host_kind: "server", host_source: "reported" },
+        { id: "d", person: "p", name: "d", client: "C", state: "working", host: "Lap", host_kind: "computer", host_source: "checked" },
+      ],
+      runs: [],
+      lines: [],
+      count: 0,
+      truncated: false,
+      viewer: "admin",
+    })!.sessions;
+    const viaGeneric = groupMachines(sessions, sessionPlace).map((g) => [g.key, g.items.map((s) => s.id).sort()]);
+    const viaMap = groupByMachine(sessions).map((g) => [g.key, g.sessions.map((s) => s.id).sort()]);
+    expect(viaGeneric).toEqual(viaMap);
+    expect(viaMap.map(([key]) => key)).toEqual(["computer|lap|checked", "server|box|reported", NO_MACHINE_KEY]);
+    expect(machineKey({ host: null, kind: null, source: null })).toBe(NO_MACHINE_KEY);
+  });
+});
