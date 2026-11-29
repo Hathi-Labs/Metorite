@@ -2,6 +2,8 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-11-29, task 4282:** a filter value keeps "+", "#" and a leading minus, and a no-break space no longer hides a record (§18.16.6).
+> **Built 2026-11-29, task 4280:** a text or picklist filter of a module counts only the value that the member asked for, in every script (§18.16.6).
 > **Built 2026-11-18, CRM-Q34-12 (task 3761):** a module route takes the API name or the label of a module. `modules.resolve_module` is the one resolver. It tries the API name, the folded API name, then the label, plural label and singular label. It never guesses between two modules, and an unknown module answers a 404 that names up to 3 close ones. The list, record, timeline, field list, field search, term and aggregate paths use it. No flag, no new tool. Fence: `tests/unit/test_crm_module_resolver.py`.
 > **Built 2026-11-18, CRM-Q34-6 (task 3699):** `crm_list_fields` finds a field by its words in one module or in each mirrored module. It is dark behind `CRM_MODULE_FIND_ORGS`, empty by default.
 > **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
@@ -8588,6 +8590,16 @@ total of each of the first 2 fields, with the call's filters.
 #### 18.16.6 Part 6: each spelling of a value
 
 - A filter on a text or a select field of a module matches in any case.
+- A value keeps the letters and digits of every script, with the combining
+  marks that follow them. An emoji selector, an enclosing mark and a mark
+  with no letter before it are dropped. A mark is no letter in the 3-letter
+  rule. A value with no letter and no digit matches only itself (task 4280, a
+  fault that counted every value of another script as one).
+- "+" and "#" stay part of a value, each as a word of its own, so "C++" is not
+  "C". A minus stays only when it leads a number with no letter or digit
+  before it, so "-5" is not "5". A short form never drops "+" or "#", and a
+  value with a mark still makes a short form ambiguous. Both sides of the
+  filter trim a no-break space (task 4282).
 - `field_sql.text_matches` reads the distinct values of the field, and
   `terms.value_matches` counts each spelling of the value and each short
   form of it.

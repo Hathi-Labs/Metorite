@@ -21,7 +21,9 @@ R7 fences named here, one for each part:
    the confidence rule asks first only when the totals differ.
 5. ``crm-amount-ex-gst``: the amount pick prefers the most filled currency
    field that the evidence marks as excluding GST.
-6. ``crm-value-alias``: a filter value counts its case and short forms.
+6. ``crm-value-alias``: a filter value counts its case and short forms. A
+   value of another script counts only itself (task 4280). Mutation: the old
+   ASCII fold makes those cases red, here and in the R8 file.
 7. ``crm-filter-line``: each filter of a module total is stated.
 8. ``crm-generic-words``: no word of the incident's org reaches product code.
 """
@@ -734,6 +736,122 @@ def test_a_value_counts_its_case_and_its_one_short_form() -> None:
     assert value_matches("Nowhere", distinct) == ["Nowhere"]
 
 
+@pytest.mark.parametrize(("asked", "others"), [
+    ("मुंबई", ["दिल्ली", "Pune"]),
+    ("Café", ["Cafe", "Tea"]),
+    ("東京", ["大阪"]),
+    ("()", ["-", "*"]),
+])
+def test_a_value_of_another_script_counts_only_itself(asked: str, others: list[str]) -> None:
+    """Task 4280: each such value folded to one empty value, so a filter on one
+    counted them all."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "other"), [
+    ("\u26a0\ufe0f", "\u2764\ufe0f"),
+    ("#\ufe0f\u20e3", "*\ufe0f\u20e3"),
+    ("\u0915\u093e\u0932", "\u0915\u093e\u0932\u093e"),
+    ("\u092e\u0941\u0902", "\u092e\u0941\u0902\u092c\u0908"),
+    ("\u092e\u0941\u0902\u092c\u0908",
+     "\u092e\u0941\u0902\u092c\u0908 \u0909\u092a\u0928\u0917\u0930"),
+])
+def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
+    """An emoji selector never makes a word, and a combining mark never makes
+    a short form."""
+    from gateway.crm_sync.terms import value_matches
+
+    assert value_matches(asked, [(asked, 1), (other, 5)]) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "others"), [
+    ("A+", ["A-", "A"]),
+    ("A-", ["A+"]),
+    ("C++", ["C", "C#"]),
+    ("C", ["C++", "C#"]),
+    ("C#", ["C", "C++"]),
+    ("-5", ["+5", "5"]),
+    ("+5", ["-5", "5"]),
+    ("5", ["-5", "+5"]),
+    ("\u22125", ["5"]),
+    ("Gold", ["Gold+"]),
+    ("Gold", ["Gold +"]),
+    ("Gol", ["Gold+"]),
+    ("CD", ["C++ Developer"]),
+    ("Tier", ["Tier #2"]),
+    ("Plan 100", ["Plan 100+"]),
+])
+def test_a_symbol_that_changes_a_meaning_stays(asked: str, others: list[str]) -> None:
+    """Task 4282: "C++" counted "C" and "C#", and "-5" counted "5"."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "same"), [
+    ("north east", "North-East"), ("A-1 Block", "A 1 block"), ("c++", "C++"),
+    ("Mumbai", "Mumbai\u00a0"), ("-5", "\u22125"), ("Mumbai+Pune", "Mumbai + Pune"),
+    ("A+", "A +"), ("Plot #5", "Plot#5"), ("10 -20", "10-20"), ("Phase -2", "Phase-2"),
+    ("Sec.-5", "Sec 5"), ("(A)-1", "A 1"),
+    ("\u0926\u093f\u0932\u094d\u0932\u0940-6", "\u0926\u093f\u0932\u094d\u0932\u0940 6"),
+])
+def test_an_equal_value_still_counts(asked: str, same: str) -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    assert same in value_matches(asked, [(same, 1), ("Other", 5)])
+
+
+@pytest.mark.parametrize(("asked", "others"), [
+    ("Tata", ["Tata Motors", "Tata Steel+"]),
+    ("Tata Motors", ["Tata", "Tata Steel+"]),
+    ("TM", ["Tata Motors", "Tech Mahindra+"]),
+    ("Tata Motors", ["TM", "Tech Mahindra+"]),
+    ("Pune", ["Pune Plant", "Pune Plant #2"]),
+    ("Pune Plant", ["Pune", "Pune Plant #2"]),
+    ("Store Pune", ["Store", "Store #2"]),
+    ("500", ["5000", "-5001"]),
+    ("CD", ["Cable Duct", "C++ Developer"]),
+])
+def test_a_marked_value_still_makes_a_short_form_ambiguous(
+    asked: str, others: list[str],
+) -> None:
+    """Task 4282: a short form that two values share counts for neither, also
+    when one of the two holds a meaning mark."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+def test_the_value_count_of_the_stage_questions_keeps_its_trim() -> None:
+    """Task 4282: the questions group a record by its raw stage value, so a
+    count that trims a no-break space closes a question and moves nothing."""
+    from gateway.routes.crm import field_sql
+
+    assert "chr(160)" not in field_sql._TRIMMED
+
+
+def test_a_value_reads_alike_in_nfc_and_nfd() -> None:
+    import unicodedata
+
+    from gateway.crm_sync.terms import value_matches
+
+    nfc = "Mc\u00c9cole"
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert value_matches(nfc, [(nfd, 2), ("Other", 3)]) == [nfd]
+
+
+def test_a_value_of_another_script_still_counts_its_case() -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    upper, lower = "Łódź", "łódź"
+    assert value_matches(lower, [(upper, 2), (lower, 1), ("Krakow", 3)]) == [upper, lower]
+
+
 def test_a_short_form_of_two_values_counts_for_neither() -> None:
     from gateway.crm_sync.terms import value_matches
 
@@ -756,8 +874,8 @@ def test_the_text_filter_is_one_bound_list_in_any_case() -> None:
     where = field_sql.module_where(scope, "Invoices", [("Circle", "Mumbai")], zone="UTC",
                                    matches={0: ["Mumbai", "MUM", "MUMBAI"]})
     # Task 3127: a module filter reads the one detoasted copy of the row.
-    assert ("lower(btrim(agf_d.agf_fields ->> :agf_k0)) = ANY(CAST(:agf_v0 AS text[]))"
-            in where.sql)
+    assert (f"lower(btrim(agf_d.agf_fields ->> :agf_k0, {field_sql._TEXT_TRIM})) "
+            "= ANY(CAST(:agf_v0 AS text[]))" in where.sql)
     assert where.params["agf_v0"] == ["mum", "mumbai"]
     assert "Mumbai" not in where.sql  # every value is bound
 
