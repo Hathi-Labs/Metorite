@@ -68,8 +68,9 @@ REMINDERS = "projects-reminders"
 REMINDERS_LABEL = "Projects reminders and own organising"
 PA = "projects-assistant"
 #: The largest base at which the reminders pack fits alone. PJP-2 moved 10
-#: tools into it (19 now), so 110 - 19 = 91. A real run has a base of about 56.
-REMINDERS_CEILING = 91
+#: tools into it (19), and SF-2 added find_similar_tasks (20 now), so
+#: 110 - 20 = 90. A real run has a base of about 56.
+REMINDERS_CEILING = 90
 
 
 @pytest.fixture
@@ -156,8 +157,9 @@ def test_the_reminder_ceiling_is_the_cap_less_the_pack() -> None:
     assert sf.SKILL_FAMILIES[REMINDERS]["label"] == REMINDERS_LABEL
 
 
-# PJP-2: the bases were 70, 85, 95 and 100 while the pack held 9 tools. It holds
-# 19 now, so 95 and 100 leave no room for it alone. 91 is the new ceiling.
+# PJP-2: the bases were 70, 85, 95 and 100 while the pack held 9 tools. It held
+# 19, so 95 and 100 left no room for it alone, and 91 was the ceiling. SF-2 made
+# it 20, so the ceiling is 90.
 @pytest.mark.parametrize("base", [70, 85, REMINDERS_CEILING])
 def test_a_reminder_wins_when_the_tool_cap_is_close(base: int) -> None:
     """Under 3 packs, the tool cap alone must move a sticky pack out. Mutation:
