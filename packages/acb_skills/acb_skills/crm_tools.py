@@ -105,6 +105,7 @@ import httpx
 from acb_common.paging import Page, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
+    REFUSED,
     GatewayRefusal,
     RefusalVoice,
     is_refusal,
@@ -114,6 +115,7 @@ from acb_common.tool_refusals import (
     safe_detail,
     strip_kind_prefix,
 )
+from acb_common.tool_refusals import data as _fenced
 
 from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
@@ -646,6 +648,16 @@ def _one_repair(reads: RunReads, query: tuple[str, str], call: _ToolCall, out: s
     return f"{out.split(chr(10) + 'Next:')[0]}\n{REPAIR_SPENT_NEXT}"
 
 
+#: SEM-3: the code of a name filter that fits more than one stored name.
+_AMBIGUOUS_VALUE = "ambiguous_value"
+#: Its "Next:" line. The shared line of a 422 says to fix the argument, and
+#: the model would then pick one name itself.
+ASK_WHICH_NEXT = (
+    "Next: Ask the member which name they mean. Do not pick one yourself. "
+    "Call the tool again only with the name that the member gives."
+)
+
+
 def _answers_refusals(
     fn: Callable[..., Awaitable[str]],
 ) -> Callable[..., Awaitable[str]]:
@@ -656,6 +668,11 @@ def _answers_refusals(
             return await fn(*args, **kwargs)
         except _Refused as refused:
             return str(refused)
+        except _GatewayError as refused:
+            if refused.code != _AMBIGUOUS_VALUE:
+                raise
+            return (f"{REFUSED} The CRM counted nothing (422).\n"
+                    f"Gateway said: {_fenced(refused.detail)}\n{ASK_WHICH_NEXT}")
     return wrapper
 
 
@@ -2174,6 +2191,11 @@ EXACT_FILTER_LINE = (
     "A text or lookup filter matches the exact stored value or name, or the record id. "
     "Part of a name matches nothing."
 )
+#: SEM-3: the line in its place when the route reads a name in part.
+NAME_FILTER_LINE = (
+    "A lookup filter counts the one stored name that its words mean. "
+    "A text filter counts the stored value in any case."
+)
 #: The arguments that shape a total and filter no record.
 _SHAPE_KEYS = frozenset({
     "entity", "group_by", "measure", "field", "group_field", "bucket", "fields", "long_read",
@@ -2195,7 +2217,16 @@ def _no_match(params: dict[str, Any], data: dict[str, Any], lead: str) -> str | 
     head = f"{lead}: {NO_MATCH_LINE}"
     plain = any(key.startswith("field.") and not key.endswith((".from", ".to"))
                 and value not in (None, "") for key, value in params.items())
-    return f"{head}\n{EXACT_FILTER_LINE}" if plain else head
+    close = data.get("near_values")
+    if close is None:
+        return f"{head}\n{EXACT_FILTER_LINE}" if plain else head
+    lines = [head, NAME_FILTER_LINE] if plain else [head]
+    for key, found in close.items():
+        # The route gives at most three names for one filter.
+        shown = _names([_quoted_name(n) for n in found])
+        lines.append(f"Nearest stored names for {_quoted_name(key)}: {shown}. "
+                     "Ask the member which one they mean.")
+    return "\n".join(lines)
 
 
 def _one_total(lead: str, data: dict[str, Any], measured: Any, measure: str,
@@ -2447,7 +2478,7 @@ async def crm_aggregate(
     picklist, boolean, lookup or date field; a date needs bucket 'month',
     'quarter' or 'year'. A module takes field_filters: {key: value}, or {'key.from': N, 'key.to': M} for a
     number field, and the same with dates for a date field; text such as 'NA' counts as no value.
-    A text or lookup filter matches the exact value, name or id. A module field
+    A text filter takes a value in any case. A lookup takes a name or id. A module field
     may be named by its label: the server finds the key, or it names the keys.
     On a module, q searches the name and text fields, where the CRM serves it.
     On a module,
@@ -3914,7 +3945,8 @@ def _eq_words(key: str, value: Any, matched: dict[str, Any]) -> str:
     counted = [str(v) for v in matched.get(key) or []]
     line = f"{key} is {value}"
     if len(counted) > 1 or (counted and counted != [str(value)]):
-        line += f" (counted {_names(counted)})"
+        # A stored value is org text: one line, so it can forge no line.
+        line += f" (counted {_names([" ".join(v.splitlines()) for v in counted])})"
     return line
 
 
@@ -4867,18 +4899,20 @@ async def crm_change_history(
 ) -> str:
     """The changes of the CRM set-up, newest first: who can open the CRM,
     the CRM setup, the record names, deal stages, lead statuses, lost reasons,
-    pipelines, saved views and business rules. Each change shows when, who,
+    pipelines, saved views, business rules, field map suggestions and the AI
+    analysis. Each change shows when, who,
     through what, what changed (before → after), and whether it was undone.
     since and until take a date (YYYY-MM-DD, a day in UTC) or an ISO 8601
     date and time, and until includes its whole day. area is one of access,
     setup, record_names, deal_stage, lead_status, lost_reason, pipeline,
-    pipeline_stage, view or rule. A member who is not an admin sees only
-    their own changes."""
+    pipeline_stage, view, rule, mapping_suggestion or analysis. A member who
+    is not an admin sees only their own changes."""
     number = _page(page)
     if area is not None and not _CHANGE_AREA.match(str(area)):
         raise GatewayRefusal(
             "Give area as one name: access, setup, record_names, deal_stage, "
-            "lead_status, lost_reason, pipeline, pipeline_stage, view or rule.")
+            "lead_status, lost_reason, pipeline, pipeline_stage, view, rule, "
+            "mapping_suggestion or analysis.")
     data = await _get("/crm/change-history", {
         "since": since or None, "until": until or None, "area": area or None,
         "page": number, "page_size": MAX_ROWS,

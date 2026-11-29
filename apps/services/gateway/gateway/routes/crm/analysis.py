@@ -23,6 +23,14 @@ for, and not started twice.
 and the label mode are ``off``, and the org is not on
 ``CRM_QUESTIONS_ORGS``), it answers 404 ``analysis_off``.
 
+**Change history (task 3971).** A press that starts an analysis writes one
+``analysis`` row through ``change_log.log_change``, with ``via`` from
+``change_log.via_of``. A press that returns the running analysis, and a
+refused press, write no row. The row cannot be undone: a started analysis
+cannot stop, and its AI credits are spent. The run is in memory, so the
+row commits after the start. If that commit fails, the analysis still runs
+and the route answers 500.
+
 The organization comes from the session (``UserContext``), never from the
 request (R5, R11).
 
@@ -36,7 +44,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
+from gateway.routes.crm import change_log
 from gateway.routes.crm.core import _tenant_session, router
 from gateway.routes.crm.field_rules import _GUARDS, _organization, _require_mirror
 from gateway.routes.crm.flags import questions_allowed
@@ -104,17 +113,28 @@ def _off() -> HTTPException:
 
 @router.post("/analysis/rerun", response_model=AnalysisStartedModel, status_code=202,
              dependencies=_GUARDS)
-async def rerun_analysis(user: UserContext = Depends(get_current_user)) -> AnalysisStartedModel:
+async def rerun_analysis(
+    user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
+) -> AnalysisStartedModel:
     """Start the analysis of the caller's org now. It answers before the
     analysis ends."""
     from gateway.crm_sync import scheduler
 
     org = _organization(user)
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _require_mirror(db, org)
-    if not analysis_allowed(org):
-        raise _off()
-    run, started = scheduler.start_analysis(org)
+        if not analysis_allowed(org):
+            raise _off()
+        run, started = scheduler.start_analysis(org)
+        if started:
+            await change_log.log_change(db, user, change_log.Change(
+                area="analysis", action=change_log.CREATE,
+                summary="Started the AI analysis of the CRM", ladder=change_log.COMPANY,
+                entity_id=run.id, after={"state": "running", "steps": sorted(run.steps)},
+                reversible=False,
+            ), via=via)
     return AnalysisStartedModel(**_model(run), started=started)
 
 

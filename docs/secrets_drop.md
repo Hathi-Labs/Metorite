@@ -362,6 +362,7 @@ Each other secret-like setting of `Settings` is optional. `OPTIONAL` in
 | `neo4j_password` | Graphiti does not connect when the value is empty |
 | `agent_edge_signing_key_previous` | It is set only during a key rotation |
 | `studio_direct_key` | `acb_auth.direct_proof` makes no write direct with no usable key |
+| `release_record_secret` | `POST /releases` answers 404 when the value is empty (SW-72, §7) |
 | `vapid_public_key`, `object_store_access_key_id`, `zoho_token_expiry`, `github_app_private_key_path`, `secret_startup_check` | Not secrets. The name matches, and the value is public |
 
 ### Secrets that the check does not see
@@ -372,3 +373,30 @@ not see them. Nobody traced their defaults yet.
 - Gateway and the workers: `MEETING_BOT_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_BRIDGE_SECRET`, `AGENT_WEBHOOK_SECRET`, `GATEWAY_OPERATOR_TOKEN`, `GATEWAY_API_KEY`, `COPILOT_GITHUB_TOKEN`, `GITHUB_COPILOT_TOKEN`, `AUTH_MICROSOFT_ENTRA_ID_SECRET`, `ASSEMBLYAI_API_KEY`, `DEEPGRAM_API_KEY`, `RECALL_API_KEY`, `PIXELLAB_API_KEY`, `MEET_GOOGLE_PASSWORD`.
 - Customer Console: `CUSTOMER_CONSOLE_OPERATOR_TOKEN`, `CUSTOMER_CONSOLE_INTERNAL_TOKEN`, `CUSTOMER_CONSOLE_ENCRYPTION_KEY`.
 - The workbench (Next.js) reads its own, such as `AUTH_SECRET`.
+
+## 7. The release record key (SW-72)
+
+The deploy job `release-record` signs each release record with one key. The
+gateway checks the record with the same key. So the key goes in two places:
+the GitHub repository and the `app-env` drop file. Until both hold it, the job
+posts nothing and the release stays green. `agent_coordination.md` row SW-72
+owns the record.
+
+The owner does these steps once, after the PR of SW-72 merges. Do not paste
+the key into a chat.
+
+```bash
+key=$(openssl rand -hex 32)
+printf '%s' "$key" | gh secret set METORITE_RELEASE_KEY --repo Hathi-Labs/Metorite
+gh variable set METORITE_RELEASE_ORG --repo Hathi-Labs/Metorite --body <HathiLabs org uuid>
+# Add two lines to $HOME/.metorite/secrets/app.env, as KEY=value with no quotes:
+#   RELEASE_RECORD_SECRET=<the same key>
+#   RELEASE_RECORD_ORG=<the same org uuid>
+unset key
+bash scripts/secrets.sh diff app-env
+bash scripts/secrets.sh push app-env
+```
+
+The push restarts `acb-gateway` (§2). To check the box, send
+`curl -s -o /dev/null -w '%{http_code}' -X POST https://api.metorite.com/releases`.
+The answer is 401 when the box holds the key, and 404 when it does not.

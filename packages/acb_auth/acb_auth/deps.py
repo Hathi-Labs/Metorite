@@ -821,6 +821,15 @@ async def _claim_door_read(connection: agent_tokens.LiveConnection) -> int | Non
     return over
 
 
+def _box_only(code: str) -> HTTPException:
+    """SW-77a. The coded 403 of a box pair from a caller that is not a box
+    with the runner scope (``box_only``), or of another pair from a runner
+    connection (``box_runner_only``). Never a 401, so the client keeps its
+    token."""
+    _log.info("auth.agent_refused", reason=code)
+    return HTTPException(status_code=403, detail=code)
+
+
 async def _claim_call(
     connection: agent_tokens.LiveConnection, door: app_manifests.DoorOp | None,
     nonce: str | None, via: str, pair: tuple[str, str | None],
@@ -842,11 +851,32 @@ async def _claim_call(
 
     MCP-G28a (D209): only a write of ``MCP_WRITE_ROUTES`` passes the signed
     batch key on. A door write never takes one, so it always counts 1 call
-    and 1 row, the stricter count."""
+    and 1 row, the stricter count.
+
+    SW-77a (Q18), branch 0 of the box pairs. A pair of
+    ``agent_oauth.BOX_WRITE_ROUTES`` needs a connection of credential ``box``
+    whose row holds the box scope of the pair, else the coded 403
+    :func:`_box_only`. Then the nonce and the cap of :func:`_claim_write`,
+    with that scope in place of ``projects:write``. A connection whose row
+    holds a box scope reaches no other pair: the coded 403
+    ``box_runner_only``. The credential and the scopes come from the
+    connection row, never from the request."""
     if approval is not None and (door is None or door.asks == "never"
                                  or approval[1] is None):
         _audit_door(connection, door, via, "approval", approval[0])
         return "approval"
+    template = pair[1]
+    box_scope = (agent_oauth.BOX_WRITE_ROUTES.get((pair[0], template))
+                 if template is not None else None)
+    if box_scope is not None:
+        if (connection.credential != agent_oauth.BOX_CREDENTIAL
+                or box_scope not in connection.scopes):
+            raise _box_only(agent_oauth.BOX_ONLY_CODE)
+        if nonce is None or batch is not None:
+            return "method"
+        return await _claim_write(connection, nonce, box_scope)
+    if agent_oauth.box_scopes_in(connection.scopes):
+        raise _box_only(agent_oauth.BOX_RUNNER_ONLY_CODE)
     if door is not None:
         return await _door_gate(connection, door, nonce, via, approval)
     if nonce is not None:

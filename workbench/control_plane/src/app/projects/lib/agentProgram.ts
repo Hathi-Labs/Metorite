@@ -25,7 +25,7 @@
  * - Health, main green or red: no row yet. A server read of the CI state of
  *   main is needed.
  * - Health, quota and disk of each machine: the heartbeat of SW-77 (task
- *   1923, `agent_box_health`), which needs a quota and a disk field too.
+ *   1923, the machine record), which needs a quota and a disk field too.
  * - Plan, the current rung and its demo: the Order view of WS-ORD (ORD-1 to
  *   ORD-5, epic task 4068) and a read of the rung. Neither exists today.
  */
@@ -34,7 +34,9 @@ import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
 import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
 import { type JobState } from "./agentDownstream";
 import { type LensSession } from "./agentLenses";
-import { type ScaleCounts, type ScaleLevel } from "./agentTree";
+import { type ScaleCounts, type ScaleLevel, type TopologyCount } from "./agentTree";
+import { type Topology } from "./agentMap";
+import { TOPOLOGY_COUNT_WORDS, inferredTitle } from "./agentTeams";
 
 export type ProgramGroupKey = "flow" | "now" | "health" | "plan";
 
@@ -277,7 +279,11 @@ export function filterOn(filter: ProgramFilter | null, station: StationKey | nul
  * that level and folds what is under it (`foldsToLevel`). "Working now"
  * narrows the map to the working agents, and a second click clears it.
  */
-export type ScaleFilter = { kind: "level"; level: ScaleLevel } | { kind: "working" };
+export type ScaleFilter =
+  | { kind: "level"; level: ScaleLevel }
+  | { kind: "working" }
+  /** AMR-8: narrows the map to the teams of one topology. A second click clears it. */
+  | { kind: "topology"; topology: Topology };
 
 export interface ScaleFact {
   key: string;
@@ -335,6 +341,24 @@ export function scaleFacts(
   facts.push({ key: "working", text: `${n(counts.working, sessionsCut)} ${WORKING_NOW}`, filter: { kind: "working" } });
   if (read.doneFolded) facts.push({ key: "done-folded", text: DONE_FOLDED_NOTE, filter: null });
   return facts;
+}
+
+/**
+ * AMR-8 (task 4209). The topology counts of the scale group: "2 pipelines · 1
+ * fan-out". Each count is a filter of the teams of its topology. Its tip says
+ * how many of them the map inferred. A topology with no team is left out.
+ */
+export function topologyFacts(counts: readonly TopologyCount[]): ScaleFact[] {
+  return counts.map((c) => {
+    const [one, many] = TOPOLOGY_COUNT_WORDS[c.topology];
+    const fact: ScaleFact = {
+      key: `topology:${c.topology}`,
+      text: `${c.teams} ${c.teams === 1 ? one : many}`,
+      filter: { kind: "topology", topology: c.topology },
+    };
+    if (c.inferred > 0) fact.title = inferredTitle(c.inferred);
+    return fact;
+  });
 }
 
 /** The title of the machine count: the groups of "Machine not named" are not machines. */

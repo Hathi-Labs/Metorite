@@ -16,6 +16,9 @@
  * its name and its state. A tap opens the sheet, which lists every child and
  * the link of each job.
  *
+ * AMR-8 (task 4209): a team is one level. Its orchestrator row, or the row of
+ * a team of one, shows the chip of its topology.
+ *
  * ⚠️ It reads nothing and keeps no fold of its own. The rows come from
  * `outlineRows`, and the folds are the one `TreeFolds` of the whole map, so a
  * fold made on the canvas holds here too. Every name is untrusted text.
@@ -29,9 +32,10 @@ import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
 import { type LensSession, lensWord } from "../lib/agentLenses";
 import { hostKindIcon } from "../lib/agentPlace";
 import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, outlineRows, rollupText } from "../lib/agentTree";
+import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
-import { pressKeys } from "./AgentSessionCard";
+import { STATE_PILL, pressKeys } from "./AgentSessionCard";
 import { Square } from "./AgentSquares";
 
 export const OUTLINE_LABEL = "Outline of the whole map";
@@ -76,6 +80,15 @@ function Chevron({ folded, name, onFold }: { folded: boolean; name: string; onFo
   );
 }
 
+/** AMR-8. The topology chip of the row of a team. */
+function TeamChip({ team }: { team: Team }) {
+  return (
+    <span data-agent-outline-team={team.topology} className={`${STATE_PILL} max-w-[45%] truncate bg-secondary text-secondary-foreground`}>
+      {topologyChip(team)}
+    </span>
+  );
+}
+
 /** The words and the icon of one row. */
 function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => string }) {
   if (row.kind === "person") {
@@ -104,8 +117,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
         <Square state={s.state} />
         <span className="min-w-0 truncate font-medium text-foreground">{s.name}</span>
+        {row.team ? <TeamChip team={row.team} /> : null}
         <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
-          {row.folded ? rollupText(row.lanes) : lensWord(s.state)}
+          {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
         </span>
       </>
     );
@@ -116,6 +130,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <Square state={s.state} />
         <span className="min-w-0 truncate text-foreground">{s.name}</span>
+        {row.team ? <TeamChip team={row.team} /> : null}
         <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
           {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
         </span>

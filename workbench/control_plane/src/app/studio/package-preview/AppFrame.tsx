@@ -41,6 +41,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type Row, type StudioDataDoor, canRetryRead, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { homeGreeting } from "@/lib/studio/homeGreeting";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
 import { buildHref } from "@/lib/studio/packageDraft";
 import {
@@ -263,7 +264,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
     const object = target ? detail.objects.find((o) => o.name === target.object) : undefined;
     // A dashboard has no list bar: its worklist is one short table, and the bar over the KPIs would push them
     // down (capture finding, task 3320).
-    if (built.page.layout === "dashboard") return null;
+    // App Home has none either: the greeting is the first thing to read (LOOK-1, review finding).
+    if (built.page.layout === "dashboard" || built.page.layout === "app_home") return null;
     if (!target || !object) return null;
     const fields = object.fields as unknown as BarField[];
     const lanes = boardGroupKeys(fieldSpecs(object), computedKeys(object.rules))
@@ -295,6 +297,9 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // The signed-in member, for the `me` token of a view filter (STU-AF3b). The page and the rail counts both use it.
   const { data: session } = useSession();
   const email = session?.user?.email?.trim().toLowerCase() || null;
+  // The hour of the greeting of App Home (LOOK-1). The frame mounts only in the browser, after the app detail loads
+  // (`page.tsx`), so the first render reads it and the page does not move down after the first paint.
+  const [hour] = useState<number>(() => new Date().getHours());
   const ctx: ViewMapContext = useMemo(
     () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, lens: bar?.lens ?? null, recordBase, email }),
     [controls.actions, controls.owner, detail.objects, bar?.lens, recordBase, email]);
@@ -442,8 +447,10 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
               allClear={queue} onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }
-        // A tile of a dashboard (STU-LY-7): its own loading, error and empty state, so one tile never blanks the page.
-        if (preset === "dashboard" && src && (view?.block === "stat" || view?.block === "chart")) {
+        // A tile of a dashboard (STU-LY-7) or of App Home (LOOK-1): its own loading, error and empty state, so one
+        // tile never blanks the page.
+        const tiled = preset === "dashboard" || preset === "app_home";
+        if (tiled && src && (view?.block === "stat" || view?.block === "chart")) {
           // The tile opens the page that draws a list of its object, when the app has one (STU-LY-7b). Back returns.
           // A loading, refused or failed tile draws no link (`footer`).
           const to = linkOf(view.id);
@@ -459,10 +466,23 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
             </div>
           );
         }
-        // The worklist of a dashboard has the same states and the same Retry as a tile.
-        if (preset === "dashboard" && src && built.page.regions.worklist?.includes(id)) {
+        // The worklist of a dashboard has the same states and the same Retry as a tile. On App Home it is
+        // "Needs you", and an empty one is a success: "All clear" (LOOK-1). A view that the page also names in
+        // `recent` draws in both parts, so it never says "All clear" there.
+        if (tiled && src && built.page.regions.worklist?.includes(id)) {
+          const home = preset === "app_home";
+          const object = home ? detail.objects.find((o) => o.name === viewObjectName(view!, controls.actions)) : undefined;
+          const noun = home && object ? pluralOf(object.label || object.name) : (view!.title || view!.id).toLowerCase();
           return (
             <LayoutList source={src} door={door} active={0} tile shape="rows" period={periodText}
+              allClear={home && !built.page.regions.recent?.includes(id)}
+              noun={noun} onClear={() => update(clearedBar)}>{node}</LayoutList>
+          );
+        }
+        // The recent rows of App Home have the same states and the same Retry (LOOK-1).
+        if (preset === "app_home" && src && built.page.regions.recent?.includes(id)) {
+          return (
+            <LayoutList source={src} door={door} active={0} tile shape="rows"
               noun={(view!.title || view!.id).toLowerCase()} onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }
@@ -561,6 +581,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       <div className="min-h-0 flex-1">
       <StudioPage bare title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab}
+        homeGreeting={homeGreeting(session?.user?.name, hour)}
         onCloseSide={() => setSelected(null)} renderView={renderView} toolbar={toolbarShown ? toolbar : undefined}
         tableHeader={tableHeader} layoutHeader={periodControl}
         record={opened && recordObject ? {

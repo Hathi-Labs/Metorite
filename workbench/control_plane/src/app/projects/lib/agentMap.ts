@@ -80,7 +80,38 @@ export interface MapSession {
   jobs?: MapJobs;
   /** SW-59a: the role of its newest run, one of `RUN_ROLES`, or `null`. An older gateway sends none. */
   role?: RunRole | null;
+  /**
+   * SW-115: the node of its dispatcher when the answer lists it, else its own
+   * id. Display data only. The map groups by `dispatchGraph`, which agrees.
+   */
+  team?: string;
+  /** SW-115: the topology record of the team that it leads, one of `TOPOLOGIES`, or `null`. */
+  topology?: Topology | null;
 }
+
+/**
+ * SW-115 (`agent_runs.RUN_TOPOLOGIES`, §3.12.10): the topology of a team. The
+ * record grants nothing (D140.2). `agentTeams.ts` holds the words.
+ */
+export type Topology =
+  | "pipeline"
+  | "router"
+  | "fan_out"
+  | "orchestrator_workers"
+  | "creator_critic"
+  | "hierarchical"
+  | "swarm"
+  | "debate";
+export const TOPOLOGIES: readonly Topology[] = [
+  "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic", "hierarchical", "swarm", "debate",
+];
+
+/**
+ * SW-115 (`MAP_LINE_KINDS`, §3.12.11): the kind of a line, by the role of the
+ * node at its end. A sub-agent takes one too, by its agent type. Display data only.
+ */
+export type LineKind = "dispatched_by" | "hands_off_to" | "verifies" | "reviews" | "merges";
+export const LINE_KINDS: readonly LineKind[] = ["dispatched_by", "hands_off_to", "verifies", "reviews", "merges"];
 
 /** SW-59a (`agent_runs.AGENT_RUN_ROLES`): the role that a run declares. Display data only. */
 export type RunRole = "orchestrator" | "builder" | "verifier" | "reviewer" | "merger";
@@ -169,6 +200,8 @@ export interface MapRun {
 export interface MapLine {
   from: string;
   to: string;
+  /** SW-115. An older gateway sends none. */
+  kind?: LineKind;
 }
 
 /**
@@ -185,6 +218,8 @@ export interface MapChild {
   model: string | null;
   age: number | null;
   last_at: string | null;
+  /** SW-115: `verifies`, `reviews` or `dispatched_by`, by its agent type. An older gateway sends none. */
+  kind?: LineKind;
 }
 
 /**
@@ -516,6 +551,11 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 
 /** SW-59a. One of `RUN_ROLES`, else `null`. */
+/** SW-115. A word of `list`, or `null`. */
+function wordOf<T extends string>(value: unknown, list: readonly T[]): T | null {
+  return typeof value === "string" && (list as readonly string[]).includes(value) ? (value as T) : null;
+}
+
 function roleOf(value: unknown): RunRole | null {
   return typeof value === "string" && (RUN_ROLES as readonly string[]).includes(value) ? (value as RunRole) : null;
 }
@@ -602,6 +642,8 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...(Array.isArray(row.tasks) ? { tasks: taskWordsOf(row.tasks) } : {}),
       ...(record(row.jobs) ? { jobs: jobsOf(row.jobs) } : {}),
       ...("role" in row ? { role: roleOf(row.role) } : {}),
+      ...(text(row.team) ? { team: text(row.team) } : {}),
+      ...("topology" in row ? { topology: wordOf(row.topology, TOPOLOGIES) } : {}),
     });
   }
 
@@ -708,6 +750,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       model: text(row.model) || null,
       age,
       last_at: text(row.last_at) || null,
+      ...(wordOf(row.kind, LINE_KINDS) ? { kind: wordOf(row.kind, LINE_KINDS)! } : {}),
     });
   }
 
@@ -716,7 +759,8 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     const row = record(item);
     const from = text(row?.from);
     const to = text(row?.to);
-    if (from && to) lines.push({ from, to });
+    const kind = wordOf(row?.kind, LINE_KINDS);
+    if (from && to) lines.push(kind ? { from, to, kind } : { from, to });
   }
 
   const people: MapPerson[] = [];
