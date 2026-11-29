@@ -4820,18 +4820,20 @@ async def crm_change_history(
 ) -> str:
     """The changes of the CRM set-up, newest first: who can open the CRM,
     the CRM setup, the record names, deal stages, lead statuses, lost reasons,
-    pipelines, saved views and business rules. Each change shows when, who,
+    pipelines, saved views, business rules, field map suggestions and the AI
+    analysis. Each change shows when, who,
     through what, what changed (before → after), and whether it was undone.
     since and until take a date (YYYY-MM-DD, a day in UTC) or an ISO 8601
     date and time, and until includes its whole day. area is one of access,
     setup, record_names, deal_stage, lead_status, lost_reason, pipeline,
-    pipeline_stage, view or rule. A member who is not an admin sees only
-    their own changes."""
+    pipeline_stage, view, rule, mapping_suggestion or analysis. A member who
+    is not an admin sees only their own changes."""
     number = _page(page)
     if area is not None and not _CHANGE_AREA.match(str(area)):
         raise GatewayRefusal(
             "Give area as one name: access, setup, record_names, deal_stage, "
-            "lead_status, lost_reason, pipeline, pipeline_stage, view or rule.")
+            "lead_status, lost_reason, pipeline, pipeline_stage, view, rule, "
+            "mapping_suggestion or analysis.")
     data = await _get("/crm/change-history", {
         "since": since or None, "until": until or None, "area": area or None,
         "page": number, "page_size": MAX_ROWS,
