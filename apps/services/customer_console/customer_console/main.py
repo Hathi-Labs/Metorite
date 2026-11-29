@@ -1800,7 +1800,13 @@ class ElevateRequest(BaseModel):
 
 
 class SigninRequest(BaseModel):
-    """The Supabase access token the operator's browser just obtained."""
+    """The sign-in token of the operator.
+
+    A Supabase access token by default. With ``OPERATOR_TOKEN_SOURCE=google``
+    (AROH-5) it is a Google ID token, which the console's server got from
+    Google. ``operator_signin.verify_signin_token`` reads the setting. The
+    field keeps its name, so the console's BFF posts one shape either way.
+    """
 
     access_token: str = Field(min_length=1)
 
@@ -1811,9 +1817,10 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
 
     ⚠️ **This route is deliberately UNAUTHENTICATED.** It is the only door
     into the identity system, so it cannot require the identity it issues.
-    What guards it is the token: `operator_signin.introspect` asks Supabase
-    who the bearer is, and `operators.admit` then runs all three checks of
-    §4.1 against the answer.
+    What guards it is the token: `operator_signin.verify_signin_token` asks
+    Supabase who the bearer is, or checks a Google ID token against Google's
+    keys when `OPERATOR_TOKEN_SOURCE=google` (AROH-5). `operators.admit` then
+    runs all three checks of §4.1 against the answer.
 
     Every refusal carries the same MINIMAL body. The status is split on
     purpose — 401 when the TOKEN was not trusted (fix the sign-in), 403
@@ -1824,7 +1831,7 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     only what the signed-in human is told anyway.
     """
     try:
-        identity = operator_signin.introspect(req.access_token)
+        identity = operator_signin.verify_signin_token(req.access_token)
     except operator_signin.SigninUnconfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except operators.OperatorUnconfigured as exc:

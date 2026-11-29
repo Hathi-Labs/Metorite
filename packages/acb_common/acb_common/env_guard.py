@@ -350,6 +350,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
+    # WS-KG KG-20: GRAPH_CONNECTION_ORGS opens the nightly read of the Zoho
+    # Books customers of an org into graph edges. A tenant must not open it
+    # for another org, so only the operator writes it.
+    "GRAPH_CONNECTION_ORGS",
+    # WS-KG KG-21: GRAPH_KEYS_ORGS turns on the E.164 phone key of the graph
+    # sweep for an org. A tenant must not open it for another org, so only the
+    # operator writes it.
+    "GRAPH_KEYS_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
@@ -423,6 +431,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
+    # WS-MCP SW-77a: AGENT_BOX_HEALTH_ORGS opens the box heartbeat for an org.
+    # On, a box token with box:runner writes the health of its box, so only
+    # the owner writes it.
+    "AGENT_BOX_HEALTH_ORGS",
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
@@ -488,8 +500,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_MCP_URL", "WATCHER_CLAUDE_CMD", "METORITE_WATCHER_HELPER", "METORITE_WATCHER_BOX_ENV",
     # IDLE-1 (task 4216): the idle-work finder of a dev machine
     # (scripts/idle_work.py) and its test seams. A tenant must never save these.
-    "IDLE_WORK_CLAUDE", "IDLE_WORK_GH", "IDLE_WORK_JOBS", "IDLE_WORK_KEEP", "IDLE_WORK_MACHINE",
-    "IDLE_WORK_MODE", "IDLE_WORK_NOW", "IDLE_WORK_PERSON", "IDLE_WORK_PROJECTS",
+    "IDLE_WORK_CLAUDE", "IDLE_WORK_GH", "IDLE_WORK_JOBS", "IDLE_WORK_KEEP", "IDLE_WORK_MACHINE", "IDLE_WORK_MAX_DRAFTS",
+    "IDLE_WORK_MODE", "IDLE_WORK_NOW", "IDLE_WORK_PERSON", "IDLE_WORK_PERSON_AUTHORS", "IDLE_WORK_PROJECTS",
     "IDLE_WORK_REPO", "IDLE_WORK_REPORT", "IDLE_WORK_STATUS_TIMEOUT_S",
     # Task 4062: the host name of the box lanes, for the answered route.
     "METORITE_BOX_HOST",
@@ -616,7 +628,8 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     "KNOWLEDGE_",
     # WS-63 PZ-25: the assistant profile. ASSISTANT_PROFILE_ORGS opens it for
     # an org, so a tenant that set it could open it for every org on the box.
-    # The prefix covers ASSISTANT_PROFILE_CARD_WRITES_ORGS (PZ-32) too. It
+    # The prefix covers ASSISTANT_PROFILE_CARD_WRITES_ORGS (PZ-32) and
+    # ASSISTANT_PROFILE_CONCERNS_ORGS (PZ-54) too. It
     # does not cover ASSISTANT_CHAT_SUMMARY_ORGS (PZ-33), which is an exact
     # name above.
     "ASSISTANT_PROFILE_",

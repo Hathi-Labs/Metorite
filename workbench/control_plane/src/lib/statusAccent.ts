@@ -575,6 +575,23 @@ export function agentMarkFill(value?: string | null): string {
   return (key && Object.hasOwn(AGENT_MARKS, key) && AGENT_MARKS[key]) || AGENT_MARKS.stale;
 }
 
+/**
+ * AMR-9: the stroke of a baton line of the Agents map, by agent state. Tokens
+ * only. A late baton reads as `awaiting` (amber), a stuck one as `failed`
+ * (red). Any other state draws the neutral line of the map.
+ */
+export const AGENT_LINES: Record<string, string> = {
+  awaiting: "var(--warning)",
+  failed: "var(--destructive)",
+};
+
+/** The stroke of a baton line. An unknown or calm state is the neutral line. */
+export function agentLineStroke(value?: string | null): string {
+  const key = value?.trim().toLowerCase();
+  return (key && Object.hasOwn(AGENT_LINES, key) && AGENT_LINES[key]) ||
+    "color-mix(in srgb, var(--muted-foreground) 70%, transparent)";
+}
+
 /** How an agent state draws, or `null` when the value is not one. */
 export function agentStateVisual(value?: string | null): AgentStateVisual | null {
   const key = value?.trim().toLowerCase();
