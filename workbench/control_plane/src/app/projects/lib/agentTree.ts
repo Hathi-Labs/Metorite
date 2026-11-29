@@ -224,7 +224,7 @@ export function needsYouPart(n: number): string {
 /** True when a part of a rollup is the "needs you" part. */
 export const isNeedsYou = (part: string): boolean => / needs? you$/.test(part);
 
-/** The rollup of a folded node: "1 needs you · 2 machines · 12 agents · 20 subagents · 3 working · 1 needs you". */
+/** The rollup of a folded node: "1 needs you · 2 machines · 12 agents · 20 subagents · 3 working". */
 export function rollupText(sessions: readonly LensSession[], opts: { machines?: number } = {}): string {
   return rollupParts(sessions, opts).join(" · ");
 }
