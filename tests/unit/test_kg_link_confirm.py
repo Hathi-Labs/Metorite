@@ -147,15 +147,39 @@ def test_only_an_identifier_row_unconfirms() -> None:
     assert graph.CONFIRM_MARK == "confirm:"
 
 
-def test_the_cursor_is_opaque_and_checked() -> None:
-    cur = graph_review.encode_cursor(("email", "m1"))
-    assert "email" not in cur
-    assert graph_review.decode_cursor(cur) == ("email", "m1")
-    assert graph_review.decode_cursor(None) is None
-    for bad in ("%%%", graph_review.encode_cursor(("a", "b"))[:-3] + "x", "WzFd"):
+@pytest.fixture
+def sealed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A master key for the cursor seal (``connections.store.seal_value``)."""
+    import acb_llm.key_store as key_store
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "acb_master_key", "kg23a-cursor-master-key-for-tests",
+                        raising=False)
+    monkeypatch.setattr(key_store, "_store", None)
+
+
+OTHER_ORG = "22222222-2222-2222-2222-222222222222"
+
+
+def test_the_cursor_is_sealed_and_bound_to_the_org(sealed: None) -> None:
+    """The last source of a page is often hidden, so the cursor must not show
+    it. A base64 of JSON would (second Opus review, KG-23a)."""
+    import base64
+
+    cur = graph_review.encode_cursor(("email", "m1-private-mail"), ORG)
+    padded = cur + "=" * (-len(cur) % 4)
+    for text_form in (cur, base64.urlsafe_b64decode(padded).decode("latin-1")):
+        assert "m1-private-mail" not in text_form and "email" not in text_form
+    assert graph_review.decode_cursor(cur, ORG) == ("email", "m1-private-mail")
+    assert graph_review.decode_cursor(None, ORG) is None
+    legacy = base64.urlsafe_b64encode(b'["email","m1"]').decode().rstrip("=")
+    for bad in ("%%%", cur[:-3] + "x", "WzFd", legacy):
         with pytest.raises(HTTPException) as refused:
-            graph_review.decode_cursor(bad)
+            graph_review.decode_cursor(bad, ORG)
         assert refused.value.status_code == 400
+    with pytest.raises(HTTPException) as other:
+        graph_review.decode_cursor(cur, OTHER_ORG)
+    assert other.value.status_code == 400
 
 
 def test_the_reader_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,7 +225,7 @@ def _source_set(i: int) -> graph.ReviewSet:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def world(monkeypatch: pytest.MonkeyPatch, sealed: None) -> dict[str, Any]:
     """Knowledge on, the review flag on, and fakes for the session, the graph
     and the open check. ``w["opened"]`` holds the refs that open, and
     ``w["sources"]`` the number of sources, one set each."""
@@ -317,8 +341,9 @@ def test_the_scan_stops_at_its_bound_and_gives_a_cursor(world: dict[str, Any],
     monkeypatch.setattr(graph, "MAX_REVIEW_SCAN", 2 * graph.REVIEW_PAGE_SOURCES)
     got = client.get("/knowledge/graph/review").json()
     assert got["sets"] == [] and got["more"] is True and world["pages"] == 2
-    assert graph_review.decode_cursor(got["next"]) == (
-        "email", f"m{2 * graph.REVIEW_PAGE_SOURCES - 1:03d}")
+    last = f"m{2 * graph.REVIEW_PAGE_SOURCES - 1:03d}"
+    assert last not in got["next"]
+    assert graph_review.decode_cursor(got["next"], ORG) == ("email", last)
 
 
 def test_an_act_on_a_hidden_end_is_404_and_a_confirm_removes_what_opened(

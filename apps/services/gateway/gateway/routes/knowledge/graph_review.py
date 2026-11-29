@@ -44,14 +44,13 @@ Fences: ``tests/unit/test_kg_link_confirm.py`` and, against a real database,
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
+from gateway.connections import store
 from gateway.kb_entities import graph, visibility
 from gateway.routes.knowledge import core
 from gateway.routes.knowledge.core import router
@@ -74,23 +73,31 @@ def _gate(user: UserContext) -> None:
         raise core.forbidden("The graph review needs knowledge:manage.")
 
 
-def encode_cursor(source: tuple[str, str]) -> str:
-    """The opaque cursor after *source*."""
-    raw = json.dumps([source[0], source[1]], separators=(",", ":")).encode()
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+def encode_cursor(source: tuple[str, str], org: str) -> str:
+    """The sealed cursor after *source*, for the org *org*.
+
+    The last source of a page is often one that the manager cannot open, so
+    the cursor is Fernet ciphertext (``connections.store.seal_value``), never
+    plain JSON. Existence is data (§13.5 point 3). The org is sealed in, and a
+    cursor of another org does not open.
+    """
+    raw = json.dumps([org, source[0], source[1]], separators=(",", ":"))
+    return store.seal_value(raw)
 
 
-def decode_cursor(value: str | None) -> tuple[str, str] | None:
+def decode_cursor(value: str | None, org: str) -> tuple[str, str] | None:
     """The source of a cursor, or None for no cursor. 400 for a bad one."""
     if not value:
         return None
+    plain = store.open_value(value)
     try:
-        got = json.loads(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)))
-    except (ValueError, binascii.Error) as exc:
-        raise HTTPException(status_code=400, detail="Not a review cursor.") from exc
-    if not (isinstance(got, list) and len(got) == 2 and all(isinstance(x, str) for x in got)):
+        got = json.loads(plain) if plain is not None else None
+    except ValueError:
+        got = None
+    if not (isinstance(got, list) and len(got) == 3 and all(isinstance(x, str) for x in got)
+            and got[0] == org):
         raise HTTPException(status_code=400, detail="Not a review cursor.")
-    return got[0], got[1]
+    return got[1], got[2]
 
 
 def set_dict(s: graph.ReviewSet) -> dict[str, Any]:
@@ -116,7 +123,8 @@ async def review(
     more than ``limit`` sets only when one source alone has more.
     """
     _gate(user)
-    cursor = decode_cursor(after)
+    org = core.org_of(user)
+    cursor = decode_cursor(after, org)
     shown: list[graph.ReviewSet] = []
     scanned = 0
     while True:
@@ -147,7 +155,7 @@ async def review(
             break
         if scanned >= graph.MAX_REVIEW_SCAN:
             break
-    nxt = encode_cursor(cursor) if cursor is not None else None
+    nxt = encode_cursor(cursor, org) if cursor is not None else None
     return {"sets": [set_dict(s) for s in shown], "count": len(shown),
             "more": nxt is not None, "next": nxt}
 

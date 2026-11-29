@@ -466,11 +466,19 @@ async def test_the_read_pages_past_hidden_sets(world, monkeypatch) -> None:
     assert first == hidden[0], "the hidden sources must come first"
     # One source to a page, so each hidden source fills a page on its own.
     monkeypatch.setattr(graph, "REVIEW_PAGE_SOURCES", 1)
+    import acb_llm.key_store as key_store
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "acb_master_key", "kg23a-r8-cursor-master-key",
+                        raising=False)
+    monkeypatch.setattr(key_store, "_store", None)
     seen: list[str] = []
     got = await _ok(world, admin, "GET", "/knowledge/graph/review?limit=1")
     pages = 1
     seen += [x["source"]["id"] for x in got["sets"]]
     while got["next"]:
+        # The cursor is sealed: no hidden source id reads in it.
+        assert not any(h in got["next"] for h in hidden)
         got = await _ok(world, admin, "GET", f"/knowledge/graph/review?limit=1&after={got['next']}")
         seen += [x["source"]["id"] for x in got["sets"]]
         pages += 1
