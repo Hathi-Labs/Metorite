@@ -289,15 +289,31 @@ def _expands(short: str, long: str) -> bool:
     return len(short) >= 2 and short == _initials(long)
 
 
+def _value_words(text: Any) -> str:
+    """The words of a stored value in any script: letters, digits and
+    combining marks, in lower case, with one space between them.
+    :func:`words` keeps only a-z and 0-9, so it reads each value of another
+    script as the same empty value, and :func:`value_matches` would count them
+    all (task 4280)."""
+    text = unicodedata.normalize("NFC", _CAMEL.sub(" ", str(text or "")).lower())
+    kept = "".join(ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " "
+                   for ch in text)
+    return " ".join(kept.split())
+
+
 def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     """The stored values that the filter value *asked* counts, the most
     records first: each value equal to it in another case, and each short
     form of it. A short form counts only when it is the short form of ONE
     longer value, so a code that two values share counts for neither. With
-    no stored value like it, the list holds *asked* alone."""
-    norm = {v: _norm(v) for v, _n in distinct}
+    no stored value like it, or with no letter and no digit in *asked*, the
+    list holds *asked* alone. A value of any script keeps its letters
+    (:func:`_value_words`)."""
+    norm = {v: _value_words(v) for v, _n in distinct}
     classes = sorted(set(norm.values()))
-    target = _norm(asked)
+    target = _value_words(asked)
+    if not target:
+        return [asked]
     longer = [c for c in classes if _expands(target, c)]
     if len(longer) == 1 and (target not in classes or len(target) <= SHORT_MAX):
         # A code asked for reads the one value that it stands for. A whole

@@ -734,6 +734,28 @@ def test_a_value_counts_its_case_and_its_one_short_form() -> None:
     assert value_matches("Nowhere", distinct) == ["Nowhere"]
 
 
+@pytest.mark.parametrize(("asked", "others"), [
+    ("मुंबई", ["दिल्ली", "Pune"]),
+    ("Café", ["Cafe", "Tea"]),
+    ("東京", ["大阪"]),
+    ("()", ["-", "*"]),
+])
+def test_a_value_of_another_script_counts_only_itself(asked: str, others: list[str]) -> None:
+    """Task 4280: each such value folded to one empty value, so a filter on one
+    counted them all."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+def test_a_value_of_another_script_still_counts_its_case() -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    upper, lower = "Łódź", "łódź"
+    assert value_matches(lower, [(upper, 2), (lower, 1), ("Krakow", 3)]) == [upper, lower]
+
+
 def test_a_short_form_of_two_values_counts_for_neither() -> None:
     from gateway.crm_sync.terms import value_matches
 
