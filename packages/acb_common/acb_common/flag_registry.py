@@ -441,6 +441,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_focus_item.py.
     chat_focus_orgs: str = ""
 
+    # ── The chat reads the glossary (MEM-10, memory_architecture.md §11.2) ──
+    #
+    # CHAT_GLOSSARY_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default, and each turn keeps the bytes of its prompt. On, the
+    # per-turn context of the orchestrator shows the member's own glossary
+    # terms of the run's org, as data, after the guidance block. Only the
+    # verified member of a solo room gets it. The read is the reader of the
+    # Notes route (`glossary.read_glossary_terms`), as the member, with
+    # `feature:notes`. The cap is 50 terms and 2000 characters. The one reader
+    # is `gateway.routes.notes.glossary.chat_glossary_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). It calls no model.
+    # Fence: tests/unit/test_chat_glossary_block.py.
+    chat_glossary_orgs: str = ""
+
     # ── The chat reads guidance (MEM-11, memory_architecture.md §11.2) ──────
     #
     # CHAT_GUIDANCE_ORGS: a comma list of organization ids, or `*`. Empty: off,
