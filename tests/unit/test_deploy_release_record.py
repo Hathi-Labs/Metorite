@@ -19,6 +19,12 @@ R7, the mutations. Each one turns a test here red:
 * **D6** take the second parent of a merge -> ``test_only_first_parent_subjects_count``.
 * **D7** post when ``applied_sha`` does not contain the release ->
   ``test_no_post_while_the_release_is_not_live``.
+* **D8** start the window at what the box served before the apply, not at
+  the newest stored record -> ``test_the_window_starts_at_the_last_stored_record``.
+* **D9** take a base equal to the served commit (an empty range) ->
+  ``test_an_empty_range_never_posts_an_empty_list``.
+* **D10** put the key in an argv (``openssl -hmac "$KEY"``) ->
+  ``test_the_key_never_enters_an_argv``.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ import http.server
 import json
 import os
 import shutil
+import socket
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -47,8 +54,9 @@ JOB = "release-record"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None or shutil.which("git") is None
-    or shutil.which("jq") is None or shutil.which("openssl") is None,
-    reason="needs bash, git, jq and openssl",
+    or shutil.which("jq") is None or shutil.which("python3") is None
+    or shutil.which("curl") is None,
+    reason="needs bash, git, jq, python3 and curl",
 )
 
 
@@ -98,7 +106,7 @@ def test_the_job_reads_the_release_commit(jobs: dict[str, Any]) -> None:
                                 "fetch-depth": 0}, "the release commit, with the full history"
     post = job["steps"][-1]
     assert post["env"]["RELEASE_SHA"] == "${{ needs.release-commit.outputs.sha }}"
-    assert post["env"]["BEFORE_SHA"] == "${{ needs.deploy.outputs.before_sha }}"
+    assert "BEFORE_SHA" not in post["env"], "the base is the last stored record"
     assert post["env"]["METORITE_RELEASE_KEY"] == "${{ secrets.METORITE_RELEASE_KEY }}"
     assert post["env"]["METORITE_RELEASE_ORG"] == "${{ vars.METORITE_RELEASE_ORG }}"
     assert "git fetch -q --no-tags origin main" in post["run"]
@@ -107,17 +115,15 @@ def test_the_job_reads_the_release_commit(jobs: dict[str, Any]) -> None:
     assert "if [ ! -f scripts/post_release_record.sh ]; then" in post["run"]
 
 
-def test_the_deploy_job_gives_stale_and_before_sha(jobs: dict[str, Any]) -> None:
+def test_the_deploy_job_gives_stale(jobs: dict[str, Any]) -> None:
+    """The deploy job gives ``stale``. It gives no ``before_sha``: what the
+    box served before the apply is never the base of the record."""
     deploy = jobs["deploy"]
     assert deploy["outputs"]["stale"] == "${{ steps.stale.outputs.stale }}"
-    assert deploy["outputs"]["before_sha"] == "${{ steps.before.outputs.before_sha }}"
+    assert "before_sha" not in deploy["outputs"]
     ids = [s.get("id") for s in deploy["steps"]]
-    assert ids.index("stale") < ids.index("before") < ids.index("deploy")
-    before = deploy["steps"][ids.index("before")]
-    assert before["if"] == "${{ steps.stale.outputs.stale != 'true' }}"
-    assert "continue-on-error" not in before, "the step cannot fail: it ends in an echo"
-    assert '"$GATEWAY_URL/version"' in before["run"] and "json_field sha" in before["run"]
-    assert '|| before=""' in before["run"]
+    assert "before" not in ids
+    assert ids.index("stale") < ids.index("deploy")
 
 
 # ── The script ──────────────────────────────────────────────────────────────
@@ -130,6 +136,10 @@ class _Stub:
         self.version: dict[str, Any] = {}
         self.code = 201
         self.posts: list[tuple[dict[str, str], bytes]] = []
+        #: The answer of POST /releases/last, and its code.
+        self.last: Any = {"served_sha": None}
+        self.last_code = 200
+        self.probes: list[tuple[dict[str, str], bytes]] = []
 
 
 @pytest.fixture
@@ -150,7 +160,16 @@ def stub() -> Iterator[tuple[_Stub, str]]:
 
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            state.posts.append(({k.lower(): v for k, v in self.headers.items()}, raw))
+            headers = {k.lower(): v for k, v in self.headers.items()}
+            if self.path == "/releases/last":
+                state.probes.append((headers, raw))
+                body = json.dumps(state.last).encode()
+                self.send_response(state.last_code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            state.posts.append((headers, raw))
             body = b'{"ok": true}'
             self.send_response(state.code)
             self.send_header("Content-Length", str(len(body)))
@@ -167,6 +186,16 @@ def stub() -> Iterator[tuple[_Stub, str]]:
         server.server_close()
 
 
+def _dead_url() -> str:
+    """A loopback URL with no listener. A port that was just free refuses at
+    once. Port 9 can drop the packet on some machines, and then each try
+    waits for the whole curl time-out."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    return f"http://127.0.0.1:{port}"
+
+
 def _git(repo: Path, *args: str) -> str:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t.test",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t.test"}
@@ -177,7 +206,8 @@ def _git(repo: Path, *args: str) -> str:
 @pytest.fixture
 def repo(tmp_path: Path) -> dict[str, Any]:
     """A main line: base, then #11, a merged branch (#12, its own commit #99),
-    a subject with no number, #13 not at the end, and #14 as the tip."""
+    ``mid``, a subject with no number, #13 not at the end, and #14 as the
+    tip."""
     r = tmp_path / "repo"
     r.mkdir()
     _git(r, "init", "-q", "-b", "main")
@@ -188,12 +218,13 @@ def repo(tmp_path: Path) -> dict[str, Any]:
     _git(r, "commit", "-q", "--allow-empty", "-m", "A branch commit (#99)")
     _git(r, "checkout", "-q", "main")
     _git(r, "merge", "-q", "--no-ff", "side", "-m", "Merge the side work (#12)")
+    mid = _git(r, "rev-parse", "HEAD")
     _git(r, "commit", "-q", "--allow-empty", "-m", "No number here")
     _git(r, "commit", "-q", "--allow-empty", "-m", "Tidy (#13) and more")
     release = _git(r, "rev-parse", "HEAD")
     _git(r, "commit", "-q", "--allow-empty", "-m", "The tip (#14)")
     tip = _git(r, "rev-parse", "HEAD")
-    return {"path": r, "base": base, "release": release, "tip": tip}
+    return {"path": r, "base": base, "mid": mid, "release": release, "tip": tip}
 
 
 def _run(repo: dict[str, Any], url: str, **env: str) -> subprocess.CompletedProcess[str]:
@@ -201,7 +232,7 @@ def _run(repo: dict[str, Any], url: str, **env: str) -> subprocess.CompletedProc
         "PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp"),
         "GATEWAY_URL": url, "RELEASE_RECORD_URL": f"{url}/releases",
         "METORITE_RELEASE_KEY": KEY, "METORITE_RELEASE_ORG": ORG,
-        "RELEASE_SHA": repo["release"], "BEFORE_SHA": repo["base"],
+        "RELEASE_SHA": repo["release"],
         "GITHUB_REPOSITORY": "Hathi-Labs/Metorite",
         "RUN_URL": "https://github.com/Hathi-Labs/Metorite/actions/runs/72",
         "RELEASE_POST_NAP": "0", "RELEASE_VERSION_NAP": "0",
@@ -214,34 +245,6 @@ def _run(repo: dict[str, Any], url: str, **env: str) -> subprocess.CompletedProc
 def _live(state: _Stub, repo: dict[str, Any], **more: Any) -> None:
     state.version = {"sha": repo["tip"], "applied_sha": repo["tip"], "env": "prod",
                      "applied_at": "2026-11-29T05:40:00Z", **more}
-
-
-def _before_step(jobs: dict[str, Any]) -> str:
-    return next(s for s in jobs["deploy"]["steps"] if s.get("id") == "before")["run"]
-
-
-@pytest.mark.parametrize(("answer", "want"), [
-    ({"sha": "a" * 40}, "a" * 40),
-    ({"sha": "not-a-sha"}, ""),
-    ({}, ""),
-    (None, ""),
-])
-def test_the_before_step_never_fails(jobs: dict[str, Any], stub, tmp_path: Path,
-                                     answer: Any, want: str) -> None:
-    """The step of the deploy job writes ``before_sha`` and exits 0, with an
-    answer, with a bad one and with none."""
-    state, url = stub
-    if answer is None:
-        url = "http://127.0.0.1:9"
-    else:
-        state.version = answer
-    out = tmp_path / "github_output"
-    got = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", _before_step(jobs)], cwd=ROOT, text=True,
-                         capture_output=True, timeout=60, check=False,
-                         env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
-                              "GATEWAY_URL": url, "GITHUB_OUTPUT": str(out)})
-    assert got.returncode == 0, got.stderr
-    assert out.read_text(encoding="utf-8") == f"before_sha={want}\n"
 
 
 def test_an_empty_env_exits_0_with_a_notice(repo: dict[str, Any], stub) -> None:
@@ -260,6 +263,7 @@ def test_an_empty_env_exits_0_with_a_notice(repo: dict[str, Any], stub) -> None:
 def test_a_live_release_posts_one_signed_record(repo: dict[str, Any], stub) -> None:
     state, url = stub
     _live(state, repo)
+    state.last = {"served_sha": repo["base"]}
     got = _run(repo, url)
     assert got.returncode == 0, got.stderr
     assert "Release record posted" in got.stdout, got.stdout
@@ -284,6 +288,16 @@ def test_a_live_release_posts_one_signed_record(repo: dict[str, Any], stub) -> N
         "live_at": body["live_at"],
     }
     assert body["live_at"].endswith("Z")
+    # The probe of the base is signed the same way, and names the served commit.
+    assert len(state.probes) == 1
+    p_headers, p_raw = state.probes[0]
+    assert p_headers["x-metorite-signature"] == (
+        "sha256=" + hmac.new(KEY.encode(), p_raw, hashlib.sha256).hexdigest())
+    probe = json.loads(p_raw)
+    assert set(probe) == {"organization_id", "repository", "served_sha", "at"}
+    assert (probe["organization_id"], probe["repository"], probe["served_sha"]) == (
+        ORG, "hathi-labs/metorite", repo["tip"])
+    assert probe["at"].endswith("Z")
 
 
 def test_only_first_parent_subjects_count(repo: dict[str, Any], stub) -> None:
@@ -297,17 +311,134 @@ def test_only_first_parent_subjects_count(repo: dict[str, Any], stub) -> None:
     assert "hathi-labs/metorite#13" not in refs, "the number must end the subject"
 
 
-def test_no_before_sha_takes_the_last_72_hours(repo: dict[str, Any], stub) -> None:
+ALL_THREE = ["hathi-labs/metorite#14", "hathi-labs/metorite#12", "hathi-labs/metorite#11"]
+
+
+def test_the_window_starts_at_the_last_stored_record(repo: dict[str, Any], stub) -> None:
+    """The newest stored record served ``mid``. The window is mid..tip, so
+    #11 and #12 (in an earlier release) are not in it. A BEFORE_SHA from the
+    old job changes nothing."""
     state, url = stub
     _live(state, repo)
-    for before in ("", "f" * 40, "not-a-sha"):
-        state.posts.clear()
-        got = _run(repo, url, BEFORE_SHA=before)
-        assert got.returncode == 0, got.stderr
-        body = json.loads(state.posts[0][1])
-        assert body["base_sha"] is None
-        assert body["pr_refs"] == ["hathi-labs/metorite#14", "hathi-labs/metorite#12",
-                                   "hathi-labs/metorite#11"]
+    state.last = {"served_sha": repo["mid"]}
+    got = _run(repo, url, BEFORE_SHA=repo["base"])
+    assert got.returncode == 0, got.stderr
+    body = json.loads(state.posts[0][1])
+    assert body["base_sha"] == repo["mid"]
+    assert body["pr_refs"] == ["hathi-labs/metorite#14"]
+    assert "starts at the last stored record" in got.stdout
+
+
+def test_an_old_stored_record_keeps_a_lost_release(repo: dict[str, Any], stub) -> None:
+    """The release that served ``mid`` stored no record, so the newest stored
+    record is ``base``. The window reaches back to base: #11 and #12 of the
+    lost release are in this record."""
+    state, url = stub
+    _live(state, repo)
+    state.last = {"served_sha": repo["base"]}
+    _run(repo, url, BEFORE_SHA=repo["mid"])
+    body = json.loads(state.posts[0][1])
+    assert body["base_sha"] == repo["base"]
+    assert body["pr_refs"] == ALL_THREE
+
+
+@pytest.mark.parametrize("case", [
+    "null", "no_key", "404", "401", "500", "no_answer", "not_in_clone", "not_a_sha", "html"])
+def test_no_stored_base_takes_the_last_72_hours(repo: dict[str, Any], stub, case) -> None:
+    state, url = stub
+    _live(state, repo)
+    env: dict[str, str] = {}
+    if case == "null":
+        state.last = {"served_sha": None}
+    elif case == "no_key":
+        state.last = {}
+    elif case in ("404", "401", "500"):
+        state.last_code = int(case)
+    elif case == "no_answer":
+        env["RELEASE_LAST_URL"] = f"{_dead_url()}/releases/last"
+    elif case == "not_in_clone":
+        state.last = {"served_sha": "f" * 40}
+    elif case == "not_a_sha":
+        state.last = {"served_sha": "not-a-sha"}
+    else:
+        state.last = "<html>"
+    got = _run(repo, url, **env)
+    assert got.returncode == 0, got.stderr
+    assert len(state.posts) == 1, got.stdout
+    body = json.loads(state.posts[0][1])
+    assert body["base_sha"] is None
+    assert body["pr_refs"] == ALL_THREE
+
+
+def test_an_empty_range_never_posts_an_empty_list(repo: dict[str, Any], stub) -> None:
+    """A re-run after a red deploy: the box already serves the release, so
+    the old BEFORE_SHA equals the served commit, and a stub that answers the
+    served commit itself is no base either. The record takes the last 72
+    hours, never ``[]``."""
+    state, url = stub
+    _live(state, repo)
+    state.last = {"served_sha": repo["tip"]}
+    got = _run(repo, url, BEFORE_SHA=repo["tip"])
+    assert got.returncode == 0, got.stderr
+    body = json.loads(state.posts[0][1])
+    assert body["base_sha"] is None
+    assert body["pr_refs"] == ALL_THREE
+
+
+def _argv_spies(where: Path, log: Path) -> str:
+    """A bin folder of wrappers that write their argv to ``log``, one line a
+    call, and then run the real tool."""
+    bindir = where.parent / "spybin"
+    bindir.mkdir(exist_ok=True)
+    for tool in ("python3", "curl", "jq", "openssl", "git", "sed", "awk", "date", "mktemp"):
+        real = shutil.which(tool)
+        if real is None:
+            continue
+        fake = bindir / tool
+        fake.write_text(
+            "#!/bin/bash\n"
+            f"printf '%s ' {tool} \"$@\" >> '{log}'\n"
+            f"printf '\\n' >> '{log}'\n"
+            f"exec '{real}' \"$@\"\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+    return str(bindir)
+
+
+def test_the_key_never_enters_an_argv(repo: dict[str, Any], stub, tmp_path: Path) -> None:
+    """Every external tool of the script runs under a wrapper that records its
+    argv. The key is in none of them, python3 signs, openssl never runs, and
+    the signatures still match the posted bytes."""
+    state, url = stub
+    _live(state, repo)
+    state.last = {"served_sha": repo["base"]}
+    log = tmp_path / "argv.log"
+    spies = _argv_spies(repo["path"], log)
+    got = _run(repo, url, PATH=f"{spies}:{os.environ['PATH']}")
+    assert got.returncode == 0, got.stderr
+    assert "Release record posted" in got.stdout, got.stdout
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert any(c.startswith("python3 ") for c in calls), calls
+    assert any(c.startswith("curl ") for c in calls), calls
+    assert not any(c.startswith("openssl ") for c in calls), calls
+    assert not [c for c in calls if KEY in c]
+    for headers, raw in [*state.probes, *state.posts]:
+        assert headers["x-metorite-signature"] == (
+            "sha256=" + hmac.new(KEY.encode(), raw, hashlib.sha256).hexdigest())
+
+
+def test_the_script_has_no_key_in_a_command_line() -> None:
+    """The source half of D10: no ``-hmac`` and no ``$METORITE_RELEASE_KEY``
+    as an argument. The one use is an env assignment for python3."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "-hmac" not in source and "openssl" not in source.split("set -euo pipefail")[1]
+    uses = [ln.strip() for ln in source.splitlines()
+            if "$METORITE_RELEASE_KEY" in ln and not ln.lstrip().startswith("#")]
+    assert sorted(uses) == sorted([
+        'if [ -z "$METORITE_RELEASE_KEY" ] || [ -z "$METORITE_RELEASE_ORG" ]; then',
+        'METORITE_RELEASE_KEY="$METORITE_RELEASE_KEY" python3 -I -c \'',
+    ]), uses
 
 
 @pytest.mark.parametrize("version", [
@@ -343,7 +474,7 @@ def test_each_fault_exits_0_with_a_warning(repo: dict[str, Any], stub, code, wor
 def test_no_answer_exits_0_with_a_warning(repo: dict[str, Any], stub) -> None:
     state, url = stub
     _live(state, repo)
-    got = _run(repo, url, RELEASE_RECORD_URL="http://127.0.0.1:9/releases")
+    got = _run(repo, url, RELEASE_RECORD_URL=f"{_dead_url()}/releases")
     assert got.returncode == 0
     assert "answered HTTP 000" in got.stdout
 

@@ -23,6 +23,14 @@ R7, the mutations. Each one turns a test here red:
   ``test_a_ref_that_is_not_merged_stays_pending``.
 * **R6** the size check of ``_read_capped`` removed -> ``test_a_body_over_the_cap_*``.
 * **R7** the config check removed -> ``test_no_secret_on_the_box_*``.
+* **R8** ``ON CONFLICT DO NOTHING`` again -> ``test_a_second_post_adds_refs_by_union``.
+* **R9** the merge ``WHERE`` removed -> ``test_a_replay_writes_one_row`` (a pure
+  replay would answer ``merged``).
+* **R10** the cut ``[1:500]`` removed -> ``test_the_union_stays_under_the_cap``
+  (the CHECK of 532 turns the merge into a 500).
+* **R11** ``_LAST_SQL`` drops ``organization_id`` and RLS is off, or the read
+  binds the org of the body -> ``test_the_last_record_read_*`` (org B holds the
+  newest record).
 
 Run it on a private database::
 
@@ -36,7 +44,7 @@ import hashlib
 import hmac
 import inspect
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -149,6 +157,33 @@ async def _post(w: Any, raw: bytes, signature: Any = _UNSET) -> httpx.Response:
         return await client.post("/releases", content=raw, headers=headers)
 
 
+async def _probe(w: Any, raw: bytes, signature: Any = _UNSET) -> httpx.Response:
+    from fastapi import FastAPI
+    from gateway.routes import releases
+
+    headers = {"Content-Type": "application/json"}
+    sig = _sign(raw) if signature is _UNSET else signature
+    if sig is not None:
+        headers["X-Metorite-Signature"] = sig
+    app = FastAPI()
+    app.include_router(releases.router)
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)), \
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                              base_url="http://gateway.test") as client:
+        return await client.post("/releases/last", content=raw, headers=headers)
+
+
+def _probe_body(w: Any, **over: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "organization_id": w.p.org_a,
+        "repository": b.REPO,
+        "served_sha": None,
+        "at": datetime.now(UTC).isoformat(),
+    }
+    body.update(over)
+    return body
+
+
 def _rows(w: Any) -> int:
     with w.p.admin_engine.begin() as c:
         return int(c.execute(text("SELECT count(*) FROM pm_release_events")).scalar_one())
@@ -224,11 +259,65 @@ class TestTheReleaseRecordR8:
         assert first.status_code == 201
         assert (second.status_code, second.json()) == (200, {"duplicate": True})
         assert _rows(w) == 1
-        # The key is the served commit: a new body for the same commit is a
-        # duplicate too.
-        third = await _post(w, _raw(_body(w, pr_refs=[])))
+        # The key is the served commit. A body for the same commit that adds
+        # nothing (fewer refs, later times) is a duplicate too.
+        third = await _post(w, _raw(_body(
+            w, pr_refs=[], released_at=(RELEASED + timedelta(hours=1)).isoformat(),
+            live_at=(LIVE + timedelta(hours=1)).isoformat())))
         assert (third.status_code, third.json()) == (200, {"duplicate": True})
         assert _rows(w) == 1
+        with w.p.admin_engine.begin() as c:
+            row = c.execute(text(
+                "SELECT pr_refs, released_at, live_at FROM pm_release_events")).one()
+        assert row.pr_refs == [f"{b.REPO}#{MERGED}", f"{b.REPO}#{OPEN}"]
+        assert (row.released_at, row.live_at) == (RELEASED, LIVE)
+
+    async def test_a_second_post_adds_refs_by_union(self, w) -> None:
+        """A re-run once stored too few refs (here none). A later post for the
+        same served commit adds its refs by union, keeps the earliest times
+        and the first run URL, and the merged ref then passes its stages."""
+        first = await _post(w, _raw(_body(w, pr_refs=[], live_at=None,
+                                          released_at=(RELEASED + timedelta(hours=1)).isoformat(),
+                                          run_url=None)))
+        assert first.status_code == 201
+        stages = await _stages(w, w.admin_a, w.merged)
+        assert stages["release"]["state"] == "pending"
+        second = await _post(w, _raw(_body(
+            w, pr_refs=[f"{b.REPO}#{OPEN}", f"{b.REPO}#{MERGED}", f"{b.REPO}#{OPEN}"])))
+        assert second.status_code == 200, second.text
+        assert second.json()["merged"] is True
+        assert second.json()["id"] == first.json()["id"]
+        assert _rows(w) == 1
+        # A third post with one new ref and one known ref adds the new one only.
+        third = await _post(w, _raw(_body(w, pr_refs=[f"{b.REPO}#{MERGED}", f"{b.REPO}#503"])))
+        assert (third.status_code, third.json()["merged"]) == (200, True)
+        with w.p.admin_engine.begin() as c:
+            row = c.execute(text(
+                "SELECT pr_refs, released_at, live_at, run_url FROM pm_release_events")).one()
+        assert row.pr_refs == [f"{b.REPO}#{OPEN}", f"{b.REPO}#{MERGED}", f"{b.REPO}#503"]
+        assert (row.released_at, row.live_at) == (RELEASED, LIVE)
+        assert row.run_url is None, "every other column keeps the first post"
+        stages = await _stages(w, w.admin_a, w.merged)
+        assert (stages["release"]["state"], stages["live"]["state"]) == ("passed", "passed")
+        # The same body again is a pure replay.
+        again = await _post(w, _raw(_body(w, pr_refs=[f"{b.REPO}#{MERGED}", f"{b.REPO}#503"])))
+        assert (again.status_code, again.json()) == (200, {"duplicate": True})
+
+    async def test_the_union_stays_under_the_cap(self, w) -> None:
+        """Two posts of 300 refs each, 100 shared. The union is cut at 500, in
+        order and with no duplicate. A third post of new refs on a full row
+        is a duplicate: nothing can change."""
+        one = [f"{b.REPO}#{n}" for n in range(1, 301)]
+        two = [f"{b.REPO}#{n}" for n in range(201, 501 + 100)]
+        assert (await _post(w, _raw(_body(w, pr_refs=one)))).status_code == 201
+        got = await _post(w, _raw(_body(w, pr_refs=two)))
+        assert (got.status_code, got.json()["merged"]) == (200, True)
+        with w.p.admin_engine.begin() as c:
+            refs = c.execute(text("SELECT pr_refs FROM pm_release_events")).scalar_one()
+        assert len(refs) == 500 and len(set(refs)) == 500
+        assert refs == [f"{b.REPO}#{n}" for n in range(1, 501)]
+        full = await _post(w, _raw(_body(w, pr_refs=[f"{b.REPO}#9000"])))
+        assert (full.status_code, full.json()) == (200, {"duplicate": True})
 
     async def test_another_org_never_reads_the_record(self, w, app_engine) -> None:  # noqa: F811
         """Org B has a merged ``acme/widgets#501`` too. The record of org A
@@ -292,6 +381,84 @@ class TestTheReleaseRecordR8:
         assert _rows(w) == 0
 
 
+class TestTheLastRecordReadR8:
+    async def _store(self, w: Any, served: str, released: datetime, org: str | None = None) -> None:
+        """One row, written by the admin role straight into the table."""
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_release_events (organization_id, repository, release_sha,"
+                " served_sha, pr_refs, version_line, released_at)"
+                " VALUES (CAST(:o AS uuid), :r, :s, :s, '{}', '{}'::jsonb, :t)"),
+                {"o": org or w.p.org_a, "r": b.REPO, "s": served, "t": released})
+
+    async def test_the_last_record_read_returns_the_newest_of_the_box_org(self, w) -> None:
+        """Org A has two records. Org B has a NEWER one. The read answers the
+        newest of org A, skips the served commit of the probe, and never
+        answers the record of org B."""
+        await self._store(w, "1" * 40, RELEASED)
+        await self._store(w, "2" * 40, RELEASED + timedelta(hours=8))
+        await self._store(w, "3" * 40, RELEASED + timedelta(days=1), org=w.p.org_b)
+        got = await _probe(w, _raw(_probe_body(w)))
+        assert (got.status_code, got.json()) == (200, {"served_sha": "2" * 40})
+        got = await _probe(w, _raw(_probe_body(w, served_sha="2" * 40)))
+        assert got.json() == {"served_sha": "1" * 40}
+        got = await _probe(w, _raw(_probe_body(w, repository="acme/other")))
+        assert got.json() == {"served_sha": None}
+        assert _rows(w) == 3, "the read never writes"
+
+    async def test_the_last_record_read_with_only_another_org_is_null(self, w) -> None:
+        await self._store(w, "3" * 40, RELEASED, org=w.p.org_b)
+        got = await _probe(w, _raw(_probe_body(w)))
+        assert (got.status_code, got.json()) == (200, {"served_sha": None})
+
+    async def test_the_last_record_read_reads_a_stored_post(self, w) -> None:
+        assert (await _post(w, _raw(_body(w)))).status_code == 201
+        got = await _probe(w, _raw(_probe_body(w)))
+        assert got.json() == {"served_sha": "b" * 40}
+
+    @pytest.mark.parametrize("signature", [None, "", "sha256=" + "0" * 64, "wrong"])
+    async def test_the_last_record_read_unsigned_is_401(self, w, signature) -> None:
+        await self._store(w, "1" * 40, RELEASED)
+        got = await _probe(w, _raw(_probe_body(w)), signature=signature)
+        assert got.status_code == 401
+        assert "served_sha" not in got.text
+
+    async def test_the_last_record_read_of_another_key_is_401(self, w) -> None:
+        raw = _raw(_probe_body(w))
+        got = await _probe(w, raw, signature=_sign(raw, "another-key"))
+        assert got.status_code == 401
+
+    @pytest.mark.parametrize("org", ["org_b", "not-a-uuid", None])
+    async def test_the_last_record_read_of_another_org_is_401(self, w, org) -> None:
+        """A signed probe that names org B gets 401, and never org B's record."""
+        await self._store(w, "3" * 40, RELEASED, org=w.p.org_b)
+        value = w.p.org_b if org == "org_b" else org
+        got = await _probe(w, _raw(_probe_body(w, organization_id=value)))
+        assert got.status_code == 401
+        assert "3" * 40 not in got.text
+
+    @pytest.mark.parametrize("skew", [timedelta(minutes=-6), timedelta(minutes=6)])
+    async def test_the_last_record_read_of_an_old_probe_is_401(self, w, skew) -> None:
+        got = await _probe(w, _raw(_probe_body(w, at=(datetime.now(UTC) + skew).isoformat())))
+        assert (got.status_code, got.json()) == (401, {"detail": "stale_probe"})
+
+    @pytest.mark.parametrize(("secret", "org"), [("", "org_a"), (SECRET, ""), (SECRET, "x")])
+    async def test_the_last_record_read_when_dark_is_404(self, w, monkeypatch, secret, org) -> None:
+        await self._store(w, "1" * 40, RELEASED)
+        monkeypatch.setattr(_settings(), "release_record_secret", secret)
+        monkeypatch.setattr(_settings(), "release_record_org",
+                            w.p.org_a if org == "org_a" else org)
+        got = await _probe(w, _raw(_probe_body(w)))
+        assert got.status_code == 404
+
+    @pytest.mark.parametrize("over", [
+        {"served_sha": "B" * 40}, {"repository": "Acme/Widgets"},
+        {"at": "2026-11-29T05:40:00"}, {"at": None}, {"surprise": 1}])
+    async def test_the_last_record_read_of_a_bad_probe_is_422(self, w, over) -> None:
+        got = await _probe(w, _raw(_probe_body(w, **over)))
+        assert got.status_code == 422
+
+
 def test_the_route_reuses_the_one_verifier() -> None:
     """The route checks the signature through ``github.webhook.signature_ok``
     and holds no HMAC code of its own. It writes no task status, no stage and
@@ -301,6 +468,7 @@ def test_the_route_reuses_the_one_verifier() -> None:
     source = inspect.getsource(releases)
     assert "from gateway.routes.github.webhook import signature_ok" in source
     assert "import hmac" not in source and "hashlib" not in source
-    assert "tenant_session(org)" in source
+    assert source.count("tenant_session(org)") == 2, "the write and the read"
+    assert source.count("signature_ok(") == 1, "one check, shared by both routes"
     for table in ("pm_tasks", "pm_task_stages", "pm_activities", "pm_agent_runs"):
         assert table not in source, table

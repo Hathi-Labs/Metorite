@@ -1628,8 +1628,10 @@ owns it. This section is only a pointer.
 - The job runs after `deploy`, `pull-delivery` and `release-commit`. It has
   `continue-on-error: true` and `timeout-minutes: 5`, and no job needs it. A
   failure of the job never turns a release red.
-- The `deploy` job reads `/version` before the apply, into the output
-  `before_sha`. The output `stale` tells the job to skip a stale run.
+- The output `stale` of the `deploy` job tells the job to skip a stale run.
+  The pull request window starts at the newest stored record, which the
+  script reads through the signed `POST /releases/last`. It never starts at
+  what the box served before the apply.
 - The job runs `scripts/post_release_record.sh`. The script posts a signed
   record to `POST /releases` only when `/version` `sha` and `applied_sha`
   both contain the release commit. Each fault prints a warning and exits 0.

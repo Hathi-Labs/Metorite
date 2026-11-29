@@ -1606,13 +1606,10 @@ jobs:
     # `reach=unreachable` when ssh never connected from this runner (H-142).
     # The `pull-delivery` job reads it. Empty on every other path.
     # SW-72: `stale` is true when this run skipped a commit that `release`
-    # already passed, and `before_sha` is the commit that /version served
-    # before the apply (empty when it gave no answer). The `release-record`
-    # job reads both.
+    # already passed. The `release-record` job reads it.
     outputs:
       reach: ${{ steps.deploy.outputs.reach }}
       stale: ${{ steps.stale.outputs.stale }}
-      before_sha: ${{ steps.before.outputs.before_sha }}
     steps:
       # ── OUTCOME-VERIFIED DEPLOY ──────────────────────────────────────────
       # Why this shape: the remote deploy script runs to "Deployment complete"
@@ -1664,27 +1661,6 @@ jobs:
           else
             echo "stale=false" >> "$GITHUB_OUTPUT"
           fi
-
-      # ── SW-72: what the box served BEFORE this apply ───────────────────
-      # The `release-record` job lists the pull requests of the release from
-      # the first-parent log of before_sha..<served sha>. The read is the one
-      # that `deployed_sha()` below makes: GET /version and `json_field`. It
-      # never fails the job. With no answer, before_sha is empty, and the
-      # record then takes the last 72 hours.
-      - name: Read the commit that the box serves before the apply
-        id: before
-        if: ${{ steps.stale.outputs.stale != 'true' }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          # shellcheck source=scripts/ci_deploy_reach.sh
-          . scripts/ci_deploy_reach.sh
-          before=$(curl -fsS --max-time 10 "$GATEWAY_URL/version" 2>/dev/null | json_field sha) || before=""
-          if ! [[ "$before" =~ ^[0-9a-f]{40}$ ]]; then
-            before=""
-          fi
-          echo "The box served ${before:-no commit} before this apply."
-          echo "before_sha=${before}" >> "$GITHUB_OUTPUT"
 
       - name: Deploy + verify (up to 3 rounds)
         id: deploy
@@ -2385,8 +2361,16 @@ jobs:
   # the record lists. `scripts/post_release_record.sh` holds the steps.
   #
   # ⚠️ IT NEVER TURNS A RELEASE RED. `continue-on-error: true`, the script
-  # exits 0 on every fault, and NO job needs this one. A missing record costs
-  # one stage read, and a red release costs a slot.
+  # exits 0 on every fault, and NO job needs this one.
+  #
+  # A release that stores no record keeps its pull requests. The script
+  # takes the base of the pull request window from the newest STORED record
+  # (the signed `POST /releases/last`), not from what the box served before
+  # the apply. So the next stored record also lists the pull requests of each
+  # release before it that stored none, up to the cap of 500. With no stored
+  # record, no answer, or a base that is not an ancestor, the window is the
+  # last 72 hours. The gateway merges a second post of one served commit (the
+  # union of `pr_refs`), so a re-run never meets a short list that blocks it.
   #
   # It runs only when the release is proved live: the deploy passed, the run
   # was not stale, and either the push path reached the box or `pull-delivery`
@@ -2427,7 +2411,6 @@ jobs:
           METORITE_RELEASE_KEY: ${{ secrets.METORITE_RELEASE_KEY }}
           METORITE_RELEASE_ORG: ${{ vars.METORITE_RELEASE_ORG }}
           RELEASE_SHA: ${{ needs.release-commit.outputs.sha }}
-          BEFORE_SHA: ${{ needs.deploy.outputs.before_sha }}
           GATEWAY_URL: https://api.metorite.com
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

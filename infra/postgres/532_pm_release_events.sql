@@ -5,9 +5,10 @@
 -- What: one new table, `pm_release_events`, and three indexes. The deploy
 --       workflow job `release-record` posts a signed record to
 --       `POST /releases` (gateway/routes/releases.py). That route is the only
---       writer. It runs one INSERT ... ON CONFLICT DO NOTHING in
---       tenant_session(RELEASE_RECORD_ORG). The org comes only from the box
---       setting, never from the body.
+--       writer. It runs one INSERT ... ON CONFLICT DO UPDATE in
+--       tenant_session(RELEASE_RECORD_ORG). A second post of one served
+--       commit merges `pr_refs` as a union, cut at 500. The org comes only
+--       from the box setting, never from the body.
 --       `pr_refs` holds the merged pull requests of the release, each as the
 --       key of `pm_task_refs.ref`: `owner/repo#N` in lower case
 --       (gateway/routes/projects/refs_classify.py). The read
@@ -88,8 +89,8 @@ CREATE TABLE IF NOT EXISTS pm_release_events (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- The replay key. A second post of one served commit finds it, and the
--- route answers {"duplicate": true}.
+-- The replay key. A second post of one served commit finds it. The route
+-- merges its new refs, or answers {"duplicate": true} when nothing changes.
 CREATE UNIQUE INDEX IF NOT EXISTS pm_release_events_key
     ON pm_release_events (organization_id, repository, served_sha);
 

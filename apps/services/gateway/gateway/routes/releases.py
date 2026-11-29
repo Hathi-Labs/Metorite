@@ -27,15 +27,33 @@ sends no session. It authenticates itself with an HMAC over the raw body.
 4. **The org.** A body ``organization_id`` that is not the box org is 401.
    The org of the row comes only from the box setting (R5, contract R11).
 5. **The schema.** :class:`ReleaseRecord`. A bad shape is 422.
-6. **The write.** One ``INSERT ... ON CONFLICT DO NOTHING`` in
-   ``tenant_session(RELEASE_RECORD_ORG)``. A replay of one served commit is
-   200 ``{"duplicate": true}``.
+6. **The write.** One ``INSERT ... ON CONFLICT DO UPDATE`` in
+   ``tenant_session(RELEASE_RECORD_ORG)``. A new served commit is 201. A
+   second post of one served commit MERGES: ``pr_refs`` becomes the union
+   (the stored refs first, at most 500, no duplicate), and ``released_at``
+   and ``live_at`` keep the earliest value. Every other column keeps the
+   first post. A merge that adds something is 200 ``{"merged": true}``. A
+   pure replay changes nothing and is 200 ``{"duplicate": true}``. So a post
+   with too few refs can never block a later, correct post.
+
+**The base of the next record.** ``POST /releases/last`` answers the
+``served_sha`` of the newest STORED record of the repository, or null. The
+script takes it as the start of the pull request window. The base is the
+last release that GOT a record, so a release that stored no record (a red
+job, a time-out, three 5xx answers, no key yet) still has its pull requests
+in the next record. The read runs steps 1 to 5 above with
+:class:`LastRecordProbe`, then refuses a probe whose ``at`` is more than
+:data:`PROBE_MAX_SKEW` from now (401). It reads in
+``tenant_session(RELEASE_RECORD_ORG)``. With ``served_sha`` in the probe, it
+skips that commit, so a re-run for one served commit gets the record before
+it.
 """
 
 from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from acb_common import get_logger, get_settings
@@ -57,6 +75,8 @@ from sqlalchemy import text
 _log = get_logger("gateway.releases")
 
 ROUTE = "/releases"
+#: The signed read of the newest stored record (the base of the next record).
+LAST_ROUTE = "/releases/last"
 SIGNATURE_HEADER = "x-metorite-signature"
 
 #: Step 1. A record with 500 refs and a version line is far smaller.
@@ -65,6 +85,9 @@ RELEASE_MAX_BYTES = 64 * 1024
 MAX_PR_REFS = 500
 #: The largest version line, in bytes of its JSON text (the CHECK of 532).
 MAX_VERSION_LINE_BYTES = 8192
+#: How far the ``at`` of a probe may be from the clock of the gateway. A
+#: captured probe stops working after this time.
+PROBE_MAX_SKEW = timedelta(minutes=5)
 
 _SHA = r"^[0-9a-f]{40}$"
 _REPO = r"^[a-z0-9._-]{1,100}/[a-z0-9._-]{1,100}$"
@@ -103,6 +126,19 @@ class ReleaseRecord(BaseModel):
         if len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > MAX_VERSION_LINE_BYTES:
             raise ValueError("version_line is too large")
         return value
+
+
+class LastRecordProbe(BaseModel):
+    """The body of ``POST /releases/last``. ``at`` is the time of the probe,
+    inside the signed bytes. ``served_sha`` is the commit that the box serves
+    now: the read skips the record of that commit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    organization_id: uuid.UUID
+    repository: Annotated[str, StringConstraints(pattern=_REPO)]
+    served_sha: Sha | None = None
+    at: AwareDatetime
 
 
 class _TooLarge(Exception):
@@ -149,22 +185,51 @@ def _same_org(value: Any, org: str) -> bool:
         return False
 
 
+#: Step 6. A conflict on the replay key MERGES. ``pr_refs`` becomes the
+#: stored refs, then each new ref in the order of the post, cut at 500 (the
+#: CHECK of 532). ``released_at`` and ``live_at`` keep the earliest value
+#: (``LEAST`` skips a NULL). The ``WHERE`` updates only when something
+#: changes, so a pure replay returns no row. ``xmax = 0`` is true only for a
+#: row that this statement inserted.
 _INSERT_SQL = """
-INSERT INTO pm_release_events (
+INSERT INTO pm_release_events AS e (
     repository, release_sha, served_sha, applied_sha, base_sha, pr_refs,
     version_line, run_url, released_at, live_at)
 VALUES (
     :repository, :release_sha, :served_sha, :applied_sha, :base_sha,
     CAST(:pr_refs AS text[]), CAST(:version_line AS jsonb), :run_url,
     :released_at, :live_at)
-ON CONFLICT (organization_id, repository, served_sha) DO NOTHING
-RETURNING id
+ON CONFLICT (organization_id, repository, served_sha) DO UPDATE SET
+    pr_refs = (e.pr_refs || ARRAY(
+        SELECT u.ref
+          FROM unnest(EXCLUDED.pr_refs) WITH ORDINALITY AS u(ref, n)
+         WHERE NOT (u.ref = ANY (e.pr_refs))
+         ORDER BY u.n))[1:500],
+    released_at = LEAST(e.released_at, EXCLUDED.released_at),
+    live_at = LEAST(e.live_at, EXCLUDED.live_at)
+WHERE (cardinality(e.pr_refs) < 500 AND NOT (e.pr_refs @> EXCLUDED.pr_refs))
+   OR EXCLUDED.released_at < e.released_at
+   OR (EXCLUDED.live_at IS NOT NULL
+       AND (e.live_at IS NULL OR EXCLUDED.live_at < e.live_at))
+RETURNING id, (xmax = 0) AS inserted
+"""
+
+#: The newest stored record of one repository in the box org. The org arm
+#: repeats what FORCE RLS holds.
+_LAST_SQL = """
+SELECT served_sha
+  FROM pm_release_events
+ WHERE organization_id = CAST(:org AS uuid)
+   AND repository = :repository
+   AND served_sha <> COALESCE(CAST(:skip AS text), '')
+ ORDER BY released_at DESC, created_at DESC
+ LIMIT 1
 """
 
 
-@router.post(ROUTE)
-async def receive_release_record(request: Request) -> JSONResponse:
-    """See the module doc for the order of the checks."""
+async def _signed_payload(request: Request) -> tuple[str, dict[str, Any]] | JSONResponse:
+    """Steps 1 to 4 of the module doc, the same for both routes. The box org
+    and the parsed body, or the answer that refuses the request."""
     # 1. The size cap.
     try:
         raw = await _read_capped(request)
@@ -190,12 +255,26 @@ async def receive_release_record(request: Request) -> JSONResponse:
     if not _same_org(payload.get("organization_id"), org):
         _log.warning("releases.wrong_org")
         return JSONResponse({"detail": "wrong_org"}, status_code=401)
+    return org, payload
+
+
+def _bad_shape(exc: ValidationError, detail: str) -> JSONResponse:
+    fields = sorted({".".join(str(p) for p in e["loc"][:1]) for e in exc.errors()})
+    return JSONResponse({"detail": detail, "fields": fields}, status_code=422)
+
+
+@router.post(ROUTE)
+async def receive_release_record(request: Request) -> JSONResponse:
+    """See the module doc for the order of the checks."""
+    checked = await _signed_payload(request)
+    if isinstance(checked, JSONResponse):
+        return checked
+    org, payload = checked
     # 5. The schema.
     try:
         record = ReleaseRecord.model_validate(payload)
     except ValidationError as exc:
-        fields = sorted({".".join(str(p) for p in e["loc"][:1]) for e in exc.errors()})
-        return JSONResponse({"detail": "bad_record", "fields": fields}, status_code=422)
+        return _bad_shape(exc, "bad_record")
     # 6. The write, bound to the box org. The DEFAULT stamps the org.
     async with tenant_session(org) as db:
         row = (await db.execute(text(_INSERT_SQL), {
@@ -213,15 +292,48 @@ async def receive_release_record(request: Request) -> JSONResponse:
     if row is None:
         _log.info("releases.duplicate", served_sha=record.served_sha[:12])
         return JSONResponse({"duplicate": True}, status_code=200)
+    if not row.inserted:
+        _log.info("releases.merged", served_sha=record.served_sha[:12],
+                  pr_refs=len(record.pr_refs))
+        return JSONResponse({"ok": True, "id": str(row.id), "merged": True}, status_code=200)
     _log.info("releases.stored", served_sha=record.served_sha[:12],
               pr_refs=len(record.pr_refs))
     return JSONResponse({"ok": True, "id": str(row.id)}, status_code=201)
 
 
+@router.post(LAST_ROUTE)
+async def last_release_record(request: Request) -> JSONResponse:
+    """The ``served_sha`` of the newest stored record, or null. The same
+    steps 1 to 4 as ``POST /releases``, then the probe schema (422), then the
+    age of the probe (401). The read never writes."""
+    checked = await _signed_payload(request)
+    if isinstance(checked, JSONResponse):
+        return checked
+    org, payload = checked
+    try:
+        probe = LastRecordProbe.model_validate(payload)
+    except ValidationError as exc:
+        return _bad_shape(exc, "bad_probe")
+    if abs(datetime.now(UTC) - probe.at) > PROBE_MAX_SKEW:
+        _log.warning("releases.stale_probe")
+        return JSONResponse({"detail": "stale_probe"}, status_code=401)
+    async with tenant_session(org) as db:
+        served = (await db.execute(text(_LAST_SQL), {
+            "org": org,
+            "repository": probe.repository,
+            "skip": probe.served_sha,
+        })).scalar_one_or_none()
+    return JSONResponse({"served_sha": served}, status_code=200)
+
+
 __all__ = [
+    "LAST_ROUTE",
+    "PROBE_MAX_SKEW",
     "RELEASE_MAX_BYTES",
     "ROUTE",
+    "LastRecordProbe",
     "ReleaseRecord",
+    "last_release_record",
     "receive_release_record",
     "router",
 ]

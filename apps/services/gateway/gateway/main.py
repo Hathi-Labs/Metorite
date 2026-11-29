@@ -1053,6 +1053,11 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # no RELEASE_RECORD_SECRET or no org it answers 404. It only stores the
     # record. routes/releases.py.
     "/releases",
+    # SW-72 — the signed read of the newest stored record, the base of the
+    # next record. The same cap, 404, HMAC and org checks as /releases, and a
+    # probe more than 5 minutes from now is 401. It reads in
+    # tenant_session(box org) and never writes. routes/releases.py.
+    "/releases/last",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.

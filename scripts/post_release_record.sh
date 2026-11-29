@@ -20,21 +20,33 @@
 #      scripts/ci_deploy_reach.sh). It posts only when `sha` AND `applied_sha`
 #      both contain RELEASE_SHA (`commit_contains`, the rule of the pull path).
 #      Else the release is not proved live, and it posts nothing.
-#   3. The pull request numbers come from the first-parent subjects of
-#      BEFORE_SHA..<served sha>, each subject that ends in "(#N)". With no
-#      BEFORE_SHA, or one that is not an ancestor, the window is the last
-#      RELEASE_SINCE (72 hours). At most 500, each `<repo>#N` in lower case:
-#      the key of pm_task_refs.ref.
-#   4. jq builds the body, `openssl dgst -sha256 -hmac` signs the exact bytes,
-#      and curl posts them, 3 tries, 15 s each.
+#   3. It asks the gateway for the BASE: a signed `POST /releases/last`
+#      answers the served_sha of the newest STORED record of the repository,
+#      other than the commit served now. The base is the last release that
+#      GOT a record, and never what the box served before this apply. So a
+#      release that stored no record (a red job, a time-out, three 5xx
+#      answers, no key yet) still has its pull requests in the next record.
+#   4. The pull request numbers come from the first-parent subjects of
+#      <base>..<served sha>, each subject that ends in "(#N)". With no base,
+#      no answer, or a base that is not an ancestor of the served commit, the
+#      window is the last RELEASE_SINCE (72 hours). An empty range never
+#      happens: a base equal to the served commit is no base. At most 500,
+#      each `<repo>#N` in lower case: the key of pm_task_refs.ref.
+#   5. jq builds the body, `hmac_hex` signs the exact bytes, and curl posts
+#      them, 3 tries, 15 s each. The gateway merges a second post of one
+#      served commit (the union of pr_refs), so a short list never blocks a
+#      later, correct post.
+#
+# ⚠️ The key never goes in an argv, where /proc/<pid>/cmdline shows it to
+# every user of the machine. `hmac_hex` reads it from the environment.
 #
 # Env:
 #   METORITE_RELEASE_KEY   the HMAC key (secrets.METORITE_RELEASE_KEY)
 #   METORITE_RELEASE_ORG   the org of the box (vars.METORITE_RELEASE_ORG)
 #   RELEASE_SHA            the release commit (needs.release-commit.outputs.sha)
-#   BEFORE_SHA             what /version served before the apply, or empty
 #   GATEWAY_URL            default https://api.metorite.com
 #   RELEASE_RECORD_URL     default $GATEWAY_URL/releases (tests point it at a stub)
+#   RELEASE_LAST_URL       default $RELEASE_RECORD_URL/last
 #   GITHUB_REPOSITORY      owner/repo, default hathi-labs/metorite
 #   RUN_URL                the URL of this workflow run, or empty
 # Fence: tests/unit/test_deploy_release_record.py.
@@ -42,6 +54,7 @@ set -euo pipefail
 
 : "${GATEWAY_URL:=https://api.metorite.com}"
 : "${RELEASE_RECORD_URL:=${GATEWAY_URL}/releases}"
+: "${RELEASE_LAST_URL:=${RELEASE_RECORD_URL}/last}"
 : "${RELEASE_SINCE:=72.hours}"
 : "${RELEASE_POST_TRIES:=3}"
 : "${RELEASE_POST_NAP:=10}"
@@ -50,7 +63,6 @@ set -euo pipefail
 : "${METORITE_RELEASE_KEY:=}"
 : "${METORITE_RELEASE_ORG:=}"
 : "${RELEASE_SHA:=}"
-: "${BEFORE_SHA:=}"
 : "${RUN_URL:=}"
 MAX_PRS=500
 
@@ -67,15 +79,68 @@ pr_numbers() {
     | awk -v max="$MAX_PRS" '!seen[$0]++ && n < max { print; n++ }'
 }
 
-# The first-parent subjects of the release: BEFORE_SHA..$1, or the last
-# RELEASE_SINCE when BEFORE_SHA is empty or not an ancestor of $1.
+# The first-parent subjects of the release: $2..$1, or the last
+# RELEASE_SINCE when $2 is empty. main() passes a base only when it is an
+# ancestor of $1 and not $1 itself, so the range is never empty.
 release_subjects() {
-  local served="$1"
-  if is_sha "$BEFORE_SHA" && git merge-base --is-ancestor "$BEFORE_SHA" "$served" 2>/dev/null; then
-    git log --first-parent --format=%s "${BEFORE_SHA}..${served}"
+  local served="$1" base="${2:-}"
+  if [ -n "$base" ]; then
+    git log --first-parent --format=%s "${base}..${served}"
   else
     git log --first-parent --format=%s --since="$RELEASE_SINCE" "$served"
   fi
+}
+
+# The hex HMAC-SHA256 of stdin with METORITE_RELEASE_KEY. The key comes from
+# the environment of python3, never from its argv. The signed bytes are the
+# bytes on stdin, exactly.
+hmac_hex() {
+  METORITE_RELEASE_KEY="$METORITE_RELEASE_KEY" python3 -I -c '
+import hashlib, hmac, os, sys
+key = os.environ["METORITE_RELEASE_KEY"].encode("utf-8")
+print(hmac.new(key, sys.stdin.buffer.read(), hashlib.sha256).hexdigest())
+'
+}
+
+# POST the signed body $2 to $1, RELEASE_POST_TRIES tries, the answer in $3.
+# It prints the last HTTP code, or 000 with no answer. It stops on a 2xx or
+# a 4xx. With no signature it prints "sig".
+signed_post() {
+  local url="$1" payload="$2" answer="$3" signature code="000" i
+  signature=$(printf '%s' "$payload" | hmac_hex 2>/dev/null) || signature=""
+  if ! [[ "$signature" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "sig"
+    return 0
+  fi
+  for ((i = 1; i <= RELEASE_POST_TRIES; i++)); do
+    code=$(printf '%s' "$payload" | curl -sS -o "$answer" -w '%{http_code}' --max-time 15 \
+      -X POST -H 'Content-Type: application/json' \
+      -H "X-Metorite-Signature: sha256=${signature}" \
+      --data-binary @- "$url" 2>/dev/null) || code="000"
+    [ -n "$code" ] || code="000"
+    case "$code" in
+      2??|4??) break ;;
+    esac
+    if [ "$i" -lt "$RELEASE_POST_TRIES" ]; then sleep "$RELEASE_POST_NAP"; fi
+  done
+  echo "$code"
+}
+
+# The served_sha of the newest stored record of repository $1, other than
+# the served commit $2. Empty when the gateway has none or gives no answer.
+last_stored() {
+  local repo="$1" served="$2" probe answer code stored=""
+  probe=$(jq -cn --arg organization_id "$METORITE_RELEASE_ORG" --arg repository "$repo" \
+    --arg served_sha "$served" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{organization_id: $organization_id, repository: $repository,
+      served_sha: $served_sha, at: $at}') || return 0
+  answer=$(mktemp)
+  code=$(signed_post "$RELEASE_LAST_URL" "$probe" "$answer")
+  if [ "$code" = "200" ]; then
+    stored=$(jq -r '.served_sha // empty' "$answer" 2>/dev/null) || stored=""
+  fi
+  rm -f "$answer"
+  if is_sha "$stored"; then echo "$stored"; fi
 }
 
 main() {
@@ -114,12 +179,19 @@ main() {
     return 0
   fi
 
-  local base=""
-  if is_sha "$BEFORE_SHA" && git merge-base --is-ancestor "$BEFORE_SHA" "$served" 2>/dev/null; then
-    base="$BEFORE_SHA"
+  # The base is the newest STORED record. A base equal to the served commit,
+  # or one that is not its ancestor, is no base: the last 72 hours.
+  local stored base=""
+  stored=$(last_stored "$repo" "$served")
+  if is_sha "$stored" && [ "$stored" != "$served" ] \
+      && git merge-base --is-ancestor "$stored" "$served" 2>/dev/null; then
+    base="$stored"
+    echo "The window starts at the last stored record ${base:0:12}."
+  else
+    echo "No usable stored record (${stored:0:12}), so the window is the last ${RELEASE_SINCE}."
   fi
   local refs
-  refs=$(release_subjects "$served" | pr_numbers | sed "s|^|${repo}#|")
+  refs=$(release_subjects "$served" "$base" | pr_numbers | sed "s|^|${repo}#|")
 
   local now released
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -152,26 +224,14 @@ main() {
       run_url: (if $run_url == "" then null else $run_url end),
       released_at: $released_at, live_at: $live_at}')
 
-  local signature
-  signature=$(printf '%s' "$payload" | openssl dgst -sha256 -hmac "$METORITE_RELEASE_KEY" -r | cut -d' ' -f1)
-  if ! [[ "$signature" =~ ^[0-9a-f]{64}$ ]]; then
-    warn "openssl gave no signature. No record is posted."
+  local code answer
+  answer=$(mktemp)
+  code=$(signed_post "$RELEASE_RECORD_URL" "$payload" "$answer")
+  if [ "$code" = "sig" ]; then
+    warn "python3 gave no signature. No record is posted."
+    rm -f "$answer"
     return 0
   fi
-
-  local code="000" answer
-  answer=$(mktemp)
-  for ((i = 1; i <= RELEASE_POST_TRIES; i++)); do
-    code=$(printf '%s' "$payload" | curl -sS -o "$answer" -w '%{http_code}' --max-time 15 \
-      -X POST -H 'Content-Type: application/json' \
-      -H "X-Metorite-Signature: sha256=${signature}" \
-      --data-binary @- "$RELEASE_RECORD_URL" 2>/dev/null) || code="000"
-    [ -n "$code" ] || code="000"
-    case "$code" in
-      2??|4??) break ;;
-    esac
-    if [ "$i" -lt "$RELEASE_POST_TRIES" ]; then sleep "$RELEASE_POST_NAP"; fi
-  done
   local n
   n=$(printf '%s' "$refs" | grep -c . || true)
   case "$code" in
