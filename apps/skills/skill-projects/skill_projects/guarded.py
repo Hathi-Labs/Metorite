@@ -3035,7 +3035,7 @@ async def _asks_of_task(task: str) -> dict[str, Any] | str:
     return got if "asks" in got else WAITS_OFF
 
 
-@_annotate(read_only=False, destructive=False, idempotent=False, open_world=False)
+@_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 async def ask_person(
     task_id: str,
     addressee: str,
