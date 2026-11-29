@@ -5544,7 +5544,7 @@ _APV_NOT_LISTED = ("This version is not in the list of the apps that wait for an
                    "no card shows and nothing was approved. Call studio_list_approvals.")
 _APV_TOO_LONG = ("The manifest of this version is too long to review in chat, so nothing was "
                  "approved. The approver must review the whole manifest outside the chat. "
-                 "The page for approvals is not built yet.")
+                 "Open the approvals page, /studio/approvals, to review it whole.")
 _APV_LIST_NOTE = ("Each row is a version that waits for an approval for the organization, with "
                   "the start of its manifest as JSON text. When manifest_cut is true, the chat "
                   "shows only the start of that manifest. Tell the member so before they "
