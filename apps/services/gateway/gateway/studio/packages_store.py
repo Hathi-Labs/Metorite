@@ -296,6 +296,17 @@ _VERSION_COPY_SQL = (
     f"RETURNING app_id::text, {_VERSION_FIELDS}"
 )
 
+#: True when the live version ``:v`` of a package of the member holds
+#: ``files`` (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12). The caller
+#: holds the package row lock. No row reads as no files.
+_LIVE_HAS_FILES_SQL = (
+    "SELECT v.files IS NOT NULL "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "AND v.version = :v"
+)
+
 #: One page of versions, newest first (STU-A5): at most ``:limit``, each older
 #: than the cursor ``:before``.
 _VERSION_LIST_SQL = (
@@ -531,6 +542,23 @@ class PackageStoreError(ValueError):
     def paths(self) -> list[str]:
         """The JSON path of each refusal."""
         return [e.path for e in self.errors]
+
+
+#: The refusal of a plain publish of a stored tool (SBX-5b1).
+TOOL_PUBLISH_REFUSED_TEXT = (
+    "This package is a stored tool, so a publish from the Studio cannot make its next "
+    "version. A build makes it. Nothing was written.")
+
+
+class ToolPublishRefused(Exception):
+    """A publish with no files of a package whose live version holds files.
+    Nothing was written (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12).
+
+    :func:`publish_version` raises it under the row lock, before the INSERT.
+    A copy of the live files would let a manifest change go out with no smoke
+    test and no package check, so the store refuses. A new version of a
+    stored tool comes from a build only. The route answers 409
+    ``sandbox_tool_publish_refused``."""
 
 
 class DraftChanged(Exception):
@@ -1030,6 +1058,11 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     user tool and their hash. :func:`check_files` validates them before any
     statement, and the store computes ``files_sha256``. With no *files*,
     both columns stay NULL.
+
+    With no *files*, when the live version holds files, it raises
+    :class:`ToolPublishRefused` under the row lock and writes nothing
+    (SBX-5b1, §12.6 decision 12). So a plain publish never makes a version
+    of a stored tool with no files, and never copies its files.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -1040,6 +1073,11 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     if current is None:
         return None
     _expect(current.manifest, expected_hash)
+    if stored is None and current.live_version is not None:
+        live = (await db.execute(text(_LIVE_HAS_FILES_SQL), {
+            "m": m, "id": pid, "v": current.live_version})).first()
+        if live is not None and live[0]:
+            raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
     encoded = _check_publishable(current.manifest, known)
     version = await _append_version(db, m, pid, encoded, note, files=stored)
     await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
