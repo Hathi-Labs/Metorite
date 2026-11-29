@@ -659,14 +659,16 @@ async def test_a_term_answer_does_not_point_at_a_change_that_does_not_exist(
     assert "crm_answer_question can show the question card again." in out
 
 
-async def test_a_dismissal_says_the_chat_cannot_undo_it(monkeypatch) -> None:
+async def test_a_dismissal_says_where_to_undo_it(monkeypatch) -> None:
     """Round 3 (C). The UI undoes a dismissal only from the toast of its own
-    click, and the chat sends no DELETE."""
+    click. P-3e: the chat undoes it with crm_undo_dismissal, so the card and
+    the answer say so."""
     cards = approve(monkeypatch)
     _gateway(monkeypatch)
     out = await _M.crm_dismiss_question("purpose:Collection")
-    assert "the chat cannot undo it" in cards[0]["context"]
-    assert "The chat cannot undo it." in out
+    assert "An admin can undo it in the chat." in cards[0]["context"]
+    assert "To undo it, use crm_undo_dismissal." in out
+    assert "cannot undo" not in out
 
 
 def _async(value: Any) -> Any:

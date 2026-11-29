@@ -607,11 +607,12 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
     # task 3953), the six tools of the setup questions (CRM-M2h, task 3955),
-    # and the two deletes and the order of the set-up (task 3994).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 = 47. The owner chooses the pack of a
-    # tool, so those twenty-two are in no pack yet: with the 12 shared reads, 34
-    # tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 = 34).
-    assert len(scope) == 47, "non-vacuity: the owner declares 47 tools"
+    # the two deletes and the order of the set-up (task 3994), and the Undo of
+    # a dismissal, the clear of a pick and the change of an answer (P-3e, task
+    # 3955). 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 = 50. The owner chooses the pack
+    # of a tool, so those twenty-five are in no pack yet: with the 12 shared
+    # reads, 37 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 = 37).
+    assert len(scope) == 50, "non-vacuity: the owner declares 50 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -623,7 +624,9 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_list_questions", "crm_my_question_picks", "crm_check_question_sum",
         "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses"}
-    assert len(scope - set(family["tools"])) == 34
+    assert scope - set(family["tools"]) >= {
+        "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer"}
+    assert len(scope - set(family["tools"])) == 37
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 

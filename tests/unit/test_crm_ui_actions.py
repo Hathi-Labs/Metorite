@@ -65,7 +65,7 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: Task 3953 (CRM-M2f, CRM-M2i) paid eight rows of the Field map and the plan (79 to 71).
 #: Task 3955 (CRM-M2h) paid six rows of the setup questions (71 to 65).
 #: Task 3994 (CRM-M2e) paid the two DELETE rows and the PUT of the order (65 to 62).
-PLANNED_CEILING = 62
+PLANNED_CEILING = 59
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

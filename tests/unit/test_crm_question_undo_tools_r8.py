@@ -1,0 +1,149 @@
+"""R8 (P-3e, task 3955): the card of each new write names the row that the route
+writes, on the real ``/crm`` router and a real database.
+
+Three tools of ``apps/agents/agent-crm/agents.py``, each through the tool
+transport, as the member, on the app role:
+
+1. ``crm_undo_dismissal``: the card names the question id and the label of
+   its module from the catalogue. The route removes that one dismissal, and
+   no other, and the question is open again.
+2. ``crm_clear_my_question_pick``: the card names the pick that the route
+   holds for the member. The route removes that pick, and the pick of
+   another member stays.
+3. ``crm_change_setup_answer``: the card names the answer in use and the new
+   answer. The approved plan then holds the new answer, and no other part of
+   the module changes.
+
+Mutation: build a card from the arguments of the model, or send another id,
+pick or part -> the card and the row differ -> red.
+"""
+
+# ruff: noqa: F811 - the fixtures come in by import and are used as arguments
+from __future__ import annotations
+
+from typing import Any
+
+from tests.unit._crm_agent_fakes import approve, load_agent_module
+from tests.unit.test_crm_answer_first_r8 import (  # noqa: F401
+    QID,
+    _through_the_crm,
+    af,
+    member,
+    seed_dewin,
+)
+from tests.unit.test_crm_questions_answer_r8 import item_of
+from tests.unit.test_crm_questions_r8 import (  # noqa: F401
+    _user,
+    call,
+    cursor_state,
+    q_env,
+    seed_a,
+)
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+_M = load_agent_module("crm_assistant_question_undo_tools_r8")
+
+
+async def _as_tool(p: Any, user: Any, monkeypatch: Any, fn: Any) -> Any:
+    """*fn()* through the tool transport, as *user*, on the real router."""
+    async def run() -> Any:
+        monkeypatch.setattr(_M, "_current_user_email", lambda: user.email)
+        monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "x")
+        return await fn()
+
+    return await _through_the_crm(p, user, monkeypatch, run)
+
+
+def _dismissed(p: Any, org: str) -> dict:
+    return dict((cursor_state(p, org, "zoho:questions") or {}).get("dismissed") or {})
+
+
+async def test_the_undo_card_names_the_one_dismissal_that_the_route_removes(
+    q_env, app_engine, monkeypatch,
+) -> None:
+    p = q_env
+    seed_a(p)
+    admin = _user(p.org_a)
+    body = (await call(p, admin, "GET", "/crm/questions?limit=200")).json()
+    module_ids = [q["id"] for q in body["shown"] if q["id"].startswith(("purpose:", "key:"))]
+    assert len(module_ids) >= 2, body
+    gone, other = module_ids[0], module_ids[1]
+    for qid in (gone, other):
+        got = await call(p, admin, "POST", f"/crm/questions/{qid}/dismiss")
+        assert got.status_code == 200, got.text
+    assert {gone, other} <= set(_dismissed(p, p.org_a))
+    labels = {e["module"]: e["label"]
+              for e in (await call(p, admin, "GET", "/crm/catalogue")).json()["entries"]}
+    module = gone.split(":")[1]
+    cards = approve(monkeypatch)
+
+    out = await _as_tool(p, admin, monkeypatch, lambda: _M.crm_undo_dismissal(gone))
+
+    assert len(cards) == 1, out
+    assert f"«{gone}»" in cards[0]["detail"]
+    assert f"«{labels[module]}»" in cards[0]["context"]
+    # The written row: that one dismissal goes, and the other stays.
+    left = _dismissed(p, p.org_a)
+    assert gone not in left and other in left, left
+    again = (await call(p, admin, "GET", "/crm/questions?limit=200")).json()
+    assert gone in {q["id"] for q in again["shown"]}
+    assert "It is open again." in out, out
+
+
+async def test_the_clear_card_names_the_pick_that_the_route_removes(
+    af, app_engine, monkeypatch,
+) -> None:
+    p = af
+    seed_dewin(p, p.org_a)
+    m1, m2 = member(p.org_a, 1), member(p.org_a, 2)
+    for who, value in ((m1, "IP"), (m2, "Rent")):
+        got = await call(p, who, "POST", f"/crm/questions/{QID}/reply", {"choice": value})
+        assert got.status_code == 200 and got.json()["result"] == "proposal", got.text
+    mine = (await call(p, m1, "GET", "/crm/questions/mine")).json()["choices"]
+    assert [(c["id"], c["value"]) for c in mine] == [(QID, "IP")]
+    cards = approve(monkeypatch)
+
+    out = await _as_tool(p, m1, monkeypatch, lambda: _M.crm_clear_my_question_pick(QID))
+
+    assert len(cards) == 1, out
+    # The card names the label of the pick that the route held for m1.
+    assert f"your pick: «{mine[0]['label']}»" in cards[0]["context"]
+    left = cursor_state(p, p.org_a, "zoho:questions")["proposals"][QID]
+    assert [(x["member"], x["value"]) for x in left] == [("member2@crm-q33.test", "Rent")]
+    assert (await call(p, m1, "GET", "/crm/questions/mine")).json()["choices"] == []
+    assert "Cleared your pick" in out
+
+
+async def test_the_change_card_names_the_answer_that_the_plan_gets(
+    af, app_engine, monkeypatch,
+) -> None:
+    p = af
+    seed_dewin(p, p.org_a)
+    admin = _user(p.org_a)
+    qid = "purpose:Payment_Received"
+    body = (await call(p, admin, "GET", "/crm/questions?limit=200&all=1")).json()
+    q = next(x for x in body["answered"] if x["id"] == qid)
+    assert q["current"] == "payment_in", q
+    labels = {o["value"]: o["label"] for o in [*q["choices"], *(q.get("options") or [])]}
+    before = item_of(p, p.org_a, "Payment_Received")
+    cards = approve(monkeypatch)
+
+    out = await _as_tool(p, admin, monkeypatch,
+                         lambda: _M.crm_change_setup_answer(qid, "invoice"))
+
+    assert len(cards) == 1, out
+    context = cards[0]["context"]
+    assert f"in use now: «{labels['payment_in']}»" in context, context
+    assert f"new answer: «{labels['invoice']}»" in context, context
+    after = item_of(p, p.org_a, "Payment_Received")
+    # The written row is the answer of the card, and no other part moved.
+    assert after["purpose"] == "invoice", after
+    assert after.get("amount") == before.get("amount")
+    assert after["by"]["purpose"] == "admin"
+    assert "Changed the answer about" in out, out
