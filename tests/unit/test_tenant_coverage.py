@@ -403,6 +403,21 @@ def test_the_task_refs_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_task_refs FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_release_events_table_is_tenant_scoped() -> None:
+    """WS-MCP SW-72 (``agent_coordination.md`` row SW-72, migration 538).
+    ``pm_release_events`` holds the releases of one organization, and the
+    read joins it to that organization's task references. It must never be
+    exempt, and the committed policy phase must carry it (R5)."""
+    gen = _generator()
+    assert "pm_release_events" in gen.discover_tables()
+    assert "pm_release_events" not in gen.EXEMPT
+    assert "pm_release_events" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_release_events FORCE  ROW LEVEL SECURITY" in policies
+
+
 @pytest.mark.parametrize("table", ["pm_agent_runs", "pm_agent_run_activities",
                                    "pm_agent_run_strands", "pm_project_sequences",
                                    "pm_sequence_reservations"])

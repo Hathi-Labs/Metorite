@@ -1033,7 +1033,7 @@ describe("parseAgentMap: the tree read (AMR-7)", () => {
   it("keeps a child of any run of a listed session, and reads the cut", () => {
     const map = parseAgentMap(body({ truncated_counts: { sessions: 2, subagents: 7 } }))!;
     expect(map.children.map((c) => c.child_id)).toEqual(["c1", "c2"]);
-    expect(map.cut).toEqual({ sessions: 2, subagents: 7 });
+    expect(map.cut).toEqual({ sessions: 2, subagents: 7, jobs: 0 });
   });
   it("keeps the rule of SW-110 on any other read: a child names a listed run", () => {
     const map = parseAgentMap(body())!;

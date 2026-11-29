@@ -226,7 +226,7 @@ describe("the program strip with no data", () => {
 
   it("never writes a fake 0 for a fact that no read gives", () => {
     const blanks = groups.flatMap((g) => g.facts).filter((f) => f.value === null);
-    expect(blanks.map((f) => f.key).sort()).toEqual(["disk", "main", "merge", "merged", "next", "orch", "quota", "released", "rung"]);
+    expect(blanks.map((f) => f.key).sort()).toEqual(["disk", "main", "merge", "merged", "next", "orch", "quota", "release", "released", "rung"]);
     for (const f of blanks) {
       expect(factText(f)).toBe(`${f.label} ${NO_DATA}`);
       expect(f.filter).toBeNull();

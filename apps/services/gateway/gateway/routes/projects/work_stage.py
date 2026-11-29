@@ -57,8 +57,12 @@ never passes and never fails a stage.
 * ``merge``: ``passed`` only by a merged pull request reference (``state =
   'merged'`` or ``merged_at``). Else a ``merge_queue`` job gives ``pending``
   "in queue", or ``pending`` "claimed failed" when it failed.
-* ``release`` and ``live``: the SW-72 release record (task 4251). It has no
-  store on main, so :func:`release_records` returns no record, and both read
+* ``release`` and ``live``: the SW-72 release record (task 4251,
+  ``pm_release_events``, migration 538), read by :func:`release_records`.
+  The first record that lists a MERGED pull request reference of the task
+  passes ``release`` at its ``released_at``, and ``live`` at its
+  ``live_at``, each with the run URL as the link. A record that lists only a
+  reference that is not merged passes nothing. With no record, both read
   ``pending`` with the detail "no release record". A ``release`` job is a
   lane claim and passes nothing.
 
@@ -77,7 +81,9 @@ org, the flag of the map read. The map read is behind the same flag.
 Every record that this module reads is a record of such a task: its runs and
 their children (``GET /projects/tasks/{id}/agent-runs`` lists them to each
 member who sees the task) and its references (``GET .../refs``, the same
-rule). So no state, time or link names a row that the member cannot see.
+rule). A release record is read only through a reference of such a task, and
+it gives only its times and its run URL. So no state, time or link names a
+row that the member cannot see.
 """
 
 from __future__ import annotations
@@ -108,6 +114,12 @@ STATES: tuple[str, ...] = ("pending", "passed", "failed", "waived", "na")
 DONE_STATES: frozenset[str] = frozenset({"passed", "waived", "na"})
 #: The keys of one stage.
 STAGE_ITEM_KEYS: tuple[str, ...] = ("stage", "state", "since", "link", "detail")
+#: AMR-11 (task 4229). The map read adds ``record`` to each stage: the id of
+#: the child run (a sub-agent or a job) whose claim decides the stage, or
+#: null. :func:`attach_map_stages` keeps the id only when that child is a row
+#: of the same answer, so only through the ONE ``seen`` text. ``get_task`` and
+#: the MCP tool keep :data:`STAGE_ITEM_KEYS`.
+MAP_STAGE_ITEM_KEYS: tuple[str, ...] = (*STAGE_ITEM_KEYS, "record")
 #: The keys that each task row and each map run gets.
 STAGE_KEYS: tuple[str, ...] = (
     "stages", "stage", "stage_since", "stage_link",
@@ -213,6 +225,11 @@ def _claim(stage: str, records: Sequence[Any]) -> dict[str, Any]:
     if not records:
         return _item(stage, "pending")
     newest = _newest(records)
+    return {**_claim_item(stage, newest), "_record": _get(newest, "id")}
+
+
+def _claim_item(stage: str, newest: Any) -> dict[str, Any]:
+    """The item of a claim stage by its newest record (:func:`_claim`)."""
     status = _get(newest, "status")
     link = _get(newest, "external_link") if _get(newest, "job_kind") else None
     ended = _first(_get(newest, "ended_at"), _get(newest, "created_at"))
@@ -303,6 +320,7 @@ def _mark_skipped(stages: list[dict[str, Any]]) -> None:
 def work_stage(
     *, runs: Sequence[Any] = (), children: Sequence[Any] = (), refs: Sequence[Any] = (),
     category: str | None = None, releases: Sequence[Any] = (), task_id: str | None = None,
+    with_records: bool = False,
 ) -> dict[str, Any]:
     """THE system stages of one task (see the module text). Pure.
 
@@ -362,6 +380,12 @@ def work_stage(
         out.append(_item("live", "passed", live_at, _get(record, "link")) if live_at is not None
                    else _item("live", "pending"))
 
+    # AMR-11: the record of a claim. Only the map read asks for it, and
+    # ``attach_map_stages`` masks every id that its answer does not hold.
+    for item in out:
+        record = item.pop("_record", None)
+        if with_records:
+            item["record"] = str(record) if record is not None else None
     asks = [_first(_get(r, "ask_at"), _get(r, "last_activity_at")) for r in open_runs
             if _get(r, "status") == "awaiting" or _get(r, "waits_on_member") is True]
     waiting = bool(asks) and category not in CLOSED_CATEGORIES
@@ -454,18 +478,55 @@ SELECT t.id, s.category
 """
 
 
+#: The SW-72 release records of the tasks (migration 538). One row for each
+#: pull request reference of a task that a record lists, earliest release
+#: first. ``pr_refs`` holds the key of ``pm_task_refs.ref``, so the join is
+#: on that key, through the GIN index of ``pr_refs``. The record comes from
+#: the GitHub deploy workflow, so only a GitHub reference matches: a
+#: Bitbucket reference has the same ``owner/repo#N`` key. Both tables carry
+#: the org arm beside FORCE RLS. The reference may be in any state here.
+#: :func:`work_stage` passes a stage only for a MERGED reference.
+_RELEASES_SQL = f"""
+SELECT r.task_id, r.url, e.released_at, e.live_at, e.run_url
+  FROM pm_task_refs r
+  JOIN pm_release_events e
+    ON e.organization_id = r.organization_id
+   AND e.pr_refs @> ARRAY[r.ref]
+ WHERE r.task_id = ANY(CAST(:ids AS uuid[]))
+   AND r.kind = 'pull_request'
+   AND r.provider = 'github'
+   AND r.organization_id = {BOUND_ORG_SQL}
+   AND e.organization_id = {BOUND_ORG_SQL}
+ ORDER BY r.task_id, e.released_at ASC, e.created_at ASC, e.id ASC
+"""
+
+
 async def release_records(db: Any, task_ids: Sequence[str]) -> dict[str, list[Any]]:
-    """The SW-72 release records of each task. None today.
+    """The SW-72 release records of each task, through the session *db* of
+    the bound tenant (``pm_release_events``, ``POST /releases``).
 
-    TODO(SW-72, task 4251): read ``pm_release_events`` when it lands. Return
-    each record as ``{pull_requests, released_at, live_at, link}``, where
-    ``pull_requests`` holds the URLs of the merged pull requests that the
-    record lists. Never call GitHub or a deploy host here."""
-    del db, task_ids
-    return {}
+    Each record is ``{pull_requests, released_at, live_at, link}``, the shape
+    that :func:`work_stage` reads: ``pull_requests`` holds the URL of the
+    reference that the record lists, and ``link`` is the run URL of the
+    release. The earliest release comes first, so :func:`work_stage` takes
+    the first release that shipped the merged pull request. It never calls
+    GitHub or a deploy host."""
+    ids = sorted({str(t) for t in task_ids if t})
+    if not ids:
+        return {}
+    out: dict[str, list[Any]] = {}
+    for row in (await db.execute(text(_RELEASES_SQL), {"ids": ids})).fetchall():
+        out.setdefault(str(_get(row, "task_id")), []).append({
+            "pull_requests": [_get(row, "url")],
+            "released_at": _get(row, "released_at"),
+            "live_at": _get(row, "live_at"),
+            "link": _get(row, "run_url"),
+        })
+    return out
 
 
-async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+async def task_stages(db: Any, task_ids: Iterable[str], *,
+                      with_records: bool = False) -> dict[str, dict[str, Any]]:
     """The fields of :data:`STAGE_KEYS` of each task in *task_ids*, through the session *db*
     of the bound tenant. The caller passes only tasks that the member sees.
     The runs and their children are read only while the runs flag is on."""
@@ -500,7 +561,8 @@ async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, A
         by_task.get(str(_get(ref, "task_id")), {"refs": []})["refs"].append(ref)
     return {
         t: work_stage(runs=got["runs"], children=got["children"], refs=got["refs"],
-                      category=categories.get(t), releases=releases.get(t, []), task_id=t)
+                      category=categories.get(t), releases=releases.get(t, []), task_id=t,
+                      with_records=with_records)
         for t, got in by_task.items()
     }
 
@@ -527,13 +589,23 @@ async def attach_work_stage(
 async def attach_map_stages(answer: dict[str, Any]) -> dict[str, Any]:
     """Fill :data:`STAGE_KEYS` on each run of a map answer (``task_id``), in
     place. The one call site of ``shape=map``, after the read closed its
-    session. A map with no run opens no session."""
+    session. A map with no run opens no session.
+
+    AMR-11: each stage gets ``record`` (:data:`MAP_STAGE_ITEM_KEYS`). The id
+    stays only when the child is a row of ``children`` of this answer, which
+    the ONE ``seen`` text gave. Any other id reads null, so a record of a run
+    that the viewer cannot see names no one and leaks no id."""
     runs = [r for r in answer.get("runs") or () if isinstance(r, dict)]
     ids = [str(r["task_id"]) for r in runs if r.get("task_id")]
     stages: dict[str, dict[str, Any]] = {}
     if ids:
         async with _tenant_session() as db:
-            stages = await task_stages(db, ids)
+            stages = await task_stages(db, ids, with_records=True)
+    shown = {str(c.get("child_id")) for c in answer.get("children") or ()
+             if isinstance(c, dict) and c.get("child_id")}
     for run in runs:
-        run.update(stages.get(str(run.get("task_id"))) or empty_stage())
+        got = stages.get(str(run.get("task_id"))) or empty_stage()
+        run.update({**got, "stages": [
+            {**item, "record": item["record"] if item.get("record") in shown else None}
+            for item in got["stages"]]})
     return answer

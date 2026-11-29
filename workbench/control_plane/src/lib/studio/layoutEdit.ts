@@ -31,6 +31,7 @@ export const PRESET_LABELS: Readonly<Record<LayoutName, string>> = {
   dashboard: "Dashboard",
   work_queue: "Work queue",
   approval_queue: "Approval queue",
+  app_home: "App Home",
 };
 
 export const GRID_BACK_WHY = "A page needs a view. Put a view in a region before you go back to the free grid.";

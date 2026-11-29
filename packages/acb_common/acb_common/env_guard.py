@@ -350,6 +350,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
+    # WS-KG KG-20: GRAPH_CONNECTION_ORGS opens the nightly read of the Zoho
+    # Books customers of an org into graph edges. A tenant must not open it
+    # for another org, so only the operator writes it.
+    "GRAPH_CONNECTION_ORGS",
     # WS-KG KG-21: GRAPH_KEYS_ORGS turns on the E.164 phone key of the graph
     # sweep for an org. A tenant must not open it for another org, so only the
     # operator writes it.
@@ -620,7 +624,8 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     "KNOWLEDGE_",
     # WS-63 PZ-25: the assistant profile. ASSISTANT_PROFILE_ORGS opens it for
     # an org, so a tenant that set it could open it for every org on the box.
-    # The prefix covers ASSISTANT_PROFILE_CARD_WRITES_ORGS (PZ-32) too. It
+    # The prefix covers ASSISTANT_PROFILE_CARD_WRITES_ORGS (PZ-32) and
+    # ASSISTANT_PROFILE_CONCERNS_ORGS (PZ-54) too. It
     # does not cover ASSISTANT_CHAT_SUMMARY_ORGS (PZ-33), which is an exact
     # name above.
     "ASSISTANT_PROFILE_",

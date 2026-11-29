@@ -913,6 +913,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # holds the other 13, and it follows ``studio`` (tool_packs.FOLLOWS). A Studio turn takes
     # both by its surface. Beside the email pack that is 110 tools (MAX_REQUEST_TOOLS).
     # STB-6b put its writes in studio-workflows.
+    # STU-J2b-3a put the approval tools in `studio-approvals` below, a dark pack of the same owner.
     # A run loads a pack only where tool packs are on, and the pack builds nothing for an org that
     # STUDIO_ORGS does not hold.
     "studio": {
@@ -985,6 +986,35 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "studio_record_delete",
             "studio_app_read",
             "studio_workflow_read",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # STU-J2b-3a (task 3090): the four approval tools of the org share, as a dark pack of
+    # the studio owner. The studio family is at its room limit (23 tools, STB-6a), so the
+    # approval tools live in their own pack. It is NOT in tool_packs.FOLLOWS, so it is off
+    # until the owner names it in the pack list of the box. It loads by its own words only, never by the
+    # Studio surface, so a Studio turn that also loads the email pack keeps its room.
+    "studio-approvals": {
+        "label": "AI Studio approvals",
+        "summary": (
+            "Ask for the approval of an app version for the organization, list the versions "
+            "that wait, and approve or reject one."
+        ),
+        "description": (
+            "A tool pack: the approval tools of AI Studio, for the main assistant to load "
+            "when a turn names an approval for the organization. The owner of an app asks for "
+            "the approval of one version. A holder of studio:publish lists the versions that "
+            "wait, and approves or rejects one after one card. A run loads a pack only where "
+            "tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_request_approval",
+            "studio_list_approvals",
+            "studio_approve",
+            "studio_reject",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1297,23 +1327,35 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # topic. A delete always shows one card. The owner is org-admin, which never
     # runs as an agent. It is NOT in FOLLOWS: only the owner's pack list turns it
     # on (tool_packs.packs_on). Fence: test_chat_thread_tools.py.
+    # PAR-11 part b (task 4013): eight tools of who is in a chat join the same
+    # pack (chat_room_tools.py). Each write shows one card. Fence:
+    # test_chat_room_tools.py.
     "chat-threads": {
         "label": "Chat list",
         "summary": (
             "List your chats and topics, rename, archive, restore, delete or move a chat, "
-            "or make a topic."
+            "make a topic, and see or change who is in a chat."
         ),
         "description": (
             "A tool pack: the chat list of the member, for the main assistant to load when "
-            "a turn asks to list, rename, archive, restore, delete or move a chat, or to "
-            "make a topic. A delete always shows one card, and the route acts as the "
-            "member. A run loads a pack only where tool packs are on, so until then this "
-            "switch has no effect."
+            "a turn asks to list, rename, archive, restore, delete or move a chat, to "
+            "make a topic, or to see or change who is in a chat. A delete and each change "
+            "of who is in a chat always show one card, and the route acts as the member. "
+            "A run loads a pack only where tool packs are on, so until then this switch "
+            "has no effect."
         ),
         "tools": (
             "list_chats",
             "edit_chat",
             "delete_chat",
+            "chat_room",
+            "share_directory",
+            "share_chat",
+            "change_chat_role",
+            "remove_from_chat",
+            "set_chat_history",
+            "add_chat_agent",
+            "remove_chat_agent",
         ),
         "owner": "org-admin",
         "core": False,
