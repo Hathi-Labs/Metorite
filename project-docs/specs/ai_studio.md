@@ -1118,7 +1118,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5.md) |
 | **AF-5b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5b.md) |
 | **AF-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-6.md) |
-| **AF-7** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-7.md) |
+| **AF-7** | 🔨 BUILT, dark (2026-11-29) | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-7.md) |
 | **AF-8a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8a.md) |
 | **AF-8d** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8d.md) |
 | **AF-8e** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8e.md) |
@@ -1144,6 +1144,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **E7a** | 🔨 BUILT (2026-11-15, task 3341) | STD | AGENT-SAFE | [row](ai_studio_rows/E7a.md) |
 | **E7f** | 🔨 BUILT (2026-11-15, task 3382) | STD | AGENT-SAFE | [row](ai_studio_rows/E7f.md) |
 | **E7b** | 🔨 BUILT (2026-11-15, task 3340) | STD | AGENT-SAFE | [row](ai_studio_rows/E7b.md) |
+| **E7e** | 🔨 BUILT (2026-11-15, task 3373) | STD | AGENT-SAFE | [row](ai_studio_rows/E7e.md) |
 | **E8a** | 🔨 BUILT, dark (2026-11-13, task 3095) | HIGH | AGENT-SAFE | [row](ai_studio_rows/E8a.md) |
 | **E8b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E8b.md) |
 | **E8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E8c.md) |

@@ -49,10 +49,21 @@ __all__ = [
     "skill_module_name",
 ]
 
-DEFAULT_INSTRUCTIONS = (
-    "You are a Metorite agent. Use the provided tools to answer the "
-    "user's request accurately, and cite a source URL whenever one is available."
-)
+
+def _default_instructions() -> str:
+    # AROH-3 (task 4240): the agent names the product of this deployment's
+    # brand. With no `BRAND` setting it reads exactly as it did before.
+    from acb_common.brand import current_brand
+
+    name = current_brand().product_name
+    article = "an" if name[:1].lower() in "aeiou" else "a"
+    return (
+        f"You are {article} {name} agent. Use the provided tools to answer the "
+        "user's request accurately, and cite a source URL whenever one is available."
+    )
+
+
+DEFAULT_INSTRUCTIONS = _default_instructions()
 
 
 def skill_module_name(repo: str) -> str:

@@ -24,6 +24,7 @@
       "tests/unit/test_api_templates.py",
       "tests/unit/test_aroh_sql_test_script.py",
       "tests/unit/test_assistant_profile_concern_r8.py",
+      "tests/unit/test_brand_layer.py",
       "tests/unit/test_byok_disabled.py",
       "tests/unit/test_caddy_auth_gate.py",
       "tests/unit/test_card_act.py",
@@ -208,6 +209,7 @@
       "workbench/control_plane/src/app/signin/signin.test.ts",
       "workbench/control_plane/src/app/signup/signup.test.ts",
       "workbench/control_plane/src/components/rawControls.test.ts",
+      "workbench/control_plane/src/lib/brand.test.ts",
       "workbench/control_plane/src/lib/chatResume.test.ts",
       "workbench/control_plane/src/lib/e2eGate.test.ts",
       "workbench/control_plane/src/lib/emailOtpAdapter.test.ts",
@@ -219,6 +221,7 @@
       "workbench/control_plane/src/lib/theme/fieldFocus.test.ts",
       "workbench/control_plane/src/lib/theme/motion.test.ts",
       "workbench/control_plane/src/lib/uiGates.test.ts",
+      "workbench/operator_console/src/lib/brand.test.ts",
       "workbench/operator_console/src/lib/catalog.test.ts",
       "workbench/operator_console/src/lib/route_gate.test.ts"
     ],
