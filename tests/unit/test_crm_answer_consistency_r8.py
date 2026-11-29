@@ -308,7 +308,9 @@ async def test_a_filter_of_another_script_counts_only_its_own_value(
     assert (asked.json()["total"], asked.json()["records"]) == (100, 1), asked.json()
 
 
-async def test_a_symbol_and_a_no_break_space_keep_each_value(af, app_engine) -> None:
+async def test_a_symbol_and_a_no_break_space_keep_each_value(
+    af, app_engine, monkeypatch,
+) -> None:
     """Task 4282: "C++" counted "C" and "C#", and a value that ends in a
     no-break space counted nothing."""
     from urllib.parse import quote
@@ -338,6 +340,15 @@ async def test_a_symbol_and_a_no_break_space_keep_each_value(af, app_engine) -> 
     assert await total("C++") == (10, 1)
     assert await total("C#") == (100, 1)
     assert await total("Nashik") == (21000, 2)
+    # The leaf of a `query` reads the same match (SEM-1b).
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "semantic_model_orgs", p.org_a, raising=False)
+    leaf = quote(json.dumps([{"field": "Circle", "op": "eq", "value": "C++"}]))
+    asked = await call(p, member(p.org_a), "GET",
+                       "/crm/aggregate?entity=module:Invoices&measure=sum"
+                       f"&field=IPF_Charges&query={leaf}")
+    assert (asked.json()["total"], asked.json()["records"]) == (10, 1), asked.json()
 
 
 async def test_the_term_fact_reaches_the_facts(af, app_engine, monkeypatch) -> None:

@@ -281,12 +281,13 @@ def _initials(text: str) -> str:
 
 def _expands(short: str, long: str) -> bool:
     """True when *short* is a short form of *long*: its start (3 letters or
-    more, no space, no letter cut from its marks, and no meaning mark cut
-    off), or the initials of a value of two or more words."""
-    if short == long or not short or " " in short:
+    more, no space, and no letter cut from its marks), or the initials of a
+    value of two or more words. Both hold the same meaning marks, so a short
+    form never drops "+" or "#"."""
+    if short == long or not short or " " in short or _meaning(short) != _meaning(long):
         return False
     if (_letters(short) >= SHORT_MIN and long.startswith(short)
-            and not _is_mark(long[len(short)]) and long[len(short)] not in MEANING_MARKS):
+            and not _is_mark(long[len(short)])):
         return True
     return _letters(short) >= 2 and short == _initials(long)
 
@@ -298,18 +299,22 @@ def _value_words(text: Any) -> str:
     with an emoji selector is no word. :func:`words` keeps only a-z and 0-9,
     so it reads each value of another script as the same empty value, and
     :func:`value_matches` would count them all (task 4280). A symbol that
-    changes a meaning stays (task 4282): each of :data:`MEANING_MARKS`, and a
-    minus before a number that starts a word, so "A+", "C#" and "-5" are not
-    "A", "C" and "5"."""
+    changes a meaning stays (task 4282): each of :data:`MEANING_MARKS` as a
+    word of its own, and a minus that leads a number, with no letter and no
+    digit before it. So "A+", "C#" and "-5" are not "A", "C" and "5", while
+    "North+South" is "North + South" and "Area-6" is "Area 6"."""
     text = _CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))).lower()
     text = unicodedata.normalize("NFC", text)
     kept: list[str] = []
+    named = False  # a letter or a digit stands before
     for i, ch in enumerate(text):
         before = kept[-1] if kept else " "
-        letter = _is_mark(ch) and before != " " and before not in MEANING_MARKS
-        if ch.isalnum() or ch in MEANING_MARKS or letter:
+        if ch.isalnum() or (_is_mark(ch) and before != " "):
             kept.append(ch)
-        elif ch in _MINUS and text[i + 1:i + 2].isdigit() and not before.isalnum():
+            named = True
+        elif ch in MEANING_MARKS:
+            kept += [" ", ch, " "]
+        elif ch in _MINUS and not named and text[i + 1:i + 2].isdigit():
             kept.append("-")
         else:
             kept.append(" ")
@@ -320,6 +325,12 @@ def _value_words(text: Any) -> str:
 MEANING_MARKS = ("+", "#")
 #: The hyphen and the minus sign, which are a sign before a number.
 _MINUS = ("-", "\u2212")
+
+
+def _meaning(text: str) -> list[str]:
+    """The meaning marks of a value, in order. A short form must hold the same
+    ones as the value that it stands for."""
+    return [ch for ch in text if ch in MEANING_MARKS]
 
 
 def _is_mark(ch: str) -> bool:

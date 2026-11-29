@@ -778,6 +778,10 @@ def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
     ("5", ["-5", "+5"]),
     ("\u22125", ["5"]),
     ("Gold", ["Gold+"]),
+    ("Gold", ["Gold +"]),
+    ("Gol", ["Gold+"]),
+    ("CD", ["C++ Developer"]),
+    ("Tier", ["Tier #2"]),
     ("Plan 100", ["Plan 100+"]),
 ])
 def test_a_symbol_that_changes_a_meaning_stays(asked: str, others: list[str]) -> None:
@@ -790,7 +794,10 @@ def test_a_symbol_that_changes_a_meaning_stays(asked: str, others: list[str]) ->
 
 @pytest.mark.parametrize(("asked", "same"), [
     ("north east", "North-East"), ("A-1 Block", "A 1 block"), ("c++", "C++"),
-    ("Mumbai", "Mumbai\u00a0"), ("-5", "\u22125"),
+    ("Mumbai", "Mumbai\u00a0"), ("-5", "\u22125"), ("Mumbai+Pune", "Mumbai + Pune"),
+    ("A+", "A +"), ("Plot #5", "Plot#5"), ("10 -20", "10-20"), ("Phase -2", "Phase-2"),
+    ("Sec.-5", "Sec 5"), ("(A)-1", "A 1"),
+    ("\u0926\u093f\u0932\u094d\u0932\u0940-6", "\u0926\u093f\u0932\u094d\u0932\u0940 6"),
 ])
 def test_an_equal_value_still_counts(asked: str, same: str) -> None:
     from gateway.crm_sync.terms import value_matches

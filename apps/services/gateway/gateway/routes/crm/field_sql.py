@@ -3337,7 +3337,7 @@ def overlay_weighted(
 #: rule of the executor, so " Won " counts as "Won" and never shows as a value
 #: with no entry. An object or a list is no value, as there. Task 3127: the
 #: three reads of the field read the detoasted copy, so a row is read once.
-_TRIMMED = f"btrim({DETOAST_COLUMN} ->> :{_GROUP_KEY}, {_TEXT_TRIM})"
+_TRIMMED = f"btrim({DETOAST_COLUMN} ->> :{_GROUP_KEY}, E' \\t\\r\\n\\f\\x0b')"
 _VALUE_COUNTS_SQL = (
     f"SELECT {_TRIMMED} AS v, count(*) AS n "
     f"FROM crm_module_records{DETOAST_JOIN} "
