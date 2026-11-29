@@ -827,53 +827,6 @@ def test_a_marked_value_still_makes_a_short_form_ambiguous(
     assert value_matches(asked, distinct) == [asked]
 
 
-@pytest.mark.parametrize("channel", ["web", "text"])
-async def test_another_word_of_a_term_asks_one_question_a_turn(
-    monkeypatch, channel: str,
-) -> None:
-    """Task 4343: the reply asks once in a turn. The same word asks again, and
-    each other word reads the best guess, with no second question."""
-    from acb_skills import crm_tools
-
-    async def get(path: str, params: Any = None, **_: Any) -> dict[str, Any]:
-        word = params["term"]
-        other = word != "IP billing"
-        return {"word": word, "other_word": other, "id": "term:Invoices:ip-billing",
-                "ask": None if other else {"id": "term:Invoices:ip-billing"},
-                "candidates": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}]}
-
-    totals = {"a": 100.0, "b": 900.0}
-
-    async def read(params: dict[str, Any], key: str) -> dict[str, Any]:
-        return {"total": totals[key], "records": 1}
-
-    async def answered(*_a: Any, **_k: Any) -> str:
-        return "A TOTAL"
-
-    monkeypatch.setattr(crm_tools, "_get", get)
-    monkeypatch.setattr(crm_tools, "_term_read", read)
-    monkeypatch.setattr(crm_tools, "_term_answer", answered)
-    if channel == "web":
-        token = crm_tools.open_asks_for_run()
-        crm_tools.mark_answer_tool(True)
-        close = crm_tools.release_asks
-    else:
-        token = crm_tools._TEXT_ASKS.set(crm_tools.TextAsks(channel="whatsapp"))
-        close = crm_tools._TEXT_ASKS.reset
-
-    async def total(word: str) -> str:
-        return await crm_tools._term_total("module:Invoices", {"measure": "sum"}, None, word)
-
-    try:
-        first = await total("IP billing %")
-        assert first.startswith(crm_tools.ASK_FIRST) and "with no term" in first, first
-        assert await total("IP billing %") == first
-        assert await total("IP billing monthly") == "A TOTAL"
-        assert await total("IP billing") == "A TOTAL"
-    finally:
-        close(token)
-
-
 def test_the_value_count_of_the_stage_questions_keeps_its_trim() -> None:
     """Task 4282: the questions group a record by its raw stage value, so a
     count that trims a no-break space closes a question and moves nothing."""
@@ -993,3 +946,50 @@ def test_no_added_line_of_product_code_names_a_word_of_one_org() -> None:
         pytest.skip("no origin/main to compare with; the two tests above still hold")
     hits = [ln for ln in lines if ORG_WORDS.search(ln)]
     assert hits == [], hits
+
+
+@pytest.mark.parametrize("channel", ["web", "text"])
+async def test_another_word_of_a_term_asks_one_question_a_turn(
+    monkeypatch, channel: str,
+) -> None:
+    """Task 4343: the reply asks once in a turn. The same word asks again, and
+    each other word reads the best guess, with no second question."""
+    from acb_skills import crm_tools
+
+    async def get(path: str, params: Any = None, **_: Any) -> dict[str, Any]:
+        word = params["term"]
+        other = word != "IP billing"
+        return {"word": word, "other_word": other, "id": "term:Invoices:ip-billing",
+                "ask": None if other else {"id": "term:Invoices:ip-billing"},
+                "candidates": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}]}
+
+    totals = {"a": 100.0, "b": 900.0}
+
+    async def read(params: dict[str, Any], key: str) -> dict[str, Any]:
+        return {"total": totals[key], "records": 1}
+
+    async def answered(*_a: Any, **_k: Any) -> str:
+        return "A TOTAL"
+
+    monkeypatch.setattr(crm_tools, "_get", get)
+    monkeypatch.setattr(crm_tools, "_term_read", read)
+    monkeypatch.setattr(crm_tools, "_term_answer", answered)
+    if channel == "web":
+        token = crm_tools.open_asks_for_run()
+        crm_tools.mark_answer_tool(True)
+        close = crm_tools.release_asks
+    else:
+        token = crm_tools._TEXT_ASKS.set(crm_tools.TextAsks(channel="whatsapp"))
+        close = crm_tools._TEXT_ASKS.reset
+
+    async def total(word: str) -> str:
+        return await crm_tools._term_total("module:Invoices", {"measure": "sum"}, None, word)
+
+    try:
+        first = await total("IP billing %")
+        assert first.startswith(crm_tools.ASK_FIRST) and "with no term" in first, first
+        assert await total("IP billing %") == first
+        assert await total("IP billing monthly") == "A TOTAL"
+        assert await total("IP billing") == "A TOTAL"
+    finally:
+        close(token)
