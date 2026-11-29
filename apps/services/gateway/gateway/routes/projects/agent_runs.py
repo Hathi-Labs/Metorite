@@ -3242,6 +3242,37 @@ _SESSION_RUN_SQL = (
     " ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
 )
 
+#: SW-114c (review P2-2). The lock of one MCP session for its child writes.
+#: The box hook and the ``mcp_tool`` hook report one sub-agent at the same
+#: moment, and they can name two parents. Each child write of a caller with a
+#: session key takes this lock first, before the lock of a parent row, so the
+#: second write reads the child that the first one wrote. The key is the
+#: connection and the session key. A connection is of one member and one org.
+_SESSION_LOCK_SQL = (
+    "SELECT pg_advisory_xact_lock(hashtextextended("
+    "'child_session:' || CAST(:cid AS text) || ':' || CAST(:sk AS text), 0))"
+)
+
+
+async def _lock_child_session(db: Any, user: UserContext) -> str | None:
+    """SW-114c. Take :data:`_SESSION_LOCK_SQL` for the caller's MCP session,
+    and give its key. A caller with no session key takes no lock and gets
+    ``None``, so its child writes stay as they were."""
+    session = _agent_session(user)
+    if session:
+        await db.execute(text(_SESSION_LOCK_SQL), {
+            "cid": _agent_connection(user), "sk": session})
+    return session or None
+
+
+async def _open_session_child(db: Any, user: UserContext, session: str,
+                              agent_id: str) -> Any | None:
+    """SW-114c. The open sub-agent *agent_id* under any open task run of the
+    caller's session (:data:`_SESSION_CHILD_SQL`), or ``None``."""
+    return (await db.execute(text(_SESSION_CHILD_SQL), {
+        "me": _member(user), "cid": _agent_connection(user), "sk": session,
+        "aid": agent_id, "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
+
 
 @dataclass(frozen=True)
 class _ChildTarget:
@@ -3416,6 +3447,29 @@ _STOP_CHILD_SQL = (
     " RETURNING id"
 )
 
+#: SW-114c (review P2-1, P2-2). The OPEN sub-agent with this ``agent_id``
+#: under ANY open task run of one MCP session: the caller's member, the
+#: caller's connection and the SW-7 key, all three, as in
+#: :data:`_SESSION_RUN_SQL`. The key of the child names its parent
+#: (:func:`child_key`), so the child is the one of that parent. A stop through
+#: the word ``session`` ends it where it is, and a start of either path
+#: answers it in place of a second child. It never matches across two
+#: sessions or two connections.
+_SESSION_CHILD_SQL = (
+    f"SELECT {CHILD_COLUMNS} FROM pm_agent_runs c"
+    " JOIN pm_agent_runs r ON r.id = c.parent_run_id"
+    f" JOIN (SELECT {BOUND_ORG_SQL} AS id) bound_org"
+    "   ON c.organization_id = bound_org.id AND r.organization_id = bound_org.id"
+    " WHERE c.kind = 'child' AND c.job_kind IS NULL AND c.status = ANY(:open)"
+    "   AND c.member_email = :me"
+    "   AND c.idempotency_key = 'child:' || r.id::text || ':' || CAST(:aid AS text)"
+    "   AND r.task_id IS NOT NULL AND r.kind = 'run'"
+    "   AND r.member_email = :me AND r.connection_id = CAST(:cid AS uuid)"
+    "   AND r.session_key IS NOT NULL AND r.session_key = CAST(:sk AS text)"
+    "   AND r.status = ANY(:open)"
+    " ORDER BY c.created_at DESC, c.id DESC LIMIT 1"
+)
+
 
 def child_run_out(row: Any) -> dict[str, Any]:
     """The wire shape of one child run (SW-39). The name, the place and the
@@ -3536,6 +3590,14 @@ async def start_child_run(
     one 404, and nothing is written. The pick never crosses two sessions of
     one connection, and it never matches on the member and connection alone.
 
+    SW-114c (review P2-2): a box runs two hooks, and they can name two runs
+    of one session. So a start first takes the lock of the caller's session
+    (:func:`_lock_child_session`). With the word, an open child of this
+    ``agent_id`` under any open run of the session is the answer, 200, and
+    nothing is written. With a run id of the caller's session, the same open
+    child under another run of that session is the answer. A caller with no
+    session key keeps the run id rules as they were.
+
     Dark (SW-114): the route answers the one 404 of :data:`CHILD_PARENT_REFUSED`
     while ``AGENT_MAP_ORGS`` leaves out the caller's organization. That check
     comes first, before any read, lock or write (:func:`_child_writes_on`)."""
@@ -3553,11 +3615,20 @@ async def start_child_run(
         raise HTTPException(status_code=422, detail="agent_label names the agent type.")
     place = agent_place_of(user, payload.host, payload.model, payload.host_kind)
     async with _tenant_session() as db:
+        session = await _lock_child_session(db, user)
+        if target.run_id is None:
+            twin = await _open_session_child(db, user, target.session, payload.agent_id)
+            if twin is not None:
+                response.status_code = 200
+                return {"run": child_run_out(twin), "created": False, "ended": False}
         parent = await _child_parent(db, user, target)
         parent_id = str(parent.id)
         key = child_key(parent_id, payload.agent_id)
         old = (await db.execute(text(_CHILD_BY_KEY_SQL), {
             "rid": parent_id, "key": key})).fetchone()
+        if (old is None and target.run_id is not None and session is not None
+                and getattr(parent, "session_key", None) == session):
+            old = await _open_session_child(db, user, session, payload.agent_id)
         if old is not None:
             response.status_code = 200
             return {"run": child_run_out(old), "created": False, "ended": False}
@@ -3585,10 +3656,22 @@ async def _stop_child(user: UserContext, target: _ChildTarget, agent_id: str,
     parent check is the one of :func:`_parent_for_child` with ``start=False``.
     The UPDATE names the child, the parent, the key and the member, so it
     never ends another run. An unknown or ended child changes nothing.
-    SW-114c: with no run id, the parent is the newest open run of the
-    caller's session (:func:`_child_parent`)."""
+    SW-114c: with no run id, the stop ends the open child of *agent_id*
+    under ANY open run of the caller's session, so a newer run of the session
+    never hides it (review P2-1). The run of that child takes the lock and
+    the re-check of :func:`_parent_for_child`. With no such child, the parent
+    is the newest open run of the session (:func:`_child_parent`), and the
+    answer is the one of a run id for an unknown child."""
     async with _tenant_session() as db:
-        parent = await _child_parent(db, user, target, start=False)
+        await _lock_child_session(db, user)
+        twin = None
+        if target.run_id is None:
+            twin = await _open_session_child(db, user, target.session, agent_id)
+        if twin is not None:
+            parent = await _parent_for_child(db, user, str(twin.parent_run_id),
+                                             start=False, session=target.session)
+        else:
+            parent = await _child_parent(db, user, target, start=False)
         parent_id = str(parent.id)
         key = child_key(parent_id, agent_id)
         ts = await _clock(db)
