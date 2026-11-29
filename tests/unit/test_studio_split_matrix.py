@@ -667,12 +667,15 @@ F10B_CASES: dict[str, dict[str, Any]] = {
         "surface": "",
         "words": "update the studio app manifest and show the task dependencies",
     },
-    # The words alone name Studio and the email pack, on no surface. No pack is a
-    # hint, so the cap drops the twin that came with its parent, studio-more,
-    # and the email pack stays (``_new_victim``).
-    "studio_words_with_the_email_words_and_no_surface": {
+    # The words alone name Studio and the dark workflow pack, where the owner
+    # turned that pack on, on no surface. No pack is a hint, so the cap drops the
+    # twin that came with its parent, studio-more, and the workflow pack stays
+    # (``_new_victim``). The workflow pack comes after studio-more in PACKS, so
+    # with no twin step the cap would drop it.
+    "studio_words_with_the_workflow_words_and_no_surface": {
         "surface": "",
-        "words": "check my emails and open my studio app",
+        "words": "open my studio app and publish the workflow",
+        "workflows": True,
     },
 }
 
@@ -695,9 +698,9 @@ F10B_ROWS: dict[str, dict[str, Any]] = {
         "packs": ["projects-plan", "studio", "studio-records"],
         "skipped": ["projects", "studio-more"], "evicted": [], "tools": 97,
     },
-    "studio_words_with_the_email_words_and_no_surface": {
-        "packs": ["email", "studio", "studio-records"],
-        "skipped": ["studio-more"], "evicted": [], "tools": 101,
+    "studio_words_with_the_workflow_words_and_no_surface": {
+        "packs": ["studio", "studio-records", "studio-workflows"],
+        "skipped": ["studio-more"], "evicted": [], "tools": 80,
     },
 }
 
@@ -711,8 +714,9 @@ def test_a_sticky_core_keeps_its_place_before_its_hinted_twins() -> None:
     first tied twin in ``_follower_first`` -> studio-records leaves before
     studio-more -> red. Mutation: count the twins in the test of a pack that
     takes the place of its core pack -> the Studio core leaves -> red.
-    Mutation: drop the twin step of ``_new_victim`` -> the email pack leaves
-    a turn that names Studio and the mail -> red."""
+    Mutation: drop the twin step of ``_new_victim`` -> studio-workflows leaves
+    a turn whose words name Studio and a workflow write -> red. The approval
+    rows of ``test_pack_requests.py`` fence that step too."""
     got = matrix(F10B_CASES)
     assert not set(F10B_CASES) & set(CASES)
     for key, row in got.items():
