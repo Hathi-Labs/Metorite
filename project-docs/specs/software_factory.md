@@ -84,8 +84,9 @@ production:
 
 ## 1. The evidence
 
-The inventory read `origin/main` on 2026-11-29. The production flags were read
-by name the same day.
+The inventory read `origin/main` on 2026-11-29. The same day, an agent read
+the production flags by name, on the box, in the env files of the gateway and
+the edge.
 
 - **Intake.** `capture_intake` (`routes/projects/intake.py`) is the one entry
   for the chat, the MCP and the UI. It writes a task in triage and emits
@@ -161,6 +162,11 @@ One read in three layers:
 
 It returns only tasks that the member can open. The same read serves the API,
 the chat and the MCP (chat parity).
+
+The email capture already has a private `_find_similar_tasks`
+(`routes/tasks/capture_email.py`). It finds the same thread and a fuzzy title
+match. SF-2 moves that logic into the one read and makes the email capture
+call it. No second similarity check stays behind.
 
 ### 3.3 The triage verdict (SF-3, task 4309)
 
@@ -374,8 +380,12 @@ row (D174.7).
 ### 7.3 Similar public bugs before submit (SF-17, task 4327)
 
 While the reporter types, the page shows up to 3 similar known bugs. A bug
-shows only when an admin marked it with the audience "published" (KS-11, task
-2725). Only its public title and its public status show. "Me too" attaches the
+shows only when an admin marked it "public". A task has no audience today, so
+SF-17 adds one mark to a Bug task, with a public title. It uses the audience
+words of KS-11 (task 2725): internal, customer-safe and public. Only the public
+title and the public status show.
+
+"Me too" attaches the
 report to that bug. A bug with no public mark never shows, even when it is
 similar.
 
@@ -388,8 +398,9 @@ or another reporter.
 
 ### 7.5 The "fixed" notice (SF-19, task 4329)
 
-The page declares one send, "your report is fixed" (D174.2). An admin approves
-its template at publish. When the release record shows the fix live, Metorite
+The page declares one send, "your report is fixed". D174.2 covers a send that
+the manifest declares and an admin approves at publish. D237.4 extends it to
+this later send, on Live. An admin approves its template at publish. When the release record shows the fix live, Metorite
 sends it once to each reporter of that bug who asked for it. Such a reporter
 confirmed the email and ticked the box.
 
@@ -462,7 +473,7 @@ recommendations."
 | D237.1 | A public report page per project is rung F5, after F1 to F3. It is write-only. Its public reads are §7.3 and §7.4 only. D-PM-14 still holds for public boards |
 | D237.2 | GitHub: Metorite reads issues, posts one status comment at each step, and closes the issue on Live. Each repo opts in. Metorite stays the plan of record |
 | D237.3 | Duplicates: Metorite suggests, and a person accepts with one click. Only an exact key (the same issue, the same fingerprint) attaches with no person |
-| D237.4 | The reporter gets one "fixed" notice on Live, declared under D174.2, only after a confirmed email and a ticked box |
+| D237.4 | The reporter gets one "fixed" notice on Live. D237.4 extends D174.2 to this later declared send. It goes only after a confirmed email and a ticked box |
 | D237.5 | Set-up help is advice only: the team, the topology, the machines and a paste-in per person. Metorite starts no session |
 
 ## 11. What other apps do
