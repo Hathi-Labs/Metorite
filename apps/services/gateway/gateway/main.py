@@ -599,6 +599,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.graph_jobs_skipped", error=str(exc))
     try:
+        # The Books customer pass of the graph (WS-KG KG-20,
+        # gateway/kb_entities/graph_connections.py) registers its detached kind
+        # and seed hook at import. Dark: the seed needs GRAPH_CONNECTION_ORGS,
+        # GRAPH_SWEEP_ORGS and API_CONNECTIONS_ORGS. Its own try, as above.
+        from gateway.kb_entities import graph_connections as _kg_connections  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.graph_connection_jobs_skipped", error=type(exc).__name__)
+    try:
         # The failure sync kind, its seed hook and its prune hook register at
         # import (WS-TOF TOF-2e, gateway/failures/sync.py). Dark: each needs
         # TOOL_FAILURE_TASKS and the three ids. Its own try, for the reason above.

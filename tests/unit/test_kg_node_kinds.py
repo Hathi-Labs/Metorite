@@ -10,8 +10,9 @@ through ``tests/unit/test_kg_links_writer.py``.
    kind reads in the one vocabulary (CI-R1a).
 3. **A kind with no ``open`` reader never shows as a neighbour.** CI-R1b asks
    the stored edges only for a kind that some source of ``REGISTRY`` opens.
-   No source opens a new kind yet. The slice that gives one an ``open``
-   reader removes it from :data:`NOT_OPENED` here, on purpose.
+   The slice that gives one an ``open`` reader removes it from
+   :data:`NOT_OPENED` here, on purpose. KG-20 gives ``connection_record`` the
+   ``open`` of the ``connections`` source, with the grant of the connection.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ _SPEC = _ROOT / "project-docs/specs/knowledge_graph.md"
 
 NEW_KINDS = ("project", "calendar_event", "document", "studio_record", "connection_record")
 #: The new kinds that no source opens yet (point 3 above).
-NOT_OPENED = frozenset(NEW_KINDS)
+NOT_OPENED = frozenset(NEW_KINDS) - {"connection_record"}
 
 
 def test_node_kinds_hold_the_five_kinds_of_3_1a() -> None:
@@ -60,3 +61,15 @@ def test_no_source_opens_a_new_kind_yet() -> None:
         f"a source now opens {sorted(opened & NOT_OPENED)}. Remove the kind from "
         "NOT_OPENED, and give its neighbours an R8 visibility test."
     )
+
+
+def test_only_the_connections_source_opens_a_connection_record() -> None:
+    """KG-20: one source opens the kind, it has no search, and its gate is
+    the flag of the pass."""
+    from gateway.retrieval.sources import REGISTRY
+
+    openers = [s for s in REGISTRY.values()
+               if s.open is not None and "connection_record" in s.kinds]
+    assert [s.key for s in openers] == ["connections"]
+    (source,) = openers
+    assert source.searched is False and source.gate is not None

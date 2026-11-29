@@ -353,10 +353,17 @@ class Source:
     #: a source and sets True must name its evidence in §3.6. Fence:
     #: ``test_find_absence_declared.py``.
     proves_absence: bool = False
+    #: False for a source that only opens graph neighbours (KG-20). The route
+    #: never asks its search, never names it as searched, skipped or closed,
+    #: and its key is no ``apps`` value. Only :attr:`open` reads it.
+    searched: bool = True
 
     def reaches(self, user: UserContext) -> bool:
-        """True when *user* holds the feature and the app's switch is open."""
-        return holds(user, self.feature) and (self.gate is None or self.gate(user))
+        """True when *user* holds the feature and the app's switch is open.
+        A source with no feature (``""``) has no feature gate: its ``open``
+        checks a grant of each record itself (KG-20)."""
+        return ((not self.feature or holds(user, self.feature))
+                and (self.gate is None or self.gate(user)))
 
     async def near_names(
         self, user: UserContext, words: list[str], k: int,
@@ -1404,6 +1411,43 @@ async def _knowledge_opened(user: UserContext, refs: list[str]) -> list[Hit]:
     ]
 
 
+# ── The records of an outside API connection (KG-20) ────────────────────────
+
+
+def _connections_open(user: UserContext) -> bool:
+    """``GRAPH_CONNECTION_ORGS`` and ``API_CONNECTIONS_ORGS`` hold the org."""
+    from acb_common.api_connections_flag import api_connections_allowed
+
+    from gateway.kb_entities import graph_connections
+
+    org = user.organization_id
+    return graph_connections.connection_allowed(org) and api_connections_allowed(org)
+
+
+async def _no_search(user: UserContext, q: str, k: int) -> list[Hit]:
+    """The ``connections`` source has no search: the graph holds no text."""
+    return []
+
+
+async def _connections_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The grant of each connection, ``api_connections.granted``, as the
+    member (kg §6, KG-20). The title is generic: no name is stored, and this
+    slice runs no live read of the outside API."""
+    from gateway.kb_entities import graph_connections
+
+    ids = [ident for ref in refs
+           if (parts := str(ref).partition(":"))[0] == graph_connections.NODE_KIND
+           and (ident := parts[2])]
+    if not ids:
+        return []
+    return [
+        Hit(app="connections", kind=graph_connections.NODE_KIND, id=node_id,
+            title=graph_connections.title_of(template_id), hint="Connections",
+            href="/integrations")
+        for node_id, template_id in await graph_connections.open_records(user, ids)
+    ]
+
+
 #: Every source, in the order the command bar and the route ask them.
 REGISTRY: dict[str, Source] = {
     s.key: s
@@ -1432,5 +1476,9 @@ REGISTRY: dict[str, Source] = {
         # HRD-21: last, and never in the command bar (BAR_APPS). The route asks
         # it only when its switch is open and the request names the current chat.
         Source("chat", "chat", "Past chats", _chat, gate=_chat_open, current=True),
+        # KG-20: no search and no feature. It only opens the graph nodes of an
+        # outside connection, for a member with the grant of the connection.
+        Source("connections", "", "Connections", _no_search, gate=_connections_open,
+               open=_connections_opened, kinds=("connection_record",), searched=False),
     )
 }

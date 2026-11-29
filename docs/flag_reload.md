@@ -580,6 +580,15 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GRAPH_CONNECTION_ORGS` turns the Zoho Books customers of each listed org
+into graph nodes (`knowledge_graph.md` §9, KG-20). Each night one job reads the
+customers through `org_read`, and writes `books_customer` edges that hold ids
+only. Its one reader is
+`gateway.kb_entities.graph_connections.connection_allowed`. The job also needs
+`GRAPH_SWEEP_ORGS` and `API_CONNECTIONS_ORGS`. A reload applies a change at the
+next seed. The flip is AGENT-SAFE under the `enforcement-flip` grant, after
+the owner sees the first live Zoho consent.
+
 `GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
 (`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in
 E.164 form, and a number that 5 records or more share links nothing. Its

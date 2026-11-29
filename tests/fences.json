@@ -371,6 +371,7 @@
       "tests/unit/test_invite_console_mirror.py",
       "tests/unit/test_invited_member_promotion.py",
       "tests/unit/test_kg31_sweep_alias_r8.py",
+      "tests/unit/test_kg_connection_nodes_r8.py",
       "tests/unit/test_kg_entity_visibility_r8.py",
       "tests/unit/test_kg_node_kinds_r8.py",
       "tests/unit/test_kg_resolve_r8.py",

@@ -243,8 +243,14 @@ async def test_no_credential_reaches_the_log_or_the_error(
                                "refused": "refused", "echo": "ok"}[fault]
 
 
+#: The ONE caller of ``org_read`` under ``apps/`` (KG-20). A new caller is a
+#: new background read of an outside API, and it needs its own review.
+ORG_READ_CALLERS = ["apps/services/gateway/gateway/kb_entities/graph_connections.py"]
+
+
 def test_nothing_calls_org_read_yet() -> None:
-    """API-10b ships no caller. KG-20 adds the first one, and changes this test."""
+    """API-10b shipped no caller. KG-20 adds the first and only one: the
+    Books customer pass of the graph. Every other path stays free of it."""
     import ast
     from pathlib import Path
 
@@ -261,7 +267,7 @@ def test_nothing_calls_org_read_yet() -> None:
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
                 if name == "org_read":
-                    callers.append(str(path))
+                    callers.append(path.relative_to(root.parent).as_posix())
             if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("api_org_read"):
-                callers.append(str(path))
-    assert callers == []
+                callers.append(path.relative_to(root.parent).as_posix())
+    assert sorted(set(callers)) == ORG_READ_CALLERS
