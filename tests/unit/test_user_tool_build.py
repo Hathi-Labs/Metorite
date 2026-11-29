@@ -919,6 +919,15 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
     monkeypatch.setattr(sandbox_capabilities, "mint", mint)
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", nothing)
     monkeypatch.setattr(sandbox_capabilities, "door_counts", counts)
+
+    async def no_faults(org: str, token_sha256: str) -> int:
+        return 0
+
+    # Each smoke round reads its 5xx count (decision 20). The R8 world has no
+    # Redis, so the count is faked as the door counts are.
+    from acb_auth import sandbox_door_faults
+    _keep_real_door_faults()
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", no_faults)
     world = runs_world
     chat = _chat(world, world.a, ANA)
     gap = str(uuid.uuid4())
