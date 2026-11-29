@@ -430,10 +430,13 @@ def _name_form(words: str) -> str:
 
 
 def _fold_case(text: str) -> str:
-    """*text* in lower case, as Postgres lowers it for the read of the names:
-    a final sigma reads as a sigma, and the Turkish capital I with a dot as
-    "i". No letter becomes another letter, so "\u00df" stays itself."""
-    return text.replace("\u0130", "i").lower().replace("\u03c2", "\u03c3")
+    """*text* in NFC and lower case, as Postgres lowers it for the read of
+    the names: a final sigma reads as a sigma, and the Turkish capital I with
+    a dot as "i", in either spelling. No letter becomes another letter, so
+    "\u00df" stays itself. NFC comes first, so a split capital I is one
+    letter before its case goes."""
+    text = unicodedata.normalize("NFC", text).replace("\u0130", "i").lower()
+    return text.replace("i\u0307", "i").replace("\u03c2", "\u03c3")
 
 
 def _name_forms(text: str) -> set[str]:

@@ -87,6 +87,9 @@ def test_dots_spaces_and_case_keep_one_customer_whole(asked: str, bound: list[st
 
 @pytest.mark.parametrize(("asked", "names"), [
     ("ipek", ["\u0130pek Yarn", "ipek yarn"]),
+    ("ipek", ["\u0130pek Yarn", "I\u0307pek Yarn"]),
+    ("\u0130pek", ["\u0130pek Yarn", "I\u0307pek Yarn", "ipek yarn"]),
+    ("I\u0307pek Yarn", ["\u0130pek Yarn", "I\u0307pek Yarn", "i\u0307pek yarn"]),
     ("\u03bf\u03b4\u03bf\u03c3", ["\u039f\u0394\u039f\u03a3 Cargo",
                                 "\u03bf\u03b4\u03bf\u03c2 cargo",
                                 "\u03bf\u03b4\u03bf\u03c3 cargo"]),
