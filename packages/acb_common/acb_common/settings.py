@@ -1345,6 +1345,20 @@ class Settings(FlagRegistry):
     # only a task URL on this host, so a staging URL never links in production.
     app_public_url: str = "https://app.metorite.com"
 
+    # ── The release record (WS-MCP SW-72, agent_coordination.md row SW-72) ──
+    #
+    # OPERATOR settings in the pattern of GH-1. They live in /opt/acb/app/.env,
+    # and the `app-env` entry of scripts/secrets.sh pushes them. In v1 each box
+    # serves ONE org: `release_record_org` is the org of every record, and the
+    # route never takes the org from the body. `release_record_secret` is the
+    # HMAC key of X-Metorite-Signature on `POST /releases`. The deploy workflow
+    # holds the same key as the secret METORITE_RELEASE_KEY. With either value
+    # empty, the route answers 404 and checks nothing. The names start with
+    # RELEASE_, a platform prefix of `env_guard`, so no tenant write can set
+    # one. Fence: tests/unit/test_release_events_r8.py.
+    release_record_secret: str = ""
+    release_record_org: str = ""
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,
@@ -1935,7 +1949,7 @@ class Settings(FlagRegistry):
     # `2026-07-28` header gets 400 `-32600`, and `initialize` never answers
     # `2026-07-28`. Only the edge reads it.
     # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
-    # a box is gate `enforcement-flip`, after EA-3c-3 and EA-3c-5.
+    # a box is gate `enforcement-flip`, after EA-3c-4 and EA-3c-5.
     agent_mcp_2026_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default

@@ -6,7 +6,7 @@
 --
 -- SET NOT NULL + FK + index. ⚠️ THIS IS THE ACCESS EXCLUSIVE PHASE — it scans each table. Apply in a window, table by table if necessary, and never behind a long-running transaction (see the generator docstring: that is the exact shape of the 14h44m outage).
 --
--- Tables in this phase: 207
+-- Tables in this phase: 208
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -1623,6 +1623,18 @@ ALTER TABLE pm_task_refs ADD CONSTRAINT pm_task_refs_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_task_refs_org_idx ON pm_task_refs (organization_id);
 
+-- pm_release_events
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_release_events WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_release_events still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_release_events ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_release_events ADD CONSTRAINT pm_release_events_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_release_events_org_idx ON pm_release_events (organization_id);
+
 -- pm_task_personal
 DO $$
 BEGIN
@@ -3145,6 +3157,18 @@ ALTER TABLE kb_source_includes ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE kb_source_includes ADD CONSTRAINT kb_source_includes_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS kb_source_includes_org_idx ON kb_source_includes (organization_id);
+
+-- agent_box_health
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM agent_box_health WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: agent_box_health still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE agent_box_health ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE agent_box_health ADD CONSTRAINT agent_box_health_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS agent_box_health_org_idx ON agent_box_health (organization_id);
 
 -- pm_task_vectors
 DO $$

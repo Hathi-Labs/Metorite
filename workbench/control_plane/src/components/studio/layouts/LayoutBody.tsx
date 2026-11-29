@@ -32,15 +32,18 @@ export interface LayoutBodyProps {
   tableHeader?: ReactNode;
   /** A control row above the stats of a dashboard, such as the period (STU-LY-7b). */
   layoutHeader?: ReactNode;
+  /** The first line of App Home (LOOK-1). The other presets ignore it. */
+  greeting?: ReactNode;
 }
 
 /** The presets that this file draws. A later slice adds one. */
-export const DRAWN_LAYOUTS: readonly LayoutName[] = ["table_workspace", "board", "dashboard", "work_queue", "approval_queue"];
+export const DRAWN_LAYOUTS: readonly LayoutName[] = ["table_workspace", "board", "dashboard", "work_queue", "approval_queue", "app_home"];
 
-export default function LayoutBody({ layout, regions, renderView, titleOf, tableHeader, layoutHeader }: LayoutBodyProps) {
+export default function LayoutBody({ layout, regions, renderView, titleOf, tableHeader, layoutHeader, greeting }: LayoutBodyProps) {
   if (!DRAWN_LAYOUTS.includes(layout)) {
     return <p data-layout-pending={layout} className="text-sm text-muted-foreground">This layout is not drawn yet.</p>;
   }
+  if (layout === "app_home") return <AppHome regions={regions} renderView={renderView} titleOf={titleOf} greeting={greeting} />;
   if (layout === "dashboard") return <Dashboard regions={regions} renderView={renderView} titleOf={titleOf} header={layoutHeader} />;
   if (layout === "work_queue" || layout === "approval_queue") {
     return <Queue layout={layout} regions={regions} renderView={renderView} titleOf={titleOf} />;
@@ -116,6 +119,54 @@ function Queue({ layout, regions, renderView, titleOf }: Pick<LayoutBodyProps, "
         {list}
         {detail}
       </div>
+    </div>
+  );
+}
+
+/**
+ * App Home (LOOK-1, `studio_layouts.md` section 11). A greeting, up to 4 numbers, the work that needs the member,
+ * and what changed lately. No region is required: a Home with a greeting alone is valid. Each part is its own
+ * labelled region, so one failed view never blanks the page.
+ */
+function AppHome({ regions, renderView, titleOf, greeting }: Pick<LayoutBodyProps, "regions" | "renderView" | "titleOf" | "greeting">) {
+  const part = (id: string) => {
+    const node = renderView(id);
+    return node ? <section key={id} aria-label={titleOf(id)} className="min-w-0">{node}</section> : null;
+  };
+  // A number with a long value takes two columns, so it stays large enough to read (`StudioStat`), as on a dashboard.
+  const tile = (id: string) => {
+    const node = renderView(id);
+    return node ? <section key={id} aria-label={titleOf(id)} className="min-w-0 has-[[data-stat-wide]]:col-span-2">{node}</section> : null;
+  };
+  const kpis = (regions.kpis ?? []).map(tile);
+  const work = (regions.worklist ?? []).map((id) => [id, part(id)] as const).filter(([, n]) => n !== null);
+  const recent = (regions.recent ?? []).map((id) => [id, part(id)] as const).filter(([, n]) => n !== null);
+  // A Home with no part asks the member for the next step, so the page is never blank (spec section 11.3).
+  const empty = kpis.every((x) => x === null) && work.length === 0 && recent.length === 0;
+  return (
+    <div data-layout="app_home" className="@container flex min-w-0 flex-col gap-4 sm:gap-5">
+      {greeting ? <p data-home-greeting className="text-lg font-semibold text-foreground sm:text-xl">{greeting}</p> : null}
+      {empty ? (
+        <p data-home-empty className="text-sm text-muted-foreground">
+          This home page has nothing to show yet. Add a number or a list to it.
+        </p>
+      ) : null}
+      {kpis.some((x) => x !== null) ? (
+        // The width of the page decides, not of the window: the shell rail and the app rail take room (DESIGN_SYSTEM §6).
+        <div data-home-kpis className="grid grid-cols-2 gap-3 sm:gap-4 @3xl:grid-cols-4">{kpis}</div>
+      ) : null}
+      {work.map(([id, node]) => (
+        <div key={id} data-home-worklist className="flex min-w-0 flex-col gap-2">
+          <h2 className="text-sm font-semibold text-foreground">Needs you</h2>
+          {node}
+        </div>
+      ))}
+      {recent.map(([id, node]) => (
+        <div key={id} data-home-recent className="flex min-w-0 flex-col gap-2">
+          <h2 className="text-sm font-semibold text-foreground">Recent</h2>
+          {node}
+        </div>
+      ))}
     </div>
   );
 }

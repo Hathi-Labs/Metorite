@@ -57,8 +57,12 @@ never passes and never fails a stage.
 * ``merge``: ``passed`` only by a merged pull request reference (``state =
   'merged'`` or ``merged_at``). Else a ``merge_queue`` job gives ``pending``
   "in queue", or ``pending`` "claimed failed" when it failed.
-* ``release`` and ``live``: the SW-72 release record (task 4251). It has no
-  store on main, so :func:`release_records` returns no record, and both read
+* ``release`` and ``live``: the SW-72 release record (task 4251,
+  ``pm_release_events``, migration 538), read by :func:`release_records`.
+  The first record that lists a MERGED pull request reference of the task
+  passes ``release`` at its ``released_at``, and ``live`` at its
+  ``live_at``, each with the run URL as the link. A record that lists only a
+  reference that is not merged passes nothing. With no record, both read
   ``pending`` with the detail "no release record". A ``release`` job is a
   lane claim and passes nothing.
 
@@ -77,7 +81,9 @@ org, the flag of the map read. The map read is behind the same flag.
 Every record that this module reads is a record of such a task: its runs and
 their children (``GET /projects/tasks/{id}/agent-runs`` lists them to each
 member who sees the task) and its references (``GET .../refs``, the same
-rule). So no state, time or link names a row that the member cannot see.
+rule). A release record is read only through a reference of such a task, and
+it gives only its times and its run URL. So no state, time or link names a
+row that the member cannot see.
 """
 
 from __future__ import annotations
@@ -472,15 +478,51 @@ SELECT t.id, s.category
 """
 
 
-async def release_records(db: Any, task_ids: Sequence[str]) -> dict[str, list[Any]]:
-    """The SW-72 release records of each task. None today.
+#: The SW-72 release records of the tasks (migration 538). One row for each
+#: pull request reference of a task that a record lists, earliest release
+#: first. ``pr_refs`` holds the key of ``pm_task_refs.ref``, so the join is
+#: on that key, through the GIN index of ``pr_refs``. The record comes from
+#: the GitHub deploy workflow, so only a GitHub reference matches: a
+#: Bitbucket reference has the same ``owner/repo#N`` key. Both tables carry
+#: the org arm beside FORCE RLS. The reference may be in any state here.
+#: :func:`work_stage` passes a stage only for a MERGED reference.
+_RELEASES_SQL = f"""
+SELECT r.task_id, r.url, e.released_at, e.live_at, e.run_url
+  FROM pm_task_refs r
+  JOIN pm_release_events e
+    ON e.organization_id = r.organization_id
+   AND e.pr_refs @> ARRAY[r.ref]
+ WHERE r.task_id = ANY(CAST(:ids AS uuid[]))
+   AND r.kind = 'pull_request'
+   AND r.provider = 'github'
+   AND r.organization_id = {BOUND_ORG_SQL}
+   AND e.organization_id = {BOUND_ORG_SQL}
+ ORDER BY r.task_id, e.released_at ASC, e.created_at ASC, e.id ASC
+"""
 
-    TODO(SW-72, task 4251): read ``pm_release_events`` when it lands. Return
-    each record as ``{pull_requests, released_at, live_at, link}``, where
-    ``pull_requests`` holds the URLs of the merged pull requests that the
-    record lists. Never call GitHub or a deploy host here."""
-    del db, task_ids
-    return {}
+
+async def release_records(db: Any, task_ids: Sequence[str]) -> dict[str, list[Any]]:
+    """The SW-72 release records of each task, through the session *db* of
+    the bound tenant (``pm_release_events``, ``POST /releases``).
+
+    Each record is ``{pull_requests, released_at, live_at, link}``, the shape
+    that :func:`work_stage` reads: ``pull_requests`` holds the URL of the
+    reference that the record lists, and ``link`` is the run URL of the
+    release. The earliest release comes first, so :func:`work_stage` takes
+    the first release that shipped the merged pull request. It never calls
+    GitHub or a deploy host."""
+    ids = sorted({str(t) for t in task_ids if t})
+    if not ids:
+        return {}
+    out: dict[str, list[Any]] = {}
+    for row in (await db.execute(text(_RELEASES_SQL), {"ids": ids})).fetchall():
+        out.setdefault(str(_get(row, "task_id")), []).append({
+            "pull_requests": [_get(row, "url")],
+            "released_at": _get(row, "released_at"),
+            "live_at": _get(row, "live_at"),
+            "link": _get(row, "run_url"),
+        })
+    return out
 
 
 async def task_stages(db: Any, task_ids: Iterable[str], *,

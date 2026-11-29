@@ -135,7 +135,10 @@ class TestTheCopiesOfTheGateway:
         from gateway.retrieval import sources
 
         # `chat` is never asked, and `studio` is dark (`company._never_open`).
-        never = {"chat", "studio"}
+        # A source with `searched=False` (KG-20 `connections`) only opens graph
+        # neighbours, so no scope names it.
+        never = {"chat", "studio"} | {
+            k for k, s in sources.REGISTRY.items() if not s.searched}
         assert set(agent_oauth.SEARCH_APP_KEYS) == set(sources.REGISTRY) - never
         assert list(agent_oauth.SEARCH_APP_KEYS) == [k for k in sources.REGISTRY
                                                      if k not in never]

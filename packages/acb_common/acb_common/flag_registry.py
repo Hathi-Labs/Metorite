@@ -46,6 +46,17 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the edge does not list `report_box_health`, and
+    # `POST /agent-box-health` answers 404, so no box writes its health. The
+    # one reader is `acb_auth.agent_oauth.box_health_allowed`. The gateway and
+    # the edge both read it, so both units need the same value. A SIGHUP
+    # reload applies a change in the gateway. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_box_health_r8.py.
+    agent_box_health_orgs: str = ""
+
     # ── Agents: release the runs of a session (WS-MCP SW-62 item 4, task 4137) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1014,6 +1025,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # WS-KG KG-20 (knowledge_graph.md §9). The organization ids whose Zoho
+    # Books customers become graph nodes. A nightly job reads the customers
+    # through `api_org_read.org_read` and writes `books_customer` edges of ids
+    # only. `*` is each org. Empty, the default, means no organization: the
+    # seed hook enqueues no job, and no call goes out. It needs
+    # `graph_sweep_orgs` and `api_connections_orgs` too. The one reader is
+    # `gateway.kb_entities.graph_connections.connection_allowed`. It calls no
+    # model, and it spends at most the org read share of the connection.
+    # AGENT-SAFE: a flip is gate `enforcement-flip`, after the owner sees the
+    # first live Zoho consent. Fence: tests/unit/test_kg_connection_nodes_r8.py.
+    graph_connection_orgs: str = ""
     # WS-KG KG-21 (knowledge_graph.md §9). The organization ids whose graph
     # sweep reads a phone in E.164 form: a national number takes the calling
     # code of the org's own WhatsApp numbers, and a number that 5 records or

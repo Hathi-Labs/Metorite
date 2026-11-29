@@ -845,6 +845,7 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
         *(fn.__name__ for fn in st.STUDIO_WORKFLOW_ACT_TOOLS))
     # WS-67 TS-1b: studio-more sits between the core and this pack. This pack
     # does not join studio-more, and it stays out of FOLLOWS.
+    # STU-J2b-3a: studio-approvals sits between studio-more and this pack.
     # WS-STU J2d: the share pack comes after this one, and the cap drops it first.
     # TOF-3a F12c: the repair pack sits between this pack and the share pack.
     # PAR-2a: the org-admin pack of another owner comes after them. P-5b-1 (task
@@ -853,11 +854,11 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # notes pack of that owner comes last of all.
     # PAR-9: the Custom Apps pack of the studio owner comes before the share pack.
     # PAR-11 part a (task 4012): the chat-threads pack of org-admin comes last of all.
-    assert sf.pack_slugs()[-11:-5] == ("studio", "studio-more", PACK, "studio-repair",
-                                      "studio-apps", "studio-share"), (
+    assert sf.pack_slugs()[-12:-5] == ("studio", "studio-more", "studio-approvals", PACK,
+                                      "studio-repair", "studio-apps", "studio-share"), (
         "after studio, so the cap drops it first")
-    assert tp.owner_packs(STUDIO) == ("studio", "studio-more", PACK, "studio-repair",
-                                      "studio-apps", "studio-share")
+    assert tp.owner_packs(STUDIO) == ("studio", "studio-more", "studio-approvals", PACK,
+                                      "studio-repair", "studio-apps", "studio-share")
     assert not set(fam["tools"]) & set(sf.SKILL_FAMILIES["studio-more"]["tools"])
     found = tp.PACKS[PACK]
     assert found.owner == STUDIO and found.delegation_refusal and not found.surface_slugs
