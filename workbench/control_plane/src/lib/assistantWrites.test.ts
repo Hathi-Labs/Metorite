@@ -181,7 +181,9 @@ describe("the Studio pack (D179)", () => {
       "studio_workflow_module",
       // PAR-9: the five Custom Apps writes.
       "custom_app_save", "custom_app_files", "custom_app_publish", "custom_app_share",
-      "custom_app_data"]) {
+      "custom_app_data",
+      // STU-AF10b-3: a view save, share, change or delete changes a saved view of an app.
+      "studio_view_manage"]) {
       expect(appsForWrite(w), w).toEqual(["studio"]);
     }
     for (const rd of ["studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_plan",

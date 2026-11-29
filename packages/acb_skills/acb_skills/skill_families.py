@@ -1114,6 +1114,32 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # STU-AF10b-3 (ai_studio.md AF-10b, task 3292): the one tool of the saved views of
+    # an app, to list, save, change, share and delete a view as the member. It forms a
+    # one-tool pack of the same owner, before studio-share, so the share pack stays the
+    # last Studio pack. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
+    # dark, and only the owner's pack list turns it on. Fence: test_studio_view_tool.py.
+    "studio-views": {
+        "label": "AI Studio saved views",
+        "summary": (
+            "List, save, change, share and delete the saved views of a Studio app."
+        ),
+        "description": (
+            "A tool pack: the one tool that manages the saved views of an app, for "
+            "the main assistant to load when a turn asks to save, share, change or "
+            "delete a view of a Studio app. A share, an unshare, and a change or a "
+            "delete of a shared view always show one card. A write of a private view "
+            "shows a card only in a chat that read outside mail. A run loads a pack "
+            "only where tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_view_manage",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it
