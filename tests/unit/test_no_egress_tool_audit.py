@@ -96,6 +96,11 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # Task 3994: a delete of a stage or a lost reason is class C, and the
         # order acts on every row of a kind. No owner decision keeps them.
         "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+        # Task 3952: the retire of a field and the delete of a section are
+        # class C, and the order of a form and the lead conversion map act on a
+        # whole form or on the whole map. No owner decision keeps them.
+        "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
+        "crm_map_conversion_field",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",

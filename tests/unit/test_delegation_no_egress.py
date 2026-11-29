@@ -133,6 +133,11 @@ EXPECTED_OPEN_WORLD = frozenset({
     # crm-assistant, task 3994: the two deletes and the order of the set-up.
     # They never queue for Zoho, and say open_world as each CRM write does.
     "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+    # crm-assistant, task 3952: the six writes of the Field studio and the lead
+    # conversion map. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+    "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })

@@ -61,6 +61,7 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 
 #: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
 #: These tests set one, and check the exact bearer.
@@ -174,8 +175,13 @@ _NOT_SETUP = object()
 
 def _setup(call: dict) -> Any:
     """The set-up routes of CRM-M2e: the writes of task 3951, and the mode,
-    the count of a stage, the deletes and the order of task 3994."""
+    the count of a stage, the deletes and the order of task 3994, and the
+    Field studio and the lead conversion map of task 3952."""
     path, method, body = call["path"], call["method"], call["json"] or {}
+    # Task 3952: the Field studio and the lead conversion map.
+    studio = studio_answer(call)
+    if studio is not NOT_STUDIO:
+        return studio
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -432,6 +438,28 @@ _CALLS["crm_order_statuses"] = lambda: _M.crm_order_statuses(
 _CARD_MUST_NAME["crm_delete_status"] = "Negotiation"   # the stage being deleted
 _CARD_MUST_NAME["crm_delete_lost_reason"] = "Price"    # the reason being deleted
 _CARD_MUST_NAME["crm_order_statuses"] = "Negotiation → Qualification → Closed Lost"
+
+
+# Task 3952: the Field studio and the lead conversion map. Each reads first.
+_WRITE_TOOLS += ["crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+                 "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field"]
+_CALLS["crm_edit_field"] = lambda: _M.crm_edit_field("deals", "change", "Region", required=True)
+_CALLS["crm_retire_field"] = lambda: _M.crm_retire_field("deals", "Next note")
+_CALLS["crm_edit_field_section"] = lambda: _M.crm_edit_field_section(
+    "deals", "rename", "More", new_label="Extra")
+_CALLS["crm_delete_field_section"] = lambda: _M.crm_delete_field_section("deals", "More")
+_CALLS["crm_order_fields"] = lambda: _M.crm_order_fields("deals", [
+    {"section": "More", "fields": ["Region"]},
+    {"section": "Main", "fields": ["Amount", "Deal name"]},
+    {"section": "none", "fields": ["Next note"]}])
+_CALLS["crm_map_conversion_field"] = lambda: _M.crm_map_conversion_field(
+    "Region", "deal", "Zone")
+_CARD_MUST_NAME["crm_edit_field"] = "«Region»"          # the field being changed
+_CARD_MUST_NAME["crm_retire_field"] = "«Next note»"     # the field being retired
+_CARD_MUST_NAME["crm_edit_field_section"] = "«More» → «Extra»"
+_CARD_MUST_NAME["crm_delete_field_section"] = "«More»"  # the section being deleted
+_CARD_MUST_NAME["crm_order_fields"] = "«Main»: «Amount» → «Deal name»"
+_CARD_MUST_NAME["crm_map_conversion_field"] = "«Zone»"  # the new target of the cell
 
 
 def test_the_call_table_covers_every_write_tool() -> None:

@@ -82,12 +82,13 @@ KEPT_PROJECTS = frozenset({
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
 })
-#: The fifteen CRM writes that a held chat keeps. Each says ``open_world=True``
+#: The seventeen CRM writes that a held chat keeps. Each says ``open_world=True``
 #: and keeps saying it. CRM-M2e (task 3951) added the two set-up writes of
 #: stages and lost reasons. Task 3954 added crm_decide_suggestion. CRM-M2f and
 #: CRM-M2i (task 3953) added the three class B writes of the Field map. CRM-M2h
-#: (task 3955) added the answer and the dismissal of a setup question.
-#: 7 + 2 + 1 + 3 + 2 = 15.
+#: (task 3955) added the answer and the dismissal of a setup question. Task
+#: 3952 added one field and one section of a form, each one row on one card.
+#: 7 + 2 + 1 + 3 + 2 + 2 = 17.
 KEPT_CRM = frozenset({
     "convert_lead", "create_lead", "log_activity", "update_deal_status",
     # P-3 (task 3954): a suggestion of the field map.
@@ -96,6 +97,7 @@ KEPT_CRM = frozenset({
     "crm_edit_status", "crm_edit_lost_reason",
     "crm_edit_field_rule", "crm_draft_mapping_plan", "crm_restore_mapping_plan",
     "crm_answer_setup_question", "crm_dismiss_question",
+    "crm_edit_field", "crm_edit_field_section",
 })
 #: The CRM writes that a held chat drops. The approve of a plan is class C and
 #: approves the field map of the whole org. No owner decision keeps it (task 3953).
@@ -103,10 +105,14 @@ KEPT_CRM = frozenset({
 #: held chat (task 3955). Task 3994: a delete of a stage or a lost reason is
 #: class C (D169), and the order acts on every row of a kind. A new AI analysis
 #: spends AI credits that nothing can undo (task 4001, D169). It stays class B,
-#: but a held chat drops it.
+#: but a held chat drops it. Task 3952: the retire of a field and the delete
+#: of a section are class C, and the order of a form and the lead conversion
+#: map act on a whole form or on the whole map of the org.
 OFF_CRM = frozenset({
     "crm_approve_mapping_plan", "crm_accept_best_guesses", "crm_rerun_analysis",
     "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+    "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
+    "crm_map_conversion_field",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but
@@ -830,7 +836,8 @@ def test_a_class_c_crm_write_stays_off_in_a_held_chat(name: str, crm_tools) -> N
     assert eg.is_held_chat_off(tool, owner=CRM) is True
     for kept in ("crm_edit_status", "crm_edit_lost_reason", "crm_edit_field_rule",
                  "crm_draft_mapping_plan", "crm_restore_mapping_plan",
-                 "crm_answer_setup_question", "crm_dismiss_question"):
+                 "crm_answer_setup_question", "crm_dismiss_question",
+                 "crm_edit_field", "crm_edit_field_section"):
         assert eg.is_held_chat_off(crm_tools[kept], owner=CRM) is False, kept
 
 

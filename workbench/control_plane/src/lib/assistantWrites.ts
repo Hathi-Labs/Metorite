@@ -83,6 +83,9 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_edit_status", "crm_edit_lost_reason",
   // Task 3994: a delete of a stage or a lost reason, and a new stage order.
   "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+  // Task 3952: a field, a section, the order of a form, and the lead conversion map.
+  "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+  "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field",
   "crm_edit_field_rule", "crm_draft_mapping_plan", "crm_approve_mapping_plan",
   "crm_restore_mapping_plan",
   "crm_answer_setup_question",
