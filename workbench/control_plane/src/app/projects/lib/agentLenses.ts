@@ -153,6 +153,12 @@ export interface LensSession {
   person: string;
   name: string;
   state: LensState;
+  /**
+   * AMR-10: the session's own state from the read, before SW-109 maps a quiet
+   * orchestrator with a live lane to Waiting. The program strip judges an
+   * orchestrator and a machine by it.
+   */
+  ownState: MapSession["state"];
   lastAt: string | null;
   /**
    * Seconds since the oldest listed run started, or 0. The map orders the
@@ -381,6 +387,7 @@ export function buildLensModel(
       person: s.person,
       name: s.name,
       state,
+      ownState: s.state,
       lastAt: s.last_at,
       startedAge: Math.max(0, ...runs.map((r) => r.age ?? 0)),
       client: s.client,
