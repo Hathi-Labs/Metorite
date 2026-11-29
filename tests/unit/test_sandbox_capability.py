@@ -1043,7 +1043,13 @@ class TestTheMarkOfALostRefusalCount:
         run, also after a revoke. A refusal that Redis counted marks
         nothing, and the mark of one org never shows in another. Mutation:
         skip ``_mark_lost_count`` in the ``except`` of ``count_refusal``, or
-        add ``revoked_at IS NULL`` to the reader -> red."""
+        add ``revoked_at IS NULL`` to the reader -> red.
+
+        SBX-5b3 (task 4294), the half where persist refuses: the gates of a
+        persist (``user_tool_build._persist_refusal``) refuse the marked run
+        on the real database, pass the run whose refusal Redis counted, and
+        refuse when the counts cannot be read. Mutation: skip the mark in
+        ``_persist_refusal`` -> red."""
         w = door.world
         marked = await _mint(w, run_id="run-mark")
         sibling = await _mint(w, run_id="run-mark", phase="smoke")
@@ -1070,6 +1076,22 @@ class TestTheMarkOfALostRefusalCount:
         digest = agent_tokens.hash_token(marked.token)
         assert await _scoped(w, lambda: sandbox_capabilities.revoke(digest)) is True
         assert await read(w.org_a, "run-mark") is True, "a revoked row keeps its mark"
+
+        from acb_skills import user_tool_build as ute
+
+        def build_of(run: str, token: str) -> Any:
+            digest = agent_tokens.hash_token(token)
+            return SimpleNamespace(org=w.org_a, run_id=run, member=M, smoke_token=digest,
+                                   run_token=digest)
+
+        async def gate(run: str, token: str) -> Any:
+            return await _scoped(w, lambda: ute._persist_refusal(build_of(run, token), M))
+
+        assert await gate("run-mark", marked.token) == ute.DOOR_MARKED
+        assert await gate("run-counted", counted.token) is None
+        door.redis.down = True
+        assert await gate("run-counted", counted.token) == ute.DOOR_COUNTS_UNREADABLE
+        door.redis.down = False
 
     def test_the_mark_migration_runs_twice(self, world):
         """SBX-5b done-when 19 (§12.6 decision 10). The column is boolean,
