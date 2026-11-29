@@ -59,6 +59,12 @@ except ValueError:
 # refusing token endpoint is not called every 5 s for the whole call (task 4126).
 _LIVE_RETRY_S = 5.0
 _LIVE_RETRY_MAX_S = 300.0
+# A stream must stay open this long before the next drop waits only
+# _LIVE_RETRY_S again. A socket that opens and closes at once (ffmpeg EOF, an
+# ASR that hangs up) keeps doubling the wait, so it cannot mint a token every
+# 5 s. 60 s is the life of one gateway token (routes/notes/live._TOKEN_TTL_S),
+# so a flapping stream costs at most one token a minute after the reset.
+_LIVE_STABLE_S = 60.0
 # The per-meeting callback URL comes from the join request; this token authents
 # the worker → gateway callback (defaults to the shared bot token).
 LIVE_CALLBACK_TOKEN = os.environ.get(
@@ -463,7 +469,9 @@ async def _asr_reader(ws, meeting_callback: str, chunking: bool, windows: list,
 async def _pause(stop: asyncio.Event, seconds: float) -> None:
     """Wait ``seconds``, or less when the call ends. Wait on ``stop`` rather
     than sleeping, so ending the call doesn't sit through the interval."""
-    with contextlib.suppress(TimeoutError):
+    # The worker image runs Python 3.10, where asyncio.TimeoutError is not the
+    # builtin TimeoutError. Catch the asyncio name (task 4126 repair).
+    with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
@@ -478,8 +486,9 @@ async def stream_transcription(meeting_callback: str, stop: asyncio.Event) -> No
     one ``_LIVE_RECHECK_S``.
 
     When a stream closes before the call ends, the worker waits and opens it
-    again. Each open that gets no socket doubles the wait, from
-    ``_LIVE_RETRY_S`` up to ``_LIVE_RETRY_MAX_S``. The archival recording runs
+    again. Each open that gets no socket, or a socket that held for less than
+    ``_LIVE_STABLE_S``, doubles the wait, from ``_LIVE_RETRY_S`` up to
+    ``_LIVE_RETRY_MAX_S``. The archival recording runs
     the whole time, so the batch pipeline transcribes any gap afterwards.
     """
     if not live_enabled():
@@ -497,23 +506,34 @@ async def stream_transcription(meeting_callback: str, stop: asyncio.Event) -> No
             _watch_wanted(meeting_callback, stop, session_stop, call, closed)
         )
         try:
-            opened = await _stream_once(meeting_callback, session_stop, call)
+            held = await _stream_once(meeting_callback, session_stop, call)
         finally:
             session_stop.set()
             watch.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watch
+            await _reap(watch, call)
         if stop.is_set():
             break
         if closed:
             # Not wanted any more: ask again after one recheck interval.
             await _pause(stop, _LIVE_RECHECK_S)
             continue
-        if opened:
-            # The socket ran, then dropped: reopen after the short wait.
+        stable = (held or 0.0) >= _LIVE_STABLE_S
+        if stable:
+            # The socket ran for a while, then dropped: reopen after the short wait.
             retry = _LIVE_RETRY_S
         await _pause(stop, retry)
-        retry = _LIVE_RETRY_S if opened else _next_retry(retry)
+        retry = _LIVE_RETRY_S if stable else _next_retry(retry)
+
+
+async def _reap(task: asyncio.Task, call: _CallState | None) -> None:
+    """Wait for a cancelled watcher. A watcher that failed never ends the
+    supervisor: the failure logs one warning for each call."""
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        _warn(call, "watch", "live-wanted watcher failed: %s", type(exc).__name__)
 
 
 async def _watch_wanted(
@@ -523,12 +543,23 @@ async def _watch_wanted(
     call: _CallState | None = None,
     closed: list[bool] | None = None,
 ) -> None:
-    """Close the stream once the setting no longer asks for it."""
+    """Close the stream once the setting no longer asks for it.
+
+    One failed round logs one warning for each call, and the watcher goes on,
+    so a later ``never`` still closes the stream."""
     while not stop.is_set() and not session_stop.is_set():
-        await _pause(stop, _LIVE_RECHECK_S)
-        if stop.is_set() or session_stop.is_set():
-            break
-        if not await _live_wanted(meeting_callback, call):
+        try:
+            await _pause(stop, _LIVE_RECHECK_S)
+            if stop.is_set() or session_stop.is_set():
+                break
+            wanted = await _live_wanted(meeting_callback, call)
+        except Exception as exc:
+            _warn(call, "watch", "live-wanted watcher failed: %s", type(exc).__name__)
+            # A plain sleep, so a failing wait cannot spin. The supervisor
+            # cancels this task when the stream ends.
+            await asyncio.sleep(_LIVE_RECHECK_S)
+            continue
+        if not wanted:
             log.info("live no longer needed — closing the ASR stream")
             if closed is not None:
                 closed.append(True)
@@ -540,7 +571,7 @@ async def _watch_wanted(
 
 async def _stream_once(
     meeting_callback: str, stop: asyncio.Event, call: _CallState | None = None
-) -> bool:
+) -> float:
     """Pump call audio → ASR WS → gateway live bus until ``stop`` is set.
 
     The ASR (WhisperLive-style) segments on its own VAD, so its segments are
@@ -551,16 +582,17 @@ async def _stream_once(
     across chunks. With no ``EMBED_CMD`` this is exactly the old batch-style
     stream (text only). No-op unless live is configured.
 
-    Returns True when the socket opened, so the supervisor knows whether to
-    back off before the next open."""
+    Returns the seconds that the socket stayed open, and 0.0 when no socket
+    opened. The supervisor resets its backoff only after a stream that held
+    for ``_LIVE_STABLE_S``."""
     if not live_enabled():
-        return False
+        return 0.0
     try:
         import websockets
     except Exception:
         _warn(call, "websockets",
               "websockets not installed — live transcription disabled")
-        return False
+        return 0.0
 
     from . import endpointing
 
@@ -584,15 +616,15 @@ async def _stream_once(
 
     resolved = await _resolve_asr(call)
     if resolved is None:
-        return False
+        return 0.0
     asr_url, protocol = resolved
     log.info("live transcription starting (protocol=%s)", protocol)
 
-    opened = False
+    opened_at: float | None = None
     proc = _pcm_ffmpeg()
     try:
         async with websockets.connect(asr_url, max_size=None) as ws:
-            opened = True
+            opened_at = time.monotonic()
             reader = asyncio.create_task(
                 _asr_reader(
                     ws, meeting_callback, chunking, windows, pending, protocol
@@ -627,7 +659,7 @@ async def _stream_once(
     finally:
         with contextlib.suppress(Exception):
             proc.kill()
-    return opened
+    return 0.0 if opened_at is None else time.monotonic() - opened_at
 
 
 async def speak(text: str) -> None:

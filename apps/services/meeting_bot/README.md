@@ -87,7 +87,9 @@ mid-meeting:
 
   A failed check keeps the stream, with one warning for each call. When the
   token endpoint refuses, the worker logs one warning for each cause. It then
-  waits 5 seconds, and doubles the wait up to 300 seconds.
+  waits 5 seconds, and doubles the wait up to 300 seconds. Only a stream that
+  held for 60 seconds resets the wait. So a socket that closes at once cannot
+  get a new token each 5 seconds.
 - **Consistent live speakers (pause-chunked spine):** set `EMBED_CMD` to attach a
   per-utterance speaker **embedding** to each segment. The worker runs a local
   pause endpointer (VAD on natural pauses, not fixed windows — `endpointing.py`),
