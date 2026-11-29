@@ -147,7 +147,8 @@ MODES: tuple[str, ...] = ("session", "detached")
 #: What a kind may do (BR-7a, ``core_brief.md`` §8). ``read`` reads only.
 #: ``own_rows`` writes the queue, the ledger and the kind's own tables.
 #: ``send`` reaches a person or a third party. ``write`` changes a row of
-#: another app. A ``send`` or ``write`` kind also names its policy.
+#: another app. A ``send`` or ``write`` kind also names its policy. A class A
+#: read of an outside API changes nothing there, so it is ``own_rows`` (KG-20).
 EFFECTS: tuple[str, ...] = ("read", "own_rows", "send", "write")
 #: The effects that need a policy.
 POLICY_EFFECTS: frozenset[str] = frozenset({"send", "write"})

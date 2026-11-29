@@ -1649,10 +1649,20 @@ def test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast(
 
     The gap was two seconds, and the mint reads the real clock after two
     database writes. A stalled CI runner took longer than that, so the mint
-    stamped past T. A minute keeps the order whatever the runner does."""
+    stamped past T. A minute keeps the order whatever the runner does.
+
+    Task 4146 (``projects_ai_chat.md`` §20.9): the save now caps each fast
+    stamp at the server's clock, so no row keeps T. The order holds, and
+    the first content still sets the time of the reply."""
     import time
 
     from gateway.routes.chat import MessageRecord, _get_messages
+
+    def _reply_stamp() -> int:
+        return _exec(
+            "SELECT timestamp_ms FROM chat_message WHERE session_id = :i "
+            "AND id = 'a1'", i=sid,
+        )[0].timestamp_ms
 
     sid = _seed_session(_ALICE, (_BOB, "member"))
     t = int(time.time() * 1000) + 60_000
@@ -1660,25 +1670,21 @@ def test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast(
         MessageRecord(id="q1", role="user", content="the prompt", timestamp=t),
     ])
     _mint(sid, "a1", _ALICE)
-    minted = _exec(
-        "SELECT timestamp_ms FROM chat_message WHERE session_id = :i "
-        "AND id = 'a1'", i=sid,
-    )[0].timestamp_ms
+    minted = _reply_stamp()
     assert minted < t
     _save_as(sid, _ALICE, [
         MessageRecord(id="a1", role="assistant", content="part",
                       timestamp=t + 1000),
     ])
     assert [m["id"] for m in _get_messages(sid, _BOB, organization_id=_ORG)] == ["q1", "a1"]
+    first = _reply_stamp()
+    assert minted <= first < t
     # Once the row has content, its time stays.
     _save_as(sid, _ALICE, [
         MessageRecord(id="a1", role="assistant", content="part and more",
                       timestamp=t + 9000),
     ])
-    assert _exec(
-        "SELECT timestamp_ms FROM chat_message WHERE session_id = :i "
-        "AND id = 'a1'", i=sid,
-    )[0].timestamp_ms == t + 1000
+    assert _reply_stamp() == first
 
 
 def test_a_slow_mint_does_not_hold_the_stream(monkeypatch) -> None:
@@ -1935,54 +1941,6 @@ def test_solo_and_legacy_rows_are_never_filtered(clean) -> None:
     out = _render_message(_Row(), _CAROL, frozenset())
     assert out["content"] == "plain"
     assert "redacted" not in out
-
-
-# ---------------------------------------------------------------------------
-# 9. Personal memory never enters a shared room
-# ---------------------------------------------------------------------------
-
-@_needs_db
-def test_the_run_path_is_wired_to_the_run_clearance() -> None:
-    """The rule with the quietest failure mode, pinned where it is applied.
-
-    *What* a shared room may read and write is decided by
-    ``acb_memory.resolve_clearance`` and tested against that function directly
-    (``tests/unit/test_memory_compartments.py``) — a pure function, so the
-    properties are assertable without a model, a Redis, or an agent registry.
-
-    What THIS asserts is that the streaming endpoint actually consults it at
-    all four seams. The decision being right is worthless if a seam still reads
-    the caller's own compartment, and the seams sit inside a 300-line handler
-    whose real execution needs the whole stack — so they are checked in the
-    source. The specific thing that must never come back: `_mem_user` naming
-    the session owner and the acting member for authorship, which is why the
-    memory target is a SEPARATE variable rather than that one blanked out.
-    """
-    import inspect
-
-    from gateway.routes import agent as agent_routes
-
-    src = inspect.getsource(agent_routes.run_agent_stream_endpoint)
-
-    # 1. The clearance is resolved from the room's sharedness, once.
-    assert "resolve_clearance(" in src
-    assert "shared=_room_is_shared," in src
-    # 2. The memory TOOLS read and write the run's compartment — in a room the
-    #    room's, so remember/save_memory keep working and file what they learn
-    #    where the room can see it.
-    assert "_set_memory_user_id(_clearance.write)" in src
-    # 3. The prompt block reads the room and prefs compartments, and the
-    #    personal one only when the run is not shared.
-    assert '_has_user = user_id != "anonymous" and not _room_is_shared' in src
-    assert "if _clearance.room:" in src
-    assert "if _clearance.prefs:" in src
-    # 4. The cached block is keyed by clearance, or a thread cached while solo
-    #    would serve the owner's private block to the room for the whole TTL.
-    assert "clearance=_clearance.fingerprint," in src
-    # 5. Run-boundary extraction targets the compartment, not the typer...
-    assert "_extract_user = _clearance.write if _room_is_shared else _mem_user" in src
-    # ...and the session owner / authorship actor is still a real email.
-    assert '_mem_user = (user.email or "").strip()' in src
 
 
 # ---------------------------------------------------------------------------

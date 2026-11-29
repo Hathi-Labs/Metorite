@@ -2,9 +2,11 @@
 
 <!-- ste-tier: strict -->
 
-**Status:** the dev box `aroh-dev-1` runs. Its setup is not finished.
-`project-docs/HANDOFF.md` entries H-445 to H-449 hold the open work.
-**Verified:** 2026-11-19, by `gcloud` reads from the PC of Ishaan Pilar.
+**Status:** the dev box `aroh-dev-1` runs, and its setup is finished
+(2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
+only) to H-449 hold the open work. The Cloud SQL test instance (§4b, task
+4238) has a script, and the instance does not exist yet (2026-11-28).
+**Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
 `project-docs/work_plan.md` §3.
 
@@ -69,8 +71,13 @@ workload identity federation. The policy allows a public IP on a VM.
 |---|---|
 | VPC | `aroh-vpc`, custom subnets, regional routing |
 | Subnet `aroh-dev` | `asia-south1`, `10.40.0.0/20`, Private Google Access on |
+| Subnet `aroh-sandbox` | `asia-south1`, `10.40.32.0/20`, Private Google Access on (task 3912) |
 | Firewall `aroh-vpc-allow-iap-ssh` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `dev` |
-| Firewall `aroh-vpc-tmp-ssh-office` | **Temporary.** TCP 22 from the office IP `49.204.144.74/32`. Delete it when Tailscale works (H-445). |
+| Firewall `aroh-vpc-allow-iap-ssh-sandbox` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `sandbox` only (task 3912) |
+| Cloud Router `aroh-router` | `asia-south1`, on `aroh-vpc`. It carries the NAT below (task 3912, 2026-11-25) |
+| Cloud NAT `aroh-nat` | On `aroh-router`. Subnet list: `aroh-sandbox` only. Automatic external IPs. Logs: errors only. Outbound only, so it opens no inbound path (task 3912, Vijay's answer `e87c3a0c`) |
+| Firewall `aroh-vpc-allow-tailscale-udp` | UDP 41641 from anywhere to the tag `dev`, so Tailscale links direct and not through a relay (task 3899) |
+| Firewall `aroh-vpc-tmp-ssh-office` | **Deleted** (2026-11-22). The `ufw` rule for the office IP on the box is gone too. |
 
 **The address plan.** Keep `10.40.0.0/13` for aroh. No range may overlap
 another, now or after a VPN joins a local network.
@@ -78,9 +85,9 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the app box, later |
-| `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, later. No public IP. |
-| `10.41.0.0/16` | Cloud SQL private IP, later |
+| `10.40.16.0/20` | `aroh-prod`, the app box. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
+| `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
+| `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
 
 Do not use these ranges. Local machines use them.
 
@@ -103,7 +110,7 @@ H-447 asks the admin.
 | Setting | Value |
 |---|---|
 | Zone | `asia-south1-a` |
-| Machine | `n2d-standard-16`: 16 vCPU, 64 GB, Standard provisioning |
+| Machine | `c2d-highcpu-32`: 32 vCPU, 64 GB, since the resize of 2026-11-28 06:25 UTC (read from the metadata server). It was `n2d-standard-16` before. |
 | OS | Ubuntu 24.04 LTS (image family `ubuntu-2404-lts-amd64`) |
 | Disk | `aroh-dev-1`, 300 GB `pd-balanced`, kept when the VM goes |
 | Snapshots | `aroh-dev-daily`: 20:30 UTC each day, kept 7 days |
@@ -134,26 +141,198 @@ gcloud compute instances describe aroh-dev-1 --project=metorite-513907 --zone=as
 Eight vCPU is too few. The home server ran its unit shards in 36 minutes,
 against 14 on GitHub, when lanes and runners shared its CPU (2026-11-08).
 
-**Cost, list price.** About USD 326 a month for the machine. The console
-showed `n2d-standard-4` at USD 81.42, and the 16-vCPU type costs four times
-that. The disk adds about USD 36. A stopped VM pays for its disk only.
+**Cost, list price.** About USD 578 a month for `c2d-highcpu-32`
+(`docs/aroh_gcp_plan.md` §2.5). Before the resize: about USD 326 a month. The console
+showed `n2d-standard-4` at USD 81.42, and the 16-vCPU type of before the
+resize costs four times that. The disk adds about USD 36. A stopped VM pays for its disk only.
 
 **What the box must never hold:** customer data, production keys, or the
 release timer. The home server keeps the release timer (`docs/home_box.md`).
 
-## 5. How to reach the box
+## 4a. The sandbox box `aroh-sandbox-1` (task 3912)
 
-**Today**, through the temporary office rule:
+**Why it is here.** The owner approved a GCP sandbox box on task 3912
+(2026-11-23). This replaces the Hostinger KVM 2 of task 3786. It amends
+D187 decision 5 and D130.7 for the sandbox box only. Production still runs
+on Hostinger, so member data that a run reads also goes to Google.
+`specs/agent_sandbox.md` §4.6 holds the design.
+
+| Setting | Value |
+|---|---|
+| Zone | `asia-south1-a` |
+| Machine | `n2d-standard-2`: 2 vCPU, 8 GB |
+| OS | Ubuntu 24.04 LTS (image family `ubuntu-2404-lts-amd64`) |
+| Disk | 50 GB `pd-balanced`. No snapshot policy, because the box keeps no tenant data at rest and can be rebuilt |
+| Network | `aroh-sandbox`, internal `10.40.32.2`, **no external IP** |
+| Service account | **None**, and no scopes. Code that escapes gVisor finds no metadata token |
+| Protection | Shielded VM, deletion protection |
+| Labels and tag | `env=sandbox`, `app=aroh`, tag `sandbox`. It has no `dev` tag, so the Tailscale rule does not reach it |
+| SSH keys | Instance metadata only, with `block-project-ssh-keys=TRUE` |
+
+**On the box (2026-11-23):**
+
+- `ufw` denies all incoming traffic, except TCP 22 from `35.235.240.0/20`.
+- Docker Engine 29.10.0, and gVisor `runsc` release-20261116.0. `runsc install` registered it in `/etc/docker/daemon.json`. The platform is systrap, which needs no KVM.
+- `dockerd` listens only on `/var/run/docker.sock`. It has no TCP port.
+- The setup used a temporary external IP for the installs, then deleted it.
+- **Since 2026-11-25 12:33 UTC, the box reaches the internet outbound through Cloud NAT `aroh-nat`** (§3). The NAT covers only the subnet `aroh-sandbox`, so `aroh-dev` gets no NAT route. The box still has no external IP and no inbound path from the internet. Evidence: from `aroh-sandbox-1`, `curl` to `download.docker.com` returned 200, and `apt-get update` worked.
+
+**Re-check it:**
 
 ```bash
-gcloud compute ssh aroh-dev-1 --project=metorite-513907 --zone=asia-south1-a
+gcloud compute instances describe aroh-sandbox-1 --project=metorite-513907 --zone=asia-south1-a \
+  --format='yaml(status,machineType.basename(),labels,serviceAccounts,networkInterfaces[0].accessConfigs)'
+ssh aroh-sandbox-1-iap "sudo docker info --format '{{json .Runtimes}}' | grep -c runsc; sudo runsc --version | head -1; sudo ss -ltnp"
 ```
 
-`gcloud` adds a key for your local user to the VM. IAP does not work yet
-(error `4033: not authorized`), because the account lacks the IAP role (H-446).
+The first command must show no `serviceAccounts` and no `accessConfigs`.
+The second command needs no network. It must count 1 `runsc` runtime, and
+`ss` must show no Docker TCP port such as 2375 or 2376.
 
-**After H-445**, through Tailscale: `ssh dev@aroh-dev-1` and
-`ssh acb@aroh-dev-1`. Add the entries to `~/.ssh/config` on the PC.
+**Cost, estimate.** The list price is about USD 47 a month. The machine
+`n2d-standard-2` is about USD 41, half of the `n2d-standard-4` price in §4.
+The disk adds about USD 6. Nobody read this figure from the console. Check it there.
+
+**How to reach it.** Through IAP only, as in §5. The `~/.ssh/config` host is
+`aroh-sandbox-1-iap`, with the same lines as `aroh-dev-1-iap` and the
+instance name changed. Do not run `setup.sh`, `dev_toolchain.sh` or any
+sign-in on this box. It holds no credentials.
+
+**What still waits for the owner.** Each item is a gate of its own:
+
+- the sandbox image (WS43-G2),
+- the private link to the production gateway (SBX-G10),
+- `sandbox_backend=docker-remote` (SBX-G11),
+- BH-3 (WS43-G1),
+- every flag flip (SBX-G13).
+
+**Patches.** The box gets its patches through Cloud NAT `aroh-nat` on the
+`aroh-sandbox` subnet only. Vijay chose this on task 3912 (answer
+`e87c3a0c`), and Ishaan's session made the router and the NAT on 2026-11-25.
+To check it: `gcloud compute routers nats describe aroh-nat --router=aroh-router
+--region=asia-south1 --project=metorite-513907`. The subnet list must hold
+`aroh-sandbox` and nothing else.
+
+## 4b. The Cloud SQL test instance `aroh-sql-test` (task 4238)
+
+**Why it is here.** H-448 asks where the production database runs. Before
+that choice, AROH-1 tests the whole migration ladder and the R8 suites on
+Cloud SQL. The instance holds scratch data only. It never holds a copy of
+Metorite data.
+
+**The state on 2026-11-28.** The instance does not exist yet. At 21:38 UTC,
+gcloud on the box signed in as `vijay.v@dewin.in`. That account has the Cloud
+SQL rights, but not `servicenetworking.services.addPeering`. So the peering
+route stops in `preflight`, and the PSC route below needs no new role. The
+ask for the peering role stays open as the backup (task 4238).
+
+**Two routes to the private IP.** Both give no public IP.
+
+| Route | Command | What it makes | Role it needs |
+|---|---|---|---|
+| Private services access | `sql_test.sh create` | the global range `aroh-sql-psa` (`10.41.0.0/16`), the VPC peering, the instance | `servicenetworking.services.addPeering` |
+| Private Service Connect (task 4267) | `sql_test.sh --psc create` | the subnet `aroh-sql` (`10.41.0.0/24`), the instance with PSC on, the address and the forwarding rule `aroh-sql-test-psc` (`10.41.0.10`) | compute subnet, address and forwarding-rule rights only |
+
+**Live run, 2026-11-29.** `--psc create` made the subnet, the instance and
+the address. The forwarding rule then failed: Google registers each PSC
+endpoint in Service Directory, and the account has no
+`servicedirectory.namespaces.create` or `servicedirectory.services.create`.
+So `--psc preflight` now checks both, and the instance has no endpoint until a
+role such as `roles/servicedirectory.editor` exists (task 4238).
+
+`--psc` changes only `preflight` and `create`. The other commands find the
+route from the instance. With PSC on, the address is the one of the forwarding
+rule. The script connects only when that rule targets the service attachment
+of `aroh-sql-test`. A subnet takes no labels, so `aroh-sql` has none. The
+address and the rule get `app=aroh,env=test`.
+
+| Setting | Value |
+|---|---|
+| Engine | PostgreSQL 16, Cloud SQL Enterprise edition |
+| Tier | `db-custom-1-3840`: 1 vCPU, 3.75 GB |
+| Placement | `asia-south1-a`, zonal (no standby) |
+| Disk | 10 GB SSD, automatic increase |
+| Network | `aroh-vpc`, private IP only, from the range `aroh-sql-psa` (`10.41.0.0/16`) |
+| TLS | `ENCRYPTED_ONLY` |
+| Labels | `app=aroh`, `env=test` |
+| Protection | deletion protection |
+| Databases | `acb_tenant`, `cc_platform`, and the shard pairs `acb_tenant_s1` to `_s4` and `cc_platform_s1` to `_s4` |
+| Password of `postgres` | Secret Manager `aroh-sql-test-postgres`. Without Secret Manager rights: `~/lanes/aroh-sql-test.pgpass`, mode 0600 |
+
+**Why this tier.** `db-f1-micro` has 0.6 GB and a shared core. That is too
+small for about 760 R8 files. PostgreSQL 16 defaults to Enterprise Plus, and
+Enterprise Plus has no custom tier. So the script sets the Enterprise edition.
+If the R8 run is too slow, change to `db-custom-2-7680`.
+
+**Cost, estimate.** About USD 0.08 an hour, or USD 2 a day with the disk.
+That is about USD 60 a month. The PSC endpoint adds about USD 0.01 an hour,
+plus a small charge for each GB. `bash scripts/aroh/sql_test.sh cost` prints
+the figure for the tier. Nobody read it from the billing report yet.
+
+**The script.** `scripts/aroh/sql_test.sh` does each step. Its fence is
+`tests/unit/test_aroh_sql_test_script.py`.
+
+```bash
+bash scripts/aroh/sql_test.sh preflight   # the account and each permission
+bash scripts/aroh/sql_test.sh create      # range, peering, instance, databases, password
+bash scripts/aroh/sql_test.sh --psc create   # subnet, instance, PSC endpoint, databases, password
+bash scripts/aroh/sql_test.sh probe       # role attributes, extensions, max_connections
+bash scripts/aroh/sql_test.sh ladder      # both ladders on each database pair
+bash scripts/aroh/sql_test.sh r8          # the R8 suites, one shard on each pair
+bash scripts/aroh/sql_test.sh summary     # pass, fail and skip counts, and a cause for each failure
+```
+
+**The rules that the script keeps:**
+
+- It refuses a name without `aroh-`, a region other than `asia-south1`, a
+  network other than `aroh-vpc`, and a range other than `10.41.0.0/16`.
+- It creates the instance with no public IP. A run refuses an instance that
+  has a public IP.
+- A run connects only to a private address in `10.41.0.0/16`. So a run can
+  never reach Supabase or Metorite production.
+- The password is never in argv, in a DSN or in a log. Cloud SQL gets it in
+  a request body file. Secret Manager gets it on stdin. Each client reads it
+  through `PGPASSFILE`. The script empties a log that holds it, and stops.
+- The ladder uses the repo's own runners: `scripts/apply_migrations.sh`
+  with `PG_MODE=local`, and `scripts/apply_customer_console_migrations.sh`.
+  The runner of the tenant ladder runs twice. The second pass must apply nothing.
+- One R8 run at a time holds `~/lanes/aroh-sql-test.lock`. The run does not
+  use an `r8run` slot, because it uses no local scratch database.
+
+**What a run must check first.** The Cloud SQL user `postgres` is in
+`cloudsqlsuperuser`. It is not a superuser, and it has no REPLICATION. CI runs
+the R8 suites as a superuser.
+
+The SECURITY DEFINER lookups of the ladder (for example migration 230) need
+an owner with BYPASSRLS. `probe` reads `rolbypassrls`. Task 4238 records each
+failure and its cause.
+
+## 5. How to reach the box
+
+**Through Tailscale.** The box is on the tailnet as `aroh-dev-1`
+(`100.64.118.14`), on the account of the home server. A direct link can
+need 10 to 15 pings to form, so use `tailscale ping --c 15`. From a tailnet
+machine:
+`ssh dev@aroh-dev-1` and `ssh acb@aroh-dev-1`.
+
+**Through Google IAP**, from a machine that is not on the tailnet. Use plain
+`ssh` with an IAP tunnel. Put this in `~/.ssh/config`:
+
+```
+Host aroh-dev-1-iap
+  HostName aroh-dev-1
+  User dev
+  IdentityFile ~/.ssh/google_compute_engine
+  ProxyCommand gcloud compute start-iap-tunnel aroh-dev-1 22 --listen-on-stdin --zone=asia-south1-a --project=metorite-513907 --verbosity=warning
+```
+
+Then run `ssh aroh-dev-1-iap`. Your account needs the IAP role (H-446).
+Put your public key in the **instance** metadata of `aroh-dev-1`, not in the
+project metadata.
+
+⚠️ **Do not use `gcloud compute ssh` for this box.** On each run it writes
+your key to the project-wide metadata, so the key opens every VM in the
+project. Task 3899 moved such a key to the instance metadata.
 
 ## 6. Setting up the box
 
@@ -171,7 +350,7 @@ BOX_NAME=aroh-dev-1 SETUP_NO_SIGNIN=1 bash setup.sh
 2. **The firewall.** Its `ufw` step allows SSH from private ranges and
    Tailscale only. A Google Cloud VM sees SSH from IAP and from the office
    as public addresses. The box already holds `ufw` rules for both, added
-   before the script. Keep the IAP rule. Remove the office rule after H-445.
+   before the script. Keep the IAP rule. The office rule is gone (2026-11-22).
 3. **The keys.** It trusts the keys of `github.com/vjvarada.keys`. Add the key
    of each other person who needs `dev` or `acb`.
 
@@ -226,13 +405,18 @@ Vertex and an OpenAI-compatible agent config, and nobody has tested it here.
 
 Each one has a HANDOFF entry with the recommendation.
 
+**The plan to run Aroh here** is `docs/aroh_gcp_plan.md` (task 4237). It holds
+the cost per month, the Supabase ties, the Cloud SQL fit, sign-in, mail, the
+IAM blockers and the region.
+
 - **The production database** (H-448). Recommendation: Cloud SQL, apart from
   the app box, as Supabase is today. First test the migration ladder and RLS
   on a small instance.
 - **The production region.** The tenant database is in Supabase Tokyo
   (`ap-northeast-1`), and the app box is in Mumbai. Choose the app box's
   region together with the database.
-- **The sandbox box** (D187, `specs/agent_sandbox.md` §4.6). Build it in
-  `aroh-vpc`, at `10.40.32.0/20`, only when production moves here. D187 keeps
-  member data with the provider that already processes it.
+- **The sandbox box.** It is built (§4a). The owner approved it on task 3912
+  on 2026-11-23, and that approval replaces "only when production moves here".
+  The patch route is Cloud NAT `aroh-nat` on `aroh-sandbox` only, chosen on
+  2026-11-25 (§4a).
 - **The Router and Vertex** (H-449).

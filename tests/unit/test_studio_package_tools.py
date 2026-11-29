@@ -143,6 +143,16 @@ from gateway.studio import packages_store as store
 from tests.unit.test_studio_builder_tools import CLASSES, MEMBER, ROWS
 from tests.unit.test_studio_skill_tools import Card, Mark
 
+#: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
+#: These tests set one, and check the exact bearer.
+_INTERNAL = "test-internal-token"
+
+
+@pytest.fixture(autouse=True)
+def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", _INTERNAL)
+
+
 ORG = str(uuid.uuid4())
 BEN = "ben@acme.test"
 FIELDS: list[dict[str, Any]] = [
@@ -1273,7 +1283,8 @@ def test_no_package_tool_takes_an_identity_or_confirm_argument() -> None:
     # A5c-2: the delete takes the package id only. The route decides the admin path.
     assert list(inspect.signature(st.studio_delete_package).parameters) == ["package_id"]
     banned |= {"as_admin", "admin", "token", "records"}
-    for fn in (*st.STUDIO_PACKAGE_TOOLS, st.studio_list_actions):
+    # STU-J2b-3a: the four approval tools take a package id and a version, or nothing.
+    for fn in (*st.STUDIO_PACKAGE_TOOLS, st.studio_list_actions, *st.STUDIO_APPROVAL_TOOLS):
         params = set(inspect.signature(fn).parameters)
         assert not params & banned, (fn.__name__, params)
         assert inspect.iscoroutinefunction(fn)
@@ -1288,7 +1299,7 @@ async def test_every_call_uses_the_internal_bearer_and_the_member_of_the_run(gw)
     await st.studio_publish(pid)
     assert gw.calls
     for _m2, _p, body, headers in gw.calls:
-        assert headers["X-User-Email"] == MEMBER and headers["Authorization"].startswith("Bearer ")
+        assert headers["X-User-Email"] == MEMBER and headers["Authorization"] == f"Bearer {_INTERNAL}"
         text = json.dumps(body)
         assert MEMBER not in text
         assert not any(f'"{k}"' in text for k in ("organization_id", "owner_email", "visibility"))

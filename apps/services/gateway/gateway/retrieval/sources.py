@@ -53,6 +53,13 @@ newest mail, through its own read ``search.named_mail``. People and Email
 match one phrase (``names_word``), so the route asks them with one word.
 ``GET /search/names`` tests the name itself.
 
+**Members, saved names and addresses** (WS-FIND FIND-6b, ``find_engine.md``
+§5.2). People also gives each active member (``app_user``) through the read
+of ``resolve_person``, with its gate ``feature:people``. :func:`saved_names`
+gives the member's own saved names, tier 1 of ``resolve_person``, under the
+key :data:`ALIAS_KEY`, which is no source of :data:`REGISTRY`. A person, a
+member and a saved name carry their address (:attr:`Named.email`).
+
 **Two more options of ``find``** (CX-1, §4.2 and §4.5), each for a source
 that declares it, like ``meaning``. A source with ``dated=True`` takes
 ``after`` and filters in its app's own SQL. A source with ``reviewed=True``
@@ -218,6 +225,11 @@ class Named:
     route never puts a form in an answer. *state* is the record's state, such
     as a person's status. The route puts it in the row only from a closed
     list.
+
+    *email* is the colleague address of a person, a member or a saved name
+    (FIND-6b), in lower case, after :func:`sender_address`. Empty for every
+    other kind. The route prints it only where ``resolve_person`` prints it,
+    and one address is one colleague (``names.rows_of``).
     """
 
     kind: str
@@ -226,6 +238,7 @@ class Named:
     href: str
     forms: tuple[str, ...] = ()
     state: str = ""
+    email: str = ""
     #: The label of the module of a mirrored record (FIND-11), or empty.
     module: str = ""
 
@@ -266,6 +279,23 @@ def _ids_of(refs: list[str], kinds: tuple[str, ...]) -> dict[str, list[str]]:
 def holds(user: UserContext, feature: str) -> bool:
     """True when *user* holds ``feature:<feature>``, the gate of its router."""
     return bool(user.has_permission(f"feature:{feature}"))
+
+
+def agent_closed(user: UserContext, key: str) -> bool:
+    """True when *user* is an outside agent (``user.agent``, branch 0) whose
+    connection scopes do not open the app *key* (WS-KG KG-8, D124.1, MCP-Q7).
+
+    One scope for each app: the MCP reads an app only with its read scope.
+    ``acb_auth.agent_oauth.search_apps_open`` is the ONE rule, and the edge
+    applies it a second time. A member's own request has no ``agent``, so it
+    is never closed here and every answer stays byte-identical. Fence:
+    ``tests/unit/test_mcp_company_search.py``."""
+    agent = getattr(user, "agent", None)
+    if agent is None:
+        return False
+    from acb_auth import agent_oauth
+
+    return key not in agent_oauth.search_apps_open(tuple(agent.scopes or ()))
 
 
 @dataclass(frozen=True)
@@ -329,10 +359,32 @@ class Source:
     #: They are no closed kind of ``resolve_name``: the module record of the
     #: CRM. ``names`` stays the one list of the kinds that the tool declares.
     named_extra: tuple[str, ...] = ()
+    #: True when a zero of this app may prove that none of its records holds
+    #: a word (FIND-4b, ``find_engine.md`` §3.6). Its search must read EVERY
+    #: field that its hits print, and every field that holds a word that a
+    #: member can type. Only then can the zero of that word alone, with the
+    #: three parts of ``find.proves_absence``, prove that no record holds it.
+    #: ``find.proves_absence`` reads the declaration of each app that answered.
+    #: One app that answered with False stops every claim. No source declares
+    #: True yet, because no slice has audited a source. The slice that audits
+    #: a source and sets True must name its evidence in §3.6. Fence:
+    #: ``test_find_absence_declared.py``.
+    proves_absence: bool = False
+    #: False for a source that only opens graph neighbours (KG-20). The route
+    #: never asks its search, never names it as searched, skipped or closed,
+    #: and its key is no ``apps`` value. Only :attr:`open` reads it.
+    searched: bool = True
 
     def reaches(self, user: UserContext) -> bool:
-        """True when *user* holds the feature and the app's switch is open."""
-        return holds(user, self.feature) and (self.gate is None or self.gate(user))
+        """True when *user* holds the feature and the app's switch is open.
+        A source with no feature (``""``) has no feature gate: its ``open``
+        checks a grant of each record itself (KG-20). KG-8: an outside agent
+        also needs the read scope of the app (:func:`agent_closed`), so each
+        read of a closed app is skipped. No scope opens ``connections``, so
+        an outside agent never sees a Books node."""
+        return ((not self.feature or holds(user, self.feature))
+                and not agent_closed(user, self.key)
+                and (self.gate is None or self.gate(user)))
 
     async def near_names(
         self, user: UserContext, words: list[str], k: int,
@@ -400,7 +452,7 @@ class Source:
         *current* (HRD-21) gives a source with ``current`` the id of the chat
         that the search runs in, which it never answers.
         """
-        if not holds(user, self.feature):
+        if not holds(user, self.feature) or agent_closed(user, self.key):
             return []
         options: dict[str, Any] = {}
         if self.meaning:
@@ -490,22 +542,23 @@ def _as_dict(row: Any) -> dict[str, Any]:
 
 # ── tasks ───────────────────────────────────────────────────────────────────
 
+def _task_hit(r: dict[str, Any]) -> Hit:
+    return Hit(
+        app="tasks", kind="task", id=str(r["id"]), title=_title(r.get("title")),
+        hint=f"Task · {r.get('project_name') or 'Projects'}",
+        href=f"/projects?task={quote(str(r['id']))}",
+        snippet=_clip(r.get("snippet")), when=_when(r.get("due_at")),
+        stamp=_when(r.get("updated_at")),
+    )
+
+
 async def _tasks(user: UserContext, q: str, k: int) -> list[Hit]:
     from gateway.routes.projects.search import search_tasks
 
     answer = await search_tasks(
         q=q, limit=k, exclude_relatives_of=None, include_triage=False, user=user,
     )
-    return [
-        Hit(
-            app="tasks", kind="task", id=str(r["id"]), title=_title(r.get("title")),
-            hint=f"Task · {r.get('project_name') or 'Projects'}",
-            href=f"/projects?task={quote(str(r['id']))}",
-            snippet=_clip(r.get("snippet")), when=_when(r.get("due_at")),
-            stamp=_when(r.get("updated_at")),
-        )
-        for r in (answer.get("rows") or [])[:k]
-    ]
+    return [_task_hit(r) for r in (answer.get("rows") or [])[:k]]
 
 
 # ── email ───────────────────────────────────────────────────────────────────
@@ -567,11 +620,12 @@ async def _email(
     answer = await search_messages(
         q=q, account_id=None, folder="all", label=None, labels=None,
         uncategorized=False, from_addr=sender or None, to_addr=None,
+        attachment_name=None,
         received_after=after.isoformat() if after is not None else None,
         received_before=None, is_read=None,
         is_starred=None, has_attachments=None, sender_category=None,
         importance=None, hybrid=False, light=True, page=1, page_size=k,
-        with_total=False, user=user,
+        with_total=False, user=user, broaden=False,
     )
     lexical = [_email_hit(m) for m in (answer.get("emails") or [])[:k]]
     if not vectors:
@@ -797,18 +851,19 @@ async def _artifacts(user: UserContext, q: str, k: int) -> list[Hit]:
         q=q, kind=None, made_by=None, via=None, session_id=None, scope=None,
         status="active", sort="recent", limit=k, offset=0, _user=user,
     )
-    out = []
-    for row in (answer.get("rows") or [])[:k]:
-        session = row.get("session_id")
-        out.append(Hit(
-            app="artifacts", kind="artifact", id=str(row["id"]),
-            title=_title(row.get("title") or row.get("path")),
-            hint=f"Artifact · {row.get('kind') or 'file'}",
-            href=f"/artifacts?session={quote(str(session))}" if session else "/artifacts",
-            when=_when(row.get("last_activity_at")),
-            stamp=_when(row.get("last_activity_at")),
-        ))
-    return out
+    return [_artifact_hit(row) for row in (answer.get("rows") or [])[:k]]
+
+
+def _artifact_hit(row: dict[str, Any]) -> Hit:
+    session = row.get("session_id")
+    return Hit(
+        app="artifacts", kind="artifact", id=str(row["id"]),
+        title=_title(row.get("title") or row.get("path")),
+        hint=f"Artifact · {row.get('kind') or 'file'}",
+        href=f"/artifacts?session={quote(str(session))}" if session else "/artifacts",
+        when=_when(row.get("last_activity_at")),
+        stamp=_when(row.get("last_activity_at")),
+    )
 
 
 # ── whatsapp ────────────────────────────────────────────────────────────────
@@ -825,21 +880,21 @@ async def _whatsapp(
         chat_id=None, contact=None, chat_kind=None, sent_after=after,
         sent_before=None, direction=None, has_media=None, user=user,
     )
-    out = []
-    for m in list(rows or [])[:k]:
-        row = _as_dict(m)
-        sender = row.get("sender_name") or ""
-        # The app reads no record parameter yet, so the link opens the app.
-        out.append(Hit(
-            app="whatsapp", kind="whatsapp", id=str(row["id"]),
-            title=_title(row.get("chat_name") or sender or "WhatsApp message"),
-            hint=f"WhatsApp · from {sender}" if sender else "WhatsApp",
-            href="/whatsapp",
-            snippet=_clip(row.get("body_text") or row.get("transcript_text")),
-            when=_when(row.get("sent_at")),
-            stamp=_when(row.get("sent_at")),
-        ))
-    return out
+    return [_whatsapp_hit(_as_dict(m)) for m in list(rows or [])[:k]]
+
+
+def _whatsapp_hit(row: dict[str, Any], *, snippet: bool = True) -> Hit:
+    sender = row.get("sender_name") or ""
+    # The app reads no record parameter yet, so the link opens the app.
+    return Hit(
+        app="whatsapp", kind="whatsapp", id=str(row["id"]),
+        title=_title(row.get("chat_name") or sender or "WhatsApp message"),
+        hint=f"WhatsApp · from {sender}" if sender else "WhatsApp",
+        href="/whatsapp",
+        snippet=_clip(row.get("body_text") or row.get("transcript_text")) if snippet else "",
+        when=_when(row.get("sent_at")),
+        stamp=_when(row.get("sent_at")),
+    )
 
 
 # ── knowledge ───────────────────────────────────────────────────────────────
@@ -1070,13 +1125,27 @@ async def _crm_named(user: UserContext, name: str, k: int) -> tuple[list[Named],
 
 
 async def _people_named(user: UserContext, name: str, k: int) -> tuple[list[Named], bool]:
-    """The people of *name*, through the directory's own read. The row names
-    the person as the directory does, and :attr:`Named.state` is the status.
-    A person with a preferred name has two :attr:`Named.forms`: the full
-    name, and the full name with its first word replaced by the preferred
-    name ("Gitanjali Rao" and "Gita Rao"). The directory matches *name* as one
-    phrase in the full name (never the preferred name), so ``resolve_name``
-    asks it with one word (:attr:`Source.names_word`)."""
+    """The people of *name*, through the directory's own read, then the
+    members of *name* (FIND-6b). The row names the person as the directory
+    does, and :attr:`Named.state` is the status. A person with a preferred
+    name has two :attr:`Named.forms`: the full name, and the full name with
+    its first word replaced by the preferred name ("Gitanjali Rao" and "Gita
+    Rao"). The directory matches *name* as one phrase in the full name (never
+    the preferred name), so ``resolve_name`` asks it with one word
+    (:attr:`Source.names_word`). :attr:`Named.email` is the work address.
+
+    The members come from ``resolve_person``'s own read of ``app_user``
+    (:func:`_members_named`), with the same gate, ``feature:people``. The
+    two reads run one after the other, so the read keeps one session at a
+    time. At most *k* records together.
+
+    ⚠️ Each member record reaches the name test and the ``kinds`` filter of
+    the route, also beside a People row of its address (migration 206). Only
+    the member record holds the part of its address before the ``@``, as
+    ``resolve_person`` matches it. So a colleague takes two places of the
+    page, and about 11 colleagues fill it: People reads ``full``, and a
+    ``one`` becomes ``partial``. That fails safe, and ``find_engine.md`` §5.2
+    lists it as a limit (fix round 3)."""
     from gateway.routes.people.directory import list_directory
 
     answer = await list_directory(
@@ -1091,8 +1160,75 @@ async def _people_named(user: UserContext, name: str, k: int) -> tuple[list[Name
         out.append(Named("person", str(p["id"]), _title(preferred or full),
                          f"/people/{quote(str(p['id']))}",
                          forms=person_forms(full, preferred),
-                         state=str(p.get("status") or "")))
-    return out, len(rows) > k
+                         state=str(p.get("status") or ""),
+                         email=sender_address(p.get("email"))))
+    members, more = await _members_named(user, name, k)
+    out += members
+    return out[:k], len(rows) > k or more or len(out) > k
+
+
+#: The status of a person whose row prints the address: ``resolve_person``
+#: reads the active people only (``PEOPLE_SQL``). ``names.ADDRESS_STATUS``.
+ADDRESS_STATUS = "active"
+
+
+async def _members_named(user: UserContext, word: str, k: int) -> tuple[list[Named], bool]:
+    """The active members of the org whose display name or address part
+    holds *word* (FIND-6b), through ``resolve_person``'s own read
+    (``assistant_profile_people.members_named``). The id of a member row is
+    its address, as for a sender, and it has no link. A member has two forms:
+    the display name, and the part of its address before the ``@``. An
+    address that :func:`sender_address` refuses gives no row."""
+    people = await _module("gateway.routes.admin.assistant_profile_people")
+    found, more = await people.members_named(user, word, k)
+    out: list[Named] = []
+    for member in found:
+        address = sender_address(member.get("email"))
+        if not address:
+            continue
+        shown = " ".join(str(member.get("name") or "").split())
+        local = address.partition("@")[0]
+        out.append(Named("member", address, shown or address, "",
+                         forms=(shown, local) if shown else (local,), email=address))
+    return out, bool(more)
+
+
+#: The key of the member's saved names in ``GET /search/names`` (FIND-6b).
+#: It is not a source of :data:`REGISTRY`: no other consumer reads the saved
+#: names, so ``/search/company`` and the command bar do not change.
+ALIAS_KEY = "profile"
+
+
+def aliases_reach(user: UserContext) -> bool:
+    """True when the assistant profile is on for the member's org: the switch
+    of ``resolve_person`` (``acb_common.assistant_profile.enabled_for``). No
+    feature: tier 1 of ``resolve_person`` needs none. The org comes from the
+    session (R5). Fails closed. KG-8: an outside agent never reads the saved
+    names, because no scope opens them (MCP-Q7)."""
+    if getattr(user, "agent", None) is not None:
+        return False
+    try:
+        from acb_common.assistant_profile import enabled_for
+
+        return enabled_for(user.organization_id)
+    except Exception:
+        return False
+
+
+async def saved_names(user: UserContext, name: str) -> list[Named]:
+    """The member's own saved names that equal *name* (FIND-6b): tier 1 of
+    ``resolve_person``, through its own read
+    (``assistant_profile_people.saved_names``). Each is a :class:`Named` of
+    kind ``alias``: its id and :attr:`Named.email` are the address, its name
+    is the alias as the member saved it, and it has no link. An address that
+    :func:`sender_address` refuses gives no row."""
+    people = await _module("gateway.routes.admin.assistant_profile_people")
+    out: list[Named] = []
+    for hit in await people.saved_names(user, name):
+        address = sender_address(hit.get("email"))
+        if address:
+            out.append(Named("alias", address, str(hit.get("name") or ""), "", email=address))
+    return out
 
 
 def person_forms(full: str, preferred: str) -> tuple[str, ...]:
@@ -1248,30 +1384,125 @@ async def _email_opened(user: UserContext, refs: list[str]) -> list[Hit]:
     return [_email_hit(m, thread=True) for m in await search.open_mail(user, ids)]
 
 
+# ── The reads by id of the graph neighbours (CI-R1b) ────────────────────────
+# Each applies its app's own rule and answers no snippet: a neighbour is a
+# link, and a member opens the record to read it.
+
+async def _tasks_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """``resolve_visibility`` and the search's own clauses (kg §6)."""
+    ids = _ids_of(refs, ("task",)).get("task", [])
+    if not ids or not holds(user, "projects"):
+        return []
+    search = await _module("gateway.routes.projects.search")
+    return [_task_hit(r) for r in await search.open_tasks(user, ids)]
+
+
+async def _artifacts_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The registry switch and its owner rule, ``can_read`` (kg §6)."""
+    from acb_memory import artifacts as registry
+
+    ids = _ids_of(refs, ("artifact",)).get("artifact", [])
+    if not ids or not holds(user, "artifacts") or not registry.enabled():
+        return []
+    return [_artifact_hit(r) for r in await registry.open_artifacts(ids, user.email or "")]
+
+
+async def _whatsapp_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The messages of the member's own accounts (kg §6)."""
+    ids = _ids_of(refs, ("whatsapp",)).get("whatsapp", [])
+    if not ids or not holds(user, "whatsapp"):
+        return []
+    messages = await _module("gateway.routes.whatsapp.transport.messages")
+    return [_whatsapp_hit(_as_dict(m), snippet=False)
+            for m in await messages.open_messages(user, ids)]
+
+
+async def _knowledge_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The Knowledge kill switch, then ``visible_pages_clause`` (kg §6)."""
+    ids = _ids_of(refs, ("page",)).get("page", [])
+    if not ids or not holds(user, "knowledge") or not _knowledge_open(user):
+        return []
+    kb_search = await _module("gateway.routes.knowledge.search")
+    return [
+        Hit(
+            app="knowledge", kind="page", id=str(row["page_id"]),
+            title=_title(row.get("title")),
+            hint=f"Knowledge · {row.get('space_name') or 'Knowledge'}",
+            href=f"/knowledge/pages/{quote(str(row['page_id']))}",
+            when=_when(row.get("updated_at")), stamp=_when(row.get("updated_at")),
+        )
+        for row in await kb_search.open_pages(user, ids)
+    ]
+
+
+# ── The records of an outside API connection (KG-20) ────────────────────────
+
+
+def _connections_open(user: UserContext) -> bool:
+    """``GRAPH_CONNECTION_ORGS`` and ``API_CONNECTIONS_ORGS`` hold the org."""
+    from acb_common.api_connections_flag import api_connections_allowed
+
+    from gateway.kb_entities import graph_connections
+
+    org = user.organization_id
+    return graph_connections.connection_allowed(org) and api_connections_allowed(org)
+
+
+async def _no_search(user: UserContext, q: str, k: int) -> list[Hit]:
+    """The ``connections`` source has no search: the graph holds no text."""
+    return []
+
+
+async def _connections_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The grant of each connection, ``api_connections.granted``, as the
+    member (kg §6, KG-20). The title is generic: no name is stored, and this
+    slice runs no live read of the outside API."""
+    from gateway.kb_entities import graph_connections
+
+    ids = [ident for ref in refs
+           if (parts := str(ref).partition(":"))[0] == graph_connections.NODE_KIND
+           and (ident := parts[2])]
+    if not ids:
+        return []
+    return [
+        Hit(app="connections", kind=graph_connections.NODE_KIND, id=node_id,
+            title=graph_connections.title_of(template_id), hint="Connections",
+            href="/integrations")
+        for node_id, template_id in await graph_connections.open_records(user, ids)
+    ]
+
+
 #: Every source, in the order the command bar and the route ask them.
 REGISTRY: dict[str, Source] = {
     s.key: s
     for s in (
-        Source("tasks", "projects", "Tasks", _tasks),
+        Source("tasks", "projects", "Tasks", _tasks, open=_tasks_opened, kinds=("task",)),
         Source("email", "email", "Email", _email, dated=True, vectors=True,
                near=_email_near, senders=True, related=_email_related,
                takes=("address", "domain"), open=_email_opened, kinds=("email",),
                names=("sender",), named=_email_named, names_word=True),
         Source("people", "people", "People", _people, near=_people_near,
                related=_people_related, takes=("person",), open=_people_opened,
-               kinds=("person",), names=("person",), named=_people_named,
+               kinds=("person",), names=("person", "member"), named=_people_named,
                names_word=True),
         Source("crm", "crm", "CRM", _crm, gate=_crm_open, near=_crm_near,
                related=_crm_related, takes=CRM_REF_KINDS, open=_crm_opened,
                kinds=CRM_REF_KINDS, names=CRM_NAME_KINDS, named=_crm_named,
                named_extra=(MODULE_KIND,)),
-        Source("artifacts", "artifacts", "Artifacts", _artifacts, gate=_artifacts_open),
-        Source("whatsapp", "whatsapp", "WhatsApp", _whatsapp, dated=True),
+        Source("artifacts", "artifacts", "Artifacts", _artifacts, gate=_artifacts_open,
+               open=_artifacts_opened, kinds=("artifact",)),
+        Source("whatsapp", "whatsapp", "WhatsApp", _whatsapp, dated=True,
+               open=_whatsapp_opened, kinds=("whatsapp",)),
         Source("knowledge", "knowledge", "Knowledge", _knowledge, meaning=True,
-               reviewed=True, gate=_knowledge_open),
+               reviewed=True, gate=_knowledge_open, open=_knowledge_opened,
+               kinds=("page",)),
         Source("studio", "studio", "Studio apps", _studio, gate=_studio_open),
         # HRD-21: last, and never in the command bar (BAR_APPS). The route asks
         # it only when its switch is open and the request names the current chat.
         Source("chat", "chat", "Past chats", _chat, gate=_chat_open, current=True),
+        # KG-20: no search and no feature. It only opens the graph nodes of an
+        # outside connection, for a member with the grant of the connection.
+        Source("connections", "", "Connections", _no_search, gate=_connections_open,
+               open=_connections_opened, kinds=("connection_record",), searched=False),
     )
 }

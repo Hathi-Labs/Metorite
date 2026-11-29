@@ -13,6 +13,9 @@ What this file pins:
 4. No step can run: 404 ``analysis_off``.
 5. A cap of the pipeline reads as the outcome ``limit``.
 6. The org comes from the session.
+7. A press that starts an analysis logs one Change history row, and a
+   press that starts nothing logs none (task 3971). The R8 file proves the
+   row on a real Postgres.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ from fastapi import FastAPI
 from gateway.crm_sync import map_pipeline, note_labels, scheduler
 from gateway.routes import crm as crm_package
 from gateway.routes.crm import access as crm_access
-from gateway.routes.crm import analysis, flags
+from gateway.routes.crm import analysis, change_log, flags
 from gateway.routes.crm import questions as q_routes
 
 from tests.unit._crm_fakes import crm_switch_on
@@ -61,13 +64,14 @@ def _member(org: str = ORG_A) -> UserContext:
     return _user(org, "feature:crm")
 
 
-async def _call(user: UserContext, method: str, path: str) -> httpx.Response:
+async def _call(user: UserContext, method: str, path: str,
+                headers: dict[str, str] | None = None) -> httpx.Response:
     app = FastAPI()
     app.include_router(crm_package.router)
     app.dependency_overrides[get_current_user] = lambda: user
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://gw") as client:
-        return await client.request(method, path)
+        return await client.request(method, path, headers=headers)
 
 
 class Steps:
@@ -78,6 +82,8 @@ class Steps:
         self.mapped: list[str] = []
         self.asked: list[str] = []
         self.reason = "done"
+        #: Each Change history row of the route: (change, via).
+        self.logged: list[tuple[Any, str]] = []
 
     async def map_after_run(self, org: str, *, should_stop: Any = None) -> Any:
         self.mapped.append(org)
@@ -113,6 +119,12 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> Steps:
     monkeypatch.setattr(flags, "questions_allowed", lambda org: True)
     monkeypatch.setattr(analysis, "questions_allowed", lambda org: True)
     monkeypatch.setattr(q_routes, "questions_after_run", fake.questions_after_run)
+
+    async def _log(db: Any, user: Any, change: Any, *, via: str = "ui", **_k: Any) -> str:
+        fake.logged.append((change, via))
+        return "row"
+
+    monkeypatch.setattr(change_log, "log_change", _log)
     _reset()
     yield fake
     fake.gate.set()
@@ -245,3 +257,41 @@ async def test_6_the_analysis_runs_for_the_org_of_the_session(steps: Steps) -> N
     assert scheduler.analysis_of(ORG_A) is None
     other = (await _call(_user(ORG_A), "GET", STATUS)).json()
     assert other["run"] is None, "an admin of another org sees no analysis"
+
+
+# ── 7. The Change history row (task 3971) ────────────────────────────────────
+
+
+async def test_7_a_start_logs_one_row_and_a_second_press_logs_none(steps: Steps) -> None:
+    first = await _call(_user(), "POST", RERUN)
+    assert first.status_code == 202 and first.json()["started"] is True
+    again = await _call(_user(), "POST", RERUN)
+    assert again.json()["started"] is False
+    (change, via), = steps.logged
+    assert via == "ui"
+    assert (change.area, change.action, change.ladder) == ("analysis", "create", "company")
+    assert change.entity_id == first.json()["id"] and change.reversible is False
+    assert change.before is None and change.after["state"] == "running"
+    await _finish(steps)
+
+
+async def test_7_a_refused_press_logs_no_row(
+    steps: Steps, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert (await _call(_member(), "POST", RERUN)).status_code == 403
+    monkeypatch.setattr(map_pipeline, "enabled_for", lambda org: False)
+    monkeypatch.setattr(analysis, "questions_allowed", lambda org: False)
+    assert (await _call(_user(), "POST", RERUN)).status_code == 404
+    assert steps.logged == []
+
+
+async def test_7_the_agent_press_logs_chat(
+    steps: Steps, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = "rerun-test-internal-token-0123456789abcdef"
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", token)
+    got = await _call(_user(), "POST", RERUN, headers={
+        "X-Actor-Via": "chat:crm-assistant", "Authorization": f"Bearer {token}"})
+    assert got.status_code == 202, got.text
+    assert [via for _c, via in steps.logged] == ["chat"]
+    await _finish(steps)
