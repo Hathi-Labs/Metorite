@@ -934,6 +934,265 @@ class TestTheProtocolRules:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-1 (task 4155): the 2026-07-28 revision, dark behind
+# agent_mcp_2026_enabled (spec §5.3a P1, P2, P4, P9, §12.5a)
+#
+# The mutations (R7). Each one turns the named test red. M is
+# apps/services/agent_edge/agent_edge/mcp.py.
+#
+# * N1. M `_dispatch`: negotiate `SUPPORTED_VERSIONS_2026` in `initialize`
+#   (remove the separate tuple).
+#   test_n1_initialize_never_answers_2026_07_28.
+# * N2. M `_version_of`: no check that the header equals the `_meta` version.
+#   test_n2_a_version_mismatch_is_400_minus_32020.
+# * N3. M `_serve_body`: run check 7b on a 2026-07-28 request.
+#   test_n3_a_2026_request_reads_no_session_id.
+# * N4. M `_dispatch`: answer `{}` to a 2026-07-28 ping.
+#   test_n4_a_2026_ping_is_minus_32601.
+# * N5. M `_dispatch`: serve `server/discover` with no check of the flag.
+#   test_n5_off_server_discover_keeps_minus_32601.
+# * N6. M `discover`: build the instructions with no scopes.
+#   test_n6_discover_gives_the_instructions_of_initialize.
+# ═══════════════════════════════════════════════════════════════════════════
+
+V2026 = "2026-07-28"
+THE_THREE = ["2025-06-18", "2025-11-25", "2026-07-28"]
+
+
+def _rpc26(method: str, params: dict[str, Any] | None = None, *,
+           meta: str | None = V2026, rid: Any = 1) -> dict[str, Any]:
+    """A message of the 2026-07-28 shape: the version in ``params._meta``."""
+    sent: dict[str, Any] = dict(params or {})
+    if meta is not None:
+        sent["_meta"] = {"io.modelcontextprotocol/protocolVersion": meta,
+                         "io.modelcontextprotocol/clientCapabilities": {}}
+    return _rpc(method, sent, rid=rid)
+
+
+def _call26(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    params: dict[str, Any] = {"name": name}
+    if arguments is not None:
+        params["arguments"] = arguments
+    return _rpc26("tools/call", params)
+
+
+@pytest.fixture
+def on2026(armed, monkeypatch):
+    """The edge of ``armed`` with ``agent_mcp_2026_enabled`` on."""
+    monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", True)
+    return armed
+
+
+class TestThe2026RevisionOff:
+    """The default. Each byte on the wire stays as before EA-3c-1."""
+
+    def test_the_flag_defaults_off(self):
+        from acb_common.settings import Settings
+
+        assert Settings.model_fields["agent_mcp_2026_enabled"].default is False
+        assert agent_oauth.mcp_2026_enabled() is False
+
+    async def test_n5_off_server_discover_keeps_minus_32601(self, armed):
+        """A full 2026-07-28 probe still gets 400 for the header, and a probe
+        with no header still gets -32601 with HTTP 200."""
+        r = await _post(_rpc26("server/discover"), version=V2026)
+        _assert_error_body(r, 400, -32600)
+        assert "data" not in r.json()["error"]
+        r = await _post(_rpc26("server/discover"), version=None)
+        assert r.status_code == 200
+        assert r.json()["error"] == {"code": -32601, "message": "Method not found"}
+
+    async def test_off_a_bad_header_keeps_minus_32600_with_no_data(self, armed):
+        for version in (V2026, "1999-01-01"):
+            r = await _post(_rpc26("tools/list"), version=version)
+            _assert_error_body(r, 400, -32600)
+            assert "data" not in r.json()["error"]
+        assert not armed.gateway.requests
+
+    async def test_off_initialize_answers_the_latest_for_2026(self, armed):
+        r = await _post(_rpc("initialize", {"protocolVersion": V2026}), version=None)
+        assert r.json()["result"]["protocolVersion"] == "2025-11-25"
+
+    async def test_off_a_2026_meta_is_not_read(self, armed):
+        """With the flag off the edge reads no ``_meta`` version, so a
+        2025-11-25 header with a 2026-07-28 ``_meta`` is served as today."""
+        r = await _post(_rpc26("ping"), version="2025-11-25")
+        assert r.status_code == 200, r.text
+        assert r.json()["result"] == {}
+
+
+class TestThe2026RevisionOn:
+    """``agent_mcp_2026_enabled`` on."""
+
+    async def test_discover_then_tools_list_with_no_initialize(self, on2026):
+        found = await _post(_rpc26("server/discover"), version=V2026)
+        assert found.status_code == 200, found.text
+        result = found.json()["result"]
+        assert set(result) == {"supportedVersions", "capabilities", "serverInfo",
+                               "instructions"}
+        assert result["supportedVersions"] == THE_THREE
+        assert result["capabilities"] == mcp.CAPABILITIES
+        assert result["serverInfo"] == mcp.SERVER_INFO
+        assert "mcp-session-id" not in found.headers
+        listed = await _post(_rpc26("tools/list"), version=V2026)
+        assert listed.status_code == 200, listed.text
+        assert [t["name"] for t in listed.json()["result"]["tools"]] == ALL_TOOLS
+        called = await _post(_call26("list_tasks", {}), version=V2026)
+        assert called.status_code == 200, called.text
+        assert called.json()["result"]["isError"] is False
+        assert "/projects/tasks" in [q.path for q in on2026.gateway.requests]
+
+    @pytest.mark.parametrize("header,meta", [
+        (V2026, "2025-11-25"),
+        (None, V2026),
+        (V2026, None),
+        ("2025-11-25", V2026),
+    ], ids=["meta-older", "no-header", "no-meta", "header-older"])
+    async def test_n2_a_version_mismatch_is_400_minus_32020(self, on2026, header, meta):
+        r = await _post(_rpc26("tools/call", {"name": "list_tasks", "arguments": {}},
+                               meta=meta), version=header)
+        _assert_error_body(r, 400, -32020)
+        assert not on2026.gateway.requests
+
+    async def test_a_notification_with_the_2026_header_is_still_202(self, on2026):
+        # Review P2: a notification carries no _meta version (P1, P4).
+        body = {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": 1}}
+        r = await _post(body, version=V2026)
+        assert r.status_code == 202, r.text
+
+    async def test_the_minus_32022_echo_is_capped(self, on2026):
+        r = await _post(_rpc26("tools/list", meta="x"), version="9" * 500)
+        _assert_error_body(r, 400, -32022)
+        assert len(r.json()["error"]["data"]["requested"]) == mcp.REQUESTED_MAX
+
+    async def test_a_meta_version_that_is_not_a_string_is_400_minus_32020(self, on2026):
+        body = _rpc("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": 7}})
+        r = await _post(body, version=V2026)
+        _assert_error_body(r, 400, -32020)
+
+    async def test_an_unsupported_version_is_400_minus_32022_with_the_list(self, on2026):
+        r = await _post(_rpc26("tools/list", meta="1999-01-01"), version="1999-01-01")
+        _assert_error_body(r, 400, -32022)
+        assert r.json()["error"]["data"] == {"supported": THE_THREE,
+                                             "requested": "1999-01-01"}
+        assert not on2026.gateway.requests
+
+    async def test_two_version_headers_are_400_minus_32022(self, on2026):
+        async with _edge() as client:
+            r = await client.post(
+                "/mcp", content=json.dumps(_rpc26("tools/list")),
+                headers=[("authorization", f"Bearer {GOOD}"),
+                         ("content-type", "application/json"),
+                         ("mcp-protocol-version", V2026),
+                         ("mcp-protocol-version", V2026)])
+        _assert_error_body(r, 400, -32022)
+        assert r.json()["error"]["data"]["supported"] == THE_THREE
+
+    async def test_no_token_is_401_before_the_version(self, on2026):
+        """The order of checks 2 to 6 does not change: a probe with no token
+        still gets 401 with a JSON-RPC body."""
+        for version in (None, V2026, "1999-01-01"):
+            r = await _post(_rpc26("server/discover"), token=None, version=version)
+            _assert_error_body(r, 401, -32600)
+            assert r.headers["www-authenticate"] == CHALLENGE_401
+
+    async def test_a_probe_with_no_header_gets_the_discover_result(self, on2026):
+        """§12.5a: the flag changes the answer of the probe of Claude Code."""
+        r = await _post(_rpc("server/discover"), version=None)
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["supportedVersions"] == THE_THREE
+
+    @pytest.mark.parametrize("asked", [V2026, "2025-03-26", None])
+    async def test_n1_initialize_never_answers_2026_07_28(self, on2026, asked):
+        params = {"capabilities": {}} if asked is None else {"protocolVersion": asked}
+        r = await _post(_rpc("initialize", params), version=None)
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["protocolVersion"] == mcp.LATEST_VERSION == "2025-11-25"
+        assert mcp.INITIALIZE_VERSIONS == ("2025-06-18", "2025-11-25")
+
+    async def test_a_2025_client_runs_initialize_then_tools_list(self, on2026):
+        r = await _post(_rpc("initialize", {"protocolVersion": "2025-11-25"}), version=None)
+        assert r.json()["result"]["protocolVersion"] == "2025-11-25"
+        listed = await _post(_rpc("tools/list"), version="2025-11-25")
+        assert listed.status_code == 200, listed.text
+        assert [t["name"] for t in listed.json()["result"]["tools"]] == ALL_TOOLS
+        legacy = await _post(_rpc("tools/list"), version=None)
+        assert legacy.json() == listed.json()
+
+    async def test_n3_a_2026_request_reads_no_session_id(self, on2026, monkeypatch):
+        """§12.5a "no carrier": a 2026-07-28 request runs with no session.
+        A forged id gets no 404, and a real id is not read either. A
+        2025-11-25 request with the forged id still gets the 404 of SW-7."""
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        forged = agent_signing.mint_mcp_session(KEY, OTHER_CONN)
+        real = agent_signing.mint_mcp_session(KEY, CONN)
+        for sid in (forged, real, "s1.x.y"):
+            r = await _post(_call26("list_tasks", {}), version=V2026,
+                            headers={mcp.SESSION_HEADER: sid})
+            assert r.status_code == 200, (sid, r.text)
+            assert r.json()["result"]["isError"] is False
+        assert on2026.gateway.requests
+        assert all("x-agent-session" not in dict(q.headers)
+                   for q in on2026.gateway.requests)
+        before = len(on2026.gateway.requests)
+        r = await _post(_call("list_tasks", {}), version="2025-11-25",
+                        headers={mcp.SESSION_HEADER: forged})
+        _assert_error_body(r, 404, -32600)
+        assert len(on2026.gateway.requests) == before
+
+    async def test_a_2025_request_keeps_its_session(self, on2026, monkeypatch):
+        """SW-7 binds the older revisions: a real id still signs its key."""
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        init = await _post(_rpc("initialize", {"protocolVersion": "2025-11-25"}),
+                           version=None)
+        sid = init.headers["mcp-session-id"]
+        key = agent_signing.read_mcp_session(sid, CONN, [KEY])
+        r = await _post(_call("list_tasks", {}), headers={mcp.SESSION_HEADER: sid})
+        assert r.status_code == 200, r.text
+        assert dict(on2026.gateway.requests[-1].headers)["x-agent-session"] == key
+
+    async def test_n4_a_2026_ping_is_minus_32601(self, on2026):
+        r = await _post(_rpc26("ping"), version=V2026)
+        assert r.status_code == 200
+        assert r.json()["error"] == {"code": -32601, "message": "Method not found"}
+        older = await _post(_rpc("ping"), version="2025-11-25")
+        assert older.json()["result"] == {}
+        bare = await _post(_rpc("ping"), version=None)
+        assert bare.json()["result"] == {}
+
+    @pytest.mark.parametrize("write", [True, False], ids=["write", "read-only"])
+    async def test_n6_discover_gives_the_instructions_of_initialize(
+            self, on2026, monkeypatch, write):
+        monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+        scopes = ("projects:read", "projects:write") if write else ("projects:read",)
+        on2026.store.tokens[GOOD] = _lookup(scope=" ".join(scopes), scopes=scopes)
+        init = await _post(_rpc("initialize", {"protocolVersion": "2025-11-25"}),
+                           version=None)
+        found = await _post(_rpc26("server/discover"), version=V2026)
+        text = found.json()["result"]["instructions"]
+        assert text == init.json()["result"]["instructions"]
+        assert ("claim_task" in text) is write
+
+    async def test_the_readonly_door_serves_discover_with_the_narrowed_scopes(
+            self, on2026, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+        scopes = ("projects:read", "projects:write")
+        on2026.store.tokens[GOOD] = _lookup(scope=" ".join(scopes), scopes=scopes)
+        async with _edge() as client:
+            r = await client.post(
+                mcp.readonly_path(), content=json.dumps(_rpc26("server/discover")),
+                headers={"authorization": f"Bearer {GOOD}",
+                         "content-type": "application/json",
+                         "mcp-protocol-version": V2026})
+        assert r.status_code == 200, r.text
+        text = r.json()["result"]["instructions"]
+        assert text == mcp.instructions(("projects:read",))
+        assert text != mcp.instructions(scopes)
+        assert "claim_task" not in text
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # D9, D10, D11, D12: the two tools
 # ═══════════════════════════════════════════════════════════════════════════
 
