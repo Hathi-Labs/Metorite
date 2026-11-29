@@ -300,6 +300,25 @@ def runs_enabled() -> bool:
 RUN_WAITING_ON: tuple[str, ...] = ("ci", "review", "deploy", "member", "agent")
 #: The longest wait, in minutes (D140.8). A shorter lease lowers it.
 RUN_WAITING_MAX_MIN = 120
+#: SW-117 (``agent_coordination.md`` §3.12.12). The kinds of holder that a
+#: wait may name: another run, an open job of the same run, a member, and an
+#: open question on the task. ONE copy for both units, as
+#: :data:`RUN_WAITING_ON`. The CHECK of the migration ``agent_run_wait_ref``
+#: lists the same four. A holder grants nothing: it is display data.
+RUN_WAITING_REF_KINDS: tuple[str, ...] = ("run", "job", "member", "question")
+#: SW-117. The longest target of a holder, in characters, as the CHECK holds.
+RUN_WAITING_REF_TARGET_MAX = 254
+#: SW-117. The code of the 422 of a holder that the gateway refuses. The edge
+#: maps it to one fixed text.
+RUN_WAITING_REF_REFUSED = "waiting_ref_refused"
+#: SW-118 (``agent_coordination.md`` §3.12.12). The kinds of taker that a
+#: handoff note may name in ``handoff.to``: another task run, a session label
+#: of the same member (a lane), and a member. ONE copy for both units. A
+#: taker grants nothing: it is display data.
+RUN_HANDOFF_TO_KINDS: tuple[str, ...] = ("run", "lane", "member")
+#: SW-118. The code of the 422 of a taker that the gateway refuses. The detail
+#: names the kind too, and the edge maps each kind to one fixed text.
+RUN_HANDOFF_TO_REFUSED = "handoff_to_refused"
 
 
 def answer_change_enabled() -> bool:
@@ -347,6 +366,82 @@ def door_apps() -> frozenset[str]:
 def door_serves(app_id: object) -> bool:
     """True when the door flag names the door app *app_id*."""
     return isinstance(app_id, str) and app_id in door_apps()
+
+
+# ── Company search on the MCP (WS-KG KG-8, ``knowledge_graph.md`` §9) ───────
+#
+# ``search_company`` and ``get_entity`` read every app at once. One scope for
+# each app stays true (D124.1, MCP-Q7 of ``external_agent_access.md``
+# §19.14): a record of an app leaves the edge only when the connection holds
+# the read scope of that app. :func:`search_apps_open` is the ONE rule, and
+# the edge calls it. Fence: ``tests/unit/test_mcp_company_search.py``.
+
+#: The source keys of ``gateway.retrieval.sources.REGISTRY`` that
+#: ``left_out`` may name. Two keys are not here. ``chat``: the edge never
+#: sends ``current_chat``, so the past chats are never asked. ``studio``: it
+#: is dark while ``STUDIO_SEARCH_ORGS`` holds no org, and no text names a
+#: dark source (``company._never_open``). No scope opens either. A copy,
+#: because ``acb_auth`` may not import the gateway.
+SEARCH_APP_KEYS: tuple[str, ...] = (
+    "tasks", "email", "people", "crm", "artifacts", "whatsapp", "knowledge")
+
+#: The search app that ``projects:read`` opens. Projects is a typed-tool app,
+#: not a door app.
+SEARCH_TASKS_APP = "tasks"
+
+#: Each search app that a door app opens, mapped to the id of the door app.
+#: Its scope is ``<id>:read`` (spec §19.6). CRM and Email join the door in
+#: MCP-P2a, and their search then opens with no change here.
+SEARCH_APP_DOORS: Mapping[str, str] = MappingProxyType({
+    "knowledge": "knowledge", "crm": "crm", "email": "email"})
+
+#: The kinds of ``GET /search/names`` (``names.KINDS``), each mapped to the
+#: search app of its record. ``alias`` is a saved name of the member. No scope
+#: opens it, so it maps to no app, and the edge never asks for it.
+NAME_KIND_APPS: Mapping[str, str | None] = MappingProxyType({
+    "alias": None, "person": "people", "member": "people", "contact": "crm",
+    "lead": "crm", "company": "crm", "sender": "email"})
+
+#: The kinds that a card can be of (``find.RELATED_KINDS``). A copy.
+CARD_KINDS: frozenset[str] = frozenset({"deal", "lead", "contact", "person", "company"})
+
+#: The search app of each kind of a card record, for the counts of ``more``.
+#: A kind that is not here leaves no count.
+CARD_KIND_APPS: Mapping[str, str] = MappingProxyType({
+    "task": "tasks", "email": "email", "person": "people", "deal": "crm", "lead": "crm",
+    "contact": "crm", "company": "crm", "artifact": "artifacts", "whatsapp": "whatsapp",
+    "page": "knowledge"})
+
+
+def search_apps_open(scopes: Iterable[str]) -> frozenset[str]:
+    """The search apps whose records may leave the edge for *scopes*.
+
+    Tasks need ``projects:read``. A door app needs ``<id>:read``, a resource
+    scope of the server, while the door flag serves the app. No other app
+    opens, so a new source of the gateway stays closed until a slice gives it
+    a scope here (D124.1, MCP-Q7)."""
+    held = set(scopes)
+    opened: set[str] = set()
+    if scope_holds(held, PROJECTS_READ):
+        opened.add(SEARCH_TASKS_APP)
+    for app, door in SEARCH_APP_DOORS.items():
+        scope = f"{door}:read"
+        if scope in RESOURCE_SCOPES and door_serves(door) and scope_holds(held, scope):
+            opened.add(app)
+    return frozenset(opened)
+
+
+def search_left_out(opened: Iterable[str]) -> list[str]:
+    """Each search app that *opened* leaves out, in the order of the gateway.
+    The list depends on the scopes only, never on what an app holds."""
+    kept = set(opened)
+    return [app for app in SEARCH_APP_KEYS if app not in kept]
+
+
+def name_kinds_open(opened: Iterable[str]) -> list[str]:
+    """The kinds of ``GET /search/names`` whose app is in *opened*, in order."""
+    kept = set(opened)
+    return [k for k, app in NAME_KIND_APPS.items() if app is not None and app in kept]
 
 
 def advertised_resource_scopes() -> tuple[str, ...]:
@@ -470,6 +565,43 @@ def plan_order_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+#: SW-45. The modes of ``AGENT_CLAIM_SCOPE_MODES``, from the weakest.
+CLAIM_SCOPE_MODES: tuple[str, ...] = ("off", "warn", "refuse")
+
+
+def _parse_claim_scope(raw: str) -> dict[str, str]:
+    """The ``org=mode`` pairs of *raw*. A pair with an organization that is
+    not ``*`` and not a canonical UUID, or with an unknown mode, is dropped.
+    The last pair of one organization wins."""
+    found: dict[str, str] = {}
+    for part in raw.split(","):
+        key, sep, value = part.partition("=")
+        entry, mode = key.strip().lower(), value.strip().lower()
+        if not sep or mode not in CLAIM_SCOPE_MODES:
+            continue
+        org = ALL_ORGS if entry == ALL_ORGS else _canonical_org(entry)
+        if org is not None:
+            found[org] = mode
+    return found
+
+
+def claim_scope_mode(organization_id: object) -> str:
+    """The claim scope of *organization_id*: ``off``, ``warn`` or ``refuse``.
+
+    SW-45 (``agent_coordination.md`` §3.10.1). The ONE reader of
+    ``agent_claim_scope_modes``. An exact id wins over ``*``. An organization
+    that the value does not name reads as ``off``, and so does a value that is
+    not an id. It reads the settings at each call, so a SIGHUP reload of the
+    gateway applies a change. The caller passes the organization of the
+    session, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return "off"
+    modes = _parse_claim_scope(str(get_settings().agent_claim_scope_modes or ""))
+    return modes.get(org) or modes.get(ALL_ORGS) or "off"
+
+
 def org_allowed(organization_id: object) -> bool:
     """True when ``agent_access_orgs`` allows *organization_id*.
 
@@ -543,6 +675,35 @@ def image_upload_allowed(organization_id: object) -> bool:
         return False
     orgs = _parse_orgs(str(get_settings().mcp_image_upload_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
+
+
+def sequence_marks_allowed(organization_id: object) -> bool:
+    """True when ``sequence_marks_orgs`` allows *organization_id* (SW-27c1).
+
+    The ONE reader of the flag. It keeps ``mark_number`` dark: the edge hides
+    the tool for an organization that it refuses, and the mark route answers
+    404 with :data:`SEQUENCE_MARKS_OFF` for a signed agent of that
+    organization. The shape and the parser are those of
+    ``mcp_image_upload_orgs``, and the default is empty. The caller passes the
+    organization of the session or of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().sequence_marks_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+#: SW-27c1. The ``detail`` of the 404 of the mark route while
+#: :func:`sequence_marks_allowed` is false. The edge maps it to a fixed text.
+SEQUENCE_MARKS_OFF = "sequence_marks_off"
+
+#: SW-27c1. The fixed ``detail`` of each refusal of the sequence routes that
+#: the edge maps to its own text. ONE copy: the gateway sends it, and the edge
+#: matches it, so a 403 or 409 of another cause keeps its own text.
+SEQUENCE_NOT_YOUR_RUN = "This number is not a number of your run."
+SEQUENCE_RUN_NOT_YOURS = "The run is not your own run on this task."
+SEQUENCE_MARK_FINAL = "The number is already used or released. It cannot change."
 
 
 #: CIV-14b. The code of the refusal while :func:`image_upload_allowed` is
@@ -1053,6 +1214,16 @@ REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_i
 #: Fence: ``tests/unit/test_task_check_r8.py`` and the coverage fence.
 #: MCP-P1b-2 (spec §19.5) adds the ask of ``app_write``,
 #: :data:`REQUEST_ASK_ROUTE`. It opens a request and runs nothing.
+#: WS-MCP SW-114 adds the POST of the children of a run, the route of
+#: ``report_subagent``. It writes or ends one child run under an open run of
+#: the caller's member and connection, at most 20 open children for each run.
+#: The GET of the children stays OFF both sets. Fence:
+#: ``tests/unit/test_agent_child_runs_r8.py`` and the coverage fence.
+#: WS-MCP SW-116 adds the POST of the jobs of a run, the route of
+#: ``report_job``. It writes or moves one job, a child run with a job kind,
+#: under an open run of the caller's member and connection, at most 20 open
+#: jobs for each run. Fence: ``tests/unit/test_agent_run_jobs_r8.py`` and the
+#: coverage fence.
 #: CIV-14b (spec §12.9) adds the upload of a file to a task, the route of
 #: ``upload_task_image``. For a signed agent the route takes only a png,
 #: jpeg, gif or webp image of at most :data:`AGENT_IMAGE_MAX_BYTES`, and only
@@ -1091,6 +1262,17 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/projects/agent-runs/{run_id}/release"),
     # MCP-G15: the decision a member made outside Metorite.
     ("POST", "/projects/agent-runs/{run_id}/outside-decision"),
+    # WS-MCP SW-114: `report_subagent`. A start or a stop of one sub-agent
+    # under an open run of the same member and connection. Class X in the
+    # chat manifest: only a signed agent sends it, and a person gets 422.
+    ("POST", "/projects/agent-runs/{run_id}/children"),
+    # WS-MCP SW-116: `report_job`. One report of an external job under an
+    # open run of the same member and connection. Class X in the chat
+    # manifest: only a signed agent sends it, and a person gets 422.
+    ("POST", "/projects/agent-runs/{run_id}/jobs"),
+    # WS-MCP SW-32: `set_run_plan`. It replaces the plan of the agent's own
+    # run, and it writes one `action` activity as a heartbeat.
+    ("PUT", "/projects/agent-runs/{run_id}/plan"),
     ("POST", "/projects/tasks/{task_id}/archive-request"),
     ("POST", "/projects/tasks/{task_id}/agent-delete"),
     # WS-39 LP-1a: `post_project_update`. The route needs the right of a task
@@ -1100,6 +1282,15 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # WS-MCP SW-23: `report_check`. A pass closes the task only when the
     # caller may move it. It answers 404 while the Check flag is off.
     ("POST", "/projects/tasks/{task_id}/check-result"),
+    # WS-MCP SW-27b: `reserve_number`. One atomic statement gives the next
+    # number of a project sequence (SW-27a). The route reads the agent's
+    # reach through `resolve_visibility`, so a pinned connection reserves only
+    # in its pins. Each call burns a number, so the write cap counts it.
+    ("POST", "/projects/nodes/{project_id}/sequences/{name}/reserve"),
+    # WS-MCP SW-27c1: `mark_number`. The agent marks a number of its OWN run
+    # `used` or `released` (`checks.own_run`). Dark behind
+    # `sequence_marks_orgs` (`sequence_marks_allowed`).
+    ("POST", "/projects/reservations/{reservation_id}/mark"),
     # MCP-P1b-2 (spec §19.5, AD-4): the ask of `app_write`. It opens one
     # request for the member and runs nothing. Branch 0 takes any `<app>:write`
     # here (`request_write_scope`), and the route checks the app of its path.
@@ -1134,6 +1325,13 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `labels`: the number and title of the VISIBLE blockers, for the chat. The
     # edge ignores `labels`, and a hidden blocker is never named.
     ("GET", "/projects/plan/order"),
+    # SW-45: the free tasks of the member's own apps, for `my_work`. A read. It
+    # answers no rows while `AGENT_CLAIM_SCOPE_MODES` is off for the org.
+    ("GET", "/projects/my/own-app-free"),
+    # LBB-2 (engineering_practice.md §7b.2): the open PRs to land of the
+    # caller, for the `land_your_pr` rows of `my_work`. A read. It answers no
+    # rows while both claim gate flags are off for the org.
+    ("GET", "/projects/agent-work/landing"),
     # MCP-G21: the members that `set_assignees` would accept, for `list_members`.
     ("GET", "/projects/assignable-members"),
     # SP-12: the order of work under one goal, epic or project, for `get_plan`.
@@ -1180,6 +1378,15 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `AGENTS_VIEW_ORGS` or `AGENT_MAP_ORGS` does not hold the org, and for a
     # project that the member cannot see.
     ("GET", "/projects/agents/overview"),
+    # WS-KG KG-8 (knowledge_graph.md §9, Q3): `search_company` and
+    # `get_entity`, the card mode of `resolve_name` (D-FIND-3). Each source
+    # runs as the member, so the member's visibility decides each record. The
+    # edge keeps the records of the apps that the connection's scopes open
+    # (`search_apps_open`, MCP-Q7). `/search/names` answers 404 while
+    # `FIND_ORGS` leaves the org out, and gives no card while
+    # `GRAPH_SEARCH_ORGS` does.
+    ("GET", "/search/company"),
+    ("GET", "/search/names"),
     *MCP_WRITE_ROUTES,
 })
 
@@ -1190,6 +1397,16 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
 #: first. The edge sends a stand-in name for a stored name of another shape.
 ATTACHMENT_FILENAME_PATTERN = r"(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9._ -]{0,119}"
 
+#: SW-27b. The name of a project sequence in the reserve path. The same rule
+#: as the CHECK of migration 477 and ``NAME_RE`` of the route: a lowercase
+#: letter, then up to 39 lowercase letters, digits, ``_`` or ``-``.
+SEQUENCE_NAME_PATTERN = r"[a-z][a-z0-9_-]{0,39}"
+
+#: WS-MCP SW-114c. The run of the children path: a run id, or the word
+#: ``session`` (``agent_runs.CHILD_SESSION_RUN``). The edge sends the word
+#: when ``report_subagent`` names no run.
+CHILD_RUN_PATH_PATTERN = rf"(?:{app_manifests.UUID_PATTERN}|session)"
+
 #: The path parameters of a pair of :data:`MCP_ROUTES` that are not ids, each
 #: with its pattern (MCP-P1a). The edge client refuses every other value.
 MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType({
@@ -1198,6 +1415,13 @@ MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType(
     REQUEST_ASK_ROUTE: MappingProxyType({"app": app_manifests.APP_ID_PATTERN}),
     ("GET", "/projects/attachments/{attachment_id}/{filename}"): MappingProxyType(
         {"filename": ATTACHMENT_FILENAME_PATTERN}),
+    ("POST", "/projects/nodes/{project_id}/sequences/{name}/reserve"): MappingProxyType(
+        {"name": SEQUENCE_NAME_PATTERN}),
+    # WS-MCP SW-114c: `report_subagent` with no run_id sends the word
+    # `session`. The gateway then takes the newest open run of the caller's
+    # member, connection and signed MCP session key, else the one 404.
+    ("POST", "/projects/agent-runs/{run_id}/children"): MappingProxyType(
+        {"run_id": CHILD_RUN_PATH_PATTERN}),
 })
 
 # ── The app door (MCP-P1a, spec §19.3 to §19.7) ─────────────────────────────
@@ -1304,16 +1528,41 @@ def path_shapes(method: str, template: str) -> Mapping[str, str]:
         return dict(door.route.path_shapes)
     return MCP_PATH_SHAPES.get((method, template), {})
 
-#: The cap of EA3-30: a connection makes at most :func:`write_cap` writes in
-#: :func:`write_window_s` seconds, counted from its first write of the window.
-#: Branch 0 counts in the tenant Redis wrapper, under the namespace
-#: :data:`WRITE_CAP_NAMESPACE`, and the write after the cap gets 429.
-#: MCP-G20: these two are the DEFAULTS. The settings ``AGENT_WRITE_CAP`` and
-#: ``AGENT_WRITE_WINDOW_S`` set the live values, and the two readers below
-#: are the one source of them.
+#: The cap of EA3-30, MCP-G20 and MCP-G28a (D209). Branch 0 counts in the
+#: tenant Redis wrapper, and a write past a counter gets 429. The constants
+#: here are the DEFAULTS. The settings ``AGENT_WRITE_CAP``,
+#: ``AGENT_WRITE_ROW_CAP`` and ``AGENT_WRITE_WINDOW_S`` set the live values,
+#: and the readers below are the one source of them.
+#:
+#: The cap has two counters, per connection, both with the window of
+#: :func:`write_window_s`, counted from the first count of each counter.
+#: The CALL counter (:func:`write_cap`, under :data:`WRITE_CAP_NAMESPACE`)
+#: counts one for a signed write with no batch key. The writes that carry
+#: one batch key count one call for each :data:`WRITE_ROWS_PER_CALL` rows,
+#: and not one call each. The ROW counter (:func:`write_row_cap`, under
+#: :data:`WRITE_ROW_CAP_NAMESPACE`) counts one for each signed write. So a
+#: batch of 50 rows costs 1 call and 50 rows, and a single write costs 1
+#: call and 1 row.
 WRITE_CAP = 120
 WRITE_WINDOW_S = 600
 WRITE_CAP_NAMESPACE = "agent_writes"
+#: MCP-G28a. The default of ``AGENT_WRITE_ROW_CAP``.
+WRITE_ROW_CAP = 5000
+WRITE_ROW_CAP_NAMESPACE = "agent_write_rows"
+#: MCP-G28a. The rows of one batch key, under this namespace and the
+#: connection. Each :data:`WRITE_ROWS_PER_CALL` rows of one key cost one
+#: more call, so a key that the edge used again never escapes the call
+#: counter.
+WRITE_BATCH_NAMESPACE = "agent_write_batch"
+#: MCP-G28a. The most rows of one write call. The edge refuses a larger
+#: ``update_tasks`` call before any request (``tools.MAX_BULK_UPDATES`` is
+#: this value), and branch 0 counts one more call for each further
+#: :data:`WRITE_ROWS_PER_CALL` rows of one batch key.
+WRITE_ROWS_PER_CALL = 50
+#: The details of the two 429 answers of the cap. The edge reads the detail
+#: to name the counter that refused, and never sends the detail.
+WRITE_CAP_DETAIL = "Too many write calls from this connection. Wait a few minutes."
+WRITE_ROW_CAP_DETAIL = "Too many changed rows from this connection. Wait a few minutes."
 
 
 def _positive(value: object, default: int) -> int:
@@ -1324,12 +1573,24 @@ def _positive(value: object, default: int) -> int:
 
 
 def write_cap() -> int:
-    """The writes that one connection makes in one window (MCP-G20).
+    """The write calls that one connection makes in one window (MCP-G20,
+    MCP-G28a).
 
     ``agent_write_cap``, or :data:`WRITE_CAP` for a value below 1. Branch 0
-    reads it at each write, and the edge names it in each write tool.
+    reads it at each write, and the edge names it in each write tool. A
+    bulk call counts as one call for each :data:`WRITE_ROWS_PER_CALL` rows.
     """
     return _positive(get_settings().agent_write_cap, WRITE_CAP)
+
+
+def write_row_cap() -> int:
+    """The rows that one connection changes in one window (MCP-G28a, D209).
+
+    ``agent_write_row_cap``, or :data:`WRITE_ROW_CAP` for a value below 1.
+    Each signed write is one row. Branch 0 reads it at each write, and the
+    edge names it in each write tool.
+    """
+    return _positive(get_settings().agent_write_row_cap, WRITE_ROW_CAP)
 
 
 def write_window_s() -> int:
@@ -1338,6 +1599,27 @@ def write_window_s() -> int:
     ``agent_write_window_s``, or :data:`WRITE_WINDOW_S` for a value below 1.
     """
     return _positive(get_settings().agent_write_window_s, WRITE_WINDOW_S)
+
+
+#: MCP-G17f (spec §5.5, task 4032). The longest grace window of a refresh
+#: token, in seconds. A longer window lets a stolen refresh token live too
+#: long after its own client spent it. The recorded collisions were 2 s
+#: apart, so 60 s covers them with room to spare.
+REFRESH_REUSE_GRACE_MAX_S = 60
+
+
+def refresh_reuse_grace_s() -> int:
+    """The grace window of a spent refresh token, in seconds (MCP-G17f).
+
+    The ONE reader of ``agent_refresh_reuse_grace_s``. A value that is not a
+    whole number, or is below 1, gives 0, and 0 turns the window off. A value
+    above :data:`REFRESH_REUSE_GRACE_MAX_S` gives that cap. The token store
+    reads it at each rotation (``agent_tokens`` rule 5).
+    """
+    value = get_settings().agent_refresh_reuse_grace_s
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return 0
+    return min(value, REFRESH_REUSE_GRACE_MAX_S)
 
 
 #: EA-13a (spec §12.2 item 1, EA3-47). The longest ``<slug>`` of a client
@@ -1557,6 +1839,8 @@ __all__ = [
     "BOX_CREDENTIAL",
     "BOX_SLUG_MAX",
     "BOX_STAMP_PREFIX",
+    "CARD_KINDS",
+    "CARD_KIND_APPS",
     "CLIENT_LABELS",
     "CLIENT_SLUG_MAX",
     "CONTEXT_READ",
@@ -1572,6 +1856,7 @@ __all__ = [
     "MCP_PATH_SHAPES",
     "MCP_ROUTES",
     "MCP_WRITE_ROUTES",
+    "NAME_KIND_APPS",
     "OFFLINE_ACCESS",
     "PROJECTS_READ",
     "PROJECTS_WRITE",
@@ -1582,11 +1867,24 @@ __all__ = [
     "REQUEST_READ_ROUTE",
     "RESOURCE_SCOPES",
     "S256",
+    "SEARCH_APP_DOORS",
+    "SEARCH_APP_KEYS",
+    "SEARCH_TASKS_APP",
     "SENDS_OFF_CODE",
+    "SEQUENCE_MARKS_OFF",
+    "SEQUENCE_MARK_FINAL",
+    "SEQUENCE_NOT_YOUR_RUN",
+    "SEQUENCE_RUN_NOT_YOURS",
     "SUPPORTED_SCOPES",
     "WRITES_DISABLED_CODE",
+    "WRITE_BATCH_NAMESPACE",
     "WRITE_CAP",
+    "WRITE_CAP_DETAIL",
     "WRITE_CAP_NAMESPACE",
+    "WRITE_ROWS_PER_CALL",
+    "WRITE_ROW_CAP",
+    "WRITE_ROW_CAP_DETAIL",
+    "WRITE_ROW_CAP_NAMESPACE",
     "WRITE_WINDOW_S",
     "actor_via_for",
     "advertised_resource_scopes",
@@ -1618,6 +1916,7 @@ __all__ = [
     "issuer",
     "mcp_sessions_enabled",
     "mint_scope",
+    "name_kinds_open",
     "org_allowed",
     "parse_scope",
     "path_shapes",
@@ -1636,9 +1935,13 @@ __all__ = [
     "s256",
     "scope_holds",
     "scope_string",
+    "search_apps_open",
+    "search_left_out",
+    "sequence_marks_allowed",
     "task_checks_enabled",
     "token_endpoint",
     "write_cap",
+    "write_row_cap",
     "write_window_s",
     "writes_enabled",
 ]

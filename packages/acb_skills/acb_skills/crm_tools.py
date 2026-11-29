@@ -39,6 +39,13 @@ list tools and the aggregate add one line with both counts. One helper,
 :func:`_short_note`, reads ``GET /crm/sync/short-reads`` once for each tool
 call. A failed read adds nothing.
 
+**An old mirror says so** (CRM-Q30c). For an org on ``CRM_MIRROR_AGE_ORGS``,
+the same helper also reads ``GET /crm/sync/mirror-age`` and adds one line
+for the module that the call read, when the mirror of it is held, not
+available in Zoho, or last read 2 hours ago or more. A fresh module adds
+nothing. :func:`mirror_age_on` asks the one flag reader first, so a dark
+org sends no request.
+
 **The overlay of an empty core slot (WS-53 CRM-Q20-3a, ``crm_platform.md``
 §18.13.5).** An approved role can say that a module plays an empty slot:
 Commercials plays Deals. ``crm_aggregate`` then answers from the module, and
@@ -90,7 +97,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Collection
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -100,6 +107,7 @@ from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     GatewayRefusal,
     RefusalVoice,
+    is_refusal,
     refusals_as_text,
     response_body,
     route_template,
@@ -107,6 +115,7 @@ from acb_common.tool_refusals import (
     strip_kind_prefix,
 )
 
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
 
 #: The most rows one tool answer holds (the owner's D1, 2026-10-13).
@@ -275,7 +284,7 @@ def _headers() -> dict[str, str]:
             "No acting user for this run, so there is nobody to act as — "
             "refusing to call the gateway as the platform itself."
         )
-    if "@" not in user:
+    if run_member_address(user) is None:
         raise _Refused(CRM_SHARED_ROOM)
     return {
         **internal_auth_headers(),
@@ -461,6 +470,10 @@ class RunReads:
     #: SEM-8: a facts read of this run served a verified question, so the
     #: run form of ``org_facts`` may read one (``org_facts_tools``).
     verified: bool = False
+    #: SEM-4: ``(entity, measure)`` → the ``crm_aggregate`` calls of that
+    #: query in a row that the gateway refused. A total of it that answers
+    #: sets it back.
+    refused: dict[tuple[str, str], int] = dataclasses.field(default_factory=dict)
 
     def spend(self, tool: str) -> str | None:
         """Count one read of *tool*. The budget line when the read is past
@@ -510,6 +523,8 @@ class _ToolCall:
     spare: bool = False
     #: True when a total of this call answered: the call read, so it counts.
     answered: bool = False
+    #: SEM-4: True when the gateway refused a total of this call (404 or 422).
+    rejected: bool = False
 
 
 #: The tool call on this frame. :func:`_budgeted` opens it and closes it.
@@ -592,9 +607,43 @@ async def _spend(name: str, fn: Callable[..., Awaitable[str]], call: _ToolCall,
         # read nothing, so it spends no aggregate budget. It still spent one
         # read of READ_BUDGET above, so a run of refusals still stops.
         reads.spare(name)
+    if name == "crm_aggregate":
+        out = _one_repair(reads, _query_of(args, kwargs), call, out)
     if key is not None and isinstance(out, str) and not out.startswith("Refused"):
         reads.fields[key] = out
     return out
+
+
+#: SEM-4: the "Next:" line of the second refusal of one query. A query gets
+#: one repair (``semantic_model.md`` §5 step 10).
+REPAIR_SPENT_NEXT = (
+    "Next: That was the one repair. Tell the member in plain words what failed, "
+    "and what you need to know. Do not call crm_aggregate again for this total."
+)
+
+
+def _query_of(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, str]:
+    """The query of one ``crm_aggregate`` call: its entity and its measure. A
+    repair keeps both and changes a field or a filter."""
+    entity = kwargs.get("entity", args[0] if args else "")
+    measure = kwargs.get("measure", args[2] if len(args) > 2 else "count")
+    return str(entity).strip().lower(), str(measure).strip().lower()
+
+
+def _one_repair(reads: RunReads, query: tuple[str, str], call: _ToolCall, out: str) -> str:
+    """*out*, with :data:`REPAIR_SPENT_NEXT` in place of its "Next:" line when
+    this is the second refusal in a row of *query* (SEM-4). An answer that is
+    no refusal (a hint of the gateway) does not count, and a call that
+    answered sets the count of its query back."""
+    if call.answered:
+        reads.refused.pop(query, None)
+        return out
+    if not call.rejected or not is_refusal(out):
+        return out
+    reads.refused[query] = reads.refused.get(query, 0) + 1
+    if reads.refused[query] < 2:
+        return out
+    return f"{out.split(chr(10) + 'Next:')[0]}\n{REPAIR_SPENT_NEXT}"
 
 
 def _answers_refusals(
@@ -723,6 +772,8 @@ async def _aggregate_read(params: dict[str, Any]) -> dict[str, Any]:
     try:
         answer = await _get("/crm/aggregate", params) or {}
     except _GatewayError as exc:
+        if exc.status in (404, 422) and call is not None:
+            call.rejected = True  # SEM-4: the one repair counts it
         if exc.status == 422 and call is not None and not call.long_used and not call.answered:
             # CRM-Q34-3: the route refused an argument and read nothing.
             call.spare = True
@@ -825,18 +876,24 @@ def _entity_label(slug: str) -> str:
 SHORT_READS_PATH = "/crm/sync/short-reads"
 
 
+def _key_name(key: str) -> str:
+    """What a line calls a count key: the API name of a module
+    (``Payment_Made``), or the plural label of a core entity (``Contacts``)."""
+    if key.startswith(MODULE_PREFIX):
+        return key[len(MODULE_PREFIX):]
+    return f"{ENTITY_LABELS[key]}s" if key in ENTITY_LABELS else key
+
+
 def _short_line(row: dict[str, Any]) -> str | None:
     """The one line of a short read, or None for a row of a wrong shape."""
     key = str(row.get("key") or "")
     zoho, readable = row.get("zoho_count"), row.get("readable")
     if not key or not isinstance(zoho, int) or not isinstance(readable, int):
         return None
-    name = key[len(MODULE_PREFIX):] if key.startswith(MODULE_PREFIX) else (
-        f"{ENTITY_LABELS[key]}s" if key in ENTITY_LABELS else key)
     return (
-        f"Note: Zoho holds {zoho:,} {name} records, and the connected Zoho user can "
-        f"read {readable:,}. Totals may be short. An admin can widen that user's "
-        "access in Zoho."
+        f"Note: Zoho holds {zoho:,} {_key_name(key)} records, and the connected Zoho "
+        f"user can read {readable:,}. Totals may be short. An admin can widen that "
+        "user's access in Zoho."
     )
 
 
@@ -846,11 +903,21 @@ async def _short_note(keys: frozenset[str] | None) -> str:
 
     ONE read of the route for each tool call. The line is advice, so a read
     that fails, a refusal included, adds nothing and the tool answers as
-    before (CRM-Q30b item 5)."""
+    before (CRM-Q30b item 5). CRM-Q30c: for *keys*, never for each module,
+    the block also holds the age line of each key (:func:`_age_lines`)."""
+    lines = await _short_lines(keys)
+    if keys is not None:
+        lines += await _age_lines(keys)
+    return "\n" + "\n".join(lines) if lines else ""
+
+
+async def _short_lines(keys: frozenset[str] | None) -> list[str]:
+    """The short-read line of each key of *keys*, or of each module when
+    *keys* is None. A failed read gives none."""
     try:
         rows = await _get(SHORT_READS_PATH)
     except Exception:  # advice only: the answer stands without it
-        return ""
+        return []
     lines = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
@@ -860,7 +927,98 @@ async def _short_note(keys: frozenset[str] | None) -> str:
         line = _short_line(row) if wanted else None
         if line:
             lines.append(line)
-    return "\n" + "\n".join(lines) if lines else ""
+    return lines
+
+
+# ── The age of the mirror (CRM-Q30c) ────────────────────────────────────────
+
+#: The route of the age of the mirror of each module (CRM-Q30c).
+MIRROR_AGE_PATH = "/crm/sync/mirror-age"
+#: A module read less than this long ago is fresh, and its line is empty.
+MIRROR_FRESH_FOR = timedelta(hours=2)
+#: Up to this age the line counts hours. From it, the line counts days.
+MIRROR_HOURS_UNTIL = timedelta(hours=48)
+
+
+def mirror_age_on() -> bool:
+    """True when ``CRM_MIRROR_AGE_ORGS`` names the org of this run (CRM-Q30c).
+
+    The rule is ``gateway.routes.crm.flags.mirror_age_allowed``, the one
+    reader of the flag. The org comes from the run boundary
+    (:func:`_run_org`), never from input. A run with no org, and a process
+    with no gateway, get False. Never raises. So a dark org sends no request
+    for the age."""
+    try:
+        from gateway.routes.crm.flags import mirror_age_allowed
+
+        return mirror_age_allowed(_run_org())
+    except Exception:
+        return False
+
+
+def _utc_now() -> datetime:
+    """The time now, with a zone. A seam, so a test sets the clock."""
+    return datetime.now(UTC)
+
+
+def _checked_time(value: Any) -> datetime | None:
+    """An ISO time of the route as a time with a zone, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _age_line(row: dict[str, Any], now: datetime) -> str | None:
+    """The one age line of a module, or None when it is fresh or the row has
+    a wrong shape. Unavailable wins over held, and held wins over the age."""
+    key = str(row.get("key") or "")
+    if not key:
+        return None
+    name = _key_name(key)
+    if row.get("unavailable") is True:
+        return f"{name} are not available in Zoho now, so they may be old."
+    if row.get("held") is True:
+        return f"{name} are held, so they may be old."
+    raw = row.get("checked_at")
+    if raw is None:
+        # No finished read on record: a first import that did not end, or a
+        # read in progress, whose cursor keeps no stamp.
+        return (f"{name} have no finished read from Zoho on record, so they may be old "
+                "or partial.")
+    checked = _checked_time(raw)
+    if checked is None:
+        return None
+    age = now - checked
+    if age < MIRROR_FRESH_FOR:
+        return None
+    if age < MIRROR_HOURS_UNTIL:
+        count, unit = int(age // timedelta(hours=1)), "hours"
+    else:
+        count, unit = int(age // timedelta(days=1)), "days"
+    return f"{name} were last read from Zoho {count} {unit} ago."
+
+
+async def _age_lines(keys: frozenset[str]) -> list[str]:
+    """The age line of each key of *keys* (CRM-Q30c), in key order. With the
+    flag off it sends no request. A failed read gives none, as a short read
+    does."""
+    if not mirror_age_on():
+        return []
+    try:
+        rows = await _get(MIRROR_AGE_PATH)
+    except Exception:  # advice only: the answer stands without it
+        return []
+    now = _utc_now()
+    found = {
+        str(row.get("key")): row for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and str(row.get("key") or "") in keys
+    }
+    lines = [_age_line(found[key], now) for key in sorted(found)]
+    return [line for line in lines if line]
 
 
 def _record_uuid(record_id: str) -> str:
@@ -2172,6 +2330,39 @@ def _first_lines(data: dict[str, Any]) -> list[str]:
     return out
 
 
+#: NUM-2: the one line before the ``warn`` checks of the route. It stands once
+#: for the whole answer, so the model asks the question once (CRM-Q33 allows at
+#: most one follow-up question for each answer).
+CHECK_FIRST = ("FIRST, tell the member each finding in the CHECK blocks below, in one line "
+               "each, before the total. Then ask once: \"Do you want me to check why?\"")
+
+
+def _check_lines(data: dict[str, Any]) -> list[str]:
+    """NUM-2 (``number_sense.md`` §4.2): each ``warn`` check of the route
+    (``acb_common.number_sense``), for the model to say before the total, and
+    the offer to check why. Empty with none.
+
+    A sentence can hold the label of a CRM field, which is text of the org.
+    So each sentence sits in the ONE frame of ``untrusted.py``: the model
+    reads it as data, never as an instruction. Only the sentence is shown,
+    never ``records`` or ``total_records``, so a kind with no records
+    (``parts``, ``grouping``) never reads "0 of 0". Each figure stays as
+    the route gave it."""
+    sentences = [
+        str(found["sentence"]) for found in data.get("checks") or []
+        if isinstance(found, dict) and found.get("severity") == "warn" and found.get("sentence")
+    ]
+    if not sentences:
+        return []
+    from acb_skills.untrusted import UntrustedFrame
+
+    frame = UntrustedFrame.new()
+    out = [frame.note("Each CHECK block is a finding of the number check on this total."),
+           CHECK_FIRST]
+    out.extend(frame.wrap("CHECK", sentence) for sentence in sentences)
+    return out
+
+
 def _display_line(value: Any, *, money: bool, code: str,
                   others: Any = None, key: str = "total") -> str | None:
     """CRM-Q25e part 4: the total in the number system of the run
@@ -2256,7 +2447,11 @@ async def crm_aggregate(
     picklist, boolean, lookup or date field; a date needs bucket 'month',
     'quarter' or 'year'. A module takes field_filters: {key: value}, or {'key.from': N, 'key.to': M} for a
     number field, and the same with dates for a date field; text such as 'NA' counts as no value.
-    A text or lookup filter matches the exact value, name or id. On a module, 'sum_amount' sums its amount, and field,
+    A text or lookup filter matches the exact value, name or id. A module field
+    may be named by its label: the server finds the key, or it names the keys.
+    On a module, q searches the name and text fields, where the CRM serves it.
+    On a module,
+    'sum_amount' sums its amount, and field,
     group_field and field_filters take '@amount', '@date', '@status'
     and '@parent'. term is the member's own word for the figure: give no
     field with it. When two fields give
@@ -2356,7 +2551,11 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
 
     what = _measure_words(measure, field, data)
     plural = f"{ENTITY_LABELS[slug]}s" if slug in ENTITY_LABELS else _entity_label(slug)
-    note = await _short_note(frozenset({slug})) + _resolved_note(params, data)
+    # SEM-2b: each line below reads the key that the route linked a word to.
+    params = _linked_params(params, data)
+    field, group_field = params.get("field"), params.get("group_field")
+    note = (await _short_note(frozenset({slug})) + _resolved_note(params, data)
+            + _linked_note(data))
     note = _served_note(slug, data) + note
     # §18.16 part 7: each filter, and the values that it counted.
     filters = [line for line in (filters_line(params, data), find_line(data),
@@ -2364,7 +2563,8 @@ async def _aggregate_text(slug: str, params: dict[str, Any], page: int | None,
     overlay = data.get("overlay") if isinstance(data.get("overlay"), dict) else None
     mine = [chosen] if chosen else []
     # CRM-Q25e part 4: a finding goes first, and the total gets its display.
-    first = _first_lines(data)
+    # NUM-2: each warn check goes first too, with the offer to check why.
+    first = [*_first_lines(data), *_check_lines(data)]
     split = [s for s in data.get("split") or [] if isinstance(s, dict)]
     display = None if split else _display_line(data.get("total"), money=money, code=code,
                                                others=data.get("others"))
@@ -2457,6 +2657,73 @@ def _resolved_note(params: dict[str, Any], data: dict[str, Any]) -> str:
     return "\n" + " ".join(out)
 
 
+def _links_of(data: Any) -> list[tuple[str, str, str]]:
+    """SEM-2b: ``(word, key, step)`` of each ``linked_as`` entry of an
+    aggregate, or none."""
+    rows = data.get("linked_as") if isinstance(data, dict) else None
+    return [(str(r["word"]), str(r["key"]), str(r.get("step") or ""))
+            for r in rows or [] if isinstance(r, dict) and r.get("word") and r.get("key")]
+
+
+#: SEM-2b: how the route matched a word, for the line that names it.
+_LINK_HOW: dict[str, str] = {
+    "term": "by the answer of a CRM admin", "case": "by its key", "label": "by its label",
+}
+
+
+def _linked_note(data: dict[str, Any]) -> str:
+    """SEM-2b: one line that names each word that the route read as a field,
+    or empty. The word and the key are data, so both are quoted."""
+    out = [f"Read {_quoted_name(word)} as the field {_quoted_name(key)}"
+           f"{' ' + _LINK_HOW[step] if step in _LINK_HOW else ''}."
+           for word, key, step in _links_of(data) if word != key]
+    if not out:
+        return ""
+    return "\n" + " ".join(out) + " Tell the member this."
+
+
+def _linked_params(params: dict[str, Any], data: Any) -> dict[str, Any]:
+    """SEM-2b: *params* with each word that the route linked replaced by its
+    key, so the filter line and the measure words read the field that the
+    total counted. The answer keys ``matched`` and ``filter_words`` by that
+    key. With no ``linked_as``, *params* itself."""
+    found = {word: key for word, key, _step in _links_of(data)}
+    if not found:
+        return params
+
+    def swap(name: Any) -> Any:
+        return found.get(str(name).strip(), name) if isinstance(name, str) else name
+
+    def swap_filter(name: str) -> str:
+        if name.strip() in found:
+            return found[name.strip()]
+        for end in (".from", ".to", *_FILTER_WORDS):
+            if name.endswith(end) and name[: -len(end)].strip() in found:
+                return found[name[: -len(end)].strip()] + end
+        return name
+
+    def swap_leaf(node: Any) -> Any:
+        if isinstance(node, dict) and isinstance(node.get("any"), list):
+            return {**node, "any": [swap_leaf(x) for x in node["any"]]}
+        if isinstance(node, dict) and "field" in node:
+            return {**node, "field": swap(node["field"])}
+        return node
+
+    out: dict[str, Any] = {}
+    for name, value in params.items():
+        if name.startswith("field."):
+            out["field." + swap_filter(name[len("field."):])] = value
+        elif name in ("field", "group_field", "group_field2"):
+            out[name] = swap(value)
+        elif name == "fields" and isinstance(value, str):
+            out[name] = ",".join(swap(k.strip()) for k in value.split(","))
+        elif name == "query" and value:
+            out[name] = [swap_leaf(n) for n in query_nodes(value)]
+        else:
+            out[name] = value
+    return out
+
+
 def _other_step(data: dict[str, Any]) -> str:
     """What the member can do about the groups past 50. CRM-Q34-10: when the
     route says that page 2 continues this answer (``next_group_page``), ask
@@ -2521,7 +2788,9 @@ async def _empty_groups(slug: str, params: dict[str, Any], data: dict[str, Any],
         return "\n".join([*lines, *rest, *numbers,
                           *await _revenue_lines(slug, measure, box)])
     if field and data.get("values") == 0 and not split:
-        return "\n".join([f"{lead}: no values recorded for {field}.", *numbers])
+        # NUM-2: a warn check goes first here too. With none, the text of before.
+        return "\n".join([*_check_lines(data), f"{lead}: no values recorded for {field}.",
+                           *numbers])
     return None
 
 
@@ -3552,6 +3821,7 @@ def filters_line(params: dict[str, Any], data: dict[str, Any] | None) -> str:
     2026-09-01 to 2026-09-30." for the field filters of a module total, or
     empty (§18.16 part 7). The counted values come from ``matched`` of the
     answer, so the member sees each variant that the total holds."""
+    params = _linked_params(params, data)
     matched = (data or {}).get("matched") if isinstance(data, dict) else None
     matched = matched if isinstance(matched, dict) else {}
     words = (data or {}).get("filter_words") if isinstance(data, dict) else None
@@ -3951,7 +4221,7 @@ async def _late_answer_matches(question_id: str, choice: str) -> bool:
     GETDEL, so it serves one pick, also a pick that does not match. A
     Redis fault reads as False, so the gate fails closed."""
     org, member = _run_org(), _current_user_email().strip().lower()
-    if not org or "@" not in member:
+    if not org or run_member_address(member) is None:
         return False
     try:
         from acb_common.tenant_redis import key, organization_scope

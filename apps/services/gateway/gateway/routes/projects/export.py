@@ -67,7 +67,9 @@ never contain a task the caller could not open.
 
 from __future__ import annotations
 
+import functools
 import re
+from contextvars import ContextVar
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -77,6 +79,7 @@ from fastapi import Depends, HTTPException, Response
 # the CRM became the second export). `csv_cell` is a security control, and a
 # security control with two copies is one that does not get the next fix —
 # CLAUDE.md §4. Re-exported below so this module's public surface is unchanged.
+from gateway import xlsx_export
 from gateway.csv_export import (
     BOM,
     FORMULA_LEADERS,
@@ -485,6 +488,17 @@ async def export_tasks_csv(
                 row["attachment_count"] = files.get(str(row["id"]), 0)
 
     columns = resolve_columns(shown_fields, definitions)
+    if _FORMAT.get() == "xlsx":
+        # Task 4139: the same header and rows, through the one XLSX writer.
+        return xlsx_export.list_workbook(
+            [*UNCONDITIONAL_HEADERS, *(header for _, header in columns)],
+            [
+                [row.get("task_number"), row.get("title"),
+                 *(_render(key, row, statuses, types) for key, _ in columns)]
+                for row in exported
+            ],
+            filename=_filename(project_id).removesuffix(".csv") + ".xlsx", sheet="Tasks",
+        )
     return Response(
         # RFC 4180, the BOM and the formula guard all live in the shared writer
         # — see the import note at the top of this file.
@@ -512,6 +526,26 @@ async def export_tasks_csv(
             "X-Export-Rows": str(len(exported)),
         },
     )
+
+
+#: Task 4139: the format of the export that runs on this request. Only the
+#: ``tasks.xlsx`` route sets it, around its call of :func:`export_tasks_csv`,
+#: so both formats take the same parameters, filters and refusals, and no
+#: query parameter of the CSV route changes.
+_FORMAT: ContextVar[str] = ContextVar("projects_export_format", default="csv")
+
+
+@router.get("/export/tasks.xlsx")
+@functools.wraps(export_tasks_csv)
+async def export_tasks_xlsx(**kwargs: Any) -> Response:
+    """The tasks of the filter, as an Excel file (task 4139). The signature is
+    :func:`export_tasks_csv`'s, through ``functools.wraps``, so FastAPI reads
+    the same parameters and the two routes cannot drift."""
+    token = _FORMAT.set("xlsx")
+    try:
+        return await export_tasks_csv(**kwargs)
+    finally:
+        _FORMAT.reset(token)
 
 
 def _filename(project_id: str | None) -> str:

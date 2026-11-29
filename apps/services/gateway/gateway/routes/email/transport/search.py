@@ -53,6 +53,10 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.transport.messages import _also_in_by_message
+from gateway.routes.email.transport.recipient_filters import (
+    attachment_name_clause,
+    recipient_clause,
+)
 from sqlalchemy import text
 
 # The tsvector expression — MUST stay byte-for-byte identical to the GIN index
@@ -130,16 +134,11 @@ def _address_filters(
         where.append("(LOWER(em.from_address->>'email') LIKE :from_addr"
                      " OR LOWER(em.from_address->>'name') LIKE :from_addr)")
         params["from_addr"] = f"%{from_addr.strip().lower()}%"
-    if to_addr:
-        # to_addresses/cc_addresses are JSONB arrays of {name, email}; match a
-        # substring against any recipient. Cc counts as "to" — a user looking for
-        # mail addressed to someone means it, whichever header carried them.
-        where.append("EXISTS (SELECT 1 FROM jsonb_array_elements("
-                     " COALESCE(em.to_addresses, '[]'::jsonb)"
-                     " || COALESCE(em.cc_addresses, '[]'::jsonb)) AS r"
-                     " WHERE LOWER(r->>'email') LIKE :to_addr"
-                     " OR LOWER(r->>'name') LIKE :to_addr)")
-        params["to_addr"] = f"%{to_addr.strip().lower()}%"
+    clause = recipient_clause(params, to_addr)
+    if clause:
+        # Cc counts as "to": a user looking for mail addressed to someone means
+        # it, whichever header carried them.
+        where.append(clause)
 
 
 def _state_filters(
@@ -239,6 +238,8 @@ async def search_messages(
     is_starred: bool | None = Query(None),
     has_attachments: bool | None = Query(None),
     sender_category: str | None = Query(None),
+    attachment_name: str | None = Query(
+        None, description="Substring match on a file name of the message"),
     importance: str | None = Query(
         None, description="Provider importance: high | normal | low"),
     hybrid: bool = Query(
@@ -301,6 +302,8 @@ async def search_messages(
                 where.append(UNCATEGORIZED_SQL)
                 params["known_labels"] = KNOWN_LABELS_LOWER
             _address_filters(where, params, from_addr, to_addr)
+            if clause := attachment_name_clause(params, attachment_name):
+                where.append(clause)
             _state_filters(where, params, {
                 "received_after": received_after,
                 "received_before": received_before,
@@ -647,9 +650,11 @@ async def open_mail(user: UserContext, ids: list[str]) -> list[dict[str, Any]]:
     """The mails of *ids* that the member may read, in the shape of the
     search, with no body (FIND-3, ``knowledge_graph.md`` §6).
 
-    The mailboxes are the ones of :func:`related_mail`, the scope of the
-    search: those that the member may read, with no separate mailbox. So
-    ``open`` never shows a mail that the related read could not give. Unlike
+    The mailboxes and the folders are the ones of :func:`related_mail`, the
+    scope of the search: those that the member may read, with no separate
+    mailbox, and no junk or trash. So ``open`` never shows a mail that the
+    related read could not give, also when the id comes from a stored edge
+    (CI-R1b). Unlike
     ``get_message``, it marks nothing read and calls no provider. A mail of
     another member, or of another tenant, gives no row.
     """
@@ -657,6 +662,7 @@ async def open_mail(user: UserContext, ids: list[str]) -> list[dict[str, Any]]:
         return []
     params: dict[str, Any] = {"uid": user.email or "anonymous", "ids": ids}
     scope = _account_scope(None, params, pooled_only=True, level="read")
+    folder = folder_scope("all", params, include_sent=True) or "true"
     async with _tenant_session() as db:
         await db.execute(text(_RELATED_LIMIT_SQL), {"ms": str(RELATED_STATEMENT_MS)})
         rows = (await db.execute(text(
@@ -670,7 +676,7 @@ async def open_mail(user: UserContext, ids: list[str]) -> list[dict[str, Any]]:
                        em.importance, em.categories,
                        em.received_at, em.synced_at
                   FROM email_messages em
-                 WHERE em.id = ANY(CAST(:ids AS uuid[])) AND {scope}
+                 WHERE em.id = ANY(CAST(:ids AS uuid[])) AND {scope} AND {folder}
                  ORDER BY em.received_at DESC NULLS LAST, em.id"""
         ), params)).fetchall()
     out = []

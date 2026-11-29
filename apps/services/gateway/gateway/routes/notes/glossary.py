@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, router
+from gateway.routes.notes.core import _log, _tenant_session, router
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -57,12 +57,14 @@ async def add_term(
     if len(term) > 120:
         raise HTTPException(status_code=400, detail="term too long")
     async with _tenant_session() as db:
-        # Idempotent per (user, case-folded term): return the existing row.
+        # Idempotent per (org, user, case-folded term): return the existing row.
+        # The target is the per-org index of task 3844 (migration *_notes_keys_per_org).
         row = (
             await db.execute(
                 text(
                     "INSERT INTO notes_glossary (user_id, term) VALUES (:u, :t) "
-                    "ON CONFLICT (user_id, lower(term)) DO UPDATE SET term=EXCLUDED.term "
+                    "ON CONFLICT (organization_id, user_id, lower(term)) "
+                    "DO UPDATE SET term=EXCLUDED.term "
                     "RETURNING id, term"
                 ),
                 {"u": user.email or "anonymous", "t": term},
@@ -98,20 +100,38 @@ def format_glossary_prompt(terms: list[str]) -> str:
     return f"Glossary of terms that may be used: {joined}."
 
 
-async def glossary_prompt(user_id: str) -> str:
-    """Load a user's glossary and format it for the STT prompt. Best-effort —
-    returns '' if unavailable so transcription never blocks on it."""
+async def glossary_prompt(user_id: str, organization_id: str | None = None) -> str:
+    """Load a user's glossary in ONE organization and format it for the STT
+    prompt. Best-effort: returns '' if unavailable, so transcription never
+    blocks on it.
+
+    Task 4276 (R5). The read runs in ``tenant_session(org)``. ``org`` is
+    *organization_id*, else the tenant bound to this context. A member request
+    binds it, and ``asyncio.create_task`` copies that binding into the spawned
+    ``pipeline.run_transcription``. With no organization, the answer is '':
+    an address can be a member of several orgs, so the address alone never
+    picks the terms (fail closed). The SQL names the organization too, so a
+    role that bypasses RLS still reads one org only. ``meeting`` has no
+    ``organization_id`` column, so the meeting row cannot give it.
+    Fence: ``tests/unit/test_memory_isolation_r8.py::
+    test_glossary_org_b_reads_no_term_of_org_a``.
+    """
     if not user_id:
         return ""
+    from acb_common.db import current_tenant
+
+    org = organization_id or current_tenant()
+    if not org:
+        return ""
     try:
-        # H4: called from the background transcription pipeline
-        # (`pipeline.run_transcription`, a spawned task) — no ambient tenant;
-        # derive it from the meeting row's owner.
-        async with await _get_db() as db:
+        async with _tenant_session(str(org)) as db:
             rows = (
                 await db.execute(
-                    text("SELECT term FROM notes_glossary WHERE user_id=:u"),
-                    {"u": user_id},
+                    text(
+                        "SELECT term FROM notes_glossary WHERE user_id = :u "
+                        "AND organization_id = CAST(:o AS uuid)"
+                    ),
+                    {"u": user_id, "o": str(org)},
                 )
             ).fetchall()
         return format_glossary_prompt([r.term for r in rows])
