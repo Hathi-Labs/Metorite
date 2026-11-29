@@ -65,7 +65,7 @@ ALLOWED_READERS: dict[str, str] = {
         "read_edges and neighbour_edges answer ids only, and the caller opens "
         "each end as the member. The related step of search calls "
         "visibility.shown_links as a second check. remove_edge needs "
-        "knowledge:manage. The review of KG-23a (review_sets, edge_set, the "
+        "knowledge:manage. The review of KG-23a (review_page, edge_set, the "
         "confirm and its undo) answers ids and needs knowledge:manage, and "
         "routes/knowledge/graph_review.py opens every end through "
         "visibility.open_refs first. That route module holds no SQL, so it "

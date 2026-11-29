@@ -19,6 +19,7 @@ The claims, each written so that a wrong build fails it:
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from typing import Any
 
 import pytest
@@ -79,20 +80,64 @@ def test_sets_by_target_kind_is_pinned_to_the_forms() -> None:
     assert _shares_one_count(email)
 
 
-def test_a_set_is_one_source_relation_and_confidence() -> None:
+def test_each_keyed_form_names_its_identifier() -> None:
+    """A form whose count is for each identifier names the identifier SQL, so
+    the review can read which identifier joined a row. A KG-20 form counts
+    for each source, so it names none."""
+    for f in graph.RESOLVE_FORMS + graph.KEY_FORMS + graph.CONNECTION_FORMS:
+        if not f.ambiguous:
+            continue
+        if f.relation in graph.SETS_BY_TARGET_KIND:
+            assert not f.identifiers and not f.candidates, f
+        else:
+            assert f.identifiers and f.candidates, f
+            # The form writes from the same identifiers and candidates.
+            assert f.identifiers in f.select and f.candidates in f.select, f
+    keyed = graph.KEY_FORMS[0]
+    assert keyed.shared_min == graph.SHARED_KEY_MIN
+    assert f"c.n < {graph.SHARED_KEY_MIN}" in graph._keys_sql(keyed)
+
+
+def test_a_set_is_the_candidates_of_one_identifier() -> None:
+    """One mail from alice@ to bob@: four rows at 0.5, two sets."""
     rows = [
-        _e("1", "email", "m1", "participant", "person", "p1"),
-        _e("2", "email", "m1", "participant", "contact", "c1"),
-        _e("3", "email", "m1", "participant", "person", "p2", conf=1 / 3),
-        _e("4", "email", "m2", "participant", "person", "p1"),
-        _e("5", "connection_record", "k:1", "books_customer", "contact", "c1"),
-        _e("6", "connection_record", "k:1", "books_customer", "company", "co1"),
+        _e("ap", "email", "m1", "participant", "person", "pa"),
+        _e("ac", "email", "m1", "participant", "contact", "ca"),
+        _e("bp", "email", "m1", "participant", "person", "pb"),
+        _e("bc", "email", "m1", "participant", "contact", "cb"),
+        _e("x", "email", "m1", "participant", "person", "gone"),
+        _e("k1", "connection_record", "k:1", "books_customer", "contact", "c1"),
+        _e("k2", "connection_record", "k:1", "books_customer", "contact", "c2"),
+        _e("k3", "connection_record", "k:1", "books_customer", "company", "co1"),
     ]
-    sets = graph.group_sets(rows)
-    assert [[c.id for c in s.candidates] for s in sets] == [["1", "2"], ["3"], ["4"], ["5"], ["6"]]
-    assert sets[0].refs == ("email:m1", "person:p1", "contact:c1")
-    # A read that stopped at its limit leaves the last set out: it may miss a row.
-    assert [[c.id for c in s.candidates] for s in graph.group_sets(rows, cut=True)][-1] == ["5"]
+    keys = {"ap": frozenset({"alice"}), "ac": frozenset({"alice"}),
+            "bp": frozenset({"bob"}), "bc": frozenset({"bob"}), "x": frozenset(),
+            "k1": frozenset({"source:contact"}), "k2": frozenset({"source:contact"}),
+            "k3": frozenset({"source:company"})}
+    groups = [[e.id for e in g] for g in graph.group_rows(rows, keys)]
+    # The row whose identifier is gone is in no set.
+    assert groups == [["ap", "ac"], ["bp", "bc"], ["k1", "k2"], ["k3"]]
+    # A row that two keys join links their sets.
+    keys["bp"] = frozenset({"alice", "bob"})
+    assert [[e.id for e in g] for g in graph.group_rows(rows[:4], keys)] == [
+        ["ap", "ac", "bp", "bc"]]
+
+
+def test_a_kept_row_shows_in_its_set() -> None:
+    kept = dataclasses.replace(
+        _e("ap", "email", "m1", "participant", "person", "pa", conf=1.0,
+           prov="EXTRACTED"), kept=True)
+    new = _e("an", "email", "m1", "participant", "contact", "cn")
+    done = dataclasses.replace(
+        _e("bp", "email", "m1", "participant", "person", "pb", conf=1.0,
+           prov="EXTRACTED"), kept=True)
+    keys = {"ap": frozenset({"alice"}), "an": frozenset({"alice"}),
+            "bp": frozenset({"bob"})}
+    sets = graph.review_sets_of([kept, new, done], keys)
+    # Bob's set holds only its kept row, so it is no set to review.
+    assert [[c.id for c in s.candidates] for s in sets] == [["ap", "an"]]
+    assert sets[0].confidence == 0.5
+    assert graph_review.set_dict(sets[0])["candidates"][0]["kept"] is True
 
 
 def test_only_an_identifier_row_unconfirms() -> None:
@@ -100,6 +145,17 @@ def test_only_an_identifier_row_unconfirms() -> None:
     assert ("connection_record", "books_customer", "company") in graph.IDENTIFIER_ENDS
     assert ("deal", "deal_company", "company") not in graph.IDENTIFIER_ENDS
     assert graph.CONFIRM_MARK == "confirm:"
+
+
+def test_the_cursor_is_opaque_and_checked() -> None:
+    cur = graph_review.encode_cursor(("email", "m1"))
+    assert "email" not in cur
+    assert graph_review.decode_cursor(cur) == ("email", "m1")
+    assert graph_review.decode_cursor(None) is None
+    for bad in ("%%%", graph_review.encode_cursor(("a", "b"))[:-3] + "x", "WzFd"):
+        with pytest.raises(HTTPException) as refused:
+            graph_review.decode_cursor(bad)
+        assert refused.value.status_code == 400
 
 
 def test_the_reader_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,15 +192,24 @@ ROUTES = [
 ]
 
 
+def _source_set(i: int) -> graph.ReviewSet:
+    """The set of source ``m<i>``: one candidate ``p<i>``, edge id ``e<i>``."""
+    return graph.ReviewSet(source_kind="email", source_id=f"m{i:03d}",
+                           relation="participant", confidence=0.5,
+                           candidates=(_e(f"e{i}", "email", f"m{i:03d}", "participant",
+                                          "person", f"p{i}"),))
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Knowledge on, the review flag on, and fakes for the session, the graph
-    and the open check. ``w["opened"]`` holds the refs that open."""
+    and the open check. ``w["opened"]`` holds the refs that open, and
+    ``w["sources"]`` the number of sources, one set each."""
     settings = get_settings()
     monkeypatch.setattr(settings, "knowledge_enabled", True, raising=False)
     monkeypatch.setattr(settings, "knowledge_orgs", "*", raising=False)
     monkeypatch.setattr(settings, "graph_review_orgs", "*", raising=False)
-    w: dict[str, Any] = {"opened": set(), "calls": []}
+    w: dict[str, Any] = {"opened": set(), "calls": [], "sources": 0, "pages": 0}
 
     @contextlib.asynccontextmanager
     async def session(*_a: Any) -> Any:
@@ -161,14 +226,23 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     other = _e(OTHER_EDGE, "email", "m1", "participant", "contact", "c1")
 
     async def edge_set(_db: Any, _user: Any, eid: str) -> Any:
-        return graph.EdgeSet(edge=kept, members=(kept, other)) if eid == EDGE else None
+        return graph.EdgeSet(edge=kept, resolver=True, siblings=(other,)) \
+            if eid == EDGE else None
 
-    async def review_sets(_db: Any, _user: Any) -> list[graph.ReviewSet]:
-        return graph.group_sets([kept, other, _e("9", "email", "m2", "participant",
-                                                  "person", "p9")])
+    async def review_page(_db: Any, _user: Any, *, after: Any = None) -> graph.ReviewPage:
+        w["pages"] += 1
+        every = [("email", f"m{i:03d}") for i in range(w["sources"])]
+        rest = [x for x in every if after is None or x > tuple(after)]
+        page = rest[:graph.REVIEW_PAGE_SOURCES]
+        return graph.ReviewPage(
+            sources=tuple(page),
+            sets={x: [_source_set(int(x[1][1:]))] for x in page},
+            rows=len(page), end=len(page) < graph.REVIEW_PAGE_SOURCES)
 
     async def confirm_edge(_db: Any, _user: Any, eid: str, *, siblings: Any = None) -> Any:
         w["calls"].append(("confirm", eid, tuple(siblings)))
+        if "raise" in w:
+            raise w["raise"]
         return w.get("confirm", graph.ReviewAct(edge_id=eid, changed=tuple(siblings)))
 
     async def unconfirm_edge(_db: Any, _user: Any, eid: str) -> Any:
@@ -180,7 +254,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def restore_edge(_db: Any, _user: Any, eid: str) -> bool:
         return False
 
-    for name, fn in (("edge_set", edge_set), ("review_sets", review_sets),
+    for name, fn in (("edge_set", edge_set), ("review_page", review_page),
                      ("confirm_edge", confirm_edge), ("unconfirm_edge", unconfirm_edge),
                      ("remove_edge", remove_edge), ("restore_edge", restore_edge)):
         monkeypatch.setattr(graph_review.graph, name, fn)
@@ -205,18 +279,46 @@ def test_a_member_without_manage_gets_403(world: dict[str, Any]) -> None:
     assert {client.request(m, p).status_code for m, p in ROUTES} == {403}
 
 
-def test_a_set_with_one_hidden_end_gives_no_row_and_no_count(world: dict[str, Any]) -> None:
+def test_a_hidden_set_gives_no_row_and_no_count(world: dict[str, Any]) -> None:
     client = _client(_user(MANAGE))
-    world["opened"] = {"email:m1", "person:p1", "email:m2", "person:p9"}
+    world["sources"] = 3
+    world["opened"] = {"email:m001", "person:p1"}
     got = client.get("/knowledge/graph/review").json()
-    assert got == {"sets": [{"source": {"kind": "email", "id": "m2"},
+    assert got == {"sets": [{"source": {"kind": "email", "id": "m001"},
                              "relation": "participant", "confidence": 0.5,
-                             "candidates": [{"edge_id": "9", "kind": "person", "id": "p9"}]}],
-                   "count": 1, "more": False}
-    world["opened"] |= {"contact:c1"}
-    got = client.get("/knowledge/graph/review?limit=1").json()
-    assert got["count"] == 2 and got["more"] is True and len(got["sets"]) == 1
-    assert "name" not in str(got)
+                             "candidates": [{"edge_id": "e1", "kind": "person", "id": "p1",
+                                             "kept": False}]}],
+                   "count": 1, "more": False, "next": None}
+
+
+def test_hidden_sets_first_never_fill_the_read(world: dict[str, Any]) -> None:
+    """Three pages of hidden sources come first. The read pages on to the
+    visible sets, and the cursor gives the rest without a repeat."""
+    client = _client(_user(MANAGE))
+    world["sources"] = 3 * graph.REVIEW_PAGE_SOURCES + 10
+    first = 3 * graph.REVIEW_PAGE_SOURCES
+    world["opened"] = {r for i in range(first, world["sources"])
+                       for r in (f"email:m{i:03d}", f"person:p{i}")}
+    got = client.get("/knowledge/graph/review?limit=4").json()
+    assert [x["source"]["id"] for x in got["sets"]] == [f"m{i:03d}" for i in range(first, first + 4)]
+    assert got["count"] == 4 and got["more"] is True and got["next"]
+    seen = [x["source"]["id"] for x in got["sets"]]
+    while got["next"]:
+        got = client.get(f"/knowledge/graph/review?limit=4&after={got['next']}").json()
+        seen += [x["source"]["id"] for x in got["sets"]]
+    assert seen == [f"m{i:03d}" for i in range(first, world["sources"])]
+    assert client.get("/knowledge/graph/review?after=%25%25").status_code == 400
+
+
+def test_the_scan_stops_at_its_bound_and_gives_a_cursor(world: dict[str, Any],
+                                                        monkeypatch) -> None:
+    client = _client(_user(MANAGE))
+    world["sources"] = 4 * graph.REVIEW_PAGE_SOURCES
+    monkeypatch.setattr(graph, "MAX_REVIEW_SCAN", 2 * graph.REVIEW_PAGE_SOURCES)
+    got = client.get("/knowledge/graph/review").json()
+    assert got["sets"] == [] and got["more"] is True and world["pages"] == 2
+    assert graph_review.decode_cursor(got["next"]) == (
+        "email", f"m{2 * graph.REVIEW_PAGE_SOURCES - 1:03d}")
 
 
 def test_an_act_on_a_hidden_end_is_404_and_a_confirm_removes_what_opened(
@@ -240,3 +342,18 @@ def test_an_act_on_a_hidden_end_is_404_and_a_confirm_removes_what_opened(
         "edge_id": EDGE, "removed": True}
     assert client.post("/knowledge/graph/edges/nope/remove").status_code == 404
     assert client.post(f"/knowledge/graph/edges/{OTHER_EDGE}/remove").status_code == 404
+
+
+def test_a_deadlock_answers_409(world: dict[str, Any]) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    class Deadlock(Exception):
+        sqlstate = "40P01"
+
+    client = _client(_user(MANAGE))
+    world["opened"] = {"email:m1", "person:p1", "contact:c1"}
+    world["raise"] = DBAPIError("SELECT ... FOR UPDATE", {}, Deadlock())
+    got = client.post(f"/knowledge/graph/edges/{EDGE}/confirm")
+    assert got.status_code == 409 and got.headers["retry-after"] == "1"
+    world["raise"] = DBAPIError("UPDATE", {}, ValueError("other"))
+    assert client.post(f"/knowledge/graph/edges/{EDGE}/confirm").status_code == 500

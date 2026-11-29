@@ -18,7 +18,15 @@ pass of KG-20 write each AMBIGUOUS row, so no row here is hand made:
 4. through the real router: an org off ``GRAPH_REVIEW_ORGS`` gets 404, a
    member without ``knowledge:manage`` gets 403, and a set with one end
    hidden from the manager gives no row, no count and 404 on each act;
-5. org B reads and writes no set of org A.
+5. org B reads and writes no set of org A;
+6. one mail from alice@ to bob@ gives two sets. A confirm of alice's
+   candidate leaves bob's rows live, and bob's set confirms on its own. A
+   new candidate of a confirmed identifier shows with the kept row, and its
+   confirm refuses;
+8. two confirms of one set at once: one wins, the other answers 409, and
+   none answers 500;
+7. the read pages by a cursor: with one source to a page, a hidden set that
+   comes first never stops the read, and each visible set shows once.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
@@ -48,6 +56,7 @@ from tests.unit.test_kc_entities_r8 import (  # noqa: F401
     _address,
     _assert_non_priv,
     _call,
+    _calls_at_once,
     _in_tenant,
     _ok,
     _principal,
@@ -329,8 +338,9 @@ async def test_org_b_reads_and_writes_no_set_of_org_a(world) -> None:
     ids_a = {r["id"] for r in rows_a.values()}
     edge_a = rows_a[(s["e2"], "participant", s["q"])]["id"]
 
-    seen = await _in_tenant(world, b, lambda db: graph.review_sets(db, admin_b))
-    assert not ids_a & {c.id for x in seen for c in x.candidates}
+    page = await _in_tenant(world, b, lambda db: graph.review_page(db, admin_b, sources=1000))
+    assert page.sources and all(src[1] not in (s["e"], s["e2"]) for src in page.sources)
+    assert not ids_a & {c.id for sets in page.sets.values() for x in sets for c in x.candidates}
     assert await _in_tenant(world, b, lambda db: graph.edge_set(db, admin_b, edge_a)) is None
     assert await _in_tenant(world, b, lambda db: graph.confirm_edge(db, admin_b, edge_a)) is None
     assert await _in_tenant(world, b, lambda db: graph.unconfirm_edge(db, admin_b, edge_a)) is None
@@ -342,3 +352,149 @@ async def test_org_b_reads_and_writes_no_set_of_org_a(world) -> None:
         response = await _call(world, admin_b, "POST", f"/knowledge/graph/edges/{edge_a}/{act}")
         assert response.status_code == 404, act
     assert _rows(world, a) == rows_a and _rows(world, b) == rows_b
+
+
+# ── 6. Two identifiers of one source are two sets ───────────────────────────
+
+def _mail(p: Any, org: str, account: str, sender: str, to: list[str]) -> str:
+    with p.admin_engine.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, "
+            "from_address, to_addresses, subject, body_text, received_at, "
+            "organization_id) VALUES (CAST(:a AS uuid), :pm, 'inbox', CAST(:f AS jsonb), "
+            "CAST(:t AS jsonb), 'Hi', 'body', now(), CAST(:o AS uuid)) RETURNING id"),
+            {"a": account, "pm": uuid.uuid4().hex, "o": org,
+             "f": json.dumps({"email": sender, "name": "x"}),
+             "t": json.dumps([{"email": t, "name": "y"} for t in to])}).scalar_one())
+
+
+def _holder(p: Any, org: str, table: str, address: str) -> str:
+    with p.admin_engine.begin() as c:
+        if table == "people":
+            return str(c.execute(text(
+                "INSERT INTO people (name, email, status, organization_id) VALUES "
+                "(:n, :e, 'active', CAST(:o AS uuid)) RETURNING id"),
+                {"n": f"kg23 {address}", "e": address, "o": org}).scalar_one())
+        return str(c.execute(text(
+            "INSERT INTO crm_contacts (first_name, email, organization_id) VALUES "
+            "(:n, :e, CAST(:o AS uuid)) RETURNING id"),
+            {"n": f"kg23 {address}", "e": address, "o": org}).scalar_one())
+
+
+async def test_two_identifiers_of_one_source_are_two_sets(world) -> None:
+    from gateway.kb_entities import graph
+
+    org, s, admin = world.org_a, world.w["a"], world.w["manager_a"]
+    alice, bob = f"alice@{HOST}", f"bob@{HOST}"
+    ids = {"ap": _holder(world, org, "people", alice),
+           "ac": _holder(world, org, "crm_contacts", alice),
+           "bp": _holder(world, org, "people", bob),
+           "bc": _holder(world, org, "crm_contacts", bob)}
+    mail = _mail(world, org, s["account"], alice, [bob])
+    await _sweep(world, org)
+    rows = _rows(world, org)
+    edge = {k: rows[(mail, "participant", v)] for k, v in ids.items()}
+    assert {(e["provenance"], e["confidence"]) for e in edge.values()} == {("AMBIGUOUS", HALF)}
+
+    done = await _in_tenant(world, org,
+                            lambda db: graph.confirm_edge(db, admin, edge["ap"]["id"]))
+    assert done is not None and done.changed == (edge["ac"]["id"],)
+    after = _rows(world, org)
+    for k in ("bp", "bc"):
+        assert after[(mail, "participant", ids[k])] == edge[k], "bob's rows must stay live"
+    assert after[(mail, "participant", ids["ac"])]["removed"]
+
+    # Bob's set confirms on its own, and touches nothing of alice's.
+    bob_done = await _in_tenant(world, org,
+                                lambda db: graph.confirm_edge(db, admin, edge["bc"]["id"]))
+    assert bob_done is not None and bob_done.changed == (edge["bp"]["id"],)
+    final = _rows(world, org)
+    assert final[(mail, "participant", ids["ap"])]["created_by"] == admin.email.lower()
+    assert final[(mail, "participant", ids["bc"])]["created_by"] == admin.email.lower()
+    got = await _ok(world, admin, "GET", "/knowledge/graph/review?limit=200")
+    assert mail not in [x["source"]["id"] for x in got["sets"]]
+
+    # A new candidate of alice's address shows with the kept row, and its
+    # confirm refuses: it never becomes a second EXTRACTED link.
+    late = _holder(world, org, "crm_contacts", alice)
+    ids["late"] = late
+    await _sweep(world, org)
+    new = _rows(world, org)[(mail, "participant", late)]
+    assert new["provenance"] == "AMBIGUOUS" and not new["removed"]
+    got = await _ok(world, admin, "GET", "/knowledge/graph/review?limit=200")
+    (shown,) = [x for x in got["sets"] if x["source"]["id"] == mail]
+    assert {(c["edge_id"], c["kept"]) for c in shown["candidates"]} == {
+        (edge["ap"]["id"], True), (new["id"], False)}
+    refused = await _call(world, admin, "POST", f"/knowledge/graph/edges/{new['id']}/confirm")
+    assert refused.status_code == 409
+    assert await _in_tenant(world, org,
+                            lambda db: graph.confirm_edge(db, admin, new["id"])) is None
+    assert _rows(world, org)[(mail, "participant", late)] == new
+
+    with world.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mail})
+        c.execute(text("DELETE FROM crm_contacts WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": [ids["ac"], ids["bc"], late]})
+        c.execute(text("DELETE FROM people WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": [ids["ap"], ids["bp"]]})
+
+
+# ── 7. The read pages by a cursor ───────────────────────────────────────────
+
+async def test_the_read_pages_past_hidden_sets(world, monkeypatch) -> None:
+    from gateway.kb_entities import graph
+
+    org, s, admin = world.org_a, world.w["a"], world.w["manager_a"]
+    # Three more mails from dup@, whose set is hidden (an alumni person). Their
+    # ids sort first, so the hidden sources fill the first pages.
+    hidden = [f"00000000-0000-4000-8000-{TAG}000{i}" for i in range(3)]
+    with world.admin_engine.begin() as c:
+        for mid in hidden:
+            c.execute(text(
+                "INSERT INTO email_messages (id, account_id, provider_message_id, folder, "
+                "from_address, to_addresses, subject, body_text, received_at, "
+                "organization_id) VALUES (CAST(:m AS uuid), CAST(:a AS uuid), :pm, 'inbox', "
+                "CAST(:f AS jsonb), '[]'::jsonb, 'Hi', 'body', now(), CAST(:o AS uuid))"),
+                {"m": mid, "a": s["account"], "pm": uuid.uuid4().hex, "o": org,
+                 "f": json.dumps({"email": f"dup@{HOST}", "name": "x"})})
+    await _sweep(world, org)
+    with world.admin_engine.connect() as c:
+        first = c.execute(text(
+            "SELECT source_id FROM kb_links WHERE organization_id = CAST(:o AS uuid) "
+            "AND provenance = 'AMBIGUOUS' AND removed_at IS NULL "
+            "ORDER BY source_kind, source_id LIMIT 1"), {"o": org}).scalar_one()
+    assert first == hidden[0], "the hidden sources must come first"
+    # One source to a page, so each hidden source fills a page on its own.
+    monkeypatch.setattr(graph, "REVIEW_PAGE_SOURCES", 1)
+    seen: list[str] = []
+    got = await _ok(world, admin, "GET", "/knowledge/graph/review?limit=1")
+    pages = 1
+    seen += [x["source"]["id"] for x in got["sets"]]
+    while got["next"]:
+        got = await _ok(world, admin, "GET", f"/knowledge/graph/review?limit=1&after={got['next']}")
+        seen += [x["source"]["id"] for x in got["sets"]]
+        pages += 1
+        assert pages < 50
+    assert s["e2"] in seen and s["e"] not in seen
+    assert not set(hidden) & set(seen)
+    assert len(seen) == len(set(seen))
+    with world.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM email_messages WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": hidden})
+
+
+# ── 8. Two confirms of one set at once ──────────────────────────────────────
+
+async def test_two_confirms_at_once_give_one_win_and_one_409(world) -> None:
+    org, s, admin = world.org_a, world.w["a"], world.w["manager_a"]
+    await _sweep(world, org)
+    rows = _rows(world, org)
+    q = rows[(s["e2"], "participant", s["q"])]["id"]
+    d = rows[(s["e2"], "participant", s["d"])]["id"]
+    got = await _calls_at_once(world, admin, [
+        ("POST", f"/knowledge/graph/edges/{q}/confirm", None),
+        ("POST", f"/knowledge/graph/edges/{d}/confirm", None)])
+    assert sorted(r.status_code for r in got) == [200, 409], [r.text for r in got]
+    after = _rows(world, org)
+    states = {after[(s["e2"], "participant", s[t])]["removed"] for t in ("q", "d")}
+    assert states == {True, False}
