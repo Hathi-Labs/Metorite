@@ -141,6 +141,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "GITHUB_COPILOT_TOKEN",
     # Runtime settings of the deployment.
     "LOG_LEVEL", "LOG", "LLM_USAGE_AUDIT", "PROJECTS_IMPORT",
+    # AROH-3 (task 4240): the brand of the whole deployment. Only the
+    # operator sets it, at build time for the Next apps.
+    "BRAND",
     "AGENTS_CLONE_DIR", "GITHUB_INSTALLATION_ID", "GITHUB_ORG",
     "GITHUB_BOT_NAME", "GITHUB_BOT_EMAIL", "GITHUB_PAT",
     # H-363: the read credential of the agent clones. Only the operator sets it.

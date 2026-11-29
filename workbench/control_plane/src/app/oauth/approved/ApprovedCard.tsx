@@ -9,6 +9,7 @@
 import Icon from "@/components/Icon";
 
 import { APPROVED_COPY, type ApprovedResult } from "./view";
+import { productName } from "@/lib/brand";
 
 /** The icon and the status tone of each result. Tokens only. */
 const TONE: Record<ApprovedResult, { icon: string; className: string }> = {
@@ -35,7 +36,7 @@ export default function ApprovedCard({ result }: { result: ApprovedResult }) {
             <p className="text-xs text-muted-foreground">{copy.note}</p>
           </div>
           <p className="mt-5 border-t border-border pt-4 text-center text-[11px] text-muted-foreground">
-            Metorite
+            {productName()}
           </p>
         </div>
       </div>
