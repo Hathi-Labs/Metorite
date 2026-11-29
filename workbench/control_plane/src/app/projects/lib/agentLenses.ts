@@ -23,6 +23,7 @@ import {
   type MapRun,
   type MapSession,
   type MapTaskWords,
+  WAITS_ON_ANOTHER_AGENT,
   childrenOf,
   dispatchGraph,
   sortSessions,
@@ -152,6 +153,12 @@ export interface LensSession {
   person: string;
   name: string;
   state: LensState;
+  /**
+   * AMR-10: the session's own state from the read, before SW-109 maps a quiet
+   * orchestrator with a live lane to Waiting. The program strip judges an
+   * orchestrator and a machine by it.
+   */
+  ownState: MapSession["state"];
   lastAt: string | null;
   /**
    * Seconds since the oldest listed run started, or 0. The map orders the
@@ -186,6 +193,8 @@ export interface LensSession {
   dispatched: string[];
   /** AMR-5b: the ids of the context nodes (orchestrators outside the project) that dispatched it. */
   contexts: string[];
+  /** SW-116: how many of its external jobs failed. AMR-9 draws its baton red. */
+  failedJobs: number;
 }
 
 /**
@@ -256,9 +265,85 @@ export function compareSessions(a: LensSession, b: LensSession): number {
   );
 }
 
+/* ── AMR-9: the one run that holds the baton ───────────────────────────── */
+
+/**
+ * What one run waits on now, or `null`. Only a `waiting` run with a
+ * `waiting_on`, or a run that asks a question. A wait whose time passed reads
+ * `stale` on the server with no `waiting_on` (`filters.waiting_of`), so a
+ * stale run waits on nothing and draws no baton.
+ */
+export function runWait(run: MapRun): AgentWaitingOn | null {
+  if (run.quiet) return null;
+  if (run.state === "waiting" && run.waiting_on) return run.waiting_on;
+  return run.state === "awaiting" ? "member" : null;
+}
+
+/**
+ * Seconds since a wait started. The run's `last_at` is its life clock. A later
+ * activity clears a wait (`agent_runs._move_run`), so while the wait holds,
+ * the newest activity is the line that set it. `age` counts from the start of
+ * the run, so it is only the fallback: it can read longer than the wait.
+ */
+export function waitAgeS(run: Pick<MapRun, "last_at" | "age">, nowMs: number): number | null {
+  const at = Date.parse(run.last_at ?? "");
+  if (!Number.isNaN(at)) return Math.max(0, Math.floor((nowMs - at) / 1000));
+  return run.age;
+}
+
+/** The delivery order of a wait. A person comes before it, and another agent after it. */
+const WAIT_RANK: Record<AgentWaitingOn, number> = { member: 0, review: 1, ci: 2, deploy: 3, agent: 4 };
+
+export interface BatonRun {
+  run: MapRun;
+  on: AgentWaitingOn;
+  /**
+   * A `waiting` run whose `waiting_until` passed after the read. The next read
+   * says `stale` and drops the wait, so this lasts until that read only.
+   */
+  late: boolean;
+  ageS: number | null;
+}
+
+/**
+ * THE baton rule (AMR-9). One run for each session, the most urgent first: a
+ * wait past its time, then a person, then Review, CI and Release in delivery
+ * order, then another agent. A tie takes the oldest wait, then the run id.
+ * `nowMs` null reads no clock, so no wait is late. The card words and the
+ * baton line both read this one pick.
+ */
+export function batonRun(s: Pick<LensSession, "runs">, nowMs: number | null): BatonRun | null {
+  const found = s.runs.flatMap((run): BatonRun[] => {
+    const on = runWait(run);
+    if (!on) return [];
+    const until = Date.parse(run.waiting_until ?? "");
+    const late = nowMs !== null && on !== "member" && !Number.isNaN(until) && until < nowMs;
+    return [{ run, on, late, ageS: nowMs === null ? run.age : waitAgeS(run, nowMs) }];
+  });
+  found.sort(
+    (a, b) =>
+      Number(b.late) - Number(a.late) ||
+      WAIT_RANK[a.on] - WAIT_RANK[b.on] ||
+      (b.ageS ?? -1) - (a.ageS ?? -1) ||
+      a.run.run_id.localeCompare(b.run.run_id),
+  );
+  return found[0] ?? null;
+}
+
 function waitOf(runs: readonly MapRun[]): LensWait | null {
-  const run = runs.find((r) => r.state === "waiting" && r.waiting_on !== null);
-  return run?.waiting_on ? { on: run.waiting_on, until: run.waiting_until } : null;
+  const pick = batonRun({ runs: runs.filter((r) => r.state === "waiting") }, null);
+  return pick ? { on: pick.on, until: pick.run.waiting_until } : null;
+}
+
+/**
+ * The wait that a card says now: the run of the baton rule at `nowMs`, so the
+ * words and the line never disagree. Only a session that waits has one.
+ */
+export function waitNow(s: LensSession, nowMs: number): LensWait | null {
+  if (s.state !== "waiting") return null;
+  if (s.askedOf) return s.wait;
+  const pick = batonRun({ runs: s.runs.filter((r) => r.state === "waiting") }, nowMs);
+  return pick ? { on: pick.on, until: pick.run.waiting_until } : null;
 }
 
 /** Who looks at the view. `labels` resolves an address to a name. */
@@ -302,6 +387,7 @@ export function buildLensModel(
       person: s.person,
       name: s.name,
       state,
+      ownState: s.state,
       lastAt: s.last_at,
       startedAge: Math.max(0, ...runs.map((r) => r.age ?? 0)),
       client: s.client,
@@ -324,6 +410,7 @@ export function buildLensModel(
       dispatchers: dispatch.dispatchers.get(s.id) ?? [],
       dispatched: dispatch.dispatched.get(s.id) ?? [],
       contexts: outside.of.get(s.id) ?? [],
+      failedJobs: s.jobs?.failed ?? 0,
     };
   });
   const byId = new Map(sessions.map((s) => [s.id, s]));
@@ -457,8 +544,9 @@ export function matchesFind(s: LensSession, find: string, personName: string): b
 export function sessionLine(s: LensSession, nowMs: number): string {
   if (s.question) return s.question;
   if (s.askedOf) return s.askedOf;
-  if (s.wait) {
-    const text = waitingText(s.wait, nowMs);
+  const wait = waitNow(s, nowMs);
+  if (wait) {
+    const text = waitingText(wait, nowMs);
     return text.charAt(0).toUpperCase() + text.slice(1);
   }
   const run = s.runs[0];
@@ -479,18 +567,36 @@ const WAIT_SHORT: Record<AgentWaitingOn, string> = {
 };
 
 /**
+ * AMR-9. The agent that a session waits on, when the map can draw its line:
+ * the first dispatcher in `inScope` (the sessions of the People choice), else
+ * the AMR-5b context. `null`: the line has no end, and the card reads "Waits
+ * on another agent". With no `inScope`, every session of the map counts.
+ */
+export function waitedAgent(
+  s: Pick<LensSession, "dispatchers" | "contexts">,
+  inScope?: ReadonlySet<string> | null,
+): { sessionId: string | null; contextId: string | null } | null {
+  const dispatcher = s.dispatchers.find((id) => !inScope || inScope.has(id));
+  if (dispatcher) return { sessionId: dispatcher, contextId: null };
+  return s.contexts[0] ? { sessionId: null, contextId: s.contexts[0] } : null;
+}
+
+/**
  * The wait fact of a map card (decision G1): "Needs you", "Waiting · CI ·
  * 25 min", the member that another session asks, or "Failed". `null` for a
- * session that waits on nothing.
+ * session that waits on nothing. `inScope`: see `waitedAgent`.
  */
-export function cardFact(s: LensSession, nowMs: number): string | null {
+export function cardFact(s: LensSession, nowMs: number, inScope?: ReadonlySet<string> | null): string | null {
   if (s.state === "you" || s.state === "failed") return lensWord(s.state);
   if (s.state !== "waiting") return null;
   if (s.askedOf) return s.askedOf;
+  const wait = waitNow(s, nowMs);
+  // AMR-9: the map draws no card of the agent that this one waits on.
+  if (wait?.on === "agent" && !waitedAgent(s, inScope)) return WAITS_ON_ANOTHER_AGENT;
   const parts = [lensWord("waiting")];
-  if (s.wait) {
-    parts.push(WAIT_SHORT[s.wait.on]);
-    const until = Date.parse(s.wait.until ?? "");
+  if (wait) {
+    parts.push(WAIT_SHORT[wait.on]);
+    const until = Date.parse(wait.until ?? "");
     if (!Number.isNaN(until)) parts.push(`${Math.max(1, Math.ceil((until - nowMs) / 60_000))} min`);
   }
   return parts.join(" · ");

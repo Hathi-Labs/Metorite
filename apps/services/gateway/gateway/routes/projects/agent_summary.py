@@ -133,6 +133,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -297,12 +298,15 @@ _BUSY = ", ".join(f"'{s}'" for s in ("queued", *WORKING_STATES))
 #: ``agent_model``) are display data. ``box_checked`` is True when the
 #: connection of the run is a box token (``credential = 'box'``), the one
 #: proof of a machine (``agent_coordination.md`` §3.12.3). No ``WHERE`` arm
-#: reads any of them. Fence: ``test_agent_label_fence.py``.
+#: reads any of them. Fence: ``test_agent_label_fence.py``. SW-117: the holder
+#: of a wait (``waiting_ref_kind``, ``waiting_ref_target``) is display data
+#: too. No ``WHERE`` arm reads it, and :func:`_wait_ref_out` gives its target
+#: only to a viewer who may see it.
 _SEEN_RUNS_SQL = """
     SELECT r.id, r.client_via, r.status, r.created_at, r.task_id,
            r.member_email, r.connection_id, r.agent_label, r.session_key,
            r.agent_host, r.agent_host_kind, r.agent_model,
-           r.waiting_on, r.waiting_until,
+           r.waiting_on, r.waiting_until, r.waiting_ref_kind, r.waiting_ref_target,
            EXISTS (SELECT 1 FROM agent_connection bc WHERE bc.id = r.connection_id
                       AND bc.organization_id = r.organization_id
                       AND bc.credential = 'box') AS box_checked,
@@ -697,8 +701,11 @@ MAP_SESSION_KEYS: tuple[str, ...] = (
 )
 MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
-    "last_at", "waiting_on", "waiting_until",
+    "last_at", "waiting_on", "waiting_until", "waiting_ref",
 )
+#: SW-117 (§3.12.12). The keys of ``waiting_ref`` of a run: the kind of the
+#: holder, and its target or null. It is null while the run does not wait.
+MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 #: SW-107. One line of who dispatched whom: from the dispatcher's session
 #: node to the session node of the run that it dispatched.
 MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
@@ -757,6 +764,7 @@ _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
            seen.life_at, seen.agent_label, lower(seen.member_email) AS person,
            seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
            seen.dispatched_by_run_id, seen.waiting_on, seen.waiting_until,
+           seen.waiting_ref_kind, seen.waiting_ref_target,
            """ + _NODE_SQL + """ AS node_id,
            (seen.life_at < now() - interval '{quiet_s} seconds'
             AND seen.state NOT IN ('awaiting', 'waiting')) AS quiet
@@ -802,6 +810,7 @@ SELECT node_id,
 _MAP_RUNS_SQL = _MAP_CTE + """
 SELECT live.id, live.node_id, live.task_id, live.state, live.run_at,
        live.life_at, live.quiet, live.waiting_on, live.waiting_until,
+       live.waiting_ref_kind, live.waiting_ref_target,
        t.task_number, t.title AS task_title
   FROM live
   JOIN pm_tasks t ON t.id = live.task_id
@@ -897,6 +906,7 @@ _MAP_CUR_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), cur AS (
            lower(seen.member_email) AS person,
            seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
            seen.dispatched_by_run_id, seen.waiting_on, seen.waiting_until,
+           seen.waiting_ref_kind, seen.waiting_ref_target,
            """ + _NODE_SQL + """ AS node_id,
            (seen.status IN ({open})) AS is_open,
            (seen.status IN ({open})
@@ -957,7 +967,7 @@ HAVING bool_or(is_open) OR """ + _END_STATUS_SQL + """ IN ('failed', 'completed'
 #: The columns of a listed run of the summary and of ``session=``. The last
 #: event of an ended run is its end.
 _CUR_RUN_COLUMNS = """cur.id, cur.node_id, cur.task_id, cur.state, cur.run_at, cur.quiet,
-       cur.waiting_on, cur.waiting_until,
+       cur.waiting_on, cur.waiting_until, cur.waiting_ref_kind, cur.waiting_ref_target,
        CASE WHEN cur.is_open THEN cur.life_at ELSE cur.ended_at END AS life_at,
        t.task_number, t.title AS task_title"""
 
@@ -1262,6 +1272,84 @@ def _wait_of(row: Any) -> dict[str, str | None]:
             "waiting_until": found["until"] if found else None}
 
 
+# ── WS-MCP SW-117: the holder of a wait (agent_coordination.md §3.12.12) ────
+
+#: SW-117. The runs of ``seen`` among the run holders of the listed runs. A
+#: holder run shows its id only when the viewer sees it through the ONE
+#: ``seen`` text, in the scope of ``project_id`` too. ``:targets`` holds ids
+#: that :func:`_ref_run_targets` parsed.
+_MAP_REF_RUNS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
+SELECT CAST(seen.id AS text) AS id
+  FROM seen
+ WHERE seen.id = ANY(CAST(:targets AS uuid[]))
+"""
+
+
+@dataclass(frozen=True)
+class _RefView:
+    """SW-117. What one viewer may see of the holders of the listed runs:
+    the admin level, the viewer's own address, and the holder runs that
+    ``seen`` gives the viewer."""
+
+    admin: bool
+    me: str
+    runs: frozenset[str] = frozenset()
+
+
+def _ref_run_targets(rows: list[Any]) -> list[str]:
+    """SW-117. The run holders of the rows that wait now, each a parsed id."""
+    found: set[str] = set()
+    for row in rows:
+        if getattr(row, "waiting_ref_kind", None) != "run" or _wait_of(row)["waiting_on"] is None:
+            continue
+        try:
+            found.add(str(uuid.UUID(str(row.waiting_ref_target))))
+        except (TypeError, ValueError):
+            continue
+    return sorted(found)
+
+
+async def _ref_view(db: Any, sql: str, params: dict[str, Any], rows: list[Any], *,
+                    admin: bool, me: str) -> _RefView:
+    """SW-117. The :class:`_RefView` of a map read. *sql* is
+    :data:`_MAP_REF_RUNS_SQL` through :func:`_map_sql`, with the reach of the
+    read. It runs only when a listed run waits on a run."""
+    targets = _ref_run_targets(rows)
+    if not targets:
+        return _RefView(admin=admin, me=me)
+    seen = (await db.execute(text(sql), {**params, "targets": targets})).fetchall()
+    return _RefView(admin=admin, me=me, runs=frozenset(str(r.id) for r in seen))
+
+
+def _wait_ref_out(row: Any, view: _RefView) -> dict[str, Any] | None:
+    """SW-117. ``waiting_ref`` of one run (:data:`MAP_WAIT_REF_KEYS`): the
+    kind of the holder, and its target only when *view* may see it (D12,
+    §3.12.12 rule 8). Null while the run does not wait, by the one rule of
+    :func:`waiting_of`, so a holder never outlives its wait on the map.
+
+    * ``run``: the target shows when ``seen`` gives the viewer that run.
+    * ``job``: the target shows. The gateway took only an open job of THIS
+      run (``agent_runs.wait_ref_of``), and a job never changes its parent.
+      The viewer sees this run, so the viewer sees its jobs.
+    * ``question``: the target shows. The gateway took only a question on
+      the task of THIS run, which the viewer sees.
+    * ``member``: the address shows only to that member and to an admin.
+      Another viewer gets the kind with no address, even when that viewer
+      can see the task. The rule is the conservative one."""
+    kind = getattr(row, "waiting_ref_kind", None)
+    target = getattr(row, "waiting_ref_target", None)
+    if (_wait_of(row)["waiting_on"] is None or kind not in agent_oauth.RUN_WAITING_REF_KINDS
+            or not isinstance(target, str) or not target):
+        return None
+    if kind == "run":
+        shown = target in view.runs
+    elif kind in ("job", "question"):
+        shown = True
+    else:
+        shown = view.admin or target.strip().lower() == view.me
+    return {"kind": kind, "target": target if shown else None}
+
+
 def _empty_map(viewer: str) -> dict[str, Any]:
     return {"people": [], "sessions": [], "runs": [], "lines": [], "children": [],
             "count": 0, "truncated": False, "viewer": viewer}
@@ -1292,8 +1380,9 @@ def _session_row(row: Any, state: str) -> dict[str, Any]:
     }
 
 
-def _run_row(row: Any) -> dict[str, Any]:
-    """One listed run of an answer (:data:`MAP_RUN_KEYS`)."""
+def _run_row(row: Any, view: _RefView) -> dict[str, Any]:
+    """One listed run of an answer (:data:`MAP_RUN_KEYS`). SW-117: *view*
+    decides the target of the holder of its wait (:func:`_wait_ref_out`)."""
     return {
         "run_id": str(row.id),
         "session_id": str(row.node_id),
@@ -1305,6 +1394,7 @@ def _run_row(row: Any) -> dict[str, Any]:
         "age": _age_s(row.run_at),
         "last_at": _when(row.life_at),
         **_wait_of(row),
+        "waiting_ref": _wait_ref_out(row, view),
     }
 
 
@@ -1440,6 +1530,9 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
         counted = await read(_MAP_CHILD_COUNTS_SQL, nodes=nodes) if nodes else []
         outside = await _outside_project(db, vis, read, nodes) if scoped and nodes else None
         jobs_counted = await read(_MAP_JOB_COUNTS_SQL, nodes=nodes) if nodes else []
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            [r for r in ranked if r.task_rank == 1], admin=admin, me=me)
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -1460,7 +1553,8 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
             "jobs": _job_counts(job_counts.get(str(s.node_id))),
             "tasks": tasks.get(str(s.node_id), []),
         } for s in kept] + (outside.contexts if outside else []),
-        "runs": [_run_row(r) for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
+        "runs": [_run_row(r, view)
+                 for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
         "lines": [{"from": f, "to": t} for f, t in pairs[:MAP_SUMMARY_SESSIONS_MAX]],
         "children": [],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
@@ -1596,11 +1690,14 @@ async def _agent_map_session(
             return _empty_map(viewer)
         runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
         children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            runs[:MAP_RUNS_MAX], admin=admin, me=me)
 
     return {
         "people": _people_of(sessions),
         "sessions": [_session_row(s, _summary_state(s)) for s in sessions],
-        "runs": [_run_row(r) for r in runs[:MAP_RUNS_MAX]],
+        "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
         "lines": [],
         "children": [
             _child_row(c, _child_state(c, bool(c.is_open)))
@@ -1679,11 +1776,15 @@ async def _agent_map(
             text(_map_sql(_MAP_CHILDREN_SQL, vis=vis, admin=admin, scoped=scoped)),
             {**params, "parents": parents, "cap": MAP_CHILDREN_MAX + 1},
         )).fetchall()) if parents else []
+        # SW-117: the holder runs of the listed runs that ``seen`` gives.
+        view = await _ref_view(
+            db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
+            listed, admin=admin, me=me)
 
     return {
         "people": _people_of(kept),
         "sessions": [_session_row(s, _session_state(s)) for s in kept],
-        "runs": [_run_row(r) for r in listed],
+        "runs": [_run_row(r, view) for r in listed],
         # SW-107: who dispatched whom, from session node to session node.
         "lines": [{"from": str(x.from_id), "to": str(x.to_id)}
                   for x in lines[:MAP_RUNS_MAX]],

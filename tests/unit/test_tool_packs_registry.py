@@ -1516,14 +1516,22 @@ PEOPLE_READS = ("people_directory", "people_me", "people_work", "reach_preview")
 #: The five self writes of P-5b-2 (task 3943), in the order of the family.
 PEOPLE_WRITES = ("update_my_profile", "set_my_skills", "set_my_credentials",
                  "add_my_absence", "remove_my_absence")
-#: Each tool of the people pack, in the order of the family. The last one is the
-#: work schedule of the company (P-5b-4, task 3945), a write of no person.
-PEOPLE_TOOLS = PEOPLE_READS + PEOPLE_WRITES + ("set_work_schedule",)
+#: P-5b-4 (task 3945): the work schedule of the company, a write of no person.
+PEOPLE_SCHEDULE = "set_work_schedule"
+#: P-5b-5 (task 3946): the one send of the pack, my own brief on one card.
+PEOPLE_SEND = "reach_send_brief"
+#: Each tool of the people pack, in the order of the family.
+PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
-#: The six reads of the notes pack (task 3963), in the order of the family.
-NOTES_TOOLS = (
+#: The six reads of the notes pack (task 3963) and the four writes (task 4117),
+#: in the order of the family.
+NOTES_READS = (
     "notes_meetings", "notes_meeting", "notes_settings",
     "notes_templates", "notes_glossary", "notes_copilot_instructions")
+NOTES_WRITES = (
+    "notes_update_settings", "notes_set_copilot_instructions",
+    "notes_add_glossary_term", "notes_delete_glossary_term")
+NOTES_TOOLS = NOTES_READS + NOTES_WRITES
 
 
 def test_the_people_family_is_a_pack_of_org_admin() -> None:
@@ -1540,8 +1548,10 @@ def test_the_people_family_is_a_pack_of_org_admin() -> None:
 
 def test_the_pack_loader_builds_the_people_tools_as_coroutines() -> None:
     """The four reads say read-only. The five self writes of P-5b-2 (task 3943)
-    say they write, so a held chat holds them off. Mutation: the owner module
-    drops a tool, a read says it writes, or a write says it reads -> red."""
+    say they write, so a held chat holds them off. The send of P-5b-5 (task
+    3946) says it writes and reaches the open world, so a held chat holds it
+    off too. Mutation: the owner module drops a tool, a read says it writes, a
+    write says it reads, or the send says ``open_world=False`` -> red."""
     import inspect
 
     from acb_skills.tool_annotations import get_annotations
@@ -1553,7 +1563,9 @@ def test_the_pack_loader_builds_the_people_tools_as_coroutines() -> None:
     for name in PEOPLE_READS:
         hints = get_annotations(name)
         assert hints and hints["read_only"] is True and hints["open_world"] is False, name
-    for name in (*PEOPLE_WRITES, "set_work_schedule"):
+    hints = get_annotations(PEOPLE_SEND)
+    assert hints and hints["read_only"] is False and hints["open_world"] is True
+    for name in (*PEOPLE_WRITES, PEOPLE_SCHEDULE):
         hints = get_annotations(name)
         assert hints and hints["read_only"] is False and hints["open_world"] is False, name
 
@@ -1580,7 +1592,7 @@ def test_no_people_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("people", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(PEOPLE_TOOLS) == 10
+    assert len(tools) == len(PEOPLE_TOOLS) == 11
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))
@@ -1616,8 +1628,9 @@ def test_the_notes_family_is_a_pack_of_org_admin() -> None:
             assert not set(NOTES_TOOLS) & set(fam["tools"]), slug
 
 
-def test_the_pack_loader_builds_the_notes_tools_as_read_only_coroutines() -> None:
-    """Mutation: the owner module drops a tool, or a tool says it writes -> red."""
+def test_the_pack_loader_builds_the_notes_tools_with_their_hints() -> None:
+    """Mutation: the owner module drops a tool, a read says it writes, or a write
+    says it reads -> red."""
     import inspect
 
     from acb_skills.tool_annotations import get_annotations
@@ -1628,7 +1641,8 @@ def test_the_pack_loader_builds_the_notes_tools_as_read_only_coroutines() -> Non
     assert all(inspect.iscoroutinefunction(fn) for fn in tools)
     for name in NOTES_TOOLS:
         hints = get_annotations(name)
-        assert hints and hints["read_only"] is True and hints["open_world"] is False, name
+        assert hints and hints["open_world"] is False, name
+        assert hints["read_only"] is (name in NOTES_READS), name
 
 
 def test_the_notes_pack_stays_dark_and_names_only_its_tools() -> None:
@@ -1652,7 +1666,7 @@ def test_no_notes_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("notes", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(NOTES_TOOLS) == 6
+    assert len(tools) == len(NOTES_TOOLS) == 10
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

@@ -21,9 +21,13 @@ _TEST = _REPO / "scripts" / "report_job.test.mjs"
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_node_fence_of_the_lane_script_passes() -> None:
+    # The TAP reporter prints "# fail 0" on every Node version. Without it,
+    # Node 23 and later print the spec reporter ("fail 0" after an info sign)
+    # when stdout is not a TTY. The check below then fails on a run where
+    # every test passed (main red on 2026-11-28, batch 46177206547).
     done = subprocess.run(
-        ["node", "--test", str(_TEST)], cwd=_REPO, capture_output=True, text=True,
-        encoding="utf-8", timeout=120, check=False,
+        ["node", "--test", "--test-reporter=tap", str(_TEST)], cwd=_REPO,
+        capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
     )
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-4000:]
     assert "# fail 0" in done.stdout, done.stdout[-4000:]
