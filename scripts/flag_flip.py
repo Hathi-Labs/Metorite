@@ -76,7 +76,8 @@ EDGE_ENV = "apps/services/agent_edge/.env"
 #: env file, so a flip of one of these writes that file too and restarts the
 #: edge. Fence: test_flag_flip.py scans the edge source for registry names.
 EDGE_FLAGS = frozenset({
-    "AGENT_ACCESS_ORGS", "AGENT_PROTOCOL_ORGS", "AGENT_RESOURCES_ORGS",
+    "AGENT_ACCESS_ORGS", "AGENT_BOX_HEALTH_ORGS", "AGENT_PROTOCOL_ORGS",
+    "AGENT_RESOURCES_ORGS",
     "MCP_IMAGE_UPLOAD_ORGS", "PLAYBOOK_ORGS", "SEQUENCE_MARKS_ORGS",
 })
 #: The env files whose units this tool does not restart. A key in one of them

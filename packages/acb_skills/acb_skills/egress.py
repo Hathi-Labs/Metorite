@@ -1442,7 +1442,12 @@ CARD_WRITE_KEY = "card_write"
 #: Field mapping section of the CRM settings. ``crm_accept_best_guesses``
 #: (task 3955) answers many setup questions in one act, and D169.3 keeps a bulk
 #: act off a held chat. So a held chat drops it, and the member answers each
-#: question on its own card. ``nudge_task`` tells another
+#: question on its own card. ``crm_undo_dismissal`` and
+#: ``crm_clear_my_question_pick`` (P-3e, task 3955) are a ``DELETE``, and a
+#: delete is class C (D169), as for ``crm_delete_status`` of task 3994.
+#: ``crm_change_setup_answer`` (P-3e) is a ``PUT`` that changes what each total
+#: of the whole org reads, and no owner decision keeps it. So a held chat drops
+#: all three. ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write
@@ -1570,10 +1575,12 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     "update_deal_status": _pin("deal_id stage lost_reason"),
     "log_activity": _pin("entity record_id activity_type subject body due_at"),
     "convert_lead": _pin("lead_id deal_name amount expected_close_date"),
-    # P-3 (task 3954): a suggestion of the field map, and a new AI analysis.
-    # Each card names the list and the module, or the steps, before the write.
+    # P-3 (task 3954): a suggestion of the field map. Its card names the list
+    # and the module before the write. Task 4001: crm_rerun_analysis is not
+    # here, so a held chat drops it. A run spends AI credits, and nothing can
+    # undo that (D169). It also has no late approve and no stored-call resume,
+    # because both read this list.
     "crm_decide_suggestion": _pin("action list_name module"),
-    "crm_rerun_analysis": _pin(""),
     # WS-CRM CRM-M3a: a new deal pipeline. Its card shows each stage. It says
     # open_world=True as each CRM write does, so a covered run holds it off.
     # CRM-M4a adds `kind` and `feeds`: a lead pipeline, and the deal pipeline
@@ -1594,6 +1601,8 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # CRM-M2h (task 3955): the answer and the dismissal of one setup question.
     # Each card names the question and the answer. The batch of best guesses
     # (crm_accept_best_guesses) is a bulk act, so it is not here (D169.3).
+    # Nor are the Undo of a dismissal, the clear of a pick and the change of an
+    # answer in use (P-3e): two deletes (class C) and an org-wide PUT.
     "crm_answer_setup_question": _pin("question_id choice fields"),
     "crm_dismiss_question": _pin("question_id"),
 }

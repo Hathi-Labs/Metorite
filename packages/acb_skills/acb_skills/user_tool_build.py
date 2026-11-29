@@ -159,6 +159,12 @@ class PackageRefused(ValueError):
         super().__init__(code)
 
 
+class BuildStartFault(RuntimeError):
+    """A fault after ``acquire_tool`` and before the first yield of
+    :func:`start_build`. The engine wrote a build row, so the caller must not
+    answer "not started"."""
+
+
 class SmokeRoundsExhausted(RuntimeError):
     """The fourth round of one build. No command ran (decision 8)."""
 
@@ -748,7 +754,12 @@ async def start_build(
     outcome: str = "failed"
     error_class: str | None = NO_PASS
     try:
-        await _reset_package(build)
+        try:
+            await _reset_package(build)
+        except Exception as exc:
+            # The engine writes its build row in the finally below, so this
+            # fault is a failed build and not a refused start.
+            raise BuildStartFault(type(exc).__name__) from exc
         yield build
         if build.passed:
             outcome, error_class = "succeeded", None
@@ -1036,6 +1047,14 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str) -> str:
             # The build did not start, so no build row holds the gap.
             _log_build(org, run, gap, "not_started", int((time.monotonic() - started) * 1000), 0)
             return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
+        except BuildStartFault:
+            # A fault after acquire_tool: the build row exists, so the gap
+            # must leave no_match or has_build_row refuses every later call.
+            await stack.aclose()
+            await asyncio.shield(_set_outcome(org, gap, "build_failed"))
+            wall_ms = int((time.monotonic() - started) * 1000)
+            _log_build(org, run, gap, "build_failed", wall_ms, 0)
+            return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
         try:
             async with stack:
                 await _build_session(build, need=row.need, brief=brief, scopes=scopes)

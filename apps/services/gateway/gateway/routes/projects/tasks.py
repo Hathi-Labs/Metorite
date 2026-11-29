@@ -180,6 +180,7 @@ from gateway.routes.projects.relations import (
     insert_task_link,
 )
 from gateway.routes.projects.tags import apply_task_tags
+from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
@@ -1265,6 +1266,12 @@ async def get_task(
             result["cycle"] = await cycles.task_open_cycle(db, vis, row.id)
         # SP-8a — the contract of an epic, or null (§13.3).
         result["epic_contract"] = await epic_contract_of(db, row)
+        # SW-119 — where the work is: stage, stage_since and stage_link. Dark
+        # behind AGENT_MAP_ORGS, the flag of the map read.
+        from gateway.routes.projects.work_stage import attach_work_stage
+
+        await attach_work_stage(db, [result],
+                                organization_id=getattr(user, "organization_id", None))
         return result
 
 
@@ -1534,6 +1541,11 @@ async def create_task_in(
     # Fence: `test_the_seam_*` in `test_align_trigger.py`.
     if align and not getattr(target, "personal_owner", None):
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1 (`software_factory.md` §3.1). The vector job, in THIS
+    # transaction. A bulk creator (`align` False) leaves it to the reconcile.
+    # Fence: `test_task_vectors.py`.
+    if align:
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
     return CreatedTask(row=row, assigned=assigned)
 
 
@@ -1739,6 +1751,9 @@ async def patch_task(
         # project, because no row here says whether the task is personal.
         # Fence: `test_align_trigger.py`.
         await enqueue_check(db, task_id, current_tenant(), row=after, before=before)
+        # WS-SF SF-1. Given `before`, nothing happens unless the title, the
+        # description, the status or the type changed. Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=after, before=before)
 
         result = row_to_dict(after, TaskModel)
         # WS-55 EA-12c — the pill survives an edit. The client merges this
@@ -2062,6 +2077,9 @@ async def move_task_in(
     # `test_align_trigger.py`.
     if promoted:
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1. A move can remap the status and the type, so each move
+    # enqueues the vector job. Fence: `test_task_vectors.py`.
+    await enqueue_embed(db, task_id, current_tenant(), row=row)
 
     result = row_to_dict(row, TaskModel)
     result["notified"] = notified["notified"]
@@ -2578,6 +2596,9 @@ async def archive_task_in(
         row = await update_row(
             db, "pm_tasks", task_id, {"archived_at": now()},
         )
+        # WS-SF SF-1. An archive closes the vector row (its 90 days start).
+        # Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
@@ -2734,6 +2755,9 @@ async def unarchive_task(
             "archived_at": None,
             **({"merged_into_task_id": None} if merged_away else {}),
         })
+        # WS-SF SF-1. An unarchive opens the vector row again. Fence:
+        # `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
@@ -3044,8 +3068,10 @@ class ClaimIn(BaseModel):
     and a person's body that names one is 422. SW-104: ``host``, ``model``
     and ``host_kind`` name the machine and the model of the session, by the
     same rule and the same bounds as ``StartIn``. SW-107: ``dispatched_by``
-    names the run that dispatched the session, by the same rule. The tenant
-    and the member never come from this body (R5)."""
+    names the run that dispatched the session, by the same rule. SW-59a:
+    ``role`` is the role of the session, one of ``agent_runs.AGENT_RUN_ROLES``,
+    by the same rule. Display data only. The tenant and the member never come
+    from this body (R5)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -3059,6 +3085,7 @@ class ClaimIn(BaseModel):
     dispatched_by: str | None = Field(
         default=None,
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    role: Literal["orchestrator", "builder", "verifier", "reviewer", "merger"] | None = None
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3151,8 +3178,10 @@ async def claim_task(
     link = agent_runs.check_run_link(payload.external_link)
     # SW-7b: the display label of the agent's session. A person's is 422.
     label = agent_runs.agent_label_of(user, payload.agent_label)
-    # SW-104: its machine, its kind and its model. A person's is 422.
-    place = agent_runs.agent_place_of(user, payload.host, payload.model, payload.host_kind)
+    # SW-104: its machine, its kind and its model. SW-59a: and its role.
+    # A person's is 422.
+    place = agent_runs.agent_place_of(user, payload.host, payload.model, payload.host_kind,
+                                      payload.role)
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = agent_runs.dispatched_by_of(user, payload.dispatched_by)
     async with _tenant_session() as db:

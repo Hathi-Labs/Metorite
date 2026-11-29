@@ -14,39 +14,130 @@
  * as a context card in the orchestrator column, only while a lane that it
  * dispatched draws. It has no chevron, and it counts in no total.
  *
- * The lines (decision G1: no wait line, because a wait is a fact of the card):
+ * AMR-9 (task 4227): with `rail`, a fixed column at the right holds the
+ * delivery rail (Review, CI, Merge queue, Release, Live) at fixed rows in
+ * delivery order, and the People station under it. Each own card draws at most
+ * one baton line to its holder (`agentBaton.ts`). Two or more lines to one
+ * station or People row join in one trunk node that shows their count.
+ * Stations are not cards: they count in no bound.
+ *
+ * AMR-7 (task 4208): with `whole`, the map draws the whole tree, every level
+ * open: the scope, the person, the machine, the orchestrator, the agent and its
+ * sub-agents. No bound folds a card. Each parent node folds in place, and a
+ * folded node keeps its place and stands for what it holds. A find opens the
+ * path to each match and dims the rest. `agentTree.ts` holds the rules.
+ *
+ * AMR-8 (task 4209): on the whole map, the agents of one team draw inside ONE
+ * frame (`Graph.frames`), with the chip of its topology and its count. The
+ * topology sets the places inside the frame (`agentTeams.ts`): a column, a row
+ * under the head, or a ring. A Hierarchical team draws a nested frame for each
+ * sub-orchestrator. The orchestrator fold of AMR-7 rolls the team into one
+ * node, which keeps its place. A frame is no node: it holds no line and counts
+ * in no bound.
+ *
+ * The lines (decision G1: the wait stays a fact of the card, and the baton
+ * line only points to who holds it):
  *  - `tree`  neutral: a node holds the node.
  *  - `dispatch` neutral, with an arrow: one agent dispatched another.
+ *  - `baton` dashed, with an arrow, in the tone of the baton: who holds the work.
+ *  - `trunk` the bundle of the batons of one station, from its trunk node.
  */
+import {
+  type BatonBoard,
+  type BatonTone,
+  type PersonRow,
+  STATION_ORDER,
+  type StationKey,
+  type StationRow,
+  worse,
+} from "./agentBaton";
+import { type DownRow, type JobRow, isJobRow } from "./agentDownstream";
 import {
   type LensContext,
   type LensModel,
   type LensSession,
   type LensState,
   type SubRow,
+  hasDown,
+  lineKey,
   matchesFind,
   membersOf,
+  waitedAgent,
 } from "./agentLenses";
+import { type LineKind } from "./agentMap";
+import { type Place } from "./agentPlace";
+import { type SubTeam, type Team, lineLabel } from "./agentTeams";
+import {
+  type FindPath,
+  type TreeFolds,
+  type WholeTree,
+  cardRows,
+  findPath,
+  foldedOnMap,
+  machineLabel,
+  subsNodeId,
+  unitTeam,
+  wholeTree,
+} from "./agentTree";
 import {
   type PersonPlan,
   type PlanOptions,
   SUB_ROWS_MAX,
   contextNodeId,
   isActive,
+  isFiltering,
   orderGroups,
   personNodeId,
   planMap,
   sessionNodeId,
 } from "./agentScale";
 
-export type GraphNode = { id: string; x: number; y: number; w: number; h: number } & (
+export type GraphNode = {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** AMR-7: `quiet` for an idle or done agent of the whole map, `miss` for a node that a find dims. */
+  fade?: "quiet" | "miss";
+} & (
   /** The scope: everyone, or one person. */
   | { kind: "root"; person: string; sessions: LensSession[]; folded: boolean; canFold: boolean }
   /** `canFold`: false for an open person under a find, which ignores folds. */
-  | { kind: "person"; person: string; sessions: LensSession[]; folded: boolean; canFold: boolean }
+  | {
+      kind: "person";
+      person: string;
+      sessions: LensSession[];
+      folded: boolean;
+      canFold: boolean;
+      /** AMR-7: on the whole map, the machines of the person, for the rollup of its folded card. */
+      machines?: number;
+    }
   /** `hidden`: the agents under it that draw no card. */
-  | { kind: "orch"; session: LensSession; members: LensSession[]; hidden: number; folded: boolean; canFold: boolean }
-  | { kind: "session"; session: LensSession }
+  | {
+      kind: "orch";
+      session: LensSession;
+      members: LensSession[];
+      hidden: number;
+      folded: boolean;
+      canFold: boolean;
+      /** AMR-7: on the whole map, whether its sub-agent rows show. */
+      subsOpen?: boolean;
+      /** AMR-8: the team that it leads. Folded, the card stands for the whole team and says its rollup. */
+      team?: Team;
+    }
+  | { kind: "session"; session: LensSession; subsOpen?: boolean }
+  /** AMR-7. One machine of one person on the whole map. */
+  | {
+      kind: "machine";
+      person: string;
+      machineKey: string;
+      place: Place;
+      label: string;
+      sessions: LensSession[];
+      folded: boolean;
+      canFold: boolean;
+    }
   /**
    * AMR-5b. An orchestrator outside the project. `person` is the person it
    * draws under, or `null` when it draws after the people. It never folds.
@@ -57,12 +148,22 @@ export type GraphNode = { id: string; x: number; y: number; w: number; h: number
   /** `next`: where a click starts the next cards of the state (`StateNode.next`). */
   | { kind: "bucket"; person: string; state: LensState; sessions: LensSession[]; next: number }
   | { kind: "sub"; sessionId: string; row: SubRow }
+  /** AMR-6: one external job of an agent, in the sub-agent column of the whole map. */
+  | { kind: "job"; sessionId: string; row: JobRow }
   | { kind: "submore"; sessionId: string; count: number }
   /** The open session's rows are loading, or did not load. */
   | { kind: "subnote"; sessionId: string; failed: boolean }
+  /** AMR-9. One station of the delivery rail. `picked`: the station filter is on it. */
+  | { kind: "station"; row: StationRow; picked: boolean }
+  /** AMR-9. The head of the People station. */
+  | { kind: "people"; count: number }
+  /** AMR-9. One person who holds a question or an approval. */
+  | { kind: "personrow"; row: PersonRow }
+  /** AMR-9. Where the batons to one station join. `target`: the station or the People row. */
+  | { kind: "trunk"; count: number; tone: BatonTone; target: string }
 );
 
-export type GraphEdgeKind = "tree" | "dispatch";
+export type GraphEdgeKind = "tree" | "dispatch" | "baton" | "trunk";
 
 export interface GraphEdge {
   id: string;
@@ -71,11 +172,72 @@ export interface GraphEdge {
   kind: GraphEdgeKind;
   /** The target is not right of the source, so the line bends out to the right. */
   side: boolean;
+  /** AMR-9: the tone of a `baton` or `trunk` line, or of a line that `waits`. */
+  tone?: BatonTone;
+  /**
+   * AMR-9: a `dispatch` or `tree` line into a card whose baton its own
+   * dispatcher holds. It draws in the baton style, so no second line loops back.
+   */
+  waits?: boolean;
+  /** AMR-8: the SW-115 kind of a `dispatch` line between two cards. */
+  line?: LineKind;
+  /** AMR-8: the line runs from the bottom of the head to the top of a card in the row under it. */
+  down?: boolean;
+  /** AMR-8: the bottom handle of the head that a `down` line leaves from, 0 to `DOWN_SLOTS` - 1. */
+  slot?: number;
+  /** AMR-8: a labelled line between two cards of one column runs left edge to left edge, through the gap. */
+  loop?: boolean;
+  /**
+   * AMR-8: the label of the line and its box, in a free spot near the card at
+   * the end of the line. A line with no free spot draws no label. Never on a card.
+   */
+  label?: { text: string; x: number; y: number; w: number; h: number };
+}
+
+/**
+ * AMR-8. The frame of one team on the whole map, drawn behind its cards. It is
+ * no node: it holds no line, and no bound counts it. `head` is the node id of
+ * the orchestrator whose chevron rolls the team up, or `null` when the frame
+ * has no chevron (a team of one, or a nested frame).
+ */
+export interface GraphFrame {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  team: Team | SubTeam;
+  nested: boolean;
+  head: string | null;
+  fade?: "miss";
 }
 
 export interface Graph {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  /**
+   * AMR-9: the sessions that a node stands for on this map. A baton line to
+   * another agent ends only on one of them, and a card whose agent is not in
+   * it reads "Waits on another agent" (`waitedAgent`).
+   */
+  reach?: ReadonlySet<string>;
+  /** AMR-7: the node ids of the matches of a find on the whole map. Fit centres on them. */
+  matches?: string[];
+  /** AMR-8: the team frames of the whole map, outer frames first. */
+  frames?: GraphFrame[];
+}
+
+/** AMR-7. The whole map: the folds of the member, and the sub-agent rows of the tree read. */
+export interface WholeInput {
+  folds: TreeFolds;
+  /**
+   * The child rows by session, from a good tree read: the sub-agents and,
+   * AMR-6, the jobs, in the order of `downRows`. A session with no entry got
+   * no row from the caps, so it reads "+N more". `null` while the tree read loads.
+   */
+  subs: ReadonlyMap<string, readonly DownRow[]> | null;
+  /** The answer is not a tree: the rows did not load, and each note says so. */
+  failed?: boolean;
 }
 
 export interface GraphOptions extends PlanOptions {
@@ -83,6 +245,15 @@ export interface GraphOptions extends PlanOptions {
   unit: number;
   /** The one session whose sub-agents show. */
   subs?: OpenSubs | null;
+  /** AMR-9: the batons of the sessions in scope, and the station of the filter. Absent: no rail. */
+  rail?: RailInput | null;
+  /** AMR-7: the whole map. Absent: the bounded map of AMR-5. */
+  whole?: WholeInput | null;
+}
+
+export interface RailInput {
+  board: BatonBoard;
+  picked: StationKey | null;
 }
 
 /** The one open session. `rows` is `null` while they load, or after a failed read. */
@@ -93,9 +264,41 @@ export interface OpenSubs {
 }
 
 /** The four columns, left to right. They never move, so a refresh keeps each node in place. */
-export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626 } as const;
-export const GRAPH_W = { root: 142, person: 206, orch: 214, session: 264, sub: 230 } as const;
-export const GRAPH_H = { root: 96, person: 72, card: 130, orch: 96, context: 72, session: 82, row: 40, sub: 30 } as const;
+/**
+ * AMR-9: the rail stands right of the sub-agent column and the trunk room, so
+ * an open sub-agent column never moves it.
+ */
+export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 1240 } as const;
+/** AMR-7: the columns of the whole map. The machine column stands between the person and the orchestrator. */
+/**
+ * The rail stands clear of the sub-agent column (1216 + 230), with room for the trunk nodes.
+ * AMR-8: the gap between the orchestrator (612 + 214) and the agents is 94, so the
+ * label of a line ("hands off to") fits in it, clear of both cards.
+ */
+export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 920, sub: 1216, rail: 1560 } as const;
+export const GRAPH_W = {
+  root: 142,
+  person: 206,
+  machine: 206,
+  orch: 214,
+  session: 264,
+  sub: 230,
+  station: 220,
+  trunk: 34,
+} as const;
+export const GRAPH_H = {
+  root: 96,
+  person: 72,
+  card: 130,
+  orch: 96,
+  context: 72,
+  machine: 62,
+  session: 82,
+  row: 40,
+  sub: 30,
+  station: 48,
+  trunk: 22,
+} as const;
 export const ROOT_ID = "root";
 /** The space between the agents and the next column. */
 export const COLUMN_GAP = 32;
@@ -103,10 +306,52 @@ export const COLUMN_GAP = 32;
 const ROOT_LOWEST = 140;
 const GAP = 10;
 const PERSON_GAP = 24;
+/** AMR-8: the room of the head of a frame (its chip and its count), and the padding inside it. */
+export const TEAM_HEAD = 28;
+export const TEAM_PAD = 10;
+/** AMR-8: the room of the head of a nested frame, and the gap between the head and the row under it. */
+const NEST_HEAD = 24;
+const ROW_GAP = 40;
+/** AMR-8: the most cards on one line of a row. More wrap to the next line, so the rail stays in its column. */
+export const ROW_MAX = 3;
+/** AMR-8: the bottom handles of a head, so each line of a row leaves from its own point. */
+export const DOWN_SLOTS = 6;
+/** AMR-8: the size of the label of a line. The view draws the box at this size. */
+export const LABEL_H = 16;
+export const labelWidth = (text: string): number => Math.ceil(text.length * 6.2) + 10;
+
+/**
+ * AMR-8. The centres of `n` boxes of `w` by `h` on a ring, the first at the
+ * top, clockwise. The ring grows until no two boxes overlap. Pure, so a
+ * vitest proves it.
+ */
+export function ringSpots(n: number, w: number, h: number): Array<{ x: number; y: number }> {
+  if (n <= 1) return [{ x: 0, y: 0 }];
+  const step = 2 * Math.sin(Math.PI / n);
+  let rx = w / step;
+  let ry = h / step;
+  let spots: Array<{ x: number; y: number }> = [];
+  for (let k = 0; k < 60; k++) {
+    spots = Array.from({ length: n }, (_, i) => {
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+      return { x: Math.round(rx * Math.cos(a)), y: Math.round(ry * Math.sin(a)) };
+    });
+    const clear = spots.every((p, i) => spots.every((q, j) => j <= i || Math.abs(p.x - q.x) >= w || Math.abs(p.y - q.y) >= h));
+    if (clear) return spots;
+    rx *= 1.1;
+    ry *= 1.1;
+  }
+  return spots;
+}
 
 export { contextNodeId, personNodeId, sessionNodeId };
 export const restNodeId = (person: string): string => `r:${person}`;
 export const bucketNodeId = (person: string, state: LensState): string => `k:${person}:${state}`;
+/** AMR-9: the node ids of the rail. */
+export const stationNodeId = (key: StationKey): string => `st:${key}`;
+export const PEOPLE_STATION_ID = "st:people";
+export const personRowId = (person: string): string => `pr:${person}`;
+export const trunkNodeId = (target: string): string => `tk:${target}`;
 /**
  * The sub-agent rows of the open session, from the top of its card: at most
  * `SUB_ROWS_MAX`, then one row that opens the full list. Returns the bottom of
@@ -148,11 +393,20 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
  */
 export function drawnContextIds(
   model: LensModel,
-  options: PlanOptions,
-  plans: readonly PersonPlan[] = planMap(model, options),
+  options: PlanOptions & { whole?: WholeInput | null },
+  plans?: readonly PersonPlan[],
 ): Set<string> {
+  if (options.whole) {
+    // AMR-7: on the whole map a context draws while a lane of it is in the tree.
+    // The one fold rule of `placeWhole`: a fold, unless a find opens the way.
+    const tree = wholeTree(model, treeOptions(options));
+    if (foldedOnMap(options.whole.folds, findPath(tree, options.find, options.nameOf), ROOT_ID)) return new Set();
+    const inTree = new Set(tree.sessions.map((s) => s.id));
+    return new Set(model.contexts.filter((c) => c.lanes.some((id) => inTree.has(id))).map((c) => c.id));
+  }
+  plans ??= planMap(model, options);
   const inScope = options.person ? model.sessions.filter((s) => s.person === options.person) : model.sessions;
-  const rootFolded = !options.find.trim() && options.folds.get(ROOT_ID) === false;
+  const rootFolded = !isFiltering(options) && options.folds.get(ROOT_ID) === false;
   if (inScope.length === 0 || rootFolded) return new Set();
   const drawn = new Set(plans.filter((p) => p.open).flatMap((p) => [...p.shown]));
   return new Set(model.contexts.filter((c) => c.lanes.some((id) => drawn.has(id))).map((c) => c.id));
@@ -166,6 +420,7 @@ export function drawnContextIds(
  */
 export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
   const { unit: u, subs, person: scope, folds, find, nameOf } = options;
+  const filtering = isFiltering(options);
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const graph: Graph = { nodes, edges };
@@ -178,7 +433,8 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
   };
   const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
   if (inScope.length === 0) return graph;
-  const rootFolded = !find.trim() && folds.get(ROOT_ID) === false;
+  if (options.whole) return placeWhole(model, options, options.whole, inScope);
+  const rootFolded = !filtering && folds.get(ROOT_ID) === false;
   const plans = planMap(model, options);
   const orchX = GRAPH_X.orch;
   const sessionX = GRAPH_X.session;
@@ -264,7 +520,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
           continue;
         }
         const id = sessionNodeId(orch.id);
-        const folded = !find.trim() && folds.get(id) === false;
+        const folded = !filtering && folds.get(id) === false;
         const inGroup: number[] = [];
         const from = y;
         for (const s of lanes) inGroup.push(card(s, id));
@@ -275,10 +531,12 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
           const centred = (inGroup[0] + inGroup[inGroup.length - 1]) / 2 - tall / 2;
           top = Math.max(Math.min(centred, from + ROOT_LOWEST * u), from);
         }
-        const members = membersOf(group).filter((s) => matchesFind(s, find, nameOf(s.person)));
+        const members = membersOf(group).filter(
+          (s) => matchesFind(s, find, nameOf(s.person)) && (!options.only || options.only.has(s.id)),
+        );
         const hidden = members.filter((s) => s.id !== orch.id && !plan.shown.has(s.id)).length;
         put(
-          { id, kind: "orch", session: orch, members, hidden, folded, canFold: !find.trim() && group.sessions.length > 0 },
+          { id, kind: "orch", session: orch, members, hidden, folded, canFold: !filtering && group.sessions.length > 0 },
           orchX * u,
           GRAPH_W.orch,
           GRAPH_H.orch,
@@ -335,7 +593,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
         sessions: plan.sessions,
         folded: !plan.open,
         // A find ignores a fold, but the bound can fold a person under it.
-        canFold: !find.trim() || !plan.open,
+        canFold: !filtering || !plan.open,
       },
       GRAPH_X.person * u,
       GRAPH_W.person,
@@ -367,7 +625,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
     person: scope,
     sessions: inScope,
     folded: rootFolded,
-    canFold: !find.trim(),
+    canFold: !filtering,
     x: GRAPH_X.root,
     y: Math.max(Math.min(middle - tall / 2, ROOT_LOWEST * u), 0),
     w: GRAPH_W.root * u,
@@ -394,12 +652,634 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
     }
   }
 
+  const reach = new Set(rep.keys());
+  graph.reach = reach;
+  if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed, reach, x: GRAPH_X.rail });
+
   for (const edge of edges) {
     const from = nodes.find((n) => n.id === edge.from)!;
     const to = nodes.find((n) => n.id === edge.to)!;
     edge.side = to.x <= from.x;
   }
   return graph;
+}
+
+
+/** AMR-7. The options of `wholeTree` out of the options of the map. */
+function treeOptions(options: PlanOptions) {
+  return {
+    person: options.person,
+    only: options.only ?? null,
+    ended: options.ended ?? null,
+    pin: options.pin,
+    starts: options.starts,
+    me: options.me,
+  };
+}
+
+/**
+ * AMR-7 (task 4208). The whole map: the scope, each person, their machines,
+ * the orchestrators and the agents, and the sub-agent rows of each agent. No
+ * bound folds a card. A folded node keeps its place: the nodes under it draw
+ * no card, and it stands for them, so a dispatch line still has an end. A
+ * find dims each node off the path to a match, and removes none.
+ */
+function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, inScope: readonly LensSession[]): Graph {
+  const u = options.unit;
+  const nodes: GraphNode[] = [];
+  const edges: GraphEdge[] = [];
+  const frames: GraphFrame[] = [];
+  const graph: Graph = { nodes, edges, frames };
+  const seen = new Set<string>();
+  const link = (from: string, to: string, kind: GraphEdgeKind, extra: Pick<GraphEdge, "line" | "down" | "slot"> = {}) => {
+    const id = `${from}>${to}`;
+    if (from === to || seen.has(id)) return;
+    seen.add(id);
+    edges.push({
+      id,
+      from,
+      to,
+      kind,
+      side: false,
+      ...(extra.line ? { line: extra.line } : {}),
+      ...(extra.down ? { down: true, slot: extra.slot ?? 0 } : {}),
+    });
+  };
+  /** AMR-8: the SW-115 kind of the line from one session to another. */
+  const lineOf = (from: string, to: string): LineKind | undefined => model.lineKinds?.get(lineKey(from, to));
+  const tree: WholeTree = wholeTree(model, treeOptions(options));
+  const path: FindPath | null = findPath(tree, options.find, options.nameOf);
+  const folded = (id: string) => foldedOnMap(input.folds, path, id);
+  /** A node that a find dims: off the path, and no match. */
+  const miss = (id: string, match: boolean) => (path && !match && !path.open.has(id) ? "miss" : undefined);
+  const rep = new Map<string, string>();
+  const own = new Set<string>();
+  const rootFolded = folded(ROOT_ID);
+  const put = (node: DistributiveOmit<GraphNode, "x" | "y" | "w" | "h">, x: number, w: number, tall: number, top: number) => {
+    nodes.push({ ...node, x: x * u, y: top, w: w * u, h: tall * u } as GraphNode);
+  };
+  /** Where a node with children sits: by the middle of what it holds, near the top of a tall block. */
+  const centred = (kids: readonly number[], from: number, tall: number) =>
+    kids.length > 0 ? Math.max(Math.min((Math.min(...kids) + Math.max(...kids)) / 2 - tall / 2, from + ROOT_LOWEST * u), from) : from;
+  let y = 0;
+
+  /**
+   * The last sub-agent row of each session whose rows draw. A baton to the rail
+   * starts at its right edge, so no baton crosses the sub-agent column.
+   */
+  const lastSub = new Map<string, string>();
+  /**
+   * The child rows of a session, from `top` in the sub-agent column: at most
+   * `DOWN_ROWS_MAX` sub-agents and jobs, the most urgent first, then "+N more"
+   * (AMR-6). Returns the bottom.
+   */
+  const subRows = (s: LensSession, top: number, x: number = TREE_X.sub): number => {
+    if (!hasDown(s) || folded(subsNodeId(s.id))) return top;
+    const from = sessionNodeId(s.id);
+    const h = GRAPH_H.sub * u;
+    let at = top;
+    const row = (id: string, node: DistributiveOmit<GraphNode, "id" | "x" | "y" | "w" | "h">) => {
+      const fade = path && !path.matches.has(s.id) ? "miss" : undefined;
+      nodes.push({ ...node, id, x: x * u, y: at, w: GRAPH_W.sub * u, h, ...(fade ? { fade } : {}) } as GraphNode);
+      link(from, id, "tree");
+      lastSub.set(s.id, id);
+      at += h + 6 * u;
+    };
+    if (input.failed || !input.subs) {
+      row(`u:${s.id}:note`, { kind: "subnote", sessionId: s.id, failed: input.failed === true });
+      return at;
+    }
+    // A good read that the caps cut to no row for this session: "+N more".
+    const { shown, more } = cardRows(s, input.subs.get(s.id) ?? []);
+    for (const r of shown) {
+      const id = `u:${s.id}:${r.id}`;
+      if (isJobRow(r)) row(id, { kind: "job", sessionId: s.id, row: r });
+      else row(id, { kind: "sub", sessionId: s.id, row: r });
+    }
+    if (more > 0) row(`u:${s.id}:more`, { kind: "submore", sessionId: s.id, count: more });
+    return at;
+  };
+  /** AMR-8: how many child rows `subRows` draws for a session, so a ring or a row can make room. */
+  const rowCount = (s: LensSession): number => {
+    if (!hasDown(s) || folded(subsNodeId(s.id))) return 0;
+    if (input.failed || !input.subs) return 1;
+    const { shown, more } = cardRows(s, input.subs.get(s.id) ?? []);
+    return shown.length + (more > 0 ? 1 : 0);
+  };
+  const fadeOf = (s: LensSession) => miss(sessionNodeId(s.id), path?.matches.has(s.id) ?? false) ?? (isActive(s) ? undefined : "quiet");
+  /** One agent card, its sub-agent rows, and the line from what holds it. Returns its centre. */
+  const card = (s: LensSession, holder: string, holderSession: string | null): number => {
+    const id = sessionNodeId(s.id);
+    const fade = fadeOf(s);
+    put(
+      { id, kind: "session", session: s, subsOpen: hasDown(s) && !folded(subsNodeId(s.id)), ...(fade ? { fade } : {}) },
+      TREE_X.session,
+      GRAPH_W.session,
+      GRAPH_H.session,
+      y,
+    );
+    own.add(s.id);
+    rep.set(s.id, id);
+    const sent = holderSession !== null && s.dispatchers.includes(holderSession);
+    // AMR-8: an empty holder draws no line: the line of the member that dispatched the card draws.
+    if (holder) link(holder, id, sent ? "dispatch" : "tree", sent ? { line: lineOf(holderSession, s.id) } : {});
+    const centre = y + (GRAPH_H.session * u) / 2;
+    const bottom = subRows(s, y);
+    y = Math.max(y + (GRAPH_H.session + GAP) * u, bottom + (GAP - 6) * u);
+    return centre;
+  };
+  /**
+   * AMR-8. One agent card of a row or a ring at (`x`, `top`), with its child
+   * rows under it. The head draws the line only to a card that no other member
+   * dispatched: the line of that member draws instead. Returns its bottom.
+   */
+  const cardAt = (
+    s: LensSession,
+    head: LensSession,
+    inTeam: ReadonlySet<string>,
+    x: number,
+    top: number,
+    down: boolean,
+    slot = 0,
+  ): number => {
+    const id = sessionNodeId(s.id);
+    const fade = fadeOf(s);
+    put(
+      { id, kind: "session", session: s, subsOpen: hasDown(s) && !folded(subsNodeId(s.id)), ...(fade ? { fade } : {}) },
+      x,
+      GRAPH_W.session,
+      GRAPH_H.session,
+      top,
+    );
+    own.add(s.id);
+    rep.set(s.id, id);
+    const hid = sessionNodeId(head.id);
+    if (s.dispatchers.includes(head.id)) link(hid, id, "dispatch", { line: lineOf(head.id, s.id), down, slot });
+    else if (!s.dispatchers.some((d) => inTeam.has(d))) link(hid, id, "tree", { down, slot });
+    const bottom = subRows(s, top + (GRAPH_H.session + 6) * u, x);
+    return Math.max(top + GRAPH_H.session * u, bottom - 6 * u);
+  };
+  /** AMR-8: the box of each node added since `from`, and of each frame since `framesFrom`. */
+  const boxSince = (from: number, framesFrom: number) => {
+    const all = [...nodes.slice(from), ...frames.slice(framesFrom)];
+    return {
+      x0: Math.min(...all.map((n) => n.x)),
+      x1: Math.max(...all.map((n) => n.x + n.w)),
+      y1: Math.max(...all.map((n) => n.y + n.h)),
+    };
+  };
+
+  /** AMR-8: a frame of a team that no find reaches is dimmed with its cards. */
+  const frameFade = (members: readonly LensSession[]) => (path && !members.some((s) => path.matches.has(s.id)) ? "miss" : undefined);
+  /**
+   * AMR-8. The frame of one team around what `body` places: the head room for
+   * its chip and its count first, then the members, then the padding. `lead`
+   * is the node of the chevron that rolls the team up. Returns the centre of
+   * the head card.
+   */
+  const framed = (team: Team, lead: string | null, body: () => number): number => {
+    const top = y;
+    y += TEAM_HEAD * u;
+    const from = nodes.length;
+    const framesFrom = frames.length;
+    const centre = body();
+    const box = boxSince(from, framesFrom);
+    const pad = TEAM_PAD * u;
+    const bottom = box.y1 + pad;
+    const fade = frameFade(team.members);
+    // The outer frame goes first, so a nested frame draws above it.
+    frames.splice(framesFrom, 0, {
+      id: team.id,
+      x: box.x0 - pad,
+      y: top,
+      w: box.x1 - box.x0 + 2 * pad,
+      h: bottom - top,
+      team,
+      nested: false,
+      head: lead,
+      ...(fade ? { fade } : {}),
+    });
+    y = Math.max(y, bottom + GAP * u);
+    return centre;
+  };
+  /**
+   * The orchestrator card of a group and its lanes. Without a frame, or rolled
+   * up, the lanes stand in the column of AMR-7. In a frame, the topology of the
+   * team sets the places (`Team.layout`). Returns the centre of the orchestrator.
+   */
+  const placeGroup = (orch: LensSession, lanes: readonly LensSession[], machine: string, team: Team | null, inFrame: boolean): number => {
+    const oid = sessionNodeId(orch.id);
+    const oFolded = folded(oid);
+    const tall = GRAPH_H.orch * u;
+    const putOrch = (x: number, top: number) => {
+      const fade = fadeOf(orch);
+      put(
+        {
+          id: oid,
+          kind: "orch",
+          session: orch,
+          members: [orch, ...lanes],
+          hidden: oFolded ? lanes.length : 0,
+          folded: oFolded,
+          // AMR-8: in an open frame, the chevron sits on the frame.
+          canFold: lanes.length > 0 && !inFrame,
+          subsOpen: hasDown(orch) && !folded(subsNodeId(orch.id)),
+          ...(team ? { team } : {}),
+          ...(fade ? { fade } : {}),
+        },
+        x,
+        GRAPH_W.orch,
+        GRAPH_H.orch,
+        top,
+      );
+      own.add(orch.id);
+      rep.set(orch.id, oid);
+      link(machine, oid, "tree");
+    };
+    const layout = inFrame && team ? team.layout : "column";
+    const inTeam = new Set([orch.id, ...lanes.map((s) => s.id)]);
+    if (layout === "row") {
+      // The head above, the lanes in rows of at most ROW_MAX under it, each with its rows under its card.
+      const step = GRAPH_W.session + COLUMN_GAP;
+      const perLine = Math.min(lanes.length, ROW_MAX);
+      const xs = lanes.map((_, k) => TREE_X.orch + (k % ROW_MAX) * step);
+      const headX =
+        team?.topology === "debate" && lanes.length > 0
+          ? Math.round((xs[0] + xs[perLine - 1] + GRAPH_W.session) / 2 - GRAPH_W.orch / 2)
+          : TREE_X.orch;
+      const top = y;
+      putOrch(headX, top);
+      // The head's own rows stand to its right, in the band of the head.
+      const headBottom = Math.max(top + tall, subRows(orch, top, headX + GRAPH_W.orch + COLUMN_GAP) - 6 * u);
+      let lineTop = headBottom + ROW_GAP * u;
+      let bottom = headBottom;
+      lanes.forEach((s, k) => {
+        if (k > 0 && k % ROW_MAX === 0) lineTop = bottom + ROW_GAP * u;
+        // Each line leaves the head from its own point, left to right as the cards stand.
+        const slot = Math.min(DOWN_SLOTS - 1, Math.floor((k * DOWN_SLOTS) / lanes.length));
+        bottom = Math.max(bottom, cardAt(s, orch, inTeam, xs[k], lineTop, true, slot));
+      });
+      y = bottom + GAP * u;
+      return top + tall / 2;
+    }
+    if (layout === "ring") {
+      // Every member on a ring, the head at the top, each with its rows under its card.
+      const members = [orch, ...lanes];
+      const rowsH = (s: LensSession) => {
+        const n = rowCount(s);
+        return n > 0 ? 6 + n * (GRAPH_H.sub + 6) : 0;
+      };
+      const boxH = Math.max(...members.map((s) => (s.id === orch.id ? GRAPH_H.orch : GRAPH_H.session) + rowsH(s)));
+      const boxW = GRAPH_W.session;
+      const spots = ringSpots(members.length, boxW + COLUMN_GAP, boxH + GAP * 2);
+      const minX = Math.min(...spots.map((p) => p.x));
+      const minY = Math.min(...spots.map((p) => p.y));
+      const maxY = Math.max(...spots.map((p) => p.y));
+      const top = y;
+      const at = (i: number) => ({ x: TREE_X.orch + spots[i].x - minX, y: top + (spots[i].y - minY) * u });
+      putOrch(at(0).x, at(0).y);
+      subRows(orch, at(0).y + tall + 6 * u, at(0).x);
+      lanes.forEach((s, k) => cardAt(s, orch, inTeam, at(k + 1).x, at(k + 1).y, false));
+      y = top + (maxY - minY + boxH + GAP) * u;
+      return at(0).y + tall / 2;
+    }
+    // The column of AMR-7. Hierarchical: a nested frame around each sub-orchestrator and its lanes.
+    const from = y;
+    const laneKids: number[] = [];
+    if (!oFolded) {
+      const blocks = new Map((team && inFrame ? team.subTeams : []).map((st) => [st.head.id, st]));
+      let block: { team: SubTeam; left: number; top: number; nodes: number; frames: number } | null = null;
+      for (const s of lanes) {
+        const sub = blocks.get(s.id);
+        if (sub && !block) {
+          block = { team: sub, left: sub.members.length, top: y, nodes: nodes.length, frames: frames.length };
+          y += NEST_HEAD * u;
+        }
+        // In a frame, a lane that another member dispatched hangs from that member's line only.
+        const viaPeer = inFrame && !s.dispatchers.includes(orch.id) && s.dispatchers.some((d) => inTeam.has(d));
+        laneKids.push(card(s, viaPeer ? "" : oid, orch.id));
+        if (block && --block.left === 0) {
+          const box = boxSince(block.nodes, block.frames);
+          const pad = (TEAM_PAD / 2) * u;
+          const fade = frameFade(block.team.members);
+          frames.push({
+            id: block.team.id,
+            x: box.x0 - pad,
+            y: block.top,
+            w: box.x1 - box.x0 + 2 * pad,
+            h: box.y1 + pad - block.top,
+            team: block.team,
+            nested: true,
+            head: null,
+            ...(fade ? { fade } : {}),
+          });
+          y = Math.max(y, box.y1 + pad + GAP * u);
+          block = null;
+        }
+      }
+    }
+    const top = centred(laneKids, from, tall);
+    putOrch(TREE_X.orch, top);
+    y = Math.max(y, top + tall + GAP * u);
+    // The orchestrator's own sub-agents come after its lanes, in the sub-agent column.
+    const bottom = subRows(orch, y);
+    if (bottom > y) y = bottom + (GAP - 6) * u;
+    if (oFolded) for (const s of lanes) rep.set(s.id, oid);
+    return top + tall / 2;
+  };
+
+  const centers: number[] = [];
+  for (const p of rootFolded ? [] : tree.people) {
+    const pFolded = folded(p.id);
+    const blockTop = y;
+    const kids: number[] = [];
+    if (!pFolded) {
+      for (const m of p.machines) {
+        const mFolded = folded(m.id);
+        const mTop = y;
+        const mKids: number[] = [];
+        if (!mFolded) {
+          for (const unit of m.units) {
+            // AMR-8: a team draws inside one frame. The fold of its orchestrator rolls it up.
+            const team = unitTeam(unit);
+            if (unit.kind === "lane") {
+              const lane = unit.session;
+              mKids.push(team ? framed(team, null, () => card(lane, m.id, null)) : card(lane, m.id, null));
+              continue;
+            }
+            const oid = sessionNodeId(unit.orch.id);
+            if (!team || folded(oid)) {
+              mKids.push(placeGroup(unit.orch, unit.lanes, m.id, team, false));
+              continue;
+            }
+            const lead = unit.lanes.length > 0 ? oid : null;
+            mKids.push(framed(team, lead, () => placeGroup(unit.orch, team.lanes, m.id, team, true)));
+          }
+        }
+        const tall = GRAPH_H.machine * u;
+        const top = centred(mKids, mTop, tall);
+        const fade = miss(m.id, false);
+        put(
+          {
+            id: m.id,
+            kind: "machine",
+            person: p.person,
+            machineKey: m.key,
+            place: m.place,
+            label: machineLabel(m),
+            sessions: m.sessions,
+            folded: mFolded,
+            canFold: true,
+            ...(fade ? { fade } : {}),
+          },
+          TREE_X.machine,
+          GRAPH_W.machine,
+          GRAPH_H.machine,
+          top,
+        );
+        link(p.id, m.id, "tree");
+        kids.push(top + tall / 2);
+        y = Math.max(y, top + tall + GAP * u);
+        if (mFolded) for (const s of m.sessions) rep.set(s.id, m.id);
+      }
+    }
+    const h = (pFolded ? GRAPH_H.card : GRAPH_H.person) * u;
+    const top = centred(kids, blockTop, h);
+    const fade = miss(p.id, false);
+    put(
+      {
+        id: p.id,
+        kind: "person",
+        person: p.person,
+        sessions: p.sessions,
+        folded: pFolded,
+        canFold: true,
+        machines: p.machines.length,
+        ...(fade ? { fade } : {}),
+      },
+      TREE_X.person,
+      GRAPH_W.person,
+      pFolded ? GRAPH_H.card : GRAPH_H.person,
+      top,
+    );
+    link(ROOT_ID, p.id, "tree");
+    centers.push(top + h / 2);
+    y = Math.max(y, top + h + GAP * u) + (PERSON_GAP - GAP) * u;
+    for (const s of p.sessions) if (!rep.has(s.id)) rep.set(s.id, p.id);
+  }
+
+  // AMR-5b: a context card draws after the people, while a lane of it is in the tree.
+  const contexts = rootFolded ? [] : model.contexts.filter((c) => c.lanes.some((id) => rep.has(id)));
+  const placed = new Set<string>();
+  for (const c of contexts) {
+    const id = contextNodeId(c.id);
+    const h = GRAPH_H.context * u;
+    nodes.push({ id, kind: "context", context: c, person: null, x: TREE_X.orch * u, y, w: GRAPH_W.orch * u, h });
+    placed.add(c.id);
+    link(ROOT_ID, id, "tree");
+    centers.push(y + h / 2);
+    y += h + GAP * u;
+  }
+
+  const tall = GRAPH_H.root * u;
+  const middle = centers.length > 0 ? (centers[0] + centers[centers.length - 1]) / 2 : tall / 2;
+  nodes.push({
+    id: ROOT_ID,
+    kind: "root",
+    person: options.person,
+    sessions: [...inScope],
+    folded: rootFolded,
+    canFold: true,
+    x: TREE_X.root,
+    y: Math.max(Math.min(middle - tall / 2, ROOT_LOWEST * u), 0),
+    w: GRAPH_W.root * u,
+    h: tall,
+  });
+  if (rootFolded) for (const s of tree.sessions) rep.set(s.id, ROOT_ID);
+
+  // The dispatch lines, between whatever stands for each end. Two ends that one
+  // folded node stands for say nothing.
+  for (const s of tree.sessions) {
+    const to = rep.get(s.id);
+    if (!to) continue;
+    for (const d of s.dispatchers) {
+      const from = rep.get(d);
+      // AMR-8: a line between two cards says its SW-115 kind.
+      if (from && from !== to) link(from, to, "dispatch", own.has(s.id) && own.has(d) ? { line: lineOf(d, s.id) } : {});
+    }
+  }
+  for (const c of contexts) {
+    for (const lane of c.lanes) {
+      const to = rep.get(lane);
+      if (to) link(contextNodeId(c.id), to, "dispatch");
+    }
+  }
+
+  const reach = new Set(rep.keys());
+  graph.reach = reach;
+  // AMR-8: a row or a ring can stand wider than the sub-agent column. The rail
+  // then stands right of it, with the room of the trunk nodes.
+  const right = Math.max(0, ...nodes.map((n) => n.x + n.w), ...frames.map((f) => f.x + f.w)) / u;
+  const railX = Math.max(TREE_X.rail, Math.ceil(right + GRAPH_W.trunk + 12 + COLUMN_GAP));
+  if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed, reach, x: railX, batonFrom: lastSub });
+  if (path) graph.matches = [...path.matches].filter((id) => own.has(id)).map(sessionNodeId);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const edge of edges) edge.side = byId.get(edge.to)!.x <= byId.get(edge.from)!.x;
+  placeLabels(graph, u);
+  return graph;
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+const hits = (a: Box, b: Box): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/**
+ * AMR-8. The label of each line of a SW-115 kind, in a free spot near the card
+ * at its end: above the card for a line from the head of a row, else in the gap
+ * left of the card. Then above or under the card. A spot on any node or on
+ * another label is not free. A line with no free spot draws no label.
+ *
+ * A labelled line between two cards of one column runs left edge to left edge
+ * (`loop`), so it and its label stay in the gap, clear of the sub-agent rows.
+ */
+function placeLabels(graph: Graph, u: number): void {
+  // The head of each frame holds its chip and its count: no label goes there.
+  const taken: Box[] = (graph.frames ?? []).map((f) => ({ x: f.x, y: f.y, w: f.w, h: (f.nested ? NEST_HEAD : TEAM_HEAD) * u }));
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const edge of graph.edges) {
+    const text = lineLabel(edge.line);
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!text || !from || !to) continue;
+    if (edge.side && !edge.down && Math.abs(from.x - to.x) < 1) edge.loop = true;
+    const w = labelWidth(text) * u;
+    const h = LABEL_H * u;
+    const gap = 6 * u;
+    const at = (cx: number, cy: number): Box => ({ x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), w, h });
+    const above = at(to.x + to.w / 2, to.y - gap - h / 2);
+    const left = at(to.x - gap - w / 2, to.y + to.h / 2);
+    const under = at(to.x + to.w / 2, to.y + to.h + gap + h / 2);
+    const spots = edge.down ? [above, left, under] : [left, above, under];
+    const free = spots.find((b) => !graph.nodes.some((n) => hits(b, n)) && !taken.some((t) => hits(b, t)));
+    if (!free) continue;
+    taken.push(free);
+    edge.label = { text, ...free };
+  }
+}
+
+/**
+ * AMR-9. The rail at its fixed rows, the People station under it, and one
+ * baton line from each own card to its holder. A holder that draws no node
+ * (another agent off the map, a sub-agent) draws no line.
+ */
+function placeRail(
+  graph: Graph,
+  model: LensModel,
+  rail: RailInput,
+  at: {
+    u: number;
+    rep: ReadonlyMap<string, string>;
+    own: ReadonlySet<string>;
+    placed: ReadonlySet<string>;
+    reach: ReadonlySet<string>;
+    /** The column of the rail: right of the sub-agent column of the map. */
+    x: number;
+    /**
+     * AMR-7: on the whole map, the node that a baton to a station or a People
+     * row starts from: the last sub-agent row of the card, when its rows draw.
+     */
+    batonFrom?: ReadonlyMap<string, string>;
+  },
+): void {
+  const { nodes, edges } = graph;
+  const { u } = at;
+  const x = at.x * u;
+  const w = GRAPH_W.station * u;
+  rail.board.stations.forEach((row, i) => {
+    const y = i * (GRAPH_H.station + GAP) * u;
+    nodes.push({ id: stationNodeId(row.key), kind: "station", row, picked: rail.picked === row.key, x, y, w, h: GRAPH_H.station * u });
+  });
+  let y = STATION_ORDER.length * (GRAPH_H.station + GAP) * u + (PERSON_GAP - GAP) * u;
+  const rowH = GRAPH_H.row * u;
+  nodes.push({ id: PEOPLE_STATION_ID, kind: "people", count: rail.board.people.length, x, y, w, h: rowH });
+  for (const row of rail.board.people) {
+    y += rowH + GAP * u;
+    nodes.push({ id: personRowId(row.person), kind: "personrow", row, x, y, w, h: rowH });
+  }
+  const has = new Set(nodes.map((n) => n.id));
+  const seen = new Set(edges.map((e) => e.id));
+  const line = (from: string, to: string, kind: "baton" | "trunk", tone: BatonTone) => {
+    const id = `${from}>${to}`;
+    if (from === to || seen.has(id) || !has.has(from) || !has.has(to)) return;
+    seen.add(id);
+    edges.push({ id, from, to, kind, side: false, tone });
+  };
+  const into = new Map<string, Array<{ from: string; tone: BatonTone }>>();
+  for (const id of at.own) {
+    const baton = rail.board.batons.get(id);
+    if (!baton) continue;
+    const card = sessionNodeId(id);
+    const h = baton.holder;
+    if (h.kind === "agent") {
+      const from = card;
+      // The same rule as the card words: `waitedAgent` over what this map draws.
+      const session = model.byId.get(id);
+      const end = session ? waitedAgent(session, at.reach) : null;
+      const to = end?.sessionId ? at.rep.get(end.sessionId) : end?.contextId && at.placed.has(end.contextId) ? contextNodeId(end.contextId) : undefined;
+      if (to) batonToAgent(graph, from, to, baton.tone, line);
+      continue;
+    }
+    const target = h.kind === "station" ? stationNodeId(h.station) : h.kind === "person" ? personRowId(h.person) : null;
+    if (!target || !has.has(target)) continue;
+    // One baton for each card. It leaves from the right edge of its sub-agent column, when that draws.
+    const from = at.batonFrom?.get(id) ?? card;
+    into.set(target, [...(into.get(target) ?? []), { from, tone: baton.tone }]);
+  }
+  for (const [target, list] of into) {
+    if (list.length === 1) {
+      line(list[0].from, target, "baton", list[0].tone);
+      continue;
+    }
+    const end = nodes.find((n) => n.id === target)!;
+    const tone = list.map((l) => l.tone).reduce(worse);
+    const id = trunkNodeId(target);
+    const th = GRAPH_H.trunk * u;
+    nodes.push({
+      id,
+      kind: "trunk",
+      count: list.length,
+      tone,
+      target,
+      x: x - (GRAPH_W.trunk + 12) * u,
+      y: end.y + end.h / 2 - th / 2,
+      w: GRAPH_W.trunk * u,
+      h: th,
+    });
+    has.add(id);
+    for (const l of list) line(l.from, id, "baton", l.tone);
+    line(id, target, "trunk", tone);
+  }
+}
+
+/**
+ * AMR-9. The baton of a card to another agent node. When a line already joins
+ * that node to the card (the card's own dispatcher, or what stands for it), the
+ * line takes the baton style and no second line draws. Any other agent node
+ * gets its own baton line from the card. Fence: `agentBaton.test.ts`.
+ */
+export function batonToAgent(
+  graph: Pick<Graph, "edges">,
+  from: string,
+  to: string,
+  tone: BatonTone,
+  line: (from: string, to: string, kind: "baton", tone: BatonTone) => void,
+): void {
+  const joined = graph.edges.find((e) => e.from === to && e.to === from && (e.kind === "dispatch" || e.kind === "tree"));
+  if (joined) {
+    joined.waits = true;
+    joined.tone = tone;
+    return;
+  }
+  line(from, to, "baton", tone);
 }
 
 /**

@@ -35,6 +35,8 @@ hand-off to this agent.
 - `delete_chat` deletes one chat of the member for good. It always shows one card first. It never deletes the chat that it runs in.
 - `list_chat_files` reads the files of this chat, or the versions of one file.
 - `edit_chat_file` saves new text in one text file of this chat. `promote_chat_file` moves one upload into Agent Data. `delete_chat_file` deletes one file. Each shows one card first, and the delete card names the file.
+- `chat_room` reads who is in one chat of the member: the people, their roles, the agents and what a new person reads. `share_directory` reads the people of the organization that a chat can add.
+- `share_chat`, `change_chat_role`, `remove_from_chat`, `set_chat_history`, `add_chat_agent` and `remove_chat_agent` change who is in one chat that the member names. Each always shows one card first. None of them acts on the chat that it runs in, gives or takes the Owner role, or adds a group or the whole organization. A chat that read email changes nobody.
 
 ## The rules
 

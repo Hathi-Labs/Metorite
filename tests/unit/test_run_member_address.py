@@ -202,6 +202,9 @@ def _tools() -> list[Any]:
         pytest.param(cw.delete_chat_file, ("outputs/report.md",),
                      {"ok": False, "error": cw._SHARED_ROOM},
                      id="chat_workspace.delete_chat_file"),
+        pytest.param(pt.reach_send_brief, (),
+                     {"ok": False, "error": pt._SHARED_ROOM + " Nothing was sent.",
+                      "sent": False}, id="people.reach_send_brief"),
     ]
 
 

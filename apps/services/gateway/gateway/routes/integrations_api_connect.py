@@ -185,6 +185,10 @@ class StatusOut(BaseModel):
     #: API-5: the result card (IN-9) of a connected row, from
     #: ``acb_common.connector_result_card``. ``None`` while not connected.
     card: dict[str, Any] | None = None
+    #: API-10a: True when the template now has other ops than the row
+    #: approved (§2.2). Each call then answers 409 ``operations_changed``,
+    #: until an admin connects again. The console says so on the row.
+    operations_changed: bool = False
 
 
 class PickIn(BaseModel):
@@ -230,6 +234,7 @@ def _status(row: store.Connection | None, choices: list[Choice] | None = None) -
         connected_by=row.connected_by,
         updated_at=row.updated_at,
         choices=choices or [],
+        operations_changed=meta.get(connect.META_OPS_HASH) != connect.ops_hash(TEMPLATE),
     )
 
 

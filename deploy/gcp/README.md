@@ -53,15 +53,19 @@ Do the steps in this order. Each step names who does it.
 
 1. **Ishaan:** sign gcloud in on `aroh-dev-1` as a person. Then run
    `bash deploy/gcp/infra.sh check`. It must print `gcloud can read the project. OK.`
-2. **AROH-1 (task 4238):** make `aroh-sql-test`, with a private IP and no
-   public IP. Make the user `acb`, and put its password in the secret
-   `aroh-test-db-owner-password`. Use only the characters `A-Z a-z 0-9 . _ ~ -`,
-   because the password goes into a URL. Set `--ssl-mode=ENCRYPTED_ONLY`.
+2. **AROH-1 (task 4238):** make `aroh-sql-test`, with no public IP and
+   `--ssl-mode=ENCRYPTED_ONLY`. With `--psc`, the address is the endpoint
+   `aroh-sql-test-psc` (10.41.0.10), and `infra.sh` reads it there.
 3. **Ishaan:** run `bash deploy/gcp/infra.sh apply`. It makes the subnet
-   `aroh-prod`, the firewall rule and the service account `sa-aroh-app-test`.
-   The account has no role.
+   `aroh-test` (10.40.48.0/20), the firewall rule and the service account
+   `sa-aroh-app-test`. The account has no role. The subnet `aroh-prod` is for
+   production only (AROH-7, task 4257).
 4. **Ishaan:** run `bash deploy/gcp/infra.sh secrets`. It makes each missing
    secret with a random value, and it prints no value.
+4b. **Ishaan:** run `bash deploy/gcp/infra.sh dbuser`. It makes the Cloud SQL
+   user `acb` with the password of `aroh-test-db-owner-password`. The stack
+   uses this user and its own databases, `acb` and `customer_console`. It
+   never uses the user `postgres` or the databases of AROH-1.
 5. **The Google admin:** give the VM's account the role to read each secret.
    We do not give a role ourselves. The command, for each secret of §4:
 
@@ -96,7 +100,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 
 | Secret | Kind | Used by |
 |---|---|---|
-| `db-owner-password` | operator (AROH-1) | The migrations, the Console |
+| `db-owner-password` | gen, then `infra.sh dbuser` | The migrations, the Console |
 | `db-app-password` | gen | The gateway, as `acb_app` |
 | `acb-master-key` | gen | The provider key store |
 | `gateway-internal-token` | gen | The gateway and the app |
@@ -160,7 +164,10 @@ AROH-5 (task 4242) owns Google sign-in for real members.
 ## 7. Security on the VM
 
 - **Two firewall layers.** The VPC rule `aroh-vpc-allow-web-app` opens TCP 80
-  and 443 only. `ufw` on the VM opens the same, and TCP 22 from Google IAP only.
+  and 443 only. A source of `0.0.0.0/0` also admits the internal ranges of the
+  VPC. So the rule `aroh-vpc-deny-internal-to-app` (priority 900) refuses every
+  other aroh range on the internal path, `aroh-sandbox-1` included. The sandbox
+  can still reach ports 80 and 443 through the internet, as any host can. `ufw` on the VM opens the same, and TCP 22 from Google IAP only.
   The gateway listens on `0.0.0.0:8080`, and both layers close that port.
 - **No SSH by default.** `startup.sh` deploys at boot, so nobody needs a shell.
   `infra.sh apply --with-iap-ssh` adds a rule for IAP, which needs the IAP role (H-446).
@@ -183,7 +190,7 @@ AROH-5 (task 4242) owns Google sign-in for real members.
 | # | Blocker | Owner | What clears it |
 |---|---|---|---|
 | B1 | gcloud on `aroh-dev-1` runs as `sa-aroh-dev`, which has no roles | Ishaan | Sign gcloud in as a person. `infra.sh check` passes |
-| B2 | `aroh-sql-test` does not exist | AROH-1, task 4238 | The private IP shows in `gcloud sql instances describe` |
+| B2 | `aroh-sql-test` is not reachable | AROH-1, task 4238 | The endpoint `aroh-sql-test-psc` is ACCEPTED (`gcloud compute forwarding-rules describe`). With PSC, the instance shows no private IP |
 | B3 | The VM's account cannot read its secrets | The Google admin, through Vijay | Step 5 of §3 is done. The render stops with HTTP 403 until then |
 | B4 | The owner role on Cloud SQL may not have `BYPASSRLS` | AROH-1, task 4238 | `db_init.sh` prints `bypassrls=` for the owner. AROH-1 records the fix |
 | B5 | The app answers 503 until it has a sign-in provider, so the app demo waits | Ishaan (a test OAuth client), or AROH-5, task 4242 | The two `auth-google-*` secrets |
