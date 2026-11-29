@@ -26,6 +26,7 @@ import {
   type Place,
   placeOfRow,
 } from "./agentPlace";
+import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
 import { type AgentWaitingOn, WAITING_ON_LABELS } from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
 
@@ -75,6 +76,103 @@ export interface MapSession {
   subagents?: MapSubagents;
   /** AMR-4: the tasks of its listed runs, on the summary read, capped by the gateway. */
   tasks?: MapTaskWords[];
+  /** SW-116: the external jobs of its current runs, as counts. Present on the summary read. */
+  jobs?: MapJobs;
+  /** SW-59a: the role of its newest run, one of `RUN_ROLES`, or `null`. An older gateway sends none. */
+  role?: RunRole | null;
+  /**
+   * SW-115: the node of its dispatcher when the answer lists it, else its own
+   * id. Display data only. The map groups by `dispatchGraph`, which agrees.
+   */
+  team?: string;
+  /** SW-115: the topology record of the team that it leads, one of `TOPOLOGIES`, or `null`. */
+  topology?: Topology | null;
+}
+
+/**
+ * SW-115 (`agent_runs.RUN_TOPOLOGIES`, §3.12.10): the topology of a team. The
+ * record grants nothing (D140.2). `agentTeams.ts` holds the words.
+ */
+export type Topology =
+  | "pipeline"
+  | "router"
+  | "fan_out"
+  | "orchestrator_workers"
+  | "creator_critic"
+  | "hierarchical"
+  | "swarm"
+  | "debate";
+export const TOPOLOGIES: readonly Topology[] = [
+  "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic", "hierarchical", "swarm", "debate",
+];
+
+/**
+ * SW-115 (`MAP_LINE_KINDS`, §3.12.11): the kind of a line, by the role of the
+ * node at its end. A sub-agent takes one too, by its agent type. Display data only.
+ */
+export type LineKind = "dispatched_by" | "hands_off_to" | "verifies" | "reviews" | "merges";
+export const LINE_KINDS: readonly LineKind[] = ["dispatched_by", "hands_off_to", "verifies", "reviews", "merges"];
+
+/** SW-59a (`agent_runs.AGENT_RUN_ROLES`): the role that a run declares. Display data only. */
+export type RunRole = "orchestrator" | "builder" | "verifier" | "reviewer" | "merger";
+export const RUN_ROLES: readonly RunRole[] = ["orchestrator", "builder", "verifier", "reviewer", "merger"];
+
+/**
+ * SW-119 (`work_stage.STAGES`): the key of one stage. The server owns the
+ * order, and the client keeps the order of the answer. This list only checks
+ * a key.
+ */
+export type WorkStageKey = "audit" | "build" | "verify" | "review" | "preview" | "ci" | "merge" | "release" | "live";
+const WORK_STAGE_KEYS: readonly WorkStageKey[] = [
+  "audit", "build", "verify", "review", "preview", "ci", "merge", "release", "live",
+];
+/** SW-119 (`work_stage.STATES`). */
+export type WorkStageState = "pending" | "passed" | "failed" | "waived" | "na";
+const WORK_STAGE_STATES: readonly WorkStageState[] = ["pending", "passed", "failed", "waived", "na"];
+/** SW-119 (`work_stage.DETAILS`): the fixed details. No agent text reaches a detail. */
+export const WORK_STAGE_DETAILS = [
+  "not tracked yet", "run open", "running", "unknown", "in queue",
+  "claimed", "claimed failed", "skipped", "no release record",
+] as const;
+export type WorkStageDetail = (typeof WORK_STAGE_DETAILS)[number];
+
+/**
+ * SW-119. One stage of the task of a run. `link` is `null` unless `safeLink` kept it.
+ * AMR-11: `record` is the id of the child run whose claim decides the stage. The
+ * server gives it only when that child is a row of the same answer (the ONE
+ * `seen` text), else `null`.
+ */
+export interface MapStage {
+  stage: WorkStageKey;
+  state: WorkStageState;
+  since: string | null;
+  link: string | null;
+  detail: WorkStageDetail | null;
+  record: string | null;
+}
+
+/**
+ * SW-118. One "handed to" line of a handoff note. `from` is the node of the
+ * giver. An agent taker gives `to`, and a person taker gives `person`, or
+ * `null` when the viewer may not read the address. AMR-11: `session=` adds the
+ * task of the note (`task_id`). The other reads give `null`.
+ */
+export interface MapHandoff {
+  from: string;
+  to: string | null;
+  taker: "agent" | "person";
+  person: string | null;
+  at: string | null;
+  task_id: string | null;
+}
+
+/** SW-116 (`MAP_JOB_KEYS`): the jobs of one session, by state. `unknown`: the parent ended first. */
+export interface MapJobs {
+  total: number;
+  working: number;
+  failed: number;
+  done: number;
+  unknown: number;
 }
 
 export interface MapRun {
@@ -90,11 +188,20 @@ export interface MapRun {
   /** AMR-1. What a waiting run waits on, and until when. `null` for a run that does not wait. */
   waiting_on: AgentWaitingOn | null;
   waiting_until: string | null;
+  /** SW-119: the stages of its task, in the order of the server. An older gateway sends none. */
+  stages?: MapStage[];
+  /** SW-119: the current stage, or `null` when no stage is left. */
+  stage?: WorkStageKey | null;
+  /** SW-119: a run of the task waits on a person now, and since when. */
+  waiting_on_person?: boolean;
+  waiting_since?: string | null;
 }
 
 export interface MapLine {
   from: string;
   to: string;
+  /** SW-115. An older gateway sends none. */
+  kind?: LineKind;
 }
 
 /**
@@ -111,18 +218,81 @@ export interface MapChild {
   model: string | null;
   age: number | null;
   last_at: string | null;
+  /** SW-115: `verifies`, `reviews` or `dispatched_by`, by its agent type. An older gateway sends none. */
+  kind?: LineKind;
+}
+
+/**
+ * AMR-6 (task 4205). One external job (SW-116, a child run with a `job_kind`)
+ * of a listed run. The name is untrusted text. `link` is `null` unless
+ * `safeLink` kept it. It is never in `children`, so no sub-agent count holds it.
+ */
+export interface MapJob {
+  child_id: string;
+  run_id: string;
+  session_id: string;
+  name: string;
+  kind: JobKind;
+  state: JobState;
+  link: string | null;
+  age: number | null;
+  last_at: string | null;
+}
+
+/**
+ * AMR-5b (`agent_coordination.md` §3.12.8, G8). The orchestrator of a listed
+ * lane whose run is outside the project. The name and the project name are
+ * untrusted text. `project` is `null` when the viewer may not see the project.
+ */
+export interface MapContext {
+  id: string;
+  name: string;
+  person: string;
+  project: string | null;
 }
 
 export interface AgentMap {
   people: MapPerson[];
   sessions: MapSession[];
+  /**
+   * AMR-5b: the context rows of the summary read of a project. They are never
+   * in `sessions`, so no total, People choice, find or phone view holds them.
+   */
+  contexts?: MapContext[];
   runs: MapRun[];
   lines: MapLine[];
   /** SW-110. The open sub-agents of the listed runs. Not in `count`. */
   children: MapChild[];
+  /** SW-118: the "handed to" lines of the last 24 hours. AMR-11: the work path reads them. */
+  handoffs?: MapHandoff[];
+  /**
+   * AMR-6 (task 4205): the external jobs of the listed runs, apart from the
+   * sub-agents. The tree read sends the open ones and the ones that ended in
+   * the last hour. The plain map sends the open ones, and `session=` each one.
+   */
+  jobs?: MapJob[];
   count: number;
   truncated: boolean;
   viewer: string;
+  /**
+   * SW-62 item 4: the `session=` read says that the release of a session is on
+   * for the org (`AGENT_BULK_RELEASE_ORGS`). It grants nothing: the route
+   * checks each run. Absent on every other read.
+   */
+  canRelease?: boolean;
+  /**
+   * AMR-7 (task 4208): present on the tree read (`detail=tree`) only. How many
+   * sessions and sub-agent rows the caps of the read left out.
+   */
+  cut?: MapCut;
+}
+
+/** AMR-7. What the caps of the tree read left out. AMR-6 adds the job rows. */
+export interface MapCut {
+  sessions: number;
+  subagents: number;
+  /** AMR-6. An older gateway sends none. */
+  jobs?: number;
 }
 
 /** What the Map shows. `dark` means the map read answered 404, 401 or 403. */
@@ -130,7 +300,17 @@ export type AgentMapRead =
   | { kind: "loading" }
   | { kind: "dark" }
   | { kind: "error" }
-  | { kind: "ready"; map: AgentMap };
+  | {
+      kind: "ready";
+      map: AgentMap;
+      /**
+       * AMR-7: the map of the last settled read, drawn while the read of a new
+       * choice of Active or All loads. Only ever a map of the same project.
+       */
+      stale?: boolean;
+      /** AMR-7: the tree read failed, so this is the one summary read that stands in for it. */
+      treeFailed?: boolean;
+    };
 
 /** The performance mark of a summary answer (AMR-4). */
 export const MAP_RESPONSE_MARK = "agents-view:map-response";
@@ -148,8 +328,43 @@ export const GROUP_BY_MACHINE_LABEL = "Group by machine";
 export const DISPATCHED_BY_LABEL = "Dispatched by";
 export const DISPATCHED_LABEL = "Dispatched";
 export const OPEN_TASK_LABEL = "Open task";
+/** AMR-5b. The mark of an orchestrator outside the project, when the viewer may not see where it works now. */
+export const OUTSIDE_PROJECT = "Now outside this project";
+
+/* AMR-9 (`agent_coordination.md` §5.12, task 4227). The words of the delivery rail and the baton. */
+export const RAIL_LABEL = "Who holds the work";
+export const STATION_WORDS = {
+  review: "Review",
+  ci: "CI",
+  merge: "Merge queue",
+  release: "Release",
+  live: "Live",
+} as const;
+export const PEOPLE_STATION = "People";
+/** The state of a station that the read gives no data for yet. */
+export const NO_DATA = "—";
+export const NO_ONE_WAITS = "No one";
+export const OLDEST_WORD = "oldest";
+/** Only a failed job (SW-116) reads "failed". A person wait over 24 hours reads "late". */
+export const STUCK_WORD = "failed";
+export const LATE_WORD = "late";
+export const WAITS_ON_WORD = "Waits on";
+/** A holder that the viewer may not see. The words name no one. */
+export const A_PERSON = "a person";
+export const WAITS_ON_ANOTHER_AGENT = "Waits on another agent";
+export const CLEAR_STATION_LABEL = "Clear the station filter";
+
+/**
+ * AMR-5b: where an orchestrator outside the project works now. The read names
+ * a project only when the viewer may see it, and never this project.
+ */
+export function contextPlace(project: string | null | undefined): string {
+  return project ? `Now in ${project}` : OUTSIDE_PROJECT;
+}
 /** SW-110. The name of a sub-agent that reported no name. */
 export const UNNAMED_CHILD = "Sub-agent";
+/** AMR-6. The name of a job that reported no name. `agentDownstream.ts` owns it. */
+export { JOB_UNNAMED };
 
 /** SW-110. The name of a sub-agent in a spoken label. An unnamed one is not doubled: "Sub-agent", not "Sub-agent Sub-agent". */
 export function childSpokenName(name: string): string {
@@ -295,6 +510,19 @@ function subagentsOf(value: unknown): MapSubagents | undefined {
   };
 }
 
+/** SW-116: the job counts of a summary row, or `undefined` when the row sends none. */
+function jobsOf(value: unknown): MapJobs | undefined {
+  const row = record(value);
+  if (!row) return undefined;
+  return {
+    total: whole(row.total),
+    working: whole(row.working),
+    failed: whole(row.failed),
+    done: whole(row.done),
+    unknown: whole(row.unknown),
+  };
+}
+
 /** The tasks of a summary row. A row with no title is dropped. */
 function taskWordsOf(value: unknown[]): MapTaskWords[] {
   return value.flatMap((item) => {
@@ -322,6 +550,55 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/** SW-59a. One of `RUN_ROLES`, else `null`. */
+/** SW-115. A word of `list`, or `null`. */
+function wordOf<T extends string>(value: unknown, list: readonly T[]): T | null {
+  return typeof value === "string" && (list as readonly string[]).includes(value) ? (value as T) : null;
+}
+
+function roleOf(value: unknown): RunRole | null {
+  return typeof value === "string" && (RUN_ROLES as readonly string[]).includes(value) ? (value as RunRole) : null;
+}
+
+/** SW-119. The stages of a run row. A stage with a key or a state that is not known is dropped. */
+function stagesOf(value: unknown[]): MapStage[] {
+  return value.flatMap((item) => {
+    const row = record(item);
+    const stage = text(row?.stage) as WorkStageKey;
+    const state = text(row?.state) as WorkStageState;
+    if (!row || !WORK_STAGE_KEYS.includes(stage) || !WORK_STAGE_STATES.includes(state)) return [];
+    const detail = text(row.detail);
+    return [{
+      stage,
+      state,
+      since: text(row.since) || null,
+      link: safeLink(row.link),
+      detail: (WORK_STAGE_DETAILS as readonly string[]).includes(detail) ? (detail as WorkStageDetail) : null,
+      record: text(row.record) || null,
+    }];
+  });
+}
+
+/** SW-118. The handoff lines of an answer. A line with no giver, or with no taker of its kind, is dropped. */
+function handoffsOf(value: unknown[]): MapHandoff[] {
+  return value.flatMap((item) => {
+    const row = record(item);
+    const from = text(row?.from);
+    const taker = text(row?.taker);
+    if (!row || !from || (taker !== "agent" && taker !== "person")) return [];
+    const to = text(row.to) || null;
+    if (taker === "agent" && !to) return [];
+    return [{
+      from,
+      to: taker === "agent" ? to : null,
+      taker,
+      person: taker === "person" ? text(row.person) || null : null,
+      at: text(row.at) || null,
+      task_id: text(row.task_id) || null,
+    }];
+  });
+}
+
 /** The four place fields of a session row (SW-106). Each bad value is `null`. */
 function placeFields(row: Record<string, unknown>): Pick<MapSession, "host" | "host_kind" | "host_source" | "model"> {
   const { host, kind, source, model } = placeOfRow(row);
@@ -344,7 +621,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
   const seen = new Set<string>();
   for (const item of body.sessions) {
     const row = record(item);
-    if (!row) continue;
+    if (!row || row.context === true) continue;
     const id = text(row.id);
     const person = text(row.person);
     const state = text(row.state) as MapSessionState;
@@ -363,9 +640,32 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...placeFields(row),
       ...(record(row.subagents) ? { subagents: subagentsOf(row.subagents) } : {}),
       ...(Array.isArray(row.tasks) ? { tasks: taskWordsOf(row.tasks) } : {}),
+      ...(record(row.jobs) ? { jobs: jobsOf(row.jobs) } : {}),
+      ...("role" in row ? { role: roleOf(row.role) } : {}),
+      ...(text(row.team) ? { team: text(row.team) } : {}),
+      ...("topology" in row ? { topology: wordOf(row.topology, TOPOLOGIES) } : {}),
     });
   }
 
+  // AMR-5b: a context row goes to its own list, after the sessions, so its id
+  // never stands for a session.
+  const contexts: MapContext[] = [];
+  for (const item of body.sessions) {
+    const row = record(item);
+    if (!row || row.context !== true) continue;
+    const id = text(row.id);
+    const person = text(row.person);
+    if (!id || !person || seen.has(id)) continue;
+    seen.add(id);
+    contexts.push({
+      id,
+      person,
+      name: text(row.name) || "Unnamed session",
+      project: text(record(row.context_project)?.name) || null,
+    });
+  }
+
+  const sessionIds = new Set(sessions.map((s) => s.id));
   const runs: MapRun[] = [];
   const seenRuns = new Set<string>();
   for (const item of body.runs) {
@@ -374,7 +674,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     const run_id = text(row.run_id);
     const session_id = text(row.session_id);
     const task_id = text(row.task_id);
-    if (!run_id || !task_id || !seen.has(session_id) || seenRuns.has(run_id)) continue;
+    if (!run_id || !task_id || !sessionIds.has(session_id) || seenRuns.has(run_id)) continue;
     seenRuns.add(run_id);
     runs.push({
       run_id,
@@ -388,20 +688,58 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       last_at: text(row.last_at) || null,
       waiting_on: waitingOn(row.waiting_on),
       waiting_until: text(row.waiting_until) || null,
+      ...(Array.isArray(row.stages)
+        ? {
+            stages: stagesOf(row.stages),
+            stage: (WORK_STAGE_KEYS as readonly string[]).includes(text(row.stage))
+              ? (text(row.stage) as WorkStageKey)
+              : null,
+            waiting_on_person: row.waiting_on_person === true,
+            waiting_since: text(row.waiting_since) || null,
+          }
+        : {}),
     });
   }
 
   // SW-110. A child must name a listed run, and the session of that run.
+  // AMR-7: the tree read lists one run of each session, and the sub-agents of
+  // every current run. So there a child must name a listed session, and a
+  // listed run must be of that session.
+  const cutRow = record(body.truncated_counts);
   const sessionOfRun = new Map(runs.map((r) => [r.run_id, r.session_id]));
   const children: MapChild[] = [];
+  const jobs: MapJob[] = [];
   const seenChildren = new Set<string>();
   for (const item of rows(body.children)) {
     const row = record(item);
     if (!row) continue;
     const child_id = text(row.child_id);
     const run_id = text(row.run_id);
-    const session_id = sessionOfRun.get(run_id);
-    if (!child_id || !session_id || text(row.session_id) !== session_id || seenChildren.has(child_id)) continue;
+    const listed = sessionOfRun.get(run_id);
+    const session_id = cutRow && !listed && sessionIds.has(text(row.session_id)) ? text(row.session_id) : listed;
+    if (!child_id || !run_id || !session_id || text(row.session_id) !== session_id || seenChildren.has(child_id)) continue;
+    const age = typeof row.age === "number" && Number.isFinite(row.age) && row.age >= 0 ? Math.floor(row.age) : null;
+    // SW-116. A child with a `job_kind` is an external job, not a sub-agent.
+    // AMR-6 (task 4205): it goes to `jobs`, so no sub-agent count holds it. A
+    // kind that is not one of the five is dropped.
+    if (text(row.job_kind)) {
+      const kind = jobKindOf(text(row.job_kind));
+      if (!kind) continue;
+      seenChildren.add(child_id);
+      jobs.push({
+        child_id,
+        run_id,
+        session_id,
+        name: text(row.name) || JOB_UNNAMED,
+        kind,
+        // Only the tree read (it alone sends `truncated_counts`) tells queued from running.
+        state: jobStateOf(text(row.state), cutRow ? "tree" : "read"),
+        link: safeLink(row.link),
+        age,
+        last_at: text(row.last_at) || null,
+      });
+      continue;
+    }
     seenChildren.add(child_id);
     children.push({
       child_id,
@@ -410,8 +748,9 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       name: text(row.name) || UNNAMED_CHILD,
       state: text(row.state) || "working",
       model: text(row.model) || null,
-      age: typeof row.age === "number" && Number.isFinite(row.age) && row.age >= 0 ? Math.floor(row.age) : null,
+      age,
       last_at: text(row.last_at) || null,
+      ...(wordOf(row.kind, LINE_KINDS) ? { kind: wordOf(row.kind, LINE_KINDS)! } : {}),
     });
   }
 
@@ -420,7 +759,8 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     const row = record(item);
     const from = text(row?.from);
     const to = text(row?.to);
-    if (from && to) lines.push({ from, to });
+    const kind = wordOf(row?.kind, LINE_KINDS);
+    if (from && to) lines.push(kind ? { from, to, kind } : { from, to });
   }
 
   const people: MapPerson[] = [];
@@ -431,12 +771,19 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
   return {
     people,
     sessions,
+    contexts,
     runs,
     lines,
     children,
+    jobs,
+    ...(Array.isArray(body.handoffs) ? { handoffs: handoffsOf(body.handoffs) } : {}),
     count: whole(body.count),
     truncated: body.truncated === true,
     viewer: text(body.viewer),
+    ...(body.can_release === true ? { canRelease: true } : {}),
+    ...(cutRow
+      ? { cut: { sessions: whole(cutRow.sessions), subagents: whole(cutRow.subagents), jobs: whole(cutRow.jobs) } }
+      : {}),
   };
 }
 
@@ -741,37 +1088,71 @@ export const NO_MACHINE_KEY = "none";
  * last. The order is fixed: the same input gives the same groups.
  */
 export function groupByMachine(sessions: readonly MapSession[], waiting?: ReadonlySet<string>): MachineGroup[] {
-  const groups = new Map<string, MapSession[]>();
-  for (const s of sessions) {
-    const key =
-      !s.host && !s.host_kind
-        ? NO_MACHINE_KEY
-        : `${s.host_kind ?? "-"}|${(s.host ?? "").toLowerCase()}|${s.host_source ?? "-"}`;
+  return groupMachines(sessions, sessionPlace, (list) => sortSessions(list, waiting)).map((g) => ({
+    key: g.key,
+    place: g.place,
+    sessions: g.items,
+  }));
+}
+
+/** The place fields that the machine groups read. */
+export type MachinePlace = Pick<Place, "host" | "kind" | "source">;
+
+/**
+ * The key of the machine of a place: the kind, the name in lower case and the
+ * source. A place with no name and no kind is `NO_MACHINE_KEY`.
+ */
+export function machineKey(place: MachinePlace): string {
+  return !place.host && !place.kind ? NO_MACHINE_KEY : `${place.kind ?? "-"}|${(place.host ?? "").toLowerCase()}|${place.source ?? "-"}`;
+}
+
+/** One machine group of `groupMachines`: its key, its place and its items in order. */
+export interface MachineItems<T> {
+  key: string;
+  place: Place;
+  items: T[];
+}
+
+/**
+ * THE machine grouping (SW-106, and AMR-7 for the whole map). The groups of
+ * "Group by machine" and the machine level of the whole map both come from
+ * here, so the two never disagree. `order` sorts the items of one group. The
+ * place of a group is that of its first item, and it reads "checked" only
+ * when each item is checked.
+ */
+export function groupMachines<T>(
+  items: readonly T[],
+  placeOf: (item: T) => MachinePlace,
+  order: (items: T[]) => T[] = (list) => list,
+): MachineItems<T>[] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = machineKey(placeOf(item));
     const list = groups.get(key) ?? [];
-    list.push(s);
+    list.push(item);
     groups.set(key, list);
   }
-  const rank = (key: string, first: MapSession): number =>
-    key === NO_MACHINE_KEY ? 4 : first.host_kind ? KIND_RANK[first.host_kind] : 3;
+  const rank = (key: string, first: MachinePlace): number =>
+    key === NO_MACHINE_KEY ? 4 : first.kind ? KIND_RANK[first.kind] : 3;
   return [...groups.entries()]
-    .map(([key, list]): MachineGroup => {
-      const ordered = sortSessions(list, waiting);
-      const first = ordered[0];
-      const allChecked = ordered.every((s) => s.host_source === "checked");
+    .map(([key, list]): MachineItems<T> => {
+      const ordered = order(list);
+      const first = placeOf(ordered[0]);
+      const allChecked = ordered.every((item) => placeOf(item).source === "checked");
       return {
         key,
-        sessions: ordered,
+        items: ordered,
         place: {
           host: first.host,
-          kind: first.host_kind,
-          source: !first.host && !first.host_kind ? null : allChecked ? "checked" : "reported",
+          kind: first.kind,
+          source: !first.host && !first.kind ? null : allChecked ? "checked" : "reported",
           model: null,
         },
       };
     })
     .sort(
       (a, b) =>
-        rank(a.key, a.sessions[0]) - rank(b.key, b.sessions[0]) ||
+        rank(a.key, a.place) - rank(b.key, b.place) ||
         compareText((a.place.host ?? "").toLowerCase(), (b.place.host ?? "").toLowerCase()) ||
         compareText(a.key, b.key),
     );

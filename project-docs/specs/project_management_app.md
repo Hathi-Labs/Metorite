@@ -13,6 +13,12 @@
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
 > module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-11-11**
+> 🟢 **WS-39 WM-5 BUILT 2026-11-11, not merged** (§13.6a, migration 516, task 984). The Goal type
+> (`pm_task_types.is_goal`) and the Goal of an epic (`pm_tasks.goal_task_id`). `GET /projects/tasks/{id}` rolls a Goal
+> up over its linked epics. Dark behind `PROJECTS_GOALS_ORGS`. No UI. The chat and MCP tool fields are gap G27.
+> 🟢 **WS-39 T-1 BUILT 2026-11-11, not merged** (§14.9, task 2532). `GET /projects/teams` gives the teams of
+> the member and the spaces of each. A `team` value narrows the tree, the node list, the task list, the count and
+> the search. Dark behind `TEAMS_ORGS`. No table, no migration, no UI and no chat tool. Fence: `test_teams_read_model_r8.py`.
 > 🟢 **SP-8a BUILT 2026-11-08, not merged** (§13.3, §13.6 row SP-8, migration 402, branch
 > `mt-1cb9f2de-sp8-epic-contract`). An epic has a contract: the store, the routes, `epic_contract`
 > in `get_task` and `get_task_context`, the MCP block and the chat tool `set_epic_contract`.
@@ -53,6 +59,10 @@
 > a project as an org-wide template and makes a project from it, through three routes,
 > one MCP read and three chat tools, with no web UI. `PROJECTS_TEMPLATES_ORGS` ships
 > empty. TPL-1b (the project menu and the picker) is built, see above.
+> 🟢 **Task 2454 BUILT 2026-11-28, dark, not merged** (§14.8, "The apply" and "A failed fill"). The
+> apply of a template makes the empty project in a short transaction of its own, then fills it.
+> A rename of the parent no longer waits for the fill. A failed fill leaves nothing, and a
+> refused apply spends no task number. Fence: `test_pm_templates_r8.py` (R8).
 > · **Previously updated 2026-10-25**
 > 🟢 **WS-55 MCP-G7 BUILT 2026-10-25, not merged** (§9.10.3, migration 304). A comment or a link
 > on a task no longer gives 412 to a pending write with the old `If-Match`. A field change still does.
@@ -1421,6 +1431,11 @@ when revisited is `plane_pm_research_2026-08.md` §6 Q1 — the anchor-capabilit
 physically separate route module with read-only models, no member-roster endpoint, per-board
 kill switch, and the RLS-bypass point that must be resolved before `SET LOCAL app.tenant_id`.
 Until then the gateway's posture is unchanged: no anonymous tenant-data read routes exist.
+*D237.1 (2026-11-29) does not reopen this for boards. It adds a write-only report page per
+project on the public door, with two narrow public reads: the bugs that an admin marked public,
+and the status page of one report (`software_factory.md` §7.3, §7.4). Those two reads (SF-17,
+SF-18) apply the risk analysis above: a capability URL, a separate route module, read-only
+models and the RLS-bypass point. Public boards stay deferred.*
 
 **D-PM-24 — The `inert` gap in `Modal` is ACCEPTED. We do not re-implement `markOthers`.**
 `DECISION (2026-08-11, owner-delegated).` WS-27ak slice 1's done-when said *"the background is
@@ -9240,7 +9255,7 @@ A Goal is a task type with a rank. It has an owner and a target date. A Goal is 
 
 | Row | Task | Scope | Done when | Risk | Depends on |
 |---|---|---|---|---|---|
-| **WM-5** | 984 | The Goal type, as the paragraph above defines it. The Goal has an owner and a target date. The chat and the MCP make and read a Goal through the one manifest (D136). Progress and health come from the roll-up of SP-9 over the linked epics | A Goal with 2 epics from 2 projects shows the progress of both. A hidden epic is counted in `hidden` and never named. `tests/unit/test_goal_rollup_r8.py` (new) passes | STANDARD | SP-8, SP-9, SW-21 |
+| **WM-5** | 984 | **BUILT 2026-11-11, not merged (migration 516). The chat and MCP tool fields are gap G27 of `projects_agent_parity.md`. Fence: `tests/unit/test_goal_rollup_r8.py`.** The Goal type. A migration adds `pm_task_types.is_goal` (the pattern of `is_epic`, migration 168) and `pm_tasks.goal_task_id`, a nullable self reference with ON DELETE SET NULL. In this spec "the parent of epics" means this link for a Goal. The link works across projects, because `parent_task_id` stays the in-project tree. One column makes one Goal for each epic (D199.6). Rules in `core.py` beside `assert_epic_has_no_parent`: only an epic carries `goal_task_id`, and the target is a Goal task of the same organization that the writer can see. `goal_rollup` in `rollup.py` sums `epic_rollup` over the linked epics. `GET /projects/tasks/{id}` returns it for a Goal, and `skill_projects/manifest.py` gets a parity row. Dark behind `PROJECTS_GOALS_ORGS`, default empty. **Out:** the rank (RM-1), the Goal as agent context (SW-21, owner gate) and the UI. Code: `rollup.py` `epic_rollup`, `core.py` `is_epic_type`, `tasks.py` `get_task` | A Goal with 2 epics from 2 projects shows the progress of both. A hidden epic is counted in `hidden` and never named. A second link on one epic replaces the first. No read crosses an organization. `tests/unit/test_goal_rollup_r8.py` (new) passes. Run `eval "$(bash scripts/dev_db.sh --export)"` then `timeout 900 uv run pytest tests/unit/test_goal_rollup_r8.py tests/unit/test_epic_rollup_r8.py -rs` with no skip | HIGH (a migration and access). AGENT-SAFE | SP-8, SP-9, D204.4 |
 | **RM-1** | 2528 | The Roadmap view (D199.3 and D199.5). It lists the Goals of a space in rank order, with live progress from epics in any project. A Goal has a rank field. The view adds no initiative record and no milestone record | The Roadmap shows 3 Goals in rank order. A change of rank moves the Goal and writes one `pm_activities` row. `tests/unit/test_goal_rank_r8.py` (new) passes | HIGH if the rank field needs a column, else STANDARD. Gate: the R8 test and the full loop | WM-5, SW-21 |
 
 Proposed, owner review in this pull request: the plan id RM-1 for task 2528. The rank is a whole number, and a lower number ranks first.
@@ -9950,7 +9965,7 @@ The file is `project-docs/research/linear_parity_2026-11.md`. The source type is
 
 ### 14.8 The template store (TPL-1a)
 
-**Status: BUILT 2026-11-08, dark, not merged.** This section is the design of the row TPL-1a of §14.2. Code: `apps/services/gateway/gateway/routes/projects/templates.py`. Migration: `infra/postgres/384_pm_templates.sql`. Fence: `tests/unit/test_pm_templates_r8.py` (R8).
+**Status: BUILT 2026-11-08, dark, not merged. Task 2454 (built 2026-11-28, dark) split the apply into three transactions, see "The apply".** This section is the design of the row TPL-1a of §14.2. Code: `apps/services/gateway/gateway/routes/projects/templates.py`. Migration: `infra/postgres/384_pm_templates.sql`. Fence: `tests/unit/test_pm_templates_r8.py` (R8).
 
 **The tables.** Each has the tenant `organization_id` and FORCE RLS, and only `templates.py` writes them.
 
@@ -9990,19 +10005,26 @@ The file is `project-docs/research/linear_parity_2026-11.md`. The source type is
 - Each date of an apply must fall in the years 1900 to 2999: the start date, and each start date and due date of a task. A date outside them answers 422 `date_out_of_range`, never 500, and the apply writes nothing.
 - Each text of the payload leaves the MCP edge as `untrusted_text`.
 
-**The apply.** Two transactions.
+**The apply.** Three transactions (task 2454, built 2026-11-28, dark).
 
-1. A short first transaction answers a replay of the key at once. Else it reads the template and the parent, and it reserves one task number for each starter task with `core.reserve_task_numbers`, the one allocator, as the file import does. It commits at once. So the lock of the counter row of the space lasts one statement, and a task create of another member in the space never waits for the apply. A failed apply, or a replay that wins the claim after the reserve, leaves a gap in the task numbers, and the apply accepts that gap.
-2. The second transaction claims the key with `INSERT … ON CONFLICT DO NOTHING`. A second apply with the same key waits for the first, then answers 200 with the first project and `replayed: true`. The same key with another body answers 409 `key_used`, and so does a key whose project is gone.
-3. It makes the project under the parent through `tree.create_node_in`. A space holds no tasks, so the apply needs `parent_project_id`, and the template always makes a project or a subproject. When the parent moved to another space after the reserve, the apply answers 409 and the client sends the same key again.
+1. A short first transaction answers a replay of a settled key at once. Else it reads the template and the parent. Then it runs each check that can refuse the apply: an archived parent, the tree grammar and the dates. Then it reserves one task number for each starter task with `core.reserve_task_numbers`, the one allocator. The file import does the same. So a refused apply spends no number. It commits at once. So the lock of the counter row of the space lasts one statement. A task create of another member in the space never waits for the apply. A failed apply leaves a gap in the task numbers. So does a replay that wins the claim after the reserve. The apply accepts that gap.
+2. A second, short transaction claims the key with `INSERT … ON CONFLICT DO NOTHING`. It makes the empty project under the parent through `tree.create_node_in`. It writes the project on the claim and commits at once. `create_node_in` holds a share lock on the parent and on each node above it until the commit. So the lock ends before the long fill. A rename of the parent never waits for the apply. Before task 2454 it waited 11.0 s for 500 tasks. A space holds no tasks, so the apply needs `parent_project_id`. The template always makes a project or a subproject. The parent can move to another space after the reserve. Then the apply answers 409 and makes nothing, and the client sends the same key again.
+3. The third transaction fills the project. It holds the claim `FOR UPDATE` to its end, so one fill runs for a key. A replay with the same key waits for the fill. Then it answers 200 with the first project and `replayed: true`. The same key with another body answers 409 `key_used`. So does a key whose project is gone. The fill takes no lock of its own on the chain above the project. Its inserts hold a key share lock on the space through their foreign keys. A key share lock is the weakest row lock, and a rename never waits for it. After its last task, the fill takes a share lock on the whole chain (`tree.hold_ancestor_chain`). Then it reads the root and the status owner again. A move to another space changes the root. A status-set switch above the project, or a move under a node with another set, changes the status owner. The remap of that write did not see the new tasks. So when either value changed, the apply answers 409 and gives the key back. A write of the chain that starts after the lock waits for the end of the fill. Then its remap sees the new tasks. A rename of the parent waits only for that end, never for the whole fill. An archive of the parent waits for the whole fill. When the archive starts before the last lock of the fill, the two can deadlock. Then PostgreSQL stops the fill, the apply answers 409, and `_discard` gives the key back. The archived parent then refuses a retry. That is correct: the archive stamps the subtree, and the fill holds a share lock on the new project. A fence test refuses a call of `create_node_in` in the fill.
 4. The statuses: when the parent's set holds the same names and stages, the project keeps that set. Else the caller's right decides. With `projects:settings:write`, the project owns a copy of the template's set, as `set_status_set` mode `own` does for an empty node. Without it, the project keeps the parent's set, and each template status maps to the lane of the same name and stage, else to the first lane of the same stage (backlog, to do, in progress), else to the first open lane.
 5. The apply adds to the space each task type, field and tag that the space lacks, by the identity of `core.VOCABULARY_IDENTITY`. Each insert is `ON CONFLICT DO NOTHING`, then a read again, so two applies of the same moment into one space both land with one row of each. A field of the same key and another type answers 409 `field_conflict`. A field that the apply adds is never required, because it lands on the whole space.
 6. It makes the task tree through `tasks.create_task_in`, parents first, and each task takes the next reserved number. A date is the start date plus the offset, in calendar days. The repo has `work_schedule.working_days_between`, which counts working days, and no helper that adds them, so TPL-1a uses calendar days. A due date goes through `personal.stored_due`, so it is noon of that day in the zone of the member.
 7. It writes one activity row on the project, "Made from the template".
 
+**A failed fill.** When a step of the fill fails, the fill removes the empty project and gives the key back. It does both in the same transaction. So a refused apply leaves nothing, and the same key works again. The fill writes the template on the claim as its last write. A claim with a project and no template is the leftover of a fill that died with its process. A replay of its key fills that project and makes no second one. A cancel of the request also removes the empty project and gives the key back. The fill removes the project only while it holds no task and no node. So when another member adds a task to it during the fill, the project stays with that task.
+
+**Two known limits of the apply.** We accept both, and no task fixes them yet.
+
+- A delete of the parent during the fill can deadlock with the fill. Then the apply answers 409, but the key can stay used, so the client must send a new key.
+- A failed fill can keep the project, because another member added work to it. The fill still gives the key back. So a retry with the same key makes a second project.
+
 **What the card approves.** The apply writes the importance, the `leveraged` mark, the estimate, the tags and the custom field values of each task as the template holds them. The chat card names the template and its counts, and the person who approves it approves those values, as a person does who fills the same values in by hand. Each value still passes the checks of `create_task_in` and `custom_fields.apply_values`. The narrowing of an agent's body (EA-6d, MCP-G2) does not apply to them, because the server builds them from the stored template, and no agent sends them.
 
-The apply is quiet, as the file import is (§6.10 of `project_import.md`). It emits `pm.project.created` once, and no event, text link or ALN-1 check job for each task. A deadlock or a lock timeout answers 409, and the client sends the same key again.
+The apply is quiet, as the file import is (§6.10 of `project_import.md`). It emits `pm.project.created` once, and no event, text link or ALN-1 check job for each task. A deadlock or a lock timeout answers 409. A fill gives its key back first, so the client sends the same key again.
 
 **The flag.** `PROJECTS_TEMPLATES_ORGS` is a `*_ORGS` list with the default empty. While it does not hold the org, each route answers 404 and writes nothing. `templates_allowed` is its one reader. A change is a SIGHUP reload (`docs/flag_reload.md`).
 
@@ -10027,7 +10049,7 @@ Fence: `tests/unit/test_team_scope_isolation_r8.py` (T-7, task 2538) binds rules
 | Row | Task | Scope | Done when | Fence | Risk | Flag (default OFF) | Depends on |
 |---|---|---|---|---|---|---|---|
 | **T-0** | 2531 | This section | The section and the D204 record are merged | `tests/unit/test_doc_names_resolve.py` | LOW | none | none |
-| **T-1** | 2532 | The read model. One tenant-safe read returns the teams of the member and the spaces of each team | A member of 2 teams gets 2 lists. A space shared with no team of the member is absent | R8 tests | STANDARD | `TEAMS_ORGS` | T-0 |
+| **T-1** | 2532 | The read model. One tenant-safe read returns the teams of the member and the spaces of each team. **Built 2026-11-11, not merged:** `GET /projects/teams` and the `team` value of `gateway/routes/projects/team_scope.py` | A member of 2 teams gets 2 lists. A space shared with no team of the member is absent | `tests/unit/test_teams_read_model_r8.py` (R8) | STANDARD | `TEAMS_ORGS` | T-0 |
 | **T-2** | 2533 | The team chip on the Projects board. It folds in PX-2 (task 967) | The chip filters the board to the spaces of one team. "All my teams" shows every space the member may open | Component test and the R8 test of T-1 | STANDARD | `TEAMS_ORGS` | T-1 |
 | **T-3** | 2534 | Share a space with a team. Check the existing grants route first and build only the gap | A lead shares a space with a group. The space shows in that team's view | R8 test of the grant | STANDARD | `TEAMS_ORGS` | T-1 |
 | **T-4** | 2535 | The team scope in the shell. One contract of one value: a team slug or "all" (`navigation_shell.md` §4.2a) | The shell holds one scope value, and every app reads it | `src/lib/shell/teamScope.test.ts` (new) | STANDARD | `TEAMS_ORGS` | T-2, T-3, T-7 |
@@ -10036,7 +10058,16 @@ Fence: `tests/unit/test_team_scope_isolation_r8.py` (T-7, task 2538) binds rules
 | **T-7** | 2538 | The isolation fence: two teams, three spaces and the surfaces that the fence lists. **Built 2026-11-11 for those surfaces, not merged.** The reads that its docstring names as not driven are follow-up | Each listed surface of rule 4 passes with a hidden space. `tests/unit/test_team_scope_isolation_r8.py` | R8, full loop | HIGH | none | T-1 |
 | **T-8** | 3758 | The access panel of a space or a project: who can see it, and a change to everyone, one or more teams, or named people. It uses the grants routes and D-OP-11, and it warns before the last grant goes (owner ask, 2026-11-18, `one_projects_app.md` §9d.2) | Later. A lead changes who sees a space from the panel, and the change shows in the team view | R8 test of the grant | STANDARD | `TEAMS_ORGS` | T-3 |
 
-**Order.** T-0, then T-1. Then T-2, T-3 and T-7. Then T-4, then T-5. T-6 follows T-3 and the MCP-G24 decision. The flag name `TEAMS_ORGS` is a proposal, and the build task confirms it.
+**Order.** T-0, then T-1. Then T-2, T-3 and T-7. Then T-4, then T-5. T-6 follows T-3 and the MCP-G24 decision. T-1 confirmed the flag name `TEAMS_ORGS`.
+
+**The T-1 read (built 2026-11-11).** `gateway/routes/projects/team_scope.py` holds the value, the reach and the flag. `teams.py` holds the read.
+
+* `GET /projects/teams` gives one row for each group of the member, a group with no space too. A row names the team and its spaces, and counts the tasks of each space. `?team=<slug>` gives one row.
+* A space of a team is a top of the team view: a node whose parent the team does not hold. A grant of a project below a space makes that project a top, and its `level` says `project`. The space above it is not named.
+* The `team` value is a slug or `all`, as `navigation_shell.md` §4.2a says. `all` narrows nothing. `GET /projects/tree`, `/projects/nodes`, `/projects/tasks`, `/projects/tasks/stats` and `/projects/search` take it. The tree keeps `personal` as it is, because the own tree of the member is no team.
+* The one subject grammar checks the slug. A malformed value is 422. A slug that names no group of the member is 404, with the body of a slug that names no group.
+* Each read ANDs the team clause beside its own visibility clause, so the clause only narrows (rule 5). The count of a team comes from `tasks._task_scope`, the scope of the list and of the count read, so the three agree.
+* While `TEAMS_ORGS` does not hold the org, `GET /projects/teams` is 404, and so is each read that sends a `team` value.
 
 ## Board record (2026-08-09) — moved from work_plan.md §2
 

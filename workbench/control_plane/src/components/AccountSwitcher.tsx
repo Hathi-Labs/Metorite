@@ -32,7 +32,8 @@ import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
-import { MetoriteMark } from "@/components/MetoriteMark";
+import { ProductMark } from "@/components/ProductMark";
+import { productName } from "@/lib/brand";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
 import { useDismiss } from "@/hooks/useDismiss";
@@ -856,11 +857,12 @@ export function AccountFootMenu({
         // Our signature (owner, 2026-10-14), the way Notion, Slack and Linear
         // sign their app menus. It is text, not a control: no button, no link,
         // no hover fill and no focus stop. The comet is decorative, so a
-        // screen reader reads "Metorite" once, from the word.
+        // screen reader reads "Metorite" once, from the word. AROH-3: the mark
+        // and the word are this build's brand (`ProductMark`, `productName`).
         return (
           <div data-account-brand="" className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-muted-foreground">
-            <MetoriteMark size={14} />
-            <span>Metorite</span>
+            <ProductMark size={14} />
+            <span>{productName()}</span>
           </div>
         );
     }

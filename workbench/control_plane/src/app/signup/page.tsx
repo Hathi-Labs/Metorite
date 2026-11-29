@@ -5,6 +5,7 @@ import { currentIdentity } from "@/lib/gateway";
 
 import { signInErrorMessage } from "../signin/errorCopy";
 import SignUpForm from "./SignUpForm";
+import { productName } from "@/lib/brand";
 
 /**
  * The self-serve signup page — the FORM over CP-2a's provision API (CP-2c
@@ -45,7 +46,7 @@ function SignupOff() {
           {signInErrorMessage("SignupDisabled")}
         </p>
         <p className="mt-4 text-sm text-muted-foreground">
-          If your company already uses Metorite, ask your organization&apos;s
+          If your company already uses {productName()}, ask your organization&apos;s
           admin to invite your email address. Then sign in as usual.
         </p>
       </div>

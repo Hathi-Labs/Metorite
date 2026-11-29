@@ -111,12 +111,12 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `grep -c -E '^### D[0-9]+ .*(Cloud SQL|production database)' project-docs/work_plan.md` → 0 means STILL PENDING.
 - **Added:** 2026-11-19 · branch `gcp-aroh-record`
 
-### H-449 · Give the AI Router a way to call Gemini 4 Argon on Vertex · [AGENT]
-- **Metorite:** no task yet, so the full entry is here.
-- **Why:** Google blocks Argon on the Gemini API key route. Vertex serves it, also in the OpenAI shape, but Vertex wants a Google OAuth token, not a fixed key. The Router keeps one fixed secret per provider. `docs/gcp_aroh.md` §7 holds the tests.
-- **Do this:** first ask the Google team two questions. Can a Vertex API key bound to a service account work on the OpenAI endpoint? Or can they open Argon on the Gemini API route for the paid project? A yes to either needs no code. Otherwise, when the app box runs on Google Cloud, add a `vertex_ai` provider that passes the project and the location, and add `google-auth`. The attached service account then signs each call.
-- **Check:** `grep -rc 'vertex_ai/' apps/services/customer_console/customer_console/*.py | grep -v ':0' | wc -l` → 0 means STILL PENDING, unless the Google team's answer removed the need. Record that answer here.
-- **Added:** 2026-11-19 · branch `gcp-aroh-record`
+### H-449 · Make the first live call from the AI Router to Gemini on Vertex · [AGENT]
+- **Metorite:** #4241.
+- **Why:** The Router code for Vertex is merged behind `CUSTOMER_CONSOLE_VERTEX_PROJECT` (`docs/gcp_aroh.md` §7a). No live call ran, because the dev box has no Vertex rights. `sa-aroh-dev` holds no roles (H-446).
+- **Do this:** Wait until `gcloud` on `aroh-dev-1` has Vertex rights. Then make one call to `vertex_ai/gemini-3.1-pro-preview` through the Router of a local stack. Keep the cost under USD 0.05. Post the answer text and the token count on #4241. Ask the admin to give `roles/aiplatform.user` to the service account of the app VM.
+- **Check:** read the comments of #4241. A comment with the answer text and the token count of a live call means done. Delete this entry then.
+- **Added:** 2026-11-19 · branch `gcp-aroh-record` · rewritten 2026-11-28, task 4241
 
 ### H-444 · Close five gaps before the `PROJECTS_AGENT_DISPATCH` flip · [AGENT]
 - **Metorite:** no task yet, so the full entry is here. The parent is #688 (H-240).
@@ -1528,12 +1528,6 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `rg -n "One change waits at a time" apps/services/gateway/gateway/routes/whatsapp_channel/bot_run.py`.
   A hit means this is open.
 - **Added:** 2026-10-15 · branch `wa-calendar-blocks`
-
-### H-312 · Ten statements in the task routes name no tenant (seven reads, three writes), and their tables have no org column · [AGENT]
-- **Metorite:** #1646. It waits on H-104 (#608). The five `user_settings` reads of the first entry closed on 2026-11-04 (#562).
-- **Check:** `git grep -n -A2 "WHERE user_id = :uid" -- apps/services/gateway/gateway/routes/tasks`.
-  A statement that names no `organization_id` means this entry stays.
-- **Added:** 2026-10-15 · MD-3c review · narrowed 2026-11-04
 
 ### H-313 · An operator viewer can reach the tenant org purge · [AGENT]
 - **Metorite:** #523. The task holds the full entry (moved 2026-10-28, D118).

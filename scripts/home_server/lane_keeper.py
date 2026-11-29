@@ -85,6 +85,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -645,13 +646,26 @@ def start_notes(lanes: set[str]) -> dict[str, str]:
     return out
 
 
+def in_lane_slice(argv: list[str]) -> list[str]:
+    """Wrap a lane start in a scope of the lanes slice (BOX-RES, task 4235).
+
+    ``KEEPER_LANE_SLICE`` names the slice (the box sets metorite-lanes.slice).
+    A claude daemon that this start spawns stays in the scope, so the lanes
+    stay in their pool: CPUWeight 100, MemoryHigh 9G. With no setting, or
+    with no systemd-run, the argv is unchanged."""
+    slice_ = os.environ.get("KEEPER_LANE_SLICE", "").strip()
+    if not slice_ or not shutil.which("systemd-run"):
+        return argv
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={slice_}", "--", *argv]
+
+
 def _start(name: str, note: str) -> tuple[int, str]:
     """Start a lane fresh. Never raises."""
     cwd = str(HOME / "Metorite")
     where = cwd if Path(cwd).is_dir() else None
     try:
         r = subprocess.run(
-            ["claude", "--bg", "-n", name, f"--remote-control={name}", note],
+            in_lane_slice(["claude", "--bg", "-n", name, f"--remote-control={name}", note]),
             capture_output=True,
             text=True,
             timeout=120,
@@ -705,7 +719,7 @@ def _wake(name: str, sid: str, agent: dict, note: str = NOTE) -> tuple[int, str]
             if r.returncode:
                 return r.returncode, f" stop failed: {r.stderr.strip()[:100]!r}"
         r = subprocess.run(
-            ["claude", "--bg", "--resume", sid, "-n", name, f"--remote-control={name}", note],
+            in_lane_slice(["claude", "--bg", "--resume", sid, "-n", name, f"--remote-control={name}", note]),
             capture_output=True,
             text=True,
             timeout=120,

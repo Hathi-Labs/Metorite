@@ -83,6 +83,8 @@ from gateway.routes.projects.core import (
     archive_note,
     assert_assignable_here,
     assert_epic_has_no_parent,
+    assert_goal_keeps_type,
+    assert_goal_link,
     assert_holds_tasks,
     assert_move_keeps_privacy,
     assert_no_task_cycle,
@@ -93,8 +95,10 @@ from gateway.routes.projects.core import (
     clean_payload,
     count_where,
     diff_changes,
+    drop_lost_goal,
     emit,
     from_jsonb,
+    goal_link_lost,
     insert_assignees,
     insert_row,
     lift_subtasks_to_grandparent,
@@ -113,6 +117,7 @@ from gateway.routes.projects.core import (
     remap_one_status,
     remap_one_type,
     require_exact_version,
+    require_goals,
     require_precondition,
     require_row,
     require_status_in_project,
@@ -175,6 +180,8 @@ from gateway.routes.projects.relations import (
     insert_task_link,
 )
 from gateway.routes.projects.tags import apply_task_tags
+from gateway.routes.projects.task_vectors import enqueue_embed
+from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -515,6 +522,10 @@ class TaskCreateIn(TaskIn):
     #: PATCH field on ``TaskPatchIn``, never on ``TaskIn``, which other
     #: doors share. 422 while ``agent_task_checks_enabled`` is off.
     check_text: str | None = None
+    #: WS-39 WM-5. The Goal of the new epic (``core.assert_goal_link``). A
+    #: create field here and a PATCH field on ``TaskPatchIn``. 422 while
+    #: ``PROJECTS_GOALS_ORGS`` does not hold the org.
+    goal_task_id: str | None = None
 
 
 class LinkIn(BaseModel):
@@ -669,6 +680,7 @@ async def _task_scope(
     mine: bool, include_triage: bool, unheld: bool,
     agent_clauses: list[str], agent_params: dict[str, Any],
     filters: dict[str, Any],
+    team: TeamScope | None = None,
 ) -> tuple[str, str, str, dict[str, Any]]:
     """``(walk_cte, walk_join, where, params)`` of one task read.
 
@@ -676,10 +688,16 @@ async def _task_scope(
     org, group grants, connection pins) to the project scope and the filters.
     ``GET /projects/tasks`` and ``GET /projects/tasks/stats`` both call it, so
     a count and a list read the same set. The fence is
-    ``tests/unit/test_board_stats_r8.py``.
+    ``tests/unit/test_board_stats_r8.py``. ``GET /projects/teams`` counts the
+    tasks of a team through it too (T-1).
     """
     clauses: list[str] = [task_visibility_clause(vis)]
     params: dict[str, Any] = dict(vis.params)
+    if team is not None:
+        # WS-39 T-1. ANDed beside the visibility clause, so a team scope
+        # narrows the read and never widens it (§14.9 rule 5).
+        clauses.append(team.project_clause("t.project_id"))
+        params.update(team.params)
     if mine:
         # ANDed beside the visibility clause, so "mine" narrows the
         # board and never widens it (WS-64 OP-11).
@@ -843,6 +861,9 @@ async def list_tasks(
     # backlog of the Backlog canvas (`cycle_filter_clauses`). Dark behind
     # `PROJECTS_SPRINTS_ORGS`, like the cycle routes.
     cycle: str | None = None,
+    # WS-39 T-1. A team slug or `all` (`team_scope.py`). A slug narrows the
+    # read to the projects of one team of the caller. Dark behind TEAMS_ORGS.
+    team: str | None = None,
 ) -> TaskListResponse:
     """The one task-list endpoint every surface reads through.
 
@@ -927,6 +948,7 @@ async def list_tasks(
                 title_prefix=title_prefix, type_id=type_id, type_name=type_name,
                 task_number=task_number,
             ),
+            team=await resolve_team_scope(db, user, vis, team),
         )
         total = (await db.execute(
             text(f"{walk_cte}SELECT count(*) FROM pm_tasks t{walk_join}{where}"),
@@ -1062,6 +1084,9 @@ async def task_stats(
     updated_after: str | None = None,
     created_after: str | None = None,
     title_prefix: str | None = None,
+    # WS-39 T-1. The team scope of `GET /projects/tasks`, so a count and the
+    # list read the same set under a team too.
+    team: str | None = None,
 ) -> dict:
     """Counts of the tasks this caller can see (MCP-G19a).
 
@@ -1100,6 +1125,7 @@ async def task_stats(
                 updated_after=updated_after, created_after=created_after,
                 title_prefix=title_prefix,
             ),
+            team=await resolve_team_scope(db, user, vis, team),
         )
         total = (await db.execute(
             text(f"{walk_cte}SELECT count(*) FROM pm_tasks t{walk_join}{where}"),
@@ -1223,9 +1249,13 @@ async def get_task(
         # SP-9 — an epic rolls up EVERY descendant the reader can see. The key
         # is absent for any other task. `subtasks` (direct children) is not
         # touched. The one home of the rule is `rollup.py`.
-        from gateway.routes.projects.rollup import epic_rollup
+        from gateway.routes.projects.rollup import epic_rollup, goal_rollup
 
         rollup = await epic_rollup(db, vis, row)
+        if rollup is None:
+            # WM-5 — a Goal rolls up its linked epics, in any project. No key
+            # while PROJECTS_GOALS_ORGS does not hold the org.
+            rollup = await goal_rollup(db, vis, row)
         if rollup is not None:
             result["rollup"] = rollup
         # WS-39 SP-5a — the open cycle of the task, for the MCP `get_task`. The
@@ -1236,6 +1266,12 @@ async def get_task(
             result["cycle"] = await cycles.task_open_cycle(db, vis, row.id)
         # SP-8a — the contract of an epic, or null (§13.3).
         result["epic_contract"] = await epic_contract_of(db, row)
+        # SW-119 — where the work is: stage, stage_since and stage_link. Dark
+        # behind AGENT_MAP_ORGS, the flag of the map read.
+        from gateway.routes.projects.work_stage import attach_work_stage
+
+        await attach_work_stage(db, [result],
+                                organization_id=getattr(user, "organization_id", None))
         return result
 
 
@@ -1363,6 +1399,13 @@ def check_task_values(
         values["check_text"] = clean_check_text(values["check_text"])
         if values["check_text"] is None:
             values.pop("check_text")
+    if "goal_task_id" in values:
+        # WM-5. 422 while the Goal flag is off. A null is no Goal, so it
+        # passes with the flag off too, as before the column.
+        if values["goal_task_id"] is None:
+            values.pop("goal_task_id")
+        else:
+            require_goals(getattr(user, "organization_id", None))
     if getattr(user, "agent", None) is not None:
         # The task source of an agent comes from branch 0's signed context,
         # never from the body (the narrowing above refuses a body `source`).
@@ -1438,6 +1481,10 @@ async def create_task_in(
     _refuse_agent_parent(user, parent, str(project_id))
     await _refuse_agent_type(db, user, values.get("type_id"), str(root))
     await assert_epic_has_no_parent(db, values.get("type_id"), parent_id)
+    # WM-5. Only an epic carries a Goal, and the writer sees the Goal.
+    await assert_goal_link(
+        db, vis, values.get("type_id"), values.get("goal_task_id"),
+    )
 
     # A stated status always wins. A new step with no stated status takes
     # its parent's lane through the ONE seam (D-PM-38, D79), so the
@@ -1494,7 +1541,39 @@ async def create_task_in(
     # Fence: `test_the_seam_*` in `test_align_trigger.py`.
     if align and not getattr(target, "personal_owner", None):
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1 (`software_factory.md` §3.1). The vector job, in THIS
+    # transaction. A bulk creator (`align` False) leaves it to the reconcile.
+    # Fence: `test_task_vectors.py`.
+    if align:
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
     return CreatedTask(row=row, assigned=assigned)
+
+
+async def _check_goal_patch(
+    db: Any, vis: Any, before: Any, values: dict[str, Any],
+) -> None:
+    """WM-5. The Goal rules of a PATCH, before any write.
+
+    A body that sends a Goal in ``goal_task_id`` gets 422 while the flag is
+    off. A null clears the link with the flag on or off, because a clear is
+    the way out of a stale link. Only an epic carries a Goal. A new link
+    names a Goal that the writer sees, and it replaces the old one, because
+    the link is one column. A new type that is not an epic clears the link in
+    the same write (:func:`core.goal_link_lost`). A Goal that epics point at
+    keeps a Goal type (:func:`core.assert_goal_keeps_type`, 409), the rule
+    that a move to another root keeps too.
+    """
+    type_after = (
+        values["type_id"] if "type_id" in values else getattr(before, "type_id", None)
+    )
+    if "goal_task_id" in values:
+        if values["goal_task_id"] is not None:
+            require_goals(vis.organization_id)
+            await assert_goal_link(db, vis, type_after, values["goal_task_id"])
+    elif "type_id" in values and await goal_link_lost(db, before, type_after):
+        values["goal_task_id"] = None
+    if "type_id" in values:
+        await assert_goal_keeps_type(db, vis.organization_id, before, type_after)
 
 
 async def _bump_closed_runs(user: UserContext, recipients: list[str]) -> None:
@@ -1573,6 +1652,8 @@ async def patch_task(
         require_precondition(before, if_match, row_to_dict(before, TaskModel))
         # SW-23. A new Check text clears its last result, in this same write.
         check_patch_values(before, values)
+        # WM-5. The Goal of an epic, after the visibility load, before a write.
+        await _check_goal_patch(db, vis, before, values)
 
         # WS-27l. Merged against the definitions on the task's OWN root, not the
         # caller's current project: a task opened from My work can belong to a
@@ -1670,6 +1751,9 @@ async def patch_task(
         # project, because no row here says whether the task is personal.
         # Fence: `test_align_trigger.py`.
         await enqueue_check(db, task_id, current_tenant(), row=after, before=before)
+        # WS-SF SF-1. Given `before`, nothing happens unless the title, the
+        # description, the status or the type changed. Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=after, before=before)
 
         result = row_to_dict(after, TaskModel)
         # WS-55 EA-12c — the pill survives an edit. The client merges this
@@ -1739,6 +1823,10 @@ async def _cross_root_values(
         values["type_id"] = await remap_one_type(
             db, type_id=str(task.type_id), root_id=new_root,
         )
+    # WS-39 WM-5. Only an epic carries a Goal. A type that lands as no type or
+    # as a type that is not an epic clears the link in this same write, and
+    # the timeline keeps the old Goal.
+    await drop_lost_goal(db, task, values, dropped)
     # The number belongs to the old root's sequence and would collide in the
     # new one, so it is reallocated rather than carried. The old number is
     # recorded on the timeline by the caller — a task's human id changing
@@ -1989,6 +2077,9 @@ async def move_task_in(
     # `test_align_trigger.py`.
     if promoted:
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1. A move can remap the status and the type, so each move
+    # enqueues the vector job. Fence: `test_task_vectors.py`.
+    await enqueue_embed(db, task_id, current_tenant(), row=row)
 
     result = row_to_dict(row, TaskModel)
     result["notified"] = notified["notified"]
@@ -2505,6 +2596,9 @@ async def archive_task_in(
         row = await update_row(
             db, "pm_tasks", task_id, {"archived_at": now()},
         )
+        # WS-SF SF-1. An archive closes the vector row (its 90 days start).
+        # Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
@@ -2661,6 +2755,9 @@ async def unarchive_task(
             "archived_at": None,
             **({"merged_into_task_id": None} if merged_away else {}),
         })
+        # WS-SF SF-1. An unarchive opens the vector row again. Fence:
+        # `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
@@ -2971,8 +3068,10 @@ class ClaimIn(BaseModel):
     and a person's body that names one is 422. SW-104: ``host``, ``model``
     and ``host_kind`` name the machine and the model of the session, by the
     same rule and the same bounds as ``StartIn``. SW-107: ``dispatched_by``
-    names the run that dispatched the session, by the same rule. The tenant
-    and the member never come from this body (R5)."""
+    names the run that dispatched the session, by the same rule. SW-59a:
+    ``role`` is the role of the session, one of ``agent_runs.AGENT_RUN_ROLES``,
+    by the same rule. Display data only. The tenant and the member never come
+    from this body (R5)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -2986,6 +3085,7 @@ class ClaimIn(BaseModel):
     dispatched_by: str | None = Field(
         default=None,
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    role: Literal["orchestrator", "builder", "verifier", "reviewer", "merger"] | None = None
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3078,8 +3178,10 @@ async def claim_task(
     link = agent_runs.check_run_link(payload.external_link)
     # SW-7b: the display label of the agent's session. A person's is 422.
     label = agent_runs.agent_label_of(user, payload.agent_label)
-    # SW-104: its machine, its kind and its model. A person's is 422.
-    place = agent_runs.agent_place_of(user, payload.host, payload.model, payload.host_kind)
+    # SW-104: its machine, its kind and its model. SW-59a: and its role.
+    # A person's is 422.
+    place = agent_runs.agent_place_of(user, payload.host, payload.model, payload.host_kind,
+                                      payload.role)
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = agent_runs.dispatched_by_of(user, payload.dispatched_by)
     async with _tenant_session() as db:

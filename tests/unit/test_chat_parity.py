@@ -414,6 +414,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # 1 after A5c-2 paid the two delete requests, plus Keep and Restore of PKG-10e-2 (task 2971, paid by P-9).
     # STU-K1a-ui (task 1203) added the template list and the one-step install (3 to 5). STU-K1d (task 2967) pays both with chat tools (5 to 3).
     # SBX-1b (task 3984) added the tool-gaps read of /studio, paid by P-9 (3 to 4).
+    # J2b-4b (task 3377) added the list, the approve and the reject of /studio/approvals,
+    # paid by J2b-3 (task 3090) in P-9 (4 to 7).
     assert cp.DEBT_CEILING["studio"] == 4
 
 
@@ -698,7 +700,8 @@ def test_five_ceilings_are_above_p0() -> None:
     # P-2c (task 3919) took email below its baseline (14 to 10). PAR-6a (task
     # 3109) took the integrations below their baseline (22 to 4).
     # PAR-3 (task 3105) took Knowledge below its baseline (17 to 15).
-    assert up == ["calendar", "chat", "settings", "studio"]
+    # PAR-11 part a (task 4012) took the chat below its baseline (28 to 19).
+    assert up == ["calendar", "settings", "studio"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

@@ -46,6 +46,13 @@ class Settings(FlagRegistry):
     acb_env: Literal["dev", "staging", "prod"] = "prod"
     log_level: str = "INFO"
 
+    # The brand (AROH-3, task 4240): `metorite` (the default) or `aroh`. An
+    # empty or unknown value reads as Metorite. Read it through
+    # `acb_common.brand.current_brand()`, never here. A change needs a
+    # restart: the flag reload does not re-read it. Fence:
+    # tests/unit/test_brand_layer.py.
+    brand: str = "metorite"
+
     # Postgres
     database_url: str = Field(
         default="postgresql+psycopg://acb:acb_dev_change_me@localhost:5432/acb"
@@ -137,6 +144,20 @@ class Settings(FlagRegistry):
     # needs a restart (`docs/flag_reload.md`). A value on a box is the grant
     # `enforcement-flip`. Fence: tests/unit/test_tenant_session_aborted_r8.py.
     tenant_session_abort_mode: str = "log"
+
+    # Task 574 (WS-2d, BO-8): what a service does at start when a secret that
+    # it needs is empty or public (`docs/secrets_drop.md` §6). `shadow` (the
+    # default) logs `secrets.unusable` with the setting NAME and starts.
+    # `enforce` refuses to start. Any other value reads as `shadow`, and
+    # `ACB_ENV=dev` checks nothing. The one reader is
+    # `secret_startup_check_mode` below, and the one check is
+    # `acb_auth.secret_check.check_startup_secrets`. It is read at start only,
+    # so a change needs a restart of each unit (`docs/flag_reload.md`). A flip
+    # to `enforce` on a box is the grant `enforcement-flip`, and only after
+    # that unit's shadow line reads `unusable=0`.
+    # Fence: tests/unit/test_secret_startup_check.py. In that file,
+    # `test_the_mode_has_one_reader` fails when another module reads the mode.
+    secret_startup_check: str = "shadow"
 
     # The pool of the sync `acb_graph` engine. It counts against the SAME
     # pooler budget as the async pool above (see the note there).
@@ -371,6 +392,11 @@ class Settings(FlagRegistry):
     # Spec: project-docs/specs/saas_multitenancy.md MT-1g. Fence:
     # tests/unit/test_object_store.py.
     object_store_enabled: bool = False
+    # `s3` (the default, the two ways above) or `gcs` (AROH-6, task 4243):
+    # Google Cloud Storage with the VM's attached service account and no stored
+    # key. With `gcs`, only the bucket is read. Another value turns the store
+    # off. Fence: tests/unit/test_object_store_gcs.py.
+    object_store_backend: str = "s3"
     object_store_endpoint: str = ""
     object_store_region: str = "us-east-1"
     object_store_bucket: str = ""
@@ -1326,6 +1352,20 @@ class Settings(FlagRegistry):
     # only a task URL on this host, so a staging URL never links in production.
     app_public_url: str = "https://app.metorite.com"
 
+    # ── The release record (WS-MCP SW-72, agent_coordination.md row SW-72) ──
+    #
+    # OPERATOR settings in the pattern of GH-1. They live in /opt/acb/app/.env,
+    # and the `app-env` entry of scripts/secrets.sh pushes them. In v1 each box
+    # serves ONE org: `release_record_org` is the org of every record, and the
+    # route never takes the org from the body. `release_record_secret` is the
+    # HMAC key of X-Metorite-Signature on `POST /releases`. The deploy workflow
+    # holds the same key as the secret METORITE_RELEASE_KEY. With either value
+    # empty, the route answers 404 and checks nothing. The names start with
+    # RELEASE_, a platform prefix of `env_guard`, so no tenant write can set
+    # one. Fence: tests/unit/test_release_events_r8.py.
+    release_record_secret: str = ""
+    release_record_org: str = ""
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,
@@ -1465,6 +1505,19 @@ class Settings(FlagRegistry):
     sandbox_max_total: int = 4
     compute_max_per_org: int = 1
     compute_max_total: int = 1
+    # SBX-4b1 (agent_sandbox.md §5.6 and §12.4 decisions 1 and 8). The caps of
+    # the `tools` target: one container for each org, and one on the box. A
+    # `tools` container also counts against the two caps above. At a cap the
+    # build gets "busy". The whole build of one user tool has
+    # `user_tool_step_seconds_build` seconds: the session, the installs and
+    # the smoke rounds. Fence: tests/unit/test_user_tool_build.py.
+    user_tool_max_per_org: int = 1
+    user_tool_max_total: int = 1
+    user_tool_step_seconds_build: int = 600
+    # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
+    # build session of `build_tool`. The default is the tier of `code_task`.
+    # Fence: tests/unit/test_user_tool_build.py.
+    user_tool_build_model: str = "tier-balanced"
     # Disk checks of §7.1 rule 10. The floor is the free space of the file
     # system that holds state_root(). The owner sizes it at WS43-G3.
     sandbox_min_free_disk_mb: int = 5120
@@ -1897,6 +1950,14 @@ class Settings(FlagRegistry):
     # Only the edge reads it. `acb_auth.agent_oauth.mcp_sessions_enabled` is
     # the one reader. 🔴 A flip on a box is gate `enforcement-flip`.
     agent_mcp_sessions_enabled: bool = False
+    # EA-3c-1 (external_agent_access.md §5.3a, §12.5a): the MCP revision
+    # `2026-07-28` at the edge. Default OFF. While it is false, the edge
+    # answers each byte as before: `server/discover` gets `-32601`, a
+    # `2026-07-28` header gets 400 `-32600`, and `initialize` never answers
+    # `2026-07-28`. Only the edge reads it.
+    # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
+    # a box is gate `enforcement-flip`, after the two-terminal Claude Code test of EA-3c-5.
+    agent_mcp_2026_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default
     # OFF. While it is false, the edge bearer check and the connection read
@@ -1946,7 +2007,16 @@ class Settings(FlagRegistry):
     # `acb-agent-edge` (`docs/flag_reload.md`). `acb_auth.agent_oauth.write_cap`
     # and `write_window_s` are the one readers. 🔴 A change on a box is gate
     # `enforcement-flip`.
+    # MCP-G28a (D209): the cap has two counters, per connection, both in the
+    # window of `agent_write_window_s`. `agent_write_cap` counts CALLS: one
+    # for each single write, and one for each call of `update_tasks` (one
+    # more for each further 50 rows of one call). `agent_write_row_cap`
+    # counts ROWS: one for each signed write. So a batch of 50 rows costs 1
+    # call and 50 rows, and a single write costs 1 call and 1 row. The row
+    # cap default is 5000. `acb_auth.agent_oauth.write_row_cap` is its one
+    # reader. The same restart and the same gate apply.
     agent_write_cap: int = 120
+    agent_write_row_cap: int = 5000
     agent_write_window_s: int = 600
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
@@ -2173,6 +2243,25 @@ def tenant_session_abort_mode() -> str:
         return "log"
     mode = raw.strip().lower()
     return mode if mode in TENANT_SESSION_ABORT_MODES else "log"
+
+
+#: The modes of ``SECRET_STARTUP_CHECK`` (task 574).
+SECRET_STARTUP_CHECK_MODES: tuple[str, ...] = ("shadow", "enforce")
+
+
+def secret_startup_check_mode(settings: Settings | None = None) -> str:
+    """The ONE reader of ``SECRET_STARTUP_CHECK``: ``shadow`` or ``enforce``.
+
+    Any other value, and a settings load that fails, read as ``shadow``, so a
+    typo never takes a unit down. ``acb_auth.secret_check`` reads it at start.
+    """
+    try:
+        source = settings if settings is not None else get_settings()
+        raw = str(getattr(source, "secret_startup_check", "shadow") or "shadow")
+    except Exception:  # a broken settings load never turns the refusal on
+        return "shadow"
+    mode = raw.strip().lower()
+    return mode if mode in SECRET_STARTUP_CHECK_MODES else "shadow"
 
 
 #: The modes of ``TOOL_RESULT_SPILL`` (CTX-1).

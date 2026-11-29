@@ -19,17 +19,58 @@ the sidebar one admin right for the page: `admin:members:read`.
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
+**P-4b (task 3961, the WhatsApp writes) is BUILT, 2026-11-26, in review, with
+no flag and no migration.** The WhatsApp agent gets seven tools, and each one
+writes on one card. They pay seven WhatsApp rows, so the WhatsApp ceiling goes
+from 13 to 6. §6.2 names the tools and the open row. Fence:
+`tests/unit/test_whatsapp_write_tools.py`.
+
+A WhatsApp read marks no chat (task 4010). So for injected WhatsApp text, the
+approval card is the only guard of these seven writes.
+
+**P-3, task 3955 (the CRM setup questions, CRM-M2h) is BUILT, 2026-11-27, in
+review, with no flag and no migration.** The CRM agent gets six tools.
+`crm_list_questions`, `crm_my_question_picks` and `crm_check_question_sum`
+read. `crm_answer_setup_question`, `crm_dismiss_question` and
+`crm_accept_best_guesses` write, each on one card. They pay six CRM rows, so
+the CRM ceiling goes from 52 to 46. Fence: `tests/unit/test_crm_question_tools.py`.
+
+A held chat drops `crm_accept_best_guesses`, because a batch is a bulk act
+(D169.3). Its card comes from the route's own dry run.
+
+**P-3e, the last three question rows of task 3955, is BUILT, 2026-11-29, in
+review, with no flag and no migration.** The CRM agent gets three more tools.
+`crm_undo_dismissal` undoes a dismissal, and `crm_clear_my_question_pick`
+clears the member's own pick. `crm_change_setup_answer` changes an answer in
+use. Each shows one card first, on a path of `_LISTED_WRITES` (owner answer
+47891971 on task 3994).
+
+They pay three CRM rows, so the CRM ceiling goes from 43 to 40. A held chat
+drops all three. Fence: `tests/unit/test_crm_question_undo_tools.py`.
+
 **Task 3979 (2026-11-26): §6.6 specifies the documents rung.** The chat edits
 an uploaded `.xlsx` or `.docx`, converts it to PDF and attaches it to a draft.
 Spec only, and nothing is built. The owner put the converter on `aroh-sandbox-1`
 (2026-11-26).
 
+**P-3, task 3994 (the CRM set-up deletes and the stage order) is BUILT,
+2026-11-27, in review, with no flag and no migration.** The CRM agent gets
+three tools. `crm_delete_status` deletes a stage or a lead status, and
+`crm_delete_lost_reason` deletes a lost reason. `crm_order_statuses` sets the
+order of each stage of a kind. Each shows one card first.
+
+The owner allowed a
+`DELETE` and a `PUT` on a fixed list of paths only (answer 47891971,
+2026-11-26). They pay three CRM rows. After task 3953, the CRM ceiling goes from 52 to 49.
+These routes log no Change history row. Fence:
+`tests/unit/test_crm_setup_delete_tools.py`.
+
 **P-3, task 3954 (the CRM field map suggestions and the AI analysis) is BUILT,
 2026-11-25, in review, with no flag and no migration.** The CRM agent gets five
 tools. `crm_mapping_suggestions`, `crm_preview_suggestion` and
 `crm_analysis_status` read. `crm_decide_suggestion` and `crm_rerun_analysis`
-write, each on one card. They pay seven CRM rows, so the CRM ceiling goes from
-72 to 65. Fence: `tests/unit/test_crm_suggestion_tools.py`.
+write, each on one card. A held chat drops `crm_rerun_analysis`, because a run spends AI credits (task 4001). They pay seven CRM rows, so the CRM ceiling goes from
+67 to 60. Fence: `tests/unit/test_crm_suggestion_tools.py`.
 
 **P-1b (task 3922) is BUILT, 2026-11-25, with no flag.** The chat drafts a
 task from a mail, or from a reply that the member sent, and makes it after one
@@ -75,11 +116,13 @@ Knowledge search makes a model call, and it stays deferred (AD-11,
 `people` (`acb_skills/people_tools.py`) holds four reads: `people_directory`,
 `people_me`, `people_work` and `reach_preview`. Each tool calls the People
 routes or the Reach routes as the member. The server projects the HR fields by
-the right of the member (D-PC-10). No tool writes, and no tool shows a card.
+the right of the member (D-PC-10). No read writes, and no read shows a card.
 
 The owner `org-admin` holds the pack, and no `FOLLOWS` entry names it. So the
-pack stays off until the owner adds `people` to `TOOL_PACKS`. P-5b-1 paid six
-people rows and one memory row. The people ceiling went from 19 to 13, and the
+pack stays off until the owner adds `people` to `TOOL_PACKS`. That line turns
+on the four reads, the five writes of P-5b-2 and the send of P-5b-5 together.
+
+P-5b-1 paid six people rows and one memory row. The people ceiling went from 19 to 13, and the
 memory ceiling from 5 to 4. §6.4 holds the P-5b slices. Fences:
 `tests/unit/test_people_tools.py` and `tests/unit/test_people_tools_r8.py` (R8).
 
@@ -115,6 +158,16 @@ No write sends `email` (OD1 B). P-5b-2 paid five people rows, so the people
 ceiling went from 12 to 7. Fences: `tests/unit/test_people_tools.py` and
 `tests/unit/test_people_tools_r8.py` (R8).
 
+**P-5b-5 (task 3946) is BUILT, 2026-11-26, and it ships dark in the `people`
+pack.** The tool `reach_send_brief` sends the member's own brief to the
+member's own WhatsApp, after one card each time (OD7 A). It takes no argument.
+Only an approve sends `POST /reach/brief`, once and with no body. A held chat
+holds the send off.
+
+P-5b-5 paid one people row, so the people ceiling went from 6 to 5. §6.4
+holds its acceptance. The owner approves the preview of the card before the
+owner adds `people` to `TOOL_PACKS`.
+
 **P-5b-1, a fact for the owner.** The owner may turn the pack on, and
 `packs_batch_on` may name an org. Then `reach_preview` can bring the subject of
 an outside mail into a WhatsApp turn. The tool marks that chat as one that read
@@ -135,6 +188,21 @@ as on main. The owner of the pack is `org-admin`, and the owner picked that
 option on 2026-11-26 (§7 item 11). §6.4 holds the P-1c block. Fences:
 `tests/unit/test_my_tasks_p1c_tools.py` and
 `tests/unit/test_calendar_connections_pack.py`.
+
+**P-5b-4 (task 3945) is BUILT, 2026-11-25, and it ships dark.** The tool
+`set_work_schedule` joins the pack `people`. It changes the work schedule of
+the company (`PUT /api/people/schedule`), which is the org policy and not the
+record of a person. The tool reads `GET /auth/me` first, so a member without
+`admin:members:manage` gets plain words and no card. It sends only the fields
+to change, onto the policy of now, because the route replaces the whole policy.
+It asks the route for a `dry_run`, and ONE card shows the impact that the server
+computed: the hours of the company week before and after, how many people
+move, and up to ten examples. The tool reads the schedule and the impact again
+after Approve, and it sends nothing when one of them moved. It refuses an
+unknown field, a value that the route would repair, and a text that the card
+cannot show. A change of a list names each entry that it removes or adds, and
+`changes={}` reads the schedule first. It paid one people row, so the
+people ceiling went from 7 to 6. Fence: `tests/unit/test_people_schedule_tool.py`.
 
 **PAR-2a (task 3102) is BUILT, 2026-11-23, and it ships dark.** The pack
 `org-admin` (`acb_skills/org_admin_tools.py`) holds four tools:
@@ -317,6 +385,86 @@ a `TOOL_PACKS` line. Fence: `tests/unit/test_custom_app_tools.py`.
   shows a card.
 - A box with `TOOL_PACKS=*` turns the pack on. So the owner's `TOOL_PACKS`
   line is the switch.
+
+**PAR-11 part a (task 4012, rung 8) is BUILT, 2026-11-26, dark.** The chat
+reads and changes the member's own chat list. Three tools join the new pack
+`chat-threads` of the owner `org-admin` (`acb_skills/chat_thread_tools.py`).
+`list_chats` reads the chat list or the topics. `edit_chat` renames, archives,
+restores or moves a chat, or makes a private topic. `delete_chat` deletes one
+archived chat.
+
+Each tool sends the route of the chat list as the verified member of the run,
+through the one sender of `chat_pin_tools`. So each route keeps its gates. A
+delete ALWAYS shows one card. The other writes show one card only in a chat
+that must ask first. A write reads the chat before its card, reads it again
+after the approve, and sends nothing when the chat changed.
+
+The chat does only what the dock does. Only the owner of a chat renames,
+archives, restores or deletes it, because the dock shows those acts to the
+owner only. A delete needs an archived chat, as "Delete for good" of the dock
+does. Otherwise the member gets "Archive it first", with no card. The card of
+a shared chat says who else sees the change. The delete card gives no count
+of people, because the count of the list holds the owner and the groups.
+
+The chat ceiling goes from 28 to 19. Six rows are COVERED: the list, the
+rename and archive, the delete, the topic read, the topic create and the move.
+Three rows are EXEMPT of the kind `chat`, because no member click sends them.
+They are the pending asks, the follow-up chips and the model list of the
+picker. Fence: `tests/unit/test_chat_thread_tools.py`.
+
+**PAR-11 part a, the facts for the owner.**
+
+- **Decide: the vote row waits for a ruling on its kind.** The thumbs up or
+  down of an answer (`POST /api/feedback`) is a click of the member, so no kind
+  of §2 fits it. A turn of the chat cannot tell which saved answer the member
+  means. The cards of P-2c are a precedent for a `chat` row.
+- **The chat is narrower than the dock, on purpose.** A shared room and a
+  WhatsApp run get plain words and no request, because each person in a room
+  sees the answer. The chat does not delete the chat that it runs in. A
+  rename sends the title alone, and the model cannot send a preview or a
+  count.
+- A box with `TOOL_PACKS=*` turns the pack on. So the owner's `TOOL_PACKS`
+  line is the switch.
+
+**PAR-11 part b (task 4013, rung 8) is BUILT, 2026-11-29, dark.** The chat
+reads and changes who is in a chat. Eight tools join the pack `chat-threads`
+(`acb_skills/chat_room_tools.py`). `chat_room` reads who is in a chat.
+`share_directory` reads the people that a chat can add. Six writes change who
+is in a chat: `share_chat`, `change_chat_role`, `remove_from_chat`,
+`set_chat_history`, `add_chat_agent` and `remove_chat_agent`.
+
+Each write ALWAYS shows one card. The tools pay eight chat rows, so the chat
+ceiling goes from 19 to 11. §6.4 holds the block of the slice, and §7 item 15
+holds the five decisions of the owner. Fences:
+`tests/unit/test_chat_room_tools.py` and `tests/unit/test_chat_room_tools_r8.py`
+(R8).
+
+**PAR-11 part b, the facts for the owner.**
+
+- **A write acts only in a clear pack call.** A missing mark does not prove
+  that a chat read no mail. So each write refuses unless the run is a pack
+  call of the main chat and its mark reads clear.
+- **Known limit.** Some text comes from a mail and carries no mark. Pasted
+  text is one case, and a task that a member made from a mail is another. The
+  main chat can then still show a card. The member must approve it, and each
+  value on the card comes from the server.
+- **No write acts on the chat that it runs in.** This is stricter than
+  decision 1. So the chat cannot share the chat that the member types in, and
+  the member uses Share there.
+- **The share route still takes an outside address (task 4116).** The tool
+  sends only an address that the directory gives.
+- **The pack now holds 11 tools.** It is last in `PACKS`, so the cap drops
+  it first.
+- **Finding for the board: an address in mixed case.** The share route writes
+  the subject in lower case. `resolve_room_access` compares the exact address
+  of the reader. So a member whose address has a capital letter cannot open a
+  chat after Share adds that member. The R8 test found it, and this slice
+  does not change the route. The chat refuses to add such an address, with
+  plain words. The UI still adds it.
+- **Round 2 of the verify (2026-11-29).** The cards now say what the room
+  rule does, row by row. A card shows the address of the server first, and a
+  display name loses each `@`, bracket and quote. A write that widens who
+  reads refuses when the target chat itself read outside text.
 
 **P-1a (task 3112) is BUILT, 2026-11-22, with no flag.** The chat lists the
 connected calendars, and proposes a clearer title or the missing fields of a
@@ -504,9 +652,9 @@ Section 6 sets the order of the waves. Each wave moves its rows from
 `WAVES` lists the board tasks that build it, and a wave with no task fails.
 `P0_CEILING` keeps the debt of each app at P-0. A ceiling above its baseline
 names the task that pays it in its comment, as "Paid by task N", and N is a
-task of the wave of that app. Four ceilings are above P-0 now (calendar,
-chat, settings, studio), and each one names its
-task. The CRM wave P-3 had no task,
+task of the wave of that app. Three ceilings are above P-0 now (calendar,
+settings, studio), and each one names its
+task. PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
 so task 3678 is its task. Fence: `tests/unit/test_chat_parity.py`.
 
 P-6 (Workflows) paid its first parity rows through `ai_studio.md` rows E13a
@@ -551,7 +699,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
 | email | 13 | 5 | P-2 | 3111 (P-2a built), 3919 (P-2c built) |
-| crm | 74 | 60 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7) |
+| crm | 74 | 40 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
 | people | 19 | 19 | P-5 | 3114 |
@@ -573,8 +721,63 @@ WhatsApp agent pay the 12 WhatsApp GET rows of the debt (25 to 13). They are
 `list_whatsapp_categories`, `list_whatsapp_templates`,
 `list_whatsapp_saved_replies`, `whatsapp_rules_preview`, `list_whatsapp_calls`,
 `whatsapp_call_events`, `whatsapp_call_diagnostics`, `whatsapp_connection_info`
-and `whatsapp_link_status`. None sends a message. The WhatsApp write rows stay
-debt.
+and `whatsapp_link_status`. None sends a message. P-4b paid seven write rows after
+it.
+
+**P-4b (task 3961) is BUILT, 2026-11-26, with no flag.** Seven write tools of the
+WhatsApp agent pay seven rows (13 to 6). None sends a message, and no tool calls
+WhatsApp or a model.
+
+| Tool | Gateway route |
+|---|---|
+| `create_whatsapp_saved_reply` | `POST /whatsapp/saved-replies` |
+| `delete_whatsapp_saved_reply` | `DELETE /whatsapp/saved-replies/{}` |
+| `update_whatsapp_category` | `PATCH /whatsapp/categories/{}` |
+| `seed_whatsapp_categories` | `POST /whatsapp/accounts/{}/categories/bootstrap` |
+| `snooze_whatsapp_chat` | `POST /whatsapp/chats/{}/snooze` |
+| `unsnooze_whatsapp_chat` | `POST /whatsapp/chats/{}/unsnooze` |
+| `capture_whatsapp_task` | `POST /whatsapp/capture-task` |
+
+Each tool reads first and shows ONE card. It sends one write only after the
+member of the run approves it. A text that does not fit whole on one card gets a
+sentence and no card.
+
+The delete, the category change, the default categories and the task read their
+data again after Approve. The tool sends nothing when the data changed.
+
+**A WhatsApp read does not mark the chat.** So for text that a stranger puts in a
+WhatsApp message, the approval card is the only guard. Task 4010 is the
+follow-up.
+
+The hold of `egress.HELD_OFF_OWN_WRITES` drops the seven writes in two cases.
+One case is a chat that another read marked, such as an email read. The other
+case is a delegated no-egress run. A run under a covered run keeps the writes
+until a read marks the chat. In each case the reads and the drafts stay.
+
+The switch is `HELD_CARD_WRITES_ORGS`, as for each held chat. With the switch
+off, each write keeps its card. Fences:
+`tests/unit/test_whatsapp_write_tools.py` and
+`tests/unit/test_no_egress_tool_audit.py`.
+
+**P-4b, the facts for the owner.**
+
+- **The link code stays debt.** `POST /api/me/whatsapp-link/code` returns a
+  single-use code. The person who sends it from a phone links that phone to the
+  member (`whatsapp_assistant_channel.md` §5.2). So it is a credential, and no
+  tool sends it. No kind of §2 fits a route that makes a credential. Decide: a
+  ruling that `secret` covers it, or a HIGH slice.
+- **A category policy sends nothing today.** Only the rule preview reads the
+  three policies. The card says so, and says what `holding` permits later. A test
+  fails when a new reader appears.
+- **A task from a message** goes to the member's own inbox. The route sends the
+  event `pm.task.created`, so a workflow can start. The card says so.
+- **A snooze of a group chat** keeps its mention in Needs reply since task 4011
+  (merged 2026-11-27). So the card of a group chat carries no warning.
+- **The snooze card promises a wake only for a Cloud number.** The bridge push
+  routes bind no organization. So the step that sets the status of a chat cannot
+  write for them. This comes from the code, and no test ran it on a database.
+- **A full list of snoozed chats** (200) that does not hold the chat gives no
+  wake card. The tool says that it cannot confirm the snooze.
 
 **P-4d (task 3963) is BUILT in part, 2026-11-25.** Six notes read tools pay
 the 6 Notes GET rows that are owner-checked or per member (51 to 45). They are
@@ -590,7 +793,8 @@ library over the route cap says "at least" and never says "last page". The
 pack is not in `FOLLOWS`. A run loads it where the owner lists `notes` in
 `TOOL_PACKS`, or where `TOOL_PACKS` is `*`.
 
-The 32 Notes write rows stay debt. Thirteen read rows wait for task 3966. Twelve
+After task 4117, 28 Notes write rows stay debt. Thirteen read rows wait for task
+3966. Twelve
 gateway routes read a meeting by its id with no owner check, or they refresh a
 bot and write rows. They are `/note`, `/actions`, `/agenda`, `/agenda/progress`,
 `/context`, `/bot`, `/bot/diagnostics`, `/live/session`, `/live/roster`,
@@ -598,6 +802,47 @@ bot and write rows. They are `/note`, `/actions`, `/agenda`, `/agenda/progress`,
 
 The thirteenth route is `/bot/identity`. Its status check starts a browser on
 the profile of the bot, and a bot join at the same time can fail.
+
+**Task 3966 is BUILT (2026-11-27).** Each meeting route of `/notes` now checks
+the owner with `core.load_owned_meeting`, the rule of the meetings list and
+detail. `/bots/active` and `/live/sessions` list only the meetings of the
+member. The 13 held-back read rows may now be built. Task 3966 did not change
+`/bot/identity`. Its check of the status still starts a browser on the
+profile of the bot.
+This change does not build a chat tool and does not change `DEBT`.
+
+**PAR-4e-1 (task 4117) is BUILT, 2026-11-27, with no flag, in the dark pack
+`notes`.** Four write tools pay four Notes rows (45 to 41). Each writes only the
+rows of the member of the run.
+
+| Tool | Gateway route |
+|---|---|
+| `notes_update_settings` | `PUT /notes/settings` |
+| `notes_set_copilot_instructions` | `PUT /notes/copilot/instructions` |
+| `notes_add_glossary_term` | `POST /notes/glossary` |
+| `notes_delete_glossary_term` | `DELETE /notes/glossary/{}` |
+
+Each tool reads first and shows ONE card with the old and the new value. It
+writes only after the member approves, and it reads again before the write. A
+held chat holds off the four writes, because `org-admin` is in
+`egress.HELD_WRITE_OWNERS`.
+
+The settings route replaces the whole row. So the tool sends each field that the
+member did not name as it read it. The gateway answers a failed read with the
+defaults. So the tool writes nothing when every value that it read is a default.
+
+The route also drops the stored text of a template that no longer ships. The
+card names each such text. The card names the cost when live transcription goes
+from off to on.
+
+⚠️ **The settings write needs task 3966 (PR 2940).** Before PR 2940, the
+settings read was not bound to the tenant. As the app role under row security, it
+answered with the defaults, and the tool wrote nothing. PR 2940 is on `main` now,
+and with its bound read the tool saves. A member who never changed a setting makes the first
+change in the Notes app. The other three writes do not need that change.
+
+Fences: `tests/unit/test_notes_write_tools.py` and
+`tests/unit/test_notes_write_tools_r8.py`.
 
 **Later than this reading (2026-11-25).** The table does not change after its
 date. For the debt of today, read `DEBT_CEILING`.
@@ -607,12 +852,22 @@ took admin to 10. PAR-6a took integrations to 4, and P-2a took email to 5.
 PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
-took it to 7. Tasks 3951 and 3954 took crm to 60, and task 3960 took whatsapp
-to 13. P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2.
-Task 3963 took notes to 45.
+took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and task 3953 took it from 60
+to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. P-3e of task 3955 took it from 43 to 40. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
-The total of `DEBT_CEILING` is 252. The "Today" column above does not show
-all of these changes.
+P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
+3963 took notes to 45, and task 4117 took it to 41. P-5b-5 took people to 5.
+PAR-11 part a took chat to 19, and PAR-11 part b took it to 11. SBX-1b took
+studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
+paragraph).
+
+The total of `DEBT_CEILING` is 207. The "Today" column above does not show
+all of these changes. The crm row is different: it shows the changes of tasks
+3951, 3954, 3953, 3955 and 3994.
+
+The rows of the table add up to 412 in the P-0 column and to 358 in the
+"Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
+they do not change.
 
 ACC-2 (task 3988) raised admin from 10 to 12, because the chat tool ACC-4
 waits on the PAR-6b decision (task 3932). Task 3990 pays the two rows.
@@ -786,7 +1041,7 @@ at build. Each of these rungs ends in a demo task, and the table names it.
 | 4 | Email, then Calendar and Tasks | P-2, P-1 | 3111, then 3112, 3922 and 3923 | 3904 | 5 and 5 (email 14 before P-2a and P-2c. Calendar and Tasks 14 before P-1a, 11 before P-1b) | Production said "I can't" on 2026-11-09. Three most-used actions are here. |
 | 5 | The shell, then Workflows | P-7, P-6 | 3903 (cut from 3115) | 3905 | 7 (PAR-8b built) and 0 (PAR-8a built) | Four most-used actions are here. |
 | 6 | WhatsApp, then Notes | P-4 | 3113 | 3906 | 25 and 51 | Two most-used actions are here. |
-| 7 | People and Memory, then CRM | P-5b, P-3 | 3114, 3678 | 3907 | 11 (24 before P-5b-1) and 60 (72 before tasks 3951 and 3954) | People and CRM each hold one of the most-used actions. |
+| 7 | People and Memory, then CRM | P-5b, P-3 | 3114, 3678 | 3907 | 10 (24 before P-5b-1) and 40 (72 before tasks 3951, 3954, 3953, 3955 and 3994) | People and CRM each hold one of the most-used actions. |
 | 8 | Chat threads, Custom Apps, Agent Registry, AI Studio | P-7, P-6, P-9 | 3115 | 3908 | 79 | No evidence of demand yet. |
 
 - **Rung 4.** The three actions are mail search, a task from an email and the
@@ -841,6 +1096,17 @@ P-1 does not take all 14. The table names the owner of each row.
     thread at the mail provider, so the card says so and the tool says
     `open_world=True`. The reply card also shows the thread and the subject
     that the task keeps.
+  - Task 3973: each card of a mail names the sender, the address and the
+    subject that `/preview` gives for the ids of the write. A failed read
+    writes nothing. The reply path refuses a thread id that a card cannot
+    show as it came, or one over 998 characters. The tool refuses
+    `reply_to_message_id`. The tool shows no card and writes nothing when a card cannot show
+    the sender address as it is.
+  - Task 4015: the reply card reads the sent mail of the thread in the
+    member's own mailbox (`/from-reply/preview`). The write shares that read,
+    so the card shows the stored subject and the first three recipient
+    addresses with their count. The tool refuses `reply_subject`, and the write
+    refuses with a 409 when the thread resolves to another sent mail.
   - Accepted in review: `open_world=True` takes the write out of a covered
     run (H-236), so a covered run makes no task from a mail.
   - The write joins the kind `task.create` of `tool_packs._KIND_TOOLS`, so a
@@ -857,7 +1123,7 @@ P-1 does not take all 14. The table names the owner of each row.
 - **Verify P-1b.** Run these commands in the worktree.
 
 ```bash
-timeout 900 uv run pytest tests/unit/test_my_tasks_p1b_tools.py tests/unit/test_chat_parity.py tests/unit/test_calendar_day_pack.py tests/unit/test_calendar_day_held.py tests/unit/test_pack_requests.py tests/unit/test_pack_no_double_write.py tests/unit/test_skill_task_lens.py tests/unit/test_studio_split_matrix.py tests/unit/test_projects_packs.py tests/unit/test_park_made_line.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_tool_packs_registry.py tests/unit/test_answer_claims.py -q -p no:cacheprovider
+timeout 900 uv run pytest tests/unit/test_my_tasks_p1b_tools.py tests/unit/test_capture_reply_thread.py tests/unit/test_chat_parity.py tests/unit/test_calendar_day_pack.py tests/unit/test_calendar_day_held.py tests/unit/test_pack_requests.py tests/unit/test_pack_no_double_write.py tests/unit/test_skill_task_lens.py tests/unit/test_studio_split_matrix.py tests/unit/test_projects_packs.py tests/unit/test_park_made_line.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_tool_packs_registry.py tests/unit/test_answer_claims.py -q -p no:cacheprovider
 uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills tests/unit/test_my_tasks_p1b_tools.py
 ```
 
@@ -961,6 +1227,12 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
 - **Rung 8, PAR-9 (task 3950).** It pays 26 Custom Apps rows with the dark
   pack `studio-apps`. Two rows wait for the owner's ruling on their kind. The
   demo needs the owner to add `studio-apps` to `TOOL_PACKS` (§7, item 1).
+- **Rung 8, PAR-11 part a (task 4012).** It pays six chat rows with the dark
+  pack `chat-threads`, and makes three rows chat exemptions. The vote row
+  waits for the owner's ruling on its kind. The demo needs the owner to add
+  `chat-threads` to `TOOL_PACKS` (§7, item 1).
+- **Rung 8, PAR-11 part b (task 4013).** It pays eight chat rows of who is in
+  a chat, in the same dark pack. The block below holds it.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **Rung 7.** The two actions are a people lookup and the end of a CRM task.
@@ -973,6 +1245,132 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   owner accepted this on task 3114. The ladder keeps People on rung 7 for its
   demo (task 3907). A slice of P-5b does not wait for rung 6.
 
+**PAR-11 part b: who is in a chat (task 4013, rung 8, HIGH).**
+
+- **Gate.** AGENT-SAFE to build, dark. The owner approves the card previews
+  (D145) and the merge (D-PAR-4). The owner turns the pack on with a
+  `TOOL_PACKS` line that names `chat-threads`.
+- **Scope.** Eight tools of `acb_skills/chat_room_tools.py` join the pack
+  `chat-threads` of `org-admin`. Each tool sends the route of the share sheet
+  or of the room rail, as the verified member of the run.
+
+  | Tool | Card | Gateway route | The body |
+  |---|---|---|---|
+  | `chat_room` | no | `GET /chat/sessions/{id}/room` | none |
+  | `share_directory` | no | `GET /chat/directory` | none, the query `q` |
+  | `share_chat` | yes | `POST /chat/sessions/{id}/participants` | `subject` from the directory, and `role` |
+  | `change_chat_role` | yes | `PATCH /chat/sessions/{id}/participants/{subject}` | `role` |
+  | `remove_from_chat` | yes | `DELETE /chat/sessions/{id}/participants/{subject}` | none |
+  | `set_chat_history` | yes | `PATCH /chat/sessions/{id}/room` | `history_visibility` alone |
+  | `add_chat_agent` | yes | `POST /chat/sessions/{id}/agents` | `agent_name`, and the role `mentioned` |
+  | `remove_chat_agent` | yes | `DELETE /chat/sessions/{id}/agents/{name}` | none |
+
+- **The rules.**
+  1. No tool takes an org or a member argument (R5). Each tool finds a chat id
+     in the member's own chat list first.
+  2. Each write needs a chat id, and it never acts on the chat of this run.
+     A shared room, a WhatsApp run and a run with no verified member get
+     words and no request.
+  3. A role is `member` or `viewer`. No write changes or removes a row of the
+     role `owner`. The member never leaves as an owner. The test of an owner
+     compares the address with no case, and two rows of one address refuse.
+  4. A share sends only the address that `GET /chat/directory` gives for one
+     active person. A group, `org`, the member, a person in the chat and a
+     name that two people share get words and no write. An address with a
+     capital letter gets words and no write, because the room rule compares
+     the exact address and the route writes it in lower case.
+  5. Each write reads the room and shows ONE card that the server built. The
+     card is bound to the member, and its default is deny. After the approve
+     the tool reads the room again, and sends nothing when the room changed.
+     A share reads the directory again too.
+  6. Each share card says if the person reads the whole chat or only from now
+     on. It also says that Metorite deletes the summary of the chat.
+  6a. Each card shows the address of the server first, then the display name
+     in brackets. The name loses each `@`, bracket and quote, and a title
+     loses each quote. So the text of another member cannot fake an address.
+  6b. The history card names each row of the room, as
+     `gateway/rooms.py` `resolve_room_access` reads it. The limit of
+     `since_join` is the join mark of the row that names a person directly,
+     whatever its role. Only the share route writes a join mark, and it
+     writes `added_by` in the same row. So the card names each person row
+     with `addedBy` as limited, an owner too, and each other person row as
+     reading the whole chat. A person who reads through a group row, the row
+     of the organization or the visibility `org` has no direct row, so the
+     card says that such a person still reads the whole chat.
+  6c. The remove card and the leave card name what keeps the access of the
+     person: the visibility `org`, the row of the organization and its role,
+     or each group row. Read and send are each true when ANY path that stays
+     gives them. So no card says that a person cannot send while a group row
+     with the role `member` or `owner` stays, and a Watcher card names each
+     row that can still let the person send.
+  6d. A history card with many people names the first ones and counts the
+     rest exactly, so it fits in 500 characters. When even the counts do not
+     fit, the tool refuses, and the words say that the chat has too many
+     people and groups for one card. Another card that does not fit shows
+     nothing, and the words send the member to Share.
+  7. A name with a character that no person sees gets words and no card.
+     Each read puts the text of other people in ONE `UntrustedFrame` block.
+  8. The agent of an add must be in the agent list of the member
+     (`GET /agent`).
+- **The hold.** Each write says `open_world=True`, so a held build drops it
+  while `HELD_CARD_WRITES_ORGS` is empty. `org-admin` is in
+  `egress.HELD_WRITE_OWNERS`, so the owner rule drops it while the switch names
+  the org. At call time `_write_held` refuses unless each test passes.
+  1. `pack_call` is True, and a run key of the pack is bound.
+  2. The scope names `org-admin` as the agent.
+  3. The run may send. It is in no covered chain, it is no batch run, and it
+     delivers to no parent.
+  4. This process saw no mark of the session, and the answer that the run
+     boundary bound is not marked (`egress.chat_marked_now`).
+  5. The frame names a tenant and a session.
+  6. The mark store reads clear. A fault of the store refuses.
+- **The mark of the target chat (decision 4, the reading used).** A write that
+  widens who reads a chat refuses when the TARGET chat read outside text:
+  `share_chat`, `set_chat_history` to `full`, and `add_chat_agent`.
+  `_target_marked` reads the mark store for the id of the target chat, in the
+  bound tenant, with `fail_closed=True`. So a fault refuses. The tool reads it
+  before the card and again after the approve. The words send the member to
+  Share in the app.
+- **Why no `HELD_OFF_PACK_WRITES` entry.** An entry takes the whole family out
+  of `egress._owner_tool_names()`. Then the test of a bare name would keep
+  `edit_chat` and `delete_chat` too. The owner rule and `open_world=True`
+  already drop each write with the switch empty and set.
+- **Non-goals.** No tool changes `visibility` or `floor_mode` (D25.4). No
+  tool makes an agent the main agent of a chat. No tool adds a group or the whole
+  organization, and no tool gives or takes the Owner role. This slice does not
+  change the share route, which still takes an outside address (task 4116).
+  It adds no route, no BFF path, no migration, no flag and no `FOLLOWS` entry.
+- **Acceptance.**
+  1. The eight rows are COVERED, and the chat ceiling is 11
+     (`test_chat_parity.py`).
+  2. Each write shows one card, and only an approve sends one write. A deny,
+     a timeout, a closed card, a run with no person and `refuse_cards` send
+     nothing.
+  3. A room that changed while the card waited gets no write.
+  4. A person that the directory does not list exactly once gets no write.
+  5. `owner`, `org`, a group, `primary`, `floor_mode` and `visibility` never
+     reach a body.
+  6. A shared room, a WhatsApp run and a run with no verified member send
+     nothing.
+  7. A hostile mail that asks for a share changes nobody in each run shape
+     that can reach the tool, with the switch empty and set.
+  8. On a real database, a share reaches only the named person, and
+     `since_join` hides the older turns from that person.
+  9. On a real database, each history card and each remove card says what
+     each person then reads, also an owner that Share added, a reader through a
+     group, a reader of an org-visible chat and the row of the organization.
+  10. A name cannot fake an address on a card. An address with a capital
+      letter and a target chat with its own mark add nobody.
+- **Done when** the commands below pass, and the owner approves the previews
+  and the merge.
+
+```bash
+PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
+timeout 1500 uv run pytest tests/unit/test_chat_room_tools.py tests/unit/test_chat_thread_tools.py tests/unit/test_chat_parity.py tests/unit/test_run_member_address.py tests/unit/test_held_card_writes.py tests/unit/test_no_egress_tool_audit.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_pack_requests.py tests/unit/test_pack_cues.py tests/unit/test_studio_split_matrix.py tests/unit/test_pack_outside_text_digest.py -q -p no:cacheprovider --timeout=120
+~/lanes/r8run timeout 600 uv run pytest tests/unit/test_chat_room_tools_r8.py -q -rs -p no:cacheprovider
+uv run ruff check packages/acb_skills/acb_skills/chat_room_tools.py tests/unit/test_chat_room_tools.py tests/unit/test_chat_room_tools_r8.py
+```
+
 **The P-5b slices (rung 7, task 3114).** People and Memory held 24 debt rows
 before P-5b-1: 19 of people and 5 of memory. The table names the owner of
 each row. Each slice takes the tier HIGH, because it reads or writes people
@@ -983,8 +1381,8 @@ data. The gate column names what the owner does before the slice is live.
 | P-5b-1 (task 3114): four reads. The directory, my row, the work of a person, the Reach preview | 6 people rows: `GET /api/people`, `GET /api/people/me`, `GET /api/people/me/work`, `GET /api/people/{}/work`, `GET /api/me/reach/status`, `GET /api/me/reach/preview`. 1 memory row: `POST /api/chat/memories` becomes an EXEMPT row of the kind `chat` (OD5 A) | Dark. The owner adds `people` to `TOOL_PACKS` | BUILT, 2026-11-25 |
 | P-5b-2 (task 3943): self writes of my own row, on one card each. Never `email` (OD1 B) | 5 people rows: `PATCH /api/people/{}`, `PUT /api/people/{}/skills`, `PUT /api/people/{}/credentials`, `POST /api/people/{}/absences`, `DELETE /api/people/{}/absences/{}`. The avatar and resume rows are file uploads, and they stay debt | Dark. The owner approves the preview of the card, then adds `people` to `TOOL_PACKS` | BUILT dark (task 3943), 2026-11-25 |
 | P-5b-3 (task 3944): admin writes of a person, on one card each. It waits for OD1 C | `PATCH /api/tasks/people/{}`, `POST /api/tasks/people/{}/resume`, and the admin half of the five P-5b-2 rows. `ADMIN_HALF_OPEN` in `chat_parity.py` names those five rows for task 3944 | Waits for the owner (OD1 C, a later decision) | Waits |
-| P-5b-4 (task 3945): the work schedule of the company, on one card | `PUT /api/people/schedule` | The owner approves the preview of the card | To do |
-| P-5b-5 (task 3946): send my brief now, on one card each time (OD7 A) | `POST /api/me/reach/brief` | The owner approves the preview of the card | To do |
+| P-5b-4 (task 3945): the work schedule of the company, on one card | `PUT /api/people/schedule` | The owner approves the preview of the card | BUILT, 2026-11-25. Dark in the `people` pack |
+| P-5b-5 (task 3946): send my brief now, on one card each time (OD7 A) | `POST /api/me/reach/brief` | The owner approves the preview of the card. Dark: the owner adds `people` to `TOOL_PACKS` | Built, 2026-11-26. `reach_send_brief` pays the row, so the people ceiling is 5. |
 | P-5b-6 (task 3947): delete the dead client code that creates a person (OD3 A) | `POST /api/tasks/people` leaves the UI, so its row goes | none | Built, 2026-11-25. `createPerson` and the create branch of `savePerson` are gone, so the people ceiling is 12. The gateway route stays. |
 | Mem0: the four rows of the memory store (OD2 A) | `GET /api/memory/{}`, `GET /api/memory/{}/status`, `POST /api/memory/{}/search`, `DELETE /api/memory/{}/{}` | Stay debt until KG-11 | Debt |
 
@@ -1007,6 +1405,69 @@ data. The gate column names what the owner does before the slice is live.
 eval "$(bash scripts/dev_db.sh --export)"
 timeout 900 uv run pytest tests/unit/test_people_tools.py tests/unit/test_people_tools_r8.py tests/unit/test_chat_parity.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_pack_requests.py tests/unit/test_studio_split_matrix.py tests/unit/test_read_tool_paging.py -q -rs -p no:cacheprovider
 uv run ruff check packages/acb_skills/acb_skills/people_tools.py tests/unit/test_people_tools.py tests/unit/test_people_tools_r8.py
+```
+
+- **Acceptance of P-5b-5 (task 3946, OD7 A).** The slice builds exactly these
+  seven decisions:
+  1. One new tool of the `people` pack, `reach_send_brief`. It takes no
+     argument, so it names no person and no text (R5). The member is the
+     verified member of the run (the rule of `home_tools._member`), never the
+     memory id. Each read and the POST carry the verified member as
+     `X-User-Email`, also when the memory id differs. A shared room, a run with
+     no verified member, and a run with no card channel get plain words, and
+     no request goes out. Each answer that sends nothing says so in words. A
+     read that fails before the card adds "Nothing was sent." to the words of
+     the route.
+  2. The tool reads `GET /reach/status` before any card. A 404, or
+     `available: false`, gives "Reach is off for you." with no card. The route
+     answers 200 with `available: false` when Reach is off, and never 404.
+     `linked: false` gives the link sentence with no card.
+  3. The tool shows one card for each call, with the shape of
+     `org_admin_tools._decide`.
+     Only `approved` sends `POST /reach/brief`, with no body and no retry.
+     `revised`, `stopped` and `no_card` send nothing. The card says that the
+     brief goes to the member's own WhatsApp. It says free text or the paid
+     template from `window_open`, which only `GET /reach/preview` gives.
+     A card can wait up to 3600 seconds, and `gateway/reach/whatsapp.py`
+     reads the window again when it sends. So after `approved`, a card that
+     said free text reads `GET /reach/preview` again before the POST. A window
+     that closed, or a read that fails, sends nothing, and the words say so.
+     The member can ask again and sees a new card. A card that said the paid
+     template does not read again, because an open window only makes the send
+     cheaper.
+     **The race that stays.** The window can still close between the second
+     read and the read of `deliver`. That gap is one request and the snapshot
+     of My Day, which takes a few seconds in a normal run. The POST timeout
+     of 30 seconds is the upper limit. Then the send goes as the paid template
+     that the card did not show. The tool cannot close this gap, because the
+     route takes no body that fixes the regime.
+  4. A timeout or a lost connection after the POST says that the brief may
+     have gone. Then the member checks WhatsApp before a new ask, and the tool
+     never tries again. A connection that never opened sent nothing, and the
+     tool says so. Each `{state, reason}` of `result_body` maps to one plain
+     sentence (`people_tools.SEND_RESULTS`).
+  5. The tool says `open_world=True`, and it is not on
+     `HELD_CARD_WRITE_TOOLS`. So a held chat refuses the send.
+  6. The pack, the rules, the family, the parity row and this spec name the
+     send. The people line now turns on four reads, five writes and one send.
+  7. The owner lifted D115 for this one tool only, `reach_send_brief`. The
+     owner answered on task 3946 (answer 15159660, 2026-11-26 14:15 UTC):
+     "Build it: D115 is lifted for this one tool". The lift covers no other
+     tool.
+- **Acceptance of P-5b-5 on a real database (R8).** The real Reach router
+  answers. The provider of WhatsApp, the thread record and the credential
+  read are stubs, so no test reaches a phone. Mel of org A approves the card,
+  and the stub gets her brief for her own link. Zed of org B has a link row in
+  org A only. The tool shows him no card and sends no request. A direct POST
+  as Zed answers `no_link` and sends nothing. A member that Reach does not
+  allow gets 404.
+- **Verify P-5b-5.** Run these commands in the worktree, with a private
+  scratch database for the R8 file.
+
+```bash
+timeout 900 uv run pytest -q -p no:cacheprovider tests/unit/test_people_tools.py tests/unit/test_chat_parity.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_pack_requests.py tests/unit/test_studio_split_matrix.py tests/unit/test_read_tool_paging.py tests/unit/test_reach_loop.py
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 580 uv run pytest -q -rs -p no:cacheprovider -p no:randomly tests/unit/test_people_tools_r8.py
 ```
 
 - **Verify a later slice.** Each later slice names its own test file in its
@@ -1164,6 +1625,7 @@ owner and the board set its order (D118), and a customer waits for it.
 | 3 | DOC-3: `edit_document`. Cell values and formulas of a `.xlsx`, and text of a `.docx` | 4029 | HIGH | DOC-1 | Not built |
 | 4 | DOC-4: the result goes on an email draft in the same turn | 4030 | STANDARD | DOC-2 | Not built |
 | 5 | The demo of the rung, on production | 4031 | none | DOC-2 to DOC-4 | Not built |
+| 6 | DOC-6: `make_document` format `spreadsheet`. The chat makes an Excel file from a query | 4144 | STANDARD | none | Built |
 
 #### Acceptance
 
@@ -1189,6 +1651,52 @@ owner and the board set its order (D118), and a customer waits for it.
   the draft card.
 - **Verify.** Each slice names its test file in its pull request. DOC-1 runs its
   container tests with the marker `sandbox_docker`.
+
+#### DOC-6: the chat makes an Excel file (task 4144, owner 2026-11-28)
+
+A customer team could not export its CRM customers to Excel from the chat on
+2026-11-27. The owner asked for the Excel skill as a core tool, in whatever
+shape the member needs. DOC-6 needs none of the rules 1 to 3 above, because it
+opens no file of a member. It writes a new file from Metorite's own records.
+
+**Decision (D-number at merge, `work_plan.md` §3).** The chat may export
+records as a file. This reverses the manifest note "A CSV file is a download of
+the app" (`app_manifests/crm.py`). An outside agent still may not: the two new
+routes stay off the door. The owner decided it on task 4128 (activity
+0f67eb81).
+
+**The shape of the seam.**
+
+- The Excel file is a third format of `make_document`: `"format":
+  "spreadsheet"`, beside `deck` and `report`. It is no tool of its own, so
+  the tool count of a request does not change. The orchestrator base stays
+  at 56, under the cap of 110 tools (option D, metorite-78, 2026-11-28).
+- A run reads an app in bulk only when it already holds a read tool of that
+  app (`spreadsheets.SOURCE_READS`). Access stays an intersection.
+- A WhatsApp run gets no spreadsheet yet. The answer says so.
+- **The rows never pass through the model.** The model sends a query and a
+  shape. The tool asks the gateway to build the file from the query, as the
+  member, and gets back an artifact:
+  `GET /crm/export/workbook.xlsx` or `GET /projects/export/workbook.xlsx`.
+  Each route sits on the router of its app, so the access rules of that app
+  hold.
+- A `rows` source (at most 500 rows) holds a small table that the model already
+  has. One file takes CRM sources, or task sources, or rows.
+- There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
+  Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
+- **The cap.** A CRM file holds at most 10,000 rows. A task file holds at most
+  5,000 rows, the cap of the Projects export route. Over the cap, the answer
+  says so and gives no partial file.
+- A filter or a field that does not exist is refused by name. A filter is never
+  dropped.
+
+**Fences (R7).** Each test file holds one part.
+
+- `tests/unit/test_xlsx_export.py`: the cell rule parity, the formula guard,
+  the shape and the cap.
+- `tests/unit/test_make_spreadsheet.py`: the tool.
+- `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
+  never gets it.
 
 #### Where the converter runs (DECIDED 2026-11-26, §7 item 14)
 
@@ -1231,13 +1739,17 @@ he approves the merge.
    Set `HOME_TOOLS_ORGS` before the demo of rung 5 (task 3905). It holds the
    Home tools of PAR-8b.
    Add `people` before the demo of rung 7 (task 3907). It holds the four
-   reads of P-5b-1.
+   reads of P-5b-1. It also turns on the send of P-5b-5, `reach_send_brief`.
     Add `studio-apps` before the demo of rung 8 (task 3908). It holds the six
     Custom Apps tools of PAR-9.
     Add `calendar-connections` before the demo of rung 4 (task 3904). It holds
     the act of P-1c.
+    Add `chat-threads` before the demo of rung 8 (task 3908). It holds the
+    three chat list tools of PAR-11 part a and the eight room tools of PAR-11
+    part b.
 2. **The previews.** Approve the preview of each new card: the invite, the
    Knowledge writes, and the Admin, Settings and Integrations writes. Approve
+   the card of the send of my brief (P-5b-5) too. Approve
    too the stricter rule of PAR-4a: the chat gives no right that the caller
    does not hold.
 3. **The flag flips.** Approve each one on its task: `KNOWLEDGE_PROPOSALS` for
@@ -1288,3 +1800,22 @@ he approves the merge.
 14. **The documents rung (§6.6). ANSWERED 2026-11-26 (task 3979).** The
     converter runs on the sandbox worker `aroh-sandbox-1`, through the broker,
     which is option (a).
+15. **PAR-11 part b: the five decisions. DECIDED by the owner, 2026-11-28
+    (task 4013, answer 66e7b392, "Approve all five as written").**
+    1. The chat never manages the chat that it runs in when that chat is
+       shared. It acts only from the member's own solo chat, on a chat that
+       the member names. So "leave" does not work inside the shared chat.
+    2. The chat never gives the Owner role, and never removes it.
+    3. The chat adds only a named person from the directory of the
+       organization (`GET /chat/directory`). It never adds the whole
+       organization, a group or an address outside the directory.
+    4. A chat that read mail adds nobody. Each add card says in plain words if
+       the person reads the whole history or only from now on.
+    5. This slice does not fix the outside addresses that the share route
+       takes. Task 4116 owns that.
+
+    **The reading of decision 4 that the slice uses (coordinator, 2026-11-29).**
+    The risk that the owner accepted is that a new person reads the mail that a
+    chat holds. So a write that widens who reads also refuses when the target
+    chat has its own mark. Those writes are a share, a change of the history to
+    `full` and an agent add.
