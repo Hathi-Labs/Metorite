@@ -135,9 +135,14 @@ export async function runMapRefresh(
 /** One read of the map seam. A test gives a mock. */
 export type MapReader = (query: AgentMapQuery) => Promise<AgentMap | null>;
 
-/** True when a tick of the poll reads: the page shows, and the read is not dark or failed. */
-export function tickReads(kind: AgentMapRead["kind"], visible: boolean): boolean {
-  return visible && kind !== "dark" && kind !== "error";
+/**
+ * True when a tick of the poll reads: the page shows, the read is not dark or
+ * failed, and no fresh load of the current choice is still in flight. A stale
+ * map reads "ready", so without `freshPending` a slow fresh load would get a
+ * second request from a tick.
+ */
+export function tickReads(kind: AgentMapRead["kind"], visible: boolean, freshPending = false): boolean {
+  return visible && !freshPending && kind !== "dark" && kind !== "error";
 }
 
 /**
@@ -196,8 +201,8 @@ export function useAgentMap(
     failedRef.current = failedNow;
   }, [failedNow]);
   const load = useCallback(
-    (alive: () => boolean, fresh: boolean) => {
-      void runMapRefresh(detail, { showQuiet, projectId }, reader, { fresh, treeFailed: failedRef.current }).then((got) => {
+    (alive: () => boolean, fresh: boolean): Promise<void> =>
+      runMapRefresh(detail, { showQuiet, projectId }, reader, { fresh, treeFailed: failedRef.current }).then((got) => {
         // The mark of the AMR-4 timing: from the answer to the first drawn overview.
         if (detail !== "plain" && got.read.kind === "ready") {
           performance.clearMarks(MAP_RESPONSE_MARK);
@@ -210,22 +215,25 @@ export function useAgentMap(
             ? old
             : { project, detail, read: got.read, treeFailed: got.treeFailed },
         );
-      });
-    },
+      }),
     [showQuiet, projectId, project, detail, reader],
   );
   useEffect(() => {
     if (!enabled) return;
     let on = true;
     const alive = () => on;
-    load(alive, true);
+    // The fresh load of this choice. Until it settles, no tick reads.
+    let freshPending = true;
+    void load(alive, true).finally(() => {
+      freshPending = false;
+    });
     if (!live) {
       return () => {
         on = false;
       };
     }
     const refresh = () => {
-      if (tickReads(kindRef.current, document.visibilityState === "visible")) load(alive, false);
+      if (tickReads(kindRef.current, document.visibilityState === "visible", freshPending)) void load(alive, false);
     };
     const timer = window.setInterval(refresh, MAP_REFRESH_MS);
     document.addEventListener("visibilitychange", refresh);

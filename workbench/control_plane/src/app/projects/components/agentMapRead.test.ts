@@ -125,10 +125,18 @@ describe("the read that the hook returns", () => {
   it("is the hook: one fresh load when the effect starts, and a tick that is not fresh", () => {
     const source = readFileSync(new URL("./AgentsAtWork.tsx", import.meta.url), "utf-8");
     const hook = source.slice(source.indexOf("export function useAgentMap("), source.indexOf("/** True below 640 px"));
+    // Exact counts: one call site of the seam, one fresh load, one tick load.
     expect(hook.match(/runMapRefresh\(/g)).toHaveLength(1);
-    expect(hook).toContain("load(alive, true);");
-    expect(hook).toContain("if (tickReads(kindRef.current, document.visibilityState === \"visible\")) load(alive, false);");
+    expect(hook.match(/load\(alive, true\)/g)).toHaveLength(1);
+    expect(hook.match(/load\(alive, false\)/g)).toHaveLength(1);
+    expect(hook.match(/load\(alive,/g)).toHaveLength(2);
+    expect(
+      hook.match(/if \(tickReads\(kindRef\.current, document\.visibilityState === "visible", freshPending\)\) void load\(alive, false\);/g),
+    ).toHaveLength(1);
     expect(hook).not.toContain("agentMapApi.read(");
+    // The page makes exactly one call of the hook for the lens map.
+    const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8");
+    expect(page.match(/useAgentMap\(/g)).toHaveLength(1);
   });
 });
 
@@ -152,5 +160,27 @@ describe("a failed tick keeps a good tree (AMR-7 re-review)", () => {
     const got = await runMapRefresh("tree", { projectId: PID }, read, { fresh: true, treeFailed: false });
     expect(got.treeFailed).toBe(true);
     expect(queries()).toEqual([`shape=map&project_id=${PID}&detail=tree`, `shape=map&project_id=${PID}&detail=summary`]);
+  });
+});
+
+describe("a slow fresh load (AMR-7 verify)", () => {
+  it("lets no tick read while the fresh load of the current choice is in flight", () => {
+    // A stale map reads "ready", so only the pending flag stops the tick.
+    expect(tickReads("ready", true, true)).toBe(false);
+    expect(tickReads("ready", true, false)).toBe(true);
+  });
+  it("makes one request in 31 s when the fresh load takes longer than a tick", async () => {
+    let settle: (m: AgentMap) => void = () => {};
+    const read = vi.fn<Read>(() => new Promise<AgentMap>((resolve) => (settle = resolve)));
+    // As the effect does: the fresh load starts, and a tick comes 30 s later, before it settles.
+    let freshPending = true;
+    const fresh = runMapRefresh("tree", { projectId: PID }, read, { fresh: true, treeFailed: false }).finally(() => {
+      freshPending = false;
+    });
+    if (tickReads("ready", true, freshPending)) await runMapRefresh("tree", { projectId: PID }, read, { fresh: false, treeFailed: false });
+    expect(read).toHaveBeenCalledTimes(1);
+    settle(fleet());
+    await fresh;
+    expect(tickReads("ready", true, freshPending)).toBe(true);
   });
 });

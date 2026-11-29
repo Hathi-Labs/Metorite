@@ -746,7 +746,12 @@ export function AgentLenses({
   ) : null;
   /** The live slot of the cue: always there and empty, so it never moves a control. */
   const cue = (
-    <span aria-live="polite" data-agent-loading-cue={stale ? "" : undefined} className="text-xs text-muted-foreground">
+    // A slot of a fixed width: the cue shows and hides, and no control beside it moves.
+    <span
+      aria-live="polite"
+      data-agent-loading-cue={stale ? "" : undefined}
+      className="inline-block w-16 shrink-0 truncate text-xs text-muted-foreground"
+    >
       {stale ? LOADING_CUE : null}
     </span>
   );
