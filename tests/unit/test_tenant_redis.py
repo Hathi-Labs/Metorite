@@ -615,6 +615,44 @@ async def test_delete_unless_refuses_a_raw_string_and_another_tenant() -> None:
     assert fake.calls == []
 
 
+# 5c-2. delete_if and replace_if (HRD-17a): the one-use claim of a send. Each
+# is a FIXED script on one typed key, as delete_unless is.
+
+async def test_delete_if_and_replace_if_send_the_fixed_script_and_one_key() -> None:
+    fake = _EvalRecorder()
+    client = TenantRedis(fake)
+    with organization_scope(ORG_A):
+        k = client.key("send-once", "t1", "m", "id12345678")
+        assert await client.delete_if(k, "v") == 1
+        assert await client.replace_if(k, "old", "new", 86400) == 1
+    raw = f"{KEY_ROOT}:{ORG_A}:send-once:t1:m:id12345678"
+    assert fake.calls == [
+        (tr._DELETE_IF_LUA, 1, raw, "v"),
+        (tr._REPLACE_IF_LUA, 1, raw, "old", "new", 86400),
+    ]
+    for script in (tr._DELETE_IF_LUA, tr._REPLACE_IF_LUA):
+        assert "KEYS[1]" in script and "KEYS[2]" not in script
+    assert list(inspect.signature(TenantRedis.delete_if).parameters) == ["self", "k", "value"]
+    assert list(inspect.signature(TenantRedis.replace_if).parameters) == [
+        "self", "k", "expected", "value", "seconds"]
+
+
+async def test_delete_if_and_replace_if_refuse_a_raw_string_and_another_tenant() -> None:
+    fake = _EvalRecorder()
+    client = TenantRedis(fake)
+    with organization_scope(ORG_A), pytest.raises(TypeError, match="TenantKey"):
+        await client.delete_if("cc:send-once:t1", "x")  # type: ignore[arg-type]
+    with organization_scope(ORG_A), pytest.raises(TypeError, match="TenantKey"):
+        await client.replace_if("cc:send-once:t1", "x", "y", 1)  # type: ignore[arg-type]
+    with organization_scope(ORG_A):
+        stolen = key("send-once", "t1")
+    with organization_scope(ORG_B), pytest.raises(TenantMismatch):
+        await client.delete_if(stolen, "x")
+    with organization_scope(ORG_B), pytest.raises(TenantMismatch):
+        await client.replace_if(stolen, "x", "y", 1)
+    assert fake.calls == []
+
+
 # ---------------------------------------------------------------------------
 # 5d. Sorted sets (WS-58 MD-5b) — the My Day active set, same key discipline.
 # ---------------------------------------------------------------------------
@@ -717,8 +755,6 @@ _ALLOWED_DIRECT_REDIS: dict[str, str] = {
     "apps/services/orchestrator/orchestrator/stream_relay.py":
         "FOLLOW-UP: cc:stream, cc:active, cc:runactor, cc:runsource, cc:runfloor, "
         "cc:control, cc:ctrl-ack — 31 key call sites, the largest conversion",
-    "apps/services/gateway/gateway/room_stream.py":
-        "FOLLOW-UP: cc:room:{tid} stream + cc:presence:{tid} hash",
     "apps/services/ingestion/ingestion/queue.py":
         "FOLLOW-UP: ingestion:{clickup,zoho,gmail,dlq} streams (sync client)",
     "apps/services/ingestion/ingestion/consumer.py":
@@ -828,8 +864,6 @@ _ALLOWED_CC_LITERALS: dict[str, str] = {
     "apps/services/orchestrator/orchestrator/steer.py":
         "FOLLOW-UP: STEER_PREFIX (:55); borrows stream_relay's client, so the "
         "import ratchet cannot see it",
-    "apps/services/gateway/gateway/room_stream.py":
-        "FOLLOW-UP: ROOM_STREAM_PREFIX / PRESENCE_PREFIX (:39-40)",
     # Incident 2026-10-09. Four keys belong to a PROCESS, not to a tenant: its
     # heartbeat, the set of processes, the sweep's claim, and the runs one
     # process holds. That last hash, cc:instance-runs:{id}, DOES hold the org

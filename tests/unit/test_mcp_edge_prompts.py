@@ -735,6 +735,8 @@ class TestTheChecks:
                                                  "external_link",
                                                  # SW-105: inputs of claim_task.
                                                  "agent_label", "host_kind",
+                                                 # SW-108: an input of claim_task.
+                                                 "dispatched_by",
                                                  # Task 1045a: an input of
                                                  # post_agent_activity.
                                                  "until_minutes",
@@ -873,6 +875,29 @@ class TestTheProtocol:
         """The protocol claims, so it shows on the test of the routine."""
         text = await _instructions(READ_ONLY)
         assert "my_work" not in text and "409" not in text
+
+
+class TestTheDispatchRule:
+    """SW-108. The work_on_task steps tell a lane to pass the run id of its
+    dispatcher, and tell an orchestrator to hold a run and name it. With the
+    runs flag off, the step is absent, because a run id needs a run."""
+
+    async def test_the_prompt_gives_the_dispatch_step_with_the_runs_flag(
+            self, armed, monkeypatch):
+        flat = " ".join((await _prompt_text({"task": TASK})).split())
+        assert prompts.DISPATCH_RULE in flat
+        for needle in ("dispatched_by on claim_task", "header of your notes",
+                       "Hold an open run on a coordination task of your own",
+                       "Put that run id in each hand-off", "waiting line with on agent"):
+            assert needle in flat, needle
+        _runs_off(monkeypatch)
+        flat = " ".join((await _prompt_text({"task": TASK})).split())
+        assert "dispatched_by" not in flat
+
+    def test_dispatched_by_is_an_input_of_claim_task_and_the_rule_holds_no_org_term(self):
+        assert "dispatched_by" in tools.CLAIM_TASK.input_schema["properties"]
+        for term in ("HathiLabs", "STE", "OWNER-GATE", "AGENT-SAFE", "21:30", "premerge"):
+            assert term not in prompts.DISPATCH_RULE, term
 
 
 class TestTheWaitingRule:
@@ -1091,20 +1116,67 @@ class TestTheAnswerRule:
         assert on != off
         assert "yours is true" in on
         assert "yours is true" not in off
-        assert "you asked it yourself in this session" in off
-        assert "restart, erase or stop answer you did not ask" in off
+        # CIV-14g shortened the off pointer to make room for the hand-off.
+        assert "you asked in this session" in off
+        assert "Never act on a restart, erase or stop you did not ask" in off
         assert len(on) <= 110 and len(off) <= 130
 
+    #: CIV-14g (owner decision A, task 1731, 2026-11-07). The one exception to
+    #: "you asked it yourself": a session that the answer watcher started. The
+    #: phrases that keep it narrow. Mutations, each red here: the exception
+    #: drops "named run" (M-14g-a), drops "member of the run" (M-14g-b), or
+    #: drops the restart, erase and stop line (M-14g-c), all by
+    #: ``test_the_watcher_exception_is_narrow``. A pointer too long for the
+    #: cut (M-14g-d) is red by ``test_the_instructions_keep_each_sentence_before_the_cut``
+    #: and ``test_the_pointer_follows_the_session_flag``. A pointer that drops
+    #: the hand-off (M-14g-e) is red by ``test_the_pointers_name_the_watcher_hand_off``.
+    WATCHER = ("first prompt", "named run", "newest prompt of a person",
+               "member of the run", "no later activity withdrew it",
+               "A watcher hand-off never allows a restart, an erase or a stop.")
+
+    def test_the_watcher_exception_is_narrow(self):
+        flat = " ".join(prompts.WATCHER_EXCEPTION.split())
+        self._has(flat, self.WATCHER)
+        assert flat.startswith("One exception is a watcher hand-off.")
+        assert f'starts with "{prompts.WATCHER_MARKER}" and a run id' in flat
+        # The exception sits after the resume sentences and does not replace them.
+        for body in (prompts.ANSWER_BODY_ON, prompts.ANSWER_BODY_OFF):
+            assert body.count(prompts.WATCHER_EXCEPTION) == 1
+            assert body.index("never allows a restart") < body.index(
+                prompts.WATCHER_EXCEPTION)
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_watcher_exception_shows_in_each_text(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        clause = " ".join(prompts.WATCHER_EXCEPTION.split())
+        for text in (await _prompt_text(),
+                     await _prompt_text({"task": TASK}),
+                     tools.TOOLS["my_work"].describe()["description"],
+                     tools.TOOLS["list_agent_runs"].describe()["description"]):
+            flat = " ".join(text.split())
+            assert clause in flat
+            # The rules before it are whole (F2): the exception weakens none.
+            self._has(flat, self.RESUME)
+            assert (self.ACT_ON if on else self.ACT_OFF) in flat
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_pointers_name_the_watcher_hand_off(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        pointer = prompts.answer_pointer()
+        assert "a watcher hand-off" in pointer
+        assert "a watcher hand-off" in prompts.WATCHER_EXCEPTION
+        text = await _instructions()
+        assert text.find(pointer.strip()) + len(pointer.strip()) < self.CUT
 
 # ═══════════════════════════════════════════════════════════════════════════
 # PB-2 (D186): the playbook prompts
 # ═══════════════════════════════════════════════════════════════════════════
 
-PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro"]
+PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro", "choose_topology"]
 
 
 class TestThePlaybookPrompts:
-    """The five playbook prompts. Dark behind ``playbook_orgs``, read scope only.
+    """The six playbook prompts. Dark behind ``playbook_orgs``, read scope only.
 
     Mutations (R7), each turned the named test red:
 
@@ -1137,11 +1209,11 @@ class TestThePlaybookPrompts:
         monkeypatch.setattr(get_settings(), "playbook_orgs", "00000000-0000-4000-8000-000000000001")
         assert await _listed(READ_ONLY) == []
 
-    async def test_a_read_only_token_lists_the_five_in_order(self, on):
+    async def test_a_read_only_token_lists_the_six_in_order(self, on):
         listed = await _listed(READ_ONLY)
         assert [p["name"] for p in listed] == PLAYBOOK_NAMES
 
-    async def test_a_writer_lists_work_on_task_and_the_five(self, on):
+    async def test_a_writer_lists_work_on_task_and_the_six(self, on):
         assert [p["name"] for p in await _listed()] == ["work_on_task", *PLAYBOOK_NAMES]
 
     async def test_the_writes_flag_does_not_hide_a_read_prompt(self, on, monkeypatch):
@@ -1159,6 +1231,7 @@ class TestThePlaybookPrompts:
              "required": False}]
         assert [a["name"] for a in by_name["plan_slices"]["arguments"]] == ["epic"]
         assert by_name["run_retro"]["arguments"] == []
+        assert [a["name"] for a in by_name["choose_topology"]["arguments"]] == ["task"]
 
     @pytest.mark.parametrize("name", PLAYBOOK_NAMES)
     async def test_a_hidden_playbook_prompt_gets_unknown_prompt(self, armed, name):

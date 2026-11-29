@@ -10,6 +10,7 @@ from typing import Any
 from acb_auth import (UserContext, UserRole, get_current_user,
                       identity_read_failed, require_authenticated,
                       require_role)
+from acb_auth.secret_check import check_startup_secrets
 from acb_common import configure_logging, get_logger, get_settings
 from acb_common import db_busy
 from acb_common.db import TenantUnbound, clear_tenant, release_tenant
@@ -101,6 +102,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(settings.log_level)
     _log.info("gateway.startup", env=settings.acb_env)
+
+    # Task 574 (WS-2d, BO-8): the secrets that the gateway needs. Shadow (the
+    # default) logs each empty or public one by name and goes on. Enforce
+    # refuses the start. ⚠️ Keep it OUTSIDE every `try`, and before the first
+    # await: a swallow-all `except` would turn enforce into a log line.
+    # Fence: tests/unit/test_secret_startup_check.py.
+    check_startup_secrets("gateway", settings)
 
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
@@ -568,6 +576,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.pending_ask_prune_skipped", error=type(exc).__name__)
     try:
+        # The retention of the act record registers its prune hook at import
+        # (WS-PZ MM-1, gateway/member_action_prune.py). Its own try, as above.
+        from gateway import member_action_prune as _member_action_prune  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.member_action_prune_skipped", error=type(exc).__name__)
+    try:
         # The stub of `align.check` registers at import (WS-ALN ALN-1,
         # gateway/align/check.py). Its own try, for the reason above.
         from gateway.align import check as _align_check  # noqa: F401
@@ -587,6 +601,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway.kb_entities import graph as _kg_graph  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.graph_jobs_skipped", error=str(exc))
+    try:
+        # The Books customer pass of the graph (WS-KG KG-20,
+        # gateway/kb_entities/graph_connections.py) registers its detached kind
+        # and seed hook at import. Dark: the seed needs GRAPH_CONNECTION_ORGS,
+        # GRAPH_SWEEP_ORGS and API_CONNECTIONS_ORGS. Its own try, as above.
+        from gateway.kb_entities import graph_connections as _kg_connections  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.graph_connection_jobs_skipped", error=type(exc).__name__)
     try:
         # The failure sync kind, its seed hook and its prune hook register at
         # import (WS-TOF TOF-2e, gateway/failures/sync.py). Dark: each needs
@@ -1035,6 +1057,19 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # With GITHUB_APP_ENABLED off it answers 404. routes/github/webhook.py.
     "/webhooks/github",
 
+    # WS-MCP SW-72 — the release record that the deploy workflow posts.
+    # HMAC-SHA256 of the raw body (X-Metorite-Signature, through
+    # github.webhook.signature_ok) after a 64 KiB stream cap. The org comes
+    # only from the box setting RELEASE_RECORD_ORG, never from the body. With
+    # no RELEASE_RECORD_SECRET or no org it answers 404. It only stores the
+    # record. routes/releases.py.
+    "/releases",
+    # SW-72 — the signed read of the newest stored record, the base of the
+    # next record. The same cap, 404, HMAC and org checks as /releases, and a
+    # probe more than 5 minutes from now is 401. It reads in
+    # tenant_session(box org) and never writes. routes/releases.py.
+    "/releases/last",
+
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
     "/agent/webhook/{source}",
@@ -1280,6 +1315,31 @@ async def _provider_did_not_answer(request: Request, exc: ProviderDidNotAnswer):
     )
 
 
+# ── A sign-in check that got no answer is a 503, not a 500 ───────────────────
+# Task 4211. `authenticate()` gives False only for a refusal. A timeout, a 5xx
+# or a 429 of the check raises `ProviderSignInUnchecked`, so a route that
+# calls it with no handler of its own answers 503 with the words of
+# `provider_errors.sign_in_unchecked`, and not a 500.
+# Fence: tests/unit/test_email_sign_in_check.py.
+from email_ingestion.providers.base import ProviderSignInUnchecked  # noqa: E402
+
+
+@app.exception_handler(ProviderSignInUnchecked)
+async def _provider_sign_in_unchecked(request: Request, exc: ProviderSignInUnchecked):
+    from gateway.routes.email.provider_errors import (
+        SIGN_IN_RETRY_AFTER_SECS,
+        SIGN_IN_UNCHECKED_DETAIL,
+    )
+    _log.warning(
+        "email.sign_in_unchecked",
+        extra={"mail_path": request.url.path, "mail_step": exc.step},
+    )
+    return JSONResponse(
+        status_code=503, headers={"Retry-After": str(SIGN_IN_RETRY_AFTER_SECS)},
+        content={"detail": SIGN_IN_UNCHECKED_DETAIL, "code": "sign_in_unchecked"},
+    )
+
+
 # ── Tenant scope (MT-1c / H2) ── every HTTP request runs inside its own tenant
 # scope: opened empty here, filled in by `_with_resolved_access` when the auth
 # dependency resolves the caller's organization, released after the response.
@@ -1444,6 +1504,13 @@ class TenantScopeMiddleware:
             release_tenant(token)
 
 
+# SBX-2 (agent_sandbox.md §12.2 decision 9): the 4 MB cap and the log line of
+# each call that the sandbox sibling of branch 0 admitted. Pure ASGI, and
+# inside TenantScopeMiddleware, so the record of the call and the route run
+# in one task. Every other request passes through byte for byte.
+from gateway.sandbox_door import SandboxDoorLimits  # noqa: E402
+
+app.add_middleware(SandboxDoorLimits)
 app.add_middleware(TenantScopeMiddleware)
 
 # WS-41 I-7: cap an import upload BEFORE it is read. FastAPI spools a whole
@@ -1581,6 +1648,7 @@ if _HAS_MAF:
                 enriched = await enrich_instructions_with_memory(
                     agent, user_id, last_user_msg,
                     thread_id=_thread_id_for_mem,
+                    organization_id=_organization_id,
                 )
                 opts = agent.default_options
                 if isinstance(opts, dict) and enriched:
@@ -1943,6 +2011,15 @@ try:
     from gateway.routes.github.webhook import router as _github_webhook_router
 
     app.include_router(_github_webhook_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # WS-MCP SW-72 — POST /releases, in PUBLIC_ROUTES above. It
+    # authenticates itself with the HMAC of agent_coordination.md row SW-72.
+    from gateway.routes.releases import router as _releases_router
+
+    app.include_router(_releases_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -2524,6 +2601,22 @@ except Exception:  # pragma: no cover
 from gateway.routes.agent_kit import router as _agent_kit_router  # noqa: E402
 
 app.include_router(_agent_kit_router)
+
+# SBX-3a (agent_sandbox.md §12.5 decision 4): the one write route of the
+# sandbox door, `POST /sandbox/v1/batch`. Only a sandbox call reaches it, and
+# the door stays off while `SANDBOX_DOOR_ORGS` is empty. A plain import, so a
+# real import error stops the start and does not hide.
+from gateway.sandbox_batch import router as _sandbox_batch_router  # noqa: E402
+
+app.include_router(_sandbox_batch_router)
+
+# WS-MCP SW-77a — the heartbeat of an agent box (agent_coordination.md
+# SW-77a): the write of `report_box_health`, for a box token with
+# `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold the
+# caller's org. A plain import, so a real import error stops the start.
+from gateway.routes.box_health import router as _box_health_router  # noqa: E402
+
+app.include_router(_box_health_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md

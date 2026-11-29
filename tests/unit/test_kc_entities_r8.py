@@ -507,9 +507,12 @@ async def test_the_crm_rule_decides_the_customers(ns, app_engine, monkeypatch) -
     assert await _names(ns, seller_a, "customer") == {"Acme"}
     assert await _listed(ns, outsider_a, "customer") == []
     assert await _get_status(ns, outsider_a, eid) == 404
+    # q follows the CRM rule. It matches the name: an alias of a customer
+    # entity never matches (KG-31, task 4215, only the sweep writes one).
     _set_alias(ns, eid, "ACME-1")
-    assert await _listed(ns, outsider_a, "customer", "ACME-1") == []
-    assert len(await _listed(ns, seller_a, "customer", "acme-1")) == 1
+    assert await _listed(ns, outsider_a, "customer", "acme") == []
+    assert len(await _listed(ns, seller_a, "customer", "acme")) == 1
+    assert await _listed(ns, seller_a, "customer", "acme-1") == []
 
     _set_crm_access(ns, ns.org_a, "everyone", [])
     assert await _names(ns, outsider_a, "customer") == {"Acme"}

@@ -1,6 +1,6 @@
 # Workflows App — Project Plan (deterministic automation over the agent fleet)
 
-> **Product:** Metorite · **Feature:** Workflows app (`/workflows`) · **Updated:** 2026-11-12 · **Version:** 0.3 · **verified against code on 2026-08-03**
+> **Product:** Metorite · **Feature:** Workflows app (`/workflows`) · **Updated:** 2026-11-12 · **Version:** 0.3 · **code check of 2026-08-03 is old. The 2026-11-13 check covers only the trigger path in §6 and the F13 note**
 > **Status:** 🔄 Slices 1+2 built — data model (migration 132) + gateway API + MAF compiler/engine + `/workflows` visual editor + Module Studio + **Workflow Copilot (F14)** + **keyword capability search (F15; semantic → BO‑22)** + **event triggers (F10)** + **approval node with pause/resume via the Action Broker inbox (F11)** + **workflows as agent tools (F13)** + **run-history drill-in (F9 complete: a history row replays its recorded node results onto the canvas)** + **F1/F6 complete (gallery search + duplicate/delete, version rollback via the status-badge popover)** + **F3's logic vocabulary complete (wait node — inline under a minute, durable pause above it; approval and wait now both in the catalog/palette)**. All five trigger kinds live: manual, api, webhook, schedule, event. Engine semantics are locked by a golden trajectory eval (`evals/trajectories/test_workflow_engine_trajectory.py`, CI-blocking); orphaned `running` rows are swept to `failed` at gateway startup (paused runs survive — resume rebuilds from the pause snapshot). **R2 is mitigated (migration 134):** a published workflow whose unattended runs fail `AUTO_DISABLE_AFTER` times consecutively disables itself with a recorded reason, and `POST /{id}/enable` is the one-click way back.
 > **Clean-up pending (2026-11-14, task 3256).** The "agents" thesis of §0 predates D99 and D117. The palette still offers the old specialist agents, and a clean-up is planned. See the WFC rows of `ai_studio.md` §14 and the proposed decision D223. This note does not re-verify the rest of this spec.
 > **F13 is tenant-bound (2026-10-15).** In production the agent tools saw no workflow. The service read `workflows` without a tenant, and FORCE RLS returned zero rows. Now each tool passes the org of the agent run. The service binds that org for the list, the run row, the pause row and the status read. An approval resumes the run in the approver's org. With no org, a tool refuses. An agent cannot start a workflow with a wait that can pause, because no scan resumes a run with no org. Since H4 slice 6c part (c), the manual, schedule, webhook and event runs bind an org too (HANDOFF H-328). Fence: `tests/unit/test_workflows_tool_rls_r8.py`.
@@ -19,6 +19,7 @@
 > **Parent RFC:** [`docs/workflow-editor/README.md`](../../docs/workflow-editor/README.md) — stack selection (React Flow), the compile-to-MAF-Workflows decision, data model, editor UX, trigger taxonomy. Read it for *how*; this doc is *what, why, and why now*. Interactive mockup: `docs/workflow-editor/mockup.html`.
 > **Reference precedents:** [`task_manager_app.md`](task_manager_app.md) (app spec shape) · [`docs/app-workshop/README.md`](../../docs/app-workshop/README.md) §4.0 (the platform contract this app also enforces).
 > **Engine uplift backlog — §13 (added 2026-08-06).** A code-verified read of Paca's automation engine (`paca_pm_research_2026-08.md` §4–§6) against this engine, as eight scoped items **U1–U8** with done-whens, plus the `pm.*` binding that already ships and the five Paca features deliberately refused. §13 is **backlog, not built work**. It does not change Slice 3 (§8.3) or Slice 4 (§8.4).
+> **§15 added 2026-11-29 (D238.1, task 4350): PLANNED.** Email rules start workflows through `email.rule.matched`, and the rule action `ADD_TASK` adds a task. No slice is built.
 > **Policy amendment:** ADR-028 (see `system_architecture.md`) amends ADR-014 and `project_plan.md` C-09 / §2 non-goals — see §10.
 
 ---
@@ -92,7 +93,7 @@ Feature IDs `F1..F15`; Must/Should/Could is for v1 (phases in §8).
 | F10 | **Event triggers** — bind a workflow to platform events the way `webhook_routes` binds agents today | Must (shipped) | Fed by `/agent/webhook/{source}` and the ClickUp receiver via the ingestion event-hook registry; empty event_type matches all events from a source; full durability still rides BO‑20 |
 | F11 | **Approval node** — pause the run, surface in the approvals inbox, resume on approve / cancel on reject | Must (shipped) | Rides the Action Broker verbatim: the pause files a `workflow.resume_run` proposal into `pending_actions` (the /approvals inbox); resume replays completed nodes from stored outputs (no repeated side effects) — snapshot-based, no MAF checkpoint storage needed |
 | F12 | **Describe → generate → refine** — prompt bar on an empty canvas emits a full graph JSON conforming to the node schema | Should | Superseded by F14, which delivers this conversationally inside the editor |
-| F13 | **Workflows as tools** — published workflows callable by every agent via a `list_workflows`/`run_workflow`/`get_workflow_run` tool trio (`orchestrator/workflow_tools.py`, mirroring `app_tools.py`; same in-process entrypoints as the Run button, so approval gates bind identically); MCP exposure later | Must (shipped) | Three generic tools, not one per workflow — the catalog scales without bloating agent tool schemas |
+| F13 | **Workflows as tools** — published workflows callable by every agent through a `list_workflows`/`run_workflow`/`get_workflow_run` tool trio (`orchestrator/workflow_tools.py`, mirroring `app_tools.py`. The tools use the same in-process entrypoints as the Run button, so approval gates bind identically). MCP exposure comes later | Must (shipped) | Three generic tools, not one per workflow — the catalog scales without bloating agent tool schemas. **Chat parity (checked in the code 2026-11-26):** F13 does not carry the editor acts. HTTP tools of AI Studio carry some of them. `studio_workflow_read` reads a workflow. It is in the pack `studio-more`, which follows `studio`. `studio_workflow_publish` (publish and rollback) and `studio_workflow_live` (enable and disable) are in the pack `studio-workflows`. That pack is dark, and only an owner `TOOL_PACKS` line turns it on. No chat tool arms or disarms one trigger, because `studio_workflow_trigger` is not built. `ai_studio.md` rows E13a, E13b and E13c own these acts (STB-6, task 2134) |
 | F14 | **Workflow Copilot** — a chat panel in the editor (Palette \| Copilot tabs): the maker describes a change, the copilot emits the full updated graph; **modules the graph needs that don't exist are generated, AST-validated, and saved automatically** (provenance `auto_created`, `generated_by: workflow-copilot`); graph applies to the canvas with one-click undo, and is never saved server-side without the maker | Must (shipped) | One named-issue repair round against the same validators as publish; the copilot never invents capabilities — it only wires what the catalog serves |
 | F15 | **Capability search** — keyword-ranked search over the live catalog (agents/tools/integrations/modules/node types); powers BOTH the palette's search box and the copilot's shortlist, and the palette rolls tools up under their integration with counts | Must (shipped) | **Deliberately keyword-only** (owner decision 2026-07-30): semantic ranking belongs to the platform, not this app — see **BO‑22** (platform semantic-search service, `FOUNDATION_BUILDOUT_CHECKLIST.md`); `search.py` keeps the API shape so BO‑22 swaps in as a ranking backend. The palette and the copilot see the same ranking either way |
 
@@ -212,7 +213,10 @@ Modules are the "programmatic modules generated via a conversational interface" 
 - `GET/POST /workflows/modules` · `GET/PUT/DELETE /workflows/modules/{id}` · `POST /workflows/modules/generate` (conversational generate/refine) · `POST /workflows/modules/{id}/test`
 - `GET /workflows/catalog/search?q=&kinds=` — keyword-ranked search over the live capability catalog (palette + copilot shortlist; semantic backend arrives with BO‑22)
 - `POST /workflows/{id}/copilot` — chat-to-build: returns `{reply, graph, created_modules, issues, problems}`; generated modules persist, the graph is client-applied
-- Triggers ride the workflow document (`PUT /workflows/{id}` persists trigger bindings; publish activates them)
+- Triggers ride the workflow document. `PUT /workflows/{id}` writes `workflow_triggers` directly (`crud.py`). The scans and the hook door read `t.enabled AND w.status = 'published'` (`scheduler.py`, `triggers.py`, `hooks.py`). They run only for an org on `WORKFLOW_UNATTENDED_ORGS`. **Owner decision of 2026-11-13, D-number pending:** arming a trigger needs `workflows:publish`. STB-6c (`ai_studio.md` E13c) built two doors that obey it.
+  - `POST /workflows/{id}/triggers/{kind}/state` arms or disarms ONE schedule, webhook or event trigger. The body is `{enabled, trigger_id}`. A caller names `trigger_id` only when the workflow holds two or more triggers of the kind. A `manual` or `api` trigger gets 422. The E3 author rule holds for a Studio record trigger. A draft or a disabled workflow takes the flag, and the answer says `live: false`. `live` is true only for a published workflow in a listed org. A schedule that turns on starts from a new baseline, so no catch-up tick fires.
+  - **The Save gate.** Without `workflows:publish`, a Save that arms a trigger gets 403 and writes nothing. (1) The rule covers each workflow with a version, published or disabled, because an enable writes only the status. Only a draft that was never published is free of it, and its first publish needs the right. (2) The Save arms each schedule, webhook or event trigger that is on in the Save and was not on before it. So an add, a turn-on and a config change of a trigger that is on each arm. (3) Each copy counts. A Save that arms nothing needs no right.
+  - Open: a Save does not check `updated_at`. So an old editor tab can undo an arm or a disarm of the route. Open: a delete takes its locks in the other order, so it can deadlock with the route or a Save.
 
 - `POST /workflows/{id}/disable` · `POST /workflows/{id}/enable` — take a workflow off its triggers / put it back on the version it already has (R2). Enable is not publish: when the auto-disable policy trips on a transient outage the graph is fine, and minting a version would be noise. 409 if the workflow was never published; idempotent when it is already live
 
@@ -637,6 +641,59 @@ The owner asked for three things. A one-time workflow goes to the archive by its
 Slices: OTW-11 (task 3027, rung 1) and OTW-12 (task 3028, rung 3).
 
 ---
+
+## 15. Email rules and workflows (D238.1, D238.2, 2026-11-29)
+
+**Status: PLANNED.** Planning task 4350 wrote this section. No slice is built.
+
+**The owner's example.** "When someone emails XYZ, add the item to my projects." On `main` no automatic path does this. The email rules have no task action and no workflow action (`routes/email/automation/actions.py`). The workflow engine serves only `pm.*` and `people.*` events (`EVENT_TOPICS` in `routes/workflows/catalog.py`). Mail-to-task (`routes/tasks/capture_email.py`) runs only when a member clicks it.
+
+### 15.1 The boundary
+
+1. **A rule matches.** The email rule engine stays the one place that decides which mail matches a rule. It holds the AI match, the learning and the held cards.
+2. **A workflow acts across apps.** A step that reaches another app runs on this engine, as G5 of §1.2 asks.
+3. **One bridge.** A rule action starts a workflow through an event on the one bus. The rule engine calls no workflow route and keeps no copy of a graph.
+4. **One task action.** A rule can put the mail in the task store with no workflow, because that is the most common need.
+5. **The freeze.** The rule engine gets no other new action type. A new kind of step is a workflow node.
+
+### 15.2 The event `email.rule.matched`
+
+- **When.** A rule with the action `START_WORKFLOW` applies to one message. One message and one rule emit one event, also when the rule runs again on the same message.
+- **Beside `message.received`.** §14.2 plans `email` / `message.received` for one-time workflows: every inbound message, matched by its thread and its sender. `email.rule.matched` is a second topic on the same bus, and it fires only for a rule match. Both come from the one emit site. Neither replaces the other.
+- **The emit site.** The one emit site of the core events (`core_events.py`, `EMIT_SITES`), after the commit of the rule result, behind `CORE_EVENTS_ORGS`. It extends STU-E12 (task 2379), and it adds no second bus.
+- **The payload.** `organization_id`, `account_id`, `rule_id`, `thread_id`, `message_id`, the sender address and `mailbox_owner`. It holds no subject and no body. A workflow step that needs the text reads it through the email door, as the author of the workflow.
+- **The author check.** Mail is private. An event starts a workflow only when the author of the workflow may read that mailbox: its owner, or a member of a shared mailbox (`shared_mailbox.md`). The check runs in the org-bound session of `dispatch_event`, as the record trigger of STU-E3 does. It runs at each event, so an author who loses access to the mailbox starts no run from then on.
+- **The match.** A trigger on `email.rule.matched` must name `match.rule_id`. The trigger editor and the publish route refuse a trigger without it. So no workflow hears every mailbox of the org. The match uses the `match` field and the claim of OTW-1 (§14.1 items 2 and 3, task 3012). So ERW-1 waits on OTW-1, and it adds no second match grammar.
+- **Who may arm it.** The publish route accepts a trigger on `email.rule.matched` only when its author owns the rule, or is a member of the shared mailbox of the rule. Only the author of a workflow adds or changes its trigger. So a member cannot hang a workflow on the rule of another member.
+- **The flag.** An event run is an unattended run. It binds its org only for an org that `WORKFLOW_UNATTENDED_ORGS` lists, and that flip stays the owner's (the header of this spec).
+
+### 15.3 The action `ADD_TASK`
+
+- It calls the mail-to-task seam of `capture_email.py`, for the mailbox owner, through `item_source()`. It writes no SQL of its own.
+- It keeps the idempotency of that seam: a second run on the same message returns the open task (`origin->>'email_id'`).
+- The option `project_id` names a project that the owner may write. With no option, the task goes in the owner's own inbox.
+- The AI draft of the title counts in the daily AI budget of the mailbox (`llm_slot` in `email_ingestion/llm_cap.py`, EM-T4b). With no budget left, the task gets the subject as its title and the run says so.
+- An "Undo" on the result card deletes the task, as the other rule results undo.
+
+### 15.4 The chat
+
+- "When mail from Acme arrives, add it to my Sales project" makes one rule card with `ADD_TASK`.
+- "... and when it asks for a quote, add a note on the Acme deal" makes one card that holds a rule with `START_WORKFLOW` and a draft workflow with its trigger. The member approves both at once, and both commit in one transaction.
+- **A write step proposes.** A workflow run cannot yet write as a verified member (the header of this spec, "Still open after part (c)"). So the deal note is a held card in the author's "Needs you", the shape of §14.1 item 5. The author approves it, and the write runs in the author's own session through the one action door. Auto-apply waits on the same open item.
+- The card names the rule and the workflow, and the member sees one automation. The email app shows "Then: start <workflow>" on the rule. The workflow shows "When the mail rule <name> matches" on its trigger. Each links to the other.
+
+### 15.5 The slices
+
+| Slice | Task | What it does | Tier | Fence |
+|---|---|---|---|---|
+| ERW-0 | 4350 | This section and D238 | LOW | `tests/unit/test_doc_names_resolve.py`, `tests/unit/test_decision_ids.py` |
+| ERW-1 | 4352 | The event, its emit site, the author check, the required `match.rule_id` and the arm rule (§15.2). Waits on OTW-1 (task 3012) | HIGH | R8 tests: one event per message and rule, the org of the event, no run for an author who cannot read the mailbox, no run after the author loses access, a trigger with no rule id is refused, a trigger on the rule of another member is refused |
+| ERW-2 | 4353 | The action `ADD_TASK` (§15.3) | STANDARD | R8 tests: one task for two runs on one message, a project that the owner cannot write is refused, the budget fallback |
+| ERW-3 | 4354 | The freeze: a test pins the set of rule action types | LOW | `tests/unit/test_email_rule_actions_frozen.py` fails when a new type appears, and its message names D238.1 |
+| ERW-4 | 4355 | The chat card that makes a rule alone, or a rule and a workflow in one transaction (§15.4) | STANDARD | Chat parity rows, an R8 test of one transaction, and two eval cases |
+| ERW-5 | 4356 | The two links in the UI: the rule shows its workflow, and the trigger shows its rule | STANDARD | A vitest and the visual review |
+
+The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. OTW-1 (task 3012) blocks ERW-1. ERW-1 and ERW-2 block ERW-4, and ERW-4 blocks the demo. The demo needs `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` for the pilot org. Each flip is the `enforcement-flip` act.
 
 ## Board record (2026-08-09) — moved from work_plan.md §2
 

@@ -25,6 +25,7 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import dataclasses
@@ -955,17 +956,25 @@ class _ProfileMarkHold:
     leaves, so the relay never gets a mark that the stream did not send.
     Fence: ``tests/unit/test_profile_used_event.py``."""
 
-    __slots__ = ("_event",)
+    __slots__ = ("_event", "_more")
 
     def __init__(self, event: dict[str, Any] | None = None) -> None:
         self._event = event
+        self._more: list[dict[str, Any]] = []
+
+    def add(self, event: dict[str, Any] | None) -> None:
+        """Hold one more event for the same release (WT-4: the pack switch)."""
+        if event is not None:
+            self._more.append(event)
 
     def after(self, event: Any) -> tuple[str, ...]:
-        """The SSE line of the mark when *event* is the first output, else ()."""
-        if self._event is None or not _is_answer_event(event):
+        """The SSE lines of the held events when *event* is the first output,
+        else ()."""
+        if (self._event is None and not self._more) or not _is_answer_event(event):
             return ()
-        mark, self._event = self._event, None
-        return (_sse(mark),)
+        marks = ([self._event] if self._event is not None else []) + self._more
+        self._event, self._more = None, []
+        return tuple(_sse(mark) for mark in marks)
 
 
 def _member_profile_block(agent_name: str) -> str:
@@ -1387,8 +1396,114 @@ def _chat_focus_block(agent_name: str) -> str:
         member = _email_ctx_member()
         if not org or not member or not chat_focus.focus_on(org):
             return ""
+        ctx = artifact_context()
         return chat_focus.orchestrator_block(
-            chat_focus.bound_focus(artifact_context(), member))
+            chat_focus.bound_focus(ctx, member), chat_focus.bound_list(ctx, member))
+    except Exception:
+        return ""
+
+
+async def _prime_chat_guidance(agent_name: str) -> None:
+    """Bind the guidance of the task in focus into the run, or bind nothing.
+
+    MEM-11 (``memory_architecture.md`` §11.2). Only the orchestrator, and only
+    after :func:`_prime_chat_focus`, because the task is the item in focus of
+    THIS run. The org and the member come from the run boundary, never from
+    the payload (R5). With ``CHAT_GUIDANCE_ORGS`` off, nothing is read or
+    bound. Never raises, apart from a cancel of the turn.
+    """
+    if agent_name != _EMAIL_CTX_AGENT:
+        return
+    try:
+        from orchestrator import chat_guidance
+    except ImportError:
+        return
+    await chat_guidance.prime(str(_current_run_org() or ""), _email_ctx_member())
+
+
+def _chat_guidance_block(agent_name: str) -> str:
+    """The orchestrator's block of the guidance of the task in focus, or ``""``.
+
+    It reads the run binding that :func:`_prime_chat_guidance` set, and no
+    database. ``chat_guidance.block`` checks each gate again. No exception
+    escapes."""
+    if agent_name != _EMAIL_CTX_AGENT:
+        return ""
+    try:
+        from orchestrator import chat_guidance
+
+        return chat_guidance.block(str(_current_run_org() or ""), _email_ctx_member())
+    except Exception:
+        return ""
+
+
+async def _prime_chat_glossary(agent_name: str) -> None:
+    """Bind the member's glossary terms of the run's org into the run, or bind nothing.
+
+    MEM-10 (``memory_architecture.md`` §11.2). Only the orchestrator, and only
+    for the verified member of a solo room. The org and the member come from
+    the run boundary, never from the payload (R5). With ``CHAT_GLOSSARY_ORGS``
+    off, nothing is read or bound. Never raises, apart from a cancel of the
+    turn.
+    """
+    if agent_name != _EMAIL_CTX_AGENT:
+        return
+    try:
+        from orchestrator import chat_glossary
+    except ImportError:
+        return
+    await chat_glossary.prime(str(_current_run_org() or ""), _email_ctx_member())
+
+
+def _chat_glossary_block(agent_name: str) -> str:
+    """The orchestrator's block of the member's glossary terms, or ``""``.
+
+    It reads the run binding that :func:`_prime_chat_glossary` set, and no
+    database. ``chat_glossary.block`` checks each gate again. No exception
+    escapes."""
+    if agent_name != _EMAIL_CTX_AGENT:
+        return ""
+    try:
+        from orchestrator import chat_glossary
+
+        return chat_glossary.block(str(_current_run_org() or ""), _email_ctx_member())
+    except Exception:
+        return ""
+
+
+async def _prime_chat_concerns(
+    agent_name: str, *, delegated: bool, shows_cards: bool, batch_thread: bool,
+) -> None:
+    """Bind the topics that the member watches into the run, or bind nothing.
+
+    PZ-57b (``personalization.md`` §20.1 item 3). Only the orchestrator, in
+    the member's own web chat: a run that shows cards, not a batch run and
+    not a delegated run, for the verified member of a solo room. The org and
+    the member come from the run boundary, never from the payload (R5). With
+    ``ASSISTANT_PROFILE_CONCERNS_ORGS`` off, nothing is read or bound. Never
+    raises, apart from a cancel of the turn.
+    """
+    if agent_name != _PROFILE_AGENT or delegated or batch_thread or not shows_cards:
+        return
+    try:
+        from orchestrator import chat_concern
+    except ImportError:
+        return
+    await chat_concern.prime(str(_current_run_org() or ""), _email_ctx_member())
+
+
+def _chat_concern_block(agent_name: str) -> str:
+    """The orchestrator's block of the topics that the member watches, or ``""``.
+
+    It reads the run binding that :func:`_prime_chat_concerns` set, and no
+    database. ``chat_concern.block`` checks each gate again. No exception
+    escapes."""
+    if agent_name != _PROFILE_AGENT:
+        return ""
+    try:
+        from orchestrator import chat_concern
+
+        return chat_concern.block(str(_current_run_org() or ""), _email_ctx_member())
     except Exception:
         return ""
 
@@ -2265,6 +2380,40 @@ async def _apply_pack_turn(
         return None
 
 
+async def _pack_switch_event(
+    task: asyncio.Future[Any] | None, applied: Any, run_ctx: dict[str, Any],
+    *, agent_name: str,
+) -> dict[str, Any] | None:
+    """The CUSTOM event ``chat_pack_switched`` for this turn, or None (WT-4,
+    ``one_assistant_context.md`` §9.4).
+
+    It is a signal beside layer (a), not a router: it compares the sticky set
+    that ``begin_turn`` read with the packs that the apply loaded
+    (``tool_packs.pack_switch_label``). The flag off gives no task, so None.
+    A held chat gets None. The hold is READ through ``_tool_injection._pack_held``
+    and never written, cleared or re-keyed, and a Redis fault reads as held
+    (it fails closed). The org is the bound tenant, never request input (R5).
+    The event rides ``_ProfileMarkHold``, so a turn that never answers sends
+    none. It never raises."""
+    if task is None or applied is None or not task.done() or task.cancelled():
+        return None
+    try:
+        turn, _allowed = task.result()
+        from acb_skills import tool_packs
+
+        label = tool_packs.pack_switch_label(turn, applied.record.slugs)
+        if label is None:
+            return None
+        from orchestrator._tool_injection import _pack_held
+
+        if await _pack_held(agent_name, run_ctx):
+            return None
+        return {"type": "CUSTOM", "name": tool_packs.PACK_SWITCH_EVENT,
+                "value": {"label": label}}
+    except Exception:  # a line never costs the turn
+        return None
+
+
 def _pack_loader(agent: Any) -> Any | None:
     """The ``LoadSkillTools`` of the run's view of *agent*, or None."""
     try:
@@ -2614,9 +2763,10 @@ class _EarlyReads:
 
 
 def _start_focus_read(slot: tuple[str, str, str] | None) -> asyncio.Future[Any] | None:
-    """The read of the stored item in focus of *slot* (HRD-11a), or None.
+    """The read of the stored item in focus of *slot* (HRD-11a), with the
+    last list of the chat (HRD-11b), or None.
 
-    ``chat_focus.read_focus`` never raises, and it reads nothing when its org
+    ``chat_focus.read_record`` never raises, and it reads nothing when its org
     is not the bound tenant of the run."""
     if slot is None:
         return None
@@ -2624,7 +2774,7 @@ def _start_focus_read(slot: tuple[str, str, str] | None) -> asyncio.Future[Any] 
         from acb_skills import chat_focus
     except ImportError:  # no item, never the turn
         return None
-    return asyncio.ensure_future(chat_focus.read_focus(*slot))
+    return asyncio.ensure_future(chat_focus.read_record(*slot))
 
 
 def _crm_questions_on(org: Any) -> bool:
@@ -3140,6 +3290,7 @@ _USER_INPUT_TIMEOUT = int(os.environ.get("ASK_USER_TIMEOUT", "3600"))
 def resolve_user_input(
     request_id: str, answer: str, was_freeform: bool = True,
     *, thread_id: str | None, responder: str | None = None, declined: bool = False,
+    taken: concurrent.futures.Future[bool] | None = None,
 ) -> bool:
     """Resolve a pending ``ask_user`` request with the user's answer.
 
@@ -3158,6 +3309,14 @@ def resolve_user_input(
 
     AUTO-7a: a run with no person present answers no card and no question,
     of its own run or of a live chat, so it resolves nothing.
+
+    *taken* (task 4036): a Future that the caller may pass. A run on another
+    event loop takes the answer later, in a callback on its own loop. Then
+    this sets *taken* running, returns True, and the callback sets it to
+    whether the answer reached the Future. A Future that ``pending_ask.park``
+    popped first takes nothing, so the caller must not mark the answer as
+    taken. On the same loop this leaves *taken* pending, because the bool
+    is final.
     """
     if no_person_present():
         _log.warning("executor.user_input_no_person", request_id=request_id[:12])
@@ -3197,9 +3356,21 @@ def resolve_user_input(
         # ``call_soon`` read as "no answer", and the run was parked over it.
         fut.set_result(payload)
         return True
-    loop.call_soon_threadsafe(
-        lambda: (not fut.done()) and fut.set_result(payload)
-    )
+    def _apply_on_run_loop() -> None:
+        # The same rule as the check above, read again on the run's loop: a
+        # Future that left ``_pending_user_input`` has no waiter. The park pops
+        # it with no await after its last check, so an answer either reaches
+        # the run, or it reaches nothing and the caller takes the late path.
+        took = not fut.done() and _pending_user_input.get(request_id) is fut
+        if took:
+            fut.set_result(payload)
+        if taken is not None:
+            with contextlib.suppress(Exception):
+                taken.set_result(took)
+
+    if taken is not None:
+        taken.set_running_or_notify_cancel()
+    loop.call_soon_threadsafe(_apply_on_run_loop)
     return True
 
 
@@ -8033,6 +8204,8 @@ async def run_agent_stream(
     # PZ-20b: the "used your profile" mark, held until the first output. The
     # Tier 1 path fills it after its compose step, and Tier 2 keeps it.
     _mark = _ProfileMarkHold()
+    # WT-4: the pack-switch event, held with the profile mark (see below).
+    _pack_switch: dict[str, Any] | None = None
 
     try:
         # WS-67 OA-7c: the read of layer (a) runs beside the load, and the
@@ -8141,12 +8314,12 @@ async def run_agent_stream(
             # the injection gates none twice. The build reads the server's
             # run context: the bound tenant, the chat, the member and the H-236
             # answer. Each run builds its packs again (condition 1).
+            _pack_ctx = {**dict(_ctx_now()), "run_id": run_id,
+                         "session_id": thread_id or run_id, "agent_name": agent_name,
+                         "member": _corr_user, "batch_thread": _batch_thread,
+                         "no_egress": _stream_no_egress}
             _pack_apply = await _apply_pack_turn(
-                _pack_task, agents,
-                {**dict(_ctx_now()), "run_id": run_id,
-                 "session_id": thread_id or run_id, "agent_name": agent_name,
-                 "member": _corr_user, "batch_thread": _batch_thread,
-                 "no_egress": _stream_no_egress},
+                _pack_task, agents, _pack_ctx,
                 agent_name=agent_name,
                 tool_scope=_merged_tool_scope(
                     loaded.config.get("tool_scope") or None, _agent_md_spec,
@@ -8154,6 +8327,9 @@ async def run_agent_stream(
                 agent_config=loaded.config,
                 is_authorized=_authorizer,
             )
+            # WT-4: the switch line, read-only on the hold mark.
+            _pack_switch = await _pack_switch_event(
+                _pack_task, _pack_apply, _pack_ctx, agent_name=agent_name)
             _laps.lap("packs")
             _apply_own_tool_scope(
                 agents, loaded.config.get("own_tool_scope") or None,
@@ -8209,6 +8385,12 @@ async def run_agent_stream(
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
                 )
+            if _pack_apply is not None and agents:
+                # TOF-5a-1: a skill whose MCP server did not attach is a log
+                # line. TOF-5a-2 closes the gap.
+                from orchestrator._tool_injection import _log_skill_mcp_unattached
+
+                _log_skill_mcp_unattached(_pack_apply, agents[0])
             _laps.lap("mcp")
 
             # Per-session workspace override (Custom Apps builder sessions):
@@ -8367,6 +8549,25 @@ async def run_agent_stream(
             # there is no slot, and this binds nothing.
             await _prime_chat_focus(_focus_slot, _early.focus)
             _laps.lap("focus")
+            # MEM-11: the guidance of the task in focus, read as the member
+            # through the reader of the MCP edge. With the flag off, or no
+            # task in focus, this binds nothing.
+            await _prime_chat_guidance(agent_name)
+            _laps.lap("guidance")
+            # MEM-10: the member's own glossary terms of the run's org, read
+            # through the reader of the Notes route. With the flag off, or a
+            # shared room, this binds nothing.
+            await _prime_chat_glossary(agent_name)
+            _laps.lap("glossary")
+            # PZ-57b: the topics that the member watches, read through the one
+            # reader of the concerns. Only the member's own web chat. With the
+            # flag off, a shared room, a batch or a delegated run, this binds
+            # nothing.
+            await _prime_chat_concerns(
+                agent_name, delegated=_delegated_run, shows_cards=shows_cards,
+                batch_thread=_batch_thread,
+            )
+            _laps.lap("concerns")
             # WS-63 PZ-34 (§15.4): the briefing of the member's other chats,
             # bound for this run only, for the sync context. A delegated, a
             # batch or a card-less run (WhatsApp) gets none. One second at
@@ -8778,6 +8979,7 @@ async def run_agent_stream(
                 # serves the mark. After the access check, so a refused run
                 # has none. The hold sends it with the first output only.
                 _mark = _ProfileMarkHold(_profile_used_event(agent_name))
+                _mark.add(_pack_switch)  # WT-4: one line, with the first output
                 # Chat speed SPD-1: the steps of a native run's setup, logged
                 # once, just before its stream opens.
                 _laps.log(agent_name, run_id)
@@ -12505,6 +12707,24 @@ def _context_preamble_parts(
     focus_ctx = _chat_focus_block(agent_name)
     if focus_ctx:
         parts.append(focus_ctx)
+
+    # MEM-11 (memory_architecture.md §11.2): the guidance blocks of the task
+    # in focus, nearest first, as data, right after the focus block. From the
+    # run binding that `_prime_chat_guidance` set, never from the payload
+    # (R5). Off (CHAT_GUIDANCE_ORGS), nothing is added.
+    parts.extend(filter(None, [_chat_guidance_block(agent_name)]))
+
+    # MEM-10 (memory_architecture.md §11.2): the member's own glossary terms
+    # of the run's org, as data, right after the guidance block. From the run
+    # binding that `_prime_chat_glossary` set, never from the payload (R5).
+    # Off (CHAT_GLOSSARY_ORGS), nothing is added.
+    parts.extend(filter(None, [_chat_glossary_block(agent_name)]))
+
+    # PZ-57b (personalization.md §20.1 item 3): the topics that the member
+    # watches, as data, right after the glossary block. Only the member's own
+    # chat, from the run binding that `_prime_chat_concerns` set, never from
+    # the payload (R5). Off (ASSISTANT_PROFILE_CONCERNS_ORGS), nothing is added.
+    parts.extend(filter(None, [_chat_concern_block(agent_name)]))
 
     # Memory context (pre-enriched by the route handler from Mem0) —
     # inject as a system-level preamble so Tier 2 agents also benefit.
