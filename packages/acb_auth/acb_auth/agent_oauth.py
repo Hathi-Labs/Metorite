@@ -311,6 +311,14 @@ RUN_WAITING_REF_TARGET_MAX = 254
 #: SW-117. The code of the 422 of a holder that the gateway refuses. The edge
 #: maps it to one fixed text.
 RUN_WAITING_REF_REFUSED = "waiting_ref_refused"
+#: SW-118 (``agent_coordination.md`` §3.12.12). The kinds of taker that a
+#: handoff note may name in ``handoff.to``: another task run, a session label
+#: of the same member (a lane), and a member. ONE copy for both units. A
+#: taker grants nothing: it is display data.
+RUN_HANDOFF_TO_KINDS: tuple[str, ...] = ("run", "lane", "member")
+#: SW-118. The code of the 422 of a taker that the gateway refuses. The detail
+#: names the kind too, and the edge maps each kind to one fixed text.
+RUN_HANDOFF_TO_REFUSED = "handoff_to_refused"
 
 
 def answer_change_enabled() -> bool:
