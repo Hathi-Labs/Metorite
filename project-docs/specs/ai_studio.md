@@ -249,6 +249,7 @@ Studio uses the built engine (`gateway/routes/workflows/`, D6, ADR-028). It comp
 - **A human step** (E4): the step makes a task in the one task store (`pm_tasks`) for a person, then waits until the task is done. A **playbook** is a workflow whose steps are mostly human steps. It needs no second engine.
 - **Catalog nodes** (E5): any action of §3.2 is a node, including an MCP tool.
 - **Fan-in and loops** (E2): `workflows_app.md` §8.3b and §8.3c, unchanged.
+- **Mail** (D238.1): an email rule decides which mail matches, and a workflow does the steps in other apps. The rule action `START_WORKFLOW` starts a workflow through the event `email.rule.matched` (`workflows_app.md` §15).
 
 ⚠️ **An unattended run must bind its tenant first.** Today the event, schedule and webhook runs do not (`workflows_app.md` header, HANDOFF H-328, H4 slice 6c). No S1 workflow goes live on production for a second organization until that lands.
 
