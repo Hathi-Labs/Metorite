@@ -1832,8 +1832,12 @@ async def _agent_map_summary(
     pairs = sorted({(str(x.from_id), str(x.to_id)) for x in lines[:MAP_SUMMARY_SESSIONS_MAX]}
                    | (outside.lines if outside else set()))
     # SW-115: the newest event of each pair, for the team of each node.
-    line_at = {**(outside.times if outside else {}),
-               **{(str(x.from_id), str(x.to_id)): x.last_at for x in lines}}
+    line_at = dict(outside.times if outside else {})
+    for x in lines:
+        pair = (str(x.from_id), str(x.to_id))
+        seen_at = line_at.get(pair)
+        if seen_at is None or (x.last_at is not None and x.last_at > seen_at):
+            line_at[pair] = x.last_at
     shown_lines = pairs[:MAP_SUMMARY_SESSIONS_MAX]
     teams = _teams(shown_lines, line_at)
     extra: dict[str, Any] = {}
