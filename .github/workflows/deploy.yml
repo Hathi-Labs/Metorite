@@ -1605,8 +1605,11 @@ jobs:
       RELEASE_SHA: ${{ needs.release-commit.outputs.sha }}
     # `reach=unreachable` when ssh never connected from this runner (H-142).
     # The `pull-delivery` job reads it. Empty on every other path.
+    # SW-72: `stale` is true when this run skipped a commit that `release`
+    # already passed. The `release-record` job reads it.
     outputs:
       reach: ${{ steps.deploy.outputs.reach }}
+      stale: ${{ steps.stale.outputs.stale }}
     steps:
       # ── OUTCOME-VERIFIED DEPLOY ──────────────────────────────────────────
       # Why this shape: the remote deploy script runs to "Deployment complete"
@@ -2349,3 +2352,72 @@ jobs:
           done
           echo "Health check failed after 30 attempts (~5min)"
           exit 1
+
+  # ── SW-72: the release record (agent_coordination.md row SW-72) ─────────
+  #
+  # After the release is live, post ONE signed record to POST /releases. The
+  # gateway stores it, and the read of the stages (`work_stage`) then shows
+  # `release` and `live` as passed for each task whose merged pull request
+  # the record lists. `scripts/post_release_record.sh` holds the steps.
+  #
+  # ⚠️ IT NEVER TURNS A RELEASE RED. `continue-on-error: true`, the script
+  # exits 0 on every fault, and NO job needs this one.
+  #
+  # A release that stores no record keeps its pull requests. The script
+  # takes the base of the pull request window from the newest STORED record
+  # (the signed `POST /releases/last`), not from what the box served before
+  # the apply. So the next stored record also lists the pull requests of each
+  # release before it that stored none, up to the cap of 500. With no stored
+  # record, no answer, or a base that is not an ancestor, the window is the
+  # last 72 hours. The gateway merges a second post of one served commit (the
+  # union of `pr_refs`), so a re-run never meets a short list that blocks it.
+  #
+  # It runs only when the release is proved live: the deploy passed, the run
+  # was not stale, and either the push path reached the box or `pull-delivery`
+  # proved the delivery. The script also requires /version `sha` and
+  # `applied_sha` to contain the release commit before it posts.
+  #
+  # The commit is `needs.release-commit.outputs.sha`, never `github.sha`: on a
+  # slot run they differ (CIV-30). No concurrency group: it does not touch the
+  # box. The key and the org are the owner's: the secret METORITE_RELEASE_KEY
+  # and the variable METORITE_RELEASE_ORG. With either one empty, the script
+  # prints a notice and posts nothing.
+  release-record:
+    name: "Release record (SW-72)"
+    runs-on: ubuntu-latest
+    needs: [deploy, pull-delivery, release-commit]
+    if: >-
+      ${{ always()
+      && needs.deploy.result == 'success'
+      && needs.deploy.outputs.stale != 'true'
+      && (needs.deploy.outputs.reach != 'unreachable' || needs.pull-delivery.result == 'success') }}
+    continue-on-error: true
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # FULL history, for the first-parent log and `commit_contains`. The
+      # release commit, like every release job (CIV-30, test_green_pointer.py).
+      # The step below fetches main, so a served commit that is newer than
+      # the release commit is in the clone too.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-commit.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Post the release record
+        shell: bash
+        env:
+          METORITE_RELEASE_KEY: ${{ secrets.METORITE_RELEASE_KEY }}
+          METORITE_RELEASE_ORG: ${{ vars.METORITE_RELEASE_ORG }}
+          RELEASE_SHA: ${{ needs.release-commit.outputs.sha }}
+          GATEWAY_URL: https://api.metorite.com
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          timeout 30 git fetch -q --no-tags origin main || true
+          # A release commit from before SW-72 has no script. Say so, stay green.
+          if [ ! -f scripts/post_release_record.sh ]; then
+            echo "::notice title=Release record::The release commit has no scripts/post_release_record.sh, so no record is posted."
+            exit 0
+          fi
+          bash scripts/post_release_record.sh
