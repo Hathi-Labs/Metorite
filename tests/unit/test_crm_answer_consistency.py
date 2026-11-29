@@ -21,7 +21,9 @@ R7 fences named here, one for each part:
    the confidence rule asks first only when the totals differ.
 5. ``crm-amount-ex-gst``: the amount pick prefers the most filled currency
    field that the evidence marks as excluding GST.
-6. ``crm-value-alias``: a filter value counts its case and short forms.
+6. ``crm-value-alias``: a filter value counts its case and short forms. A
+   value of another script counts only itself (task 4280). Mutation: the old
+   ASCII fold gives 5 red tests, here and in the R8 file.
 7. ``crm-filter-line``: each filter of a module total is stated.
 8. ``crm-generic-words``: no word of the incident's org reaches product code.
 """

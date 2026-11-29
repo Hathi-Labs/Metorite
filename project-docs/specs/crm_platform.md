@@ -8588,6 +8588,9 @@ total of each of the first 2 fields, with the call's filters.
 #### 18.16.6 Part 6: each spelling of a value
 
 - A filter on a text or a select field of a module matches in any case.
+- A value keeps the letters, digits and marks of every script. A value with
+  no letter and no digit matches only itself (task 4280, a live fault that
+  counted every value of another script as one).
 - `field_sql.text_matches` reads the distinct values of the field, and
   `terms.value_matches` counts each spelling of the value and each short
   form of it.
