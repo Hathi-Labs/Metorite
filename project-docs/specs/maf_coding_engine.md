@@ -8,10 +8,7 @@ PR #591) and WS-43t1 (the structured history path, PR #595) are built and
 dark (2026-10-03). The D85 interim block is built and LIVE (2026-10-03,
 §7.9): a shared agent gets no shell tool until `covers()` is true for it,
 and a guard always refuses its Copilot CLI shell. D129 extends the block to
-personal agents (task 808, built 2026-11-21). Task 3850 gates the load-time
-install of declared deps (built 2026-11-22, §7.9). Only a first-party repo
-installs them. A tenant repo that declares deps does not load. The loader
-still imports a tenant repo's `agents.py` in the gateway. WS-43d (Projects track
+personal agents (task 808, built 2026-11-21). WS-43d (Projects track
 step 1) is built and dark, merged in PR #603 (2026-10-04). WS-43u (Projects
 track step 2, the instructions for code) is built and dark (2026-10-04, in
 review): a run that holds `run_command` reads the sandbox section of §16.3,
@@ -26,6 +23,12 @@ the chat save to memory on unmount only the default agent's turns. H-227
 WS-43t2 (the session store, migration 228) is built and dark
 (2026-10-08). D86 paused it and D92 restarted it. Every other slice is
 spec only.**
+
+**Task 3850 gates the load-time install of declared deps (built 2026-11-29,
+§7.9).** Only an agent in the platform `apps/agents` tree installs them. Any
+other repo that declares deps does not load, and that includes each GitHub
+repo. The loader still imports the `agents.py` of a tenant repo in the
+gateway.
 
 **WS-43h (app-builder on the MAF harness, task 2280) is built and dark
 (2026-11-08).** With `app_builder:<org>` in `MAF_CODING_SCOPE`, the factory
@@ -1437,12 +1440,15 @@ owner kept delegation (§16.3).
   when a tool import fails (`executor.py`, `executor.tool_dep_selfheal`). The
   model does not choose that package. Its error text no longer tells an
   agent without the tool to call it.
-- The loader installs the declared deps of a first-party repo only (task 3850,
-  owner choice (a), 2026-11-22). `loader.first_party_source` is the one test:
-  a `local_path` inside the platform `apps/agents`, or a GitHub repo of
-  `github_org`. A tenant repo that declares deps raises `AgentDepsRefused`,
-  and startup logs and skips it. A first-party copy whose dep files changed
-  installs nothing and still loads. Fence:
+- The loader installs the declared deps of a first-party source only (task
+  3850). The owner decided on 2026-11-22: "Count only the platform
+  apps/agents tree as first party. Refuse GitHub repos with deps until SBX."
+  `loader.first_party_source` is the one test. A `local_path` is first party
+  when its resolved path is a directory strictly inside the platform
+  `apps/agents`. A GitHub repo is never first party, also one of
+  `github_org`. Any other source that declares deps raises
+  `AgentDepsRefused`, and startup logs and skips it. A first-party copy whose
+  dep files changed installs nothing and still loads. Fence:
   `tests/unit/test_agent_deps_first_party.py`.
 - The risk block of the addendum names every annotated tool, so it still
   names `code_task` and `run_script`. That list classifies risk, and it does

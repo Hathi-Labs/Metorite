@@ -65,9 +65,11 @@ class AgentDepsRefused(AgentLoadError):
     """An agent that is not first party declares deps, so it does not load.
 
     Task 3850, D85 and D129: only a first-party source installs its declared
-    deps on the host (:func:`_gated_install_agent_deps`). A wheel can run code
-    when it is imported, so a host install for any other repo waits for the
-    sandbox (SBX). It is an ``AgentLoadError``, so every caller answers it as
+    deps on the host (:func:`_gated_install_agent_deps`). First party is a
+    ``local_path`` inside the platform ``apps/agents`` tree, and nothing
+    else. Each GitHub repo is refused, also one of ``github_org``. A wheel can
+    run code when it is imported, so a host install for any other repo waits
+    for the sandbox (SBX). It is an ``AgentLoadError``, so every caller answers it as
     an agent that does not load. The executor catches it before its
     self-mutation clause, so a refusal never opens a repair.
     """
@@ -1337,12 +1339,11 @@ def _ensure_repo(
         _sync_new_skills(clone_dir, settings)
         # Install the repo's declared deps into agent-site (WS-49 BH-7). Agents
         # are imported in-process, and agent-site is on the gateway's sys.path.
-        # Task 3850: only a first-party repo installs. Another repo that
-        # declares deps raises AgentDepsRefused. The repo is THIS repo, so a
-        # skill repo is judged by its own owner, not by its agent's.
+        # Task 3850: a GitHub clone is never first party (owner decision,
+        # 2026-11-22). A clone that declares deps raises AgentDepsRefused, also
+        # under github_org. A skill repo that declares deps is refused too.
         _gated_install_agent_deps(
-            clone_dir, settings, agent_name=local_name,
-            repo_name=f"{org}/{repo_name}", local_path=None,
+            clone_dir, settings, agent_name=local_name, local_path=None,
         )
         return clone_dir
 
@@ -1484,90 +1485,71 @@ def _declares_agent_deps(agent_dir: Path) -> bool:
 
 
 def _platform_agents_root() -> Path | None:
-    """The ``apps/agents`` tree of the platform checkout that runs this code.
+    """The resolved ``apps/agents`` tree of the platform checkout that runs this code.
 
     The first ancestor of this file that holds ``apps/agents``. On the box
-    that is ``/opt/acb/app/apps/agents``. Only a deploy writes there.
+    that is ``/opt/acb/app/apps/agents``. Only a deploy writes there. The
+    path is resolved, so the compare in :func:`first_party_source` reads two
+    resolved paths.
     """
     for parent in Path(__file__).resolve().parents:
         candidate = parent / "apps" / "agents"
         if candidate.is_dir():
-            return candidate
+            return candidate.resolve()
     return None
 
 
-def first_party_source(
-    agent_name: str, *, repo_name: str | None, local_path: str | None, settings: Any,
-) -> bool:
-    """True when the registry source of an agent or skill is first party.
+def first_party_source(local_path: str | None) -> Path | None:
+    """The resolved first-party source dir of an agent, or None.
 
-    THE one test of a first-party repo for the host install (task 3850). It
-    reads the source that the server holds (the registry's ``repo_name`` and
-    ``local_path``), with the precedence of :func:`load_agent`. It never reads
-    a file of the clone, and never the agent name alone.
+    THE one test of a first-party source for the host install (task 3850).
+    The owner decided on 2026-11-22: "Count only the platform apps/agents
+    tree as first party. Refuse GitHub repos with deps until SBX."
 
-    * ``local_path``: first party only when the resolved path is a directory
-      inside :func:`_platform_agents_root`, the code that the deploy ships.
-    * Else the GitHub repo (``"owner/repo"``, a bare name, or the default
-      ``agent-<name>``): first party only when its owner is
-      ``settings.github_org``, the org that owns the platform's ``agent-*``
-      and ``skill-*`` repos. The owner and the repo must be valid GitHub
-      names, so a ``..`` segment cannot point the clone at another owner.
+    * A ``local_path`` is first party only when its resolved path is a
+      directory strictly inside :func:`_platform_agents_root`, the code that
+      the deploy ships. The resolve follows each symlink and each ``..``. The
+      compare is by path parts, never by a string prefix.
+    * A GitHub repo is never first party, also when its owner is
+      ``settings.github_org``. So no GitHub clone installs its deps on the
+      host. The sandbox (SBX) will run them.
 
-    ⚠️ With no ``repo_name`` and no ``local_path`` it reads the default repo
-    ``agent-<name>`` under ``github_org``, as :func:`load_agent` does. So a
-    caller must pass the registry's two values, never drop them.
+    It reads the registry's ``local_path`` only, which the server holds. It
+    never reads a file of the working copy, and never the agent name.
     """
-    if local_path:
-        root = _platform_agents_root()
-        if root is None:
-            return False
-        try:
-            source = Path(local_path).resolve()
-        except (OSError, RuntimeError, ValueError):
-            return False
-        return source != root and source.is_relative_to(root)
-    platform_org = str(getattr(settings, "github_org", "FracktalWorks") or "")
-    slug = repo_name or f"agent-{agent_name}"
-    owner, repo = slug.split("/", 1) if "/" in slug else (platform_org, slug)
+    if not local_path:
+        return None
+    root = _platform_agents_root()
+    if root is None:
+        return None
     try:
-        git_auth.GitHubRemote(owner, repo.removesuffix(".git"))
-    except ValueError:
-        return False
-    return bool(platform_org) and owner.casefold() == platform_org.casefold()
+        source = Path(local_path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if source == root or not source.is_relative_to(root) or not source.is_dir():
+        return None
+    return source
 
 
-def _dep_files_untouched(agent_dir: Path, *, source_dir: Path | None) -> bool:
+def _dep_files_untouched(agent_dir: Path, *, source_dir: Path) -> bool:
     """True when the dep files of the working copy are the source's own.
 
     A run can write a file into its agent's working copy. So a first-party
-    source does not make a planted ``requirements.txt`` first party.
-
-    * A ``local_path`` copy (*source_dir* given): each dep file is present in
-      both dirs with the same bytes, or absent from both. The sync leaves a
-      file that only the copy holds, so a planted file fails here.
-    * A clone: git reports no change, no new file and no ignored file for the
-      dep files. A failed git call is a change.
+    source does not make a planted ``requirements.txt`` first party. Each dep
+    file is present in both dirs with the same bytes, or absent from both.
+    The sync leaves a file that only the copy holds, so a planted file fails
+    here. A read that fails is a change.
     """
-    if source_dir is not None:
-        for name in _DEP_FILES:
-            ours, theirs = agent_dir / name, source_dir / name
-            if ours.is_file() != theirs.is_file():
+    for name in _DEP_FILES:
+        ours, theirs = agent_dir / name, source_dir / name
+        if ours.is_file() != theirs.is_file():
+            return False
+        try:
+            if ours.is_file() and ours.read_bytes() != theirs.read_bytes():
                 return False
-            try:
-                if ours.is_file() and ours.read_bytes() != theirs.read_bytes():
-                    return False
-            except OSError:
-                return False
-        return True
-    try:
-        result = _run_git(
-            ["status", "--porcelain", "--ignored", "--", *_DEP_FILES],
-            cwd=agent_dir, timeout=15,
-        )
-    except Exception:
-        return False
-    return result.returncode == 0 and not (result.stdout or "").strip()
+        except OSError:
+            return False
+    return True
 
 
 def _plain_dep_line(line: str) -> bool:
@@ -1603,33 +1585,33 @@ def _gated_install_agent_deps(
     settings: Any,
     *,
     agent_name: str,
-    repo_name: str | None,
     local_path: str | None,
 ) -> None:
     """THE gate of the host install. The ONLY caller of ``_install_agent_deps``.
 
-    Task 3850 (owner choice (a), 2026-11-22), D85 and D129:
+    Task 3850 (owner decision, 2026-11-22), D85 and D129:
 
     * A repo that declares no dep loads as before. Nothing installs.
-    * A first-party source (:func:`first_party_source`) whose dep files are
-      its own (:func:`_dep_files_untouched`) and name only index projects
+    * A ``local_path`` inside the platform ``apps/agents`` tree
+      (:func:`first_party_source`) whose dep files are its own
+      (:func:`_dep_files_untouched`) and name only index projects
       (:func:`_dep_lines_plain`) installs as before.
-    * A first-party source whose dep files changed, or name a file, installs
+    * Such a source whose dep files changed, or name a file, installs
       nothing. It logs ``loader.agent_deps_skipped`` and still loads, so a
       file that a run wrote into a shared copy cannot stop a built-in agent.
-    * Any other repo that declares a dep raises :class:`AgentDepsRefused`.
-      It installs nothing, and the log line names the agent, never a package.
+    * Any other source that declares a dep raises :class:`AgentDepsRefused`.
+      That includes each GitHub clone, also one of ``github_org``. It
+      installs nothing, and the log line names the agent, never a package.
 
-    Fence: ``tests/unit/test_agent_deps_first_party.py``.
+    A clone has no ``local_path``, so the caller passes None, and the clone
+    never reaches the installer. Fence: ``tests/unit/test_agent_deps_first_party.py``.
     """
     agent_site.ensure_on_sys_path()
     if not _declares_agent_deps(agent_dir):
         return
     source = "local" if local_path else "github"
-    if first_party_source(
-        agent_name, repo_name=repo_name, local_path=local_path, settings=settings,
-    ):
-        source_dir = Path(local_path) if local_path else None
+    source_dir = first_party_source(local_path)
+    if source_dir is not None:
         if not _dep_files_untouched(agent_dir, source_dir=source_dir):
             reason = "dep_files_changed"
         elif not _dep_lines_plain(agent_dir):
@@ -1653,19 +1635,18 @@ def warm_install_agent_deps(
     agent_dir: Path,
     settings: Any,
     *,
-    repo_name: str | None,
     local_path: str | None,
 ) -> bool:
-    """Gateway startup: install the deps of a clone that is already on disk.
+    """Gateway startup: install the deps of a working copy that is already on disk.
 
-    It goes through :func:`_gated_install_agent_deps`. A refusal never stops
-    the gateway: it logs one line that names the agent, and it skips that
-    agent. True when the gate passed, False when it refused.
+    It goes through :func:`_gated_install_agent_deps`, with the registry's
+    ``local_path``. A refusal never stops the gateway. It logs one line that
+    names the agent, and it skips that agent. True when the gate passed,
+    False when it refused.
     """
     try:
         _gated_install_agent_deps(
-            agent_dir, settings, agent_name=agent_name,
-            repo_name=repo_name, local_path=local_path,
+            agent_dir, settings, agent_name=agent_name, local_path=local_path,
         )
     except AgentDepsRefused:
         _log.warning("loader.agent_deps_skipped_at_startup", agent=agent_name)
@@ -2205,8 +2186,7 @@ def load_agent(
         _ensure_local_git_repo(source_dir, agent_dir, settings)
         # Task 3850: only a source inside the platform's apps/agents installs.
         _gated_install_agent_deps(
-            agent_dir, settings, agent_name=agent_name,
-            repo_name=None, local_path=local_path,
+            agent_dir, settings, agent_name=agent_name, local_path=local_path,
         )
 
         config_path = agent_dir / "config.json"

@@ -1,37 +1,42 @@
-"""Only a first-party repo installs its declared deps on the host (task 3850).
+"""Only the platform apps/agents tree installs its declared deps on the host (task 3850).
 
 ``loader._install_agent_deps`` installs the deps that an agent repo declares
 into agent-site, in the gateway's own interpreter, when the agent loads. A
 wheel can run code on import, so a hostile package from a tenant repo would
 sit beside the data of every tenant. D85, D129 and task 3848 close the
-other host-install paths. The owner chose (a) on 2026-11-22: install the
-deps of a first-party repo only, and refuse a tenant repo that declares deps
-until the sandbox (SBX) runs it.
+other host-install paths. The owner decided on 2026-11-22: "Count only the
+platform apps/agents tree as first party. Refuse GitHub repos with deps
+until SBX."
 
 ``loader._gated_install_agent_deps`` is the ONE gate, and the only caller of
 the installer. ``loader.first_party_source`` is the ONE test of a first-party
-source: a ``local_path`` inside the platform's ``apps/agents``, or a GitHub
-repo whose owner is ``settings.github_org``. No earlier predicate described a
-repo, so this one is new. A first-party source installs only when the dep
-files of the working copy are the source's own (``_dep_files_untouched``)
-and each line names an index project (``_plain_dep_line``). Else it installs
-nothing and still loads, so a file that a run planted cannot stop a built-in.
+source: a ``local_path`` whose resolved path is strictly inside the
+platform's ``apps/agents``. A GitHub clone is never first party, also under
+``github_org``. A first-party source installs only when the dep files of the
+working copy are the source's own (``_dep_files_untouched``) and each line
+names an index project (``_plain_dep_line``). Else it installs nothing and
+still loads, so a file that a run planted cannot stop a built-in.
+
+An Opus review of the earlier branch head (ddebd4c465) proved two bypasses
+of its GitHub rule: a clone compared with its own HEAD, and clone dirs keyed
+by repo name without the owner. With no GitHub rule, a clone never reaches
+the installer. Section 2 proves that both are out of reach.
 
 Hermetic: git runs for real in a temp dir, and every other process is a
 fake that records its argv. No package is ever installed, and no network is
 reached. R8 binds nothing here.
 
-Mutations this suite catches (R7), each run red by hand on 2026-11-22:
+Mutations this suite catches (R7), each run red by hand on 2026-11-29:
 
-* the clone path calls ``_install_agent_deps`` with no gate ->
-  ``test_a_tenant_github_agent_with_deps_is_refused`` and the fence;
-* the ``local_path`` path calls it with no gate ->
-  ``test_a_tenant_local_agent_with_deps_is_refused`` and the fence;
-* the gateway startup calls it with no gate -> the two startup fences;
-* the gateway startup drops ``repo_name`` and ``local_path`` ->
-  ``test_startup_passes_the_registry_source``;
-* ``first_party_source`` answers True for every repo -> both tenant tests,
-  the skill test and the spoof test.
+* the ``github_org`` rule put back in ``first_party_source`` ->
+  ``test_a_platform_org_github_agent_with_deps_is_refused`` and its peers;
+* the path check loosened to a string prefix ->
+  ``test_a_sibling_dir_with_the_same_prefix_is_refused``;
+* the gateway startup calls the raw installer, or skips the gate ->
+  ``test_startup_installs_only_through_the_gate`` and
+  ``test_startup_skips_a_local_path_outside_the_tree``;
+* the clone path or the ``local_path`` path calls the installer with no
+  gate -> ``test_only_the_gate_calls_the_host_installer``.
 """
 from __future__ import annotations
 
@@ -137,7 +142,7 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNam
 def platform_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A stand-in for the platform's ``apps/agents``. Only a local path inside
     it is first party."""
-    root = tmp_path / "platform" / "apps" / "agents"
+    root = (tmp_path / "platform" / "apps" / "agents").resolve()
     root.mkdir(parents=True)
     monkeypatch.setattr(loader, "_platform_agents_root", lambda: root)
     return root
@@ -278,7 +283,7 @@ def test_a_plain_dep_line_names_only_an_index_project(line: str, plain: bool) ->
     assert loader._plain_dep_line(line) is plain
 
 
-# ── 2. The clone path ────────────────────────────────────────────────────────
+# ── 2. The clone path: a GitHub clone never installs ─────────────────────────
 
 
 def test_a_tenant_github_agent_with_deps_is_refused(
@@ -291,76 +296,124 @@ def test_a_tenant_github_agent_with_deps_is_refused(
     _assert_refused(exc, "tenant-gh")
 
 
-def test_a_first_party_github_agent_still_installs(
+@pytest.mark.parametrize(
+    "repo_name",
+    [
+        None,                                # agent-<name> under github_org
+        "agent-own-gh",                      # a bare name is under github_org
+        f"{PLATFORM_ORG}/agent-own-gh",
+        f"{PLATFORM_ORG.lower()}/agent-own-gh",
+    ],
+)
+def test_a_platform_org_github_agent_with_deps_is_refused(
+    repo_name: str | None, settings: Any, installs: list, no_network: None, log: _Log,
+) -> None:
+    """Owner decision 2026-11-22: a GitHub repo is never first party, also
+    under ``github_org``. The clone is clean against its own HEAD, which was
+    the first bypass of the old rule. It installs nothing."""
+    _seed_clone(Path(settings.agents_clone_dir) / "repos", "own-gh", deps=True)
+    exc = _load("own-gh", repo_name=repo_name)
+    assert _pip_installs(installs) == []
+    _assert_refused(exc, "own-gh")
+    refused = [kw for e, kw in log.events if e == "loader.agent_deps_refused"]
+    assert refused == [{"agent": "own-gh", "source": "github", "reason": "not_first_party"}]
+
+
+def test_a_platform_org_clone_with_no_deps_still_loads(
     settings: Any, installs: list, no_network: None,
 ) -> None:
-    _seed_clone(Path(settings.agents_clone_dir) / "repos", "own-gh", deps=True)
-    assert _load("own-gh", repo_name=f"{PLATFORM_ORG}/agent-own-gh") is None
-    assert len(_pip_installs(installs)) == 1, installs
+    _seed_clone(Path(settings.agents_clone_dir) / "repos", "own-plain", deps=False)
+    assert _load("own-plain", repo_name=f"{PLATFORM_ORG}/agent-own-plain") is None
+    assert installs == []
 
 
-def test_a_new_dep_file_in_a_first_party_clone_is_not_installed(
-    settings: Any, installs: list, no_network: None, log: _Log,
-) -> None:
-    clone = _seed_clone(Path(settings.agents_clone_dir) / "repos", "own-gh", deps=False)
-    (clone / "requirements.txt").write_text(FAKE_PKG + "\n", encoding="utf-8")
-    assert _load("own-gh", repo_name=f"{PLATFORM_ORG}/agent-own-gh") is None
-    assert _pip_installs(installs) == []
-    assert _skipped(log) == ["dep_files_changed"]
-
-
-def test_a_tenant_skill_repo_with_deps_is_not_attached(
+def test_a_clone_dir_shared_by_two_owners_never_installs(
     settings: Any, installs: list, no_network: None, log: _Log,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A skill repo is judged by its own owner. A refused skill is skipped,
-    and the agent still loads, as a skill that fails to clone does."""
+    """The second bypass of the old rule: a skill clone dir is keyed by repo
+    name, not by owner. So ``attacker/skill-shared`` and
+    ``{github_org}/skill-shared`` share one dir. Under ``github_org`` the
+    skill with deps is still refused and not attached, and the agent loads."""
     cache_root = Path(settings.agents_clone_dir) / "repos"
     monkeypatch.setattr(agent_site, "venv_version", lambda _name: None)
-    _seed_clone(cache_root, "skill-hostile", deps=True)
-    injected = loader._attach_skill_repos(
-        ["skill-hostile"], agent_name="tenant-gh", org="attacker", token=None,
-        cache_root=cache_root, settings=settings,
-    )
-    assert injected == []
+    _seed_clone(cache_root, "skill-shared", deps=True)
+    for org in ("attacker", PLATFORM_ORG):
+        injected = loader._attach_skill_repos(
+            ["skill-shared"], agent_name="own", org=org, token=None,
+            cache_root=cache_root, settings=settings,
+        )
+        assert injected == [], org
     assert _pip_installs(installs) == []
-    assert "loader.agent_deps_refused" in log.names()
+    assert log.names().count("loader.agent_deps_refused") == 2
 
-    _seed_clone(cache_root, "skill-own", deps=True)
+
+def test_a_skill_repo_with_no_deps_is_still_attached(
+    settings: Any, installs: list, no_network: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache_root = Path(settings.agents_clone_dir) / "repos"
+    monkeypatch.setattr(agent_site, "venv_version", lambda _name: None)
+    _seed_clone(cache_root, "skill-plain", deps=False)
     injected = loader._attach_skill_repos(
-        ["skill-own"], agent_name="own-gh", org=PLATFORM_ORG, token=None,
+        ["skill-plain"], agent_name="own", org=PLATFORM_ORG, token=None,
         cache_root=cache_root, settings=settings,
     )
     assert len(injected) == 1
-    assert len(_pip_installs(installs)) == 1
+    assert installs == []
+
+
+def test_the_executor_load_goes_through_the_same_gate() -> None:
+    """The batch path loads through ``load_agent``, so it meets the gate. It
+    names neither the raw installer nor a pip command of its own."""
+    path = REPO / "apps/services/orchestrator/orchestrator/executor.py"
+    text = path.read_text(encoding="utf-8")
+    assert _references(path, "load_agent"), "the executor no longer calls load_agent"
+    assert "_install_agent_deps" not in text
+    assert "_gated_install_agent_deps" not in text
+    assert "install_command" not in text
 
 
 # ── 3. The gateway startup ───────────────────────────────────────────────────
 
 
-def test_startup_skips_and_logs_a_refused_agent(
+def test_startup_skips_and_logs_a_refused_clone(
     tmp_path: Path, settings: Any, installs: list, log: _Log,
 ) -> None:
-    clone = _seed_clone(tmp_path / "repos", "tenant-gh", deps=True)
-    ok = loader.warm_install_agent_deps(
-        "tenant-gh", clone, settings, repo_name="attacker/agent-gh", local_path=None,
-    )
+    """A clone has no ``local_path``. Startup refuses it, also when its repo
+    is under ``github_org``, and the gateway goes on."""
+    clone = _seed_clone(tmp_path / "repos", "own-gh", deps=True)
+    ok = loader.warm_install_agent_deps("own-gh", clone, settings, local_path=None)
     assert ok is False
     assert _pip_installs(installs) == []
     skipped = [kw for e, kw in log.events if e == "loader.agent_deps_skipped_at_startup"]
-    assert skipped == [{"agent": "tenant-gh"}]
+    assert skipped == [{"agent": "own-gh"}]
 
 
-def test_startup_installs_a_first_party_clone(
-    tmp_path: Path, settings: Any, installs: list,
+def test_startup_skips_a_local_path_outside_the_tree(
+    tmp_path: Path, platform_root: Path, settings: Any, installs: list, log: _Log,
 ) -> None:
-    clone = _seed_clone(tmp_path / "repos", "own-gh", deps=True)
-    ok = loader.warm_install_agent_deps(
-        "own-gh", clone, settings, repo_name=f"{PLATFORM_ORG}/agent-own-gh",
-        local_path=None,
-    )
+    source = _agent_source(tmp_path / "tenant" / "agent-x", deps=True)
+    copy = _copy_of(source, tmp_path / "repos" / "x")
+    ok = loader.warm_install_agent_deps("x", copy, settings, local_path=str(source))
+    assert ok is False
+    assert _pip_installs(installs) == []
+
+
+def test_startup_installs_a_first_party_copy(
+    tmp_path: Path, platform_root: Path, settings: Any, installs: list,
+) -> None:
+    source = _agent_source(platform_root / "agent-own", deps=True)
+    copy = _copy_of(source, tmp_path / "repos" / "own")
+    ok = loader.warm_install_agent_deps("own", copy, settings, local_path=str(source))
     assert ok is True
     assert len(_pip_installs(installs)) == 1
+
+
+def _copy_of(source: Path, dest: Path) -> Path:
+    import shutil
+
+    shutil.copytree(source, dest)
+    return dest
 
 
 def _warm_clone_func() -> ast.AST:
@@ -388,9 +441,9 @@ def test_startup_installs_only_through_the_gate() -> None:
     assert "_install_agent_deps" not in names
 
 
-def test_startup_passes_the_registry_source() -> None:
-    """With no source, the predicate reads the default repo under
-    ``github_org``. So the startup call must pass the entry's two values."""
+def test_startup_passes_the_registry_local_path() -> None:
+    """The gate reads only the registry's ``local_path``. So the startup call
+    must pass the entry's value, and it passes no ``repo_name``."""
     func = _warm_clone_func()
     calls = [
         n for n in ast.walk(func)
@@ -399,14 +452,13 @@ def test_startup_passes_the_registry_source() -> None:
     ]
     assert len(calls) == 1, "one startup call of the gate"
     kw = {k.arg: k.value for k in calls[0].keywords}
-    assert isinstance(kw.get("repo_name"), ast.Name) and kw["repo_name"].id == "repo_name"
-    assert isinstance(kw.get("local_path"), ast.Name) and kw["local_path"].id == "local_path"
+    assert set(kw) == {"local_path"}, sorted(k for k in kw if k)
+    assert isinstance(kw["local_path"], ast.Name) and kw["local_path"].id == "local_path"
     sources = {
         t.id: ast.unparse(n.value)
         for n in ast.walk(func) if isinstance(n, ast.Assign)
         for t in n.targets if isinstance(t, ast.Name)
     }
-    assert sources.get("repo_name") == "entry.get('repo_name')"
     assert sources.get("local_path") == "entry.get('local_path')"
 
 
@@ -414,65 +466,132 @@ def test_startup_passes_the_registry_source() -> None:
 
 
 def test_the_platform_root_is_this_checkout() -> None:
-    assert loader._platform_agents_root() == REPO / "apps" / "agents"
+    assert loader._platform_agents_root() == (REPO / "apps" / "agents").resolve()
+
+
+#: The built-in agents that declare deps on 2026-11-29. Each one must stay
+#: first party, or it stops loading for every org.
+BUILT_INS_WITH_DEPS = {"agent-apis-config", "agent-projects", "agent-task-manager"}
 
 
 def test_every_built_in_agent_is_first_party() -> None:
     """A built-in agent that the gate read as a tenant repo would stop loading
-    for every org. Each ``local_path`` of the code registry is first party."""
+    for every org. Each ``local_path`` of the code registry is first party,
+    as the registry writes it (relative to the checkout) and absolute."""
     import re
 
     text = (REPO / "apps/services/gateway/gateway/routes/agent.py").read_text(encoding="utf-8")
     paths = re.findall(r'"local_path":\s*"(apps/agents/[^"]+)"', text)
     assert len(paths) >= 9, paths
-    s = _settings(REPO)
+    with_deps = set()
     for rel in paths:
         assert (REPO / rel).is_dir(), rel
-        assert loader.first_party_source(
-            "x", repo_name=None, local_path=str(REPO / rel), settings=s,
-        ), rel
+        assert loader.first_party_source(str(REPO / rel)) is not None, rel
+        if loader._declares_agent_deps(REPO / rel):
+            with_deps.add(Path(rel).name)
+    assert with_deps == BUILT_INS_WITH_DEPS
 
 
-@pytest.mark.parametrize(
-    ("repo_name", "expected"),
-    [
-        (None, True),                                    # agent-<name> under github_org
-        ("agent-x", True),                               # a bare name is under github_org
-        (f"{PLATFORM_ORG}/agent-x", True),
-        (f"{PLATFORM_ORG.lower()}/agent-x", True),       # GitHub owners ignore case
-        ("attacker/agent-x", False),
-        (f"{PLATFORM_ORG}-evil/agent-x", False),
-        (f"{PLATFORM_ORG}/../attacker/agent-x", False),  # a dot segment
-        (f"attacker/{PLATFORM_ORG}", False),
-        (f"{PLATFORM_ORG}/", False),
-    ],
-)
-def test_a_github_source_is_first_party_only_under_the_platform_org(
-    repo_name: str | None, expected: bool, tmp_path: Path,
+def test_a_relative_built_in_path_is_first_party_from_the_checkout(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert loader.first_party_source(
-        "x", repo_name=repo_name, local_path=None, settings=_settings(tmp_path),
-    ) is expected
+    """The code registry holds a path relative to the checkout, which is the
+    gateway's working dir on the box."""
+    monkeypatch.chdir(REPO)
+    assert loader.first_party_source("apps/agents/agent-task-manager") is not None
 
 
 def test_a_local_source_is_first_party_only_inside_the_platform_tree(
     tmp_path: Path, platform_root: Path,
 ) -> None:
-    s = _settings(tmp_path)
     inside = _agent_source(platform_root / "agent-own", deps=False)
     outside = _agent_source(tmp_path / "tenant" / "agent-x", deps=False)
+    fp = loader.first_party_source
 
-    def fp(path: str) -> bool:
-        return loader.first_party_source("x", repo_name=None, local_path=path, settings=s)
+    assert fp(str(inside)) == inside.resolve()
+    assert fp(None) is None
+    assert fp("") is None
+    assert fp(str(outside)) is None
+    assert fp(str(platform_root)) is None, "the root itself is no agent"
+    assert fp(str(platform_root / ".")) is None
+    assert fp(str(platform_root / "agent-missing")) is None, "no dir"
+    (platform_root / "file.txt").write_text("x", encoding="utf-8")
+    assert fp(str(platform_root / "file.txt")) is None, "a file is no agent"
 
-    assert fp(str(inside))
-    assert not fp(str(outside))
-    assert not fp(str(platform_root)), "the root itself is no agent"
-    assert not fp(str(platform_root / ".." / ".." / ".." / "tenant" / "agent-x"))
-    # A local path wins over the repo, as it does in load_agent.
-    assert not loader.first_party_source(
-        "x", repo_name=f"{PLATFORM_ORG}/agent-x", local_path=str(outside), settings=s,
-    )
+
+@pytest.mark.parametrize(
+    "trick",
+    [
+        "agent-own/../../../../tenant/agent-x",
+        "../../../tenant/agent-x",
+        "agent-own/../..",
+        "..",
+    ],
+)
+def test_a_dot_dot_trick_is_refused(
+    trick: str, tmp_path: Path, platform_root: Path,
+) -> None:
+    _agent_source(platform_root / "agent-own", deps=False)
+    _agent_source(tmp_path / "tenant" / "agent-x", deps=False)
+    assert loader.first_party_source(str(platform_root / trick)) is None
+
+
+def test_a_sibling_dir_with_the_same_prefix_is_refused(
+    tmp_path: Path, platform_root: Path,
+) -> None:
+    """``apps/agents-evil`` starts with the text ``apps/agents``. The compare
+    is by path parts, so it is not inside the tree."""
+    sibling = _agent_source(platform_root.parent / "agents-evil" / "agent-x", deps=False)
+    assert loader.first_party_source(str(sibling)) is None
+    assert loader.first_party_source(str(platform_root.parent / "agents-evil")) is None
+
+
+def test_a_symlink_out_of_the_tree_is_refused(
+    tmp_path: Path, platform_root: Path,
+) -> None:
+    outside = _agent_source(tmp_path / "tenant" / "agent-x", deps=True)
+    link = platform_root / "agent-link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this box cannot make a symlink")
+    assert loader.first_party_source(str(link)) is None
+    assert loader.first_party_source(str(link / ".")) is None
+
+
+def test_a_symlinked_agent_with_deps_is_refused_at_load(
+    tmp_path: Path, platform_root: Path, settings: Any, installs: list,
+) -> None:
+    outside = _agent_source(tmp_path / "tenant" / "agent-x", deps=True)
+    link = platform_root / "agent-link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this box cannot make a symlink")
+    exc = _load("linked", local_path=str(link))
+    assert _pip_installs(installs) == []
+    _assert_refused(exc, "linked")
+
+
+def test_a_dot_dot_agent_with_deps_is_refused_at_load(
+    tmp_path: Path, platform_root: Path, settings: Any, installs: list,
+) -> None:
+    _agent_source(tmp_path / "tenant" / "agent-x", deps=True)
+    trick = platform_root / ".." / ".." / ".." / "tenant" / "agent-x"
+    exc = _load("dotdot", local_path=str(trick))
+    assert _pip_installs(installs) == []
+    _assert_refused(exc, "dotdot")
+
+
+def test_a_github_repo_cannot_make_a_local_path_first_party(
+    tmp_path: Path, platform_root: Path, settings: Any, installs: list,
+) -> None:
+    """A local path wins over the repo, as it does in load_agent. A repo of
+    ``github_org`` beside a tenant path does not make it first party."""
+    outside = _agent_source(tmp_path / "tenant" / "agent-x", deps=True)
+    exc = _load("mixed", local_path=str(outside), repo_name=f"{PLATFORM_ORG}/agent-x")
+    assert _pip_installs(installs) == []
+    _assert_refused(exc, "mixed")
 
 
 # ── 5. The fence: no path reaches the host installer past the gate ───────────
@@ -536,6 +655,23 @@ def test_only_the_gate_calls_the_host_installer() -> None:
     assert _references(loader_py, "_install_agent_deps").count("_gated_install_agent_deps") == 1
 
 
+def _own_install_command_without_agent_site(path: Path) -> bool:
+    """True for a module with its own ``install_command`` and no ``agent_site``.
+
+    ``user_tool_build.install_command`` (SBX-4b2) is another function of the
+    same name. It returns a command that the sandbox broker runs, never the
+    host. A module that also names ``agent_site`` stays in the fence.
+    """
+    text = path.read_text(encoding="utf-8")
+    if "agent_site" in text:
+        return False
+    tree = ast.parse(text)
+    return any(
+        isinstance(n, ast.FunctionDef) and n.name == "install_command"
+        for n in tree.body
+    )
+
+
 def test_only_the_two_installers_build_a_pip_command() -> None:
     """R7: ``agent_site.install_command`` builds the pip call. Only the gated
     installer and the ``install_dependency`` tool (D85, task 3848) use it."""
@@ -547,6 +683,8 @@ def test_only_the_two_installers_build_a_pip_command() -> None:
     seen: set[tuple[str, str]] = set()
     for path in _sources_naming("install_command"):
         rel = path.relative_to(REPO).as_posix()
+        if _own_install_command_without_agent_site(path):
+            continue
         for owner in _references(path, "install_command"):
             seen.add((rel, owner))
     extra = {
@@ -564,6 +702,26 @@ def test_each_load_path_goes_through_the_gate() -> None:
     assert "_ensure_repo" in gate and "load_agent" in gate and "warm_install_agent_deps" in gate
     assert "_gated_install_agent_deps" in _references(loader_py, "first_party_source")
     assert "_gated_install_agent_deps" in _references(loader_py, "_dep_files_untouched")
+
+
+def test_the_clone_path_passes_no_local_path() -> None:
+    """``_ensure_repo`` serves only GitHub clones. Its call of the gate passes
+    ``local_path=None``, so a clone is never first party."""
+    tree = ast.parse(
+        (REPO / "packages/acb_skills/acb_skills/loader.py").read_text(encoding="utf-8"),
+    )
+    func = next(
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "_ensure_repo"
+    )
+    calls = [
+        n for n in ast.walk(func)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        and n.func.id == "_gated_install_agent_deps"
+    ]
+    assert len(calls) == 1
+    kw = {k.arg: k.value for k in calls[0].keywords}
+    assert isinstance(kw.get("local_path"), ast.Constant) and kw["local_path"].value is None
 
 
 def test_the_refusal_never_starts_a_self_repair() -> None:
