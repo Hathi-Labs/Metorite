@@ -14,14 +14,16 @@ The rules, for each locked package:
 
 * The name and the version must match a strict pattern before any call.
   This stops a URL injection.
-* PyPI must answer 200 with JSON. The earliest ``upload_time_iso_8601`` of
-  the files of the version must be 14 days old or more. A version with no
-  file refuses.
+* PyPI must answer 200 with JSON. The locked file is the entry of
+  ``urls`` whose ``digests.sha256`` equals the locked hash. Its
+  ``upload_time_iso_8601`` must be 14 days old or more. No matching file
+  refuses.
 * The licence comes from ``info.license_expression``, then from the
   ``License ::`` classifiers. The free text ``info.license`` is not read.
 * OSV must answer 200 with JSON. An advisory with the label HIGH or
-  CRITICAL, a CVSS score of 7.0 or more, a vector that this module cannot
-  score, or no severity refuses.
+  CRITICAL, a CVSS score of 7.0 or more, or no severity refuses. A vector
+  that this module cannot score refuses. A CVSS v4 vector is ignored when
+  the advisory has another usable severity.
 
 Each fault fails closed: a timeout, a transport error, a status that is not
 200, bad JSON or a missing field refuses. An empty lock is ok, with no call.
@@ -37,7 +39,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -71,11 +73,17 @@ CVSS_REFUSE_AT = 7.0
 #: no local part. Both are stricter than the lock line of ``user_tool_build``.
 _NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?")
 _VERSION_RE = re.compile(r"[0-9][A-Za-z0-9.!_-]{0,63}")
+#: The locked hash: SHA-256, 64 lower-case hex digits, as the lock line has it.
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 # ── The reason codes ──────────────────────────────────────────────────────
 
 BAD_NAME = "bad_name"
 BAD_VERSION = "bad_version"
+BAD_HASH = "bad_hash"
+HASH_UNKNOWN = "hash_unknown"
+WRONG_HOST = "wrong_host"
+INTERNAL = "internal"
 DUPLICATE_NAME = "duplicate_name"
 TIMEOUT = "timeout"
 DEADLINE = "deadline"
@@ -107,6 +115,14 @@ class Verdict:
 OK = Verdict(ok=True)
 
 
+class Pin(NamedTuple):
+    """One lock line: the exact version and the SHA-256 of the locked file
+    (``--hash=sha256:`` in ``user_tool_build._LOCK_LINE``)."""
+
+    version: str
+    sha256: str
+
+
 class _Refused(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -124,10 +140,11 @@ def normalise_name(name: str) -> str:
 # ── The licence ───────────────────────────────────────────────────────────
 
 #: The SPDX ids of the allowed list of ``ai_studio.md`` §19.5, in lower case.
-#: BSD is each ``BSD-<n>-Clause``. Apache is ``Apache-2.0``, and MPL is
+#: BSD is ``BSD-2-Clause`` or ``BSD-3-Clause``. ``0BSD`` and the other BSD
+#: forms refuse, so the list stays closed. Apache is ``Apache-2.0``, and MPL is
 #: ``MPL-2.0``. A ``+``, a ``WITH`` exception or a ``LicenseRef-`` refuses.
 _ALLOWED_SPDX = frozenset({"mit", "apache-2.0", "isc", "mpl-2.0"})
-_BSD_SPDX = re.compile(r"bsd-[0-9]-clause")
+_BSD_SPDX = re.compile(r"bsd-[23]-clause")
 
 #: The ``License ::`` classifiers of the allowed list. Any other one refuses.
 _ALLOWED_CLASSIFIERS = frozenset({
@@ -250,25 +267,33 @@ def _check_licence(info: Mapping[str, Any]) -> None:
 # ── The age ───────────────────────────────────────────────────────────────
 
 
-def _check_age(urls: Any, now: datetime) -> None:
+def _check_age(urls: Any, now: datetime, sha256: str) -> None:
+    """The age of the locked file, matched by its SHA-256 (decision 19)."""
     if not isinstance(urls, list):
         raise _Refused(BAD_FIELD)
     if not urls:
         raise _Refused(NO_FILES)
-    times: list[datetime] = []
+    locked: dict[str, Any] | None = None
     for entry in urls:
-        stamp = entry.get("upload_time_iso_8601") if isinstance(entry, dict) else None
-        if not isinstance(stamp, str):
+        if not isinstance(entry, dict):
             raise _Refused(BAD_FIELD)
-        try:
-            when = datetime.fromisoformat(stamp)
-        except ValueError as exc:
-            raise _Refused(BAD_FIELD) from exc
-        if when.tzinfo is None:
-            raise _Refused(BAD_FIELD)
-        times.append(when)
+        digests = entry.get("digests")
+        if isinstance(digests, dict) and digests.get("sha256") == sha256:
+            locked = entry
+            break
+    if locked is None:
+        raise _Refused(HASH_UNKNOWN)
+    stamp = locked.get("upload_time_iso_8601")
+    if not isinstance(stamp, str):
+        raise _Refused(BAD_FIELD)
+    try:
+        when = datetime.fromisoformat(stamp)
+    except ValueError as exc:
+        raise _Refused(BAD_FIELD) from exc
+    if when.tzinfo is None:
+        raise _Refused(BAD_FIELD)
     # A time in the future (a skewed clock) also gives an age below 14 days.
-    if now - min(times) < MIN_AGE:
+    if now - when < MIN_AGE:
         raise _Refused(YOUNG)
 
 
@@ -417,28 +442,40 @@ def _check_advisory(vuln: Any) -> None:
         entries = []
     if not isinstance(entries, list):
         raise _Refused(BAD_FIELD)
+    usable = label is not None
     unscored = False
+    v4_only = False
     for entry in entries:
         score = _entry_score(entry)
-        if score is None:
+        if score is not None:
+            usable = True
+            if score >= CVSS_REFUSE_AT:
+                raise _Refused(ADVISORY_HIGH)
+        elif isinstance(entry, dict) and entry.get("type") == "CVSS_V4":
+            v4_only = True  # ignored when another severity is usable
+        else:
             unscored = True
-        elif score >= CVSS_REFUSE_AT:
-            raise _Refused(ADVISORY_HIGH)
-    if unscored:
+    if unscored or (v4_only and not usable):
         raise _Refused(ADVISORY_UNSCORED)
-    if label is None and not entries:
+    if not usable:
         raise _Refused(ADVISORY_NO_SEVERITY)
 
 
 # ── The calls ─────────────────────────────────────────────────────────────
 
 
-async def _call(client: httpx.AsyncClient, method: str, url: str,
+async def _call(client: httpx.AsyncClient, method: str, host: str, url: str,
                 body: dict[str, Any] | None = None) -> Any:
-    """One call with its own total of 10 s. Returns the parsed JSON body."""
+    """One call with its own total of 10 s. Returns the parsed JSON body.
+
+    No redirect is followed, also when the caller's client follows them.
+    An answer from another host refuses."""
     try:
         async with asyncio.timeout(CALL_TIMEOUT_S):
-            async with client.stream(method, url, json=body) as resp:
+            async with client.stream(method, url, json=body,
+                                     follow_redirects=False) as resp:
+                if resp.url.host != host:
+                    raise _Refused(WRONG_HOST)
                 if resp.status_code != 200:
                     raise _Refused(HTTP_STATUS)
                 chunks: list[bytes] = []
@@ -456,19 +493,20 @@ async def _call(client: httpx.AsyncClient, method: str, url: str,
         raise _Refused(HTTP_ERROR) from exc
     try:
         return json.loads(b"".join(chunks))
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise _Refused(BAD_JSON) from exc
 
 
-async def _check_pypi(client: httpx.AsyncClient, name: str, version: str,
+async def _check_pypi(client: httpx.AsyncClient, name: str, pin: Pin,
                       now: datetime) -> None:
-    data = await _call(client, "GET", f"https://{PYPI_HOST}/pypi/{name}/{version}/json")
+    data = await _call(client, "GET", PYPI_HOST,
+                       f"https://{PYPI_HOST}/pypi/{name}/{pin.version}/json")
     if not isinstance(data, dict):
         raise _Refused(BAD_FIELD)
     info = data.get("info")
     if not isinstance(info, dict) or "urls" not in data:
         raise _Refused(BAD_FIELD)
-    _check_age(data["urls"], now)
+    _check_age(data["urls"], now, pin.sha256)
     _check_licence(info)
 
 
@@ -481,7 +519,7 @@ async def _check_osv(client: httpx.AsyncClient, name: str, version: str) -> None
         }
         if token is not None:
             body["page_token"] = token
-        data = await _call(client, "POST", OSV_QUERY_URL, body)
+        data = await _call(client, "POST", OSV_HOST, OSV_QUERY_URL, body)
         if not isinstance(data, dict):
             raise _Refused(BAD_FIELD)
         vulns = data.get("vulns", [])
@@ -499,14 +537,19 @@ async def _check_osv(client: httpx.AsyncClient, name: str, version: str) -> None
 
 
 async def _check_one(client: httpx.AsyncClient, gate: asyncio.Semaphore,
-                     name: str, version: str, now: datetime,
+                     name: str, pin: Pin, now: datetime,
                      done: dict[str, str | None]) -> None:
     async with gate:
         try:
-            await _check_pypi(client, name, version, now)
-            await _check_osv(client, name, version)
+            await _check_pypi(client, name, pin, now)
+            await _check_osv(client, name, pin.version)
         except _Refused as refused:
             done[name] = refused.reason
+            return
+        except Exception:
+            # Each fault refuses (fail closed). CancelledError is a BaseException, so the deadline still ends
+            # the task. The log names no body and no trace.
+            done[name] = INTERNAL
             return
     done[name] = None
 
@@ -516,34 +559,45 @@ def _refuse(reason: str, package: str) -> Verdict:
     return Verdict(ok=False, reason=reason, package=package[:100])
 
 
-def _validated(lock: Mapping[str, str]) -> list[tuple[str, str]] | Verdict:
-    """The lock as (normalised name, version) pairs in name order, or the
+def _validated(lock: Mapping[str, tuple[str, str]]) -> list[tuple[str, Pin]] | Verdict:
+    """The lock as (normalised name, pin) pairs in name order, or the
     refusal of the first bad entry. No call runs before this passes."""
-    pairs: dict[str, str] = {}
+    pairs: dict[str, Pin] = {}
     for raw_name in sorted(lock, key=str):
-        version = lock[raw_name]
+        entry = lock[raw_name]
         if not isinstance(raw_name, str) or _NAME_RE.fullmatch(raw_name) is None:
             return _refuse(BAD_NAME, str(raw_name))
         name = normalise_name(raw_name)
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            return _refuse(BAD_VERSION, name)
+        version, sha256 = entry
         if not isinstance(version, str) or _VERSION_RE.fullmatch(version) is None:
             return _refuse(BAD_VERSION, name)
+        if not isinstance(sha256, str) or _SHA256_RE.fullmatch(sha256) is None:
+            return _refuse(BAD_HASH, name)
         if name in pairs:
             return _refuse(DUPLICATE_NAME, name)
-        pairs[name] = version
+        pairs[name] = Pin(version, sha256)
     return sorted(pairs.items())
 
 
-async def check_lock(lock: Mapping[str, str], *,
+async def check_lock(lock: Mapping[str, tuple[str, str]], *,
                      client: httpx.AsyncClient | None = None,
                      now: datetime | None = None) -> Verdict:
-    """Check each package of *lock* (name to version) against PyPI and OSV.
+    """Check each package of *lock* against PyPI and OSV. *lock* maps a
+    name to a :class:`Pin` (or a tuple): the version and the SHA-256 of
+    the locked file.
 
     *client* is for a test (``httpx.MockTransport``). With no client, the
-    check opens one with the timeouts of decision 19 and closes it. *now*
-    is the clock of the age rule, in UTC by default.
+    check opens one with the timeouts of decision 19, no redirect and no
+    proxy from the environment, and closes it. *now* is the clock of the
+    age rule, in UTC by default. A *now* with no time zone raises
+    ``ValueError`` before any call, because it is a fault of the caller.
 
     Returns :data:`OK`, or the refusal of the first package in name order.
     """
+    if now is not None and now.utcoffset() is None:
+        raise ValueError("check_lock needs a now with a time zone")
     pairs = _validated(lock)
     if isinstance(pairs, Verdict):
         return pairs
@@ -554,24 +608,26 @@ async def check_lock(lock: Mapping[str, str], *,
     http = client or httpx.AsyncClient(
         timeout=httpx.Timeout(CALL_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
         follow_redirects=False,
+        trust_env=False,
     )
     gate = asyncio.Semaphore(MAX_PARALLEL)
     done: dict[str, str | None] = {}
     try:
         async with asyncio.timeout(CHECK_TIMEOUT_S):
-            await asyncio.gather(
-                *(_check_one(http, gate, name, version, clock, done)
-                  for name, version in pairs)
-            )
+            # The task group cancels and awaits each task before it exits,
+            # so no task outlives the client.
+            async with asyncio.TaskGroup() as group:
+                for name, pin in pairs:
+                    group.create_task(_check_one(http, gate, name, pin, clock, done))
     except TimeoutError:
         # The deadline names the first package in name order that had no
         # verdict yet.
-        late = next((name for name, _version in pairs if name not in done), pairs[0][0])
+        late = next((name for name, _pin in pairs if name not in done), pairs[0][0])
         return _refuse(DEADLINE, late)
     finally:
         if own:
             await http.aclose()
-    for name, _version in pairs:
+    for name, _pin in pairs:
         reason = done[name]
         if reason is not None:
             return _refuse(reason, name)

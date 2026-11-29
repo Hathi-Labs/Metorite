@@ -2176,6 +2176,9 @@ async def test_the_chat_builds_a_read_only_tool_end_to_end(
 _PKG_NOW = __import__("datetime").datetime(2026, 11, 29, 12, 0, tzinfo=__import__("datetime").UTC)
 _PKG_OLD = "2026-01-02T03:04:05.000000Z"
 _PKG_HOSTS = {"pypi.org", "api.osv.dev"}
+#: The locked hash. The first file of ``_pkg_pypi`` carries it, and each
+#: other file has its own hash.
+_PKG_SHA = "a" * 64
 
 
 def _pkg_pypi(*, uploads: list[str] | None = None, expression: str | None = "MIT",
@@ -2184,7 +2187,10 @@ def _pkg_pypi(*, uploads: list[str] | None = None, expression: str | None = "MIT
     if expression is not None:
         info["license_expression"] = expression
     times = [_PKG_OLD] if uploads is None else uploads
-    return {"info": info, "urls": [{"upload_time_iso_8601": t} for t in times]}
+    files = [{"upload_time_iso_8601": t,
+              "digests": {"sha256": _PKG_SHA if i == 0 else f"{i:064x}"}}
+             for i, t in enumerate(times)]
+    return {"info": info, "urls": files}
 
 
 class _PkgWorld:
@@ -2230,11 +2236,13 @@ class _PkgWorld:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
 
 
-async def _pkg_check(world: _PkgWorld, lock: dict[str, str]) -> Any:
+async def _pkg_check(world: _PkgWorld, lock: dict[str, Any]) -> Any:
+    """A plain version string gets the locked hash ``_PKG_SHA``."""
     from acb_skills import user_tool_pkgcheck as pc
 
+    pins = {k: (v, _PKG_SHA) if isinstance(v, str) else v for k, v in lock.items()}
     async with world.client() as client:
-        verdict = await pc.check_lock(lock, client=client, now=_PKG_NOW)
+        verdict = await pc.check_lock(pins, client=client, now=_PKG_NOW)
     assert all(r.url.host in _PKG_HOSTS for r in world.seen)
     return verdict
 
@@ -2257,13 +2265,15 @@ async def test_the_host_package_check_fails_closed(case: str) -> None:
     assert next(r.url.path for r in world.seen) == "/pypi/requests/2.32.3/json"
     world = _PkgWorld()
     if case == "young":
-        # The earliest file counts: an old wheel and a new one pass.
+        # The locked file counts. An old locked wheel passes beside a new
+        # file, 14 days and 1 s old.
         world.pypi["/pypi/requests/2.32.3/json"] = _pkg_pypi(
-            uploads=["2026-11-28T00:00:00Z", "2026-11-15T11:59:59Z"])
+            uploads=["2026-11-15T11:59:59Z", "2026-11-28T00:00:00Z"])
         assert await _pkg_check(world, {"Requests": "2.32.3"}) == pc.OK
+        # An old sdist and a new locked wheel: the wheel is 1 s too young.
         world = _PkgWorld()
         world.pypi["/pypi/requests/2.32.3/json"] = _pkg_pypi(
-            uploads=["2026-11-28T00:00:00Z", "2026-11-15T12:00:01+00:00"])
+            uploads=["2026-11-15T12:00:01+00:00", _PKG_OLD])
         want = pc.YOUNG
     elif case == "advisory":
         world.osv["osv:requests:"] = _pkg_vuln(database_specific={"severity": "HIGH"})
@@ -2287,6 +2297,9 @@ async def test_the_host_package_check_fails_closed(case: str) -> None:
     ("LicenseRef-Proprietary", [], False),
     ("MIT AND", [], False),
     ("bsd-2-clause", [], True),
+    ("BSD-3-Clause", [], True),
+    ("BSD-4-Clause", [], False),
+    ("0BSD", [], False),
     ("MPL-2.0", [], True),
     ("ISC", [], True),
     (None, ["License :: OSI Approved :: BSD License"], True),
@@ -2338,6 +2351,21 @@ async def test_a_licence_outside_the_list_stops_the_persist(
     ({"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L"}]}, "advisory_unscored"),
     ({"severity": [{"type": "CVSS_V3", "score": "7.5"}]}, "advisory_high"),
     ({"severity": [{"type": "CVSS_V3", "score": "6.9"}]}, None),
+    # GHSA-g3rq-g295-4j3m (jinja2 2.10): v3 5.3, MODERATE, and a v4 vector.
+    # The v4 vector is ignored, because v3 and the label are usable.
+    ({"database_specific": {"severity": "MODERATE"},
+      "severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N"},
+                   {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/"
+                    "VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"}]}, None),
+    ({"database_specific": {"severity": "LOW"},
+      "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, None),
+    ({"severity": [{"type": "CVSS_V3", "score": "5.3"},
+                   {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, None),
+    ({"severity": [{"type": "CVSS_V3", "score": "7.1"},
+                   {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, "advisory_high"),
+    ({"database_specific": {"severity": "HIGH"},
+      "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, "advisory_high"),
 ])
 async def test_the_osv_severity_rule(vuln: dict[str, Any], reason: str | None) -> None:
     """Decision 19: the label HIGH or CRITICAL, a CVSS score of 7.0 or more,
@@ -2409,7 +2437,10 @@ async def test_each_pypi_or_osv_fault_refuses(monkeypatch: pytest.MonkeyPatch) -
     assert await refused(world) == pc.BAD_FIELD
     world = _PkgWorld()
     world.pypi[path] = {"info": {"license_expression": "MIT"},
-                        "urls": [{"filename": "x.whl"}]}
+                        "urls": [{"digests": {"sha256": _PKG_SHA}}]}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = {"info": {"license_expression": "MIT"}, "urls": ["x.whl"]}
     assert await refused(world) == pc.BAD_FIELD
     world = _PkgWorld()
     world.pypi[path] = _pkg_pypi(uploads=["2026-01-02T03:04:05"])  # no zone
@@ -2487,6 +2518,11 @@ async def test_a_slow_call_and_a_slow_check_refuse(monkeypatch: pytest.MonkeyPat
     ({"pkg": "1.0+local"}, "bad_version"),
     ({"pkg": "latest"}, "bad_version"),
     ({"pkg": ""}, "bad_version"),
+    ({"pkg": ("1.0",)}, "bad_version"),
+    ({"pkg": ("1.0", "A" * 64)}, "bad_hash"),
+    ({"pkg": ("1.0", "a" * 63)}, "bad_hash"),
+    ({"pkg": ("1.0", "sha256:" + "a" * 64)}, "bad_hash"),
+    ({"pkg": ("1.0", "a" * 64 + "/x")}, "bad_hash"),
     ({"Foo_Bar": "1.0", "foo-bar": "1.0"}, "duplicate_name"),
 ])
 async def test_a_bad_name_or_version_refuses_before_any_call(
@@ -2526,6 +2562,11 @@ def test_the_package_check_reaches_two_hosts_only() -> None:
     hosts = re.findall(r"https?://([^/\"\s]+)", src)
     assert hosts and set(hosts) == {"{PYPI_HOST}", "{OSV_HOST}"}, hosts
     assert "http://" not in src
+    # P3 and F2: the own client reads no proxy env, and no call follows a
+    # redirect.
+    assert "trust_env=False" in src
+    assert src.count("client.stream(") == 1
+    assert "follow_redirects=False) as resp" in src
     for banned in ("acb_common", "redis", "sqlalchemy", "asyncpg", "os.environ", "getenv"):
         assert banned not in src, banned
     callers = [
@@ -2537,3 +2578,105 @@ def test_the_package_check_reaches_two_hosts_only() -> None:
         and "user_tool_pkgcheck" in p.read_text(encoding="utf-8", errors="ignore")
     ]
     assert callers == [], callers
+
+
+async def test_the_age_is_the_age_of_the_locked_file() -> None:
+    """Decision 19: the age is the upload time of the file whose sha256 is
+    locked. An old sdist and a new locked wheel refuse ``young``. A lock of
+    the old sdist passes. A hash that no file has refuses ``hash_unknown``.
+
+    Mutations: drop the hash match, or take the earliest file -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    body = _pkg_pypi(uploads=["2026-11-28T00:00:00Z", _PKG_OLD])  # wheel, sdist
+    sdist = body["urls"][1]["digests"]["sha256"]
+
+    async def check(lock: dict[str, Any]) -> Any:
+        world = _PkgWorld()
+        world.pypi["/pypi/pkg/1.0/json"] = body
+        return await _pkg_check(world, lock)
+
+    assert await check({"pkg": "1.0"}) == pc.Verdict(False, pc.YOUNG, "pkg")
+    assert await check({"pkg": ("1.0", sdist)}) == pc.OK
+    assert await check({"pkg": ("1.0", "c" * 64)}) == pc.Verdict(
+        False, pc.HASH_UNKNOWN, "pkg")
+
+
+async def test_a_deep_json_body_refuses_and_leaves_no_task() -> None:
+    """F1: a body of nested lists raises ``RecursionError`` in the parser.
+    Each path refuses, for PyPI and for OSV, with two packages. The task
+    group awaits each task, so no task outlives the client.
+
+    Mutation: do not catch ``RecursionError`` -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    deep = b"[" * 200_000 + b"]" * 200_000
+    world = _PkgWorld()
+    world.raw["/pypi/aaa/1.0/json"] = deep
+    world.raw["osv:bbb:"] = deep
+    before = asyncio.all_tasks()
+    verdict = await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"})
+    assert verdict == pc.Verdict(False, pc.BAD_JSON, "aaa")
+    world = _PkgWorld()
+    world.raw["osv:bbb:"] = deep
+    assert await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"}) == pc.Verdict(
+        False, pc.BAD_JSON, "bbb")
+    assert asyncio.all_tasks() <= before
+
+
+async def test_an_unexpected_fault_refuses_internal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F1: an exception that the rules do not name refuses ``internal``. It
+    never escapes, and the other package still gets its verdict."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    real = pc._check_licence
+
+    def broken(info: Any) -> None:
+        if info.get("license_expression") == "boom":
+            raise KeyError("x")
+        real(info)
+
+    monkeypatch.setattr(pc, "_check_licence", broken)
+    world = _PkgWorld()
+    world.pypi["/pypi/bbb/1.0/json"] = _pkg_pypi(expression="boom")
+    verdict = await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"})
+    assert verdict == pc.Verdict(False, pc.INTERNAL, "bbb")
+
+
+async def test_a_redirect_is_never_followed() -> None:
+    """F2 (R7): a 302 with a Location refuses, also when the caller's client
+    follows redirects. No request reaches the Location target.
+
+    Mutation: let the redirect through -> red."""
+    import httpx
+    from acb_skills import user_tool_pkgcheck as pc
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host == "pypi.org":
+            return httpx.Response(302, headers={"Location": "https://evil.example/x.json"})
+        return httpx.Response(200, json=_pkg_pypi())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                 follow_redirects=True) as client:
+        verdict = await pc.check_lock({"pkg": ("1.0", _PKG_SHA)}, client=client,
+                                      now=_PKG_NOW)
+    assert verdict.ok is False and verdict.reason in {pc.HTTP_STATUS, pc.WRONG_HOST}
+    assert "evil.example" not in seen and seen == ["pypi.org"]
+
+
+async def test_a_clock_with_no_zone_raises_before_any_call() -> None:
+    """F3: a ``now`` with no time zone is a fault of the caller. It raises
+    ``ValueError`` before any call (the choice of SBX-5b2)."""
+    import datetime as dt
+
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    async with world.client() as client:
+        with pytest.raises(ValueError):
+            await pc.check_lock({"pkg": ("1.0", _PKG_SHA)}, client=client,
+                                now=dt.datetime(2026, 11, 29, 12, 0))
+    assert world.seen == []
