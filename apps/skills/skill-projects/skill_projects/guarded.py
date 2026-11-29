@@ -3078,6 +3078,8 @@ async def ask_person(
         if getattr(exc, "status", None) == 404:
             return f"{REFUSED} The task was not found, or you cannot open it. Nothing was changed."
         raise
+    # AP-Q5 (owner, 2026-11-29): the question stays with the two parties until
+    # an answer. The answer then puts the question and the answer on the task.
     impact = (
         "Only this person reads your question now. Other readers of the task see "
         "that you wait on them. When they answer, the question and the answer go "

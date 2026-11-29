@@ -10,7 +10,7 @@
 
 **AP-2a BUILT, dark** (task 1617, branch `pro-ap2`, PR 1844): the page `/waiting` and its `preview` pane. **AP-BUG-1 and AP-BUG-2 are merged** (AP-BUG-2 is task 1896, the admin gate of `/actions`, PR 1811). The other slices are not built, except the parts that §2 names. The `/approvals` part of AP-2a is not built. It waits on AP-Q12, and the rule of its agent rows is AP-Q13 (§13).
 
-On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13). AP-Q9 has a working default. The owner answered AP-Q10, so AP-16 is open to build after AP-15.
+On 2026-11-06 the owner accepted the recommended answers to AP-Q1 to AP-Q8 (§13). On 2026-11-29 the owner superseded AP-Q5 (a). AP-Q9 has a working default. The owner answered AP-Q10, so AP-16 is open to build after AP-15.
 
 On 2026-11-08 the owner answered AP-Q11: "Needs attention" folds into "For you", as one "Needs you" (§5.8). AP-17 and AP-18 are not built. AP-BUG-3 is merged (task 2241, `c922445a9`).
 
@@ -477,10 +477,10 @@ Vijay works on "Enclosure v2". He needs Priya to confirm a supplier before he or
 | Step | Vijay (the waiter) | Priya (the addressee) | Everyone who opens the task |
 |---|---|---|---|
 | 1. Ask | Task card → "Wait on someone" → Priya → "Confirm supplier X for the gasket" → by Fri → Send | — | — |
-| 2. Told | The chip reads "Waiting for Priya · by Fri". "On others" gains a row | The bell: "Vijay waits on you: Confirm supplier X". The Waiting row count +1. My Day "Needs you" | The chip "Waiting for Priya". A comment on the task holds the ask |
+| 2. Told | The chip reads "Waiting for Priya · by Fri". "On others" gains a row | The bell: "Vijay waits on you: Confirm supplier X". The Waiting row count +1. My Day "Needs you" | The chip "Waiting for Priya". The question stays with Vijay and Priya until she answers (AP-Q5) |
 | 3. Quiet | After 2 days with no answer, or on the date, My Day "Needs you" shows "No answer from Priya" with Nudge | The row turns "overdue" on the date | — |
 | 4. Nudge | Nudge, once in 24 h | One bell row: "Vijay nudged you about Enclosure v2" | — |
-| 5. Answer | The bell: "Priya answered: Yes, supplier X." The task returns to his Next actions | Reply: "Yes, supplier X." The row leaves her list | The answer posts as a comment. The chip leaves |
+| 5. Answer | The bell: "Priya answered: Yes, supplier X." The task returns to his Next actions | Reply: "Yes, supplier X." The row leaves her list | The question and the answer post as one comment. The chip leaves |
 
 ### 6.2 The form "Wait on someone"
 
@@ -489,7 +489,7 @@ Vijay works on "Enclosure v2". He needs Priya to confirm a supplier before he or
 │ Who      [ Priya Nair                       ▾ ]          │
 │          ⓘ Priya is out until Mon 10 Nov                 │
 │ Need     [ Confirm supplier X for the gasket       ]     │
-│          140 characters. It posts as a comment            │
+│          140 characters. Only Priya reads it             │
 │ Choices  + Add choices (optional, 2 or 3)                │
 │ By when  ( None ) ( Today ) ( Tomorrow ) ( Fri ) ( 📅 )  │
 │                                  [ Cancel ]  [ Send ]    │
@@ -545,7 +545,7 @@ Most asks start as a comment today: "@Priya can you confirm supplier X?" AP-11 a
 
 ### 6.7 The chat
 
-`ask_person` and `withdraw_ask` are built (AP-10a). AP-10b holds `my_waits` and `answer_wait`, which are not built. The ask shows a card before it sends. The card shows the addressee, the question, each choice, the due date and the task. It says that only the addressee reads the question now, and that other readers of the task see the wait. When the addressee answers, the question and the answer go on the task as a comment. **CONFLICT, owner to decide:** AP-Q5 (a) says the question is also a comment. AP-9a and the route keep it with the two parties until an answer. A reply to a nudge, such as "tell her yes", answers the ask at its source (AP-6).
+`ask_person` and `withdraw_ask` are built (AP-10a). AP-10b holds `my_waits` and `answer_wait`, which are not built. The ask shows a card before it sends. The card shows the addressee, the question, each choice, the due date and the task. It says that only the addressee reads the question now, and that other readers of the task see the wait. When the addressee answers, the question and the answer go on the task as a comment. This is AP-Q5 as the owner answered it on 2026-11-29 (§13). A reply to a nudge, such as "tell her yes", answers the ask at its source (AP-6).
 
 ---
 
@@ -562,7 +562,7 @@ One migration, the next free number at build time (R1). Expand only (R6).
 5. **The expiry.** `due_at + 7 days`, or 14 days with no date. `MAX_LIFE` stays 30 days.
 6. **No index that names a person** (V6). The open list for one person is a filter on a small table. If the table grows, AP-8b asks the owner for an index on `(organization_id, subject_id)` only.
 
-**The read rule changes for `person` only.** The asker reads their own open asks: the id, the addressee, the due date and the age. Another reader of the task reads only the addressee, the expiry and the source of an open ask (`list_decisions`). The question stays with the two parties until an answer. The answer then puts the question and the answer on the task as a comment. **CONFLICT, owner to decide:** AP-Q5 (a) says the question is also a comment. AP-9a and the route keep it with the two parties until an answer. A decision of source `align` or `auto` keeps today's rule.
+**The read rule changes for `person` only.** The asker reads their own open asks: the id, the addressee, the due date and the age. Another reader of the task reads only the addressee, the expiry and the source of an open ask (`list_decisions`). The question stays with the two parties until an answer. The answer then puts the question and the answer on the task as a comment. This is AP-Q5 as the owner answered it on 2026-11-29 (§13). A decision of source `align` or `auto` keeps today's rule.
 
 ### 7.2 The ask route and its guards (AP-8)
 
@@ -767,7 +767,7 @@ No palette, bell, assistant rail or ⌘K listener of its own.
 
 ## 13. Owner questions
 
-**Answered.** On 2026-11-06 at 09:43 UTC, the owner chose "Accept all 8 recommendations" on task 1855 (run `ce35d443`). So AP-Q1 to AP-Q8 hold their recommended answers below. AP-Q1 amends D171.1 (`work_plan.md` §3). Later the same day, in chat, the owner asked for §4.5. AP-Q9 and AP-Q10 come from it.
+**Answered.** On 2026-11-06 at 09:43 UTC, the owner chose "Accept all 8 recommendations" on task 1855 (run `ce35d443`). So AP-Q1 to AP-Q8 hold their recommended answers below. On 2026-11-29 the owner superseded AP-Q5 (a): the question stays private until an answer. AP-Q1 amends D171.1 (`work_plan.md` §3). Later the same day, in chat, the owner asked for §4.5. AP-Q9 and AP-Q10 come from it.
 
 At 10:33 UTC the owner answered AP-Q10: "Yes, a person of the circle only". AP-Q9 keeps its working default.
 
@@ -781,7 +781,7 @@ Each open question has a recommended answer. The build uses it as a working defa
 | **AP-Q2** | Whose list holds an agent question? | (a) The run's member only. (b) Also the task's assignees, as the filter "Waiting on me" does | **(a).** The count then means "only you can unblock these". Assignees see the chip | Yes |
 | **AP-Q3** | Who gets the Team lens, and what does it show? | (a) `data:org:read` and project leads. A filter by one person. No count for each person, no ranking. Read and nudge only. (b) The same, with a count for each person. This reverses ALN-Q5. (c) No Team lens | **(a)** | No |
 | **AP-Q4** | May a member ask another member directly? | (a) Yes, a person in the app or the chat, with a card in the chat. Agents may not. (b) Also an agent, with a card each time | **(a).** §7.2 holds the guards | No |
-| **AP-Q5** | Who reads the text of a person ask? | (a) Each reader of the task, because the ask is also a comment. (b) The two people only | **(a).** The task is the shared record. **CONFLICT, owner to decide:** AP-Q5 (a) says the question is also a comment. AP-9a and the route keep it with the two parties until an answer. | No. The build keeps the question with the two parties until an answer |
+| **AP-Q5** | Who reads the text of a person ask? | (a) Each reader of the task, because the ask is also a comment. (b) The two people only | **(a) is SUPERSEDED by the owner on 2026-11-29** (run answer `9f8eb28b`): "Keep the question private until an answer". The question stays with the two parties until the person answers. The answer then puts the question and the answer on the task as a comment. AP-9a and the route do this | No. **ANSWERED 2026-11-29** |
 | **AP-Q6** | A hand-off to a member: does that member see that you wait? | (a) Yes, by an opt-in ask, with the line "Priya will see that you wait". (b) No, it stays private | **(a)** | Yes, opt-in |
 | **AP-Q7** | May a member forward an agent question to another person? | (a) Yes, AP-14. (b) Not now | **(b).** Forward needs the answer to go back to the run. Build it after AP-8 shows use | Yes |
 | **AP-Q8** | PR 1741 (task 1750)? | (a) Merge it now, and AP-2 moves its section. (b) Hold it for AP-2 | **(a).** It fixes the bug that the owner hit today | Yes |
@@ -808,4 +808,5 @@ Each open question has a recommended answer. The build uses it as a working defa
 - 2026-11-08 — Fix round of AP-9a. The chip and the form draw only when `asks` is a list. A host with no form wiring (My Tasks) offers no form. Withdraw asks first. The flag probe reads the first loaded task once per page load, and stays advisory. B7 to B9 added for AP-9b.
 - 2026-11-29 — `main` merged into PR 1940 (task 4370, which replaces task 1859). The anchor of `agent_focus_clause` is now `filters.py:1819`. The menu holds "Start focus" (CC-4) and "Wait on someone…" together. AP-9a stays built and dark.
 - 2026-11-29 — AP-10a built in PR 1940 (task 4371, which replaces task 1860), beside AP-9a. PR 1944 is closed as replaced. It is dark behind `WAITING_ORGS` and `DECISIONS_ORGS`. The tools `ask_person` and `withdraw_ask` close gap G25 and pay the two Projects debt rows of AP-9a. §8 splits AP-10 into AP-10a and AP-10b (task 2227).
-- 2026-11-29 — Review fixes of AP-10a (task 4371). The route writes no comment for an open ask, so the ask card, the withdraw card, the tool text, §6.6, §7.1 and the AP-10a row now say what the code does. The ask card shows each choice and the due date. A name with no "@" is refused before any read. AP-Q5 is marked as a conflict for the owner, and the spec does not decide it.
+- 2026-11-29 — Review fixes of AP-10a (task 4371). The route writes no comment for an open ask, so the ask card, the withdraw card, the tool text, §6.7, §7.1 and the AP-10a row now say what the code does. The ask card shows each choice and the due date. A name with no "@" is refused before any read.
+- 2026-11-29 — The owner answered AP-Q5 (run answer `9f8eb28b`): "Keep the question private until an answer". This supersedes the accepted answer (a) of 2026-11-06. §6.1, §6.2, §6.7, §7.1 and §13 now say that the question stays with the two parties until the person answers. The answer then puts the question and the answer on the task as a comment.

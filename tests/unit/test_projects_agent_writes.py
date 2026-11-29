@@ -4017,8 +4017,10 @@ async def test_ask_person_raises_one_card_and_posts_no_author(monkeypatch) -> No
     assert "Asked" in out and len(asked) == 1
     ctx = asked[0]["context"]
     assert "priya@x.io" in ctx and "Is the drawing final?" in ctx
-    # AP-10a review: the route writes no comment for an open ask (AP-9a). The
-    # card says who reads the question now, and that an answer is a comment.
+    # AP-Q5, as the owner answered it on 2026-11-29: the question stays with
+    # the two parties until an answer, and the route writes no comment for an
+    # open ask (AP-9a). The card says who reads it now, and that an answer is
+    # a comment.
     assert "Only this person reads your question now" in ctx
     assert "When they answer, the question and the answer go on the task" in ctx
     assert "every reader" not in ctx and "options: " not in ctx and "due: " not in ctx
