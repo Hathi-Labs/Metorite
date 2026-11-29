@@ -241,6 +241,13 @@ ask for the peering role stays open as the backup (task 4238).
 | Private services access | `sql_test.sh create` | the global range `aroh-sql-psa` (`10.41.0.0/16`), the VPC peering, the instance | `servicenetworking.services.addPeering` |
 | Private Service Connect (task 4267) | `sql_test.sh --psc create` | the subnet `aroh-sql` (`10.41.0.0/24`), the instance with PSC on, the address and the forwarding rule `aroh-sql-test-psc` (`10.41.0.10`) | compute subnet, address and forwarding-rule rights only |
 
+**Live run, 2026-11-29.** `--psc create` made the subnet, the instance and
+the address. The forwarding rule then failed: Google registers each PSC
+endpoint in Service Directory, and the account has no
+`servicedirectory.namespaces.create` or `servicedirectory.services.create`.
+So `--psc preflight` now checks both, and the instance has no endpoint until a
+role such as `roles/servicedirectory.editor` exists (task 4238).
+
 `--psc` changes only `preflight` and `create`. The other commands find the
 route from the instance. With PSC on, the address is the one of the forwarding
 rule. The script connects only when that rule targets the service attachment

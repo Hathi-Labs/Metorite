@@ -141,6 +141,7 @@ OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
     "crm_zoho_client_secret": "CRM connect; the start route answers 503 when empty",
     "github_app_client_secret": "GitHub App; empty means the App is not set up",
     "github_app_webhook_secret": "its reader refuses: the GitHub webhook answers 503",
+    "release_record_secret": "its reader refuses: POST /releases answers 404 when empty",
     "mutation_pr_token": "self-mutation PRs; falls back to github_token, gated",
     "object_store_secret_access_key": "object store; a call with no key fails at use",
     "object_store_auth_password": "object store; a call with no password fails at use",

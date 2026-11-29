@@ -23,10 +23,11 @@ makes the pointer, and then calls the page route with the entity id. That is
 the one door, and the page route takes an entity id only.
 
 **Strict visibility (KG-31, D236.2).** Each row passes
-``kb_entities/visibility.py``. A host alias that the KG-5 sweep wrote on a
-customer entity never shows, and ``q`` never matches it. The read by id and
+``kb_entities/visibility.py``. An alias of a customer entity never shows, and
+``q`` never matches it. No code writes one since KG-31b. The read by id and
 the 409 of a create read through ``visibility.visible_entities``, so a member
-who can open no owner row gets 404, and no 409 body names the entity.
+who can open no owner row gets 404. A create that races to a taken name that
+the member cannot see gets 404 too, and no body names the entity.
 
 An entity page is a draft made through the same seam as ``POST
 /knowledge/pages``. A Knowledge-owned entity keeps its page in its own space.
@@ -172,6 +173,9 @@ async def create_entity(
         taken = await registry.same_name_entity(db, kind, str(space.id), name)
         if taken is not None:
             existing = (await visibility.visible_entities(db, user, [taken])).get(taken)
+            # writable_space already refused a member who cannot read the
+            # space, so only a race reaches this branch. Keep it: without it,
+            # that race gives a 409 that tells a hidden name exists (KG-31b).
             if existing is None:
                 raise core.not_found()
             return JSONResponse(  # type: ignore[return-value]

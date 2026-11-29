@@ -14,6 +14,11 @@ This module is the ONE parser of the stored profile. Two callers use it:
 * ``GET /auth/me/assistant-profile/address`` (PZ-4), the name that My Day
   greets. It runs :data:`ADDRESS_SQL_TEMPLATE` and
   :func:`resolve_address_name`.
+* ``gateway.routes.shell.feed`` (PZ-57), the order of My Day. It runs
+  :func:`member_concerns`, the one reader of the member's concerns for a
+  ranking.
+* ``orchestrator.chat_concern`` (PZ-57b), the block "Topics you watch" of
+  the member's own chat. It runs :func:`member_concerns` too.
 
 The precedent is ``acb_common.number_system``. This module opens no
 connection and imports no web framework. :data:`READ_SQL` runs in the
@@ -864,7 +869,11 @@ def without_concerns(profile: dict[str, Any]) -> dict[str, Any]:
     executor, the brief and "What the assistant sees" too), and any later
     reader of facts for a model, a colleague or a shared room. Only the
     member's own ``GET`` and export of ``/auth/me/assistant-profile`` show a
-    concern. Pure, and it does not change *profile*. Fence:
+    concern. Code that orders the member's own records reads the concerns
+    through :func:`member_concerns` (PZ-57). The one prompt that holds a
+    concern is the block of the member's own chat (PZ-57b,
+    ``orchestrator.chat_concern``), which reads it through that reader too.
+    Pure, and it does not change *profile*. Fence:
     ``tests/unit/test_assistant_profile_concern_r8.py``.
     """
     facts = profile.get("facts")
@@ -1614,6 +1623,46 @@ ADDRESS_SQL_TEMPLATE = (
 )
 #: :data:`ADDRESS_SQL_TEMPLATE` with the run's org as a bind, ``:org``.
 ADDRESS_SQL = ADDRESS_SQL_TEMPLATE.replace("{org}", "CAST(:org AS uuid)")
+
+
+async def member_concerns(db: Any, org: str | None, member: str | None) -> list[str]:
+    """The texts of the member's own concerns, in stored order, or ``[]``.
+
+    PZ-57 (``personalization.md`` §20.1 item 3). The ONE reader of the
+    concerns for a ranking. My Day calls it, and the block of the member's
+    own chat (PZ-57b, ``orchestrator.chat_concern``) calls it for the lead
+    of an answer. A concern changes the order, and never the
+    set of records that a read gives (D12).
+
+    It fails closed. It gives ``[]`` when :func:`concerns_for` or
+    :func:`enabled_for` is off for *org*, when *org* is not the bound tenant
+    of the context, and when the member has no row. With the flag off it
+    sends no statement.
+
+    *org* is the organization of the server-side ``UserContext``, and
+    *member* is the session's own address, never a value from request input
+    (R5). The read is :data:`READ_SQL` in the caller's session, so RLS and
+    the ``WHERE`` both name the org, and the row is the member's own. The
+    text never goes to another member. The one prompt that holds it is the
+    member's own chat. Fences:
+    ``tests/unit/test_concern_reads_no_access.py`` (with its R8 case) and
+    ``tests/unit/test_chat_concern_block.py``.
+    """
+    org_id = str(org or "").strip()
+    who = str(member or "").strip()
+    if not org_id or not who or not (concerns_for(org_id) and enabled_for(org_id)):
+        return []
+    from acb_common.db import current_tenant
+
+    bound = current_tenant()
+    if bound and str(bound).strip().lower() != org_id.lower():
+        return []
+    from sqlalchemy import text
+
+    row = (await db.execute(text(READ_SQL), {"org": org_id, "m": who})).first()
+    if row is None:
+        return []
+    return [f["text"] for f in stored_profile(row[0])["facts"] if f["kind"] == CONCERN]
 
 #: The removal of a member forgets their profile (PZ-9, §7 point 6). The
 #: column becomes NULL, and the row and its other columns stay, because a
