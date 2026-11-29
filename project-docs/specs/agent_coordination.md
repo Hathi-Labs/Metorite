@@ -768,7 +768,7 @@ Read on 2026-11-17, from the code and from the 50 newest open runs of HathiLabs 
 | The model | No | Nothing stores it. AGA-9 leaves the model out of a built-in agent's run on purpose (`agent_summary.py`) | A field and a writer |
 | Who dispatched whom | No | A hand-off between two sessions happens outside Metorite. The run lines say only "at the orchestrator's ask" | A field. The HathiLabs orchestrator held no run on 2026-11-17, so it has no node |
 | A sub-agent | No | SW-39 (task 1065) plans child runs with `parent_run_id` (§3.11.9). A board search on 2026-11-17 did not find task 1065, so read its state before SW-110 starts. **2026-11-19:** SW-39 is task 3799, with its row in §5.12 | SW-39 |
-| The health of a machine | No | SW-77a (task 1923) writes the heartbeat of a box, and SW-77b (task 4289) reads it. Neither is on main yet | SW-77a, SW-77b |
+| The health of a machine | No | SW-77a (task 1923) writes the heartbeat of a box, built and dark behind `AGENT_BOX_HEALTH_ORGS`. SW-77b (task 4289) reads it, and is not built | SW-77a, SW-77b |
 
 #### 3.12.2 What the map shows
 
@@ -2270,6 +2270,8 @@ They keep their own gates.
 
 #### SW-77a · The box heartbeat: the write of the machine record
 
+**Built and dark (2026-11-29, migration 539), behind `AGENT_BOX_HEALTH_ORGS`.** The write is on main. The read and "offline" are SW-77b.
+
 - **Metorite task.** 1923. **Rung.** M4 (demo task 3622), R10.
 - **One channel.** SW-77 is the one channel that carries the health of a box to the app. No second channel, table or file read carries it. The fence is a structural test: the name `agent_box_health` appears in one writer module and in the migration only.
 - **Scope.** One expand-only migration adds the table `agent_box_health`, tenant-scoped with ENABLE and FORCE ROW LEVEL SECURITY. It holds one row for each box: the key is `(organization_id, connection_id)`, with a foreign key to `agent_connection` ON DELETE CASCADE. A report upserts that row. The fields and their ranges:
@@ -2280,7 +2282,7 @@ They keep their own gates.
   - `account_note`, at most 200 characters with no control character;
   - `ci_lane_busy`, a boolean, and `leases`, a JSON object of non-negative integers;
   - `idle_counts`, a JSON object with the keys `S1` to `S7` and `UNKNOWN` only, each holding `did` and `would` as non-negative integers. These are counts only: no item detail leaves the box (`scripts/idle_work.py` keeps the detail).
-- **Write.** The MCP tool `report_box_health`, for a box token with the scope `box:runner` only. It joins `MCP_WRITE_ROUTES`. Every MCP tool is a gateway route behind the edge, so there is no route that a box calls outside `/mcp`. SW-77a defines `box:runner` in the ONE `agent_oauth.effective_scopes`: only the box mint grants it, it stands alone on its token (Q18), and `/authorize`, the consent page, `/oauth/token` and `read_only` never grant it. It covers `report_box_health`, `list_agent_queue` and the start of a run, and nothing else, with a one-line pointer in `external_agent_access.md` §10.9. The `organization_id` and `connection_id` come from the token row, never from the body. The values are untrusted display data.
+- **Write.** The MCP tool `report_box_health`, for a box token with the scope `box:runner` only. It joins `MCP_WRITE_ROUTES`. Every MCP tool is a gateway route behind the edge, so there is no route that a box calls outside `/mcp`. SW-77a defines `box:runner` in the ONE `agent_oauth.effective_scopes`: only the box mint grants it, it stands alone on its token (Q18), and `/authorize`, the consent page, `/oauth/token` and `read_only` never grant it. SW-77a lets it cover `report_box_health` only, and nothing else, with a one-line pointer in `external_agent_access.md` §10.9. A runner token gets 403 `box_runner_only` on every other route, and on `/mcp/readonly`. `list_agent_queue` joins the scope with SW-68, and the start of a run joins it with SW-78 release 2. Each one adds its pair to `BOX_WRITE_ROUTES` in its own slice. The `organization_id` and `connection_id` come from the token row, never from the body. The values are untrusted display data.
 - **Flag.** `AGENT_BOX_HEALTH_ORGS`, default off. With the flag off, the tool is not listed and its route answers 404.
 - **Done when.**
   1. R8: a box token with `box:runner` writes one row, and a second report updates the same row.
