@@ -1169,6 +1169,77 @@ class TestTheAnswerRule:
         assert text.find(pointer.strip()) + len(pointer.strip()) < self.CUT
 
 # ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-5 (task 4159, spec §12.5a): the open_session sentence of discover
+#
+# Mutations (R7). M is apps/services/agent_edge/agent_edge/mcp.py.
+#
+# * O1. M ``instructions``: put OPEN_SESSION_RULE after the protocol, not
+#   after the brief rule. test_o1_the_rule_follows_the_brief_rule.
+# * O2. M OPEN_SESSION_RULE: a rule of 600 characters. Each test below goes
+#   red: the length cap, and a SAFETY or KEPT sentence that passes the cut.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+async def _discover_2026() -> str:
+    message = _rpc("server/discover", {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}}})
+    async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+            base_url=ISSUER) as client:
+        r = await client.post("/mcp", content=json.dumps(message), headers={
+            "content-type": "application/json", "authorization": f"Bearer {GOOD}",
+            "mcp-protocol-version": "2026-07-28", "mcp-method": "server/discover"})
+    assert r.status_code == 200, r.text
+    return r.json()["result"]["instructions"]
+
+
+class TestTheOpenSessionRule:
+    """Only ``server/discover`` of a 2026-07-28 request, with both flags on,
+    holds the sentence of ``open_session``. It follows the brief rule and
+    pushes no SAFETY or KEPT sentence past the cut of 4,096 characters."""
+
+    CUT = TestTheAnswerRule.CUT
+
+    @pytest.fixture
+    def both_on(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", True)
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        return armed
+
+    def test_the_rule_is_short_and_names_the_tool_and_the_header(self):
+        rule = mcp.OPEN_SESSION_RULE
+        assert len(rule) <= mcp.OPEN_SESSION_RULE_MAX == 250
+        for phrase in ("open_session", "once", "Metorite-Session", "session"):
+            assert phrase in rule, phrase
+
+    async def test_o1_the_rule_follows_the_brief_rule(self, both_on):
+        text = await _discover_2026()
+        at = text.index(prompts.BRIEF_RULE) + len(prompts.BRIEF_RULE)
+        assert text[at:at + len(mcp.OPEN_SESSION_RULE)] == mcp.OPEN_SESSION_RULE
+        assert text.count(mcp.OPEN_SESSION_RULE) == 1
+        assert at + len(mcp.OPEN_SESSION_RULE) < self.CUT
+        assert "open_session" not in await _instructions()
+
+    @pytest.mark.parametrize("answer", [False, True])
+    async def test_each_safety_and_kept_sentence_ends_before_the_cut(
+            self, both_on, monkeypatch, answer):
+        monkeypatch.setattr(get_settings(), "agent_answer_change_enabled", answer)
+        text = await _discover_2026()
+        assert mcp.OPEN_SESSION_RULE in text
+        for sentence in TestTheAnswerRule.SAFETY + TestTheAnswerRule.KEPT:
+            at = text.find(sentence)
+            assert at != -1, sentence
+            assert at + len(sentence) < self.CUT, (sentence, at + len(sentence))
+
+    async def test_the_sessions_flag_off_drops_the_rule(self, both_on, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", False)
+        text = await _discover_2026()
+        assert "open_session" not in text
+        assert text == await _instructions()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # PB-2 (D186): the playbook prompts
 # ═══════════════════════════════════════════════════════════════════════════
 

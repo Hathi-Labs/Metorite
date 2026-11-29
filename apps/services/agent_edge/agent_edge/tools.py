@@ -92,7 +92,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
-from acb_auth import agent_oauth
+from acb_auth import agent_oauth, agent_signing
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
 
@@ -1177,12 +1177,20 @@ class Context:
     Only ``update_tasks`` sets it, with a fresh key for each call
     (``gateway_client.new_batch_key``). Each write of the call signs it in as
     ``X-Agent-Batch``, so branch 0 counts the call once and each row once.
-    No tool input sets it."""
+    No tool input sets it.
+
+    EA-3c-5 (spec §12.5a): on a 2026-07-28 request, *session* is the key of
+    the header ``Metorite-Session`` or of a verified ``open_session`` handle.
+    *handles* is True on a 2026-07-28 request while ``agent_mcp_2026_enabled``
+    and ``agent_mcp_sessions_enabled`` are both on. Then ``tools/list`` lists
+    :data:`OPEN_SESSION` and the :data:`SESSION_INPUT` of each tool, and
+    ``open_session`` runs. Only ``mcp.py`` sets it. No tool input sets it."""
 
     caller: Caller
     key: str
     session: str | None = None
     batch: str | None = None
+    handles: bool = False
 
 
 #: SW-7 (spec §12.5). The sentences of a tool description that follow
@@ -1367,6 +1375,10 @@ class Tool:
     #: organization of ``agent_oauth.resources_allowed`` (:func:`offered`),
     #: the flag of the resource ``metorite://company/context`` too.
     resources: bool = False
+    #: EA-3c-5 (spec §12.5a). True for ``open_session``. It reads no gateway
+    #: route, so rules 3 and 4 of ``test_mcp_edge_coverage.py`` do not read
+    #: it. It shows, and runs, only where :attr:`Context.handles` is True.
+    session_handle: bool = False
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -13747,6 +13759,83 @@ READ_PLAYBOOK = Tool(
 )
 
 
+# ── EA-3c-5: open_session (spec §12.5a) ─────────────────────────────────────
+
+#: EA-3c-5 (spec §12.5a). The optional input of each tool on a 2026-07-28
+#: request while both flags are on (:attr:`Context.handles`). It carries a
+#: handle of :data:`OPEN_SESSION`. ``mcp.py`` reads it and removes it before
+#: :func:`call`, so no tool reads it and no static schema holds it.
+SESSION_INPUT = "session"
+
+#: EA-3c-5. The schema of :data:`SESSION_INPUT` that ``tools/list`` adds.
+SESSION_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": "The handle that open_session gave. Send it on each call, so that"
+                   " Metorite keeps the runs of this session apart.",
+}
+
+#: EA-3c-5. The tool error of a handle that does not verify for this
+#: connection. The tool does not run.
+TEXT_SESSION_HANDLE = (
+    "The session handle is not valid for this connection. Call open_session"
+    " again, and send the new handle as session on each call.")
+
+#: EA-3c-5. The tool error of ``open_session`` where the sessions are off.
+TEXT_SESSIONS_OFF = "Sessions are off. Call the tools with no session input."
+
+_OPEN_SESSION_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+
+_OPEN_SESSION_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {"session": {"type": "string"}},
+    "required": ["session"],
+    "additionalProperties": False,
+}
+
+
+async def _open_session(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``open_session``: a new signed handle for this connection.
+
+    No gateway request. The handle is ``agent_signing.mint_mcp_session``
+    unchanged: ``s1.<key>.<hex HMAC>``, the HMAC domain of
+    ``Mcp-Session-Id``. It has no TTL, and it lives until its signing key
+    leaves ``usable_keys``."""
+    return {"session": agent_signing.mint_mcp_session(
+        ctx.key, str(ctx.caller.lookup.connection_id))}
+
+
+OPEN_SESSION = Tool(
+    name="open_session",
+    title="Open a session",
+    description=(
+        "Open a session for this terminal. Call it once, at the start. It"
+        " returns session, a handle. Send the handle as the input session on"
+        " each later tool call. Then Metorite keeps the runs of this session"
+        " apart from the runs of another terminal on this connection. It"
+        " changes nothing."
+    ),
+    required_scope=None,
+    input_schema=_OPEN_SESSION_INPUT,
+    output_schema=_OPEN_SESSION_OUTPUT,
+    route="",
+    params={},
+    not_found=TEXT_BUSY,
+    run=_open_session,
+    session_handle=True,
+)
+
+
+def with_session_input(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """*schema* with the optional :data:`SESSION_INPUT` (EA-3c-5)."""
+    properties = schema.get("properties")
+    held = dict(properties) if isinstance(properties, Mapping) else {}
+    return {**schema, "properties": {**held, SESSION_INPUT: dict(SESSION_INPUT_SCHEMA)}}
+
+
 # ── The registry ────────────────────────────────────────────────────────────
 
 #: Every tool of the edge, by name, in the order of ``tools/list``. The two
@@ -13804,6 +13893,8 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     DELETE_TASK,
     LIST_APPS, DESCRIBE_APP, APP_READ, APP_WRITE,
     READ_PLAYBOOK,
+    # EA-3c-5: shows only on a 2026-07-28 request with both flags on.
+    OPEN_SESSION,
 )}
 
 
@@ -13852,15 +13943,24 @@ def _covered(tool: Tool, scopes: frozenset[str], organization_id: object = None)
 
 
 def listed(scopes: frozenset[str], *, delete_on: bool = False,
-           organization_id: object = None) -> list[dict[str, Any]]:
+           organization_id: object = None, handles: bool = False) -> list[dict[str, Any]]:
     """The ``tools/list`` entries that *scopes* cover. Varies by scope, a
     write tool shows only while the writes flag is on (EA-6a), and an
     agent-run tool only while the runs flag is on (EA-12b). ``delete_task``
-    shows only with *delete_on*, the member's switch (EA-6h)."""
-    return [
+    shows only with *delete_on*, the member's switch (EA-6h).
+
+    EA-3c-5 (spec §12.5a): only with *handles* (:attr:`Context.handles`),
+    ``open_session`` shows, and each ``inputSchema`` gains the optional
+    :data:`SESSION_INPUT`. Without it, each entry stays as before."""
+    entries = [
         t.describe(organization_id) for t in TOOLS.values()
         if _covered(t, scopes, organization_id) and (delete_on or not t.switch)
+        and (handles or not t.session_handle)
     ]
+    if handles:
+        for entry in entries:
+            entry["inputSchema"] = with_session_input(entry["inputSchema"])
+    return entries
 
 
 async def delete_switch_on(ctx: Context) -> bool:
@@ -13880,12 +13980,13 @@ async def delete_switch_on(ctx: Context) -> bool:
 async def listed_for(ctx: Context) -> list[dict[str, Any]]:
     """The ``tools/list`` entries of this caller. It reads the member's
     switch only when the scopes and the flags would show ``delete_task``,
-    so a read connection sends no request."""
+    so a read connection sends no request. EA-3c-5: :attr:`Context.handles`
+    adds ``open_session`` and the session input."""
     scopes = frozenset(ctx.caller.scopes)
     org = ctx.caller.lookup.organization_id
     wants = any(t.switch and _covered(t, scopes, org) for t in TOOLS.values())
     return listed(scopes, delete_on=wants and await delete_switch_on(ctx),
-                  organization_id=org)
+                  organization_id=org, handles=ctx.handles)
 
 
 def call_timeout(tool: Tool, args: Mapping[str, Any]) -> float:
@@ -13907,7 +14008,11 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
     ``isError: true``. A write tool while the writes flag is off answers
     :data:`TEXT_WRITES_OFF`, and an agent-run tool while the runs flag is
     off answers :data:`TEXT_RUNS_OFF`. Neither makes a gateway request.
+    EA-3c-5: ``open_session`` with no :attr:`Context.handles` answers
+    :data:`TEXT_SESSIONS_OFF`.
     """
+    if tool.session_handle and not ctx.handles:
+        return error_result(TEXT_SESSIONS_OFF)
     if not offered(tool, ctx.caller.lookup.organization_id):
         if tool.playbook and not agent_oauth.playbook_allowed(ctx.caller.lookup.organization_id):
             return error_result(TEXT_PLAYBOOK_OFF)
@@ -14169,6 +14274,7 @@ __all__ = [
     "NOTE_TOO_LARGE",
     "NOT_EPIC_DETAIL",
     "OPEN_RUN_STATUSES",
+    "OPEN_SESSION",
     "OUTSIDE_BODY_KEYS",
     "OUTSIDE_DECISION_ROUTE",
     "OUTSIDE_TEXTS",
@@ -14217,6 +14323,8 @@ __all__ = [
     "SEARCH_TASKS",
     "SECRET_WORDS",
     "SEQUENCE_NAME_PATTERN",
+    "SESSION_INPUT",
+    "SESSION_INPUT_SCHEMA",
     "SESSION_TEXTS",
     "SET_ASSIGNEES",
     "SET_ASSIGNEES_KEYS",
@@ -14364,6 +14472,8 @@ __all__ = [
     "TEXT_RUNS_OFF",
     "TEXT_RUN_CONFLICT",
     "TEXT_RUN_NOT_FOUND",
+    "TEXT_SESSIONS_OFF",
+    "TEXT_SESSION_HANDLE",
     "TEXT_SPACE_NO_PARENT",
     "TEXT_SPACE_PINNED",
     "TEXT_STALE",
@@ -14469,5 +14579,6 @@ __all__ = [
     "untrusted",
     "updated_comment",
     "upload_type",
+    "with_session_input",
     "write_limit_line",
 ]
