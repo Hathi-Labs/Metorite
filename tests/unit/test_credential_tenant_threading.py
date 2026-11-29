@@ -202,7 +202,12 @@ def _total(sites: dict[str, list[str]]) -> int:
 #: 39 since 2026-10-11 (WS-53 CRM-Z2): ``connections/store.py`` seals the
 #: connection blob with the deployment master key. That call takes no
 #: ``organization_id``, so it is not a tenant credential fetch. One site only.
-GET_KEY_STORE_LINES_CEILING = 39
+#: 40 since 2026-11-29 (task 625, D58.2): ``key_store.caller_provider_key`` and
+#: ``caller_stored_providers`` are the per-call seam, two lines. Each passes
+#: ``organization_id=current_tenant()``, so the untenanted ratchet below does
+#: not move. Task 3995 added the ``mark_done.py`` master-key decrypt on main,
+#: which takes no ``organization_id``. The two branches met at 40.
+GET_KEY_STORE_LINES_CEILING = 40
 BLOB_LINES_CEILING = 10
 
 #: The real debt, measured with :func:`untenanted_sites` on 50e203c0:
