@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 207
+-- Tables in this phase: 208
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -961,6 +961,13 @@ ALTER TABLE pm_task_refs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_task_refs FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_task_refs_tenant_isolation ON pm_task_refs;
 CREATE POLICY pm_task_refs_tenant_isolation ON pm_task_refs
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_release_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_release_events FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_release_events_tenant_isolation ON pm_release_events;
+CREATE POLICY pm_release_events_tenant_isolation ON pm_release_events
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
 

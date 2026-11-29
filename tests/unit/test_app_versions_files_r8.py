@@ -221,7 +221,9 @@ def test_files_never_change(world) -> None:
     async def go() -> dict[str, Any]:
         pkg = await _create(a)
         await _publish(a, pkg.id, FILES_ONE)
-        await _publish(a, pkg.id)
+        # A version with no files after a stored tool. A plain publish refuses
+        # that since SBX-5b1 (decision 12), so the row goes in by SQL.
+        await _run_sql(a, _OLD_SHAPE_ROW, {"i": pkg.id, "v": 2, "m": ANA})
         out: dict[str, Any] = {"pkg": pkg}
         out["files"] = await _raises_sql(
             a, "UPDATE app_versions SET files = CAST(:f AS jsonb) "
@@ -374,30 +376,60 @@ def test_null_and_full_rows_pass(world) -> None:
 
 
 def test_rollback_copies_the_files(world) -> None:
-    """Done when 4. A rollback to v1 after v2 makes v3 with the files and the
-    hash of v1, not of v2. A rollback to a version with no files writes NULL
-    in both. No old row changes."""
+    """Done when 4. A rollback to v2 after v3 makes v4 with the files and the
+    hash of v2, not of v3. A rollback to a version with no files writes NULL
+    in both. No old row changes. The version with no files comes first,
+    because a plain publish after a stored tool refuses (SBX-5b1, decision
+    12)."""
     a = world.p.org_a
 
     async def go() -> Any:
         pkg = await _create(a)
+        await _publish(a, pkg.id)
         await _publish(a, pkg.id, FILES_ONE)
         await _edit(a, pkg.id, _manifest(name="Tool two"))
         await _publish(a, pkg.id, FILES_TWO)
-        await _publish(a, pkg.id)
         async with tenant_session(a) as db:
-            v4 = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG)
+            v4 = await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG)
         async with tenant_session(a) as db:
-            v5 = await store.rollback(db, ANA, pkg.id, 3, catalog=CATALOG)
+            v5 = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG)
         async with tenant_session(a) as db:
-            v6 = await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG)
+            v6 = await store.rollback(db, ANA, pkg.id, 3, catalog=CATALOG)
         return v4, v5, v6, await _files(a, pkg.id)
 
     v4, v5, v6, rows = _go(world, go)
     assert (v4.version, v5.version, v6.version) == (4, 5, 6)
     one, two = (FILES_ONE, _sha(FILES_ONE)), (FILES_TWO, _sha(FILES_TWO))
-    assert rows == [(1, *one), (2, *two), (3, None, None), (4, *one), (5, None, None),
+    assert rows == [(1, None, None), (2, *one), (3, *two), (4, *one), (5, None, None),
                     (6, *two)]
+
+
+def test_a_plain_publish_after_a_stored_tool_refuses_on_postgres(world) -> None:
+    """SBX-5b1 (§12.6 decision 12), the SQL of the hermetic test
+    ``test_a_plain_publish_of_a_stored_tool_refuses`` on a real database (R8).
+    A package whose live version holds files refuses a publish with no files,
+    and writes no version. A package whose live version has no files still
+    publishes."""
+    a = world.p.org_a
+
+    async def go() -> Any:
+        tool = await _create(a)
+        await _publish(a, tool.id, FILES_ONE)
+        try:
+            await _publish(a, tool.id)
+        except store.ToolPublishRefused:
+            refused = True
+        else:
+            refused = False
+        plain = await _create(a)
+        await _publish(a, plain.id)
+        second = await _publish(a, plain.id)
+        return refused, await _files(a, tool.id), second.version
+
+    refused, rows, second = _go(world, go)
+    assert refused is True
+    assert rows == [(1, FILES_ONE, _sha(FILES_ONE))], "no version was written"
+    assert second == 2
 
 
 # ── 5. Tenancy ─────────────────────────────────────────────────────────────

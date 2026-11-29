@@ -1702,6 +1702,8 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 
 **An install happens once, at build time, never at run time.** The build step has a network that reaches the registry proxy only. It writes one layer, which the store freezes by hash and ties to one package version. A change of a package is a new version and a new review.
 
+(Amended by `agent_sandbox.md` §12.6 decision 5.) The layer store of B8 does not exist yet. Until it does, the run step of a sandbox-built tool reinstalls the packages of its lock. It uses the lock hashes and the package hosts only. It installs no package that the lock does not name.
+
 | Rule | The limit |
 |---|---|
 | **Sources** | PyPI and npm through one proxy (`pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`). No git URL, tarball URL, private index or local path |

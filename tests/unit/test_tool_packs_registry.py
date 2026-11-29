@@ -1523,10 +1523,15 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
     # 3923): and the one act of the dark calendar-connections pack. Task 3963:
     # and the six reads of the notes pack.
     # PAR-11 part a (task 4012): and the three tools of the dark chat-threads pack.
+    # PAR-11 part b (task 4013): and its eight tools of who is in a chat.
     assert set(cfg["own_tool_scope"]) == (set(ORG_ADMIN_TOOLS) | set(PEOPLE_TOOLS)
                                           | {"my_tasks_calendar_connection"}
                                           | set(NOTES_TOOLS)
-                                          | {"list_chats", "edit_chat", "delete_chat"})
+                                          | {"list_chats", "edit_chat", "delete_chat"}
+                                          | {"chat_room", "share_directory", "share_chat",
+                                             "change_chat_role", "remove_from_chat",
+                                             "set_chat_history", "add_chat_agent",
+                                             "remove_chat_agent"})
     assert tp.owner_packs(ORG_ADMIN) == ("org-admin", "people", "calendar-connections",
                                          "notes", "chat-threads")
     for slug, fam in sf.SKILL_FAMILIES.items():
