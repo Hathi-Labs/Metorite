@@ -1508,3 +1508,39 @@ async def test_sg5a_an_outlook_quote_over_a_quote_block_is_signed_under_the_new_
     # The next save sees that form, and adds no second one.
     assert await _backstop(monkeypatch, _Db("", _template(reply_mode)),
                            sent["body_text"]) == sent["body_text"]
+
+
+#: The shapes of the known limit of §23.3.6 (owner decision, 2026-11-29). Each
+#: one quotes to the end from line 0. A ``>`` quote is not one of them.
+_LIMIT_QUOTES: dict[str, str] = {
+    **_LINE_0_QUOTES,
+    "bare-wrote": "On Mon, 9 Nov 2026, Bob wrote:\nThe specs are fine.",
+}
+
+
+@pytest.mark.parametrize("name", list(_LIMIT_QUOTES))
+async def test_sg5a_known_limit_a_note_over_a_bare_signed_quote_gives_two_forms(
+    monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """KNOWN LIMIT, pinned on purpose (§23.3.6 "SG-5a known limits"). Flip
+    this test when a task fixes the limit, before ``EMAIL_SIGNATURE_TEMPLATES_ORGS``
+    holds any org.
+
+    A writer signs a body with no new text at its END (here the backstop of
+    ``PUT /email/drafts``). The member then types a note above it. The form at
+    the end now sits under new text, inside the quote, so it no longer counts.
+    The next save and the send each add a second form above the quote. This
+    test asserts the two forms of today. The ``>`` shape keeps one form."""
+    _flag(monkeypatch, "*")
+    signed = await _backstop(monkeypatch, _Db("", _template("short")), _LIMIT_QUOTES[name])
+    assert signed.count("Jane Doe") == 1, signed
+    noted = f"Geo, see below.\n\n{signed}"
+    saved = await _backstop(monkeypatch, _Db("", _template("short")), noted)
+    assert saved.count("Jane Doe") == 2, saved
+    sent = await _send_draft(monkeypatch, _Db("", _template("short")), noted)
+    assert sent["body_text"].count("Jane Doe") == 2, sent["body_text"]
+    # The ``>`` shape is fine: the form under a ``>`` block is new text.
+    quote = f"{_TRAIL}\n> Sure."
+    signed = await _backstop(monkeypatch, _Db("", _template("short")), quote)
+    noted = f"Geo, see below.\n\n{signed}"
+    assert await _backstop(monkeypatch, _Db("", _template("short")), noted) == noted

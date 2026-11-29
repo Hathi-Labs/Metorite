@@ -23773,12 +23773,26 @@ and the send added a second one. `quoting.trailing_quote_start` now gives the bo
   that quote, where main signs a quote at line 0.
 - Review round 3 (2026-11-29). A form that closes a quote from line 0, on lines of its own,
   counts. A rule FORWARD with no note, the backstop of a draft and the send all put the form
-  there. So the next save or send adds no second form.
+  there. While the body holds no new text, the next save or send adds no second form. A note
+  typed above the quote ends that (the first known limit below).
 - To add a form, a From and Sent block always starts the quote. So the form goes under the new
   text, above an Outlook quote that holds a `>` block, where main signs it. Before round 3 the
   form went under the text of the quoted mail. The held rule above does not change.
 
 **SG-5a known limits.** The text alone cannot tell these cases from a real quote:
+
+- **A note over a body that was signed at its end (owner decision, 2026-11-29).** A writer
+  signs a body that holds no new text at its end. The writers are a rule FORWARD with no note,
+  the backstop of `PUT /email/drafts` and `/drafts/save`, and an autosave of an Outlook reply
+  before any typing. Then the member types a note above the quote. The form at the end is now
+  inside the quote, so the next save and the send add a second form above the quote.
+  - The shapes: a Forwarded line, an Outlook From and Sent block, a line of underscores over a
+    From and Sent block, and a bare "On ... wrote:". A `>` quote keeps one form.
+  - The flag off, no row and a `custom` row are not affected. They keep the bytes of main.
+  - A task must fix this limit before `EMAIL_SIGNATURE_TEMPLATES_ORGS` holds any org.
+  - Fence:
+    `test_sg5a_known_limit_a_note_over_a_bare_signed_quote_gives_two_forms` asserts the two
+    forms of today. Flip it when the fix lands.
 
 - **A pasted forward.** A member pastes a forwarded mail, then the form, above the quote. The
   Forwarded line quotes to the end, so the form reads as part of the forward. The send then adds
@@ -23789,6 +23803,13 @@ and the send added a second one. `quoting.trailing_quote_start` now gives the bo
   text. When the new text holds no form and that block holds one, the send adds no form.
 - **A forward with no note of a mail that ends in the form.** That form closes a quote from
   line 0, so it counts. The send adds no form, and the mail carries one form, at its end.
+- **Smaller cases (P3 of the verifier, 2026-11-29).**
+  - A member types a line of underscores as a divider above the form. That line starts a quote,
+    so the send adds a second form above it.
+  - A member writes the reply under an Outlook quote or a bare "On ... wrote:" quote. The reply
+    reads as part of the quote, so the send adds a form above the quote.
+  - A writer that keeps the call of main (the rule actions, the follow-ups) signs a body that
+    starts with a quote mark at its end. That form then takes part in the first limit above.
 - Fences: `test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit`,
   `test_sg5a_the_quote_is_the_trailing_quote_block`,
   `test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once` and
