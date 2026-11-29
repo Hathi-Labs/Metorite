@@ -306,9 +306,8 @@ def _value_words(text: Any) -> str:
     kept: list[str] = []
     for i, ch in enumerate(text):
         before = kept[-1] if kept else " "
-        if ch.isalnum() or (_is_mark(ch) and before != " " and before not in MEANING_MARKS):
-            kept.append(ch)
-        elif ch in MEANING_MARKS:
+        letter = _is_mark(ch) and before != " " and before not in MEANING_MARKS
+        if ch.isalnum() or ch in MEANING_MARKS or letter:
             kept.append(ch)
         elif ch in _MINUS and text[i + 1:i + 2].isdigit() and not before.isalnum():
             kept.append("-")
