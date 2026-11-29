@@ -72,22 +72,23 @@ STUDIO_VERSION = 1
 
 BLOCKS: tuple[str, ...] = (
     "table", "form", "detail", "board", "chart", "stat", "calendar",
-    "timeline", "mindMap", "processFlow", "checklist", "map", "markdown",
+    "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
 )  # fmt: skip
 
 #: The five record verbs of an object. ``studio_tools.complete_record_actions``
 #: adds an action for each of them, and ``manifestDiff.ts`` folds them.
 RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
 
-#: Each verb of an ``object:<name>.<op>`` action: the record verbs, and the
-#: aggregate of C2b (STU-D4b), and the tree read of C18 (STU-D18-2a). No action
-#: is added for the aggregate or the tree by itself, so a package declares it.
-OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree")
+#: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
+#: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a) and the change
+#: history of one record (C4a-2). No action is added for the aggregate, the tree
+#: or the history by itself, so a package declares it.
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history")
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
 #: (``catalog_rows``) gives the class of each other source. A read is A, and an
-#: aggregate and a tree are reads. A create or an update is B, because the app can undo
+#: aggregate, a tree and a history are reads. A create or an update is B, because the app can undo
 #: it. A delete is C. ``test_studio_action_door.py`` holds these keys equal to
 #: :data:`OBJECT_OPS`.
 OBJECT_OP_CLASSES: dict[str, str] = {
@@ -98,6 +99,7 @@ OBJECT_OP_CLASSES: dict[str, str] = {
     "delete": "C",
     "aggregate": "A",
     "tree": "A",
+    "history": "A",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).
@@ -116,6 +118,23 @@ CONTRIBUTION_POINTS: tuple[str, ...] = (
 #: A `contributes` key is a point of section 4 or a P0-only key that the shell loader reads.
 #: The loader owns the second list (`_CONTRIBUTES_KEYS`), so this module keeps no copy of it.
 ALLOWED_POINTS: frozenset[str] = frozenset(CONTRIBUTION_POINTS) | frozenset(_P0_POINTS)
+
+#: The host records that a package may extend (package_host.md section 8.3, PKG-14a-2).
+#: A copy of `HOST_RECORD_KINDS` in `gateway/package_host/field_values.py`, because this
+#: package cannot import the gateway. `tests/unit/test_studio_field_claims.py` holds the
+#: two equal, so a change to one without the other fails there.
+HOST_RECORD_KINDS: tuple[str, ...] = ("task", "crm.lead", "crm.contact", "crm.company", "crm.deal")
+#: The most entries of `contributes.fields` in one manifest (PKG-14a-2).
+MAX_HOST_FIELDS = 20
+#: The keys of one entry of `contributes.fields`: the record kind and a field spec of
+#: `studio_fields` without `required`, `hot` and `to`.
+HOST_FIELD_KEYS: frozenset[str] = frozenset({"record", "key", "type", "label", "many", "options"})
+#: The parts of a field spec that an extension field cannot set. The same set as
+#: `REFUSED_SPEC_KEYS` of `field_values.py`, and the same test holds the two equal.
+HOST_FIELD_REFUSED_KEYS: frozenset[str] = frozenset({"required", "hot", "to"})
+#: The types that an extension field cannot have. The same set as `REFUSED_TYPES`
+#: of `field_values.py`.
+HOST_FIELD_REFUSED_TYPES: frozenset[str] = frozenset({"relation", "file", "autonumber"})
 
 #: Points that only a shipped `system` file holds. An anchor is the guide's contract with the
 #: shipped shell code (assistant_guide.md section 5.7), so a package never declares one.
@@ -161,25 +180,37 @@ _DATA_KEYS = frozenset({"set", "where", "when", "args"})
 _NAME = NAME_PATTERN
 _DASHED = r"[a-z][a-z0-9_-]{0,47}"
 _OPS = "|".join(OBJECT_OPS)
+
+#: STU-I1a. The name of one MCP server of the registry. It equals ``NAME_RE``
+#: of ``gateway/connections/mcp.py``. This package cannot import the gateway,
+#: so ``test_package_host_resolve.py`` holds the two equal.
+MCP_SERVER_NAME = r"[a-z0-9][a-z0-9-]{0,48}[a-z0-9]"
+#: STU-B1b-1. The name of one MCP tool in ``mcp:<server>.<tool>``. MCP lets a
+#: tool name hold letters of both cases, digits, ``_`` and ``-``. This grammar
+#: refuses a dot (the dot ends the server key), a colon, a slash, a space and
+#: each character outside ASCII. A name is at most 64 characters, the cap of a
+#: model tool name. A tool whose name this refuses gives no catalog row.
+MCP_TOOL_NAME = r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}"
+
 # `fullmatch` everywhere: Python `$` also matches before a final newline.
 _USES_RE = re.compile(
     rf"(?:object:(?P<obj>{_NAME})\.(?P<op>{_OPS})"
     rf"|integration:(?P<integ>{_NAME}(?:\.{_NAME})?)"
     rf"|workflow:(?P<wf>{UUID_PATTERN})"
     rf"|logic:(?P<logic>{_NAME})"
+    rf"|mcp:(?P<mcp_server>{MCP_SERVER_NAME})\.(?P<mcp_tool>{MCP_TOOL_NAME})"
     rf"|(?P<app>{APP_ID_PATTERN})\.(?P<appop>{OP_PATTERN}))"
 )
 
 #: STU-I1a. The most connections that one package names.
 MAX_CONNECTIONS = 32
-#: STU-I1a. The name of one MCP server of the registry. It equals ``NAME_RE``
-#: of ``gateway/connections/mcp.py``. This package cannot import the gateway,
-#: so ``test_package_host_resolve.py`` holds the two equal.
-MCP_SERVER_NAME = r"[a-z0-9][a-z0-9-]{0,48}[a-z0-9]"
 #: STU-I1a. The grammar of one name of ``connections``: an MCP server of the
 #: registry (``mcp:<server>``), or a provider id such as ``zoho``. I1 checks
 #: the grammar only. IN-11 adds the check that the connector list holds it.
-CONNECTION_NAME_RE = re.compile(rf"mcp:{MCP_SERVER_NAME}|{_NAME}")
+#: API-5 adds an API connection of a template (``api:<template>``), such as
+#: ``api:zoho_books`` (``api_connections.md`` §2.2). The connector list holds
+#: that id, and each id of the list matches this grammar.
+CONNECTION_NAME_RE = re.compile(rf"mcp:{MCP_SERVER_NAME}|api:{_NAME}|{_NAME}")
 #: STU-I9a. The two whose-account values of a connection need.
 CONNECTION_AS = ("org", "member")
 #: STU-I9a. The most scopes, and the longest scope, of one connection need.
@@ -219,19 +250,23 @@ class UsesRef:
     """The parts of one ``uses`` value of the A2 grammar (STU-B2a).
 
     ``source`` is ``object``, ``manifest`` (an ``<app>.<op>`` door op),
-    ``integration``, ``workflow`` or ``logic`` (STU-B4a), the source names of
-    the B1 catalog. ``logic`` is a first-party logic module: ``logic`` holds
-    its name.
+    ``integration``, ``workflow``, ``logic`` (STU-B4a) or ``mcp``
+    (STU-B1b-1), the source names of the B1 catalog. ``logic`` is a
+    first-party logic module: ``logic`` holds its name. ``mcp`` is one tool of
+    an MCP server of the org: ``server`` holds the registry key of the server,
+    and ``tool`` holds the tool name.
     ``object`` and ``op`` are set for an ``object:`` value. ``app`` and
     ``op`` are set for a door op (STU-B2b-2b): ``op`` then holds the door op
     name of that app. An integration and a workflow set none of them.
     """
 
-    source: Literal["object", "manifest", "integration", "workflow", "logic"]
+    source: Literal["object", "manifest", "integration", "workflow", "logic", "mcp"]
     object: str | None = None
     op: str | None = None
     app: str | None = None
     logic: str | None = None
+    server: str | None = None
+    tool: str | None = None
 
 
 def parse_uses(uses: object) -> UsesRef | None:
@@ -249,6 +284,8 @@ def parse_uses(uses: object) -> UsesRef | None:
         return UsesRef(source="workflow")
     if m.group("logic"):
         return UsesRef(source="logic", logic=m.group("logic"))
+    if m.group("mcp_server"):
+        return UsesRef(source="mcp", server=m.group("mcp_server"), tool=m.group("mcp_tool"))
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
@@ -299,6 +336,26 @@ class FieldDef(_Strict):
     #: C13. A lines relation: the field of the object `to` that names this one.
     #: `studio_fields.lines_problem` holds the rule of the object it names.
     lines: str | None = None
+    #: C15a. The parts of an `autonumber`: the text before the number, the pad
+    #: width and `never` or `day`. `studio_fields._check_extras` holds the rules.
+    prefix: str | None = None
+    pad: int | None = None
+    reset: str | None = None
+    #: C23a. The code system of a `coded` field, as `ICD-10`.
+    system: str | None = None
+
+
+#: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
+#: number as `MAX_RECORD_TABS`, and `recordCaps.test.ts` checks it against the schema file.
+MAX_RECORD_TABS = 6
+
+
+class RecordDef(_Strict):
+    #: The tab ids, in order. `_check_record` refuses a duplicate. Without `record`, rule 3 of
+    #: §5.5 gives the default tabs.
+    tabs: list[Literal["details", "lines", "related", "files"]] = Field(
+        min_length=1, max_length=MAX_RECORD_TABS
+    )
 
 
 class ObjectDef(_Strict):
@@ -312,6 +369,8 @@ class ObjectDef(_Strict):
     #: C8a. The grant of each role on this object. None means an open object. The
     #: one parser is `studio_access.parse_access`, and `_check_access` calls it.
     access: list[dict[str, Any]] | None = None
+    #: The tabs of the record page of this object (STU-AF5b). None means the defaults.
+    record: RecordDef | None = None
 
 
 class ActionDef(_Strict):
@@ -332,11 +391,23 @@ class Card(_Strict):
     meta: list[str] = Field(default_factory=list)
 
 
+#: The icon names of the icon list as a type (the same 42 names as `NAV_ICONS`, which is the tuple that the tests read).
+NavIconName = Literal[
+    "Home", "LayoutDashboard", "LayoutGrid", "List", "ListChecks", "Table",
+    "Kanban", "Calendar", "CalendarDays", "Clock", "Users", "User",
+    "Briefcase", "Handshake", "Inbox", "Mail", "Phone", "MessageCircle",
+    "FileText", "Files", "FolderOpen", "Tag", "Star", "Flag",
+    "Bell", "Bookmark", "Wallet", "Receipt", "Package", "Truck",
+    "MapPin", "Wrench", "Settings", "ClipboardList", "CheckSquare", "Target",
+    "Trophy", "Lightbulb", "BookOpen", "Layers", "Activity", "Sparkles",
+]  # fmt: skip
+
+
 class ViewDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     block: Literal[
         "table", "form", "detail", "board", "chart", "stat", "calendar",
-        "timeline", "mindMap", "processFlow", "checklist", "map", "markdown",
+        "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
     ]  # fmt: skip
     title: str | None = None
     source: Source | None = None
@@ -351,6 +422,10 @@ class ViewDef(_Strict):
     sort: str | None = None
     actions: list[str] = Field(default_factory=list)
     text: str | None = None
+    #: STU-LOOK-2: an icon of the icon list before the title of a stat tile. `_check_view` allows it on a stat view only.
+    icon: NavIconName | None = None
+    #: STU-LOOK-2b: a target for a stat tile. The tile draws the share of it as a bar. A stat view only.
+    target: float | None = Field(default=None, gt=0, le=1_000_000_000_000, strict=True)
 
 
 #: The caps of the page shape (STU-D11a). `pageModel.ts` holds the same numbers, and
@@ -378,6 +453,37 @@ class TabDef(_Strict):
     cells: list[CellDef] = Field(max_length=MAX_CELLS_PER_PAGE)
 
 
+#: The page presets (STU-LY-0, ``specs/studio_layouts.md`` section 6). The enum is closed: a later
+#: preset joins it in the slice of its block. ``PRESET_REGIONS`` gives the regions of each:
+#: region -> (block type, most views, required). ``manifest.ts`` holds the same table.
+LAYOUTS: tuple[str, ...] = (
+    "table_workspace", "list_detail", "board", "dashboard", "work_queue", "approval_queue",
+    "app_home",
+)  # fmt: skip
+_LIST_DETAIL = {"list": ("table", 1, True), "detail": ("detail", 1, True)}
+PRESET_REGIONS: dict[str, dict[str, tuple[str, int, bool]]] = {
+    "table_workspace": {"main": ("table", 1, True)},
+    "list_detail": _LIST_DETAIL,
+    "board": {"main": ("board", 1, True)},
+    "dashboard": {
+        "kpis": ("stat", 6, True),
+        "charts": ("chart", 4, False),
+        "worklist": ("table", 1, False),
+    },
+    "work_queue": _LIST_DETAIL,
+    "approval_queue": _LIST_DETAIL,
+    # LOOK-1: the first screen of an app. No region is required, so an app can start with the
+    # greeting alone. `recent` is the only region name that is new.
+    "app_home": {
+        "kpis": ("stat", 4, False),
+        "worklist": ("table", 1, False),
+        "recent": ("table", 1, False),
+    },
+}
+REGION_NAMES: tuple[str, ...] = ("list", "main", "detail", "kpis", "charts", "worklist", "recent")
+MAX_REGION_VIEWS = 6
+
+
 class PageDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     title: str | None = None
@@ -385,6 +491,13 @@ class PageDef(_Strict):
     tabs: list[TabDef] = Field(default_factory=list, max_length=MAX_TABS_PER_PAGE)
     cells: list[CellDef] = Field(default_factory=list, max_length=MAX_CELLS_PER_PAGE)
     side: SideDef | None = None
+    #: A preset replaces the grid (owner, 2026-11-14). A page with a `layout` has `regions`
+    #: and no tabs, cells or side. `_check_pages` holds the rest.
+    layout: Literal[
+        "table_workspace", "list_detail", "board", "dashboard", "work_queue", "approval_queue",
+        "app_home",
+    ] | None = None
+    regions: dict[str, list[str]] = Field(default_factory=dict, max_length=len(REGION_NAMES))
 
 #: The caps of the rail (STU-AF2a, D219). `lib/studio/manifest.ts` holds the same numbers, and
 #: `navCaps.test.ts` checks them against the `maxItems` of the schema file.
@@ -414,15 +527,7 @@ NAV_ICONS: tuple[str, ...] = (
 class NavRow(_Strict):
     #: A page of `pages`. The check that it exists is `_check_nav`.
     page: str = Field(pattern=rf"^{_DASHED}$")
-    icon: Literal[
-        "Home", "LayoutDashboard", "LayoutGrid", "List", "ListChecks", "Table",
-        "Kanban", "Calendar", "CalendarDays", "Clock", "Users", "User",
-        "Briefcase", "Handshake", "Inbox", "Mail", "Phone", "MessageCircle",
-        "FileText", "Files", "FolderOpen", "Tag", "Star", "Flag",
-        "Bell", "Bookmark", "Wallet", "Receipt", "Package", "Truck",
-        "MapPin", "Wrench", "Settings", "ClipboardList", "CheckSquare", "Target",
-        "Trophy", "Lightbulb", "BookOpen", "Layers", "Activity", "Sparkles",
-    ] | None = None  # fmt: skip
+    icon: NavIconName | None = None
     label: str | None = Field(default=None, min_length=1, pattern=r"\S")
     #: `true` asks the client to show a count of the rows of the page. `_check_nav` needs a
     #: table or board view on the page. The filter and the sort stay on that view, never here.
@@ -545,6 +650,7 @@ class Manifest(_Strict):
     shell: Shell | None = None
     # PKG-5a: package_host.md sections 3.1, 4, 5.4 and 8. Loose by design.
     # PKG-14 to PKG-16 give `slots`, `needs` and `overrides` their meaning.
+    # PKG-14a-2: `_check_host_fields` checks `contributes.fields`. The schema stays loose.
     contributes: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     extends: str | None = Field(default=None, pattern=rf"^{_DASHED}$")
     slots: list[dict[str, Any]] = Field(default_factory=list)
@@ -809,7 +915,8 @@ def _check_uses(
         return _err(
             path,
             "Not an action id. Use object:<name>.<op>, <app>.<op>, "
-            f"integration:<action>, workflow:<uuid> or logic:<name>.{_got(a.uses)}",
+            "integration:<action>, workflow:<uuid>, logic:<name> "
+            f"or mcp:<server>.<tool>.{_got(a.uses)}",
         )
     if m.group("obj"):
         if m.group("obj") not in objects:
@@ -843,6 +950,10 @@ def _check_view(
     out: list[ManifestError],
 ) -> None:
     p = f"$.views[{vi}]"
+    if v.icon is not None and v.block != "stat":
+        out.append(_err(f"{p}.icon", "An icon sits on a stat view. Remove it, or use a stat view."))
+    if v.target is not None and v.block != "stat":
+        out.append(_err(f"{p}.target", "A target sits on a stat view. Remove it, or use a stat view."))
     src_obj = v.source.object if v.source else None
     obj = v.object or src_obj
     if v.source and v.source.action and v.source.action not in action_ids:
@@ -927,8 +1038,12 @@ def _check_pages(m: Manifest, view_ids: set[str], out: list[ManifestError]) -> N
             if c.span is not None and c.span > cols:
                 out.append(_err(f"{base}[{ci}].span", f"A cell spans at most {cols} columns."))
 
+    blocks = {v.id: v.block for v in m.views}
     for pi, pg in enumerate(m.pages):
         p = f"$.pages[{pi}]"
+        if pg.layout or pg.regions:
+            _check_layout_page(pg, p, view_ids, blocks, out)
+            continue
         if pg.tabs and pg.cells:
             out.append(_err(p, "A page has tabs or cells, not both. Remove one."))
         elif not pg.tabs and not pg.cells:
@@ -939,6 +1054,34 @@ def _check_pages(m: Manifest, view_ids: set[str], out: list[ManifestError]) -> N
         cell_errors(pg.cells, f"{p}.cells", pg.cols)
         if pg.side and pg.side.view not in view_ids:
             _undeclared(f"{p}.side.view", "View", pg.side.view, "`views`", out)
+
+
+def _check_layout_page(
+    pg: PageDef, p: str, view_ids: set[str], blocks: dict[str, str], out: list[ManifestError]
+) -> None:
+    """A page with a preset: regions of declared views, and no grid (STU-LY-0)."""
+    if not pg.layout:
+        out.append(_err(f"{p}.regions", "`regions` needs a `layout`. Add one, or remove `regions`."))
+        return
+    if pg.tabs or pg.cells or pg.side:
+        out.append(_err(p, "A page with a `layout` has no tabs, cells or side. Remove them."))
+    table = PRESET_REGIONS[pg.layout]
+    for name, ids in pg.regions.items():
+        rp = f"{p}.regions.{name}"
+        if name not in table:
+            out.append(_err(rp, f"Layout `{pg.layout}` has no region `{name}`. Use {', '.join(table)}."))
+            continue
+        block, cap, _ = table[name]
+        if len(ids) > cap:
+            out.append(_err(rp, f"Region `{name}` holds at most {cap} view{'s' if cap > 1 else ''}."))
+        for i, vid in enumerate(ids):
+            if vid not in view_ids:
+                _undeclared(f"{rp}[{i}]", "View", vid, "`views`", out)
+            elif blocks.get(vid) != block:
+                out.append(_err(f"{rp}[{i}]", f"Region `{name}` takes a {block} view."))
+    for name, (_block, _cap, required) in table.items():
+        if required and not pg.regions.get(name):
+            out.append(_err(f"{p}.regions.{name}", f"Layout `{pg.layout}` needs region `{name}`."))
 
 
 #: The views that read the rows of an object. Only these can give a count.
@@ -957,6 +1100,7 @@ def _check_nav(m: Manifest, out: list[ManifestError]) -> None:
         pg = pages[page_id]
         cells = [*pg.cells, *(c for t in pg.tabs for c in t.cells)]
         ids = [c.view for c in cells] + ([pg.side.view] if pg.side else [])
+        ids += [v for region in pg.regions.values() for v in region]
         return any(blocks.get(i) in _COUNT_BLOCKS for i in ids)
 
     counted = 0
@@ -1002,6 +1146,8 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
                 # never into a form of the app. The narrow rule, because a
                 # field such as `token_number` holds member data.
                 out.append(_err(f"{base}[{fi}].key", SECRET_FIELD + _got(f.key)))
+        if o.record is not None:
+            _dupes(list(o.record.tabs), f"$.objects[{oi}].record.tabs", "record tab", out)
         _check_rules(o, f"$.objects[{oi}].rules", out, m.objects)
     _check_lines(m, out)
     _check_access(m, out)
@@ -1089,6 +1235,49 @@ def _check_lines(m: Manifest, out: list[ManifestError]) -> None:
                 out.append(_err(path, problem))
             else:
                 owners[f.to] = o.name
+
+
+def _check_host_fields(m: Manifest, out: list[ManifestError]) -> None:
+    """The extension fields of `contributes.fields` (package_host.md section 8.3,
+    PKG-14a-2). Each entry names a host record kind and holds a field spec of
+    `studio_fields` without its three refused parts. The field rules are
+    `studio_fields.validate_field_spec`, the one check. This adds the record
+    kind, the refused parts and types, the duplicates and the count cap."""
+    entries = m.contributes.get("fields")
+    if not entries:
+        return
+    base = "$.contributes.fields"
+    if len(entries) > MAX_HOST_FIELDS:
+        out.append(_err(base, f"A package declares at most {MAX_HOST_FIELDS} extension fields."))
+    seen: set[tuple[str, str]] = set()
+    for i, entry in enumerate(entries):
+        path = f"{base}[{i}]"
+        for extra in sorted(str(k) for k in entry if k not in HOST_FIELD_KEYS):
+            message = (f"An extension field cannot set `{extra}`. Remove it."
+                       if extra in HOST_FIELD_REFUSED_KEYS
+                       else "This is not a key of an extension field. Remove it.")
+            out.append(_err(f"{path}.{_short(extra)}", message))
+        record = entry.get("record")
+        if not isinstance(record, str) or record not in HOST_RECORD_KINDS:
+            out.append(_err(
+                f"{path}.record",
+                f"The record kind is one of {', '.join(HOST_RECORD_KINDS)}.{_got(record)}"))
+        spec = {k: v for k, v in entry.items() if k in HOST_FIELD_KEYS and k != "record"}
+        for problem in validate_field_spec(spec):
+            tail = "" if problem.got is None else _got(problem.got)
+            where = f"{path}.{problem.path}" if problem.path else path
+            out.append(_err(where, problem.message + tail))
+        kind = entry.get("type")
+        if isinstance(kind, str) and kind in HOST_FIELD_REFUSED_TYPES:
+            out.append(_err(f"{path}.type", f"An extension field cannot have the type `{kind}`."))
+        key = entry.get("key")
+        if isinstance(record, str) and isinstance(key, str):
+            if (record, key) in seen:
+                out.append(_err(
+                    f"{path}.key",
+                    f"The field `{_short(key)}` of `{_short(record)}` is declared twice. "
+                    "Each must be unique."))
+            seen.add((record, key))
 
 
 def _rollup_sources(others: Sequence[ObjectDef], own: str) -> dict[str, RollupSource]:
@@ -1230,6 +1419,20 @@ def connection_item(raw: Any) -> tuple[str, str] | None:
     return None
 
 
+def connection_scopes(raw: Any) -> tuple[str, ...] | None:
+    """STU-I9b-1. The scopes that one item of ``connections`` asks, as written
+    in a stored manifest, in order. A text or an object with no ``scopes`` gives
+    ``()``. A ``scopes`` that is not a list of text, or is ``null``, gives None,
+    and a caller treats None as unmet (fail closed). The strings are kept exactly: no folding of case and
+    no trimming. Pure."""
+    if not isinstance(raw, Mapping) or "scopes" not in raw:
+        return ()
+    found = raw["scopes"]
+    if not isinstance(found, list) or not all(isinstance(x, str) for x in found):
+        return None
+    return tuple(found)
+
+
 def _check_connection_scopes(path: str, scopes: list[str], out: list[ManifestError]) -> None:
     if len(scopes) > MAX_CONNECTION_SCOPES:
         out.append(_err(path, f"A connection names at most {MAX_CONNECTION_SCOPES} scopes. "
@@ -1291,6 +1494,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[Man
     _check_pages(m, {v.id for v in m.views}, out)
     _check_nav(m, out)
     _check_links(m, objects, catalog, out)
+    _check_host_fields(m, out)
     if m.extends is not None and m.extends == m.id:
         out.append(_err("$.extends", "A package cannot extend itself. Name the host package."
                         + _got(m.extends)))
