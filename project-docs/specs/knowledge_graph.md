@@ -21,6 +21,11 @@ to KG-28 are the rows of rungs 2 and 5 of the company intelligence plan (D235, `
 KG-31 is built, with no flag. It applies the visibility rule of §13.5 to the
 entity routes, the resolver and company search.
 
+KG-31b is built, with no flag (task 4273). The sweep makes no entity and
+writes no alias for a CRM company. Its data migration
+`kb_entities_company_alias_purge` (found by content, R1) removes what the
+old sweep wrote.
+
 The phone half of KG-21 is built, dark behind `GRAPH_KEYS_ORGS`. Its tax id
 half waits on SEM-22 (task 4247, §9, the KG-21 row).
 
@@ -73,8 +78,8 @@ none of them.
 **Not in scope.**
 
 - **No second entity registry.** `knowledge_curation.md` §6.2 owns
-  `kb_entities` and its one writer, `ensure_entity`. KG-5 adds aliases
-  through that registry.
+  `kb_entities` and its one writer, `ensure_entity`. The graph writes no
+  entity and no alias there (KG-31b).
 - **No second fact layer.** A claim with a value and a time is a row of
   `kb_facts` (`knowledge_curation.md` §10, KC-9). An edge says only that two
   records relate.
@@ -96,7 +101,7 @@ none of them.
 | The read seam | `apps/services/gateway/gateway/retrieval/company.py` (`GET /search/company`), `retrieval/sources.py` (`REGISTRY`, nine sources since `studio` and `chat` joined, `Hit`. Checked 2026-11-28) | Live. `COMPANY_SEARCH_ENABLED` is on in production |
 | The tool | `packages/acb_skills/acb_skills/company_search_tools.py` (`search_company`) | Live, in the orchestrator core tools |
 | Page links | `kb_links`, migration 272. Written by `routes/knowledge/backlinks.sync_page_links` | Live. Page rows, and since KG-4 and KG-5 the structural and resolved edges of the nightly `graph.sweep` (`GRAPH_SWEEP_ORGS=*` in production). No code reads the edges yet (checked 2026-11-28) |
-| The entity registry | `kb_entities`, migration 301. `gateway/kb_entities/registry.py` and `resolver.py` | Built at KC-8a. Rows exist only where a page or an alias needs one |
+| The entity registry | `kb_entities`, migration 301. `gateway/kb_entities/registry.py` and `resolver.py` | Built at KC-8a. Rows exist only where a page or a by-ref call needs one |
 | The embed door | `gateway/kb_index/embed.py` | Built. Knowledge uses it behind `KNOWLEDGE_EMBED`. Email uses it since KG-2 |
 | Email full text | `email_messages.fts`, migration 314 | Live. The backfill ran (Metorite task 920) |
 | The eval | `evals/search_company/` | Built at KG-1 |
@@ -215,9 +220,11 @@ rows and may make it NOT NULL. That is a second migration (R6).
 ### 3.3 `kb_entities`
 
 `knowledge_curation.md` §6.2 and §16 own the table, and this spec adds no
-column. KG-5 writes aliases (`kb_entities.aliases`) through a function of
-`gateway/kb_entities/registry.py`, beside `ensure_entity`. The fence
-`test_kc_entities.py` keeps every read of the table under the owner rule.
+column. The graph writes no row and no alias of `kb_entities` (KG-31b). A
+row of a CRM company exists only when a member makes its page or makes a
+by-ref call. The fence `test_kc_entities.py` keeps every read of the table under
+the owner rule, and `test_kg_links_writer.py` keeps the sweep away from
+`ensure_entity`.
 
 ### 3.4 What the graph never holds
 
@@ -299,18 +306,15 @@ Re-verify each column name at dispatch, because the code is the fact.
   `removed_at` stays as it is (§4.4). A structural row of KG-4 never
   changes, because its id is a stored key. A sweep with no change in the
   data changes 0 rows.
-- **A domain alias follows the data too.** The sweep adds a sender host
-  that names one company to the aliases of its customer entity. On an
-  entity of `ref_table = 'crm_companies'`, only the sweep writes aliases.
-  The create route writes aliases for a product or a topic only, and
-  `ensure_by_ref` writes none. So the sweep owns each host-shaped alias
-  there. It removes one that is not the one-company host of its company
-  today. That covers a changed website and a host that two companies
-  share. It also covers a free-mail host and a site host. It never touches an alias that is
-  not host-shaped, or an entity of another table. Each batch holds 1000
-  hosts. It leaves out a host that the entity holds already, a host longer
-  than 120 characters and an entity that holds 50 aliases. So the next
-  night goes on.
+- **A domain match is an edge, never an alias (KG-31b).** The sweep writes
+  the `domain_company` edge from a mail to the company whose one-company
+  host sent it. It makes no entity and writes no alias for that company.
+  An entity that only org mail made would tell a member who cannot read
+  that mail that the mail exists (D236.2). The edge follows the data like
+  each identifier row. A changed website, a host that two companies share,
+  a free-mail host and a site host give no edge. The KG-31b migration
+  cleared the aliases that the old sweep wrote, and it deleted each company
+  entity with no page.
 - `pm_task_refs` (migration 255) holds outside links only: a pull request,
   an issue, a commit, a branch, a comment, a document or a URL. So no task
   to page and no task to artifact edge exists. See Q6.
@@ -504,7 +508,7 @@ here in the same pull request (R4).
 | **KG-3a** (task 788) | ✅ BUILT 2026-10-28, `a373b0152`, migration 314 | Email search under FORCE RLS, a stored tsvector. The backfill ran (task 920) | The email source answers inside its 1.5 s | `test_email_fts_column_r8.py` | `uv run pytest tests/unit/test_email_fts_column_r8.py -p no:xdist -rs -q` | HIGH · AGENT-SAFE |
 | **KG-3b** (task 788) | ✅ BUILT, merged in `d7cc083d4` (#1890), dark (checked 2026-11-28) | Hybrid search for each source with vectors, email first. One global sort by the CX-1 score (reciprocal rank fusion, k = 60) in place of `_interleave`, behind `CONTEXT_RECENCY`. A cache of the query embedding for the turn. The `--fixture` verdict gains the p50 and p95 limits of §7.3 | The eval runs with `CONTEXT_RECENCY` off and on, and the pull request writes both. A paraphrase of an email subject finds the mail. With the flag off, the output is byte-identical | `test_company_search_fusion.py` (new), `test_search_company_eval.py` | `uv run pytest tests/unit/test_company_search_fusion.py tests/unit/test_search_company_eval.py -q` | STANDARD · AGENT-SAFE to build. The embed spend: **OWNER-GATE** |
 | **KG-4** (task 789) | ✅ BUILT 2026-11-05, merged in `8d9e643ea` (#1744), migration 355, dark. The sweep is the job kind `graph.sweep`, seeded once a night (Q4) by a `worker.seed_hooks` hook. It needs `JOB_QUEUE` and `GRAPH_SWEEP_ORGS` | The expand migration of §3.2. The sweep of §4.1 that writes the KG-4 relations as EXTRACTED, with no model. The edge read and the removal of §4.4 in `gateway/kb_entities/graph.py`. Behind `GRAPH_SWEEP_ORGS`. `participant` moved to KG-5, because no stored id names a participant | R8: each KG-4 relation appears on a seeded org. Org B reads and writes no edge of org A. A second sweep writes 0 rows. A removed edge stays removed after a sweep. The page-link reads give the same answer as before | `test_kg_links_r8.py` (new). `test_kg_links_writer.py` (new): one writer for each form, no graph row with `page_id`, every relation names its evidence end, no write of a relation outside `RELATIONS`, and `RELATIONS` equals the pinned list of §4.1. `test_tenant_coverage.py`, `test_kb_backlinks_r8.py` | `uv run pytest tests/unit/test_kg_links_writer.py tests/unit/test_kg_links_r8.py tests/unit/test_kb_backlinks_r8.py -p no:xdist -rs -q` | HIGH (migration, RLS) · AGENT-SAFE |
-| **KG-5** (task 790) | ✅ BUILT 2026-11-07, merged in `5b290f2cd` (#1881), dark. No migration. The forms run in the `graph.sweep` job, behind `GRAPH_SWEEP_ORGS`. `registry.add_aliases` adds a sender domain that names one company to the aliases of its customer entity | Exact identifiers to records, with no model: an address or a phone to a person or a contact, a domain to a company. Aliases through the registry. AMBIGUOUS rows for two candidates | R8 covers the exact case, the ambiguous case and the free-mail case. The eval improves on the person and company questions | `test_kg_resolve_r8.py` (new), `test_kc_entities.py` | `uv run pytest tests/unit/test_kg_resolve_r8.py tests/unit/test_kc_entities.py -p no:xdist -rs -q` | HIGH (tenancy, identity) · AGENT-SAFE |
+| **KG-5** (task 790) | ✅ BUILT 2026-11-07, merged in `5b290f2cd` (#1881), dark. No migration. The forms run in the `graph.sweep` job, behind `GRAPH_SWEEP_ORGS`. KG-31b (task 4273) deleted its alias writer. A domain that names one company gives a `domain_company` edge only, and no entity | Exact identifiers to records, with no model: an address or a phone to a person or a contact, a domain to a company. No alias and no entity since KG-31b. AMBIGUOUS rows for two candidates | R8 covers the exact case, the ambiguous case and the free-mail case. The eval improves on the person and company questions | `test_kg_resolve_r8.py` (new), `test_kc_entities.py` | `uv run pytest tests/unit/test_kg_resolve_r8.py tests/unit/test_kc_entities.py -p no:xdist -rs -q` | HIGH (tenancy, identity) · AGENT-SAFE |
 | **KG-6** (task 791) | Open. After KG-3b and KG-4 | The graph step of §5, `Source.open` for each source (§6), the budget and the time of §7. Behind `GRAPH_SEARCH_ORGS`. The graph output never goes through `routes/knowledge/core.read_links`, because that read checks visibility for page targets only | A private task, another member's email, a CRM record without CRM access, a page in a closed space and a project outside a `group:<slug>` grant never appear as neighbours. The eval shows the gain, and p95 stays under 3 s. With the flag off, the output is byte-identical | `test_kg_neighbours_r8.py` (new), `test_company_search_graph.py` (new: the budget, the cap, the order, the flag off), `test_company_search_sources.py` | `uv run pytest tests/unit/test_company_search_graph.py tests/unit/test_company_search_sources.py tests/unit/test_kg_neighbours_r8.py -p no:xdist -rs -q` | HIGH (visibility) · AGENT-SAFE |
 | **KG-7** (task 792) | Built dark 2026-11-28, behind `GRAPH_SEARCH_ORGS`. D-FIND-3 (`find_engine.md` §10) makes it the card mode of `resolve_name`, not a second tool: `GET /search/names?card=true` and the tool argument `card` | One sure record (verdict `one` or `partial`) and its linked records in every app, from the rung-4 step of CI-R1b on that record (`company.card_related`, 12 at most, the budget of §7.1). Each record opens as the member. The card prints no alias. Off, the answer and the tool list of the org do not change | `test_resolve_name_card.py`, `test_find_stored_edges_r8.py` (the card case) | `uv run pytest tests/unit/test_resolve_name_card.py tests/unit/test_find_stored_edges_r8.py -p no:xdist -rs -q` | HIGH (visibility) · AGENT-SAFE. The card text: owner preview |
 | **KG-8** (task 793) | Open. After KG-7 | `search_company` and `get_entity` on the Metorite MCP, as reads with no approval (D124), with the member's own visibility | An external agent finds a Fracktal email, deal and page on staging. The MCP returns no record the member cannot open | `test_mcp_edge_coverage.py`, `test_mcp_company_search_r8.py` (new) | `uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_company_search_r8.py -p no:xdist -rs -q` | HIGH (auth surface) · AGENT-SAFE |
@@ -525,8 +529,8 @@ here in the same pull request (R4).
 | **KG-28** (task 4183) | Later. Rung 5 pilot. After KG-27 | A causal hypothesis, only with a graph that a person draws and the refutation tests of DoWhy. No automatic causal discovery in the product. A cause is never claimed without a before-and-after or an experiment | A refutation test that fails stops the answer at the association level | `test_causal_pilot_refutes.py` (new) | `uv run pytest tests/unit/test_causal_pilot_refutes.py -q` | STANDARD · **OWNER-GATE** (a new dependency) |
 | **KG-29** (task 4213) | **Accepted (D236.3).** Rung 6 (task 4169). After KG-21 | Writes driven by events (§13.3). A change of a record puts one job on the job queue or the workflow engine. The job runs the resolver, the edge writer and the fact writer for that record only. The nightly `graph.sweep` stays, as the repair pass. No new bus | R8: a new CRM contact with a known address gets its edges within the job's run, with no sweep. A second job for the same record writes nothing new. The sweep repairs a lost job | `test_kg_event_writes_r8.py` (new), `test_job_effects_fence.py` | `uv run pytest tests/unit/test_kg_event_writes_r8.py tests/unit/test_job_effects_fence.py -p no:xdist -rs -q` | HIGH (writes, tenancy) · AGENT-SAFE, dark |
 | **KG-30** (task 4214) | **Accepted (D236.1).** Rung 6. After KG-29 and KC-9 | Typed signals on the timeline (§13.1, §13.8): `kb_facts` gains a signal kind with an event type from a closed list, a date, a state, and an amount only where a rule names it. No free-text column. Each signal is rebuilt from its app, and a purge drops it after its keep time | R8: a signal row has no text column. A purge drops a row past its keep time. Org B reads no signal of org A. A rebuild from the app gives the same rows | `test_kg_signals_r8.py` (new) | `uv run pytest tests/unit/test_kg_signals_r8.py -p no:xdist -rs -q` | HIGH (a migration, D105) · AGENT-SAFE, dark |
-| **KG-31** (task 4215) | Built, 2026-11-29, with no flag. `kb_entities/visibility.py` holds the rule. `registry._row_dict`, the `q` match, the resolver, the entity routes and `company._related_step` call it. The fences are `test_kg_entity_visibility.py` and `test_kg_entity_visibility_r8.py`. KG-8, KG-22, KG-23 and a map call it later | Strict visibility of what exists (§13.5, D236.2). `kb_entities/visibility.py` holds `visible_entities(db, user, entity_ids)`, which composes `registry.directory_rows` and drops every alias of a `crm_companies` entity (only the sweep writes one, and a shape rule leaked hosts that are not ASCII), and `visible_links(user, links)`, which opens both ends through the `open` of `REGISTRY` and drops every AMBIGUOUS row. Wire the Knowledge entity routes (list, by id, by ref, create and its 409 body), `resolver.resolve_alias` and `resolve_person`, and the `q` match. Route the stored-edge step and the card through `visible_links`. Non-goals: no map, no MCP read, no migration. No new flag, because it only removes what a member must not see | R8: a member with CRM access does not see a host alias on the customer entity in list, get, by ref or `q`. A member who can open no owner row gets 404 and no 409 body. `visible_links` drops a link with one hidden end and every AMBIGUOUS row. The Knowledge get, the search related step and the card give the same visible set for one seeded member. A fence fails when a new reader of `kb_entities.aliases` or `kb_links` appears outside `visibility.py`, the registry writers and the sweep | `test_kg_entity_visibility_r8.py` (new), `test_kg_entity_visibility.py` (new, the reader fence), `test_kc_entities.py`, `test_kc_entities_r8.py`, `test_find_stored_edges_r8.py` | `uv run pytest tests/unit/test_kg_entity_visibility_r8.py tests/unit/test_kg_entity_visibility.py tests/unit/test_kc_entities_r8.py -p no:xdist -rs -q` | HIGH (visibility) · AGENT-SAFE |
-| **KG-31b** (task 4273) | Open. The spec audit of 2026-11-29 gave GO-NARROWED, option A | The sweep makes no entity and writes no alias for a CRM company (option A). Delete `graph._sync_domain_aliases`, its two SQL helpers, `SweepResult.aliases` and `aliases_removed`. Delete `registry.add_aliases` and `registry.remove_aliases`, which then have no caller. Keep the `domain_company` edges and the rest of the sweep. One data migration, in one transaction, clears each alias of a `crm_companies` entity. It also deletes each `crm_companies` entity that has no page. `visibility.py` keeps the rule that hides every alias of a `crm_companies` entity, because it fails closed. The create route keeps its 404 for a taken name that the member cannot see, because only a race reaches it. Non-goals: no schema change, no flag, no change to the edges | R8: a member who cannot read the mail cannot tell a matched company from an unmatched one. For both, `GET /knowledge/entities?type=customer` gives `id` null, `aliases` empty and `page_id` null. `q` with the host matches neither, and `resolve_alias` of the host gives nothing. The `domain_company` edge of the matched company stays. After a by-ref, a second sweep leaves the aliases of that row empty. The migration deletes a company entity with no page and clears the aliases of one with a page. It does not change a Knowledge product with a typed alias, and a second run changes 0 rows. A hermetic test reaches the 404 of the create route | `test_kg31_sweep_alias_r8.py` (rewritten, with the migration case), `test_kg_resolve_r8.py`, `test_kg_entity_visibility.py`, `test_kg_entity_visibility_r8.py`, `test_kg_links_writer.py`, `test_kc_entities.py` | `timeout 1500 uv run pytest tests/unit/test_kg31_sweep_alias_r8.py tests/unit/test_kg_resolve_r8.py tests/unit/test_kg_entity_visibility_r8.py tests/unit/test_kc_entities_r8.py tests/unit/test_kg_links_r8.py tests/unit/test_find_stored_edges_r8.py -p no:xdist -rs -q` with 0 skips, then `timeout 600 uv run pytest tests/unit/test_kg_entity_visibility.py tests/unit/test_kc_entities.py tests/unit/test_kg_links_writer.py tests/unit/test_find_stored_edges.py tests/unit/test_migration_prefixes.py tests/unit/test_migration_reservation.py -p no:xdist -q` | HIGH (privacy, migration) · AGENT-SAFE |
+| **KG-31** (task 4215) | Built, 2026-11-29, with no flag. `kb_entities/visibility.py` holds the rule. `registry._row_dict`, the `q` match, the resolver, the entity routes and `company._related_step` call it. The fences are `test_kg_entity_visibility.py` and `test_kg_entity_visibility_r8.py`. KG-8, KG-22, KG-23 and a map call it later | Strict visibility of what exists (§13.5, D236.2). `kb_entities/visibility.py` holds `visible_entities(db, user, entity_ids)`, which composes `registry.directory_rows` and drops every alias of a `crm_companies` entity (the sweep wrote one until KG-31b, and a shape rule leaked hosts that are not ASCII), and `visible_links(user, links)`, which opens both ends through the `open` of `REGISTRY` and drops every AMBIGUOUS row. Wire the Knowledge entity routes (list, by id, by ref, create and its 409 body), `resolver.resolve_alias` and `resolve_person`, and the `q` match. `_related_step` calls `shown_links` as a second check. `visible_links` and `open_refs` have no production caller until KG-8, KG-22 and KG-23. Non-goals: no map, no MCP read, no migration. No new flag, because it only removes what a member must not see | R8: a member with CRM access does not see a host alias on the customer entity in list, get, by ref or `q`. A member who can open no owner row gets 404 on the get and on by-ref. A create of a taken name in a space that the member cannot open gets 404 from `writable_space` first, and no 409 body. Only a race reaches the 404 of a hidden taken name, and a hermetic test covers it (KG-31b). `visible_links` drops a link with one hidden end and every AMBIGUOUS row. The Knowledge get, the search related step and the card give the same visible set for one seeded member. A fence fails when a new reader of `kb_entities.aliases` or `kb_links` appears outside `visibility.py`, the registry writers and the sweep | `test_kg_entity_visibility_r8.py` (new), `test_kg_entity_visibility.py` (new, the reader fence), `test_kc_entities.py`, `test_kc_entities_r8.py`, `test_find_stored_edges_r8.py` | `uv run pytest tests/unit/test_kg_entity_visibility_r8.py tests/unit/test_kg_entity_visibility.py tests/unit/test_kc_entities_r8.py -p no:xdist -rs -q` | HIGH (visibility) · AGENT-SAFE |
+| **KG-31b** (task 4273) | Built, 2026-11-29, with no flag. The spec audit of 2026-11-29 gave GO-NARROWED, option A. One data migration, `kb_entities_company_alias_purge`, found by content (R1). After the release, `SELECT count(*) FROM kb_entities WHERE ref_table = 'crm_companies' AND cardinality(aliases) > 0` must give 0 | The sweep makes no entity and writes no alias for a CRM company (option A). Delete `graph._sync_domain_aliases`, its two SQL helpers, `SweepResult.aliases` and `aliases_removed`. Delete `registry.add_aliases` and `registry.remove_aliases`, which then have no caller. Keep the `domain_company` edges and the rest of the sweep. One data migration, in one transaction, clears each alias of a `crm_companies` entity. It also deletes each `crm_companies` entity that has no page. `visibility.py` keeps the rule that hides every alias of a `crm_companies` entity, because it fails closed. The create route keeps its 404 for a taken name that the member cannot see, because only a race reaches it. Non-goals: no schema change, no flag, no change to the edges | R8: a member who cannot read the mail cannot tell a matched company from an unmatched one. For both, `GET /knowledge/entities?type=customer` gives `id` null, `aliases` empty and `page_id` null. `q` with the host matches neither, and `resolve_alias` of the host gives nothing. The `domain_company` edge of the matched company stays. After a by-ref, a second sweep leaves the aliases of that row empty. The migration deletes a company entity with no page and clears the aliases of one with a page. It does not change a Knowledge product with a typed alias, and a second run changes 0 rows. A hermetic test reaches the 404 of the create route | `test_kg31_sweep_alias_r8.py` (rewritten, with the migration case), `test_kg_resolve_r8.py`, `test_kg_entity_visibility.py`, `test_kg_entity_visibility_r8.py`, `test_kg_links_writer.py`, `test_kc_entities.py` | `timeout 1500 uv run pytest tests/unit/test_kg31_sweep_alias_r8.py tests/unit/test_kg_resolve_r8.py tests/unit/test_kg_entity_visibility_r8.py tests/unit/test_kc_entities_r8.py tests/unit/test_kg_links_r8.py tests/unit/test_find_stored_edges_r8.py -p no:xdist -rs -q` with 0 skips, then `timeout 600 uv run pytest tests/unit/test_kg_entity_visibility.py tests/unit/test_kc_entities.py tests/unit/test_kg_links_writer.py tests/unit/test_find_stored_edges.py tests/unit/test_migration_prefixes.py tests/unit/test_migration_reservation.py -p no:xdist -q` | HIGH (privacy, migration) · AGENT-SAFE |
 
 A test file marked "new" does not exist yet. The slice that names it writes
 it, red first (R8).
@@ -716,9 +720,11 @@ no source for each alias. So the writer decides the rule:
 
 - A member typed the alias on a Knowledge-owned entity, under the space rule
   (`ensure_entity`, `create_entity`). It shows with its entity.
-- The KG-5 sweep added a mail host to a customer entity, because mail of the
-  org came from that host. The member may not open that mail. So such an
-  alias **never shows**. `q` never matches it. This fails closed.
+- An alias of a customer entity **never shows**, and `q` never matches it.
+  Until KG-31b the KG-5 sweep wrote a mail host there, from mail that the
+  member may not open. KG-31b deleted that writer and cleared the stored
+  aliases, so no code writes such an alias now. The rule stays, because it
+  fails closed.
 
 The next writer of a third kind of alias (KG-10, KG-20, KG-22 or KG-23) first
 adds a source column for each alias, as an expand migration (R6).
@@ -737,8 +743,9 @@ Each demo traces end to end before its build starts.
 
 **Rung 1, "Tell me everything about Acme":**
 
-1. "Acme" resolves to one `kb_entities` row, with pointers to a CRM company
-   and a mail domain. The Books customer joins from rung 2 (KG-20).
+1. "Acme" resolves to one `kb_entities` row, with a pointer to a CRM
+   company. The mail domain is a `domain_company` edge of `kb_links`, not an
+   alias (KG-31b). The Books customer joins from rung 2 (KG-20).
 2. The read takes the edges from `kb_links`.
 3. Each pointer is checked through its app as the member. A pointer that the
    member cannot open drops.
