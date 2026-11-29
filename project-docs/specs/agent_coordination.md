@@ -8,7 +8,7 @@
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
 
-**SW-119 (the read of the SW-71 system stages, task 4226) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-28. It adds no migration and no store. `release` and `live` wait for SW-72 (task 4251).**
+**SW-119 (the read of the SW-71 system stages, task 4226) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-28 (PR 2997, `12b4ebe259`). It adds no migration and no store.** **SW-72 (the release record, task 4251): the first half is built and dark, 2026-11-29, not merged. migration 532. The route `POST /releases` stores the record, and `work_stage.release_records` reads it. The owner half (the key on GitHub and on the box) is open. `done_on = live` and the 36 h row wait for a later slice.**
 
 **SW-27a (the project sequences: migration 477 and the reserve route) is merged, 2026-11-22 (`14972af16`). SW-27b (the MCP tool `reserve_number`, task 3893) is merged, 2026-11-24 (`eca634ead`). SW-27c2 (a merge marks the numbers used, task 3894) is merged, 2026-11-25 (`c61dc98d6`). SW-27c1 (`mark_number`, task 3938) is built and dark, 2026-11-25. SW-27c3 and SW-27d are open.**
 
@@ -40,7 +40,7 @@
 
 **SW-114 (the edge tool `report_subagent`) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-22 (task 3797), with no migration. The edge lists the tool for every org, and the tool answers not found where the flag is off. The hooks of the plugin are not built.**
 
-**Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 527) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-118 (a handoff names its taker, no migration) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** SW-119 is not built.
+**Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 527) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-118 (a handoff names its taker, no migration) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-119 is merged, 2026-11-28 (PR 2997).**
 
 **Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. Nothing of it is built.
 
@@ -2123,11 +2123,18 @@ They keep their own gates.
 
 #### SW-72 · The live check closes the task
 
-- **Metorite task.** 1918.
-- **Scope.** The table `pm_release_events`. The route `POST /releases` is public and signed with HMAC over the raw body. The body names the organization. That id only selects the secret, and the HMAC proves it. The lookup follows GH-E5 (a `SECURITY DEFINER` function), and the route joins `PUBLIC_ROUTES` with `test_default_deny_auth.py`. The body holds the deployed commit, the merged pull request numbers and the live version line. Where the secret is stored is fixed at dispatch, by the pattern of GH-1. The route marks `release` and `live` on each task whose merged reference is in the list. With `done_on = live` it moves the task to Done, closes the run, and writes the evidence. "Merged, not live" shows after 36 hours, only for an organization with `done_on = live`. A person may set `live` with evidence in the app where no release step exists. A `release` or `live` that an MCP caller reports is a claim, like `verify`. It never passes the stage and never fires `done_on = live`. Only the signed record or a person in the app does. This repository's `deploy.yml` gets the last step.
-- **Done when.** R8: a signed record for a merged task passes `live` and, in `live` mode, closes it once. A bad signature gets 401 and writes nothing. A replay writes nothing. A record for another organization's pull request touches no task. An MCP `report_stage` of `live` reads `claimed` and closes nothing. A task merged 37 hours ago with no record shows the row in `live` mode and not in `merge` mode.
-- **Fence.** `test_release_events_r8.py` (new), `test_default_deny_auth.py`, `test_needs_attention_r8.py`, `test_github_merge_r8.py` (GH-6 unchanged in `merge` mode).
-- **Risk.** HIGH (webhook ingress, a status write, the deploy path). **Gate.** AGENT-SAFE dark. The edit of `.github/workflows/deploy.yml` is HIGH tier, because it is the deploy path. Adding the repository secret is an owner act. **Depends on.** SW-71, GH-6. Q14.
+- **Metorite task.** 4251.
+- **Scope of this slice (built 2026-11-29, dark).** The table `pm_release_events`, migration 532. The route `POST /releases` is public. It is in `PUBLIC_ROUTES`, and `test_default_deny_auth.py` holds it. The route checks an HMAC over the raw body, in the header `X-Metorite-Signature: sha256=<hex>`. It uses `signature_ok` of `routes/github/webhook.py` and adds no second verifier. The body holds the repository, the release commit, the served commit, the applied commit, the base commit, the merged pull request refs, the version line and the run URL.
+- **The secret store (the pattern of GH-1).** Two box settings hold it: `RELEASE_RECORD_SECRET` and `RELEASE_RECORD_ORG`. They go in the app env file through the entry `app-env` of `deploy/secrets/manifest.json`. In v1 each box serves one organization. The organization comes only from the box setting. A body `organization_id` that is not that organization gets 401. The secret for each organization of GH-E5 (a `SECURITY DEFINER` lookup) moves to a later slice.
+- **The route only stores.** It runs one `INSERT ... ON CONFLICT DO NOTHING` in `tenant_session(RELEASE_RECORD_ORG)`. The key `(organization_id, repository, served_sha)` makes a replay write nothing, and the replay gets 200 `{"duplicate": true}`. The route writes no task status, no stage and no comment. `work_stage.release_records` derives `release` and `live` when a task is read. No stage store exists. A record passes the two stages only for a task whose MERGED pull request reference is in `pr_refs`. Each entry of `pr_refs` is the key `pm_task_refs.ref`, `owner/repo#N` in lower case.
+- **The order of checks.** The stream cap of 64 KiB (413). No secret or no organization on the box (404, and no other check). The signature (401). The body organization (401). The schema (422). Then the insert.
+- **The workflow job.** `deploy.yml` gets the job `release-record`. It needs `deploy`, `pull-delivery` and `release-commit`, has `continue-on-error: true` and a timeout of 5 minutes. No job needs it, so it never turns a release red. The `deploy` job reads `/version` before the apply into the output `before_sha`. The job runs `scripts/post_release_record.sh`. The script posts only when `/version` `sha` and `applied_sha` both contain the release commit. It takes the pull request numbers from the first-parent subjects of `before_sha..served_sha`. The key is `secrets.METORITE_RELEASE_KEY`, and the organization is `vars.METORITE_RELEASE_ORG`.
+- **Files.** `infra/postgres/532_pm_release_events.sql` and the tenant phases in `infra/postgres/generated/`. `gateway/routes/releases.py`, `gateway/main.py` and `gateway/routes/projects/work_stage.py` (`release_records`). `acb_common/settings.py`, `acb_auth/secret_check.py` and `deploy/secrets/manifest.json`. `.github/workflows/deploy.yml` and `scripts/post_release_record.sh`.
+- **Non-goals of this slice.** `done_on = live` and the move to Done that it fires. The row "Merged, not live" after 36 hours. A person who sets `live` in the app. A `report_stage` of `release` or `live`. Each goes to a later slice.
+- **Done when, this half (built).** R8: a signed record whose `pr_refs` holds the merged ref of a task makes `release` and `live` read passed, with the run URL as the link. A missing, malformed or wrong signature gets 401 and writes no row. A body organization that is not the box organization gets 401. The same body twice writes one row. A task of another organization with the same ref stays pending, and a session of that organization reads no record (FORCE RLS). No secret on the box gets 404. A body over the cap gets 413. A bad commit or ref shape gets 422. A ref that is not merged stays pending. The workflow fence holds the `needs`, the `if` and `continue-on-error` of the job.
+- **Done when, the owner half (open).** The owner sets the key on GitHub and on the box. The next release slot then writes one row. SW-119 then shows `release` and `live` as passed for the tasks of that release.
+- **Fence.** `test_release_events_r8.py`, `test_deploy_release_record.py`, `test_work_stage.py`, `test_default_deny_auth.py`, `test_tenant_coverage.py`, `test_secrets_drop.py`, `test_secret_startup_check.py`.
+- **Risk.** HIGH (public ingress, a migration, the deploy path). **Gate.** AGENT-SAFE dark. The read stays dark behind `AGENT_MAP_ORGS`. The route answers 404 until the box has the key. The key on GitHub and on the box is an owner act. **Depends on.** GH-6 (the merged reference) and SW-119 (the read). Q14 binds the later slice of `done_on`.
 
 #### SW-73 · A production act record
 
@@ -2613,7 +2620,7 @@ They keep their own gates.
 - **The fold and the switch.** Active already folds Idle and Done into the "idle or done" node of each person. But that node opens into full cards, and All draws every state as a card. So the fold applies under both. Folded, an ended session draws no card and counts in no "idle or done" node. Open, it draws a card under Active and under All. The find, the station filter and the selection ignore the fold, as they ignore the other folds. The pill counts the ended sessions of the People choice, outside the bound of 40 cards. With none, the toolbar draws no pill.
 - **Idle work.** The "Idle work (M)" half of the pill waits for the "Idle work" view of IDLE-6 (task 4221). Neither the view nor its route exists on `main`, so the pill has no such half.
 - **The data of today, by group.** A fact that no read gives draws its label and a muted "—", never a 0. A group with no fact draws its label and one "—".
-  - **Flow today.** "—". Merged and released wait for the release record of SW-72 (task 1918). The next release has no row: the release slots are a rule of one organization, so a read must give them.
+  - **Flow today.** "—". Merged and released wait for the release record of SW-72 (task 4251). The next release has no row: the release slots are a rule of one organization, so a read must give them.
   - **Now.** Working counts the sessions in Working. On CI and Waits on people read the AMR-9 `batonBoard`, the one count of the rail. Waits on people adds the age of the oldest wait, after a comma: "Waits on people 2, oldest 30 h". Merge queue reads "—" until SW-117, SW-118 and SW-119 fill the station through `stationOf`. The read can be `truncated`, and then it holds only the first sessions. So each count reads "N+", and 0 reads "0+": a session past the cut can hold the count.
   - **Health.** `isLive` in `lib/agentProgram.ts` judges a session by its own state from the read (`ownState`). SW-109 maps a quiet orchestrator with a live lane to Waiting, and the strip ignores that map. A session in `waiting` or `waiting_on_person` is live at every age, because the read never marks a wait quiet (`quiet` in `agent_summary.py`). A session in `working` is live when its `last_at` is at most 2 hours old (`MAP_QUIET_AFTER_S`). The strip names each machine with at least one live session, at most four, then "+N". A machine with no live session is left out. The orchestrator is a session that dispatched a lane and has no dispatcher on the map. It reads "live" when one orchestrator is live. When each is quiet, it reads "quiet" and the age of the newest event, in the warning tone. With no orchestrator on the map, it reads "—". Main green or red has no row yet, and reads "—". Quota and Disk wait for the heartbeat of SW-77 (task 1923), which needs a quota and a disk field too.
   - **Plan.** "—". The Order view of WS-ORD (ORD-1 to ORD-5, epic task 4068) and a read of the current rung do not exist yet. The strip adds no second plan.
@@ -2718,10 +2725,10 @@ They keep their own gates.
 - **Where it shows.** The map read (`shape=map`, with `detail=summary` and `session=`) gives the fields on each run. `GET /projects/tasks/{id}` gives them on the task. The MCP tool `get_task` gives them as `work_stage`.
 - **What each stage reads.** Only a GitHub record or the SW-72 record passes a stage. `build` passes on a pull request reference that is not closed. `ci` reads the GitHub checks state of the reference (`checks_state`, migration 282). `merge` passes only on a merged reference.
 - **Claims (§3.11.7).** An agent record never passes or fails a stage. These records are claims: a verifier or reviewer sub-agent, a `review` job, and a CI job with no GitHub state. Each reads `pending` with the detail "claimed", "claimed failed" or "running". A `merge_queue` job reads `pending` "in queue".
-- **Not read yet.** `audit` and `preview` read `na` with the detail "not tracked yet". `audit` needs `report_stage`, and `preview` needs a question with a `purpose`. `release` and `live` stay `pending` until SW-72 (task 4251) builds the release record. `work_stage.release_records` is the hook. The MCP map tool drops the fields (`AGENT_MAP_RUN_KEYS`). That is a follow-up.
+- **Not read yet.** `audit` and `preview` read `na` with the detail "not tracked yet". `audit` needs `report_stage`, and `preview` needs a question with a `purpose`. `release` and `live` read the release record of SW-72 (task 4251) through `work_stage.release_records`. The MCP map tool drops the fields (`AGENT_MAP_RUN_KEYS`). That is a follow-up.
 - **Fence.** `tests/unit/test_work_stage.py` (the table), `tests/unit/test_work_stage_r8.py` (R8), `tests/unit/test_agent_label_fence.py` (the new reader), `tests/unit/test_mcp_edge_protocol.py`.
 - **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. The map read and `get_task` both read that flag through `agent_summary.agent_map_allowed`. With the org off, `get_task` gives no stage and sends no query. **Depends on.** SW-116, and SW-72 (task 4251) for `release` and `live`.
-- **Fold.** PR 2983 writes a planned SW-119 row in §5. When the second of the two pull requests merges, fold this row into that row. Use the built names: the function `work_stage` and the test file `test_work_stage.py`.
+- **Folded, 2026-11-29.** PR 2983 and PR 2997 have merged. The planned SW-119 row in §5 now uses the built names.
 
 #### SW-116 · Agents report their external jobs
 
@@ -2771,11 +2778,11 @@ They keep their own gates.
 
 #### SW-119 · Where the work is
 
-- **Metorite task.** 4226.
-- **Scope.** §3.12.12. A read with no migration. One pure function, `delivery_stage`, derives the stage of a task. It reads the open run and its children, the references, the task status and the release record of SW-72. The stages, in order: `claimed`, `building`, `verifying`, `reviewing`, `pr_open`, `ci`, `merge_queue`, `merged`, `released` and `live`. The map read gives `stage` on each run, and `get_task` gives it on the task. The function owns the order. No second list exists.
+- **Metorite task.** 4226. Merged, 2026-11-28 (PR 2997, `12b4ebe259`). The row "SW-119 · The system stages of SW-71, read (as built)" holds the detail.
+- **Scope.** §3.12.12. A read with no migration. One pure function, `work_stage.work_stage` in `routes/projects/work_stage.py`, derives the stages of a task. It reads the open run and its children, the references, the task status and the release record of SW-72. The stages are the nine of SW-71, in order: `audit`, `build`, `verify`, `review`, `preview`, `ci`, `merge`, `release` and `live`. The map read gives `stage` on each run, and `get_task` gives it on the task. The function owns the order. No second list exists.
 - **Done when.** A unit test for each stage and each tie. R8: the map read and `get_task` give the same stage for one task.
-- **Fence.** `tests/unit/test_delivery_stage.py` (new), `tests/unit/test_agent_map_r8.py`.
-- **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-116, SW-72 for `released` and `live`.
+- **Fence.** `tests/unit/test_work_stage.py`, `tests/unit/test_work_stage_r8.py`.
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-116, and SW-72 for `release` and `live`.
 
 ---
 
@@ -2972,7 +2979,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-69 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_path_claims_r8.py tests/unit/test_conflict_radar_r8.py` (new files first) |
 | SW-70 | `uv run pytest -q -p no:cacheprovider tests/unit/test_task_brief_r8.py tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
 | SW-71 | `uv run pytest -q -p no:cacheprovider tests/unit/test_task_stages_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
-| SW-72 | `uv run pytest -q -p no:cacheprovider tests/unit/test_release_events_r8.py tests/unit/test_default_deny_auth.py tests/unit/test_needs_attention_r8.py tests/unit/test_github_merge_r8.py` (new file first) |
+| SW-72 | `uv run pytest -q -p no:cacheprovider -rs tests/unit/test_release_events_r8.py tests/unit/test_default_deny_auth.py tests/unit/test_needs_attention_r8.py tests/unit/test_github_merge_r8.py tests/unit/test_deploy_release_record.py tests/unit/test_work_stage.py tests/unit/test_tenant_coverage.py tests/unit/test_secrets_drop.py tests/unit/test_secret_startup_check.py` |
 | SW-73 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_agent_runs.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-74 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_questions_r8.py tests/unit/test_waiting_seam_r8.py` |
 | SW-75 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_auto_answer_r8.py` (new) |
@@ -3033,7 +3040,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-114c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-117 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-118 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_handoff_to_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` |
-| SW-119 | `uv run pytest -q -p no:cacheprovider tests/unit/test_delivery_stage.py tests/unit/test_agent_map_r8.py` |
+| SW-119 | `uv run pytest -q -p no:cacheprovider tests/unit/test_work_stage.py tests/unit/test_work_stage_r8.py` |
 
 ---
 
@@ -3237,3 +3244,4 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28.** ORCH-0 for task 4145. It adds §3.12.10, the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115, Q23 and their verify rows. It amends §3.10.10, §3.12.3, SW-59, SW-62, SW-107, SW-108, SW-114 and Q20. It adds no code.
 - **2026-11-21.** The agent-autoloop research for task 2506 (SW-0d). It adds §3.13, a hop limit in SW-95, retry in SW-78 and the row SW-38. It adds no code.
 - **2026-11-28, night.** SW-119 for task 4226. It adds the row "SW-119 · The system stages of SW-71, read (as built)" and one status line. It adds the read `work_stage.py`.
+- **2026-11-29.** SW-72 for task 4251, the first half. It rewrites the row SW-72: the box holds the key, the route only stores, and the read derives the stages. It folds the planned SW-119 row into the built names and repairs its verify row. It adds migration 532, the route `POST /releases`, the read `release_records` and the workflow job `release-record`.
