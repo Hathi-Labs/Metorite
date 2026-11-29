@@ -11,6 +11,7 @@ import {
   chatLaterLine,
   apiReturn,
   apiRowState,
+  approveAgainLine,
   connectErrorText,
   parseBooksStatus,
   pickErrorText,
@@ -72,6 +73,21 @@ describe("the status", () => {
     expect(apiRowState(parseBooksStatus({ connected: "true", status: "connected" }))).toBe("not_connected");
     expect(apiRowState(parseBooksStatus({ connected: true, status: "connected" }))).toBe("connected");
     expect(apiRowState(parseBooksStatus({ connected: false, status: "needs_reconnect" }))).toBe("needs_reconnect");
+  });
+
+  it("asks for a new connect when the template gained ops (API-10a)", () => {
+    const changed = parseBooksStatus({ connected: true, status: "connected", operations_changed: true });
+    expect(changed.operations_changed).toBe(true);
+    expect(apiRowState(changed)).toBe("needs_reconnect");
+    expect(approveAgainLine(changed, "Zoho Books")).toBe(
+      "Zoho Books has new reads. Connect again to approve them. Until then, no read works.",
+    );
+    const same = parseBooksStatus({ connected: true, status: "connected", operations_changed: false });
+    expect(apiRowState(same)).toBe("connected");
+    expect(approveAgainLine(same, "Zoho Books")).toBe("");
+    expect(parseBooksStatus({ connected: true, operations_changed: "true" }).operations_changed).toBe(false);
+    expect(approveAgainLine(parseBooksStatus({ connected: false, operations_changed: true }), "Zoho Books")).toBe("");
+    expect(approveAgainLine(null, "Zoho Books")).toBe("");
   });
 
   it("keeps the card of a connected row only, and drops a bad choice", () => {

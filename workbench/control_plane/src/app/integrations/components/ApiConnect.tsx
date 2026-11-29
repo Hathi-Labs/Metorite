@@ -40,6 +40,7 @@ import {
   apiReturn,
   chatLaterLine,
   apiRowState,
+  approveAgainLine,
   pickErrorText,
   pickIsOver,
   resultCardView,
@@ -62,6 +63,7 @@ export function ApiConnectorRow({
   busy,
   disabled,
   error,
+  note,
   onConnect,
 }: {
   connector: Connector;
@@ -69,6 +71,8 @@ export function ApiConnectorRow({
   busy?: boolean;
   disabled?: boolean;
   error?: string | null;
+  /** API-10a: the one step that the row asks for, such as a new approval. */
+  note?: string;
   onConnect: () => void;
 }) {
   return (
@@ -83,6 +87,11 @@ export function ApiConnectorRow({
             )}
           </div>
           <p className="break-words text-xs text-muted-foreground">{connector.unlocks}</p>
+          {note ? (
+            <p className="break-words text-xs text-muted-foreground" data-approve-again="">
+              {note}
+            </p>
+          ) : null}
           {chatLaterLine(connector) ? (
             <p className="break-words text-xs text-muted-foreground" data-chat-later="">
               {chatLaterLine(connector)}
@@ -143,6 +152,7 @@ export function ConnectApiBody({
             busy={busyId === c.id}
             disabled={busyId !== null && busyId !== c.id}
             error={busyId === null ? error : null}
+            note={c.id === BOOKS_PROVIDER ? approveAgainLine(status, c.label) : ""}
             onConnect={() => onConnect(c.id)}
           />
         ))}
