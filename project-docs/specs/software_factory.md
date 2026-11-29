@@ -382,6 +382,10 @@ adds no second team rule.
 No route, tool or screen calls it yet. SF-14 and the map slices add the
 callers.
 
+**Callers: AMR-18 is the first** (task 4301, `agent_coordination.md` §5.12).
+The map read passes the person waits of an admin only, so only rule 3 can
+fire there.
+
 `advise_capacity(scope)` is one pure function with no model call. It returns at
 most ONE suggestion, with its reason and its numbers. The first rule that
 fires wins:
