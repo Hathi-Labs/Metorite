@@ -158,3 +158,105 @@ export function outsideFleet(): AgentMap {
     ],
   );
 }
+
+/** AMR-9. The clock of `batonFleet`. */
+export const BATON_NOW = Date.parse("2026-11-26T12:00:00Z");
+const ago = (minutes: number): string => new Date(BATON_NOW - minutes * 60_000).toISOString();
+
+/**
+ * AMR-9. `boss` dispatched six lanes: one waits on review, two on CI, one on
+ * the release, one on another agent (its dispatcher) and one on a person. Ben
+ * holds a question of 5 hours. `lone` waits on an agent that the map does not
+ * hold. `kid` waits on nothing, and two sub-agents work for it. `ctx-lane`
+ * waits on the context `ctx` (an orchestrator outside the project).
+ */
+export function batonFleet(): AgentMap {
+  const waits = (on: string, minutes: number, untilIn = 30) => ({
+    state: "waiting",
+    waiting_on: on,
+    last_at: ago(minutes),
+    waiting_until: new Date(BATON_NOW + untilIn * 60_000).toISOString(),
+  });
+  return mapOf(
+    [
+      session("boss"),
+      session("lane-rv", { state: "waiting" }),
+      session("lane-ci1", { state: "waiting" }),
+      session("lane-ci2", { state: "waiting" }),
+      session("lane-dp", { state: "waiting" }),
+      session("lane-ag", { state: "waiting" }),
+      session("lane-pe", { person: "ben@x.test", state: "waiting_on_person" }),
+      session("lone", { state: "waiting" }),
+      session("kid", { subagents: { total: 2, working: 2, failed: 0, done: 0, names: ["a", "b"] } }),
+      session("solo"),
+      session("ctx-lane", { state: "waiting" }),
+      contextRow("ctx", "ana@x.test"),
+    ],
+    [
+      run("r-boss", "boss"),
+      run("r-rv", "lane-rv", waits("review", 12)),
+      run("r-ci1", "lane-ci1", waits("ci", 20)),
+      run("r-ci2", "lane-ci2", waits("ci", 5)),
+      run("r-dp", "lane-dp", waits("deploy", 3)),
+      run("r-ag", "lane-ag", waits("agent", 7)),
+      run("r-pe", "lane-pe", { state: "awaiting", last_at: ago(300) }),
+      run("r-lone", "lone", waits("agent", 2)),
+      run("r-kid", "kid"),
+      run("r-solo", "solo"),
+      run("r-ctx", "ctx-lane", waits("agent", 4)),
+    ],
+    [
+      ...["lane-rv", "lane-ci1", "lane-ci2", "lane-dp", "lane-ag", "lane-pe"].map((to) => ({ from: "boss", to })),
+      { from: "ctx", to: "ctx-lane" },
+    ],
+  );
+}
+
+/**
+ * AMR-10. The ended fold and the program strip, at `BATON_NOW`. `boss` (on
+ * "Vijay PC") dispatched `live` and `fresh` (on "metorite-home"). `fresh` has
+ * been quiet for 2 hours, and `old` for 3 days. `gone` ended (Done) and
+ * `broke` failed, so the read sends both with no open run. Each row is a shape
+ * of `_session_row` and `_run_row` (`agent_summary.py`).
+ */
+export function endedFleet(): AgentMap {
+  return mapOf(
+    [
+      session("boss", { host: "Vijay PC", last_at: ago(1) }),
+      session("live", { host: "metorite-home", last_at: ago(2) }),
+      session("fresh", { host: "metorite-home", state: "quiet", last_at: ago(120), quiet_last_at: ago(120), quiet_count: 1 }),
+      session("old", { state: "quiet", last_at: ago(3 * 24 * 60), quiet_last_at: ago(3 * 24 * 60), quiet_count: 1 }),
+      session("gone", { state: "done", last_at: ago(300), run_count: 0 }),
+      session("broke", { state: "failed", last_at: ago(60), run_count: 0 }),
+    ],
+    [
+      run("r-boss", "boss", { last_at: ago(1) }),
+      run("r-live", "live", { last_at: ago(2) }),
+      run("r-fresh", "fresh", { state: "stale", quiet: true, last_at: ago(120) }),
+      run("r-old", "old", { state: "stale", quiet: true, last_at: ago(3 * 24 * 60) }),
+      run("r-gone", "gone", { state: "completed", last_at: ago(300) }),
+      run("r-broke", "broke", { state: "failed", last_at: ago(60) }),
+    ],
+    [
+      { from: "boss", to: "live" },
+      { from: "boss", to: "fresh" },
+    ],
+  );
+}
+
+/**
+ * AMR-10, the case of 2026-11-28. `boss` (on "Vijay PC") has been quiet for 3
+ * days, and its lane `lane` (on "metorite-home") works. SW-109 reads the boss
+ * as Waiting, but its own state from the read is `quiet`.
+ */
+export function quietBossFleet(): AgentMap {
+  const days3 = ago(3 * 24 * 60);
+  return mapOf(
+    [
+      session("boss", { host: "Vijay PC", state: "quiet", last_at: days3, quiet_last_at: days3, quiet_count: 1 }),
+      session("lane", { host: "metorite-home", last_at: ago(2) }),
+    ],
+    [run("r-boss", "boss", { state: "stale", quiet: true, last_at: days3 }), run("r-lane", "lane", { last_at: ago(2) })],
+    [{ from: "boss", to: "lane" }],
+  );
+}

@@ -1994,6 +1994,24 @@ short id, it comes from a `Task:` line of its PR body. With neither, it comes
 from its latest commit message. With no task, S3, S6 and S7 report it and do
 nothing.
 
+**How IDLE-5 routes S6 and S7** (metorite-78, 2026-11-29). It reads the task of
+each rescue ref and each IDLE-3 draft, and takes the first rule that fits:
+
+1. **S7 by assignee.** The task has an `agent:<lane>` assignee. That lane gets
+   one NOTE in `~/lanes/merge-queue.log`, and the task gets one comment.
+2. **S7 by project.** `~/lanes/lane-projects.tsv` maps the task's project to a
+   lane (`project_id`, a TAB, the lane). The file is box-local, and lane-devx
+   owns it. A lane that is not on `keeper-lanes.txt` is ignored, and the report
+   says so.
+3. **S6.** An assignee is a person who is not the box member. That person gets
+   ONE digest a day, a task comment that names them and lists all their items.
+   A second digest never goes out on the same day. `ask_on_task` asks only the
+   member of the connection, so it cannot reach another person.
+4. **The digest of the report.** An item with no lane and no other person gets
+   a `DIGEST` line in the report, and nobody gets a question.
+
+Each item goes out once. `~/lanes/idle-routed.json` keeps what was sent.
+
 #### 7b.11.3 The rescue ref
 
 - The name is `rescue/<branch>/<YYYYMMDD>`. A detached HEAD uses the worktree
@@ -2070,7 +2088,7 @@ S4 limit on a person's machine and the retention rule. Each rule has a fence (R7
 | IDLE-3 (task 4218) | S3: the draft PR | HIGH | A draft PR with `Task:` and `Rescue: no review` lines. Rule 3 of 7b.11.4 skips a person's branch |
 | IDLE-4 (task 4219) | S4 and S5: stop a session, release its runs | HIGH | Rules 2, 4 and 7 of 7b.11.4 each have a test. A test holds a keep-listed session and a PC host, and nothing stops. A run is released only with a handoff |
 | IDLE-5 (task 4220) | S6 and S7: a question to the person, or a NOTE to the landing lane | STANDARD | One question per task, never a second while one is open |
-| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner and a section of the Agents map | STANDARD, UI | Written in `agent_coordination.md` with lane-mcp. It reads the report, and adds no second store |
+| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner, and the pill "Idle work (M)" beside "Ended (N)" on the Agents map | STANDARD, UI | It reads the idle counts from the machine record of SW-77 (task 1923), the one channel for box health, and adds no second store. The report on the box keeps the item detail |
 
 **First real inputs.** The 8 rescue refs of the laptop (the comment on task
 4204) and the 12 box rescue refs of 2026-11-28. IDLE-1 reports them as S6 or

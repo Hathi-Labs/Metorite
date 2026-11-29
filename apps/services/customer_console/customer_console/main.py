@@ -103,6 +103,7 @@ from customer_console import (
     provider_registry,
     store,
     try_media,
+    vertex_identity,
 )
 from customer_console import router as router_mod
 from customer_console.auth import (
@@ -1799,7 +1800,13 @@ class ElevateRequest(BaseModel):
 
 
 class SigninRequest(BaseModel):
-    """The Supabase access token the operator's browser just obtained."""
+    """The sign-in token of the operator.
+
+    A Supabase access token by default. With ``OPERATOR_TOKEN_SOURCE=google``
+    (AROH-5) it is a Google ID token, which the console's server got from
+    Google. ``operator_signin.verify_signin_token`` reads the setting. The
+    field keeps its name, so the console's BFF posts one shape either way.
+    """
 
     access_token: str = Field(min_length=1)
 
@@ -1810,9 +1817,10 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
 
     ⚠️ **This route is deliberately UNAUTHENTICATED.** It is the only door
     into the identity system, so it cannot require the identity it issues.
-    What guards it is the token: `operator_signin.introspect` asks Supabase
-    who the bearer is, and `operators.admit` then runs all three checks of
-    §4.1 against the answer.
+    What guards it is the token: `operator_signin.verify_signin_token` asks
+    Supabase who the bearer is, or checks a Google ID token against Google's
+    keys when `OPERATOR_TOKEN_SOURCE=google` (AROH-5). `operators.admit` then
+    runs all three checks of §4.1 against the answer.
 
     Every refusal carries the same MINIMAL body. The status is split on
     purpose — 401 when the TOKEN was not trusted (fix the sign-in), 403
@@ -1823,7 +1831,7 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     only what the signed-in human is told anyway.
     """
     try:
-        identity = operator_signin.introspect(req.access_token)
+        identity = operator_signin.verify_signin_token(req.access_token)
     except operator_signin.SigninUnconfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except operators.OperatorUnconfigured as exc:
@@ -3465,6 +3473,13 @@ def catalog_providers(staff: Operator) -> dict[str, Any]:
     }
 
 
+def _serving_vendors(conn) -> frozenset[str]:
+    """The vendors that the platform can call: each live PLATFORM key, and each
+    vendor that the machine's identity signs (AROH-4, empty while it is off)."""
+    labels = store.platform_credential_labels(conn)
+    return frozenset(labels) | vertex_identity.machine_identity_vendors()
+
+
 def _health_report(
     conn,
     chains: dict[tuple[str, str], list[str]],
@@ -3475,7 +3490,7 @@ def _health_report(
     customers use) and today's date (rule H7).
     """
     caps = store.capability_rows(conn)
-    keys = frozenset(store.platform_credential_labels(conn))
+    keys = _serving_vendors(conn)
     verbs = {pair: row[0] for pair, row in caps.items()}
     report = catalog_health.assess(
         chains, verbs, keys,
@@ -3817,7 +3832,7 @@ def _working_window(conn, *, tier: str, task: str, models: list[str]) -> tuple[s
     """The steps of one chain that work, and the steps the door tries."""
     report, caps = _health_report(conn, {(tier, task): models})
     broken = {e.model for e in report.entries if not e.works}
-    keys = frozenset(store.platform_credential_labels(conn))
+    keys = _serving_vendors(conn)
     capable = {m for m in models if (m, task) in caps}
     return (
         {m for m in models if m not in broken},
