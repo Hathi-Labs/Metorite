@@ -1,0 +1,289 @@
+"""SF-2 — the pure fences of ``find_similar_tasks`` (WS-SF, task 4308).
+
+Spec: ``project-docs/specs/software_factory.md`` §3.2.
+Code: ``gateway/routes/projects/similar.py`` and the route
+``GET /projects/search/similar`` in ``search.py``.
+
+These tests need no database. ``tests/unit/test_similar_tasks_r8.py`` runs
+the SQL on a real Postgres (R8). This file holds the rules that a statement
+string, an AST or a stub can prove:
+
+* Each layer and the answer AND ``task_visibility_clause`` in SQL, on each
+  alias that the statement reads.
+* No session is open across a call of the embed door, and the core read never
+  calls the door.
+* :func:`similar.query_vector` makes no call for an outside agent (AD-11), or
+  for an org off ``TASK_VECTORS_ORGS``.
+* With ``SIMILAR_TASKS_ORGS`` off, the route answers 404 before any session.
+* A log line holds no text, and the copies of the query cap stay equal.
+
+**The mutations (R7).** Each line below makes a named test go red.
+
+* M1. ``similar.hydrate_sql``: drop the clause on ``f``.
+  ``test_the_answer_puts_the_clause_on_each_alias`` goes red.
+* M2. ``search.search_similar``: move ``query_vector`` inside the session.
+  ``test_no_session_is_open_across_an_embed_call`` goes red.
+* M3. ``similar.query_vector``: drop the ``user.agent`` check.
+  ``test_an_agent_makes_no_embed_call`` goes red.
+* M4. ``search.search_similar``: drop the flag check.
+  ``test_the_flag_off_is_404_before_any_session`` goes red.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_auth import agent_oauth
+from acb_common import get_settings
+from fastapi import HTTPException
+from gateway.routes.projects import search, similar
+from gateway.routes.projects.core import Visibility
+
+REPO = Path(__file__).resolve().parents[2]
+SIMILAR = "apps/services/gateway/gateway/routes/projects/similar.py"
+SEARCH = "apps/services/gateway/gateway/routes/projects/search.py"
+ORG = "00000000-0000-0000-0000-0000000000aa"
+
+
+def _vis(**more: Any) -> Visibility:
+    return Visibility(unrestricted=False, email="m@x.test", groups=("org",),
+                      organization_id=ORG, **more)
+
+
+def _tenant_marks(sql: str, alias: str) -> int:
+    """How many times the statement holds ``task_visibility_clause`` on
+    *alias*: its tenant arm, then its grant arm, in one parenthesis."""
+    return len(re.findall(
+        rf"\({alias}\.organization_id = CAST\(:vis_org AS uuid\)"
+        rf" AND \({alias}\.project_id IN \(", sql))
+
+
+# ── 1. The visibility clause, in SQL ────────────────────────────────────────
+
+
+def test_each_layer_puts_the_clause_in_its_where() -> None:
+    vis = _vis()
+    for sql in (similar.exact_sql(vis), similar.lexical_sql(vis, ["pump", "leaks"])):
+        assert _tenant_marks(sql, "t") == 1, sql
+        assert "lower(a.assignee) = :vis_email" in sql
+        where = sql.split(" WHERE ", 1)[1]
+        assert _tenant_marks(where, "t") == 1
+
+
+def test_the_answer_puts_the_clause_on_each_alias() -> None:
+    """The row of the layer (r), each step of its pointer (f, g), and each
+    counted reporter (dt, mt). A dropped arm is a leak (D12)."""
+    sql = similar.hydrate_sql(_vis())
+    for alias in ("r", "f", "g", "dt", "mt"):
+        assert _tenant_marks(sql, alias) == 1, alias
+    assert "g.archived_at IS NULL" in sql
+
+
+def test_the_agent_narrowing_reaches_each_clause() -> None:
+    """An outside agent's pins narrow every arm (EA-3a), in each statement."""
+    from acb_auth import AgentScope
+
+    agent = AgentScope(connection_id="c", scopes=("projects:read",),
+                       pinned_projects=("11111111-1111-1111-1111-111111111111",),
+                       include_personal=False, client_origin="https://x", actor_via="mcp:x:y")
+    vis = _vis(agent=agent)
+    assert ":vis_pins" in similar.exact_sql(vis)
+    assert ":vis_pins" in similar.lexical_sql(vis, ["pump"])
+    assert similar.hydrate_sql(vis).count(":vis_pins") >= 5
+
+
+def test_the_lexical_layer_holds_the_type_rule() -> None:
+    sql = similar.lexical_sql(_vis(), ["pump"])
+    assert "lower(btrim(ty.name)) = ANY(CAST(:types AS text[]))" in sql
+    assert "t.type_id IS NULL AND EXISTS" in sql and "pm_intake li" in sql
+    assert "t.archived_at IS NULL" in sql
+
+
+# ── 2. The words and the scores ─────────────────────────────────────────────
+
+
+def test_the_lexical_words() -> None:
+    assert similar.lexical_words("Pump leaks, at plant 7!") == ["Pump", "leaks", "plant"]
+    assert similar.lexical_words("pump PUMP Pump valve") == ["pump", "valve"]
+    assert similar.lexical_words("") == []
+    many = " ".join(f"word{n}" for n in range(20))
+    assert len(similar.lexical_words(many)) == similar.MAX_WORDS
+    assert similar.lexical_words("snake_case") == ["snake", "case"]
+
+
+def test_min_held_and_similarity() -> None:
+    assert [similar.min_held(["a"] * n) for n in (1, 2, 3, 4, 8)] == [1, 1, 2, 2, 4]
+    assert similar.similarity(0.0) == 1.0
+    assert similar.similarity(0.25) == 0.75
+    assert similar.similarity(1.7) == 0.0
+
+
+# ── 3. The embed door ───────────────────────────────────────────────────────
+
+
+def _async_with_blocks(tree: ast.AST) -> list[ast.AsyncWith]:
+    return [n for n in ast.walk(tree) if isinstance(n, ast.AsyncWith)]
+
+
+def _calls_in(node: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            fn = sub.func
+            names.add(fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", ""))
+    return names
+
+
+def test_no_session_is_open_across_an_embed_call() -> None:
+    """The route makes the vector before its one session, and the core read,
+    which runs inside a caller's session, never calls the door."""
+    route = ast.parse((REPO / SEARCH).read_text(encoding="utf-8"))
+    handler = next(n for n in ast.walk(route)
+                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "search_similar")
+    blocks = _async_with_blocks(handler)
+    assert len(blocks) == 1
+    assert not _calls_in(blocks[0]) & {"embed", "query_vector"}
+    assert "query_vector" in _calls_in(handler)
+    core = ast.parse((REPO / SIMILAR).read_text(encoding="utf-8"))
+    for fn in ast.walk(core):
+        if isinstance(fn, ast.AsyncFunctionDef) and fn.name != "query_vector":
+            assert "embed" not in _calls_in(fn), fn.name
+
+
+def test_one_embed_door_and_no_vector_table_name() -> None:
+    source = (REPO / SIMILAR).read_text(encoding="utf-8")
+    assert "embed_door.embed(" in source
+    for banned in ("import httpx", "import litellm", "import openai", "/v1/embeddings"):
+        assert banned not in source
+    assert "pm_task_vectors" not in source, "only task_vectors.py names the table"
+
+
+class _Door:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    async def __call__(self, texts: list[str], **_: Any) -> list[list[float]]:
+        self.calls.append(list(texts))
+        return [[0.5] * 1536 for _ in texts]
+
+
+@pytest.fixture
+def door(monkeypatch) -> _Door:
+    stub = _Door()
+    monkeypatch.setattr(similar.embed_door, "embed", stub)
+    monkeypatch.setattr(get_settings(), "task_vectors_orgs", ORG, raising=False)
+    return stub
+
+
+def test_a_member_makes_one_embed_call(door: _Door) -> None:
+    user = SimpleNamespace(agent=None)
+    vector = asyncio.run(similar.query_vector(ORG, user, "  pump\nleaks  "))
+    assert vector is not None and len(vector) == 1536
+    assert door.calls == [["pump leaks"]]
+
+
+def test_an_agent_makes_no_embed_call(door: _Door) -> None:
+    user = SimpleNamespace(agent=object())
+    assert asyncio.run(similar.query_vector(ORG, user, "pump leaks")) is None
+    assert door.calls == []
+
+
+def test_an_org_off_task_vectors_makes_no_embed_call(door: _Door, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "task_vectors_orgs", "", raising=False)
+    assert asyncio.run(similar.query_vector(ORG, SimpleNamespace(agent=None), "pump")) is None
+    assert asyncio.run(similar.query_vector(ORG, SimpleNamespace(agent=None), " ")) is None
+    assert door.calls == []
+
+
+def test_a_failed_or_short_vector_is_none(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "task_vectors_orgs", "*", raising=False)
+
+    async def short(texts: list[str], **_: Any) -> list[list[float]]:
+        return [[1.0, 2.0]]
+
+    async def broken(texts: list[str], **_: Any) -> list[list[float]]:
+        raise RuntimeError("down")
+
+    for stub in (short, broken):
+        monkeypatch.setattr(similar.embed_door, "embed", stub)
+        assert asyncio.run(similar.query_vector(ORG, SimpleNamespace(agent=None), "x")) is None
+
+
+# ── 4. The rules of a call ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kwargs", [
+    {},
+    {"text": "   "},
+    {"text": "pump", "task_id": "11111111-1111-1111-1111-111111111111"},
+    {"task_id": "11111111-1111-1111-1111-111111111111", "source": "email"},
+    {"task_id": "11111111-1111-1111-1111-111111111111", "source_ref": "<m>"},
+])
+def test_a_bad_call_raises_before_any_sql(kwargs: dict[str, Any]) -> None:
+    class NoDb:
+        async def execute(self, *_: Any, **__: Any) -> Any:
+            raise AssertionError("no SQL for a bad call")
+
+    with pytest.raises(ValueError):
+        asyncio.run(similar.find_similar_tasks(NoDb(), _vis(), **kwargs))
+
+
+def test_a_caller_with_no_org_sees_nothing() -> None:
+    class NoDb:
+        async def execute(self, *_: Any, **__: Any) -> Any:
+            raise AssertionError("no SQL with no org")
+
+    vis = Visibility(unrestricted=False, email="m@x.test", groups=(), organization_id=None)
+    assert asyncio.run(similar.find_similar_tasks(NoDb(), vis, text="pump")) == []
+
+
+# ── 5. The route ────────────────────────────────────────────────────────────
+
+
+def test_the_flag_off_is_404_before_any_session(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "similar_tasks_orgs", "", raising=False)
+    monkeypatch.setattr(search, "current_tenant", lambda: ORG)
+
+    def no_session() -> Any:
+        raise AssertionError("no session with the flag off")
+
+    async def no_vector(*_: Any) -> Any:
+        raise AssertionError("no embed with the flag off")
+
+    monkeypatch.setattr(search, "_tenant_session", no_session)
+    monkeypatch.setattr(similar, "query_vector", no_vector)
+    for query in ({"q": "pump"}, {"task_id": "x"}, {}):
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(search.search_similar(user=SimpleNamespace(agent=None), **query))
+        assert caught.value.status_code == 404
+        assert caught.value.detail == agent_oauth.SIMILAR_TASKS_OFF
+
+
+def test_the_route_is_one_get_of_the_projects_router() -> None:
+    paths = [(sorted(r.methods), r.path) for r in search.router.routes
+             if getattr(r, "path", "") == "/projects/search/similar"]
+    assert paths == [(["GET"], "/projects/search/similar")]
+    assert ("GET", "/projects/search/similar") in agent_oauth.MCP_ROUTES
+    assert ("GET", "/projects/search/similar") not in agent_oauth.MCP_WRITE_ROUTES
+
+
+def test_a_log_line_names_no_text() -> None:
+    """A log call passes counts and a reason, never a text or a query."""
+    banned = {"text", "words", "words_text", "clean", "term", "q", "title", "src", "ref"}
+    for rel in (SIMILAR, SEARCH):
+        tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and getattr(node.func.value, "id", None) == "_log"):
+                used = {n.id for a in [*node.args, *(k.value for k in node.keywords)]
+                        for n in ast.walk(a) if isinstance(n, ast.Name)}
+                assert not used & banned, (rel, node.lineno, used & banned)
