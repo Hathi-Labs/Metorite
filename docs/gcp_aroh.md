@@ -87,7 +87,7 @@ another, now or after a VPN joins a local network.
 | `10.40.0.0/20` | `aroh-dev`, built |
 | `10.40.16.0/20` | `aroh-prod`, the app box. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
-| `10.41.0.0/16` | Cloud SQL private IP, later |
+| `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
 
 Do not use these ranges. Local machines use them.
 
@@ -220,9 +220,24 @@ that choice, AROH-1 tests the whole migration ladder and the R8 suites on
 Cloud SQL. The instance holds scratch data only. It never holds a copy of
 Metorite data.
 
-**The state on 2026-11-28.** The instance does not exist yet. The account
-`sa-aroh-dev` has no Cloud SQL rights, so `preflight` stops. Ishaan must sign
-gcloud in on the box first.
+**The state on 2026-11-28.** The instance does not exist yet. At 21:38 UTC,
+gcloud on the box signed in as `vijay.v@dewin.in`. That account has the Cloud
+SQL rights, but not `servicenetworking.services.addPeering`. So the peering
+route stops in `preflight`, and the PSC route below needs no new role. The
+ask for the peering role stays open as the backup (task 4238).
+
+**Two routes to the private IP.** Both give no public IP.
+
+| Route | Command | What it makes | Role it needs |
+|---|---|---|---|
+| Private services access | `sql_test.sh create` | the global range `aroh-sql-psa` (`10.41.0.0/16`), the VPC peering, the instance | `servicenetworking.services.addPeering` |
+| Private Service Connect (task 4267) | `sql_test.sh --psc create` | the subnet `aroh-sql` (`10.41.0.0/24`), the instance with PSC on, the address and the forwarding rule `aroh-sql-test-psc` (`10.41.0.10`) | compute subnet, address and forwarding-rule rights only |
+
+`--psc` changes only `preflight` and `create`. The other commands find the
+route from the instance. With PSC on, the address is the one of the forwarding
+rule. The script connects only when that rule targets the service attachment
+of `aroh-sql-test`. A subnet takes no labels, so `aroh-sql` has none. The
+address and the rule get `app=aroh,env=test`.
 
 | Setting | Value |
 |---|---|
@@ -243,7 +258,8 @@ Enterprise Plus has no custom tier. So the script sets the Enterprise edition.
 If the R8 run is too slow, change to `db-custom-2-7680`.
 
 **Cost, estimate.** About USD 0.08 an hour, or USD 2 a day with the disk.
-That is about USD 60 a month. `bash scripts/aroh/sql_test.sh cost` prints
+That is about USD 60 a month. The PSC endpoint adds about USD 0.01 an hour,
+plus a small charge for each GB. `bash scripts/aroh/sql_test.sh cost` prints
 the figure for the tier. Nobody read it from the billing report yet.
 
 **The script.** `scripts/aroh/sql_test.sh` does each step. Its fence is
@@ -252,6 +268,7 @@ the figure for the tier. Nobody read it from the billing report yet.
 ```bash
 bash scripts/aroh/sql_test.sh preflight   # the account and each permission
 bash scripts/aroh/sql_test.sh create      # range, peering, instance, databases, password
+bash scripts/aroh/sql_test.sh --psc create   # subnet, instance, PSC endpoint, databases, password
 bash scripts/aroh/sql_test.sh probe       # role attributes, extensions, max_connections
 bash scripts/aroh/sql_test.sh ladder      # both ladders on each database pair
 bash scripts/aroh/sql_test.sh r8          # the R8 suites, one shard on each pair
