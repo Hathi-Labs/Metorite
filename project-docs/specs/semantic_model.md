@@ -25,7 +25,8 @@ caller: the decide step in `connections/profiler_decide.py`, the prefix
 SEM-2a (task 3733) is BUILT, dark: the pure `link_field` in
 `crm_sync/terms.py`. SEM-2b (task 3843) is BUILT, dark, behind
 `SEMANTIC_MODEL_ORGS`: a module total links a word for a field, and the answer
-names it. Nothing else is built.**
+names it. SEM-5 (task 3735) is built: the tool text says that a word is fine.
+Nothing else is built.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
 owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
