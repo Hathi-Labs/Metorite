@@ -59,11 +59,9 @@ PAR-11 part a (task 4012) added the dark pack ``chat-threads`` of three tools,
 with no surface and the owner ``org-admin``. :func:`_allowed` leaves it out
 for the same reason, so no row of the golden file changed.
 
-STU-J2b-3a (task 3090) added the pack ``studio-approvals`` of four tools. It
-follows ``studio``, so :func:`_allowed` holds it, and it has no surface. Only
-``offered`` changed in the ``split`` column: each row whose loader offer had
-room gained ``studio-approvals``. No tool count changed. The ``main`` column
-did not change, because :func:`_view` leaves out the Studio packs.
+STU-J2b-3a (task 3090) added the dark pack ``studio-approvals`` of four tools,
+with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
+leaves it out for the same reason, and no row of the golden file changed.
 
 The sticky state of a chat from before the split has its own tests at the end.
 
@@ -94,9 +92,7 @@ BASE = 56 + 1
 #: The specialist tools of the base, one for each owner.
 SPECIALISTS = {"projects-assistant": 1, "email-assistant": 1, "crm-assistant": 1}
 TURN = 10
-#: STU-J2b-3a: ``studio-approvals`` follows ``studio`` too, so the loader may
-#: offer it. It is a pack of the split owner, so :func:`_view` leaves it out.
-STUDIO_PACKS = frozenset({"studio", "studio-more", "studio-approvals"})
+STUDIO_PACKS = frozenset({"studio", "studio-more"})
 
 
 def _sticky(slug: str, used: int, place: int) -> tp.Sticky:
@@ -242,10 +238,11 @@ def _allowed(workflows: bool) -> frozenset[str]:
     reason. ``calendar-connections`` (P-1c, task 3923, one tool, no surface, owner
     ``org-admin``) is out for the same reason. The dark ``chat-threads`` (PAR-11
     part a, task 4012, three tools, no surface, owner ``org-admin``) is out for the
-    same reason."""
+    same reason. The dark ``studio-approvals`` (STU-J2b-3a, task 3090, four tools,
+    no surface, not in FOLLOWS) is out for the same reason."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           "people", "studio-apps", "calendar-connections",
-                                          "notes", "chat-threads"}
+                                          "notes", "chat-threads", "studio-approvals"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

@@ -135,7 +135,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 ## The approval for the organization
 
-- The four approval tools are their own tool pack, `studio-approvals`. It follows the studio pack, and a turn that names an approval loads it.
+- The four approval tools are their own tool pack, `studio-approvals`. A turn that names an approval loads it, where the pack is on.
 
 - Each approval tool takes the package id and the version number only. No tool takes a member or an org.
 - The owner asks with `studio_request_approval`. The version then waits as pending.

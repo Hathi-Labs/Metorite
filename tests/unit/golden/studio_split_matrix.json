@@ -2427,8 +2427,7 @@
     "projects-cycles",
     "mail-tasks",
     "studio",
-    "studio-more",
-    "studio-approvals"
+    "studio-more"
    ],
    "packs": [
     "calendar-day",
@@ -2499,8 +2498,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio",
-    "studio-approvals"
+    "studio"
    ],
    "packs": [
     "projects-reports",
@@ -2579,8 +2577,7 @@
     "calendar-day",
     "mail-tasks",
     "studio",
-    "studio-more",
-    "studio-approvals"
+    "studio-more"
    ],
    "packs": [
     "projects-reports",
@@ -2652,8 +2649,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio",
-    "studio-approvals"
+    "studio"
    ],
    "packs": [
     "projects-reports",
@@ -2732,8 +2728,7 @@
     "calendar-day",
     "mail-tasks",
     "studio",
-    "studio-more",
-    "studio-approvals"
+    "studio-more"
    ],
    "packs": [
     "projects-reports",
@@ -2792,8 +2787,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "studio",
@@ -2853,8 +2847,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "studio",
@@ -3090,8 +3083,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio-more",
-    "studio-approvals"
+    "studio-more"
    ],
    "packs": [
     "studio",
@@ -3244,8 +3236,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio",
-    "studio-approvals"
+    "studio"
    ],
    "packs": [
     "studio-more",
@@ -3390,8 +3381,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio-more",
-    "studio-approvals"
+    "studio-more"
    ],
    "packs": [
     "crm-records",
@@ -3560,8 +3550,7 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
-    "studio-more",
-    "studio-approvals"
+    "studio-more"
    ],
    "packs": [
     "email",
@@ -3728,8 +3717,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "email",
@@ -3871,8 +3859,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "projects-reminders",
@@ -4014,8 +4001,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "projects-reminders",
@@ -4225,8 +4211,7 @@
     "projects-reports",
     "projects-authority",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "projects-cycles",
@@ -4285,8 +4270,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "studio",
@@ -4346,8 +4330,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "studio",
@@ -4469,8 +4452,7 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-approvals"
+    "mail-tasks"
    ],
    "packs": [
     "studio",

@@ -1821,8 +1821,9 @@ PACKS: dict[str, Pack] = {
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
         surface="studio",
     ),
-    # STU-J2b-3a: the approval tools, after `studio`. It FOLLOWS `studio`, and it loads by
-    # its own words only, so the room of a Studio turn does not change (STB-6a).
+    # STU-J2b-3a: the approval tools, after `studio`. It is NOT in FOLLOWS, so it is off until
+    # the owner names it in TOOL_PACKS. It has no surface and loads by its own words only, so
+    # the room of a Studio turn does not change (STB-6a).
     "studio-approvals": Pack(
         slug="studio-approvals",
         when="Load to ask for, list, approve or reject the approval of an AI Studio app version for the organization.",
@@ -2081,11 +2082,11 @@ FOLLOWS: dict[str, str] = {
     "mail-tasks": "projects",
     # WS-67 TS-1b: the other 13 Studio tools are held where the core is held.
     "studio-more": "studio",
-    # STU-J2b-3a: the approval tools are held where the studio pack is held.
-    "studio-approvals": "studio",
     # STB-6b: ``studio-workflows`` is NOT here on purpose. Production's list
     # names ``studio``, so an entry would turn the workflow writes on at the
     # next release. The owner turns the pack on with a ``TOOL_PACKS`` line.
+    # STU-J2b-3a: ``studio-approvals`` is NOT here for the same reason. Its
+    # approve and reject are writes, and it ships dark.
 }
 
 

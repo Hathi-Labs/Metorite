@@ -279,7 +279,7 @@ PRODUCTION_TOOL_PACKS = (
     "projects-bulk,projects-reminders")
 #: The packs of ``tool_packs.FOLLOWS``: each is on wherever its parent is on.
 FOLLOWERS = frozenset({"projects-reports", "projects-authority", "projects-cycles",
-                       "calendar-day", "mail-tasks", "studio-approvals", "studio-more"})
+                       "calendar-day", "mail-tasks"})
 
 
 def test_a_following_pack_is_on_wherever_its_parent_is_on(_flag) -> None:
@@ -293,14 +293,10 @@ def test_a_following_pack_is_on_wherever_its_parent_is_on(_flag) -> None:
     off and the owner is not reached -> red."""
     _flag(PRODUCTION_TOOL_PACKS, ORG_A)
     on = tp.packs_on(ORG_A)
-    named = frozenset(PRODUCTION_TOOL_PACKS.split(","))
-    # STU-J2b-3a: production's list does not name studio, so its follow pack stays off.
-    held = frozenset(f for f, parent in tp.FOLLOWS.items() if parent in named)
-    assert held == FOLLOWERS - {"studio-approvals", "studio-more"}
-    assert on == named | held
+    assert on == frozenset(PRODUCTION_TOOL_PACKS.split(",")) | FOLLOWERS
     plan = tp.plan_loader(on, (), current=57, removable={PROJECTS: 1})
     assert PROJECTS in plan.via_loader
-    assert set(plan.offered) >= held
+    assert set(plan.offered) >= FOLLOWERS
 
 
 def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
@@ -330,9 +326,9 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
                           "projects-cycles": "projects",  # WS-39 SP-5a
                           "calendar-day": "projects",
                           "mail-tasks": "projects",  # P-1b (task 3922)
-                          "studio-approvals": "studio",  # STU-J2b-3a
                           "studio-more": "studio"}  # WS-67 TS-1b
-    assert set(tp.FOLLOWS) == FOLLOWERS
+    # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
+    assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more"}
     for follower, parent in tp.FOLLOWS.items():
         assert tp.pack(follower) is not None and tp.pack(parent) is not None
         assert follower != parent and parent not in tp.FOLLOWS
@@ -888,19 +884,21 @@ def test_each_studio_rule_is_in_one_block_only() -> None:
     assert len(core) == len(set(core)) and len(more) == len(set(more))
 
 
-# -- 8a. The studio-approvals pack (STU-J2b-3a), the follow pack of studio ----
+# -- 8a. The studio-approvals pack (STU-J2b-3a), a dark pack of the studio owner
 
 #: The four approval tools, in the order of the module.
 APPROVAL_TOOLS = ("studio_request_approval", "studio_list_approvals", "studio_approve",
                   "studio_reject")
 
 
-def test_the_approval_tools_are_a_follow_pack_of_studio() -> None:
+def test_the_approval_tools_are_a_dark_pack_of_the_studio_owner(_flag) -> None:
     """The studio family is at its room limit (STB-6a), so the approval tools
-    are their own pack. It follows studio, has the same owner, and has no
-    surface: a Studio turn does not load it. Mutation: put one approval tool
-    in the studio family -> the room fence of test_studio_workflow_tools.py
-    and this test go red."""
+    are their own pack. It has the owner of studio and no surface: a Studio
+    turn does not load it. It is NOT in FOLLOWS, because production's list
+    names studio, and an entry turns the approve and the reject on at the next
+    release. Mutation: put one approval tool in the studio family -> the room
+    fence of test_studio_workflow_tools.py and this test go red. Mutation: add
+    ``studio-approvals: studio`` to FOLLOWS -> red."""
     from acb_skills import studio_tools as st
 
     family = sf.SKILL_FAMILIES["studio-approvals"]
@@ -908,7 +906,13 @@ def test_the_approval_tools_are_a_follow_pack_of_studio() -> None:
     assert tuple(fn.__name__ for fn in st.STUDIO_APPROVAL_TOOLS) == APPROVAL_TOOLS
     assert family["owner"] == STUDIO and sf.is_pack("studio-approvals")
     assert not set(APPROVAL_TOOLS) & set(sf.SKILL_FAMILIES["studio"]["tools"])
-    assert tp.FOLLOWS["studio-approvals"] == "studio"
+    assert "studio-approvals" not in tp.FOLLOWS
+    assert "studio-approvals" not in tp.with_followers({"studio", "studio-more"})
+    # Production's list with studio: the pack stays off. A list that names it turns it on.
+    _flag(PRODUCTION_TOOL_PACKS + ",studio", ORG_A)
+    assert "studio" in tp.packs_on(ORG_A) and "studio-approvals" not in tp.packs_on(ORG_A)
+    _flag("studio-approvals", ORG_A)
+    assert tp.packs_on(ORG_A) == frozenset({"studio-approvals"})
     found = tp.PACKS["studio-approvals"]
     assert found.surface == "" and found.delegation_refusal
     order = list(tp.PACKS)
@@ -953,7 +957,8 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     studio-workflows to FOLLOWS -> red."""
     assert tp.FOLLOWS["studio-more"] == "studio"
     assert "studio-workflows" not in tp.FOLLOWS
-    assert tp.with_followers({"studio"}) == {"studio", "studio-more", "studio-approvals"}
+    # STU-J2b-3a: the dark studio-approvals does not follow the core either.
+    assert tp.with_followers({"studio"}) == {"studio", "studio-more"}
     core, more = tp.PACKS["studio"], tp.PACKS["studio-more"]
     assert more.surface_slugs == core.surface_slugs == ("studio",)
     assert more.words == core.words
@@ -1219,14 +1224,15 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-workflows" in plan.offered) is offered, who
     assert (STUDIO in plan.via_loader) is offered, who
     # The list of a box that names ``studio``: its follower comes in, and the
-    # dark ``studio-workflows`` does not.
+    # dark ``studio-workflows`` does not. STU-J2b-3a: nor does the dark
+    # ``studio-approvals``, so production's list never offers the approve.
     lit = tp.with_followers({"studio"})
     alone = await ti._plan_pack_loader(
         object(), lit, [], builds=[], current=40, pool=[], persona="",
         bullets={}, agent_name="orchestrator", no_egress=False, is_authorized=None)
     assert ("studio" in alone.offered) is offered, who
     assert ("studio-more" in alone.offered) is offered, who
-    assert ("studio-approvals" in alone.offered) is offered, who
+    assert "studio-approvals" not in alone.offered, who
     assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
     # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a
     # member who holds Studio can hold the core, so only that row asks it.
@@ -1234,7 +1240,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
         held = await ti._plan_pack_loader(
             object(), lit, ["studio"], builds=[], current=50, pool=[], persona="",
             bullets={}, agent_name="orchestrator", no_egress=False, is_authorized=None)
-        assert set(held.offered) == {"studio-more", "studio-approvals"}, who
+        assert held.offered == ("studio-more",), who
 
 
 @pytest.mark.parametrize("who,open_,features,requests,core,more", [

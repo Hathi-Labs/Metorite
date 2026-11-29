@@ -913,7 +913,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # holds the other 13, and it follows ``studio`` (tool_packs.FOLLOWS). A Studio turn takes
     # both by its surface. Beside the email pack that is 110 tools (MAX_REQUEST_TOOLS).
     # STB-6b put its writes in studio-workflows.
-    # STU-J2b-3a put the approval tools in `studio-approvals` below, a pack that FOLLOWS `studio`.
+    # STU-J2b-3a put the approval tools in `studio-approvals` below, a dark pack of the same owner.
     # A run loads a pack only where tool packs are on, and the pack builds nothing for an org that
     # STUDIO_ORGS does not hold.
     "studio": {
@@ -992,9 +992,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
-    # STU-J2b-3a (task 3090): the four approval tools of the org share, as a pack that
-    # FOLLOWS `studio`. The studio family is at its room limit (23 tools, STB-6a), so the
-    # approval tools live in their own pack. It loads by its own words only, never by the
+    # STU-J2b-3a (task 3090): the four approval tools of the org share, as a dark pack of
+    # the studio owner. The studio family is at its room limit (23 tools, STB-6a), so the
+    # approval tools live in their own pack. It is NOT in tool_packs.FOLLOWS, so it is off
+    # until the owner names it in the pack list of the box. It loads by its own words only, never by the
     # Studio surface, so a Studio turn that also loads the email pack keeps its room.
     "studio-approvals": {
         "label": "AI Studio approvals",

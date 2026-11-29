@@ -1246,7 +1246,7 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
     "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a
     # STU-G1: STUDIO_ORGS holds no org here, so the pack builds no tool.
     "studio": frozenset(),
-    # STU-J2b-3a: the follow pack of studio. STUDIO_ORGS holds no org here either.
+    # STU-J2b-3a: the dark approval pack of the studio owner. STUDIO_ORGS holds no org here either.
     "studio-approvals": frozenset(),
     # PAR-2a: the read of the members. The three writes each need a card.
     # PAR-4a (task 3107): four more reads. Its nine writes each need a card.
