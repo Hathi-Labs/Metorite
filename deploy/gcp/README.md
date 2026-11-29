@@ -1,0 +1,218 @@
+# The Aroh test stack on Google Cloud: the runbook
+
+<!-- ste-tier: strict -->
+
+**Task:** AROH-2, task 4239, under the epic task 4236.
+**Status:** the files are built and the fences pass. No resource exists yet,
+because gcloud cannot act in the project (§8, blocker B1).
+**Owner of the facts of the project:** `docs/gcp_aroh.md`. This page owns only
+the test stack.
+
+---
+
+## 1. What this is
+
+These files make one VM in `aroh-vpc`. Its name is `aroh-app-test`. The VM runs the
+gateway, the app (the workbench), the Customer Console and the operator console.
+The tenant database and the Console database are on Cloud SQL, `aroh-sql-test`,
+on its private address. AROH-1 (task 4238) makes that instance.
+
+Metorite production does not read this folder. `deploy.yml`, `scripts/vps_apply.sh`
+and `deploy/hostinger/` do not name it. `tests/unit/test_gcp_deploy.py` fails
+if one of them does.
+
+The data is two made-up organizations, Kite & Co. and Northwind, as
+`scripts/dev_up.sh` seeds them. It holds no real data. Mail, WhatsApp, the
+meeting bot, Reach and the workflow scheduler are OFF.
+
+## 2. The files
+
+| File | Where it runs | What it does |
+|---|---|---|
+| `gcp.conf` | The operator's machine, and root on the VM | The public settings: names, sizes, ranges, labels |
+| `envfile.sh` | The VM | Reads named values from an env file. No script sources an env file |
+| `infra.sh` | The operator's machine | The gcloud commands. `plan` runs none of them |
+| `startup.sh` | The VM, as root, at each boot | Makes two clones at `aroh-ref`: a root clone in `/usr/local/lib/aroh/src` and the app clone in `/opt/acb/app`. Runs the three scripts below from the root clone |
+| `bootstrap.sh` | The VM, as root | Firewall, swap, Docker, Caddy, Node, the user `acb`, the units |
+| `render_env.sh` | The VM, as root | Writes the four env files from `env/*.template` and Secret Manager |
+| `deploy.sh` | The VM, as root | Redis, `uv sync`, the databases, the builds, the services, the seed |
+| `db_init.sh` | The VM, as `acb` | The steps of `build_database` in `dev_up.sh`, over libpq |
+| `units/` | The VM | The metadata guard, and three drop-ins for the Hostinger units |
+| `caddy/Caddyfile.template` | The VM | Three hosts: `app.`, `api.` and `operator.` |
+| `env/*.template` | The VM | The env files, with placeholders and no value of a secret |
+
+The VM installs the Hostinger unit files as they are. A GCP drop-in
+(`60-aroh-*.conf`) changes three things only:
+
+- `acb.service` starts Redis only, because the database is Cloud SQL.
+- `acb-workbench` and `acb-operator-console` start the root-owned Node 20.20.2.
+
+## 3. The steps, in order
+
+Do the steps in this order. Each step names who does it.
+
+1. **Ishaan:** sign gcloud in on `aroh-dev-1` as a person. Then run
+   `bash deploy/gcp/infra.sh check`. It must print `gcloud can read the project. OK.`
+2. **AROH-1 (task 4238):** make `aroh-sql-test`, with a private IP and no
+   public IP. Make the user `acb`, and put its password in the secret
+   `aroh-test-db-owner-password`. Use only the characters `A-Z a-z 0-9 . _ ~ -`,
+   because the password goes into a URL. Set `--ssl-mode=ENCRYPTED_ONLY`.
+3. **Ishaan:** run `bash deploy/gcp/infra.sh apply`. It makes the subnet
+   `aroh-prod`, the firewall rule and the service account `sa-aroh-app-test`.
+   The account has no role.
+4. **Ishaan:** run `bash deploy/gcp/infra.sh secrets`. It makes each missing
+   secret with a random value, and it prints no value.
+5. **The Google admin:** give the VM's account the role to read each secret.
+   We do not give a role ourselves. The command, for each secret of §4:
+
+   ```bash
+   gcloud secrets add-iam-policy-binding aroh-test-<id> --project=metorite-513907 \
+     --member=serviceAccount:sa-aroh-app-test@metorite-513907.iam.gserviceaccount.com \
+     --role=roles/secretmanager.secretAccessor
+   ```
+
+6. **Ishaan:** run `bash deploy/gcp/infra.sh vm`. The VM starts, and
+   `startup.sh` deploys `main` at the first boot. The first boot takes about
+   20 minutes, because of the two Next.js builds.
+7. **Ishaan:** read the result in the serial port:
+
+   ```bash
+   gcloud compute instances get-serial-port-output aroh-app-test \
+     --zone=asia-south1-a --project=metorite-513907 | grep -E 'AROH-DEPLOYED|!!'
+   ```
+
+   The line `AROH-DEPLOYED sha=<sha> https://app.<ip>.sslip.io/=200 ...` is
+   the evidence. A line that starts with `!!` names the step that stopped.
+8. **Ishaan:** open the two URLs of that line in a browser (§6). Post them on
+   task 4239, with the captures.
+
+To deploy another commit: `bash deploy/gcp/infra.sh redeploy <sha>`. The VM
+restarts and deploys that commit. It holds no data, so the restart loses nothing.
+
+## 4. The secrets
+
+`infra.sh secrets` makes each `gen` secret. A person adds each `operator`
+secret. Each name starts with `aroh-test-`. No value is in git.
+
+| Secret | Kind | Used by |
+|---|---|---|
+| `db-owner-password` | operator (AROH-1) | The migrations, the Console |
+| `db-app-password` | gen | The gateway, as `acb_app` |
+| `acb-master-key` | gen | The provider key store |
+| `gateway-internal-token` | gen | The gateway and the app |
+| `litellm-master-key` | gen | The gateway |
+| `gateway-session-secret` | gen | The gateway |
+| `auth-secret` | gen | The app sign-in (Auth.js) |
+| `cc-operator-token` | gen | The Console and the operator console |
+| `cc-internal-token` | gen | The Console |
+| `cc-encryption-key` | gen | The Console |
+| `operator-staff-secret` | gen | The staff gate of the operator console |
+| `postgres-password` | gen | Compose only. The local Postgres does not start |
+| `sql-server-ca` | made from `aroh-sql-test` | TLS to Cloud SQL (`verify-ca`) |
+| `auth-google-id` | operator, optional | Google sign-in for the app |
+| `auth-google-secret` | operator, optional | Google sign-in for the app |
+
+To add an operator secret, pipe the value in, so that no shell history holds it:
+
+```bash
+gcloud secrets create aroh-test-<id> --project=metorite-513907 \
+  --replication-policy=user-managed --locations=asia-south1 --labels=app=aroh,env=test
+gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file=-
+```
+
+## 5. The settings on the VM
+
+`infra.sh` writes these keys in the instance metadata. None of them is a secret.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `aroh-ref` | `main` | The commit or branch to deploy |
+| `aroh-repo` | the Metorite repo on GitHub | It is public, so the clone needs no token |
+| `aroh-sql-host` | the private IP of `aroh-sql-test` | Must be a `10.x` address |
+| `aroh-secret-prefix` | `aroh-test` | The prefix of each secret |
+| `aroh-base-host` | `<ip>.sslip.io`, with dashes | Set it when a domain exists |
+| `aroh-tls` | `acme` | `internal` makes Caddy sign its own certificate |
+| `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
+| `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
+
+To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
+--project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
+
+## 6. How to open the stack
+
+**The operator console:** open `https://operator.<base>/`. Sign in with the
+staff secret. Read it in your own terminal, and never paste it into a chat, a
+task or a pull request:
+
+```bash
+gcloud secrets versions access latest --secret=aroh-test-operator-staff-secret --project=metorite-513907
+```
+
+**The app:** open `https://app.<base>/`. With no sign-in provider, the app
+answers HTTP 503 on every path, with the text "Authentication is not configured
+on this deployment". That is correct: the app fails closed (`proxy.ts`). A
+production build ignores `DEV_SIGNED_IN_EMAIL`.
+
+So the app demo needs a Google OAuth client. Add it as the two `auth-google-*` secrets, with the redirect URL
+`https://app.<base>/api/auth/callback/google`. Then run `infra.sh redeploy`.
+AROH-5 (task 4242) owns Google sign-in for real members.
+
+## 7. Security on the VM
+
+- **Two firewall layers.** The VPC rule `aroh-vpc-allow-web-app` opens TCP 80
+  and 443 only. `ufw` on the VM opens the same, and TCP 22 from Google IAP only.
+  The gateway listens on `0.0.0.0:8080`, and both layers close that port.
+- **No SSH by default.** `startup.sh` deploys at boot, so nobody needs a shell.
+  `infra.sh apply --with-iap-ssh` adds a rule for IAP, which needs the IAP role (H-446).
+- **The metadata guard.** The user `acb` cannot reach `169.254.169.254`, so an
+  agent child of the gateway cannot take the VM's Google token. Root reads
+  Secret Manager, and `acb` only reads the env files.
+- **No sudo for `acb`.** The root scripts do each root step. `acb` is in no group
+  that gives root (sudo, docker, lxd), and the bootstrap stops if it is.
+- **Root runs no file that `acb` can change.** Root runs the scripts, the units
+  and the root copy from its own clone. `acb` writes its own env files, so a
+  symlink in its tree cannot point a root write at another file.
+- **No secret on a command line.** The token goes to `curl` on stdin. The app
+  role gets a SCRAM verifier, so no plain password reaches the server log.
+- **The identity headers.** The `api.` host strips the same six headers as
+  production. The fence compares the two lists.
+- **No key file.** The VM uses its attached service account.
+
+## 8. Blockers, each with its owner
+
+| # | Blocker | Owner | What clears it |
+|---|---|---|---|
+| B1 | gcloud on `aroh-dev-1` runs as `sa-aroh-dev`, which has no roles | Ishaan | Sign gcloud in as a person. `infra.sh check` passes |
+| B2 | `aroh-sql-test` does not exist | AROH-1, task 4238 | The private IP shows in `gcloud sql instances describe` |
+| B3 | The VM's account cannot read its secrets | The Google admin, through Vijay | Step 5 of §3 is done. The render stops with HTTP 403 until then |
+| B4 | The owner role on Cloud SQL may not have `BYPASSRLS` | AROH-1, task 4238 | `db_init.sh` prints `bypassrls=` for the owner. AROH-1 records the fix |
+| B5 | The app answers 503 until it has a sign-in provider, so the app demo waits | Ishaan (a test OAuth client), or AROH-5, task 4242 | The two `auth-google-*` secrets |
+
+## 9. The cost, at list price
+
+These are estimates. Nobody read them from the console. Check them there.
+
+| Item | USD a month |
+|---|---|
+| `n2d-standard-2`, on all month | about 41 (half of the `n2d-standard-4` price in `docs/gcp_aroh.md` §4) |
+| 50 GB `pd-balanced` | about 6 |
+| One ephemeral external IPv4 address in use | about 4 |
+| **Total for the VM** | **about 51** |
+
+Cloud SQL is on AROH-1. A stopped VM pays for its disk and nothing more.
+
+## 10. What this box does not run
+
+The backup timer, the health watchdog, the WhatsApp bridge, the MCP edge, the
+meeting bot, the smoke timer and the release timer. Cloud SQL keeps its own
+backups. The release timer stays on the home server, and this box must never
+hold it.
+
+## 11. Tear it down
+
+```bash
+gcloud compute instances delete aroh-app-test --zone=asia-south1-a --project=metorite-513907
+gcloud compute firewall-rules delete aroh-vpc-allow-web-app --project=metorite-513907
+```
+
+Keep the subnet, the service account and the secrets for the next stack.

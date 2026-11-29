@@ -9,9 +9,24 @@
  * the gateway still checks the room under the session's own tenant.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { otherAccountOf, otherAccountRefusal, sendRespondInputResult } from "./respondInput";
+import {
+  ANSWERED_BY_YOU_TEXT,
+  ANSWERED_ONCE_TEXT,
+  answeredByOf,
+  answeredGivesBack,
+  answeredOnceOf,
+  otherAccountOf,
+  otherAccountRefusal,
+  resendsAnswer,
+  respondFailure,
+  sendRespondInputResult,
+} from "./respondInput";
 
 const BODY = { request_id: "a".repeat(32), answer: "APPROVE", was_freeform: false, thread_id: "t1" };
 
@@ -65,6 +80,123 @@ describe("the answer POST hears it", () => {
     expect(await sendRespondInputResult(BODY, fetchFn as unknown as typeof fetch)).toEqual({
       outcome: "drop", resend: null, reason: "Nothing waits on this answer now. The run ended, or someone answered it.",
     });
+  });
+});
+
+// HRD-16, owner decision 2026-11-23: "Distinct 409 detail, client does not
+// resend". A run already took an answer for this card, so the second device
+// says "someone answered it" and sends nothing. Mutations caught: read every
+// 409 as a drop (the answer resends), or read a plain 409 as answered (a stale
+// card loses today's resend).
+describe("a repeat answer (HRD-16)", () => {
+  const answeredOnce = JSON.stringify({
+    detail: { error: "answered_once", message: "Someone already answered this card." },
+  });
+
+  it("a 409 answered_once is its own outcome, with no resend", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fetchFn = vi.fn(async () => new Response(answeredOnce, { status: 409 }));
+    expect(await sendRespondInputResult(BODY, fetchFn as unknown as typeof fetch)).toEqual({
+      outcome: "answered", resend: null, reason: ANSWERED_ONCE_TEXT,
+    });
+    info.mockRestore();
+  });
+
+  it("only the 409 with that detail reads as answered", () => {
+    expect(respondFailure(409, answeredOnce)).toBe("answered");
+    expect(respondFailure(409, JSON.stringify({ detail: "No pending question" }))).toBe("drop");
+    expect(respondFailure(409)).toBe("drop");
+    expect(respondFailure(403, answeredOnce)).toBe("drop");
+    expect(answeredOnceOf("not json")).toBe(false);
+    expect(answeredOnceOf(JSON.stringify({ detail: { error: "run_restarted" } }))).toBe(false);
+  });
+
+  it("a run_restarted 409 still resends, as before", async () => {
+    const body = JSON.stringify({ detail: { error: "run_restarted", resumeMessage: "Q and A" } });
+    const fetchFn = vi.fn(async () => new Response(body, { status: 409 }));
+    const got = await sendRespondInputResult(BODY, fetchFn as unknown as typeof fetch);
+    expect(got.outcome).toBe("drop");
+    expect(got.resend).toBe("Q and A");
+  });
+
+  it("no card sends its answer again on answered, and a drop still does", () => {
+    expect(resendsAnswer("answered")).toBe(false);
+    expect(resendsAnswer("drop")).toBe(true);
+    for (const o of ["ok", "retry", "resent"] as const) expect(resendsAnswer(o)).toBe(false);
+  });
+
+  // Mutation caught: a card handler that tests `outcome === "drop"` or
+  // `!== "drop"` by itself again, past the one rule.
+  it("every card handler in the chat asks resendsAnswer before it sends", () => {
+    const here = fileURLToPath(new URL(".", import.meta.url));
+    const chat = readFileSync(join(here, "../components/AgentChat.tsx"), "utf8");
+    expect(chat).not.toMatch(/outcome\s*[!=]==\s*"drop"/);
+    expect(chat.match(/resendsAnswer\(outcome\)/g)?.length).toBe(4);
+    expect(chat).toContain('code: "answered_once"');
+  });
+});
+
+// Task 4036: a phone posts an answer, the run takes it, and the response is
+// lost. The member taps again. Before, the repeat read "Someone already
+// answered this", the words went back to the composer, and a send of them
+// acted twice. Now the gateway says `by_you`, and the words stay out unless
+// ANOTHER member answered. Mutations caught: give the words back on every
+// `answered` again (the same member acts twice), give them back when the
+// gateway names nobody, or read `by_you` from a non-boolean.
+describe("a repeat answer by the same member (task 4036)", () => {
+  const byYou = JSON.stringify({
+    detail: { error: "answered_once", message: "You already answered this card.", by_you: true },
+  });
+  const byOther = JSON.stringify({
+    detail: { error: "answered_once", message: "Someone already answered this card.", by_you: false },
+  });
+  const byNobody = JSON.stringify({
+    detail: { error: "answered_once", message: "Someone already answered this card." },
+  });
+
+  it("reads who answered from the 409", () => {
+    expect(answeredByOf(byYou)).toBe("you");
+    expect(answeredByOf(byOther)).toBe("other");
+    expect(answeredByOf(byNobody)).toBeNull();
+    expect(answeredByOf(JSON.stringify({ detail: { error: "answered_once", by_you: "true" } }))).toBeNull();
+    expect(answeredByOf(JSON.stringify({ detail: { error: "run_restarted", by_you: true } }))).toBeNull();
+    expect(answeredByOf("not json")).toBeNull();
+  });
+
+  it("gives the words back only when another member answered", () => {
+    expect(answeredGivesBack("you")).toBe(false);
+    expect(answeredGivesBack(null)).toBe(false);
+    expect(answeredGivesBack(undefined)).toBe(false);
+    expect(answeredGivesBack("other")).toBe(true);
+  });
+
+  it("says that the member already answered, and sends nothing", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fetchFn = vi.fn(async () => new Response(byYou, { status: 409 }));
+    expect(await sendRespondInputResult(BODY, fetchFn as unknown as typeof fetch)).toEqual({
+      outcome: "answered", resend: null, reason: ANSWERED_BY_YOU_TEXT, answeredBy: "you",
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    info.mockRestore();
+  });
+
+  it("another member's answer keeps today's words", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fetchFn = vi.fn(async () => new Response(byOther, { status: 409 }));
+    expect(await sendRespondInputResult(BODY, fetchFn as unknown as typeof fetch)).toEqual({
+      outcome: "answered", resend: null, reason: ANSWERED_ONCE_TEXT, answeredBy: "other",
+    });
+    info.mockRestore();
+  });
+
+  // Mutation caught: a card handler that gives the words back on `answered`
+  // with no question of who answered.
+  it("no card handler in the chat gives the words back past the one rule", () => {
+    const here = fileURLToPath(new URL(".", import.meta.url));
+    const chat = readFileSync(join(here, "../components/AgentChat.tsx"), "utf8");
+    expect(chat).not.toMatch(/outcome === "answered"\) \{ giveBack/);
+    expect(chat.match(/answeredGivesBack\(/g)?.length).toBe(2);
+    expect(chat).toContain('"answered_by_you"');
   });
 });
 

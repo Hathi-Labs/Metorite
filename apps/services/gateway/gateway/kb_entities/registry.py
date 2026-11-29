@@ -50,6 +50,7 @@ from acb_auth import UserContext
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from gateway.kb_entities import visibility
 from gateway.routes.knowledge import core
 from gateway.routes.projects.core import resolve_visibility
 
@@ -250,6 +251,11 @@ async def ensure_entity(
 
     It decides nothing about who may see the entity. A caller with a viewer
     reads it back through :func:`get_entity`.
+
+    It is the one writer of ``kb_entities.aliases``, and it writes them only
+    when it makes a row. Only the create route passes *aliases*, for a
+    Knowledge-owned entity. No code writes an alias of a ``crm_companies``
+    entity (KG-31b): ``test_kg_links_writer.py`` fences it.
     """
     if ref_table not in OWNER_EXISTS_SQL:
         raise ValueError(f"unknown owner table {ref_table!r}")
@@ -297,94 +303,6 @@ async def ensure_entity(
         {"ke_table": ref_table, "ke_ref": ref},
     )).first()
     return str(found.id) if found is not None else None
-
-
-async def add_aliases(db: Any, entity_id: Any, aliases: list[str] | None) -> int:
-    """Add *aliases* to one entity of the bound tenant. Answers the number added.
-
-    The other writers of ``kb_entities.aliases`` are :func:`ensure_entity`,
-    when it makes a row, and :func:`remove_aliases`. This one only adds. An alias that ``fold()``
-    of an existing alias equals is not added again, so a second call adds
-    0. A blank alias, an alias longer than :data:`ALIAS_MAX` and each alias
-    past :data:`ALIASES_MAX` are skipped, never refused, because a
-    background caller (the KG-5 sweep) has no one to answer. The tenant is
-    the bound ``app.tenant_id``, so an entity of another org gives 0.
-    """
-    from gateway.kb_entities.resolver import fold
-
-    eid = core.parse_id(entity_id)
-    if eid is None:
-        return 0
-    # An integrity read (listed in the fence): the aliases of one row, locked
-    # until the commit, so two adds never lose each other's alias.
-    row = (await db.execute(
-        text("SELECT aliases FROM kb_entities "
-             f"WHERE organization_id = {_BOUND} AND id = CAST(:ke_id AS uuid) "
-             "FOR UPDATE"),
-        {"ke_id": eid},
-    )).first()
-    if row is None:
-        return 0
-    have = list(row.aliases or [])
-    seen = {fold(a) for a in have}
-    added: list[str] = []
-    for raw in aliases or []:
-        alias = " ".join(str(raw or "").split())
-        key = fold(alias)
-        if not key or len(alias) > ALIAS_MAX or key in seen:
-            continue
-        if len(have) + len(added) >= ALIASES_MAX:
-            break
-        seen.add(key)
-        added.append(alias)
-    if not added:
-        return 0
-    await db.execute(
-        text("UPDATE kb_entities SET aliases = aliases || CAST(:ke_aliases AS text[]), "
-             "updated_at = now() "
-             f"WHERE organization_id = {_BOUND} AND id = CAST(:ke_id AS uuid)"),
-        {"ke_id": eid, "ke_aliases": added},
-    )
-    return len(added)
-
-
-async def remove_aliases(db: Any, entity_id: Any, aliases: list[str] | None) -> int:
-    """Remove *aliases* from one entity of the bound tenant. Answers the
-    number removed.
-
-    An alias goes when ``fold()`` of it equals ``fold()`` of one of
-    *aliases*. The KG-5 sweep calls it for a host alias that no longer
-    names its company: the website changed, or two companies share the
-    host. The tenant is the
-    bound ``app.tenant_id``, so an entity of another org gives 0.
-    """
-    from gateway.kb_entities.resolver import fold
-
-    eid = core.parse_id(entity_id)
-    drop = {fold(a) for a in aliases or [] if fold(a)}
-    if eid is None or not drop:
-        return 0
-    # An integrity read (listed in the fence): the aliases of one row, locked
-    # until the commit, as in add_aliases.
-    row = (await db.execute(
-        text("SELECT aliases FROM kb_entities "
-             f"WHERE organization_id = {_BOUND} AND id = CAST(:ke_id AS uuid) "
-             "FOR UPDATE"),
-        {"ke_id": eid},
-    )).first()
-    if row is None:
-        return 0
-    have = list(row.aliases or [])
-    keep = [a for a in have if fold(a) not in drop]
-    if len(keep) == len(have):
-        return 0
-    await db.execute(
-        text("UPDATE kb_entities SET aliases = CAST(:ke_aliases AS text[]), "
-             "updated_at = now() "
-             f"WHERE organization_id = {_BOUND} AND id = CAST(:ke_id AS uuid)"),
-        {"ke_id": eid, "ke_aliases": keep},
-    )
-    return len(have) - len(keep)
 
 
 #: One create at a time for each org, space, type and folded name, until the commit.
@@ -585,13 +503,15 @@ async def owner_rules(db: Any, user: UserContext, kind: str) -> list[OwnerRule]:
 # ── The reads ───────────────────────────────────────────────────────────────
 
 def _row_dict(rule: OwnerRule, row: Any) -> dict[str, Any]:
+    """One directory row. The aliases pass ``visibility.shown_aliases``, so
+    no reader of a directory row sees a host alias of the sweep (KG-31)."""
     return {
         "id": str(row.entity_id) if row.entity_id is not None else None,
         "type": rule.type,
         "ref_table": rule.ref_table,
         "ref_id": str(row.ref_id) if row.ref_id is not None else None,
         "name": row.name,
-        "aliases": list(row.aliases or []),
+        "aliases": visibility.shown_aliases(rule.ref_table, row.aliases),
         "space_id": str(row.space_id) if row.space_id is not None else None,
         "page_id": str(row.page_id) if row.page_id is not None else None,
     }
@@ -614,7 +534,8 @@ async def directory_rows(
     *ref_table* and *ref_id* narrow the read to one owner row. *q* is the
     folded search words (``fold()``). It matches the live name or an alias
     in SQL, before the ORDER BY and the LIMIT, so a row past the cap is
-    found. *extra_where* is a code constant of this package (an alias or an
+    found. An alias that ``visibility.alias_shown`` hides never matches, and
+    never returns (KG-31). *extra_where* is a code constant of this package (an alias or an
     email filter), never input.
     """
     vis, vparams = core.visible_pages_clause(user, "p")
@@ -633,9 +554,11 @@ async def directory_rows(
             cond += f" AND {rule.ref} = CAST(:ke_ref AS uuid)"
             params["ke_ref"] = ref_id
         if q:
+            # KG-31: an alias that the member may not see never matches.
             cond += (f" AND (strpos({sql_fold(rule.name)}, :ke_q) > 0"
                      " OR EXISTS (SELECT 1 FROM unnest(e.aliases) AS ke_a(v)"
-                     f" WHERE strpos({sql_fold('ke_a.v')}, :ke_q) > 0))")
+                     f" WHERE strpos({sql_fold('ke_a.v')}, :ke_q) > 0"
+                     f" AND {visibility.alias_shown_sql('e.ref_table', 'ke_a.v')}))")
             params.update({"ke_q": q, "ke_from": FOLD_FROM, "ke_to": FOLD_TO})
         if extra_where:
             cond += f" AND ({extra_where})"
