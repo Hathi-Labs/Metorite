@@ -457,18 +457,19 @@ CARL60 = cr._name(f"Carl {PLANTED}")
 CARD_TEXT: dict[str, tuple[str, str]] = {
     "share_chat": (
         "Share this chat?",
-        f"Add {BO} (Bo Lind) to {TITLE60}. Role: Watcher. They read the chat and "
-        "cannot send. They read the whole chat, also each message from before they join. "
+        f"Add {BO} (Bo Lind) to {TITLE60}. Role: Watcher. This role reads the chat and "
+        "does not send. They read the whole chat, also each message from before they join. "
         "Metorite deletes the summary of this chat that it keeps for you, because the chat "
         "is no longer yours alone. A shared chat uses only what each person in it may use."),
     "change_chat_role": (
         "Change a role in this chat?",
-        f"In {TITLE60}, {CARL} ({CARL60}) goes from Contributor to Watcher. They read the "
-        "chat and cannot send. What they read stays the same."),
+        f"In {TITLE60}, {CARL} ({CARL60}) goes from Contributor to Watcher. This role "
+        "reads the chat and does not send. What they read stays the same."),
     "remove_from_chat": (
         "Remove from this chat?",
-        f"Remove {CARL} ({CARL60}) from {TITLE60}. They can no longer open it, read it or "
-        "send in it, unless the group group:eng (Engineering) holds them."),
+        f"Remove {CARL} ({CARL60}) from {TITLE60}. They can no longer open it or read it, "
+        "unless the group group:eng (Engineering) holds them. They can no longer send in "
+        "it."),
     "set_chat_history": (
         "Change what new people read?",
         f"In {TITLE60}, these people then read only the messages from when Share added "
@@ -480,7 +481,8 @@ CARD_TEXT: dict[str, tuple[str, str]] = {
         "Add an agent to this chat?",
         f'Add the agent "projects-assistant" to {TITLE60}. It answers only when '
         "someone types @projects-assistant, and then it reads the messages of the chat. The "
-        "agent that answers by default stays. Each person in the chat can mention it."),
+        "agent that answers by default stays. Each person in the chat who can send can "
+        "mention it."),
     "remove_chat_agent": (
         "Remove an agent from this chat?",
         f'Remove the agent "crm-assistant" from {TITLE60}. It no longer answers '
@@ -996,6 +998,7 @@ def _room_with(*parts: dict[str, Any], visibility: str = "people",
 ORG_VIEWER = _person("org", "viewer", "Everyone", "org", added_by=MEMBER)
 ORG_MEMBER = _person("org", "member", "Everyone", "org", added_by=MEMBER)
 ENG = _person("group:eng", "viewer", "Engineering", "group", added_by=MEMBER)
+ENG_MEMBER = _person("group:eng", "member", "Engineering", "group", added_by=MEMBER)
 BO_SHARED = _person(BO, "member", "Bo Lind", added_by=MEMBER)
 BO_OWNER_SHARED = _person(BO, "owner", "Bo Lind", added_by=MEMBER)
 CARL_OLD = _person(CARL, "member", "Carl", added_by=None)
@@ -1054,13 +1057,34 @@ async def test_the_history_card_names_who_keeps_and_who_loses_the_history(
     assert card.cards[0]["detail"] == detail
 
 
-async def test_a_history_card_that_does_not_fit_shows_nothing(gw: Gateway, card: Card) -> None:
-    many = [_person(f"p{i}@par11b.test", "member", f"Person {i}", added_by=MEMBER)
+async def test_a_long_history_card_names_the_first_people_and_counts_the_rest(
+    gw: Gateway, card: Card,
+) -> None:
+    """Twenty people whom Share added: the card names the first ones and counts
+    the rest exactly, and it fits on one card. Each one is limited (R8 case d)."""
+    many = [_person(f"p{i:02d}@par11b.test", "member", f"Person {i}", added_by=MEMBER)
             for i in range(20)]
     gw.rooms[CID] = _room_with(*many)
+    gw.rooms[CID]["title"] = "Offsite"
+    card.answer = False
+    with _main_chat():
+        await _pack("set_chat_history", chat_id=CID, history="since_join")
+    detail = card.cards[0]["detail"]
+    assert len(detail) <= cr.CARD_DETAIL_MAX
+    named = detail.split("added them: ", 1)[1].split(" and ", 1)[0].count("@par11b.test")
+    assert f" and {20 - named} more people." in detail, detail
+    assert detail.endswith("A person whom Share adds later reads only from then on.")
+
+
+async def test_a_history_card_that_cannot_fit_says_why(
+    gw: Gateway, card: Card, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-vacuity of the fit: with no room left even for the counts, the
+    tool refuses, and the words name the real cause."""
+    monkeypatch.setattr(cr, "CARD_DETAIL_MAX", 80)
     with _main_chat():
         out = await _pack("set_chat_history", chat_id=CID, history="since_join")
-    _refused(out, cr._TOO_LONG)
+    _refused(out, cr._TOO_MANY)
     assert card.cards == [] and gw.writes() == []
 
 
@@ -1068,24 +1092,36 @@ async def test_a_history_card_that_does_not_fit_shows_nothing(gw: Gateway, card:
     ((BO_SHARED,), "people", BO, " They can no longer open it, read it or send in it."),
     ((BO_SHARED, ORG_VIEWER), "people", BO,
      " But the row of the whole organization stays, so they can still open it and read "
-     "it, and they cannot send in it."),
+     "it. They can no longer send in it."),
     ((BO_SHARED, ORG_MEMBER), "people", BO,
      " But the row of the whole organization stays, so they can still open it, read it "
      "and send in it."),
     ((BO_SHARED,), "org", BO,
      " But the chat is open to the whole organization, so they can still open it and "
-     "read it, and they cannot send in it."),
+     "read it. They can no longer send in it."),
     ((BO_SHARED, ENG), "people", BO,
-     " They can no longer open it, read it or send in it, unless the group group:eng "
+     " They can no longer open it or read it, unless the group group:eng (Engineering) "
+     "holds them. They can no longer send in it."),
+    # Round 3: a group row with the role member can still let the person send.
+    ((BO_SHARED, ORG_VIEWER, ENG_MEMBER), "people", BO,
+     " But the row of the whole organization stays, so they can still open it and read "
+     "it. They can send in it only if the group group:eng (Engineering) holds them."),
+    ((BO_SHARED, ENG_MEMBER), "org", BO,
+     " But the chat is open to the whole organization, so they can still open it and "
+     "read it. They can send in it only if the group group:eng (Engineering) holds them."),
+    ((BO_SHARED, ENG_MEMBER), "people", BO,
+     " They can no longer open it or read it, unless the group group:eng (Engineering) "
+     "holds them. They can no longer send in it, unless the group group:eng "
      "(Engineering) holds them."),
     ((ENG, ORG_VIEWER), "people", "group:eng",
      " Each person of the group whom no other row of the chat names loses the chat. But "
-     "the row of the whole organization stays, so they can still open it and read it, "
-     "and they cannot send in it."),
+     "the row of the whole organization stays, so each of them can still open it and "
+     "read it."),
     ((ORG_VIEWER,), "org", "org",
      " Each person of the organization whom no other row of the chat names loses the "
      "chat. The chat stays open to the whole organization, so each member can still "
-     "open it and read it."),
+     "open it and read it. A member can still send in it only if another row holds "
+     "them."),
 ])
 async def test_the_remove_card_names_what_keeps_the_access(
     gw: Gateway, card: Card, parts: tuple[dict[str, Any], ...], visibility: str,
@@ -1206,3 +1242,47 @@ async def test_a_leave_with_an_owner_row_in_another_case_is_refused(
         out = await _pack("remove_from_chat", chat_id=GUEST, person="me")
     _refused(out, cr._LEAVE_OWNER)
     assert card.cards == [] and gw.writes() == []
+
+
+@pytest.mark.parametrize(("extra", "visibility", "tail"), [
+    ((ORG_VIEWER, ENG_MEMBER), "people",
+     " But the row of the whole organization stays, so you can still open it and read "
+     "it. You can send in it only if the group group:eng (Engineering) holds you."),
+    ((ENG_MEMBER,), "org",
+     " But the chat is open to the whole organization, so you can still open it and "
+     "read it. You can send in it only if the group group:eng (Engineering) holds you."),
+])
+async def test_the_leave_card_combines_every_path_that_stays(
+    gw: Gateway, card: Card, extra: tuple[dict[str, Any], ...], visibility: str, tail: str,
+) -> None:
+    """Round 3: read and send are each true when ANY path that stays gives
+    them. Mutation: look at the org path alone -> "can no longer send" -> red."""
+    gw.rooms[GUEST]["participants"] += list(extra)
+    gw.rooms[GUEST]["settings"]["visibility"] = visibility
+    card.answer = False
+    with _main_chat():
+        await _pack("remove_from_chat", chat_id=GUEST, person="me")
+    assert card.cards[0]["detail"].endswith(tail), card.cards[0]["detail"]
+
+
+@pytest.mark.parametrize(("extra", "note"), [
+    ((ORG_MEMBER,), " But the row of the whole organization still lets them send."),
+    ((ENG_MEMBER,), " But they can still send if the group group:eng (Engineering) holds "
+     "them."),
+    ((ENG, ORG_VIEWER), ""),
+])
+@pytest.mark.parametrize("name", ["share_chat", "change_chat_role"])
+async def test_a_watcher_card_says_when_another_row_still_lets_them_send(
+    gw: Gateway, card: Card, extra: tuple[dict[str, Any], ...], note: str, name: str,
+) -> None:
+    gw.rooms[CID] = _room_with(_person(CARL, "member", "Carl", added_by=MEMBER), *extra)
+    card.answer = False
+    kwargs = ({"chat_id": CID, "person": BO, "role": "viewer"} if name == "share_chat"
+              else {"chat_id": CID, "person": CARL, "role": "viewer"})
+    with _main_chat():
+        await _pack(name, **kwargs)
+    detail = card.cards[0]["detail"]
+    if note:
+        assert note in detail, detail
+    else:
+        assert "But " not in detail and "still lets" not in detail, detail

@@ -129,7 +129,7 @@ _HISTORY_ALIASES = {"full": "full", "whole": "full", "all": "full", "everything"
 ROLE_WORDS = {
     "owner": "Owner. They can add people, change the settings and delete the chat",
     "member": "Contributor. They can send messages and stop runs",
-    "viewer": "Watcher. They read the chat and cannot send",
+    "viewer": "Watcher. This role reads the chat and does not send",
 }
 ROLE_LABEL = {"owner": "Owner", "member": "Contributor", "viewer": "Watcher"}
 #: What a new person reads, in plain words (decision 4).
@@ -191,6 +191,8 @@ _MIXED_CASE = ("The address of that person has capital letters. A chat that Shar
 _TARGET_MARKED = ("That chat read text from outside senders, such as an email. The chat does "
                   "not let more people or agents read it. Use Share in the app. Nothing "
                   "changed.")
+_TOO_MANY = ("The chat has too many people and groups to show on one card. Use Share in "
+             "that chat. Nothing changed.")
 _TOO_LONG = ("The card cannot show this change whole, because a name or an address is too "
              "long. Use Share in that chat. Nothing changed.")
 _CHANGED = ("The chat changed after the card showed, so nothing was sent. Read the room "
@@ -638,6 +640,8 @@ def _share_card(subject: str, name: str, role: str, row: dict[str, Any],
               f"Role: {ROLE_WORDS[role]}. {HISTORY_WORDS[_history(room)]} "
               "Metorite deletes the summary of this chat that it keeps for you, because the "
               "chat is no longer yours alone.")
+    if role == "viewer":
+        detail += _send_note(room, None)
     if str((room.get("settings") or {}).get("visibility") or "private") == "private":
         detail += " The chat becomes a shared chat."
     return detail + " A shared chat uses only what each person in it may use."
@@ -743,34 +747,59 @@ def _groups(room: dict[str, Any], leave_out: str = "") -> list[dict[str, Any]]:
             and p.get("subject") != leave_out]
 
 
-def _kept_by(room: dict[str, Any], leave_out: str, they: str = "they") -> str:
-    """What still gives a person access after the row *leave_out* goes, as
-    ``resolve_room_access`` reads it: the visibility ``org``, a row of the
-    whole organization, or a group row. Empty when nothing does."""
+def _paths(room: dict[str, Any], leave_out: str) -> tuple[str, bool, list[str], list[str]]:
+    """Each path that still holds a person after the row *leave_out* goes, as
+    ``resolve_room_access`` folds them: the most capable matching row wins.
+
+    Returns ``(the source that holds EVERY member, whether it lets them send,
+    the groups that may hold them, the groups of those that let a person
+    send)``. The source is the row of the whole organization or the
+    visibility ``org``, or "" when neither holds. A group row holds only its
+    own members, so the card can say only "if the group holds them"."""
     org_open = str((room.get("settings") or {}).get("visibility")) == "org"
     org = _org_row(room) if leave_out != "org" else None
-    if org is not None and str(org.get("role")) in ("owner", "member"):
-        return (f"the row of the whole organization stays, so {they} can still open it, "
-                "read it and send in it.")
-    if org is not None or org_open:
-        why = ("the row of the whole organization stays" if org is not None
-               else "the chat is open to the whole organization")
-        return f"{why}, so {they} can still open it and read it, and {they} cannot send in it."
-    return ""
-
-
-def _no_access_words(room: dict[str, Any], leave_out: str, *, you: bool = False) -> str:
-    """The sentence of what a person keeps after the row *leave_out* goes."""
-    they, them = ("you", "you") if you else ("they", "them")
-    kept = _kept_by(room, leave_out, they)
-    if kept:
-        return " But " + kept
+    source = ("the row of the whole organization stays" if org is not None
+              else "the chat is open to the whole organization" if org_open else "")
+    sends = org is not None and str(org.get("role")) in ("owner", "member")
     groups = _groups(room, leave_out)
-    if groups:
-        names = ", ".join(_who(g) for g in groups)
-        return (f" {they.capitalize()} can no longer open it, read it or send in it, unless "
-                f"{names} holds {them}.")
-    return f" {they.capitalize()} can no longer open it, read it or send in it."
+    return (source, sends, [_who(g) for g in groups],
+            [_who(g) for g in groups if str(g.get("role")) in ("owner", "member")])
+
+
+def _access_words(room: dict[str, Any], leave_out: str, *, you: bool = False) -> str:
+    """The sentences of what a person still reads and sends after the row
+    *leave_out* goes. Read and send are each true when ANY path that stays
+    gives them, so no sentence says "cannot" while a path can still give it."""
+    they, them = ("you", "you") if you else ("they", "them")
+    cap = they.capitalize()
+    source, sends, groups, send_groups = _paths(room, leave_out)
+    if source and sends:
+        return f" But {source}, so {they} can still open it, read it and send in it."
+    if source:
+        words = f" But {source}, so {they} can still open it and read it."
+        if send_groups:
+            return words + (f" {cap} can send in it only if {', '.join(send_groups)} holds "
+                            f"{them}.")
+        return words + f" {cap} can no longer send in it."
+    if not groups:
+        return f" {cap} can no longer open it, read it or send in it."
+    words = f" {cap} can no longer open it or read it, unless {', '.join(groups)} holds {them}."
+    if send_groups:
+        return words + (f" {cap} can no longer send in it, unless {', '.join(send_groups)} "
+                        f"holds {them}.")
+    return words + f" {cap} can no longer send in it."
+
+
+def _send_note(room: dict[str, Any], part: dict[str, Any] | None) -> str:
+    """The sentence for a card that gives the role ``viewer``: another row can
+    still let the person send. Empty when no row can."""
+    _source, sends, _groups_left, send_groups = _paths(room,
+                                                       str((part or {}).get("subject")))
+    if sends:
+        return " But the row of the whole organization still lets them send."
+    if send_groups:
+        return f" But they can still send if {', '.join(send_groups)} holds them."
+    return ""
 
 
 def _part_text(raw: Any) -> tuple[str, str]:
@@ -821,11 +850,8 @@ async def change_chat_role(chat_id: str, person: str, role: str) -> dict[str, An
     detail = (f"In {_title(row, room)}, {_who(part, member)} goes from "
               f"{ROLE_LABEL.get(now, now)} to {ROLE_WORDS[picked]}. What they read stays "
               "the same.")
-    wider = [r for r in [_org_row(room), *_groups(room)]
-             if r is not None and r is not part and str(r.get("role")) in ("owner", "member")]
-    if picked == "viewer" and wider:
-        detail += (f" But {', '.join(_who(r) for r in wider)} can still let them send, if "
-                   "it holds them.")
+    if picked == "viewer":
+        detail += _send_note(room, part)
     stopped = await _card("role", "Change a role in this chat?", detail, member, cid, room)
     if stopped is not None:
         return stopped
@@ -851,7 +877,7 @@ def _leave_card(member: str, room: dict[str, Any],
     if len(mine) > 1:
         return None, "", _MANY_IN_ROOM
     detail = (f"You leave {title}, and only an owner can add you again."
-              + _no_access_words(room, str(mine[0].get("subject")), you=True))
+              + _access_words(room, str(mine[0].get("subject")), you=True))
     return mine[0], detail, ""
 
 
@@ -879,11 +905,18 @@ def _remove_card(member: str, room: dict[str, Any], text: str, title: str,
                    "chat.")
         if subject == "org" and org_open:
             detail += (" The chat stays open to the whole organization, so each member can "
-                       "still open it and read it.")
-        elif subject != "org" and _kept_by(room, subject):
-            detail += " But " + _kept_by(room, subject)
+                       "still open it and read it. A member can still send in it only if "
+                       "another row holds them.")
+        elif subject != "org":
+            source, sends, _groups_left, send_groups = _paths(room, subject)
+            if source:
+                detail += (f" But {source}, so each of them can still open it and read it"
+                           + (", and send in it." if sends else "."))
+                if not sends and send_groups:
+                    detail += (f" They can send in it only if {', '.join(send_groups)} holds "
+                               "them.")
     else:
-        detail += _no_access_words(room, subject)
+        detail += _access_words(room, subject)
     return part, detail, ""
 
 
@@ -933,8 +966,21 @@ async def remove_from_chat(chat_id: str, person: str) -> dict[str, Any]:
 # ── set_chat_history ────────────────────────────────────────────────────────
 
 
-def _history_card(member: str, room: dict[str, Any], title: str, value: str) -> str:
-    """The text of the card, from the rows that are in the room now.
+def _listed(items: list[str], shown: int, noun: str) -> str:
+    """*items*, with the first *shown* named and an exact count of the rest.
+    *noun* is ``people`` or ``groups``."""
+    if len(items) <= shown:
+        return ", ".join(items)
+    rest = len(items) - shown
+    word = noun if rest != 1 else {"people": "person", "groups": "group"}[noun]
+    if not shown:
+        return f"{rest} {word}"
+    return f"{', '.join(items[:shown])} and {rest} more {word}"
+
+
+def _history_card(member: str, room: dict[str, Any], title: str, value: str) -> str | None:
+    """The text of the card, from the rows that are in the room now, or None
+    when no true text fits on one card.
 
     It says what ``gateway.rooms.resolve_room_access`` does. The limit of
     ``since_join`` is the join mark of the row that names the reader
@@ -944,7 +990,8 @@ def _history_card(member: str, room: dict[str, Any], title: str, value: str) -> 
     reads only from its join, and a person row with none reads the whole chat.
     A reader through a group row, the row of the organization or the
     visibility ``org`` has no direct row, so that reader reads the whole chat.
-    A card that does not fit shows nothing (``_card``)."""
+    A list that is too long names its first people and counts the rest
+    exactly. The text keeps the most names that fit in :data:`CARD_DETAIL_MAX`."""
     people = [p for p in _parts(room) if not str(p.get("subject")).startswith("group:")
               and p.get("subject") != "org"]
     marked = [_who(p, member) for p in people if p.get("addedBy")]
@@ -952,22 +999,33 @@ def _history_card(member: str, room: dict[str, Any], title: str, value: str) -> 
     groups = [_who(g) for g in _groups(room)]
     org_open = (_org_row(room) is not None
                 or str((room.get("settings") or {}).get("visibility")) == "org")
+    for shown in range(max(len(marked), len(whole), len(groups)), -1, -1):
+        detail = _history_text(title, value, _listed(marked, shown, "people"),
+                               _listed(whole, shown, "people"),
+                               _listed(groups, shown, "groups"), org_open)
+        if len(detail) <= CARD_DETAIL_MAX:
+            return detail
+    return None
+
+
+def _history_text(title: str, value: str, marked: str, whole: str, groups: str,
+                  org_open: bool) -> str:
     if value == "full":
         if marked:
             detail = (f"In {title}, these people can then read the whole chat, also the "
-                      f"messages from before Share added them: {', '.join(marked)}.")
+                      f"messages from before Share added them: {marked}.")
         else:
             detail = f"In {title}, nobody in the chat reads more after this change."
         return detail + " A person whom Share adds later reads the whole chat too."
     if marked:
         detail = (f"In {title}, these people then read only the messages from when Share "
-                  f"added them: {', '.join(marked)}.")
+                  f"added them: {marked}.")
     else:
         detail = f"In {title}, nobody in the chat reads less after this change."
     if whole:
-        detail += f" These people still read the whole chat: {', '.join(whole)}."
+        detail += f" These people still read the whole chat: {whole}."
     if groups:
-        detail += (f" A person who reads through {', '.join(groups)}, and whom no row names, "
+        detail += (f" A person who reads through {groups}, and whom no row names, "
                    "still reads the whole chat.")
     if org_open:
         detail += (" A member of the organization whom no row names still reads the whole "
@@ -1002,6 +1060,8 @@ async def set_chat_history(chat_id: str, history: str) -> dict[str, Any]:
     if value == "full" and await _target_marked(cid):
         return _refusal(_TARGET_MARKED)
     detail = _history_card(member, room, _title(row, room), value)
+    if detail is None:
+        return _refusal(_TOO_MANY)
     stopped = await _card("history", "Change what new people read?", detail, member, cid, room)
     if stopped is not None:
         return stopped
@@ -1077,7 +1137,7 @@ async def add_chat_agent(chat_id: str, agent: str) -> dict[str, Any]:
               f"answers only when someone types {_mention(name)}, and then it reads the "
               "messages of the chat. The agent that answers by default stays.")
     if room.get("isShared") is True:
-        detail += " Each person in the chat can mention it."
+        detail += " Each person in the chat who can send can mention it."
     stopped = await _card("add_agent", "Add an agent to this chat?", detail, member, cid, room)
     if stopped is not None:
         return stopped

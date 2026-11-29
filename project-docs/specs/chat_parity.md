@@ -1293,7 +1293,14 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
      card says that such a person still reads the whole chat.
   6c. The remove card and the leave card name what keeps the access of the
      person: the visibility `org`, the row of the organization and its role,
-     or each group row. A card that does not fit in 500 characters shows
+     or each group row. Read and send are each true when ANY path that stays
+     gives them. So no card says that a person cannot send while a group row
+     with the role `member` or `owner` stays, and a Watcher card names each
+     row that can still let the person send.
+  6d. A history card with many people names the first ones and counts the
+     rest exactly, so it fits in 500 characters. When even the counts do not
+     fit, the tool refuses, and the words say that the chat has too many
+     people and groups for one card. Another card that does not fit shows
      nothing, and the words send the member to Share.
   7. A name with a character that no person sees gets words and no card.
      Each read puts the text of other people in ONE `UntrustedFrame` block.

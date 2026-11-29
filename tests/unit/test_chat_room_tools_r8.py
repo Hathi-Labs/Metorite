@@ -137,6 +137,8 @@ def tool(db, monkeypatch):  # noqa: F811 (a fixture)
             "ON CONFLICT DO NOTHING"), {"e": _ERIN, "o": db.org_a})
         dana = c.execute(text("SELECT id FROM app_user WHERE email = :e"),
                          {"e": _DANA}).scalar_one()
+        bob = c.execute(text("SELECT id FROM app_user WHERE email = :e"),
+                        {"e": _BOB}).scalar_one()
         gid = c.execute(text(
             "INSERT INTO org_group (organization_id, slug, display_name) "
             "VALUES (CAST(:o AS uuid), :s, 'Ops R8') RETURNING id"),
@@ -144,6 +146,10 @@ def tool(db, monkeypatch):  # noqa: F811 (a fixture)
         c.execute(text(
             "INSERT INTO org_group_member (group_id, user_id, organization_id) "
             "VALUES (:g, :u, CAST(:o AS uuid))"), {"g": gid, "u": dana, "o": db.org_a})
+        # Round 3: Bob is in the group too, so a group row can still hold him.
+        c.execute(text(
+            "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+            "VALUES (:g, :u, CAST(:o AS uuid))"), {"g": gid, "u": bob, "o": db.org_a})
     try:
         yield db
     finally:
@@ -342,7 +348,7 @@ async def test_e_an_org_visible_chat_card_says_the_organization_reads_it_all(too
 @pytest.mark.parametrize(("org_row", "tail", "reads", "sends"), [
     (None, " They can no longer open it, read it or send in it.", False, False),
     ("viewer", " But the row of the whole organization stays, so they can still open it "
-     "and read it, and they cannot send in it.", True, False),
+     "and read it. They can no longer send in it.", True, False),
     ("member", " But the row of the whole organization stays, so they can still open it, "
      "read it and send in it.", True, True),
 ])
@@ -378,3 +384,83 @@ async def test_g_a_mixed_case_address_and_a_marked_target_add_nobody(tool) -> No
     assert marked == {"ok": False, "error": _TARGET_MARKED}
     assert _subjects(tool, sid) == [(_ALICE, "owner")]
     assert not [p for m, p in tool.seen if m == "POST"]
+
+
+# ── h. Round 3: every path that stays, for read and for send ────────────────
+
+_GROUP_WORDS = f"the group group:{_GROUP} (Ops R8)"
+
+
+@pytest.mark.parametrize("leave", [False, True])
+@pytest.mark.parametrize(("org_row", "visibility", "source"), [
+    ("viewer", "people", "the row of the whole organization stays"),
+    (None, "org", "the chat is open to the whole organization"),
+])
+async def test_h_a_group_member_row_keeps_send_and_the_card_says_so(
+    tool, org_row: str | None, visibility: str, source: str, leave: bool,
+) -> None:
+    """Bob goes, by a remove or by his own leave. The org path keeps read
+    only, and a group row with the role member keeps send for its members.
+    So the card never says that Bob cannot send. After the change, Bob (in
+    the group) reads and sends, and Erin (in the org, not in the group) reads
+    and does not send."""
+    from acb_skills.chat_room_tools import remove_from_chat, share_chat
+
+    sid = _chat(tool, org=tool.org_a, owner=_ALICE, visibility=visibility)
+    _turns(tool, sid, tool.org_a)
+    if org_row:
+        _row(tool, sid, "org", org_row, shared=True)
+    _row(tool, sid, f"group:{_GROUP}", "member", shared=True)
+    with _pack_call(_ALICE, tool.org_a):
+        assert (await share_chat(chat_id=sid, person=_BOB, role="viewer"))["ok"] is True
+    if leave:
+        with _pack_call(_BOB, tool.org_a):
+            out = await remove_from_chat(chat_id=sid, person="me")
+        tail = (f" But {source}, so you can still open it and read it. You can send in it "
+                f"only if {_GROUP_WORDS} holds you.")
+    else:
+        with _pack_call(_ALICE, tool.org_a):
+            out = await remove_from_chat(chat_id=sid, person=_BOB)
+        tail = (f" But {source}, so they can still open it and read it. They can send in "
+                f"it only if {_GROUP_WORDS} holds them.")
+    assert out["ok"] is True, out
+    assert tool.cards[-1].endswith(tail), tool.cards[-1]
+    assert "can no longer send" not in tool.cards[-1]
+    assert (_read(sid, _BOB, tool.org_a)[0], _can_send(sid, _BOB, tool.org_a)) == (True, True)
+    assert (_read(sid, _ERIN, tool.org_a)[0],
+            _can_send(sid, _ERIN, tool.org_a)) == (True, False)
+
+
+async def test_h_a_long_history_card_counts_and_stays_true(tool) -> None:
+    """Twelve people whom Share added (as the route writes them). The card
+    names the first ones and counts the rest, and each of them reads nothing
+    older afterwards."""
+    from acb_skills.chat_room_tools import CARD_DETAIL_MAX, set_chat_history
+
+    sid = _chat(tool, org=tool.org_a, owner=_ALICE)
+    _turns(tool, sid, tool.org_a)
+    many = [f"many{i:02d}.par11b@co11.test" for i in range(12)]
+    with tool.admin_engine.begin() as c:
+        for email in many:
+            c.execute(text(
+                "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                "VALUES (:e, :e, 'employee', 'active', CAST(:o AS uuid)) "
+                "ON CONFLICT DO NOTHING"), {"e": email, "o": tool.org_a})
+    try:
+        for email in many:
+            _row(tool, sid, email, "member", shared=True)
+        with _pack_call(_ALICE, tool.org_a):
+            out = await set_chat_history(chat_id=sid, history="since_join")
+        assert out["ok"] is True, out
+        card = tool.cards[-1]
+        assert len(card) <= CARD_DETAIL_MAX
+        named = [e for e in many if e in card]
+        assert 0 < len(named) < len(many)
+        assert f" and {len(many) - len(named)} more people." in card, card
+        assert f"These people still read the whole chat: you ({_ALICE})." in card
+        for email in many:
+            assert _read(sid, email, tool.org_a) == (True, [])
+        assert _read(sid, _ALICE, tool.org_a) == (True, OLD)
+    finally:
+        with tool.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM app_user WHERE email LIKE 'many%.par11b@co11.test'"))
