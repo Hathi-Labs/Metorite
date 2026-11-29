@@ -26,6 +26,8 @@ Non-vacuity (each mutation was run once, and the named test went red):
   ``test_two_names_of_one_field_are_refused`` fails;
 * link a term with no evidence:
   ``test_a_term_with_no_checked_evidence_picks_nothing`` fails;
+* let a word of a hidden answer fall to a label:
+  ``test_a_term_answer_of_a_hidden_field_links_nothing`` fails;
 * drop ``visible`` from ``linkable``: ``test_a_hidden_field_is_never_linked``
   fails;
 * link before the flag check in ``link_names``:
@@ -81,6 +83,7 @@ FIELDS_A: list[tuple[str, str, str, bool]] = [
     ("Deposit_A", "Deposit", "currency", True),
     ("Deposit_B", "Deposit", "currency", True),
     ("Margin_Secret", "Hidden Margin", "currency", False),
+    ("Margin_Open", "Margin", "currency", True),
 ]
 #: Org B holds the module with the SAME keys, and other labels.
 FIELDS_B: list[tuple[str, str, str, bool]] = [
@@ -428,10 +431,15 @@ async def test_a_term_answer_waits_for_the_questions_flag(lk, app_engine, monkey
 
 
 async def test_a_term_answer_of_a_hidden_field_links_nothing(lk, app_engine) -> None:
+    """A visible field holds the label "Margin", and the admin set the word to
+    a hidden field. The word never falls to the label."""
     lk.flag(lk.org_a)
     _answer_term(lk, lk.org_a, "margin", "Margin_Secret")
     detail = await _refused(lk, lk.org_a, measure="sum", field="margin")
-    assert detail["code"] == "unknown_field", detail
+    assert detail["code"] == "term_field_hidden", detail
+    assert "Margin_Secret" not in detail["message"], detail
+    filtered = await _refused(lk, lk.org_a, measure="count", **{"field.margin": "5"})
+    assert filtered["code"] == "term_field_hidden", filtered
 
 
 # ── 7. The flag off ─────────────────────────────────────────────────────────

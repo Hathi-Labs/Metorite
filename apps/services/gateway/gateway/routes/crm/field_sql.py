@@ -2275,16 +2275,29 @@ def _term_not_ready(word: str) -> HTTPException:
     })
 
 
+def _term_hidden(word: str) -> HTTPException:
+    """The 422 of a word that an admin set to a field that the org hides. The
+    word never falls to another field with that label, because the term route
+    reads the admin's field. The refusal names no hidden field."""
+    return HTTPException(status_code=422, detail={
+        "code": "term_field_hidden",
+        "message": f"A CRM admin set {_quoted(word)} to a field that is hidden here. "
+                   "Give the key of the field that the member means.",
+        "key": word,
+    })
+
+
 async def _term_inputs(
     db: Any, org: str, scope: FieldScope, module: str, words: Sequence[str],
 ) -> tuple[Mapping[str, str] | None, Mapping[str, float] | None,
            Mapping[str, Sequence[str]] | None]:
     """The admin's term answers, the fills and the cached GST evidence of
     *module*, for ``terms.link_field``, or three ``None``. Only an org on
-    ``CRM_QUESTIONS_ORGS``. The fills and the evidence are read only when one
-    of *words* has an answer that names a field of *scope* that the org does
-    not hide. The evidence comes from its cache only, because a fresh check is
-    a long read. With no evidence there, such a word is the 422
+    ``CRM_QUESTIONS_ORGS``. An answer that names a hidden field of *scope* is
+    the 422 :func:`_term_hidden`. The fills and the evidence are read only
+    when one of *words* has an answer that names a field of *scope*. The
+    evidence comes from its cache only, because a fresh check is a long read.
+    With no evidence there, such a word is the 422
     :func:`_term_not_ready`."""
     from gateway.crm_sync import runs
     from gateway.crm_sync.questions import QUESTIONS_ROW
@@ -2296,7 +2309,11 @@ async def _term_inputs(
     cursors = await runs.read_cursors(db, org, QUESTIONS_ROW)
     answers = term_state(getattr(cursors.get(QUESTIONS_ROW), "state", None)).answers
     shown = {r.key for r in linkable(scope)}
-    answered = [w for w in words if term_answer(answers, module, w) in shown]
+    named = {w: term_answer(answers, module, w) for w in words}
+    for word, key in named.items():
+        if key in scope.fields and not scope.fields[key].visible:
+            raise _term_hidden(word)
+    answered = [w for w, key in named.items() if key in shown]
     if not answered:
         return None, None, None
     from gateway.routes.crm.catalogue import _load

@@ -409,17 +409,32 @@ def _keeps(ch: str) -> bool:
     return category == "Sc" or (category == "Sm" and ch != SUM_KEY_JOIN)
 
 
-def _fold(text: Any) -> str:
+#: The characters between two digits: "1.2", "1,5", "1/5" and "1 5" are not
+#: the number "12" or "15".
+_BETWEEN_DIGITS = re.compile(r"(?<=\d)[\W_]+(?=\d)")
+
+
+def _number_mark(found: re.Match[str]) -> str:
+    """The mark of the characters between two digits. A space and ``_`` read
+    as one separator, and each other character keeps its own."""
+    kept = "".join(f"{ord(ch):x}" for ch in found.group() if ch != "_" and not ch.isspace())
+    return f" numsep{kept or 'sp'} "
+
+
+def _fold(text: Any, *, numbers: bool = True) -> str:
     """A label in one form: lower case in NFC, with each character that is not a
     letter, a digit or a combining mark dropped (the variation selectors
     U+FE00 to U+FE0F too). A combining vowel sign stays, so two words of an
     Indic script stay apart. ``%`` reads as :data:`PERCENT_WORD` first. A
-    :func:`_keeps` character and a dash at either end stay too. This module
-    imports no route, so it keeps its own copy of the rule."""
+    :func:`_keeps` character and a dash at either end stay too. With
+    *numbers*, what stands between two digits stays too. This module imports
+    no route, so it keeps its own copy of the rule."""
     text = str(text or "").replace("%", f" {PERCENT_WORD} ")
     text = unicodedata.normalize("NFC", text.lower()).strip()
     # A dash at an end reads as "not" or as a sign: "-region" is not "region".
     ends = (text[:1], text[-1:])
+    if numbers:
+        text = _BETWEEN_DIGITS.sub(_number_mark, text)
     text = "".join(f" sym{ord(ch):x} " if _keeps(ch) else ch for ch in text)
     marks = ["" if not e or unicodedata.category(e) != "Pd" else "symdash" for e in ends]
     text = f"{marks[0]}{text}{marks[1]}"
@@ -438,7 +453,7 @@ def _own_term(word: str) -> bool:
     then "<other script> fee" reads the answer of "fee"."""
     return (len("-".join(words(word))) < SLUG_MAX
             and not any(ch.isalnum() and not ch.isascii() for ch in word)
-            and _fold(word) == "".join(words(word)))
+            and _fold(word, numbers=False) == "".join(words(word)))
 
 
 def term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> str | None:

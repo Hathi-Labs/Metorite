@@ -157,6 +157,23 @@ def test_a_label_with_a_plus_or_brackets_still_links(word: str) -> None:
     assert got.linked and got.keys == ("Total_IP_Infra",)
 
 
+@pytest.mark.parametrize("word", [
+    "Commission 1.2%", "commission 1,2%", "commission 1/2%", "commission 1:2%",
+    "commission 1 2%", "commission 1-2%",
+])
+def test_a_separator_between_two_digits_never_folds_away(word: str) -> None:
+    assert link_field([F("Comm_12", "Commission 12%", "currency")], word).linked is False
+
+
+@pytest.mark.parametrize(("label", "word"), [
+    ("Phase 2.1 Amount", "phase 2.1 amount"),
+    ("Slab 1 5", "slab_1_5"),
+    ("Commission 12%", "commission 12%"),
+])
+def test_a_label_with_the_same_numbers_still_links(label: str, word: str) -> None:
+    assert link_field([F("Fee", label, "currency")], word).linked is True
+
+
 def test_a_near_fit_needs_every_word_of_the_word() -> None:
     # Stricter than terms.candidates: no general word drops, so "deal amount"
     # never suggests a text field that holds "deal" only.
