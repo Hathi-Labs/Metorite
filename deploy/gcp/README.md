@@ -190,7 +190,7 @@ AROH-5 (task 4242) owns Google sign-in for real members.
 | # | Blocker | Owner | What clears it |
 |---|---|---|---|
 | B1 | gcloud on `aroh-dev-1` runs as `sa-aroh-dev`, which has no roles | Ishaan | Sign gcloud in as a person. `infra.sh check` passes |
-| B2 | `aroh-sql-test` does not exist | AROH-1, task 4238 | The private IP shows in `gcloud sql instances describe` |
+| B2 | `aroh-sql-test` is not reachable | AROH-1, task 4238 | The endpoint `aroh-sql-test-psc` is ACCEPTED (`gcloud compute forwarding-rules describe`). With PSC, the instance shows no private IP |
 | B3 | The VM's account cannot read its secrets | The Google admin, through Vijay | Step 5 of §3 is done. The render stops with HTTP 403 until then |
 | B4 | The owner role on Cloud SQL may not have `BYPASSRLS` | AROH-1, task 4238 | `db_init.sh` prints `bypassrls=` for the owner. AROH-1 records the fix |
 | B5 | The app answers 503 until it has a sign-in provider, so the app demo waits | Ishaan (a test OAuth client), or AROH-5, task 4242 | The two `auth-google-*` secrets |

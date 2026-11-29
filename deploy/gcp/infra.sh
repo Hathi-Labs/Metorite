@@ -283,9 +283,16 @@ dbuser() {
   ( umask 077
     printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
       "$(gcloud auth print-access-token)" > "$tmp/curl.cfg"
+    # The same value that render_env.sh gives the VM: no trailing newline,
+    # and only the characters A-Z a-z 0-9 . _ ~ -. Else the two would differ.
     gcloud secrets versions access latest --secret="$name" "${P[@]}" \
-      | python3 -I -c 'import json,sys; print(json.dumps({"name": sys.argv[1], "password": sys.stdin.read()}))' \
-        "$AROH_SQL_OWNER" > "$tmp/user.json" )
+      | python3 -I -c 'import json,re,sys
+pw = sys.stdin.read().rstrip("\n")
+if not re.fullmatch(r"[A-Za-z0-9._~-]+", pw):
+    sys.exit(3)
+print(json.dumps({"name": sys.argv[1], "password": pw}))' \
+        "$AROH_SQL_OWNER" > "$tmp/user.json" ) \
+    || fail "$name holds a character that render_env.sh refuses (use A-Z a-z 0-9 . _ ~ -), or the read failed"
   if gcloud sql users list --instance="$AROH_SQL_INSTANCE" "${P[@]}" --format='value(name)' 2>/dev/null \
       | grep -qx "$AROH_SQL_OWNER"; then
     method=PUT; url="$api?name=$AROH_SQL_OWNER"
@@ -306,8 +313,10 @@ dbuser() {
   gcloud sql operations wait "$op" "${P[@]}" --timeout=300 >/dev/null \
     || fail "the operation $op did not finish well. Read: gcloud sql operations describe $op --project=$AROH_PROJECT"
   local st err
-  st="$(gcloud sql operations describe "$op" "${P[@]}" --format='value(status)')"
-  err="$(gcloud sql operations describe "$op" "${P[@]}" --format='value(error.errors[0].code)')"
+  st="$(gcloud sql operations describe "$op" "${P[@]}" --format='value(status)')" \
+    || fail "could not read the operation $op. Read: gcloud sql operations describe $op --project=$AROH_PROJECT"
+  err="$(gcloud sql operations describe "$op" "${P[@]}" --format='value(error.errors[0].code)')" \
+    || fail "could not read the operation $op. Read: gcloud sql operations describe $op --project=$AROH_PROJECT"
   if [ "$st" != DONE ] || [ -n "$err" ]; then
     fail "the operation $op ended as '$st' ${err:+with the error $err}. Read: gcloud sql operations describe $op --project=$AROH_PROJECT"
   fi

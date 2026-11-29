@@ -91,7 +91,7 @@ unset APP_PW_SCRAM
 # a role with REPLICATION may name REPLICATION in ALTER ROLE, and the Cloud SQL
 # owner has none, so the SELECT checks that attribute too.
 [ "$(qv -c "SELECT rolsuper OR rolbypassrls OR rolreplication FROM pg_roles WHERE rolname = '$app_role'")" = f ] \
-  || fail "$app_role is SUPERUSER, BYPASSRLS or REPLICATION, so RLS would not bind the gateway. Stop."
+  || fail "$app_role is SUPERUSER, BYPASSRLS or REPLICATION. The gateway role may have none of them. Stop."
 # A role that an R8 run left behind may hold a membership. A member gets the
 # rights of the other role, so the app role must be a member of none.
 [ "$(qv -c "SELECT count(*) FROM pg_auth_members WHERE member = '$app_role'::regrole")" = 0 ] \

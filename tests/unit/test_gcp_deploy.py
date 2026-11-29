@@ -590,6 +590,19 @@ def test_dbuser_fails_closed_and_leaves_no_secret_on_disk(tmp_path: Path, fake: 
     assert "deadbeefpw" not in r.stdout + r.stderr and "tok123" not in r.stdout + r.stderr
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_dbuser_refuses_a_password_that_the_vm_would_refuse(tmp_path: Path):
+    stub = _GCLOUD_STUB.replace("printf 'deadbeefpw'", "printf 'dead/beef'")
+    env = _stub_env(tmp_path, FAKE_USERS="acb\\n")
+    (tmp_path / "bin" / "gcloud").write_text(stub, encoding="utf-8")
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "dbuser"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0
+    assert "holds a character that render_env.sh refuses" in r.stderr
+    assert "dead/beef" not in r.stdout + r.stderr
+    assert not any((tmp_path / "t").iterdir())
+
+
 def test_dbuser_calls_the_users_api_only():
     text = _read(GCP / "infra.sh")
     body = text[text.index("dbuser() {"):text.index("status() {")]
