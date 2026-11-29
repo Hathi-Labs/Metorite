@@ -53,15 +53,19 @@ Do the steps in this order. Each step names who does it.
 
 1. **Ishaan:** sign gcloud in on `aroh-dev-1` as a person. Then run
    `bash deploy/gcp/infra.sh check`. It must print `gcloud can read the project. OK.`
-2. **AROH-1 (task 4238):** make `aroh-sql-test`, with a private IP and no
-   public IP. Make the user `acb`, and put its password in the secret
-   `aroh-test-db-owner-password`. Use only the characters `A-Z a-z 0-9 . _ ~ -`,
-   because the password goes into a URL. Set `--ssl-mode=ENCRYPTED_ONLY`.
+2. **AROH-1 (task 4238):** make `aroh-sql-test`, with no public IP and
+   `--ssl-mode=ENCRYPTED_ONLY`. With `--psc`, the address is the endpoint
+   `aroh-sql-test-psc` (10.41.0.10), and `infra.sh` reads it there.
 3. **Ishaan:** run `bash deploy/gcp/infra.sh apply`. It makes the subnet
-   `aroh-prod`, the firewall rule and the service account `sa-aroh-app-test`.
-   The account has no role.
+   `aroh-test` (10.40.48.0/20), the firewall rule and the service account
+   `sa-aroh-app-test`. The account has no role. The subnet `aroh-prod` is for
+   production only (AROH-7, task 4257).
 4. **Ishaan:** run `bash deploy/gcp/infra.sh secrets`. It makes each missing
    secret with a random value, and it prints no value.
+4b. **Ishaan:** run `bash deploy/gcp/infra.sh dbuser`. It makes the Cloud SQL
+   user `acb` with the password of `aroh-test-db-owner-password`. The stack
+   uses this user and its own databases, `acb` and `customer_console`. It
+   never uses the user `postgres` or the databases of AROH-1.
 5. **The Google admin:** give the VM's account the role to read each secret.
    We do not give a role ourselves. The command, for each secret of §4:
 
@@ -96,7 +100,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 
 | Secret | Kind | Used by |
 |---|---|---|
-| `db-owner-password` | operator (AROH-1) | The migrations, the Console |
+| `db-owner-password` | gen, then `infra.sh dbuser` | The migrations, the Console |
 | `db-app-password` | gen | The gateway, as `acb_app` |
 | `acb-master-key` | gen | The provider key store |
 | `gateway-internal-token` | gen | The gateway and the app |

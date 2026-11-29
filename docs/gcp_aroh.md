@@ -85,8 +85,9 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the app box. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
+| `10.40.16.0/20` | `aroh-prod`, the production box only (AROH-7, task 4257) |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
+| `10.40.48.0/20` | `aroh-test`, the test box `aroh-app-test`. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
 
 Do not use these ranges. Local machines use them.

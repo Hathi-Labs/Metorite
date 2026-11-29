@@ -10,6 +10,7 @@
 #   bash deploy/gcp/infra.sh apply         make the subnet, the rules and the service account
 #   bash deploy/gcp/infra.sh apply --with-iap-ssh   also open TCP 22 from IAP
 #   bash deploy/gcp/infra.sh secrets       make each missing secret (no value printed)
+#   bash deploy/gcp/infra.sh dbuser        make the Cloud SQL user acb with its secret password
 #   bash deploy/gcp/infra.sh vm            make the VM. It deploys at its first boot
 #   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
@@ -90,10 +91,24 @@ check() {
 }
 
 # The private address of aroh-sql-test, or nothing when AROH-1 has not made it.
+# Private services access gives the instance a PRIVATE ipAddress. Private
+# Service Connect (AROH-1b) gives it none: the address is the endpoint
+# $AROH_SQL_PSC_ENDPOINT, and only when that endpoint targets the service
+# attachment of THIS instance.
 sql_private_ip() {
-  gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
+  local ip att target
+  ip="$(gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
     --format='value(ipAddresses.filter(type=PRIVATE).ipAddress.list())' 2>/dev/null \
-    | tr ';,' '\n' | head -1 || true
+    | tr ';,' '\n' | head -1 || true)"
+  if [ -z "$ip" ]; then
+    att="$(gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
+      --format='value(pscServiceAttachmentLink)' 2>/dev/null || true)"
+    read -r ip target < <(gcloud compute forwarding-rules describe "$AROH_SQL_PSC_ENDPOINT" "${P[@]}" \
+      --region="$AROH_REGION" --format='value(IPAddress,target)' 2>/dev/null || true)
+    # Compare from "projects/" on: one link may carry the API prefix.
+    if [ -z "$att" ] || [ -z "$target" ] || [ "${target#*projects/}" != "${att#*projects/}" ]; then ip=""; fi
+  fi
+  case "$ip" in 10.41.*) printf '%s' "$ip" ;; *) ;; esac
 }
 sql_has_public_ip() {
   gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
@@ -185,7 +200,7 @@ vm() {
 #             VM needs no Cloud SQL role to read it)
 #   operator  a person adds it (README.md §4). The script only reports it.
 SECRETS=(
-  "db-owner-password:operator"
+  "db-owner-password:gen"
   "db-app-password:gen"
   "acb-master-key:gen"
   "gateway-internal-token:gen"
@@ -234,6 +249,36 @@ secrets() {
   note "We do not give it. README.md §3, step 3, has the one command for each."
 }
 
+# ── dbuser: the Cloud SQL user of the stack ─────────────────────────────────
+# The stack owns its own user and databases on aroh-sql-test. It never uses
+# AROH-1's user postgres or its databases. The user gets the value of the
+# secret <prefix>-db-owner-password. The token and the body go to the Admin
+# API in 0600 files and on stdin, never in argv: `gcloud sql users
+# set-password --password=...` would put the password in the process list.
+dbuser() {
+  local name="$AROH_SECRET_PREFIX-db-owner-password" api tmp code method url
+  exists gcloud secrets versions access latest --secret="$name" "${P[@]}" \
+    || fail "$name has no value. Run: bash deploy/gcp/infra.sh secrets"
+  api="https://sqladmin.googleapis.com/v1/projects/$AROH_PROJECT/instances/$AROH_SQL_INSTANCE/users"
+  tmp="$(mktemp -d)"; chmod 0700 "$tmp"
+  trap 'rm -rf "$tmp"' RETURN
+  ( umask 077
+    printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
+      "$(gcloud auth print-access-token)" > "$tmp/curl.cfg"
+    gcloud secrets versions access latest --secret="$name" "${P[@]}" \
+      | python3 -I -c 'import json,sys; print(json.dumps({"name": sys.argv[1], "password": sys.stdin.read()}))' \
+        "$AROH_SQL_OWNER" > "$tmp/user.json" )
+  if gcloud sql users list --instance="$AROH_SQL_INSTANCE" "${P[@]}" --format='value(name)' 2>/dev/null \
+      | grep -qx "$AROH_SQL_OWNER"; then
+    method=PUT; url="$api?name=$AROH_SQL_OWNER"
+  else
+    method=POST; url="$api"
+  fi
+  code="$(curl -sS -K "$tmp/curl.cfg" -X "$method" --data @"$tmp/user.json" -o "$tmp/out.json" -w '%{http_code}' "$url" || true)"
+  [ "$code" = 200 ] || fail "the Admin API answered HTTP $code to $method $AROH_SQL_OWNER"
+  note "Cloud SQL user $AROH_SQL_OWNER on $AROH_SQL_INSTANCE: $([ "$method" = POST ] && echo made || echo password set again)"
+}
+
 status() {
   gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     --format='yaml(status,machineType.basename(),labels,tags.items,networkInterfaces[0].networkIP,networkInterfaces[0].accessConfigs[0].natIP,metadata.items[].key)' || true
@@ -261,7 +306,8 @@ case "$cmd" in
   apply)    mode=apply; check; infra; say "Done. Next: bash deploy/gcp/infra.sh secrets" ;;
   vm)       mode=apply; check; vm ;;
   secrets)  mode=apply; check; secrets ;;
+  dbuser)   mode=apply; check; dbuser ;;
   status)   mode=apply; check; status ;;
   redeploy) redeploy "${1:-}" ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, vm, status or redeploy." ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, vm, status or redeploy." ;;
 esac

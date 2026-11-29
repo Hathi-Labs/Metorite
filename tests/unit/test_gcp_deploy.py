@@ -238,8 +238,25 @@ def test_every_resource_is_aroh_in_asia_south1():
     assert env["AROH_REGION"] == "asia-south1"
     assert env["AROH_ZONE"].startswith("asia-south1-")
     assert env["AROH_NETWORK"] == "aroh-vpc"
-    # docs/gcp_aroh.md §3: 10.40.16.0/20 is the aroh-prod range.
-    assert env["AROH_SUBNET"] == "aroh-prod" and env["AROH_SUBNET_RANGE"] == "10.40.16.0/20"
+    # docs/gcp_aroh.md §3: the test box has its own range. aroh-prod is for
+    # production only (AROH-7, task 4257).
+    assert env["AROH_SUBNET"] == "aroh-test" and env["AROH_SUBNET_RANGE"] == "10.40.48.0/20"
+    assert "`10.40.48.0/20` | `aroh-test`" in _read(ROOT / "docs" / "gcp_aroh.md")
+
+
+def test_the_psc_endpoint_must_target_this_instance():
+    text = _read(GCP / "infra.sh")
+    assert "pscServiceAttachmentLink" in text
+    assert '"${target#*projects/}" != "${att#*projects/}"' in text
+    assert "case \"$ip\" in 10.41.*) printf" in text
+
+
+def test_dbuser_keeps_the_password_off_the_command_line():
+    text = _read(GCP / "infra.sh")
+    body = text[text.index("dbuser() {"):text.index("status() {")]
+    assert "--password" not in body
+    assert 'curl -sS -K "$tmp/curl.cfg"' in body and '--data @"$tmp/user.json"' in body
+    assert "umask 077" in body
 
 
 def test_the_web_rule_opens_80_and_443_only():
