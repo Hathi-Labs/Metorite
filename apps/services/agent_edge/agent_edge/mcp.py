@@ -1047,8 +1047,8 @@ def _stamp_2026(response: Response, method: str) -> Response:
     """EA-3c-3 (spec §5.3a P6, P7). The result fields of a 2026-07-28 answer.
 
     Each result gets ``resultType: "complete"`` and the server identity in
-    ``_meta`` (:data:`META_SERVER_INFO_KEY`). A key that ``_meta`` already
-    holds stays. The result of a method of :data:`CACHE_TTL_MS` also gets
+    ``_meta`` (:data:`META_SERVER_INFO_KEY`), which replaces that one key.
+    Every other key of ``_meta`` stays. The result of a method of :data:`CACHE_TTL_MS` also gets
     ``ttlMs`` and ``cacheScope``. An error, and a response that is not
     JSON, go out as they are. The headers stay, so ``Retry-After`` and
     ``Mcp-Session-Id`` are not lost.
