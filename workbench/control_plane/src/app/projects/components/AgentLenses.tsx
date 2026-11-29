@@ -43,7 +43,16 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { agentMapApi, questionsApi } from "../lib/api";
 import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
 import { QUESTIONS_COPY } from "../lib/agentQuestions";
-import { FOLDS_KEPT_MAX, type MapPrefs, readPrefs, readTreeFolds, writePrefs, writeTreeFolds } from "../lib/agentMapPrefs";
+import {
+  FOLDS_KEPT_MAX,
+  type MapPrefs,
+  readMinimap,
+  readPrefs,
+  readTreeFolds,
+  writeMinimap,
+  writePrefs,
+  writeTreeFolds,
+} from "../lib/agentMapPrefs";
 import { type ProgramFilter, type ScaleFilter, programStrip, scaleFacts, sessionsCut } from "../lib/agentProgram";
 import {
   type TreeFolds,
@@ -363,6 +372,19 @@ export function AgentLenses({
   }, [mine]);
   // The folds are kept for each member and each scope, so a new project reads its own.
   const foldScope = projectId ?? "";
+  // AMR-7: the minimap, shown or hidden, kept for each member.
+  const [minimap, setMinimap] = useState(true);
+  const [minimapRead, setMinimapRead] = useState<string | null>(null);
+  if (mine && minimapRead !== mine) {
+    setMinimapRead(mine);
+    setMinimap(readMinimap(mine));
+  }
+  const toggleMinimap = useCallback(() => {
+    setMinimap((old) => {
+      if (mine) writeMinimap(mine, !old);
+      return !old;
+    });
+  }, [mine]);
   const foldsKeyNow = `${mine}|${foldScope}`;
   const [foldsRead, setFoldsRead] = useState<string | null>(null);
   if (mine && foldsRead !== foldsKeyNow) {
@@ -978,6 +1000,8 @@ export function AgentLenses({
             subs={openSubs}
             actions={actions}
             focus={focus}
+            minimap={minimap}
+            onMinimap={toggleMinimap}
           />
         )}
         {truncated}

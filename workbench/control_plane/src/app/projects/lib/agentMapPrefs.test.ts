@@ -6,7 +6,9 @@ import {
   foldsKey,
   prefsKey,
   readPrefs,
+  readMinimap,
   readTreeFolds,
+  writeMinimap,
   writePrefs,
   writeTreeFolds,
 } from "./agentMapPrefs";
@@ -102,5 +104,21 @@ describe("the folds of the whole map (AMR-7)", () => {
   it("works with a store that the browser blocks", () => {
     expect(readTreeFolds("a@x.test", A, blocked)).toEqual(OPEN_TREE);
     expect(() => writeTreeFolds("a@x.test", A, OPEN_TREE, blocked)).not.toThrow();
+  });
+});
+
+describe("the minimap choice (AMR-7)", () => {
+  it("shows the minimap by default, and keeps the choice for each member", () => {
+    const s = store();
+    expect(readMinimap("ana@x.test", s)).toBe(true);
+    writeMinimap("Ana@x.test", false, s);
+    expect(readMinimap("ana@x.test", s)).toBe(false);
+    expect(readMinimap("ben@x.test", s)).toBe(true);
+    writeMinimap("ana@x.test", true, s);
+    expect(readMinimap("ana@x.test", s)).toBe(true);
+  });
+  it("works with a store that the browser blocks", () => {
+    expect(readMinimap("a@x.test", blocked)).toBe(true);
+    expect(() => writeMinimap("a@x.test", false, blocked)).not.toThrow();
   });
 });

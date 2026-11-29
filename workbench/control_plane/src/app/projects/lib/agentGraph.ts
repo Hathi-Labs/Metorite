@@ -89,7 +89,15 @@ export type GraphNode = {
   /** The scope: everyone, or one person. */
   | { kind: "root"; person: string; sessions: LensSession[]; folded: boolean; canFold: boolean }
   /** `canFold`: false for an open person under a find, which ignores folds. */
-  | { kind: "person"; person: string; sessions: LensSession[]; folded: boolean; canFold: boolean }
+  | {
+      kind: "person";
+      person: string;
+      sessions: LensSession[];
+      folded: boolean;
+      canFold: boolean;
+      /** AMR-7: on the whole map, the machines of the person, for the rollup of its folded card. */
+      machines?: number;
+    }
   /** `hidden`: the agents under it that draw no card. */
   | {
       kind: "orch";
@@ -744,7 +752,16 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     const top = centred(kids, blockTop, h);
     const fade = miss(p.id, false);
     put(
-      { id: p.id, kind: "person", person: p.person, sessions: p.sessions, folded: pFolded, canFold: true, ...(fade ? { fade } : {}) },
+      {
+        id: p.id,
+        kind: "person",
+        person: p.person,
+        sessions: p.sessions,
+        folded: pFolded,
+        canFold: true,
+        machines: p.machines.length,
+        ...(fade ? { fade } : {}),
+      },
       TREE_X.person,
       GRAPH_W.person,
       pFolded ? GRAPH_H.card : GRAPH_H.person,

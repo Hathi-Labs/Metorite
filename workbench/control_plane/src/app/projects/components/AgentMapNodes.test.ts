@@ -12,7 +12,7 @@ import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
 import { AgentDetails } from "./AgentDetails";
 import { CHEVRON_TIP, GraphCard, NODE_MOVE, readingOrder } from "./AgentGraphLens";
-import { NO_MACHINE_WORD, OPEN_TREE } from "../lib/agentTree";
+import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const model = buildLensModel(splitFleet(), new Map(), { email: "ana@x.test" });
@@ -174,5 +174,51 @@ describe("the cards of the whole map (AMR-7)", () => {
     const out = drawNode(machine, { namesOnly: true });
     expect(out).not.toContain("data-agent-rollup");
     expect(text(out)).toContain("metorite-home");
+  });
+});
+
+describe("a collapsed node of the whole map shows its rollup at every zoom (AMR-7)", () => {
+  const m = buildLensModel(
+    {
+      ...splitFleet(),
+      sessions: splitFleet().sessions.map((x, i) =>
+        i < 3
+          ? { ...x, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const, subagents: { total: 4, working: 2, failed: 0, done: 2, names: [] } }
+          : x,
+      ),
+    },
+    new Map(),
+    { email: "ana@x.test" },
+  );
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  const collapsed = layoutGraph(m, { ...base, whole: { folds: FOLDED_TREE, subs: new Map() } });
+  const draw = (node: GraphNode, namesOnly: boolean) =>
+    renderToStaticMarkup(createElement(GraphCard, { data: data(node, { namesOnly }) }));
+  const person = collapsed.nodes.find((n) => n.id === "p:ana@x.test")!;
+  it("draws the rollup of a collapsed person card, under 60 % zoom too", () => {
+    for (const namesOnly of [false, true]) {
+      const out = text(draw(person, namesOnly));
+      expect(out).toContain("ana@x.test");
+      expect(out).toMatch(/\d+ machines? ·/);
+      expect(out).toMatch(/\d+ agents/);
+    }
+    expect(draw(person, true)).toContain('data-agent-rollup="large"');
+  });
+  it("draws the rollup of a collapsed machine and orchestrator under 60 % zoom", () => {
+    const toOrch = layoutGraph(m, { ...base, whole: { folds: foldsToLevel(wholeTree(m, { person: "" }), "orchestrators"), subs: new Map() } });
+    const orch = toOrch.nodes.find((n) => n.kind === "orch" && n.folded)!;
+    expect(draw(orch, true)).toContain('data-agent-rollup="large"');
+    const toMachines = layoutGraph(m, { ...base, whole: { folds: foldsToLevel(wholeTree(m, { person: "" }), "machines"), subs: new Map() } });
+    const machine = toMachines.nodes.find((n) => n.kind === "machine")!;
+    expect(draw(machine, true)).toContain('data-agent-rollup="large"');
+    expect(text(draw(machine, true))).toMatch(/\d+ agents?/);
+  });
+  it("draws the rollup of an agent whose sub-agent rows are folded", () => {
+    const tree = wholeTree(m, { person: "" });
+    const agentWithSubs = tree.sessions.find((x) => x.subs.total > 0 && x.dispatchers.length > 0)!;
+    const folds = toggleFold(OPEN_TREE, tree, subsNodeId(agentWithSubs.id), false);
+    const g = layoutGraph(m, { ...base, whole: { folds, subs: new Map() } });
+    const card = g.nodes.find((n) => n.id === `s:${agentWithSubs.id}`)!;
+    expect(text(draw(card, true))).toContain("4 subagents · 2 working");
   });
 });

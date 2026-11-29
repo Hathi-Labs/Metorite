@@ -198,19 +198,39 @@ export function hiddenBy(tree: WholeTree, id: string): ReadonlySet<string> {
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
- * The rollup of a folded node: "6 agents · 14 subagents · 1 needs you". A
- * part with no count is left out, except the agents.
+ * The parts of the rollup of a folded node, in order: "2 machines", "12
+ * agents", "20 subagents", "3 working" and "1 needs you". A part with no count
+ * is left out, except the agents. `machines` is given for a person only.
  */
-export function rollupText(sessions: readonly LensSession[]): string {
+export function rollupParts(sessions: readonly LensSession[], opts: { machines?: number } = {}): string[] {
   const subs = sessions.reduce((n, s) => n + s.subs.total, 0);
-  const need = countStates(sessions).you;
+  const counts = countStates(sessions);
+  const machines = opts.machines ?? 0;
   return [
+    machines > 0 ? plural(machines, "machine", "machines") : "",
     plural(sessions.length, "agent", "agents"),
     subs > 0 ? plural(subs, "subagent", "subagents") : "",
-    need > 0 ? `${need} ${need === 1 ? "needs" : "need"} you` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+    counts.working > 0 ? `${counts.working} working` : "",
+    counts.you > 0 ? `${counts.you} ${counts.you === 1 ? "needs" : "need"} you` : "",
+  ].filter(Boolean);
+}
+
+/** The rollup of a folded node: "2 machines · 12 agents · 20 subagents · 3 working · 1 needs you". */
+export function rollupText(sessions: readonly LensSession[], opts: { machines?: number } = {}): string {
+  return rollupParts(sessions, opts).join(" · ");
+}
+
+/**
+ * The rollup of an agent whose sub-agent rows are folded: "20 subagents · 3
+ * working · 1 failed". Its parts with no count are left out.
+ */
+export function agentRollupParts(s: Pick<LensSession, "subs">): string[] {
+  const { total, working, failed } = s.subs;
+  return [
+    plural(total, "subagent", "subagents"),
+    working > 0 ? `${working} working` : "",
+    failed > 0 ? `${failed} failed` : "",
+  ].filter(Boolean);
 }
 
 /** The words of a machine: its name, or "Machine not named". */

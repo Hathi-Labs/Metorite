@@ -102,3 +102,24 @@ export function writeTreeFolds(
     // A full or a blocked store: the folds last for this page only.
   }
 }
+
+/* ── AMR-7: the minimap of the whole map ────────────────────────────────── */
+
+export const minimapKey = (email: string): string => `metorite.agents-map-minimap:${email.trim().toLowerCase()}`;
+
+/** Whether the member shows the minimap. An empty or a bad store gives true. */
+export function readMinimap(email: string, store?: Store): boolean {
+  try {
+    return storeOf(store)?.getItem(minimapKey(email)) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function writeMinimap(email: string, on: boolean, store?: Store): void {
+  try {
+    storeOf(store)?.setItem(minimapKey(email), on ? "on" : "off");
+  } catch {
+    // A full or a blocked store: the choice lasts for this page only.
+  }
+}
