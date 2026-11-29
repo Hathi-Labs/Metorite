@@ -191,7 +191,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
 from gateway.kb_entities import visibility
 from gateway.retrieval import find, turn_vector
-from gateway.retrieval.sources import REGISTRY, Hit, email_meaning_on, holds
+from gateway.retrieval.sources import REGISTRY, Hit, agent_closed, email_meaning_on, holds
 
 logger = logging.getLogger(__name__)
 #: The house logger, so the KR-ZERO lines reach the journal. They hold no word
@@ -1494,11 +1494,15 @@ def _chat_current(user: UserContext, current_chat: str | None, words: str) -> st
     return here
 
 
-def _options(recency: bool, since: datetime | None, current: str | None) -> dict[str, Any]:
+def _options(recency: bool, since: datetime | None, current: str | None, *,
+             agent: bool = False) -> dict[str, Any]:
     """The options of each ask. Off, none, as before CX-1. *current* goes to
     the ``chat`` source only when the route asks it (HRD-21). A source that
-    does not declare an option ignores it. Pure."""
-    options: dict[str, Any] = {"after": since, "reviewed": True, "vectors": True} if recency else {}
+    does not declare an option ignores it. *agent* (KG-8, AD-11) leaves out
+    ``vectors``, so an outside agent's words are never embedded. Pure."""
+    options: dict[str, Any] = (
+        {"after": since, "reviewed": True, **({} if agent else {"vectors": True})}
+        if recency else {})
     if current is not None:
         options["current"] = current
     return options
@@ -1590,13 +1594,19 @@ async def company_search(
     current = _chat_current(user, current_chat, words)
     # An app the member does not hold is not asked, and it is not "skipped":
     # the member has no such app. Each source checks the feature again.
+    # KG-8 (D124.1, MCP-Q7): an outside agent asks only the apps that its
+    # scopes open, so a closed app is never read. `apps` only sorts.
     order = [key for key in _order(apps, user) if holds(user, REGISTRY[key].feature)
-             and (key != find.CHAT_KEY or current is not None)]
-    hybrid = _meaning_allowed(user)
+             and (key != find.CHAT_KEY or current is not None)
+             and not agent_closed(user, key)]
+    # KG-8 (AD-11): an outside agent's words are never embedded. Branch 0
+    # binds no member to bill, and the door makes no model call.
+    agent = getattr(user, "agent", None) is not None
+    hybrid = _meaning_allowed(user) and not agent
     recency = recency_enabled()
     # Off, `after` is not read at all, as before CX-1.
     since = _after(after) if recency else None
-    options = _options(recency, since, current)
+    options = _options(recency, since, current, agent=agent)
     if recency:
         turn_vector.begin_turn()
     only_verified = bool(recency and verified)
@@ -1613,7 +1623,7 @@ async def company_search(
     began = loop.time()
     deadline = began + TOTAL_BUDGET_S
     meaning = turn_vector.MEANING_OFF
-    if recency and _meaning_wanted(user, order, hybrid):
+    if recency and not agent and _meaning_wanted(user, order, hybrid):
         # KR-ZERO: the embed runs while the keyword sources run.
         _start_embed(user, words)
     try:
@@ -1636,7 +1646,8 @@ async def company_search(
     # A filtered search that finds nothing says nothing about a gap (KB-AI-4).
     # An explain call asks the same words again for its trace, so it gets no
     # task list and records no second gap (FIND-4).
-    _note_gap(None if ladder.explain else background, user, words,
+    # KG-8: an outside agent's search writes no gap row. A read writes nothing.
+    _note_gap(None if ladder.explain or agent else background, user, words,
               None if only_verified else knowledge_hits)
 
     words_of = find.content_words(words) if find_on else None

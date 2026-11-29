@@ -1446,9 +1446,68 @@ async def test_the_gap_marker_clears_on_each_exit_path(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        # The shielded move: a cancel closes the gap, or the build row of the
+        # engine would make has_build_row refuse each later call (mutant P2).
+        assert w.moves == ["build_failed"], w.moves
     else:
         await task
     assert set() == w.ute._OPEN_GAPS, path
+
+
+@pytest.mark.parametrize("fault", ["refused", "value", "unsafe", "oserror"])
+async def test_a_fault_after_the_acquire_moves_the_gap_to_build_failed(
+        chat: Any, fault: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fix round, the entry fault (task 4222). A fault of ``_reset_package``
+    comes after ``acquire_tool``, and the engine wrote its build row. The gap
+    moves to ``build_failed``, the sandbox is released and the answer is a
+    clean build failure, even for an OSError. A refusal or a busy broker
+    before the acquire still answers "not started" (see the ``busy`` path
+    above).
+
+    Mutation: drop the BuildStartFault branch of build_tool, or the wrap of
+    _reset_package in start_build -> red."""
+    from acb_skills import safe_open
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    raised = {"refused": sb.SandboxRefused("no"), "value": ValueError("bad"),
+              "unsafe": safe_open.UnsafePath("bad path"), "oserror": OSError("disk")}[fault]
+
+    async def reset(build: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(w.ute, "_reset_package", reset)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    assert told.startswith("The build of the gap"), told
+    assert w.moves == ["build_failed"]
+    assert _acquired(w) == 1 and ("release",) in w.broker.calls
+    assert w.sessions == [] and set() == w.ute._OPEN_GAPS
+
+
+@pytest.mark.parametrize("skew", ["thread", "org"])
+async def test_the_broker_binding_and_the_artifact_context_must_agree(
+        chat: Any, skew: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fence for the last check of ``_chat_turn`` (R7, mutant O9). The broker
+    keys the build by its own read of the binding. When that read names
+    another org or another thread than the artifact context, nothing starts.
+
+    Mutation: drop the (org, thread) comparison of _chat_turn -> red."""
+    from types import SimpleNamespace
+
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    real = sb.read_tool_binding()
+    other = {"thread": {"thread": real.thread + "-other"},
+             "org": {"org": "bbbbbbbb-0000-4000-8000-000000000001"}}[skew]
+    skewed = SimpleNamespace(**{**vars(real), **other}) if hasattr(real, "__dict__") else None
+    if skewed is None:
+        import dataclasses
+        skewed = dataclasses.replace(real, **other)
+    monkeypatch.setattr(sb, "read_tool_binding", lambda: skewed)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    assert told == w.ute.REFUSED_OFF, told
+    assert w.reads == 0 and w.cards == [] and not w.broker.calls
 
 
 async def test_the_session_command_holds_no_grant_and_no_token(engine: Any) -> None:

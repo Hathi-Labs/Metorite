@@ -31,7 +31,9 @@ Org memory, one case for each home of §11.1 that is built on ``main``:
 - org facts (``GET /org/facts``, the route that the agent tool ``org_facts``
   reads). Today the CRM provider is its one provider;
 - the guidance blocks (``routes/agent_guidance.py``): the task read of the
-  MCP edge, the history and the refs;
+  MCP edge, the history and the refs. The chat reads the same home through
+  ``orchestrator.chat_guidance.guidance_for_task`` (MEM-11), and its case is
+  :func:`test_chat_guidance_org_b_reads_no_block_of_org_a`;
 - project rules (``routes/project_rules.py``): the list and the history;
 - the meaning model's synonyms (``connection_semantic_models``, the store of
   ``semantic_model.md``): ``semantic_model.read_approved``. The term answers
@@ -133,6 +135,14 @@ ORG_HOMES: dict[str, str] = {
 #: The case of member memory (``personalization.md`` §20.1, PZ-54).
 MEMBER_CASE = "test_member_b_reads_no_concern_of_member_a"
 
+#: A new READER of a home that this fence already reads, and its case. The
+#: table of §11.1 names homes, not readers, so a slice that adds a reader
+#: adds a line here (``memory_architecture.md`` §11.2, the note "As built
+#: (MEM-14)").
+ORG_READERS: dict[str, str] = {
+    "MEM-11: the chat reads guidance": "test_chat_guidance_org_b_reads_no_block_of_org_a",
+}
+
 
 def _boundary_homes() -> list[str]:
     """The name of each home in the table of §11.1, in table order."""
@@ -168,6 +178,8 @@ def test_the_fence_names_each_home_of_the_boundary_table() -> None:
                 "'Added when built'")
             continue
         assert callable(module.get(case)), f"{home!r} names {case!r}, and it is not here"
+    for reader, case in ORG_READERS.items():
+        assert callable(module.get(case)), f"{reader!r} names {case!r}, and it is not here"
 
 
 # ── R8: the caller of each org home ─────────────────────────────────────────
@@ -294,9 +306,24 @@ async def test_glossary_org_b_reads_no_term_of_org_a(promoted) -> None:
             made_b = await call(in_b, "POST", "/notes/glossary", {"term": TERM_B})
             read_a = await call(in_a, "GET", "/notes/glossary")
             read_b = await call(in_b, "GET", "/notes/glossary")
-            # The transcription reader, with the tenant of org B bound.
+            # The transcription reader (task 4276): the tenant of each org
+            # bound, then each org passed by value with nothing bound, then
+            # no org at all (fail closed: the address alone picks nothing).
+            with _tenant(promoted.org_a):
+                prompt_a = await glossary_prompt(address)
             with _tenant(promoted.org_b):
                 prompt_b = await glossary_prompt(address)
+            passed_a = await glossary_prompt(address, promoted.org_a)
+            passed_b = await glossary_prompt(address, promoted.org_b)
+            # The in-process transport can leave the last request's tenant
+            # bound in this task, so open an empty scope for the no-org case.
+            from acb_common.db import clear_tenant, release_tenant
+
+            scope = clear_tenant()
+            try:
+                unbound = await glossary_prompt(address)
+            finally:
+                release_tenant(scope)
         # Read the stored rows back BEFORE the cleanup below deletes them.
         with promoted.admin_engine.connect() as c:
             stored = dict(c.execute(text(
@@ -310,6 +337,11 @@ async def test_glossary_org_b_reads_no_term_of_org_a(promoted) -> None:
     assert [t["term"] for t in read_a.json()] == [TERM_A]
     assert [t["term"] for t in read_b.json()] == [TERM_B]
     assert TERM_A not in read_b.text and TERM_A not in prompt_b
+    assert TERM_A in prompt_a and TERM_B not in prompt_a, prompt_a
+    assert TERM_B in prompt_b, prompt_b
+    assert TERM_A in passed_a and TERM_B not in passed_a, passed_a
+    assert TERM_B in passed_b and TERM_A not in passed_b, passed_b
+    assert unbound == ""
     assert stored == {TERM_A: promoted.org_a, TERM_B: promoted.org_b}
 
 
@@ -366,6 +398,58 @@ async def test_guidance_org_b_reads_no_block_of_org_a(pm_world, org_flags) -> No
     assert b_refs.json()["refs"] == {w.space_a: None, w.space_b: None}
     for answer in (b_task, b_history, b_space, b_cross, b_refs):
         assert "OF A" not in answer.text, answer.text
+
+
+@_DB_GATE
+async def test_chat_guidance_org_b_reads_no_block_of_org_a(
+        pm_world, org_flags, monkeypatch) -> None:
+    """MEM-11: the chat reader of guidance (``chat_guidance.guidance_for_task``).
+
+    The member's context is the session's :class:`UserContext`, as the
+    ``_gateway`` harness gives each request, so ``member_context`` returns
+    it. The tenant session is the real one of the app role. Member A's chat
+    reads the blocks that the route of the MCP edge reads (non-vacuity, and
+    the one reader). Org B's chat reads no block of org A, for its own task
+    and for the task of org A."""
+    from acb_common import get_settings
+    from orchestrator import chat_guidance
+
+    w = pm_world
+    monkeypatch.setattr(get_settings(), "chat_guidance_orgs", "*", raising=False)
+    people = {u.email: u for u in (w.member_a, w.admin_b)}
+
+    async def _member_context(email: str) -> UserContext:
+        return people[email]
+
+    monkeypatch.setattr("acb_auth.deps.member_context", _member_context)
+    _no_guidance(w)
+    try:
+        async with _gateway(w.p) as call:
+            org = await call(w.admin_a, "POST", "/agent-guidance",
+                             {"project_id": None, "body": "MEM14 ORG GUIDANCE OF A"})
+            space = await call(w.admin_a, "POST", "/agent-guidance",
+                               {"project_id": w.space_a, "body": "MEM14 SPACE GUIDANCE OF A"})
+            mcp_a = await call(w.member_a, "GET", f"/agent-guidance/tasks/{w.task_a}")
+            with _tenant(w.a):
+                chat_a = await chat_guidance.guidance_for_task(
+                    w.a, w.member_a.email, w.task_a)
+            with _tenant(w.b):
+                chat_b = await chat_guidance.guidance_for_task(
+                    w.b, w.admin_b.email, w.task_b)
+                chat_cross = await chat_guidance.guidance_for_task(
+                    w.b, w.admin_b.email, w.task_a)
+                # Member A's context names org A, so a run of org B gets nothing.
+                chat_wrong_org = await chat_guidance.guidance_for_task(
+                    w.b, w.member_a.email, w.task_a)
+    finally:
+        _no_guidance(w)
+    assert org.status_code == 201 and space.status_code == 201, (org.text, space.text)
+    assert chat_a == mcp_a.json()
+    assert [b["body"] for b in chat_a["blocks"]] == [
+        "MEM14 SPACE GUIDANCE OF A", "MEM14 ORG GUIDANCE OF A"]
+    assert chat_b == {"blocks": [], "dropped": 0}
+    assert chat_cross is None and chat_wrong_org is None
+    assert "OF A" not in json.dumps(chat_b) + chat_guidance.render_block(chat_b)
 
 
 @_DB_GATE

@@ -281,6 +281,23 @@ def holds(user: UserContext, feature: str) -> bool:
     return bool(user.has_permission(f"feature:{feature}"))
 
 
+def agent_closed(user: UserContext, key: str) -> bool:
+    """True when *user* is an outside agent (``user.agent``, branch 0) whose
+    connection scopes do not open the app *key* (WS-KG KG-8, D124.1, MCP-Q7).
+
+    One scope for each app: the MCP reads an app only with its read scope.
+    ``acb_auth.agent_oauth.search_apps_open`` is the ONE rule, and the edge
+    applies it a second time. A member's own request has no ``agent``, so it
+    is never closed here and every answer stays byte-identical. Fence:
+    ``tests/unit/test_mcp_company_search.py``."""
+    agent = getattr(user, "agent", None)
+    if agent is None:
+        return False
+    from acb_auth import agent_oauth
+
+    return key not in agent_oauth.search_apps_open(tuple(agent.scopes or ()))
+
+
 @dataclass(frozen=True)
 class Source:
     """One app that company retrieval can ask."""
@@ -361,8 +378,12 @@ class Source:
     def reaches(self, user: UserContext) -> bool:
         """True when *user* holds the feature and the app's switch is open.
         A source with no feature (``""``) has no feature gate: its ``open``
-        checks a grant of each record itself (KG-20)."""
+        checks a grant of each record itself (KG-20). KG-8: an outside agent
+        also needs the read scope of the app (:func:`agent_closed`), so each
+        read of a closed app is skipped. No scope opens ``connections``, so
+        an outside agent never sees a Books node."""
         return ((not self.feature or holds(user, self.feature))
+                and not agent_closed(user, self.key)
                 and (self.gate is None or self.gate(user)))
 
     async def near_names(
@@ -431,7 +452,7 @@ class Source:
         *current* (HRD-21) gives a source with ``current`` the id of the chat
         that the search runs in, which it never answers.
         """
-        if not holds(user, self.feature):
+        if not holds(user, self.feature) or agent_closed(user, self.key):
             return []
         options: dict[str, Any] = {}
         if self.meaning:
@@ -1182,7 +1203,10 @@ def aliases_reach(user: UserContext) -> bool:
     """True when the assistant profile is on for the member's org: the switch
     of ``resolve_person`` (``acb_common.assistant_profile.enabled_for``). No
     feature: tier 1 of ``resolve_person`` needs none. The org comes from the
-    session (R5). Fails closed."""
+    session (R5). Fails closed. KG-8: an outside agent never reads the saved
+    names, because no scope opens them (MCP-Q7)."""
+    if getattr(user, "agent", None) is not None:
+        return False
     try:
         from acb_common.assistant_profile import enabled_for
 
