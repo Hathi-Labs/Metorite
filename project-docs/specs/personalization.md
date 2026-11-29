@@ -4657,7 +4657,7 @@ date, and no text.
 | **PZ-54** | 4188 | The kind `concern` in `FACT_KINDS`, the offer card of D-PZ-22 for it, and the rules of §20.1 items 1, 2 and 5 | `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` (new: member B and an admin route read no concern of member A), `test_profile_concern.py` (new: the tool and the persona) | AGENT-SAFE, dark · HIGH (personal data). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
 | **PZ-55** | 4189 | "What I watch" in Assistant settings, with Edit and Delete | Vitest of the settings section (extended) | Owner preview (a new section) · STANDARD UI |
 | **PZ-56** | 4190 | `valid_to` and the append-only history of §20.2. A migration, number at build time. It builds on PZ-22 | `test_assistant_profile_history_r8.py` (new: a replace writes one history row, forget leaves a tombstone with no text, org B reads no row of org A) | AGENT-SAFE, dark, after PZ-22 · HIGH (migration) |
-| **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD |
+| **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD. **BUILT DARK 2026-11-29 (My Day only), flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The lead of an answer waits on a decision |
 
 **The order:** PZ-54, then PZ-55 and PZ-57 side by side. PZ-56 after PZ-22.
 
@@ -4689,3 +4689,25 @@ in `user_settings.assistant_profile`, with the kind `concern`.
 - **Left for later.** The Settings list shows a concern with no label of its
   own until PZ-55 adds "What I watch". PZ-57 decides how a concern reaches
   My Day and an answer.
+
+**As built (PZ-57, 2026-11-29, dark).** No migration and no new flag.
+
+- **One reader.** `assistant_profile.member_concerns(db, org, member)` is
+  the one reader of the concerns for a ranking. It reads the member's own
+  row in the caller's session. It gives nothing when
+  `ASSISTANT_PROFILE_CONCERNS_ORGS` or the profile is off for the org, or
+  when the org is not the bound tenant. The org and the member come from
+  the session, never from request input (R5).
+- **My Day (item 3).** `state.concerns` runs the reader beside the
+  providers. Then `feed_rank.by_concern` runs after `feed_rank.order`, so
+  the cut is already made. Inside its group and its seen band, a card whose
+  title or why line holds a word of a concern comes first. A word counts
+  with four letters or more, and a plural matches. Code makes the match, and
+  no model runs. The set of cards stays the same, and no read widens.
+- **Flag off.** No read starts, and the answer is the answer from before,
+  byte for byte. The read cache adds `concerns=1` to its key only for a
+  listed org, so a flip misses at once.
+- **The lead of an answer is not built.** The per-turn block holds no
+  concern (PZ-54), so a fixed line in the prompt has no topic to lead
+  with. The owner must decide if a concern may enter the member's own
+  per-turn context before an answer can lead with it.

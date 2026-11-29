@@ -799,6 +799,12 @@ def test_sw114_report_subagent_is_the_one_write_of_the_children_route():
     assert classes[pair] == "X" and classes[("GET", pair[1])] == "X"
     reached = _reached(TOOLS)
     assert ("GET", pair[1]) not in reached
+    # SW-114c: run_id is optional. With none, the edge sends the path word
+    # `session`, and the pair's path shape takes only an id or that word.
+    from acb_auth.agent_oauth import CHILD_RUN_PATH_PATTERN, path_shapes
+
+    assert "run_id" not in tool.input_schema["required"]
+    assert dict(path_shapes(*pair)) == {"run_id": CHILD_RUN_PATH_PATTERN}
 
 
 def test_sw116_report_job_is_the_one_write_of_the_jobs_route():
