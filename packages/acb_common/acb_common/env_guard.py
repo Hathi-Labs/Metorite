@@ -141,6 +141,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "GITHUB_COPILOT_TOKEN",
     # Runtime settings of the deployment.
     "LOG_LEVEL", "LOG", "LLM_USAGE_AUDIT", "PROJECTS_IMPORT",
+    # AROH-3 (task 4240): the brand of the whole deployment. Only the
+    # operator sets it, at build time for the Next apps.
+    "BRAND",
     "AGENTS_CLONE_DIR", "GITHUB_INSTALLATION_ID", "GITHUB_ORG",
     "GITHUB_BOT_NAME", "GITHUB_BOT_EMAIL", "GITHUB_PAT",
     # H-363: the read credential of the agent clones. Only the operator sets it.
@@ -693,6 +696,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-MDC CC-5a: FOCUS_LOG_ORGS opens the focus-session log for an org,
     # so a tenant that set it could open the log for every org on the box.
     "FOCUS_LOG_",
+    # SF-1 (task 4307): TASK_VECTORS_ORGS opens the task embeddings for an org,
+    # so a tenant that set it could open them for every org on the box.
+    "TASK_VECTORS_",
     # WS-OB GD-5a: GUIDE_ORGS opens the tour's entries for an org, so a
     # tenant that set it could open them for every org on the box.
     "GUIDE_",

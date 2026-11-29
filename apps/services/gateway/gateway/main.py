@@ -585,6 +585,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.align_jobs_skipped", error=str(exc))
     try:
+        # The task vector kind and its prune hook register at import (WS-SF
+        # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
+        # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.
+        from gateway.routes.projects import task_vectors as _task_vectors  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.task_vector_jobs_skipped", error=type(exc).__name__)
+    try:
         # The headless turn (WS-AUTO AUTO-8a, gateway/jobs/headless_turn.py)
         # registers `auto.turn` at import, only with JOB_QUEUE on. Dark: no
         # code enqueues it, and HEADLESS_TURN_ORGS ships empty.

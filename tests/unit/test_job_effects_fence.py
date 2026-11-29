@@ -48,7 +48,8 @@ _MODULES = ("gateway.jobs.worker", "gateway.brief.run", "gateway.brief.monitor",
             "gateway.chat_summary_job", "gateway.align.check",
             "gateway.kb_entities.graph", "gateway.kb_entities.graph_connections",
             "gateway.jobs.headless_turn",
-            "gateway.provider_alerts", "gateway.failures.sync")
+            "gateway.provider_alerts", "gateway.failures.sync",
+            "gateway.routes.projects.task_vectors")
 
 #: The ONLY gateway modules that the brief may import (an allowlist, so a new
 #: send seam is refused until someone adds it here on purpose). ``reach.loop``

@@ -18,11 +18,12 @@ import type { Metadata } from "next";
 
 import ConsentScreen from "./ConsentScreen";
 import { parseAuthorizeRequest } from "./consent";
+import { productName } from "@/lib/brand";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Connect an agent · Metorite",
+  title: `Connect an agent · ${productName()}`,
   // The agent's state and PKCE challenge are in this page's URL. The page
   // sends the browser to the agent's address, so it sends no Referer.
   referrer: "no-referrer",
