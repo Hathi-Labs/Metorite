@@ -1715,6 +1715,20 @@ def test_every_first_party_template_still_validates():
         assert validate_manifest(json.loads(f.read_text(encoding="utf-8"))) == [], f.name
 
 
+def test_a_null_scopes_saves_but_reads_as_a_wrong_shape():
+    """I9b-1 review. The draft save accepts ``scopes: null`` (an optional field), so
+    the reader of a stored manifest must not read it as "no scope asked" (met by any
+    row): it reads None, the wrong shape, which is never met. An absent key is ``()``."""
+    from acb_common.studio_manifest import connection_scopes
+
+    item = {"name": "zoho", "as": "org", "scopes": None}
+    assert validate_manifest(_with_connections([item])) == []
+    assert connection_scopes(item) is None
+    assert connection_scopes({"name": "zoho", "as": "org"}) == ()
+    assert connection_scopes("zoho") == ()
+    assert connection_scopes({"name": "zoho", "scopes": []}) == ()
+
+
 # --- record, the tabs of the record page (STU-AF5b) ---
 
 
@@ -1801,6 +1815,16 @@ def test_each_first_preset_validates_with_its_regions():
     assert validate_manifest(_ly(full)) == []
 
 
+def test_app_home_needs_no_region_and_takes_its_three():
+    assert validate_manifest(_ly(_lp("app_home"))) == []
+    full = _lp("app_home", kpis=["n_open"], worklist=["all_visits"], recent=["all_visits"])
+    assert validate_manifest(_ly(full)) == []
+    one(_ly(_lp("app_home", kpis=["all_visits"])), "$.pages[0].regions.kpis[0]", contains="stat")
+    one(_ly(_lp("app_home", main=["all_visits"])), "$.pages[0].regions.main", contains="no region")
+    five = _lp("app_home", kpis=["n_open"] * 5)
+    one(_ly(five), "$.pages[0].regions.kpis", contains="at most 4")
+
+
 def test_the_enum_is_closed_to_a_preset_whose_block_is_not_built():
     errs = validate_manifest(_ly(_lp("calendar", main=["week"])))
     assert errs and errs[0].path.startswith("$.pages[0]")
@@ -1883,6 +1907,21 @@ def test_an_icon_on_another_block_is_refused_in_one_sentence():
     d = doc()
     d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "icon": "Truck"}]
     one(d, f"$.views[{len(d['views']) - 1}].icon", contains="stat view")
+
+
+def test_a_target_sits_on_a_stat_view_and_is_a_positive_number():
+    assert validate_manifest(_stat_doc(target=40)) == []
+    assert validate_manifest(_stat_doc(target=12.5)) == []
+    assert validate_manifest(_stat_doc(target=None)) == []
+    for bad in (0, -3, "40", True, 1e15):
+        errs = validate_manifest(_stat_doc(target=bad))
+        assert errs and errs[0].path.endswith(".target"), (bad, errs)
+
+
+def test_a_target_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "target": 10}]
+    one(d, f"$.views[{len(d['views']) - 1}].target", contains="stat view")
 
 
 def test_an_icon_outside_the_list_is_refused():

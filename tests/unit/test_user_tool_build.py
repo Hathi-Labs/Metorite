@@ -2,7 +2,9 @@
 
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.4. This file holds
 done-when 7 to 18 and 27 of SBX-4b1, and 14b and 18b of the audit. SBX-4b2
-adds 31, 35 and 36.
+adds 31, 35 and 36. SBX-5b2 (task 4293) adds done-when 16 and 17 of §12.6,
+the host package check. No production module calls that check yet, so its
+tests call ``user_tool_pkgcheck`` directly, through ``httpx.MockTransport``.
 
 Three halves:
 
@@ -996,16 +998,118 @@ ENGINE = "packages/acb_skills/acb_skills/user_tool_build.py"
 _ENTRY = frozenset({"start_build"})
 
 
-def test_no_production_module_calls_the_step_engine() -> None:
-    """The residual of the audit (2026-11-27). In SBX-4b1 the step engine
-    grants egress with no card, so no production module may import it or
-    call ``start_build``, and only the engine calls ``acquire_tool``.
-    SBX-4b2 lifts this scan together with its card. Mutation: import the
-    engine, or call ``acquire_tool``, from any other module -> red."""
-    assert _callers_of(_ENTRY, frozenset({ENGINE})) == []
+INJECTION = "apps/services/orchestrator/orchestrator/_tool_injection.py"
+
+
+def _engine_imports(tree: Any) -> set[str]:
+    """The names that a module imports from the engine. ``*`` for a bare
+    import of the module, and ``.`` for a reach into it by attribute."""
+    import ast
+
+    found: set[str] = set()
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if (node.module or "").endswith("user_tool_build"):
+                found |= {a.name for a in node.names}
+            for a in node.names:
+                if a.name == "user_tool_build":
+                    found.add("*")
+                    aliases.add(a.asname or a.name)
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.endswith("user_tool_build"):
+                    found.add("*")
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in aliases):
+            found.add(".")
+    return found
+
+
+def _start_build_sites(tree: Any) -> list[str]:
+    """The functions of the engine that name ``start_build`` in code, other
+    than its own definition."""
+    import ast
+
+    sites: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or fn.name == "start_build":
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Name) and node.id == "start_build":
+                sites.append(fn.name)
+                break
+    return sites
+
+
+def _starts_after_the_card(fn: Any) -> bool:
+    """True when each ``start_build`` of *fn* comes after a
+    ``request_confirmation`` call, and an ``if <answer> is not True:`` with a
+    ``return`` sits between them."""
+    import ast
+
+    cards = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "request_confirmation"]
+    starts = [n.lineno for n in ast.walk(fn)
+              if isinstance(n, ast.Name) and n.id == "start_build"]
+    stops = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.If)
+             and isinstance(n.test, ast.Compare)
+             and any(isinstance(op, ast.IsNot) for op in n.test.ops)
+             and any(isinstance(c, ast.Constant) and c.value is True
+                     for c in n.test.comparators)
+             and any(isinstance(b, ast.Return) for b in n.body)]
+    if not cards or not starts:
+        return False
+    first_card = min(cards)
+    return all(any(first_card < stop < start for stop in stops) for start in starts)
+
+
+def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
+    """The findings of the scan of decision 13 (audit B5), or []."""
+    import ast
+
+    found = [f"{rel} uses the engine"
+             for rel in _callers_of(_ENTRY, frozenset({ENGINE, INJECTION}), root)]
+    injection = root / INJECTION
+    if injection.is_file():
+        names = _engine_imports(ast.parse(injection.read_text(encoding="utf-8")))
+        if names - {"build_tool"}:
+            found.append(f"{INJECTION} imports {sorted(names - {'build_tool'})}")
+        tree = ast.parse(injection.read_text(encoding="utf-8"))
+        if any((isinstance(n, ast.Name) and n.id in ("start_build", "acquire_tool"))
+               or (isinstance(n, ast.Attribute) and n.attr in ("start_build", "acquire_tool"))
+               for n in ast.walk(tree)):
+            found.append(f"{INJECTION} names start_build or acquire_tool in code")
+    engine = root / ENGINE
+    if engine.is_file():
+        tree = ast.parse(engine.read_text(encoding="utf-8"))
+        sites = _start_build_sites(tree)
+        if sites != ["build_tool"]:
+            found.append(f"start_build is named in {sites}")
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "build_tool" and not (
+                    _starts_after_the_card(fn)):
+                found.append("build_tool starts a build before the card says yes")
+    return found
+
+
+def test_only_build_tool_starts_a_build_after_the_card() -> None:
+    """§12.4 done-when 36d (decision 13, audit B5). This scan replaces the
+    dark scan of SBX-4b1. Only ``build_tool`` names ``start_build``, and only
+    after ``request_confirmation`` and its ``is not True`` return. No other
+    production module imports the engine, and ``_tool_injection.py``
+    imports ``build_tool`` and nothing else of it. Only the engine reaches
+    ``acquire_tool``.
+
+    Mutations: call ``start_build`` before the card, or drop the ``is not
+    True`` return, or import ``start_build`` in ``_tool_injection.py``, or
+    import the engine in any other module -> red."""
+    assert _scan_engine() == []
 
 
 def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
+    """Non-vacuity of the scan: each bad shape gives a finding."""
     fake = tmp_path / "apps" / "x"
     fake.mkdir(parents=True)
     (fake / "a.py").write_text(
@@ -1017,6 +1121,33 @@ def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
     (fake / "d.py").write_text("x = 'start_build in a string'\n", encoding="utf-8")
     owners = frozenset({ENGINE})
     assert _callers_of(_ENTRY, owners, tmp_path) == ["apps/x/a.py", "apps/x/b.py", "apps/x/c.py"]
+    inj = tmp_path / INJECTION
+    inj.parent.mkdir(parents=True)
+    inj.write_text("from acb_skills.user_tool_build import build_tool, start_build\n"
+                   "x = start_build\n", encoding="utf-8")
+    eng = tmp_path / ENGINE
+    eng.parent.mkdir(parents=True)
+    eng.write_text(
+        "async def start_build(s):\n    pass\n\n"
+        "async def build_tool(g, r, b):\n"
+        "    async with start_build(r):\n        pass\n"
+        "    approved = await request_confirmation('t')\n"
+        "    if approved is not True:\n        return 'no'\n"
+        "async def other():\n    return start_build\n", encoding="utf-8")
+    found = _scan_engine(tmp_path)
+    assert any("imports ['start_build']" in f for f in found), found
+    assert any("names start_build" in f for f in found), found
+    assert any("start_build is named in" in f for f in found), found
+    assert any("before the card" in f for f in found), found
+    good = tmp_path / "good"
+    (good / ENGINE).parent.mkdir(parents=True)
+    (good / ENGINE).write_text(
+        "async def start_build(s):\n    pass\n\n"
+        "async def build_tool(g, r, b):\n"
+        "    approved = await request_confirmation('t')\n"
+        "    if approved is not True:\n        return 'no'\n"
+        "    async with start_build(r):\n        pass\n", encoding="utf-8")
+    assert _scan_engine(good) == []
 
 
 def test_the_install_command_is_fixed() -> None:
@@ -1033,6 +1164,453 @@ def test_the_install_command_is_fixed() -> None:
         "PYTHONPATH=/workspace/.run/site PYTHONNOUSERSITE=1 exec python3 "
         "/workspace/.run/pkg/main.py"
     )
+
+
+# ── SBX-4b2: build_tool, the card and the build session ────────────────────
+
+GAP = "00000000-0000-4000-8000-0000000004b2"
+CHAT_RUN = "run-sbx4b2"
+NEED = "count the open leads of my team"
+BRIEF = "BRIEF-WORDS Write a tool that counts the leads."
+
+
+def gap_row(**over: Any) -> Any:
+    """A ``no_match`` gap row of the bound chat run, made now."""
+    from datetime import UTC, datetime
+
+    from gateway.studio import tool_gaps
+
+    values: dict[str, Any] = {
+        "id": GAP, "member_email": ENGINE_MEMBER, "thread_id": over.pop("thread", ""),
+        "run_id": CHAT_RUN, "need": NEED, "outcome": "no_match",
+        "created_at": datetime.now(UTC)}
+    values.update(over)
+    return tool_gaps.GapRecord(**values)
+
+
+@pytest.fixture
+def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``build_tool`` in the web pack turn of the orchestrator, on the fake
+    broker of ``engine``. The gap stores, the card and the mark are fakes.
+    ``w.gaps`` gives one row for each read (the last one stays), and
+    ``w.answers`` one answer for each card. ``w.on_card`` runs while the
+    card waits. The session writes a good package and runs one round."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills import ask_tools, egress
+    from acb_skills.tool_packs import PACK_RUN_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+    from gateway.studio import tool_gaps, user_tool_runs
+    from orchestrator import sandbox_broker as sb
+
+    ute = engine.ute
+    s = engine.settings
+    monkeypatch.setattr(s, "user_tool_find_enabled", True)
+    monkeypatch.setattr(s, "sandbox_door_orgs", ENGINE_ORG)
+    monkeypatch.setattr(s, "sandbox_approval_timeout_seconds", 123)
+    w = SimpleNamespace(engine=engine, ute=ute, broker=engine.broker,
+                        gaps=[gap_row(thread=engine.thread)], answers=[True], cards=[],
+                        moves=[], built=False, marked=False, on_card=None, sessions=[],
+                        script=None, reads=0)
+
+    async def read_gap(db: Any, gap_id: str) -> Any:
+        w.reads += 1
+        return w.gaps.pop(0) if len(w.gaps) > 1 else w.gaps[0]
+
+    async def has_build_row(db: Any, gap_id: str) -> bool:
+        return bool(w.built)
+
+    async def set_gap_outcome(db: Any, gap_id: str, outcome: str) -> bool:
+        w.moves.append(outcome)
+        return True
+
+    async def request_confirmation(title: str, detail: str = "", context: str = "",
+                                   **kw: Any) -> Any:
+        w.cards.append({"title": title, "detail": detail, "context": context, **kw})
+        if w.on_card is not None:
+            w.on_card()
+        return w.answers.pop(0) if w.answers else False
+
+    async def session_is_marked(ctx: Any = None) -> bool:
+        return bool(w.marked)
+
+    async def session(build: Any, *, need: str, brief: str, scopes: Any) -> None:
+        w.sessions.append((need, brief, tuple(scopes)))
+        if w.script is not None:
+            await w.script(build)
+            return
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", package_files())
+        await build.run_smoke()
+
+    monkeypatch.setattr(tool_gaps, "read_gap", read_gap)
+    monkeypatch.setattr(user_tool_runs, "has_build_row", has_build_row)
+    monkeypatch.setattr(tool_gaps, "set_gap_outcome", set_gap_outcome)
+    monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
+    monkeypatch.setattr(egress, "session_is_marked", session_is_marked)
+    monkeypatch.setattr(ute, "_build_session", session)
+    token = bind_tenant(ENGINE_ORG)
+    try:
+        with bound_run(ENGINE_ORG, "orchestrator", member=ENGINE_MEMBER, thread=engine.thread):
+            derive_artifact_context(run_id=CHAT_RUN, **{PACK_RUN_KEY: "key-sbx4b2"})
+            assert sb.read_tool_binding().tool_data == engine.tool_data
+            yield w
+    finally:
+        release_tenant(token)
+
+
+def _acquired(w: Any) -> int:
+    return sum(1 for c in w.broker.calls if c[0] == "acquire")
+
+
+async def test_the_card_shows_the_gap_need_and_the_scopes(chat: Any) -> None:
+    """§12.4 done-when 31 (decision 12). The card holds the ``need`` of the
+    gap row, the read scopes and the PyPI line, each value fenced. The brief
+    of the model is not on it. The marked line shows only in a marked
+    session. A refusal starts nothing.
+
+    Mutations: put the brief on the card, or drop the PyPI line, or show the
+    marked line always -> red."""
+    from acb_common.tool_refusals import data
+
+    w = chat
+    w.answers = [False, False]
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    assert told.startswith("The member did not approve the build")
+    [card] = w.cards
+    assert card["title"] == w.ute.CARD_TITLE
+    assert data(NEED) in card["context"]
+    assert data("crm:read") in card["context"] and data("crm:read") in card["detail"]
+    assert w.ute.CARD_PYPI in card["context"]
+    assert w.ute.CARD_MARKED not in card["context"]
+    for field in ("title", "detail", "context"):
+        assert "BRIEF-WORDS" not in card[field] and "counts the leads" not in card[field]
+    assert card["fenced"] is True
+    assert _acquired(w) == 0 and w.sessions == []
+    w.marked = True
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    assert w.ute.CARD_MARKED in w.cards[1]["context"]
+    assert "credit" not in w.cards[1]["context"].lower()
+
+
+@pytest.mark.parametrize("change", ["none", "outcome", "old", "built", "run"])
+async def test_the_card_waits_the_setting_and_checks_again(chat: Any, change: str) -> None:
+    """§12.4 done-when 36b (audit B3). The card waits
+    ``sandbox_approval_timeout_seconds``, denies with no channel, and only
+    the member of the run may answer it. After the approval the tool reads
+    the gap row again: a row that left ``no_match``, grew too old, got a
+    build row or moved to another run starts nothing.
+
+    Mutation: drop the second ``_gap_refusal`` -> the build starts -> red.
+    Mutation: pass no ``timeout_s`` -> red."""
+    from datetime import UTC, datetime, timedelta
+
+    w = chat
+    later = {
+        "none": gap_row(thread=w.engine.thread),
+        "outcome": gap_row(thread=w.engine.thread, outcome="declined"),
+        "old": gap_row(thread=w.engine.thread,
+                       created_at=datetime.now(UTC) - timedelta(minutes=31)),
+        "built": gap_row(thread=w.engine.thread),
+        "run": gap_row(thread=w.engine.thread, run_id="run-other"),
+    }[change]
+    w.gaps = [gap_row(thread=w.engine.thread), later]
+    if change == "built":
+        w.on_card = lambda: setattr(w, "built", True)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    [card] = w.cards
+    assert card["timeout_s"] == 123
+    assert card["non_interactive_default"] == "deny"
+    assert card["responder"] == ENGINE_MEMBER
+    assert re.fullmatch(r"[0-9a-f]{32}", card["request_id"])
+    assert w.reads == 2, "the gap row is read again after the approval"
+    if change == "none":
+        assert _acquired(w) == 1 and told.startswith("The tool of the gap")
+        assert w.sessions == [(NEED, BRIEF, ("crm:read",))]
+    else:
+        assert _acquired(w) == 0 and w.sessions == [] and w.moves == []
+        assert told.startswith("build_tool refused: the gap"), told
+
+
+@pytest.mark.parametrize("off", ["scope", "other_org", "door", "find", "egress", "delegated",
+                                 "whatsapp", "agent", "no_agent", "none"])
+async def test_build_tool_checks_the_gate_on_each_call(
+        chat: Any, off: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-F7 at the call (decision 12). The tool reads the four switches and
+    the turn again on each call, so a flip, a delegated run (no pack run
+    key), a WhatsApp run or another agent gets the fixed refusal and no read.
+
+    Mutation: drop ``build_tool_open`` or ``_chat_turn`` from the tool -> red."""
+    from acb_skills import whatsapp_ui
+    from acb_skills.tool_packs import PACK_RUN_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+
+    w = chat
+    s = w.engine.settings
+    if off == "scope":
+        monkeypatch.setattr(s, "maf_coding_scope", "")
+    elif off == "other_org":
+        monkeypatch.setattr(s, "maf_coding_scope", "tools:bbbbbbbb-0000-4000-8000-000000000001")
+    elif off == "door":
+        monkeypatch.setattr(s, "sandbox_door_orgs", "")
+    elif off == "find":
+        monkeypatch.setattr(s, "user_tool_find_enabled", False)
+    elif off == "egress":
+        monkeypatch.setattr(s, "sandbox_egress_enabled", False)
+    elif off == "delegated":
+        derive_artifact_context(**{PACK_RUN_KEY: None})
+    elif off == "whatsapp":
+        monkeypatch.setattr(whatsapp_ui, "current_run", lambda: object())
+    elif off == "agent":
+        derive_artifact_context(agent_name="crm-assistant")
+    elif off == "no_agent":
+        # The broker binding still reads, so only the agent check refuses
+        # (fix round P3-4: a missing agent name is no orchestrator).
+        from orchestrator import sandbox_broker as sb
+
+        binding = sb.read_tool_binding()
+        monkeypatch.setattr(sb, "read_tool_binding", lambda: binding)
+        derive_artifact_context(agent_name=None)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    if off == "none":
+        assert told.startswith("The tool of the gap"), told
+        return
+    assert told == w.ute.REFUSED_OFF, off
+    assert w.reads == 0 and w.cards == [] and not w.broker.calls
+
+
+async def test_one_build_for_each_gap_at_a_time(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fix round P3-2 and P3-3 (§12.4 decision 12, the per-gap marker). Two
+    calls for one gap at the same time give one card and one build. The
+    second call gets the fixed refusal ``in_work`` and shows no card, so a
+    decline of a second card never closes a gap that a build holds.
+
+    Mutation: drop the marker check -> two cards -> red."""
+    w = chat
+    waiting, release = asyncio.Event(), asyncio.Event()
+    from acb_skills import ask_tools
+
+    real = ask_tools.request_confirmation
+
+    async def slow(title: str, detail: str = "", context: str = "", **kw: Any) -> Any:
+        waiting.set()
+        # A bound wait: a second card (the mutant) times out here and the
+        # asserts below fail, in place of a hang.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(release.wait(), 5)
+        return await real(title, detail, context, **kw)
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", slow)
+    first = asyncio.ensure_future(w.ute.build_tool(GAP, ["crm:read"], BRIEF))
+    await waiting.wait()
+    second = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    release.set()
+    told = await first
+    assert "in_work" in second and second.startswith("build_tool refused: the gap")
+    assert told.startswith("The tool of the gap"), told
+    assert len(w.cards) == 1 and _acquired(w) == 1 and w.moves == []
+    assert set() == w.ute._OPEN_GAPS
+
+
+@pytest.mark.parametrize("path", ["pass", "decline", "refused", "busy", "fault", "cancel"])
+async def test_the_gap_marker_clears_on_each_exit_path(
+        chat: Any, path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fix round P3-2 and P3-3. The marker of the gap clears on a pass, a
+    decline, a refusal after the card, a build that never started, a fault
+    and a cancel. Then a later call for the gap can run again.
+
+    Mutation: clear the marker on the pass path only -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    if path == "decline":
+        w.answers = [False]
+    elif path == "refused":
+        w.gaps = [gap_row(thread=w.engine.thread),
+                  gap_row(thread=w.engine.thread, outcome="declined")]
+    elif path == "busy":
+        async def busy() -> Any:
+            raise sb.SandboxBusy("busy")
+        monkeypatch.setattr(w.broker, "acquire_tool", busy)
+    elif path == "fault":
+        async def boom(build: Any) -> None:
+            raise RuntimeError("a model fault")
+        w.script = boom
+    elif path == "cancel":
+        async def hang(build: Any) -> None:
+            await asyncio.sleep(3600)
+        w.script = hang
+    task = asyncio.ensure_future(w.ute.build_tool(GAP, ["crm:read"], BRIEF))
+    if path == "cancel":
+        while not w.sessions:
+            await asyncio.sleep(0.01)
+        assert {(ENGINE_ORG, GAP)} == w.ute._OPEN_GAPS, "the marker holds the build"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # The shielded move: a cancel closes the gap, or the build row of the
+        # engine would make has_build_row refuse each later call (mutant P2).
+        assert w.moves == ["build_failed"], w.moves
+    else:
+        await task
+    assert set() == w.ute._OPEN_GAPS, path
+
+
+@pytest.mark.parametrize("fault", ["refused", "value", "unsafe", "oserror"])
+async def test_a_fault_after_the_acquire_moves_the_gap_to_build_failed(
+        chat: Any, fault: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fix round, the entry fault (task 4222). A fault of ``_reset_package``
+    comes after ``acquire_tool``, and the engine wrote its build row. The gap
+    moves to ``build_failed``, the sandbox is released and the answer is a
+    clean build failure, even for an OSError. A refusal or a busy broker
+    before the acquire still answers "not started" (see the ``busy`` path
+    above).
+
+    Mutation: drop the BuildStartFault branch of build_tool, or the wrap of
+    _reset_package in start_build -> red."""
+    from acb_skills import safe_open
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    raised = {"refused": sb.SandboxRefused("no"), "value": ValueError("bad"),
+              "unsafe": safe_open.UnsafePath("bad path"), "oserror": OSError("disk")}[fault]
+
+    async def reset(build: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(w.ute, "_reset_package", reset)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    assert told.startswith("The build of the gap"), told
+    assert w.moves == ["build_failed"]
+    assert _acquired(w) == 1 and ("release",) in w.broker.calls
+    assert w.sessions == [] and set() == w.ute._OPEN_GAPS
+
+
+@pytest.mark.parametrize("skew", ["thread", "org"])
+async def test_the_broker_binding_and_the_artifact_context_must_agree(
+        chat: Any, skew: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fence for the last check of ``_chat_turn`` (R7, mutant O9). The broker
+    keys the build by its own read of the binding. When that read names
+    another org or another thread than the artifact context, nothing starts.
+
+    Mutation: drop the (org, thread) comparison of _chat_turn -> red."""
+    from types import SimpleNamespace
+
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    real = sb.read_tool_binding()
+    other = {"thread": {"thread": real.thread + "-other"},
+             "org": {"org": "bbbbbbbb-0000-4000-8000-000000000001"}}[skew]
+    skewed = SimpleNamespace(**{**vars(real), **other}) if hasattr(real, "__dict__") else None
+    if skewed is None:
+        import dataclasses
+        skewed = dataclasses.replace(real, **other)
+    monkeypatch.setattr(sb, "read_tool_binding", lambda: skewed)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    assert told == w.ute.REFUSED_OFF, told
+    assert w.reads == 0 and w.cards == [] and not w.broker.calls
+
+
+async def test_the_session_command_holds_no_grant_and_no_token(engine: Any) -> None:
+    """§12.4 done-when 36c (audit B4). The session ``run_command`` runs with
+    no egress grant, no ``env_file`` and so no ``METORITE_API_TOKEN``, and
+    with its own timeout inside the build budget. A grant that is still live
+    is revoked first.
+
+    Mutations: pass the env file of the smoke step, or skip the revoke, or
+    drop the cap of :data:`SESSION_COMMAND_MAX_S` -> red."""
+    ute = engine.ute
+    async with ute.start_build({"crm:read"}) as build:
+        engine.broker.hosts = ("pypi.org",)  # a grant that is still live
+        told = await ute._session_command(build, "ls /workspace/.run/pkg", 9999)
+        build.deadline = __import__("time").monotonic() + 5
+        await ute._session_command(build, "true", 60)
+        tools = {t.name: t for t in ute._session_tools(build, asyncio.Event())}
+        await tools["run_command"].func("echo hi", 30)
+    assert told.startswith("[exit code 0]")
+    execs = engine.broker.execs()
+    assert len(execs) == 3
+    for _exec, command, env_file, hosts, timeout_s in execs:
+        assert env_file == {} and hosts is None, (command, env_file, hosts)
+        assert "METORITE_API_TOKEN" not in command
+        assert 0 < timeout_s <= ute.SESSION_COMMAND_MAX_S
+    assert execs[0][4] == ute.SESSION_COMMAND_MAX_S
+    assert execs[1][4] <= 5
+    assert engine.stores.mints == [], "no session command mints a capability"
+
+
+async def test_the_build_session_holds_its_own_tools_only(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """§12.4 done-when 35 (decision 13). The session builds on the one
+    harness with the flags of ``code_task``, the model
+    ``user_tool_build_model``, a store over ``pkg/`` and the tools
+    ``run_command`` and ``smoke_test``. The pin withholds and refuses each
+    other tool. The store refuses a path outside ``pkg/``.
+
+    Mutations: drop the pin from the middleware, or add a name to
+    ``SESSION_TOOLS`` -> red."""
+    from acb_skills.tool_guard import RefuseTools, WithholdTools
+    from agent_framework import AgentFileStore, FunctionInvocationContext, tool
+    from orchestrator import code_session
+
+    ute = engine.ute
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(engine.settings, "user_tool_build_model", "tier-test", raising=False)
+    monkeypatch.setattr(code_session, "harness_client",
+                        lambda model, **kw: seen.setdefault("model", model) and object())
+    monkeypatch.setattr(code_session, "coding_harness_agent",
+                        lambda client, **kw: seen.update(kw) or SimpleNamespace())
+    async with ute.start_build({"crm:read"}) as build:
+        ute._session_agent(build, asyncio.Event())
+        store = seen["store"]
+        assert isinstance(store, AgentFileStore)
+        await store.write("main.py", "print(1)\n")
+        assert await store.read("main.py") == "print(1)\n"
+        assert (build.tool_data / "pkg" / "main.py").is_file()
+        for bad in ("../x.py", "a/b.py", ".hidden", "/etc/passwd", ""):
+            with pytest.raises(ValueError):
+                await store.write(bad, "x")
+        with pytest.raises(ValueError):
+            await store.create_directory("sub")
+    assert seen["model"] == "tier-test"
+    assert {t.name for t in seen["tools"]} == {"run_command", "smoke_test"}
+    for flag, value in code_session.HARNESS_FLAGS.items():
+        assert seen[flag] is value, flag
+    pin = seen["middleware"]
+    assert [type(m) for m in pin] == [WithholdTools, RefuseTools]
+    assert ute.SESSION_FILE_TOOLS | {"run_command", "smoke_test"} == ute.SESSION_TOOLS
+
+    async def noop() -> str:
+        return "ran"
+
+    foreign = [tool(noop, name=n) for n in ("web_search", "request_network_access",
+                                              "code_task", "file_memory_write")]
+    own = [tool(noop, name=n) for n in sorted(ute.SESSION_TOOLS)]
+    ctx = SimpleNamespace(options={"tools": [*foreign, *own]})
+
+    async def nothing() -> None:
+        return None
+
+    await pin[0].process(ctx, nothing)
+    assert {t.name for t in ctx.options["tools"]} == ute.SESSION_TOOLS
+    for one in foreign:
+        call = FunctionInvocationContext(function=one, arguments={}, tools=[])
+        ran: list[str] = []
+
+        async def go(ran: list[str] = ran) -> None:
+            ran.append("x")
+
+        await pin[1].process(call, go)
+        assert ran == [] and "not a tool of this build session" in str(call.result)
+    call = FunctionInvocationContext(function=own[0], arguments={}, tools=[])
+    ran2: list[str] = []
+
+    async def go2() -> None:
+        ran2.append("x")
+
+    await pin[1].process(call, go2)
+    assert ran2 == ["x"]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1483,3 +2061,622 @@ async def test_a_full_tool_data_fails_the_smoke_test(real_build: Any,
         await _stop(real.broker)
     assert result.exit_code == 0 and not result.passed
     assert (result.outcome, result.error_class) == ("failed", real.ute.QUOTA)
+
+
+class _StubBuildModel:
+    """A scripted model of the build session. It writes the package with the
+    file tools of the session, lists it with the session ``run_command``,
+    and calls ``smoke_test``. It then waits, and the pass ends the session."""
+
+    def __init__(self, ute: Any, build: Any, done: asyncio.Event,
+                 files: dict[str, bytes], seen: list[str]) -> None:
+        self.tools = {t.name: t for t in ute._session_tools(build, done)}
+        self.store = ute._store_of(build)
+        self.files = files
+        self.seen = seen
+
+    def create_session(self) -> None:
+        return None
+
+    async def run(self, task: str, session: Any = None) -> None:
+        self.seen.append(task)
+        for name, data in self.files.items():
+            await self.store.write(name, data.decode("utf-8"))
+        listed = await self.tools["run_command"].func("ls /workspace/.run/pkg", 30)
+        self.seen.append(listed)
+        self.seen.append(await self.tools["run_command"].func(
+            "env | grep -c METORITE_API_TOKEN || true", 30))
+        self.seen.append(await self.tools["smoke_test"].func())
+        await asyncio.sleep(3600)
+
+
+@pytest.mark.sandbox_docker
+async def test_the_chat_builds_a_read_only_tool_end_to_end(
+        real_build: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """§12.4 done-when 36. The chat path end to end with a stub model, on a
+    real broker, a real proxy and the door kit. The chat calls
+    ``build_tool``, the card approves, the session writes the package and
+    calls ``smoke_test``, and the tool reads two pages through the door and
+    passes. The session commands hold no token. The gap stays ``no_match``.
+    The sandbox_docker job has no database, so the gap stores are fakes."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills import ask_tools, egress
+    from acb_skills.tool_packs import PACK_RUN_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+    from gateway.studio import tool_gaps, user_tool_runs
+
+    from tests.unit._sandbox_broker_fakes import bound_run as _bound
+
+    real = real_build
+    ute = real.ute
+    lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+    files = _fixture_package(_READ_TWO_PAGES, reads=["crm:read", "projects:read"], lock=lock)
+    monkeypatch.setattr(real.settings, "user_tool_find_enabled", True)
+    monkeypatch.setattr(real.settings, "sandbox_door_orgs", real.kit.ORG_A)
+    thread = str(uuid.uuid4())
+    moves: list[str] = []
+    cards: list[dict[str, Any]] = []
+    seen: list[str] = []
+
+    async def read_gap(db: Any, gap_id: str) -> Any:
+        return gap_row(thread=thread, member_email=real.kit.MEMBER)
+
+    async def has_build_row(db: Any, gap_id: str) -> bool:
+        return False
+
+    async def set_gap_outcome(db: Any, gap_id: str, outcome: str) -> bool:
+        moves.append(outcome)
+        return True
+
+    async def request_confirmation(title: str, detail: str = "", context: str = "",
+                                   **kw: Any) -> bool:
+        cards.append({"context": context, **kw})
+        return True
+
+    async def unmarked(ctx: Any = None) -> bool:
+        return False
+
+    monkeypatch.setattr(tool_gaps, "read_gap", read_gap)
+    monkeypatch.setattr(user_tool_runs, "has_build_row", has_build_row)
+    monkeypatch.setattr(tool_gaps, "set_gap_outcome", set_gap_outcome)
+    monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
+    monkeypatch.setattr(egress, "session_is_marked", unmarked)
+    monkeypatch.setattr(ute, "_session_agent", lambda build, done: _StubBuildModel(
+        ute, build, done, files, seen))
+    token = bind_tenant(real.kit.ORG_A)
+    try:
+        with _bound(real.kit.ORG_A, "orchestrator", member=real.kit.MEMBER, thread=thread):
+            derive_artifact_context(run_id=CHAT_RUN, **{PACK_RUN_KEY: "key-e2e"})
+            try:
+                told = await ute.build_tool(GAP, ["crm:read", "projects:read"], BRIEF)
+            finally:
+                await real.broker.end_run()
+    finally:
+        release_tenant(token)
+        await _stop(real.broker)
+    assert told.startswith("The tool of the gap"), (told, seen[-1:])
+    assert len(cards) == 1 and moves == []
+    assert "main.py" in seen[1], seen[1]
+    assert seen[2].strip().endswith("0"), "a session command holds no token"
+    assert seen[3].startswith("smoke_test passed"), seen[3]
+    smoke = [r for r in real.rows if r["phase"] == "smoke"]
+    assert len(smoke) == 1 and smoke[0]["api_reads"] == 2
+    assert smoke[0]["gap_id"] == GAP
+    assert real.rows[-1]["phase"] == "build" and real.rows[-1]["outcome"] == "succeeded"
+    assert real.caps == {}, "the round revoked its capability"
+
+
+# ── SBX-5b2: the host package check (done-when 16 and 17) ──────────────────
+#
+# Task 4293, ``agent_sandbox.md`` §12.6 decisions 7 and 19. No production
+# module calls ``user_tool_pkgcheck`` yet. SBX-5b3 calls it from the persist
+# step. So these tests call the module directly, through
+# ``httpx.MockTransport``, and never reach the network.
+
+_PKG_NOW = __import__("datetime").datetime(2026, 11, 29, 12, 0, tzinfo=__import__("datetime").UTC)
+_PKG_OLD = "2026-01-02T03:04:05.000000Z"
+_PKG_HOSTS = {"pypi.org", "api.osv.dev"}
+#: The locked hash. The first file of ``_pkg_pypi`` carries it, and each
+#: other file has its own hash.
+_PKG_SHA = "a" * 64
+
+
+def _pkg_pypi(*, uploads: list[str] | None = None, expression: str | None = "MIT",
+              classifiers: list[str] | None = None) -> dict[str, Any]:
+    info: dict[str, Any] = {"classifiers": classifiers or []}
+    if expression is not None:
+        info["license_expression"] = expression
+    times = [_PKG_OLD] if uploads is None else uploads
+    files = [{"upload_time_iso_8601": t,
+              "digests": {"sha256": _PKG_SHA if i == 0 else f"{i:064x}"}}
+             for i, t in enumerate(times)]
+    return {"info": info, "urls": files}
+
+
+class _PkgWorld:
+    """A stub of PyPI and OSV. Each request must go to one of the two hosts
+    (the host fence of decision 7)."""
+
+    def __init__(self) -> None:
+        self.pypi: dict[str, Any] = {}
+        self.osv: dict[str, Any] = {}
+        self.status: dict[str, int] = {}
+        self.raw: dict[str, bytes] = {}
+        self.delay: float = 0.0
+        self.fault: Exception | None = None
+        self.seen: list[Any] = []
+
+    async def handler(self, request: Any) -> Any:
+        import httpx
+
+        assert request.url.scheme == "https"
+        assert request.url.host in _PKG_HOSTS, request.url.host
+        self.seen.append(request)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fault is not None:
+            raise self.fault
+        if request.url.host == "pypi.org":
+            key = request.url.path
+            body: Any = self.pypi.get(key, _pkg_pypi())
+        else:
+            import json as _json
+            query = _json.loads(request.content)
+            assert query["package"]["ecosystem"] == "PyPI"
+            key = f"osv:{query['package']['name']}:{query.get('page_token', '')}"
+            body = self.osv.get(key, {})
+        status = self.status.get(key, 200)
+        if key in self.raw:
+            return httpx.Response(status, content=self.raw[key])
+        return httpx.Response(status, json=body)
+
+    def client(self) -> Any:
+        import httpx
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
+
+
+async def _pkg_check(world: _PkgWorld, lock: dict[str, Any]) -> Any:
+    """A plain version string gets the locked hash ``_PKG_SHA``."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    pins = {k: (v, _PKG_SHA) if isinstance(v, str) else v for k, v in lock.items()}
+    async with world.client() as client:
+        verdict = await pc.check_lock(pins, client=client, now=_PKG_NOW)
+    assert all(r.url.host in _PKG_HOSTS for r in world.seen)
+    return verdict
+
+
+def _pkg_vuln(**fields: Any) -> dict[str, Any]:
+    return {"vulns": [{"id": "GHSA-xxxx", **fields}]}
+
+
+@pytest.mark.parametrize("case", ["young", "advisory", "no_answer"])
+async def test_the_host_package_check_fails_closed(case: str) -> None:
+    """Done-when 16 (decision 7). A version younger than 14 days, a high
+    advisory, or a PyPI or OSV fault refuses the lock. A good lock passes.
+
+    Mutations: drop the age rule, ignore the OSV severity, or swallow the
+    timeout -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    assert await _pkg_check(world, {"Requests": "2.32.3"}) == pc.OK
+    assert next(r.url.path for r in world.seen) == "/pypi/requests/2.32.3/json"
+    world = _PkgWorld()
+    if case == "young":
+        # The locked file counts. An old locked wheel passes beside a new
+        # file, 14 days and 1 s old.
+        world.pypi["/pypi/requests/2.32.3/json"] = _pkg_pypi(
+            uploads=["2026-11-15T11:59:59Z", "2026-11-28T00:00:00Z"])
+        assert await _pkg_check(world, {"Requests": "2.32.3"}) == pc.OK
+        # An old sdist and a new locked wheel: the wheel is 1 s too young.
+        world = _PkgWorld()
+        world.pypi["/pypi/requests/2.32.3/json"] = _pkg_pypi(
+            uploads=["2026-11-15T12:00:01+00:00", _PKG_OLD])
+        want = pc.YOUNG
+    elif case == "advisory":
+        world.osv["osv:requests:"] = _pkg_vuln(database_specific={"severity": "HIGH"})
+        want = pc.ADVISORY_HIGH
+    else:
+        import httpx
+        world.fault = httpx.ConnectTimeout("no answer")
+        want = pc.TIMEOUT
+    verdict = await _pkg_check(world, {"Requests": "2.32.3"})
+    assert verdict == pc.Verdict(ok=False, reason=want, package="requests")
+
+
+@pytest.mark.parametrize("expression,classifiers,ok", [
+    ("GPL-3.0-only", [], False),
+    ("MIT AND GPL-3.0-only", [], False),
+    ("MIT OR GPL-3.0-only", [], True),
+    ("(Apache-2.0 OR GPL-2.0-only) AND BSD-3-Clause", [], True),
+    ("GPL-2.0-only OR LGPL-3.0-only AND MIT", [], False),
+    ("Apache-2.0 WITH LLVM-exception", [], False),
+    ("Apache-2.0+", [], False),
+    ("LicenseRef-Proprietary", [], False),
+    ("MIT AND", [], False),
+    ("bsd-2-clause", [], True),
+    ("BSD-3-Clause", [], True),
+    ("BSD-4-Clause", [], False),
+    ("0BSD", [], False),
+    ("MPL-2.0", [], True),
+    ("ISC", [], True),
+    (None, ["License :: OSI Approved :: BSD License"], True),
+    (None, ["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"], False),
+    (None, ["License :: OSI Approved :: MIT License",
+            "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"], False),
+    (None, ["Programming Language :: Python"], False),
+    (None, [], False),
+])
+async def test_a_licence_outside_the_list_stops_the_persist(
+        expression: str | None, classifiers: list[str], ok: bool) -> None:
+    """Done-when 17 (decision 7, ``ai_studio.md`` §19.5). The expression
+    comes first, then the ``License ::`` classifiers. AND needs each term on
+    the list, and OR needs one. No licence refuses. The free text
+    ``info.license`` is never read.
+
+    Mutation: make the licence rule always pass -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    body = _pkg_pypi(expression=expression, classifiers=classifiers)
+    body["info"]["license"] = "MIT"  # free text: never trusted
+    world.pypi["/pypi/pkg/1.0/json"] = body
+    verdict = await _pkg_check(world, {"pkg": "1.0"})
+    if ok:
+        assert verdict == pc.OK
+    else:
+        assert not verdict.ok and verdict.package == "pkg"
+        assert verdict.reason in {pc.LICENCE_OUTSIDE, pc.LICENCE_MISSING}
+
+
+@pytest.mark.parametrize("vuln,reason", [
+    ({"database_specific": {"severity": "CRITICAL"}}, "advisory_high"),
+    ({"database_specific": {"severity": "MODERATE"}}, None),
+    ({"database_specific": {"severity": "WEIRD"}}, "advisory_unscored"),
+    ({}, "advisory_no_severity"),
+    ({"severity": []}, "advisory_no_severity"),
+    ({"severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"}]}, None),
+    ({"database_specific": {"severity": "LOW"},
+      "severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V2", "score": "AV:N/AC:L/Au:N/C:P/I:P/A:P"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V2", "score": "AV:N/AC:M/Au:N/C:N/I:P/A:N"}]}, None),
+    ({"severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/"
+                    "VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"}]}, "advisory_unscored"),
+    ({"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L"}]}, "advisory_unscored"),
+    ({"severity": [{"type": "CVSS_V3", "score": "7.5"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V3", "score": "6.9"}]}, None),
+    # GHSA-g3rq-g295-4j3m (jinja2 2.10): v3 5.3, MODERATE, and a v4 vector.
+    # The v4 vector is ignored, because v3 and the label are usable.
+    ({"database_specific": {"severity": "MODERATE"},
+      "severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N"},
+                   {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/"
+                    "VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"}]}, None),
+    ({"database_specific": {"severity": "LOW"},
+      "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, None),
+    ({"severity": [{"type": "CVSS_V3", "score": "5.3"},
+                   {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, None),
+    ({"severity": [{"type": "CVSS_V3", "score": "7.1"},
+                   {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, "advisory_high"),
+    ({"database_specific": {"severity": "HIGH"},
+      "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}]}, "advisory_high"),
+])
+async def test_the_osv_severity_rule(vuln: dict[str, Any], reason: str | None) -> None:
+    """Decision 19: the label HIGH or CRITICAL, a CVSS score of 7.0 or more,
+    or no severity refuses. A vector that the module cannot score (CVSS v4,
+    or a part vector) refuses too, so the rule fails closed."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = _pkg_vuln(**vuln)
+    verdict = await _pkg_check(world, {"pkg": "1.0"})
+    assert verdict == (pc.OK if reason is None else pc.Verdict(False, reason, "pkg"))
+
+
+@pytest.mark.parametrize("vector,score", [
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", 9.8),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", 10.0),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", 6.1),
+    ("CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", 5.5),
+    ("CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N", 5.9),
+    ("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", 8.8),
+    ("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:L/I:L/A:N", 6.4),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", 0.0),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U", 9.8),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H", None),
+    ("CVSS:3.1/AV:N/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", None),
+    ("CVSS:2.0/AV:N/AC:L/Au:N/C:P/I:P/A:P", None),
+])
+def test_the_cvss3_base_score(vector: str, score: float | None) -> None:
+    """The CVSS v3.1 base score, against the scores of the FIRST calculator.
+    A part vector, a repeated metric or another version gives None."""
+    from acb_skills.user_tool_pkgcheck import cvss3_base_score
+
+    assert cvss3_base_score(vector) == score
+
+
+async def test_each_pypi_or_osv_fault_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision 19: a call over its time, a status that is not 200, a
+    transport error, bad JSON, a missing field and a page token loop all
+    refuse. An empty lock passes with no call."""
+    import httpx
+    from acb_skills import user_tool_pkgcheck as pc
+
+    path = "/pypi/pkg/1.0/json"
+    world = _PkgWorld()
+    assert await _pkg_check(world, {}) == pc.OK and world.seen == []
+
+    async def refused(world: _PkgWorld) -> str | None:
+        verdict = await _pkg_check(world, {"pkg": "1.0"})
+        assert verdict.package == "pkg" or verdict.ok
+        return verdict.reason
+
+    world = _PkgWorld()
+    world.status[path] = 404
+    assert await refused(world) == pc.HTTP_STATUS
+    world = _PkgWorld()
+    world.status["osv:pkg:"] = 503
+    assert await refused(world) == pc.HTTP_STATUS
+    world = _PkgWorld()
+    world.status[path] = 301  # no redirect is followed
+    assert await refused(world) == pc.HTTP_STATUS
+    world = _PkgWorld()
+    world.raw[path] = b"<html>not json"
+    assert await refused(world) == pc.BAD_JSON
+    world = _PkgWorld()
+    world.raw["osv:pkg:"] = b"{"
+    assert await refused(world) == pc.BAD_JSON
+    world = _PkgWorld()
+    world.pypi[path] = {"info": {"license_expression": "MIT"}}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = {"info": {"license_expression": "MIT"},
+                        "urls": [{"digests": {"sha256": _PKG_SHA}}]}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = {"info": {"license_expression": "MIT"}, "urls": ["x.whl"]}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = _pkg_pypi(uploads=["2026-01-02T03:04:05"])  # no zone
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = _pkg_pypi(uploads=[])
+    assert await refused(world) == pc.NO_FILES
+    world = _PkgWorld()
+    world.pypi[path] = _pkg_pypi(uploads=["2027-01-01T00:00:00Z"])  # a skewed clock
+    assert await refused(world) == pc.YOUNG
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"vulns": "many"}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.fault = httpx.ConnectError("refused")
+    assert await refused(world) == pc.HTTP_ERROR
+    world = _PkgWorld()
+    world.fault = httpx.ReadTimeout("slow")
+    assert await refused(world) == pc.TIMEOUT
+    monkeypatch.setattr(pc, "MAX_BODY_BYTES", 10)
+    world = _PkgWorld()
+    assert await refused(world) == pc.TOO_LARGE
+    monkeypatch.setattr(pc, "MAX_BODY_BYTES", 8 * 1024 * 1024)
+
+    # A page token: page 2 is read, and its advisory counts.
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"vulns": [], "next_page_token": "p2"}
+    world.osv["osv:pkg:p2"] = _pkg_vuln(database_specific={"severity": "CRITICAL"})
+    assert await refused(world) == pc.ADVISORY_HIGH
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"vulns": [], "next_page_token": "p2"}
+    world.osv["osv:pkg:p2"] = {"vulns": []}
+    assert await refused(world) is None
+    # A token that never ends refuses after MAX_OSV_PAGES.
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"next_page_token": "loop"}
+    world.osv["osv:pkg:loop"] = {"next_page_token": "loop"}
+    assert await refused(world) == pc.OSV_PAGED
+    assert len([r for r in world.seen if r.url.host == "api.osv.dev"]) == pc.MAX_OSV_PAGES
+
+
+async def test_a_slow_call_and_a_slow_check_refuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision 19: one call has 10 s, and the whole check has 30 s. Each
+    limit is cut here, so the test runs fast. A timeout refuses and is never
+    swallowed.
+
+    Mutation: catch the timeout and pass -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    assert (pc.CONNECT_TIMEOUT_S, pc.CALL_TIMEOUT_S, pc.CHECK_TIMEOUT_S) == (5.0, 10.0, 30.0)
+    monkeypatch.setattr(pc, "CALL_TIMEOUT_S", 0.05)
+    world = _PkgWorld()
+    world.delay = 1.0
+    verdict = await _pkg_check(world, {"pkg": "1.0"})
+    assert verdict == pc.Verdict(False, pc.TIMEOUT, "pkg")
+
+    # Each call is inside its own limit, but the sum is not.
+    monkeypatch.setattr(pc, "CALL_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(pc, "CHECK_TIMEOUT_S", 0.15)
+    monkeypatch.setattr(pc, "MAX_PARALLEL", 1)
+    world = _PkgWorld()
+    world.delay = 0.06
+    verdict = await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"})
+    assert verdict.ok is False and verdict.reason == pc.DEADLINE
+    assert verdict.package in {"aaa", "bbb"}
+
+
+@pytest.mark.parametrize("lock,reason", [
+    ({"../evil": "1.0"}, "bad_name"),
+    ({"pkg/../x": "1.0"}, "bad_name"),
+    ({"pkg?x=1": "1.0"}, "bad_name"),
+    ({"-pkg": "1.0"}, "bad_name"),
+    ({"pkg": "1.0/../../x"}, "bad_version"),
+    ({"pkg": "1.0#frag"}, "bad_version"),
+    ({"pkg": "1.0+local"}, "bad_version"),
+    ({"pkg": "latest"}, "bad_version"),
+    ({"pkg": ""}, "bad_version"),
+    ({"pkg": ("1.0",)}, "bad_version"),
+    ({"pkg": ("1.0", "A" * 64)}, "bad_hash"),
+    ({"pkg": ("1.0", "a" * 63)}, "bad_hash"),
+    ({"pkg": ("1.0", "sha256:" + "a" * 64)}, "bad_hash"),
+    ({"pkg": ("1.0", "a" * 64 + "/x")}, "bad_hash"),
+    ({"Foo_Bar": "1.0", "foo-bar": "1.0"}, "duplicate_name"),
+])
+async def test_a_bad_name_or_version_refuses_before_any_call(
+        lock: dict[str, str], reason: str) -> None:
+    """Decision 19: a name or a version outside the strict pattern refuses
+    before any call, so no URL injection reaches PyPI or OSV."""
+    world = _PkgWorld()
+    verdict = await _pkg_check(world, lock)
+    assert verdict.ok is False and verdict.reason == reason
+    assert world.seen == []
+
+
+async def test_the_name_is_normalised_and_the_first_refusal_wins() -> None:
+    """PEP 503: ``Zope.Interface`` asks for ``zope-interface``. Of two
+    refused packages, the first in name order is named."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    world.pypi["/pypi/zope-interface/7.1/json"] = _pkg_pypi(expression="GPL-3.0-only")
+    world.pypi["/pypi/aaa/1.0/json"] = _pkg_pypi(uploads=["2026-11-28T00:00:00Z"])
+    verdict = await _pkg_check(world, {"Zope.Interface": "7.1", "aaa": "1.0"})
+    assert verdict == pc.Verdict(False, pc.YOUNG, "aaa")
+    paths = {r.url.path for r in world.seen if r.url.host == "pypi.org"}
+    assert paths == {"/pypi/zope-interface/7.1/json", "/pypi/aaa/1.0/json"}
+
+
+def test_the_package_check_reaches_two_hosts_only() -> None:
+    """The host fence of decision 7: the module names ``pypi.org`` and
+    ``api.osv.dev`` and no other URL. It imports no database, Redis or
+    settings module, and no production module imports it yet (SBX-5b3
+    adds the first caller and edits this fence)."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    src = (REPO_ROOT / "packages/acb_skills/acb_skills/user_tool_pkgcheck.py").read_text(
+        encoding="utf-8")
+    assert {pc.PYPI_HOST, pc.OSV_HOST} == _PKG_HOSTS
+    hosts = re.findall(r"https?://([^/\"\s]+)", src)
+    assert hosts and set(hosts) == {"{PYPI_HOST}", "{OSV_HOST}"}, hosts
+    assert "http://" not in src
+    # P3 and F2: the own client reads no proxy env, and no call follows a
+    # redirect.
+    assert "trust_env=False" in src
+    assert src.count("client.stream(") == 1
+    assert "follow_redirects=False) as resp" in src
+    for banned in ("acb_common", "redis", "sqlalchemy", "asyncpg", "os.environ", "getenv"):
+        assert banned not in src, banned
+    callers = [
+        p for p in (REPO_ROOT / "apps").rglob("*.py")
+        if "user_tool_pkgcheck" in p.read_text(encoding="utf-8", errors="ignore")
+    ] + [
+        p for p in (REPO_ROOT / "packages").rglob("*.py")
+        if p.name != "user_tool_pkgcheck.py"
+        and "user_tool_pkgcheck" in p.read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert callers == [], callers
+
+
+async def test_the_age_is_the_age_of_the_locked_file() -> None:
+    """Decision 19: the age is the upload time of the file whose sha256 is
+    locked. An old sdist and a new locked wheel refuse ``young``. A lock of
+    the old sdist passes. A hash that no file has refuses ``hash_unknown``.
+
+    Mutations: drop the hash match, or take the earliest file -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    body = _pkg_pypi(uploads=["2026-11-28T00:00:00Z", _PKG_OLD])  # wheel, sdist
+    sdist = body["urls"][1]["digests"]["sha256"]
+
+    async def check(lock: dict[str, Any]) -> Any:
+        world = _PkgWorld()
+        world.pypi["/pypi/pkg/1.0/json"] = body
+        return await _pkg_check(world, lock)
+
+    assert await check({"pkg": "1.0"}) == pc.Verdict(False, pc.YOUNG, "pkg")
+    assert await check({"pkg": ("1.0", sdist)}) == pc.OK
+    assert await check({"pkg": ("1.0", "c" * 64)}) == pc.Verdict(
+        False, pc.HASH_UNKNOWN, "pkg")
+
+
+async def test_a_deep_json_body_refuses_and_leaves_no_task() -> None:
+    """F1: a body of nested lists raises ``RecursionError`` in the parser.
+    Each path refuses, for PyPI and for OSV, with two packages. The task
+    group awaits each task, so no task outlives the client.
+
+    Mutation: do not catch ``RecursionError`` -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    deep = b"[" * 200_000 + b"]" * 200_000
+    world = _PkgWorld()
+    world.raw["/pypi/aaa/1.0/json"] = deep
+    world.raw["osv:bbb:"] = deep
+    before = asyncio.all_tasks()
+    verdict = await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"})
+    assert verdict == pc.Verdict(False, pc.BAD_JSON, "aaa")
+    world = _PkgWorld()
+    world.raw["osv:bbb:"] = deep
+    assert await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"}) == pc.Verdict(
+        False, pc.BAD_JSON, "bbb")
+    assert asyncio.all_tasks() <= before
+
+
+async def test_an_unexpected_fault_refuses_internal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F1: an exception that the rules do not name refuses ``internal``. It
+    never escapes, and the other package still gets its verdict."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    real = pc._check_licence
+
+    def broken(info: Any) -> None:
+        if info.get("license_expression") == "boom":
+            raise KeyError("x")
+        real(info)
+
+    monkeypatch.setattr(pc, "_check_licence", broken)
+    world = _PkgWorld()
+    world.pypi["/pypi/bbb/1.0/json"] = _pkg_pypi(expression="boom")
+    verdict = await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"})
+    assert verdict == pc.Verdict(False, pc.INTERNAL, "bbb")
+
+
+async def test_a_redirect_is_never_followed() -> None:
+    """F2 (R7): a 302 with a Location refuses, also when the caller's client
+    follows redirects. No request reaches the Location target.
+
+    Mutation: let the redirect through -> red."""
+    import httpx
+    from acb_skills import user_tool_pkgcheck as pc
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host == "pypi.org":
+            return httpx.Response(302, headers={"Location": "https://evil.example/x.json"})
+        return httpx.Response(200, json=_pkg_pypi())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                 follow_redirects=True) as client:
+        verdict = await pc.check_lock({"pkg": ("1.0", _PKG_SHA)}, client=client,
+                                      now=_PKG_NOW)
+    assert verdict.ok is False and verdict.reason in {pc.HTTP_STATUS, pc.WRONG_HOST}
+    assert "evil.example" not in seen and seen == ["pypi.org"]
+
+
+async def test_a_clock_with_no_zone_raises_before_any_call() -> None:
+    """F3: a ``now`` with no time zone is a fault of the caller. It raises
+    ``ValueError`` before any call (the choice of SBX-5b2)."""
+    import datetime as dt
+
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    async with world.client() as client:
+        with pytest.raises(ValueError):
+            await pc.check_lock({"pkg": ("1.0", _PKG_SHA)}, client=client,
+                                now=dt.datetime(2026, 11, 29, 12, 0))
+    assert world.seen == []

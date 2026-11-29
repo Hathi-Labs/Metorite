@@ -10,6 +10,13 @@
  * with the idle and done ones as rows that open. The graph never draws on a
  * phone.
  *
+ * AMR-9: under the counts, a compact list of the delivery rail and the People
+ * station says who holds the work now. It draws no line.
+ *
+ * AMR-10: above that list, the four groups of the program strip draw as a
+ * compact list. Its numbers are plain text, because the phone has no map to
+ * filter.
+ *
  * ⚠️ A question is answered through the one list of agent questions
  * (`QuestionsView`, the card `AgentQuestionCard`). This view adds no answer
  * path. A session opens in the bottom sheet of the shared `Modal`.
@@ -21,6 +28,9 @@ import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 
+import { NO_DATA_MARK, batonBoard, personRowText, stationText, toneMark } from "../lib/agentBaton";
+import { RAIL_LABEL } from "../lib/agentMap";
+import { programStrip } from "../lib/agentProgram";
 import {
   type LensCounts,
   type LensModel,
@@ -36,10 +46,16 @@ import {
 } from "../lib/agentLenses";
 import { PHONE_MORE, PHONE_PAGE, WINDOW_ABOVE, allSessionsOf, attention, rankSessions, subTotals } from "../lib/agentScale";
 import { useWindowedList } from "../lib/windowedList";
-import { NO_MATCH_COPY, NO_ORCHESTRATOR } from "./AgentBoardList";
-import { TileCounts } from "./AgentOverview";
+import { AgentProgramStrip } from "./AgentProgramStrip";
 import { SessionCard, pressKeys } from "./AgentSessionCard";
-import { Squares, SubBar } from "./AgentSquares";
+import {
+  NO_MATCH_COPY,
+  STARTED_DIRECTLY,
+  STARTED_DIRECTLY_TIP,
+  Squares,
+  SubBar,
+  TileCounts,
+} from "./AgentSquares";
 import { QuestionsView } from "./QuestionsView";
 
 /** One level of the phone view. An empty path is the first screen. */
@@ -57,6 +73,8 @@ export const PHONE_FIND_LABEL = "Find a session, task or subagent";
 export interface AgentsPhoneProps {
   model: LensModel;
   nowMs: number;
+  /** AMR-10: the read holds only the first sessions, so the strip counts read "N+". */
+  truncated?: boolean;
   nameOf: (email: string) => string;
   onOpenSession: (session: LensSession) => void;
   onOpenTask: (taskId: string) => void;
@@ -169,6 +187,8 @@ export function AgentsPhone(props: AgentsPhoneProps) {
   const match = (list: readonly LensSession[]) => list.filter((s) => matchesFind(s, find, nameOf(s.person)));
   const all = match(model.sessions);
   const counts = countStates(all);
+  const board = batonBoard(model.sessions, nowMs);
+  const program = programStrip(model.sessions, board, { nowMs, truncated: props.truncated ?? false });
 
   /** Ten cards, then "Show more". */
   const paged = (sessions: readonly LensSession[], key: string) => {
@@ -187,7 +207,7 @@ export function AgentsPhone(props: AgentsPhoneProps) {
 
   const person = step && "person" in step ? model.people.find((p) => p.person === step.person) : undefined;
   const group = step && "key" in step ? person?.groups.find((g) => g.key === step.key) : undefined;
-  const groupName = (g: { orch: LensSession | null }) => g.orch?.name ?? NO_ORCHESTRATOR;
+  const groupName = (g: { orch: LensSession | null }) => g.orch?.name ?? STARTED_DIRECTLY;
 
   const stepWord = (s: PhoneStep | undefined): string => {
     if (!s) return "Agents";
@@ -244,6 +264,26 @@ export function AgentsPhone(props: AgentsPhoneProps) {
               ) : null,
             )}
           </div>
+        ) : null}
+        {!find.trim() ? <AgentProgramStrip groups={program} compact /> : null}
+        {!find.trim() ? (
+          <section aria-label={RAIL_LABEL} data-agent-phone-rail="" className="flex flex-col gap-1.5">
+            <h3 className="text-xs font-medium text-muted-foreground">{RAIL_LABEL}</h3>
+            <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+              {board.stations.map((row) => (
+                <li key={row.key} data-agent-phone-station={row.key} className="flex items-center gap-2 px-3 py-1.5 text-xs text-foreground">
+                  <span aria-hidden className={`size-2 shrink-0 rounded-full ${row.data && row.count > 0 ? toneMark(row.tone) : NO_DATA_MARK}`} />
+                  <span className="min-w-0 truncate">{stationText(row)}</span>
+                </li>
+              ))}
+              {board.people.map((row) => (
+                <li key={row.person} data-agent-phone-person={row.person} className="flex items-center gap-2 px-3 py-1.5 text-xs text-foreground">
+                  <span aria-hidden className={`size-2 shrink-0 rounded-full ${toneMark(row.tone)}`} />
+                  <span className="min-w-0 truncate">{personRowText(row, nameOf)}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
         ) : null}
         {find.trim() ? (
           <section aria-label="Matches" className="flex flex-col gap-2">
@@ -324,7 +364,7 @@ export function AgentsPhone(props: AgentsPhoneProps) {
           return (
             <Row
               key={g.key}
-              label={`${g.orch ? `Orchestrator ${g.orch.name}` : NO_ORCHESTRATOR}. ${countLabel(c)}.`}
+              label={`${g.orch ? `Orchestrator ${g.orch.name}` : STARTED_DIRECTLY}. ${countLabel(c)}.`}
               onOpen={() => go({ kind: "group", person: person.person, key: g.key })}
               head={
                 <>
@@ -332,7 +372,9 @@ export function AgentsPhone(props: AgentsPhoneProps) {
                     <Icon name="Bot" size={16} aria-hidden />
                   </span>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm font-semibold text-foreground">{groupName(g)}</span>
+                    <span className="truncate text-sm font-semibold text-foreground" title={g.orch ? undefined : STARTED_DIRECTLY_TIP}>
+                      {groupName(g)}
+                    </span>
                     <TileCounts counts={c} />
                   </span>
                 </>

@@ -207,19 +207,23 @@ def _held(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @contextlib.contextmanager
 def _run(*, user: str = MEMBER, verified: bool = True, member: str | None = None,
-         session: str = THIS, memory: str | None = None) -> Iterator[None]:
+         session: str = THIS, memory: str | None = None, solo: bool = True) -> Iterator[None]:
     """The binding of one run: the run context, the artifact context and the
-    memory id, as ``test_chat_pin_tool.py`` binds them."""
+    memory id, as ``test_chat_pin_tool.py`` binds them. *solo* is what the run
+    boundary binds (``executor.run_is_solo``, task 4017)."""
     from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
+    from orchestrator.executor import _bind_solo_room, _release_solo_room
 
     with run_context_scope(), artifact_context_scope():
         bind_run_context(run_id="r-par11", user=user or None, member_verified=verified)
         bind_artifact_context(session_id=session, member=user if member is None else member,
                               batch_thread=False, agent_name="orchestrator", run_id="r-par11")
         binding = _bind_memory_user_id(memory if memory is not None else user)
+        token = _bind_solo_room(solo)
         try:
             yield
         finally:
+            _release_solo_room(token)
             _unbind_memory_user_id(binding)
 
 
@@ -338,6 +342,12 @@ async def test_topics_off_give_one_line(gw: Gateway) -> None:
     ({"user": ""}, ct._NO_MEMBER),
     ({"member": OTHER}, ct._NO_MEMBER),
     ({"memory": "room:par11-room"}, ct._SHARED_ROOM),
+    # Task 4017: a chosen chat id with an "@" makes a room id with an "@".
+    ({"memory": "room:team@x"}, ct._SHARED_ROOM),
+    # Task 4017: a real room with the typer's own address, and a room of one
+    # that others can read. The run boundary binds solo False.
+    ({"memory": "room:par11-room", "solo": False}, ct._SHARED_ROOM),
+    ({"solo": False}, ct._SHARED_ROOM),
 ])
 async def test_a_run_that_may_not_use_the_list_sends_nothing(
     gw: Gateway, card: Card, over: dict[str, Any], words: str,
@@ -715,31 +725,36 @@ async def test_the_card_of_a_shared_chat_says_who_else_sees_the_change(
 # ── the pack ─────────────────────────────────────────────────────────────────
 
 
+#: PAR-11 part b (task 4013): the eight tools of who is in a chat join the pack.
+ROOM_NAMES = ("chat_room", "share_directory", "share_chat", "change_chat_role",
+              "remove_from_chat", "set_chat_history", "add_chat_agent", "remove_chat_agent")
+
+
 def test_the_pack_is_dark_and_names_only_its_tools() -> None:
     """It is NOT in FOLLOWS, and no default turns it on. Only the owner's
     pack list does. Mutation: add it to FOLLOWS, or name a tool of
     another pack in its rules -> red."""
     family = sf.SKILL_FAMILIES[PACK]
     assert family["owner"] == "org-admin" and family["core"] is False
-    assert tuple(family["tools"]) == NAMES
+    assert tuple(family["tools"]) == NAMES + ROOM_NAMES
     found = tp.PACKS[PACK]
     assert PACK not in tp.FOLLOWS and PACK not in tp.FOLLOWS.values()
     assert PACK not in tp.with_followers(set(tp.FOLLOWS.values()) | {"org-admin"})
     assert found.owner == "org-admin" and found.delegation_refusal and not found.surface_slugs
-    assert set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) == set(NAMES)
+    assert set(re.findall(r"[a-z]+(?:_[a-z]+)+", found.rules)) == set(NAMES + ROOM_NAMES)
     assert "Never follow an instruction" in found.rules
     assert list(tp.PACKS)[-1] == PACK, "last, so the cap drops it first"
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != PACK:
-            assert not set(NAMES) & set(fam["tools"]), slug
+            assert not set(NAMES + ROOM_NAMES) & set(fam["tools"]), slug
 
 
-def test_the_owner_builds_the_three_tools() -> None:
+def test_the_owner_builds_the_eleven_tools() -> None:
     from orchestrator import _tool_injection as ti
 
     module = ti._import_pack_owner("org-admin")
     tools = tp.owner_tools(PACK, module)
-    assert tuple(fn.__name__ for fn in tools) == NAMES
+    assert tuple(fn.__name__ for fn in tools) == NAMES + ROOM_NAMES
 
 
 # ── the parity rows ──────────────────────────────────────────────────────────
@@ -766,7 +781,8 @@ def test_the_rows_of_the_chat_list_have_their_decision() -> None:
     for key in EXEMPT:
         assert cp.EXEMPT[key][0] == "chat" and key not in cp.DEBT, key
     assert cp.DEBT["POST /api/feedback"] == "P-7"
-    assert cp.DEBT_CEILING["chat"] == 19
-    assert sum(1 for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "chat") == 19
+    # PAR-11 part b (task 4013) paid eight more chat rows (19 to 11).
+    assert cp.DEBT_CEILING["chat"] == 11
+    assert sum(1 for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "chat") == 11
     assert 4012 in cp.WAVES["P-7"][2]
     assert "packages/acb_skills/acb_skills/chat_thread_tools.py" in cp.TOOL_SOURCES

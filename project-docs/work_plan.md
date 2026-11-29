@@ -223,7 +223,8 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-TOF | **Tools on the fly**: the chat saves, finds, repairs and shares chains of existing actions, and a tool failure becomes one task (D224, D225) | 🟢 active · M1 | `specs/agent_sandbox.md` §0b · `specs/tool_failure_log.md` (ACTIVE 2026-11-18) | Metorite: epic 3393 (AI Chat Interface), TOF-2a = task 3416, rung 2 demo = task 3417 · TOF-Q1 to TOF-Q4 answered 2026-11-18 · next TOF-2b to TOF-2e |
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3689 (CRM), SEM-0 = task 3721 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · SEM-14 waits for D-CSY-1 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
-| WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 · next TKT-4 (3521), then TKT-1 to TKT-3 after D-TKT-1 · D-TKT-1 to D-TKT-6 wait for the owner (task 3536) · flag `TICKET_QUEUES_ORGS`, default empty |
+| WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
+| WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
 | WS-SND | **Sound cues**: a few tasteful sounds for an email sent or arrived, the agent needs me, new in My Day, and a reminder (D210) | 🟢 active · M2 | `workbench/control_plane/DESIGN_SYSTEM.md` §4c and `specs/proactive_reach.md` §8.4, planned (SND-0, task 2864) | Metorite: epic 2862 (My Day), SND-P to SND-7 = tasks 2863 to 2872 · flag `NEXT_PUBLIC_SOUND_CUES`, default OFF |
 
 ### 2.2 Earlier rows (WS-0 to WS-67)
@@ -4315,6 +4316,17 @@ asked. Board: **WS-61**. Owning spec: **`specs/knowledge_base.md` §20**.
 **The owner may overrule it.** It is an engineering shape under the
 owner's directive, as D96 was. It changes no price and no product surface.
 
+**Amended 2026-11-28 by D235 and D236 item 1 (owner answer `920e399b` on
+task 4150).** Item 2 has one exception. The timeline of the company memory
+layer may keep small typed signals in `kb_facts`. A signal holds an event
+type from a closed list, a date and a state. It holds an amount only where
+a rule needs it. It holds no free text and no content of a record.
+
+Metorite rebuilds each signal from its app, keeps it for a limited time, and
+isolates it per org under RLS. Every other row stays federated: a record's content
+lives only in its app. `specs/knowledge_graph.md` §13 and row KG-30 hold the
+shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
+
 ### D106 — Context stays current: a stamp, recency, a digest and healthy connectors (2026-10-18)
 
 Owner directive, 2026-10-18, in chat. The owner pointed at a talk on AI
@@ -4557,6 +4569,8 @@ Owner decision, 2026-10-25, in chat: "For now, we're deprioritizing the WhatsApp
 **Why.** The owner wants the email, Projects and Knowledge work finished first. WhatsApp needs Meta App Review and a company number, and each one waits on the owner.
 
 **Revisit.** Only the owner reopens this. A new decision that reopens it names D115.
+
+**Lifted for one tool, 2026-11-26.** The owner lifted D115 for the one tool `reach_send_brief` on task 3946 (answer 15159660, 2026-11-26 14:15 UTC). It covers nothing else.
 
 **Fence:** advisory. No test enforces a priority.
 
@@ -6527,6 +6541,67 @@ The owner approved the design on 2026-11-27, in chat to metorite-78, after the m
 
 Fence: the fences that `projects_ai_chat.md` §24.11 names for each slice, advisory until its slice builds them. `tests/unit/test_decision_ids.py` fails when two D234 entries merge. **Re-check this number at merge.**
 
+### D235 — Company intelligence: member concerns, nudges routed by role, the blocks Memory and Roles and reporting lines, a connect-time map that a person certifies, and the rung order (DECIDED, 2026-11-28)
+
+The owner asked for company intelligence on 2026-11-28, in chat to metorite-78 (task 4150). Metorite must graph and search every source, and find causes and risks across silos. It must remember what each member cares about, and nudge the right person by role.
+
+Vijay Varada ticked all five options on task 4150 (answer `d8c22baa`). Owner spec: `specs/building_blocks.md` §10 (the cohesion map). Epic: task 4150. Design: CI-0, task 4163. Research: `research/company_intelligence_2026-11.md`.
+
+```text
+"I just want to ensure that across these AI systems, there is some sort of cohesion instead of overlap and competing features that might get in each other's way."
+```
+
+1. **Member concerns.** The member profile may hold what a member worries about, or asks Metorite to watch, as the kind `concern`. Only that member sees it, and the member can edit or delete it. It is kept only after the member says yes. Managers never read it. It changes ranking and tone, never access. `personalization.md` §20 holds it.
+2. **Nudges routed by role.** A risk nudge goes to the record owner first. After 2 days with no act it goes to the team lead, then to an admin. Each step is re-checked against what that person may open. This amends a non-goal of `proactive_reach.md` §2.2, for a routed recipient only (RE-11). The non-goal is "no message to anyone but the member". A message to a person outside the org stays an Action Broker act.
+3. **Two new blocks.** "Memory" (member and org) and "Roles and reporting lines" join `building_blocks.md` §2. The second is used only to route a nudge. It opens no read and adds no subject (D12).
+4. **A model proposes the map of an outside source, once, at connect time.** An admin certifies it. Retrieval stays free of models (D128). Metorite borrows the method of NVIDIA auto-ontology and does not install it. Model calls go through the Router.
+5. **The rung order** is 1, 2, 4, 3, 6, then 5.
+
+   | Rung | Task | The demo |
+   |---|---|---|
+   | 1 | 4164 | Ask across apps |
+   | 2 | 4165 | The same customer everywhere |
+   | 4 | 4167 | Memory |
+   | 3 | 4166 | Outside data understood |
+   | 6 | 4169 | Risks reach the right person |
+   | 5 | 4168 | Correlate and explain |
+
+The binding rules stay: D105, D128, D132, D12, no score for a person, and a finding's entity is never a person. This decision flips no flag and opens no owner gate.
+
+The owner answered D-A, D-B and D-C of the same task later that day. D236 records them.
+
+Fence: `tests/unit/test_cohesion_map.py` for the map. The fences of each row of `building_blocks.md` §10.3, advisory until their slices build them. `tests/unit/test_decision_ids.py` fails when two D235 entries merge. **Re-check this number at merge.**
+
+### D236 — The company memory layer: typed signals on the timeline, strict visibility of what exists, and writes driven by events (DECIDED, 2026-11-28)
+
+Vijay Varada ticked all three options on task 4150 on 2026-11-28, 14:01 UTC (answer `920e399b`). Owner spec: `knowledge_graph.md` §13. Epic: task 4150. Design: CI-0, task 4163.
+
+1. **D-A: typed signals on the timeline.** `kb_facts` may keep small typed signals. Each signal holds an event type from a closed list, a date and a state. It holds an amount only where a rule needs it. It holds no free text. Metorite rebuilds each signal from its app, keeps it for a limited time, and isolates it per org under RLS. This bends D105 for signals only, and never for content. Rows KG-24, KG-30 and LOOP-29.
+2. **D-B: strict visibility of what exists.** A member sees an entity only when the member can open at least one of its source records. A member sees a link only when the member can open both ends. A name, an alias or a merge reason from a hidden record never shows. Row KG-31.
+3. **D-C: writes driven by events.** A record change puts one job on the job queue or the workflow engine. The graph is then fresh within minutes. The nightly `graph.sweep` stays as the repair pass. No new bus. Rows KG-29 and LOOP-29.
+
+The binding rules of D235 stay. This decision flips no flag and opens no owner gate. Each row keeps its own risk tier and fence in `knowledge_graph.md` §9 and `proactive_loop.md`.
+
+Fence: the fences of KG-24, KG-29, KG-30, KG-31 and LOOP-29, advisory until their slices build them. `tests/unit/test_decision_ids.py` fails when two D236 entries merge. **Re-check this number at merge.**
+
+### D237 — The software factory: one loop on the one task store, a public report page, GitHub issues with a status comment back, duplicates by suggestion, a declared "fixed" notice, and set-up help as advice only (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29, in chat. The question stood on task 4291 (run `3fcdd2e4`, seq 14311). The answer is recorded at seq 14339. Owner spec: `specs/software_factory.md` (WS-SF). Epic: task 4305.
+
+```text
+"okay, great. I love it. Start building out the project plan for this and include it in Metorite. Go ahead with your recommendations."
+```
+
+1. **D237.1: a public report page, as rung F5.** Each project may turn on one "Report a problem" page on the one public door (D174.1). The page only writes. Its public reads are the similar bugs that an admin marked public and the status page of one report. A task has no audience today, so SF-17 adds a "public" mark with the audience words of KS-11. D-PM-14 still holds for public boards. Rows SF-15 to SF-20.
+2. **D237.2: GitHub issues, with a status comment back.** Metorite reads the issues of a repo that an admin opted in. It posts one comment at each step (triaged, in progress, live), and it closes the issue on Live. Write-back is a second opt-in. The comment holds no private task text. Metorite stays the plan of record. Rows SF-6 to SF-8.
+3. **D237.3: duplicates by suggestion.** The triage verdict suggests, and a person accepts with one click. Only an exact key (the same issue, the same failure fingerprint) attaches with no person. This keeps D-PC-13. Rows SF-1 to SF-5.
+4. **D237.4: a declared "fixed" notice.** D174.2 covers a send that a manifest declares and an admin approves at publish. D237.4 extends it to one later send: the report page declares "your report is fixed", and an admin approves it at publish. It goes on Live, once, only to a reporter who confirmed the email and ticked "tell me when it is fixed". Every other send to a reporter still asks (D131.7, D175.3). Row SF-19.
+5. **D237.5: set-up help is advice only.** Metorite suggests the team, the topology, the machines and a paste-in for each person. It starts, stops and assigns nothing. Scheduling belongs to the harness, and WS-56 stays proposed. Rows SF-12 to SF-14.
+
+This decision flips no flag. The switch that lets an org send mail to an outside person stays the owner's (`CLAUDE.md` §3a rule 3). SF-6 (the GitHub connection on production) stays an owner gate.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D237 entries exist. The fences of each SF row are in `software_factory.md` §13, advisory until each slice builds.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -6811,8 +6886,13 @@ and one thing that cannot be written until a second person exists.
 >
 > The reach loop, the briefs and the chat brief read the same learned feed.
 > So a kind that the member mutes leaves them too. A muted needs card in Later
-> is no interrupt, and it is in no brief. LOOP-5 owns the rest of the effect
-> on reach, so the preview must show the brief too.
+> is no interrupt, and it is in no brief. The preview must show the brief too.
+>
+> The flag also lowers a reach class for one member (LOOP-5, built
+> 2026-11-26). Three "Not useful" on a kind in 30 days move that kind one
+> class lower for that member, so an interrupt waits for the brief. The
+> preview must show `GET /reach/preview` for that member and for a second
+> member of the org.
 >
 > **WS-53 — the CRM note labels.** *(Registered 2026-10-16 with CRM-Q26.)* To
 > build CRM-Q26 is AGENT-SAFE, and it ships dark. A mode other than `off` for
