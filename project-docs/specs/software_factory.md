@@ -268,7 +268,7 @@ Dismiss. These call the same act as the rail. An agent gets the same verdict
 over the MCP.
 
 The spec audit of 2026-11-29 split SF-5 in two. A chat tool and an MCP tool can
-name only a route that is on main, because `test_projects_chat_coverage.py` and
+name only a route that is on main. `test_projects_chat_coverage.py` and
 `test_mcp_edge_coverage.py` refuse a row for a missing route.
 
 **SF-5a: find similar tasks (task 4311).** It starts when SF-2 merges.
@@ -301,8 +301,8 @@ name only a route that is on main, because `test_projects_chat_coverage.py` and
 - Done when the scripted case passes, the vitest of the card passes, and the F3
   row maps the SF-4 method to `check_known_bug`.
 - The owner preview of the card gates the flip of its flag (D218). The captures
-  show the duplicate verdict and the new verdict, in `/chat` and in the Projects
-  rail chat, in dark and light, at 1440 and 390 px.
+  show the duplicate verdict and the new verdict. Each is in `/chat` and in the
+  Projects rail chat, in dark and light, at 1440 and 390 px.
 
 **Fences.** Run them for each slice:
 
