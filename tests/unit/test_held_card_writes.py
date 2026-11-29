@@ -105,12 +105,16 @@ KEPT_CRM = frozenset({
 #: held chat (task 3955). Task 3994: a delete of a stage or a lost reason is
 #: class C (D169), and the order acts on every row of a kind. A new AI analysis
 #: spends AI credits that nothing can undo (task 4001, D169). It stays class B,
-#: but a held chat drops it. Task 3952: the retire of a field and the delete
-#: of a section are class C, and the order of a form and the lead conversion
-#: map act on a whole form or on the whole map of the org.
+#: but a held chat drops it. P-3e (task 3955): the Undo of a dismissal and the
+#: clear of a pick are a DELETE, and a delete is class C (D169). The change of
+#: an answer in use is a PUT that changes what each total of the org reads.
+#: Task 3952: the retire of a field and the delete of a section are class C,
+#: and the order of a form and the lead conversion map act on a whole form or
+#: on the whole map of the org.
 OFF_CRM = frozenset({
     "crm_approve_mapping_plan", "crm_accept_best_guesses", "crm_rerun_analysis",
     "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+    "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
     "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
     "crm_map_conversion_field",
 })
@@ -829,6 +833,8 @@ def test_a_class_c_crm_write_stays_off_in_a_held_chat(name: str, crm_tools) -> N
     """Tasks 3953, 3955, 3994 and 4001: the approve of a plan, the batch of best
     guesses, the two deletes, the order and the re-run of the AI analysis are on
     no list, so a held chat drops them, and the other CRM set-up writes stay.
+    P-3e (task 3955) adds the Undo of a dismissal, the clear of a pick and the
+    change of an answer in use.
     Mutation: put one of them on ``HELD_CARD_WRITE_TOOLS`` -> red."""
     tool = crm_tools[name]
     assert name not in eg.HELD_CARD_WRITE_TOOLS and name not in eg.HELD_CLASS_C_TOOLS

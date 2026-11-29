@@ -1443,7 +1443,12 @@ CARD_WRITE_KEY = "card_write"
 #: Field mapping section of the CRM settings. ``crm_accept_best_guesses``
 #: (task 3955) answers many setup questions in one act, and D169.3 keeps a bulk
 #: act off a held chat. So a held chat drops it, and the member answers each
-#: question on its own card. Task 3952: ``crm_retire_field`` and
+#: question on its own card. ``crm_undo_dismissal`` and
+#: ``crm_clear_my_question_pick`` (P-3e, task 3955) are a ``DELETE``, and a
+#: delete is class C (D169), as for ``crm_delete_status`` of task 3994.
+#: ``crm_change_setup_answer`` (P-3e) is a ``PUT`` that changes what each total
+#: of the whole org reads, and no owner decision keeps it. So a held chat drops
+#: all three. Task 3952: ``crm_retire_field`` and
 #: ``crm_delete_field_section`` are class C, and ``crm_order_fields`` and
 #: ``crm_map_conversion_field`` act on a whole form or on the whole map of the
 #: org, so a held chat drops all four. ``nudge_task`` tells another
@@ -1600,6 +1605,8 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # CRM-M2h (task 3955): the answer and the dismissal of one setup question.
     # Each card names the question and the answer. The batch of best guesses
     # (crm_accept_best_guesses) is a bulk act, so it is not here (D169.3).
+    # Nor are the Undo of a dismissal, the clear of a pick and the change of an
+    # answer in use (P-3e): two deletes (class C) and an org-wide PUT.
     "crm_answer_setup_question": _pin("question_id choice fields"),
     "crm_dismiss_question": _pin("question_id"),
     # CRM-M2f (task 3952): one field or one section of a form of a Native CRM.

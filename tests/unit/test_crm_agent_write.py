@@ -246,8 +246,8 @@ def _by_prefix(call: dict) -> Any:
         return _pipelines(call)
     if call["path"].startswith(("/crm/field-rules", "/crm/mapping/plans")):
         return _field_map(call)
-    if call["path"].startswith("/crm/questions"):
-        return _questions(call)  # CRM-M2h (task 3955), defined below
+    if call["path"].startswith(("/crm/questions", "/crm/catalogue")):
+        return _questions(call)  # CRM-M2h and P-3e (task 3955), defined below
     return _mapping(call)
 
 
@@ -263,7 +263,7 @@ def _responder(call: dict) -> Any:
     if path == "/crm/lost-reasons" and method == "GET":
         return _REASONS
     if path.startswith(("/crm/mapping/", "/crm/analysis/", "/crm/pipelines", "/crm/field-rules",
-                        "/crm/questions")):
+                        "/crm/questions", "/crm/catalogue")):
         return _by_prefix(call)
     if path == f"/crm/deals/{_DEAL_ID}":
         return {**_DEAL, **body}
@@ -405,7 +405,22 @@ def _questions(call: dict) -> Any:
     """The routes of the setup questions (task 3955)."""
     path, method = call["path"], call["method"]
     if path == "/crm/questions" and method == "GET":
-        return {"open": 1, "more": 0, "plan": 7, "shown": [_QUESTION], "answered": []}
+        # P-3e: with ``all``, one answer in use that an admin set.
+        answered = [_ANSWERED] if (call["params"] or {}).get("all") else []
+        return {"open": 1, "more": 0, "plan": 7, "shown": [_QUESTION], "answered": answered}
+    if path == "/crm/questions/mine" and method == "GET":
+        return {"choices": [{"id": "purpose:Collection", "question": "What is Collection?",
+                             "value": "invoice", "label": "Invoice", "at": "2026-11-27"}]}
+    if path == "/crm/catalogue" and method == "GET":
+        return {"mode": "mirror", "entries": [
+            {"module": "Fee_Receipts", "label": "Receipts", "kind": "module"},
+            {"module": "Invoices", "label": "Invoices", "kind": "module"}]}
+    if method == "DELETE" and path.endswith("/dismiss"):
+        return {"id": path.split("/")[3], "dismissed": False}
+    if method == "DELETE" and path.endswith("/mine"):
+        return {"id": path.split("/")[3], "cleared": True}
+    if method == "PUT" and path.startswith("/crm/catalogue/"):
+        return {"module": path.rsplit("/", 1)[-1], "version": 9}
     body = call["json"] or {}
     if path == "/crm/questions/accept-best" and body.get("dry_run") is True:
         # The route's own dry run: what the batch applies, and no write.
@@ -438,6 +453,27 @@ _CALLS["crm_order_statuses"] = lambda: _M.crm_order_statuses(
 _CARD_MUST_NAME["crm_delete_status"] = "Negotiation"   # the stage being deleted
 _CARD_MUST_NAME["crm_delete_lost_reason"] = "Price"    # the reason being deleted
 _CARD_MUST_NAME["crm_order_statuses"] = "Negotiation → Qualification → Closed Lost"
+
+# P-3e (task 3955): the Undo of a dismissal, the clear of a pick and the change
+# of an answer in use. Each reads the server first, and its card names what it
+# read: the label of the module, the pick and the new answer.
+_ANSWERED = {
+    "id": "purpose:Invoices", "kind": "purpose", "module": "Invoices",
+    "label": "Invoices", "part": "purpose", "reason": "answered", "records": 3,
+    "money": True, "why": "What is Invoices?", "none": True, "other": True,
+    "dismissible": True, "current": "invoice", "by": "admin", "set_by": "Veena Rao",
+    "choices": [], "options": [{"value": "invoice", "label": "Invoice"},
+                               {"value": "payment_in", "label": "Payment received"}],
+}
+_WRITE_TOOLS += ["crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer"]
+_CALLS["crm_undo_dismissal"] = lambda: _M.crm_undo_dismissal("purpose:Fee_Receipts")
+_CALLS["crm_clear_my_question_pick"] = lambda: _M.crm_clear_my_question_pick(
+    "purpose:Collection")
+_CALLS["crm_change_setup_answer"] = lambda: _M.crm_change_setup_answer(
+    "purpose:Invoices", "Payment received")
+_CARD_MUST_NAME["crm_undo_dismissal"] = "«Receipts»"         # the label from the catalogue
+_CARD_MUST_NAME["crm_clear_my_question_pick"] = "«Invoice»"  # the pick from the server
+_CARD_MUST_NAME["crm_change_setup_answer"] = "«Payment received»"  # the new answer
 
 
 # Task 3952: the Field studio and the lead conversion map. Each reads first.

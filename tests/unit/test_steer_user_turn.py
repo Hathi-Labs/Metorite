@@ -447,13 +447,14 @@ def test_every_crm_card_answers_a_steer_apart_from_its_decline():
     cards = [fn for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
              and any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "request_confirmation"
                      for n in ast.walk(fn))]
-    # 27: 7 before, crm_edit_status and crm_edit_lost_reason of CRM-M2e (task 3951),
+    # 30: 7 before, crm_edit_status and crm_edit_lost_reason of CRM-M2e (task 3951),
     # crm_decide_suggestion and crm_rerun_analysis (task 3954), the four writes of
     # the Field map and its plan (task 3953), the three writes of the setup
-    # questions (task 3955), and the two deletes and the order of the set-up (task
-    # 3994), and the six writes of the Field studio and the lead conversion map
-    # (task 3952). 7 + 2 + 2 + 4 + 3 + 3 + 6 = 27.
-    assert len(cards) == 27, [fn.name for fn in cards]
+    # questions (task 3955), the two deletes and the order of the set-up (task
+    # 3994), the Undo of a dismissal, the clear of a pick and the change of an
+    # answer in use (P-3e, task 3955), and the six writes of the Field studio and
+    # the lead conversion map (task 3952). 7 + 2 + 2 + 4 + 3 + 3 + 3 + 6 = 30.
+    assert len(cards) == 30, [fn.name for fn in cards]
     for fn in cards:
         declines = [n for n in ast.walk(fn) if isinstance(n, ast.If)
                     and isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)

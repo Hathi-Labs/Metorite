@@ -1866,3 +1866,10 @@ DROP POLICY IF EXISTS agent_box_health_tenant_isolation ON agent_box_health;
 CREATE POLICY agent_box_health_tenant_isolation ON agent_box_health
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_task_vectors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_task_vectors FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_task_vectors_tenant_isolation ON pm_task_vectors;
+CREATE POLICY pm_task_vectors_tenant_isolation ON pm_task_vectors
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);

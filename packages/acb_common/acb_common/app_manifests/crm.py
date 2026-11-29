@@ -255,7 +255,9 @@ CRM = App(
               off_door=_DECISION),
         # ── catalogue ──
         Route("GET", "/crm/catalogue", "crm_list_modules", "A", off_door=_DOOR_READ, sandbox=True),
-        Route("PUT", "/crm/catalogue/{module}", "", "B", planned="CRM-M2f", off_door=_SETUP),
+        # P-3e (task 3955): the change of an answer in use, on one card, on a
+        # path of `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("PUT", "/crm/catalogue/{module}", "crm_change_setup_answer", "B", off_door=_SETUP),
         # ── conversion-mapping ──
         # Task 3952 (CRM-M2i): the read, and one cell on one card. The PUT is
         # on `_LISTED_WRITES` (apps/AGENTS.md).
@@ -354,8 +356,9 @@ CRM = App(
               off_door=_DECISION),
         Route("POST", "/crm/questions/{question_id}/dismiss", "crm_dismiss_question", "B",
               off_door=_DECISION),
-        Route("DELETE", "/crm/questions/{question_id}/dismiss", "", "B",
-              planned="CRM-M2h", off_door=_DECISION),
+        # P-3e (task 3955): the Undo of a dismissal, on a path of `_LISTED_WRITES`.
+        Route("DELETE", "/crm/questions/{question_id}/dismiss", "crm_undo_dismissal", "B",
+              off_door=_DECISION),
         Route("POST", "/crm/questions/accept-best", "crm_accept_best_guesses", "B",
               off_door=_DECISION),
         Route("GET", "/crm/questions/ask", "crm_aggregate", "A",
@@ -363,8 +366,9 @@ CRM = App(
         Route("POST", "/crm/questions/{question_id}/reply", "crm_answer_question", "B",
               off_door=_DECISION),
         Route("GET", "/crm/questions/mine", "crm_my_question_picks", "A", off_door=_DOOR_READ),
-        Route("DELETE", "/crm/questions/{question_id}/mine", "", "B",
-              planned="CRM-M2h", off_door=_DECISION),
+        # P-3e (task 3955): the clear of a member's own pick.
+        Route("DELETE", "/crm/questions/{question_id}/mine", "crm_clear_my_question_pick", "B",
+              off_door=_DECISION),
         Route("GET", "/crm/questions/{question_id}/sum-check", "crm_check_question_sum", "A",
               off_door=_DOOR_READ),
         # ── rules ──

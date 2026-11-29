@@ -40,7 +40,7 @@ import { useViewMode } from "@/components/ViewModeProvider";
 import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { StudioDataContext } from "@/lib/studio/dataContext";
-import { type Row, type StudioDataDoor, canRetryRead, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { type Row, type StudioDataDoor, canRetryRead, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import { homeGreeting } from "@/lib/studio/homeGreeting";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
 import { buildHref } from "@/lib/studio/packageDraft";
@@ -60,7 +60,7 @@ import {
   type PeriodField, type PeriodTile,
 } from "@/lib/studio/periodModel";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, recordTitle } from "@/lib/studio/packagePreview";
-import { countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
+import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
@@ -74,6 +74,7 @@ import {
   queueListNode, queuePane, queueReadFailed, queueSteps, takeFrameLink,
 } from "@/lib/studio/queueModel";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { useNumberSystem } from "@/lib/numberSystem";
 
 /** The id of the sentence that says the period does not carry over to a list (STU-LY-7b). */
 const PERIOD_NOTE_ID = "dashboard-period-note";
@@ -238,6 +239,19 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
       {allClear && moreLine(rows.data) ? <p role="status" className="text-xs text-muted-foreground">{moreLine(rows.data)}</p> : null}
     </div>
   );
+}
+
+/**
+ * The count of a page header (STU-AF7): the records of one object, as the door counts them. It is
+ * one `list` read with `limit: 1`, as a count of the rail, so the door applies the row rules of the
+ * viewer. Nothing while it loads, fails or is refused.
+ */
+function HeaderCount({ object, label, door }: { object: string; label: string; door: StudioDataDoor }) {
+  const system = useNumberSystem();
+  const source = useMemo(() => ({ action: `object:${object}.list`, args: { limit: 1 } }), [object]);
+  const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
+  const n = rows.data !== undefined ? countLabel(rowsMeta(rows.data), system) : null;
+  return n === null ? null : <span data-header-count>{`${n} ${label}`}</span>;
 }
 
 export default function AppFrame({ pkg, detail, door, controls, onDeleted, above: setupCard }: AppFrameProps) {
@@ -580,7 +594,11 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       {above ? <div className="shrink-0 px-3 pt-3 sm:px-4 sm:pt-4">{above}</div> : null}
       <div className="min-h-0 flex-1">
       <StudioPage bare title={detail.name.trim() || "App"}
-        manifest={manifest} pageId={built.page.id} state={state} onTab={setTab}
+        manifest={manifest} pageId={built.page.id} state={state} onTab={setTab} foldScope={pkg}
+        renderCount={(c) => {
+          const o = detail.objects.find((x) => x.name === c.object);
+          return <HeaderCount object={c.object} door={door} label={c.label || pluralOf(o?.label || o?.name || c.object)} />;
+        }}
         homeGreeting={homeGreeting(session?.user?.name, hour)}
         onCloseSide={() => setSelected(null)} renderView={renderView} toolbar={toolbarShown ? toolbar : undefined}
         tableHeader={tableHeader} layoutHeader={periodControl}

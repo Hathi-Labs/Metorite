@@ -144,13 +144,19 @@ around.
   `crm_answer_question`. The card of a batch shows what the CRM applies, and
   that can differ from the best guess of the list. A chat that read outside
   mail has no batch tool. Then answer each question on its own card. The
-  setup tools take open questions only. For an answer in use, an admin uses
-  the tab Your answers of the Open questions section of the CRM settings.
-  Where the chat asks questions first, `crm_answer_question` can show that
-  question card again. You cannot clear a pick: the
-  member uses "Your choices in the chat" in the Business rules section of
-  the CRM settings. Nobody can undo a dismissal from the chat. The CRM asks
-  the question again when the Zoho data behind it changes.
+  answer tools take open questions only.
+- **An answer in use, a dismissal and a pick.** `crm_change_setup_answer`
+  changes an answer in use: the purpose of a Zoho module, a key field of
+  one, or the meaning of revenue. It does not change an answer of a core
+  record (Accounts, Contacts, Leads, Deals). Read the answers first with `crm_list_questions` and
+  `include_answered=true`. It cannot give an answer back to Metorite. For
+  that, an admin uses "Let Metorite choose" in the CRM settings, on the tab
+  Your answers. `crm_undo_dismissal` asks a dismissed question
+  again. `crm_clear_my_question_pick` clears the member's own pick, and the
+  answer of the organization does not change. Each shows a card first. A chat
+  that read outside mail has none of the three. Then send an admin to the tab
+  Your answers of the Open questions section of the CRM settings. Send a
+  member to "Your choices in the chat" in the Business rules section.
 
 ## Hard rules
 
