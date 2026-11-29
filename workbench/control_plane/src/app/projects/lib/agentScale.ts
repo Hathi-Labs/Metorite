@@ -488,7 +488,7 @@ function share(open: readonly Draft[], options: PlanOptions): Map<string, { show
 }
 
 /** The order of the people (decision G4): me, then Needs you, Failed and active counts. */
-function peopleOrder(model: LensModel, me: string): LensPerson[] {
+export function peopleOrder(model: LensModel, me: string): LensPerson[] {
   const mine = me.trim().toLowerCase();
   const rank = (p: LensPerson) => {
     const all = personSessions(p);

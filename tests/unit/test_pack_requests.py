@@ -298,6 +298,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                              "read the studio workflow that chases invoices",
                              # STU-E4b: the run id mode, the steps of a run.
                              "list the steps of the playbook run in my studio app"),
+    # -- studio-approvals, the dark approval pack of the studio owner (STU-J2b-3a) --
+    "studio_request_approval": ("ask for the org approval of my studio app",),
+    "studio_list_approvals": ("list the pending approvals of studio apps",),
+    "studio_approve": ("approve version 2 of the studio app for the org",),
+    "studio_reject": ("reject version 2 of the studio app",),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -403,6 +408,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_templates": ("list the meeting templates",),
     "notes_glossary": ("show my notes glossary",),
     "notes_copilot_instructions": ("show my copilot instructions",),
+    # P-5b-5 (task 3946): the send of my own brief, on one card each time.
+    "reach_send_brief": ("send my brief now", "send the brief to my whatsapp"),
     # -- notes: eight reads of one meeting and of the live state (task 4271) --
     "notes_meeting_note": ("show my edited meeting notes of the sales sync",),
     "notes_meeting_actions": ("list the meeting action items of the sales sync",
@@ -426,6 +433,15 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "edit_chat": ("rename this chat to Budget", "archive this chat",
                   "move this chat to the topic Finance"),
     "delete_chat": ("delete the chat about the old offsite",),
+    # PAR-11 part b (task 4013): who is in a chat, in the same dark pack.
+    "chat_room": ("who is in the chat about the offsite?",),
+    "share_directory": ("who can I share the chat with?",),
+    "share_chat": ("share the chat about the offsite with Bo",),
+    "change_chat_role": ("make Bo a watcher in the chat about the offsite, his role in the chat",),
+    "remove_from_chat": ("take Bo out of the chat about the offsite", "leave the chat about the offsite"),
+    "set_chat_history": ("in the chat about the offsite, new people read only from when they join",),
+    "add_chat_agent": ("add the CRM agent to the chat about the offsite",),
+    "remove_chat_agent": ("remove the CRM agent from the chat about the offsite",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),

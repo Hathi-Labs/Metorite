@@ -26,6 +26,8 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | E15 | ``write`` does not spend the limiter | ``test_a_hidden_op_is_the_same_404_as_an_unknown_op`` |
 | E16 | ``clean`` compares the raw key only | ``test_a_secret_field_goes_also_behind_a_hidden_character`` |
 | E17 | ``template._check_size`` takes ``0`` | ``test_a_page_size_outside_1_to_the_page_size_is_refused`` |
+| E18 | the route or ``org_read`` keeps its own copy of steps 6 to 9 | ``test_the_route_and_org_read_share_one_egress_seam`` |
+| E19 | the route sends past ``api_egress.fetch`` | ``test_the_route_and_org_read_send_through_the_same_fetch`` |
 """
 
 from __future__ import annotations
@@ -183,7 +185,10 @@ async def test_each_call_goes_through_request_https(monkeypatch) -> None:
     r = await f.call(f.user(), "POST", READ, body=f.read())
     assert r.status_code == 200, r.text
     assert len(seen) == 1 and seen[0].startswith(f.API_HOST + "/")
-    assert routes._https.__module__ == routes.__name__
+    from gateway.connections import api_egress
+
+    assert api_egress._https.__module__ == api_egress.__name__
+    assert not hasattr(routes, "_https")
 
 
 async def test_a_redirect_is_refused_and_its_target_gets_nothing(monkeypatch) -> None:
@@ -379,3 +384,85 @@ async def test_a_page_size_outside_1_to_the_page_size_is_refused(monkeypatch, si
     r = await f.call(f.user(), "POST", READ, body=f.read(per_page=size))
     assert r.status_code == 422, r.text
     assert wire.sent == []
+
+
+# ── API-10b: one egress seam (task 4275) ─────────────────────────────────────
+
+#: The names of steps 6 to 9 that only ``api_egress`` may call.
+_EGRESS_STEPS = {
+    ("outbound_guard", "request_https"), ("outbound_guard", "request"),
+    ("call", "check_host"), ("call", "secret_forms"), ("call", "scrub"),
+    ("call", "clean"), ("call", "clean_text"), ("call", "error_message"),
+    ("call", "token_is_plain"), ("shared_token", "fresh_credential"),
+    ("connect", "auth_headers"), ("connect", "call_url"),
+}
+
+
+def _calls_and_imports(module: object) -> tuple[set[tuple[str, str]], set[str]]:
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(module))  # type: ignore[arg-type]
+    calls: set[tuple[str, str]] = set()
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            calls.add((node.value.id, node.attr))
+        if isinstance(node, ast.ImportFrom):
+            imported.add(node.module or "")
+            imported.update(f"{node.module}.{a.name}" for a in node.names)
+        if isinstance(node, ast.Import):
+            imported.update(a.name for a in node.names)
+    return calls, imported
+
+
+def test_the_route_and_org_read_share_one_egress_seam() -> None:
+    from gateway.connections import api_egress, api_org_read
+
+    egress_calls, _ = _calls_and_imports(api_egress)
+    assert {("outbound_guard", "request_https"), ("call", "check_host"),
+            ("call", "secret_forms"), ("call", "clean"),
+            ("shared_token", "fresh_credential")} <= egress_calls
+    for entry in (routes, api_org_read):
+        calls, imported = _calls_and_imports(entry)
+        assert not calls & _EGRESS_STEPS, (entry.__name__, calls & _EGRESS_STEPS)
+        assert {("api_egress", "ready"), ("api_egress", "fetch")} <= calls, entry.__name__
+        assert "httpx" not in imported and "gateway.outbound_guard" not in imported
+        assert "gateway.connections.shared_token" not in imported
+        assert not any(name.startswith("acb_skills") for name in imported), entry.__name__
+        assert not hasattr(entry, "_https") and not hasattr(entry, "_Ready")
+
+
+def test_the_owning_app_is_the_one_of_the_connect_flow() -> None:
+    from gateway.connections import api_egress
+    from gateway.routes import integrations_api_connect
+
+    assert api_egress.OWNING_APP == integrations_api_connect.OWNING_APP
+    assert routes.API_NAMESPACE == api_egress.API_NAMESPACE
+    assert routes.BUDGET_NAMESPACE == api_egress.BUDGET_NAMESPACE
+
+
+async def test_the_route_and_org_read_send_through_the_same_fetch(monkeypatch) -> None:
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections import api_egress, api_org_read
+
+    _, wire, raw = f.hermetic(monkeypatch)
+    monkeypatch.setattr(api_org_read, "_redis", lambda: TenantRedis(raw))
+
+    async def _tenant(db):
+        return f.ORG_A
+
+    monkeypatch.setattr(api_org_read, "_session_org", _tenant)
+    seen: list[str] = []
+    real = api_egress.fetch
+
+    async def _spy(ready, args, record, **kw):
+        seen.append(ready.op.name)
+        return await real(ready, args, record, **kw)
+
+    monkeypatch.setattr(api_egress, "fetch", _spy)
+    r = await f.call(f.user(), "POST", READ, body=f.read())
+    assert r.status_code == 200, r.text
+    await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert seen == ["list_invoices", "list_contacts"]
+    assert len(wire.sent) == 2

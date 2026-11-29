@@ -189,8 +189,9 @@ from acb_common import get_logger, name_match
 from acb_common.name_match import NearName
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
+from gateway.kb_entities import visibility
 from gateway.retrieval import find, turn_vector
-from gateway.retrieval.sources import REGISTRY, Hit, email_meaning_on, holds
+from gateway.retrieval.sources import REGISTRY, Hit, agent_closed, email_meaning_on, holds
 
 logger = logging.getLogger(__name__)
 #: The house logger, so the KR-ZERO lines reach the journal. They hold no word
@@ -431,7 +432,14 @@ def _known(user: UserContext) -> list[str]:
     app are the ones of before HRD-21, byte for byte, and no text names a
     dark source."""
     named = find.chat_search_named(user.organization_id)
-    return [key for key in REGISTRY if key != find.CHAT_KEY or named]
+    return [key for key in _searched_keys() if key != find.CHAT_KEY or named]
+
+
+def _searched_keys() -> list[str]:
+    """The keys of the sources that the route searches, in registry order. A
+    source that only opens graph neighbours (``searched=False``, KG-20) is
+    never asked, named or traced, so the answer is the one of before it."""
+    return [key for key, source in REGISTRY.items() if source.searched]
 
 
 def _order(apps: str | None, user: UserContext) -> list[str]:
@@ -1122,8 +1130,8 @@ STORED_SKIP_KINDS = frozenset({"email"})
 async def _stored_edges(
     user: UserContext, chosen: list[str], until: float, *, verified: bool,
     failed: list[str] | None = None,
-) -> list[tuple[str, str]]:
-    """``(ref, neighbour ref)`` of the stored edges of *chosen* (CI-R1b).
+) -> list[Any]:
+    """The stored edges of *chosen*, as ``graph.Neighbour`` rows (CI-R1b).
 
     ``[]`` when ``GRAPH_SEARCH_ORGS`` does not name the org: then no edge is
     read. The kinds asked for are the kinds that some source's ``open`` gives
@@ -1136,6 +1144,9 @@ async def _stored_edges(
     address or a domain, and the live mail lanes read that same mail in the
     member's own mailboxes. Org-wide mail edges would fill the cap of a busy
     company with mail of other members (review of 2026-11-28, P2).
+
+    The rows are ids only, and no end is checked here. ``_related_step``
+    keeps a row only through ``visibility.shown_links`` (KG-31).
     """
     loop = asyncio.get_running_loop()
     try:
@@ -1168,7 +1179,7 @@ async def _stored_edges(
             if failed is not None:
                 failed.append("graph")
             return []
-    return [(f"{e.node_kind}:{e.node_id}", f"{e.kind}:{e.id}") for e in edges]
+    return list(edges)
 
 
 async def _related_step(
@@ -1208,7 +1219,8 @@ async def _related_step(
         _stored_edges(user, chosen, until, verified=verified, failed=failed))
     links, keys = find.sort_links(chosen, triples)
     live = {ref for owner in chosen for _e, ref in links[owner]}
-    find.add_stored(chosen, links, stored)
+    pairs = [ends[:2] for e in stored if (ends := visibility.link_ends(e)) is not None]
+    find.add_stored(chosen, links, pairs)
     linked = list(dict.fromkeys(ref for owner in chosen for _e, ref in links[owner]))
     # A ref that only a stored edge gives opens with no note, so the trace of
     # explain never shows that a hidden record exists (review P1). A record
@@ -1219,7 +1231,17 @@ async def _related_step(
                      opening=True, notes=None),
     )
     records = [*shown_live, *stored_only]
-    links, keys = find.only_opened(chosen, links, keys, {find.ref_of(h) for h in records})
+    opened_refs = {find.ref_of(h) for h in records}
+    # KG-31 (knowledge_graph.md §13.5): a stored link stays only when the
+    # member opened both ends, and never when it is AMBIGUOUS. The one rule is
+    # visibility.shown_links. The chosen hits are the member's own answer,
+    # opened through their apps. A live link stays under find.only_opened.
+    kept = {e[:2] for link in visibility.shown_links(stored, opened_refs | set(chosen))
+            if (e := visibility.link_ends(link)) is not None}
+    hidden = {p for p in pairs if p not in kept and p[1] not in live}
+    links = {owner: [(e, r) for e, r in mine if (owner, r) not in hidden]
+             for owner, mine in links.items()}
+    links, keys = find.only_opened(chosen, links, keys, opened_refs)
     asked_keys = find.key_refs(chosen, links, keys)
     mail = find.sort_mail(asked_keys, await _ask_sources(
         user, asked_keys, until, opening=False, notes=notes))
@@ -1434,7 +1456,7 @@ def _not_open(user: UserContext) -> list[str]:
     not named, so a member who holds ``feature:studio`` reads the same lines
     as one who does not. The past chats have their own line (``past_chats``,
     HRD-21), so ``chat`` is never named here."""
-    return [key for key in REGISTRY
+    return [key for key in _searched_keys()
             if key != find.CHAT_KEY and not REGISTRY[key].reaches(user)
             and not _never_open(user, key)]
 
@@ -1472,11 +1494,15 @@ def _chat_current(user: UserContext, current_chat: str | None, words: str) -> st
     return here
 
 
-def _options(recency: bool, since: datetime | None, current: str | None) -> dict[str, Any]:
+def _options(recency: bool, since: datetime | None, current: str | None, *,
+             agent: bool = False) -> dict[str, Any]:
     """The options of each ask. Off, none, as before CX-1. *current* goes to
     the ``chat`` source only when the route asks it (HRD-21). A source that
-    does not declare an option ignores it. Pure."""
-    options: dict[str, Any] = {"after": since, "reviewed": True, "vectors": True} if recency else {}
+    does not declare an option ignores it. *agent* (KG-8, AD-11) leaves out
+    ``vectors``, so an outside agent's words are never embedded. Pure."""
+    options: dict[str, Any] = (
+        {"after": since, "reviewed": True, **({} if agent else {"vectors": True})}
+        if recency else {})
     if current is not None:
         options["current"] = current
     return options
@@ -1512,7 +1538,7 @@ def _explained(answer: dict[str, Any], user: UserContext, skipped: list[str],
     title, no snippet, no id, no link and no word of the query but the near
     words that the member typed.
     """
-    closed = {key for key in REGISTRY if not REGISTRY[key].reaches(user)}
+    closed = {key for key in _searched_keys() if not REGISTRY[key].reaches(user)}
     return {
         "query": answer["query"],
         "hits": [],
@@ -1521,7 +1547,7 @@ def _explained(answer: dict[str, Any], user: UserContext, skipped: list[str],
         "skipped_why": why,
         "meaning": answer["meaning"],
         "trace": {
-            "rungs": find.trace_rows(ladder.notes, list(REGISTRY), closed),
+            "rungs": find.trace_rows(ladder.notes, _searched_keys(), closed),
             "near": ladder.weighed,
             "meaning": answer["meaning"],
             "flags_off": _flags_off(user, hybrid),
@@ -1568,13 +1594,19 @@ async def company_search(
     current = _chat_current(user, current_chat, words)
     # An app the member does not hold is not asked, and it is not "skipped":
     # the member has no such app. Each source checks the feature again.
+    # KG-8 (D124.1, MCP-Q7): an outside agent asks only the apps that its
+    # scopes open, so a closed app is never read. `apps` only sorts.
     order = [key for key in _order(apps, user) if holds(user, REGISTRY[key].feature)
-             and (key != find.CHAT_KEY or current is not None)]
-    hybrid = _meaning_allowed(user)
+             and (key != find.CHAT_KEY or current is not None)
+             and not agent_closed(user, key)]
+    # KG-8 (AD-11): an outside agent's words are never embedded. Branch 0
+    # binds no member to bill, and the door makes no model call.
+    agent = getattr(user, "agent", None) is not None
+    hybrid = _meaning_allowed(user) and not agent
     recency = recency_enabled()
     # Off, `after` is not read at all, as before CX-1.
     since = _after(after) if recency else None
-    options = _options(recency, since, current)
+    options = _options(recency, since, current, agent=agent)
     if recency:
         turn_vector.begin_turn()
     only_verified = bool(recency and verified)
@@ -1591,7 +1623,7 @@ async def company_search(
     began = loop.time()
     deadline = began + TOTAL_BUDGET_S
     meaning = turn_vector.MEANING_OFF
-    if recency and _meaning_wanted(user, order, hybrid):
+    if recency and not agent and _meaning_wanted(user, order, hybrid):
         # KR-ZERO: the embed runs while the keyword sources run.
         _start_embed(user, words)
     try:
@@ -1614,7 +1646,8 @@ async def company_search(
     # A filtered search that finds nothing says nothing about a gap (KB-AI-4).
     # An explain call asks the same words again for its trace, so it gets no
     # task list and records no second gap (FIND-4).
-    _note_gap(None if ladder.explain else background, user, words,
+    # KG-8: an outside agent's search writes no gap row. A read writes nothing.
+    _note_gap(None if ladder.explain or agent else background, user, words,
               None if only_verified else knowledge_hits)
 
     words_of = find.content_words(words) if find_on else None

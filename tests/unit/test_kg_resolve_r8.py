@@ -2,16 +2,15 @@
 
 Spec: ``project-docs/specs/knowledge_graph.md`` §3.3, §4.1 (``participant``,
 ``domain_company`` and the address half of ``attendee``), §4.2, §4.3, §4.4
-and the KG-5 row of §9. Code: ``gateway/kb_entities/graph.py`` and
-``registry.add_aliases`` / ``registry.remove_aliases``. The checks with no
-database are in ``tests/unit/test_kg_links_writer.py``.
+and the KG-5 and KG-31b rows of §9. Code: ``gateway/kb_entities/graph.py``.
+The checks with no database are in ``tests/unit/test_kg_links_writer.py``.
 
 Against a REAL Postgres with the phase-4 promotion, as the NON-privileged
 role (no superuser, no BYPASSRLS):
 
 1. the exact case: one address, one contact phone or one website host with
-   one candidate gives an EXTRACTED row at 1.0, and the host becomes an
-   alias of the customer entity. ``WWW.Client`` matches ``client``;
+   one candidate gives an EXTRACTED row at 1.0. The sweep makes no entity
+   and no alias for the company (KG-31b). ``WWW.Client`` matches ``client``;
 2. the ambiguous case: two candidates give one AMBIGUOUS row for each, at
    0.5, and never a guess. A host that two companies share gives no row;
 3. the free-mail and site cases: a free-mail sender, a linkedin.com or a
@@ -21,10 +20,10 @@ role (no superuser, no BYPASSRLS):
    does not make a contact match AMBIGUOUS;
 5. the rows follow the data: EXTRACTED turns AMBIGUOUS and back, a stale row
    goes, a removed row stays removed, and a sweep with no change changes 0
-   rows. A host alias goes when two companies share the host;
-6. the alias batch moves on each night, and a host that can never be an
-   alias takes no place in it. A company that moves its website loses the
-   old host alias, and the company that takes the host gets it;
+   rows. The edge goes when two companies share the host;
+6. each one-company host that sends mail gets its edge and no entity, also a
+   host longer than an alias may be. A company that moves its website loses
+   the old edge, and the company that takes the host gets it;
 7. tenant isolation: org B holds the same addresses, and no sweep reads or
    writes across the orgs;
 8. KG-21, behind ``GRAPH_KEYS_ORGS``: a national contact phone links the
@@ -273,10 +272,9 @@ async def test_the_exact_ambiguous_free_mail_and_site_cases(kg, app_engine) -> N
     assert not any(k[1] in {a["e4"], a["e5"], a["e6"]} for k in got)
     # The private phone of Ravi gives no WhatsApp edge to a person.
     assert not any(k[0] == "whatsapp" and k[3] == "person" for k in got)
-    # Only the one-company host is an alias. The shared, free-mail and
-    # linkedin.com and github.com hosts are aliases of nothing.
-    assert result.aliases == 1
-    assert _aliases(kg, kg.org_a) == {a["client"]: [CLIENT]}
+    # KG-31b: the sweep makes no entity and writes no alias, also for the
+    # one-company host. The edge above holds the match.
+    assert _aliases(kg, kg.org_a) == {}
 
 
 @_DB_GATE
@@ -288,7 +286,7 @@ async def test_the_rows_follow_the_data_and_a_removed_row_stays(kg) -> None:
     first = await _sweep(kg, o)
     assert first.changes > 0
     quiet = await _sweep(kg, o)
-    assert quiet.changes == 0, quiet  # no insert, no update, no delete, no alias
+    assert quiet.changes == 0, quiet  # no insert, no update, no delete
 
     twin, other = _id(), _id()
     try:
@@ -352,11 +350,11 @@ async def test_the_rows_follow_the_data_and_a_removed_row_stays(kg) -> None:
 
 
 @_DB_GATE
-async def test_a_host_that_turns_shared_loses_its_edge_and_its_alias(kg) -> None:
+async def test_a_host_that_turns_shared_loses_its_edge(kg) -> None:
     a, o = kg.seeded["a"], kg.org_a
     domain_key = ("email", a["e1"], "domain_company", "company", a["client"])
     await _sweep(kg, o)
-    assert _aliases(kg, o) == {a["client"]: [CLIENT]}
+    assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
     try:
         _admin(kg, "UPDATE crm_companies SET website = :w WHERE id = CAST(:i AS uuid)",
                {"w": f"https://{CLIENT}", "i": a["shared1"]})
@@ -366,24 +364,21 @@ async def test_a_host_that_turns_shared_loses_its_edge_and_its_alias(kg) -> None
         rows = _rows(kg, o)
         assert domain_key not in rows
         assert rows[("email", a["e2"], "domain_company", "company", a["shared2"])] == ONE
-        assert r.deleted["domain_company"] == 1 and r.aliases_removed == 1
-        assert _aliases(kg, o) == {a["client"]: [], a["shared2"]: [SHARED]}
+        assert r.deleted["domain_company"] == 1
+        assert _aliases(kg, o) == {}
     finally:
         _admin(kg, "UPDATE crm_companies SET website = :w WHERE id = CAST(:i AS uuid)",
                {"w": SHARED, "i": a["shared1"]})
     r = await _sweep(kg, o)
     assert _rows(kg, o) == _expected(a)
-    assert (r.aliases, r.aliases_removed) == (1, 1)
-    assert _aliases(kg, o) == {a["client"]: [CLIENT], a["shared2"]: []}
+    assert (r.written["domain_company"], r.deleted["domain_company"]) == (1, 1)
+    assert _aliases(kg, o) == {}
 
 
 @_DB_GATE
-async def test_the_alias_batch_moves_on_each_night(kg, monkeypatch) -> None:
-    from gateway.kb_entities import graph
-
+async def test_each_one_company_host_gets_its_edge_and_no_entity(kg) -> None:
     a, o = kg.seeded["a"], kg.org_a
     extra = {f"b{i}-{TAG}.test": (_id(), _id()) for i in (1, 2)}
-    monkeypatch.setattr(graph, "ALIAS_BATCH", 2)
     try:
         with kg.admin_engine.begin() as c:
             for host, (company, mail) in extra.items():
@@ -392,13 +387,15 @@ async def test_the_alias_batch_moves_on_each_night(kg, monkeypatch) -> None:
                     "VALUES (CAST(:i AS uuid), :h, :h, CAST(:o AS uuid))"),
                     {"i": company, "h": host, "o": o})
                 _mail(c, o, a["account"], mail, f"x@{host}", [])
-        # Three one-company hosts send mail, and the batch is 2.
+        # Three one-company hosts send mail. Each gets its edge, and the
+        # sweep makes no entity for any of them (KG-31b).
         first = await _sweep(kg, o)
-        second = await _sweep(kg, o)
-        third = await _sweep(kg, o)
-        assert (first.aliases, second.aliases, third.aliases) == (2, 1, 0)
-        want = {a["client"]: [CLIENT]} | {c: [h] for h, (c, _m) in extra.items()}
-        assert _aliases(kg, o) == want
+        assert first.written["domain_company"] == 3
+        rows = _rows(kg, o)
+        for _host, (company, mail) in extra.items():
+            assert rows[("email", mail, "domain_company", "company", company)] == ONE
+        assert _aliases(kg, o) == {}
+        assert (await _sweep(kg, o)).changes == 0
     finally:
         with kg.admin_engine.begin() as c:
             for _host, (company, mail) in extra.items():
@@ -423,7 +420,7 @@ async def test_org_b_reads_and_writes_nothing_of_org_a(kg) -> None:
     ids_a, ids_b = set(a.values()), set(b.values())
     assert all({k[1], k[4]} <= ids_a for k in rows_a)
     assert all({k[1], k[4]} <= ids_b for k in rows_b)
-    assert _aliases(kg, kg.org_b) == {b["client"]: [CLIENT]}
+    assert _aliases(kg, kg.org_a) == {} and _aliases(kg, kg.org_b) == {}
 
     # A sweep in the session of B that names org A changes nothing of A.
     before_a = _rows(kg, kg.org_a)
@@ -440,47 +437,16 @@ async def test_org_b_reads_and_writes_nothing_of_org_a(kg) -> None:
     assert _aliases(kg, kg.org_a) == {} and _aliases(kg, kg.org_b) == {}
 
 
-@_DB_GATE
-async def test_the_alias_writers_change_once_and_never_across_orgs(kg) -> None:
-    from gateway.kb_entities import registry
-
-    a = kg.seeded["a"]
-
-    async def make(db: Any) -> Any:
-        eid = await registry.ensure_entity(db, "crm_companies", a["client"])
-        first = await registry.add_aliases(db, eid, ["Client Co", " client  co ", ""])
-        again = await registry.add_aliases(db, eid, ["CLIENT CO"])
-        return eid, first, again
-
-    eid, first, again = await _in_org(kg, kg.org_a, make)
-    assert (first, again) == (1, 0)
-    assert _aliases(kg, kg.org_a) == {a["client"]: ["Client Co"]}
-    # Org B names the entity of org A: nothing is read or written.
-    assert await _in_org(kg, kg.org_b,
-                         lambda db: registry.add_aliases(db, eid, ["Stolen"])) == 0
-    assert await _in_org(kg, kg.org_b,
-                         lambda db: registry.remove_aliases(db, eid, ["client co"])) == 0
-    assert _aliases(kg, kg.org_a) == {a["client"]: ["Client Co"]}
-    assert await _in_org(kg, kg.org_a,
-                         lambda db: registry.remove_aliases(db, eid, ["CLIENT  co"])) == 1
-    assert _aliases(kg, kg.org_a) == {a["client"]: []}
-
-
-LONG = f"{'a' * 60}.{'b' * 55}-{TAG}.test"  # 130 characters: never an alias
+LONG = f"{'a' * 60}.{'b' * 55}-{TAG}.test"  # 130 characters: longer than an alias
 
 
 @_DB_GATE
-async def test_a_host_that_can_never_be_an_alias_takes_no_place_in_the_batch(
-        kg, monkeypatch) -> None:
-    from gateway.kb_entities import graph
-
+async def test_a_host_longer_than_an_alias_gets_its_edge_and_no_entity(kg) -> None:
     assert len(LONG) == 130
     a, o = kg.seeded["a"], kg.org_a
-    # The long host sorts first in the batch, by its company id.
     long_co = "00000000-0000-4000-8000-" + uuid.uuid4().hex[:12]
     extra_host, extra_co = f"b9-{TAG}.test", _id()
     mails = [_id(), _id()]
-    monkeypatch.setattr(graph, "ALIAS_BATCH", 2)
     try:
         with kg.admin_engine.begin() as c:
             for company, host, mail in ((long_co, LONG, mails[0]),
@@ -490,9 +456,11 @@ async def test_a_host_that_can_never_be_an_alias_takes_no_place_in_the_batch(
                     "VALUES (CAST(:i AS uuid), 'Batch', :h, CAST(:o AS uuid))"),
                     {"i": company, "h": host, "o": o})
                 _mail(c, o, a["account"], mail, f"x@{host}", [])
-        first = await _sweep(kg, o)
-        assert first.aliases == 2
-        assert _aliases(kg, o) == {a["client"]: [CLIENT], extra_co: [extra_host]}
+        await _sweep(kg, o)
+        rows = _rows(kg, o)
+        assert rows[("email", mails[0], "domain_company", "company", long_co)] == ONE
+        assert rows[("email", mails[1], "domain_company", "company", extra_co)] == ONE
+        assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
     finally:
         with kg.admin_engine.begin() as c:
             c.execute(text("DELETE FROM email_messages WHERE id = ANY(CAST(:i AS uuid[]))"),
@@ -502,7 +470,7 @@ async def test_a_host_that_can_never_be_an_alias_takes_no_place_in_the_batch(
 
 
 @_DB_GATE
-async def test_a_company_that_moves_its_website_loses_the_old_alias(
+async def test_a_company_that_moves_its_website_loses_the_old_edge(
         kg, monkeypatch) -> None:
     from acb_common import get_settings
     from gateway.kb_entities import resolver
@@ -514,7 +482,7 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
     monkeypatch.setattr(settings, "crm_enabled", True, raising=False)
     monkeypatch.setattr(settings, "crm_orgs", "*", raising=False)
     await _sweep(kg, o)
-    assert _aliases(kg, o) == {a["client"]: [CLIENT]}
+    assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
     try:
         # The client moves to a new host, and another company takes the old.
         with kg.admin_engine.begin() as c:
@@ -527,12 +495,17 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
                 {"i": taker, "w": CLIENT, "o": o})
             _mail(c, o, a["account"], mail, f"hello@{moved}", [])
         r = await _sweep(kg, o)
-        assert (r.aliases, r.aliases_removed) == (2, 1)
-        assert _aliases(kg, o) == {a["client"]: [moved], taker: [CLIENT]}
+        rows = _rows(kg, o)
+        assert ("email", a["e1"], "domain_company", "company", a["client"]) not in rows
+        assert rows[("email", a["e1"], "domain_company", "company", taker)] == ONE
+        assert rows[("email", mail, "domain_company", "company", a["client"])] == ONE
+        assert (r.written["domain_company"], r.deleted["domain_company"]) == (2, 1)
+        assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
         member = _principal(_address("crm"), o, "feature:crm", "admin:access:manage")
+        # KG-31b: no alias exists, so no member resolves the old host.
         hits = await _in_org(kg, o, lambda db: resolver.resolve_alias(
             db, member, CLIENT, "customer"))
-        assert [h["ref_id"] for h in hits] == [taker]
+        assert hits == []
         assert (await _sweep(kg, o)).changes == 0
     finally:
         with kg.admin_engine.begin() as c:

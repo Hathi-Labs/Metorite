@@ -20,6 +20,17 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BULK_RELEASE_ORGS` opens the release of a session on the Agents map
+(`agent_coordination.md` SW-62 item 4, task 4137). For each listed org,
+`POST /projects/agents/sessions/{node_id}/release` releases the open runs of
+one session, and the `session=` read of the map says `can_release: true`. `*`
+lists every org, and the default is empty. Empty means the route answers 404
+and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
+`AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
+owner preview.
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -76,6 +87,17 @@ Release and Resume an agent run on that project (`agent_coordination.md`
 §3.10.2, SW-48). Its one reader is
 `gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
+concern (`personalization.md` §20.1, PZ-54). A concern is what the member
+worries about, or asks Metorite to watch, in the member's own words. Only the
+member reads it.
+
+`*` lists every org, and the default is empty. Empty writes no concern, and
+every answer, prompt and tool list stays as before PZ-54. The offer also
+needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
+`acb_common.assistant_profile.concerns_for`. A reload applies a change. The
+flip stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
@@ -162,6 +184,33 @@ empty. Empty gives each prompt of before, byte for byte.
 
 Its one reader is `acb_skills.chat_focus.focus_on`. The executor asks it at
 the start of each turn, and each write and each block ask it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GLOSSARY_ORGS` turns on the glossary block in the chat
+(`memory_architecture.md` §11.2 row MEM-10). For each listed org, the
+per-turn context of the chat shows the member's own glossary terms of that
+org, as data, after the guidance block. Only the verified member of a solo
+room gets it. The chat reads the terms as the member, through the reader of
+the Notes route, and the member needs `feature:notes`. The cap is 50 terms
+and 2000 characters.
+
+`*` lists every org, and the default is empty. Empty gives each prompt of
+before, byte for byte.
+
+Its one reader is `gateway.routes.notes.glossary.chat_glossary_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GUIDANCE_ORGS` turns on the guidance of the task in focus in the chat
+(`memory_architecture.md` §11.2 row MEM-11). For each listed org, the
+per-turn context of the chat shows the guidance blocks of the task in focus,
+nearest first, as data. The chat reads them as the member, through the reader
+of the MCP edge. The task in focus needs `CHAT_FOCUS_ORGS`, and the read
+needs `AGENT_GUIDANCE_ORGS`. `*` lists every org, and the default is empty.
+Empty gives each prompt of before, byte for byte.
+
+Its one reader is `gateway.routes.agent_guidance.chat_guidance_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_JOIN_SHADOW_ORGS` turns on the shadow join log
@@ -568,6 +617,15 @@ every org off. Its one reader is
 connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`GRAPH_CONNECTION_ORGS` turns the Zoho Books customers of each listed org
+into graph nodes (`knowledge_graph.md` §9, KG-20). Each night one job reads the
+customers through `org_read`, and writes `books_customer` edges that hold ids
+only. Its one reader is
+`gateway.kb_entities.graph_connections.connection_allowed`. The job also needs
+`GRAPH_SWEEP_ORGS` and `API_CONNECTIONS_ORGS`. A reload applies a change at the
+next seed. The flip is AGENT-SAFE under the `enforcement-flip` grant, after
+the owner sees the first live Zoho consent.
 
 `GRAPH_KEYS_ORGS` turns on the exact keys of KG-21 in the graph sweep
 (`knowledge_graph.md` §9). For each listed org, the sweep reads a phone in

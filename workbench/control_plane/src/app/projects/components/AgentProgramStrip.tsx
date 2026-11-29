@@ -18,15 +18,23 @@
  * edge with facts behind it fades and gets an arrow. Each dot ends the span of
  * its fact, so a wrapped line never starts with a dot.
  *
+ * AMR-7 (task 4208): on the whole map, both forms of the line start with one more group,
+ * the scale of the map: "3 people · 4 machines · … · 14 working now". A level
+ * opens the map down to it, and "working now" narrows the map to the working
+ * agents. The phone has no whole map, so it has no scale group.
+ *
  * ⚠️ It reads nothing. `lib/agentProgram.ts` builds each fact.
  */
 import ScrollStrip from "@/components/ScrollStrip";
 import Button from "@/components/ui/Button";
 
 import { type StationKey } from "../lib/agentBaton";
-import { NO_DATA } from "../lib/agentMap";
+import { NO_DATA, type Topology } from "../lib/agentMap";
 import {
   PROGRAM_LABEL,
+  SCALE_LABEL,
+  type ScaleFact,
+  type ScaleFilter,
   type ProgramFact,
   type ProgramFilter,
   type ProgramGroup,
@@ -46,6 +54,69 @@ export interface AgentProgramStripProps {
   onFilter?: (filter: ProgramFilter) => void;
   /** The phone: a compact list, one row for each group. */
   compact?: boolean;
+  /** AMR-7: the scale group of the whole map, first in the line. Absent: no such group. */
+  scale?: readonly ScaleFact[] | null;
+  /** AMR-7: a click on a number of the scale group. */
+  onScale?: (filter: ScaleFilter) => void;
+  /** AMR-7: "working now" narrows the map now, so its number reads as on. */
+  workingOn?: boolean;
+  /** AMR-8: the topology whose count narrows the map now, so its number reads as on. */
+  topologyOn?: Topology | null;
+}
+
+/** AMR-7. The scale group: each count is a text button, and the note of the done fold is text. */
+function ScaleGroup({
+  facts,
+  onScale,
+  workingOn,
+  topologyOn,
+  wrap,
+}: {
+  facts: readonly ScaleFact[];
+  onScale?: (f: ScaleFilter) => void;
+  workingOn: boolean;
+  topologyOn: Topology | null;
+  /** At md and wider the group wraps with the line. Under md it stays one row in the ScrollStrip. */
+  wrap: boolean;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={SCALE_LABEL}
+      data-agent-program-scale=""
+      className={`flex items-center gap-x-1.5 ${wrap ? "flex-wrap gap-y-1" : "shrink-0 flex-nowrap"}`}
+    >
+      {facts.map((fact, i) => {
+        const filter = fact.filter;
+        return (
+          <span key={fact.key} className="inline-flex items-center gap-x-1.5">
+            {filter && onScale ? (
+              <Button
+                variant="text"
+                size="none"
+                layout="inline-flex items-center gap-1 whitespace-nowrap rounded px-1 text-xs"
+                selected={(filter.kind === "working" && workingOn) || (filter.kind === "topology" && filter.topology === topologyOn)}
+                data-agent-scale-fact={fact.key}
+                title={fact.title}
+                onClick={() => onScale(filter)}
+              >
+                {fact.text}
+              </Button>
+            ) : (
+              <span data-agent-scale-fact={fact.key} className="whitespace-nowrap text-muted-foreground">
+                {fact.text}
+              </span>
+            )}
+            {i < facts.length - 1 ? (
+              <span aria-hidden className="text-muted-foreground">
+                ·
+              </span>
+            ) : null}
+          </span>
+        );
+      })}
+    </div>
+  );
 }
 
 function Fact({ fact, station, onFilter }: { fact: ProgramFact; station: StationKey | null; onFilter?: (f: ProgramFilter) => void }) {
@@ -118,7 +189,16 @@ function GroupBody({
   );
 }
 
-export function AgentProgramStrip({ groups, station = null, onFilter, compact = false }: AgentProgramStripProps) {
+export function AgentProgramStrip({
+  groups,
+  station = null,
+  onFilter,
+  compact = false,
+  scale = null,
+  onScale,
+  workingOn = false,
+  topologyOn = null,
+}: AgentProgramStripProps) {
   // No read, no strip: never an empty bordered line.
   if (groups.length === 0) return null;
   if (compact) {
@@ -150,6 +230,9 @@ export function AgentProgramStrip({ groups, station = null, onFilter, compact = 
       <GroupBody group={group} station={station} onFilter={onFilter} />
     </div>
   );
+  // AMR-7: the scale group comes first in both forms, before Now: it says how big the map is.
+  const scaleOf = (wrap: boolean) =>
+    scale && scale.length > 0 ? <ScaleGroup facts={scale} onScale={onScale} workingOn={workingOn} topologyOn={topologyOn} wrap={wrap} /> : null;
   return (
     <div data-agent-program="map" className="shrink-0 border-b border-border px-3 py-1.5 text-xs">
       {/* At md and wider: a row that wraps, so no fact hides behind an arrow. */}
@@ -159,11 +242,13 @@ export function AgentProgramStrip({ groups, station = null, onFilter, compact = 
         data-agent-program-line="wrap"
         className="hidden flex-wrap items-center gap-x-5 gap-y-1 md:flex"
       >
+        {scaleOf(true)}
         {groups.map((group) => groupOf(group, true))}
       </div>
       {/* Under md: one ScrollStrip row, with a fade and an arrow at an edge with facts behind it. */}
       <div data-agent-program-line="scroll" className="flex md:hidden">
         <ScrollStrip label={PROGRAM_LABEL} className="flex-nowrap gap-x-5 whitespace-nowrap">
+          {scaleOf(false)}
           {groups.map((group) => groupOf(group, false))}
         </ScrollStrip>
       </div>
