@@ -2189,29 +2189,16 @@ def _shown_text(value: str) -> str:
     return html.unescape("".join(out))
 
 
-_NON_ASCII_RE = re.compile(r"[^\x00-\x7f]+")
+def _normalize_mail(value: str) -> str:
+    """The LIGHT normalizer of plain text: the carry and the text part.
 
-
-def _fold_invisible(value: str) -> str:
-    """*value* with no character that a reader cannot see.
-
-    ``acb_skills.untrusted.is_invisible`` is the one rule: a soft hyphen, a
-    zero-width space and the other format characters. A browser drops them
-    when the member copies, so a stored mail with one every 35 characters
-    must still meet the paste. Only runs of non-ASCII text are read, so a
-    plain ASCII mail costs one ``isascii`` call.
+    Lower case, each run of white space as one space (a no-break space too),
+    and no space before a closing sign or after an opening one. It deletes
+    no text: no tag step and no entity step, because the reader shows a
+    text part as it is, and a tag in it is text that the member can copy.
+    It keeps each invisible character too. :func:`_folded` is the second
+    form, and the match reads both.
     """
-    from acb_skills.untrusted import is_invisible
-
-    if value.isascii():
-        return value
-    return _NON_ASCII_RE.sub(
-        lambda m: "".join(ch for ch in m.group(0) if not is_invisible(ch)), value)
-
-
-def _light_form(value: str) -> str:
-    """Lower case, each run of white space as one space (a no-break space
-    too), and no space before a closing sign or after an opening one."""
     from acb_skills.untrusted import collapse
 
     flat = collapse(str(value or "")).lower()
@@ -2219,15 +2206,31 @@ def _light_form(value: str) -> str:
     return _SPACE_AFTER_OPEN_RE.sub(r"\1", flat)
 
 
-def _normalize_mail(value: str) -> str:
-    """The LIGHT normalizer of plain text: the carry and the text part.
+def _folded(light: str) -> str:
+    """The FOLDED form of a normalized text: no character that a reader
+    cannot see, then :func:`_normalize_mail` again.
 
-    The invisible characters go first (:func:`_fold_invisible`), then
-    :func:`_light_form`. It deletes no visible text: no tag step and no
-    entity step, because the reader shows a text part as it is, and a tag in
-    it is text that the member can copy.
+    ``acb_skills.untrusted.is_invisible`` is the one rule. A browser drops a
+    soft hyphen or a zero-width space when the member copies, so a stored
+    mail with one every 35 characters must still meet the paste. This form
+    only ADDS a compare (:func:`_shares_mail_run`). It never replaces the
+    light form, because the TAG block and a zero-width code are a smuggling
+    channel: a paste of them must still match. *light* itself comes back
+    when nothing folds, so ``is`` tells the two forms apart at no cost. The
+    rule reads each DISTINCT non-ASCII character once, and one ``replace``
+    for each invisible character drops it.
     """
-    return _light_form(_fold_invisible(str(value or "")))
+    from acb_skills.untrusted import is_invisible
+
+    if light.isascii():
+        return light
+    drop = [ch for ch in set(light) if ord(ch) > 127 and is_invisible(ch)]
+    if not drop:
+        return light
+    folded = light
+    for ch in drop:
+        folded = folded.replace(ch, "")
+    return _normalize_mail(folded)
 
 
 def _normalize_html(value: str) -> str:
@@ -2278,28 +2281,33 @@ class _MailCheck(NamedTuple):
 
 def _mail_parts(
     mail: tuple[str, str] | tuple[str, str, bool],
-) -> tuple[list[tuple[str, bool]], bool]:
+) -> tuple[list[tuple[str, str, bool]], bool]:
     """The normalized parts of one mail, HTML first, as the reader shows it,
-    each with True for the HTML part. Both parts together hold at most
-    :data:`_MAIL_CHARS` characters.
+    as ``(light form, folded form, is HTML)``. The folded form is the light
+    form itself when nothing folds (:func:`_folded`). The light forms of
+    both parts together hold at most :data:`_MAIL_CHARS` characters.
 
     The second value is True when the mail is CUT: the read cut it (its
-    third item), or its normalized parts hold more than the cap.
+    third item), or its parts hold more than the cap. A part that gets no
+    room is cut with no normalize step, unless it is only white space.
     """
     body_text, body_html = mail[0], mail[1]
     cut = len(mail) > 2 and bool(mail[2])
-    parts: list[tuple[str, bool]] = []
+    parts: list[tuple[str, str, bool]] = []
     room = _MAIL_CHARS
     for raw, is_html in ((body_html, True), (body_text, False)):
         if not raw:
             continue
+        if room <= 0:
+            cut = cut or bool(raw.strip())
+            continue
         part = _normalize_html(raw) if is_html else _normalize_mail(raw)
         if len(part) > room:
             cut = True
-            part = part[:max(room, 0)]
+            part = part[:room]
         room -= len(part)
         if part:
-            parts.append((part, is_html))
+            parts.append((part, _folded(part), is_html))
     return parts, cut
 
 
@@ -2356,6 +2364,15 @@ def _shares_mail_run(
     with its tags. The second form can only add a match. The threshold of
     the unframed return is on the light form (:func:`_guard_carry`).
 
+    Each form is compared twice: light to light, as before the fold, and
+    folded to folded (:func:`_folded`). A match on either is a match, so the
+    fold only adds coverage. A paste of TAG characters or of a zero-width
+    code still meets its light twin, and a soft hyphen that the browser
+    dropped cannot hide a paste. The folded compare runs only when a side
+    holds an invisible character, so a plain mail costs one compare. A
+    folded carry under :data:`_MAIL_RUN` gets no folded compare, and its
+    light compare still runs. Both compares share one deadline.
+
     The half-run index: each run of ``2h`` characters (``h`` = half of
     :data:`_MAIL_RUN`) holds a gram of ``h`` characters that starts at a
     multiple of ``h`` in the part. So the match looks up those grams only,
@@ -2367,23 +2384,39 @@ def _shares_mail_run(
     if len(light) < _MAIL_RUN:
         # No run of _MAIL_RUN characters can exist, so no cut can hide one.
         return _MailCheck(matched=False, cut=False)
-    # (form, its index, meets the text part too)
-    forms = [(light, _gram_index(light, half), True)]
+    bases = [(light, True)]  # (form, meets the text part too)
     if "<" in carried or ">" in carried:
         shown = _normalize_html(carried)
         if len(shown) >= _MAIL_RUN and shown != light:
-            forms.append((shown, _gram_index(shown, half), False))
+            bases.append((shown, False))
+    # (form, its index, its folded form or None, that index, meets text)
+    forms = []
+    for text_n, meets_text in bases:
+        grams = _gram_index(text_n, half)
+        fold_n: str | None = _folded(text_n)
+        if fold_n is text_n:
+            fold_grams = grams
+        elif len(fold_n) >= _MAIL_RUN:
+            fold_grams = _gram_index(fold_n, half)
+        else:
+            fold_n, fold_grams = None, {}
+        forms.append((text_n, grams, fold_n, fold_grams, meets_text))
     any_cut = False
     for mail in mails:
         if _clock() > deadline:
             raise _BudgetSpent
         parts, cut = _mail_parts(mail)
         any_cut = any_cut or cut
-        for body_n, is_html in parts:
-            for text_n, grams, meets_text in forms:
+        for body_n, body_f, is_html in parts:
+            for text_n, grams, fold_n, fold_grams, meets_text in forms:
                 if not is_html and not meets_text:
                     continue
                 if _scan_part(text_n, grams, body_n, half, deadline):
+                    return _MailCheck(matched=True, cut=any_cut)
+                # The folded compare, unless it is the same compare again.
+                if fold_n is None or (fold_n is text_n and body_f is body_n):
+                    continue
+                if _scan_part(fold_n, fold_grams, body_f, half, deadline):
                     return _MailCheck(matched=True, cut=any_cut)
     return _MailCheck(matched=False, cut=any_cut)
 
@@ -2411,9 +2444,9 @@ def _guard_carry(carried: str, me: str, *, organization_id: str | None) -> str:
     carry with no match when a CUT mail was in the set (owner decision,
     option A, 2026-11-29): the tail of that mail was never compared.
     """
-    # The light form with NO fold: no tag step and no fold of invisible
-    # characters can shrink the carry under the rule.
-    size = len(_light_form(carried))
+    # The light form only, with NO fold: no tag step and no fold of an
+    # invisible character can shrink the carry under the rule.
+    size = len(_normalize_mail(carried))
     if size < _MAIL_RUN:
         return carried
     try:

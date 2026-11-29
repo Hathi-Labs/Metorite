@@ -19,8 +19,9 @@ return plain text from the ``except`` arm (the fault and budget cases);
 frame a short text (the short case); drop ``AND ea.shared_since IS NULL``
 (the shared-mailbox case); drop the cut flags or the cut arm of
 ``_guard_carry`` (the cut-mail cases, R8 and hermetic); drop the cut check
-of ``_mail_parts`` (its hermetic case); drop the fold of invisible
-characters (the fold cases).
+of ``_mail_parts`` (its hermetic case); drop the folded compare (the
+soft-hyphen case); drop the light compare (the TAG and zero-width cases);
+return early on a folded carry under 80 (the F2 case).
 
 Owner decision, option A (2026-11-29): a carry of 80 or more characters
 with no match gets the frame with the "could not be checked" note when a
@@ -331,10 +332,20 @@ def test_a_paste_from_the_tail_of_a_cut_html_part_gets_the_unchecked_frame(
     monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
     tag = uuid.uuid4().hex[:8]
     box = mail.mailbox(org=mail.org_a, owner=ALICE)
-    shown = _long_mail(tag, _MAIL_CHARS * 3 + 5_000)
-    mail.message(box, org=mail.org_a, body=None, html=f"<p>{shown}</p>")
-    assert _unchecked(_carry(mail, shown[-150:]))
-    assert _matched(_carry(mail, shown[:150]))
+    head, tail = _long_mail(tag + "h", 300), _long_mail(tag + "t", 300)
+    # Negative control: an HTML mail that fits under the caps changes nothing.
+    mail.message(box, org=mail.org_a, body=None, html=f"<p>{_mail_text(tag)}</p>")
+    assert _carry(mail, _PARAPHRASE) == _PARAPHRASE
+    # Empty tags push the raw part past the read cap. The shown text stays
+    # far under the compare cap, so only ``html_cut`` marks this mail.
+    pad = "<span></span>" * (_MAIL_CHARS * 3 // 13 + 10)
+    padded = f"<p>{head}</p>{pad}<p>{tail}</p>"
+    assert padded.index(tail) > _MAIL_CHARS * 3
+    assert len(head) + len(tail) < _MAIL_CHARS
+    mail.message(box, org=mail.org_a, body=None, html=padded)
+    assert _unchecked(_carry(mail, tail[:150]))
+    assert _unchecked(_carry(mail, _PARAPHRASE))
+    assert _matched(_carry(mail, head[:150]))
 
 
 # ── (5): a short text ───────────────────────────────────────────────────────
@@ -440,10 +451,14 @@ def test_a_slow_read_hits_its_statement_timeout_and_gives_the_frame(
 # ── The matcher, with no database ───────────────────────────────────────────
 
 
-def test_the_matcher_finds_a_run_at_any_offset() -> None:
+def test_the_matcher_finds_a_run_at_any_offset(monkeypatch) -> None:
     import random
 
+    from gateway.routes import chat
     from gateway.routes.chat import _shares_mail_run
+
+    # A loaded box must not spend the 50 ms budget of each call.
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
 
     rng = random.Random(1685)
     body = "".join(rng.choice("abcdefghij klmnop") for _ in range(400))
@@ -655,6 +670,32 @@ def test_a_tail_paste_of_a_cut_mail_is_framed_unchecked(monkeypatch) -> None:
     assert _matched(chat._guard_carry(shown[:150], ALICE, organization_id="org"))
 
 
+def test_html_cut_alone_marks_a_mail_as_cut(monkeypatch) -> None:
+    """An HTML part of empty tags: its raw text passes the read cap, and its
+    shown text stays far under the compare cap. So only ``html_cut`` can say
+    that the tail was never read.
+
+    Mutation: drop ``html_cut`` from the tuple of ``_member_mail_bodies``, or
+    from ``_MAIL_BODIES_SQL``. This fails (the second in the case above)."""
+    from gateway.routes import chat
+
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
+    cap = chat._MAIL_CHARS
+    head, tail = _long_mail("c0ffee13", 300), _long_mail("c0ffee14", 300)
+    pad = "<span></span>" * (cap * 3 // 13 + 10)
+    padded = f"<p>{head}</p>{pad}<p>{tail}</p>"
+    assert padded.index(tail) > cap * 3
+    # Negative control: an HTML mail that fits changes nothing.
+    _fake_read(monkeypatch, [(None, f"<p>{head}</p><p>{tail}</p>")])
+    assert chat._guard_carry(_PARAPHRASE, ALICE, organization_id="org") == _PARAPHRASE
+    _fake_read(monkeypatch, [(None, padded)])
+    parts, _cut = chat._mail_parts(chat._member_mail_bodies(ALICE, organization_id="org")[0])
+    assert sum(len(p) for p, _f, _h in parts) < cap
+    assert _unchecked(chat._guard_carry(tail[:150], ALICE, organization_id="org"))
+    assert _unchecked(chat._guard_carry(_PARAPHRASE, ALICE, organization_id="org"))
+    assert _matched(chat._guard_carry(head[:150], ALICE, organization_id="org"))
+
+
 def test_the_compare_cap_marks_a_mail_as_cut(monkeypatch) -> None:
     """Both parts fit under the read caps, and together they hold more than
     the compare cap. ``_mail_parts`` cuts them and says so.
@@ -667,32 +708,64 @@ def test_the_compare_cap_marks_a_mail_as_cut(monkeypatch) -> None:
     plain = _long_mail("feed0002", 10_000)
     parts, cut = chat._mail_parts((plain, f"<p>{html_text}</p>"))
     assert cut
-    assert sum(len(p) for p, _ in parts) == cap
+    assert sum(len(p) for p, _f, _h in parts) == cap
     # Two parts that fit come back whole, and the mail is not cut.
     small_html, small_text = _long_mail("feed0003", 5_000), _long_mail("feed0004", 5_000)
     parts, cut = chat._mail_parts((small_text, f"<p>{small_html}</p>"))
     assert not cut
-    assert [p for p, _ in parts] == [small_html, small_text]
+    assert [p for p, _f, _h in parts] == [small_html, small_text]
     # Exactly at the cap is not cut. One more character is.
     assert chat._mail_parts(("a" * cap, ""))[1] is False
     assert chat._mail_parts(("a" * (cap + 1), ""))[1] is True
     # The flag of the read carries through.
     assert chat._mail_parts(("short", "", True))[1] is True
+    # A part with no room left is cut, unless it is only white space.
+    assert chat._mail_parts(("x", "a" * cap))[1] is True
+    assert chat._mail_parts((" \n\t ", "a" * cap))[1] is False
     # The route: the tail of the text part was never compared.
     monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
     monkeypatch.setattr(chat, "_member_mail_bodies",
                         lambda *_a, **_k: [(plain, f"<p>{html_text}</p>", False)])
     assert _unchecked(chat._guard_carry(plain[-150:], ALICE, organization_id="org"))
     assert _matched(chat._guard_carry(html_text[:150], ALICE, organization_id="org"))
+    # An HTML part of EXACTLY the cap leaves no room for the text part. That
+    # part was never compared, so the mail is cut. Mutation: skip a part with
+    # no room, as before (``if not raw or room <= 0: continue``). This fails.
+    full_html = "<p>" + "a" * cap + "</p>"
+    assert sum(len(p) for p, _f, _h in chat._mail_parts(("", full_html))[0]) == cap
+    other = _long_mail("feed0005", 400)
+    monkeypatch.setattr(chat, "_member_mail_bodies",
+                        lambda *_a, **_k: [(other, full_html, False)])
+    assert _unchecked(chat._guard_carry(other[:150], ALICE, organization_id="org"))
+
+
+def test_a_part_with_no_room_is_not_normalized(monkeypatch) -> None:
+    """F3: a text part after an HTML part that filled the cap is cut with no
+    normalize step. Mutation: normalize it anyway. This fails."""
+    from gateway.routes import chat
+
+    seen: list[str] = []
+    real = chat._normalize_mail
+
+    def _count(value: str) -> str:
+        seen.append(value)
+        return real(value)
+
+    monkeypatch.setattr(chat, "_normalize_mail", _count)
+    cap = chat._MAIL_CHARS
+    parts, cut = chat._mail_parts(("the text part " * 10, "<p>" + "a" * cap + "</p>"))
+    assert cut
+    assert [h for _p, _f, h in parts] == [True]
+    assert not any(v.startswith("the text part") for v in seen)
 
 
 def test_the_fold_drops_invisible_characters_on_both_sides(monkeypatch) -> None:
     """A soft hyphen or a zero-width space every 35 characters of a stored
     mail must not break the run. A browser drops them when the member copies.
 
-    Mutation: drop the fold from ``_normalize_mail``. This fails."""
+    Mutation: drop the folded compare of ``_shares_mail_run``. This fails."""
     from gateway.routes import chat
-    from gateway.routes.chat import _normalize_mail, _shares_mail_run
+    from gateway.routes.chat import _folded, _normalize_mail, _shares_mail_run
 
     monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
     body = _mail_text("fade0001")
@@ -707,9 +780,65 @@ def test_the_fold_drops_invisible_characters_on_both_sides(monkeypatch) -> None:
     assert _shares_mail_run(paste, [("", f"<p>{every_35(body, '&shy;')}</p>")]).matched
     # The carry side: a paste that kept the marks meets a clean mail.
     assert _shares_mail_run(every_35(body, zwsp)[20:170], [(body, "")]).matched
-    assert _normalize_mail(f"In{shy}voice{zwsp} now") == "invoice now"
-    # A visible letter outside ASCII stays.
-    assert _normalize_mail("Café  naïve") == "café naïve"
+    assert _folded(_normalize_mail(f"In{shy}voice{zwsp} now")) == "invoice now"
+    # A visible letter outside ASCII stays, and the light form keeps each mark.
+    assert _folded(_normalize_mail("Café  naïve")) == "café naïve"
+    assert _normalize_mail(f"in{shy}voice") == f"in{shy}voice"
+
+
+def _tag_run(size: int) -> str:
+    """*size* characters of the Unicode TAG block: text that a reader cannot
+    see, and that a model may still read."""
+    return "".join(chr(0xE0020 + k % 90) for k in range(size))
+
+
+def _zero_width_code(size: int) -> str:
+    """*size* zero-width characters that spell bits: a hidden code."""
+    return "".join(chr(0x200B) if k % 3 else chr(0x200C) for k in range(size))
+
+
+def _guard_over(monkeypatch, mails):
+    from gateway.routes import chat
+
+    monkeypatch.setattr(chat, "_MAIL_BUDGET_S", 30.0)
+    monkeypatch.setattr(chat, "_member_mail_bodies", lambda *_a, **_k: mails)
+    return lambda typed: chat._guard_carry(typed, ALICE, organization_id="org")
+
+
+def test_a_paste_of_tag_characters_still_matches(monkeypatch) -> None:
+    """F1: the fold must never remove coverage. A mail whose payload sits in
+    TAG characters, pasted as it is, gets the MATCH frame, as it did before
+    the fold. Mutation: drop the light (unfolded) compare. This fails."""
+    stored = "Hello team, see below. " + _tag_run(85)
+    guard = _guard_over(monkeypatch, [(stored, "", False)])
+    assert _matched(guard(stored))
+    # The visible part is 80+ and differs. The hidden run is the only shared run.
+    other = _PARAPHRASE + " " + _tag_run(85)
+    assert _matched(guard(other))
+
+
+def test_a_paste_of_a_zero_width_code_still_matches(monkeypatch) -> None:
+    """F1: a hidden code of zero-width characters, pasted as it is, gets the
+    MATCH frame. Mutation: drop the light (unfolded) compare. This fails."""
+    stored = "Note: " + _zero_width_code(96) + " end."
+    guard = _guard_over(monkeypatch, [("", f"<p>{stored}</p>")])
+    assert _matched(guard(stored))
+
+
+def test_a_carry_that_folds_under_80_meets_a_cut_mail(monkeypatch) -> None:
+    """F2: the light carry is 80+, so it is checked. With a cut mail in the
+    set and no match, it gets the unchecked note. Mutation: return early
+    when the FOLDED carry is under 80. This fails."""
+    typed = "a" * 70 + chr(0x200B) * 20
+    guard = _guard_over(monkeypatch, [("b " * 60, "", True)])
+    assert _unchecked(guard(typed))
+
+
+def test_a_carry_that_folds_under_80_with_no_cut_mail_crosses_plain(monkeypatch) -> None:
+    """No over-framing: no match and no cut mail give the plain carry."""
+    typed = "a" * 70 + chr(0x200B) * 20
+    guard = _guard_over(monkeypatch, [("b " * 60, "", False)])
+    assert guard(typed) == typed
 
 
 def test_the_fold_never_shrinks_a_carry_under_the_rule(monkeypatch) -> None:
