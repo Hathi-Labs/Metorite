@@ -460,7 +460,7 @@ def test_no_second_vector_store_for_tasks() -> None:
 
     * No migration adds a ``task`` source kind to ``kb_chunks``.
     * The migration of ``pm_task_vectors`` creates that table and no other.
-    * No gateway module other than ``task_vectors.py`` names the table in SQL.
+    * No gateway module other than ``task_vectors.py`` names the table in SQL (import_discard.py lists it as a key).
     """
     migrations = sorted((_REPO / "infra" / "postgres").glob("[0-9]*_*.sql"))
     for path in migrations:
@@ -476,4 +476,5 @@ def test_no_second_vector_store_for_tasks() -> None:
     gateway = _REPO / "apps" / "services" / "gateway" / "gateway"
     naming = sorted(str(p.relative_to(gateway)) for p in gateway.rglob("*.py")
                     if "pm_task_vectors" in p.read_text(encoding="utf-8"))
-    assert naming == ["routes/projects/task_vectors.py"]
+    # import_discard.py names the table once, as a key of its ignore list.
+    assert naming == ["routes/projects/import_discard.py", "routes/projects/task_vectors.py"]

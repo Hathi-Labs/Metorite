@@ -685,6 +685,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-MDC CC-5a: FOCUS_LOG_ORGS opens the focus-session log for an org,
     # so a tenant that set it could open the log for every org on the box.
     "FOCUS_LOG_",
+    # SF-1 (task 4307): TASK_VECTORS_ORGS opens the task embeddings for an org,
+    # so a tenant that set it could open them for every org on the box.
+    "TASK_VECTORS_",
     # WS-OB GD-5a: GUIDE_ORGS opens the tour's entries for an org, so a
     # tenant that set it could open them for every org on the box.
     "GUIDE_",

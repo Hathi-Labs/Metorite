@@ -5,7 +5,7 @@ Spec: ``project-docs/specs/software_factory.md`` §3.1, task 4307.
 **This module is the one home of ``pm_task_vectors``.** It holds the write
 trigger, the ``task.embed`` job, the daily prune and reconcile hook, and the
 visibility read. Nothing else writes or reads the table. The seam is the
-per-app vector table in the shape of ``crm_note_vectors`` (migration 279,
+per-app vector table in the shape of the CRM note vector table (migration 279,
 ``gateway/crm_sync/note_vectors.py``), choice (b) of §3.1. ``kb_chunks``
 cannot hold a task: its ``space_id`` is NOT NULL, its ``source_kind`` takes
 ``page``, ``file`` and ``document`` only, and each read of it must join
