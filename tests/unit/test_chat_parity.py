@@ -416,7 +416,7 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # SBX-1b (task 3984) added the tool-gaps read of /studio, paid by P-9 (3 to 4).
     # J2b-4b (task 3377) added the list, the approve and the reject of /studio/approvals,
     # paid by J2b-3 (task 3090) in P-9 (4 to 7).
-    assert cp.DEBT_CEILING["studio"] == 7
+    assert cp.DEBT_CEILING["studio"] == 4
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
