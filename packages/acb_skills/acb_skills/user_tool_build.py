@@ -1047,7 +1047,7 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str) -> str:
             # The build did not start, so no build row holds the gap.
             _log_build(org, run, gap, "not_started", int((time.monotonic() - started) * 1000), 0)
             return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
-        except BuildStartFault as exc:
+        except BuildStartFault:
             # A fault after acquire_tool: the build row exists, so the gap
             # must leave no_match or has_build_row refuses every later call.
             await stack.aclose()
