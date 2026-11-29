@@ -4095,7 +4095,7 @@ async def test_the_ask_tools_refuse_no_person_before_any_read(monkeypatch, call)
 @pytest.mark.parametrize("status,said,words", [
     (422, "This person cannot open the task. Share the project with them first.",
      "cannot open the task"),
-    (422, "You cannot ask yourself.", "cannot ask yourself"),
+    (422, "You cannot ask yourself.", "Ask another person"),
     (409, "You already wait on this person here. Nudge them?", "already wait"),
     (429, "You asked enough people today. Try again tomorrow.", "enough people"),
     (403, "A person asks a person.", "person must ask"),

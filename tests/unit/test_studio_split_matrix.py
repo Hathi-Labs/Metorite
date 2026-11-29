@@ -63,6 +63,12 @@ STU-J2b-3a (task 3090) added the dark pack ``studio-approvals`` of four tools,
 with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
 
+AP-10a (task 4371) added the pack ``projects-waiting`` of two tools. It follows
+``projects``, so :func:`_allowed` holds it. It has only its own narrow words,
+and no case of the matrix says them, so no case loads it. Each row whose
+loader offer held ``mail-tasks`` gained ``projects-waiting`` in ``offered``, in
+BOTH columns (19 rows). No other field of a row changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a

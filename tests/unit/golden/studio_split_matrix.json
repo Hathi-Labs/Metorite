@@ -62,6 +62,7 @@
     "sync_account"
    ],
    "offered": [
+    "projects-waiting",
     "mail-tasks"
    ],
    "packs": [
@@ -146,6 +147,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks",
     "studio"
    ],
@@ -217,6 +219,7 @@
     "crm-records",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks"
    ],
    "packs": [
@@ -293,6 +296,7 @@
     "projects-reminders",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks",
     "studio"
@@ -366,6 +370,7 @@
     "crm-records",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks"
    ],
    "packs": [
@@ -442,6 +447,7 @@
     "projects-reminders",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks",
     "studio"
@@ -501,6 +507,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -559,6 +566,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -846,6 +854,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks"
    ],
    "packs": [
@@ -1014,6 +1023,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks"
    ],
    "packs": [
@@ -1182,6 +1192,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks"
    ],
    "packs": [
@@ -1336,6 +1347,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks",
     "studio"
@@ -1500,6 +1512,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -1638,6 +1651,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -1787,6 +1801,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -2012,6 +2027,7 @@
     "projects-reminders",
     "projects-reports",
     "projects-authority",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -2070,6 +2086,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -2128,6 +2145,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -2261,6 +2279,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -2341,6 +2360,7 @@
     "sync_account"
    ],
    "offered": [
+    "projects-waiting",
     "mail-tasks"
    ],
    "packs": [
@@ -2425,6 +2445,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks",
     "studio",
     "studio-more"
@@ -2497,6 +2518,7 @@
     "crm-records",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks",
     "studio"
    ],
@@ -2574,6 +2596,7 @@
     "projects-reminders",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks",
     "studio",
@@ -2648,6 +2671,7 @@
     "crm-records",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks",
     "studio"
    ],
@@ -2725,6 +2749,7 @@
     "projects-reminders",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks",
     "studio",
@@ -2786,6 +2811,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -2846,6 +2872,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -3082,6 +3109,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks",
     "studio-more"
    ],
@@ -3235,6 +3263,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks",
     "studio"
    ],
@@ -3380,6 +3409,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "mail-tasks",
     "studio-more"
    ],
@@ -3548,6 +3578,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks",
     "studio-more"
@@ -3716,6 +3747,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -3858,6 +3890,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -4000,6 +4033,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -4210,6 +4244,7 @@
     "projects-reminders",
     "projects-reports",
     "projects-authority",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -4269,6 +4304,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -4329,6 +4365,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],
@@ -4451,6 +4488,7 @@
     "projects-reports",
     "projects-authority",
     "projects-cycles",
+    "projects-waiting",
     "calendar-day",
     "mail-tasks"
    ],

@@ -3000,14 +3000,14 @@ def _ask_refusal(exc: GatewayRefusal) -> str:
     if status == 404 and said.strip() == "ask not found":
         return f"{REFUSED} The ask is not yours, or it is already gone. Nothing was changed."
     if status == 404:
-        return f"{REFUSED} The task was not found, or you cannot open it. Nothing was changed."
+        return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
     if status == 422 and "cannot open" in said:
         return (
             f"{REFUSED} This person cannot open the task. Share the project with "
             "them first. Nothing was changed."
         )
     if status == 422 and "yourself" in said:
-        return f"{REFUSED} You cannot ask yourself. Nothing was changed."
+        return f"{REFUSED} The addressee is you. Ask another person. Nothing was changed."
     if status == 409 and "already wait" in said:
         return f"{REFUSED} You already wait on this person here. Nothing was changed."
     if status == 409:
@@ -3030,7 +3030,7 @@ async def _asks_of_task(task: str) -> dict[str, Any] | str:
         if getattr(exc, "status", None) != 404:
             raise
         if str(getattr(exc, "detail", "") or "").strip().lower() == "task not found":
-            return f"{REFUSED} The task was not found, or you cannot open it. Nothing was changed."
+            return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
         return WAITS_OFF
     return got if "asks" in got else WAITS_OFF
 
@@ -3076,7 +3076,7 @@ async def ask_person(
         title = data(((await get(f"/projects/tasks/{task}")) or {}).get("title"))
     except GatewayRefusal as exc:
         if getattr(exc, "status", None) == 404:
-            return f"{REFUSED} The task was not found, or you cannot open it. Nothing was changed."
+            return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
         raise
     # AP-Q5 (owner, 2026-11-29): the question stays with the two parties until
     # an answer. The answer then puts the question and the answer on the task.
