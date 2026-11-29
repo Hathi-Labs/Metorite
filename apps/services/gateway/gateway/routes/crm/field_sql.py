@@ -1817,6 +1817,10 @@ def _filter(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: str,
         return _word_filter(scope, ref, end, k, v, value, also, ext, said)
     x = ext[0] if ext is not None and ref.type == "lookup" and end is None else None
     clause, bound = _filter_value(scope, ref, end, k, v, value, also, x, said)
+    named: dict[str, Any] = {}
+    if ref.type == "lookup" and end is None and also:
+        # SEM-3: the stored names that the value of the filter stands for.
+        clause = f"({clause} OR {_by_names(_reads(scope.column), k, v, also, named)})"
     # CRM-Q34-11: a range on a text field that holds numbers reads the same
     # guarded number. Its `=` stays a text filter, as before.
     if ref.type in MEASURE_TYPES or (ref.text_number and end is not None):
@@ -1825,10 +1829,22 @@ def _filter(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: str,
         number, keys, source = _amount(scope.column, ref, k)
         operator = "=" if end is None else _OPERATORS[end]
         return f"{number} {operator} {clause}", bound, keys, source
-    keys = {k: ref.key}
+    keys = {k: ref.key, **named}
     if x is not None and ext is not None:
         keys[x] = ext[1]
     return clause, bound, keys, _source_of(scope.column)
+
+
+def _by_names(column: str, k: str, v: str, also: Sequence[str],
+              keys: dict[str, Any]) -> str:
+    """The arm of a lookup filter that counts the stored names of *also*
+    (SEM-3, :func:`lookup_names`), with its bound list in *keys*. Each name
+    is bound and compared as the read gave it, with no change of letter case.
+    So the arm counts exactly the names that the answer states."""
+    n = f"{v}_sn"
+    keys[n] = sorted({str(x) for x in also if str(x)})
+    return (f"btrim({_lookup_name(column, k)}, {_TEXT_TRIM}) "
+            f"= ANY(CAST(:{n} AS text[]))")
 
 
 def _decimal(name: str, value: str, said: str | None = None) -> str:
@@ -2033,8 +2049,10 @@ def _word_filter(scope: FieldScope, ref: FieldRef, end: str, k: str, v: str, val
                 ext is not None and ids) else ""
             if by_id and ext is not None:
                 keys[ext[0]] = ids
+            by_name = f" OR {_by_names(column, k, v, also, keys)}" if also else ""
             return (f"({_lookup_id(column, k)} = ANY(CAST(:{v} AS text[])) OR "
-                    f"{column} -> :{k} ->> 'name' = ANY(CAST(:{v} AS text[])){by_id})",
+                    f"{column} -> :{k} ->> 'name' = ANY(CAST(:{v} AS text[]))"
+                    f"{by_id}{by_name})",
                     parts, keys, source)
         # A picklist, a text and each other type: the clause of `=`, with
         # each value and its stored variants.
@@ -2507,6 +2525,7 @@ async def module_field_where(
     probe, _owners = filter_probe(scope, pairs, words)
     matches = await text_matches(db, org, scope, module, probe)
     ids = await lookup_ids(db, org, scope, probe)
+    matches.update(await lookup_names(db, org, scope, module, probe, ids))
     return module_where(scope, module, pairs, zone=zone, matches=matches, ids=ids,
                         words=words)
 
@@ -2855,6 +2874,13 @@ def query_sql(
     return WhereSql(sql=" AND ".join(clauses), params=params, source=from_source(*sources))
 
 
+def query_probe(scope: FieldScope,
+                nodes: Sequence[QueryNode] | None) -> list[tuple[str, str]]:
+    """The ``(key, value)`` pairs of the leaves of *nodes*, as the readers of
+    the filter values take them (:func:`_probe`). Empty with no query."""
+    return _probe(_query_leaves(scope, nodes)) if nodes else []
+
+
 @dataclass(frozen=True)
 class QueryWhere:
     """The answer of :func:`query_where`: the clause, the stored values that
@@ -2882,8 +2908,16 @@ async def query_where(
     probe = _probe(resolved)
     matches = await text_matches(db, org, scope, module, probe)
     ids = await lookup_ids(db, org, scope, probe)
-    matched = {probe[i][0]: list(found) for i, found in matches.items()}
-    return QueryWhere(query_sql(scope, nodes, zone=zone, matches=matches, ids=ids),
+    names = await lookup_names(db, org, scope, module, probe, ids)
+    every = {**matches, **names}
+    matched: dict[str, list[str]] = {}
+    for i, found in every.items():
+        # Two leaves of one key (an `in`) join their values, each once.
+        matched[probe[i][0]] = list(dict.fromkeys([*matched.get(probe[i][0], []), *found])
+                                    ) if i in names else list(found)
+    # The alias seed takes the text matches only: a record name is data, and
+    # it is never kept as a fact of the org (semantic model §4).
+    return QueryWhere(query_sql(scope, nodes, zone=zone, matches=every, ids=ids),
                       matched, probe, matches)
 
 
@@ -3224,6 +3258,193 @@ def row_near_name(scope: FieldScope, name: Any, fields: Mapping[str, Any],
         if value is not None and str(value) in wanted:
             return stored_name(value)
     return None
+
+
+# ── A record name in part (WS-SEM SEM-3, semantic_model.md §5 step 4) ──────
+#
+# For an org on SEMANTIC_MODEL_ORGS, a lookup filter by name counts the one
+# stored name that the words mean (``terms.name_binding``). Each read runs in
+# the caller's tenant session, so RLS keeps it in the org (R5). A hidden field
+# is never read, so no name of it reaches an answer. Nothing is cached, and no
+# name is kept. Fence: ``tests/unit/test_crm_value_resolve_r8.py``.
+
+#: The most stored names that one resolve read takes. A read that reaches it
+#: is cut, and a cut read binds no part of a name.
+NAME_SCAN = 5000
+#: The longest stored name that the refusal of two names gives.
+FIT_NAME_CHARS = 160
+#: A value of this shape is a Zoho record id, so it is no name.
+_ZOHO_ID = re.compile(r"^[0-9]{10,}$")
+_NAME_KEY = "agf_nk"
+_NAME_LIKE = "agf_nl"
+
+
+def _entity_names_sql(narrow: int) -> str:
+    """The distinct stored names of one lookup field of a module: the names
+    that a caller said first, then the most frequent. *narrow* is the count of
+    bound pattern lists, and a name must hold each pattern of one list. With
+    none, each name is read."""
+    name = f"btrim({_lookup_name(DETOAST_COLUMN, _NAME_KEY)}, {_TEXT_TRIM})"
+    # The patterns are NFC, so the stored name is read in NFC too: some
+    # letters of an Indian script have a second, single spelling.
+    like = " OR ".join(
+        f"normalize({name}, NFC) ILIKE ALL (CAST(:{_NAME_LIKE}{i} AS text[]))"
+        for i in range(narrow))
+    like = f"AND ({like}) " if like else ""
+    return (
+        f"SELECT agf_t.n AS n FROM (SELECT {name} AS n, count(*) AS c "
+        f"FROM crm_module_records{DETOAST_JOIN} "
+        "WHERE organization_id = CAST(:agf_org AS uuid) "
+        f"AND module = :{_MODULE} AND coalesce({name}, '') <> '' {like}"
+        "GROUP BY 1) agf_t "
+        "ORDER BY lower(agf_t.n) = ANY(CAST(:agf_said AS text[])) DESC, "
+        "agf_t.c DESC, agf_t.n LIMIT :agf_limit"
+    )
+
+
+def name_patterns(words: Sequence[str]) -> list[list[str]]:
+    """The ``ILIKE`` patterns of one asked name: each letter of a word in
+    order, so a name with dots or spaces in a word is read too, and so are the
+    initials of a name. A stored name must hold each pattern of the list, in
+    NFC. Pure."""
+    import unicodedata
+
+    # A sigma has two small forms, so it matches any one character.
+    found = ["%" + "%".join("_" if ch == "\u03c3" else like_pattern(ch)[1:-1]
+                            for ch in unicodedata.normalize("NFC", word)) + "%"
+             for word in words]
+    return [found] if found else []
+
+
+async def _stored_names(db: Any, org: str, module: str, key: str,
+                        patterns: Sequence[list[str]], said: Sequence[str],
+                        limit: int) -> list[str]:
+    """One bounded read of the stored names of one lookup field, in the
+    caller's tenant session."""
+    bound = {f"{_NAME_LIKE}{i}": found for i, found in enumerate(patterns)}
+    rows = (await db.execute(text(_entity_names_sql(len(bound))), {
+        "agf_org": str(org), _MODULE: module, _NAME_KEY: key, **bound,
+        "agf_said": [_folded(x) for x in said], "agf_limit": limit,
+    })).fetchall()
+    return [str(r.n) for r in rows]
+
+
+def _name_filters(scope: FieldScope, probe: Sequence[tuple[str, str]],
+                  types: tuple[str, ...]) -> list[tuple[int, FieldRef, str]]:
+    """``(index, field, value)`` of each filter of *probe* on a visible field
+    of *types* whose value is a name and no record id."""
+    out = []
+    for index, (key, value) in enumerate(probe):
+        ref = scope.fields.get(key)
+        said = str(value or "").strip()
+        if (ref is None or ref.type not in types or ref.parts or not ref.visible
+                or not said or _UUID_TEXT.match(said) or _ZOHO_ID.match(said)):
+            continue
+        out.append((index, ref, said))
+    return out
+
+
+def _ambiguous_value(ref: FieldRef, said: str, fit: Sequence[str],
+                     complete: bool) -> HTTPException:
+    # The member sends one of these back as the full name, so a long name is
+    # cut late: two names must not read alike.
+    shown = [" ".join(str(n).split())[:FIT_NAME_CHARS] for n in fit[:NEAREST_MAX]]
+    listed = ", ".join("'" + n.replace("'", "\u2019") + "'" for n in shown)
+    if len(fit) == 1 and complete:
+        why = (f"{_quoted(said)} is no full stored name of '{ref.key}'. One stored name "
+               f"holds it: {listed}. Ask the member if they mean it.")
+    else:
+        count = len(fit) if complete else f"{len(fit)} or more"
+        many = f"{count} stored names of '{ref.key}' fit {_quoted(said)}"
+        why = f"{many}: {listed}. Ask the member which one." if listed else (
+            f"Too many stored names of '{ref.key}' hold {_quoted(said)}. "
+            "Ask the member for the full name.")
+    return HTTPException(status_code=422, detail={
+        "code": "ambiguous_value", "filter": ref.key, "names": shown,
+        "message": f"Not counted: {why} Then send that full name.",
+    })
+
+
+async def lookup_names(db: Any, org: str, scope: FieldScope, module: str,
+                       probe: Sequence[tuple[str, str]],
+                       ids: Mapping[int, str]) -> dict[int, list[str]]:
+    """The stored names that each lookup filter of *probe* counts, by index
+    (SEM-3). A name that fits two or more stored names is the 422
+    ``ambiguous_value``, with at most :data:`NEAREST_MAX` of them. A name
+    that fits none takes no entry, so its total is an honest zero. Off
+    SEMANTIC_MODEL_ORGS it reads nothing."""
+    import asyncio
+
+    from gateway.crm_sync.terms import name_binding, name_words
+    from gateway.routes.crm.flags import semantic_model_allowed
+
+    if not semantic_model_allowed(org):
+        return {}
+    # ONE read for each key: each read of a module scans it.
+    asked: dict[str, list[tuple[int, FieldRef, str, list[str]]]] = {}
+    for index, ref, said in _name_filters(scope, probe, ("lookup",)):
+        words = name_words(said)
+        if index not in ids and words:
+            asked.setdefault(ref.key, []).append((index, ref, said, words))
+    out: dict[int, list[str]] = {}
+    for key, wanted in asked.items():
+        patterns: list[list[str]] = []
+        for _index, _ref, _said, words in wanted:
+            patterns.extend(p for p in name_patterns(words) if p not in patterns)
+        names = await _stored_names(db, org, module, key, patterns,
+                                    [said for _i, _r, said, _w in wanted], NAME_SCAN + 1)
+        complete = len(names) <= NAME_SCAN
+        for index, ref, said, _words in wanted:
+            found = await asyncio.to_thread(
+                name_binding, said, names[:NAME_SCAN], complete=complete)
+            if found.bound:
+                out[index] = list(found.bound)
+            elif found.fit or not found.complete:
+                raise _ambiguous_value(ref, said, found.fit, found.complete)
+    return out
+
+
+def rank_stored(said: str, names: Sequence[str], *,
+                deadline: float | None = None) -> list[str]:
+    """At most :data:`NEAREST_MAX` stored names nearest to *said*, at the
+    floor ``name_match.NEAR_CANDIDATE_SIMILARITY``. Pure."""
+    return list(rank_near([said], names, deadline=deadline).nearest)
+
+
+async def near_values(db: Any, org: str, scope: FieldScope, module: str,
+                      probe: Sequence[tuple[str, str]],
+                      counted: Mapping[str, Any]) -> dict[str, list[str]] | None:
+    """For a total that counted no record: each name filter whose value no
+    record stores, with the stored names nearest to it. A lookup key of
+    *counted* bound a stored name, so it is not asked again. An empty map says
+    that the org reads names this way and none is near. Off
+    SEMANTIC_MODEL_ORGS it reads nothing and gives None."""
+    import asyncio
+
+    from acb_common import name_match
+    from gateway.crm_sync.terms import name_binding
+    from gateway.routes.crm.flags import semantic_model_allowed
+
+    if not semantic_model_allowed(org):
+        return None
+    out: dict[str, list[str]] = {}
+    read: dict[str, list[str]] = {}
+    for _index, ref, said in _name_filters(scope, probe, ("lookup", *ALIAS_TYPES)):
+        if ref.type == "lookup" and ref.key in counted:
+            continue
+        if ref.key not in read:
+            read[ref.key] = (
+                await _stored_names(db, org, module, ref.key, [], [said], NEAR_NAMES_SCAN)
+                if ref.type == "lookup" else
+                [v for v, _n in await value_counts(db, org, module, ref.key, NEAR_NAMES_SCAN)])
+        names = read[ref.key]
+        if (await asyncio.to_thread(name_binding, said, names)).bound:
+            continue
+        found = await asyncio.to_thread(rank_stored, said, names,
+                                        deadline=name_match.scoring_deadline())
+        if found:
+            out[ref.key] = list(dict.fromkeys([*out.get(ref.key, []), *found]))[:NEAREST_MAX]
+    return out
 
 
 # ── The overlay of an empty core slot (CRM-Q20-3a, §18.13.5) ────────────────
@@ -3637,6 +3858,7 @@ __all__ = [
     "link_names",
     "linkable",
     "lookup_ids",
+    "lookup_names",
     "lookup_targets",
     "lower_pair",
     "measure_sql",
@@ -3644,6 +3866,7 @@ __all__ = [
     "module_measure",
     "module_scope",
     "module_where",
+    "near_values",
     "overlay_amount",
     "overlay_close",
     "overlay_filters",
@@ -3655,6 +3878,7 @@ __all__ = [
     "parse_query",
     "query_core_refusal",
     "query_off_refusal",
+    "query_probe",
     "query_ranges",
     "query_refusal",
     "query_sql",

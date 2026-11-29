@@ -4521,6 +4521,12 @@ only), 19, 21 and 22 pass. The Opus diff-reviewer approved the re-pin of
 the store digest at a8c1a070f6, and the independent verifier recomputed it
 (§12.4 decision 9).
 
+SBX-5b2 (task 4293) is built dark on branch `mt-373e59bc-sbx5b2`, not
+merged (2026-11-29). It adds `user_tool_pkgcheck.py`, the host package
+check of decision 19. No production module calls it yet. SBX-5b3 adds the
+call from persist. Done-when 16 and 17 pass. It adds no flag, no route and
+no migration.
+
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
 
@@ -4859,13 +4865,53 @@ persist step calls it.
 
 - Each call to PyPI or OSV has a connect timeout of 5 seconds and a total
   of 10 seconds. The whole check has 30 seconds. A timeout refuses.
-- The age of a version is the earliest `upload_time_iso_8601` of its files
-  in the PyPI JSON API. Younger than 14 days refuses.
+- The age of a version is the upload time of the locked file, matched by
+  its sha256. No matching file refuses. Younger than 14 days refuses.
 - An OSV advisory with the severity HIGH or CRITICAL, or a CVSS score of
   7.0 or more, refuses. An advisory with no severity also refuses.
 - The licence comes from `license_expression`, then from the
   `License ::` classifiers. A licence outside the allowed list of
   `ai_studio.md` §19.5, or no licence, refuses.
+
+SBX-5b2 (task 4293) settles these points of decision 19:
+
+- The lock gives a version and a sha256 for each name, as the lock line
+  has them. A hash that is not 64 lower-case hex digits refuses before any
+  call. A version with no file of that hash refuses with `hash_unknown`.
+- The check reads no free text `info.license`. The allowed SPDX ids are
+  `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `ISC` and `MPL-2.0`.
+  `0BSD`, the other BSD forms, a `+`, a `WITH` exception or a
+  `LicenseRef-` refuses.
+- In an SPDX expression, AND needs each term on the list. OR needs one
+  term on the list, because the user can take that licence.
+- The classifiers do not say AND or OR. So each `License ::` classifier
+  must be on the list.
+- A CVSS v3 or v2 vector gets its base score from the published formula.
+  The module cannot score a CVSS v4 vector. It ignores a v4 vector when the
+  advisory has another usable severity: a v3 or v2 score, a number or a
+  known label. An advisory whose only severity is a CVSS v4 vector
+  refuses. A part vector or an unknown label refuses. This fails closed.
+  Accepted residual: the check does not see a v4 score that is higher
+  than the v3 score or the label of the same advisory. GHSA sets its label
+  from the v4 score, so the label carries the v4 band in practice.
+- OSV pages are read to the end, up to 5 pages. A sixth page refuses.
+- A name or a version that fails the strict pattern refuses before any
+  call. The name takes its PEP 503 form. A version with a local part
+  refuses.
+- An answer above 8 MiB, a redirect or a time in the future refuses. Each
+  call sets no redirect, also on a client that the caller gives. An answer
+  from another host refuses.
+- The client of the check reads no proxy from the environment
+  (`trust_env=False`). If production egress needs a proxy later, SBX-G8
+  adds it.
+- Bad JSON refuses. A body with too many nested levels also refuses. Any
+  other fault in the check of one package refuses with `internal`. A task group holds the
+  calls, so no call outlives the client.
+- A `now` with no time zone is a fault of the caller. The check raises
+  `ValueError` before any call.
+- The check runs 4 packages at a time. Its verdict names the first refused
+  package in name order. At the deadline, it names the first package
+  with no verdict.
 
 **20. A door call that answered 5xx (blocker 10).** §6.5 condition 3 says
 "No door call answered 5xx". SBX-5b3 counts a 5xx answer of the door under

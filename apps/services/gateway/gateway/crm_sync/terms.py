@@ -391,6 +391,145 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     return found or [asked]
 
 
+# ── A record name in part (WS-SEM SEM-3) ───────────────────────────────────
+
+@dataclass(frozen=True)
+class NameBinding:
+    """What a record name in a filter stands for. *bound* holds the stored
+    spellings of ONE name. *fit* holds one spelling of each name that the
+    words may mean, when the server cannot be sure of one. *complete* is
+    False when the read of the stored names was cut."""
+
+    bound: tuple[str, ...] = ()
+    fit: tuple[str, ...] = ()
+    complete: bool = True
+
+
+#: A capital that starts a word inside a name: "PhonePe". A digit before a
+#: capital splits no word, so "Plot 1A" keeps "1a".
+_NAME_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+
+def _name_form(words: str) -> str:
+    """The words of a name as :func:`name_binding` compares them: no meaning
+    mark, and a run of one-letter words as one word, so "R.K." reads as
+    "RK". A mark ends a run."""
+    out: list[str] = []
+    joins = False
+    for raw in words.split():
+        if raw in MEANING_MARKS:
+            joins = False
+            continue
+        part = raw.lstrip("-")
+        one = len(part) == 1 and part.isalpha()
+        if one and joins:
+            out[-1] += part
+        else:
+            out.append(part)
+        joins = one
+    return " ".join(out)
+
+
+def _fold_case(text: str) -> str:
+    """*text* in NFC and lower case, as Postgres lowers it for the read of
+    the names: a final sigma reads as a sigma, and the Turkish capital I with
+    a dot as "i", in either spelling. No letter becomes another letter, so
+    "\u00df" stays itself. NFC comes first, so a split capital I is one
+    letter before its case goes."""
+    text = unicodedata.normalize("NFC", text).replace("\u0130", "i").lower()
+    return text.replace("i\u0307", "i").replace("\u03c2", "\u03c3")
+
+
+def _name_forms(text: str) -> set[str]:
+    """Both readings of the letter case of a name: "PhonePe" as one word, and
+    as "Phone Pe"."""
+    return {_name_form(_value_words(_fold_case(spelled)))
+            for spelled in (text, _NAME_CAMEL.sub(" ", text))}
+
+
+def _name_key(text: str) -> tuple[str, tuple[str, ...]]:
+    """What makes two stored names ONE name: the same words in any case, with
+    any punctuation, and the same meaning marks. A space between two words of
+    two letters or more stays, so "Vivek Anand" is not "Vivekanand"."""
+    words = _value_words(_fold_case(text))
+    return _name_form(words), tuple(_meaning(words))
+
+
+#: Each space of a name form that does not stand between two digits.
+_GAP = re.compile(r"(?<![0-9]) | (?![0-9])")
+
+
+def _spans(word: str, name: str) -> bool:
+    """True when *name* starts with the letters of *word* with the gaps left
+    out: "hitech" and "Hi-Tech", "sai ram" and "Sairam". Such a name is a
+    question, and it never binds by this. A number is never cut."""
+    word, name = _GAP.sub("", word), _GAP.sub("", name)
+    if _letters(word) < SHORT_MIN or not name.startswith(word):
+        return False
+    return not (word[-1].isdigit() and name[len(word):][:1].isdigit())
+
+
+def name_words(asked: Any) -> list[str]:
+    """The words of *asked* with no letter case split. The caller narrows its
+    read of the stored names with them."""
+    return _name_form(_value_words(_fold_case(str(asked or "")))).split()
+
+
+def _starts_name(word: str, name: str) -> bool:
+    """True when *name* starts with *word*, as its first words or as a short
+    form. A number is never cut: "Plot 1" starts no "Plot 10", no "Plot 1A",
+    no "Plot 1-A" and no "Plot 1 2"."""
+    if name.startswith(word) and len(name) > len(word):
+        rest = name[len(word)]
+        if word[-1].isdigit():
+            after = name[len(word):].split()
+            if rest != " " or (after and (len(after[0]) == 1 or after[0].isdigit())):
+                return False
+        if rest == " " or (_letters(word) >= SHORT_MIN and not _is_mark(rest)):
+            return True
+    return " " not in word and _letters(word) >= 2 and word == _initials(name)
+
+
+def name_binding(asked: Any, names: Sequence[str], *, complete: bool = True) -> NameBinding:
+    """The ONE stored name that the filter value *asked* means (semantic
+    model §5 step 4).
+
+    * The same name in another case, with other spaces or punctuation, binds
+      each such spelling (:func:`_name_key`). An exact name binds alone.
+    * Else the one stored name that starts with the words, or has them as its
+      initials, binds. Its meaning marks must match.
+    * Two or more names that hold the words give ``fit`` and bind nothing.
+      So does one name that holds a word only in its middle, and each cut
+      read. Two different records of the org never share one total.
+    * A name that differs from the words by a gap inside a word
+      (:func:`_spans`) also holds them, so "hitech" asks between "Hi-Tech"
+      and "Hitech".
+
+    No name that holds the words gives an empty answer."""
+    said = str(asked or "")
+    key = _name_key(said)
+    if not _letters(key[0]):
+        return NameBinding()
+    classes: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    for name in names:
+        classes.setdefault(_name_key(name), []).append(name)
+    if key in classes:
+        return NameBinding(bound=tuple(classes[key]), complete=complete)
+    asks = {form for form in _name_forms(said) if form}
+    holds: list[tuple[str, tuple[str, ...]]] = []
+    leads: set[tuple[str, tuple[str, ...]]] = set()
+    for found, members in classes.items():
+        forms = {form for member in members for form in _name_forms(member) if form}
+        if any(a == n or _starts_name(a, n) for a in asks for n in forms):
+            leads.add(found)
+            holds.append(found)
+        elif any(set(a.split()) <= set(n.split()) or _spans(a, n)
+                 for a in asks for n in forms):
+            holds.append(found)
+    if complete and len(holds) == 1 and holds[0] in leads and holds[0][1] == key[1]:
+        return NameBinding(bound=tuple(classes[holds[0]]))
+    return NameBinding(fit=tuple(classes[c][0] for c in holds), complete=complete)
+
+
 @dataclass
 class TermState:
     """The term buckets of ``zoho:questions``."""
@@ -682,6 +821,7 @@ __all__ = [
     "WHY",
     "Candidate",
     "Link",
+    "NameBinding",
     "Pick",
     "TermState",
     "alias_lines",
@@ -689,6 +829,8 @@ __all__ = [
     "close",
     "decide",
     "link_field",
+    "name_binding",
+    "name_words",
     "rule_pick",
     "same_term",
     "slug",

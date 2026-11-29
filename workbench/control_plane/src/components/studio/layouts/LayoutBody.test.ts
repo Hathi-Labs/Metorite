@@ -74,7 +74,7 @@ describe("LayoutBody", () => {
     expect(draw("board", { main: [] })).toContain("no board to show");
   });
   it("draws only the presets that a slice built", () => {
-    expect([...DRAWN_LAYOUTS]).toEqual(["table_workspace", "board", "dashboard", "work_queue", "approval_queue"]);
+    expect([...DRAWN_LAYOUTS]).toEqual(["table_workspace", "board", "dashboard", "work_queue", "approval_queue", "app_home"]);
   });
   it("adds no colour and no pixel size", () => {
     const src = readFileSync(join(__dirname, "LayoutBody.tsx"), "utf-8");
@@ -155,7 +155,7 @@ describe("the frame", () => {
   it("passes retryable to the shared state and draws no list bar over a dashboard", () => {
     expect(frame).toContain("retryable={canRetryRead(rows.error)}");
     expect(frame).toContain('forbidden={refusal === "forbidden"} signedOut={refusal === "sign-in"}');
-    expect(frame).toContain('if (built.page.layout === "dashboard") return null;');
+    expect(frame).toContain(`built.page.layout === "dashboard" || built.page.layout === "app_home"`);
   });
   it("draws a queue list as All clear when it is empty", () => {
     expect(frame).toContain('preset === "work_queue" || preset === "approval_queue"');
@@ -176,7 +176,56 @@ describe("the frame", () => {
     expect(frame).toContain("Open the list");
   });
   it("gives the worklist of a dashboard the same shared states and Retry", () => {
-    expect(frame).toContain('preset === "dashboard" && src && built.page.regions.worklist?.includes(id)');
+    expect(frame).toContain('const tiled = preset === "dashboard" || preset === "app_home";');
+    expect(frame).toContain("tiled && src && built.page.regions.worklist?.includes(id)");
     expect(frame).toMatch(/<LayoutList[^>]*tile shape="rows"/);
   });
 });
+
+describe("App Home (LOOK-1)", () => {
+  const home = (regions: Record<string, string[]>, greeting?: string) =>
+    renderToStaticMarkup(createElement(LayoutBody, {
+      layout: "app_home", regions, greeting, renderView: (id) => createElement("div", { "data-view": id }, id),
+      titleOf: (id) => `Title ${id}`,
+    }));
+  it("is drawn, and draws the greeting before the numbers, the work and the recent rows", () => {
+    expect(DRAWN_LAYOUTS).toContain("app_home");
+    const html = home({ kpis: ["a", "b"], worklist: ["w"], recent: ["r"] }, "Good morning, Mira.");
+    const at = (t: string) => html.indexOf(t);
+    expect(at("data-home-greeting")).toBeLessThan(at("data-home-kpis"));
+    expect(at("data-home-kpis")).toBeLessThan(at("data-home-worklist"));
+    expect(at("data-home-worklist")).toBeLessThan(at("data-home-recent"));
+    expect(html).toContain("Needs you");
+    expect(html).toContain("Recent");
+  });
+  it("is valid with a greeting alone, and draws no empty part", () => {
+    const html = home({}, "Good morning.");
+    expect(html).toContain("Good morning.");
+    expect(html).not.toContain("data-home-kpis");
+    expect(html).not.toContain("data-home-worklist");
+  });
+  it("asks the member to add a number or a list when it has no part, with or without a greeting", () => {
+    expect(home({}, "Good morning.")).toContain("data-home-empty");
+    expect(home({})).toContain("data-home-empty");
+    expect(home({ kpis: ["a"] })).not.toContain("data-home-empty");
+  });
+  it("gives the page no list bar, as for a dashboard", () => {
+    const src = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
+    expect(src).toMatch(/layout === "dashboard" \|\| built\.page\.layout === "app_home"\) return null/);
+  });
+  it("gives each number, Needs you and Recent the shared states, and an empty Needs you says All clear", () => {
+    const frame = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
+    expect(frame).toContain('tiled && src && (view?.block === "stat" || view?.block === "chart")');
+    expect(frame).toContain("allClear={home && !built.page.regions.recent?.includes(id)}");
+    expect(frame).toContain("pluralOf(object.label || object.name)");
+    expect(frame).toContain('preset === "app_home" && src && built.page.regions.recent?.includes(id)');
+  });
+  it("puts 2 numbers per row, and 4 when the page (not the window) is wide, and a long number takes 2", () => {
+    const html = home({ kpis: ["a"] });
+    expect(html).toMatch(/data-layout="app_home"[^>]*@container/);
+    expect(html).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*@3xl:grid-cols-4/);
+    expect(html).not.toMatch(/data-home-kpis[^>]*sm:grid-cols-4/);
+    expect(html).toContain("has-[[data-stat-wide]]:col-span-2");
+  });
+});
+
