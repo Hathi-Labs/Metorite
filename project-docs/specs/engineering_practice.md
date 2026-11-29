@@ -1506,14 +1506,14 @@ PR. 6b-2 adds one line for each PR, oldest first, at most 5, with "and N more".
 
 **Which PRs.** A reference `f` of `pm_task_refs` counts when each of these is
 true:
-- its kind is `pull_request`, its `state` is NULL or `open` (a draft does not
-  count, as in the LBB-6a metric), and its `merged_at` is NULL;
-- its `landing_state` is not `gone` (a lane or a merger said it is merged or
-  closed);
-- it is older than 24 hours from `created_at` (`LIST_AGE_HOURS`);
-- its task is visible to the member (`task_visibility_clause`), not archived,
-  and not in a done or cancelled status, and its project is open;
-- its owner run (§7b.8) has the member's member, in any label. A run with no
+- Its kind is `pull_request`, its `state` is NULL or `open`, and its
+  `merged_at` is NULL. A draft does not count, as in the LBB-6a metric.
+- Its `landing_state` is not `gone`. A lane or a merger sets `gone` when the
+  PR is merged or closed.
+- It is older than 24 hours from `created_at` (`LIST_AGE_HOURS`).
+- Its task is visible to the member (`task_visibility_clause`). The task is
+  not archived and not in a done or cancelled status. Its project is open.
+- Its owner run (§7b.8) has the member's member, in any label. A run with no
   label counts too.
 
 A `queued` or `parked` mark, or an `awaiting` run, does not remove the PR,
@@ -1588,11 +1588,11 @@ bell (the card is feed-only). The flag flip.
 
 **Done when (6b-1).**
 1. Each fence above passes, and the golden fixture is byte-equal.
-2. With the flag on, on the local stack (`scripts/dev_up.sh`), the card shows
+2. Turn the flag on, on the local stack (`scripts/dev_up.sh`). The card shows
    in My Day for a seeded member who has an old open PR. The PR body holds a
-   `Visual review:` line, with captures in light mode, at compact density,
-   under a changed accent and at phone width (the visual-review skill), and
-   one sentence on what the card's act does.
+   `Visual review:` line. It has captures in light mode, at compact density,
+   under a changed accent and at phone width (the visual-review skill). It
+   also has one sentence on what the act of the card does.
 3. With the flag off, My Day is the same as before.
 
 **Verify with (6b-1).**
