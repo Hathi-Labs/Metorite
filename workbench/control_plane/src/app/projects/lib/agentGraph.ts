@@ -69,14 +69,21 @@ import { type Place } from "./agentPlace";
 import {
   type Block,
   HEAD,
+  CLEAR,
+  LANE,
   type Pt,
   ROUTE,
+  type Run,
   type Side,
   bearingOf,
+  closeRuns,
+  curvePoints,
   endsFit,
   headBox,
+  nearBoxes,
   routeHits,
   routeLine,
+  routeRuns,
   sidePoint,
   sidesOf,
   spreadFractions,
@@ -333,7 +340,8 @@ export const TEAM_HEAD = 28;
 export const TEAM_PAD = 10;
 /** AMR-8: the room of the head of a nested frame, and the gap between the head and the row under it. */
 const NEST_HEAD = 24;
-const ROW_GAP = 40;
+/** AMR-12: the band under the head of a row holds a lane for each line that leaves it. */
+const ROW_GAP = 64;
 /** AMR-8: the most cards on one line of a row. More wrap to the next line, so the rail stays in its column. */
 export const ROW_MAX = 3;
 /** AMR-8: the bottom handles of a head, so each line of a row leaves from its own point. */
@@ -1166,107 +1174,195 @@ const kindKey = (edge: GraphEdge): string => lineLabel(edge.line) ?? `:${edge.ki
 /**
  * AMR-12. On the whole map, the route of each line between two agent cards
  * (`agentLines.ts`): the lines inside a team frame, and the lines between
- * teams. The sides come from where the target stands. The ends on one side
- * of a card spread from 20 to 80 %, in the order of their sources. When the
- * ends of a side would put two heads on top of each other, the lines of one
- * kind join just before the card, and enter as one line with one head. A
- * line in one column with no clear route goes left edge to left edge,
- * through the gap. A `down` line leaves the head from its own slot. A line to
- * the rail keeps the line of React Flow.
+ * teams. The sides come from where the target stands.
+ *
+ * Each side of a card has ONE list of slots, for the lines that leave and the
+ * lines that enter it, from 20 to 80 %, in the order of the card at the other
+ * end. So a line never leaves from the point where a head ends. When the
+ * slots would put two heads on top of each other, the lines of one kind into
+ * that side join just before the card, and enter as one line with one head.
+ *
+ * The lines route one by one, the short ones first. A run keeps `LANE` from
+ * the runs of the lines before it, and `CLEAR` from each card it does not
+ * join. A line in one column with no clear route goes left edge to left
+ * edge, through the gap. A tree line into a card keeps the curve of React
+ * Flow, unless that curve passes closer than `CLEAR` to another card. A line
+ * to the rail keeps the line of React Flow.
  */
+/** AMR-12: a map with at most this many routed lines tries the order of the routes again. */
+const RETRY_LINES = 120;
+
 function routeCards(graph: Graph, u: number): void {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const isCard = (n: GraphNode | undefined): n is GraphNode => n !== undefined && (n.kind === "session" || n.kind === "orch");
-  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; looped: boolean };
+  // The boxes a route keeps out of: every node, and the head band of each frame.
+  const blocks: Block[] = [
+    ...graph.nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, weight: 10, card: n.kind === "session" || n.kind === "orch" })),
+    ...(graph.frames ?? []).map((f) => ({ x: f.x, y: f.y, w: f.w, h: (f.nested ? NEST_HEAD : TEAM_HEAD) * u, weight: 1 })),
+  ];
+  const margin = 3 * ROUTE.offset * u;
+  const nearBox = (a: Box, b: Box): Box => {
+    const x0 = Math.min(a.x, b.x) - margin;
+    const y0 = Math.min(a.y, b.y) - margin;
+    return { x: x0, y: y0, w: Math.max(a.x + a.w, b.x + b.w) + margin - x0, h: Math.max(a.y + a.h, b.y + b.h) + margin - y0 };
+  };
+  const nearBlocks = (a: Box, b: Box) => {
+    const n = nearBox(a, b);
+    return blocks.filter((k) => k.x < n.x + n.w && k.x + k.w > n.x && k.y < n.y + n.h && k.y + k.h > n.y);
+  };
+  const tops = (graph.frames ?? []).filter((f) => !f.nested);
+  const within = (n: Box, f: Box) => n.x >= f.x && n.y >= f.y && n.x + n.w <= f.x + f.w && n.y + n.h <= f.y + f.h;
+  const frameAt = (n: Box) => tops.find((f) => within(n, f));
+  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean };
   const lines: Line[] = [];
   for (const edge of graph.edges) {
     const s = byId.get(edge.from);
     const t = byId.get(edge.to);
-    if (!isCard(s) || !isCard(t)) continue;
-    lines.push({ edge, s, t, from: "right", to: "left", start: { x: 0, y: 0 }, looped: false });
+    if (!s || !isCard(t)) continue;
+    if (s.kind !== "session" && s.kind !== "orch") {
+      // A tree line into a card of a team: route it only when its curve runs too close to another card of that team.
+      if (edge.kind !== "tree" || edge.side || edge.down) continue;
+      const frame = frameAt(t);
+      if (!frame) continue;
+      const others = graph.nodes
+        .filter((n) => isCard(n) && n.id !== t.id && frameAt(n) === frame)
+        .map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
+      const curve = curvePoints({ x: s.x + s.w, y: s.y + s.h / 2 }, { x: t.x, y: t.y + t.h / 2 });
+      if (nearBoxes(curve, others, CLEAR * u).length === 0) continue;
+    }
+    const zero = { x: 0, y: 0 };
+    lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false });
   }
   if (lines.length === 0) return;
-  // The boxes a route keeps out of: every node, and the head band of each frame.
-  const blocks: Block[] = [
-    ...graph.nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, weight: 10 })),
-    ...(graph.frames ?? []).map((f) => ({ x: f.x, y: f.y, w: f.w, h: (f.nested ? NEST_HEAD : TEAM_HEAD) * u, weight: 1 })),
-  ];
-  const margin = 3 * ROUTE.offset * u;
-  const nearBlocks = (a: Box, b: Box) => {
-    const x0 = Math.min(a.x, b.x) - margin;
-    const y0 = Math.min(a.y, b.y) - margin;
-    const x1 = Math.max(a.x + a.w, b.x + b.w) + margin;
-    const y1 = Math.max(a.y + a.h, b.y + b.h) + margin;
-    return blocks.filter((k) => k.x < x1 && k.x + k.w > x0 && k.y < y1 && k.y + k.h > y0);
-  };
-  const place = (l: Line) => {
-    if (l.looped) {
-      l.from = "left";
-      l.to = "left";
-    } else if (l.edge.down) {
-      l.from = "bottom";
-      l.to = "top";
-    } else {
-      ({ from: l.from, to: l.to } = sidesOf(bearingOf(l.s, l.t)));
-    }
-    l.start = l.edge.down && !l.looped ? { x: l.s.x + ((((l.edge.slot ?? 0) + 0.5) / DOWN_SLOTS) * l.s.w), y: l.s.y + l.s.h } : sidePoint(l.s, l.from);
-  };
-  // The second pass routes again only the lines whose ends moved.
-  const memo = new Map<string, Pt[]>();
   const solve = () => {
-    for (const l of lines) place(l);
-    // The ends of each side of each card.
-    const sides = new Map<string, Line[]>();
     for (const l of lines) {
-      const key = `${l.t.id}|${l.to}`;
-      sides.set(key, [...(sides.get(key) ?? []), l]);
+      if (l.looped) ({ from: l.from, to: l.to } = { from: "left", to: "left" });
+      else if (l.edge.down) ({ from: l.from, to: l.to } = { from: "bottom", to: "top" });
+      else ({ from: l.from, to: l.to } = sidesOf(bearingOf(l.s, l.t)));
+      l.joined = false;
     }
-    const ends = new Map<Line, { at: Pt; joined: boolean }>();
-    for (const list of sides.values()) {
-      const { t, to } = list[0];
-      const across = to === "left" || to === "right";
-      const along = across ? t.h : t.w;
-      const order = (l: Line) => (across ? l.s.y + l.s.h / 2 : l.s.x + l.s.w / 2);
-      list.sort((a, b) => order(a) - order(b) || a.edge.id.localeCompare(b.edge.id));
-      // One end for each line, or one for each kind when the heads would overlap.
-      let groups: Line[][] = list.map((l) => [l]);
-      if (!endsFit(groups.length, along)) {
-        const byKind = new Map<string, Line[]>();
-        for (const l of list) byKind.set(kindKey(l.edge), [...(byKind.get(kindKey(l.edge)) ?? []), l]);
-        groups = [...byKind.values()].sort((a, b) => order(a[0]) - order(b[0]));
+    // ONE list of slots for each side of each card: the lines that leave it and the lines that enter it.
+    type Pin = { line: Line; out: boolean; other: GraphNode };
+    const pins = new Map<string, { card: GraphNode; side: Side; list: Pin[] }>();
+    const pin = (card: GraphNode, side: Side, p: Pin) => {
+      const key = `${card.id}|${side}`;
+      const at = pins.get(key) ?? { card, side, list: [] };
+      at.list.push(p);
+      pins.set(key, at);
+    };
+    for (const l of lines) {
+      pin(l.s, l.from, { line: l, out: true, other: l.t });
+      pin(l.t, l.to, { line: l, out: false, other: l.s });
+    }
+    for (const { card, side, list } of pins.values()) {
+      const across = side === "left" || side === "right";
+      const along = across ? card.h : card.w;
+      const order = (p: Pin) => (across ? p.other.y + p.other.h / 2 : p.other.x + p.other.w / 2);
+      list.sort((a, b) => order(a) - order(b) || Number(a.out) - Number(b.out) || a.line.edge.id.localeCompare(b.line.edge.id));
+      let slots: Pin[][] = list.map((p) => [p]);
+      if (!endsFit(slots.length, along)) {
+        // The lines of one kind into this side join, and share one slot.
+        const byKind = new Map<string, Pin[]>();
+        slots = [];
+        for (const p of list) {
+          if (p.out) {
+            slots.push([p]);
+            continue;
+          }
+          const key = kindKey(p.line.edge);
+          const group = byKind.get(key);
+          if (group) group.push(p);
+          else {
+            const fresh = [p];
+            byKind.set(key, fresh);
+            slots.push(fresh);
+          }
+        }
+        const mean = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
+        slots.sort((a, b) => mean(a) - mean(b));
       }
-      const fractions = spreadFractions(groups.length, along);
-      groups.forEach((g, i) => {
-        const at = sidePoint(t, to, fractions[i]);
-        for (const l of g) ends.set(l, { at, joined: g.length > 1 });
+      const fractions = spreadFractions(slots.length, along);
+      slots.forEach((slot, i) => {
+        const at = sidePoint(card, side, fractions[i]);
+        for (const p of slot) {
+          if (p.out) p.line.start = at;
+          else {
+            p.line.end = at;
+            p.line.joined = slot.length > 1;
+          }
+        }
       });
     }
-    let changed = false;
-    for (const l of lines) {
-      const end = ends.get(l)!;
-      const near = nearBlocks(l.s, l.t);
-      const bearing = bearingOf(l.s, l.t);
-      const opts = { below: l.to === "left" && l.from === "left", unit: u };
-      // A joined line runs to a point just out of the card, then in, so the lines share one head.
-      const out = ROUTE.offset * u;
-      const join: Pt = l.to === "left" ? { x: end.at.x - out, y: end.at.y } : l.to === "right" ? { x: end.at.x + out, y: end.at.y } : l.to === "top" ? { x: end.at.x, y: end.at.y - out } : { x: end.at.x, y: end.at.y + out };
-      const key = `${l.edge.id}|${l.from}|${l.to}|${l.start.x},${l.start.y}|${end.at.x},${end.at.y}|${end.joined}`;
-      const points =
-        memo.get(key) ??
-        (end.joined
-        ? [...routeLine({ at: l.start, side: l.from }, { at: join, side: l.to }, { source: l.s, target: l.t }, near, { ...opts, endRun: ROUTE.radius * u }), end.at]
-        : routeLine({ at: l.start, side: l.from }, { at: end.at, side: l.to }, { source: l.s, target: l.t }, near, opts));
-      memo.set(key, points);
-      l.edge.route = { from: l.from, to: l.to, points };
-      // A line of one column that finds no clear route goes through the gap at the left.
-      if (!l.looped && (bearing === "below" || bearing === "above") && routeHits(points, near) > 0) {
-        l.looped = true;
-        changed = true;
+    // The short lines route first, and each keeps a lane from the lines before it.
+    const first = [...lines].sort(
+      (a, b) =>
+        Math.abs(a.start.x - a.end.x) + Math.abs(a.start.y - a.end.y) - (Math.abs(b.start.x - b.end.x) + Math.abs(b.start.y - b.end.y)) ||
+        a.edge.id.localeCompare(b.edge.id),
+    );
+    // Then up to 3 more tries: the lines with a fault go first. The try with the fewest faults wins.
+    let order = first;
+    let best: { faults: number; routes: Map<Line, NonNullable<GraphEdge["route"]>>; looped: Set<Line> } | null = null;
+    // A large map routes once: the tries cost more than they gain there.
+    const tries = lines.length <= RETRY_LINES ? 4 : 1;
+    for (let attempt = 0; attempt < tries; attempt++) {
+      const { faults, bad } = routeAll(order);
+      if (!best || faults < best.faults) {
+        best = { faults, routes: new Map(lines.map((l) => [l, l.edge.route!])), looped: new Set(lines.filter((l) => l.looped)) };
       }
+      if (faults === 0 || bad.length === 0) break;
+      order = [...bad, ...order.filter((l) => !bad.includes(l))];
     }
+    for (const l of lines) l.edge.route = best!.routes.get(l);
+    const changed = lines.some((l) => best!.looped.has(l) && !wasLooped.has(l));
+    for (const l of lines) l.looped = best!.looped.has(l);
     return changed;
   };
-  if (solve()) solve();
+  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.edge.id);
+  /** The faults of one line: a card it crosses, a run beside another line, a card closer than CLEAR. */
+  /** The runs that stand near the two cards of a line. A run far away cannot lie beside it. */
+  const runsNear = (l: Line, runs: readonly Run[]) => {
+    const near = nearBox(l.s, l.t);
+    return runs.filter((r) => Math.max(r.a.x, r.b.x) >= near.x && Math.min(r.a.x, r.b.x) <= near.x + near.w && Math.max(r.a.y, r.b.y) >= near.y && Math.min(r.a.y, r.b.y) <= near.y + near.h);
+  };
+  const faultsOf = (l: Line, runs: readonly Run[]) => {
+    const points = l.edge.route!.points;
+    const cards = nearBlocks(l.s, l.t)
+      .filter((k) => k.card && !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y))
+      .map((k, i) => ({ ...k, id: String(i) }));
+    return closeRuns(points, runs, groupOf(l), LANE * u) + nearBoxes(points, cards, CLEAR * u).length;
+  };
+  let wasLooped = new Set<Line>();
+  const routeAll = (ordered: readonly Line[]): { faults: number; bad: Line[] } => {
+    for (const l of lines) l.looped = wasLooped.has(l);
+    const runs: Run[] = [];
+    for (const l of ordered) {
+      const near = nearBlocks(l.s, l.t);
+      const group = groupOf(l);
+      // A target at the left: under the cards. A line of one column that loops keeps to the gap.
+      const opts = { below: l.to === "left" && l.from === "left" && !l.looped, unit: u, runs: runsNear(l, runs), group, quick: lines.length > RETRY_LINES };
+      // A joined line runs to a point just out of the card, then in, so the lines share one head.
+      const out = ROUTE.offset * u;
+      const e = l.end;
+      const join: Pt = l.to === "left" ? { x: e.x - out, y: e.y } : l.to === "right" ? { x: e.x + out, y: e.y } : l.to === "top" ? { x: e.x, y: e.y - out } : { x: e.x, y: e.y + out };
+      const ends = { source: l.s, target: l.t };
+      const points = l.joined
+        ? [...routeLine({ at: l.start, side: l.from }, { at: join, side: l.to }, ends, near, { ...opts, endRun: ROUTE.radius * u }), e]
+        : routeLine({ at: l.start, side: l.from }, { at: e, side: l.to }, ends, near, opts);
+      l.edge.route = { from: l.from, to: l.to, points };
+      runs.push(...routeRuns(points, group));
+      // A line of one column that crosses a card goes through the gap at the left.
+      const bearing = bearingOf(l.s, l.t);
+      const crosses = routeHits(points, near.filter((k) => k.weight >= 10)) > 0;
+      if (!l.looped && isCard(l.s) && (bearing === "below" || bearing === "above") && crosses) l.looped = true;
+    }
+    const all = lines.flatMap((l) => routeRuns(l.edge.route!.points, groupOf(l)));
+    const bad = lines.filter((l) => faultsOf(l, runsNear(l, all).filter((r) => r.group !== groupOf(l))) > 0);
+    return { faults: bad.length, bad };
+  };
+  if (solve()) {
+    wasLooped = new Set(lines.filter((l) => l.looped));
+    solve();
+  }
 }
 
 /**
@@ -1284,21 +1380,27 @@ function placeLabels(graph: Graph, u: number): void {
   // AMR-12: no label covers the head of a routed line.
   for (const e of graph.edges) if (e.route) taken.push(headBox(e.route.points[e.route.points.length - 1], e.route.to));
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  // AMR-12: the routed lines of one kind into one card draw ONE label, "reviews ×6".
-  const count = new Map<string, number>();
-  const groupOf = (e: GraphEdge) => `${e.to}|${kindKey(e)}`;
-  for (const e of graph.edges) if (e.route && lineLabel(e.line)) count.set(groupOf(e), (count.get(groupOf(e)) ?? 0) + 1);
+  // AMR-12: the routed lines of one kind into one side of one card draw ONE label, "reviews ×4".
+  const groupOf = (e: GraphEdge) => `${e.to}|${e.route?.to}|${kindKey(e)}`;
+  const members = new Map<string, GraphEdge[]>();
+  for (const e of graph.edges) if (e.route && lineLabel(e.line)) members.set(groupOf(e), [...(members.get(groupOf(e)) ?? []), e]);
+  // A label lies on no run of another line. The pad keeps it off the stroke.
+  const pad = 2 * u;
+  const legsOf = (e: GraphEdge): Box[] =>
+    cleanRuns(e.route!.points).map(([a, b]) => ({ x: Math.min(a.x, b.x) - pad, y: Math.min(a.y, b.y) - pad, w: Math.abs(a.x - b.x) + 2 * pad, h: Math.abs(a.y - b.y) + 2 * pad }));
+  const runBoxes = graph.edges.filter((e) => e.route).map((e) => ({ edge: e, boxes: legsOf(e) }));
   const done = new Set<string>();
   for (const edge of graph.edges) {
     const kind = lineLabel(edge.line);
     const from = byId.get(edge.from);
     const to = byId.get(edge.to);
     if (!kind || !from || !to) continue;
+    const group = edge.route ? (members.get(groupOf(edge)) ?? [edge]) : [edge];
     if (edge.route) {
       if (done.has(groupOf(edge))) continue;
       done.add(groupOf(edge));
     } else if (edge.side && !edge.down && Math.abs(from.x - to.x) < 1) edge.loop = true;
-    const n = edge.route ? (count.get(groupOf(edge)) ?? 1) : 1;
+    const n = group.length;
     const text = n > 1 ? `${kind} ×${n}` : kind;
     const w = labelWidth(text) * u;
     const h = LABEL_H * u;
@@ -1307,29 +1409,65 @@ function placeLabels(graph: Graph, u: number): void {
     const above = at(to.x + to.w / 2, to.y - gap - h / 2);
     const left = at(to.x - gap - w / 2, to.y + to.h / 2);
     const under = at(to.x + to.w / 2, to.y + to.h + gap + h / 2);
-    const spots = edge.route ? [...besideEnd(edge.route, w, h, u), left, above, under] : edge.down ? [above, left, under] : [left, above, under];
-    const free = spots.find((b) => !graph.nodes.some((n) => hits(b, n)) && !taken.some((t) => hits(b, t)));
+    const spots = edge.route ? [...groupSpots(group, w, h, u), left, above, under] : edge.down ? [above, left, under] : [left, above, under];
+    const own = new Set(group);
+    // Only the runs of lines near this card can lie under its label.
+    const reach = { x: to.x - 300 * u, y: to.y - 300 * u, w: to.w + 600 * u, h: to.h + 600 * u };
+    const nearRuns = edge.route ? runBoxes.filter((r) => !own.has(r.edge) && r.boxes.some((k) => hits(reach, k))) : [];
+    const onRun = (b: Box) => nearRuns.some((r) => r.boxes.some((k) => hits(b, k)));
+    // A spot on no run of another line first. Else a spot on such a run: a label drawn is better than none.
+    const open = (b: Box) => !graph.nodes.some((n) => hits(b, n)) && !taken.some((t) => hits(b, t));
+    const free = spots.find((b) => open(b) && !(edge.route && onRun(b))) ?? spots.find(open);
     if (!free) continue;
     taken.push(free);
     edge.label = { text, ...free };
   }
 }
 
+/** AMR-12: the legs of a route, as pairs of points. */
+function cleanRuns(points: readonly Pt[]): Array<[Pt, Pt]> {
+  return points.slice(1).map((b, i) => [points[i], b] as [Pt, Pt]);
+}
+
 /**
- * AMR-12. The spots of a label at the last run of a routed line, clear of its
- * head: on the run just behind the head first. Then above or under a run
- * that enters a side, or right or left of a run that enters the top or the
- * bottom.
+ * AMR-12. The spots of the one label of a group of lines of one kind into one
+ * side of a card. Joined lines: just before the join, where the lines meet.
+ * Lines with their own ends: on their runs just behind the heads, at the
+ * middle of the band. One line: on its run just behind the head first, then
+ * beside that run, clear of the head.
  */
-function besideEnd(route: NonNullable<GraphEdge["route"]>, w: number, h: number, u: number): Box[] {
-  const end = route.points[route.points.length - 1];
+function groupSpots(group: readonly GraphEdge[], w: number, h: number, u: number): Box[] {
+  const route = group[0].route!;
+  const ends = group.map((e) => e.route!.points[e.route!.points.length - 1]);
+  const end = ends[0];
+  const box = (x: number, y: number): Box => ({ x: Math.round(x), y: Math.round(y), w, h });
+  const joined = group.length > 1 && ends.every((p) => Math.abs(p.x - end.x) < 0.01 && Math.abs(p.y - end.y) < 0.01);
+  const side = route.to;
+  if (joined) {
+    // The join stands one offset out of the card. The label stands just before it.
+    // Else it stands beside the one shared run, clear of the head.
+    const out = ROUTE.offset * u + 2 * u;
+    const clear = HEAD.across / 2 + 2 * u;
+    const near = 2 * u;
+    if (side === "left") return [box(end.x - out - w, end.y - h / 2), box(end.x - near - w, end.y - clear - h), box(end.x - near - w, end.y + clear)];
+    if (side === "right") return [box(end.x + out, end.y - h / 2), box(end.x + near, end.y - clear - h), box(end.x + near, end.y + clear)];
+    if (side === "top") return [box(end.x - w / 2, end.y - out - h), box(end.x + clear, end.y - near - h), box(end.x - clear - w, end.y - near - h)];
+    return [box(end.x - w / 2, end.y + out), box(end.x + clear, end.y + near), box(end.x - clear - w, end.y + near)];
+  }
+  const back = HEAD.along + 2 * u;
+  if (group.length > 1) {
+    const mx = ends.reduce((sum, p) => sum + p.x, 0) / ends.length;
+    const my = ends.reduce((sum, p) => sum + p.y, 0) / ends.length;
+    if (side === "left") return [box(end.x - back - w, my - h / 2)];
+    if (side === "right") return [box(end.x + back, my - h / 2)];
+    if (side === "top") return [box(mx - w / 2, end.y - back - h)];
+    return [box(mx - w / 2, end.y + back)];
+  }
   const clear = HEAD.across / 2 + 2 * u;
   const gap = 6 * u;
-  const back = HEAD.along + 2 * u;
-  const box = (x: number, y: number): Box => ({ x: Math.round(x), y: Math.round(y), w, h });
-  if (route.to === "left") return [box(end.x - back - w, end.y - h / 2), box(end.x - gap - w, end.y - clear - h), box(end.x - gap - w, end.y + clear)];
-  if (route.to === "right") return [box(end.x + back, end.y - h / 2), box(end.x + gap, end.y - clear - h), box(end.x + gap, end.y + clear)];
-  if (route.to === "top") return [box(end.x - w / 2, end.y - back - h), box(end.x + clear, end.y - gap - h), box(end.x - clear - w, end.y - gap - h)];
+  if (side === "left") return [box(end.x - back - w, end.y - h / 2), box(end.x - gap - w, end.y - clear - h), box(end.x - gap - w, end.y + clear)];
+  if (side === "right") return [box(end.x + back, end.y - h / 2), box(end.x + gap, end.y - clear - h), box(end.x + gap, end.y + clear)];
+  if (side === "top") return [box(end.x - w / 2, end.y - back - h), box(end.x + clear, end.y - gap - h), box(end.x - clear - w, end.y - gap - h)];
   return [box(end.x - w / 2, end.y + back), box(end.x + clear, end.y + gap), box(end.x - clear - w, end.y + gap)];
 }
 

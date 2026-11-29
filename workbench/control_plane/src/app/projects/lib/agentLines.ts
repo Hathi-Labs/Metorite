@@ -114,6 +114,8 @@ export interface Box {
 /** A box that a route keeps out of. A card weighs more than the head band of a frame. */
 export interface Block extends Box {
   weight: number;
+  /** An agent card: a route keeps `CLEAR` from it. */
+  card?: boolean;
 }
 
 /** The step out of a card before a turn, the radius of a turn, and the band of the ends. */
@@ -216,6 +218,68 @@ export function crossedBoxes<B extends Box & { id: string }>(
     .map((b) => b.id);
 }
 
+/**
+ * The least space between two parallel runs of two lines, and the least
+ * space between a run and a card that the line does not join. The rows of a
+ * ring stand 20 units apart, so the clearance is half of that.
+ */
+export const LANE = 8;
+export const CLEAR = 10;
+
+/** One leg of a route that is drawn already. Lines of one `group` may share a run: they join. */
+export interface Run {
+  a: Pt;
+  b: Pt;
+  group: string;
+}
+
+/** The legs of a route, as runs of `group`. */
+export function routeRuns(points: readonly Pt[], group: string): Run[] {
+  const p = cleanPoints(points);
+  return p.slice(1).map((b, i) => ({ a: p[i], b, group }));
+}
+
+/** True when two legs are parallel, closer than `lane`, and overlap along their length. */
+export function legsClose(a1: Pt, a2: Pt, b1: Pt, b2: Pt, lane = LANE): boolean {
+  const level = (p: Pt, q: Pt) => Math.abs(p.y - q.y) < 0.01;
+  const upright = (p: Pt, q: Pt) => Math.abs(p.x - q.x) < 0.01;
+  const overlap = (p0: number, p1: number, q0: number, q1: number) =>
+    Math.min(Math.max(p0, p1), Math.max(q0, q1)) -
+      Math.max(Math.min(p0, p1), Math.min(q0, q1)) >
+    1;
+  if (level(a1, a2) && level(b1, b2) && !upright(a1, a2) && !upright(b1, b2))
+    return Math.abs(a1.y - b1.y) < lane - 0.01 && overlap(a1.x, a2.x, b1.x, b2.x);
+  if (upright(a1, a2) && upright(b1, b2) && !level(a1, a2) && !level(b1, b2))
+    return Math.abs(a1.x - b1.x) < lane - 0.01 && overlap(a1.y, a2.y, b1.y, b2.y);
+  return false;
+}
+
+/** How many legs of a route run closer than `lane` beside a run of another group. 0: none. */
+export function closeRuns(
+  points: readonly Pt[],
+  runs: readonly Run[],
+  group: string,
+  lane = LANE,
+): number {
+  const p = cleanPoints(points);
+  let n = 0;
+  for (let i = 1; i < p.length; i++)
+    for (const r of runs)
+      if (r.group !== group && legsClose(p[i - 1], p[i], r.a, r.b, lane)) n++;
+  return n;
+}
+
+/** The boxes, by id, that a route comes closer to than `clear` (or crosses). The check of the vitest. */
+export function nearBoxes<B extends Box & { id: string }>(
+  points: readonly Pt[],
+  boxes: readonly B[],
+  clear = CLEAR,
+): string[] {
+  return boxes
+    .filter((b) => routeHits(points, [{ ...grow(b, clear - 0.01), weight: 1 }]) > 0)
+    .map((b) => b.id);
+}
+
 const length = (p: readonly Pt[]) =>
   p
     .slice(1)
@@ -271,6 +335,21 @@ const flipSide: Record<Side, Side> = {
 };
 
 /**
+ * What a route keeps to. `runs`: the lines drawn already, so no run lies
+ * closer than `LANE` beside one of another `group`. A run keeps `CLEAR` from
+ * each card that the line does not join.
+ */
+export interface RouteOptions {
+  below?: boolean;
+  unit?: number;
+  endRun?: number;
+  runs?: readonly Run[];
+  group?: string;
+  /** A large map: skip the widest search, so the layout stays fast. */
+  quick?: boolean;
+}
+
+/**
  * The route of one line: a run out of the source, at most four turns, and a
  * straight run of at least `endRun` into the target. Of the routes that
  * cross the fewest boxes, the first group wins (the preferred shape), then
@@ -282,7 +361,7 @@ export function routeLine(
   end: Leg,
   ends: { source: Box; target: Box },
   blocks: readonly Block[],
-  opts: { below?: boolean; unit?: number; endRun?: number } = {},
+  opts: RouteOptions = {},
 ): Pt[] {
   const upright = (s: Side) => s === "top" || s === "bottom";
   if (upright(start.side) !== upright(end.side)) return [start.at, end.at];
@@ -292,7 +371,11 @@ export function routeLine(
       { at: flip(end.at), side: flipSide[end.side] },
       { source: flipBox(ends.source), target: flipBox(ends.target) },
       blocks.map(flipBox),
-      { ...opts, below: false },
+      {
+        ...opts,
+        below: false,
+        runs: opts.runs?.map((r) => ({ ...r, a: flip(r.a), b: flip(r.b) })),
+      },
     );
     return out.map(flip);
   }
@@ -305,9 +388,13 @@ function routeLevel(
   end: Leg,
   ends: { source: Box; target: Box },
   blocks: readonly Block[],
-  opts: { below?: boolean; unit?: number; endRun?: number },
+  opts: RouteOptions,
 ): Pt[] {
   const u = opts.unit ?? 1;
+  const runs = opts.runs ?? [];
+  const group = opts.group ?? "";
+  const lane = LANE * u;
+  const clear = CLEAR * u;
   const o = ROUTE.offset * u;
   const r = ROUTE.radius * u;
   const run = opts.endRun ?? END_RUN;
@@ -318,17 +405,61 @@ function routeLevel(
   const dE = end.side === "left" ? 1 : -1;
   const { source: s, target: t } = ends;
   const lowest = Math.max(s.y + s.h, t.y + t.h);
+  const same = (a: Box, b: Box) =>
+    Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01 && Math.abs(a.w - b.w) < 0.01 && Math.abs(a.h - b.h) < 0.01;
+  // The cards that the line does not join, grown by the clearance.
+  const margins: Block[] = blocks
+    .filter((k) => k.card === true && !same(k, s) && !same(k, t))
+    .map((k) => ({ ...grow(k, clear - 0.01), weight: 3 }));
+  // Its own two cards, grown the same: only the first and the last leg may touch them.
+  const own: Block[] = [s, t].map((k) => ({ ...grow(k, clear - 0.01), weight: 3 }));
+  /** Crossing a card weighs most, then a run beside another line, then a frame head, then a near card. */
+  // The runs of the other lines, split into level and upright runs, for a fast count.
+  type Flat = { at: number; lo: number; hi: number };
+  const levelRuns: Flat[] = [];
+  const uprightRuns: Flat[] = [];
+  for (const r of runs) {
+    if (r.group === group) continue;
+    if (Math.abs(r.a.y - r.b.y) < 0.01 && Math.abs(r.a.x - r.b.x) >= 0.01) levelRuns.push({ at: r.a.y, lo: Math.min(r.a.x, r.b.x), hi: Math.max(r.a.x, r.b.x) });
+    else if (Math.abs(r.a.x - r.b.x) < 0.01 && Math.abs(r.a.y - r.b.y) >= 0.01) uprightRuns.push({ at: r.a.x, lo: Math.min(r.a.y, r.b.y), hi: Math.max(r.a.y, r.b.y) });
+  }
+  /** `closeRuns` over the split runs: the same count, faster. */
+  const laneHits = (points: Pt[]) => {
+    let n = 0;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      const level = Math.abs(a.y - b.y) < 0.01;
+      const list = level ? levelRuns : uprightRuns;
+      const at = level ? a.y : a.x;
+      const lo = level ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
+      const hi = level ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
+      for (const r of list) if (Math.abs(r.at - at) < lane - 0.01 && Math.min(hi, r.hi) - Math.max(lo, r.lo) > 1) n++;
+    }
+    return n;
+  };
+  // `limit`: a score above it cannot win, so the count stops there.
+  const score = (points: Pt[], limit: number) => {
+    let sum = routeHits(points, blocks) * 10;
+    if (sum > limit) return sum;
+    sum += points.length > 3 ? routeHits(points.slice(1, -1), own) : 0;
+    if (sum > limit) return sum;
+    sum += routeHits(points, margins);
+    if (sum > limit) return sum;
+    return sum + laneHits(points) * 20;
+  };
   const startOk = (x: number) => (x - sx) * dS >= r - EPS;
   const endOk = (x: number) => (ex - x) * dE >= run - EPS;
-  const x1s = [sx + dS * o, sx + dS * (o / 2)].filter(startOk);
-  const x2s = [ex - dE * o, ex - dE * run].filter(endOk);
+  // The stubs out of the source and into the target. The last stage moves them by lanes.
+  const x1s = [o, o / 2].map((d) => sx + dS * d).filter(startOk);
+  const x2s = [o, run].map((d) => ex - dE * d).filter(endOk);
   type Key = [number, number, number];
   let best: { points: Pt[]; key: Key } | null = null;
   const better = (a: Key, b: Key) =>
     a[0] < b[0] ||
     (a[0] === b[0] && (a[1] < b[1] || (a[1] === b[1] && a[2] < b[2])));
   const tried = { xs: new Set<number>(), ys: new Set<number>() };
-  const consider = (raw: Pt[], group: number) => {
+  const consider = (raw: Pt[], shape: number) => {
     const points = cleanPoints(raw);
     // The head needs a straight run into the card, and a line never turns back on itself.
     const a = points[points.length - 2];
@@ -341,9 +472,9 @@ function routeLevel(
       return;
     const cost = length(points) + (points.length - 2) * 30 * u;
     // A clear route is in hand: a route that is not better on shape and length cannot win.
-    if (best && best.key[0] === 0 && !better([0, group, cost], best.key))
+    if (best && best.key[0] === 0 && !better([0, shape, cost], best.key))
       return;
-    const key: Key = [routeHits(points, blocks), group, cost];
+    const key: Key = [score(points, best ? best.key[0] : Infinity), shape, cost];
     if (!best || better(key, best.key)) best = { points, key };
   };
   // Each stage adds channels: one with one turn (`m`), or a detour on the level `y`.
@@ -360,7 +491,7 @@ function routeLevel(
     for (const y of ys) {
       if (tried.ys.has(y)) continue;
       tried.ys.add(y);
-      const group = opts.below ? (y >= lowest ? 0 : 2) : 1;
+      const shape = opts.below ? (y >= lowest ? 0 : 2) : 1;
       for (const x1 of x1s)
         for (const x2 of x2s)
           consider(
@@ -372,7 +503,7 @@ function routeLevel(
               { x: x2, y: ey },
               end.at,
             ],
-            group,
+            shape,
           );
     }
   };
@@ -385,12 +516,36 @@ function routeLevel(
   const local = blocks.filter(
     (k) => overlaps(k, grow(s, 3 * o)) || overlaps(k, grow(t, 3 * o)),
   );
+  // A clear route of any shape ends the search once the boxes close to the cards were tried.
+  const clearNow = () => best !== null && best.key[0] === 0;
   for (const list of [local, blocks]) {
-    if (done()) break;
+    if (done() || (list === blocks && (clearNow() || opts.quick))) break;
     stage(
       list.flatMap((k) => [k.x - o / 2, k.x + k.w + o / 2]),
       list.flatMap((k) => [k.y - o / 2, k.y + k.h + o / 2]),
     );
+  }
+  // Last, the channels of the best route so far, each moved by up to three lanes, so a run can stand beside another line.
+  if (!clearNow() && best) {
+    const shifts = [0, -3, -2, -1, 1, 2, 3].map((k) => k * lane);
+    const p = (best as { points: Pt[] }).points;
+    if (p.length === 4) {
+      for (const d of shifts) if (startOk(p[1].x + d) && endOk(p[1].x + d)) consider([start.at, { x: p[1].x + d, y: sy }, { x: p[1].x + d, y: ey }, end.at], opts.below ? 1 : 0);
+    } else if (p.length === 6) {
+      // One channel at a time, then the level with one stub.
+      const moves: Array<[number, number, number]> = [];
+      for (const d of shifts) moves.push([d, 0, 0], [0, d, 0], [0, 0, d]);
+      if (!opts.quick) for (const d of shifts) for (const e of shifts) moves.push([d, e, 0], [0, e, d]);
+      for (const [d1, dy, d2] of moves) {
+        if (done()) break;
+        const x1 = p[1].x + d1;
+        const y = p[2].y + dy;
+        const x2 = p[3].x + d2;
+        if (!startOk(x1) || !endOk(x2)) continue;
+        const shape = opts.below ? (y >= lowest ? 0 : 2) : 1;
+        consider([start.at, { x: x1, y: sy }, { x: x1, y }, { x: x2, y }, { x: x2, y: ey }, end.at], shape);
+      }
+    }
   }
   return best ? (best as { points: Pt[] }).points : [start.at, end.at];
 }
@@ -415,6 +570,26 @@ const grow = (b: Box, by: number): Box => ({
 });
 const overlaps = (a: Box, b: Box) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/**
+ * The points of the curve that React Flow draws from a right handle to a left
+ * handle (`getBezierPath`, curvature 0.25), at `n` steps. A check of the
+ * clearance of a line that keeps its curve.
+ */
+export function curvePoints(a: Pt, b: Pt, n = 24): Pt[] {
+  const d = b.x - a.x;
+  const off = d >= 0 ? 0.5 * d : 0.25 * 25 * Math.sqrt(-d);
+  const c1 = { x: a.x + off, y: a.y };
+  const c2 = { x: b.x - off, y: b.y };
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const t = i / n;
+    const k = 1 - t;
+    return {
+      x: k * k * k * a.x + 3 * k * k * t * c1.x + 3 * k * t * t * c2.x + t * t * t * b.x,
+      y: k * k * k * a.y + 3 * k * k * t * c1.y + 3 * k * t * t * c2.y + t * t * t * b.y,
+    };
+  });
+}
 
 /** The SVG path of a route, with a round turn of radius `r` at each corner. */
 export function roundedPath(points: readonly Pt[], r = ROUTE.radius): string {

@@ -29,13 +29,19 @@ import {
   HEAD_BOX,
   ROUTE,
   arrowHead,
+  CLEAR,
   bearingOf,
+  closeRuns,
+  curvePoints,
   crossedBoxes,
   handlePoint,
   headBox,
+  legsClose,
+  nearBoxes,
   nodeHandles,
   roundedPath,
   routeLine,
+  routeRuns,
   sidePoint,
   sidesOf,
   spreadFractions,
@@ -193,6 +199,38 @@ const FIXTURES: Array<[string, LensModel]> = [
       { from: "q3", to: "q4", kind: "hands_off_to" },
       { from: "q4", to: "q5", kind: "hands_off_to" },
     ]),
+  ],
+  [
+    "creator and critic beside a chain (verifier case 4)",
+    modelOf([B("c"), session("k", { role: "reviewer" }), ...["p1", "p2", "p3", "p4"].map(B)], [
+      { from: "c", to: "k", kind: "reviews" },
+      { from: "p1", to: "p2", kind: "hands_off_to" },
+      { from: "p2", to: "p3", kind: "hands_off_to" },
+      { from: "p3", to: "p4", kind: "hands_off_to" },
+    ]),
+  ],
+  [
+    "a ring of five roles (verifier case 6)",
+    modelOf(
+      [ORCH("o"), session("re", { role: "reviewer" }), B("bu"), session("ve", { role: "verifier" }), session("me", { role: "merger" })],
+      [
+        { from: "o", to: "bu" },
+        { from: "bu", to: "ve", kind: "hands_off_to" },
+        { from: "ve", to: "re", kind: "verifies" },
+        { from: "re", to: "me", kind: "merges" },
+        { from: "bu", to: "me", kind: "hands_off_to" },
+      ],
+    ),
+  ],
+  [
+    "a head, six builders and one reviewer (verifier case 7)",
+    modelOf(
+      [ORCH("o"), ...["b1", "b2", "b3", "b4", "b5", "b6"].map(B), session("rev", { role: "reviewer" })],
+      [
+        ...["b1", "b2", "b3", "b4", "b5", "b6", "rev"].map((id) => ({ from: "o", to: id })),
+        ...["b1", "b2", "b3", "b4", "b5", "b6"].map((id) => ({ from: id, to: "rev", kind: "reviews" })),
+      ],
+    ),
   ],
 ];
 
@@ -400,6 +438,36 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
           if (!same)
             expect(overlap(a.box, b.box), `${a.id} and ${b.id}`).toBe(false);
         }
+      // D1: a line never leaves from the point where another line ends, or where another leaves.
+      const pts = new Map<string, string>();
+      for (const e of routed) {
+        const p = e.route!.points;
+        const start = `${p[0].x},${p[0].y}`;
+        expect(pts.has(start), `${e.id} starts at ${pts.get(start)}`).toBe(false);
+        pts.set(start, `start of ${e.id}`);
+      }
+      for (const e of routed) {
+        const p = e.route!.points;
+        const end = `${p[p.length - 1].x},${p[p.length - 1].y}`;
+        expect(pts.get(end)?.startsWith("start"), `${e.id} ends at ${pts.get(end)}`).not.toBe(true);
+      }
+      // D2: no two runs lie closer than a lane, unless the lines join; no run comes within CLEAR of a card it does not join.
+      const groupOf = (e: (typeof routed)[number]) => {
+        const p = e.route!.points[e.route!.points.length - 1];
+        const shared = routed.filter((f) => {
+          const q = f.route!.points[f.route!.points.length - 1];
+          return Math.abs(q.x - p.x) < 0.01 && Math.abs(q.y - p.y) < 0.01;
+        });
+        return shared.length > 1 ? `join:${p.x},${p.y}` : e.id;
+      };
+      for (const e of routed) {
+        const others = routed.filter((f) => f !== e).flatMap((f) => routeRuns(f.route!.points, groupOf(f)));
+        expect(closeRuns(e.route!.points, others, groupOf(e)), `${e.id} runs beside another line`).toBe(0);
+        const cards = g.nodes
+          .filter((n) => (n.kind === "session" || n.kind === "orch") && n.id !== e.from && n.id !== e.to)
+          .map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
+        expect(nearBoxes(e.route!.points, cards, CLEAR), `${e.id} too close`).toEqual([]);
+      }
       // No label covers a head, a card or another label.
       const labels = g.edges.filter((e) => e.label).map((e) => e.label!);
       for (const l of labels) {
@@ -415,15 +483,19 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
       expect(e.route!.to).not.toBe("right");
   });
 
-  it("keeps the down lines of a row on their own slot of the head", () => {
+  it("starts the down lines of a row at the bottom of the head, left to right as the cards stand", () => {
     const g = layoutGraph(FIXTURES[2][1], whole());
     const head = node(g, "s:o");
-    for (const e of g.edges.filter((x) => x.from === "s:o" && x.down)) {
-      const start = e.route!.points[0];
-      expect(start.y).toBe(head.y + head.h);
-      expect(start.x).toBeCloseTo(head.x + ((e.slot! + 0.5) / 6) * head.w, 5);
+    const lines = g.edges
+      .filter((x) => x.from === "s:o" && x.down)
+      .sort((a, b) => node(g, a.to).x - node(g, b.to).x);
+    const xs = lines.map((e) => e.route!.points[0].x);
+    for (const e of lines) {
+      expect(e.route!.points[0].y).toBe(head.y + head.h);
       expect(e.route!.to).toBe("top");
     }
+    expect(xs).toEqual([...xs].sort((a, b) => a - b));
+    expect(new Set(xs).size).toBe(xs.length);
   });
 });
 
@@ -525,4 +597,78 @@ describe("every line names a handle its node declares (task 4340)", () => {
         expect(byId.get(n.id)!.measured).toEqual({ width: n.w, height: n.h });
     });
   }
+});
+
+describe("the review fixes of AMR-12 (D1 to D5)", () => {
+  it("finds two parallel runs closer than a lane, and not two runs a lane apart", () => {
+    const a = { x: 0, y: 0 };
+    const b = { x: 100, y: 0 };
+    expect(legsClose(a, b, { x: 50, y: 4 }, { x: 150, y: 4 })).toBe(true);
+    expect(legsClose(a, b, { x: 50, y: 8 }, { x: 150, y: 8 })).toBe(false);
+    expect(legsClose(a, b, { x: 120, y: 2 }, { x: 150, y: 2 })).toBe(false);
+    expect(legsClose(a, b, { x: 50, y: -20 }, { x: 50, y: 20 })).toBe(false);
+  });
+
+  it("finds a run that passes within CLEAR of a card", () => {
+    const card = { id: "c", x: 0, y: 100, w: 100, h: 50 };
+    expect(nearBoxes([{ x: -50, y: 95 }, { x: 150, y: 95 }], [card])).toEqual(["c"]);
+    expect(nearBoxes([{ x: -50, y: 88 }, { x: 150, y: 88 }], [card])).toEqual([]);
+  });
+
+  it("D3, case 7: one label for each side that the reviews lines enter, and the counts add up to six", () => {
+    const g = layoutGraph(FIXTURES.find(([n]) => n.includes("case 7"))![1], whole());
+    const into = g.edges.filter((e) => e.to === "s:rev" && e.line === "reviews");
+    expect(into).toHaveLength(6);
+    const sides = new Set(into.map((e) => e.route!.to));
+    const labels = into.filter((e) => e.label);
+    expect(labels).toHaveLength(sides.size);
+    const count = (t: string) => (t.includes("×") ? Number(t.split("×")[1]) : 1);
+    expect(labels.reduce((n, e) => n + count(e.label!.text), 0)).toBe(6);
+    for (const e of labels) {
+      const n = into.filter((f) => f.route!.to === e.route!.to).length;
+      expect(e.label!.text).toBe(n > 1 ? `reviews ×${n}` : "reviews");
+    }
+  });
+
+  it("the join: six reviews lines into one side meet one offset out, share one run and one head", () => {
+    const g = layoutGraph(FIXTURES[1][1], whole());
+    const rev = node(g, "s:rev");
+    const into = g.edges.filter((e) => e.to === "s:rev");
+    expect(into).toHaveLength(6);
+    const ends = into.map((e) => e.route!.points[e.route!.points.length - 1]);
+    const joins = into.map((e) => e.route!.points[e.route!.points.length - 2]);
+    // One end on the left side, at the middle of the card: one head.
+    expect(new Set(ends.map((p) => `${p.x},${p.y}`)).size).toBe(1);
+    expect(ends[0]).toEqual({ x: rev.x, y: rev.y + rev.h / 2 });
+    // One join point, one offset out of the card, and one shared run of 24 units into the head.
+    expect(new Set(joins.map((p) => `${p.x},${p.y}`)).size).toBe(1);
+    expect(joins[0]).toEqual({ x: rev.x - ROUTE.offset, y: rev.y + rev.h / 2 });
+    const label = into.find((e) => e.label)!.label!;
+    expect(label.text).toBe("reviews ×6");
+    // The label stands at the join: before it, or beside the one shared run, and never on the head.
+    const gapX = Math.max(label.x - joins[0].x, 0, joins[0].x - (label.x + label.w));
+    const gapY = Math.max(label.y - joins[0].y, 0, joins[0].y - (label.y + label.h));
+    expect(Math.max(gapX, gapY)).toBeLessThanOrEqual(12);
+    expect(overlap(label, headBox(ends[0], "left"))).toBe(false);
+  });
+
+  it("D5: a tree line into a card of a team keeps CLEAR from the other cards of that team, curve or route", () => {
+    for (const [name, model] of FIXTURES) {
+      const g = layoutGraph(model, whole());
+      const frames = (g.frames ?? []).filter((f) => !f.nested);
+      const frameOf = (n: Box) => frames.find((f) => n.x >= f.x && n.y >= f.y && n.x + n.w <= f.x + f.w && n.y + n.h <= f.y + f.h);
+      for (const e of g.edges.filter((x) => x.kind === "tree" && (x.to.startsWith("s:")) && !x.side && !x.down)) {
+        const s = node(g, e.from);
+        const t = node(g, e.to);
+        if (s.kind === "session" || s.kind === "orch") continue;
+        const points = e.route ? e.route.points : curvePoints({ x: s.x + s.w, y: s.y + s.h / 2 }, { x: t.x, y: t.y + t.h / 2 });
+        const frame = frameOf(t);
+        if (!frame) continue;
+        const others = g.nodes
+          .filter((n) => (n.kind === "session" || n.kind === "orch") && n.id !== t.id && frameOf(n) === frame)
+          .map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
+        expect(nearBoxes(points, others, CLEAR), `${name}: ${e.id}`).toEqual([]);
+      }
+    }
+  });
 });
