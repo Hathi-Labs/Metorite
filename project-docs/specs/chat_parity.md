@@ -915,10 +915,13 @@ An old text that is too long shows its first part, and the card says how many
 characters it does not show. The tool reads again after the approve, and it
 writes nothing when the row moved.
 
-The tool refuses each value that the route would cut or change. Four examples
-are a brief over 1200 characters and an agenda over 12 items. The other two are
-a bullet at the start of an agenda title and an attendee row with no name and
-no address. The speaker route
+The tool refuses each value that the route would cut or drop. Examples are a
+brief over 1200 characters, an agenda over 12 items and an attendee row with no
+name and no address. The route strips one bullet from the start of an agenda
+title. The tool strips each such bullet itself, so the card shows the title
+that the route stores.
+
+The tool refuses two speaker labels that differ only by spaces. The speaker route
 replaces the whole map. So the tool sends each name that the member did not
 name as it read it.
 
@@ -933,7 +936,15 @@ The brief had no read without a side effect. So the meeting detail
 
 A meeting with no owner (a row from before migration 95) is open to each
 member with the feature. That is the rule of `OWNED_MEETING_PREDICATE`, and
-these tools do not change it.
+these tools do not change it. The card of such a meeting says that the save
+changes it for each member of the organization.
+
+`notes_meeting` now shows the brief, and the detail now computes `has_brief`.
+It shows the first 20 attendees, and it says so when the list holds more. The
+attendee write refuses a save that removes an attendee after the first 20. A
+card that does not fit asks for a shorter text or list, because a whole replace
+cannot change less at a time. The old text gets the room that the new text
+leaves.
 
 Fences: `tests/unit/test_notes_meeting_write_tools.py` and
 `tests/unit/test_notes_meeting_write_tools_r8.py`.

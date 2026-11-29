@@ -30,9 +30,17 @@ too long for the card shows its first part, and the card says how much it does
 not show.
 
 **The card shows what the route stores.** Each tool sends a value that the
-route stores as it is. A value that the route would cut, change or drop is
-refused before the card. The speaker route replaces the whole map, so the tool
+route stores as it is. A value that the route would cut or drop is refused
+before the card. The route strips one bullet from the start of an agenda
+title, and the tool strips each such bullet itself. So the card shows the title
+that the route stores. The speaker route replaces the whole map, so the tool
 sends each name that the member did not name as it read it.
+
+**A list that the model could not read whole.** ``notes_meeting`` shows the
+first 20 attendees only. So the attendee write refuses a save that removes an
+attendee after the first 20. A meeting with no owner (a row from before
+migration 95) is open to each member of the organization, and its card says
+so.
 
 **Side effects.** No route reaches a person, spends money or writes memory. The
 agenda and the brief routes drop the copilot cache of the meeting. A card names
@@ -52,10 +60,11 @@ Fences: ``tests/unit/test_notes_meeting_write_tools.py`` and
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime
 from typing import Any
 
-from acb_common.card_body import one_line
+from acb_common.card_body import CARD_CLIP, one_line
 
 from acb_skills import notes_read_tools as reads
 from acb_skills import notes_write_tools as nw
@@ -101,6 +110,14 @@ _SAME = "Your meeting holds this already. Nothing was saved."
 _BAD_ID = ("meeting_id is the id of one meeting, as notes_meetings shows it. "
            "Nothing was saved.")
 _NOTE_CARD = "Your own meeting. No other member's meeting changes."
+_SHARED_CARD = ("This meeting has no owner, so each member of your organization with "
+                "Notes can open and change it. The save changes it for each of them.")
+_WONT_FIT = ("This change does not fit on one card, so nothing was saved. Send a shorter "
+             "text or a shorter list, or make the change in the Notes app.")
+_HIDDEN_ROWS = ("This save removes attendees after the first {n}, and notes_meeting does "
+                "not show those. Nothing was saved. Make this change in the Notes app.")
+_TWO_LABELS = ("names: two labels are the same label after the spaces are removed. "
+               "Send each label once. Nothing was saved.")
 _DATA_NOTE = ("The old text came from your meeting, and people in the call or the AI "
               "notes may have written it.")
 _LIST_NOTE = ("The rows now came from your meeting or its invite, and other people may "
@@ -138,6 +155,30 @@ async def _meeting(mid: str) -> dict[str, Any]:
     return data
 
 
+def _whose(meeting: dict[str, Any]) -> str:
+    """The first words of a card: whose meeting this is, from the server read."""
+    return _SHARED_CARD if meeting.get("owner_email") is None else _NOTE_CARD
+
+
+async def _ask(title: str, detail: str, note: str, rows: list[tuple[str, str]]) -> None:
+    """``notes_write_tools._decide`` with the refusal of a meeting card that
+    does not fit. A whole replace cannot "change less at a time"."""
+    try:
+        await nw._decide(title, detail, note, rows)
+    except nw._Refused as exc:
+        if exc.result.get("error") == nw._WONT_FIT:
+            raise nw._Refused(_WONT_FIT) from None
+        raise
+
+
+def _old_budget(note: str, new_rows: list[tuple[str, str]]) -> int:
+    """The characters of the old text that fit beside the whole new text. The
+    rest of the old text gets the row that says how much the card does not
+    show."""
+    used = len(note) + sum(len(line) + 1 for _key, line in new_rows)
+    return max(0, min(OLD_BUDGET, CARD_CLIP - used - 300))
+
+
 # ── The values ──────────────────────────────────────────────────────────────
 
 
@@ -149,7 +190,8 @@ def _shown(value: Any) -> str:
     return f"«{text}»" if text else "(empty)"
 
 
-def _old_text(label: str, key: str, old: Any) -> list[tuple[str, str]]:
+def _old_text(label: str, key: str, old: Any,
+              budget: int = OLD_BUDGET) -> list[tuple[str, str]]:
     """The rows of an old text that the write replaces, line by line. When the
     text is longer than :data:`OLD_BUDGET`, the card shows the first part and
     a row says how many characters it does not show."""
@@ -157,7 +199,7 @@ def _old_text(label: str, key: str, old: Any) -> list[tuple[str, str]]:
     if not text:
         return [(key, f"{label}, now: (empty)")]
     rows: list[tuple[str, str]] = []
-    left = OLD_BUDGET
+    left = budget
     lines = text.split("\n")
     for n, raw in enumerate(lines, start=1):
         line = one_line(raw).replace("«", "").replace("»", "")
@@ -188,7 +230,7 @@ def _list_rows(label: str, key: str, now: list[str], after: list[str]) -> list[t
     rows += [(f"{key}_now", f"- now {n}: {line}") for n, line in enumerate(now, 1)]
     rows.append((f"{key}_after", f"{label} after the save ({len(after)}):"))
     rows += [(f"{key}_after", f"- after {n}: {line}") for n, line in enumerate(after, 1)]
-    gone = [line for line in now if line not in after]
+    gone = list((Counter(now) - Counter(after)).elements())
     if gone:
         rows.append((f"{key}_gone", f"This save removes {len(gone)} of the rows now: "
                                     + "; ".join(gone)))
@@ -271,7 +313,7 @@ async def notes_update_meeting(
                          else ("on" if old else "off") if isinstance(old, bool)
                          else _shown(old))
             rows.append((field, f"{field}: {old_shown} to «{new}»"))
-        note = [_NOTE_CARD]
+        note = [_whose(stored)]
         if changes.get("copilot_enabled") is True:
             note.append("With the copilot on, it starts when this meeting goes live and "
                         "makes AI suggestions in the call. With live transcription on auto, "
@@ -279,8 +321,8 @@ async def notes_update_meeting(
         if "template_key" in changes:
             note.append("The next notes of this meeting use the new template.")
         note.append("Each other field stays as it is. " + _APPROVE)
-        await nw._decide("Change this meeting?", f"Fields: {', '.join(changes)}",
-                         " ".join(note), rows)
+        await _ask("Change this meeting?", f"Fields: {', '.join(changes)}",
+                   " ".join(note), rows)
         again = await _meeting(mid)
         if any(again.get(f) != stored.get(f) for f in _PATCH_FIELDS):
             raise nw._Refused(nw._MOVED.format(what="meeting"), decision="approved")
@@ -305,7 +347,7 @@ async def _note(mid: str) -> dict[str, Any]:
 
 @annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def notes_set_meeting_note(meeting_id: str, notes_md: str) -> dict[str, Any]:
-    """Replace the whole edited note of one of your meetings after one card. Send the whole new text, of at most 2400 characters. "" clears it. Read notes_meeting_note first when you add to it."""
+    """Replace the whole edited note of one of your meetings after one card. Send the whole new text, of at most 2400 characters. A text of many short lines may not fit on the card, and the tool then says so. "" clears it. Never replace a note that you did not read whole: read notes_meeting_note first when you add to it."""
     try:
         nw._headers()
         mid = _mid(meeting_id)
@@ -314,7 +356,8 @@ async def notes_set_meeting_note(meeting_id: str, notes_md: str) -> dict[str, An
         now = stored.get("notes_md")
         if stored.get("updated_at") and text == (now or ""):
             return {"ok": True, "saved": [], "meeting_id": mid, "note": _SAME}
-        note = [_NOTE_CARD, "The new text replaces the whole old text."]
+        meeting = await _meeting(mid)
+        note = [_whose(meeting), "The new text replaces the whole old text."]
         if not stored.get("updated_at"):
             note.append("This meeting has no edited note yet, so the page shows the AI "
                         "summary. After the save the page shows this text in its place.")
@@ -322,10 +365,12 @@ async def notes_set_meeting_note(meeting_id: str, notes_md: str) -> dict[str, An
             note.append("The save also clears the structured copy of the AI notes, as a "
                         "save in the Notes app does.")
         note += [_DATA_NOTE, _APPROVE]
-        await nw._decide(
+        new_rows = _new_text("Note", "note_new", text)
+        body = " ".join(note)
+        await _ask(
             "Replace the note of this meeting?" if text else "Clear the note of this meeting?",
-            f"{len(text)} characters in place of {len(now or '')}", " ".join(note),
-            _old_text("Note", "note_now", now) + _new_text("Note", "note_new", text))
+            f"{len(text)} characters in place of {len(now or '')}", body,
+            _old_text("Note", "note_now", now, _old_budget(body, new_rows)) + new_rows)
         again = await _note(mid)
         if (again.get("notes_md"), again.get("updated_at")) != (now, stored.get("updated_at")):
             raise nw._Refused(nw._MOVED.format(what="meeting note"), decision="approved")
@@ -350,13 +395,15 @@ async def _set_text(meeting_id: Any, raw: Any, *, field: str, column: str, limit
         if text == (now or ""):
             return {"ok": True, "saved": [], "meeting_id": mid, "note": _SAME}
         key = "brief" if field == "brief" else "scratch"
-        await nw._decide(
+        body = " ".join([_whose(stored), "The new text replaces the whole old text.", effect,
+                         _DATA_NOTE, _APPROVE])
+        head = [("meeting", f"Meeting: {_shown(stored.get('title'))}")]
+        new_rows = _new_text(label, f"{key}_new", text)
+        await _ask(
             f"Replace the {what} of this meeting?" if text else f"Clear the {what} of this meeting?",
-            f"{len(text)} characters in place of {len(now or '')}",
-            " ".join([_NOTE_CARD, "The new text replaces the whole old text.", effect,
-                      _DATA_NOTE, _APPROVE]),
-            [("meeting", f"Meeting: {_shown(stored.get('title'))}"),
-             *_old_text(label, f"{key}_now", now), *_new_text(label, f"{key}_new", text)])
+            f"{len(text)} characters in place of {len(now or '')}", body,
+            [*head, *_old_text(label, f"{key}_now", now, _old_budget(body, head + new_rows)),
+             *new_rows])
         if (await _meeting(mid)).get(column) != now:
             raise nw._Refused(nw._MOVED.format(what=what), decision="approved")
         await _call("PUT", reads._meeting_path(template, mid), {field: text}, act=what)
@@ -368,7 +415,7 @@ async def _set_text(meeting_id: Any, raw: Any, *, field: str, column: str, limit
 
 @annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def notes_set_meeting_scratch(meeting_id: str, scratch_notes: str) -> dict[str, Any]:
-    """Replace your whole rough notes of one of your meetings after one card. The next AI notes treat them as the points to stress. Send the whole new text, of at most 2400 characters. "" clears them."""
+    """Replace your whole rough notes of one of your meetings after one card. The next AI notes treat them as the points to stress. Send the whole new text, of at most 2400 characters. "" clears them. Never replace text that you did not read whole: notes_meeting shows the rough notes."""
     return await _set_text(
         meeting_id, scratch_notes, field="scratch_notes", column="scratch_notes",
         limit=MAX_SCRATCH, template="/notes/meetings/{}/scratch", label="Rough notes",
@@ -378,7 +425,7 @@ async def notes_set_meeting_scratch(meeting_id: str, scratch_notes: str) -> dict
 
 @annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def notes_set_meeting_brief(meeting_id: str, brief: str) -> dict[str, Any]:
-    """Replace the whole copilot brief of one of your meetings after one card: what the meeting is for. Send the whole new text, of at most 1200 characters. "" clears it."""
+    """Replace the whole copilot brief of one of your meetings after one card: what the meeting is for. Send the whole new text, of at most 1200 characters. "" clears it. Never replace a brief that you did not read: notes_meeting shows it."""
     return await _set_text(
         meeting_id, brief, field="brief", column="copilot_brief", limit=MAX_BRIEF,
         template="/notes/meetings/{}/brief", label="Brief", what="brief",
@@ -446,10 +493,11 @@ async def notes_set_meeting_agenda(meeting_id: str, items: list[Any]) -> dict[st
         now = await _agenda(mid)
         if after == now:
             return {"ok": True, "saved": [], "meeting_id": mid, "note": _SAME}
-        await nw._decide(
+        meeting = await _meeting(mid)
+        await _ask(
             "Replace the agenda of this meeting?",
             f"{len(now)} items now, {len(after)} after. The new list replaces the whole list.",
-            " ".join([_NOTE_CARD, "The live copilot measures the talk against this agenda.",
+            " ".join([_whose(meeting), "The live copilot measures the talk against this agenda.",
                       _DATA_NOTE, _APPROVE]),
             _list_rows("Agenda", "agenda", [_agenda_line(i) for i in now],
                        [_agenda_line(i) for i in after]))
@@ -488,6 +536,16 @@ def _attendee_rows(attendees: Any) -> list[dict[str, str]]:
     return out
 
 
+def _refuse_hidden_removal(now: list[dict[str, str]], after: list[dict[str, str]]) -> None:
+    """Refuse a save that removes an attendee that ``notes_meeting`` does not
+    show: the model could not have read it."""
+    def key(row: dict[str, str]) -> tuple[str, str]:
+        return row["name"], row["email"]
+    removed = Counter(map(key, now)) - Counter(map(key, after))
+    if any(key(row) in removed for row in now[reads.MAX_LIST_ITEMS:]):
+        raise nw._Refused(_HIDDEN_ROWS.format(n=reads.MAX_LIST_ITEMS))
+
+
 def _attendee_line(row: dict[str, Any]) -> str:
     return f"name {_shown(row.get('name'))}, address {_shown(row.get('email'))}"
 
@@ -503,7 +561,7 @@ def _stored_attendees(meeting: dict[str, Any]) -> list[dict[str, str]]:
 @annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
 async def notes_set_meeting_attendees(meeting_id: str,
                                       attendees: list[dict[str, str]]) -> dict[str, Any]:
-    """Replace the whole list of outside attendees of one of your meetings after one card. Send each attendee as {name, email}, at most 50. An attendee left out is removed. Read notes_meeting first when you add to it."""
+    """Replace the whole list of outside attendees of one of your meetings after one card. Send each attendee as {name, email}, at most 50. An attendee left out is removed. Never replace a list that you did not read whole: read notes_meeting first, and when it says that it shows the first 20 only, make the change in the Notes app."""
     try:
         nw._headers()
         mid = _mid(meeting_id)
@@ -512,11 +570,12 @@ async def notes_set_meeting_attendees(meeting_id: str,
         now = _stored_attendees(stored)
         if after == now:
             return {"ok": True, "saved": [], "meeting_id": mid, "note": _SAME}
-        await nw._decide(
+        _refuse_hidden_removal(now, after)
+        await _ask(
             "Replace the attendees of this meeting?",
             f"{len(now)} attendees now, {len(after)} after. The new list replaces the "
             "whole list.",
-            " ".join([_NOTE_CARD, "Notes sends the email of an action item to an address "
+            " ".join([_whose(stored), "Notes sends the email of an action item to an address "
                       "on this list. With auto-dispatch of emails on, it sends with no "
                       "further approval. The copilot finds past meetings by these "
                       "addresses.", _LIST_NOTE, _APPROVE]),
@@ -561,6 +620,8 @@ async def notes_name_meeting_speakers(meeting_id: str, names: dict[str, str]) ->
                                              why="Send at least one {label: name}."))
         given = {nw._clean("label", k, MAX_LABEL): nw._clean(f"names.{k}", v, MAX_NAME)
                  for k, v in names.items()}
+        if len(given) != len(names):
+            raise nw._Refused(_TWO_LABELS)
         stored = await _meeting(mid)
         now = _speaker_map(stored)
         known = _labels(stored, now)
@@ -582,9 +643,9 @@ async def notes_name_meeting_speakers(meeting_id: str, names: dict[str, str]) ->
         rows += [(f"speaker_{k}", f"Speaker {k}: {_shown(now.get(k))} to "
                                   f"{_shown(after.get(k))}") for k in changed]
         kept = len(after) - sum(1 for k in changed if k in after)
-        await nw._decide(
+        await _ask(
             "Name the speakers of this meeting?", f"{len(changed)} labels",
-            " ".join([_NOTE_CARD, f"The {kept} other names stay as they are. The notes, "
+            " ".join([_whose(stored), f"The {kept} other names stay as they are. The notes, "
                       "the action owners and the follow-up email use these names. The "
                       "transcript labels do not change.", _DATA_NOTE, _APPROVE]), rows)
         if _speaker_map(await _meeting(mid)) != now:

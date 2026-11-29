@@ -13,6 +13,8 @@ Priya. Org B holds Zed. Each member owns one meeting. What is locked (R7):
 2. Priya (same org) and Zed (other org) get "not found" from each tool on
    Mel's meeting. They see no card, and no row of any meeting changes.
 3. The speaker write keeps each name that the member did not name.
+4. The meeting read shows the brief, and the detail says ``has_brief``. The
+   card of a meeting with no owner says that the organization shares it.
 
 Run (a ladder database, one R8 suite at a time)::
 
@@ -267,3 +269,30 @@ def test_no_colleague_and_no_other_org_writes_my_meeting(world) -> None:
                 other, name, out)
     assert w.cards == []
     assert w.state() == before
+
+
+def test_the_read_shows_the_brief_and_a_shared_meeting_says_so(world, monkeypatch) -> None:
+    """Mutation: drop ``has_brief`` from the detail columns, or keep "Your own
+    meeting" on a meeting with no owner -> red."""
+    from acb_skills import egress
+
+    async def mark(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(egress, "mark_untrusted_answer", mark)
+    w = world
+    read = w.act(w.mel, nt.notes_meeting, w.meetings[w.mel])
+    assert read["ok"] is True, read
+    assert '"has_brief":true' in read["meeting"] and "mel brief" in read["meeting"]
+    legacy = str(uuid.uuid4())
+    w.meetings["legacy"] = legacy
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO meeting (id, organization_id, platform, start_at, title, status) "
+            "VALUES (CAST(:m AS uuid), CAST(:o AS uuid), 'meet', now(), :t, 'ready')"),
+            {"m": legacy, "o": w.orgs[w.mel], "t": f"legacy {w.tag}"})
+    out = w.act(w.priya, mw.notes_set_meeting_brief, legacy, "Shared brief")
+    assert out["ok"] is True, out
+    assert mw._SHARED_CARD in w.cards[-1] and mw._NOTE_CARD not in w.cards[-1]
+    out = w.act(w.zed, mw.notes_set_meeting_brief, legacy, "Other org")
+    assert out == {"ok": False, "error": mw._NOT_FOUND, "status": 404}, out

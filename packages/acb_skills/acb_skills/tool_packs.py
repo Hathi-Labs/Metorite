@@ -1561,9 +1561,13 @@ Use them yourself. No notes agent exists to hand a task to.
   the copilot switch of one meeting. Send only the fields to change.
 - notes_set_meeting_note, notes_set_meeting_scratch and notes_set_meeting_brief
   each replace one whole text of a meeting: the edited note, the rough notes
-  and the copilot brief. Read the meeting first when the member adds to one.
+  and the copilot brief. notes_meeting_note shows the note, and notes_meeting
+  shows the rough notes and the brief.
 - notes_set_meeting_agenda and notes_set_meeting_attendees each replace one
-  whole list. An item that you leave out is removed. Read the list first.
+  whole list. An item that you leave out is removed.
+- Never replace a text or a list that you did not read whole. Read it first.
+  When notes_meeting says that it shows only part of the attendees, send the
+  member to the Notes app.
 - notes_name_meeting_speakers names the speaker labels of a transcript. Send
   only the labels to change.
 - Each write shows one card first, and saves only when the member approves.

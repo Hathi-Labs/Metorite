@@ -42,6 +42,7 @@ _REAL_CLIENT = httpx.AsyncClient
 
 MEETING: dict[str, Any] = {
     "id": MID, "title": "Sales sync", "platform": "meet", "status": "ready",
+    "owner_email": MEMBER,
     "template_key": "standup", "scheduled_at": "2026-12-01T10:00:00+00:00",
     "copilot_enabled": None, "scratch_notes": "Ask about price.",
     "copilot_brief": "Close the pilot.",
@@ -268,7 +269,8 @@ async def test_a_long_old_text_says_how_much_the_card_does_not_show(gw, card) ->
 async def test_a_new_text_that_does_not_fit_gets_no_card(gw, card) -> None:
     # Short lines: each line of the card carries its label, so 300 lines do not fit.
     out = await mw.notes_set_meeting_note(MID, "\n".join(["y"] * 300))
-    assert out == {"ok": False, "error": nw._WONT_FIT}, out
+    assert out == {"ok": False, "error": mw._WONT_FIT}, out
+    assert "change less at a time" not in out["error"]
     assert card.shown == [] and gw.writes() == []
 
 
@@ -428,3 +430,82 @@ def test_the_7_meeting_write_rows_are_covered() -> None:
     for key in ("DELETE /api/notes/meetings/{}", "POST /api/notes/meetings/{}/summarize",
                 "POST /api/notes/meetings/{}/share/email/draft"):
         assert cp.DEBT[key] == "P-4", key
+
+
+# ── 9. Review fixes of task 4345 ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", sorted(CALLS))
+async def test_a_meeting_with_no_owner_says_that_it_is_shared(gw, card, name) -> None:
+    """The server read gives no owner. Mutation: keep "Your own meeting" -> red."""
+    gw.meeting["owner_email"] = None
+    out = await CALLS[name]()
+    assert out["ok"] is True, out
+    body = card.shown[0]["context"]
+    assert mw._SHARED_CARD in body and mw._NOTE_CARD not in body
+
+
+@pytest.mark.parametrize("name", sorted(CALLS))
+async def test_my_own_meeting_says_that_it_is_mine(gw, card, name) -> None:
+    out = await CALLS[name]()
+    assert out["ok"] is True
+    assert mw._NOTE_CARD in card.shown[0]["context"]
+
+
+async def test_the_meeting_read_shows_the_brief_and_says_when_attendees_are_cut(
+        gw, monkeypatch) -> None:
+    """Mutation: drop the brief from notes_meeting, or cut the attendees in
+    silence -> red."""
+    async def mark(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(egress, "mark_untrusted_answer", mark)
+    out = await nt.notes_meeting(MID)
+    assert "Close the pilot." in out["meeting"] and "attendees_cut" not in out["meeting"]
+    gw.meeting["attendees"] = [{"name": f"P{n}", "email": ""} for n in range(25)]
+    out = await nt.notes_meeting(MID)
+    assert '"attendees_total":25' in out["meeting"]
+    assert "shows the first 20 of 25 attendees only" in out["meeting"]
+
+
+async def test_a_save_that_removes_an_attendee_the_read_did_not_show_is_refused(
+        gw, card) -> None:
+    """Mutation: drop the check -> "add one" from a cut read erases rows -> red."""
+    rows = [{"name": f"P{n}", "email": ""} for n in range(25)]
+    gw.meeting["attendees"] = rows
+    out = await mw.notes_set_meeting_attendees(MID, [*rows[:20], {"name": "New", "email": ""}])
+    assert out == {"ok": False, "error": mw._HIDDEN_ROWS.format(n=20)}, out
+    assert card.shown == [] and gw.writes() == []
+    # A save that keeps each row after the first 20 may go.
+    out = await mw.notes_set_meeting_attendees(MID, rows[1:])
+    assert out["ok"] is True and gw.writes()[0][2] == {"attendees": rows[1:]}
+
+
+async def test_a_note_of_the_whole_limit_fits_beside_a_long_old_note(gw, card) -> None:
+    """The old text gets the room that the new text leaves. Mutation: keep the
+    fixed old budget -> the advertised limit gives no card -> red."""
+    gw.note["notes_md"] = "\n".join("o" * 90 for _ in range(30))
+    text = "\n".join("n" * 99 for _ in range(24))
+    assert len(text) <= mw.MAX_NOTE
+    out = await mw.notes_set_meeting_note(MID, text)
+    assert out["ok"] is True, out
+    body = card.shown[0]["context"]
+    assert "this card does not show the last" in body
+    assert all(f"Note, new line {n}: «{'n' * 99}»" in body for n in range(1, 25))
+
+
+async def test_a_dropped_duplicate_row_is_counted(gw, card) -> None:
+    """Mutation: count a removed row by "not in" -> a duplicate goes unnamed -> red."""
+    dev = {"name": "Dev", "email": "dev@acme.test"}
+    gw.meeting["attendees"] = [dev, dev, {"name": "Ana", "email": ""}]
+    out = await mw.notes_set_meeting_attendees(MID, [dev, {"name": "Ana", "email": ""}])
+    assert out["ok"] is True
+    assert ("This save removes 1 of the rows now: name «Dev», address «dev@acme.test»"
+            in card.shown[0]["context"])
+
+
+async def test_two_labels_that_differ_only_by_spaces_are_refused(gw, card) -> None:
+    """Mutation: let the second label win in silence -> red."""
+    out = await mw.notes_name_meeting_speakers(MID, {"S1": "Mel", " S1": "Bo"})
+    assert out == {"ok": False, "error": mw._TWO_LABELS}, out
+    assert card.shown == [] and gw.writes() == []
