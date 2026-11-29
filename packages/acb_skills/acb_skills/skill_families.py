@@ -690,7 +690,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "object. It is not a task, and it may name a task as its "
             "subject. The pack holds the tools to set, list, change, "
             "reschedule, resolve, reopen and promote a reminder. It also "
-            "holds the task inbox, the member's own areas and contexts, and "
+            "holds the task inbox, the tasks most like a report, the member's "
+            "own areas and contexts, and "
             "the notifications, and the decisions that wait for the member. A reminder acts at once with Undo. Each other write asks the member first. A run loads a pack only where tool "
             "packs are on, so until then this switch has no effect."
         ),
@@ -699,6 +700,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "capture_intake",
             "create_area",
             "delete_area",
+            "find_similar_tasks",
             "intake_queue",
             "list_reminders",
             "mark_notifications_read",

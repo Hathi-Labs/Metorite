@@ -30,11 +30,13 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
 **The mutations (R7).** Each line below makes a named test go red.
 
 * M1. ``similar.exact_sql``: drop the ``task_visibility_clause`` line.
-  ``test_r8_each_layer_hides_a_private_task_from_another_member`` goes red.
+  ``test_r8_a_hidden_hit_never_takes_the_place_of_a_visible_one`` goes red.
+  The answer statement still hides the row, so no test sees a leak.
 * M2. ``similar.lexical_sql``: drop the ``task_visibility_clause`` line.
   The same test goes red.
 * M3. ``similar.hydrate_sql``: drop the clause on ``g``.
-  ``test_r8_a_pointer_to_a_hidden_task_gives_no_row`` goes red.
+  ``test_r8_a_pointer_to_a_hidden_task_gives_no_row`` goes red, at its
+  pointer of two steps.
 * M4. ``similar.hydrate_sql``: drop the clause on ``dt``.
   ``test_r8_reporters_count_the_visible_duplicates_and_merges`` goes red.
 * M5. ``similar.query_vector``: drop the ``user.agent`` check.
@@ -342,6 +344,41 @@ def test_r8_a_pointer_to_a_hidden_task_gives_no_row(w: Any) -> None:
     assert _rows(w, w.c, q="order late", source="email", source_ref="<msg-88>") == []
     rows = _rows(w, w.a, q="order late", source="email", source_ref="<msg-88>")
     assert _ids(rows) == [private] and rows[0]["match"] == "exact"
+    # Two steps: a visible capture ruled a duplicate of a visible task, which a
+    # merge then folded into the private task. The second step is hidden too.
+    middle = _untyped(w, w.team_a, "Order 89 is late")
+    _merge(w, middle, private)
+    second = _untyped(w, w.team_a, "Order 89 is late again")
+    _intake(w, second, ref="<msg-89>", status="duplicate", duplicate_of=middle)
+    assert _rows(w, w.c, q="order late", source="email", source_ref="<msg-89>") == []
+    assert _ids(_rows(w, w.a, q="order late", source="email",
+                      source_ref="<msg-89>")) == [private]
+
+
+def test_r8_a_hidden_hit_never_takes_the_place_of_a_visible_one(w: Any, monkeypatch) -> None:
+    """Each layer filters in its own SQL, so hidden rows never fill the places
+    that the layer reads. With limit 1 a layer reads 3 rows. Three older
+    private captures and three newer private Bugs come first without the
+    clause, and the visible task is then lost."""
+    monkeypatch.setattr(get_settings(), "task_vectors_orgs", "", raising=False)
+    for n in range(similar.OVERFETCH):
+        hidden = _untyped(w, w.own, f"Crowd {n}")
+        _intake(w, hidden, ref="<msg-crowd>")
+    _exec(w.p, "UPDATE pm_intake SET created_at = now() - interval '1 hour' "
+               "WHERE source_ref = '<msg-crowd>'")
+    shown = _untyped(w, w.team_a, "Crowd visible")
+    _intake(w, shown, ref="<msg-crowd>")
+    # The words match no task, so only the exact layer can find it.
+    assert _ids(_rows(w, w.c, q="nothing alike", source="email", source_ref="<msg-crowd>",
+                      limit=1)) == [shown]
+    _exec(w.p, "DELETE FROM pm_tasks WHERE project_id = ANY(CAST(:ps AS uuid[]))",
+          ps=[w.team_a["id"], w.own["id"]])
+    visible = _bug(w, w.team_a, TITLE)
+    for _n in range(similar.OVERFETCH):
+        _bug(w, w.own, TITLE, type_id=w.bug_own)
+    _exec(w.p, "UPDATE pm_tasks SET updated_at = now() - interval '1 day' "
+               "WHERE id = CAST(:t AS uuid)", t=visible)
+    assert _ids(_rows(w, w.c, q=WORDS, limit=1)) == [visible]
 
 
 def test_r8_a_merged_source_returns_its_target_once(w: Any) -> None:

@@ -1240,7 +1240,7 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
                                      "watchers"}),
     "projects-bulk": frozenset({"my_led_projects"}),
     "projects-reminders": frozenset({
-        "intake_queue", "list_reminders", "my_areas", "my_contexts", "my_decisions",
+        "find_similar_tasks", "intake_queue", "list_reminders", "my_areas", "my_contexts", "my_decisions",
         "notifications"}),
     "projects-authority": frozenset({"agent_questions", "list_project_updates", "project_authorities"}),
     "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a

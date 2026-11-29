@@ -185,6 +185,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_view": ("delete my saved view Overdue",),
     "grant_access": ("give Ravi project access",),
     "intake_queue": ("show my intake queue",),
+    "find_similar_tasks": ("is this a known bug in the intake queue?",),
     "mark_notifications_read": ("mark my notifications as read",),
     "merge_tags": ("merge the task tags urgent and asap",),
     "my_areas": ("list my areas",),

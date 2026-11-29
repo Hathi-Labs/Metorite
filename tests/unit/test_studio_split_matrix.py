@@ -63,6 +63,10 @@ STU-J2b-3a (task 3090) added the dark pack ``studio-approvals`` of four tools,
 with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
 
+SF-2 (task 4308) added one tool, ``find_similar_tasks``, to the pack
+``projects-reminders``. Each row of BOTH columns that holds that pack gained
+the name and one tool (99 to 100). No other field of a row changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a
@@ -433,7 +437,7 @@ def test_the_core_stays_and_comes_first() -> None:
         ("studio_with_email", 110, 110),
         ("studio_with_crm_records_and_calendar_day", 112, 99),
         ("studio_with_email_and_crm_records", 99, 109),
-        ("studio_with_projects_reminders", 99, 99),
+        ("studio_with_projects_reminders", 100, 100),  # SF-2: find_similar_tasks
         ("studio_with_two_sticky_packs", 98, 86),
         ("studio_with_a_sticky_pair_and_two_word_packs", 112, 99),
     ],

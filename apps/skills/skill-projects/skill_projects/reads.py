@@ -408,6 +408,85 @@ async def find_tasks(query: str, limit: int = 10) -> str:
     return "\n".join(out)
 
 
+# ── Similar tasks (WS-SF SF-2, software_factory.md §3.2) ───────────────────
+
+#: The most characters of the text that ``/projects/search/similar`` reads. A
+#: copy of the gateway's ``similar.QUERY_CHARS``, which the skill may not
+#: import. ``tests/unit/test_similar_tasks.py`` holds the two equal.
+SIMILAR_TEXT_CHARS = 2000
+#: The most rows of one answer. A copy of ``similar.MAX_LIMIT``, pinned equal.
+SIMILAR_LIMIT_MAX = 20
+#: The ``detail`` of the route's 404 while ``SIMILAR_TASKS_ORGS`` leaves the org
+#: out. A copy of ``acb_auth.agent_oauth.SIMILAR_TASKS_OFF``, pinned equal.
+SIMILAR_OFF_DETAIL = "Similar tasks are off for this organization."
+#: What the member reads while the flag is off.
+SIMILAR_OFF = (
+    "Similar tasks are not on for this organization yet. find_tasks searches "
+    "the tasks by their words."
+)
+#: The words of each match, for the model.
+_MATCH_WORDS = {
+    "exact": "the same source and reference",
+    "similar": "near in meaning",
+    "lexical": "shares the words",
+}
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def find_similar_tasks(
+    text: str = "",
+    task_id: str = "",
+    source: str = "",
+    source_ref: str = "",
+    limit: int = 5,
+) -> str:
+    """The tasks most like a report: "Is this a known bug?", "Was this
+    reported before?". Give text (a pasted report, or the subject and the
+    first lines of an email) or task_id (a capture of intake_queue), not
+    both. With text, source and source_ref (for example "email" and the
+    message id) find a capture of the same message exactly. Each row gives
+    the match (exact, similar or lexical), a score from 0 to 1, and the
+    number of reports of that task. A closed task shows its status. It
+    changes nothing. triage_intake rules a capture a duplicate."""
+    words = str(text or "").strip()[:SIMILAR_TEXT_CHARS]
+    params: dict[str, Any] = {"limit": max(1, min(int(limit or 5), SIMILAR_LIMIT_MAX))}
+    if str(task_id or "").strip():
+        params["task_id"] = uuid_of(task_id, "task_id")
+    if words:
+        params["q"] = words
+    if str(source or "").strip():
+        params["source"] = str(source).strip()
+    if str(source_ref or "").strip():
+        params["source_ref"] = str(source_ref).strip()
+    if "q" not in params and "task_id" not in params:
+        return "Give the text of the report, or the task_id of a capture."
+    try:
+        payload = await get("/projects/search/similar", params) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404 and getattr(exc, "detail", "") == SIMILAR_OFF_DETAIL:
+            return SIMILAR_OFF
+        raise
+    rows = [r for r in payload.get("rows") or [] if isinstance(r, dict)]
+    if not rows:
+        return "No task is like this report. It may be new."
+    out = [legend(), f"Tasks like this report, best first ({len(rows)}):"]
+    for row in rows:
+        project = row.get("project") or {}
+        status = row.get("status") or {}
+        number = row.get("number")
+        reporters = int(row.get("reporters") or 1)
+        out.append(
+            f"- #{number if number is not None else '?'} {data(row.get('title'))}"
+            f" · {row.get('match')} ({_MATCH_WORDS.get(str(row.get('match')), '')})"
+            f" · score {row.get('score')}"
+            f" · status {data(status.get('name'))} · {status.get('category')}"
+            f" · in {data(project.get('name'))}"
+            f" · {reporters} report{'s' if reporters != 1 else ''}"
+        )
+        out.append(f"  full_id: {row.get('task_id')}")
+    return "\n".join(out)
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def list_tasks(
     project_id: str = "",

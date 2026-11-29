@@ -77,8 +77,9 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: SW-43c added change_agent_answer to plan, beside waiting_agent_requests. It takes
 #: the last room of plan in the sticky-pack case (a 27th tool fails
 #: test_the_step_aside_moves_the_sticky_pack_that_the_member_did_not_name).
+#: WS-SF SF-2 added find_similar_tasks to reminders, beside the intake tools.
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 22,
-         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 9,
+         "projects-reminders": 20, "projects-reports": 11, "projects-authority": 9,
          "projects-cycles": 6}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
@@ -139,8 +140,8 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # SP-12 added get_plan (127). WS-39 LP-1a added the three update tools (130),
     # WS-39 TPL-1a the three template tools (133), SP-8a set_epic_contract (134),
     # WS-39 SP-5a six cycle tools (140), SW-43c change_agent_answer (141), and EA-18d agent_questions with
-    # answer_agent_question (143).
-    assert len(union) == 143 == len(set(union)), "no tool is in two packs"
+    # answer_agent_question (143), and SF-2 find_similar_tasks (144).
+    assert len(union) == 144 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -702,7 +703,7 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 143  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c
+    assert seen == 144  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2
 
 
 async def test_a_pack_call_outside_its_run_refuses(store) -> None:
@@ -1544,6 +1545,8 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
     organising = {"capture_intake", "intake_queue", "triage_intake", "create_area",
                   "delete_area", "rename_area", "my_areas", "my_contexts",
                   "notifications", "mark_notifications_read"}  # PJP-2: moved from structure
+    # WS-SF SF-2: the read of similar tasks sits beside the intake tools.
+    organising.add("find_similar_tasks")
     # WS-39 LP-1a: the two tools of a project update sit with the authority page.
     authority = {"pin_authority", "project_authorities", "unpin_authority",
                  "list_project_updates", "post_project_update", "delete_project_update"}
