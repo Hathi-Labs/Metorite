@@ -1210,8 +1210,10 @@ class TestTheOpenSessionRule:
     def test_the_rule_is_short_and_names_the_tool_and_the_header(self):
         rule = mcp.OPEN_SESSION_RULE
         assert len(rule) <= mcp.OPEN_SESSION_RULE_MAX == 250
-        for phrase in ("open_session", "once", "Metorite-Session", "session"):
+        for phrase in ("open_session", "once", "session"):
             assert phrase in rule, phrase
+        # Review P1: a model cannot see the headers of its client.
+        assert "Metorite-Session" not in rule
 
     async def test_o1_the_rule_follows_the_brief_rule(self, both_on):
         text = await _discover_2026()

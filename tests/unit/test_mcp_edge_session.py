@@ -53,6 +53,14 @@ proves that, off, the edge behaves exactly as before SW-7.
   ``test_e8_a_2025_request_does_not_change``.
 * E9. ``M`` ``_handle_of``: verify the input of ``open_session`` too.
   ``test_e9_open_session_ignores_an_old_handle``.
+* E13 (review P1). ``T`` ``_open_session``: ignore ``ctx.session`` and mint a
+  new key. ``test_e13_a_header_and_open_session_agree_on_one_key``.
+* E14. ``M`` ``_tool_of``: know ``open_session`` with the sessions flag off.
+  ``test_e7_with_the_sessions_flag_off_every_carrier_is_ignored``.
+* E15. ``T`` ``call``: drop the ``Context.handles`` guard.
+  ``test_e15_the_call_guard_refuses_open_session_with_no_handles``.
+* E16. ``S`` ``mint_mcp_session``: mint in another shape than
+  ``mint_mcp_session_for``. ``test_e16_the_two_mints_give_one_shape``.
 """
 from __future__ import annotations
 
@@ -391,11 +399,11 @@ class TestThe2026Carriers:
         # A bad header shape is not read either.
         r = await _send26(_call26("get_task", {"task_id": TASK}), header=["x", "y"])
         assert r.status_code == 200, r.text
+        # Review: with the sessions flag off, open_session is an unknown tool,
+        # as on an older revision.
         opened = await _send26(_call26("open_session", {}))
         assert opened.status_code == 200, opened.text
-        result = opened.json()["result"]
-        assert result["isError"] is True
-        assert result["content"][0]["text"] == tools.TEXT_SESSIONS_OFF
+        assert opened.json()["error"] == {"code": -32602, "message": "Unknown tool"}
         listed = (await _send26(_rpc26("tools/list"))).json()["result"]["tools"]
         assert "open_session" not in {t["name"] for t in listed}
         assert all("session" not in t["inputSchema"].get("properties", {}) for t in listed)
@@ -437,3 +445,58 @@ class TestThe2026Carriers:
         assert result["isError"] is False, result
         assert agent_signing.read_mcp_session(
             result["structuredContent"]["session"], CONN, [KEY]) is not None
+
+    async def test_e13_a_header_and_open_session_agree_on_one_key(self, both_on):
+        """Review P1. The client sends the header K1, and the model, which
+        cannot see headers, calls ``open_session``. The handle binds K1, so a
+        later call with both carriers runs and signs K1, never a 400."""
+        opened = await _send26(_call26("open_session", {}), header=HEADER_KEY)
+        assert opened.status_code == 200, opened.text
+        handle = opened.json()["result"]["structuredContent"]["session"]
+        assert handle == agent_signing.mint_mcp_session_for(KEY, CONN, HEADER_KEY)
+        assert agent_signing.read_mcp_session(handle, CONN, [KEY]) == HEADER_KEY
+        assert both_on.gateway.requests == []
+        r = await _send26(_call26("get_task", {"task_id": TASK, "session": handle}),
+                          header=HEADER_KEY)
+        _ran(r)
+        assert _signed_session(both_on) == HEADER_KEY
+        # The handle alone, with no header, names the same session.
+        r = await _send26(_call26("get_task", {"task_id": TASK, "session": handle}))
+        _ran(r)
+        assert _signed_session(both_on) == HEADER_KEY
+
+    async def test_e15_the_call_guard_refuses_open_session_with_no_handles(self, both_on):
+        """The second layer: ``tools.call`` refuses ``open_session`` unless
+        ``Context.handles`` is True, whatever ``mcp.py`` lets through."""
+        from agent_edge import bearer
+
+        caller = bearer.Caller(lookup=both_on.tokens[GOOD], scopes=frozenset())
+        result = await tools.call(tools.OPEN_SESSION,
+                                  tools.Context(caller=caller, key=KEY), {})
+        assert result["isError"] is True
+        assert result["content"][0]["text"] == tools.TEXT_SESSIONS_OFF
+        made = await tools.call(tools.OPEN_SESSION,
+                                tools.Context(caller=caller, key=KEY, handles=True), {})
+        assert made["isError"] is False
+
+
+class TestTheMintOfAGivenKey:
+
+    def test_e16_the_two_mints_give_one_shape(self, monkeypatch):
+        """``mint_mcp_session`` is ``new_nonce`` plus ``mint_mcp_session_for``,
+        byte for byte, so each id of SW-7 stays the same."""
+        monkeypatch.setattr(agent_signing, "new_nonce", lambda: HEADER_KEY)
+        sid = agent_signing.mint_mcp_session(KEY, CONN)
+        assert sid == agent_signing.mint_mcp_session_for(KEY, CONN, HEADER_KEY)
+        message = f"mcp-session\ns1\n{CONN}\n{HEADER_KEY}"
+        import hashlib
+        import hmac
+
+        mac = hmac.new(KEY.encode(), message.encode(), hashlib.sha256).hexdigest()
+        assert sid == f"s1.{HEADER_KEY}.{mac}"
+        assert agent_signing.read_mcp_session(sid, CONN, [KEY]) == HEADER_KEY
+
+    @pytest.mark.parametrize("bad", ["", "short", HEADER_KEY + "x", "a.b", "s1.x.y"])
+    def test_a_given_key_of_another_shape_cannot_mint(self, bad):
+        with pytest.raises(ValueError):
+            agent_signing.mint_mcp_session_for(KEY, CONN, bad)

@@ -13798,14 +13798,23 @@ _OPEN_SESSION_OUTPUT: dict[str, Any] = {
 
 
 async def _open_session(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
-    """``open_session``: a new signed handle for this connection.
+    """``open_session``: a signed handle for this connection.
 
-    No gateway request. The handle is ``agent_signing.mint_mcp_session``
-    unchanged: ``s1.<key>.<hex HMAC>``, the HMAC domain of
-    ``Mcp-Session-Id``. It has no TTL, and it lives until its signing key
-    leaves ``usable_keys``."""
-    return {"session": agent_signing.mint_mcp_session(
-        ctx.key, str(ctx.caller.lookup.connection_id))}
+    No gateway request. The handle is ``s1.<key>.<hex HMAC>``, the HMAC
+    domain of ``Mcp-Session-Id``. It has no TTL, and it lives until its
+    signing key leaves ``usable_keys``.
+
+    EA-3c-5 review P1: when *ctx.session* is set, the handle binds THAT key
+    (``agent_signing.mint_mcp_session_for``). On this path only the header
+    ``Metorite-Session`` sets it, because ``mcp._handle_of`` reads no input
+    of ``open_session``. So a client whose header sends K1 and whose model
+    calls ``open_session`` gets a handle of K1, and the two carriers agree.
+    It adds no trust: that bearer already names K1 on that connection.
+    With no session, it mints a new key (``agent_signing.mint_mcp_session``)."""
+    connection = str(ctx.caller.lookup.connection_id)
+    if ctx.session is not None:
+        return {"session": agent_signing.mint_mcp_session_for(ctx.key, connection, ctx.session)}
+    return {"session": agent_signing.mint_mcp_session(ctx.key, connection)}
 
 
 OPEN_SESSION = Tool(

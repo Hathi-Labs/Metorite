@@ -25,7 +25,8 @@ carriers, in this order (:func:`_carried_session`). First, the header
 :data:`CLIENT_SESSION_HEADER`: one key of 22 base64url characters that the
 client side made. The edge does not sign it, so its trust is the trust of
 the bearer. Second, the tool input ``session``: a handle that the tool
-``open_session`` minted with ``agent_signing.mint_mcp_session``. Both keys
+``open_session`` minted. With a header key, ``open_session`` binds that key
+(``agent_signing.mint_mcp_session_for``), so the two carriers agree. Both keys
 go into the same ``tools.Context.session``, so the gateway reads one key for
 each carrier.
 
@@ -458,9 +459,8 @@ _IMAGE_INSTRUCTIONS = " " + prompts.IMAGE_RULE
 #: SAFETY sentence by its length, at most :data:`OPEN_SESSION_RULE_MAX`.
 #: Fence: ``test_mcp_edge_prompts.py`` ``TestTheOpenSessionRule``.
 OPEN_SESSION_RULE = (
-    " Call open_session once at the start, unless your client sends a"
-    " Metorite-Session header. Then send its handle as the input session on"
-    " each tool call."
+    " Call open_session once at the start. Then send its handle as the input"
+    " session on each tool call."
 )
 OPEN_SESSION_RULE_MAX = 250
 
@@ -913,11 +913,13 @@ def _session_for(request: Request, caller: bearer.Caller, method: str | None,
 def _tool_of(params: dict[str, Any], *, stateless: bool) -> tools.Tool | None:
     """The tool that a ``tools/call`` names, or None for an unknown name.
 
-    EA-3c-5: an older revision never knows ``open_session``, so its call
-    keeps the answer of before, an unknown tool."""
+    EA-3c-5: ``open_session`` is known only on a 2026-07-28 request while
+    both flags are on (:func:`_handles_on`). Elsewhere its call gets the
+    answer of an unknown tool, as on an older revision. ``tools.call`` keeps
+    a second guard (``tools.TEXT_SESSIONS_OFF``)."""
     name = params.get("name")
     tool = tools.TOOLS.get(name) if isinstance(name, str) else None
-    if tool is not None and tool.session_handle and not stateless:
+    if tool is not None and tool.session_handle and not (stateless and _handles_on()):
         return None
     return tool
 
