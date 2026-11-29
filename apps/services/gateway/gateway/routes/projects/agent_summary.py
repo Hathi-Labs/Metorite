@@ -159,6 +159,7 @@ from gateway.routes.projects.agent_runs import (
     AGENT_RUN_ROLES,
     CHILD_COLUMNS,
     RUN_TOPOLOGIES,
+    may_end_any,
 )
 from gateway.routes.projects.authority import led_projects
 from gateway.routes.projects.core import (
@@ -278,6 +279,25 @@ def agent_map_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "agent_map_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def agent_bulk_release_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_BULK_RELEASE_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of the release of a session (SW-62 item 4,
+    task 4137). Off, ``POST /projects/agents/sessions/{node_id}/release``
+    answers 404, and the ``session=`` read says ``can_release: false``. On, it
+    says true only to a caller who may end one open run of the node. The
+    org comes from the session, never from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_bulk_release_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 
@@ -757,6 +777,11 @@ _LINE_KIND_OF_ROLE: dict[str, str] = {
 #: ``to`` null and goes to the People station, and ``person`` is the address
 #: or null (:func:`_handoff_row`). ``at`` is the time of the note.
 MAP_HANDOFF_KEYS: tuple[str, ...] = ("kind", "from", "to", "taker", "person", "at")
+#: AMR-11 (task 4229). ``session=`` adds ``task_id`` to each handoff line: the
+#: task of the note. The giver run is in ``seen``, so the viewer already sees
+#: that task. The work path of the dock puts the line on the path of its task.
+#: The plain map and the summary keep :data:`MAP_HANDOFF_KEYS`.
+MAP_SESSION_HANDOFF_KEYS: tuple[str, ...] = (*MAP_HANDOFF_KEYS, "task_id")
 #: SW-118. The one value of ``kind`` of a handoff line.
 MAP_HANDOFF_KIND = "handed_to"
 #: SW-118. The two values of ``taker`` of a handoff line.
@@ -1346,7 +1371,7 @@ def parse_map_query(project_id: Any, show_quiet: Any) -> tuple[str | None, bool]
 
 def _map_sql(
     template: str, *, vis: Any, admin: bool, scoped: bool, fold: str = "true",
-    node: str = "true", only: str | None = None,
+    node: str = "true", only: str | None = None, hand_task: str = "",
 ) -> str:
     """One map statement over the ONE ``seen`` text (§3.12.4 rule 1).
 
@@ -1361,7 +1386,7 @@ def _map_sql(
         only=only, open=_OPEN,
         quiet_s=MAP_QUIET_AFTER_S, fold=fold, node=node,
         window_s=MAP_ENDED_WINDOW_S, names_scan=MAP_SUB_NAMES_SCAN,
-        job_fold_s=MAP_TREE_JOB_FOLD_S,
+        job_fold_s=MAP_TREE_JOB_FOLD_S, hand_task=hand_task,
     )
 
 
@@ -1508,7 +1533,9 @@ def _wait_ref_out(row: Any, view: _RefView) -> dict[str, Any] | None:
 #: * A line from a node to itself is not drawn. An end can be a node that
 #:   ``sessions`` does not list, such as an ended session.
 #:
-#: ``{node}`` keeps the lines of one node for ``session=``. The org predicate
+#: ``{node}`` keeps the lines of one node for ``session=``. ``{hand_task}``
+#: is empty, or :data:`_HANDOFF_BY_TASK` for ``session=`` (AMR-11): then each
+#: task of a note gives its own line, with its ``task_id``. The org predicate
 #: is defence in depth beside FORCE RLS, which the session binds.
 _MAP_HANDOFFS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
     SELECT seen.id, seen.life_at, seen.agent_label,
@@ -1528,7 +1555,7 @@ _MAP_HANDOFFS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
        AND a.created_at > now() - interval '{window_s} seconds'
      ORDER BY a.task_id, a.seq DESC
 ), drawn AS (
-    SELECT g.node_id AS from_id, hand.to_kind, hand.created_at,
+    SELECT g.node_id AS from_id, hand.to_kind, hand.created_at, hand.task_id,
            CASE WHEN hand.to_kind = 'member' THEN lower(hand.to_target) END AS person,
            CASE WHEN hand.to_kind = 'run' THEN tr.node_id
                 WHEN hand.to_kind = 'lane' THEN ln.node_id END AS to_id
@@ -1544,12 +1571,12 @@ _MAP_HANDOFFS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
       ) ln ON true
      WHERE hand.to_kind IN ('run', 'lane', 'member')
 )
-SELECT from_id, to_kind, to_id, person, max(created_at) AS at
+SELECT from_id, to_kind, to_id, person{hand_task}, max(created_at) AS at
   FROM drawn
  WHERE (CASE WHEN to_kind = 'member' THEN person IS NOT NULL
              ELSE to_id IS NOT NULL AND to_id <> from_id END)
    AND {node}
- GROUP BY from_id, to_kind, to_id, person
+ GROUP BY from_id, to_kind, to_id, person{hand_task}
  ORDER BY max(created_at) DESC, from_id, to_id NULLS LAST, person NULLS LAST
  LIMIT :cap
 """
@@ -1558,30 +1585,42 @@ SELECT from_id, to_kind, to_id, person, max(created_at) AS at
 #: lines that start or end at that node.
 _HANDOFF_OF_NODE = "(from_id = :node_id OR to_id = :node_id)"
 
+#: AMR-11 (task 4229). The ``{hand_task}`` of :data:`_MAP_HANDOFFS_SQL` for
+#: ``session=``. It adds a column and a group key, and no ``WHERE`` arm.
+_HANDOFF_BY_TASK = ", task_id"
 
-def _handoff_row(row: Any, view: _RefView) -> dict[str, Any]:
+
+def _handoff_row(row: Any, view: _RefView, *, by_task: bool = False) -> dict[str, Any]:
     """SW-118. One "handed to" line (:data:`MAP_HANDOFF_KEYS`). An agent taker
     gives its node. A ``member`` taker gives the People station: the address
     only to that member and to an admin, the rule of
-    :func:`_wait_ref_out`. Another viewer reads "a person", with no name."""
+    :func:`_wait_ref_out`. Another viewer reads "a person", with no name.
+    AMR-11: with *by_task* (``session=``), the line adds ``task_id``
+    (:data:`MAP_SESSION_HANDOFF_KEYS`)."""
     if row.to_kind == "member":
         person = str(row.person)
         shown = person if (view.admin or person == view.me) else None
-        return {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": None,
+        line = {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": None,
                 "taker": "person", "person": shown, "at": _when(row.at)}
-    return {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": str(row.to_id),
-            "taker": "agent", "person": None, "at": _when(row.at)}
+    else:
+        line = {"kind": MAP_HANDOFF_KIND, "from": str(row.from_id), "to": str(row.to_id),
+                "taker": "agent", "person": None, "at": _when(row.at)}
+    if by_task:
+        line["task_id"] = str(row.task_id)
+    return line
 
 
-def _handoffs_out(rows: list[Any], view: _RefView) -> list[dict[str, Any]]:
+def _handoffs_out(rows: list[Any], view: _RefView, *, by_task: bool = False,
+                  ) -> list[dict[str, Any]]:
     """SW-118. The handoff lines of a map, newest first, at most
     :data:`MAP_HANDOFFS_MAX`. Two lines that read the same after the mask of
-    an address are one line, with the newer time."""
+    an address are one line, with the newer time. AMR-11: *by_task* keeps one
+    line for each task (:func:`_handoff_row`)."""
     out: list[dict[str, Any]] = []
     kept: set[tuple[Any, ...]] = set()
     for row in rows[:MAP_HANDOFFS_MAX]:
-        line = _handoff_row(row, view)
-        key = (line["from"], line["to"], line["taker"], line["person"])
+        line = _handoff_row(row, view, by_task=by_task)
+        key = (line["from"], line["to"], line["taker"], line["person"], line.get("task_id"))
         if key not in kept:
             kept.add(key)
             out.append(line)
@@ -2042,8 +2081,10 @@ async def _agent_map_session(
         if scoped:
             params["pid"] = project_id
 
-        async def read(template: str, cap: int, node: str = "true") -> list[Any]:
-            sql = _map_sql(template, vis=vis, admin=admin, scoped=scoped, node=node)
+        async def read(template: str, cap: int, node: str = "true",
+                       hand_task: str = "") -> list[Any]:
+            sql = _map_sql(template, vis=vis, admin=admin, scoped=scoped, node=node,
+                           hand_task=hand_task)
             return list((await db.execute(text(sql), {**params, "cap": cap})).fetchall())
 
         sessions = await read(_MAP_SUMMARY_SQL, 1, node="node_id = :node_id")
@@ -2051,11 +2092,17 @@ async def _agent_map_session(
             return _empty_map(viewer)
         runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
         children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
+        # SW-62 item 4: offer the release of the session only when the flag
+        # is on and the end rule lets the caller end one open run of it.
+        can_release = agent_bulk_release_allowed(getattr(user, "organization_id", None)) and (
+            await may_end_any(db, user, [str(r.id) for r in runs[:MAP_RUNS_MAX]]))
         view = await _ref_view(
             db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
             runs[:MAP_RUNS_MAX], admin=admin, me=me)
         # SW-118: the "handed to" lines that start or end at this node.
-        handoffs = await read(_MAP_HANDOFFS_SQL, MAP_HANDOFFS_MAX + 1, node=_HANDOFF_OF_NODE)
+        # AMR-11: one line for each task, with its ``task_id``.
+        handoffs = await read(_MAP_HANDOFFS_SQL, MAP_HANDOFFS_MAX + 1, node=_HANDOFF_OF_NODE,
+                              hand_task=_HANDOFF_BY_TASK)
 
     return {
         "people": _people_of(sessions),
@@ -2063,7 +2110,7 @@ async def _agent_map_session(
         "sessions": [_session_row(s, _summary_state(s)) for s in sessions],
         "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
         "lines": [],
-        "handoffs": _handoffs_out(handoffs, view),
+        "handoffs": _handoffs_out(handoffs, view, by_task=True),
         "children": [
             _child_row(c, _child_state(c, bool(c.is_open)))
             for c in children[:MAP_CHILDREN_MAX]
@@ -2072,7 +2119,58 @@ async def _agent_map_session(
         "truncated": (len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
                       or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
+        # SW-62 item 4: the flag is on, and the caller may end at least one
+        # open run of the node (`agent_runs.may_end_any`, the one end rule).
+        # It grants nothing: the route checks each run again.
+        "can_release": bool(can_release),
     }
+
+
+#: SW-62 item 4 (task 4137). The runs of ONE node for the release of a
+#: session: each current run of ``cur``, open or ended in the window, through
+#: the ONE ``seen`` text (D12). An ended run keeps a released node known, so a
+#: second release answers 200 with nothing to do.
+_MAP_NODE_RELEASE_SQL = _MAP_CUR_CTE + """
+SELECT cur.id, cur.is_open
+  FROM cur
+ WHERE cur.node_id = :node_id
+ ORDER BY cur.is_open DESC, cur.id
+ LIMIT :cap
+"""
+
+#: The most open runs that one release of a session reads. A session with
+#: more keeps the rest open, and the next release takes them.
+SESSION_RELEASE_MAX = MAP_RUNS_MAX
+
+
+async def session_open_runs(
+    user: UserContext, *, node_id: str, project_id: str | None,
+) -> list[str] | None:
+    """The ids of the open runs of the node *node_id* that the caller may see
+    (SW-62 item 4), or ``None`` when the caller sees no current run of it.
+
+    The rows come through the ONE ``seen`` text in the scope of *project_id*,
+    as ``session=`` reads them, so a node id is a name and never a grant. A
+    node of another organization, a node that the caller may not see and an
+    id that no node has all give ``None``. A project that the caller cannot
+    see answers the one 404 of :func:`_not_found`. *node_id* must match
+    :data:`MAP_NODE_ID` (the caller checks it).
+    """
+    me = actor(user).strip().lower()
+    async with _tenant_session() as db:
+        vis, admin, led, _viewer_level = await _map_scope(db, user, project_id)
+        scoped = project_id is not None
+        params: dict[str, Any] = {**vis.params, "me": me, "led": led, "node_id": node_id,
+                                  "cap": SESSION_RELEASE_MAX}
+        if scoped:
+            params["pid"] = project_id
+        rows = list((await db.execute(
+            text(_map_sql(_MAP_NODE_RELEASE_SQL, vis=vis, admin=admin, scoped=scoped)),
+            params,
+        )).fetchall())
+    if not rows:
+        return None
+    return [str(r.id) for r in rows if r.is_open]
 
 
 async def _agent_map(

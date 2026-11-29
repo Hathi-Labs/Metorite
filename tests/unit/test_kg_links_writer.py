@@ -20,6 +20,8 @@ Fences (R7):
   ``CONSUMER_DOMAINS`` and leave out each of its domains.
 * ``kg-switch``: ``GRAPH_SWEEP_ORGS`` is off by default, and the seed hook
   opens no session for an org off the switch.
+* ``kg-no-company-entity`` (KG-31b): ``graph.py`` calls no
+  ``ensure_entity``, and no file names ``add_aliases`` or ``remove_aliases``.
 """
 
 from __future__ import annotations
@@ -194,7 +196,6 @@ def test_the_domain_forms_never_map_a_free_mail_or_site_host() -> None:
     (form,) = [f for f in graph.RESOLVE_FORMS if f.relation == "domain_company"]
     for domain in CONSUMER_DOMAINS | graph.SITE_HOSTS:
         assert f"'{domain}'" in form.select
-        assert f"'{domain}'" in graph._alias_add_sql()
     assert "HAVING count(DISTINCT c.t) = 1" in form.select  # a shared host names none
     assert "co.email" not in src  # the website host only (KG-5 review)
 
@@ -230,24 +231,6 @@ def test_no_not_in_over_a_select_in_the_graph() -> None:
         src = (_GATEWAY / "kb_entities" / name).read_text(encoding="utf-8")
         assert not re.search(r"NOT\s+IN\s*\(\s*SELECT", src, re.IGNORECASE), name
     assert "AND NOT EXISTS (SELECT 1 FROM ({select}) AS x" in graph._DELETE_STALE_SQL
-
-
-def test_the_alias_remove_reads_host_aliases_of_crm_companies_only() -> None:
-    sql = graph._alias_remove_sql()
-    assert "e.ref_table = 'crm_companies'" in sql
-    assert f"lower(ea.v) ~ '{graph._HOST_SHAPE}'" in sql
-    assert re.fullmatch(graph._HOST_SHAPE, "acme.co.in")
-    assert not re.fullmatch(graph._HOST_SHAPE, "the penrose")
-    assert not re.fullmatch(graph._HOST_SHAPE, "px-1")
-
-
-def test_the_alias_add_leaves_out_rows_that_can_never_be_written() -> None:
-    from gateway.kb_entities import registry
-
-    sql = graph._alias_add_sql()
-    assert f"length(o.k) <= {registry.ALIAS_MAX}" in sql
-    assert f"cardinality(e.aliases) >= {registry.ALIASES_MAX}" in sql
-    assert f"CAST(:org AS uuid) = {registry.BOUND_TENANT_SQL}" in sql
 
 
 def test_no_form_reads_a_private_field_of_people() -> None:
@@ -478,23 +461,29 @@ def test_the_kind_and_the_hook_are_registered() -> None:
     assert graph.seed in worker.seed_hooks
 
 
-def test_the_sweep_is_the_only_writer_of_company_aliases() -> None:
-    """R7 fence for the rule behind ``_alias_remove_sql``.
+def test_no_code_writes_an_alias_of_a_company_entity() -> None:
+    """R7 fence of KG-31b (task 4273, ``knowledge_graph.md`` KG-31b row).
 
-    The sweep deletes each host-shaped alias of a ``crm_companies`` entity
-    that is not the company's one-company host. That is safe only while no
-    other code writes those aliases. So no file outside ``graph.py`` and
-    ``registry.py`` may call ``add_aliases`` or ``remove_aliases``, and only
-    the Knowledge create route may pass ``aliases=`` to ``ensure_entity``.
+    The sweep made an entity of a CRM company, with a mail host as its alias,
+    only when org mail matched the company. A member who cannot read that
+    mail then saw an ``id`` on the matched companies only. So ``graph.py``
+    calls no ``ensure_entity``, no file names ``add_aliases`` or
+    ``remove_aliases``, and only the Knowledge create route passes
+    ``aliases=`` to ``ensure_entity``. ``graph.py`` is scanned too.
     """
+    graph_src = (_GATEWAY / "kb_entities/graph.py").read_text(encoding="utf-8")
+    graph_calls = [
+        node for node in ast.walk(ast.parse(graph_src))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", getattr(node.func, "id", "")) == "ensure_entity"
+    ]
+    assert graph_calls == [], "the sweep must make no entity (KG-31b)"
     callers: dict[str, list[str]] = {}
     for path in sorted(_GATEWAY.rglob("*.py")):
         rel = path.relative_to(_GATEWAY).as_posix()
-        if rel in {"kb_entities/graph.py", "kb_entities/registry.py"}:
-            continue
         src = path.read_text(encoding="utf-8")
-        for name in ("add_aliases(", "remove_aliases("):
-            if name in src:
+        for name in ("add_aliases", "remove_aliases"):
+            if re.search(rf"\b{name}\b", src):
                 callers.setdefault(name, []).append(rel)
         tree = ast.parse(src)
         for node in ast.walk(tree):

@@ -1702,6 +1702,9 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
   const { shown, categoryAt, primaryAt } = gridColumns(labels, kinds);
   const base = str(data.openBase, "/projects?task=");
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
+  // `data.sortable: false` draws no header that sorts the rows in the browser. The list of a queue keeps
+  // the order of its read, so Previous and Next of the item follow the list (STU-LY-6b).
+  const sortable = data.sortable !== false;
   // A Studio table (`data.filterable`) shows a box that keeps the rows whose
   // cells hold the typed words (STU-D2a). Other grids draw as they did.
   const filterable = data.filterable === true;
@@ -1740,7 +1743,7 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
       observer?.disconnect();
     };
   }, [mode, kept.length]);
-  const sorted = sort
+  const sorted = sort && sortable
     ? [...kept].sort((a, b) => {
       const av = arr(a.cells)[sort.col];
       const bv = arr(b.cells)[sort.col];
@@ -1838,12 +1841,12 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
               <thead>
                 <tr>
                   {shown.map((c) => (
-                    <th key={c.index} onClick={() => setSort((s) =>
-                      s && s.col === c.index ? { col: c.index, dir: s.dir === 1 ? -1 : 1 } : { col: c.index, dir: 1 })}
-                      style={{ ...MUTED, textAlign: "left", padding: "4px 6px", cursor: "pointer",
+                    <th key={c.index} onClick={sortable ? () => setSort((s) =>
+                      s && s.col === c.index ? { col: c.index, dir: s.dir === 1 ? -1 : 1 } : { col: c.index, dir: 1 }) : undefined}
+                      style={{ ...MUTED, textAlign: "left", padding: "4px 6px", cursor: sortable ? "pointer" : "default",
                         borderBottom: "1px solid var(--border)", position: "sticky", top: 0, zIndex: 1,
                         background: "var(--card)", userSelect: "none", whiteSpace: "nowrap" }}>
-                      {c.label}{sort && sort.col === c.index ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
+                      {c.label}{sort && sortable && sort.col === c.index ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
                     </th>
                   ))}
                 </tr>

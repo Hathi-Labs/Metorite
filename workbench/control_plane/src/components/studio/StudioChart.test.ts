@@ -87,6 +87,28 @@ describe("StudioStat target (STU-LOOK-2b)", () => {
   });
 });
 
+describe("StudioStat under the period of a dashboard (STU-LY-7b, rule 3)", () => {
+  const draw = (data: unknown) => renderToStaticMarkup(createElement(StudioStat, { data, rows: [AGG] }));
+  it("draws the value with no trend, no small line and no target", () => {
+    const html = draw({ label: "Deals", target: 50, period: true });
+    expect(html).toContain("25");
+    expect(html).not.toContain('data-stat-trend=""');
+    expect(html).not.toContain(" vs ");
+    expect(html).not.toContain("<polyline");
+    expect(html).not.toContain("data-stat-progress");
+    expect(html).not.toContain("Group by a date");
+  });
+  it("an empty stat under a period shows 0, and does not name the period", () => {
+    const html = renderToStaticMarkup(createElement(StudioStat, { data: { label: "Deals", period: true }, rows: [EMPTY] }));
+    expect(html).toMatch(/data-stat-value=""[^>]*>0</);
+  });
+  it("all time keeps the trend and the target", () => {
+    const html = draw({ label: "Deals", target: 50 });
+    expect(html).toContain('data-stat-trend=""');
+    expect(html).toContain("data-stat-progress");
+  });
+});
+
 describe("StudioStat", () => {
   it("shows the value and the trend", () => {
     const html = renderToStaticMarkup(createElement(StudioStat, { data: { label: "Deals" }, rows: [AGG] }));

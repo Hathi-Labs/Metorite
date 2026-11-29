@@ -526,7 +526,7 @@ class TestTheLabelGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run"))
+            "release_agent_run", "_release_locked"))
         assert not bad, (
             "SW-7b (agent_coordination.md §3.7): a label never chooses a run, a holder"
             f" or a session. Remove agent_label from: {bad}")
@@ -846,7 +846,7 @@ class TestTheChildGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run", "start_agent_run"))
+            "release_agent_run", "_release_locked", "start_agent_run"))
         assert not bad, (
             "SW-39: a child never chooses a run, a holder or a session. Remove the"
             f" child columns from: {bad}")
@@ -970,7 +970,7 @@ class TestTheJobGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run", "start_agent_run", "_parent_for_child",
+            "release_agent_run", "_release_locked", "start_agent_run", "_parent_for_child",
             "_check_open_parent", "_child_writes_on"))
         assert not bad, (
             "SW-116: a job never chooses a run, a holder or a session. Remove"
@@ -1121,7 +1121,7 @@ class TestTheWaitRefGrantsNothing:
             "_take_over", "_agent_session", "_agent_connection",
             "may_end_run", "person_may_end_sql", "may_answer_run",
             "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
-            "release_agent_run", "start_agent_run", "_parent_for_child",
+            "release_agent_run", "_release_locked", "start_agent_run", "_parent_for_child",
             "_check_open_parent", "_child_writes_on", "wait_ref_of"))
         assert not bad, (
             "SW-117: a holder never chooses a run, a holder of the task or a session."
@@ -1837,7 +1837,8 @@ class TestTheRoleGrantsNothing:
             "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
             "_take_over", "_agent_session", "_agent_connection", "_move_run",
             "may_end_run", "person_may_end_sql", "person_may_answer_sql",
-            "_reads_for_member", "release_agent_run"), _ROLE)
+            "_reads_for_member", "release_agent_run",
+            "_release_locked"), _ROLE)
         bad += _role_offenders(_GATEWAY / "agent_runs.py",
                                ("may_answer_run", "holds_answer_role"), _RUN_ROLE)
         assert not bad, (

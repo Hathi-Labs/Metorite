@@ -2823,6 +2823,136 @@ class TestTheJobsOnTheTree:
             assert secret not in raw_m, secret
 
 
+# ── WS-MCP AMR-11 (task 4229): the work path of the dock ────────────────────
+#
+# The dock draws the path of one task from ``session=``: the stages of SW-119
+# on the run, and the names of the sub-agents that ``seen`` gives. A stage reads
+# every run of the task, so a reviewer under a run that the viewer cannot see
+# gives the stage, and ``session=`` gives no name. R7, the mutations:
+#
+# * **P1** ``_agent_map_session`` reads the children of every run of the task,
+#   not only of ``cur`` -> the hidden reviewer test.
+# * **P2** ``attach_map_stages`` skips ``session=`` -> the hidden reviewer test.
+# * **P3** ``attach_map_stages`` keeps each ``record`` and not only the ids of
+#   its own ``children`` -> the record test.
+
+PATH_REVIEWER = "reviewer-amr11-secret"
+PATH_REVIEWER_MODEL = "amr11-secret-model"
+PATH_VERIFIER = "verifier-amr11"
+PATH_OLD_REVIEWER = "reviewer-amr11-old"
+
+
+@pytest.fixture
+def work_path(lenses):
+    """One task of OTHER_A. MEMBER_A runs it, with a verifier sub-agent.
+    OTHER_A ran it before, with a reviewer sub-agent that MEMBER_A cannot see."""
+    w = lenses
+    p = w.p
+    task = b.task(p, p.org_a, OTHER_A, w.plain, title="amr11-path")
+    mine = b.run(p, p.org_a, task, MEMBER_A, "in_progress", via=VIA)
+    _label(p, mine, label="amr11-builder", key=_session_key(), conn=w.conn_m)
+    # One open run for each task: the run of OTHER_A ended 30 minutes ago.
+    theirs = b.run(p, p.org_a, task, OTHER_A, "completed", via=VIA,
+                   created="now() - interval '2 hours'")
+    _label(p, theirs, label="amr11-other", key=_session_key(), conn=w.conn)
+    _end(p, theirs, ago="30 minutes")
+    verifier = _child(p, mine, label=PATH_VERIFIER, model="Sonnet 5.5", ended=True)
+    # An older reviewer that MEMBER_A sees. The newest reviewer is hidden, so
+    # the stage reads the hidden one, and the older one must not take its place.
+    old_reviewer = _child(p, mine, label=PATH_OLD_REVIEWER, model="Haiku 5", ended=True)
+    reviewer = _child(p, theirs, label=PATH_REVIEWER, model=PATH_REVIEWER_MODEL, ended=True)
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_agent_runs SET created_at = now() - interval '10 minutes'"
+                       " WHERE id = CAST(:r AS uuid)"), {"r": old_reviewer})
+    w.path = SimpleNamespace(task=task, mine=mine, theirs=theirs, verifier=verifier,
+                             reviewer=reviewer, old_reviewer=old_reviewer)
+    yield w
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE parent_run_id = ANY(CAST(:r AS uuid[]))"),
+                  {"r": [mine, theirs]})
+        c.execute(text("DELETE FROM pm_agent_runs WHERE id = ANY(CAST(:r AS uuid[]))"),
+                  {"r": [mine, theirs]})
+
+
+def _stage(run: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(s for s in run["stages"] if s["stage"] == name)
+
+
+@_DB_GATE
+class TestTheWorkPath:
+    async def test_a_hidden_reviewer_gives_the_stage_and_no_name(self, work_path):
+        """The second "Done when" of AMR-11. MEMBER_A reads its own node. The
+        run gives the review stage, claimed, and ``session=`` names the
+        verifier and not the reviewer. The admin reads the other node, and
+        there the reviewer has its name."""
+        w = work_path
+        _, summary, _ = await _get(w, w.member_a, SUMMARY)
+        node = _node_of(summary, w.path.mine)
+        _, body, raw = await _get(w, w.member_a, MAP + f"&session={node}")
+        [run] = [r for r in body["runs"] if r["run_id"] == w.path.mine]
+        assert _stage(run, "review")["detail"] == "claimed", run["stages"]
+        assert _stage(run, "verify")["detail"] == "claimed", run["stages"]
+        names = {c["name"]: c for c in body["children"]}
+        assert names[PATH_VERIFIER]["model"] == "Sonnet 5.5"
+        assert PATH_VERIFIER in names and w.path.reviewer not in raw
+        for secret in (PATH_REVIEWER, PATH_REVIEWER_MODEL, w.path.theirs, "amr11-other"):
+            assert secret not in raw, secret
+        _, admin, _ = await _get(w, w.admin_a, SUMMARY)
+        other = _node_of(admin, w.path.theirs)
+        _, theirs, _ = await _get(w, w.admin_a, MAP + f"&session={other}")
+        assert PATH_REVIEWER in {c["name"] for c in theirs["children"]}
+        [their_run] = [r for r in theirs["runs"] if r["run_id"] == w.path.theirs]
+        # The same stages. Only ``record`` differs: each answer names its own rows.
+        def bare(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [{k: v for k, v in i.items() if k != "record"} for i in stages]
+
+        assert bare(their_run["stages"]) == bare(run["stages"])
+
+    async def test_the_project_scope_holds(self, work_path):
+        """A project scope that does not hold the task gives the node no run
+        and no stage. The scope of its project gives the same stages."""
+        w = work_path
+        _, summary, _ = await _get(w, w.member_a, SUMMARY)
+        node = _node_of(summary, w.path.mine)
+        _, whole, _ = await _get(w, w.member_a, MAP + f"&session={node}")
+        _, inside, _ = await _get(
+            w, w.member_a, MAP + f"&session={node}&project_id={w.plain['id']}")
+        _, outside, raw = await _get(
+            w, w.admin_a, MAP + f"&session={node}&project_id={w.led['id']}")
+        stages = {r["run_id"]: r["stages"] for r in whole["runs"]}
+        assert {r["run_id"]: r["stages"] for r in inside["runs"]} == stages
+        assert outside["runs"] == [] and outside["children"] == []
+        assert PATH_VERIFIER not in raw and "amr11-path" not in raw
+
+    async def test_the_record_names_a_visible_row_and_never_a_hidden_one(self, work_path):
+        """The server names the record that decides each claim stage. A
+        visible newest verifier is named. The newest reviewer is hidden from
+        MEMBER_A: the stage gives no record and no id of it, and the older
+        visible reviewer is not named in its place (P3)."""
+        w = work_path
+        _, summary, _ = await _get(w, w.member_a, SUMMARY)
+        node = _node_of(summary, w.path.mine)
+        _, body, raw = await _get(w, w.member_a, MAP + f"&session={node}")
+        [run] = [r for r in body["runs"] if r["run_id"] == w.path.mine]
+        from gateway.routes.projects.work_stage import MAP_STAGE_ITEM_KEYS
+
+        assert all(tuple(i) == MAP_STAGE_ITEM_KEYS for i in run["stages"]), run["stages"]
+        assert _stage(run, "verify")["record"] == w.path.verifier
+        assert _stage(run, "review")["record"] is None
+        assert w.path.old_reviewer in {c["child_id"] for c in body["children"]}
+        assert w.path.reviewer not in raw and w.path.theirs not in raw
+        # The summary holds no child row, so it names no record at all.
+        for r in summary["runs"]:
+            assert all(i["record"] is None for i in r.get("stages") or []), r
+        # The admin reads the node of the hidden run: there the reviewer is a row.
+        _, admin, _ = await _get(w, w.admin_a, SUMMARY)
+        other = _node_of(admin, w.path.theirs)
+        _, theirs, _ = await _get(w, w.admin_a, MAP + f"&session={other}")
+        [their_run] = [r for r in theirs["runs"] if r["run_id"] == w.path.theirs]
+        assert _stage(their_run, "review")["record"] == w.path.reviewer
+        # On that node the verifier is no row, so it names no record.
+        assert _stage(their_run, "verify")["record"] is None
+
 # ── WS-MCP SW-115: kinds of lines and the topology record (§3.12.11) ────────
 #
 # Each line gives ``kind`` by the role of the NEWEST run of the node at its

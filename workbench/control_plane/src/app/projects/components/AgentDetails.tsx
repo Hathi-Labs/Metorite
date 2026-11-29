@@ -5,8 +5,9 @@
  *
  * The same body fills the side dock on a desktop and the bottom sheet on a
  * phone. A session shows its facts, its tasks and the run panel of the picked
- * task (`AgentRunPanel`). Every act on an agent is a control of that panel:
- * Open session, the answer, the reply and Stop. This view adds none.
+ * task (`AgentRunPanel`). Every act on one run is a control of that panel:
+ * Open session, the answer, the reply and Stop. The one act on the whole
+ * session is "Release all runs" (SW-62 item 4, `AgentSessionRelease`).
  *
  * AMR-4 (§3.12.9): the runs and the sub-agents of the open session come from
  * its own read, and the sub-agents list by state with the done ones folded.
@@ -14,6 +15,9 @@
  * AMR-6 (task 4205): the jobs of the session list under its sub-agents, each
  * with its kind, its state, its age and its link. So the dock holds the full
  * child tree of the agent.
+ *
+ * AMR-11 (task 4229): the picked task shows its work path, from Claimed to
+ * Live, under the task rows (`workPath`, `AgentWorkPath`).
  */
 import { useEffect, useState } from "react";
 
@@ -56,10 +60,13 @@ import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
 import { useWindowedList } from "../lib/windowedList";
+import { workPath } from "../lib/agentWorkPath";
 import { AgentJobs } from "./AgentJobs";
 import { AgentRunPanel } from "./AgentRunPanel";
+import { AgentSessionRelease } from "./AgentSessionRelease";
 import { STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
+import { AgentWorkPath } from "./AgentWorkPath";
 
 export const EVERYONE = "Everyone";
 
@@ -118,6 +125,10 @@ export interface DetailsProps {
   /** AMR-4: the read of the selected session. Absent: only the map rows draw. */
   read?: SessionRead;
   onRetryRead?: () => void;
+  /** SW-62 item 4: the project in scope, for the release of a session. */
+  projectId?: string;
+  /** SW-62 item 4: reads the map again after a release of a session. */
+  onReleased?: () => void;
 }
 
 /** The height of one session row and of one task row, in rem. A long list sums it. */
@@ -322,6 +333,21 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
     model: session.model,
   });
   const lanes = names(session.dispatched).sort(compareSessions);
+  // AMR-11: the path of the picked task. Each name comes from a row of the read (the ONE `seen` text).
+  const ready = read?.kind === "ready" ? read : null;
+  const path = run
+    ? workPath({
+        run,
+        holder: { name: session.name, role: ready?.role ?? null },
+        children: ready ? ready.children : session.children,
+        jobs: ready?.jobs ?? [],
+        taskRuns: new Set(runs.filter((r) => r.task_id === run.task_id).map((r) => r.run_id)),
+        handoffs: ready?.handoffs ?? [],
+        nodeName: (id) => model.byId.get(id)?.name ?? model.contexts.find((c) => c.id === id)?.name ?? null,
+        personName: nameOf,
+        nowMs,
+      })
+    : null;
   return (
     <div className="flex flex-col gap-3" data-agent-details="session">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -353,6 +379,13 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
         ) : null}
         {session.quietCount > 0 ? <Fact term="Quiet runs">{session.quietCount}</Fact> : null}
       </dl>
+      <AgentSessionRelease
+        sessionId={session.id}
+        name={session.name}
+        read={read}
+        projectId={props.projectId}
+        onReleased={props.onReleased}
+      />
       {runs.length > 0 ? (
         <section aria-label="Tasks" className="flex flex-col gap-1">
           <h4 className="text-[11px] font-medium text-muted-foreground">{runs.length === 1 ? "Task" : "Tasks"}</h4>
@@ -365,6 +398,7 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
           />
         </section>
       ) : null}
+      <AgentWorkPath path={path} nowMs={nowMs} />
       {run ? <TaskRunPanel taskId={run.task_id} personLabels={personLabels} /> : null}
       <AgentSubagents
         counts={session.subs}
