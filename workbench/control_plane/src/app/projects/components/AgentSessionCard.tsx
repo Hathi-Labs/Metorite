@@ -40,7 +40,7 @@ import {
   sessionLine,
   workLine,
 } from "../lib/agentLenses";
-import { JOB_ICON } from "../lib/agentDownstream";
+import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
 import { JobShort } from "./AgentJobs";
 
 export const STATE_PILL = "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[11px] font-medium";
@@ -79,9 +79,9 @@ export function sessionSpoken(s: LensSession, nowMs: number): string {
  */
 export function SubShort({ subs, icon = "GitFork" }: { subs: SubCounts; icon?: string }) {
   return (
-    <span aria-hidden className="inline-flex items-center gap-0.5 tabular-nums">
-      <Icon name={icon} size={11} />
-      <span>{[subs.total, subs.working > 0 ? `${subs.working} working` : ""].filter(Boolean).join(" · ")}</span>
+    <span aria-hidden className="inline-flex min-w-0 items-center gap-0.5 tabular-nums">
+      <Icon name={icon} size={11} className="shrink-0" />
+      <span className="min-w-0 truncate">{[subs.total, subs.working > 0 ? `${subs.working} working` : ""].filter(Boolean).join(" · ")}</span>
       {subs.failed > 0 ? (
         <span className="ml-0.5 inline-flex items-center gap-0.5 text-destructive" data-agent-sub-failed="">
           <Icon name={lensIcon("failed")} size={11} />
@@ -101,13 +101,14 @@ export function SubShort({ subs, icon = "GitFork" }: { subs: SubCounts; icon?: s
 export function DownShort({ session, icon }: { session: Pick<LensSession, "subs" | "jobs" | "jobRows">; icon?: string }) {
   const jobs = jobTally(session);
   const subs = session.subs.total > 0;
-  const openJobs = jobs.running > 0 || jobs.failed > 0;
+  const liveJobs = openJobCount(jobs) > 0 || jobs.failed > 0;
   const total = jobTotal(session);
+  // The job count is a number with no word, and it never shrinks. The sub-agent words cut first.
   return (
-    <span aria-hidden className="inline-flex items-center gap-1 tabular-nums" data-agent-down-short="">
+    <span aria-hidden className="inline-flex min-w-0 max-w-full items-center gap-1 tabular-nums" data-agent-down-short="">
       {subs ? <SubShort subs={session.subs} icon={icon} /> : icon ? <Icon name={icon} size={11} /> : null}
-      {openJobs ? <JobShort jobs={jobs} /> : null}
-      {!subs && !openJobs && total > 0 ? (
+      {liveJobs ? <JobShort jobs={jobs} /> : null}
+      {!subs && !liveJobs && total > 0 ? (
         <span className="inline-flex items-center gap-0.5" data-agent-job-count="">
           <Icon name={JOB_ICON} size={11} />
           {total}

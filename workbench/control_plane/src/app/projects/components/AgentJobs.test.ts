@@ -12,6 +12,7 @@ import { type JobRow, JOB_KINDS, JOB_STATES, JOB_STATE_WORDS, JOB_LENS_STATE } f
 import { buildLensModel } from "../lib/agentLenses";
 import { session } from "../lib/agentLensesFixtures";
 import { parseAgentMap } from "../lib/agentMap";
+import { sessionRead } from "../lib/agentSessionReads";
 import { AgentDetails } from "./AgentDetails";
 import { GraphCard } from "./AgentGraphLens";
 import { AgentJobs, JobLine } from "./AgentJobs";
@@ -65,7 +66,7 @@ describe("a job row on the whole map", () => {
     const out = drawJob(job("pr-check"));
     expect(out).toContain('data-agent-graph-sub="job"');
     expect(out).toContain('data-agent-job-kind="github_action"');
-    expect(out).toContain(">pr-check<");
+    expect(out).toContain(">GitHub Actions · pr-check<");
     expect(out).toContain(">Running<");
     expect(out).toContain('href="https://github.com/acme/repo/actions/runs/1"');
     expect(out).toContain('rel="noopener noreferrer"');
@@ -79,12 +80,27 @@ describe("a job row on the whole map", () => {
       expect(out).toContain(`>${JOB_STATE_WORDS[s]}<`);
     }
   });
+  it("draws the plain kind, never the raw kind, on the map row, the phone line and the dock (metorite-78)", () => {
+    const raw = job("github_action");
+    const html = [
+      drawJob(raw),
+      renderToStaticMarkup(createElement(JobLine, { row: raw, compact: true })),
+      renderToStaticMarkup(createElement(AgentJobs, { rows: [raw], nowMs: NOW })),
+    ];
+    for (const out of html) {
+      expect(out).toContain(">GitHub Actions<");
+      expect(out).not.toContain(">github_action<");
+    }
+    expect(renderToStaticMarkup(createElement(AgentJobs, { rows: [job("pr-check", { job: "ci_local" })], nowMs: NOW }))).toContain(
+      ">Local CI · pr-check<",
+    );
+  });
   it("draws no link for a job with none", () => {
     expect(drawJob(job("j", { link: null }))).not.toContain("<a ");
   });
   it("shows the name only under 60 % zoom", () => {
     const out = drawJob(job("pr-check"), { namesOnly: true });
-    expect(out).toContain(">pr-check<");
+    expect(out).toContain(">GitHub Actions · pr-check<");
     expect(out).not.toContain(">Running<");
     expect(out).not.toContain("<a ");
   });
@@ -140,6 +156,33 @@ describe("the details dock lists the full child tree", () => {
     expect(order).toEqual(["failed", "running", "passed"]);
     expect(out).toContain("3 jobs · 1 job running · 1 failed");
   });
+  it("says a queued job is queued in the dock, as the map row does (Opus review P2)", () => {
+    const m = map([
+      { child_id: "j-q", run_id: "r1", session_id: "a", name: "pr-check", state: "queued", age: 5, job_kind: "github_action", link: null },
+      { child_id: "j-r", run_id: "r1", session_id: "a", name: "box", state: "working", age: 9, job_kind: "ci_local", link: null },
+    ]);
+    const model = buildLensModel(m, new Map(), { email: "ana@x.test" });
+    // `session=` says working for the queued job. The tree row wins.
+    const read = parseAgentMap({
+      sessions: [session("a")],
+      runs: [{ run_id: "r1", session_id: "a", task_id: "t1", title: "T", state: "working" }],
+      lines: [], count: 1, truncated: false, viewer: "admin",
+      children: [
+        { child_id: "j-q", run_id: "r1", session_id: "a", name: "pr-check", state: "working", age: 5, job_kind: "github_action", link: null },
+        { child_id: "j-r", run_id: "r1", session_id: "a", name: "box", state: "working", age: 9, job_kind: "ci_local", link: null },
+      ],
+    })!;
+    const out = renderToStaticMarkup(
+      createElement(AgentDetails, {
+        model, selection: { kind: "session", id: "a" }, onSelect: () => {}, onOpenTask: () => {},
+        nameOf: (e: string) => e, nowMs: NOW,
+        read: sessionRead(read, "a"),
+      }),
+    );
+    expect(out).toContain('data-agent-detail-job="queued"');
+    expect(out).toContain("2 jobs · 1 job running · 1 queued");
+    expect(out).not.toContain("2 jobs running");
+  });
   it("draws no job section for a session with no job", () => {
     expect(renderToStaticMarkup(createElement(AgentJobs, { rows: [], nowMs: NOW }))).toBe("");
   });
@@ -148,11 +191,31 @@ describe("the details dock lists the full child tree", () => {
 describe("the foot summary of a card", () => {
   const model = buildLensModel(map(), new Map(), { email: "ana@x.test" });
   const a = model.byId.get("a")!;
-  it("says the sub-agents and the jobs from the job counts of the summary", () => {
+  it("says the sub-agents and the jobs from the job counts of the summary, as open jobs", () => {
     const out = renderToStaticMarkup(createElement(SessionCard, { session: a, nowMs: NOW, onOpen: () => {}, onMap: true }));
-    expect(out).toContain('title="2 subagents · 1 working · 1 job running · 1 failed"');
+    expect(out).toContain('title="2 subagents · 1 working · 1 job open · 1 failed"');
     expect(out).toContain("data-agent-job-count");
     expect(out).toContain("data-agent-job-failed");
+  });
+  it("keeps the full words in the title and a job count with no word, so the foot never clips it (capture 09)", () => {
+    const rows = buildLensModel(
+      map([
+        { child_id: "j1", run_id: "r1", session_id: "a", name: "pr-check", state: "working", age: 5, job_kind: "github_action", link: null },
+      ]),
+      new Map(),
+      { email: "ana@x.test" },
+    ).byId.get("a")!;
+    const full = "2 subagents · 1 working · 1 job running · 1 failed";
+    const chip = renderToStaticMarkup(createElement(SessionCard, { session: rows, nowMs: NOW, onOpen: () => {}, onMap: true }));
+    expect(chip).toContain(`title="${full}"`);
+    const button = renderToStaticMarkup(
+      createElement(SessionCard, { session: rows, nowMs: NOW, onOpen: () => {}, onToggleSubs: () => {}, onMap: true, jobsUnfold: true }),
+    );
+    expect(button).toContain(`title="${full}"`);
+    // The short form: the open count is a bare number that does not shrink.
+    expect(chip).toMatch(/data-agent-job-count=""[^>]*>.*?<span data-agent-job-open="">1<\/span>/);
+    expect(chip).toMatch(/class="inline-flex shrink-0[^"]*" data-agent-job-count=""/);
+    expect(chip).not.toMatch(/>1 running</);
   });
   it("opens the rows of a card with jobs and no sub-agent on the whole map only", () => {
     const jobsOnly = buildLensModel(

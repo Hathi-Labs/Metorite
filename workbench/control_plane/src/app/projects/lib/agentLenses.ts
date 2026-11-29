@@ -16,7 +16,7 @@
 import { AGENT_DONE_KEY, agentMarkFill, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
 
 import { type AgentEdge, agentCardLook } from "./agentCardLook";
-import { type DownRow, type JobRow, type JobTally, JOB_LENS_STATE, jobFolded, jobWords } from "./agentDownstream";
+import { type DownRow, type JobRow, type JobTally, JOB_LENS_STATE, jobFolded, jobWords, tallyRows } from "./agentDownstream";
 import {
   type AgentMap,
   type MapChild,
@@ -169,14 +169,15 @@ export const hasDown = (s: Pick<LensSession, "subs" | "jobRows">): boolean => s.
 /**
  * AMR-6. The open and the failed jobs that a card says. The counts of the
  * summary come first, as AMR-9 reads them for the baton. They hold no queued
- * count, so a queued job counts as running. With no counts, the rows decide.
+ * count. When the rows hold each open job of the counts, the rows split them
+ * into running and queued. Else the open jobs read `open`, so the words never
+ * call a queued job running. With no counts, the rows decide.
  */
 export function jobTally(s: Pick<LensSession, "jobs" | "jobRows">): JobTally {
-  if (s.jobs) return { running: s.jobs.working, failed: s.jobs.failed };
-  return {
-    running: s.jobRows.filter((j) => j.jobState === "running" || j.jobState === "queued").length,
-    failed: s.jobRows.filter((j) => j.jobState === "failed").length,
-  };
+  const rows = tallyRows(s.jobRows);
+  if (!s.jobs) return rows;
+  if (rows.running + rows.queued === s.jobs.working) return { ...rows, open: 0, failed: s.jobs.failed };
+  return { running: 0, queued: 0, open: s.jobs.working, failed: s.jobs.failed };
 }
 
 /** AMR-6. How many jobs a card holds: the count of the summary, else the rows of the read. */

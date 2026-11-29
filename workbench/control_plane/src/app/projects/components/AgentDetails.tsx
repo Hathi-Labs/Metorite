@@ -50,7 +50,7 @@ import {
   subRows,
   waitNow,
 } from "../lib/agentLenses";
-import { isJobRow } from "../lib/agentDownstream";
+import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
 import { MODEL_ICON, NOT_REPORTED, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE } from "../lib/agentScale";
@@ -307,7 +307,12 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   const subs =
     read?.kind === "ready" ? subRows(read.children) : session.children.length > 0 ? subRows(session.children) : null;
   // AMR-6 (task 4205): every job of the session, open and ended, the most urgent first. No job folds here.
-  const jobs = downRows([], read?.kind === "ready" && read.jobs ? jobRows(read.jobs) : session.jobRows, null).filter(isJobRow);
+  // `session=` says Running for a job that has not started, so a job of the tree keeps its tree state (`reconcileJobs`).
+  const jobs = downRows(
+    [],
+    read?.kind === "ready" && read.jobs ? reconcileJobs(jobRows(read.jobs), session.jobRows) : session.jobRows,
+    null,
+  ).filter(isJobRow);
   const names = (ids: readonly string[]) => ids.flatMap((id) => model.byId.get(id) ?? []);
   const wait = waitNow(session, nowMs);
   const place = sessionPlace({

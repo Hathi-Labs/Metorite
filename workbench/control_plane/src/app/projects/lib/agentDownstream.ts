@@ -67,6 +67,9 @@ export const JOB_FOLD_AFTER_MS = 60 * 60 * 1000;
 /** The most children that a card shows. The rest read "+N more". `SUB_ROWS_MAX` of AMR-4 is the same 8. */
 export const DOWN_ROWS_MAX = 8;
 
+/** AMR-6. The name of a job that reported no name. */
+export const JOB_UNNAMED = "Job";
+
 /** The icon of the job part of a count. */
 export const JOB_ICON = "Workflow";
 
@@ -154,25 +157,83 @@ export function capRows<T>(rows: readonly T[], extra = 0, max = DOWN_ROWS_MAX): 
   return { shown, more: rows.length - shown.length + Math.max(extra, 0) };
 }
 
-/** The job counts that a card says: the open ones and the failed ones. */
+/**
+ * The job counts that a card says. `running` and `queued` come from the job
+ * rows. `open` counts the open jobs that the summary counts hold, which cannot
+ * tell a queued job from a running one.
+ */
 export interface JobTally {
   running: number;
+  queued: number;
+  open: number;
   failed: number;
+}
+
+export const NO_JOBS: JobTally = { running: 0, queued: 0, open: 0, failed: 0 };
+
+/** How many jobs of a tally are open: running, queued, or open with no split. */
+export const openJobs = (t: JobTally): number => t.running + t.queued + t.open;
+
+/** The tally of some job rows. A queued job counts as queued, never as running. */
+export function tallyRows(rows: readonly Pick<JobRow, "jobState">[]): JobTally {
+  return {
+    running: rows.filter((r) => r.jobState === "running").length,
+    queued: rows.filter((r) => r.jobState === "queued").length,
+    open: 0,
+    failed: rows.filter((r) => r.jobState === "failed").length,
+  };
 }
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-/** "1 job running · 1 failed", "2 jobs failed", or "" with no open or failed job. */
+/**
+ * "1 job running · 1 queued · 1 failed", "2 jobs open", "2 jobs failed", or ""
+ * with no open or failed job. The first part names the jobs.
+ */
 export function jobWords(jobs: JobTally): string {
-  if (jobs.running > 0) {
-    return [`${plural(jobs.running, "job", "jobs")} running`, jobs.failed > 0 ? `${jobs.failed} failed` : ""]
-      .filter(Boolean)
-      .join(" · ");
-  }
-  return jobs.failed > 0 ? `${plural(jobs.failed, "job", "jobs")} failed` : "";
+  const parts: [number, string][] = [
+    [jobs.running, "running"],
+    [jobs.queued, "queued"],
+    [jobs.open, "open"],
+    [jobs.failed, "failed"],
+  ];
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, word], i) => (i === 0 ? `${plural(n, "job", "jobs")} ${word}` : `${n} ${word}`))
+    .join(" · ");
 }
 
-/** "GitHub Actions · Running · 4m ago": the words of one job row, for a reader and a title. */
+/** A word in a form to compare: lower case, with no space, dash or underscore. */
+const bare = (word: string): string => word.toLowerCase().replace(/[\s_-]+/g, "");
+
+/**
+ * The title of one job: the plain word of its kind, then its own name when it
+ * has one that is not the kind again. "GitHub Actions · pr-check", or "Review"
+ * for a job named `review`. The name is untrusted text, drawn as text.
+ */
+export function jobTitle(row: Pick<JobRow, "name" | "job">): string {
+  const plain = JOB_KIND_WORDS[row.job];
+  const name = row.name.trim();
+  const same = !name || name === JOB_UNNAMED || bare(name) === bare(row.job) || bare(name) === bare(plain);
+  return same ? plain : `${plain} · ${name}`;
+}
+
+/** "GitHub Actions · pr-check · Running · 4m ago": the words of one job row, for a reader and a title. */
 export function jobRowWords(row: Pick<JobRow, "name" | "job" | "jobState">, when = ""): string {
-  return [row.name, JOB_KIND_WORDS[row.job], JOB_STATE_WORDS[row.jobState], when].filter(Boolean).join(" · ");
+  return [jobTitle(row), JOB_STATE_WORDS[row.jobState], when].filter(Boolean).join(" · ");
+}
+
+/**
+ * The jobs of the `session=` read, with the state of the tree row when the
+ * tree holds the job. `session=` says `working` for a job that has not started,
+ * and the tree says `queued`. So an open job takes the open state of the tree.
+ * An ended state of the read wins, because it is newer and final.
+ */
+export function reconcileJobs(read: readonly JobRow[], tree: readonly JobRow[]): JobRow[] {
+  const byId = new Map(tree.map((j) => [j.id, j]));
+  return read.map((r) => {
+    const t = byId.get(r.id);
+    if (!t || r.jobState !== "running" || (t.jobState !== "queued" && t.jobState !== "running")) return r;
+    return { ...r, jobState: t.jobState, state: t.state };
+  });
 }

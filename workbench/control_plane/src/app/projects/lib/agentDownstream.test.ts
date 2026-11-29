@@ -22,13 +22,16 @@ import {
   jobKindOf,
   jobRowWords,
   jobStateOf,
+  jobTitle,
   jobWords,
+  reconcileJobs,
   safeLink,
+  tallyRows,
 } from "./agentDownstream";
 import { type SubRow, buildLensModel, downRows, downWords, jobRows, jobTally, subRowWords, subRows } from "./agentLenses";
 import { session } from "./agentLensesFixtures";
 import { parseAgentMap } from "./agentMap";
-import { releaseFact } from "./agentProgram";
+import { factText, releaseFact } from "./agentProgram";
 import { NEW_VIEW } from "./agentScale";
 import { OPEN_TREE, cardRows, outlineRows, wholeTree } from "./agentTree";
 
@@ -124,6 +127,57 @@ describe("the job words (SW-116)", () => {
   it("names an unnamed job Job", () => {
     const map = parseAgentMap(treeBody([jobChild("j1", { name: "" })]))!;
     expect(map.jobs![0].name).toBe("Job");
+  });
+});
+
+describe("the plain name of a job kind (metorite-78)", () => {
+  const plain = {
+    github_action: "GitHub Actions",
+    ci_local: "Local CI",
+    merge_queue: "Merge queue",
+    release: "Release",
+    review: "Review",
+  } as const;
+  for (const k of JOB_KINDS) {
+    it(`says ${plain[k]} for ${k}, alone when the job name is the raw kind or empty`, () => {
+      expect(JOB_KIND_WORDS[k]).toBe(plain[k]);
+      expect(jobTitle({ job: k, name: k })).toBe(plain[k]);
+      expect(jobTitle({ job: k, name: "" })).toBe(plain[k]);
+      expect(jobTitle({ job: k, name: "Job" })).toBe(plain[k]);
+      expect(jobTitle({ job: k, name: plain[k] })).toBe(plain[k]);
+    });
+  }
+  it("adds the own name of a job after the plain name", () => {
+    expect(jobTitle({ job: "github_action", name: "pr-check" })).toBe("GitHub Actions · pr-check");
+    expect(jobTitle({ job: "release", name: " 21:30 abc1234 " })).toBe("Release · 21:30 abc1234");
+  });
+  it("names an unnamed job of the read by its kind alone", () => {
+    const map = parseAgentMap(treeBody([jobChild("j1", { name: "", job_kind: "ci_local" })]))!;
+    expect(jobTitle({ job: map.jobs![0].kind, name: map.jobs![0].name })).toBe("Local CI");
+  });
+});
+
+describe("a queued job reads queued on the map and in the dock (Opus review P2)", () => {
+  it("reads a job of the run status created as queued, whatever the state word", () => {
+    const map = parseAgentMap(treeBody([jobChild("j1", { state: "working", status: "created" }), jobChild("j2", { state: "working" })]))!;
+    expect(map.jobs!.map((j) => j.state)).toEqual(["queued", "running"]);
+  });
+  it("takes the open state of the tree row when the tree holds the job", () => {
+    const read = [job("q"), job("r"), job("f", { jobState: "failed", state: "failed" }), job("solo")];
+    const tree = [
+      job("q", { jobState: "queued", state: "waiting" }),
+      job("r"),
+      job("f", { jobState: "queued", state: "waiting" }),
+    ];
+    const out = reconcileJobs(read, tree);
+    expect(out.map((j) => [j.id, j.jobState, j.state])).toEqual([
+      ["q", "queued", "waiting"],
+      ["r", "running", "working"],
+      // An ended state of the read is newer than the tree, so it stays.
+      ["f", "failed", "failed"],
+      ["solo", "running", "working"],
+    ]);
+    expect(tallyRows(out)).toEqual({ running: 2, queued: 1, open: 0, failed: 1 });
   });
 });
 
@@ -230,24 +284,37 @@ describe("the foot summary of a card", () => {
     );
     expect(downWords(card(subCounts(0), [job("f", { jobState: "failed", state: "failed" })]))).toBe("1 job failed");
   });
-  it("counts a queued job as running", () => {
-    expect(jobTally({ jobs: null, jobRows: [job("q", { jobState: "queued", state: "waiting" })] })).toEqual({ running: 1, failed: 0 });
+  it("never counts a queued job as running", () => {
+    const q = job("q", { jobState: "queued", state: "waiting" });
+    expect(jobTally({ jobs: null, jobRows: [q] })).toEqual({ running: 0, queued: 1, open: 0, failed: 0 });
+    expect(downWords(card(subCounts(0), [q]))).toBe("1 job queued");
+    expect(downWords(card(subCounts(0), [job("r"), q, q]))).toBe("1 job running · 2 queued");
   });
-  it("reads the job counts of the summary first, as the Active view has no job rows", () => {
+  it("says open, not running, when the counts of the summary cannot split the open jobs", () => {
     const counts = { total: 4, working: 2, failed: 1, done: 1, unknown: 0 };
-    expect(downWords(card(subCounts(1), [], counts))).toBe("1 subagent · 2 jobs running · 1 failed");
+    // The Active view has no job rows, so the 2 open jobs can be queued.
+    expect(jobTally({ jobs: counts, jobRows: [] })).toEqual({ running: 0, queued: 0, open: 2, failed: 1 });
+    expect(downWords(card(subCounts(1), [], counts))).toBe("1 subagent · 2 jobs open · 1 failed");
+  });
+  it("splits the open jobs of the counts by the rows when the rows hold each one", () => {
+    const counts = { total: 2, working: 2, failed: 0, done: 0, unknown: 0 };
+    const rows = [job("r"), job("q", { jobState: "queued", state: "waiting" })];
+    expect(jobTally({ jobs: counts, jobRows: rows })).toEqual({ running: 1, queued: 1, open: 0, failed: 0 });
+    // 1 row of 2 open jobs: the rows cannot split them.
+    expect(jobTally({ jobs: counts, jobRows: [rows[1]] })).toEqual({ running: 0, queued: 0, open: 2, failed: 0 });
   });
   it("says the job count when each job ended well, and nothing with no child", () => {
     expect(downWords(card(subCounts(0), [job("p", { jobState: "passed", state: "done" })]))).toBe("1 job");
     expect(downWords(card(subCounts(0), [], { total: 3, working: 0, failed: 0, done: 3, unknown: 0 }))).toBe("3 jobs");
     expect(downWords(card(subCounts(0)))).toBe("");
-    expect(jobWords({ running: 0, failed: 0 })).toBe("");
+    expect(jobWords({ running: 0, queued: 0, open: 0, failed: 0 })).toBe("");
   });
 });
 
 describe("the words of one row", () => {
-  it("says the name, the kind, the state and the age of a job", () => {
-    expect(jobRowWords(job("pr-check", { job: "ci_local", jobState: "failed" }), "4m ago")).toBe("pr-check · Local CI · Failed · 4m ago");
+  it("says the kind, the name, the state and the age of a job", () => {
+    expect(jobRowWords(job("pr-check", { job: "ci_local", jobState: "failed" }), "4m ago")).toBe("Local CI · pr-check · Failed · 4m ago");
+    expect(jobRowWords(job("review", { job: "review" }))).toBe("Review · Running");
   });
   it("says the name, the model, the state and the age of a sub-agent", () => {
     expect(subRowWords(sub("reviewer", { model: "opus" }), "2m ago")).toBe("reviewer · opus · Working · 2m ago");
@@ -318,18 +385,31 @@ describe("the jobs on the whole map", () => {
   });
 });
 
-describe("the release in the program strip (Flow today)", () => {
-  it("reads — with no open release job", () => {
+describe("the release in the program strip (Flow today, metorite-78)", () => {
+  const rel = (id: string, over: Partial<JobRow> = {}) => job(id, { job: "release", ...over });
+  it("reads — with no release job", () => {
     expect(releaseFact([]).value).toBeNull();
-    expect(releaseFact([{ jobRows: [job("r", { job: "release", jobState: "passed", state: "done" })] }]).value).toBeNull();
     expect(releaseFact([{ jobRows: [job("ci")] }]).value).toBeNull();
+    expect(releaseFact([{ jobRows: [rel("gone", { jobState: "unknown", state: "idle" })] }]).value).toBeNull();
+    expect(factText(releaseFact([]))).toBe("Release —");
   });
-  it("says the newest open release: its name, with the slot and the commit, and its stage", () => {
+  it("says the stage of the newest release", () => {
+    expect(factText(releaseFact([{ jobRows: [rel("r")] }]))).toBe("Release running");
+    expect(factText(releaseFact([{ jobRows: [rel("r", { jobState: "queued", state: "waiting" })] }]))).toBe("Release queued");
+    expect(factText(releaseFact([{ jobRows: [rel("r", { jobState: "failed", state: "failed" })] }]))).toBe("Release failed");
     const fact = releaseFact([
-      { jobRows: [job("05:30 aaa1111", { job: "release", age: 900 })] },
-      { jobRows: [job("13:30 bbb2222", { job: "release", jobState: "queued", state: "waiting", age: 30 })] },
+      { jobRows: [rel("old", { age: 900 })] },
+      { jobRows: [rel("new", { jobState: "queued", state: "waiting", age: 30 })] },
     ]);
-    expect(fact.value).toBe("13:30 bbb2222 · Queued");
+    expect(fact.value).toBe("queued");
     expect(fact.filter).toBeNull();
+  });
+  it("says done and the UTC time of the end of a passed release", () => {
+    const done = rel("r", { jobState: "passed", state: "done", lastAt: "2026-11-29T05:41:09Z" });
+    expect(factText(releaseFact([{ jobRows: [done] }]))).toBe("Release done 05:41");
+    expect(factText(releaseFact([{ jobRows: [{ ...done, lastAt: null }] }]))).toBe("Release done");
+  });
+  it("never draws the raw kind or the job name", () => {
+    expect(factText(releaseFact([{ jobRows: [rel("release")] }]))).toBe("Release running");
   });
 });

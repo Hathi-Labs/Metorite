@@ -26,7 +26,7 @@ import {
   type Place,
   placeOfRow,
 } from "./agentPlace";
-import { type JobKind, type JobState, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
+import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
 import { type AgentWaitingOn, WAITING_ON_LABELS } from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
 
@@ -258,8 +258,8 @@ export function contextPlace(project: string | null | undefined): string {
 }
 /** SW-110. The name of a sub-agent that reported no name. */
 export const UNNAMED_CHILD = "Sub-agent";
-/** AMR-6. The name of a job that reported no name. */
-export const JOB_UNNAMED = "Job";
+/** AMR-6. The name of a job that reported no name. `agentDownstream.ts` owns it. */
+export { JOB_UNNAMED };
 
 /** SW-110. The name of a sub-agent in a spoken label. An unnamed one is not doubled: "Sub-agent", not "Sub-agent Sub-agent". */
 export function childSpokenName(name: string): string {
@@ -565,7 +565,8 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
         session_id,
         name: text(row.name) || JOB_UNNAMED,
         kind,
-        state: jobStateOf(text(row.state)),
+        // A read that gives the run status `created` names a job that has not started.
+        state: jobStateOf(text(row.status) === "created" ? "created" : text(row.state)),
         link: safeLink(row.link),
         age,
         last_at: text(row.last_at) || null,
