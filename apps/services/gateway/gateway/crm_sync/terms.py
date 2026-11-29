@@ -857,7 +857,8 @@ def certified_tax_id(answers: Mapping[str, str] | None, fields: Iterable[Any]) -
     """The key of the field that an admin certified as :data:`TAX_ID_TERM`,
     or None. *answers* is ``term_state(...).answers``. With no answer, or an
     answer that names no field of :func:`identifier_fields` (the field is
-    gone, retired, renamed, or no longer text), it is None."""
+    gone, retired, or no longer text), it is None. A new label on the same API key
+    keeps the answer: the answer stores the key and no label."""
     key = (answers or {}).get(TAX_ID_QUESTION)
     if not key:
         return None

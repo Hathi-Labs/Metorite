@@ -970,8 +970,9 @@ async def certified_tax_id_field(db: Any, org: str) -> str | None:
     (R5, R11). Each statement names the org, and RLS binds it too, so org B
     never reads an answer of org A. With ``tax_id_on`` False it returns None
     and sends no SQL. An answer that a member only proposed is no answer.
-    "None of these" removed the answer. A field that is gone, retired,
-    renamed or no longer text gives None (``terms.certified_tax_id``).
+    "None of these" removed the answer. A field that is gone, retired
+    or no longer text gives None (``terms.certified_tax_id``). A new label on the
+    same API key keeps the answer.
 
     The tax id form of KG-21 (``kb_entities/graph.py``) calls it in the
     tenant session of its sweep."""
