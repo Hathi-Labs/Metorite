@@ -2318,7 +2318,7 @@ def _duplicate_filter(first: str, second: str, key: str) -> HTTPException:
     other."""
     return HTTPException(status_code=422, detail={
         "code": "duplicate_filter",
-        "message": f"{_quoted(first)} and {_quoted(second)} both filter the field "
+        "message": f"{_quoted(first)} and {_quoted(second)} both read the filter "
                    f"{_quoted(key)}. Give one filter for it.",
         "key": key,
     })
