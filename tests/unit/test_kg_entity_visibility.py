@@ -8,9 +8,9 @@ The claims, each written so that a wrong build fails it:
   aliases of ``kb_entities``, is in :data:`ALLOWED_READERS` with a reason.
   A new reader fails here until it goes through ``visibility.py`` and a
   reviewer adds it. A reader that left the list fails as stale.
-* **The alias rule.** A host-shaped alias of a ``crm_companies`` entity never
-  shows and never matches. Any other alias shows. The sweep and the rule
-  share one host shape.
+* **The alias rule.** Every alias of a ``crm_companies`` entity hides and
+  never matches, whatever its shape, because only the sweep writes one. Any
+  other alias shows.
 * **The link rule.** ``shown_links`` keeps a link only when both ends opened,
   and drops every AMBIGUOUS and every removed row. ``visible_links`` opens the
   ends through the ``open`` of ``retrieval/sources.REGISTRY``.

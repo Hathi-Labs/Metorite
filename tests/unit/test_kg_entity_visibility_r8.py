@@ -167,7 +167,7 @@ async def test_a_crm_member_never_sees_the_host_alias(ns, customer, app_engine) 
                             lambda db: resolver.resolve_alias(db, seller, HOST)) == []
     hits = await _in_tenant(ns, ns.org_a,
                             lambda db: resolver.resolve_alias(db, seller, f"acme-{TAG}"))
-    assert all(h["aliases"] == [] for h in hits if h["id"] == eid)
+    assert eid not in [h["id"] for h in hits], "resolve_alias matched a hidden alias"
 
 
 # ── 2. A member-typed alias on a Knowledge entity still shows ───────────────

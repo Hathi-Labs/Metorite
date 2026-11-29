@@ -55,9 +55,9 @@ async def test_a_sweep_host_alias_that_is_not_ascii_never_shows(kg, monkeypatch)
         folded = resolver.fold(HOST)
         qrows, _ = await _in_org(kg, o, lambda db: registry.directory_rows(
             db, member, "customer", q=folded))
-        assert not [r for r in qrows
-                    if r["ref_id"] == co and resolver.matches_query(r, folded)], \
-            "q matched a sweep alias"
+        # The SQL twin must drop the row itself: matches_query reads aliases that
+        # _row_dict already emptied, so it alone cannot catch a broken twin.
+        assert co not in [r["ref_id"] for r in qrows], "q matched a sweep alias"
 
         hits = await _in_org(kg, o, lambda db: resolver.resolve_alias(db, member, HOST, "customer"))
         assert co not in [h["ref_id"] for h in hits], "resolve_alias resolved a sweep alias"
