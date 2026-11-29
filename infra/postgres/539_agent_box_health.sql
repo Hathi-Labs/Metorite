@@ -1,5 +1,5 @@
 -- ============================================================================
--- 535_agent_box_health.sql — the machine record of an agent box (WS-MCP
+-- 539_agent_box_health.sql — the machine record of an agent box (WS-MCP
 -- SW-77a, Metorite task 1923, agent_coordination.md SW-77a).
 --
 -- What: one new table. `agent_box_health` holds the latest report of each box
