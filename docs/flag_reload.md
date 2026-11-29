@@ -77,6 +77,17 @@ Release and Resume an agent run on that project (`agent_coordination.md`
 `gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
+concern (`personalization.md` §20.1, PZ-54). A concern is what the member
+worries about, or asks Metorite to watch, in the member's own words. Only the
+member reads it.
+
+`*` lists every org, and the default is empty. Empty writes no concern, and
+every answer, prompt and tool list stays as before PZ-54. The offer also
+needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
+`acb_common.assistant_profile.concerns_for`. A reload applies a change. The
+flip stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task

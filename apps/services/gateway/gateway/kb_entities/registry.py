@@ -50,6 +50,7 @@ from acb_auth import UserContext
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from gateway.kb_entities import visibility
 from gateway.routes.knowledge import core
 from gateway.routes.projects.core import resolve_visibility
 
@@ -585,13 +586,15 @@ async def owner_rules(db: Any, user: UserContext, kind: str) -> list[OwnerRule]:
 # ── The reads ───────────────────────────────────────────────────────────────
 
 def _row_dict(rule: OwnerRule, row: Any) -> dict[str, Any]:
+    """One directory row. The aliases pass ``visibility.shown_aliases``, so
+    no reader of a directory row sees a host alias of the sweep (KG-31)."""
     return {
         "id": str(row.entity_id) if row.entity_id is not None else None,
         "type": rule.type,
         "ref_table": rule.ref_table,
         "ref_id": str(row.ref_id) if row.ref_id is not None else None,
         "name": row.name,
-        "aliases": list(row.aliases or []),
+        "aliases": visibility.shown_aliases(rule.ref_table, row.aliases),
         "space_id": str(row.space_id) if row.space_id is not None else None,
         "page_id": str(row.page_id) if row.page_id is not None else None,
     }
@@ -614,7 +617,8 @@ async def directory_rows(
     *ref_table* and *ref_id* narrow the read to one owner row. *q* is the
     folded search words (``fold()``). It matches the live name or an alias
     in SQL, before the ORDER BY and the LIMIT, so a row past the cap is
-    found. *extra_where* is a code constant of this package (an alias or an
+    found. An alias that ``visibility.alias_shown`` hides never matches, and
+    never returns (KG-31). *extra_where* is a code constant of this package (an alias or an
     email filter), never input.
     """
     vis, vparams = core.visible_pages_clause(user, "p")
@@ -633,9 +637,11 @@ async def directory_rows(
             cond += f" AND {rule.ref} = CAST(:ke_ref AS uuid)"
             params["ke_ref"] = ref_id
         if q:
+            # KG-31: an alias that the member may not see never matches.
             cond += (f" AND (strpos({sql_fold(rule.name)}, :ke_q) > 0"
                      " OR EXISTS (SELECT 1 FROM unnest(e.aliases) AS ke_a(v)"
-                     f" WHERE strpos({sql_fold('ke_a.v')}, :ke_q) > 0))")
+                     f" WHERE strpos({sql_fold('ke_a.v')}, :ke_q) > 0"
+                     f" AND {visibility.alias_shown_sql('e.ref_table', 'ke_a.v')}))")
             params.update({"ke_q": q, "ke_from": FOLD_FROM, "ke_to": FOLD_TO})
         if extra_where:
             cond += f" AND ({extra_where})"
