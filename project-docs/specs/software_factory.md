@@ -174,26 +174,37 @@ reader.
 | The table: `task_id` key, `organization_id`, `content_md5`, `embedding` VECTOR(1536), `embedded_at`, `failures`, `closed_at`. FORCE RLS, a partial HNSW cosine index | `infra/postgres/537_pm_task_vectors.sql`, and the four files of `infra/postgres/generated/` |
 | The trigger, the job, the prune and the read, in one module | `gateway/routes/projects/task_vectors.py` |
 | The write sites, beside the ALN-1 trigger | `tasks.create_task_in`, `tasks.patch_task`, `tasks.move_task_in`, `intake.capture_intake` |
+| The archive sites | the archive and the unarchive in `tasks.py`, and each source of `merge.merge_tasks` |
 | The flag | `routes/projects/flags.task_vectors_allowed`, `acb_common/flag_registry.py` |
 
 **The rules:**
-1. A task gets a vector when its status is open and its type NAME is Bug or
-   Ticket. Open means a category other than done and cancelled. The match
-   ignores case, because types are the vocabulary of the org.
+1. A task gets a vector when it is open and its type NAME is Bug or Ticket.
+   Open means a category other than done and cancelled, and no `archived_at`.
+   The match ignores case, because types are the vocabulary of the org.
 2. The text is the title and the description. The job skips the door when
    the md5 of the text did not change.
 3. A write enqueues one `task.embed` job in its own transaction, in a
    savepoint. A failed enqueue never fails the write.
 4. The job reads the current row. It calls the door with no session open.
    The payer is an active member of the org: the creator, or an assignee.
-5. A task that closes keeps its row, and `closed_at` starts its 90 days. A
-   task whose type changes away loses its row.
+5. A task that closes keeps its row, and `closed_at` starts its 90 days. An
+   archive and a merge close the row too, because they set `archived_at` and
+   keep the status. The 90 days start at `archived_at`, then `completed_at`.
+   An unarchive opens the row again. A task whose type changes away loses its
+   row.
 6. A daily prune hook deletes each row closed more than 90 days ago. With the
    flag on, it also enqueues each task that a write site did not see. Examples
-   are a file import, a template and an automation.
-7. The read joins `pm_tasks` and puts `core.task_visibility_clause` in its
+   are a file import, a template, an automation, a bulk edit
+   (`bulk.py`, `apply_task_patch`) and a workflow step (`workflows/service.py`).
+   The reconcile repairs each of these within one day.
+7. A task with no text or no payer gets a parked row: no vector and the
+   maximum failures. It waits for an edit, so the reconcile goes on to the
+   next tasks. A failed identity read parks nothing.
+8. The read joins `pm_tasks` and puts `core.task_visibility_clause` in its
    WHERE. A task in the personal tree of another member never matches. Its
    assignee still matches it.
+9. The read also leaves out a task in triage (`core.triage_exclusion_clause`).
+   A caller sets `include_triage=True` to read those tasks.
 
 **Gap, recorded and not fixed:** `capture_intake` writes no `type_id`, and no
 "Ticket" type is seeded (TKT-4, task 3521). So a capture alone does not make
@@ -616,7 +627,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | Rule | Fence | State |
 |---|---|---|
 | One door: no new route writes a task outside `capture_intake` | `tests/unit/test_mcp_edge_coverage.py`, `tests/unit/test_chat_parity.py` for the doors that SF-2, SF-5 and SF-14 add | Binds per slice |
-| No second vector store | `tests/unit/test_company_search_sources.py` | Binds now |
+| No second vector store: tasks use `pm_task_vectors` only, and only `task_vectors.py` names it | `test_no_second_vector_store_for_tasks` in `tests/unit/test_task_vectors.py` | Binds now |
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |

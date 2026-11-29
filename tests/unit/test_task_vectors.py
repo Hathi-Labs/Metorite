@@ -24,6 +24,17 @@ savepoint of the enqueue and the four write sites. The R8 half
   ``test_a_failed_enqueue_never_raises_into_the_write`` goes red.
 * M7. ``tasks.patch_task``: drop the ``enqueue_embed`` call.
   ``test_the_four_write_sites_enqueue`` goes red.
+* M8. ``decide``: drop ``state.archived or``.
+  ``test_an_archived_task_counts_as_closed`` goes red.
+* M9. ``nearest_sql``: drop the ``triage`` line.
+  ``test_the_read_leaves_out_triage_unless_asked`` goes red.
+* M10. ``run_job``: settle with no SQL on ``no_member``.
+  ``test_a_task_with_no_payer_is_parked`` goes red.
+* M11. ``merge.merge_tasks``: drop the ``enqueue_embed`` call.
+  ``test_the_archive_unarchive_and_merge_sites_enqueue`` goes red.
+* M12. Write ``pm_task_vectors`` from another gateway module, or add a
+  ``'task'`` kind to a ``kb_chunks`` CHECK.
+  ``test_no_second_vector_store_for_tasks`` goes red.
 """
 
 from __future__ import annotations
@@ -31,7 +42,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import re
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -242,8 +255,8 @@ def _job_world(monkeypatch: Any, state: task_vectors.TaskState | None) -> tuple[
         settled.append((sql, params))
         return 1
 
-    async def payer(org: str, candidates: Any) -> str:
-        return "owner@x.test"
+    async def payer(org: str, candidates: Any) -> tuple[str | None, bool]:
+        return "owner@x.test", False
 
     monkeypatch.setattr(task_vectors, "tenant_session", session)
     monkeypatch.setattr(task_vectors, "read_state", read)
@@ -363,3 +376,104 @@ def test_the_kind_and_the_prune_hook_register_at_import(monkeypatch: Any) -> Non
     assert worker.effects()[task_vectors.KIND] == ("own_rows", None)
     assert worker._HANDLERS[task_vectors.KIND].mode == "detached"
     assert worker.prune_hooks == [task_vectors.prune_hook]
+
+
+# ── Fix round 1: archive, merge, triage and the parked row ──────────────────
+
+
+def test_an_archived_task_counts_as_closed() -> None:
+    assert task_vectors.decide(_state(archived=True)) == "none"
+    row = {"has_row": True, "row_md5": "m1", "has_vector": True}
+    assert task_vectors.decide(_state(archived=True, **row)) == "close"
+    assert task_vectors.decide(_state(archived=True, closed=True, **row)) == "none"
+    assert task_vectors.decide(_state(closed=True, **row)) == "reopen", "an unarchive"
+
+
+def test_an_archive_changes_the_dedupe_key() -> None:
+    a = SimpleNamespace(title="t", description="d", status_id="s", type_id="y",
+                        archived_at=None)
+    b = SimpleNamespace(title="t", description="d", status_id="s", type_id="y",
+                        archived_at="2026-11-29")
+    assert task_vectors.dedupe_key(TASK, a) != task_vectors.dedupe_key(TASK, b)
+
+
+def test_the_archive_unarchive_and_merge_sites_enqueue() -> None:
+    from gateway.routes.projects import merge
+
+    assert "await enqueue_embed(db, str(source.id), " in inspect.getsource(merge.merge_tasks)
+    assert "await enqueue_embed(db, task_id, " in inspect.getsource(tasks.unarchive_task)
+    source = inspect.getsource(tasks)
+    archive = source.split('{"archived_at": now()}', 1)[1][:400]
+    assert "await enqueue_embed(db, task_id, " in archive
+
+
+def test_the_read_leaves_out_triage_unless_asked() -> None:
+    vis = _vis()
+    clause = core.triage_exclusion_clause("t")
+    assert clause in task_vectors.nearest_sql(vis).split("ORDER BY")[0]
+    assert clause not in task_vectors.nearest_sql(vis, include_triage=True)
+
+
+def test_the_read_passes_include_triage_to_the_sql() -> None:
+    db = _ReadDb([])
+    vec = [0.5] * task_vectors.embed_door.EMBED_DIMS
+    asyncio.run(task_vectors.nearest(db, _vis(), vec, include_triage=True))
+    assert core.triage_exclusion_clause("t") not in db.calls[-1][0]
+    asyncio.run(task_vectors.nearest(db, _vis(), vec))
+    assert core.triage_exclusion_clause("t") in db.calls[-1][0]
+
+
+@pytest.mark.parametrize(("member", "failed", "sql"), [
+    (None, False, "parked"), (None, True, None),
+])
+def test_a_task_with_no_payer_is_parked(
+    monkeypatch: Any, member: str | None, failed: bool, sql: str | None,
+) -> None:
+    """No payer parks the row, so the reconcile moves on. A failed identity
+    read parks nothing, so an outage never parks a batch."""
+    _gate(monkeypatch, orgs=ORG)
+    door, settled = _job_world(monkeypatch, _state())
+
+    async def payer(org: str, candidates: Any) -> tuple[str | None, bool]:
+        return member, failed
+
+    monkeypatch.setattr(task_vectors, "_payer", payer)
+    asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
+    assert door.calls == []
+    if sql is None:
+        assert settled == [(None, None)]
+    else:
+        assert settled[0][0] == task_vectors._PARKED_SQL
+        assert settled[0][1]["max_failures"] == task_vectors.MAX_FAILURES
+        parked = _state(has_row=True, row_md5="m1", failures=task_vectors.MAX_FAILURES)
+        assert task_vectors.decide(parked) == "none", "a parked row waits for an edit"
+
+
+# ── No second vector store (software_factory.md §13) ────────────────────────
+
+
+_REPO = Path(__file__).resolve().parents[2]
+
+
+def test_no_second_vector_store_for_tasks() -> None:
+    """SF-1 took seam (b): ONE table, ``pm_task_vectors``, and ONE module.
+
+    * No migration adds a ``task`` source kind to ``kb_chunks``.
+    * The migration of ``pm_task_vectors`` creates that table and no other.
+    * No gateway module other than ``task_vectors.py`` names the table in SQL.
+    """
+    migrations = sorted((_REPO / "infra" / "postgres").glob("[0-9]*_*.sql"))
+    for path in migrations:
+        sql = path.read_text(encoding="utf-8")
+        if "kb_chunks" in sql and "source_kind" in sql:
+            assert "'task'" not in sql, f"{path.name}: kb_chunks takes no task kind"
+    owners = [p for p in migrations
+              if "CREATE TABLE IF NOT EXISTS pm_task_vectors" in p.read_text(encoding="utf-8")]
+    assert len(owners) == 1
+    created = re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)",
+                         owners[0].read_text(encoding="utf-8"))
+    assert created == ["pm_task_vectors"]
+    gateway = _REPO / "apps" / "services" / "gateway" / "gateway"
+    naming = sorted(str(p.relative_to(gateway)) for p in gateway.rglob("*.py")
+                    if "pm_task_vectors" in p.read_text(encoding="utf-8"))
+    assert naming == ["routes/projects/task_vectors.py"]

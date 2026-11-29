@@ -34,6 +34,13 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_a_closed_row_older_than_90_days_is_pruned`` goes red.
 * M5. ``task_vectors.jobs_enabled``: answer True with the flag off.
   ``test_r8_the_flag_off_writes_nothing`` goes red.
+* M6. ``task_vectors.decide``: drop ``state.archived or``.
+  ``test_r8_an_archived_bug_closes_and_is_pruned`` and
+  ``test_r8_a_merged_source_is_not_returned_as_open`` go red.
+* M7. ``task_vectors.run_job``: settle with no SQL on ``no_member``.
+  ``test_r8_tasks_with_no_payer_never_starve_the_reconcile`` goes red.
+* M8. ``task_vectors.nearest_sql``: drop the ``triage`` line.
+  ``test_r8_a_triage_task_matches_only_when_asked`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -244,13 +251,17 @@ def _prune(p: Any, org: str) -> None:
     asyncio.run(go())
 
 
-def _nearest(p: Any, user: Any, words: str, *, unrestricted: bool | None = None) -> list[str]:
-    async def go() -> list[str]:
+def _hits(p: Any, user: Any, words: str, *, include_triage: bool = False) -> list[Any]:
+    async def go() -> list[Any]:
         async with _session(p), tenant_session(user.organization_id) as db:
             vis = await core.resolve_visibility(db, user)
-            hits = await task_vectors.nearest(db, vis, word_vector(words), limit=20)
-        return [h.task_id for h in hits]
+            return await task_vectors.nearest(db, vis, word_vector(words), limit=20,
+                                              include_triage=include_triage)
     return asyncio.run(go())
+
+
+def _nearest(p: Any, user: Any, words: str, *, include_triage: bool = False) -> list[str]:
+    return [h.task_id for h in _hits(p, user, words, include_triage=include_triage)]
 
 
 def _rows(p: Any) -> dict[str, Any]:
@@ -491,3 +502,106 @@ def test_r8_a_failed_enqueue_leaves_the_write_intact(w: Any, monkeypatch: Any) -
     assert _q(p, "SELECT title FROM pm_tasks WHERE id = CAST(:t AS uuid)",
               t=tid) == [("Second title",)]
     assert _jobs(p, p.org_a) == []
+
+
+# ── 6. Fix round 1: archive, merge, starvation, triage ──────────────────────
+
+
+def _seed(p: Any, tid: str, proj: dict, title: str, created_by: str, type_id: str,
+          status_id: str | None = None) -> str:
+    _agent_board_r8._NUMBER[0] += 1
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id, "
+            "task_number, status_id, type_id, title, created_by) VALUES (CAST(:id AS uuid), "
+            "CAST(:o AS uuid), :p, :r, :n, CAST(:s AS uuid), CAST(:y AS uuid), :t, :e)"),
+            {"id": tid, "o": p.org_a, "p": proj["id"], "r": proj["root"],
+             "n": _agent_board_r8._NUMBER[0], "s": status_id or proj["lanes"]["todo"],
+             "y": type_id, "t": title, "e": created_by})
+    return tid
+
+
+def test_r8_an_archived_bug_closes_and_is_pruned(w: Any) -> None:
+    p = w.p
+    tid = _create(w, w.a, w.team_a, "Shelved report", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    assert _rows(p)[tid][4] is None
+    shelved = _call(p, w.a, "POST", f"/projects/tasks/{tid}/archive")
+    assert shelved.status_code == 200, shelved.text
+    _drain(p, p.org_a)
+    archived_at = _q(p, "SELECT archived_at FROM pm_tasks WHERE id = CAST(:t AS uuid)",
+                     t=tid)[0][0]
+    assert _rows(p)[tid][4] == archived_at, "the 90 days start at the archive"
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_task_vectors SET closed_at = now() - interval '91 days' "
+                       "WHERE task_id = CAST(:t AS uuid)"), {"t": tid})
+    _prune(p, p.org_a)
+    assert tid not in _rows(p)
+
+
+def test_r8_a_merged_source_is_not_returned_as_open(w: Any) -> None:
+    p = w.p
+    source = _create(w, w.a, w.team_a, "Duplicate pump report", type_id=w.bug_a)
+    target = _create(w, w.a, w.team_a, "Pump report", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    merged = _call(p, w.a, "POST", f"/projects/tasks/{target}/merge", {"sources": [source]})
+    assert merged.status_code == 200, merged.text
+    _drain(p, p.org_a)
+    hits = {h.task_id: h.closed for h in _hits(p, w.a, "Duplicate pump report")}
+    assert hits.get(target) is False
+    assert hits.get(source, True) is True, "the merged stub is never an open match"
+
+
+def test_r8_unarchive_reopens_the_row(w: Any) -> None:
+    p = w.p
+    tid = _create(w, w.a, w.team_a, "Back from the shelf", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    assert _call(p, w.a, "POST", f"/projects/tasks/{tid}/archive").status_code == 200
+    _drain(p, p.org_a)
+    assert _rows(p)[tid][4] is not None
+    back = _call(p, w.a, "POST", f"/projects/tasks/{tid}/unarchive")
+    assert back.status_code == 200, back.text
+    _drain(p, p.org_a)
+    assert _rows(p)[tid][4] is None
+    assert {h.task_id: h.closed for h in _hits(p, w.a, "Back from the shelf")}[tid] is False
+    assert len(w.door.calls) == 1, "the text did not change, so no new door call"
+
+
+def test_r8_tasks_with_no_payer_never_starve_the_reconcile(w: Any, monkeypatch: Any) -> None:
+    """More no-payer tasks than the batch, with lower ids than a task that
+    has a payer. The reconcile still reaches the task with the payer."""
+    p = w.p
+    monkeypatch.setattr(task_vectors, "RECONCILE_LIMIT", 2)
+    gone = f"left-long-ago@{DOMAIN}"
+    for n in (1, 2, 3):
+        _seed(p, f"00000000-0000-4000-8000-00000000000{n}", w.team_a, f"Orphan {n}",
+              gone, w.bug_a)
+    paid = _seed(p, "ffffffff-ffff-4fff-8fff-ffffffffffff", w.team_a, "Paid report", A,
+                 w.bug_a)
+    for _ in range(2):
+        _prune(p, p.org_a)
+        _drain(p, p.org_a)
+    rows = _rows(p)
+    assert rows[paid][3] is not None, "the task with a payer has its vector"
+    orphans = [r for t, r in rows.items() if t.startswith("00000000")]
+    assert len(orphans) == 3
+    assert all(r[3] is None and r[5] == task_vectors.MAX_FAILURES for r in orphans)
+    assert w.door.calls == [["Paid report"]]
+
+
+def test_r8_a_triage_task_matches_only_when_asked(w: Any) -> None:
+    p = w.p
+    with p.admin_engine.begin() as c:
+        triage = str(c.execute(text(
+            "INSERT INTO pm_task_statuses (organization_id, project_id, name, category, "
+            "position) VALUES (CAST(:o AS uuid), CAST(:p AS uuid), :n, 'triage', 1) "
+            "RETURNING id"),
+            {"o": p.org_a, "p": w.team_a["root"], "n": f"Triage {uuid.uuid4().hex[:6]}"}
+        ).scalar())
+    tid = _seed(p, str(uuid.uuid4()), w.team_a, "Parked pump report", A, w.bug_a,
+                status_id=triage)
+    _enqueue(p, p.org_a, tid)
+    _drain(p, p.org_a)
+    assert tid in _rows(p)
+    assert tid not in _nearest(p, w.a, "Parked pump report")
+    assert tid in _nearest(p, w.a, "Parked pump report", include_triage=True)

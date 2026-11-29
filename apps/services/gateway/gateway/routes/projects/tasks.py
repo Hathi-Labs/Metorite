@@ -2596,6 +2596,9 @@ async def archive_task_in(
         row = await update_row(
             db, "pm_tasks", task_id, {"archived_at": now()},
         )
+        # WS-SF SF-1. An archive closes the vector row (its 90 days start).
+        # Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
@@ -2752,6 +2755,9 @@ async def unarchive_task(
             "archived_at": None,
             **({"merged_into_task_id": None} if merged_away else {}),
         })
+        # WS-SF SF-1. An unarchive opens the vector row again. Fence:
+        # `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,

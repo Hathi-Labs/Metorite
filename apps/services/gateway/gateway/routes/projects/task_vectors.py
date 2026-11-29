@@ -15,10 +15,14 @@ cannot hold a task: its ``space_id`` is NOT NULL, its ``source_kind`` takes
 **What gets a vector.** An OPEN task whose type NAME is Bug or Ticket
 (:data:`TYPE_NAMES`, matched by name with no case, because the types are the
 vocabulary of the org). OPEN means the status category is not in
-``core.CLOSING_CATEGORIES``. The text is the title and the description
+``core.CLOSING_CATEGORIES`` and ``archived_at`` is NULL. An archive and a
+merge set ``archived_at`` and keep the status, so both count as closed, and an
+unarchive opens the task again. The text is the title and the description
 (:data:`TEXT_CLIP` characters at most). A task that closes keeps its row, and
 ``closed_at`` starts its 90 days (:data:`CLOSED_DAYS`). A task whose type
 changes away loses its row. A delete of the task removes the row by cascade.
+The archive, the unarchive and the merge (``merge.merge_tasks``, each source)
+enqueue the job too.
 
 **The trigger.** The four handlers that call the ALN-1 trigger
 (``gateway/align/trigger.py``) call :func:`enqueue_embed` beside it, on the
@@ -41,7 +45,9 @@ failure. After :data:`MAX_FAILURES` the task waits until its text changes.
 **The payer.** The door needs a proven member (H-152). The job takes the
 task's ``created_by``, then each assignee, and binds the first one that is an
 ACTIVE member of THIS org (``my_day_loop.departed``). Both come from our
-tables, never from a request. With no such member, the job writes nothing.
+tables, never from a request. With no such member, the job parks the row
+(:data:`_PARKED_SQL`) until the text changes, so the reconcile goes on to the
+next tasks. A failed identity read parks nothing.
 
 **The prune and the reconcile** (:func:`prune_hook`, on
 ``worker.prune_hooks``, once a day for each org). It deletes each row that
@@ -57,7 +63,8 @@ and never after the fetch. A task in another member's personal tree is out on
 both arms of the clause. An assignee still sees the task. The org and the
 member come from the caller's ``Visibility``, which reads the session, never a
 request (R5). It opens no session: the caller passes its own ``get_db()``
-session. SF-2 (``find_similar_tasks``) is its first caller.
+session. A task parked in triage is out unless ``include_triage`` is True.
+SF-2 (``find_similar_tasks``) is its first caller.
 
 **Off.** With ``TASK_VECTORS_ORGS`` (``flags.task_vectors_allowed``) not
 naming the org, :func:`enqueue_embed` sends no SQL and enqueues no job, and the
@@ -85,7 +92,11 @@ from acb_common.db import tenant_session
 from gateway.jobs import queue, worker
 from gateway.kb_index import embed as embed_door
 from gateway.kb_index.index import vector_literal
-from gateway.routes.projects.core import CLOSING_CATEGORIES, task_visibility_clause
+from gateway.routes.projects.core import (
+    CLOSING_CATEGORIES,
+    task_visibility_clause,
+    triage_exclusion_clause,
+)
 from gateway.routes.projects.flags import task_vectors_allowed
 from sqlalchemy import text
 
@@ -143,13 +154,15 @@ def jobs_enabled(org: str | None) -> bool:
 # ── The trigger ─────────────────────────────────────────────────────────────
 
 
-def _watched(row: Any) -> tuple[str, str, str, str]:
-    """The fields whose change can change the vector or the state of a row."""
+def _watched(row: Any) -> tuple[str, str, str, str, str]:
+    """The fields whose change can change the vector or the state of a row.
+    An archive or a merge sets ``archived_at``, so it gives another key."""
     return (
         getattr(row, "title", None) or "",
         getattr(row, "description", None) or "",
         str(getattr(row, "status_id", None) or ""),
         str(getattr(row, "type_id", None) or ""),
+        "archived" if getattr(row, "archived_at", None) is not None else "",
     )
 
 
@@ -205,6 +218,9 @@ class TaskState:
     has_vector: bool = False
     failures: int = 0
     closed: bool = False
+    #: ``pm_tasks.archived_at`` is set: an archive or a merge. It counts as
+    #: closed, because the status of a merged stub does not change.
+    archived: bool = False
 
 
 def eligible_type(type_name: str | None) -> bool:
@@ -221,7 +237,8 @@ def decide(state: TaskState) -> str:
     """The one action of the job.
 
     * ``drop``: the type is not Bug or Ticket, and a row exists.
-    * ``close``: the task is closed, and its row is not marked closed.
+    * ``close``: the task is closed or archived (a merge archives its
+      source), and its row is not marked closed.
     * ``reopen``: the task is open, its row is closed, and its text has a
       vector or has failed too often.
     * ``embed``: the task is open and eligible, and it has no row, its text
@@ -230,7 +247,7 @@ def decide(state: TaskState) -> str:
     """
     if not eligible_type(state.type_name):
         return "drop" if state.has_row else "none"
-    if not is_open(state.category):
+    if state.archived or not is_open(state.category):
         return "close" if state.has_row and not state.closed else "none"
     same = state.has_row and state.row_md5 == state.content_md5
     if same and (state.has_vector or state.failures >= MAX_FAILURES):
@@ -253,7 +270,7 @@ _READ_SQL = (
     f"s.category, ty.name AS type_name, {_MD5} AS content_md5, "
     "v.task_id IS NOT NULL AS has_row, v.content_md5 AS row_md5, "
     "v.embedding IS NOT NULL AS has_vector, coalesce(v.failures, 0) AS failures, "
-    "v.closed_at IS NOT NULL AS closed "
+    "v.closed_at IS NOT NULL AS closed, t.archived_at IS NOT NULL AS archived "
     "FROM pm_tasks t "
     "JOIN pm_task_statuses s ON s.id = t.status_id "
     "LEFT JOIN pm_task_types ty ON ty.id = t.type_id "
@@ -298,9 +315,26 @@ _FAILED_SQL = (
     "content_md5 = EXCLUDED.content_md5"
 )
 
-#: The task closed: its 90 days start at ``completed_at``, or now.
+#: A task with no text or no payer: the row says "wait for an edit". It holds
+#: :data:`MAX_FAILURES` failures and no vector, so :func:`decide` and the
+#: reconcile skip it until the md5 changes. Without it, the reconcile would
+#: pick the same first :data:`RECONCILE_LIMIT` tasks on each day.
+_PARKED_SQL = (
+    "INSERT INTO pm_task_vectors (task_id, organization_id, content_md5, "
+    "embedding, embedded_at, failures, closed_at) "
+    "SELECT t.id, t.organization_id, :md5, NULL, NULL, :max_failures, NULL "
+    "FROM pm_tasks t "
+    f"WHERE t.id = CAST(:task_id AS uuid) AND t.organization_id = CAST(:o AS uuid) "
+    f"AND {_MD5} = :md5 "
+    "ON CONFLICT (task_id) DO UPDATE SET content_md5 = EXCLUDED.content_md5, "
+    "embedding = NULL, embedded_at = NULL, failures = EXCLUDED.failures, closed_at = NULL"
+)
+
+#: The task closed: its 90 days start at ``archived_at``, then
+#: ``completed_at``, or now.
 _CLOSE_SQL = (
-    "UPDATE pm_task_vectors v SET closed_at = coalesce(t.completed_at, now()) "
+    "UPDATE pm_task_vectors v "
+    "SET closed_at = coalesce(t.archived_at, t.completed_at, now()) "
     "FROM pm_tasks t WHERE t.id = v.task_id AND v.task_id = CAST(:task_id AS uuid) "
     "AND v.organization_id = CAST(:o AS uuid) AND v.closed_at IS NULL"
 )
@@ -325,6 +359,7 @@ _PRUNE_SQL = (
 
 #: The tasks whose row is missing, stale or in the wrong state: the rule of
 #: :func:`decide`, in SQL, so the reconcile enqueues only work.
+_CLOSED = "(s.category = ANY(:closing) OR t.archived_at IS NOT NULL)"
 _STALE_SQL = (
     "SELECT t.id::text AS task_id FROM pm_tasks t "
     "JOIN pm_task_statuses s ON s.id = t.status_id "
@@ -332,11 +367,11 @@ _STALE_SQL = (
     "LEFT JOIN pm_task_vectors v ON v.task_id = t.id "
     "WHERE t.organization_id = CAST(:o AS uuid) AND ("
     " (v.task_id IS NULL AND lower(btrim(ty.name)) = ANY(:types) "
-    "  AND NOT (s.category = ANY(:closing)))"
+    f"  AND NOT {_CLOSED})"
     " OR (v.task_id IS NOT NULL AND ("
     "  ty.name IS NULL OR NOT (lower(btrim(ty.name)) = ANY(:types))"
-    "  OR (s.category = ANY(:closing) AND v.closed_at IS NULL)"
-    "  OR (NOT (s.category = ANY(:closing)) AND ("
+    f"  OR ({_CLOSED} AND v.closed_at IS NULL)"
+    f"  OR (NOT {_CLOSED} AND ("
     f"   v.closed_at IS NOT NULL OR v.content_md5 <> {_MD5}"
     "   OR (v.embedding IS NULL AND v.failures < :max_failures))))))"
     " ORDER BY t.id LIMIT :n"
@@ -362,6 +397,7 @@ async def read_state(db: Any, org: str, task_id: str) -> tuple[TaskState, list[s
         content_md5=str(row.content_md5), has_row=bool(row.has_row),
         row_md5=row.row_md5, has_vector=bool(row.has_vector),
         failures=int(row.failures or 0), closed=bool(row.closed),
+        archived=bool(row.archived),
     )
     assignees = (await db.execute(text(_ASSIGNEES_SQL), {"task_id": task_id})).fetchall()
     candidates = [str(row.created_by or "")] + [str(a.assignee or "") for a in assignees]
@@ -397,12 +433,14 @@ async def _settle(org: str, claim: queue.Claim, sql: str | None = None,
     return changed
 
 
-async def _payer(org: str, candidates: Iterable[str]) -> str | None:
-    """The first candidate that is an ACTIVE member of *org*, or None. A
-    failed read proves nothing, so that candidate does not pay."""
+async def _payer(org: str, candidates: Iterable[str]) -> tuple[str | None, bool]:
+    """The first candidate that is an ACTIVE member of *org*, or None, and
+    whether a read failed. A failed read proves nothing, so that candidate
+    does not pay, and the job does not park the task on it."""
     from gateway import my_day_loop
 
     seen: set[str] = set()
+    failed = False
     for raw in candidates:
         member = raw.strip().lower()
         if "@" not in member or member in seen:
@@ -410,10 +448,10 @@ async def _payer(org: str, candidates: Iterable[str]) -> str | None:
         seen.add(member)
         try:
             if await my_day_loop.departed(org, member) is None:
-                return member
+                return member, failed
         except Exception:  # a failed read does not prove the member
-            continue
-    return None
+            failed = True
+    return None, failed
 
 
 async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:
@@ -445,12 +483,19 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
         _log.info("task_vectors.job", task_id=task_id, action=action)
         return
     words = task_text(state)
-    member = await _payer(org, candidates) if words else None
+    member, read_failed = await _payer(org, candidates) if words else (None, False)
+    params["md5"] = state.content_md5
     if member is None:
-        # No text or no payer: write nothing. The reconcile tries again.
-        await _settle(org, claim)
+        if read_failed:
+            # An identity read failed: park nothing. The reconcile tries again.
+            await _settle(org, claim)
+        else:
+            # No text or no payer: park the row until the text changes, so the
+            # reconcile goes on to the tasks after it.
+            await _settle(org, claim, _PARKED_SQL, {**params, "max_failures": MAX_FAILURES})
         _log.info("task_vectors.job", task_id=task_id, action="skipped",
-                  reason="no_text" if not words else "no_member")
+                  reason="no_text" if not words else
+                  ("identity_failed" if read_failed else "no_member"))
         return
     # No session is open here: the read above has closed, and the write
     # below opens its own.
@@ -458,7 +503,6 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
         raw = await embed_door.embed([words], org=org)
     vector = raw[0] if raw else None
     usable = isinstance(vector, list | tuple) and len(vector) == embed_door.EMBED_DIMS
-    params["md5"] = state.content_md5
     if usable:
         params["vec"] = vector_literal(list(vector))
         wrote = await _settle(org, claim, _VECTOR_SQL, params)
@@ -535,9 +579,12 @@ class Nearest:
     closed: bool
 
 
-def nearest_sql(vis: Any) -> str:
+def nearest_sql(vis: Any, *, include_triage: bool = False) -> str:
     """The read of :func:`nearest`. The visibility clause sits in the WHERE,
-    so no row the member may not see leaves the database."""
+    so no row the member may not see leaves the database. A task parked in
+    triage is out unless *include_triage* (``core.triage_exclusion_clause``,
+    as each search read)."""
+    triage = "" if include_triage else f"AND {triage_exclusion_clause('t')} "
     return (
         "SELECT v.task_id::text AS task_id, "
         "(v.embedding <=> CAST(:vec AS vector)) AS distance, "
@@ -546,6 +593,7 @@ def nearest_sql(vis: Any) -> str:
         "JOIN pm_tasks t ON t.id = v.task_id AND t.organization_id = v.organization_id "
         "WHERE v.organization_id = CAST(:vis_org AS uuid) AND v.embedding IS NOT NULL "
         f"AND {task_visibility_clause(vis, 't')} "
+        f"{triage}"
         "AND (CAST(:exclude AS uuid) IS NULL OR v.task_id <> CAST(:exclude AS uuid)) "
         "ORDER BY v.embedding <=> CAST(:vec AS vector), v.task_id "
         "LIMIT :n"
@@ -554,7 +602,7 @@ def nearest_sql(vis: Any) -> str:
 
 async def nearest(
     db: Any, vis: Any, vector: Sequence[float], *, limit: int = 10,
-    exclude_task_id: str | None = None,
+    exclude_task_id: str | None = None, include_triage: bool = False,
 ) -> list[Nearest]:
     """The tasks nearest *vector* that the member of *vis* may see.
 
@@ -568,7 +616,8 @@ async def nearest(
     # RLS and the clause filter AFTER the HNSW scan, so an iterative scan keeps
     # reading until the LIMIT is met (as ``kb_index.query``).
     await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-    rows = (await db.execute(text(nearest_sql(vis)), {
+    sql = nearest_sql(vis, include_triage=include_triage)
+    rows = (await db.execute(text(sql), {
         **vis.params, "vec": vector_literal(list(vector)), "n": int(limit),
         "exclude": exclude_task_id,
     })).fetchall()
