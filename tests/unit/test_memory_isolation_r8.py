@@ -297,6 +297,11 @@ async def test_glossary_org_b_reads_no_term_of_org_a(promoted) -> None:
             # The transcription reader, with the tenant of org B bound.
             with _tenant(promoted.org_b):
                 prompt_b = await glossary_prompt(address)
+        # Read the stored rows back BEFORE the cleanup below deletes them.
+        with promoted.admin_engine.connect() as c:
+            stored = dict(c.execute(text(
+                "SELECT term, organization_id::text FROM notes_glossary WHERE user_id = :u"),
+                {"u": address}).fetchall())
     finally:
         with promoted.admin_engine.begin() as c:
             c.execute(text("DELETE FROM notes_glossary WHERE user_id = :u"), {"u": address})
@@ -305,10 +310,6 @@ async def test_glossary_org_b_reads_no_term_of_org_a(promoted) -> None:
     assert [t["term"] for t in read_a.json()] == [TERM_A]
     assert [t["term"] for t in read_b.json()] == [TERM_B]
     assert TERM_A not in read_b.text and TERM_A not in prompt_b
-    with promoted.admin_engine.connect() as c:
-        stored = dict(c.execute(text(
-            "SELECT term, organization_id::text FROM notes_glossary WHERE user_id = :u"),
-            {"u": address}).fetchall())
     assert stored == {TERM_A: promoted.org_a, TERM_B: promoted.org_b}
 
 
