@@ -923,6 +923,17 @@ sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
 
+`TASK_VECTORS_ORGS` turns on the task vectors of each listed org
+(`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
+enqueues one `task.embed` job. The job keeps one vector of each open Bug or
+Ticket task in `pm_task_vectors`. `*` lists every org, and the default is
+empty.
+
+Its one reader is
+`gateway.routes.projects.flags.task_vectors_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). The job also
+needs `JOB_QUEUE`.
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).

@@ -96,6 +96,9 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # Task 3994: a delete of a stage or a lost reason is class C, and the
         # order acts on every row of a kind. No owner decision keeps them.
         "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+        # P-3e (task 3955): two deletes (class C) and an org-wide PUT. No owner
+        # decision keeps them.
+        "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",

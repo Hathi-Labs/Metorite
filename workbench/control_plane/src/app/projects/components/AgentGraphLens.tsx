@@ -36,7 +36,6 @@ import {
   Background,
   EdgeLabelRenderer,
   Handle,
-  MarkerType,
   MiniMap,
   Panel,
   Position,
@@ -49,6 +48,7 @@ import {
   type EdgeProps,
   type FitViewOptions,
   type Node,
+  type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -83,6 +83,7 @@ import {
   layoutGraph,
   relatedNodes,
 } from "../lib/agentGraph";
+import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
 import {
   type LensModel,
   type LensSession,
@@ -837,10 +838,79 @@ function FlowNode({ data }: NodeProps<Node<NodeData>>) {
 
 const NODE_TYPES = { agentGraph: FlowNode, agentFrame: FrameNode };
 
-/** AMR-8. What a line of a SW-115 kind carries: its label box, and whether it loops through the gap. */
+/**
+ * AMR-8. What a line of a SW-115 kind carries: its label box, and whether it
+ * loops through the gap. AMR-12: `points`, the route of a line between two
+ * cards of one team frame (`GraphEdge.route`).
+ */
 interface LineData extends Record<string, unknown> {
   label: GraphEdge["label"] | null;
   loop: boolean;
+  points?: Pt[] | null;
+}
+
+/** The stroke width of a line at rest, and lit. A trunk line is wider. The head never changes. */
+export const LINE_WIDTH = { rest: 1.4, lit: 2.25, trunk: 0.8 } as const;
+
+/** AMR-12: the handle that a routed line names. The route draws its own ends, so the handle only has to exist. */
+function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): { sourceHandle: string; targetHandle: string } {
+  const sourceHandle = route.from === "left" ? "ls" : route.from === "bottom" && edge.down ? `b${edge.slot ?? 0}` : "r";
+  const targetHandle = route.to === "right" ? "rt" : route.to === "top" ? "t" : "l";
+  return { sourceHandle, targetHandle };
+}
+
+/**
+ * The lines of the map, as React Flow takes them. `lit`: the nodes that a
+ * hover lights, or `null`. AMR-12: every head is the one head of
+ * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
+ */
+export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
+  return graph.edges.map((edge) => {
+    const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
+    // A dispatch line into a card that waits on that dispatcher takes the baton style.
+    const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
+    const dashed = edge.kind === "baton" || edge.waits === true;
+    const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
+    // A baton into a trunk node has no arrow: the trunk carries it on.
+    const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
+    // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
+    const route = edge.route;
+    const custom = Boolean(edge.label || edge.loop || route);
+    const handles = route
+      ? routeHandles(edge, route)
+      : {
+          sourceHandle: edge.down ? `b${edge.slot ?? 0}` : edge.loop ? "ls" : "r",
+          targetHandle: edge.down ? "t" : edge.loop ? "l" : edge.side ? "rt" : "l",
+        };
+    return {
+      id: edge.id,
+      source: edge.from,
+      target: edge.to,
+      ...handles,
+      ...(custom
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null } }
+        : {}),
+      focusable: false,
+      selectable: false,
+      style: {
+        stroke,
+        strokeWidth: (on ? LINE_WIDTH.lit : LINE_WIDTH.rest) + (edge.kind === "trunk" ? LINE_WIDTH.trunk : 0),
+        opacity: lit !== null && !on ? 0.2 : 1,
+        ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
+      },
+      ...(arrow ? { markerEnd: arrowHead(stroke) } : {}),
+    };
+  });
+}
+
+/**
+ * AMR-12 (task 4340). The size and the handles of a node, as React Flow
+ * would measure them. With them, React Flow never drops the ends of a line
+ * when the list of nodes changes, so a line always draws, and Fit counts
+ * every node, also the ones off screen.
+ */
+export function flowNodeFrame(node: Pick<GraphNode, "kind" | "w" | "h">): { measured: { width: number; height: number }; handles: NodeHandle[] } {
+  return { measured: { width: node.w, height: node.h }, handles: nodeHandles(node.w, node.h, node.kind === "orch" ? DOWN_SLOTS : 0) };
 }
 
 /** How far a line between two cards of one column bends into the gap left of them. */
@@ -851,9 +921,12 @@ const LOOP_BEND = 44;
  * label stands in the free spot that `layoutGraph` found for it, never on a card.
  */
 function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, data }: EdgeProps<Edge<LineData>>) {
-  const path = data?.loop
-    ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
-    : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
+  // AMR-12: a routed line draws the points of `layoutGraph`, so the screen draws what the test checks.
+  const path = data?.points
+    ? roundedPath(data.points)
+    : data?.loop
+      ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
+      : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
   const label = data?.label;
   return (
     <>
@@ -1359,6 +1432,9 @@ export function AgentGraphLens({
         position: { x: frame.x, y: frame.y },
         width: frame.w,
         height: frame.h,
+        // AMR-12 (task 4340): a frame holds no line, and React Flow never waits to measure it.
+        measured: { width: frame.w, height: frame.h },
+        handles: [],
         zIndex: -1,
         className: NODE_MOVE,
         style: { pointerEvents: "none" },
@@ -1378,6 +1454,8 @@ export function AgentGraphLens({
         position: { x: node.x, y: node.y },
         width: node.w,
         height: node.h,
+        // AMR-12 (task 4340): the size and the handles are known, so React Flow never waits to measure them.
+        ...flowNodeFrame(node),
         // Decision G4: a move takes 200 ms, and none with reduced motion.
         className: NODE_MOVE,
         data: {
@@ -1409,38 +1487,7 @@ export function AgentGraphLens({
       })),
     [graph, selectedId, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow],
   );
-  const edges: Edge[] = useMemo(
-    () =>
-      graph.edges.map((edge) => {
-        const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
-        // A dispatch line into a card that waits on that dispatcher takes the baton style.
-        const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
-        const dashed = edge.kind === "baton" || edge.waits === true;
-        const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
-        // A baton into a trunk node has no arrow: the trunk carries it on.
-        const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
-        // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
-        const custom = Boolean(edge.label || edge.loop);
-        return {
-          id: edge.id,
-          source: edge.from,
-          target: edge.to,
-          sourceHandle: edge.down ? `b${edge.slot ?? 0}` : edge.loop ? "ls" : "r",
-          targetHandle: edge.down ? "t" : edge.loop ? "l" : edge.side ? "rt" : "l",
-          ...(custom ? { type: "agentLine", data: { label: edge.label ?? null, loop: edge.loop === true } } : {}),
-          focusable: false,
-          selectable: false,
-          style: {
-            stroke,
-            strokeWidth: (on ? 2.25 : 1.4) + (edge.kind === "trunk" ? 0.8 : 0),
-            opacity: lit !== null && !on ? 0.2 : 1,
-            ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
-          },
-          ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke } } : {}),
-        };
-      }),
-    [graph, lit],
-  );
+  const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
   return (
     <div
       ref={box}

@@ -28,6 +28,7 @@ import {
   NO_FEATURE_TITLE,
 } from "../lib/access";
 import type { FirstOpen as FirstOpenPhase } from "../lib/connect";
+import { productName } from "@/lib/brand";
 
 /** The line under the Connect card. Only Zoho is live, so the others get one muted line. */
 export const OTHER_CRMS_LINE = "HubSpot, Salesforce and Pipedrive come later.";
@@ -118,7 +119,7 @@ export default function FirstOpen({
             <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary">
               <Icon name="Briefcase" size={20} />
             </span>
-            <h3 className="text-base font-semibold text-foreground">Use Metorite as your CRM</h3>
+            <h3 className="text-base font-semibold text-foreground">Use {productName()} as your CRM</h3>
             <p className="mt-1 flex-1 text-sm text-muted-foreground">
               Start with an empty pipeline. Your team creates leads, deals and contacts here.
             </p>
@@ -129,7 +130,7 @@ export default function FirstOpen({
               disabled={busy !== null}
               onClick={onNative}
             >
-              Use Metorite
+              Use {productName()}
             </Button>
           </section>
 
@@ -140,7 +141,7 @@ export default function FirstOpen({
               </span>
               <h3 className="text-base font-semibold text-foreground">Connect your CRM</h3>
               <p className="mt-1 text-sm text-muted-foreground">
-                Keep your CRM where it is. Metorite reads it and shows it here. Records stay
+                Keep your CRM where it is. {productName()} reads it and shows it here. Records stay
                 read-only, and you can add notes and calls.
               </p>
               <div className="mt-3 flex items-center gap-2 text-sm text-foreground">

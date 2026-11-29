@@ -12,6 +12,7 @@
 
 import type { EntitySlug } from "./types";
 import { CRM_VIEWS, ENTITY_NOUN, type SourceLabel, type SourceLabels } from "./views";
+import { productName } from "@/lib/brand";
 
 /** The longest name, after the trim. The gateway refuses a longer one (422). */
 export const RECORD_NAME_MAX = 60;
@@ -19,7 +20,7 @@ export const RECORD_NAME_MAX = 60;
 export const RECORD_NAMES_TITLE = "Record names";
 export const RECORD_NAMES_NOTE = "Rename the record types. Two empty boxes keep the default names.";
 export const RECORD_NAMES_MIRROR_NOTE =
-  "Zoho names these. You can rename them after you switch to Metorite.";
+  `Zoho names these. You can rename them after you switch to ${productName()}.`;
 export const USE_DEFAULT_LABEL = "Use the default";
 export const SAVE_NAMES_LABEL = "Save names";
 export const LIST_NAME_PROBLEM = "Fill in the name of the list, or use the default.";
