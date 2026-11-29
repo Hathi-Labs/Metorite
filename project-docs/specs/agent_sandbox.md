@@ -4516,7 +4516,7 @@ a stored package that runs again.
 
 **The split.**
 
-- **SBX-5a, the store.** Migration 526 adds `files` and `files_sha256` to
+- **SBX-5a, the store.** Migration 529 adds `files` and `files_sha256` to
   `app_versions`. `publish_version` takes the files, and `rollback` copies
   them. No tool runs.
 - **SBX-5b, run and keep a read-only tool.** It adds `run_tool` and the
@@ -4547,7 +4547,7 @@ dark, task 1414). SBX-5b depends on SBX-5a. SBX-5c depends on SBX-5b.
 
 #### The decisions
 
-**1. The migration (SBX-5a).** Migration 526 on `app_versions`
+**1. The migration (SBX-5a).** Migration 529 on `app_versions`
 (`114_custom_apps.sql:42`). It is expand-only (R6).
 
 - `ADD COLUMN IF NOT EXISTS files jsonb NULL` and
@@ -4645,7 +4645,7 @@ for the approved write scopes only.
 SBX-5a:
 
 - New: `infra/postgres/529_app_versions_files.sql`. It was 520 at build,
-  and it moved above main's 525 (R1).
+  and the merge gate moved it above main's 527 (R1).
 - Changed: `apps/services/gateway/gateway/studio/packages_store.py`
   (`publish_version`, `rollback`).
 - New: `tests/unit/test_app_versions_files_r8.py`. Changed:

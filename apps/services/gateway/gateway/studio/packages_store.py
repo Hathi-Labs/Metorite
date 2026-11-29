@@ -59,7 +59,7 @@ approval is J2. The install is WS-PKG, and ``apps.live_version`` is only the
 pointer of the author.
 
 **The files of a tool version (SBX-5a).** ``agent_sandbox.md`` §12.6,
-decision 1. The migration that adds ``app_versions.files`` is 526 (520 at build).
+decision 1. The migration that adds ``app_versions.files`` is 529 (520 at build).
 A version may hold the files of a stored user tool: ``files`` is one JSON
 object of path to text, and ``files_sha256`` is the SHA-256 of
 :func:`files_text` (sorted keys, no whitespace). :func:`publish_version`

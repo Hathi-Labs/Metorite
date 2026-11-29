@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.6, decision 1, done when 1
 to 5 (task 3804). Code: ``gateway/studio/packages_store.py``
 (``publish_version``, ``rollback``, ``check_files``). Migration: the file
-that adds ``app_versions.files`` (526, 520 at build). This suite finds it by
+that adds ``app_versions.files`` (529, 520 at build). This suite finds it by
 CONTENT, never by number (R1). The hermetic twin is
 ``tests/unit/test_studio_packages_store.py::test_publish_writes_the_files``
 (done when 6).
