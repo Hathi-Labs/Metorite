@@ -27,8 +27,9 @@ enqueue the job too.
 **The trigger.** The four handlers that call the ALN-1 trigger
 (``gateway/align/trigger.py``) call :func:`enqueue_embed` beside it, on the
 session of the write: ``tasks.create_task_in``, ``tasks.patch_task``,
-``tasks.move_task_in`` and ``intake.capture_intake``. So the write and its job
-commit together. The enqueue runs in a savepoint, and a failure never fails
+``tasks.move_task_in`` and ``intake.capture_task_in``, the one capture core.
+``github_issues.apply_issue`` calls it too, for a text, type or status that
+GitHub changed. So the write and its job commit together. The enqueue runs in a savepoint, and a failure never fails
 the write. An edit enqueues only when the title, the description, the status
 or the type changed. The paths that ALN-1 leaves out (the file import, a
 template, recurrence, the merge, an automation patch and a revert) enqueue
@@ -44,7 +45,9 @@ failure. After :data:`MAX_FAILURES` the task waits until its text changes.
 
 **The payer.** The door needs a proven member (H-152). The job takes the
 task's ``created_by``, then each assignee, and binds the first one that is an
-ACTIVE member of THIS org (``my_day_loop.departed``). Both come from our
+ACTIVE member of THIS org (``my_day_loop.departed``). For a task of a GitHub
+issue (SF-7, ``software_factory.md`` §4.2), the admin who turned the repo on
+is the last candidate, while the repo stays on. Each candidate comes from our
 tables, never from a request. With no such member, the job parks the row
 (:data:`_PARKED_SQL`) until the text changes, so the reconcile goes on to the
 next tasks. A failed identity read parks nothing.
@@ -283,6 +286,16 @@ _ASSIGNEES_SQL = (
     "WHERE task_id = CAST(:task_id AS uuid) ORDER BY assignee"
 )
 
+#: SF-7. The admin who turned on the repo of a GitHub task, while it is on.
+_GITHUB_PAYER_SQL = (
+    "SELECT r.enabled_by FROM pm_github_issues i "
+    "JOIN pm_github_repos r ON r.organization_id = i.organization_id "
+    " AND r.repo_id = i.repo_id "
+    "WHERE i.organization_id = CAST(:o AS uuid) "
+    "AND i.task_id = CAST(:task_id AS uuid) AND r.issues_enabled "
+    "ORDER BY r.repo_id"
+)
+
 #: One vector. ``INSERT … SELECT`` from the task, guarded on the md5 that the
 #: job read, so a task edited or deleted since the read writes nothing.
 _VECTOR_SQL = (
@@ -401,6 +414,9 @@ async def read_state(db: Any, org: str, task_id: str) -> tuple[TaskState, list[s
     )
     assignees = (await db.execute(text(_ASSIGNEES_SQL), {"task_id": task_id})).fetchall()
     candidates = [str(row.created_by or "")] + [str(a.assignee or "") for a in assignees]
+    admins = (await db.execute(
+        text(_GITHUB_PAYER_SQL), _params(org, task_id))).fetchall()
+    candidates += [str(a.enabled_by or "") for a in admins]
     return state, candidates
 
 
