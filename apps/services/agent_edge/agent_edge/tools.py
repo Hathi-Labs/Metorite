@@ -11590,7 +11590,8 @@ _HANDOFF_TEXT_INPUT: dict[str, Any] = {"type": "string", "minLength": 1, "maxLen
 #: SW-118 (``agent_coordination.md`` §3.12.12). The keys of ``handoff.to``, in
 #: the order of ``agent_oauth.RUN_HANDOFF_TO_KINDS``. A pin test holds the
 #: copy equal to ``agent_runs.HANDOFF_TO_KEYS`` of the gateway.
-HANDOFF_TO_KEYS: tuple[str, ...] = ("run_id", "lane", "member")
+HANDOFF_TO_KEYS: tuple[str, ...] = tuple(
+    "run_id" if kind == "run" else kind for kind in agent_oauth.RUN_HANDOFF_TO_KINDS)
 #: SW-118. Who takes the work, with exactly one key. The gateway checks it.
 _HANDOFF_TO_INPUT: dict[str, Any] = {
     "type": "object",
