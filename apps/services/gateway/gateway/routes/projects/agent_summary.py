@@ -607,7 +607,11 @@ async def agents_overview(
     if not agents_view_allowed(org):
         raise _not_found()
     if shape == "map":
-        return await _map_shape(user, project_id, show_quiet, detail, session)
+        # SW-119: the stage of the task of each listed run (``work_stage``).
+        from gateway.routes.projects.work_stage import attach_map_stages
+
+        return await attach_map_stages(
+            await _map_shape(user, project_id, show_quiet, detail, session))
     if shape not in (None, ""):
         raise _not_found()
     me = actor(user).strip().lower()
