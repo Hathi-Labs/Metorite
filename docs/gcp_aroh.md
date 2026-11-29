@@ -80,6 +80,9 @@ workload identity federation. The policy allows a public IP on a VM.
 | Subnet `aroh-prod` | `asia-south1`, `10.40.16.0/20`, Private Google Access on. Production only (AROH-7, task 4257, 2026-11-29) |
 | Firewall `aroh-vpc-allow-iap-ssh-prod` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `prod` only (task 4257) |
 | Firewall `aroh-vpc-allow-web-prod` | TCP 80 and 443 from anywhere to the tag `prod` only (task 4257) |
+| Subnet `aroh-test` | `asia-south1`, `10.40.48.0/20`, Private Google Access on. The test box `aroh-app-test` (AROH-2, task 4239) |
+| Firewall `aroh-vpc-allow-web-app` | TCP 80 and 443 from `0.0.0.0/0` to the tag `aroh-app` only (AROH-2, task 4239) |
+| Service account `sa-aroh-app-test` | The account of the VM `aroh-app-test`. No project role. It reads only `aroh-test-*` secrets, after the admin gives it the accessor role on each one (AROH-2, task 4239) |
 | Firewall `aroh-vpc-tmp-ssh-office` | **Deleted** (2026-11-22). The `ufw` rule for the office IP on the box is gone too. |
 
 **The address plan.** Keep `10.40.0.0/13` for aroh. No range may overlap
@@ -339,7 +342,7 @@ through the Compute API.
 ```bash
 gcloud compute instances describe aroh-prod-1 --project=metorite-513907 --zone=asia-south1-a \
   --format='yaml(status,machineType.basename(),labels,tags.items,serviceAccounts,networkInterfaces[0].networkIP)'
-gcloud compute firewall-rules list --project=metorite-513907 --filter='targetTags:prod' \
+gcloud compute firewall-rules list --project=metorite-513907 --filter='targetTags:(prod)' \
   --format='table(name,sourceRanges.list(),allowed[].map().firewall_rule().list())'
 ```
 
