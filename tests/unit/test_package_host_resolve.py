@@ -76,11 +76,13 @@ ORG = "11111111-2222-3333-4444-555555555555"
 
 
 def _inst(iid: str, app: str, kind: str = "org", *, age: int = 0,
-          manifest: Any = None, subject: str | None = None) -> InstallRow:
+          manifest: Any = None, subject: str | None = None,
+          review: str | None = None, owner: str | None = None) -> InstallRow:
     subject = subject or {"org": "org", "group": "group:ops"}.get(kind, "ana@pkg.test")
     return InstallRow(id=iid, app_id=app, scope_kind=kind, scope_subject=subject,
                       created_at=T0 + timedelta(minutes=age),
-                      manifest={"id": app} if manifest is None else manifest)
+                      manifest={"id": app} if manifest is None else manifest,
+                      review_status=review, owner_email=owner)
 
 
 def _claim(iid: str, key: str, /, point: str = "jobs", position: int = 0,
@@ -499,8 +501,10 @@ def test_connection_names(manifest: Any, names: Any) -> None:
 ])
 def test_needs_setup_follows_the_connections(connections: Any, met: frozenset[str],
                                              setup: bool) -> None:
-    installs = [_inst("o", "a", manifest={"id": "m", "connections": connections})]
-    out = resolve.resolve({}, installs, [_claim("o", "k")], _all, met)
+    # I9a: a plain name is an `org` need, so the install is an approved org install.
+    installs = [_inst("o", "a", review="approved",
+                      manifest={"id": "m", "connections": connections})]
+    out = resolve.resolve({}, installs, [_claim("o", "k")], _all, resolve.Met(org=met))
     assert out["jobs"][0]["needs_setup"] is setup
 
 
@@ -509,14 +513,15 @@ def test_a_connection_need_never_lives_in_needs() -> None:
     its two kinds, so ``{"connection": ...}`` there still fails closed."""
     assert frozenset({"feature", "package"}) == resolve.NEED_KINDS
     manifest = {"id": "m", "needs": [{"connection": "zoho"}]}
-    assert resolve.needs_met(manifest, _all, set(), frozenset({"zoho"})) is False
+    assert resolve.needs_met(manifest, _all, set(), resolve.Met(org=frozenset({"zoho"}))) is False
 
 
 def test_the_connections_add_to_the_other_needs() -> None:
     manifest = {"id": "m", "needs": [{"feature": "hr"}], "connections": ["zoho"]}
-    assert resolve.needs_met(manifest, _all, set(), {"zoho"}) is True
-    assert resolve.needs_met(manifest, _none, set(), {"zoho"}) is False
-    assert resolve.needs_met(manifest, _all, set(), set()) is False
+    met = resolve.Met(org=frozenset({"zoho"}))
+    assert resolve.needs_met(manifest, _all, set(), met, True) is True
+    assert resolve.needs_met(manifest, _none, set(), met, True) is False
+    assert resolve.needs_met(manifest, _all, set(), resolve.Met(), True) is False
 
 
 class _Answer:
@@ -547,7 +552,8 @@ class _CountingDb:
         if sql == resolve.BOUND_ORG_SQL:
             return _Answer(self.bound)
         assert sql == connections._MET_SQL, sql[:80]
-        return _Answer([(p,) for p in self.providers])
+        return _Answer([((*p, []) if len(p) == 2 else p) if isinstance(p, tuple) else (p, "org", [])
+                        for p in self.providers])
 
 
 def _resolve_for(monkeypatch, db: _CountingDb, installs: list[InstallRow],
@@ -594,7 +600,7 @@ def test_with_no_set_the_connections_make_no_need() -> None:
     manifest = {"id": "m", "connections": ["mcp:tally"]}
     assert resolve.needs_met(manifest, _all, set()) is True
     assert resolve.needs_met(manifest, _all, set(), None) is True
-    assert resolve.needs_met(manifest, _all, set(), frozenset()) is False
+    assert resolve.needs_met(manifest, _all, set(), resolve.Met()) is False
     out = resolve.resolve({}, [_inst("o", "a", manifest=manifest)], [_claim("o", "k")], _all)
     assert out["jobs"][0]["needs_setup"] is False
 
@@ -615,8 +621,9 @@ def test_the_set_is_read_once_for_the_viewer_in_the_bound_org(monkeypatch) -> No
 
     db = _CountingDb(providers=("mcp:tally",))
     body = _resolve_for(monkeypatch, db, [
-        _inst("o", "a", manifest={"id": "a", "connections": ["mcp:tally"]}),
-        _inst("p", "b", manifest={"id": "b", "connections": ["zoho"]}),
+        _inst("o", "a", review="approved",
+              manifest={"id": "a", "connections": ["mcp:tally"]}),
+        _inst("p", "b", review="approved", manifest={"id": "b", "connections": ["zoho"]}),
         _inst("q", "c", manifest={"id": "c"})])
     assert [s for s, _ in db.statements] == [resolve.BOUND_ORG_SQL, connections._MET_SQL]
     assert db.statements[1][1] == {"org": ORG, "member": "ana@pkg.test"}
@@ -647,7 +654,266 @@ def test_the_met_read_names_no_blob_and_no_other_member() -> None:
     from gateway.connections import store as connections
 
     sql = connections._MET_SQL
-    assert sql.startswith("SELECT DISTINCT provider FROM integration_connections")
+    assert sql.startswith("SELECT DISTINCT provider, scope_kind, scopes FROM integration_connections")
     assert "credentials" not in sql
     assert "status = 'connected'" in sql
     assert "member_email = :member" in sql and "organization_id = CAST(:org AS uuid)" in sql
+
+
+# ── ii. Whose account a connection need uses (WS-STU I9a) ─────────────────
+#
+# R7 mutations, run on 2026-11-14:
+# * T1. `first_unmet_connection`: test `name in met.org` for a `member` need.
+#   The truth table goes red at each "org row" case of a member need.
+# * T2. `first_unmet_connection`: drop `org_approved`. The org cases with a
+#   pending version, a private install, a group install and a draft go red.
+# * T3. `org_install_approved`: drop the `scope_kind` test. The private and
+#   the group cases of an approved version go red.
+
+_INSTALLS = {            # name: (scope_kind, review_status)
+    "org approved": ("org", "approved"),
+    "org pending": ("org", "pending"),
+    "org auto": ("org", "auto"),
+    "private": ("private", "approved"),
+    "group": ("group", "approved"),
+    "draft": ("private", None),
+}
+_ROWS = {                # what the read of the viewer found
+    "own row": resolve.Met(member=frozenset({"zoho"})),
+    "org row": resolve.Met(org=frozenset({"zoho"})),
+    "both rows": resolve.Met(org=frozenset({"zoho"}), member=frozenset({"zoho"})),
+    # The row of ANOTHER member never reaches the pure rule: `met_providers`
+    # drops it in SQL (the R8 twin proves it). So it reads as no row here.
+    "another member's row": resolve.Met(),
+    "no row": resolve.Met(),
+}
+
+
+def _truth(whose: str, row: str, install: str) -> bool:
+    kind, review = _INSTALLS[install]
+    need = {"id": "m", "connections": [{"name": "zoho", "as": whose}]}
+    return resolve.connections_met(need, _ROWS[row], resolve.org_install_approved(kind, review))
+
+
+@pytest.mark.parametrize("install", list(_INSTALLS))
+@pytest.mark.parametrize("row", list(_ROWS))
+@pytest.mark.parametrize("whose", ["member", "org"])
+def test_the_truth_table_of_a_connection_need(whose: str, row: str, install: str) -> None:
+    if whose == "member":
+        # A member need is met by the viewer's own row, and by no other row,
+        # whatever the install is.
+        want = row in ("own row", "both rows")
+    else:
+        # An org need is met by an org row AND an approved ORG install.
+        want = row in ("org row", "both rows") and install == "org approved"
+    assert _truth(whose, row, install) is want
+
+
+def test_the_first_unmet_need_is_named_with_its_account() -> None:
+    manifest = {"id": "m", "connections": [
+        "zoho", {"name": "google_drive"}, {"name": "github", "as": "member"}]}
+    met = resolve.Met(org=frozenset({"zoho"}), member=frozenset({"google_drive"}))
+    assert resolve.first_unmet_connection(manifest, met, True) == ("github", "member")
+    met = resolve.Met(org=frozenset({"zoho"}), member=frozenset({"google_drive", "github"}))
+    assert resolve.first_unmet_connection(manifest, met, True) is None
+    assert resolve.first_unmet_connection(manifest, met, False) == ("zoho", "org")
+    # A mail connector defaults to the member's account, never an org row.
+    drive = {"id": "m", "connections": ["google_drive"]}
+    assert resolve.first_unmet_connection(
+        drive, resolve.Met(org=frozenset({"google_drive"})), True) == ("google_drive", "member")
+
+
+@pytest.mark.parametrize("connections", ["zoho", [3], [{"as": "org"}], {"zoho": 1}, None])
+def test_a_connections_value_of_a_wrong_shape_fails_closed_with_no_name(connections: Any) -> None:
+    manifest = {"id": "m", "connections": connections}
+    everything = resolve.Met(org=frozenset({"zoho"}), member=frozenset({"zoho"}))
+    assert resolve.first_unmet_connection(manifest, everything, True) == (None, None)
+    assert resolve.connections_met(manifest, everything, True) is False
+
+
+def test_the_sidebar_reads_the_review_status_of_the_install() -> None:
+    """`needs_setup` of the resolve follows the same rule as the door."""
+    manifest = {"id": "m", "connections": ["zoho"]}
+    met = resolve.Met(org=frozenset({"zoho"}))
+    setups = {}
+    for name, (kind, review) in _INSTALLS.items():
+        row = _inst("i", "a", kind, manifest=manifest, review=review)
+        out = resolve.resolve({}, [row], [_claim("i", "k")], _all, met)
+        setups[name] = out["jobs"][0]["needs_setup"]
+    assert setups == {"org approved": False, "org pending": True, "org auto": True,
+                      "private": True, "group": True, "draft": True}
+
+
+def test_the_installs_sql_reads_the_review_status_of_the_version() -> None:
+    assert "v.review_status" in resolve.INSTALLS_SQL
+
+
+def test_the_sidebar_gives_the_owner_the_answer_of_the_door() -> None:
+    """I9a round 2. The door runs the DRAFT for the owner, so an `org` need is
+    never met for them. The sidebar must say `needs_setup` for the owner too,
+    and `ready` for another member of the same approved org install. A
+    `member` need is the same for both."""
+    org_need = {"id": "m", "connections": ["zoho"]}
+    member_need = {"id": "m", "connections": [{"name": "zoho", "as": "member"}]}
+    met = resolve.Met(org=frozenset({"zoho"}), member=frozenset({"zoho"}))
+
+    def setup(manifest: Any, viewer: str | None) -> bool:
+        row = _inst("i", "a", "org", manifest=manifest, review="approved", owner="ana@pkg.test")
+        out = resolve.resolve({}, [row], [_claim("i", "k")], _all, met, viewer)
+        return out["jobs"][0]["needs_setup"]
+
+    assert setup(org_need, "Ana@Pkg.Test") is True      # the owner, any case
+    assert setup(org_need, "ben@pkg.test") is False      # another member
+    assert setup(org_need, None) is False
+    assert setup(member_need, "ana@pkg.test") is False   # a member need is unchanged
+    assert setup(member_need, "ben@pkg.test") is False
+
+
+def test_the_installs_sql_reads_the_owner_of_the_app() -> None:
+    assert "lower(a.owner_email)" in resolve.INSTALLS_SQL
+
+
+@pytest.mark.parametrize("declared", ["Member", "ORG", "all", "", 1, ["org"]])
+def test_a_stored_invalid_as_fails_closed(declared: Any) -> None:
+    from acb_common.studio_manifest import connection_item
+
+    manifest = {"id": "m", "connections": [{"name": "zoho", "as": declared}]}
+    everything = resolve.Met(org=frozenset({"zoho"}), member=frozenset({"zoho"}))
+    assert connection_item({"name": "zoho", "as": declared}) is None
+    assert resolve.connection_names(manifest) is None
+    assert resolve.first_unmet_connection(manifest, everything, True) == (None, None)
+
+
+def test_an_empty_member_matches_no_member_row() -> None:
+    from gateway.connections import store as connections
+
+    class Db:
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
+            return _Answer([("zoho", "member", ["a"]), ("github", "org", [])])
+
+    for who in ("", "   ", None):
+        got = asyncio.run(connections.met_providers(Db(), ORG, who))  # type: ignore[arg-type]
+        assert got == ({"github": (frozenset(),)}, {})
+    got = asyncio.run(connections.met_providers(Db(), ORG, "Ana@Pkg.Test"))
+    assert got == ({"github": (frozenset(),)}, {"zoho": (frozenset({"a"}),)})
+
+
+# ---- WS-STU I9b-1: the scope rule and the reasons -----------------------------------------------
+# R7 mutations (each turns a NAMED test red; the report lists the result):
+# * S1. `need_reason`: `len(row) >= len(scopes)` for the subset test.
+# * S2. `need_reason`: fold the case of the scopes.
+# * S3. `need_reason`: drop `not org_approved` for an org need.
+# * S4. `need_reason`: return `missing` for a fewer-scopes row.
+# * S5. `need_reason`: drop the empty-scopes rule (an empty row meets a need with scopes).
+
+
+def _need(whose: str, scopes: list[str] | None) -> dict[str, Any]:
+    item: dict[str, Any] = {"name": "zoho", "as": whose}
+    if scopes is not None:
+        item["scopes"] = scopes
+    return {"connections": [item]}
+
+
+def _rows(whose: str, *rows: frozenset[str]) -> resolve.Met:
+    group = {"zoho": tuple(rows)} if rows else {}
+    return resolve.Met(member=group) if whose == "member" else resolve.Met(org=group)
+
+
+_SCOPES = [
+    # (need scopes, row scopes, reason of a MEMBER need)
+    (None, frozenset(), None),
+    ([], frozenset(), None),
+    (["a", "b"], frozenset({"a", "b"}), None),  # equal
+    (["a"], frozenset({"a", "b"}), None),  # more
+    (["a", "b"], frozenset({"a"}), "reconnect"),  # fewer
+    (["a", "b"], frozenset({"c", "d"}), "reconnect"),  # same size, other scopes
+    (["Mail.Read"], frozenset({"mail.read"}), "reconnect"),  # case differs
+    (["a"], frozenset(), "reconnect"),  # the row holds no scope
+    (None, frozenset({"a"}), None),
+]
+
+
+@pytest.mark.parametrize(("need", "row", "reason"), _SCOPES)
+def test_i9b1_member_scope_subset_rule(need: Any, row: Any, reason: Any) -> None:
+    got = resolve.first_unmet_need(_need("member", need), _rows("member", row))
+    assert (got is None) == (reason is None)
+    if reason is not None:
+        assert got == ("zoho", "member", reason)
+
+
+@pytest.mark.parametrize(("need", "row", "reason"), _SCOPES)
+@pytest.mark.parametrize("approved", [True, False])
+def test_i9b1_org_scope_rule_and_approval(need: Any, row: Any, reason: Any, approved: bool) -> None:
+    got = resolve.first_unmet_need(_need("org", need), _rows("org", row), approved)
+    # An unapproved org need always says org_approval, whatever the row holds.
+    want = reason if approved else "org_approval"
+    assert (got[2] if got else None) == want
+
+
+_ROW_CASES = [
+    ((), ["a", "b"]),  # no row
+    ((frozenset({"a"}),), ["a", "b"]),  # fewer
+    ((frozenset({"a", "b"}),), ["a", "b"]),  # equal
+    ((frozenset({"a", "b", "c"}),), ["a", "b"]),  # more
+    ((frozenset(),), ["a"]),  # a row with no scope
+    ((frozenset({"a"}),), None),  # a wrong shape of scopes
+    ((), []),
+]
+
+
+@pytest.mark.parametrize(("rows", "need"), _ROW_CASES)
+def test_i9b1_unapproved_org_need_never_says_reconnect_or_missing(rows: Any, need: Any) -> None:
+    """The org account stays hidden from a non-admin: for an org need of an install
+    that no admin approved, the reason is org_approval for each state of the org rows."""
+    manifest = {"connections": [{"name": "zoho", "as": "org", "scopes": need}]}
+    got = resolve.first_unmet_need(manifest, _rows("org", *rows), False)
+    assert got == ("zoho", "org", "org_approval")
+    assert resolve.need_reason("zoho", "org", None if need is None else tuple(need),
+                               _rows("org", *rows), False) == "org_approval"
+
+
+def test_i9b1_missing_row_is_missing_for_each_account_and_approval() -> None:
+    for whose in ("member", "org"):
+        for approved in (True, False):
+            got = resolve.first_unmet_need(_need(whose, ["a"]), _rows(whose), approved)
+            # An unapproved org need hides the org account: org_approval, not missing.
+            want = "org_approval" if whose == "org" and not approved else "missing"
+            assert got == ("zoho", whose, want)
+    # An org row never meets a member need, and a member row never an org need.
+    assert resolve.first_unmet_need(_need("member", None), _rows("org", frozenset())) == (
+        "zoho", "member", "missing")
+    assert resolve.first_unmet_need(_need("org", None), _rows("member", frozenset()), True) == (
+        "zoho", "org", "missing")
+    assert resolve.first_unmet_need(_need("org", None), _rows("member", frozenset()), False) == (
+        "zoho", "org", "org_approval")
+
+
+def test_i9b1_no_union_of_two_rows() -> None:
+    """Two rows with {a} and {b} do not meet a need of {a, b}: no single account holds both."""
+    met = _rows("member", frozenset({"a"}), frozenset({"b"}))
+    assert resolve.first_unmet_need(_need("member", ["a", "b"]), met) == (
+        "zoho", "member", "reconnect")
+    met = _rows("member", frozenset({"a"}), frozenset({"a", "b"}))
+    assert resolve.first_unmet_need(_need("member", ["a", "b"]), met) is None
+
+
+def test_i9b1_a_wrong_scopes_shape_is_never_met() -> None:
+    for bad in ("a", [1], {"a": 1}):
+        manifest = {"connections": [{"name": "zoho", "as": "member", "scopes": bad}]}
+        assert resolve.first_unmet_need(manifest, _rows("member", frozenset({"a"}))) == (
+            "zoho", "member", "reconnect")
+
+
+def test_i9b1_the_old_tuple_and_set_shapes_still_work() -> None:
+    manifest = _need("org", None)
+    assert resolve.first_unmet_connection(manifest, resolve.Met(), True) == ("zoho", "org")
+    assert resolve.first_unmet_connection(
+        manifest, resolve.Met(org=frozenset({"zoho"})), True) is None
+    assert resolve.first_unmet_need({"connections": [{"as": "org"}]}, resolve.Met()) == (
+        None, None, "missing")
+
+
+def test_i9b1_the_sidebar_needs_setup_follows_the_rule() -> None:
+    manifest = _need("member", ["a", "b"])
+    assert resolve.needs_met(manifest, _all, set(), _rows("member", frozenset({"a"}))) is False
+    assert resolve.needs_met(manifest, _all, set(), _rows("member", frozenset({"a", "b"}))) is True

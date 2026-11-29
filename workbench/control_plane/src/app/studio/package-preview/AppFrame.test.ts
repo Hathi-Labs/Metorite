@@ -9,15 +9,19 @@
  * Mutation 2: pass `floor` to `StudioAppFrame` as `true`. "has no data-floor and no signed-in line" turns red.
  * Mutation 3: pass `opened.full` as `full`. "opens a record as the full page, with no way to the
  * side panel" turns red.
+ * Mutation 4 (STU-D23a-2): draw the page picker in the usual view too (`floorView(false)` with
+ * `pagePicker: true`). "draws no picker in the usual view" turns red.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const nav = vi.hoisted(() => ({ query: "" }));
+const nav = vi.hoisted(() => ({ query: "", pushed: [] as string[] }));
+/** The props of each `SelectButton` that the frame drew, in order (STU-D23a-2). */
+const picks = vi.hoisted(() => [] as Array<{ label: string; value: string; options: unknown[]; onChange: (v: string) => void }>);
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: () => {}, replace: () => {} }),
+  useRouter: () => ({ push: (url: string) => { nav.pushed.push(url); }, replace: () => {} }),
   usePathname: () => "/studio/package-preview",
   useSearchParams: () => new URLSearchParams(nav.query),
 }));
@@ -32,17 +36,38 @@ const stub = vi.hoisted(() => (marker: string) => async () => {
   const react = await import("react");
   return { default: () => react.createElement("i", { [marker]: "" }) };
 });
-vi.mock("@/components/GenerativeUINode", stub("data-stub-node"));
+/** The spec of each genUI node that the frame drew, in order (STU-LY-6). */
+const nodes = vi.hoisted(() => [] as Array<{ props: Record<string, unknown> }>);
+vi.mock("@/components/GenerativeUINode", async () => {
+  const react = await import("react");
+  return {
+    default: ({ spec }: { spec: (typeof nodes)[number] }) => {
+      nodes.push(spec);
+      return react.createElement("i", { "data-stub-node": "" });
+    },
+  };
+});
 vi.mock("@/components/studio/PackageLifetimeBar", stub("data-stub-lifetime"));
 vi.mock("@/components/studio/StudioFilterBar", stub("data-stub-filter-bar"));
 vi.mock("@/components/studio/DeletePackageButton", stub("data-stub-delete-app"));
 vi.mock("@/components/studio/StudioRecord", stub("data-stub-record"));
 vi.mock("@/components/studio/StudioNewButton", stub("data-stub-new"));
 vi.mock("@/components/studio/StudioForm", stub("data-stub-form"));
+vi.mock("@/components/ui/SelectButton", async () => {
+  const react = await import("react");
+  return {
+    default: (props: (typeof picks)[number]) => {
+      picks.push(props);
+      return react.createElement("i", { "data-stub-select": props.label, "data-value": props.value });
+    },
+  };
+});
 
 import AppFrame from "./AppFrame";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { PackageDetail } from "@/lib/studio/realDoor";
+import { sourceKey, withMeta } from "@/lib/studio/dataDoor";
+import { clearAll as clearCache, put as putCache } from "@/lib/dataCache";
 
 const ACTIONS = [
   { id: "find", uses: "object:job.list" },
@@ -79,11 +104,11 @@ const DOOR: StudioDataDoor = {
   run: async () => ({ ok: true }),
 } as unknown as StudioDataDoor;
 
-function draw(query: string, owner = true): string {
+function draw(query: string, owner = true, detail: PackageDetail = DETAIL): string {
   nav.query = query;
   return renderToStaticMarkup(createElement(AppFrame, {
     pkg: "p1",
-    detail: owner ? DETAIL : { ...DETAIL, access: "viewer" },
+    detail: owner ? detail : { ...detail, access: "viewer" },
     door: DOOR,
     controls: { owner, actions: owner ? ACTIONS : ACTIONS.slice(0, 2) },
     onDeleted: () => {},
@@ -91,7 +116,12 @@ function draw(query: string, owner = true): string {
   }));
 }
 
-beforeEach(() => { nav.query = ""; });
+beforeEach(() => {
+  nav.query = "";
+  nav.pushed.length = 0;
+  picks.length = 0;
+  nodes.length = 0;
+});
 
 describe("the usual view", () => {
   it("draws the rail, the owner verbs, the end-date bar, the setup card and the list bar", () => {
@@ -168,5 +198,161 @@ describe("the floor view (?floor=1)", () => {
     for (const q of ["floor=0", "floor=true", "floor=", "floor=11", "f.floor=1"]) {
       expect(draw(`pkg=p1&${q}`), q).not.toContain("data-floor");
     }
+  });
+});
+
+describe("the page picker of the floor view (STU-D23a-2)", () => {
+  const pagePick = () => picks.filter((p) => p.label === "Page").at(-1);
+
+  it("draws in the floor view, with the rows of the rail and the page on screen", () => {
+    const html = draw("pkg=p1&floor=1&page=done");
+    expect(html).toContain('data-stub-select="Page"');
+    expect(pagePick()?.value).toBe("done");
+    expect(pagePick()?.options).toEqual([{ value: "today", label: "Today" }, { value: "done", label: "Done" }]);
+  });
+
+  it("draws for a viewer too, who reads the same pages", () => {
+    expect(draw("pkg=p1&floor=1", false)).toContain('data-stub-select="Page"');
+  });
+
+  it("draws no picker in the usual view, where the rail picks", () => {
+    expect(draw("pkg=p1")).not.toContain('data-stub-select="Page"');
+    expect(picks.some((p) => p.label === "Page")).toBe(false);
+  });
+
+  it("draws no picker for an app with one page", () => {
+    const one = { ...DETAIL, pages: [DETAIL.pages[0]] };
+    expect(draw("pkg=p1&floor=1", true, one)).not.toContain('data-stub-select="Page"');
+  });
+
+  it("picks through setPage, as a row of the rail does, and keeps the floor view", () => {
+    draw("pkg=p1&floor=1");
+    pagePick()?.onChange("done");
+    expect(nav.pushed).toHaveLength(1);
+    const url = new URL(nav.pushed[0], "http://localhost");
+    expect(url.pathname).toBe("/studio/package-preview");
+    expect(url.searchParams.get("page")).toBe("done");
+    expect(url.searchParams.get("floor")).toBe("1");
+    expect(url.searchParams.get("pkg")).toBe("p1");
+  });
+});
+
+describe("the queue (STU-LY-6)", () => {
+  // The list read of the queue: the list view's own source with an empty bar. The pane reads the same key.
+  const LIST = { action: "object:job.list", args: { limit: 100 } };
+  const ROWS = [{ id: "r1", title: "Fix the press", status: "Open" }, { id: "r2", title: "Oil the belt", status: "Open" }];
+  const QUEUE: PackageDetail = {
+    ...DETAIL,
+    // A hot text field is the search field of the bar (`searchKeyOf`).
+    objects: DETAIL.objects.map((o) => ({ ...o, fields: o.fields.map((f) => (f.key === "title" ? { ...f, hot: true } : f)) })),
+    views: [...DETAIL.views, { id: "item", block: "detail", object: "job", title: "The job" }],
+    pages: [{ id: "q", title: "Queue", layout: "work_queue", regions: { list: ["jobs"], detail: ["item"] }, cells: [] }],
+  };
+  const drawQueue = (query: string, rows: unknown[] | null, actions = ACTIONS) => {
+    if (rows) putCache(sourceKey(DOOR, LIST), rows);
+    nav.query = query;
+    return renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, actions }, door: DOOR, controls: { owner: true, actions },
+      onDeleted: () => {}, above: null,
+    }));
+  };
+  beforeEach(() => clearCache());
+
+  it("shows the chosen row in the pane, and opens no record panel", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", ROWS);
+    expect(html).toContain('data-queue-item="r2"');
+    expect(html).toContain("Oil the belt");
+    expect(html).not.toContain('data-record-page="panel"');
+  });
+
+  it("shows no other record when the choice is not in the list, and says so", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=gone", ROWS);
+    expect(html).not.toContain("data-queue-item");
+    expect(html).toContain("That item is not in this list.");
+  });
+
+  it("says when the list holds only the first rows of the store", () => {
+    const html = drawQueue("pkg=p1&page=q", withMeta([...ROWS], { total: 240 }));
+    expect(html).toContain("Showing the first 2 of 240 records.");
+  });
+
+  it("shows no item beside All clear", () => {
+    const html = drawQueue("pkg=p1&page=q", []);
+    expect(html).toContain("All clear.");
+    expect(html).not.toContain("data-queue-item");
+  });
+
+  it("links a list row to a choice, not to the record panel, with and without a get", () => {
+    for (const actions of [ACTIONS, ACTIONS.filter((a) => a.id !== "peek")]) {
+      nodes.length = 0;
+      drawQueue("pkg=p1&page=q", ROWS, actions);
+      const data = nodes[0]?.props.data as { openBase?: string; filterable?: boolean; sortable?: boolean };
+      expect(data.openBase).toBe("?pkg=p1&page=q&sel=");
+      expect(data.filterable).toBe(false);
+      expect(data.sortable).toBe(false);
+    }
+  });
+
+  it("reads the pane from the list source, so the bar search reaches both", () => {
+    // The cache holds the list with no search. With a search the list reads another key and still loads,
+    // so the pane loads too. A pane with its own read would show r1 from the unsearched rows.
+    const html = drawQueue("pkg=p1&page=q&q=belt&sel=r1", ROWS);
+    expect(html).not.toContain("data-queue-item");
+    expect(html).toContain('aria-label="Loading the item"');
+    expect(drawQueue("pkg=p1&page=q&sel=r1", null)).toContain('data-queue-item="r1"');
+  });
+});
+
+describe("Previous and Next of the queue item (STU-LY-6b)", () => {
+  const LIST = { action: "object:job.list", args: { limit: 100 } };
+  const ROWS = [
+    { id: "r1", title: "Fix the press" }, { id: "r2", title: "Oil the belt" }, { id: "r3", title: "Sweep the bay" },
+  ];
+  const QUEUE: PackageDetail = {
+    ...DETAIL,
+    objects: DETAIL.objects.map((o) => ({ ...o, fields: o.fields.map((f) => (f.key === "title" ? { ...f, hot: true } : f)) })),
+    views: [...DETAIL.views, { id: "item", block: "detail", object: "job", title: "The job" }],
+    pages: [{ id: "q", title: "Queue", layout: "work_queue", regions: { list: ["jobs"], detail: ["item"] }, cells: [] }],
+  };
+  const drawQueue = (query: string, rows: unknown[] | null) => {
+    if (rows) putCache(sourceKey(DOOR, LIST), rows);
+    nav.query = query;
+    return renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, actions: ACTIONS }, door: DOOR, controls: { owner: true, actions: ACTIONS },
+      onDeleted: () => {}, above: null,
+    }));
+  };
+  const button = (html: string, label: RegExp) => html.match(new RegExp(`<button[^>]*${label.source}[^>]*>`))?.[0] ?? "";
+  // The open tag of the Next button: the word comes first, and the arrow after it.
+  const nextTag = (html: string) => html.match(/(<button[^>]*>)Next<svg[^>]*lucide-chevron-right/)?.[1] ?? "";
+  beforeEach(() => clearCache());
+
+  it("says the place of the open item, and offers both steps in the middle", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", ROWS);
+    expect(html).toMatch(/data-queue-position="">2 of 3</);
+    expect(button(html, /aria-label="Previous item"/)).not.toContain('disabled=""');
+    expect(nextTag(html)).toMatch(/^<button/);
+    expect(nextTag(html)).not.toContain('disabled=""');
+  });
+
+  it("stops at the ends: no Previous on the first item, no Next on the last", () => {
+    expect(button(drawQueue("pkg=p1&page=q", ROWS), /aria-label="Previous item"/)).toContain('disabled=""');
+    expect(drawQueue("pkg=p1&page=q", ROWS)).toMatch(/data-queue-position="">1 of 3</);
+    const last = drawQueue("pkg=p1&page=q&sel=r3", ROWS);
+    expect(last).toMatch(/data-queue-position="">3 of 3</);
+    expect(nextTag(last)).toContain('disabled=""');
+    expect(button(last, /aria-label="Previous item"/)).not.toContain('disabled=""');
+  });
+
+  it("says of the first N when the list holds only the first rows of the store", () => {
+    const html = drawQueue("pkg=p1&page=q&sel=r2", withMeta([...ROWS], { total: 240 }));
+    expect(html).toMatch(/data-queue-position="">2 of the first 3</);
+  });
+
+  it("draws no step when the item is not in the list, while the list loads, or beside All clear", () => {
+    expect(drawQueue("pkg=p1&page=q&sel=gone", ROWS)).not.toContain("data-queue-position");
+    // With a search the list reads another key, which is not in the cache, so the list and the item load.
+    expect(drawQueue("pkg=p1&page=q&q=belt", ROWS)).not.toContain("data-queue-position");
+    expect(drawQueue("pkg=p1&page=q", [])).not.toContain("data-queue-position");
   });
 });
