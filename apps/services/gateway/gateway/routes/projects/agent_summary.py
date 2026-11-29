@@ -82,6 +82,7 @@ a second route.
   map answers 404 and the plain overview does not change.
 
     GET /projects/agents/overview?shape=map&detail=summary
+    GET /projects/agents/overview?shape=map&detail=tree
     GET /projects/agents/overview?shape=map&session=<node id>
 
 **The map at scale (WS-MCP AMR-4, ``agent_coordination.md`` §3.12.9).** Two
@@ -98,6 +99,11 @@ values are not read, and the answer is the map of SW-102.
   :data:`MAP_ENDED_WINDOW_S` seconds reads ``failed`` or ``done``.
 * ``session=<node id>``. The runs and the sub-agents of that one node. A node
   that the caller may not see gives the empty map, never an error of its own.
+* ``detail=tree`` (AMR-7, task 4208). The summary, and the sub-agent rows of
+  each listed session, at most :data:`MAP_TREE_SUBAGENTS_MAX` for a session
+  and :data:`MAP_TREE_NODES_MAX` nodes in all. ``truncated_counts`` says how
+  many sessions and sub-agents the caps left out. It is the ONE read of the
+  summary with one more statement, so the reach stays the ONE ``seen`` text.
 * AMR-5b (§3.12.8, G8). ``detail=summary`` with a ``project_id`` adds a context
   row (:data:`MAP_CONTEXT_KEYS`) for an orchestrator of a listed lane whose run
   is outside the project. The ONE ``seen`` text with no project filter decides
@@ -571,7 +577,8 @@ async def _map_shape(
             raise _not_found()
         wanted, node_id = extra
         if wanted is not None:
-            return await _agent_map_summary(user, project_id=pid)
+            return await _agent_map_summary(
+                user, project_id=pid, tree=wanted == MAP_DETAIL_TREE)
         if node_id is not None:
             return await _agent_map_session(user, project_id=pid, node_id=node_id)
     return await _agent_map(user, project_id=pid, show_quiet=quiet)
@@ -608,7 +615,11 @@ async def agents_overview(
     if not agents_view_allowed(org):
         raise _not_found()
     if shape == "map":
-        return await _map_shape(user, project_id, show_quiet, detail, session)
+        # SW-119: the stage of the task of each listed run (``work_stage``).
+        from gateway.routes.projects.work_stage import attach_map_stages
+
+        return await attach_map_stages(
+            await _map_shape(user, project_id, show_quiet, detail, session))
     if shape not in (None, ""):
         raise _not_found()
     me = actor(user).strip().lower()
@@ -896,8 +907,19 @@ MAP_SUMMARY_TASKS_MAX = 20
 #: The keys of one task of a summary session. The title is untrusted text.
 MAP_TASK_KEYS: tuple[str, ...] = ("number", "title")
 
-#: The only value of ``detail``.
+#: The values of ``detail``.
 MAP_DETAIL_SUMMARY = "summary"
+#: AMR-7 (task 4208). The whole tree: the summary and the sub-agent rows.
+MAP_DETAIL_TREE = "tree"
+MAP_DETAILS: frozenset[str] = frozenset({MAP_DETAIL_SUMMARY, MAP_DETAIL_TREE})
+
+#: AMR-7. The most sub-agent rows of one session on the tree.
+MAP_TREE_SUBAGENTS_MAX = 50
+#: AMR-7. The most nodes of one tree: the sessions, the context rows and the
+#: sub-agent rows. The sessions keep the cap of the summary and come first.
+MAP_TREE_NODES_MAX = 2000
+#: AMR-7. The keys of ``truncated_counts``: how many of each the caps left out.
+MAP_TREE_CUT_KEYS: tuple[str, ...] = ("sessions", "subagents")
 
 #: The shape of a node id (:data:`_NODE_SQL`).
 MAP_NODE_ID = re.compile(r"[0-9a-f]{24}")
@@ -954,7 +976,8 @@ SELECT node_id,
        bool_or(is_open AND state = 'waiting') AS waiting,
        COALESCE(bool_and(quiet) FILTER (WHERE is_open), false) AS all_quiet,
        """ + _END_STATUS_SQL + """ AS end_status,
-       sum(count(*) FILTER (WHERE is_open)) OVER () AS total_runs
+       sum(count(*) FILTER (WHERE is_open)) OVER () AS total_runs,
+       count(*) OVER () AS total_nodes
   FROM cur
  WHERE {node}
  GROUP BY node_id
@@ -1166,14 +1189,44 @@ SELECT """ + CHILD_COLUMNS + """, cur.node_id,
 """
 
 
+#: AMR-7 (task 4208). The sub-agents of the listed nodes for ``detail=tree``,
+#: by the reach rule of :data:`_MAP_CHILD_COUNTS_SQL`: a child is reachable
+#: ONLY through a run of ``cur``, so through the ONE ``seen`` text. A job is
+#: not a sub-agent (``job_kind IS NULL``). Each node keeps at most ``:per``
+#: rows: the open ones first, then the failed ones, then the newest. The nodes
+#: come in the order of ``:nodes``, the order of the summary, so the cap of
+#: ``:cap`` rows cuts the sub-agents of the last nodes first.
+_MAP_TREE_CHILDREN_SQL = _MAP_CUR_CTE + """, kids AS (
+    SELECT """ + CHILD_COLUMNS + """, cur.node_id,
+           CASE WHEN c.status IN ({open}) THEN """ + run_life_at_sql("c") + """
+                ELSE COALESCE(c.ended_at, c.last_activity_at) END AS life_at,
+           COALESCE(c.started_at, c.created_at) AS run_at,
+           (c.status IN ({open})) AS is_open,
+           row_number() OVER (PARTITION BY cur.node_id
+                              ORDER BY (c.status IN ({open})) DESC, (c.status = 'failed') DESC,
+                                       c.created_at DESC, c.id DESC) AS pos
+      FROM cur
+      JOIN pm_agent_runs c ON c.kind = 'child' AND c.parent_run_id = cur.id
+       AND c.job_kind IS NULL
+       AND c.organization_id = """ + BOUND_ORG_SQL + """
+     WHERE cur.node_id = ANY(CAST(:nodes AS text[]))
+)
+SELECT *
+  FROM kids
+ WHERE pos <= :per
+ ORDER BY array_position(CAST(:nodes AS text[]), node_id), pos
+ LIMIT :cap
+"""
+
+
 def parse_map_extra(detail: Any, session: Any) -> tuple[str | None, str | None] | None:
     """``(detail, node id)`` of a map read at scale, or ``None`` for a bad value.
 
-    *detail* is absent, or ``summary``. *session* is absent, or a node id of
-    :data:`MAP_NODE_ID`. The two together are a bad value. The check reads
-    nothing, and it echoes nothing.
+    *detail* is absent, ``summary`` or ``tree`` (AMR-7). *session* is absent,
+    or a node id of :data:`MAP_NODE_ID`. The two together are a bad value. The
+    check reads nothing, and it echoes nothing.
     """
-    if detail is not None and (detail != MAP_DETAIL_SUMMARY or session is not None):
+    if detail is not None and (detail not in MAP_DETAILS or session is not None):
         return None
     if session is not None and (
         not isinstance(session, str) or MAP_NODE_ID.fullmatch(session) is None
@@ -1496,7 +1549,9 @@ async def _map_scope(
     return vis, admin, led, _viewer(admin, led)
 
 
-async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> dict[str, Any]:
+async def _agent_map_summary(
+    user: UserContext, *, project_id: str | None, tree: bool = False,
+) -> dict[str, Any]:
     """``detail=summary`` (AMR-4, ``agent_coordination.md`` §3.12.9).
 
     The session nodes, ONE lead run of each, the lines, a count of the
@@ -1509,6 +1564,13 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
     AMR-5b: with a ``project_id``, ``sessions`` also holds a context row for
     each orchestrator of a listed lane whose run is outside the project
     (:func:`_outside_project`). It counts in no person, run or ``count``.
+
+    AMR-7 (task 4208): with *tree*, ``children`` holds the sub-agent rows of
+    each listed session (:data:`MAP_CHILD_KEYS`), at most
+    :data:`MAP_TREE_SUBAGENTS_MAX` for a session and :data:`MAP_TREE_NODES_MAX`
+    nodes in all, and ``truncated_counts`` says what the caps left out. The
+    rows come from :data:`_MAP_TREE_CHILDREN_SQL`, over the same ``cur`` and
+    the same ``seen`` text as the counts. So no rule of reach is added.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -1539,6 +1601,11 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
         counted = await read(_MAP_CHILD_COUNTS_SQL, nodes=nodes) if nodes else []
         outside = await _outside_project(db, vis, read, nodes) if scoped and nodes else None
         jobs_counted = await read(_MAP_JOB_COUNTS_SQL, nodes=nodes) if nodes else []
+        room = MAP_TREE_NODES_MAX - len(kept) - len(outside.contexts if outside else [])
+        kids = await read(
+            _MAP_TREE_CHILDREN_SQL, nodes=[str(s.node_id) for s in kept],
+            per=MAP_TREE_SUBAGENTS_MAX, cap=room,
+        ) if tree and nodes and room > 0 else []
         view = await _ref_view(
             db, _map_sql(_MAP_REF_RUNS_SQL, vis=vis, admin=admin, scoped=scoped), params,
             [r for r in ranked if r.task_rank == 1], admin=admin, me=me)
@@ -1553,6 +1620,14 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
         tasks.setdefault(str(r.node_id), []).append(_task_words(r))
     pairs = sorted({(str(x.from_id), str(x.to_id)) for x in lines[:MAP_SUMMARY_SESSIONS_MAX]}
                    | (outside.lines if outside else set()))
+    extra: dict[str, Any] = {}
+    if tree:
+        # The sub-agents that the counts hold and the rows left out, so the map says so.
+        held = sum(int(c.total or 0) for c in counted)
+        extra["truncated_counts"] = {
+            "sessions": max(0, int(sessions[0].total_nodes or 0) - len(kept)) if sessions else 0,
+            "subagents": max(0, held - len(kids)),
+        }
     return {
         "people": _people_of(kept),
         "sessions": [{
@@ -1565,13 +1640,15 @@ async def _agent_map_summary(user: UserContext, *, project_id: str | None) -> di
         "runs": [_run_row(r, view)
                  for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
         "lines": [{"from": f, "to": t} for f, t in pairs[:MAP_SUMMARY_SESSIONS_MAX]],
-        "children": [],
+        "children": [_child_row(c, _child_state(c, bool(c.is_open))) for c in kids],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(sessions) > MAP_SUMMARY_SESSIONS_MAX
                       or len(lines) > MAP_SUMMARY_SESSIONS_MAX
                       or len(pairs) > MAP_SUMMARY_SESSIONS_MAX
-                      or bool(outside and outside.truncated)),
+                      or bool(outside and outside.truncated)
+                      or any(extra.get("truncated_counts", {}).values())),
         "viewer": viewer,
+        **extra,
     }
 
 

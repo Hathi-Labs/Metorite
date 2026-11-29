@@ -3626,6 +3626,8 @@ export interface AgentMapQuery {
   summary?: boolean;
   /** AMR-4: the runs and the sub-agents of one session node. */
   session?: string;
+  /** AMR-7: the summary and the sub-agent rows of each session (`detail=tree`). */
+  tree?: boolean;
 }
 
 /** The query string of one map read. `project_id` is present only for a project. */
@@ -3633,9 +3635,30 @@ export function agentMapQuery(opts: AgentMapQuery = {}): string {
   let query = "shape=map";
   if (opts.projectId) query += `&project_id=${encodeURIComponent(opts.projectId)}`;
   if (opts.session) return `${query}&session=${encodeURIComponent(opts.session)}`;
+  if (opts.tree) return `${query}&detail=tree`;
   if (opts.summary) return `${query}&detail=summary`;
   if (opts.showQuiet) query += "&show_quiet=true";
   return query;
+}
+
+/** Which map read one refresh makes: the plain map, the summary (Active) or the tree (All). */
+export type MapDetail = "plain" | "summary" | "tree";
+
+/**
+ * AMR-7. The one read of a refresh of the Agents canvas. With the lenses on,
+ * Active reads the summary and All reads the tree. The tree holds the whole
+ * summary, so All never reads the summary too.
+ */
+export function mapDetail(lenses: boolean, mode: "active" | "all"): MapDetail {
+  if (!lenses) return "plain";
+  return mode === "all" ? "tree" : "summary";
+}
+
+/** The query of one read of `detail`. Exactly one query, so one call for each refresh. */
+export function mapReadQuery(detail: MapDetail, opts: { showQuiet?: boolean; projectId?: string } = {}): AgentMapQuery {
+  if (detail === "tree") return { projectId: opts.projectId, tree: true };
+  if (detail === "summary") return { projectId: opts.projectId, summary: true };
+  return { projectId: opts.projectId, showQuiet: opts.showQuiet };
 }
 
 /**

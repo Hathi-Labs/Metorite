@@ -289,9 +289,10 @@ _CHILD = re.compile(r"\bparent_run_id\b|\bkind\s*(?:=|<>|!=)\s*'(?:run|child)'")
 
 
 #: The statements of ``agent_summary.py`` that read a child run, sorted. Each
-#: reaches a child only through a run of the one ``seen`` text.
+#: reaches a child only through a run of the one ``seen`` text. AMR-7 (task
+#: 4208) adds ``_MAP_TREE_CHILDREN_SQL``, the sub-agent rows of ``detail=tree``.
 _CHILD_READS = ["_MAP_CHILDREN_SQL", "_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
-                "_MAP_NODE_CHILDREN_SQL"]
+                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL"]
 
 #: SW-116. The column of the kind of a job, as code reads it.
 _JOB = re.compile(r"\bjob_kind\b")
@@ -828,7 +829,10 @@ class TestTheChildGrantsNothing:
         """One writer and one reader of a child: ``agent_runs.py``. The edge
         tool is SW-114's. SW-110 adds the second reader: the map read of
         ``agent_summary.py``, which names them in ``_MAP_CHILDREN_SQL`` only
-        (:meth:`test_the_map_reads_the_child_columns_in_one_statement`)."""
+        (:meth:`test_the_map_reads_the_child_columns_in_one_statement`).
+        SW-119 adds the third reader: ``work_stage.py`` reads the children of
+        the runs of tasks that the caller already sees, for the stage only.
+        ``test_work_stage.py`` fences that no arm of it filters on the label."""
         found = []
         for top in ("apps", "packages"):
             for path in sorted((_REPO / top).rglob("*.py")):
@@ -837,7 +841,8 @@ class TestTheChildGrantsNothing:
                 if _CHILD.search(_read(path)):
                     found.append(path.relative_to(_REPO).as_posix())
         assert found == ["apps/services/gateway/gateway/routes/projects/agent_runs.py",
-                         "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+                         "apps/services/gateway/gateway/routes/projects/agent_summary.py",
+                         "apps/services/gateway/gateway/routes/projects/work_stage.py"], found
 
     def test_the_map_reads_the_child_columns_in_one_statement(self) -> None:
         """SW-110 (§3.12.4 rules 1 and 2). In ``agent_summary.py``, only the
@@ -860,7 +865,7 @@ class TestTheChildGrantsNothing:
         # AMR-4: the two reads over ``cur`` hold the same rule after ``FROM cur``.
         assert "FROM cur" not in agent_summary._MAP_CUR_CTE
         for sql in (agent_summary._MAP_CHILD_COUNTS_SQL, agent_summary._MAP_JOB_COUNTS_SQL,
-                    agent_summary._MAP_NODE_CHILDREN_SQL):
+                    agent_summary._MAP_NODE_CHILDREN_SQL, agent_summary._MAP_TREE_CHILDREN_SQL):
             tail = sql.split("FROM cur", 1)[1]
             assert not _LABEL.search(tail), tail
 
@@ -942,6 +947,9 @@ class TestTheJobGrantsNothing:
                 assert not _JOB.search(found.group(0)), (path.name, found.group(0))
 
     def test_only_the_job_code_names_the_job_kind(self) -> None:
+        """SW-119: ``work_stage.py`` reads ``job_kind`` to give a stage, a
+        display value. No arm of it filters on the kind
+        (``test_work_stage.py``)."""
         found = []
         for top in ("apps", "packages"):
             for path in sorted((_REPO / top).rglob("*.py")):
@@ -951,12 +959,14 @@ class TestTheJobGrantsNothing:
                     found.append(path.relative_to(_REPO).as_posix())
         assert found == ["apps/services/agent_edge/agent_edge/tools.py",
                          "apps/services/gateway/gateway/routes/projects/agent_runs.py",
-                         "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+                         "apps/services/gateway/gateway/routes/projects/agent_summary.py",
+                         "apps/services/gateway/gateway/routes/projects/work_stage.py"], found
 
     def test_the_map_reads_the_job_kind_only_to_split_the_counts(self) -> None:
-        """In ``agent_summary.py`` only the two count reads name ``job_kind``
-        in SQL. The reach rule and the ``seen`` text never do. The other
-        names are the Python of the answer rows."""
+        """In ``agent_summary.py`` only the two count reads and the sub-agent
+        rows of the tree (AMR-7) name ``job_kind`` in SQL, each only to split a
+        job from a sub-agent. The reach rule and the ``seen`` text never do.
+        The other names are the Python of the answer rows."""
         source = _read(_GATEWAY / "agent_summary.py")
         in_sql = []
         for node in ast.parse(source).body:
@@ -965,11 +975,13 @@ class TestTheJobGrantsNothing:
                                   if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
                 if _JOB.search(joined):
                     in_sql.append(node.targets[0].id)
-        assert sorted(in_sql) == ["_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL"], in_sql
+        assert sorted(in_sql) == ["_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
+                                  "_MAP_TREE_CHILDREN_SQL"], in_sql
         for admin in (True, False):
             assert not _JOB.search(agent_summary._reach_sql(admin)), admin
         assert "job_kind IS NULL" in agent_summary._MAP_CHILD_COUNTS_SQL
         assert "job_kind IS NOT NULL" in agent_summary._MAP_JOB_COUNTS_SQL
+        assert "job_kind IS NULL" in agent_summary._MAP_TREE_CHILDREN_SQL
 
     def test_the_session_key_never_meets_the_job_kind(self) -> None:
         files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py"]

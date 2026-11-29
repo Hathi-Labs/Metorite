@@ -15,6 +15,12 @@
  * now. A click on a station filters the map to the cards it holds. A click on
  * a People row opens the questions. Each card draws at most one baton line.
  *
+ * AMR-7 (task 4208): under All, the map is the whole tree, with a machine
+ * level between the person and the orchestrator. Each parent node keeps its
+ * chevron. Shift and a click on a chevron folds or opens the whole branch. A
+ * click on a node selects it and never changes the scope. A minimap shows
+ * where the view is, and only the nodes on screen draw.
+ *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click selects a node,
  * and the details open beside the map.
  */
@@ -23,6 +29,7 @@ import {
   Background,
   Handle,
   MarkerType,
+  MiniMap,
   Panel,
   Position,
   ReactFlow,
@@ -30,6 +37,7 @@ import {
   useReactFlow,
   useStore,
   type Edge,
+  type FitViewOptions,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -75,7 +83,9 @@ import {
   workLine,
 } from "../lib/agentLenses";
 import { NO_DATA, NO_ONE_WAITS, OLDEST_WORD, PEOPLE_STATION, STATION_WORDS, WAITS_ON_WORD, contextPlace } from "../lib/agentMap";
+import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
+import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
 import { EVERYONE } from "./AgentDetails";
 import { CARD_FACE, CHIP, CardFact, CountLine, STATE_PILL, SessionCard, SubShort, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
@@ -99,8 +109,8 @@ const BATON_DASH = "5 4";
 /** What a node can ask of the map. */
 export interface NodeActions {
   onPick: (node: GraphNode) => void;
-  /** Folds or unfolds the node in place. */
-  onFold: (node: GraphNode) => void;
+  /** Folds or unfolds the node in place. AMR-7: `deep` (Shift and a click) does the whole branch. */
+  onFold: (node: GraphNode, deep?: boolean) => void;
   onHover: (id: string | null) => void;
   /** AMR-4: opens or closes the sub-agents of a session. */
   onToggleSubs: (sessionId: string) => void;
@@ -142,8 +152,56 @@ const subagentWord = (n: number): string => `${n} ${n === 1 ? "subagent" : "suba
 export const restWord = (node: { count: number; open: boolean }): string =>
   `${node.open ? "Hide " : ""}${node.count} idle or done`;
 
-/** The one chevron of a node that folds in place. */
-function Chevron({ folded, name, onClick }: { folded: boolean; name: string; onClick: () => void }) {
+/** AMR-7: the tip of a chevron, which says what Shift does. */
+export const CHEVRON_TIP = "Shift and click: the whole branch";
+
+/**
+ * AMR-7. The large rollup must fit its card at the zoom of Fit. These are the
+ * line heights in px of the classes that draw it (`text-xl` for the name,
+ * `text-lg leading-tight` for the rollup), and the lines that each card gives
+ * the parts after "needs you". Fence: `AgentMapNodes.test.ts`.
+ */
+export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 1 } as const;
+
+/**
+ * AMR-7. The rollup of a folded node of the whole map. Under 60 % zoom the
+ * card shows its name only, so the rollup draws large. "Needs you" comes
+ * first, on a line of its own in the warning tone, so no cut ever hides it.
+ * The other parts wrap and clamp to `lines` lines. The title holds the full
+ * text.
+ */
+export function Rollup({ parts, large, lines = 2 }: { parts: readonly string[]; large: boolean; lines?: 1 | 2 }) {
+  const full = parts.join(" · ");
+  if (!large) {
+    return (
+      <span data-agent-rollup="" title={full} className="truncate text-[11px] text-muted-foreground">
+        {parts.map((part, i) => (
+          <span key={part} className={isNeedsYou(part) ? "text-warning" : undefined}>
+            {part}
+            {i < parts.length - 1 ? " · " : ""}
+          </span>
+        ))}
+      </span>
+    );
+  }
+  const need = parts.find(isNeedsYou);
+  const rest = parts.filter((part) => !isNeedsYou(part)).join(" · ");
+  return (
+    <span data-agent-rollup="large" title={full} className="flex min-w-0 flex-col text-lg leading-tight">
+      {need ? (
+        <span data-agent-rollup-need="" className="truncate text-warning">
+          {need}
+        </span>
+      ) : null}
+      <span data-agent-rollup-rest="" className={`text-muted-foreground ${lines === 1 ? "line-clamp-1" : "line-clamp-2"}`}>
+        {rest}
+      </span>
+    </span>
+  );
+}
+
+/** The one chevron of a node that folds in place. Shift and a click (`deep`) folds the whole branch. */
+function Chevron({ folded, name, onClick }: { folded: boolean; name: string; onClick: (deep: boolean) => void }) {
   return (
     <Button
       variant="ghost"
@@ -151,8 +209,9 @@ function Chevron({ folded, name, onClick }: { folded: boolean; name: string; onC
       icon={folded ? "ChevronRight" : "ChevronDown"}
       aria-label={`${folded ? "Unfold" : "Fold"} ${name}`}
       aria-expanded={!folded}
+      title={CHEVRON_TIP}
       data-agent-chevron=""
-      onClick={onClick}
+      onClick={(e) => onClick(e.shiftKey)}
       className="!absolute right-1.5 top-1.5 z-10"
     />
   );
@@ -165,12 +224,15 @@ function ring(selected: boolean): string {
 export function GraphCard({ data }: { data: NodeData }) {
   const { node, selected, nowMs, nameOf, onPick, onFold, subsOpen, namesOnly, onToggleSubs } = data;
   const pick = () => onPick(node);
-  const fold = () => onFold(node);
+  const fold = (deep: boolean) => onFold(node, deep);
   if (node.kind === "station" || node.kind === "people" || node.kind === "personrow" || node.kind === "trunk") {
     return <RailCard data={data} />;
   }
   if (node.kind === "session") {
+    // AMR-7: an agent whose sub-agent rows are folded says what it holds, at every zoom.
+    const subsFolded = node.subsOpen === false && node.session.subs.total > 0;
     return (
+      <div className="relative h-full">
       <SessionCard
         session={node.session}
         nowMs={nowMs}
@@ -182,6 +244,15 @@ export function GraphCard({ data }: { data: NodeData }) {
         onMap
         inScope={data.reach}
       />
+        {subsFolded && namesOnly ? (
+          <span
+            data-agent-rollup="large"
+            className="pointer-events-none absolute inset-x-2.5 bottom-1.5 truncate text-base text-muted-foreground"
+          >
+            {agentRollupParts(node.session).join(" · ")}
+          </span>
+        ) : null}
+      </div>
     );
   }
   if (node.kind === "rest") {
@@ -278,6 +349,8 @@ export function GraphCard({ data }: { data: NodeData }) {
   }
   if (node.kind === "person") {
     const name = nameOf(node.person);
+    /** AMR-7: the person card of the whole map. */
+    const whole = node.machines !== undefined;
     const counts = countStates(node.sessions);
     const subs = subTotals(node.sessions).total;
     return (
@@ -301,7 +374,19 @@ export function GraphCard({ data }: { data: NodeData }) {
               )}
             </span>
           </span>
-          {namesOnly ? null : node.folded ? (
+          {whole && node.folded ? (
+            namesOnly ? (
+              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large lines={ROLLUP_FIT.person} />
+            ) : (
+              <>
+                <TileCounts counts={counts} />
+                <span className="min-w-0 overflow-hidden">
+                  <Squares sessions={node.sessions} nowMs={nowMs} max={CARD_SQUARES} onPick={data.onPickSession} />
+                </span>
+                <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large={false} />
+              </>
+            )
+          ) : namesOnly ? null : node.folded ? (
             <>
               <TileCounts counts={counts} />
               <span className="min-w-0 overflow-hidden">
@@ -317,6 +402,44 @@ export function GraphCard({ data }: { data: NodeData }) {
           )}
         </div>
         {node.canFold ? <Chevron folded={node.folded} name={name} onClick={fold} /> : null}
+      </div>
+    );
+  }
+  if (node.kind === "machine") {
+    // AMR-7: one machine of one person on the whole map. The rollup shows open or folded.
+    const kind = hostKindWord(node.place.kind);
+    const source = hostSourceWord(node.place.source);
+    const rollup = rollupText(node.sessions);
+    return (
+      <div className="relative h-full">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-pressed={selected}
+          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.`}
+          onClick={pick}
+          onKeyDown={pressKeys(pick)}
+          data-agent-graph-machine={node.folded ? "folded" : "open"}
+          className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-lg border border-border bg-card px-2.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
+        >
+          <span className="flex min-w-0 items-center gap-1.5 pr-6">
+            <Icon name={hostKindIcon(node.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{node.label}</span>
+          </span>
+          {namesOnly ? (
+            // Under 60 % zoom only a folded machine keeps its rollup: an open one shows what it holds.
+            node.folded ? (
+              <span data-agent-rollup="large" className="truncate text-base text-muted-foreground">
+                {rollup}
+              </span>
+            ) : null
+          ) : (
+            <span data-agent-rollup="" className="truncate text-[11px] text-muted-foreground">
+              {rollup}
+            </span>
+          )}
+        </div>
+        {node.canFold ? <Chevron folded={node.folded} name={`machine ${node.label}`} onClick={fold} /> : null}
       </div>
     );
   }
@@ -350,7 +473,11 @@ export function GraphCard({ data }: { data: NodeData }) {
   const s = node.session;
   const place = `${machineWord(s)}${s.model ? ` · ${s.model}` : ""}`;
   const fact = cardFact(s, nowMs, data.reach);
-  const folded = `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
+  // AMR-7: a folded orchestrator of the whole map says what it holds, as a rollup.
+  const folded =
+    node.subsOpen !== undefined
+      ? rollupText(node.members.slice(1))
+      : `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
   const age = relativeTime(s.lastAt, nowMs);
   return (
     <div className="relative h-full">
@@ -370,6 +497,9 @@ export function GraphCard({ data }: { data: NodeData }) {
             <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
             {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
           </span>
+          {namesOnly && node.folded && node.subsOpen !== undefined ? (
+            <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
+          ) : null}
           {namesOnly ? null : (
             <>
               <span className="flex min-w-0 items-center gap-1.5">
@@ -542,7 +672,8 @@ function FlowNode({ data }: NodeProps<Node<NodeData>>) {
         onFocus={() => onHover(node.id)}
         onBlur={() => onHover(null)}
         // `nopan` lets a press reach the card. `nodrag` stops a drag from a card.
-        className={`nopan nodrag pointer-events-auto transition-opacity motion-reduce:transition-none ${dim ? "opacity-25" : ""}`}
+        data-agent-fade={node.fade}
+        className={`nopan nodrag pointer-events-auto transition-opacity motion-reduce:transition-none ${dim || node.fade === "miss" ? "opacity-25" : node.fade === "quiet" ? "opacity-60" : ""}`}
       >
         <GraphCard data={data} />
       </div>
@@ -561,6 +692,9 @@ export function readingOrder<N extends { x: number; y: number }>(nodes: readonly
 /** The move of a node to its new place (decision G4). */
 export const NODE_MOVE = "transition-transform duration-200 ease-out motion-reduce:transition-none";
 const MIN_ZOOM = 0.3;
+/** AMR-7: the whole map can be large, so it zooms further out. Under 60 % a card shows its name only. */
+const WHOLE_MIN_ZOOM = 0.1;
+export const MINIMAP_LABEL = "Where the view is on the map";
 const MAX_ZOOM = 2;
 /** The first view never shrinks the cards below this: a tall graph starts at its top. */
 const READABLE_ZOOM = 0.85;
@@ -615,6 +749,25 @@ function CenterOn({ graph, focus }: { graph: Graph; focus: GraphFocus | null }) 
     }, 180);
     return () => window.clearTimeout(timer);
   }, [focus, graph, getZoom, setCenter]);
+  return null;
+}
+
+/**
+ * AMR-7. Find on the whole map: Fit centres on the matches, once for each new
+ * find. A refresh with the same find moves nothing (decision G4).
+ */
+function FitMatches({ graph, find }: { graph: Graph; find: string }) {
+  const { fitView } = useReactFlow();
+  const done = useRef("");
+  useEffect(() => {
+    const ids = graph.matches ?? [];
+    if (!find || ids.length === 0 || done.current === find) return undefined;
+    const timer = window.setTimeout(() => {
+      done.current = find;
+      void fitView({ nodes: ids.map((id) => ({ id })), padding: 0.2, maxZoom: 1 });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [graph, find, fitView]);
   return null;
 }
 
@@ -749,25 +902,98 @@ function ShowSubs({ box, graph, sessionId }: { box: React.RefObject<HTMLDivEleme
   return null;
 }
 
-function Controls({ legend, onLegend }: { legend: boolean; onLegend: () => void }) {
+/** AMR-7: the size of the minimap, in px. It docks beside the bar of controls. */
+export const MINIMAP_SIZE = { width: 168, height: 104 } as const;
+export const MINIMAP_TOGGLE = "Minimap";
+/** The space that Fit leaves at the bottom of the box while the minimap shows: the bar or the minimap, then a gap. */
+const MINIMAP_ROOM = `${MINIMAP_SIZE.height + 24}px` as const;
+
+/**
+ * The fit of the Fit button. AMR-7: with the minimap docked at the bottom left,
+ * the fit leaves its height free, so no card fits under it.
+ */
+export function fitPadding(minimap: boolean): NonNullable<FitViewOptions["padding"]> {
+  return minimap ? { top: "24px", right: "24px", left: "24px", bottom: MINIMAP_ROOM } : 0.06;
+}
+
+function Controls({
+  legend,
+  onLegend,
+  matches,
+  minimap,
+  onMinimap,
+}: {
+  legend: boolean;
+  onLegend: () => void;
+  matches?: readonly string[];
+  /** AMR-7: `null` on a map with no minimap. Else whether it shows. */
+  minimap: boolean | null;
+  onMinimap?: () => void;
+}) {
   const flow = useReactFlow();
+  const bar = useRef<HTMLDivElement | null>(null);
+  const [barWidth, setBarWidth] = useState(0);
+  useEffect(() => {
+    const el = bar.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const watch = new ResizeObserver(() => setBarWidth(el.getBoundingClientRect().width));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  // AMR-7: with a find on the whole map, Fit centres on the matches.
+  const fit = () =>
+    void flow.fitView(
+      matches && matches.length > 0
+        ? { nodes: matches.map((id) => ({ id })), padding: 0.2, maxZoom: 1 }
+        : { padding: fitPadding(minimap === true), maxZoom: 1 },
+    );
   return (
-    <Panel position="bottom-left">
-      <div
-        role="group"
-        aria-label="Map controls"
-        className="flex items-center gap-0.5 rounded-xl border border-border bg-card p-1 shadow-md"
-      >
-        <Button variant="ghost" size="sm" icon="Scan" onClick={() => void flow.fitView({ padding: 0.06, maxZoom: 1 })}>
-          Fit
-        </Button>
-        <Button variant="ghost" size="icon-sm" icon="Minus" aria-label="Zoom out" onClick={() => void flow.zoomOut()} />
-        <Button variant="ghost" size="icon-sm" icon="Plus" aria-label="Zoom in" onClick={() => void flow.zoomIn()} />
-        <Button variant="ghost" size="sm" icon="Info" selected={legend} aria-expanded={legend} onClick={onLegend}>
-          {LEGEND_LABEL}
-        </Button>
-      </div>
-    </Panel>
+    <>
+      <Panel position="bottom-left">
+        <div
+          ref={bar}
+          role="group"
+          aria-label="Map controls"
+          className="flex items-center gap-0.5 rounded-xl border border-border bg-card p-1 shadow-md"
+        >
+          <Button variant="ghost" size="sm" icon="Scan" onClick={fit}>
+            Fit
+          </Button>
+          <Button variant="ghost" size="icon-sm" icon="Minus" aria-label="Zoom out" onClick={() => void flow.zoomOut()} />
+          <Button variant="ghost" size="icon-sm" icon="Plus" aria-label="Zoom in" onClick={() => void flow.zoomIn()} />
+          <Button variant="ghost" size="sm" icon="Info" selected={legend} aria-expanded={legend} onClick={onLegend}>
+            {LEGEND_LABEL}
+          </Button>
+          {minimap !== null ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              icon="Map"
+              selected={minimap}
+              aria-pressed={minimap}
+              aria-label={MINIMAP_TOGGLE}
+              title={MINIMAP_TOGGLE}
+              data-agent-minimap-toggle=""
+              onClick={onMinimap}
+            />
+          ) : null}
+        </div>
+      </Panel>
+      {minimap ? (
+        // Docked beside the bar, at the bottom left: never over the rail at the right.
+        <MiniMap
+          position="bottom-left"
+          pannable
+          zoomable
+          ariaLabel={MINIMAP_LABEL}
+          nodeColor="var(--muted-foreground)"
+          maskColor="color-mix(in srgb, var(--background) 70%, transparent)"
+          bgColor="var(--card)"
+          className="!rounded-lg !border !border-border"
+          style={{ width: MINIMAP_SIZE.width, height: MINIMAP_SIZE.height, marginLeft: barWidth > 0 ? barWidth + 24 : 300 }}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -848,9 +1074,22 @@ export interface AgentGraphLensProps {
   subs?: GraphOptions["subs"];
   actions: Omit<NodeActions, "onHover" | "onPickId">;
   focus?: GraphFocus | null;
+  /** AMR-7: whether the minimap of the whole map shows. The member keeps the choice. */
+  minimap?: boolean;
+  onMinimap?: () => void;
 }
 
-export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null, actions, focus = null }: AgentGraphLensProps) {
+export function AgentGraphLens({
+  model,
+  options,
+  selectedId,
+  nowMs,
+  subs = null,
+  actions,
+  focus = null,
+  minimap = false,
+  onMinimap,
+}: AgentGraphLensProps) {
   const { resolvedTheme } = useTheme();
   const unit = useRootScale();
   const box = useRef<HTMLDivElement | null>(null);
@@ -858,6 +1097,7 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
   const [hover, setHover] = useState<string | null>(null);
   const [namesOnly, setNamesOnly] = useState(false);
   const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
+  const whole = Boolean(options.whole);
   const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow } = actions;
   const pickId = useCallback(
     (sessionId: string) => {
@@ -889,7 +1129,9 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
           onPick,
           onFold,
           onHover: setHover,
-          subsOpen: (node.kind === "session" || node.kind === "orch") && subs?.sessionId === node.session.id,
+          subsOpen:
+            (node.kind === "session" || node.kind === "orch") &&
+            (node.subsOpen ?? subs?.sessionId === node.session.id),
           namesOnly,
           onToggleSubs,
           onRest,
@@ -968,19 +1210,32 @@ export function AgentGraphLens({ model, options, selectedId, nowMs, subs = null,
           zoomOnDoubleClick={false}
           colorMode={resolvedTheme === "light" ? "light" : "dark"}
           style={{ "--xy-background-color": "transparent" } as React.CSSProperties}
-          minZoom={MIN_ZOOM}
+          minZoom={whole ? WHOLE_MIN_ZOOM : MIN_ZOOM}
           maxZoom={MAX_ZOOM}
+          // AMR-7: the whole map can hold 2000 nodes, so only the nodes on screen draw.
+          onlyRenderVisibleElements={whole}
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} size={1.2} />
-          <StartView box={box} graph={graph} resetKey={`${options.person}|${options.mode}|${options.find.trim()}|${options.rail?.picked ?? ""}|${unit}`} />
+          <StartView
+            box={box}
+            graph={graph}
+            resetKey={`${options.person}|${options.mode}|${whole ? "" : options.find.trim()}|${options.rail?.picked ?? ""}|${unit}`}
+          />
           <ZoomWatch onChange={setNamesOnly} />
           <CenterOn graph={graph} focus={focus} />
           <KeepSelected box={box} graph={graph} selectedId={selectedId} />
           <KeepRail box={box} graph={graph} />
           <ShowSubs box={box} graph={graph} sessionId={subs?.sessionId ?? null} />
+          {whole ? <FitMatches graph={graph} find={options.find.trim()} /> : null}
           {legend ? <Legend /> : null}
-          <Controls legend={legend} onLegend={() => setLegend((v) => !v)} />
+          <Controls
+            legend={legend}
+            onLegend={() => setLegend((v) => !v)}
+            matches={graph.matches}
+            minimap={whole ? minimap : null}
+            onMinimap={onMinimap}
+          />
         </ReactFlow>
       </ReactFlowProvider>
     </div>
