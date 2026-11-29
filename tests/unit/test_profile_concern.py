@@ -109,7 +109,9 @@ def test_a_no_keeps_nothing(watch_chat) -> None:
 def test_a_concern_needs_the_offer(watch_chat) -> None:
     """§20.1 item 2: no plain save, no replace and no area writes a concern."""
     out = _run(pt.profile_remember("overdue invoices", "concern"))
-    assert _refused(out, "invalid") == pt.CONCERN_OFFER_ONLY
+    # Review P2: the reason `no_offer` hides the receipt, so the member never
+    # sees an empty "Not saved".
+    assert _refused(out, "no_offer") == pt.CONCERN_OFFER_ONLY
     for kw in ({"replaces": "f0001"}, {"area": "goals"}):
         text = _refused(_run(_offer(**kw)), "no_offer")
         assert text.startswith(pt.FOR_ASSISTANT) and "a concern is kept only" in text
@@ -196,3 +198,19 @@ def test_the_concern_line_follows_the_org(monkeypatch) -> None:
     # The card writes off: no concern line, even with the concerns on.
     _card_writes(monkeypatch, "")
     assert "kind concern" not in _build(monkeypatch, True).kwargs["instructions"]
+
+
+def test_a_forgotten_concern_offers_no_undo(watch_chat) -> None:
+    """Review P2: a concern comes back only through a new offer, so its forget
+    gives no undo line for the card and no "To undo" for the model."""
+    watch_chat.profile["facts"].append(
+        {"id": "f0009", "text": "late payroll", "kind": "concern"})
+    out = _run(pt.profile_forget("f0009"))
+    assert not out.startswith(pt.UNDO_PREFIX)
+    assert _status_of(out)["status"] == "saved"
+    assert pt.TO_UNDO not in out and pt.CONCERN_FORGOT in out
+
+
+def test_a_spoken_undo_of_a_concern_says_why() -> None:
+    """Review P2: the gateway's undo refusal of a concern has its own words."""
+    assert pt._UNDO_REFUSALS["concern_offer_only"] != "There is no change to undo."

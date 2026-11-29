@@ -876,6 +876,8 @@ OFFER_YES = "1"
 CONCERN_OFFER_ONLY = (f"{FOR_ASSISTANT} a concern is kept only through an offer: call "
                       "profile_remember with offer=true, with no replaces and no area. "
                       "Nothing saved.")
+#: The end of the result of a forgotten concern: no undo (PZ-54 review).
+CONCERN_FORGOT = "It does not come back with an undo. Offer it again only if the member asks."
 #: The machine reason of an offer that may not run here or now.
 NO_OFFER = "no_offer"
 #: A second offer in one chat. Only the model reads it: the receipt shows no
@@ -1065,7 +1067,9 @@ async def _plan_fact(text: Any, kind: Any, replaces: Any, sensitive: Any, area: 
         # A concern of an org with the concerns off reads as before PZ-54.
         raise _Refused(f"The kind is one of {', '.join(PLAIN_FACT_KINDS)}. Nothing saved.")
     if concern and (not offering or str(replaces or "").strip() or str(area or "").strip()):
-        raise _Refused(CONCERN_OFFER_ONLY)
+        # The reason `no_offer` hides the receipt, as for an offer that may
+        # not run: the member never sees an empty "Not saved" (review P2).
+        raise _Refused(CONCERN_OFFER_ONLY, NO_OFFER)
     said = _own_text(text)
     if not 1 <= len(said) <= FACT_MAX:
         raise _Refused(f"Give a fact of 1 to {FACT_MAX} characters. Nothing saved.")
@@ -1253,6 +1257,11 @@ async def profile_forget(id: str) -> str:
     if status >= 400:
         raise _Refused("The profile refused to forget that fact. Nothing changed.")
     text, kind = str(prior.get("text") or ""), str(prior.get("kind") or "about")
+    if kind == CONCERN:
+        # A concern comes back only through a new offer, so its forget has no
+        # Undo, on the card or spoken (PZ-54 review P2).
+        return "\n".join([_status("saved"),
+                          f"Forgot: «{clean(text, FACT_MAX)}». {CONCERN_FORGOT}"])
     return _changed({"op": "post", "path": "facts", "body": {"text": text, "kind": kind}},
                     f"Forgot: «{clean(text, FACT_MAX)}». {TO_UNDO}")
 
@@ -1529,6 +1538,8 @@ async def profile_alias(alias: str, email: str = "") -> str:
 _UNDO_REFUSALS = {
     "too_old": "Your last change is more than 15 minutes old. Change it in Settings.",
     "changed_since": "Your profile changed after that. Change it in Settings.",
+    # PZ-54: an undo never brings a concern back.
+    "concern_offer_only": "A watched worry comes back only when you say yes to it again.",
 }
 
 
