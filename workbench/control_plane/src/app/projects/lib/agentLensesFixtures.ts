@@ -211,3 +211,52 @@ export function batonFleet(): AgentMap {
     ],
   );
 }
+
+/**
+ * AMR-10. The ended fold and the program strip, at `BATON_NOW`. `boss` (on
+ * "Vijay PC") dispatched `live` and `fresh` (on "metorite-home"). `fresh` has
+ * been quiet for 2 hours, and `old` for 3 days. `gone` ended (Done) and
+ * `broke` failed, so the read sends both with no open run. Each row is a shape
+ * of `_session_row` and `_run_row` (`agent_summary.py`).
+ */
+export function endedFleet(): AgentMap {
+  return mapOf(
+    [
+      session("boss", { host: "Vijay PC", last_at: ago(1) }),
+      session("live", { host: "metorite-home", last_at: ago(2) }),
+      session("fresh", { host: "metorite-home", state: "quiet", last_at: ago(120), quiet_last_at: ago(120), quiet_count: 1 }),
+      session("old", { state: "quiet", last_at: ago(3 * 24 * 60), quiet_last_at: ago(3 * 24 * 60), quiet_count: 1 }),
+      session("gone", { state: "done", last_at: ago(300), run_count: 0 }),
+      session("broke", { state: "failed", last_at: ago(60), run_count: 0 }),
+    ],
+    [
+      run("r-boss", "boss", { last_at: ago(1) }),
+      run("r-live", "live", { last_at: ago(2) }),
+      run("r-fresh", "fresh", { state: "stale", quiet: true, last_at: ago(120) }),
+      run("r-old", "old", { state: "stale", quiet: true, last_at: ago(3 * 24 * 60) }),
+      run("r-gone", "gone", { state: "completed", last_at: ago(300) }),
+      run("r-broke", "broke", { state: "failed", last_at: ago(60) }),
+    ],
+    [
+      { from: "boss", to: "live" },
+      { from: "boss", to: "fresh" },
+    ],
+  );
+}
+
+/**
+ * AMR-10, the case of 2026-11-28. `boss` (on "Vijay PC") has been quiet for 3
+ * days, and its lane `lane` (on "metorite-home") works. SW-109 reads the boss
+ * as Waiting, but its own state from the read is `quiet`.
+ */
+export function quietBossFleet(): AgentMap {
+  const days3 = ago(3 * 24 * 60);
+  return mapOf(
+    [
+      session("boss", { host: "Vijay PC", state: "quiet", last_at: days3, quiet_last_at: days3, quiet_count: 1 }),
+      session("lane", { host: "metorite-home", last_at: ago(2) }),
+    ],
+    [run("r-boss", "boss", { state: "stale", quiet: true, last_at: days3 }), run("r-lane", "lane", { last_at: ago(2) })],
+    [{ from: "boss", to: "lane" }],
+  );
+}

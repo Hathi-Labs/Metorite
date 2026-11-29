@@ -26,11 +26,17 @@ role (no superuser, no BYPASSRLS):
    alias takes no place in it. A company that moves its website loses the
    old host alias, and the company that takes the host gets it;
 7. tenant isolation: org B holds the same addresses, and no sweep reads or
-   writes across the orgs.
+   writes across the orgs;
+8. KG-21, behind ``GRAPH_KEYS_ORGS``: a national contact phone links the
+   E.164 ``wa_id`` of a sender under the org's own calling code. Two
+   candidates give AMBIGUOUS, a number that ``SHARED_KEY_MIN`` contacts hold
+   links nothing, two calling codes give no default, and the flag off writes
+   what KG-5 wrote.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import uuid
 from typing import Any
@@ -524,9 +530,11 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
         assert (r.aliases, r.aliases_removed) == (2, 1)
         assert _aliases(kg, o) == {a["client"]: [moved], taker: [CLIENT]}
         member = _principal(_address("crm"), o, "feature:crm", "admin:access:manage")
+        # KG-31 (D236.2): the host alias stays stored on the taker, but no
+        # member resolves it, because only the mail of the org proves it.
         hits = await _in_org(kg, o, lambda db: resolver.resolve_alias(
             db, member, CLIENT, "customer"))
-        assert [h["ref_id"] for h in hits] == [taker]
+        assert hits == []
         assert (await _sweep(kg, o)).changes == 0
     finally:
         with kg.admin_engine.begin() as c:
@@ -537,3 +545,223 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
             c.execute(text("UPDATE crm_companies SET website = :w "
                            "WHERE id = CAST(:i AS uuid)"),
                       {"w": f"HTTPS://WWW.{CLIENT.upper()}/about", "i": a["client"]})
+
+
+# ── KG-21: the phone in E.164 form, behind GRAPH_KEYS_ORGS ──────────────────
+#
+# The org's own WhatsApp number gives the default calling code. A national
+# contact phone then meets the E.164 `wa_id` of a sender. A number that
+# `SHARED_KEY_MIN` contacts hold links nothing. With the org off the flag,
+# the sweep writes what KG-5 wrote.
+
+#: The org's own WhatsApp number in each org: an Indian number.
+OWN_NUMBER = "+91 80123 44420"
+#: A national number with 10 digits, unique to this run.
+NAT = "7" + f"{int(TAG, 16) % 10**9:09d}"
+#: A number that many contacts share, unique to this run.
+SHARED_NAT = "6" + f"{int(TAG, 16) % 10**9:09d}"
+
+
+def _national(nsn: str) -> str:
+    """*nsn* as a member writes it at home: a trunk 0 and a space."""
+    return f"0{nsn[:5]} {nsn[5:]}"
+
+
+def _wa_message(c: Any, org: str, s: dict[str, str], mid: str, wa_id: str) -> None:
+    c.execute(text(
+        "INSERT INTO wa_messages (id, account_id, chat_id, wa_message_id, sender, "
+        "organization_id) VALUES (CAST(:m AS uuid), CAST(:a AS uuid), CAST(:c AS uuid), "
+        "'wamid-' || :m, jsonb_build_object('wa_id', CAST(:w AS text), 'name', 'X'), "
+        "CAST(:o AS uuid))"),
+        {"m": mid, "a": s["wa_account"], "c": s["chat"], "w": wa_id, "o": org})
+
+
+def _contact(c: Any, org: str, cid: str, *, phone: str | None = None,
+             mobile: str | None = None) -> None:
+    c.execute(text(
+        "INSERT INTO crm_contacts (id, first_name, phone, mobile, organization_id) "
+        "VALUES (CAST(:i AS uuid), 'Key', :p, :m, CAST(:o AS uuid))"),
+        {"i": cid, "p": phone, "m": mobile, "o": org})
+
+
+@pytest.fixture
+def keyed(kg, monkeypatch):
+    """Each org's WhatsApp account holds an Indian number. The test sets
+    `graph_keys_orgs` itself. It removes each row it adds."""
+    made: dict[str, list[str]] = {"contacts": [], "messages": [], "accounts": []}
+    with kg.admin_engine.begin() as c:
+        before = {o: c.execute(text(
+            "SELECT phone_number FROM wa_accounts WHERE id = CAST(:i AS uuid)"),
+            {"i": kg.seeded[k]["wa_account"]}).scalar_one()
+            for k, o in (("a", kg.org_a), ("b", kg.org_b))}
+        for k in ("a", "b"):
+            c.execute(text("UPDATE wa_accounts SET phone_number = :n "
+                           "WHERE id = CAST(:i AS uuid)"),
+                      {"n": OWN_NUMBER, "i": kg.seeded[k]["wa_account"]})
+    kg.made = made
+    yield kg
+    with kg.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM wa_messages WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": made["messages"]})
+        c.execute(text("DELETE FROM crm_contacts WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": made["contacts"]})
+        c.execute(text("DELETE FROM wa_accounts WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": made["accounts"]})
+        for k, o in (("a", kg.org_a), ("b", kg.org_b)):
+            c.execute(text("UPDATE wa_accounts SET phone_number = :n "
+                           "WHERE id = CAST(:i AS uuid)"),
+                      {"n": before[o], "i": kg.seeded[k]["wa_account"]})
+
+
+def _keys(monkeypatch: Any, value: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "graph_keys_orgs", value, raising=False)
+
+
+@_DB_GATE
+async def test_kg21_a_national_phone_links_the_e164_whatsapp_sender(
+        keyed, monkeypatch) -> None:
+    from gateway.kb_entities import graph
+
+    kg = keyed
+    a, b = kg.seeded["a"], kg.seeded["b"]
+    nat_a, nat_b, twin, wa2 = _id(), _id(), _id(), _id()
+    kg.made["contacts"] += [nat_a, nat_b, twin]
+    kg.made["messages"].append(wa2)
+    with kg.admin_engine.begin() as c:
+        # Both orgs hold the national number. Only org A has the message.
+        _contact(c, kg.org_a, nat_a, phone=_national(NAT))
+        _contact(c, kg.org_b, nat_b, phone=_national(NAT))
+        _wa_message(c, kg.org_a, a, wa2, "91" + NAT)
+    wa2_key = ("whatsapp", wa2, "participant", "contact", nat_a)
+
+    # The flag off: the sweep writes what KG-5 wrote, and no KG-21 row.
+    _keys(monkeypatch, "")
+    await _sweep(kg, kg.org_a)
+    assert _rows(kg, kg.org_a) == _expected(a)
+
+    # The flag on: the national number meets the E.164 `wa_id`. The contact
+    # of org B is no second candidate.
+    _keys(monkeypatch, "*")
+    r = await _sweep(kg, kg.org_a)
+    assert _rows(kg, kg.org_a) == _expected(a) | {wa2_key: ONE}
+    assert r.written["participant"] == 1
+    assert (await _sweep(kg, kg.org_a)).changes == 0
+
+    # Org B links nothing of org A, and holds only its own ids.
+    await _sweep(kg, kg.org_b)
+    rows_b = _rows(kg, kg.org_b)
+    assert rows_b == _expected(b)
+    ids_b = set(b.values()) | {nat_b}
+    assert all({k[1], k[4]} <= ids_b for k in rows_b)
+    wrote = await _in_org(kg, kg.org_b, lambda db: graph.sweep_org(db, kg.org_a))
+    assert wrote.changes == 0
+
+    # A second contact with the number in E.164 form: two candidates.
+    with kg.admin_engine.begin() as c:
+        _contact(c, kg.org_a, twin, mobile="+91 " + NAT)
+    await _sweep(kg, kg.org_a)
+    rows = _rows(kg, kg.org_a)
+    assert rows[wa2_key] == HALF
+    assert rows[("whatsapp", wa2, "participant", "contact", twin)] == HALF
+
+    # The flag off again: the KG-5 form owns the rows. The national match
+    # goes, and the digits of the twin still match, now with one candidate.
+    _keys(monkeypatch, "")
+    r = await _sweep(kg, kg.org_a)
+    assert _rows(kg, kg.org_a) == _expected(a) | {
+        ("whatsapp", wa2, "participant", "contact", twin): ONE}
+    assert (r.deleted["participant"], r.updated["participant"]) == (1, 1)
+
+
+@_DB_GATE
+async def test_kg21_a_shared_number_links_nothing(keyed, monkeypatch) -> None:
+    from gateway.kb_entities import graph
+
+    kg = keyed
+    a, o = kg.seeded["a"], kg.org_a
+    wa3 = _id()
+    held = [_id() for _ in range(graph.SHARED_KEY_MIN)]
+    kg.made["contacts"] += held
+    kg.made["messages"].append(wa3)
+    _keys(monkeypatch, "*")
+    with kg.admin_engine.begin() as c:
+        _wa_message(c, o, a, wa3, "91" + SHARED_NAT)
+        # One fewer than the limit, in three forms of one number.
+        forms = (_national(SHARED_NAT), SHARED_NAT, "+91" + SHARED_NAT, "0091 " + SHARED_NAT)
+        for cid, phone in zip(held[:-1], itertools.cycle(forms), strict=False):
+            _contact(c, o, cid, phone=phone)
+    await _sweep(kg, o)
+    rows = _rows(kg, o)
+    share = ("AMBIGUOUS", round(1 / (graph.SHARED_KEY_MIN - 1), 4))
+    assert {k: v for k, v in rows.items() if k[1] == wa3} == {
+        ("whatsapp", wa3, "participant", "contact", cid): share for cid in held[:-1]}
+
+    # The limit: the number links nothing, and the rows of before go.
+    with kg.admin_engine.begin() as c:
+        _contact(c, o, held[-1], mobile=_national(SHARED_NAT))
+    r = await _sweep(kg, o)
+    assert not any(k[1] == wa3 for k in _rows(kg, o))
+    assert r.deleted["participant"] == graph.SHARED_KEY_MIN - 1
+    assert _rows(kg, o) == _expected(a)
+
+
+@_DB_GATE
+async def test_kg21_two_calling_codes_give_no_default(keyed, monkeypatch) -> None:
+    kg = keyed
+    a, o = kg.seeded["a"], kg.org_a
+    nat, plus, wa2, account = _id(), _id(), _id(), _id()
+    kg.made["contacts"] += [nat]
+    kg.made["messages"].append(wa2)
+    kg.made["accounts"].append(account)
+    _keys(monkeypatch, "*")
+    with kg.admin_engine.begin() as c:
+        # A second WhatsApp number of the org, in the US.
+        c.execute(text(
+            "INSERT INTO wa_accounts (id, user_id, phone_number, phone_number_id, "
+            "credentials_encrypted, organization_id) VALUES (CAST(:i AS uuid), :u, "
+            "'+1 415 555 0100', 'pn-' || :i, 'x', CAST(:o AS uuid))"),
+            {"i": account, "u": f"kg21-{TAG}@kg5-r8.test", "o": o})
+        _contact(c, o, nat, phone=_national(NAT))
+        _wa_message(c, o, a, wa2, "91" + NAT)
+    await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a)
+    # A number in E.164 form still links with no default.
+    kg.made["contacts"].append(plus)
+    with kg.admin_engine.begin() as c:
+        _contact(c, o, plus, phone="+91 " + NAT)
+    await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {
+        ("whatsapp", wa2, "participant", "contact", plus): ONE}
+
+
+#: A Singapore number with 10 digits, unique to this run.
+SG = "659" + f"{int(TAG, 16) % 10**7:07d}"
+
+
+@_DB_GATE
+async def test_kg21_a_foreign_number_with_no_plus_keeps_its_kg5_link(
+        keyed, monkeypatch) -> None:
+    """The org is Indian (91, 10 digits). A Singapore contact stored as
+    `65 9123 4567`, with no +, has the national length too. It gives both
+    keys, so the KG-5 link to the Singapore sender never drops."""
+    kg = keyed
+    a, o = kg.seeded["a"], kg.org_a
+    sg, wa4 = _id(), _id()
+    kg.made["contacts"].append(sg)
+    kg.made["messages"].append(wa4)
+    with kg.admin_engine.begin() as c:
+        _contact(c, o, sg, phone=f"{SG[:2]} {SG[2:6]} {SG[6:]}")
+        _wa_message(c, o, a, wa4, SG)
+    key = ("whatsapp", wa4, "participant", "contact", sg)
+
+    _keys(monkeypatch, "")
+    await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {key: ONE}
+
+    # The flag on: the same row stays, with no update and no delete.
+    _keys(monkeypatch, "*")
+    r = await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {key: ONE}
+    assert r.changes == 0, r

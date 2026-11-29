@@ -158,7 +158,19 @@ def machine(tmp_path):
     m.repo, m.dirty, m.unpushed, m.active, m.lanes, m.keep = repo, dirty, unpushed, active, lanes, keep
     m.origin, m.tree = origin, tree
     m.projects = projects.parent
-    m.gh = script(bin_ / "gh", f'cat "{prs_file}"\n')
+    calls = tmp_path / "gh-calls"
+    calls.mkdir()
+    haspr = tmp_path / "haspr"
+    haspr.write_text("", encoding="utf-8")
+    # A gh that answers by subcommand, and keeps each call's argv (NUL-separated).
+    m.gh = script(bin_ / "gh", (
+        f'n=$(ls "{calls}" | wc -l); for a in "$@"; do printf "%s\\0" "$a"; done > "{calls}/$n"\n'
+        'case "$1 $2" in\n'
+        f'  "api --paginate") cat "{prs_file}" ;;\n'
+        f'  "pr list") if grep -qx "$4" "{haspr}"; then echo \'[{{"number": 9}}]\'; else echo "[]"; fi ;;\n'
+        '  "pr create") echo "https://github.com/example/repo/pull/$n" ;;\n'
+        "esac\n"))
+    m.gh_calls, m.haspr = calls, haspr
     m.claude = script(bin_ / "claude", f'cat "{agents_file}"\n')
     return m
 
@@ -290,7 +302,7 @@ def test_off_runs_nothing(monkeypatch, capsys):
 
 
 def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S3")
+    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S4")
     monkeypatch.setenv("IDLE_WORK_NOW", str(NOW))
     made = []
     real = iw.Finder
@@ -303,7 +315,7 @@ def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(iw, "Finder", make)
     out = tmp_path / "report.tsv"
     assert iw.main(["--report", str(out)]) == 0
-    assert "no action is built yet for S3" in capsys.readouterr().out
+    assert "no action is built yet for S4" in capsys.readouterr().out
     assert made and isinstance(made[0], real)
     rows = out.read_text(encoding="utf-8").splitlines()
     assert rows and all(r.split("\t")[3] == "would" for r in rows)
@@ -658,3 +670,185 @@ def test_a_found_save_reports_the_sha_origin_holds(machine):
     time.sleep(1.1)
     f = rescue(machine)
     assert f"saved to an existing rescue ref at {held[:10]}" in rows(f, machine.dirty)[0]
+
+
+
+# ── IDLE-3: a draft PR for S3 ───────────────────────────────────────────────
+
+
+def gh_calls(m) -> list[list[str]]:
+    out = []
+    for f in sorted(m.gh_calls.iterdir(), key=lambda p: int(p.name)):
+        out.append(f.read_bytes().decode("utf-8").split("\0")[:-1])
+    return out
+
+
+def creates(m) -> list[list[str]]:
+    return [c for c in gh_calls(m) if c[:2] == ["pr", "create"]]
+
+
+def drafts(m, **kw):
+    f = finder(m, **kw)
+    f.scan()
+    f.apply({"S3"})
+    return f
+
+
+def s3_row(f, name) -> str:
+    return next(ln for ln in f.report() if ln.split("\t")[2] == "S3" and ln.split("\t")[4] == name)
+
+
+LINKED = {"devx-nopr-mt-dddd4444", "devx-boxsave-mt-77778888", "devx-aaa-later-mt-12121212"}
+
+
+def heads(m) -> list[str]:
+    return [c[c.index("--head") + 1] for c in creates(m)]
+
+
+def test_a_draft_pr_carries_the_task_and_rescue_lines(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = drafts(machine)
+    made = {c[c.index("--head") + 1]: c for c in creates(machine)}
+    assert set(made) == LINKED
+    c = made["devx-nopr-mt-dddd4444"]
+    assert "--draft" in c and c[c.index("--base") + 1] == "main"
+    body = c[c.index("--body") + 1]
+    assert body.splitlines()[:2] == ["Task: mt-dddd4444", "Rescue: no review"]
+    row = s3_row(f, "devx-nopr-mt-dddd4444")
+    assert row.split("\t")[3] == "did" and "draft PR https://github.com/example/repo/pull/" in row
+
+
+def test_a_task_only_in_a_commit_message_gets_no_draft(machine, monkeypatch):
+    """The App links a draft by the mt- id in its head name. With the id only in
+    a commit message, the draft would not be linked to its task."""
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = drafts(machine)
+    assert "devx-plain" not in heads(machine)
+    assert "the task is not in the branch name" in s3_row(f, "devx-plain")
+
+
+def test_a_draft_never_pushes_and_never_touches_a_branch_with_a_pr(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    calls = []
+
+    def runner(argv, cwd, **kw):
+        calls.append((argv, kw))
+        return iw.run(argv, cwd, **kw)
+
+    drafts(machine, runner=runner)
+    assert not any("push" in a for a, _ in calls)
+    assert "devx-haspr-mt-eeee5555" not in heads(machine) and "ishaan-feature" not in heads(machine)
+    made = [kw for a, kw in calls if a[1:3] == ["pr", "create"]]
+    assert made and all(kw.get("env", {}).get("GH_PROMPT_DISABLED") == "1" for kw in made)
+
+
+def test_a_branch_with_no_task_gets_no_draft(machine):
+    git(machine.repo, "checkout", "-q", "-b", "devx-notask", "main")
+    commit(machine.repo, "nt.txt", "work that names no task")
+    git(machine.repo, "push", "-q", "origin", "devx-notask")
+    git(machine.repo, "checkout", "-q", "main")
+    f = drafts(machine)
+    assert "devx-notask" not in heads(machine)
+    assert "no draft: no task (report only)" in s3_row(f, "devx-notask")
+
+
+def _their_commit(cwd, name):
+    (cwd / name).write_text("theirs", encoding="utf-8")
+    git(cwd, "add", name)
+    subprocess.run(["git", "commit", "-q", "-m", "their work"], cwd=cwd, check=True,
+                   env={**ENV, "GIT_AUTHOR_NAME": "Ishaan P", "GIT_AUTHOR_EMAIL": "i@example.com",
+                        "GIT_AUTHOR_DATE": f"@{int(OLD)} +0000", "GIT_COMMITTER_DATE": f"@{int(OLD)} +0000"})
+
+
+def test_another_persons_commits_get_no_draft(machine):
+    """Rule 3 for a branch with no PR: its head name is plain, its author is not ours."""
+    git(machine.repo, "checkout", "-q", "-b", "devx-pair-mt-abcd0001", "main")
+    _their_commit(machine.repo, "p.txt")
+    git(machine.repo, "push", "-q", "origin", "devx-pair-mt-abcd0001")
+    git(machine.repo, "checkout", "-q", "main")
+    f = drafts(machine)
+    assert "devx-pair-mt-abcd0001" not in heads(machine)
+    assert "another person's commits (rule 3)" in s3_row(f, "devx-pair-mt-abcd0001")
+
+
+def test_a_persons_commit_that_only_origin_holds_still_stops_the_draft(machine, tmp_path):
+    """The local ref is stale: another clone pushed a person's commit to origin.
+    The check reads the ORIGIN tip, not the local ref."""
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(machine.origin), str(other))
+    git(other, "checkout", "-q", "devx-nopr-mt-dddd4444")
+    _their_commit(other, "q.txt")
+    git(other, "push", "-q", "origin", "devx-nopr-mt-dddd4444")
+    git(machine.repo, "fetch", "-q", "origin")  # moves origin/<name>, never refs/heads/<name>
+    f = drafts(machine)
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "another person's commits (rule 3)" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_a_branch_checked_out_in_a_live_worktree_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    wt = machine.repo.parent / "wt-live"
+    git(machine.repo, "worktree", "add", "-q", str(wt), "devx-nopr-mt-dddd4444")
+    (wt / "edit.txt").write_text("typed an hour ago", encoding="utf-8")
+    age(wt / "edit.txt", NOW - 2 * 3600)
+    f = drafts(machine)
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "checked out and changed it lately" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_two_failed_creates_stop_the_drafts_of_the_run(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    seen = []
+
+    def runner(argv, cwd, **kw):
+        if argv[1:3] == ["pr", "create"]:
+            seen.append(argv)
+            return 1, ""
+        return iw.run(argv, cwd, **kw)
+
+    f = drafts(machine, runner=runner)
+    assert len(seen) == 2
+    assert sum("gh pr create failed twice" in ln for ln in f.report()) == 1
+
+
+def test_a_run_opens_at_most_the_cap(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 2)
+    f = drafts(machine)
+    assert len(creates(machine)) == 2
+    assert sum("the cap of 2 is reached" in ln for ln in f.report()) == 1
+
+
+def test_a_branch_that_got_a_pr_since_the_scan_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = finder(machine)
+    f.scan()
+    machine.haspr.write_text("devx-nopr-mt-dddd4444\n", encoding="utf-8")
+    f.apply({"S3"})
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "it has a PR now" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_a_branch_that_moved_since_the_scan_gets_no_draft(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+    f = finder(machine)
+    f.scan()
+    git(machine.repo, "checkout", "-q", "devx-nopr-mt-dddd4444")
+    commit(machine.repo, "more.txt", "more work", when=NOW)
+    git(machine.repo, "push", "-q", "origin", "devx-nopr-mt-dddd4444")
+    git(machine.repo, "checkout", "-q", "main")
+    f.apply({"S3"})
+    assert "devx-nopr-mt-dddd4444" not in heads(machine)
+    assert "the branch moved since the scan" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+def test_no_draft_opens_when_the_worktree_list_cannot_be_read(machine, monkeypatch):
+    monkeypatch.setattr(iw, "MAX_DRAFTS", 5)
+
+    def runner(argv, cwd, **kw):
+        if argv[2:4] == ["worktree", "list"]:
+            return 128, ""
+        return iw.run(argv, cwd, **kw)
+
+    f = drafts(machine, runner=runner)
+    assert creates(machine) == []
+    assert "the worktree list cannot be read" in s3_row(f, "devx-nopr-mt-dddd4444")

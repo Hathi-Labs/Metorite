@@ -50,7 +50,8 @@ import { DEFAULT_SHOWN } from "../lib/shownFields";
 import { appendTasks, nextTaskPage } from "../lib/paging";
 import { chromeKind, loadedOfTotal } from "../lib/compactChrome";
 import { type CalendarLayout, calendarGrid, calendarWindow, dayKey, shiftGrid } from "../lib/calendar";
-import { EXPORT_FILENAME, exportPath } from "../lib/export";
+import { exportFilename, exportPath } from "../lib/export";
+import type { ExportFormat } from "@/lib/export";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import type { PositionWrite } from "../lib/board";
 import {
@@ -588,15 +589,15 @@ export default function MyTasksSpace({
     reloadAll();
   }
 
-  async function exportCsv() {
+  async function exportCsv(format: ExportFormat = "csv") {
     setWriteError(null);
     try {
-      const res = await fetch(`${exportPath({ projectId: null, filters, shownFields, sort: null })}&scope=mine`);
+      const res = await fetch(`${exportPath({ projectId: null, filters, shownFields, sort: null }, format)}&scope=mine`);
       if (!res.ok) {
         setWriteError(`Export failed (${res.status})`);
         return;
       }
-      saveCsv(await res.blob(), filenameFromDisposition(res.headers.get("content-disposition"), EXPORT_FILENAME));
+      saveCsv(await res.blob(), filenameFromDisposition(res.headers.get("content-disposition"), exportFilename(format)));
     } catch (err) {
       setWriteError(String((err as Error).message));
     }
