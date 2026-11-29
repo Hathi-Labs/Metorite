@@ -26,8 +26,11 @@ edge only when the connection holds the read scope of that app.
   ``test_a_card_of_an_app_that_is_not_open_says_scope``.
 * ``search_record`` returns the title as a bare string ->
   ``test_text_leaves_as_untrusted_text``.
-* The route drops ``agent_closed`` from ``order``, or ``Source.reaches``
-  drops it -> ``TestTheGatewayForAnAgent.test_an_agent_reads_only_the_open_apps``.
+* The route drops ``agent_closed`` from ``order`` ->
+  ``test_the_route_never_puts_a_closed_app_in_its_order``.
+* ``Source.find`` drops ``agent_closed`` ->
+  ``test_find_of_a_closed_app_reads_nothing_for_an_agent``.
+* Both drop it -> ``test_an_agent_reads_only_the_open_apps``.
 * The route starts the embed or keeps ``vectors`` for an agent ->
   ``test_an_agent_starts_no_embed_and_asks_no_vector``.
 * The route schedules the gap for an agent ->
@@ -392,6 +395,47 @@ class TestTheGatewayForAnAgent:
         _search(member(*ALL))
         assert {key for key, _q, _o in fake_apps.calls} == {
             "tasks", "email", "people", "crm", "artifacts", "whatsapp", "knowledge"}
+
+    def test_the_route_never_puts_a_closed_app_in_its_order(self, monkeypatch):
+        """The route itself narrows ``order``: a closed app is never asked,
+        even before ``Source.find`` would refuse it (the first lock)."""
+        from gateway.retrieval import company
+
+        asked: list[str] = []
+
+        async def record(user, key, *_a, **_k):
+            asked.append(key)
+            return company._Asked("skip", why="refused")
+
+        monkeypatch.setattr(company, "_ask_one", record)
+        monkeypatch.setattr(get_settings(), "agent_door_apps", "", raising=False)
+        _search(_agent("projects:read"))
+        assert asked == ["tasks"]
+
+    def test_find_of_a_closed_app_reads_nothing_for_an_agent(self):
+        """``Source.find`` refuses a closed app on its own (the second lock),
+        so a caller that skips the route's ``order`` still reads nothing."""
+        import asyncio
+        import dataclasses
+
+        from gateway.retrieval import sources
+
+        from tests.unit.test_company_search_sources import ALL, member
+
+        read: list[str] = []
+
+        async def reader(user, q, k, **_o):
+            read.append(q)
+            return []
+
+        for key in ("email", "crm", "people", "whatsapp"):
+            source = dataclasses.replace(sources.REGISTRY[key], read=reader)
+            assert asyncio.run(source.find(_agent("projects:read"), "Attero", 5)) == []
+            assert read == [], key
+        # Non-vacuity: a member's own find calls the reader.
+        source = dataclasses.replace(sources.REGISTRY["email"], read=reader)
+        asyncio.run(source.find(member(*ALL), "Attero", 5))
+        assert read == ["Attero"]
 
     def test_reaches_closes_each_read_of_a_closed_app(self):
         from gateway.retrieval import sources
