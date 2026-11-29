@@ -438,6 +438,16 @@ accepts that debt, or the gateway changes.
 the Email app. P-2c had already taken the email debt from 14 to 10, so P-2a takes
 it from 10 to 5. §6.4, rung 4, names the reads and the next slice.
 
+**P-2b (task 3918) is BUILT, 2026-11-29, with no flag, in review.** It pays
+three email writes, each on one card, so the email debt goes from 5 rows to 2.
+The chat removes older mail from Metorite (`update_account(remove_before=...)`)
+and loads older mail of one folder (`sync_account(load_older=true)`).
+`manage_inbox` already sends the delete of a mail. A chat that read mail
+removes and loads nothing. §6.4 holds the slice, and §7 item 15 holds the five
+owner decisions.
+
+The fence of P-2b is `tests/unit/test_email_p2b_writes.py`.
+
 **PAR-7 (task 3116, 2026-11-22): the sweep script is BUILT, and it does not
 run yet.** `scripts/chat_cant_sweep.py` prints the text of the weekly comment.
 It needs a read path to the production database before it can run (§6.5).
@@ -652,7 +662,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 5 | P-2 | 3111 (P-2a built), 3919 (P-2c built) |
+| email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
 | crm | 74 | 43 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 6, task 3994 paid 3) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
@@ -802,7 +812,8 @@ Fences: `tests/unit/test_notes_write_tools.py` and
 date. For the debt of today, read `DEBT_CEILING`.
 
 Thirteen ceilings changed after 2026-11-22. PAR-2a, PAR-4a, PAR-4c and PAR-4d
-took admin to 10. PAR-6a took integrations to 4, and P-2a took email to 5.
+took admin to 10. PAR-6a took integrations to 4. P-2a took email to 5, and
+P-2b took it to 2.
 PAR-3 took knowledge to 15, and PAR-3b took it to 4.
 
 P-5b-1 took people to 13 and memory to 4. P-5b-6 took people to 12, and P-5b-2
@@ -814,11 +825,11 @@ P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
 PAR-11 part a took chat to 19. SBX-1b took studio to 4, AP-2a took shell to 9,
 and ACC-2 took admin to 12 (the next paragraph).
 
-The total of `DEBT_CEILING` is 218. The "Today" column above does not show
+The total of `DEBT_CEILING` is 215. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
 3951, 3954, 3953, 3955 and 3994.
 
-The rows of the table add up to 412 in the P-0 column and to 361 in the
+The rows of the table add up to 412 in the P-0 column and to 358 in the
 "Today" column. The totals 427 and 424 above are readings of 2026-11-22, and
 they do not change.
 
@@ -991,7 +1002,7 @@ at build. Each of these rungs ends in a demo task, and the table names it.
 
 | Rung | Apps, in order | Wave | Task | Demo | Debt rows | Reason |
 |---|---|---|---|---|---|---|
-| 4 | Email, then Calendar and Tasks | P-2, P-1 | 3111, then 3112, 3922 and 3923 | 3904 | 5 and 5 (email 14 before P-2a and P-2c. Calendar and Tasks 14 before P-1a, 11 before P-1b) | Production said "I can't" on 2026-11-09. Three most-used actions are here. |
+| 4 | Email, then Calendar and Tasks | P-2, P-1 | 3111 and 3918, then 3112, 3922 and 3923 | 3904 | 2 and 5 (email 14 before P-2a, P-2b and P-2c. Calendar and Tasks 14 before P-1a, 11 before P-1b) | Production said "I can't" on 2026-11-09. Three most-used actions are here. |
 | 5 | The shell, then Workflows | P-7, P-6 | 3903 (cut from 3115) | 3905 | 7 (PAR-8b built) and 0 (PAR-8a built) | Four most-used actions are here. |
 | 6 | WhatsApp, then Notes | P-4 | 3113 | 3906 | 25 and 51 | Two most-used actions are here. |
 | 7 | People and Memory, then CRM | P-5b, P-3 | 3114, 3678 | 3907 | 10 (24 before P-5b-1) and 43 (72 before tasks 3951, 3954, 3953, 3955 and 3994) | People and CRM each hold one of the most-used actions. |
@@ -1110,9 +1121,90 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
     the tool takes no member or organization from the model.
   - The file from the chat on a draft or a reply was built before, in task
     3812 (PRs 2607, 2633 and 2634).
-- **Next in P-2.** P-2b puts three writes on one card each: delete a mail,
-  load older mail of a folder, and remove older mail from Metorite. P-2c is
-  BUILT. The signature image stays with SG-6 (task 2182).
+- **Next in P-2.** P-2b (below) and P-2c are BUILT. The signature image stays
+  with SG-6 (task 2182). The row `POST /api/email/rules/generate` stays debt
+  (P-2c).
+
+**P-2b: three email writes, each on one card (task 3918, rung 4, HIGH).**
+
+- **Gate.** HIGH: it deletes data. The owner approved the five decisions on
+  2026-11-28 05:41 UTC (task 3918, answer 6e45d0eb, "Approve all five, removal
+  included"). §7 item 15 records them. The owner approves the card previews
+  (D145) and the merge (D-PAR-4). No flag: the email packs already hold
+  `update_account`, `sync_account` and `manage_inbox`.
+- **Scope.** Three debt rows become COVERED, so the email ceiling goes from 5
+  to 2.
+  - `DELETE /api/email/messages/{}`: `manage_inbox(action="trash")`. The
+    draft path of task 3977 sends this route, and the other trash goes through
+    the bulk route with the same effect. No code changed, only the card text
+    (decision 3).
+  - `POST /api/email/accounts/{}/backfill`: `sync_account(load_older=true,
+    folder=..., pages=1..3)`.
+  - `POST /api/email/accounts/{}/storage/remove-older`:
+    `update_account(remove_before=...)`.
+- **The removal.** The tool reads the preview `GET .../storage/older` first.
+  The preview and the removal use one filter, and both need the right to
+  manage the mailbox. A failed preview removes nothing and shows no card. The
+  card shows the mailbox, the UTC cutoff, the count and the size of the
+  preview. It names what else goes: the rule history, the insights, the
+  search index entries, and the AI drafts of each emptied thread. It says
+  that a task link to such a mail stops opening. It says that only Metorite's
+  copy goes, and that there is no undo. After an approve, the tool
+  sends exactly the `before` of the preview, once. The answer gives the count
+  that the route removed, and names a difference from the card. A 409 says that
+  a sync runs. A late answer claims no count.
+- **The load.** The tool reads the folders of the mailbox
+  (`GET .../folders`). The folder must be one of them, and the card and the
+  request use the name of the server. The card says "up to N x 100 mails,
+  newest first, back to 180 days at most". It says that Metorite's copy grows,
+  and that the provider is not changed. The tool sends one request with `max_pages` N
+  and no page token. So each load starts at the newest mail of the folder at
+  the provider. The answer gives `synced` and says when the folder has no more
+  mail.
+- **The hold (decision 2).** The email tools are not in
+  `egress.HELD_WRITE_OWNERS`, so a chat that read mail keeps them. Each of the
+  two writes refuses at call time, before any read and any card
+  (`_older_mail_held`). It refuses in four cases. The run is no-egress. This
+  process saw the session marked. The frame has no tenant or no session. The
+  mark of the session is not clear (`session_mark_state` with
+  `fail_closed=True`). It does not read `HELD_CARD_WRITES_ORGS`. It does not
+  use `egress.write_must_show_card`: inside a pack call the agent is
+  `email-assistant`, and `run_holds_mail` is always true for that agent.
+- **The mailbox.** The id from the model must be in the member's own list
+  (`GET /email/accounts`) before any card. A failed read refuses. No argument
+  names a member or an organization. A shared mailbox refuses the removal
+  before any card (decision 4). The list has no field for a shared mailbox
+  before SM-7 (`shared_mailbox.md` §9). So while `EMAIL_SHARED_MAILBOX` is on,
+  a row with no `shared` field refuses too.
+- **Acceptance.**
+  1. The three rows are COVERED, and the email ceiling is 2
+     (`test_chat_parity.py`).
+  2. Each write goes only after an approve of one card. A deny, a timeout, a
+     closed card, `refuse_cards` and a run with no person send no write.
+  3. A no-egress run and a chat that read mail refuse both writes before any
+     read, with `HELD_CARD_WRITES_ORGS` empty and set. A mail that asks for a
+     removal moves nothing. A fault of the mark store refuses.
+  4. The removal card shows the values of the preview, and the removal sends
+     the `before` of the preview. On a seeded mailbox (R8), the count on the
+     card equals the removed count, the drafts stay, and an insight of a
+     removed mail goes.
+  5. A foreign id and a shared mailbox refuse before any card.
+  6. A load refuses more than 3 pages, and a folder that the server does not
+     list.
+  7. The trash card says that the mail goes to Trash in Metorite and at the
+     provider, and that Gmail deletes a draft for good. It promises no undo.
+- **Verify P-2b.** Run these commands in the worktree.
+
+```bash
+timeout 900 uv run pytest tests/unit/test_chat_parity.py tests/unit/test_email_chat_parity.py tests/unit/test_email_chat_parity_reads.py tests/unit/test_email_p2b_writes.py tests/unit/test_email_storage_limit.py tests/unit/test_email_draft_choice.py tests/unit/test_no_egress_tool_audit.py tests/unit/test_held_card_writes.py tests/unit/test_pack_outside_text_digest.py -q -p no:cacheprovider
+PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
+uv run ruff check apps/agents/agent-email-assistant/agents.py tests/unit/test_email_p2b_writes.py
+```
+
+- **Non-goals.** No route, no BFF path, no migration, no flag, no SQL, no
+  `TOOL_PACKS` line and no `FOLLOWS` entry. No page token from the chat, so a
+  second load does not go on from where the first stopped. The Email app keeps
+  that.
 
 **P-1c: Sync now and the switch (task 3923, rung 4, HIGH).**
 
@@ -1624,3 +1716,17 @@ he approves the merge.
 14. **The documents rung (§6.6). ANSWERED 2026-11-26 (task 3979).** The
     converter runs on the sandbox worker `aroh-sandbox-1`, through the broker,
     which is option (a).
+15. **P-2b: the three email writes. DECIDED by the owner, 2026-11-28 05:41
+    UTC (task 3918, answer 6e45d0eb, "Approve all five, removal included").**
+    - (1) The chat may remove older mail when the member approves its card.
+      This narrows the rule of `email_app_master_plan.md` §10.4.7 that "an
+      agent must not run the removal route on a production mailbox". The
+      removal still runs only after the member's own approve.
+    - (2) A chat that read mail, and a no-egress run, cannot remove older mail
+      or load older mail. The trash of one mail keeps its card.
+    - (3) The trash card promises no undo. It says that the mail goes to Trash
+      in Metorite and at the provider, and that Gmail deletes a draft for good.
+    - (4) The chat does not remove the older mail of a shared mailbox. The
+      Email app stays the only place for that.
+    - (5) A load of older mail from the chat reads at most 3 pages (300 mails)
+      for each card.
