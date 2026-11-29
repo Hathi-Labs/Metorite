@@ -10050,7 +10050,7 @@ Fence: `tests/unit/test_team_scope_isolation_r8.py` (T-7, task 2538) binds rules
 
 **A hidden parent (task 3852, slice 1).** Each node that the gateway returns carries `parent_hidden`. The tree, the node list, the node read, each node echo and each top of `GET /projects/teams` carry it. The value is true when the node has a parent that the member cannot see. `tree.attach_parent_hidden` decides it through `Visibility.project_clause`, so the gateway has no second rule of visibility. The frontend, the MCP edge and the chat skills read one root rule: no parent id, and no hidden parent.
 
-**The guard.** `move_node` refuses a move to the top level of a node with a hidden parent (403, `tree.HIDDEN_PARENT_MOVE_REFUSED`). The words do not name the parent. A move into a project that the member can see still goes. The words give a path of two steps. First, move the node into a team space that the member can see. Then move it to the top level.
+**The guard.** `move_node` refuses a move to the top level of a node with a hidden parent (403, `tree.HIDDEN_PARENT_MOVE_REFUSED`). The words do not name the parent. A move into a project that the member can see still goes. The words give a path of two steps. Move the node into a team space that the member can see, then move it to the top level.
 
 A team node under the personal root of another member has no one above it who can move it. Slice 2 (task 3885) sends a null `parent_project_id` for such a node, one release later. Fences: `tests/unit/test_hidden_parent_flag_r8.py` (R8) and `tests/unit/test_hidden_parent_flag.py`, with `hiddenParent.test.ts` for the frontend.
 
