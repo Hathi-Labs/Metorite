@@ -108,9 +108,11 @@ def test_every_pack_has_a_turn_that_needs_it() -> None:
               if c.kind == "right_pack"}
     # `calendar-day` (CAL-1a) shares the Projects owner but holds the day
     # planner, not Projects work. This work set has no turn for it. P-1b (task
-    # 3922): neither does `mail-tasks`, the task from a mail.
+    # 3922): neither does `mail-tasks`, the task from a mail. AP-10a (task 4371):
+    # nor does `projects-waiting`. Its two tools ask a person, and the fake work
+    # gateway has no route of a person ask. A turn for it is a follow-up.
     assert needed == (set(tool_packs.owner_packs(CRM)) | set(tool_packs.owner_packs(PROJECTS))) - {
-        "calendar-day", "mail-tasks"}
+        "calendar-day", "mail-tasks", "projects-waiting"}
     kinds = {(s.mode, s.surface) for s in CRM_SCENARIOS}
     assert ("mirror", "crm") in kinds and ("native", "") in kinds
 
