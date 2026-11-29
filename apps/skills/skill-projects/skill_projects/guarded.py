@@ -1334,6 +1334,11 @@ def _overlay_shown(value: Any) -> str:
     return data(value)
 
 
+#: The arguments of ``personal``: set_my_overlay's, less ``todays_focus``. The cap of
+#: today's focus holds for one mark at a time, so the bulk route takes none.
+_BULK_OVERLAY_ARGUMENTS = tuple(a for a in OVERLAY_ARGUMENTS if a != "todays_focus")
+
+
 async def _bulk_personal(ids: list[str], personal: str) -> str:
     """``action: personal`` (``bulk.py`` ``validate_personal``): the member's
     own overlay on every task of the selection, under one class C card."""
@@ -1344,8 +1349,12 @@ async def _bulk_personal(ids: list[str], personal: str) -> str:
     if not isinstance(given, dict):
         return (
             "personal is a JSON object with set_my_overlay's arguments, for example "
-            f'{{"disposition": "someday"}}. The arguments are {", ".join(OVERLAY_ARGUMENTS)}.'
+            f'{{"disposition": "someday"}}. The arguments are {", ".join(_BULK_OVERLAY_ARGUMENTS)}.'
         )
+    if "todays_focus" in given:
+        # WS-MDC CC-2: the bulk route takes no mark, because the cap of
+        # today's focus holds for one mark at a time.
+        return "Mark today's focus on one task at a time, with set_my_overlay todays_focus."
     values = await _overlay_values(given, {})
     if isinstance(values, str):
         return values
@@ -3376,9 +3385,12 @@ async def create_project_from_template(
     """Make a new project from a template (WS-39 TPL-1a). ONE template per
     call. template_id comes from list_templates. parent_id is the space, the
     folder or the project to make the new project in. A space holds no
-    tasks, so the template always makes a project. The new project gets the
-    template's statuses, and its starter tasks and subtasks with their dates:
-    start_date (YYYY-MM-DD, today when left out) plus the days of each task.
+    tasks, so the template always makes a project. When the statuses that
+    the new project inherits differ from the template's, a member who may
+    change status settings gets a copy of the template's statuses. Else each
+    task takes the inherited lane of its stage. The project gets the starter
+    tasks and subtasks with their dates: start_date (YYYY-MM-DD, today when
+    left out) plus the days of each task.
     A task type, field or tag that the space lacks is added to the whole
     space. name is the project name, the template's name when left out."""
     if _many(template_id) or _many(parent_id):

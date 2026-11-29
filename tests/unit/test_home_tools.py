@@ -208,7 +208,10 @@ def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (o
                               state="ready", lead=f"Good morning. {PLANTED}",
                               lead_source="model", ready_at=None)
         claims = [SimpleNamespace(position=1, section="today", text=f"Pay rent {PLANTED}",
-                                  source_app="tasks", source_kind="task", href="/projects")]
+                                  source_app="tasks", source_kind="task", href="/projects"),
+                  # BR-4c: a count of the `numbers` section, after the lines.
+                  SimpleNamespace(position=2, section="numbers", text="1 task is due today",
+                                  source_app="tasks", source_kind="count", href="/projects")]
         return run, claims
 
     async def _send_push(_org: str, _email: str, _msg: Any) -> Any:
@@ -308,12 +311,21 @@ def _held(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @contextlib.contextmanager
-def _run(*, user: str = MEMBER, verified: bool = True, member: str | None = None) -> Iterator[None]:
+def _run(*, user: str = MEMBER, verified: bool = True, member: str | None = None,
+         solo: bool = True) -> Iterator[None]:
+    """One run. *solo* is what the run boundary binds (``executor.run_is_solo``).
+    Task 4017: a Home tool refuses a run that is not solo."""
+    from orchestrator.executor import _bind_solo_room, _release_solo_room
+
     with run_context_scope(), artifact_context_scope():
         bind_run_context(run_id="r-par8b", user=user or None, member_verified=verified)
         bind_artifact_context(session_id="s-par8b", member=user if member is None else member,
                               agent_name="orchestrator", run_id="r-par8b")
-        yield
+        token = _bind_solo_room(solo)
+        try:
+            yield
+        finally:
+            _release_solo_room(token)
 
 
 def _outside_block(result: dict[str, Any]) -> str:
@@ -361,6 +373,50 @@ async def test_with_no_verified_member_nothing_is_sent(gw: Gateway, cards: Cards
         assert (await ht.home_card(CARD_ID, "dismiss"))["message"] == ht.NO_MEMBER
         assert (await ht.home_test_push())["message"] == ht.NO_MEMBER
     assert gw.calls == [] and cards.shown == []
+
+
+def _home_calls() -> list[tuple[str, Any]]:
+    """One call of each Home tool, the reads by each view."""
+    return [
+        *[(f"home_read:{v}", lambda v=v: ht.home_read(v)) for v in ("feed", "needs", "brief", "prefs")],
+        ("home_read:find", lambda: ht.home_read("find", words="rent")),
+        ("home_card", lambda: ht.home_card(CARD_ID, "dismiss")),
+        ("home_prefs", lambda: ht.home_prefs("mutes", '["overdue"]')),
+        ("home_layout", lambda: ht.home_layout("member", preset="founder")),
+        ("home_test_push", lambda: ht.home_test_push()),
+    ]
+
+
+@pytest.mark.parametrize(("name", "call"), _home_calls())
+async def test_a_shared_room_refuses_each_home_tool_and_sends_nothing(
+    gw: Gateway, cards: Cards, name: str, call: Any,
+) -> None:
+    """Task 4017. A real shared web room: the memory id is ``room:<thread>``,
+    the run-context user is the TYPER's own verified address, and the run is
+    not solo. ``_member`` passes there, so only the solo gate stops the
+    typer's Home from printing into the room. Mutation: drop ``_solo_run`` from
+    the tool -> a request goes out -> red."""
+    from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
+
+    binding = _bind_memory_user_id("room:s-par8b")
+    try:
+        with _run(solo=False):
+            out = await call()
+    finally:
+        _unbind_memory_user_id(binding)
+    assert out.get("message") == ht.SHARED_ROOM, (name, out)
+    assert gw.calls == [] and cards.shown == []
+
+
+@pytest.mark.parametrize(("name", "call"), _home_calls())
+async def test_the_same_tool_in_a_solo_run_sends_its_request(
+    gw: Gateway, cards: Cards, name: str, call: Any,
+) -> None:
+    """Non-vacuity twin of the shared-room test."""
+    with _run(solo=True):
+        out = await call()
+    assert out.get("ok"), (name, out)
+    assert gw.calls, name
 
 
 # -- home-real-route: the reads ---------------------------------------------------------
@@ -439,6 +495,8 @@ async def test_the_brief_read_and_a_missing_closeout(gw: Gateway) -> None:
     assert [c["query"] for c in gw.calls] == [{"kind": "brief"}, {"kind": "closeout"}]
     assert got["ok"] and got["count"] == 1 and got["date"] == "2026-11-23"
     assert PLANTED in got["block"] and PLANTED not in _outside_block(got)
+    # The count reaches the chat with its link, and it is no line of the brief.
+    assert "1 task is due today" in got["block"]
     assert not none["ok"] and "close-out" in none["message"]
 
 
@@ -794,6 +852,9 @@ WAIT_FOR_OWNER = (
     "POST /api/shell/intent", "GET /api/push/public-key", "POST /api/push/subscriptions",
     "POST /api/push/subscriptions/status", "DELETE /api/push/subscriptions",
 )
+#: WS-AP AP-2a: the two reads of /waiting. The chat tool ``my_waits`` of AP-10
+#: (task 1860) pays both.
+WAIT_FOR_AP10 = ("GET /api/shell/waiting", "GET /api/shell/waiting/count")
 
 
 def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
@@ -801,10 +862,10 @@ def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
     for key, tool in PAID.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
     shell_debt = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "shell"]
-    assert sorted(shell_debt) == sorted(WAIT_FOR_OWNER), shell_debt
-    for key in WAIT_FOR_OWNER:
+    assert sorted(shell_debt) == sorted((*WAIT_FOR_OWNER, *WAIT_FOR_AP10)), shell_debt
+    for key in (*WAIT_FOR_OWNER, *WAIT_FOR_AP10):
         assert cp.DEBT[key] == "P-7" and key not in cp.EXEMPT, key
-    assert cp.DEBT_CEILING["shell"] == 7
+    assert cp.DEBT_CEILING["shell"] == 9
     assert "packages/acb_skills/acb_skills/home_tools.py" in cp.TOOL_SOURCES
 
 

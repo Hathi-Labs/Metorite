@@ -54,9 +54,10 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import get_logger
-
 from acb_common.settings import internal_auth_headers
+
 from acb_skills.company_search_tools import _gateway_url
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
 
 _log = get_logger("acb_skills.chat_pin_tools")
@@ -122,7 +123,7 @@ def _member() -> str:
         bound = str(artifact_context().get("member") or "").strip()
     except Exception:
         return ""
-    if not user or "@" not in user or user.lower() != bound.lower():
+    if not user or run_member_address(user) is None or user.lower() != bound.lower():
         return ""
     return user
 
@@ -188,12 +189,13 @@ def _transport() -> httpx.AsyncBaseTransport | None:
     return None
 
 
-async def _send(method: str, path: str, member: str) -> tuple[int, Any]:
-    """Send ONE request of the route as *member*, with no body.
+async def _send(method: str, path: str, member: str, body: Any = None) -> tuple[int, Any]:
+    """Send ONE request of the route as *member*. A pin sends no *body*.
 
     The headers are the internal bearer, ``X-User-Email`` and the content
-    type, and nothing else. Returns the status and the JSON body. A fault of
-    the request gives status 0. Never raises."""
+    type, and nothing else. *body* is the JSON body of a chat list write of
+    ``chat_thread_tools`` (PAR-11), and None sends no body. Returns the status
+    and the JSON body. A fault of the request gives status 0. Never raises."""
     headers = {
         **internal_auth_headers(),
         "X-User-Email": member,
@@ -202,7 +204,7 @@ async def _send(method: str, path: str, member: str) -> tuple[int, Any]:
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=TIMEOUT_S) as client:
-            resp = await client.request(method, path, headers=headers)
+            resp = await client.request(method, path, headers=headers, json=body)
     except Exception as exc:
         _log.warning("chat_pin_tool.request_failed", error=type(exc).__name__)
         return 0, None

@@ -60,9 +60,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 _STORE = _ROOT / "apps/services/gateway/gateway/studio/objects_store.py"
 _DRAFT_EDIT = _ROOT / "workbench/control_plane/src/lib/studio/draftEdit.ts"
 #: The store calls that take a REQUIRED ``viewer``: the six of C8a, ``read_tree`` since
-#: its door (D18-2a), and ``aggregate_records`` since C2d-a. The name stays ``_SIX``.
+#: its door (D18-2a), ``aggregate_records`` since C2d-a, and ``list_record_changes``
+#: (C4a-2). The name stays ``_SIX`` for the fences.
 _SIX = ("get_record", "query_records", "apply_writes", "create_record", "update_record",
-        "delete_record", "read_tree", "aggregate_records")
+        "delete_record", "read_tree", "aggregate_records", "list_record_changes")
 
 ME = "ana@x.test"
 SLIP_FIELDS = [
@@ -616,8 +617,11 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # reach the records through the door only. The batch store
     # (E8a) is the second path: its caller passes the viewer to ``run_chunk``,
     # which passes it on to each ``apply_writes`` call. The loop above checks
-    # that this call passes it too. C5a adds the search reader.
+    # that this call passes it too. C5a adds the search reader. D13b adds the file
+    # serve route: it reads one record with the viewer, so a file never leaves for
+    # a member who may not read its record.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
+                       "apps/services/gateway/gateway/routes/studio/files.py",
                        "apps/services/gateway/gateway/studio/batch_store.py",
                        "apps/services/gateway/gateway/studio/search.py"}
 

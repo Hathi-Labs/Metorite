@@ -1,0 +1,1044 @@
+"use client";
+
+/**
+ * Projects · the Agents view (WS-MCP AMR-5, `agent_coordination.md` §3.12.8,
+ * dark behind `AGENT_LENSES_ORGS`).
+ *
+ * Reading this as: the Agents canvas of a project, as one map of everyone's
+ * work. The toolbar holds the people, one switch (Active or All), a find box and
+ * "Needs you N" with a step back and next. Each node folds in place. Details open
+ * in a dock at the right, where the task panel opens. A narrow window uses the
+ * shared `Modal`. At 760 px and under, the phone view takes the place of the map.
+ *
+ * AMR-9: the rail at the right of the map says who holds the work now. A
+ * station filters the map to its cards. A second click, or Escape, clears it.
+ *
+ * AMR-10: the program strip above the map says the flow, the work now, the
+ * health and the plan. The pill "Ended (N)" folds each session that ended or
+ * has been quiet for 24 hours. A click on the pill shows them, and a second
+ * click folds them again.
+ *
+ * AMR-7 (task 4208): All opens the whole map: every person, machine,
+ * orchestrator, agent and sub-agent, from one tree read (`detail=tree`).
+ * "Collapse all" and "Expand all" sit beside the switch, and the folds stay
+ * for each member. A click on a node selects it and never changes the scope.
+ * The strip gains the scale of the map. Active keeps the summary view.
+ *
+ * ⚠️ **The view only reads.** Every act on an agent is a control of the run
+ * panel, of the question card or of the session details ("Release all runs",
+ * SW-62 item 4), and each keeps its own route.
+ *
+ * ⚠️ Every name in the map is untrusted text, drawn as text.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { useAccess } from "@/components/AccessProvider";
+import Icon from "@/components/Icon";
+import { type ModeOption, ModeSwitch } from "@/components/ModeSwitch";
+import Button from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import Modal from "@/components/ui/Modal";
+import SelectButton from "@/components/ui/SelectButton";
+import { Skeleton } from "@/components/ui/Skeleton";
+
+import { agentMapApi, questionsApi } from "../lib/api";
+import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
+import { QUESTIONS_COPY } from "../lib/agentQuestions";
+import {
+  FOLDS_KEPT_MAX,
+  type MapPrefs,
+  readMinimap,
+  readPrefs,
+  readTreeFolds,
+  writeMinimap,
+  writePrefs,
+  writeTreeFolds,
+} from "../lib/agentMapPrefs";
+import { type ProgramFilter, type ScaleFilter, programStrip, scaleFacts, sessionsCut } from "../lib/agentProgram";
+import {
+  type TreeFolds,
+  FOLDED_TREE,
+  OPEN_TREE,
+  WHOLE_NODES_MAX,
+  foldsToLevel,
+  hiddenBy,
+  isFolded,
+  drawnSessionIds,
+  findPath,
+  openAll,
+  pathTo,
+  pruneFolds,
+  treeFoldIds,
+  scaleCounts,
+  subsNodeId,
+  toggleFold,
+  treeNodeCount,
+  wholeTree,
+} from "../lib/agentTree";
+import {
+  type AgentMap,
+  type AgentMapRead,
+  CLEAR_STATION_LABEL,
+  MAP_ERROR_COPY,
+  MAP_RESPONSE_MARK,
+  MAP_TRUNCATED_COPY,
+  STATION_WORDS,
+} from "../lib/agentMap";
+import { type GraphNode, type OpenSubs, type WholeInput, ROOT_ID, drawnContextIds } from "../lib/agentGraph";
+import {
+  type LensSession,
+  type LensState,
+  buildLensModel,
+  downRows,
+  lensIcon,
+  matchesFind,
+  subRows,
+} from "../lib/agentLenses";
+import { type DownRow } from "../lib/agentDownstream";
+import {
+  type MapMode,
+  type MapView,
+  NEW_VIEW,
+  bucketView,
+  endedIds,
+  foldView,
+  isActive,
+  personNodeId,
+  questionStops,
+  rememberStarts,
+  restView,
+  sessionNodeId,
+  stepStop,
+} from "../lib/agentScale";
+import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentSessionReads";
+import { AgentDetails, type LensSelection, selectedSessionId, selectionNodeId, selectionTitle } from "./AgentDetails";
+import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
+import { NO_MATCH_COPY } from "./AgentSquares";
+import { AgentsOutline } from "./AgentsOutline";
+import { AgentsPhone } from "./AgentsPhone";
+import { AgentProgramStrip } from "./AgentProgramStrip";
+
+const MODES: readonly ModeOption<MapMode>[] = [
+  { id: "active", icon: "Activity", label: "Active", title: "Needs you, failed, working and waiting" },
+  { id: "all", icon: "Layers", label: "All", title: "Idle and done too" },
+];
+export const MODE_SWITCH_LABEL = "Agents shown";
+export const PEOPLE_LABEL = "People";
+export const ME = "Me";
+/** The value of the "Me" option of the People filter. */
+const ME_VALUE = "me";
+export const FIND_LABEL = "Find a session, task or subagent";
+export const NEEDS_YOU = "Needs you";
+/** AMR-10. The pill of the ended fold. */
+export const ENDED_WORD = "Ended";
+export const endedPillText = (count: number): string => `${ENDED_WORD} (${count})`;
+export const NO_AGENT_OF_YOURS = "No agent of yours is here now.";
+export const NO_AGENT_WORKS = "No agent works now.";
+/** AMR-7. The two buttons beside the switch, on the whole map only. */
+export const COLLAPSE_ALL = "Collapse all";
+export const EXPAND_ALL = "Expand all";
+/** AMR-7. The note when the tree read failed and the summary stands in for it. */
+export const TREE_FAILED_COPY = "The whole tree did not load.";
+export const READ_AGAIN = "Read again";
+/** AMR-7. The cue while the read of a new choice of Active or All loads. */
+export const LOADING_CUE = "Loading…";
+/** The performance mark and measure of the first drawn map (AMR-4, AMR-5). */
+export const MAP_DRAWN_MARK = "agents-view:map-drawn";
+export const MAP_MEASURE = "agents-view:first-map";
+
+/**
+ * One row with the dock open too: in a narrow column the switch keeps its icons
+ * and hides its words. A hidden word stays the name of its control.
+ */
+const MODE_WORD = "@max-[32rem]:sr-only";
+/** The phone view takes over at this width (the owner's mockup). */
+export const PHONE_QUERY = "(max-width: 760px)";
+/** The dock stands beside the lens from this width. Under it, the details are a `Modal`. */
+export const DOCK_QUERY = "(min-width: 1100px)";
+const NOW_TICK_MS = 15_000;
+
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(false);
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const sync = () => setMatches(mql.matches);
+    sync();
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }, [query]);
+  return matches;
+}
+
+function useNowMs(given: number | undefined): number {
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (given !== undefined) return undefined;
+    const timer = window.setInterval(() => setClock(Date.now()), NOW_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [given]);
+  return given ?? clock;
+}
+
+interface Questions {
+  /** False when the questions list is off for this org. */
+  on: boolean;
+  /** Run id to the text of its open question. */
+  byRun: ReadonlyMap<string, string>;
+  /** The runs of the questions, oldest first. The pager walks them. */
+  order: readonly string[];
+}
+
+const NO_QUESTIONS: Questions = { on: false, byRun: new Map(), order: [] };
+
+/**
+ * The text of each question that waits on the member, read again with the map.
+ * It is the list of `QuestionsView`, so the card and the list never disagree.
+ * A failed read keeps the last answer.
+ */
+function useQuestionTexts(map: AgentMap | null, projectId: string | undefined): Questions {
+  const [questions, setQuestions] = useState<Questions>(NO_QUESTIONS);
+  useEffect(() => {
+    if (!map) return;
+    let live = true;
+    questionsApi
+      .list({ scope: "mine", project: projectId ?? null, sort: "oldest" })
+      .then((page) => {
+        if (!live) return;
+        if (!page) return setQuestions(NO_QUESTIONS);
+        const byRun = new Map<string, string>();
+        for (const row of page.rows) {
+          if (row.question.body && !byRun.has(row.run_id)) byRun.set(row.run_id, row.question.body);
+        }
+        setQuestions({ on: true, byRun, order: page.rows.map((row) => row.run_id) });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [map, projectId]);
+  return questions;
+}
+
+/**
+ * Marks the paint of the map, and measures it from the answer of the read that it
+ * draws. Each answer is measured once (AMR-4).
+ */
+function useMapTiming(drawn: boolean, map: AgentMap | null) {
+  const measured = useRef<number | null>(null);
+  useEffect(() => {
+    if (!drawn) return undefined;
+    // Two frames: the first draws the cards, and the second runs after that paint.
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        const answer = performance.getEntriesByName(MAP_RESPONSE_MARK).at(-1);
+        performance.clearMarks(MAP_DRAWN_MARK);
+        performance.mark(MAP_DRAWN_MARK);
+        if (answer && measured.current !== answer.startTime) {
+          measured.current = answer.startTime;
+          performance.measure(MAP_MEASURE, MAP_RESPONSE_MARK, MAP_DRAWN_MARK);
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [drawn, map]);
+}
+
+export interface AgentLensesProps {
+  read: AgentMapRead;
+  onOpenTask: (taskId: string) => void;
+  onOpenProject?: (projectId: string) => void;
+  /** The project in scope. The questions list reads its subtree. */
+  projectId?: string;
+  personLabels?: ReadonlyMap<string, string>;
+  /** The addresses on the map, so the page can resolve their names. */
+  onPeopleSeen?: (emails: string[]) => void;
+  /** Reads the map again, after an answer. */
+  onRefresh?: () => void;
+  emptyCopy: string;
+  /** A test fixes the clock, the switch, the scope, the width and the viewer. */
+  viewerEmail?: string;
+  nowMs?: number;
+  initialMode?: MapMode;
+  /** "", "me" or an address. */
+  initialPerson?: string;
+  phone?: boolean;
+  /** AMR-4: reads one session when it opens. A test gives its own. */
+  readSession?: ReadSession;
+  /**
+   * AMR-7: the member picked Active or All. The page then reads the summary or
+   * the tree, one read for each refresh. A restored choice does not call it:
+   * the page reads the kept choice itself.
+   */
+  onModeChange?: (mode: MapMode) => void;
+}
+
+export function AgentLenses({
+  read,
+  onOpenTask,
+  onOpenProject,
+  projectId,
+  personLabels,
+  onPeopleSeen,
+  onRefresh,
+  emptyCopy,
+  nowMs: nowGiven,
+  initialMode = "active",
+  initialPerson = "",
+  phone: phoneGiven,
+  viewerEmail,
+  readSession,
+  onModeChange,
+}: AgentLensesProps) {
+  const nowMs = useNowMs(nowGiven);
+  const narrow = useMedia(PHONE_QUERY);
+  const phone = phoneGiven ?? narrow;
+  const docked = useMedia(DOCK_QUERY);
+  const [mode, setMode] = useState<MapMode>(initialMode);
+  const [person, setPerson] = useState(initialPerson);
+  const [find, setFind] = useState("");
+  const [view, setView] = useState<MapView>(NEW_VIEW);
+  const [subsOf, setSubsOf] = useState<string | null>(null);
+  const [focus, setFocus] = useState<GraphFocus | null>(null);
+  const [questionAt, setQuestionAt] = useState(0);
+  const [selection, setSelection] = useState<LensSelection | null>(null);
+  const [picked, setPicked] = useState<StationPick | null>(null);
+  /** AMR-10: the ended fold starts folded. */
+  const [endedOpen, setEndedOpen] = useState(false);
+  /** AMR-7: the folds of the whole map, and "working now" of the scale group. */
+  const [treeFolds, setTreeFolds] = useState<TreeFolds>(OPEN_TREE);
+  const [workingOnly, setWorkingOnly] = useState(false);
+  const map = read.kind === "ready" ? read.map : null;
+  const questions = useQuestionTexts(map, projectId);
+  const signedIn = useAccess().access.email;
+  const me = viewerEmail ?? signedIn;
+  // AMR-7: All on the canvas is the whole map, from the tree read. Active keeps the summary.
+  const treeOn = mode === "all";
+  // The canvas draws the whole map. The phone draws it as the outline (AMR-7 item 10).
+  const whole = treeOn && !phone;
+  // AMR-7: under All the page reads only the tree (`detail=tree`), which holds the
+  // whole summary. An answer with no `cut` is not a tree: the tree did not load.
+  const shown = map;
+  // The tree read failed, and the one summary read stands in for it. The rows
+  // of the sub-agents did not load, so each note says so.
+  const treeFailed = treeOn && read.kind === "ready" && read.treeFailed === true;
+  /** The map of the last choice, drawn while the read of the new one loads. */
+  const stale = read.kind === "ready" && read.stale === true;
+  const model = useMemo(
+    () => (shown ? buildLensModel(shown, questions.byRun, { email: me, labels: personLabels }) : null),
+    [shown, questions.byRun, me, personLabels],
+  );
+  /**
+   * AMR-7: the sub-agent rows of the tree read, by session. A session with no
+   * entry got no row from the caps. `null` when the answer is not a tree.
+   * AMR-6 (task 4205): the job rows join them, the most urgent first, and a
+   * job that ended more than 1 hour ago folds (`downRows`).
+   */
+  const treeSubs = useMemo(() => {
+    if (!treeOn || !map?.cut || !model) return null;
+    const by = new Map<string, typeof map.children>();
+    for (const c of map.children) by.set(c.session_id, [...(by.get(c.session_id) ?? []), c]);
+    const out = new Map<string, DownRow[]>();
+    for (const s of model.sessions) {
+      const subs = by.get(s.id);
+      if (!subs && s.jobRows.length === 0) continue;
+      out.set(s.id, downRows(subRows(subs ?? []), s.jobRows, nowMs));
+    }
+    return out;
+  }, [treeOn, map, model, nowMs]);
+  const nameOf = useCallback(
+    (email: string) => personLabels?.get(email) ?? personLabels?.get(email.toLowerCase()) ?? email,
+    [personLabels],
+  );
+  const emails = (map?.people ?? []).map((p) => p.person).join("\n");
+  useEffect(() => {
+    if (emails) onPeopleSeen?.(emails.split("\n"));
+  }, [emails, onPeopleSeen]);
+
+  const title = model && selection ? selectionTitle(model, selection, nameOf) : null;
+  // A selection whose node left the map closes at once, and does not come back.
+  if (model && selection !== null && title === null) setSelection(null);
+  const openTask = useCallback(
+    (taskId: string) => {
+      // The task panel takes the place of the dock.
+      setSelection(null);
+      onOpenTask(taskId);
+    },
+    [onOpenTask],
+  );
+  const openSession = useCallback((s: LensSession) => setSelection({ kind: "session", id: s.id }), []);
+  const mine = (me ?? "").trim().toLowerCase();
+  // Decision G5: the People choice and Active or All come back for each member.
+  const restored = useRef<string | null>(null);
+  useEffect(() => {
+    if (!mine || restored.current === mine) return;
+    restored.current = mine;
+    const prefs = readPrefs(mine);
+    setPerson(prefs.person);
+    setMode(prefs.mode);
+  }, [mine]);
+  // The folds are kept for each member and each scope, so a new project reads its own.
+  const foldScope = projectId ?? "";
+  // AMR-7: the minimap, shown or hidden, kept for each member.
+  // The minimap starts hidden. The toggle shows it, and the choice stays.
+  const [minimap, setMinimap] = useState(false);
+  const [minimapRead, setMinimapRead] = useState<string | null>(null);
+  if (mine && minimapRead !== mine) {
+    setMinimapRead(mine);
+    setMinimap(readMinimap(mine));
+  }
+  const toggleMinimap = useCallback(() => {
+    setMinimap((old) => {
+      if (mine) writeMinimap(mine, !old);
+      return !old;
+    });
+  }, [mine]);
+  const foldsKeyNow = `${mine}|${foldScope}`;
+  const [foldsRead, setFoldsRead] = useState<string | null>(null);
+  if (mine && foldsRead !== foldsKeyNow) {
+    // A new member or scope reads its own folds, on this render.
+    setFoldsRead(foldsKeyNow);
+    setTreeFolds(readTreeFolds(mine, foldScope));
+  }
+  /** AMR-7: a new fold of the whole map, kept for the member. */
+  /** Every node id of the whole tree of this read: a fold of a node that is gone is dropped. */
+  const foldIds = useMemo(() => (model && treeOn ? treeFoldIds(model) : null), [model, treeOn]);
+  const keepFolds = useCallback(
+    (next: TreeFolds) => {
+      const kept = pruneFolds(next, foldIds, FOLDS_KEPT_MAX);
+      setTreeFolds(kept);
+      if (mine) writeTreeFolds(mine, foldScope, kept, undefined, foldIds);
+    },
+    [mine, foldScope, foldIds],
+  );
+  const keep = useCallback(
+    (next: MapPrefs) => {
+      setPerson(next.person);
+      setMode(next.mode);
+      onModeChange?.(next.mode);
+      if (mine) writePrefs(mine, next);
+    },
+    [mine, onModeChange],
+  );
+  /** The address of the scope: "" for everyone. "Me" is the address of the viewer. */
+  // With no address, "Me" matches nobody. It never reads as everyone.
+  // A kept person that left the map reads as everyone.
+  const known = person === "" || person === ME_VALUE || (model?.people.some((p) => p.person === person) ?? false);
+  const choice = known ? person : "";
+  const scope =
+    choice === ME_VALUE
+      ? (model?.people.find((p) => p.person.toLowerCase() === mine)?.person ?? (mine || ME_VALUE))
+      : choice;
+  const selected = selectedSessionId(selection);
+  // Decision G4: the order of the orchestrators holds over a new read.
+  const [starts, setStarts] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const seenStarts = model ? rememberStarts(starts, model.sessions, nowMs) : starts;
+  if (seenStarts !== starts) setStarts(seenStarts);
+  // AMR-9: the batons of the sessions in scope. A station that holds no card
+  // filters nothing, so a read that empties it clears the filter.
+  const board = useMemo(
+    () => (model ? batonBoard(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs) : null),
+    [model, scope, nowMs],
+  );
+  // A read that empties the station, or a new People choice, ends the filter
+  // for good: the state stores the null, so the filter never comes back.
+  const kept = board ? keptStation(picked, board, scope) : null;
+  if (kept !== picked && board) setPicked(kept);
+  const station = kept?.key ?? null;
+  const only = useMemo(() => (board ? heldBy(board, station) : null), [board, station]);
+  // AMR-10: the sessions in scope that ended, or that have been quiet for 24 hours.
+  const endedSet = useMemo(
+    () => (model ? endedIds(scope ? model.sessions.filter((s) => s.person === scope) : model.sessions, nowMs) : new Set<string>()),
+    [model, scope, nowMs],
+  );
+  // AMR-7: past `WHOLE_NODES_MAX` nodes with every ended session open, the done
+  // sessions stay folded, and the strip says so.
+  const doneFolded = useMemo(
+    () =>
+      treeOn &&
+      model !== null &&
+      endedSet.size > 0 &&
+      treeNodeCount(
+        wholeTree(model, { person: scope, only, ended: { ids: endedSet, open: true }, pin: selected, me: mine }),
+        treeSubs,
+      ) > WHOLE_NODES_MAX,
+    [treeOn, model, scope, only, endedSet, selected, mine, treeSubs],
+  );
+  const ended = useMemo(() => ({ ids: endedSet, open: endedOpen && !doneFolded }), [endedSet, endedOpen, doneFolded]);
+  /** AMR-7: "working now" of the scale group narrows the map, with the station filter. */
+  const narrowed = useMemo(() => {
+    if (!whole || !workingOnly || !model) return only;
+    const working = model.sessions.filter((s) => s.state === "working" && (!only || only.has(s.id))).map((s) => s.id);
+    return new Set(working);
+  }, [whole, workingOnly, model, only]);
+  const wholeInput = useMemo<WholeInput | null>(
+    () => (whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed } : null),
+    [whole, treeFolds, treeSubs, treeFailed],
+  );
+  const options = useMemo(
+    () => ({
+      ...view,
+      mode,
+      person: scope,
+      find,
+      nameOf,
+      me: mine,
+      pin: selected,
+      starts: seenStarts,
+      only: narrowed,
+      ended,
+      rail: board ? { board, picked: only ? station : null } : null,
+      whole: wholeInput,
+    }),
+    [view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput],
+  );
+  /** AMR-7: the tree of the whole map as the member scoped it, for the folds and the counts. */
+  const shape = useMemo(
+    () => (treeOn && model ? wholeTree(model, { person: scope, only: narrowed, ended, pin: selected, starts: seenStarts, me: mine }) : null),
+    [treeOn, model, scope, narrowed, ended, selected, seenStarts, mine],
+  );
+
+  // AMR-5b: a context node draws only with a lane that it dispatched. When its
+  // card leaves the map (a fold, the People choice, the switch), its details close.
+  const contextId = selection?.kind === "context" ? selection.id : null;
+  const contextGone = useMemo(
+    () => contextId !== null && model !== null && !drawnContextIds(model, options).has(contextId),
+    [contextId, model, options],
+  );
+  if (contextGone) setSelection(null);
+  const stops = useMemo(() => (model ? questionStops(model, questions.order) : []), [model, questions.order]);
+  const drawn = !phone && model !== null && model.sessions.length > 0;
+  useMapTiming(drawn, map);
+
+  /** Closes the details when their session is under a node that folds. */
+  const dropSelection = useCallback(
+    (hidden: (s: LensSession) => boolean) => {
+      const s = selected ? model?.byId.get(selected) : undefined;
+      if (s && hidden(s)) setSelection(null);
+    },
+    [model, selected],
+  );
+
+  const onFold = useCallback(
+    (node: GraphNode, deep = false) => {
+      const open = "folded" in node && node.folded;
+      if (shape) {
+        // AMR-7: the whole map folds in place, and Shift folds the whole branch.
+        const id =
+          node.kind === "root"
+            ? ROOT_ID
+            : node.kind === "person"
+              ? personNodeId(node.person)
+              : node.kind === "machine"
+                ? node.id
+                : node.kind === "orch"
+                  ? sessionNodeId(node.session.id)
+                  : null;
+        if (id === null) return;
+        const next = toggleFold(treeFolds, shape, id, deep);
+        keepFolds(next);
+        if (isFolded(next, id)) {
+          if (id === ROOT_ID) setSelection(null);
+          else dropSelection((s) => hiddenBy(shape, id).has(s.id));
+        }
+        return;
+      }
+      if (node.kind === "root") {
+        setView((old) => foldView(old, ROOT_ID, open, null));
+        if (!open) setSelection(null);
+      } else if (node.kind === "person") {
+        setView((old) => foldView(old, personNodeId(node.person), open, node.person));
+        if (!open) dropSelection((s) => s.person === node.person);
+      } else if (node.kind === "orch") {
+        setView((old) => foldView(old, sessionNodeId(node.session.id), open, node.session.person));
+        const lanes = new Set(node.members.map((m) => m.id));
+        if (!open) dropSelection((s) => s.id !== node.session.id && lanes.has(s.id));
+      }
+    },
+    [dropSelection, shape, treeFolds, keepFolds],
+  );
+  const onRest = useCallback(
+    (who: string) => {
+      setView((old) => restView(old, who));
+      if (view.restOpen.has(who)) dropSelection((s) => s.person === who && !isActive(s));
+    },
+    [view.restOpen, dropSelection],
+  );
+  const onBucket = useCallback((who: string, state: LensState, next: number) => {
+    setView((old) => bucketView(old, who, state, next));
+  }, []);
+  const onPick = useCallback((node: GraphNode) => {
+    if (node.kind === "root") setSelection({ kind: "root", person: node.person });
+    else if (node.kind === "person") setSelection({ kind: "person", person: node.person });
+    else if (node.kind === "session" || node.kind === "orch") setSelection({ kind: "session", id: node.session.id });
+    else if (node.kind === "context") setSelection({ kind: "context", id: node.context.id });
+    // AMR-7: a machine has no details of its own, so its click opens the details of its person.
+    else if (node.kind === "machine") setSelection({ kind: "person", person: node.person });
+  }, []);
+  /** Unfolds the way to a session, selects it and centres its card. */
+  const goToSession = useCallback(
+    (sessionId: string) => {
+      const s = model?.byId.get(sessionId);
+      if (!model || !s) return;
+      if (scope && s.person !== scope) setPerson("");
+      if (find && !matchesFind(s, find, nameOf(s.person))) setFind("");
+      const orch = model.people
+        .find((p) => p.person === s.person)
+        ?.groups.find((g) => g.sessions.some((x) => x.id === s.id))?.orch;
+      setView((old) => {
+        let next = foldView(old, ROOT_ID, true, null);
+        if (orch) next = foldView(next, sessionNodeId(orch.id), true, s.person);
+        return foldView(next, personNodeId(s.person), true, s.person);
+      });
+      // AMR-7: on the whole map, the way to the card opens, and every other fold stays.
+      if (whole) {
+        const all = wholeTree(model, { person: "", ended: { ids: new Set(), open: true }, pin: sessionId, me: mine });
+        keepFolds(openAll(treeFolds, pathTo(all, sessionId)));
+      }
+      setSelection({ kind: "session", id: sessionId });
+      setFocus((old) => ({ id: sessionNodeId(sessionId), n: (old?.n ?? 0) + 1 }));
+    },
+    [model, scope, find, nameOf, whole, mine, treeFolds, keepFolds],
+  );
+
+  // AMR-4: only an open session is read: the one whose rows show, and the one in the details.
+  const subsShown = phone || whole ? null : subsOf;
+  const reader = useCallback<ReadSession>(
+    (id) => (readSession ? readSession(id) : agentMapApi.read({ session: id, projectId })),
+    [readSession, projectId],
+  );
+  const { reads, retry } = useSessionReads(projectId ?? "", wantedSessions(subsShown, selected), map, reader);
+  const subsRead = subsShown ? reads.get(subsShown) : undefined;
+  const openSubs: OpenSubs | null = useMemo(
+    () =>
+      subsShown
+        ? {
+            sessionId: subsShown,
+            rows: subsRead?.kind === "ready" ? subRows(subsRead.children) : null,
+            failed: subsRead?.kind === "error",
+          }
+        : null,
+    [subsShown, subsRead],
+  );
+  const toggleSubs = useCallback(
+    (id: string) => {
+      // AMR-7: on the whole map, each agent folds its own sub-agent rows.
+      if (whole) keepFolds(toggleFold(treeFolds, shape ?? { people: [], sessions: [] }, subsNodeId(id), false));
+      else setSubsOf((old) => (old === id ? null : id));
+    },
+    [whole, treeFolds, shape, keepFolds],
+  );
+  /**
+   * AMR-7: "Collapse all" and a level of the scale group. A fold that hides the
+   * selected session closes its details, as a chevron does (spec item 5).
+   */
+  const foldTo = useCallback(
+    (next: TreeFolds) => {
+      keepFolds(next);
+      const path = shape ? findPath(shape, find, nameOf) : null;
+      if (shape && selected !== null && !drawnSessionIds(shape, next, path).has(selected)) setSelection(null);
+    },
+    [keepFolds, shape, selected, find, nameOf],
+  );
+  /** AMR-7: a number of the scale group opens the map to its level, or narrows it to the working agents. */
+  const onScale = useCallback(
+    (filter: ScaleFilter) => {
+      if (filter.kind === "working") setWorkingOnly((old) => !old);
+      else if (shape) foldTo(foldsToLevel(shape, filter.level));
+    },
+    [shape, foldTo],
+  );
+  const scale = useMemo(
+    () => (shape ? scaleFacts(scaleCounts(shape), { cut: shown?.cut ?? null, truncated: shown?.truncated ?? false, doneFolded }) : null),
+    [shape, shown, doneFolded],
+  );
+  const onStation = useCallback(
+    (key: StationKey) => setPicked((old) => (old?.key === key && old.scope === scope ? null : { key, scope })),
+    [scope],
+  );
+  /** A People row opens the questions: the pager stop of that person, else their oldest wait. */
+  const onPersonRow = useCallback(
+    (who: string) => {
+      if (!board) return;
+      const id = personStop(board, who, stops);
+      if (!id) return;
+      const stop = stops.indexOf(id);
+      if (stop >= 0) setQuestionAt(stop);
+      goToSession(id);
+    },
+    [board, stops, goToSession],
+  );
+  /** AMR-10: a number of the strip sets the station filter, or goes to the People row. */
+  const onProgram = useCallback(
+    (filter: ProgramFilter) => (filter.kind === "station" ? onStation(filter.station) : onPersonRow(filter.person)),
+    [onStation, onPersonRow],
+  );
+  const toggleEnded = useCallback(() => {
+    // A fold closes the details of a session that it hides.
+    if (endedOpen) dropSelection((s) => endedSet.has(s.id));
+    setEndedOpen((old) => !old);
+  }, [endedOpen, endedSet, dropSelection]);
+  const program = useMemo(
+    () => {
+      if (!model || !board) return [];
+      const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
+      return programStrip(inScope, board, { nowMs, truncated: shown ? sessionsCut(shown) : false });
+    },
+    [model, board, scope, nowMs, shown],
+  );
+  const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
+    () => ({
+      onPick,
+      onFold,
+      onRest,
+      onBucket,
+      onToggleSubs: toggleSubs,
+      onPickSession: (s: LensSession) => goToSession(s.id),
+      onStation,
+      onPersonRow,
+    }),
+    [onPick, onFold, onRest, onBucket, toggleSubs, goToSession, onStation, onPersonRow],
+  );
+
+  if (read.kind === "loading" || (read.kind === "ready" && !model)) {
+    return (
+      <div className="space-y-2 p-3" data-agent-lenses="loading">
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
+  }
+  if (read.kind === "error") {
+    // AMR-7: the error view keeps the switch, so a failed read never traps the member.
+    return (
+      <div data-agent-lenses="error" className="flex flex-col items-start gap-2 p-3">
+        <ModeSwitch modes={MODES} mode={mode} onPick={(next) => keep({ person, mode: next })} label={MODE_SWITCH_LABEL} />
+        <p role="alert" data-agent-map-error="" className="text-sm text-foreground">
+          {MAP_ERROR_COPY}
+        </p>
+        {onRefresh ? (
+          <Button size="sm" variant="ghost" onClick={onRefresh}>
+            {READ_AGAIN}
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+  if (!map || !model) return null;
+  if (map.sessions.length === 0) {
+    return (
+      <p data-agent-map-empty="" className="p-3 text-sm text-muted-foreground">
+        {emptyCopy}
+      </p>
+    );
+  }
+
+  const details =
+    selection && title !== null ? (
+      <AgentDetails
+        model={model}
+        selection={selection}
+        // A session of the details opens the way to its card, so it always draws.
+        // The phone has no map, so a click there changes no filter of its view.
+        onSelect={(next) => (!phone && next.kind === "session" ? goToSession(next.id) : setSelection(next))}
+        onOpenTask={openTask}
+        personLabels={personLabels}
+        nameOf={nameOf}
+        nowMs={nowMs}
+        read={selected ? reads.get(selected) : undefined}
+        onRetryRead={retry}
+        projectId={projectId}
+        onReleased={onRefresh}
+      />
+    ) : null;
+  const sheet = (
+    <Modal
+      open={details !== null && (phone || !docked)}
+      onClose={() => setSelection(null)}
+      title={title ?? ""}
+      placement={phone ? "sheet" : "end"}
+      size="md"
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">{details}</div>
+    </Modal>
+  );
+  // AMR-7: the cue of a stale map, and the note of a failed tree with its "Read again".
+  // AMR-7: the note of a failed tree takes its own row, because it stays until
+  // the member acts. The cue of a stale map sits inline beside the switch, so
+  // a switch of Active or All moves no row of the canvas.
+  const notes = treeFailed ? (
+    <div aria-live="polite" data-agent-read-note="" className="flex shrink-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
+      <span data-agent-tree-failed="">{TREE_FAILED_COPY}</span>
+      {onRefresh ? (
+        <Button variant="text" size="sm" onClick={onRefresh}>
+          {READ_AGAIN}
+        </Button>
+      ) : null}
+    </div>
+  ) : null;
+  /** The live slot of the cue: always there and empty, so it never moves a control. */
+  const cue = (
+    // A slot of a fixed width: the cue shows and hides, and no control beside it moves.
+    <span
+      aria-live="polite"
+      data-agent-loading-cue={stale ? "" : undefined}
+      className="inline-block w-16 shrink-0 truncate text-xs text-muted-foreground"
+    >
+      {stale ? LOADING_CUE : null}
+    </span>
+  );
+  const truncated = (shown ?? map).truncated ? <p className="px-3 py-2 text-xs text-muted-foreground">{MAP_TRUNCATED_COPY}</p> : null;
+
+  if (phone) {
+    // AMR-7: the phone keeps Active or All. All draws the whole map as an outline.
+    const modes = (
+      <div className="flex shrink-0 items-center px-3 pt-2">
+        <ModeSwitch
+          modes={MODES}
+          mode={mode}
+          onPick={(next) => keep({ person, mode: next })}
+          label={MODE_SWITCH_LABEL}
+        />
+        {cue}
+      </div>
+    );
+    if (shape) {
+      return (
+        <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
+          {modes}
+          {notes}
+          <AgentsOutline
+            tree={shape}
+            folds={treeFolds}
+            subs={treeSubs}
+            failed={treeFailed}
+            find={find}
+            onFind={setFind}
+            onFold={(id, deep) => keepFolds(toggleFold(treeFolds, shape, id, deep))}
+            onCollapseAll={() => foldTo(FOLDED_TREE)}
+            onExpandAll={() => keepFolds(OPEN_TREE)}
+            onOpenSession={openSession}
+            nameOf={nameOf}
+          />
+          {truncated}
+          {sheet}
+        </div>
+      );
+    }
+    return (
+      <div data-agent-lenses="phone" className="flex h-full min-h-0 flex-1 flex-col">
+        {modes}
+        {notes}
+        <AgentsPhone
+          model={model}
+          truncated={sessionsCut(map)}
+          nowMs={nowMs}
+          nameOf={nameOf}
+          onOpenSession={openSession}
+          onOpenTask={openTask}
+          onOpenProject={onOpenProject ?? (() => undefined)}
+          projectId={projectId}
+          personLabels={personLabels}
+          questionsOn={questions.on}
+          onAnswered={onRefresh}
+          find={find}
+          onFind={setFind}
+        />
+        {truncated}
+        {sheet}
+      </div>
+    );
+  }
+
+  const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
+  // Decision G6: under Active with no active agent, say so and offer them all.
+  const idle =
+    mode === "active" && !find.trim() && selected === null && inScope.length > 0 && !inScope.some(isActive);
+  const emptyWords =
+    inScope.length === 0
+      ? choice === ME_VALUE
+        ? NO_AGENT_OF_YOURS
+        : NO_MATCH_COPY
+      : find.trim() && !inScope.some((s) => matchesFind(s, find, nameOf(s.person)))
+        ? NO_MATCH_COPY
+        : null;
+  const questionStop = selected ? stops.indexOf(selected) : -1;
+  const at = questionStop >= 0 ? questionStop : Math.min(questionAt, Math.max(stops.length - 1, 0));
+  const goQuestion = (by: number) => {
+    const next = stepStop(at, by, stops.length);
+    setQuestionAt(next);
+    if (stops[next]) goToSession(stops[next]);
+  };
+  return (
+    <div data-agent-lenses="map" className="flex h-full min-h-0 flex-1">
+      <div
+        className="flex min-w-0 flex-1 flex-col"
+        onKeyDown={(e) => {
+          // AMR-9: Escape clears the station filter. The legend takes it first.
+          if (e.key === "Escape" && !e.defaultPrevented && only) {
+            e.preventDefault();
+            setPicked(null);
+          }
+        }}
+      >
+        <div className="@container shrink-0 border-b border-border">
+          <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[32rem]:gap-x-1">
+            <SelectButton
+              label={PEOPLE_LABEL}
+              widthClass="w-36 @max-[40rem]:w-28 @max-[24rem]:w-24"
+              value={choice}
+              defaultValue=""
+              onChange={(who) => {
+                keep({ person: who, mode });
+                setView((old) => ({ ...old, latest: null, window: null }));
+                setSelection(null);
+              }}
+              options={[
+                { value: "", label: EVERYONE },
+                { value: ME_VALUE, label: ME },
+                ...model.people.map((p) => ({ value: p.person, label: nameOf(p.person) })),
+              ]}
+            />
+            <ModeSwitch
+              modes={MODES}
+              mode={mode}
+              onPick={(next) => {
+                // The raw choice: a person who left the map for a while stays kept.
+                keep({ person, mode: next });
+                setView((old) => ({ ...old, window: null }));
+              }}
+              label={MODE_SWITCH_LABEL}
+              labelClass={MODE_WORD}
+            />
+            {cue}
+            {whole ? (
+              <div role="group" aria-label="Folds of the map" className="flex items-center gap-0.5" data-agent-tree-folds="">
+                <Button variant="ghost" size="sm" icon="ChevronsDownUp" aria-label={COLLAPSE_ALL} onClick={() => foldTo(FOLDED_TREE)}>
+                  <span className={MODE_WORD}>{COLLAPSE_ALL}</span>
+                </Button>
+                <Button variant="ghost" size="sm" icon="ChevronsUpDown" aria-label={EXPAND_ALL} onClick={() => keepFolds(OPEN_TREE)}>
+                  <span className={MODE_WORD}>{EXPAND_ALL}</span>
+                </Button>
+              </div>
+            ) : null}
+            <div className="min-w-16 max-w-64 flex-1 basis-16">
+              <Input
+                inputSize="sm"
+                icon="Search"
+                value={find}
+                onChange={(e) => setFind(e.target.value)}
+                placeholder="Find"
+                aria-label={FIND_LABEL}
+              />
+            </div>
+            {endedSet.size > 0 ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={endedOpen ? "ChevronDown" : "ChevronRight"}
+                selected={endedOpen}
+                data-agent-ended-fold={endedOpen ? "open" : "folded"}
+                onClick={toggleEnded}
+              >
+                {endedPillText(endedSet.size)}
+              </Button>
+            ) : null}
+            {only && station ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="X"
+                aria-label={`${CLEAR_STATION_LABEL}: ${STATION_WORDS[station]}`}
+                data-agent-station-filter={station}
+                onClick={() => setPicked(null)}
+              >
+                {STATION_WORDS[station]}
+              </Button>
+            ) : null}
+            {stops.length > 0 ? (
+              <div className="ml-auto flex items-center gap-0.5" role="group" aria-label={NEEDS_YOU} data-agent-question-pager="">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  icon="ChevronLeft"
+                  aria-label={QUESTIONS_COPY.previous}
+                  onClick={() => goQuestion(-1)}
+                />
+                <Button variant="ghost" size="sm" onClick={() => goQuestion(0)}>
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <Icon name={lensIcon("you")} size={14} className="text-warning" aria-hidden />
+                    <span className="@max-[32rem]:sr-only">{NEEDS_YOU}</span> {stops.length}
+                  </span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  icon="ChevronRight"
+                  aria-label={QUESTIONS_COPY.next}
+                  onClick={() => goQuestion(1)}
+                />
+              </div>
+            ) : null}
+          </div>
+        </div>
+        {notes}
+        <AgentProgramStrip
+          groups={program}
+          station={only ? station : null}
+          onFilter={onProgram}
+          scale={scale}
+          onScale={onScale}
+          workingOn={workingOnly}
+        />
+        {emptyWords ? (
+          <p data-agent-lens-empty="" className="p-4 text-sm text-muted-foreground">
+            {emptyWords}
+          </p>
+        ) : idle ? (
+          <div data-agent-lens-idle="" className="flex flex-col items-start gap-2 p-4">
+            <p className="text-sm text-foreground">{NO_AGENT_WORKS}</p>
+            <Button variant="secondary" size="sm" onClick={() => keep({ person, mode: "all" })}>
+              Show all {inScope.length}
+            </Button>
+          </div>
+        ) : (
+          <AgentGraphLens
+            model={model}
+            options={options}
+            selectedId={selectionNodeId(selection)}
+            nowMs={nowMs}
+            subs={openSubs}
+            actions={actions}
+            focus={focus}
+            minimap={minimap}
+            onMinimap={toggleMinimap}
+          />
+        )}
+        {truncated}
+      </div>
+      {docked && details !== null ? (
+        <aside
+          aria-label="Agent details"
+          data-agent-dock=""
+          className="flex min-h-0 w-[22rem] shrink-0 flex-col border-l border-border"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.defaultPrevented) setSelection(null);
+          }}
+        >
+          <div className="flex min-h-10 items-center gap-2 border-b border-border py-1 pl-3 pr-2">
+            <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{title}</h3>
+            <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the details" onClick={() => setSelection(null)} />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">{details}</div>
+        </aside>
+      ) : (
+        sheet
+      )}
+    </div>
+  );
+}
+
+export default AgentLenses;

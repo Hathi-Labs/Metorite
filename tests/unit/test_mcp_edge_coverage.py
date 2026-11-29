@@ -118,6 +118,16 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "MCP-P1b-2. `app_write` waits for the member. The route gives an agent"
         " only a request of its own connection (spec §19.5, AD-16)."
     ),
+    # WS-KG KG-8 (knowledge_graph.md §9 and §11 Q3): two named platform
+    # tools. Neither route is a Projects route, and no manifest carries it.
+    ("GET", "/search/company"): (
+        "KG-8. `search_company` asks every app as the member. The edge keeps the"
+        " records of the apps that the connection's scopes open (MCP-Q7, spec §9.1)."
+    ),
+    ("GET", "/search/names"): (
+        "KG-8. `get_entity` reads the card mode of `resolve_name` (D-FIND-3). The"
+        " edge asks only for the kinds of the apps that the scopes open (spec §9.1)."
+    ),
 }
 
 #: The tools of the app door whose route is the route of the op in each call
@@ -155,6 +165,12 @@ CLASS_X_WRITES: dict[tuple[str, str], str] = {
         "SW-114. The MCP door only: a hook of the agent reports a sub-agent"
         " through report_subagent, under an open run of the same member and"
         " connection. The chat starts no sub-agent, and a person gets 422."
+    ),
+    # WS-MCP SW-116 (agent_coordination.md SW-116, §3.12.11).
+    ("POST", "/projects/agent-runs/{run_id}/jobs"): (
+        "SW-116. The MCP door only: a lane hook reports an external job"
+        " through report_job, under an open run of the same member and"
+        " connection. The chat runs no job, and a person gets 422."
     ),
 }
 
@@ -267,6 +283,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/tasks/{task_id}/attachments"),
         # WS-MCP SW-114: `report_subagent` (agent_coordination.md SW-114).
         ("POST", "/projects/agent-runs/{run_id}/children"),
+        # WS-MCP SW-116: `report_job` (agent_coordination.md SW-116).
+        ("POST", "/projects/agent-runs/{run_id}/jobs"),
         # WS-MCP SW-32: `set_run_plan` (agent_coordination.md SW-32). It
         # replaces the plan of the agent's own run.
         ("PUT", "/projects/agent-runs/{run_id}/plan"),
@@ -632,6 +650,10 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("list_projects", "text"),
     ("list_projects", "limit"),
     ("list_projects", "cursor"),
+    # MCP-G19c. `compact` of `get_project` leaves out the reads of the field
+    # definitions and the tags. `GET /projects/nodes/{project_id}` takes no
+    # such parameter.
+    ("get_project", "compact"),
     # MCP-G21. The gateway returns the whole list, and the edge pages it.
     ("list_members", "limit"),
     ("list_members", "cursor"),
@@ -760,6 +782,32 @@ def test_sw113_the_agent_map_is_a_read_of_the_one_overview_route():
     assert classes[pair] == "A"
 
 
+def test_kg8_company_search_and_the_card_are_reads_of_the_two_search_routes():
+    """WS-KG KG-8 (``knowledge_graph.md`` §9). ``search_company`` reads
+    ``GET /search/company`` and ``get_entity`` reads ``GET /search/names``,
+    and no other route. Each needs ``projects:read``, has the hints of a read,
+    shows with every flag off, and has no edge input. Both pairs are named
+    exceptions of rule 2, because no manifest carries them. Mutation: drop a
+    pair from ``MCP_ROUTES``, and this test and rule 4 fail."""
+    from acb_auth.agent_oauth import PROJECTS_READ
+    from agent_edge.tools import TOOLS
+
+    for name, route, params in (
+            ("search_company", "/search/company", {"query": "q", "per_app": "k"}),
+            ("get_entity", "/search/names", {"name": "name"})):
+        tool = TOOLS[name]
+        pair = ("GET", route)
+        assert (tool.method, tool.route) == pair and tool.routes == (route,), name
+        assert pair in MCP_ROUTES and pair in NAMED_EXCEPTIONS, name
+        assert pair not in MCP_WRITE_ROUTES, name
+        assert tool.required_scope == PROJECTS_READ, name
+        assert dict(tool.annotations) == READ_HINTS, name
+        assert dict(tool.params) == params, name
+        assert not tool.edge_inputs and not tool.prior_writes and not tool.alt_writes
+        assert not (tool.runs or tool.door or tool.playbook or tool.resources
+                    or tool.checks or tool.images or tool.marks or tool.switch), name
+
+
 def test_sw114_report_subagent_is_the_one_write_of_the_children_route():
     """WS-MCP SW-114 (``agent_coordination.md`` §3.12.7 rule 11). The tool
     writes the POST of the children of a run, and no other route. It needs
@@ -787,6 +835,39 @@ def test_sw114_report_subagent_is_the_one_write_of_the_children_route():
     assert classes[pair] == "X" and classes[("GET", pair[1])] == "X"
     reached = _reached(TOOLS)
     assert ("GET", pair[1]) not in reached
+    # SW-114c: run_id is optional. With none, the edge sends the path word
+    # `session`, and the pair's path shape takes only an id or that word.
+    from acb_auth.agent_oauth import CHILD_RUN_PATH_PATTERN, path_shapes
+
+    assert "run_id" not in tool.input_schema["required"]
+    assert dict(path_shapes(*pair)) == {"run_id": CHILD_RUN_PATH_PATTERN}
+
+
+def test_sw116_report_job_is_the_one_write_of_the_jobs_route():
+    """WS-MCP SW-116 (``agent_coordination.md`` §3.12.11). The tool writes
+    the POST of the jobs of a run, and no other route. It needs
+    ``projects:write``, it has the hints of a write, and it shows only while
+    the runs flag is on. The pair is class X in the chat manifest, so it is a
+    named entry of :data:`CLASS_X_WRITES`. No GET of the jobs exists.
+    Mutation: drop the pair from ``MCP_WRITE_ROUTES``, and this test and
+    rule 4 fail."""
+    from acb_auth.agent_oauth import PROJECTS_WRITE
+    from agent_edge.tools import TOOLS, WRITE_ANNOTATIONS
+
+    tool = TOOLS["report_job"]
+    pair = ("POST", "/projects/agent-runs/{run_id}/jobs")
+    assert (tool.method, tool.route) == pair and tool.routes == ()
+    assert pair in MCP_WRITE_ROUTES and pair in CLASS_X_WRITES
+    assert ("GET", pair[1]) not in MCP_ROUTES
+    assert tool.required_scope == PROJECTS_WRITE
+    assert dict(tool.annotations) == dict(WRITE_ANNOTATIONS)
+    assert tool.runs is True and not tool.edge_inputs and not tool.prior_writes
+    assert not tool.alt_writes
+    assert dict(tool.params) == {"run_id": "run_id", "job_id": "job_id", "kind": "kind",
+                                 "name": "name", "state": "state", "link": "link"}
+    classes = {(r.method, r.path): r.cls for r in m.MANIFEST}
+    assert classes[pair] == "X"
+    assert ("GET", pair[1]) not in classes
 
 
 def test_rule_4_each_input_maps_to_a_parameter_of_its_route():

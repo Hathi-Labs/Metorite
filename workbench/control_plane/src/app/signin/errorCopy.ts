@@ -84,6 +84,10 @@ export function signInErrorMessage(code: string | null): string | null {
       return "Sign-in could not finish. This happens after too many codes or wrong tries in a short time, or when our service has a problem. Wait 10 minutes and try again, or up to an hour if you asked for three codes. If it keeps failing, contact your admin.";
     case "AccessDenied":
       return "Your account isn't authorized for this workspace. Ask your admin for an invite.";
+    case "EmailUnverified":
+      // AROH-5 (task 4242). `auth.ts` refuses a Google account whose address
+      // Google did not verify, when `AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED` is on.
+      return "Google has not verified the email address of this account. Verify the address in your Google account, then sign in again.";
     case "ConsoleUnavailable":
       return "Sign-in is temporarily unavailable. This is a problem on our side, not with your account — please try again in a few minutes.";
     case "WorkspaceChooserRequired":

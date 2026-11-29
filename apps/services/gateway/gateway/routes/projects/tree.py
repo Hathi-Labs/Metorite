@@ -92,12 +92,14 @@ from gateway.routes.projects.core import (
     validate_grant_subject,
     validate_icon_slot,
     validate_lifecycle_settings,
+    validate_work_style,
     wire,
 )
 from gateway.routes.projects.cycles import detach_moved_tasks
 from gateway.routes.projects.due_day import overdue_sql
 from gateway.routes.projects.notifications import project_audience
 from gateway.routes.projects.tasks import _narrow_agent_body
+from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.updates import latest_update, updates_allowed
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -147,6 +149,8 @@ _TRACKED_PROJECT_FIELDS: tuple[str, ...] = (
     # is the same "who did that" question, and the icon is how people find
     # the space in a long sidebar.
     "icon", "icon_slot",
+    # WS-39 SP-3a. "Who turned on sprints here" is the same question.
+    "work_style",
 )
 
 
@@ -296,6 +300,45 @@ async def _lock_ancestor_chain(db, node_id: str) -> None:
     await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
 
 
+async def hold_ancestor_chain(db: Any, node_id: str) -> None:
+    """Hold a share lock on *node_id* and every node above it, LATE.
+
+    The lock of :func:`_lock_ancestor_chain`, for a long writer that must not
+    hold it for its whole transaction. The apply of a template (task 2454)
+    takes it at the END of its fill, after its last task insert. Then it reads
+    the root and the status owner again.
+
+    * A move, a status-set switch or a rename above the new project that
+      committed during the fill shows in that read. The apply answers 409.
+    * A write of a node of the chain that starts after the lock waits for
+      the commit. Then it sees the new tasks: a status-set switch remaps them.
+
+    Before the lock, the fill holds no lock on the chain. Its inserts hold
+    only a key share lock on the space, through their foreign keys. So a
+    rename of the parent waits only for the end of the fill, never for the
+    whole fill.
+    """
+    await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
+
+
+async def check_new_child(db: Any, parent_row: Any, kind: str) -> None:
+    """The archived check and the grammar check of :func:`create_node_in`,
+    with no lock.
+
+    A caller that spends something before the create calls it first, so a
+    refused create spends nothing. The apply of a template reserves its task
+    numbers first (task 2454). ``create_node_in`` runs both checks again
+    after its lock, so a pass here only means "not refused yet".
+    """
+    assert_not_archived(parent_row, then="Create it in")
+    assert_node_grammar(
+        kind=kind,
+        parent_kind=node_kind(getattr(parent_row, "kind", None)),
+        parent_generation=await _project_generation(db, str(parent_row.id)),
+        subtree_depth=1 if kind == "project" else 0,
+    )
+
+
 #: The words of the 409 when the database refuses a tree write for a race.
 TREE_RACE_DETAIL = (
     "Someone else changed this part of the tree at the same moment. Try again."
@@ -422,13 +465,18 @@ class DeleteResponse(BaseModel):
 # ── Reads ───────────────────────────────────────────────────────────────────
 
 async def _visible_projects(
-    db: Any, user: UserContext, vis: Any = None,
+    db: Any, user: UserContext, vis: Any = None, *, team: TeamScope | None = None,
 ) -> list[Any]:
     # ⚠️ `vis` is passed in by a caller that already resolved it. Resolving it
     # a second time costs two more round trips for a caller without
     # `data:org:read`, on the read every Projects page opens with.
     if vis is None:
         vis = await resolve_visibility(db, user)
+    # WS-39 T-1. A team scope is ANDed beside the visibility clause, so it
+    # narrows the list to the projects of one team and opens nothing (§14.9
+    # rule 5). With no team the statement does not change.
+    team_sql = f"AND {team.project_clause('id')} " if team is not None else ""
+    params = {**vis.params, **team.params} if team is not None else vis.params
     # Personal projects are excluded from every TEAM read (147/§3.11). They are
     # ordinary projects the grant model already scopes to one person, so this is
     # not a security filter — it is that "My tasks" does not belong in a
@@ -438,10 +486,11 @@ async def _visible_projects(
         text(
             f"SELECT * FROM pm_projects "
             f"WHERE {vis.project_clause()} AND personal_owner IS NULL "
+            f"{team_sql}"
             # The id breaks a tie of the name: the chat pages this list.
             f"ORDER BY position NULLS LAST, name, id"
         ),
-        vis.params,
+        params,
     )).fetchall()
 
 
@@ -517,7 +566,11 @@ async def grantable_project_ids(user: UserContext) -> frozenset[str]:
 
 
 @router.get("/tree")
-async def get_tree(user: UserContext = Depends(get_current_user)) -> dict:
+async def get_tree(
+    user: UserContext = Depends(get_current_user),
+    # WS-39 T-1. A team slug or `all` (`team_scope.py`). Dark behind TEAMS_ORGS.
+    team: str | None = None,
+) -> dict:
     """The caller's forest, nested.
 
     Built in Python from the flat visible set rather than by a recursive read:
@@ -530,10 +583,15 @@ async def get_tree(user: UserContext = Depends(get_current_user)) -> dict:
     with the same counts. ``rows`` does not change (R6), so an old client
     sees no change. Each personal node carries ``personal: true``, and
     ``can_write_grants`` false with the words of the 403 (OP-6b).
+
+    WS-39 T-1. ``team`` narrows ``rows`` to the projects of one team of the
+    caller. A node whose parent is outside the team is a root, as above.
+    ``personal`` does not change, because the member's own tree is no team.
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        rows = await _visible_projects(db, user, vis)
+        scope = await resolve_team_scope(db, user, vis, team)
+        rows = await _visible_projects(db, user, vis, team=scope)
         counts = await _open_and_done(db, vis)
         nodes = {str(r.id): {**row_to_dict(r, ProjectModel), "children": []} for r in rows}
         own = await _own_personal_projects(db, vis)
@@ -692,9 +750,18 @@ def _attach_progress(
 
 
 @router.get("/nodes")
-async def list_nodes(user: UserContext = Depends(get_current_user)) -> dict:
+async def list_nodes(
+    user: UserContext = Depends(get_current_user),
+    # WS-39 T-1. The team scope of `GET /projects/tree`, on the flat list.
+    team: str | None = None,
+) -> dict:
     async with _tenant_session() as db:
-        rows = await _visible_projects(db, user)
+        if team is None:
+            rows = await _visible_projects(db, user)
+        else:
+            vis = await resolve_visibility(db, user)
+            scope = await resolve_team_scope(db, user, vis, team)
+            rows = await _visible_projects(db, user, vis, team=scope)
     return {"rows": [row_to_dict(r, ProjectModel) for r in rows], "total": len(rows)}
 
 
@@ -1156,6 +1223,9 @@ def check_node_values(user: UserContext, values: dict[str, Any]) -> str:
     validate_choice(values.get("kind"), NODE_KINDS, "node kind")
     validate_icon_slot(values.get("icon_slot"))
     validate_lifecycle_settings(values)
+    # WS-39 SP-3a. A new node may name its style. With none, the column
+    # DEFAULT gives `flow`.
+    validate_work_style(values)
     _refuse_lifecycle_on_child(values, values.get("parent_project_id"))
     values["name"] = name
     values["created_by"] = actor(user)
@@ -1283,6 +1353,9 @@ async def create_node_in(
 
 
 @router.patch("/nodes/{project_id}")
+# WS-39 SP-3a: the style picker writes here. A deadlock or a lock timeout of
+# the UPDATE answers 409 and writes nothing, as the other tree writes do.
+@_tree_race_as_409
 async def patch_node(
     project_id: str, payload: ProjectIn,
     user: UserContext = Depends(get_current_user),
@@ -1308,6 +1381,9 @@ async def patch_node(
     validate_choice(values.get("source"), PROJECT_SOURCES, "source")
     validate_icon_slot(values.get("icon_slot"))
     validate_lifecycle_settings(values)
+    # WS-39 SP-3a. The work style of this node only: no inheritance, and a
+    # change deletes nothing (§13.1 rule 2). It writes the one column.
+    validate_work_style(values)
     # Re-parenting is a MOVE, with its own cycle check and root re-stamping.
     # Accepting it here as an ordinary field would skip both.
     if "parent_project_id" in values:

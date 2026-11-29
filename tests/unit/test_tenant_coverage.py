@@ -310,6 +310,22 @@ def test_the_tool_gaps_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE tool_gaps FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_user_tool_runs_table_is_tenant_scoped() -> None:
+    """SBX-4b1 (``agent_sandbox.md`` §7.3, §12.4 decision 10, task 3986).
+    ``user_tool_runs`` holds the steps of a member of an org, so it must never
+    be exempt, and the committed phases must carry it (R5). Mutation: remove
+    the table from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "user_tool_runs" in gen.discover_tables()
+    assert "user_tool_runs" not in gen.EXEMPT
+    assert "user_tool_runs" not in gen.HOMONYM_BLOCKED
+    generated = _REPO / "infra" / "postgres" / "generated"
+    add = (generated / "01_add_columns.sql").read_text(encoding="utf-8")
+    policies = (generated / "04_policies.sql").read_text(encoding="utf-8")
+    assert "ALTER TABLE user_tool_runs\n    ADD COLUMN IF NOT EXISTS" in add
+    assert "ALTER TABLE user_tool_runs FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_crm_settings_table_is_tenant_scoped() -> None:
     """WS-53 CRM-T5 (``crm_platform.md`` §3.1, §16 Q3). ``crm_settings`` holds
     the CRM mode of an organization and who in it may open the CRM. It must
@@ -385,6 +401,21 @@ def test_the_task_refs_table_is_tenant_scoped() -> None:
         encoding="utf-8",
     )
     assert "ALTER TABLE pm_task_refs FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_release_events_table_is_tenant_scoped() -> None:
+    """WS-MCP SW-72 (``agent_coordination.md`` row SW-72, migration 538).
+    ``pm_release_events`` holds the releases of one organization, and the
+    read joins it to that organization's task references. It must never be
+    exempt, and the committed policy phase must carry it (R5)."""
+    gen = _generator()
+    assert "pm_release_events" in gen.discover_tables()
+    assert "pm_release_events" not in gen.EXEMPT
+    assert "pm_release_events" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_release_events FORCE  ROW LEVEL SECURITY" in policies
 
 
 @pytest.mark.parametrize("table", ["pm_agent_runs", "pm_agent_run_activities",
@@ -508,16 +539,18 @@ def test_the_fill_rank_table_is_tenant_scoped() -> None:
     ["kb_spaces", "kb_space_grants", "kb_pages", "kb_page_versions", "kb_links",
      "kb_chunks", "kb_favorites", "kb_page_proposals", "kb_gaps",
      "kb_sources", "kb_source_nodes", "kb_entities",
-     "kb_sync_cursors", "kb_sync_runs", "kb_node_access"],
+     "kb_sync_cursors", "kb_sync_runs", "kb_node_access",
+     "kb_documents", "kb_source_includes"],
 )
 def test_the_knowledge_tables_are_tenant_scoped(table: str) -> None:
-    """WS-61 KB-1, KB-3, KB-2f, KB-5a, KB-9a, KC-1a, KC-3 and KC-4a
+    """WS-61 KB-1, KB-3, KB-2f, KB-5a, KB-9a, KC-1a, KC-3, KC-4a and KC-5a
     (``knowledge_base.md`` §6.1, §8.4, §12, §14 and §21.7,
     ``knowledge_curation.md`` §16). The spaces, grants, pages, versions,
     links, the chunks of the index, the favourites of a member, the proposed
     edits of the assistant, the questions that Knowledge could not answer, the
     connected file sources with their folder trees, the cursors and runs of
-    their sync, and the provider readers of each node hold what
+    their sync, the provider readers of each node, and the text and the
+    included folders of the index hold what
     one organization wrote down. None may be exempt, and the committed policy phase must carry each
     (R5)."""
     gen = _generator()
@@ -548,6 +581,21 @@ def test_the_shared_mailbox_tables_are_tenant_scoped(table: str) -> None:
         encoding="utf-8",
     )
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_focus_sessions_table_is_tenant_scoped() -> None:
+    """WS-MDC CC-5a (``my_day_command_centre.md`` §9.3, D-MD-5). A focus
+    session holds the minutes of one member of one organization. It may not
+    be exempt, and the committed policy phase must carry it (R5). RLS covers
+    the org, and the routes add the member."""
+    gen = _generator()
+    assert "focus_sessions" in gen.discover_tables()
+    assert "focus_sessions" not in gen.EXEMPT
+    assert "focus_sessions" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE focus_sessions FORCE  ROW LEVEL SECURITY" in policies
 
 
 def test_the_signature_image_table_is_tenant_scoped() -> None:
@@ -721,7 +769,8 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
     "table", ["studio_objects", "studio_object_fields", "studio_records", "studio_record_hot",
               "studio_record_changes", "studio_batches", "studio_batch_items",
               "studio_saved_views", "studio_object_counters", "integration_attention",
-              "studio_mcp_tool_approvals"],
+              "studio_mcp_tool_approvals", "member_action",
+              "studio_record_files"],
 )
 def test_the_studio_object_tables_are_tenant_scoped(table: str) -> None:
     """WS-STU C1 (``ai_studio.md`` §3.1). An object, its fields, its records,

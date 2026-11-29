@@ -8,6 +8,8 @@
  * Related draws a table for each relation field that points here, read through the door with a
  * filter on the link, so the rows are what the viewer reads. "New" opens the Form block over the
  * create action of the child, with the link filled by `linkedDoor`. Files lists the file fields.
+ * Activity (STU-C4b) is the last tab, when the app declares `object:<name>.history`. It lists the changes of
+ * the record through the door, and the door drops each key that the viewer may not read.
  * Lines draws the sheet of each `lines` field (`StudioSheet`, STU-D17a): the lines of the record edit
  * in a buffer and save with the record in one call.
  * It reuses `Tabs`, `StudioDetail`, `StudioForm` and `GenerativeUINode`, and holds no control of
@@ -18,7 +20,9 @@ import { useEffect, useMemo, useState } from "react";
 import GenerativeUINode from "@/components/GenerativeUINode";
 import Tabs from "@/components/Tabs";
 import RecordsStatus from "@/components/studio/RecordsStatus";
-import StudioDetail from "@/components/studio/StudioDetail";
+import StudioActivity from "@/components/studio/StudioActivity";
+import StudioDetail, { Value as DetailValue } from "@/components/studio/StudioDetail";
+import StudioBlockState from "@/components/studio/StudioBlockState";
 import DeleteRecordButton from "@/components/studio/DeleteRecordButton";
 import StudioFormDialog from "@/components/studio/StudioFormDialog";
 import StudioSheet from "@/components/studio/StudioSheet";
@@ -28,9 +32,9 @@ import { type Row, type StudioDataDoor, moreLine, sourceKey } from "@/lib/studio
 import { labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
-import { detailFields, fieldSpecs, formFields, recordTitle, tableFields } from "@/lib/studio/packagePreview";
+import { detailFields, fieldSpecs, formFields, recordTitle, tableFields, titleKeyOf } from "@/lib/studio/packagePreview";
 import {
-  type RelatedList, fileFields, fileLabel, linkedDoor, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
+  type RelatedList, fileCount, fileFields, fileLabel, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
 } from "@/lib/studio/recordPageModel";
 import { type DeclaredAction, type ObjectRow, verbMap } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -99,7 +103,8 @@ function Details({ object, recordId, door, actions, owner, onDeleted }: Pick<Stu
   if (read.error) {
     // A record that is gone, or that the viewer may not read, says so in plain words.
     return /gone|not found/i.test(read.error)
-      ? <p role="status" className={NOTE}>{read.error}</p>
+      ? <StudioBlockState loading={false} error={null} forbidden={false} missing rows={0} filtersActive={false}
+        noun={(object.label ?? object.name).toLowerCase()} />
       : <RecordsStatus loading={false} error={read.error} onRetry={read.refresh} />;
   }
   return <RecordsStatus loading error={null} onRetry={read.refresh} />;
@@ -182,7 +187,8 @@ function Files({ object, recordId, door, actions }: Pick<StudioRecordProps, "obj
 }
 
 export default function StudioRecord({ object, objects, recordId, door, actions, owner, tab, onTab, recordBase, onTitle, onDeleted }: StudioRecordProps) {
-  const tabs = useMemo(() => recordTabs(object, objects), [object, objects]);
+  const historyDeclared = verbMap(actions)[`object:${object.name}.history`] !== undefined;
+  const tabs = useMemo(() => recordTabs(object, objects, historyDeclared), [object, objects, historyDeclared]);
   const active = pickRecordTab(tabs, tab);
   const lists = useMemo(() => relatedLists(object.name, objects), [object.name, objects]);
   const sheets = useMemo(() => linesFields(object.name, objects), [object.name, objects]);
@@ -190,11 +196,30 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
   const { record } = useRecordRead(object, recordId, door, actions);
   const title = record ? recordTitle(detailFields(fieldSpecs(object)), record) : null;
   useEffect(() => { if (title !== null) onTitle?.(title); }, [title, onTitle]);
+  // The header facts (STU-LY-3): the few values a member needs first, on every tab, above the tabs.
+  const facts = useMemo(() => {
+    if (!record) return [];
+    const specs = fieldSpecs(object);
+    return recordFacts(detailFields(specs) as never, record, titleKeyOf(detailFields(specs)));
+  }, [record, object]);
+  const files = fileCount(fieldSpecs(object), record);
   return (
     <StudioDataContext.Provider value={door}>
       <div className="min-w-0 space-y-3" data-record={recordId} data-record-tab={active}>
+        {/* The Details tab lists every field, so the header would repeat it there (capture finding, task 3316). */}
+        {facts.length > 0 && active !== "details" ? (
+          <dl aria-label="Key facts" data-record-facts className="flex flex-wrap gap-x-5 gap-y-2 rounded-lg border border-border bg-card px-3 py-2">
+            {facts.map((f) => (
+              <div key={f.key} className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{f.label}</dt>
+                <dd className="text-sm text-foreground"><DetailValue field={f.field as never} value={f.value} /></dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
         {tabs.length > 1 ? (
-          <Tabs variant="underline" activeTab={active} onTabChange={onTab} tabs={tabs.map((t) => ({ id: t.id, label: t.title }))} />
+          <Tabs variant="underline" activeTab={active} onTabChange={onTab}
+            tabs={tabs.map((t) => ({ id: t.id, label: t.id === "files" && files > 0 ? `${t.title} (${files})` : t.title }))} />
         ) : null}
         {active === "details" ? <Details object={object} recordId={recordId} door={door} actions={actions} owner={owner} onDeleted={onDeleted} /> : null}
         {active === "lines" ? (
@@ -219,6 +244,7 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
           ) : <p role="status" className={NOTE}>No other object of this app links to {object.label ?? object.name}.</p>
         ) : null}
         {active === "files" ? <Files object={object} recordId={recordId} door={door} actions={actions} /> : null}
+        {active === "activity" ? <StudioActivity object={object} recordId={recordId} door={door} declared={historyDeclared} /> : null}
       </div>
     </StudioDataContext.Provider>
   );

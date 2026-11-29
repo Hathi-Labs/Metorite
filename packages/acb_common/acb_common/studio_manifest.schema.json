@@ -322,6 +322,18 @@
           "default": null,
           "title": "Reset"
         },
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        },
         "to": {
           "anyOf": [
             {
@@ -358,7 +370,8 @@
             "quantity",
             "percent",
             "barcode",
-            "autonumber"
+            "autonumber",
+            "coded"
           ],
           "title": "Type",
           "type": "string"
@@ -610,7 +623,8 @@
                 "board",
                 "dashboard",
                 "work_queue",
-                "approval_queue"
+                "approval_queue",
+                "app_home"
               ],
               "type": "string"
             },
@@ -628,7 +642,7 @@
             },
             "type": "array"
           },
-          "maxProperties": 6,
+          "maxProperties": 7,
           "title": "Regions",
           "type": "object"
         },
@@ -1095,6 +1109,62 @@
           "default": null,
           "title": "Group By"
         },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "Home",
+                "LayoutDashboard",
+                "LayoutGrid",
+                "List",
+                "ListChecks",
+                "Table",
+                "Kanban",
+                "Calendar",
+                "CalendarDays",
+                "Clock",
+                "Users",
+                "User",
+                "Briefcase",
+                "Handshake",
+                "Inbox",
+                "Mail",
+                "Phone",
+                "MessageCircle",
+                "FileText",
+                "Files",
+                "FolderOpen",
+                "Tag",
+                "Star",
+                "Flag",
+                "Bell",
+                "Bookmark",
+                "Wallet",
+                "Receipt",
+                "Package",
+                "Truck",
+                "MapPin",
+                "Wrench",
+                "Settings",
+                "ClipboardList",
+                "CheckSquare",
+                "Target",
+                "Trophy",
+                "Lightbulb",
+                "BookOpen",
+                "Layers",
+                "Activity",
+                "Sparkles"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon"
+        },
         "id": {
           "pattern": "^[a-z][a-z0-9_-]{0,47}$",
           "title": "Id",
@@ -1158,6 +1228,20 @@
           ],
           "default": null,
           "title": "Submit"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
         },
         "text": {
           "anyOf": [

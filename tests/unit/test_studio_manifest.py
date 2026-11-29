@@ -18,6 +18,7 @@ from acb_common.studio_manifest import (
     BLOCKS,
     FIELD_TYPES,
     LAYOUTS,
+    NAV_ICONS,
     PRESET_REGIONS,
     REGION_NAMES,
     SOURCE_NOT_A_READ,
@@ -1203,6 +1204,92 @@ def test_a_tab_title_is_not_empty_or_blank(title):
     assert _at(d, "$.pages[0].tabs[0].title"), validate_manifest(d)
 
 
+# --- the extension fields of `contributes.fields` (PKG-14a-2) ----------------
+
+from acb_common.studio_manifest import HOST_RECORD_KINDS, MAX_HOST_FIELDS  # noqa: E402
+
+_WARRANTY = {"record": "task", "key": "warranty_end", "type": "date", "label": "Warranty end"}
+
+
+def _fields(*entries: dict) -> dict:
+    return doc(contributes={"fields": [copy.deepcopy(e) for e in entries]})
+
+
+def test_an_extension_field_on_each_host_record_kind_is_valid() -> None:
+    entries = [{**_WARRANTY, "record": kind} for kind in HOST_RECORD_KINDS]
+    entries.append({"record": "crm.deal", "key": "tier", "type": "select",
+                    "options": ["Gold", "Silver"], "many": False})
+    assert validate_manifest(_fields(*entries)) == []
+
+
+@pytest.mark.parametrize("record", ["crm.leads", "Task", "project", "", None, 3, ["task"]])
+def test_an_unknown_record_kind_is_refused(record) -> None:
+    one(_fields({**_WARRANTY, "record": record}), "$.contributes.fields[0].record",
+        contains="record kind")
+
+
+def test_an_entry_with_no_record_kind_is_refused() -> None:
+    entry = {k: v for k, v in _WARRANTY.items() if k != "record"}
+    one(_fields(entry), "$.contributes.fields[0].record", contains="record kind")
+
+
+@pytest.mark.parametrize("key", ["Warranty", "1st", "a-b", "x" * 49, "", None])
+def test_a_bad_field_key_is_refused(key) -> None:
+    one(_fields({**_WARRANTY, "key": key}), "$.contributes.fields[0].key", contains="field key")
+
+
+@pytest.mark.parametrize("kind", ["relation", "file", "autonumber"])
+def test_a_refused_type_is_refused(kind) -> None:
+    errs = validate_manifest(_fields({**_WARRANTY, "type": kind}))
+    assert any(e.path == "$.contributes.fields[0].type" and "cannot have the type" in e.message
+               for e in errs), errs
+
+
+def test_an_unknown_type_is_refused() -> None:
+    one(_fields({**_WARRANTY, "type": "warranty"}), "$.contributes.fields[0].type",
+        contains="unknown")
+
+
+@pytest.mark.parametrize("part", ["required", "hot", "to"])
+def test_a_refused_part_is_refused_also_when_false(part) -> None:
+    value = "visit" if part == "to" else False
+    errs = validate_manifest(_fields({**_WARRANTY, part: value}))
+    assert any(e.path == f"$.contributes.fields[0].{part}" and "cannot set" in e.message
+               for e in errs), errs
+
+
+def test_an_unknown_key_of_an_entry_is_refused() -> None:
+    one(_fields({**_WARRANTY, "feature": "studio"}), "$.contributes.fields[0].feature",
+        contains="not a key")
+
+
+def test_a_duplicate_in_one_manifest_is_refused_and_two_kinds_may_share_a_key() -> None:
+    one(_fields(_WARRANTY, _WARRANTY), "$.contributes.fields[1].key", contains="twice")
+    assert validate_manifest(_fields(_WARRANTY, {**_WARRANTY, "record": "crm.deal"})) == []
+
+
+def test_more_than_the_cap_is_refused() -> None:
+    entries = [{**_WARRANTY, "key": f"f{i}"} for i in range(MAX_HOST_FIELDS + 1)]
+    one(_fields(*entries), "$.contributes.fields", contains=str(MAX_HOST_FIELDS))
+    assert validate_manifest(_fields(*entries[:MAX_HOST_FIELDS])) == []
+
+
+def test_a_long_label_and_bad_options_are_refused() -> None:
+    one(_fields({**_WARRANTY, "label": "x" * 121}), "$.contributes.fields[0].label",
+        contains="label")
+    one(_fields({**_WARRANTY, "type": "select"}), "$.contributes.fields[0].options",
+        contains="option")
+
+
+def test_every_extension_field_error_is_one_short_sentence() -> None:
+    bad = {"record": "crm.x", "key": "Bad", "type": "relation", "hot": True, "x": 1}
+    errs = validate_manifest(_fields(bad, bad))
+    assert errs
+    for e in errs:
+        assert e.path.startswith("$.contributes.fields"), e
+        assert words(e.message) <= 25, e.message
+
+
 def test_a_package_cannot_extend_itself():
     """PKG-15a. The host of a sub-app is another package (package_host.md §8.2)."""
     ok = copy.deepcopy(EXAMPLE)
@@ -1628,6 +1715,20 @@ def test_every_first_party_template_still_validates():
         assert validate_manifest(json.loads(f.read_text(encoding="utf-8"))) == [], f.name
 
 
+def test_a_null_scopes_saves_but_reads_as_a_wrong_shape():
+    """I9b-1 review. The draft save accepts ``scopes: null`` (an optional field), so
+    the reader of a stored manifest must not read it as "no scope asked" (met by any
+    row): it reads None, the wrong shape, which is never met. An absent key is ``()``."""
+    from acb_common.studio_manifest import connection_scopes
+
+    item = {"name": "zoho", "as": "org", "scopes": None}
+    assert validate_manifest(_with_connections([item])) == []
+    assert connection_scopes(item) is None
+    assert connection_scopes({"name": "zoho", "as": "org"}) == ()
+    assert connection_scopes("zoho") == ()
+    assert connection_scopes({"name": "zoho", "scopes": []}) == ()
+
+
 # --- record, the tabs of the record page (STU-AF5b) ---
 
 
@@ -1714,6 +1815,16 @@ def test_each_first_preset_validates_with_its_regions():
     assert validate_manifest(_ly(full)) == []
 
 
+def test_app_home_needs_no_region_and_takes_its_three():
+    assert validate_manifest(_ly(_lp("app_home"))) == []
+    full = _lp("app_home", kpis=["n_open"], worklist=["all_visits"], recent=["all_visits"])
+    assert validate_manifest(_ly(full)) == []
+    one(_ly(_lp("app_home", kpis=["all_visits"])), "$.pages[0].regions.kpis[0]", contains="stat")
+    one(_ly(_lp("app_home", main=["all_visits"])), "$.pages[0].regions.main", contains="no region")
+    five = _lp("app_home", kpis=["n_open"] * 5)
+    one(_ly(five), "$.pages[0].regions.kpis", contains="at most 4")
+
+
 def test_the_enum_is_closed_to_a_preset_whose_block_is_not_built():
     errs = validate_manifest(_ly(_lp("calendar", main=["week"])))
     assert errs and errs[0].path.startswith("$.pages[0]")
@@ -1776,3 +1887,50 @@ def test_the_region_table_matches_the_validator_and_the_names():
     assert {r for t in PRESET_REGIONS.values() for r in t} <= set(REGION_NAMES)
     schema = Manifest.model_json_schema()
     assert schema["$defs"]["PageDef"]["properties"]["layout"]["anyOf"][0]["enum"] == list(LAYOUTS)
+
+
+# ── The icon of a stat view (STU-LOOK-2, studio_layouts.md section 11.4) ──────────────────────
+
+
+def _stat_doc(**patch) -> dict:
+    d = doc()
+    d["views"] = [*d["views"], {"id": "n_open", "block": "stat", "source": {"object": "visit"}, **patch}]
+    return d
+
+
+def test_a_stat_view_may_carry_an_icon_of_the_list():
+    assert validate_manifest(_stat_doc(icon="Truck")) == []
+    assert validate_manifest(_stat_doc()) == []
+
+
+def test_an_icon_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "icon": "Truck"}]
+    one(d, f"$.views[{len(d['views']) - 1}].icon", contains="stat view")
+
+
+def test_a_target_sits_on_a_stat_view_and_is_a_positive_number():
+    assert validate_manifest(_stat_doc(target=40)) == []
+    assert validate_manifest(_stat_doc(target=12.5)) == []
+    assert validate_manifest(_stat_doc(target=None)) == []
+    for bad in (0, -3, "40", True, 1e15):
+        errs = validate_manifest(_stat_doc(target=bad))
+        assert errs and errs[0].path.endswith(".target"), (bad, errs)
+
+
+def test_a_target_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "target": 10}]
+    one(d, f"$.views[{len(d['views']) - 1}].target", contains="stat view")
+
+
+def test_an_icon_outside_the_list_is_refused():
+    errs = validate_manifest(_stat_doc(icon="NotAnIcon"))
+    assert errs and errs[0].path.endswith(".icon") and "icon list" in errs[0].message
+
+
+def test_the_icon_of_a_view_and_of_a_rail_row_share_one_list():
+    schema = Manifest.model_json_schema()
+    view = schema["$defs"]["ViewDef"]["properties"]["icon"]["anyOf"][0]["enum"]
+    row = schema["$defs"]["NavRow"]["properties"]["icon"]["anyOf"][0]["enum"]
+    assert view == row and view == list(NAV_ICONS)
