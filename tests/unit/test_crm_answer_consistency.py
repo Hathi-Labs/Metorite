@@ -767,6 +767,74 @@ def test_a_mark_is_no_letter_of_a_value(asked: str, other: str) -> None:
     assert value_matches(asked, [(asked, 1), (other, 5)]) == [asked]
 
 
+@pytest.mark.parametrize(("asked", "others"), [
+    ("A+", ["A-", "A"]),
+    ("A-", ["A+"]),
+    ("C++", ["C", "C#"]),
+    ("C", ["C++", "C#"]),
+    ("C#", ["C", "C++"]),
+    ("-5", ["+5", "5"]),
+    ("+5", ["-5", "5"]),
+    ("5", ["-5", "+5"]),
+    ("\u22125", ["5"]),
+    ("Gold", ["Gold+"]),
+    ("Gold", ["Gold +"]),
+    ("Gol", ["Gold+"]),
+    ("CD", ["C++ Developer"]),
+    ("Tier", ["Tier #2"]),
+    ("Plan 100", ["Plan 100+"]),
+])
+def test_a_symbol_that_changes_a_meaning_stays(asked: str, others: list[str]) -> None:
+    """Task 4282: "C++" counted "C" and "C#", and "-5" counted "5"."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+@pytest.mark.parametrize(("asked", "same"), [
+    ("north east", "North-East"), ("A-1 Block", "A 1 block"), ("c++", "C++"),
+    ("Mumbai", "Mumbai\u00a0"), ("-5", "\u22125"), ("Mumbai+Pune", "Mumbai + Pune"),
+    ("A+", "A +"), ("Plot #5", "Plot#5"), ("10 -20", "10-20"), ("Phase -2", "Phase-2"),
+    ("Sec.-5", "Sec 5"), ("(A)-1", "A 1"),
+    ("\u0926\u093f\u0932\u094d\u0932\u0940-6", "\u0926\u093f\u0932\u094d\u0932\u0940 6"),
+])
+def test_an_equal_value_still_counts(asked: str, same: str) -> None:
+    from gateway.crm_sync.terms import value_matches
+
+    assert same in value_matches(asked, [(same, 1), ("Other", 5)])
+
+
+@pytest.mark.parametrize(("asked", "others"), [
+    ("Tata", ["Tata Motors", "Tata Steel+"]),
+    ("Tata Motors", ["Tata", "Tata Steel+"]),
+    ("TM", ["Tata Motors", "Tech Mahindra+"]),
+    ("Tata Motors", ["TM", "Tech Mahindra+"]),
+    ("Pune", ["Pune Plant", "Pune Plant #2"]),
+    ("Pune Plant", ["Pune", "Pune Plant #2"]),
+    ("Store Pune", ["Store", "Store #2"]),
+    ("500", ["5000", "-5001"]),
+    ("CD", ["Cable Duct", "C++ Developer"]),
+])
+def test_a_marked_value_still_makes_a_short_form_ambiguous(
+    asked: str, others: list[str],
+) -> None:
+    """Task 4282: a short form that two values share counts for neither, also
+    when one of the two holds a meaning mark."""
+    from gateway.crm_sync.terms import value_matches
+
+    distinct = [(asked, 1), *((o, 5) for o in others)]
+    assert value_matches(asked, distinct) == [asked]
+
+
+def test_the_value_count_of_the_stage_questions_keeps_its_trim() -> None:
+    """Task 4282: the questions group a record by its raw stage value, so a
+    count that trims a no-break space closes a question and moves nothing."""
+    from gateway.routes.crm import field_sql
+
+    assert "chr(160)" not in field_sql._TRIMMED
+
+
 def test_a_value_reads_alike_in_nfc_and_nfd() -> None:
     import unicodedata
 
@@ -806,8 +874,8 @@ def test_the_text_filter_is_one_bound_list_in_any_case() -> None:
     where = field_sql.module_where(scope, "Invoices", [("Circle", "Mumbai")], zone="UTC",
                                    matches={0: ["Mumbai", "MUM", "MUMBAI"]})
     # Task 3127: a module filter reads the one detoasted copy of the row.
-    assert ("lower(btrim(agf_d.agf_fields ->> :agf_k0)) = ANY(CAST(:agf_v0 AS text[]))"
-            in where.sql)
+    assert (f"lower(btrim(agf_d.agf_fields ->> :agf_k0, {field_sql._TEXT_TRIM})) "
+            "= ANY(CAST(:agf_v0 AS text[]))" in where.sql)
     assert where.params["agf_v0"] == ["mum", "mumbai"]
     assert "Mumbai" not in where.sql  # every value is bound
 

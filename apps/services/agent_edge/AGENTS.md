@@ -131,7 +131,10 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
   - On, a request whose header or `params._meta` version is `2026-07-28` needs no `initialize`. Both must be present and equal, or it gets 400 `-32020` (`mcp._version_of`). It skips check 7b, so the edge reads no `Mcp-Session-Id` and runs it with no session. Its `ping` gets `-32601`.
   - On, `mcp.discover` answers `server/discover`. Its `instructions` are the text of `initialize` for the same scopes.
   - `initialize` negotiates `mcp.INITIALIZE_VERSIONS` only, so an ask for `2026-07-28` gets `2025-11-25`. Do not join the two tuples.
-  - Fence: `tests/unit/test_mcp_edge_protocol.py` (`TestThe2026RevisionOff`, `TestThe2026RevisionOn`) and `test_mcp_client_conformance.py` `TestTheDiscoverInstructions`.
+  - EA-3c-2 (spec §5.3a P5). On, a 2026-07-28 request also needs one `Mcp-Method` equal to its `method`. A `tools/call` or `prompts/get` needs one `Mcp-Name` equal to `params.name`, and a `resources/read` one equal to `params.uri`.
+  - A missing, doubled or different header gets 400 `-32020`, and the edge sends nothing to the gateway. The compare is exact. `mcp._method_headers_of` runs at the end of `_version_of`, before the session, the scope and the dispatch.
+  - Another method needs no `Mcp-Name`, and the edge ignores one that it sends. A notification, a response, an older revision and the flag off get no check. The edge declares no `x-mcp-header` in a tool schema.
+  - Fence: `tests/unit/test_mcp_edge_protocol.py` (`TestThe2026RevisionOff`, `TestThe2026RevisionOn`, `TestThe2026Headers`) and `test_mcp_client_conformance.py` `TestTheDiscoverInstructions`.
 
 - SW-7b (`agent_coordination.md` §3.7 item 2). `claim_task`, `start_agent_run` and `set_assignees` (LBB-2c, `engineering_practice.md` §7b.10) take the optional `agent_label`, the display name of the session. The edge sends it in the body only, and never as a header. Its pattern refuses each control character, and it holds at most 40 characters (`tools.AGENT_LABEL_MAX`). The guidance is in the argument description only, because the server instructions are at their budget. Each run of the edge gains `agent_label` as untrusted text. No session or scope rule reads it. The one gate that reads it is the claim gate (`gateway/routes/projects/claim_gate.py`). Fence: `tests/unit/test_agent_label_fence.py`.
 

@@ -186,6 +186,21 @@ Its one reader is `acb_skills.chat_focus.focus_on`. The executor asks it at
 the start of each turn, and each write and each block ask it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`CHAT_GLOSSARY_ORGS` turns on the glossary block in the chat
+(`memory_architecture.md` §11.2 row MEM-10). For each listed org, the
+per-turn context of the chat shows the member's own glossary terms of that
+org, as data, after the guidance block. Only the verified member of a solo
+room gets it. The chat reads the terms as the member, through the reader of
+the Notes route, and the member needs `feature:notes`. The cap is 50 terms
+and 2000 characters.
+
+`*` lists every org, and the default is empty. Empty gives each prompt of
+before, byte for byte.
+
+Its one reader is `gateway.routes.notes.glossary.chat_glossary_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_GUIDANCE_ORGS` turns on the guidance of the task in focus in the chat
 (`memory_architecture.md` §11.2 row MEM-11). For each listed org, the
 per-turn context of the chat shows the guidance blocks of the task in focus,
