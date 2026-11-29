@@ -16,10 +16,12 @@
 import { AGENT_DONE_KEY, agentMarkFill, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
 
 import { type AgentEdge, agentCardLook } from "./agentCardLook";
+import { type DownRow, type JobRow, type JobTally, JOB_LENS_STATE, jobFolded } from "./agentDownstream";
 import {
   type AgentMap,
   type MapChild,
   type MapContext,
+  type MapJob,
   type MapRun,
   type MapSession,
   type MapTaskWords,
@@ -121,6 +123,56 @@ export function subRows(children: readonly MapChild[]): SubRow[] {
     );
 }
 
+/** AMR-6 (task 4205). The jobs of a read as rows. The order is that of `downRows`. */
+export function jobRows(jobs: readonly MapJob[]): JobRow[] {
+  return jobs.map((j) => ({
+    id: j.child_id,
+    name: j.name,
+    job: j.kind,
+    jobState: j.state,
+    state: JOB_LENS_STATE[j.state],
+    link: j.link,
+    age: j.age,
+    lastAt: j.last_at,
+  }));
+}
+
+/**
+ * AMR-6 (task 4205). The children of one card, the most urgent first: the rank
+ * of `subRows`, so a failed job comes before a working sub-agent. A tie takes
+ * the newest, then the id. A finished job that ended more than 1 hour before
+ * `nowMs` folds (`jobFolded`).
+ */
+export function downRows(subs: readonly SubRow[], jobs: readonly JobRow[], nowMs: number): DownRow[] {
+  const rows: DownRow[] = [...subs, ...jobs.filter((j) => !jobFolded(j, nowMs))];
+  return rows.sort(
+    (a, b) =>
+      LENS_STATES.indexOf(a.state) - LENS_STATES.indexOf(b.state) ||
+      (a.age ?? Infinity) - (b.age ?? Infinity) ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+/**
+ * AMR-6. True when a card has children to unfold: a sub-agent, or a job row of
+ * the read. The read folds a job after 1 hour, so a stale map can hold a row
+ * that `downRows` folds until the next read.
+ */
+export const hasDown = (s: Pick<LensSession, "subs" | "jobRows">): boolean => s.subs.total > 0 || s.jobRows.length > 0;
+
+/**
+ * AMR-6. The open and the failed jobs that a card says. The counts of the
+ * summary come first, as AMR-9 reads them for the baton. They hold no queued
+ * count, so a queued job counts as running. With no counts, the rows decide.
+ */
+export function jobTally(s: Pick<LensSession, "jobs" | "jobRows">): JobTally {
+  if (s.jobs) return { running: s.jobs.working, failed: s.jobs.failed };
+  return {
+    running: s.jobRows.filter((j) => j.jobState === "running" || j.jobState === "queued").length,
+    failed: s.jobRows.filter((j) => j.jobState === "failed").length,
+  };
+}
+
 export interface SubCounts {
   total: number;
   working: number;
@@ -195,6 +247,10 @@ export interface LensSession {
   contexts: string[];
   /** SW-116: how many of its external jobs failed. AMR-9 draws its baton red. */
   failedJobs: number;
+  /** AMR-6: the job counts of the summary read, or `null` when the read sends none. */
+  jobs: MapSession["jobs"] | null;
+  /** AMR-6: the job rows of the read (the tree, the plain map), newest first. Empty on the summary read. */
+  jobRows: JobRow[];
 }
 
 /**
@@ -411,6 +467,8 @@ export function buildLensModel(
       dispatched: dispatch.dispatched.get(s.id) ?? [],
       contexts: outside.of.get(s.id) ?? [],
       failedJobs: s.jobs?.failed ?? 0,
+      jobs: s.jobs ?? null,
+      jobRows: jobRows((map.jobs ?? []).filter((j) => j.session_id === s.id)),
     };
   });
   const byId = new Map(sessions.map((s) => [s.id, s]));

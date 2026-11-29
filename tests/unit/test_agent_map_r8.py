@@ -2459,7 +2459,7 @@ class TestTheWholeTree:
         tree_part = {k: v for k, v in _ageless(body).items()
                      if k not in ("children", "truncated_counts")}
         assert tree_part == {k: v for k, v in _ageless(summary).items() if k != "children"}
-        assert body["truncated_counts"] == {"sessions": 0, "subagents": 0}
+        assert body["truncated_counts"] == {"sessions": 0, "subagents": 0, "jobs": 0}
         assert tuple(body["truncated_counts"]) == m.MAP_TREE_CUT_KEYS
         node = _node(body, LABEL_1)["id"]
         mine = {c["child_id"] for c in body["children"] if c["session_id"] == node}
@@ -2505,7 +2505,7 @@ class TestTheWholeTree:
         status, body, _ = await _get(lenses, lenses.loner_a, TREE)
         assert status == 200
         assert body["sessions"] == [] and body["children"] == []
-        assert body["truncated_counts"] == {"sessions": 0, "subagents": 0}
+        assert body["truncated_counts"] == {"sessions": 0, "subagents": 0, "jobs": 0}
 
     async def test_the_project_scope_keeps_the_sub_agents_of_its_runs(self, lenses):
         """T1. In the scope of the led project, the session of worker-1 holds
@@ -2542,7 +2542,8 @@ class TestTheWholeTree:
         first = next(c for c in body["children"] if c["session_id"] == node)
         assert first["state"] == "working"
         assert body["truncated_counts"] == {"sessions": 0,
-                                            "subagents": held - len(body["children"])}
+                                            "subagents": held - len(body["children"]),
+                                            "jobs": 0}
         assert body["truncated"] is True
         # The node cap: the sessions first, then one sub-agent row only.
         monkeypatch.setattr(m, "MAP_TREE_SUBAGENTS_MAX", 50)
@@ -2566,16 +2567,17 @@ class TestTheWholeTree:
         assert cut["truncated_counts"]["sessions"] == sessions - 2
         assert {c["session_id"] for c in cut["children"]} <= {s["id"] for s in cut["sessions"]}
 
-    async def test_a_job_is_not_a_sub_agent_row(self, lenses):
-        """T4."""
-        job = _job(lenses.p, lenses.r_own, name="amr7-job")
-        try:
-            _, body, raw = await _get(lenses, lenses.admin_a, TREE)
-            assert job not in _kid_ids(body) and "amr7-job" not in raw
-        finally:
-            with lenses.p.admin_engine.begin() as c:
-                c.execute(text("DELETE FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
-                          {"r": job})
+    async def test_a_job_row_carries_its_kind_and_its_link(self, lenses, jobs):
+        """T4, amended by AMR-6 (task 4205). A job is a row of the tree, with
+        its kind and its link. A sub-agent row keeps both null."""
+        job = jobs.job(lenses.r_own, name="amr6-job")
+        _, body, _ = await _get(lenses, lenses.admin_a, TREE)
+        kids = _children(body)
+        assert kids[job]["job_kind"] == "github_action" and kids[job]["link"] == JOB_LINK
+        assert kids[job]["name"] == "amr6-job" and kids[job]["state"] == "working"
+        assert kids[job]["session_id"] == _node(body, LABEL_1)["id"]
+        assert (kids[lenses.c_own]["job_kind"], kids[lenses.c_own]["link"]) == (None, None)
+        assert tuple(kids[job]) == m_child_keys()
 
     async def test_no_leak_of_a_hidden_project_or_its_sub_agents(self, outside):
         """The AMR-5b context row of the tree is the one of the summary. A
@@ -2614,3 +2616,172 @@ class TestTheWholeTree:
         monkeypatch.setattr(_settings(), "agent_map_orgs", "")
         status, body, _ = await _get(lenses, lenses.admin_a, TREE)
         assert (status, body) == (404, NOT_FOUND)
+
+
+# ── WS-MCP AMR-6: the jobs on the whole tree (task 4205, §3.12.14) ──────────
+#
+# ``detail=tree`` gives the jobs of SW-116 as rows, by the join of the
+# sub-agent rows over ``cur``, so through the ONE ``seen`` text. A job counts
+# in the per-session cap and the node cap. A job that ended more than
+# ``MAP_TREE_JOB_FOLD_S`` seconds ago folds. A job that has not started reads
+# ``queued``. A context row of AMR-5b gets no job.
+#
+# R7, the mutations (each turns a test here red):
+#
+# * **D1** ``_MAP_TREE_CHILDREN_SQL`` joins the parent from ``pm_agent_runs``
+#   and not from ``cur`` -> the reach and the scope tests.
+# * **D2** the read drops the fold arm of the join -> the fold test.
+# * **D3** ``_tree_child_state`` drops the ``created`` arm -> the fold test.
+# * **D4** ``truncated_counts.jobs`` counts the sent rows -> the cap test.
+# * **D5** the read lists the context nodes too -> the context test.
+
+
+def m_child_keys() -> tuple[str, ...]:
+    from gateway.routes.projects import agent_summary as m
+
+    return m.MAP_CHILD_KEYS
+
+
+def _job_ended(p: Any, rid: str, *, minutes: int) -> None:
+    """AMR-6. Move the end of a job *minutes* into the past."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE pm_agent_runs SET ended_at = now() - make_interval(mins => :m),"
+            " last_activity_at = now() - make_interval(mins => :m)"
+            " WHERE id = CAST(:r AS uuid)"), {"m": minutes, "r": rid})
+
+
+def _jobs_of(body: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {c["child_id"]: c for c in body["children"] if c["job_kind"] is not None}
+
+
+@_DB_GATE
+class TestTheJobsOnTheTree:
+    async def test_a_viewer_gets_only_the_jobs_of_the_runs_they_see(self, lenses, jobs):
+        """D1. The member sees the job of a run they see. A job of a run on a
+        project hidden from them, a job of a led project and a job of org B
+        never reach them. The admin sees each job of org A."""
+        w = lenses
+        seen = jobs.job(w.r_own, kind="ci_local", name="amr6-seen")
+        hidden = jobs.job(w.r_private, kind="release", name="amr6-hidden",
+                          link="https://example.com/amr6-hidden")
+        led = jobs.job(w.r_led, kind="review", name="amr6-led")
+        other = jobs.job(w.r_b, kind="merge_queue", name="amr6-b")
+        _, admin, _ = await _get(w, w.admin_a, TREE)
+        assert set(_jobs_of(admin)) == {seen, hidden, led}
+        for user, want in ((w.member_a, {seen}), (w.lead_a, {led}), (w.admin_b, {other})):
+            _, body, raw = await _get(w, user, TREE)
+            assert set(_jobs_of(body)) == want, user
+            listed = {s["id"] for s in body["sessions"]}
+            assert {c["session_id"] for c in body["children"]} <= listed
+        _, _, raw = await _get(w, w.member_a, TREE)
+        for secret in ("amr6-hidden", "example.com/amr6-hidden", hidden, "amr6-led", led,
+                       "amr6-b", other):
+            assert secret not in raw, secret
+        _, _, raw_b = await _get(w, w.admin_b, TREE)
+        for secret in ("amr6-seen", seen, "amr6-hidden", hidden):
+            assert secret not in raw_b, secret
+
+    async def test_the_project_scope_keeps_the_jobs_of_its_runs(self, lenses, jobs):
+        """D1. In the scope of the led project, only the job of the run on that
+        project shows. The job of the same session on another project does not."""
+        w = lenses
+        on_led = jobs.job(w.r_led, name="amr6-on-led")
+        off = jobs.job(w.r_own, name="amr6-off-led")
+        scope = TREE + f"&project_id={w.led['id']}"
+        _, body, raw = await _get(w, w.admin_a, scope)
+        assert set(_jobs_of(body)) == {on_led}
+        assert off not in raw and "amr6-off-led" not in raw
+
+    async def test_a_finished_job_folds_after_one_hour(self, lenses, jobs):
+        """D2 and D3. An open job always has a row, and one that has not
+        started reads queued. A job that ended in the last hour has a row with
+        its end state. A job that ended more than an hour ago has none, but the
+        job count of the summary still counts it."""
+        from gateway.routes.projects import agent_summary as m
+
+        assert m.MAP_TREE_JOB_FOLD_S == 3600
+        w = lenses
+        queued = jobs.job(w.r_own, status="created", name="amr6-queued")
+        running = jobs.job(w.r_own, name="amr6-running")
+        passed = jobs.job(w.r_own, status="completed", name="amr6-passed")
+        failed = jobs.job(w.r_own, status="failed", name="amr6-failed")
+        lost = jobs.job(w.r_own, status="abandoned", name="amr6-lost")
+        old_pass = jobs.job(w.r_own, status="completed", name="amr6-old-pass")
+        old_fail = jobs.job(w.r_own, status="failed", name="amr6-old-fail")
+        _job_ended(w.p, passed, minutes=50)
+        _job_ended(w.p, old_pass, minutes=70)
+        _job_ended(w.p, old_fail, minutes=120)
+        _, body, raw = await _get(w, w.admin_a, TREE)
+        got = {k: v["state"] for k, v in _jobs_of(body).items()}
+        assert got == {queued: "queued", running: "working", passed: "completed",
+                       failed: "failed", lost: "unknown"}
+        assert "amr6-old-pass" not in raw and "amr6-old-fail" not in raw
+        assert body["truncated_counts"]["jobs"] == 0
+        assert _node(body, LABEL_1)["jobs"]["total"] == 7
+        # The plain map and ``session=`` keep their words: a queued job is working.
+        node = _node(body, LABEL_1)["id"]
+        _, one, _ = await _get(w, w.admin_a, MAP + f"&session={node}")
+        assert _children(one)[queued]["state"] == "working"
+
+    async def test_the_jobs_count_in_the_caps(self, lenses, jobs, monkeypatch):
+        """D4. A job counts in the per-session cap and the node cap, and
+        ``truncated_counts.jobs`` says how many job rows the caps left out."""
+        from gateway.routes.projects import agent_summary as m
+
+        w = lenses
+        made = [jobs.job(w.r_own, name=f"amr6-cap-{n}") for n in range(3)]
+        _, full, _ = await _get(w, w.admin_a, TREE)
+        held = sum(s["subagents"]["total"] for s in full["sessions"] if not s.get("context"))
+        assert set(made) <= set(_jobs_of(full))
+        assert len(full["children"]) == held + 3
+        assert full["truncated_counts"] == {"sessions": 0, "subagents": 0, "jobs": 0}
+        # One row for each session: the open rows of LABEL_1 compete for it.
+        monkeypatch.setattr(m, "MAP_TREE_SUBAGENTS_MAX", 1)
+        _, one, _ = await _get(w, w.admin_a, TREE)
+        per: dict[str, int] = {}
+        for c in one["children"]:
+            per[c["session_id"]] = per.get(c["session_id"], 0) + 1
+        assert max(per.values()) == 1
+        sent_jobs = len(_jobs_of(one))
+        sent_subs = len(one["children"]) - sent_jobs
+        assert one["truncated_counts"]["jobs"] == 3 - sent_jobs
+        assert one["truncated_counts"]["subagents"] == held - sent_subs
+        assert one["truncated"] is True
+        # The node cap: the sessions first, then one row in all.
+        monkeypatch.setattr(m, "MAP_TREE_SUBAGENTS_MAX", 50)
+        monkeypatch.setattr(m, "MAP_TREE_NODES_MAX", len(full["sessions"]) + 1)
+        _, cut, _ = await _get(w, w.admin_a, TREE)
+        assert len(cut["children"]) == 1
+        sent_jobs = len(_jobs_of(cut))
+        assert cut["truncated_counts"]["jobs"] == 3 - sent_jobs
+        assert cut["truncated_counts"]["subagents"] == held - (1 - sent_jobs)
+        # No room at all: no row. The open jobs are the floor of the count.
+        monkeypatch.setattr(m, "MAP_TREE_NODES_MAX", len(full["sessions"]))
+        _, none, _ = await _get(w, w.admin_a, TREE)
+        assert none["children"] == []
+        assert none["truncated_counts"]["jobs"] == 3
+
+    async def test_a_context_row_gets_no_job(self, outside, jobs):
+        """D5. The orchestrator outside the project draws as a context row of
+        AMR-5b. Its run holds a job, and the tree gives no row and no trace of
+        it. The lane in the project keeps its own job."""
+        o = outside
+        boss = o.add("amr6-orch", "in_progress", on=o.task_b)
+        boss_job = jobs.job(boss, kind="release", name="amr6-boss-job",
+                            link="https://example.com/amr6-boss")
+        lane = o.add("amr6-lane", "in_progress", on=o.on_a())
+        lane_job = jobs.job(lane, name="amr6-lane-job")
+        _dispatch(o.p, lane, boss)
+        scope = o.scope_a.replace("detail=summary", "detail=tree")
+        _, admin, raw = await _get(o, o.admin_a, scope)
+        assert set(_contexts(admin)) == {"amr6-orch"}
+        assert set(_jobs_of(admin)) == {lane_job}
+        ctx_id = _contexts(admin)["amr6-orch"]["id"]
+        assert all(c["session_id"] != ctx_id for c in admin["children"])
+        for secret in (boss_job, "amr6-boss-job", "example.com/amr6-boss"):
+            assert secret not in raw, secret
+        _, member, raw_m = await _get(o, o.member_a, scope)
+        assert set(_jobs_of(member)) == {lane_job}
+        for secret in (boss_job, "amr6-boss-job", "amr6-orch"):
+            assert secret not in raw_m, secret
