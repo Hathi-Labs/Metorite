@@ -1696,8 +1696,8 @@ def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
     next load. A failed install logs a warning and never blocks the agent run.
     When the unit's dirs are absent (``agent_site.not_ready``), the loader
     logs that it skipped the install, and it never falls back to the venv.
-    Runs under the caller's per-repo lock, so concurrent loads can't race the
-    installer.
+    On the ``local_path`` path the repo lock is already released when this
+    runs, so a writer of the copy can race the gate (task 4375).
     """
     import hashlib  # noqa: PLC0415
 

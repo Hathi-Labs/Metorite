@@ -26,9 +26,10 @@ spec only.**
 
 **Task 3850 gates the load-time install of declared deps (built 2026-11-29,
 §7.9).** Only an agent in the platform `apps/agents` tree installs them. Any
-other repo that declares deps does not load, and that includes each GitHub
-repo. The loader still imports the `agents.py` of a tenant repo in the
-gateway.
+other agent repo that declares deps does not load, and that includes each
+GitHub repo. A skill repo that declares deps is skipped, and its agent loads
+without it. The loader still imports the `agents.py` of a tenant repo in the
+gateway. The self-heal install of task 3848 has no gate yet (task 4375).
 
 **WS-43h (app-builder on the MAF harness, task 2280) is built and dark
 (2026-11-08).** With `app_builder:<org>` in `MAF_CODING_SCOPE`, the factory
