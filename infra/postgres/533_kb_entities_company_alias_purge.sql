@@ -1,5 +1,5 @@
 -- ============================================================================
--- 530_kb_entities_company_alias_purge.sql — no stored trace of org mail on a
+-- 533_kb_entities_company_alias_purge.sql — no stored trace of org mail on a
 -- CRM company entity (WS-KG KG-31b, Metorite task 4273).
 --
 -- What: two data statements on `kb_entities`, in one transaction.
