@@ -4514,6 +4514,12 @@ mutation testing (`engineering_practice.md` §4).
 not built. The pre-work of SBX-5b (task 4231) wrote their done-when (7 to
 30) and closed the gaps G1, G4, G6, G7 and G8 (decisions 10 to 15).
 
+SBX-5b1 (task 4231) is built dark on branch `mt-1b2f8cc9-sbx5b`, not
+merged (2026-11-29). It adds migration 536, the mark and its reader, the
+refused publish and the fence of decision 13. Done-when 18 (the mark
+only), 19, 21 and 22 pass. The re-pin of the store digest waits for the
+review of §12.4 decision 9.
+
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
 
