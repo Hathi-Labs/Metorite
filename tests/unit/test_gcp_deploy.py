@@ -261,9 +261,9 @@ def test_dbuser_keeps_the_password_off_the_command_line():
 
 def test_the_web_rule_opens_80_and_443_only():
     text = _read(GCP / "infra.sh")
-    rules = re.findall(r"--rules=(\S+)", text)
-    assert "tcp:80,tcp:443" in rules
-    assert set(rules) <= {"tcp:80,tcp:443", "tcp:22"}
+    allows = re.findall(r"--action=ALLOW[^\n]*\n[^\n]*--rules=(\S+)", text)
+    assert "tcp:80,tcp:443" in allows
+    assert set(allows) <= {"tcp:80,tcp:443", "tcp:22"}, "an ALLOW rule opens more than 80, 443 and IAP 22"
     # SSH only from the IAP range, and only on request.
     assert re.search(r"--rules=tcp:22 --source-ranges=\"\$AROH_IAP_RANGE\"", text)
     assert _gcp_env()["AROH_IAP_RANGE"] == "35.235.240.0/20"
@@ -584,3 +584,20 @@ def test_dbuser_calls_the_users_api_only():
     assert 'api="https://sqladmin.googleapis.com/v1/projects/$AROH_PROJECT/instances/$AROH_SQL_INSTANCE/users"' in body
     assert 'case "$url" in "$api"|"$api?name=$AROH_SQL_OWNER") ;; *) fail' in body
     assert body.count("curl ") == 1
+
+
+def test_the_deny_rule_closes_every_other_aroh_range():
+    import ipaddress
+    env = _gcp_env()
+    deny = [ipaddress.ip_network(r) for r in env["AROH_INTERNAL_DENY_RANGES"].split(",")]
+    own = ipaddress.ip_network(env["AROH_SUBNET_RANGE"])
+    aroh = ipaddress.ip_network("10.40.0.0/13")
+    # Disjoint, inside aroh, never the box's own subnet, and together with it
+    # exactly 10.40.0.0/13.
+    for i, a in enumerate(deny):
+        assert a.subnet_of(aroh) and not a.overlaps(own), a
+        for b in deny[i + 1:]:
+            assert not a.overlaps(b), (a, b)
+    assert sum(n.num_addresses for n in deny) + own.num_addresses == aroh.num_addresses
+    text = _read(GCP / "infra.sh")
+    assert '--action=DENY --priority=900' in text and '--rules=all --source-ranges="$AROH_INTERNAL_DENY_RANGES"' in text

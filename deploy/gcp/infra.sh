@@ -56,7 +56,8 @@ SA_EMAIL="$AROH_VM_SA_NAME@$AROH_PROJECT.iam.gserviceaccount.com"
 
 # ── The fences of the epic, checked on the settings before any call ─────────
 for n in "$AROH_SUBNET" "$AROH_VM" "$AROH_VM_SA_NAME" "$AROH_FW_WEB" "$AROH_FW_IAP_SSH" \
-         "$AROH_SQL_INSTANCE" "$AROH_SQL_PSC_ENDPOINT" "$AROH_NETWORK" "$AROH_SECRET_PREFIX"; do
+         "$AROH_SQL_INSTANCE" "$AROH_SQL_PSC_ENDPOINT" "$AROH_NETWORK" "$AROH_SECRET_PREFIX" \
+         "$AROH_FW_DENY_INTERNAL"; do
   case "$n" in
     aroh-*|sa-aroh-*) ;;
     *) fail "the name '$n' does not start with aroh-. Every resource takes the name aroh (D229)." ;;
@@ -140,6 +141,15 @@ infra() {
       --network="$AROH_NETWORK" --direction=INGRESS --action=ALLOW \
       --rules=tcp:80,tcp:443 --source-ranges=0.0.0.0/0 --target-tags="$AROH_TAG" \
       --description="Aroh test stack: Caddy on 80 and 443 only (AROH-2, task 4239)"
+  fi
+  say "2a. The firewall rule $AROH_FW_DENY_INTERNAL: the other aroh ranges may not reach the tag $AROH_TAG"
+  if [ "$mode" = apply ] && exists gcloud compute firewall-rules describe "$AROH_FW_DENY_INTERNAL" "${P[@]}"; then
+    note "exists, kept"
+  else
+    run gcloud compute firewall-rules create "$AROH_FW_DENY_INTERNAL" "${P[@]}" \
+      --network="$AROH_NETWORK" --direction=INGRESS --action=DENY --priority=900 \
+      --rules=all --source-ranges="$AROH_INTERNAL_DENY_RANGES" --target-tags="$AROH_TAG" \
+      --description="Aroh test stack: no other aroh subnet reaches the test box, the sandbox above all (AROH-2, task 4239)"
   fi
   if [ "$with_iap_ssh" = 1 ]; then
     say "2b. The firewall rule $AROH_FW_IAP_SSH: TCP 22 from IAP only"
