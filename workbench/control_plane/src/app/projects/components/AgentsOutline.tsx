@@ -51,10 +51,11 @@ const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
 
 /**
  * AMR-7b (task 4341). The count of a row stays inside the row: it wraps in a
- * column that holds at most 60 % of the row, and a long word breaks anywhere.
+ * column that holds at most 60 % of the row and at least 5 rem, so a long name or
+ * a team chip gives way first, and a long word breaks anywhere.
  * It never pushes the row past the edge of a 390 px screen.
  */
-export const COUNT_CLASS = "ml-auto min-w-0 max-w-[60%] text-right text-[11px] text-muted-foreground [overflow-wrap:anywhere]";
+export const COUNT_CLASS = "ml-auto min-w-[5rem] max-w-[60%] text-right text-[11px] text-muted-foreground [overflow-wrap:anywhere]";
 
 export interface AgentsOutlineProps {
   tree: WholeTree;

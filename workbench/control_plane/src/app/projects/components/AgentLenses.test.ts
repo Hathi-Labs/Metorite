@@ -426,11 +426,14 @@ describe("the phone outline (AMR-7 item 10)", () => {
     expect(counts.length).toBeGreaterThan(0);
     for (const c of counts) {
       expect(c).toContain("max-w-[60%]");
-      expect(c).toContain("min-w-0");
+      expect(c).toContain("min-w-[5rem]");
       expect(c).toContain("[overflow-wrap:anywhere]");
       expect(c).not.toContain("shrink-0");
     }
     expect(COUNT_CLASS).toContain("max-w-[60%]");
+    // A count never shrinks to a column of one letter, even beside a team chip and a long name.
+    expect(COUNT_CLASS).toContain("min-w-[5rem]");
+    expect(COUNT_CLASS).not.toContain("min-w-0");
     // The name of a person row cuts with an ellipsis, so a long name leaves room for the count.
     const person = out.slice(out.indexOf('data-agent-outline-row="person"'));
     expect(person.slice(0, person.indexOf("</li>"))).toMatch(/class="truncate [^"]*font-semibold/);
