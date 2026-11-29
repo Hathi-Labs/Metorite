@@ -170,6 +170,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
   - `get_agent_map` gives `job_kind` (a fixed word of `_MAP_JOB_KINDS`) and `link` (untrusted text) on each child. `AGENT_MAP_CHILD_KEYS` stays equal to the gateway's `MAP_CHILD_KEYS`.
   - `scripts/report_job.mjs` is the lane script. It takes `--run <run_id>`, because a plain script gets no transcript. It reuses `mcpEntry` and `bearerFrom` of the SW-114b hook, and it always exits 0.
   - Fences: `test_mcp_edge_report_job.py`, `test_mcp_edge_coverage.py`, `test_agent_run_jobs_r8.py` and `test_report_job_script.py`.
+  - SF-10 (`software_factory.md` §5.3) adds the optional `verdict`, `round` and `pr` for a review. The gateway holds the rules. `_JOB_DETAILS` maps its four 422 details too. `job_row` gives `verdict` as a fixed word, `round` as an integer and `pr` as untrusted text. Fence: `test_agent_review_record_r8.py`.
 
 - SW-113 (`agent_coordination.md` §3.12.7 rule 12) adds the read `get_agent_map`, with the optional `project_id` and `show_quiet`. It sends `shape=map` to `GET /projects/agents/overview`, the map read of SW-102, under the session of the member.
   - The edge never reads `AGENT_MAP_ORGS`. The gateway gives one 404 for a flag that is off and for a hidden project, so the tool gives one text for both (`tools.TEXT_MAP_NOT_FOUND`).

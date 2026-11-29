@@ -197,6 +197,19 @@ step, dispatch `diff-reviewer` on item 8 only (1d).
 - Any `P0` → repair round (counts against the same tier budget).
 - `P1`/`P2` → carry into the PR body as known findings; do not block on them.
 
+**6b — Record each verdict (SF-10, `software_factory.md` §5.3).** Call
+`report_job` one time for each verdict of step 5 and step 6, under your own run.
+- `kind`: `review`. `name`: the agent type, such as `ws-verifier`.
+- `job_id`: a new one for each verdict, such as `review:3090:r1:ws-verifier`.
+- `verdict`: `approve` for PASS or APPROVE. `changes` for FAIL or
+  REQUEST-CHANGES. `block` when the reviewer says to stop the slice.
+- `state`: `passed` with `approve`. `failed` with `changes` or `block`.
+- `round`: 1 for the first review of the PR. Add 1 after each repair.
+- `pr`: `owner/repo#N`.
+
+When no PR exists yet, hold the verdict. Send it when the PR exists, in round
+order, before you end your run. Never report a verdict that no reviewer gave.
+
 **7 — Land.**
 - In build (1d), a comment on the Metorite task is enough: what shipped. Move
   the task with `set_task_status`. The spec header (R4) waits for the

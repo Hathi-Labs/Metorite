@@ -3,7 +3,8 @@
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
 is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). Nothing else in §3 to §8 is built.
+(§3.1). The write half of SF-10 (task 4318) is BUILT (§5.3). Nothing else in
+§3 to §8 is built.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -347,9 +348,53 @@ There is one stage order. It is the one in `routes/projects/work_stage.py`.
 ### 5.3 The review-round record (SF-10, task 4318)
 
 `report_job` takes the kind `review`, with a verdict (approve, changes or block),
-the round number and the PR reference. A reviewer agent or a person sends one
-record per verdict. With no record, there is no figure. Nothing guesses a
-round from comment text.
+the round number and the PR reference. A reviewer agent sends one record for
+each verdict. With no record, there is no figure. Nothing guesses a round from
+comment text.
+
+SF-10 builds the write half only. It is HIGH, because it adds a migration.
+
+**The record.** `pm_agent_runs` gets three nullable columns: `review_verdict`,
+`review_round` and `review_pr` (migration `agent_run_review_record`).
+
+- The three fields come together, only with kind `review` and a final state.
+- `approve` goes with state `passed`. `changes` and `block` go with `failed`.
+  So a `changes` round reads "claimed failed" on the review stage of the map.
+- A part of the record, another kind or an open state gets 422.
+- A review report with none of the three fields still works (R6).
+- The gateway stores `pr` as `owner/repo#N` in lower case. It is the key of
+  `pm_task_refs.ref`.
+- One job holds one verdict. A job that ended never gains or changes a record.
+- A record on a job of another kind gets 422.
+- The record grants nothing. No gate and no visibility rule reads it.
+
+**Not dark.** `AGENT_MAP_ORGS` guards the route, and production holds `*` (§1).
+So the new fields are live at release. metorite-78 accepted this on
+2026-11-29, because nothing reads them yet.
+
+**Who sends it.** The session that dispatches a reviewer sends one record for
+each verdict under its own run (`next-ticket.md` step 6b). A review can end
+before the PR exists. Then the session holds the verdict and sends it later, in
+round order.
+
+**Other tasks.**
+
+- SF-10b (task 4386): the rounds of a PR, and the first-pass share of a lane or
+  a run over a window. That task defines "first pass". It gates AMR-19.
+- SF-10c (task 4387): a record from a person. The route refuses a person today.
+
+**Fences.** `test_agent_review_record_r8.py` (R8),
+`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`) and
+`test_mcp_edge_report_job.py`.
+
+**Verify.**
+
+```bash
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_agent_review_record_r8.py \
+  tests/unit/test_agent_run_jobs_r8.py tests/unit/test_agent_label_fence.py \
+  tests/unit/test_mcp_edge_report_job.py tests/unit/test_mcp_edge_coverage.py
+```
 
 ### 5.4 The factory protocol in the kit (SF-11, task 4319)
 
@@ -590,7 +635,9 @@ the gaps as "not found", not "does not exist".
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-8 | F2 | Write-back to the issue | HIGH | 4315 |
 | SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
-| SF-10 | F3 | The review-round record | STANDARD | 4318 |
+| SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
+| SF-10b | F3 | The read: the rounds of a PR and the first-pass share | STANDARD | 4386 |
+| SF-10c | F3 | A review record from a person | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor | STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |

@@ -3405,6 +3405,12 @@ def child_key(parent_id: str, agent_id: str) -> str:
     return f"child:{parent_id}:{agent_id}"
 
 
+#: SF-10. The binds of a child with no review record: a sub-agent, a job of
+#: another kind, and a review job that reports no verdict.
+NO_REVIEW: dict[str, Any] = {
+    "review_verdict": None, "review_round": None, "review_pr": None,
+}
+
 #: SW-39. The one writer of a child run. No task, no app, no lease and no
 #: session key: a child shows only under its parent. SW-114: the key of
 #: :func:`child_key`. A conflict on the key writes nothing and returns no id.
@@ -3417,27 +3423,33 @@ _INSERT_CHILD_SQL = (
     "(task_id, app, kind, parent_run_id, member_email, connection_id, client_via,"
     " status, started_by, started_at, ended_at, last_activity_at, last_agent_activity_at,"
     " idempotency_key, session_key, agent_label, agent_host, agent_model,"
-    " agent_host_kind, job_kind, external_link) "
+    " agent_host_kind, job_kind, external_link,"
+    " review_verdict, review_round, review_pr) "
     "VALUES (NULL, NULL, 'child', CAST(:parent AS uuid), :me, CAST(:cid AS uuid), :via,"
     "        :status, :via, CAST(:started AS timestamptz), CAST(:ended AS timestamptz),"
     "        :ts, :ts, :key, NULL, CAST(:label AS text),"
     "        CAST(:host AS text), CAST(:model AS text), CAST(:kind AS text),"
-    "        CAST(:job_kind AS text), CAST(:link AS text)) "
+    "        CAST(:job_kind AS text), CAST(:link AS text),"
+    "        CAST(:review_verdict AS text), CAST(:review_round AS integer),"
+    "        CAST(:review_pr AS text)) "
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
 
 def _child_binds(*, status: str, ts: Any, job_kind: str | None = None,
-                 link: str | None = None) -> dict[str, Any]:
+                 link: str | None = None,
+                 review: dict[str, Any] | None = None) -> dict[str, Any]:
     """SW-116. The binds of :data:`_INSERT_CHILD_SQL` that tell a sub-agent
     from a job. A sub-agent starts ``in_progress``, with no job kind and no
     link. A job starts in the status of its first report: a queued job has
-    no start time yet, and a final one has its end time."""
+    no start time yet, and a final one has its end time. SF-10: *review* is
+    the record of :func:`review_record`, or ``None``."""
     return {
         "status": status,
         "started": None if status == "created" else ts,
         "ended": ts if status in TERMINAL_STATUSES else None,
         "job_kind": job_kind, "link": link,
+        **(review or NO_REVIEW),
     }
 
 
@@ -3447,7 +3459,8 @@ def _child_binds(*, status: str, ts: Any, job_kind: str | None = None,
 CHILD_COLUMNS = (
     "c.id, c.parent_run_id, c.kind, c.status, c.agent_label, c.agent_host,"
     " c.agent_model, c.agent_host_kind, c.created_at, c.started_at, c.ended_at,"
-    " c.last_activity_at, c.job_kind, c.external_link"
+    " c.last_activity_at, c.job_kind, c.external_link,"
+    " c.review_verdict, c.review_round, c.review_pr"
 )
 
 #: SW-39. The columns of the children of one run, in the org of the bound
@@ -3540,6 +3553,10 @@ def child_run_out(row: Any) -> dict[str, Any]:
         # SW-116: the kind and the link of a job. NULL for a sub-agent.
         "job_kind": getattr(row, "job_kind", None),
         "external_link": getattr(row, "external_link", None),
+        # SF-10: the review record of a review job. NULL for every other child.
+        "review_verdict": getattr(row, "review_verdict", None),
+        "review_round": getattr(row, "review_round", None),
+        "review_pr": getattr(row, "review_pr", None),
     }
 
 
@@ -3809,6 +3826,34 @@ JOB_LINK_MAX = 2_048
 JobKind = Literal["github_action", "ci_local", "merge_queue", "release", "review"]
 JobState = Literal["queued", "running", "passed", "failed"]
 
+# ── The review-round record (WS-SF SF-10, software_factory.md §5.3) ─────────
+
+#: SF-10. The verdicts of one review round, and the job state that each one
+#: goes with. The CHECK ``pm_agent_runs_review_verdict_check`` holds the same
+#: words, and the edge holds a copy.
+REVIEW_VERDICT_STATE: dict[str, str] = {
+    "approve": "passed", "changes": "failed", "block": "failed",
+}
+REVIEW_VERDICTS: tuple[str, ...] = tuple(REVIEW_VERDICT_STATE)
+ReviewVerdict = Literal["approve", "changes", "block"]
+#: SF-10. The highest round, as the CHECK ``pm_agent_runs_review_round_check``.
+REVIEW_ROUND_MAX = 1000
+#: SF-10. ``owner/repo#N`` in lower case: the key of ``pm_task_refs.ref`` for
+#: a pull request, as ``releases._PR_REF`` and the CHECK
+#: ``pm_agent_runs_review_pr_check``. A pin test holds the three equal.
+REVIEW_PR_PATTERN = r"^[a-z0-9._-]{1,100}/[a-z0-9._-]{1,100}#[1-9][0-9]{0,9}$"
+#: SF-10. The longest ``pr``: two names of 100, ``/``, ``#`` and 10 digits.
+REVIEW_PR_MAX = 212
+#: SF-10. The 422 texts of a record. The edge maps each one by its text.
+REVIEW_FIELDS_REFUSED = (
+    "verdict, round and pr come together, only with kind review and a state of"
+    " passed or failed.")
+REVIEW_STATE_REFUSED = (
+    "approve goes with state passed. changes and block go with state failed.")
+REVIEW_PR_REFUSED = "pr must be owner/repo#N, such as acme/app#12."
+REVIEW_KIND_REFUSED = (
+    "That job_id is a job of another kind. Report a review under its own job_id.")
+
 
 class JobIn(BaseModel):
     """``POST /projects/agent-runs/{run_id}/jobs`` (SW-116, §3.12.11). One
@@ -3817,7 +3862,10 @@ class JobIn(BaseModel):
     report of the same id moves that row. ``name`` is the label that people
     see, cleaned as ``agent_label``. ``link`` is an optional https link. The
     parent, the member, the connection and the tenant come from the path and
-    the signed context, never from this body (R5)."""
+    the signed context, never from this body (R5).
+
+    SF-10: ``verdict``, ``round`` and ``pr`` are the review record. They are
+    optional, and :func:`review_record` holds their rules."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -3826,6 +3874,37 @@ class JobIn(BaseModel):
     name: str = Field(min_length=1, max_length=AGENT_LABEL_INPUT_MAX)
     state: JobState
     link: str | None = Field(default=None, max_length=JOB_LINK_MAX)
+    verdict: ReviewVerdict | None = None
+    round: int | None = Field(default=None, strict=True, ge=1, le=REVIEW_ROUND_MAX)
+    pr: str | None = Field(default=None, max_length=REVIEW_PR_MAX)
+
+
+def review_record(payload: JobIn) -> dict[str, Any] | None:
+    """SF-10. The binds of the review record of one report, or ``None`` when
+    it sends none of the three fields. A report with no record still works, so
+    a lane of before SF-10 changes nothing (R6). Nothing guesses a field from
+    a name, a link or a comment.
+
+    The three come together, only with kind ``review`` and a final state, else
+    422 :data:`REVIEW_FIELDS_REFUSED`. The verdict goes with its state
+    (:data:`REVIEW_VERDICT_STATE`), else 422 :data:`REVIEW_STATE_REFUSED`.
+    ``pr`` is stored in lower case, because GitHub treats the names as case
+    insensitive and ``pm_task_refs.ref`` holds them so. Another shape is 422
+    :data:`REVIEW_PR_REFUSED`."""
+    verdict, number, ref = payload.verdict, payload.round, payload.pr
+    if verdict is None and number is None and ref is None:
+        return None
+    if (verdict is None or number is None or ref is None or payload.kind != "review"
+            or payload.state not in REVIEW_VERDICT_STATE.values()):
+        raise HTTPException(status_code=422, detail=REVIEW_FIELDS_REFUSED)
+    if REVIEW_VERDICT_STATE[verdict] != payload.state:
+        raise HTTPException(status_code=422, detail=REVIEW_STATE_REFUSED)
+    # ASCII first: ``lower`` maps some other letters (the Kelvin sign) onto
+    # ASCII ones. ``fullmatch`` refuses a trailing newline.
+    key = ref.lower()
+    if not ref.isascii() or re.fullmatch(REVIEW_PR_PATTERN, key) is None:
+        raise HTTPException(status_code=422, detail=REVIEW_PR_REFUSED)
+    return {"review_verdict": verdict, "review_round": number, "review_pr": key}
 
 
 def job_key(parent_id: str, job_id: str) -> str:
@@ -3883,7 +3962,12 @@ _MOVE_JOB_SQL = (
     " started_at = COALESCE(started_at, :ts),"
     " ended_at = CAST(:ended AS timestamptz),"
     " last_activity_at = :ts, last_agent_activity_at = :ts,"
-    " external_link = COALESCE(CAST(:link AS text), external_link)"
+    " external_link = COALESCE(CAST(:link AS text), external_link),"
+    # SF-10: only a final report carries a record, and the status guard below
+    # takes only an open row. So an ended job never gains or changes one.
+    " review_verdict = CAST(:review_verdict AS text),"
+    " review_round = CAST(:review_round AS integer),"
+    " review_pr = CAST(:review_pr AS text)"
     " WHERE kind = 'child' AND job_kind IS NOT NULL"
     "   AND parent_run_id = CAST(:rid AS uuid)"
     "   AND idempotency_key = :key AND member_email = :me"
@@ -3920,7 +4004,13 @@ async def report_job(
 
     Dark (SW-114): the route answers the one 404 while ``AGENT_MAP_ORGS``
     leaves out the caller's organization, before any read, lock or write.
-    A job is display data: no gate, holder rule or merge gate reads it."""
+    A job is display data: no gate, holder rule or merge gate reads it.
+
+    SF-10: a final report of a review job may carry the review record
+    (:func:`review_record`): one job for each verdict. A move that carries a
+    record onto a job of another kind is 422 :data:`REVIEW_KIND_REFUSED`. A
+    report after the end changes nothing, so a job never gains or changes a
+    record once it ended."""
     if not _child_writes_on(user):
         raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     if getattr(user, "agent", None) is None:
@@ -3935,6 +4025,7 @@ async def report_job(
     if label is None:
         raise HTTPException(status_code=422, detail="name names the job.")
     link = clean_job_link(payload.link)
+    review = review_record(payload)
     key = job_key(parent_id, payload.job_id)
     status = JOB_STATUS[payload.state]
     async with _tenant_session() as db:
@@ -3942,6 +4033,9 @@ async def report_job(
         old = (await db.execute(text(_CHILD_BY_KEY_SQL), {
             "rid": parent_id, "key": key})).fetchone()
         if old is not None:
+            # SF-10: a move ignores ``kind``, so check the kind that is stored.
+            if review is not None and old.job_kind != "review":
+                raise HTTPException(status_code=422, detail=REVIEW_KIND_REFUSED)
             response.status_code = 200
             lower = _lower_statuses(status)
             moved = None
@@ -3951,6 +4045,7 @@ async def report_job(
                     "rid": parent_id, "key": key, "me": parent.member_email,
                     "status": status, "ts": ts, "link": link, "lower": lower,
                     "ended": ts if status in TERMINAL_STATUSES else None,
+                    **(review or NO_REVIEW),
                 })).fetchone()
             if moved is None:
                 return {"run": child_run_out(old), "created": False, "moved": False}
@@ -3968,7 +4063,8 @@ async def report_job(
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
             "via": parent.client_via, "ts": ts, "key": key, "label": label,
             **_place_binds(None),
-            **_child_binds(status=status, ts=ts, job_kind=payload.kind, link=link),
+            **_child_binds(status=status, ts=ts, job_kind=payload.kind, link=link,
+                           review=review),
         })).fetchone()
         if made is None:
             raise HTTPException(status_code=409, detail=JOB_KEY_USED)
