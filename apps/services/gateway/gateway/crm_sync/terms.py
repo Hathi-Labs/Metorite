@@ -397,18 +397,32 @@ class Link:
     more: int = 0
 
 
+def _keeps(ch: str) -> bool:
+    """True for a character that says what a label holds, or what a filter
+    asks, so :func:`_fold` keeps it. "Customer #" is not "Customer", "$" is
+    not "₹", and "region !=" or "amount >" is no name of a field. ``+`` is
+    left out: a word that holds it is a sum, which :func:`link_field` passes
+    through, and a label may hold it."""
+    if ch in "#!^*":
+        return True
+    category = unicodedata.category(ch)
+    return category == "Sc" or (category == "Sm" and ch != SUM_KEY_JOIN)
+
+
 def _fold(text: Any) -> str:
     """A label in one form: lower case in NFC, with each character that is not a
     letter, a digit or a combining mark dropped (the variation selectors
     U+FE00 to U+FE0F too). A combining vowel sign stays, so two words of an
-    Indic script stay apart. ``%`` reads as :data:`PERCENT_WORD` first. This
-    module imports no route, so it keeps its own copy of the rule."""
+    Indic script stay apart. ``%`` reads as :data:`PERCENT_WORD` first. A
+    :func:`_keeps` character and a dash at either end stay too. This module
+    imports no route, so it keeps its own copy of the rule."""
     text = str(text or "").replace("%", f" {PERCENT_WORD} ")
-    text = unicodedata.normalize("NFC", text.lower())
-    # A ``#`` or a currency sign says what the label holds, so it must not
-    # fold away: "Customer #" is not "Customer", and "$" is not "₹".
-    text = "".join(f" sym{ord(ch):x} " if ch == "#" or unicodedata.category(ch) == "Sc"
-                   else ch for ch in text)
+    text = unicodedata.normalize("NFC", text.lower()).strip()
+    # A dash at an end reads as "not" or as a sign: "-region" is not "region".
+    ends = (text[:1], text[-1:])
+    text = "".join(f" sym{ord(ch):x} " if _keeps(ch) else ch for ch in text)
+    marks = ["" if not e or unicodedata.category(e) != "Pd" else "symdash" for e in ends]
+    text = f"{marks[0]}{text}{marks[1]}"
     return "".join(ch for ch in text
                    if ch.isalnum()
                    or (unicodedata.category(ch).startswith("M") and not 0xFE00 <= ord(ch) <= 0xFE0F))
@@ -425,6 +439,16 @@ def _own_term(word: str) -> bool:
     return (len("-".join(words(word))) < SLUG_MAX
             and not any(ch.isalnum() and not ch.isascii() for ch in word)
             and _fold(word) == "".join(words(word)))
+
+
+def term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> str | None:
+    """The field that an admin set for *word* in *module*, as the term step of
+    :func:`link_field` reads it, or None. A word that :func:`_own_term`
+    refuses reads no answer."""
+    trimmed = word.strip()
+    if not (module and answers and words(trimmed) and _own_term(trimmed)):
+        return None
+    return answers.get(term_id(module, trimmed))
 
 
 def _stored(fields: Iterable[Any]) -> list[tuple[str, str, str]]:
@@ -503,8 +527,8 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     found = [f for f in pool if f[0] == trimmed]
     if found:
         return _link(found, "exact")
-    if module and answers and words(trimmed) and _own_term(trimmed):
-        picked = answers.get(term_id(module, trimmed))
+    picked = term_answer(answers, module, trimmed)
+    if picked:
         allowed = {c.key for c in candidates(fields, fills, trimmed, evidence)}
         found = [f for f in pool if f[0] == picked and f[0] in allowed]
         if found:
@@ -562,6 +586,7 @@ __all__ = [
     "link_field",
     "rule_pick",
     "slug",
+    "term_answer",
     "term_id",
     "term_state",
     "term_words",

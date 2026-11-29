@@ -2024,8 +2024,10 @@ async def compute(
     module of an org on ``SEMANTIC_MODEL_ORGS``. The digest passes none.
 
     SEM-2b: with *link* (the route only), a word of a module call links to a
-    field. The digest and a verified question pass stored keys, so a key that
-    is gone stays a 422 and never moves to a field with the same label."""
+    field. The digest and a verified question pass stored keys, and none of
+    them links. So a key that is gone does not move to another field by the
+    link. The label match of a measure and a group (task 3864) stays as it
+    was, for every caller."""
     org = current_tenant()
     allowed = bool(org) and long_read_allowed(str(org))
     if long_read and allowed:

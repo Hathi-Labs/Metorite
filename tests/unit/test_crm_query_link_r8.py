@@ -11,13 +11,21 @@ rehearsal. The fixture is synthetic: no name or value of a real org.
 3. A word that two fields share is a 422 that names the keys. It picks none.
 4. A hidden field is never a target. Its exact key reads as before.
 5. Org B never links a word of org A, and never reads a record of org A.
-6. An admin's answer of a term links its field, only on ``CRM_QUESTIONS_ORGS``.
+6. An admin's answer of a term links its field, only on ``CRM_QUESTIONS_ORGS``,
+   and only with the GST evidence in its cache. A name with an operator links
+   nothing, and two names of one field are refused.
 7. Off ``SEMANTIC_MODEL_ORGS`` the answer is the answer of before: a word in a
    filter is the old 422, and a call with keys is byte for byte the same.
 8. The chat tool names the linked field and words the filter with the key.
 
 Non-vacuity (each mutation was run once, and the named test went red):
 
+* let ``_fold`` drop ``!`` and a dash at an end:
+  ``test_a_name_with_an_operator_never_links`` fails;
+* drop the twin check of ``link_names``:
+  ``test_two_names_of_one_field_are_refused`` fails;
+* link a term with no evidence:
+  ``test_a_term_with_no_checked_evidence_picks_nothing`` fails;
 * drop ``visible`` from ``linkable``: ``test_a_hidden_field_is_never_linked``
   fails;
 * link before the flag check in ``link_names``:
@@ -40,6 +48,7 @@ pytest.importorskip("sqlalchemy")
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from tests.unit._crm_redis_fake import RawRedis, tenant_client
 from tests.unit.test_crm_answer_first_r8 import _through_the_crm, member
 from tests.unit.test_crm_questions_r8 import (  # noqa: F401
     _user,
@@ -98,6 +107,15 @@ ROWS_A = [
 ROWS_B = [_row(1, "Mumbai", "2026-09-10", 99999)]
 
 
+class _Cache(RawRedis):
+    """The fake Redis with ``ttl``, which the evidence cache reads."""
+
+    async def ttl(self, name: str) -> int:
+        self._check()
+        found = self.store.get(name)
+        return found[0] if found is not None else -2
+
+
 def _fields(p: Any, org: str, module: str, rows: list[tuple[str, str, str, bool]]) -> None:
     with p.admin_engine.begin() as c:
         for position, (key, label, kind, visible) in enumerate(rows):
@@ -124,6 +142,12 @@ def lk(q_env, monkeypatch):
         records(p, org, "Invoices", rows)
     settings = get_settings()
     monkeypatch.setattr(settings, "crm_module_find_orgs", "*", raising=False)
+    # The GST evidence cache of the term step, as a fake Redis.
+    from gateway.routes.crm import questions
+
+    raw = _Cache()
+    p.cache = raw
+    monkeypatch.setattr(questions, "_redis", lambda: tenant_client(raw))
 
     def flag(value: str) -> None:
         monkeypatch.setattr(settings, "semantic_model_orgs", value, raising=False)
@@ -228,6 +252,43 @@ async def test_two_group_fields_page_by_their_keys(lk, app_engine) -> None:
         "IPF_Charges", "Item_Type", "Invoice_Date"}
 
 
+# ── An operator in a name, and two names of one field ───────────────────────
+
+
+@pytest.mark.parametrize("query", [
+    {"measure": "count", "field.region !": "Mumbai"},
+    {"measure": "count", "field.-region": "Mumbai"},
+    {"measure": "count", "field.region-": "Mumbai"},
+    {"measure": "count", "field.rent amount>": "600"},
+    {"measure": "count", "field.rent amount<": "600"},
+    {"measure": "count", "field.raised on >": "2026-09-01"},
+    {"measure": "count", "field.region*": "Mum"},
+])
+async def test_a_name_with_an_operator_never_links(lk, app_engine, query) -> None:
+    """The operator must never fold away: "region !=" is not "equals"."""
+    lk.flag(lk.org_a)
+    detail = await _refused(lk, lk.org_a, **query)
+    assert detail["code"] == "unknown_field", detail
+
+
+@pytest.mark.parametrize("query", [
+    {"field.Circle": "mumbai", "field.region": "Pune"},
+    {"field.Invoice_Date.from": "2026-09-01", "field.raised on.from": "2026-09-14"},
+])
+async def test_two_names_of_one_field_are_refused(lk, app_engine, query) -> None:
+    lk.flag(lk.org_a)
+    detail = await _refused(lk, lk.org_a, measure="count", **query)
+    assert detail["code"] == "duplicate_filter", detail
+
+
+async def test_two_ends_of_one_range_by_word_are_fine(lk, app_engine) -> None:
+    lk.flag(lk.org_a)
+    got = await _ok(lk, lk.org_a, measure="count",
+                    **{"field.Invoice_Date.from": "2026-09-01",
+                       "field.raised on.to": "2026-09-30"})
+    assert got["records"] == 4
+
+
 # ── 3. A close pair never picks ─────────────────────────────────────────────
 
 
@@ -321,9 +382,34 @@ def _answer_term(p: Any, org: str, word: str, key: str) -> None:
            {"term_answers": {term_id("Invoices", word): {"field": key}}})
 
 
+async def _warm(p: Any, org: str, word: str) -> None:
+    """The term route computes the GST evidence of the module and caches it."""
+    res = await call(p, member(org), "GET", "/crm/terms/resolve?" + urlencode(
+        {"entity": "module:Invoices", "term": word}))
+    assert res.status_code == 200, res.text
+
+
+async def test_a_term_with_no_checked_evidence_picks_nothing(lk, app_engine) -> None:
+    """A cold cache must not change the field that a total reads."""
+    lk.flag(lk.org_a)
+    _answer_term(lk, lk.org_a, "ip fee", "Rent_Amt")
+    cold = await _refused(lk, lk.org_a, measure="sum", field="ip fee")
+    assert cold["code"] == "term_not_ready", cold
+    filtered = await _refused(lk, lk.org_a, measure="count", **{"field.ip fee": "100"})
+    assert filtered["code"] == "term_not_ready", filtered
+    await _warm(lk, lk.org_a, "ip fee")
+    warm = await _ok(lk, lk.org_a, measure="sum", field="ip fee")
+    assert warm["linked_as"] and warm["field"] == warm["linked_as"][0]["key"]
+    # A Redis fault reads as no check, so it refuses too. It never switches field.
+    lk.cache.fail = RuntimeError("redis down")
+    down = await _refused(lk, lk.org_a, measure="sum", field="ip fee")
+    assert down["code"] == "term_not_ready", down
+
+
 async def test_an_admin_term_answer_links_its_field(lk, app_engine) -> None:
     lk.flag(f"{lk.org_a},{lk.org_b}")
     _answer_term(lk, lk.org_a, "ipf billing", "IPF_Charges")
+    await _warm(lk, lk.org_a, "ipf billing")
     got = await _ok(lk, lk.org_a, measure="sum", field="IPF billing")
     assert got["total"] == 6600 and got["field"] == "IPF_Charges"
     assert [(w["key"], w["step"]) for w in got["linked_as"]] == [("IPF_Charges", "term")]
@@ -395,6 +481,15 @@ async def test_the_tool_names_the_linked_field_and_words_the_key(
     assert "Circle is mumbai (counted Mumbai, MUM and MUMBAI)" in out, out
     assert "Invoice_Date from 2026-09-01 to 2026-09-30" in out, out
     assert "600" in out.splitlines()[0], out
+
+
+async def test_the_tool_never_reads_an_operator_as_equals(
+    lk, app_engine, monkeypatch,
+) -> None:
+    lk.flag(lk.org_a)
+    out = await _tool(lk, member(lk.org_a), monkeypatch, measure="sum", field="ip fee",
+                      field_filters={"region !=": "mumbai"})
+    assert "Refused" in out and "Read \"region !=\"" not in out, out
 
 
 async def test_the_tool_passes_on_the_keys_of_a_shared_word(

@@ -66,13 +66,10 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from acb_common import get_logger
 from fastapi import HTTPException
 from gateway.routes.crm.fields import custom_defs
 from gateway.routes.crm.modules import KNOWN_TARGETS, _field_defs
 from sqlalchemy import text
-
-_log = get_logger("crm.field_sql")
 
 #: The query-string prefix of a module field filter: ``field.<key>=<value>``,
 #: and ``field.<key>.from`` / ``field.<key>.to`` for a date or a number range.
@@ -2264,42 +2261,67 @@ def _ambiguous(scope: FieldScope, word: str, found: Any) -> HTTPException:
     })
 
 
+def _term_not_ready(word: str) -> HTTPException:
+    """The 422 of a word that an admin set as a term, while the check of its
+    fields is not ready. A link without that check could read another field
+    than the term route, so the total would depend on a cache. Nothing is
+    picked."""
+    return HTTPException(status_code=422, detail={
+        "code": "term_not_ready",
+        "message": f"A CRM admin set the field for {_quoted(word)}, and the check of "
+                   f"its fields is not ready. Give term={_quoted(word)} for this "
+                   "figure, or give the field key.",
+        "key": word,
+    })
+
+
 async def _term_inputs(
-    db: Any, org: str, module: str, words: Sequence[str],
+    db: Any, org: str, scope: FieldScope, module: str, words: Sequence[str],
 ) -> tuple[Mapping[str, str] | None, Mapping[str, float] | None,
            Mapping[str, Sequence[str]] | None]:
     """The admin's term answers, the fills and the cached GST evidence of
     *module*, for ``terms.link_field``, or three ``None``. Only an org on
     ``CRM_QUESTIONS_ORGS``. The fills and the evidence are read only when one
-    of *words* has an answer. The evidence comes from its cache only, because
-    a fresh check is a long read. A fault reads as no answer, so a link never
-    fails a total."""
+    of *words* has an answer that names a field of *scope* that the org does
+    not hide. The evidence comes from its cache only, because a fresh check is
+    a long read. With no evidence there, such a word is the 422
+    :func:`_term_not_ready`."""
     from gateway.crm_sync import runs
     from gateway.crm_sync.questions import QUESTIONS_ROW
-    from gateway.crm_sync.terms import term_id, term_state
+    from gateway.crm_sync.terms import term_answer, term_state
     from gateway.routes.crm.flags import questions_allowed
 
     if not org or not questions_allowed(org):
         return None, None, None
-    try:
-        async with db.begin_nested():
-            cursors = await runs.read_cursors(db, org, QUESTIONS_ROW)
-            row = cursors.get(QUESTIONS_ROW)
-            answers = term_state(getattr(row, "state", None)).answers
-            if not any(term_id(module, w.strip()) in answers for w in words):
-                return None, None, None
-            from gateway.routes.crm.catalogue import _load
-            from gateway.routes.crm.questions import cached_evidence
-
-            _mode, sources, _roles, _others = await _load(
-                db, org, only=module, core_counts=False)
-            src = next((s for s in sources if s.module == module), None)
-            if src is None:
-                return None, None, None
-            return answers, src.fills, await cached_evidence(org, module)
-    except Exception as exc:  # advice: the read goes on with no term step
-        _log.warning("crm.field_sql.term_inputs_failed", error_type=type(exc).__name__)
+    cursors = await runs.read_cursors(db, org, QUESTIONS_ROW)
+    answers = term_state(getattr(cursors.get(QUESTIONS_ROW), "state", None)).answers
+    shown = {r.key for r in linkable(scope)}
+    answered = [w for w in words if term_answer(answers, module, w) in shown]
+    if not answered:
         return None, None, None
+    from gateway.routes.crm.catalogue import _load
+    from gateway.routes.crm.questions import cached_evidence
+
+    evidence = await cached_evidence(org, module)
+    if evidence is None:
+        raise _term_not_ready(answered[0])
+    _mode, sources, _roles, _others = await _load(db, org, only=module, core_counts=False)
+    src = next((s for s in sources if s.module == module), None)
+    if src is None:
+        raise _term_not_ready(answered[0])
+    return answers, src.fills, evidence
+
+
+def _duplicate_filter(first: str, second: str, key: str) -> HTTPException:
+    """The 422 of two filter names that read one field. The answer keys its
+    counted values by the field, so it could show one filter and hide the
+    other."""
+    return HTTPException(status_code=422, detail={
+        "code": "duplicate_filter",
+        "message": f"{_quoted(first)} and {_quoted(second)} both filter the field "
+                   f"{_quoted(key)}. Give one filter for it.",
+        "key": key,
+    })
 
 
 async def link_names(
@@ -2330,7 +2352,7 @@ async def link_names(
         and "+" not in n))
     if not wanted:
         return unchanged
-    answers, fills, evidence = await _term_inputs(db, org, module, wanted)
+    answers, fills, evidence = await _term_inputs(db, org, scope, module, wanted)
     pool = linkable(scope)
     found: dict[str, str] = {}
     linked: list[LinkedWord] = []
@@ -2348,12 +2370,17 @@ async def link_names(
     def swap(name: str | None) -> str | None:
         return found.get(name, name) if name else name
 
+    renamed = [found[base] + (end or "") if base in found else name
+               for (name, _value), (base, end) in zip(pairs, ends, strict=True)]
+    for (name, _value), new in zip(pairs, renamed, strict=True):
+        twins = [n for (n, _v), r in zip(pairs, renamed, strict=True) if r == new and n != name]
+        if new != name and twins:
+            raise _duplicate_filter(name, twins[0], new)
     return LinkedNames(
         field=swap(field),
         fields=SPLIT_JOIN.join(swap(k) or "" for k in split) if fields else fields,
         group_field=swap(group_field), group_field2=swap(group_field2),
-        pairs=[(found[base] + (end or ""), value) if base in found else (name, value)
-               for (name, value), (base, end) in zip(pairs, ends, strict=True)],
+        pairs=[(new, value) for new, (_name, value) in zip(renamed, pairs, strict=True)],
         nodes=tuple(tuple(replace(leaf, key=found[leaf.key]) if leaf.key in found else leaf
                           for leaf in node) for node in nodes) if nodes else nodes,
         linked=tuple(linked),

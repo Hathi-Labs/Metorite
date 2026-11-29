@@ -143,6 +143,20 @@ def test_the_term_step_drops_a_field_that_includes_gst() -> None:
     assert dropped.step != "term"
 
 
+@pytest.mark.parametrize("word", [
+    "region !", "region !=", "-region", "region-", "region*", "region~", "region <",
+    "region >", "^region", "region =", "region ≠",
+])
+def test_an_operator_never_folds_away(word: str) -> None:
+    assert link_field([F("Circle", "Region", "text")], word).linked is False
+
+
+@pytest.mark.parametrize("word", ["total ip infra", "total-ip-infra", "Total (IP Infra)"])
+def test_a_label_with_a_plus_or_brackets_still_links(word: str) -> None:
+    got = link_field([F("Total_IP_Infra", "Total (IP + Infra)", "currency")], word)
+    assert got.linked and got.keys == ("Total_IP_Infra",)
+
+
 def test_a_near_fit_needs_every_word_of_the_word() -> None:
     # Stricter than terms.candidates: no general word drops, so "deal amount"
     # never suggests a text field that holds "deal" only.
