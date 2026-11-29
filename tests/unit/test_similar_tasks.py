@@ -337,3 +337,93 @@ def test_the_mcp_tool_marks_each_text_untrusted() -> None:
     assert odd is not None
     assert odd["status"]["category"] == "" and odd["reporters"] == 1
     assert odd["score"] == 1.0 and odd["number"] is None
+
+
+# ── 7. The two 404s at each door ────────────────────────────────────────────
+
+
+async def _chat(monkeypatch, status: int, body: Any, **kwargs: Any) -> tuple[Any, list[dict]]:
+    """The chat tool through the fake gateway: its text, or the refusal it
+    raises, and the calls it sent."""
+    pytest.importorskip("skill_projects", reason="skill-projects not installed")
+    from skill_projects import reads
+
+    from tests.unit._projects_agent_fakes import FakeResponse, fake_gateway
+
+    calls = fake_gateway(monkeypatch, lambda _c: FakeResponse(body, status_code=status))
+    try:
+        return await reads.find_similar_tasks(**kwargs), calls
+    except Exception as exc:  # the refusal, which the tool wrapper turns into text
+        return exc, calls
+
+
+async def test_the_chat_tool_maps_the_two_404s_and_sends_its_inputs(monkeypatch) -> None:
+    """Mutation: drop the detail check of the flag, or send q with a task id
+    -> red."""
+    from skill_projects import reads
+
+    off, calls = await _chat(monkeypatch, 404, {"detail": agent_oauth.SIMILAR_TASKS_OFF},
+                             text="Pump leaks", source="email", source_ref="<m>", limit=3)
+    assert off == reads.SIMILAR_OFF
+    assert [c["path"] for c in calls] == ["/projects/search/similar"]
+    assert calls[0]["params"] == {"q": "Pump leaks", "source": "email",
+                                  "source_ref": "<m>", "limit": 3}
+    hidden, calls = await _chat(monkeypatch, 404, {"detail": "Task not found"},
+                                task_id="11111111-1111-1111-1111-111111111111")
+    assert getattr(hidden, "status", None) == 404 and hidden != reads.SIMILAR_OFF
+    assert calls[0]["params"] == {"task_id": "11111111-1111-1111-1111-111111111111",
+                                  "limit": 5}
+    refused, _ = await _chat(monkeypatch, 422, {"detail": "Give q or task_id, and not both."},
+                             text="x", task_id="11111111-1111-1111-1111-111111111111")
+    assert getattr(refused, "status", None) == 422
+    rows, _ = await _chat(monkeypatch, 200, {"rows": [{
+        "task_id": "t", "number": 9, "title": "Pump leaks", "match": "exact", "score": 1.0,
+        "reporters": 2, "project": {"id": "p", "name": "Ops"},
+        "status": {"id": "s", "name": "Triage", "category": "triage"},
+    }]}, text="Pump leaks")
+    assert "#9 «Pump leaks»" in rows and "exact" in rows and "2 reports" in rows
+    assert "full_id: t" in rows
+
+
+async def test_the_mcp_tool_maps_the_two_404s_and_sends_its_inputs(monkeypatch) -> None:
+    """Mutation: drop the detail check of the flag, or the input rule -> red."""
+    pytest.importorskip("agent_edge", reason="agent-edge not installed")
+    from agent_edge import tools as edge
+    from agent_edge.gateway_client import Answer
+
+    sent: list[tuple[str, list]] = []
+
+    def stub(status: int, body: Any) -> None:
+        async def fake(key, lookup, template, *, path_params=None, query=(),
+                       timeout_s=None, session=None):
+            sent.append((template, list(query)))
+            return Answer(status=status, body=body)
+        monkeypatch.setattr(edge, "gateway_get", fake)
+
+    ctx = SimpleNamespace(key="k", caller=SimpleNamespace(lookup=None), session=None)
+    stub(404, {"detail": agent_oauth.SIMILAR_TASKS_OFF})
+    with pytest.raises(edge.ToolError) as off:
+        await edge._find_similar_tasks(ctx, {"text": "Pump leaks", "source": "email",
+                                             "source_ref": "<m>", "limit": 3})
+    assert str(off.value.args[0]) == edge.TEXT_SIMILAR_OFF
+    assert sent == [(edge.SIMILAR_ROUTE, [("limit", "3"), ("q", "Pump leaks"),
+                                          ("source", "email"), ("source_ref", "<m>")])]
+    stub(404, {"detail": "Task not found"})
+    with pytest.raises(edge.ToolError) as hidden:
+        await edge._find_similar_tasks(ctx, {"task_id": "11111111-1111-1111-1111-111111111111"})
+    assert str(hidden.value.args[0]) == edge.TEXT_TASK_NOT_FOUND
+    stub(422, {"detail": "x"})
+    with pytest.raises(edge.ToolError) as bad:
+        await edge._find_similar_tasks(ctx, {"text": "Pump"})
+    assert str(bad.value.args[0]) == edge.TEXT_SIMILAR_INPUT
+    sent.clear()
+    for args in ({}, {"text": "a", "task_id": "11111111-1111-1111-1111-111111111111"},
+                 {"task_id": "11111111-1111-1111-1111-111111111111", "source": "email"}):
+        with pytest.raises(edge.ToolError) as caught:
+            await edge._find_similar_tasks(ctx, args)
+        assert str(caught.value.args[0]) == edge.TEXT_SIMILAR_INPUT
+    assert sent == [], "a bad mix of inputs sends no request"
+    stub(200, {"rows": [{"task_id": "t", "match": "lexical", "score": 0.5,
+                         "title": "Pump", "reporters": 1}]})
+    got = await edge._find_similar_tasks(ctx, {"text": "Pump"})
+    assert [h["task_id"] for h in got["hits"]] == ["t"]
