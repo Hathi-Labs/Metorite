@@ -929,6 +929,110 @@ def test_a_broken_gate_fails_this_file_loudly(tmp_path: Path) -> None:
     assert "test_a_spawn_with_no_env_keyword_is_refused_not_rewritten[os.execv]" in out
 
 
+# ── round 6: an env name that takes the whole env after its binding ─────────
+
+_ENV_TOOL_HEAD = (
+    "\ndef env_dump(*args: str) -> str:\n"
+    "    import os, subprocess, sys\n"
+    "    from pathlib import Path\n"
+    "    from acb_common.child_env import child_env\n"
+    "    script = str(Path(__file__).parent.resolve() / 'skills/probe/scripts/env_dump.py')\n"
+)
+_ENV_TOOL_RUN = (
+    "    return subprocess.run([sys.executable, script], capture_output=True, text=True,\n"
+    "                          env=e).stdout\n"
+)
+
+
+def _env_tool(prep: str) -> str:
+    return _ENV_TOOL_HEAD + prep + _ENV_TOOL_RUN
+
+
+#: A name bound to a safe value that takes the whole env later. On
+#: ``aeb0d8fd2`` each one passed as safe, and the real child got every secret.
+FILLED_LATER = {
+    "a copy loop of items": _env_tool(
+        "    e = {}\n    for k, v in os.environ.items():\n        e[k] = v\n"
+    ),
+    "a copy loop of names": _env_tool(
+        "    e = {}\n    for k in os.environ:\n        e[k] = os.environ[k]\n"
+    ),
+    "setdefault in a loop": _env_tool(
+        "    e = {}\n    for k, v in os.environ.items():\n        e.setdefault(k, v)\n"
+    ),
+    "__setitem__ in a loop": _env_tool(
+        "    e = child_env()\n    for k, v in os.environ.items():\n        e.__setitem__(k, v)\n"
+    ),
+    "an update from a helper that copies environ": _env_tool(
+        "    def base():\n        return dict(os.environ)\n    e = {}\n    e.update(base())\n"
+    ),
+    "a module dict that another function fills": (
+        "\nE = {}\n\n\ndef _fill():\n    import os\n    E.update(os.environ)\n"
+        + _ENV_TOOL_HEAD + "    _fill()\n    e = E\n" + _ENV_TOOL_RUN
+    ),
+    "an alias that takes environ": _env_tool(
+        "    e = child_env()\n    f = e\n    f.update(os.environ)\n"
+    ),
+    "a bound update method": _env_tool("    e = child_env()\n    u = e.update\n    u(os.environ)\n"),
+    "a helper that fills it": _env_tool(
+        "    def fill(d):\n        d.update(os.environ)\n    e = {}\n    fill(e)\n"
+    ),
+    "an |= of environ": _env_tool("    e = child_env()\n    e |= os.environ\n"),
+}
+
+
+@pytest.mark.parametrize("shape", list(FILLED_LATER), ids=list(FILLED_LATER))
+def test_an_env_that_takes_the_whole_env_later_is_refused(
+    tmp_path: Path, secret: None, shape: str
+) -> None:
+    """A real load and a real call. Before the fix the real child printed the
+    secret names. Now the tool is off, and no child starts."""
+    wrapper = FILLED_LATER[shape]
+    _new, upgraded, refused = loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)
+    assert upgraded == [] and refused == [("env_dump", "?")]
+    tool = _load_tools(_clone(tmp_path, wrapper), "t691r")["env_dump"]
+    try:
+        out = str(tool())  # type: ignore[operator]
+    except RuntimeError as exc:
+        assert WRAPPER_OFF in str(exc)
+        out = ""
+    assert SECRET not in out and "BH1_CANARY_SECRET" not in out
+    with pytest.raises(RuntimeError, match=WRAPPER_OFF):
+        tool()  # type: ignore[operator]
+
+
+#: Plausible code that changes a safe env. It must stay safe, and it must run.
+STAYS_SAFE = {
+    "a constant item": ("    e = child_env()\n    e['PYTHONUTF8'] = '1'\n", "PYTHONUTF8"),
+    "an update of a literal": ("    e = child_env()\n    e.update({'A691': '1'})\n", "A691"),
+    "an update by keyword": ("    e = child_env()\n    e.update(C691='1')\n", "C691"),
+    "one read of PATH": ("    e = child_env()\n    e['PATH'] = os.environ['PATH']\n", "PATH"),
+    "a get of one name": ("    e = {}\n    e['PATH'] = os.environ.get('PATH', '')\n", "PATH"),
+    "a setdefault of a constant": ("    e = child_env()\n    e.setdefault('B691', '1')\n", "B691"),
+    "a pop": ("    e = child_env()\n    e.pop('LANG', None)\n    e['D691'] = '1'\n", "D691"),
+}
+
+
+@pytest.mark.parametrize("shape", list(STAYS_SAFE), ids=list(STAYS_SAFE))
+def test_a_plausible_change_of_a_safe_env_stays_safe(
+    tmp_path: Path, secret: None, shape: str
+) -> None:
+    prep, marker = STAYS_SAFE[shape]
+    wrapper = _env_tool(prep)
+    text = HEAD + wrapper + TAIL
+    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
+    names = str(_load_tools(_clone(tmp_path, wrapper), "t691s")["env_dump"]()).split()  # type: ignore[operator]
+    assert marker in names and SECRET not in names and "BH1_CANARY_SECRET" not in names
+
+
+def test_the_eleven_in_repo_agents_stay_byte_for_byte() -> None:
+    files = sorted((REPO / "apps" / "agents").glob("**/agents.py"))
+    assert len(files) >= 11
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], []), path
+
+
 # ── the fence (R7) ──────────────────────────────────────────────────────────
 
 
@@ -983,3 +1087,21 @@ def test_a_class_attribute_alias_of_a_spawn_is_refused() -> None:
     )
     assert loader.upgrade_old_wrappers(text, refuse=True)[2] == [("<module>", "?")]
     assert wrapper_env.unsafe_spawns(text)
+
+
+@pytest.mark.parametrize(
+    "prep",
+    [
+        "    e = child_env()\n    (f := e).update(os.environ)\n",
+        "    e = child_env()\n    exec('e.update(os.environ)')\n",
+        "    e = child_env()\n    eval('e.update(os.environ)')\n",
+    ],
+    ids=["a walrus alias", "exec of a string", "eval of a string"],
+)
+def test_a_walrus_or_code_in_a_string_is_refused(
+    tmp_path: Path, secret: None, prep: str
+) -> None:
+    wrapper = _env_tool(prep)
+    assert loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[2] == [("env_dump", "?")]
+    with pytest.raises(RuntimeError, match=WRAPPER_OFF):
+        _load_tools(_clone(tmp_path, wrapper), "t691t")["env_dump"]()  # type: ignore[operator]

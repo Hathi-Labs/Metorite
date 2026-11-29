@@ -20,7 +20,8 @@ not write a second copy of that seam. A bare test file name is under
    - The receiver of a call decides if it is a spawn: `subprocess`, `os`, `pty` or `asyncio`, under any alias, or a partial of one. A method of another object is never a spawn. A function with no spawn never changes.
    - The gate upgrades a spawn with no `env=`, `env=None` or a form of `os.environ`. When no edit fits, its function raises and starts no process. A module-level spawn that no edit fits fails the whole load.
    - The import runs the text that the gate read, and it keeps that text by the SHA-256 of the bytes.
-   - A test that runs a refused shape uses `spawn_trap`, so a broken gate fails the test and never replaces the test process.
+   - An env name is safe only when each use of it, in each scope, is safe. A use is a subscript store, a method call, an alias or an argument. A loop that copies `os.environ` into the name turns the function off. So do an alias that takes it, `exec` and `eval`.
+   - A test that runs a refused shape that can exec or spawn a shell uses `spawn_trap`. A broken gate then fails the test, and it never replaces the test process.
 2. integrations.py -- `build_integrations()` resolves credentials from the Integration Registry.
 3. agent_tools.py -- `call_agent`, `call_agents_parallel` and `call_agent_background` for cross-agent delegation.
 4. web_tools.py -- `web_search` and `fetch_page` (spec `web_research.md` §3.1). They need no credential.
