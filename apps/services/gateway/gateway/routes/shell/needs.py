@@ -611,7 +611,7 @@ def _sentence(row: dict[str, Any]) -> str:
     title = str(row.get("task_title") or "").strip() or "a task"
     task = f"#{row['task_number']} {title}" if row.get("task_number") else title
     verb = _VERB.get(str(row.get("kind") or ""), "updated")
-    return f"{_who(row.get('actor'))} {verb} {task}"
+    return f"{row.get('actor_name') or _who(row.get('actor'))} {verb} {task}"
 
 
 async def _projects(user: UserContext) -> Found:
@@ -683,7 +683,9 @@ def _note_signals(notes: list[dict[str, Any]]) -> list[Signal]:
             signal_id=f"tasks:{task_id}", app="projects", kind="notification",
             entity=entity, title=entity["label"],
             facts={"notification": str(reason.get("kind") or ""),
-                   "who": _who(reason.get("actor")), "excerpt": reason.get("excerpt"),
+                   # Task 1574: the directory name, as the task panel shows it.
+                   "who": reason.get("actor_name") or _who(reason.get("actor")),
+                   "excerpt": reason.get("excerpt"),
                    "at": _iso(reason.get("created_at")), "note_ids": ids,
                    "unread": len(ids),
                    # The newest note, which may not be the reason. The state
@@ -1213,11 +1215,12 @@ async def _decisions(user: UserContext) -> Found:
 # The flags and the right are read here, because a bare 404 from the route
 # would read as `failed`. The list is org-wide, so the provider drops each row
 # that the store would refuse the member to approve: the owner's and the
-# publisher's. The row names no manifest. It opens the Studio library
-# (`STUDIO_HREF`). It has no feed signal, so My Day shows no card for it.
+# publisher's. The row names no manifest. It opens the approvals screen of
+# J2b-4b (`STUDIO_HREF`) on its version, with `?pkg=<id>&v=<n>`. It has no feed
+# signal, so My Day shows no card for it.
 # Fence: `tests/unit/test_shell_needs.py`, `test_shell_needs_r8.py`.
 
-STUDIO_HREF = "/studio"
+STUDIO_HREF = "/studio/approvals"
 STUDIO_APPROVAL_RIGHT = "studio:publish"
 
 # WS-STU J2d (TOF-4b, ``ai_studio_rows/J2d.md``): the same source gives one
@@ -1264,7 +1267,7 @@ async def _studio_app_rows(user: UserContext) -> tuple[list[Item], bool]:
             id=f"studio-approval:{row.get('package_id')}:{version}", app="studio",
             kind="approval", title="A share waits for your approval",
             detail=f"{name}, version {version}. Asked by {_who(row.get('requested_by'))}.",
-            href=STUDIO_HREF, at=row.get("requested_at"),
+            href=f"{STUDIO_HREF}?pkg={row.get('package_id')}&v={version}", at=row.get("requested_at"),
         ))
     return out, bool(answer.get("truncated"))
 

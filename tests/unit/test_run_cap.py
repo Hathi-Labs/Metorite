@@ -529,7 +529,7 @@ def test_a_refused_send_shows_the_room_nothing(route_world, fake_redis, monkeypa
 
     published: list[dict] = []
 
-    async def _publish(thread_id, event):
+    async def _publish(thread_id, event, **_kw):
         published.append(event)
 
     room = SimpleNamespace(

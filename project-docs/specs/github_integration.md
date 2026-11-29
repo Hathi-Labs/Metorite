@@ -31,6 +31,8 @@ The owner decided G-1 to G-9 on 2026-10-18 (§3). No owner question is open (§2
 - **A status move other than to Done.** No move to in review on open, and never a move to cancelled. The agent routine moves to in review itself (EA3-39 item 5).
 - **A change to `link_from_text`.** The lazy text links of TR-5 stay as they are (G-3).
 
+**D237 (2026-11-29) opens two of these, for issues only.** `software_factory.md` §4 adds the Issues permission, the `issues` event and one status comment for each step (SF-6 to SF-8). It also adds Dependabot alerts, read only (SF-22). The rules of this section still hold for pull requests and checks.
+
 ## 3. The owner decisions (2026-10-18)
 
 | # | Decision | Why |
@@ -434,6 +436,8 @@ On `pull_request` `opened`, `reopened`, `edited`, `synchronize` and `ready_for_r
 ### 12.1 The trigger
 
 A `pull_request` `closed` event, merged or not, or a poll read or a lazy read (§11) that writes `merged` or `closed`. A close without a merge can still finish a task whose other pull request merged earlier (§12.3 step 4). `github_merge.on_merged(db, org, ref, merged_at, merged_by)` runs in the bound tenant, in the transaction of the write. `github_sync.apply_pull_request` is the one caller (§8.6). A refused read past the bound of step 4 calls `github_merge.on_unblocked` for the tasks of that reference.
+
+**The numbers of the task (SW-27c2).** For a write INTO `merged` only, `apply_pull_request` also calls `github_sync.mark_reservations_used`, before `on_merged` and apart from it. It marks the task's project-sequence numbers used, when they are still `reserved` and were reserved at or before the merge (`agent_coordination.md` SW-27). It runs even for a task that the steps of §12.3 skip. Like §12, it covers an org on the App only: the token path of TR-1 marks no number. Fence: `test_sequence_merge_r8.py`.
 
 ### 12.2 The agent-worked rule
 
