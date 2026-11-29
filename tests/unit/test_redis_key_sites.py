@@ -258,8 +258,13 @@ _WRAPPER_HINT = (
 
 @pytest.fixture(scope="module")
 def tree_sites() -> list[scanner.Site]:
-    """ONE scan of the tree for this module. It takes some seconds."""
-    return scanner.scan()
+    """ONE scan of the tree for this module. It takes some seconds.
+
+    The test lists the files itself, with ``rglob``. ``affected_tests.py``
+    then sees a scanner, and pr-check runs this ratchet on each Python diff.
+    """
+    paths = [p for root in scanner.SCAN_ROOTS for p in (scanner.REPO / root).rglob("*.py")]
+    return scanner.scan(scanner.files_of(paths))
 
 
 def violations(sites: list[scanner.Site], allowed: dict[str, Allow]) -> list[str]:

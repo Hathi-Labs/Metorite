@@ -586,16 +586,21 @@ def _assignments(node: ast.AST) -> list[tuple[ast.AST, ast.AST | None]]:
     return []
 
 
+def files_of(paths: Iterable[Path], repo: Path = REPO) -> dict[str, str]:
+    """The text of each Python file of *paths*, keyed by its path from the repo.
+    A cache folder, a virtual env and ``node_modules`` stay out."""
+    out: dict[str, str] = {}
+    for path in sorted(paths):
+        if "__pycache__" in path.parts or ".venv" in path.parts or "node_modules" in path.parts:
+            continue
+        rel = str(path.relative_to(repo)).replace("\\", "/")
+        out[rel] = path.read_text(encoding="utf-8-sig")
+    return out
+
+
 def tree_files(repo: Path = REPO) -> dict[str, str]:
     """Every Python file of the scan roots, keyed by its path from the repo."""
-    out: dict[str, str] = {}
-    for root in SCAN_ROOTS:
-        for path in sorted((repo / root).rglob("*.py")):
-            if "__pycache__" in path.parts or ".venv" in path.parts or "node_modules" in path.parts:
-                continue
-            rel = str(path.relative_to(repo)).replace("\\", "/")
-            out[rel] = path.read_text(encoding="utf-8-sig")
-    return out
+    return files_of((p for root in SCAN_ROOTS for p in (repo / root).rglob("*.py")), repo)
 
 
 def scan(files: dict[str, str] | None = None) -> list[Site]:
