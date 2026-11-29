@@ -878,6 +878,20 @@ def test_the_epic_contract_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_epic_contracts FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_box_health_table_is_tenant_scoped() -> None:
+    """WS-MCP SW-77a (``agent_coordination.md`` SW-77a). The machine record
+    holds the health of one org's boxes. The table may not be exempt, and the
+    committed policy phase must carry it (R5). The numbered file's own policy
+    is pinned in ``test_agent_box_health_r8.py``."""
+    gen = _generator()
+    assert "agent_box_health" in gen.discover_tables()
+    assert "agent_box_health" not in gen.EXEMPT
+    assert "agent_box_health" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE agent_box_health FORCE  ROW LEVEL SECURITY" in policies
+
 def test_generated_policies_carry_all_four_load_bearing_clauses() -> None:
     """FORCE, WITH CHECK and the missing-ok flag each have an incident behind
     them (saas_multitenancy_implementation.md §1.1). Drop any one and the
