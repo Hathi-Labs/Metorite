@@ -1,5 +1,5 @@
 -- ============================================================================
--- 532_pm_release_events.sql — the release record of SW-72: one row for each
+-- 538_pm_release_events.sql — the release record of SW-72: one row for each
 -- release that a deploy proved live.
 --
 -- What: one new table, `pm_release_events`, and three indexes. The deploy
