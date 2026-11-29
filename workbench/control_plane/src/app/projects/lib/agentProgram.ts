@@ -15,6 +15,11 @@
  *   `pm_release_events`). It holds the deployed commit and the merged pull
  *   requests. Next release: no row yet. The release slots are a rule of one
  *   organization, so the read must give them.
+ * - Flow today, release now (AMR-6, task 4205): an open job of the kind
+ *   `release` (SW-116) in the tree read. The release watcher reports it under
+ *   its own run, and its name holds the slot and the commit. The lane wiring
+ *   that reports it is task 4223. Until then, and under Active, which reads no
+ *   job rows, the fact reads "—".
  * - Now, Merge queue: SW-117, SW-118 and SW-119, through `stationOf` in
  *   `agentBaton.ts`. Then this strip reads the station with no change here.
  * - Health, main green or red: no row yet. A server read of the CI state of
@@ -27,6 +32,7 @@
 import { NOT_REPORTED } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
 import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
+import { JOB_STATE_WORDS } from "./agentDownstream";
 import { type LensSession } from "./agentLenses";
 import { type ScaleCounts, type ScaleLevel } from "./agentTree";
 
@@ -63,6 +69,7 @@ export const FACT_WORDS = {
   merged: "Merged",
   released: "Released",
   next: "Next release",
+  release: "Release now",
   working: "Working",
   ci: "On CI",
   merge: "Merge queue",
@@ -177,6 +184,22 @@ function orchFact(sessions: readonly LensSession[], nowMs: number): ProgramFact 
 }
 
 /**
+ * AMR-6 (task 4205). The release that runs now: the newest open job of the
+ * kind `release` of the sessions in scope. Its value is the job name, which
+ * holds the slot and the commit, and its stage: "21:30 abc1234 · Running".
+ * "—" with no such job. The name is untrusted text, and a view draws it as text.
+ */
+export function releaseFact(sessions: readonly Pick<LensSession, "jobRows">[]): ProgramFact {
+  const open = sessions
+    .flatMap((s) => s.jobRows)
+    .filter((j) => j.job === "release" && (j.jobState === "running" || j.jobState === "queued"))
+    .sort((a, b) => (a.age ?? Infinity) - (b.age ?? Infinity) || a.id.localeCompare(b.id));
+  const run = open[0];
+  if (!run) return blank("release", FACT_WORDS.release);
+  return { key: "release", label: FACT_WORDS.release, value: `${run.name} · ${JOB_STATE_WORDS[run.jobState]}`, filter: null };
+}
+
+/**
  * The order of the strip, on the map line and on the phone. Now comes first:
  * the first question of a PM is what moves now. Then Health, Flow today and Plan.
  */
@@ -194,7 +217,12 @@ export function programStrip(sessions: readonly LensSession[], board: BatonBoard
     flow: {
       key: "flow",
       label: PROGRAM_WORDS.flow,
-      facts: [blank("merged", FACT_WORDS.merged), blank("released", FACT_WORDS.released), blank("next", FACT_WORDS.next)],
+      facts: [
+        blank("merged", FACT_WORDS.merged),
+        blank("released", FACT_WORDS.released),
+        blank("next", FACT_WORDS.next),
+        releaseFact(sessions),
+      ],
     },
     plan: { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },
   };

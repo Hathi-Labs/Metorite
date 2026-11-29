@@ -5,7 +5,8 @@
  * An agent card unfolds to its children: its sub-agents (SW-110) and its
  * external jobs (SW-116). A job is a GitHub Actions run, a local CI run, the
  * merge queue, a review or a release. This file holds the pure rules: the job
- * words, the safe link, the cap of 8, the 1-hour fold and the foot summary.
+ * words, the safe link, the cap of 8, the 1-hour fold and the job words of
+ * the foot summary (`downWords` in `agentLenses.ts` joins them to the sub-agents).
  * The order of the rows is `downRows` in `agentLenses.ts`, beside `subRows`,
  * so one rank orders both. It draws nothing and reads nothing (fence:
  * `agentDownstream.test.ts`).
@@ -169,14 +170,6 @@ export function jobWords(jobs: JobTally): string {
       .join(" · ");
   }
   return jobs.failed > 0 ? `${plural(jobs.failed, "job", "jobs")} failed` : "";
-}
-
-/**
- * The foot summary of a card: "2 subagents · 1 job running". A part with no
- * count is left out. The sub-agents use the words of the AMR-7 rollup.
- */
-export function footSummary(subsTotal: number, jobs: JobTally): string {
-  return [subsTotal > 0 ? plural(subsTotal, "subagent", "subagents") : "", jobWords(jobs)].filter(Boolean).join(" · ");
 }
 
 /** "GitHub Actions · Running · 4m ago": the words of one job row, for a reader and a title. */

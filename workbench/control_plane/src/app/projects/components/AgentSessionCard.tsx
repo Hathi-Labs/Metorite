@@ -28,15 +28,20 @@ import {
   type SubCounts,
   cardFact,
   countWords,
+  downWords,
+  hasDown,
+  jobTally,
+  jobTotal,
   lensChip,
   lensEdge,
   lensIcon,
   lensWord,
   machineWord,
   sessionLine,
-  subWords,
   workLine,
 } from "../lib/agentLenses";
+import { JOB_ICON } from "../lib/agentDownstream";
+import { JobShort } from "./AgentJobs";
 
 export const STATE_PILL = "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[11px] font-medium";
 
@@ -62,7 +67,8 @@ export function pressKeys(act: () => void) {
 
 /** The words that a screen reader says for a session card. */
 export function sessionSpoken(s: LensSession, nowMs: number): string {
-  const subs = subWords(s.subs);
+  // AMR-6: the sub-agents and the jobs, as the foot says them.
+  const subs = downWords(s);
   return `${s.name}. ${lensWord(s.state)}. ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
 }
 
@@ -86,6 +92,31 @@ export function SubShort({ subs, icon = "GitFork" }: { subs: SubCounts; icon?: s
   );
 }
 
+/**
+ * AMR-6 (task 4205). The short form of the foot summary: the sub-agent count
+ * of `SubShort`, then the open and the failed jobs of `JobShort`. A card whose
+ * jobs all ended shows the job icon and their count. A reader hears
+ * `downWords` in its place.
+ */
+export function DownShort({ session, icon }: { session: Pick<LensSession, "subs" | "jobs" | "jobRows">; icon?: string }) {
+  const jobs = jobTally(session);
+  const subs = session.subs.total > 0;
+  const openJobs = jobs.running > 0 || jobs.failed > 0;
+  const total = jobTotal(session);
+  return (
+    <span aria-hidden className="inline-flex items-center gap-1 tabular-nums" data-agent-down-short="">
+      {subs ? <SubShort subs={session.subs} icon={icon} /> : icon ? <Icon name={icon} size={11} /> : null}
+      {openJobs ? <JobShort jobs={jobs} /> : null}
+      {!subs && !openJobs && total > 0 ? (
+        <span className="inline-flex items-center gap-0.5" data-agent-job-count="">
+          <Icon name={JOB_ICON} size={11} />
+          {total}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export const CHIP =
   "max-w-[55%] shrink-0 overflow-hidden whitespace-nowrap rounded bg-secondary px-1 text-[11px] font-normal text-muted-foreground";
 
@@ -103,6 +134,7 @@ export function SessionCard({
   namesOnly = false,
   onMap = false,
   inScope = null,
+  jobsUnfold = false,
 }: {
   session: LensSession;
   nowMs: number;
@@ -118,11 +150,15 @@ export function SessionCard({
   onMap?: boolean;
   /** AMR-9: the sessions that a baton line can reach on the map (`waitedAgent`). */
   inScope?: ReadonlySet<string> | null;
+  /** AMR-6: the whole map, where the jobs unfold with the sub-agents. Elsewhere only sub-agents unfold. */
+  jobsUnfold?: boolean;
 }) {
   const loud = session.state === "you" || session.state === "waiting" || session.state === "failed";
   const age = relativeTime(session.lastAt, nowMs);
-  const subs = session.subs.total > 0;
-  const toggle = subs && !namesOnly ? onToggleSubs : undefined;
+  // AMR-6: the foot says the jobs too. The Active view reads them from the job counts of the summary.
+  const down = downWords(session) !== "";
+  const unfolds = jobsUnfold ? hasDown(session) : session.subs.total > 0;
+  const toggle = unfolds && !namesOnly ? onToggleSubs : undefined;
   return (
     <div
       data-agent-edge={lensEdge(session.state) ?? undefined}
@@ -161,17 +197,17 @@ export function SessionCard({
               {toggle ? (
                 // Holds the room of the button, which sits above the card.
                 <span aria-hidden className={`${CHIP} invisible`}>
-                  <SubShort subs={session.subs} />
+                  <DownShort session={session} />
                 </span>
-              ) : subs ? (
+              ) : down ? (
                 <span
                   role="img"
-                  aria-label={subWords(session.subs)}
-                  title={subWords(session.subs)}
+                  aria-label={downWords(session)}
+                  title={downWords(session)}
                   className={CHIP}
                   data-agent-sub-count=""
                 >
-                  <SubShort subs={session.subs} />
+                  <DownShort session={session} />
                 </span>
               ) : session.host ? (
                 <span className="max-w-[40%] shrink-0 truncate rounded bg-secondary px-1 text-[11px] text-muted-foreground">
@@ -188,14 +224,14 @@ export function SessionCard({
           size="none"
           selected={subsOpen}
           aria-expanded={subsOpen}
-          aria-label={`${subsOpen ? "Hide" : "Show"} ${subWords(session.subs)} of ${session.name}`}
-          title={subWords(session.subs)}
+          aria-label={`${subsOpen ? "Hide" : "Show"} ${downWords(session)} of ${session.name}`}
+          title={downWords(session)}
           data-agent-sub-toggle={session.id}
           onClick={toggle}
           layout={`!absolute right-2.5 z-10 flex ${onMap ? "bottom-1.5" : "bottom-2"} ${CHIP} items-center`}
         >
           {/* The open rows turn the icon, so the button takes no room of its own. */}
-          <SubShort subs={session.subs} icon={subsOpen ? "ChevronDown" : "GitFork"} />
+          <DownShort session={session} icon={subsOpen ? "ChevronDown" : "GitFork"} />
         </Button>
       ) : null}
     </div>
@@ -239,7 +275,8 @@ function MapBody({
   holdCount: boolean;
   inScope: ReadonlySet<string> | null;
 }) {
-  const subs = session.subs.total > 0;
+  // AMR-6: the foot summary says the sub-agents and the jobs ("2 subagents · 1 job running").
+  const down = downWords(session);
   return (
     <>
       <span className="flex min-w-0 items-center gap-1.5">
@@ -257,14 +294,14 @@ function MapBody({
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
         <CardFact session={session} nowMs={nowMs} inScope={inScope} />
-        {subs ? (
+        {down ? (
           <span
             className={`${CHIP} ml-auto ${holdCount ? "invisible" : ""}`}
             aria-hidden={holdCount || undefined}
-            title={holdCount ? undefined : subWords(session.subs)}
+            title={holdCount ? undefined : down}
             data-agent-sub-count=""
           >
-            <SubShort subs={session.subs} />
+            <DownShort session={session} />
           </span>
         ) : null}
       </span>
