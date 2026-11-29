@@ -6602,6 +6602,29 @@ This decision flips no flag. The switch that lets an org send mail to an outside
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D237 entries exist. The fences of each SF row are in `software_factory.md` §13, advisory until each slice builds.
 
+### D238 — AI Studio boundaries: email rules start workflows, one rule for each field store, "Built-in tools", the chat runs app actions, presets name the CRM records, and a sub-app feels native in its host (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29, in chat, on task 4350. The owner asked for a review of how apps, workflows and skills fit. The agent answered with five recommendations and one question. The owner accepted all five and answered the question with yes.
+
+```text
+"Go ahead with your recommendations, and allow presets to rename."
+"Basically, a seamless integration between existing apps is what I'm looking for."
+```
+
+**The model stays (D127, D146, D205).** A Studio package holds up to five layers: objects, actions, workflows, views and a skill. An action is the unit that apps, workflows and the chat share. A skill tells Mira when and how to use actions. A tool that the chat builds on the fly is a sandbox tool, kept as a package (D187, the D235 map). This decision changes none of that.
+
+1. **D238.1: email rules match the mail, and workflows act across apps.** The email rule engine (`routes/email/automation/`) stays the one place that decides which mail matches. The workflow engine (D6) stays the one place for a step that reaches another app. One bridge joins them. A rule action `START_WORKFLOW` emits `email.rule.matched` on the one event bus, and a workflow starts on it. A rule action `ADD_TASK` puts the mail in the one task store through the mail-to-task seam (`routes/tasks/capture_email.py`). The rule engine gets no other new action type. `workflows_app.md` §15 holds the rows ERW-1 to ERW-5.
+2. **D238.2: the chat proposes the smallest setup.** When every step stays in the mailbox, or is "Add a task", Mira proposes a rule alone. When a step reaches another app, she proposes a rule and a workflow together. The member approves both on one card, and sees one automation. Row ERW-4.
+3. **D238.3: one rule picks the field store.** An admin's field on a built-in record goes in the store of that app. A field from a package or a preset on a built-in record goes in `package_field_value`. A new record kind, a file, a link to another record or a list of items is a Studio object. `app_data` holds the storage of a code-format app only. `building_blocks.md` §4.1 holds the rule. A merge of the stores stays a later decision.
+4. **D238.4: the admin page says "Built-in tools".** The tool families of WS-23 are tools, and a skill is a Studio skill. Only the words change. The code names and the ids stay.
+5. **D238.5: the chat runs the actions of a published app, as the member.** This answers the question of G7 in `chat_reach.md` with yes. The actions reach the chat as the catalog actions of the app's skill (F3), through the one action door. It is the next Studio priority after rung 0. Task 3762, HIGH tier.
+6. **D238.6: a preset may name the core records of the CRM.** For example, Contacts reads "Patients". The names go in `crm_settings.labels` through `PUT /crm/settings/labels`, the seam of CRM-Z10g, and a preset adds no store. This amends D133.1, so a new Native org may start with the names of its preset. Mirror mode keeps the names of the source. The ids, the API slugs, the door ops and the tool names stay. Every surface and the chat show the org's names. `crm_platform.md` §3.4 holds the rows PRN-1 to PRN-3.
+7. **D238.7: a sub-app feels native in its host.** A package with `extends` shows inside its host app: in the menu, on the record page, on the timeline, in search, in the chat and in workflows. `package_host.md` §8.5 holds the checklist, the state of each item and the demo.
+
+This decision flips no flag. Health data in a clinic app still waits on D174.6 and STU-Q11. A demo uses sample data only.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D238 entries exist. D238.1 gets the fence of ERW-3, which pins the set of rule action types. The other points are advisory until their rows build. Each row names its fence.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

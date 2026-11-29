@@ -460,6 +460,7 @@ A host page declares its slots in its manifest. A slot has an id, a kind and the
 | `record.action` | A button that calls one catalog action with this record | The CRM record sheet, the task panel |
 | `record.field` | Extension fields on this record (§8.3) | The CRM record sheet, the task panel |
 | `page.tab` | A tab of blocks on the host page | A project page, the CRM module list |
+| `record.timeline` | One line on the host record's timeline for each record of a package object that links to this record (PKG-14d, task 4361, D238.7) | The CRM record sheet, the task panel |
 
 The host renders the slot through the one renderer. The package never draws outside it.
 
@@ -536,6 +537,30 @@ An overlay may:
 4. Add rules to the target's skill.
 
 An overlay may not change an action's class, remove a permission check, or reach data that the target's actions do not serve. An admin sees each layer of a package and who installed it, in the J4 admin view. A system package update keeps every overlay, or names the conflict (`ai_studio.md` K2).
+
+### 8.5 A sub-app feels native in its host (D238.7, 2026-11-29)
+
+The owner asked for "a seamless integration between existing apps". A sub-app with `extends` must show inside its host app, so that a member does not see two apps. The host draws, and the sub-app declares. A sub-app never draws outside a slot, never copies a host row, and reads a host record only through the door of the host (`building_blocks.md` §3.2 rules 4 and 5).
+
+**The example.** A clinic installs a "Prescriptions" app with `"extends": "crm"`. A prescription and a scan are Studio objects. Each one links to a CRM contact, which the clinic names "Patients" (D238.6). A file is a field of the object, not of the contact, because a field extension refuses a file (§8.3).
+
+| What the member sees | The seam | State on `main`, 2026-11-29 |
+|---|---|---|
+| The sub-app sits under its host in the menu | `extends` and the nav sub-entry (§8.2, PKG-15) | Built dark: PKG-15a and PKG-15b. Task 1253 is open for the setup row |
+| A panel on the host record lists the sub-app's records that link to it, with Add | `record.panel` (§8.1) | Planned: PKG-14b, task 2321. It waits on its spec blockers B1 to B6 |
+| Buttons on the host record, such as "New prescription" | `record.action` (§8.1) | Planned: PKG-14b, task 2321 |
+| Extra fields on the host record | `record.field` and `package_field_value` (§8.3) | The backend is built dark (PKG-14a, PKG-14a-2, PKG-14a-3). The UI is PKG-14b |
+| A link both ways | A `relation` field on the object (`ai_studio.md` §3.1), and the panel back | The relation is built. The way back is the panel |
+| A line on the host timeline, such as "Prescription added" | `record.timeline` (§8.1) | Planned: PKG-14d, task 4361 |
+| Search finds its records | `search_company`, source `studio` (`retrieval/sources.py`) | Built, behind the Studio flag and the search flag |
+| "Tell me everything about Ravi" includes them | The graph entity `studio_record` (`knowledge_graph.md`) | Planned: WS-KG rung 1, task 4164 |
+| The chat runs its actions, such as "add a prescription for Ravi" | The skill of the app and its catalog actions (F3, D238.5) | Planned: task 3762, HIGH |
+| A workflow starts on its records | The record trigger of STU-E3 | Built dark. A workflow on an event of the host (`crm.*`) waits on STU-E12, task 2379 |
+| The host uses the org's words | The org's names of the host records (D238.6) | The CRM screens show them. The chat and the other surfaces: tasks 4358, 4359 and 4360 |
+
+**The demo** is task 4364. It runs on sample data only, because real patient data waits on D174.6 and STU-Q11.
+
+**Fence:** advisory as a whole. Each row names the fence of its own slice.
 
 ---
 
@@ -671,6 +696,7 @@ The `CENTERS` rows of `HREF_FEATURES` stay in code (D49).
 | **PKG-14a-3** | **Built dark (2026-11-08, task 2320).** A host delete takes its extension values (§8.3). One migration (495, which was 372 at build) adds the trigger function `package_field_value_host_delete()` and one AFTER DELETE trigger on each of `pm_tasks`, `crm_leads`, `crm_contacts`, `crm_companies` and `crm_deals`. No route, no UI and no flag. It builds the owner's answer to PKG-Q30 | A host delete removes the values of that record in the same transaction, through a foreign key cascade too. The values of other records and of org B stay. The migration is expand-only (R6) and idempotent. Fences: `tests/unit/test_package_field_value_host_delete_r8.py` (in the `r8.must_run` list of `tests/fences.json`) and `tests/unit/test_package_field_value_host_delete.py` (the triggers equal `HOST_RECORD_KINDS`) | HIGH | AGENT-SAFE |
 | **PKG-14b** | Task 2321. The slots, the panel and the button on the CRM record sheet and the task panel (§8.1), and a chat tool for the two Projects routes. Blocked on B1 to B6, which task 2321 names | The acceptance of the PKG-14 row. Visual review | HIGH | AGENT-SAFE |
 | **PKG-14c** | (D202, task 2426) Slots on every core record page: the People profile, the Calendar event, the Email thread, the WhatsApp chat and the Knowledge page. The slot kinds and the renderer are those of PKG-14. `HOST_RECORD_KINDS` grows by one kind for each page | A new case in `tests/unit/test_shell_manifests.py`, `test_each_core_record_page_declares_the_four_slot_kinds`, fails when a core record page declares fewer than the four kinds of §8.1. A T1 package fills a panel on each page. The host tests pass unchanged. Visual review | STD | AGENT-SAFE. After PKG-14 (task 1252) and task 2321, the host-slot work that this spec does not hold yet |
+| **PKG-14d** | Task 4361 (D238.7). The fifth slot kind, `record.timeline` (§8.1). The host timeline of the CRM record sheet and the task panel shows one line for each record of a package object that links to the host record, read as the viewer through the action door. The host draws the line. After PKG-14b | An R8 test: a viewer who cannot read the package sees no line, and a viewer of another org sees none. A case in `tests/unit/test_shell_manifests.py` for the new kind. Visual review | HIGH | AGENT-SAFE |
 | **PKG-15** | Sub-apps: `extends`, the nav sub-entry, `needs_setup` when the host is missing. **PKG-15a (Python) is built dark:** the resolve adds the host as one package need, and an entry of an install with `extends` carries `"extends": "<host id>"`. The manifest refuses `extends` equal to its own `id`. **PKG-15b (workbench) is built dark:** the nav sub-entry (`NavPane.parent`, `installNavPanes` and `mergeInstallNav` in `src/lib/shell/packageManifest.ts`, and `NavSectionBlock` in `Sidebar.tsx`). The setup row stays the PKG-6b rule (PKG-Q19 is open). The panel on each CRM account waits on PKG-14 | A sub-app of CRM shows under CRM. Without CRM it shows its setup card. A system host counts only when the viewer can use one of its entries. R8: a host that only another org holds is missing. R8: a member whose role lacks `crm` gets `needs_setup` true on a CRM sub-app. Run `uv run pytest tests/unit/test_package_host_resolve.py tests/unit/test_studio_manifest.py -q`, and `tests/unit/test_package_host_resolve_r8.py` on a real database with `-p no:xdist -rs` | STD | AGENT-SAFE |
 | **PKG-16** | Overlays (§8.4), and the layer list in the J4 admin view | An overlay hides and renames a job for its scope only. An overlay that changes an action's class is refused | HIGH | AGENT-SAFE |
 
