@@ -74,8 +74,7 @@ def studio_tool_names() -> frozenset[str]:
     """The tools of every pack of the Studio builder, read from ``SKILL_FAMILIES``.
 
     ``owner_tool_names`` reads a ``config.json``, and this owner has none. The
-    set holds the 23 tools of ``studio``, ``studio-records`` and ``studio-more``
-    (F10b-1), the nine of ``studio-workflows``, the
+    set holds the 23 tools of ``studio``, the two of ``studio-workflows``, the
     two of ``studio-repair``, the one of ``studio-share``, the six of
     ``studio-apps`` (PAR-9) and the four of ``studio-approvals``, so an unknown tool
     of the family never maps to email."""

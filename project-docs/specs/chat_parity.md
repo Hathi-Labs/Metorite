@@ -516,15 +516,14 @@ says how many rows exist, and how to see the rest.
   are core tools of the orchestrator, as `pin_chat` is (CO-11b). When the flag
   is on, the five tools join each request of the org: the base goes from 57 to
   62 tools.
-- **The trade of the tool cap, with the flag on.** Two of the 16 cases of the
-  golden matrix change. With the flag off, a Studio turn with mail and CRM words
-  already skips `studio-more` and `studio-records`. So the flag drops only the
-  core pack `studio` there (109 to 104 tools). A turn with the sticky pack
-  `calendar-day` and mail words drops `calendar-day` (107 to 92 tools). P-1a grew
-  that pack, so this case is new. The other 14 cases keep their packs. F10b-1
-  (task 3762) moved the record tools to `studio-records`. Now a Studio turn with
-  mail words drops `studio-more` with the flag off too. Fence:
-  `test_with_the_flag_on_two_cases_of_the_matrix_drop_a_pack`.
+- **The trade of the tool cap, with the flag on.** Three of the 16 cases of the
+  golden matrix change. A Studio turn with mail words drops `studio-more` (110
+  to 102 tools). With the flag off, a Studio turn with mail and CRM words
+  already skips `studio-more`. So the flag drops only the core pack `studio`
+  there (109 to 104 tools). A turn with the sticky pack `calendar-day` and mail
+  words drops `calendar-day` (107 to 92 tools). P-1a grew that pack, so this case
+  is new. The other 13 cases keep their packs. Fence:
+  `test_with_the_flag_on_three_cases_of_the_matrix_drop_a_pack`.
 - **Decide (b): five rows wait for a ruling on their kind.** No kind of §2
   fits them, so they stay debt. `POST /api/shell/intent` is the model step of
   the command bar, and in the chat the turn of the member does that job. Four

@@ -2427,7 +2427,6 @@
     "projects-cycles",
     "mail-tasks",
     "studio",
-    "studio-records",
     "studio-more"
    ],
    "packs": [
@@ -2499,9 +2498,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio",
-    "studio-records",
-    "studio-more"
+    "studio"
    ],
    "packs": [
     "projects-reports",
@@ -2580,7 +2577,6 @@
     "calendar-day",
     "mail-tasks",
     "studio",
-    "studio-records",
     "studio-more"
    ],
    "packs": [
@@ -2653,9 +2649,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio",
-    "studio-records",
-    "studio-more"
+    "studio"
    ],
    "packs": [
     "projects-reports",
@@ -2734,7 +2728,6 @@
     "calendar-day",
     "mail-tasks",
     "studio",
-    "studio-records",
     "studio-more"
    ],
    "packs": [
@@ -2754,8 +2747,7 @@
    "evicted": [],
    "layers": {
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "studio_describe",
@@ -2768,10 +2760,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -2779,27 +2767,47 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
-   "offered": [],
+   "offered": [
+    "email",
+    "email-setup",
+    "crm-records",
+    "projects",
+    "projects-plan",
+    "projects-structure",
+    "projects-bulk",
+    "projects-reminders",
+    "projects-reports",
+    "projects-authority",
+    "projects-cycles",
+    "calendar-day",
+    "mail-tasks"
+   ],
    "packs": [
     "studio",
-    "studio-records",
     "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
    "tools": 80,
-   "via_loader": []
+   "via_loader": [
+    "crm-assistant",
+    "email-assistant",
+    "projects-assistant"
+   ]
   },
   "studio_alone|held=on": {
    "evicted": [],
    "layers": {
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "studio_describe",
@@ -2812,10 +2820,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -2823,27 +2827,47 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
-   "offered": [],
+   "offered": [
+    "email",
+    "email-setup",
+    "crm-records",
+    "projects",
+    "projects-plan",
+    "projects-structure",
+    "projects-bulk",
+    "projects-reminders",
+    "projects-reports",
+    "projects-authority",
+    "projects-cycles",
+    "calendar-day",
+    "mail-tasks"
+   ],
    "packs": [
     "studio",
-    "studio-records",
     "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
    "tools": 80,
-   "via_loader": []
+   "via_loader": [
+    "crm-assistant",
+    "email-assistant",
+    "projects-assistant"
+   ]
   },
   "studio_with_a_named_skill|held=off": {
    "evicted": [],
    "layers": {
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "studio_describe",
@@ -2856,10 +2880,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -2867,19 +2887,22 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
     "studio",
-    "studio-records",
     "studio-more"
    ],
-   "skills": [],
-   "skills_skipped": [
+   "skills": [
     "skill-weekly-digest"
    ],
+   "skills_skipped": [],
    "skipped": [],
    "tools": 80,
    "via_loader": []
@@ -2888,8 +2911,7 @@
    "evicted": [],
    "layers": {
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "studio_describe",
@@ -2902,10 +2924,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -2913,19 +2931,22 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
     "studio",
-    "studio-records",
     "studio-more"
    ],
-   "skills": [],
-   "skills_skipped": [
+   "skills": [
     "skill-weekly-digest"
    ],
+   "skills_skipped": [],
    "skipped": [],
    "tools": 80,
    "via_loader": []
@@ -2992,9 +3013,7 @@
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-records"
-   ],
+   "skipped": [],
    "tools": 99,
    "via_loader": []
   },
@@ -3064,7 +3083,6 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio-records",
     "studio-more"
    ],
    "packs": [
@@ -3074,9 +3092,7 @@
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-records"
-   ],
+   "skipped": [],
    "tools": 99,
    "via_loader": [
     "projects-assistant"
@@ -3099,6 +3115,10 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read",
     "convert_lead",
@@ -3143,10 +3163,8 @@
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-records"
-   ],
-   "tools": 98,
+   "skipped": [],
+   "tools": 102,
    "via_loader": []
   },
   "studio_with_a_sticky_pair_the_follower_used_later|held=on": {
@@ -3166,6 +3184,10 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read",
     "convert_lead",
@@ -3214,8 +3236,7 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio",
-    "studio-records"
+    "studio"
    ],
    "packs": [
     "studio-more",
@@ -3224,10 +3245,8 @@
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-records"
-   ],
-   "tools": 98,
+   "skipped": [],
+   "tools": 102,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3293,8 +3312,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [
-    "studio-more",
-    "studio-records"
+    "studio-more"
    ],
    "tools": 99,
    "via_loader": []
@@ -3363,7 +3381,6 @@
     "projects-authority",
     "projects-cycles",
     "mail-tasks",
-    "studio-records",
     "studio-more"
    ],
    "packs": [
@@ -3374,8 +3391,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [
-    "studio-more",
-    "studio-records"
+    "studio-more"
    ],
    "tools": 99,
    "via_loader": [
@@ -3454,8 +3470,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [
-    "studio-more",
-    "studio-records"
+    "studio-more"
    ],
    "tools": 109,
    "via_loader": []
@@ -3535,7 +3550,6 @@
     "projects-cycles",
     "calendar-day",
     "mail-tasks",
-    "studio-records",
     "studio-more"
    ],
    "packs": [
@@ -3546,8 +3560,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [
-    "studio-more",
-    "studio-records"
+    "studio-more"
    ],
    "tools": 109,
    "via_loader": [
@@ -3559,7 +3572,7 @@
    "layers": {
     "email": "words",
     "studio": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "bulk_manage_inbox",
@@ -3603,23 +3616,30 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
     "studio_record_list",
     "studio_record_create",
     "studio_record_update",
-    "studio_record_delete"
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
     "email",
     "studio",
-    "studio-records"
+    "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-more"
-   ],
-   "tools": 101,
+   "skipped": [],
+   "tools": 110,
    "via_loader": []
   },
   "studio_with_email|held=on": {
@@ -3627,7 +3647,7 @@
    "layers": {
     "email": "words",
     "studio": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "bulk_manage_inbox",
@@ -3671,10 +3691,19 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
     "studio_record_list",
     "studio_record_create",
     "studio_record_update",
-    "studio_record_delete"
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read"
    ],
    "offered": [
     "email-setup",
@@ -3688,20 +3717,17 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-more"
+    "mail-tasks"
    ],
    "packs": [
     "email",
     "studio",
-    "studio-records"
+    "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-more"
-   ],
-   "tools": 101,
+   "skipped": [],
+   "tools": 110,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3711,7 +3737,7 @@
    "layers": {
     "projects-reminders": "words",
     "studio": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "answer_decision",
@@ -3743,25 +3769,32 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
     "studio_record_list",
     "studio_record_create",
     "studio_record_update",
-    "studio_record_delete"
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
     "projects-reminders",
     "studio",
-    "studio-records"
+    "studio-more"
    ],
    "skills": [],
    "skills_skipped": [
     "skill-weekly-digest"
    ],
-   "skipped": [
-    "studio-more"
-   ],
-   "tools": 90,
+   "skipped": [],
+   "tools": 99,
    "via_loader": []
   },
   "studio_with_projects_reminders_and_a_named_skill|held=on": {
@@ -3769,7 +3802,7 @@
    "layers": {
     "projects-reminders": "words",
     "studio": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "answer_decision",
@@ -3801,13 +3834,21 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
     "studio_record_list",
     "studio_record_create",
     "studio_record_update",
-    "studio_record_delete"
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read"
    ],
    "offered": [
-    "email",
     "email-setup",
     "crm-records",
     "projects",
@@ -3818,22 +3859,19 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-more"
+    "mail-tasks"
    ],
    "packs": [
     "projects-reminders",
     "studio",
-    "studio-records"
+    "studio-more"
    ],
    "skills": [],
    "skills_skipped": [
     "skill-weekly-digest"
    ],
-   "skipped": [
-    "studio-more"
-   ],
-   "tools": 90,
+   "skipped": [],
+   "tools": 99,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3843,7 +3881,7 @@
    "layers": {
     "projects-reminders": "words",
     "studio": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "answer_decision",
@@ -3875,23 +3913,30 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
     "studio_record_list",
     "studio_record_create",
     "studio_record_update",
-    "studio_record_delete"
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
     "projects-reminders",
     "studio",
-    "studio-records"
+    "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-more"
-   ],
-   "tools": 90,
+   "skipped": [],
+   "tools": 99,
    "via_loader": []
   },
   "studio_with_projects_reminders|held=on": {
@@ -3899,7 +3944,7 @@
    "layers": {
     "projects-reminders": "words",
     "studio": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "answer_decision",
@@ -3931,13 +3976,21 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
     "studio_record_list",
     "studio_record_create",
     "studio_record_update",
-    "studio_record_delete"
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read"
    ],
    "offered": [
-    "email",
     "email-setup",
     "crm-records",
     "projects",
@@ -3948,20 +4001,17 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-more"
+    "mail-tasks"
    ],
    "packs": [
     "projects-reminders",
     "studio",
-    "studio-records"
+    "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-more"
-   ],
-   "tools": 90,
+   "skipped": [],
+   "tools": 99,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3970,8 +4020,7 @@
    "evicted": [],
    "layers": {
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "studio_describe",
@@ -3984,10 +4033,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -3995,18 +4040,22 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
     "studio",
-    "studio-records",
     "studio-more"
    ],
-   "skills": [],
+   "skills": [
+    "skill-sales-digest"
+   ],
    "skills_skipped": [
-    "skill-sales-digest",
     "skill-weekly-digest"
    ],
    "skipped": [],
@@ -4017,8 +4066,7 @@
    "evicted": [],
    "layers": {
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "studio_describe",
@@ -4031,10 +4079,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -4042,18 +4086,22 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
     "studio",
-    "studio-records",
     "studio-more"
    ],
-   "skills": [],
+   "skills": [
+    "skill-sales-digest"
+   ],
    "skills_skipped": [
-    "skill-sales-digest",
     "skill-weekly-digest"
    ],
    "skipped": [],
@@ -4062,15 +4110,20 @@
   },
   "studio_with_two_sticky_packs|held=off": {
    "evicted": [
-    "crm-records",
-    "projects-cycles"
+    "crm-records"
    ],
    "layers": {
+    "projects-cycles": "sticky",
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
+    "close_cycle",
+    "create_cycle",
+    "cycle_detail",
+    "list_cycles",
+    "plan_cycle",
+    "start_cycle",
     "studio_describe",
     "studio_draft",
     "studio_interview",
@@ -4081,10 +4134,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -4092,32 +4141,41 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
    "offered": [],
    "packs": [
+    "projects-cycles",
     "studio",
-    "studio-records",
     "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 80,
+   "tools": 86,
    "via_loader": []
   },
   "studio_with_two_sticky_packs|held=on": {
    "evicted": [
-    "crm-records",
-    "projects-cycles"
+    "crm-records"
    ],
    "layers": {
+    "projects-cycles": "sticky",
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
+    "close_cycle",
+    "create_cycle",
+    "cycle_detail",
+    "list_cycles",
+    "plan_cycle",
+    "start_cycle",
     "studio_describe",
     "studio_draft",
     "studio_interview",
@@ -4128,10 +4186,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -4139,27 +4193,44 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
    ],
-   "offered": [],
+   "offered": [
+    "email-setup",
+    "crm-records",
+    "projects",
+    "projects-plan",
+    "projects-structure",
+    "projects-bulk",
+    "projects-reminders",
+    "projects-reports",
+    "projects-authority",
+    "calendar-day",
+    "mail-tasks"
+   ],
    "packs": [
+    "projects-cycles",
     "studio",
-    "studio-records",
     "studio-more"
    ],
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 80,
-   "via_loader": []
+   "tools": 86,
+   "via_loader": [
+    "projects-assistant"
+   ]
   },
   "studio_with_workflow_words_and_studio_workflows_off|held=off": {
    "evicted": [],
    "layers": {
     "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
+    "studio-more": "surface"
    },
    "names": [
     "studio_describe",
@@ -4172,10 +4243,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -4183,142 +4250,12 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read"
-   ],
-   "offered": [],
-   "packs": [
-    "studio",
-    "studio-records",
-    "studio-more"
-   ],
-   "skills": [],
-   "skills_skipped": [],
-   "skipped": [],
-   "tools": 80,
-   "via_loader": []
-  },
-  "studio_with_workflow_words_and_studio_workflows_off|held=on": {
-   "evicted": [],
-   "layers": {
-    "studio": "surface",
-    "studio-more": "surface",
-    "studio-records": "surface"
-   },
-   "names": [
-    "studio_describe",
-    "studio_draft",
-    "studio_interview",
-    "studio_list_actions",
-    "studio_outline",
-    "studio_patch",
-    "studio_plan",
-    "studio_validate",
-    "studio_save",
-    "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
-    "studio_skill_list",
-    "studio_skill_save",
-    "studio_skill_state",
-    "studio_delete_package",
-    "studio_template_list",
-    "studio_create_from_template",
-    "studio_package_get",
-    "studio_app_read",
-    "studio_workflow_read"
-   ],
-   "offered": [],
-   "packs": [
-    "studio",
-    "studio-records",
-    "studio-more"
-   ],
-   "skills": [],
-   "skills_skipped": [],
-   "skipped": [],
-   "tools": 80,
-   "via_loader": []
-  },
-  "studio_with_workflow_words_and_studio_workflows_on|held=off": {
-   "evicted": [],
-   "layers": {
-    "studio": "surface",
-    "studio-records": "surface",
-    "studio-workflows": "words"
-   },
-   "names": [
-    "studio_describe",
-    "studio_draft",
-    "studio_interview",
-    "studio_list_actions",
-    "studio_outline",
-    "studio_patch",
-    "studio_plan",
-    "studio_validate",
-    "studio_save",
-    "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
-    "studio_workflow_publish",
-    "studio_workflow_live",
-    "studio_workflow_runs",
-    "studio_workflow_check",
-    "studio_workflow_catalog",
-    "studio_workflow_run",
-    "studio_workflow_save",
-    "studio_workflow_build",
-    "studio_workflow_module"
-   ],
-   "offered": [],
-   "packs": [
-    "studio",
-    "studio-records",
-    "studio-workflows"
-   ],
-   "skills": [],
-   "skills_skipped": [],
-   "skipped": [
-    "studio-more"
-   ],
-   "tools": 80,
-   "via_loader": []
-  },
-  "studio_with_workflow_words_and_studio_workflows_on|held=on": {
-   "evicted": [],
-   "layers": {
-    "studio": "surface",
-    "studio-records": "surface",
-    "studio-workflows": "words"
-   },
-   "names": [
-    "studio_describe",
-    "studio_draft",
-    "studio_interview",
-    "studio_list_actions",
-    "studio_outline",
-    "studio_patch",
-    "studio_plan",
-    "studio_validate",
-    "studio_save",
-    "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
-    "studio_workflow_publish",
-    "studio_workflow_live",
-    "studio_workflow_runs",
-    "studio_workflow_check",
-    "studio_workflow_catalog",
-    "studio_workflow_run",
-    "studio_workflow_save",
-    "studio_workflow_build",
-    "studio_workflow_module"
    ],
    "offered": [
     "email",
@@ -4333,20 +4270,199 @@
     "projects-authority",
     "projects-cycles",
     "calendar-day",
-    "mail-tasks",
-    "studio-more"
+    "mail-tasks"
    ],
    "packs": [
     "studio",
-    "studio-records",
+    "studio-more"
+   ],
+   "skills": [],
+   "skills_skipped": [],
+   "skipped": [],
+   "tools": 80,
+   "via_loader": [
+    "crm-assistant",
+    "email-assistant",
+    "projects-assistant"
+   ]
+  },
+  "studio_with_workflow_words_and_studio_workflows_off|held=on": {
+   "evicted": [],
+   "layers": {
+    "studio": "surface",
+    "studio-more": "surface"
+   },
+   "names": [
+    "studio_describe",
+    "studio_draft",
+    "studio_interview",
+    "studio_list_actions",
+    "studio_outline",
+    "studio_patch",
+    "studio_plan",
+    "studio_validate",
+    "studio_save",
+    "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read"
+   ],
+   "offered": [
+    "email",
+    "email-setup",
+    "crm-records",
+    "projects",
+    "projects-plan",
+    "projects-structure",
+    "projects-bulk",
+    "projects-reminders",
+    "projects-reports",
+    "projects-authority",
+    "projects-cycles",
+    "calendar-day",
+    "mail-tasks"
+   ],
+   "packs": [
+    "studio",
+    "studio-more"
+   ],
+   "skills": [],
+   "skills_skipped": [],
+   "skipped": [],
+   "tools": 80,
+   "via_loader": [
+    "crm-assistant",
+    "email-assistant",
+    "projects-assistant"
+   ]
+  },
+  "studio_with_workflow_words_and_studio_workflows_on|held=off": {
+   "evicted": [],
+   "layers": {
+    "studio": "surface",
+    "studio-more": "surface",
+    "studio-workflows": "words"
+   },
+   "names": [
+    "studio_describe",
+    "studio_draft",
+    "studio_interview",
+    "studio_list_actions",
+    "studio_outline",
+    "studio_patch",
+    "studio_plan",
+    "studio_validate",
+    "studio_save",
+    "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read",
+    "studio_workflow_publish",
+    "studio_workflow_live",
+    "studio_workflow_runs",
+    "studio_workflow_check",
+    "studio_workflow_catalog",
+    "studio_workflow_run",
+    "studio_workflow_save",
+    "studio_workflow_build",
+    "studio_workflow_module"
+   ],
+   "offered": [],
+   "packs": [
+    "studio",
+    "studio-more",
     "studio-workflows"
    ],
    "skills": [],
    "skills_skipped": [],
-   "skipped": [
-    "studio-more"
+   "skipped": [],
+   "tools": 89,
+   "via_loader": []
+  },
+  "studio_with_workflow_words_and_studio_workflows_on|held=on": {
+   "evicted": [],
+   "layers": {
+    "studio": "surface",
+    "studio-more": "surface",
+    "studio-workflows": "words"
+   },
+   "names": [
+    "studio_describe",
+    "studio_draft",
+    "studio_interview",
+    "studio_list_actions",
+    "studio_outline",
+    "studio_patch",
+    "studio_plan",
+    "studio_validate",
+    "studio_save",
+    "studio_publish",
+    "studio_skill_list",
+    "studio_skill_save",
+    "studio_skill_state",
+    "studio_delete_package",
+    "studio_template_list",
+    "studio_create_from_template",
+    "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
+    "studio_app_read",
+    "studio_workflow_read",
+    "studio_workflow_publish",
+    "studio_workflow_live",
+    "studio_workflow_runs",
+    "studio_workflow_check",
+    "studio_workflow_catalog",
+    "studio_workflow_run",
+    "studio_workflow_save",
+    "studio_workflow_build",
+    "studio_workflow_module"
    ],
-   "tools": 80,
+   "offered": [
+    "email-setup",
+    "crm-records",
+    "projects",
+    "projects-plan",
+    "projects-structure",
+    "projects-bulk",
+    "projects-reminders",
+    "projects-reports",
+    "projects-authority",
+    "projects-cycles",
+    "calendar-day",
+    "mail-tasks"
+   ],
+   "packs": [
+    "studio",
+    "studio-more",
+    "studio-workflows"
+   ],
+   "skills": [],
+   "skills_skipped": [],
+   "skipped": [],
+   "tools": 89,
    "via_loader": [
     "projects-assistant"
    ]

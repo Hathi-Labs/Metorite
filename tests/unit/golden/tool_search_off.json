@@ -148,11 +148,8 @@
     "save_memory",
     "save_episode",
     "apis_config",
-    "email_assistant",
     "app_builder",
     "whatsapp_assistant",
-    "crm_assistant",
-    "projects_assistant",
     "studio_describe",
     "studio_draft",
     "studio_interview",
@@ -163,10 +160,6 @@
     "studio_validate",
     "studio_save",
     "studio_publish",
-    "studio_record_list",
-    "studio_record_create",
-    "studio_record_update",
-    "studio_record_delete",
     "studio_skill_list",
     "studio_skill_save",
     "studio_skill_state",
@@ -174,6 +167,10 @@
     "studio_template_list",
     "studio_create_from_template",
     "studio_package_get",
+    "studio_record_list",
+    "studio_record_create",
+    "studio_record_update",
+    "studio_record_delete",
     "studio_app_read",
     "studio_workflow_read",
     "call_agent",
@@ -212,10 +209,11 @@
     "crm_get_module_record",
     "list_workflows",
     "run_workflow",
-    "get_workflow_run"
+    "get_workflow_run",
+    "load_skill_tools"
    ],
-   "system_chars": 27700,
-   "system_sha256": "4248735f8af127291435c4cf764e0e26713fa032c561e5e2b8f49cffe701dcc5"
+   "system_chars": 24541,
+   "system_sha256": "d7fa04e9ae91e0f720240d92e73fd6684801f22bb429e8372f928a131c3285b5"
   }
  }
 }

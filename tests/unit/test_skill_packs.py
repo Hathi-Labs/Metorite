@@ -1796,16 +1796,17 @@ def test_a_bad_manifest_raises_so_the_reader_gives_no_pack(skill: Any, objects: 
         sp.build_app(_PKG, "Expense claims", 1, "", skill, objects, max_tools=tp.MAX_PACK_TOOLS)
 
 
-def test_a_record_tool_of_an_app_pack_brings_studio_records_and_a_skill_brings_none() -> None:
+def test_a_record_tool_of_an_app_pack_brings_studio_more_and_a_skill_brings_none() -> None:
     """Row point 3. ``pack_needs`` gains one rule: a record tool of an app pack
-    brings ``studio-records``. A ``studio_skills`` skill with the same record
+    brings ``studio-more``. A ``studio_skills`` skill with the same record
     tool still brings no ``studio_`` pack. A run that holds the tool brings
     none. Mutation: key the rule on the tool alone -> the skill brings
-    ``studio-records`` -> red."""
+    ``studio-more`` -> red."""
     app = _app()
     assert isinstance(app, sp.SkillPack)
     skill = _pack(actions=["object:items.list"])
     assert skill.tools == ("studio_record_list",)
+    assert sp.RECORD_PACK == "studio-more"
     assert sp.pack_needs([app, skill], set()) == {app.slug: (sp.RECORD_PACK,)}
     held = {"studio_record_create", "studio_record_list"}
     assert sp.pack_needs([app], held) == {}
@@ -1814,21 +1815,24 @@ def test_a_record_tool_of_an_app_pack_brings_studio_records_and_a_skill_brings_n
 def test_the_record_pack_holds_the_record_tools() -> None:
     """The one pack that ``pack_needs`` names for an app holds each record tool
     of ``OBJECT_VERB_TOOLS``, and its owner is the Studio builder, so the
-    owner filter binds it. Mutation: move a record tool out of the pack ->
-    red."""
+    owner filter binds it. It is a follow pack, so the core ``studio`` pack
+    holds no record tool and never comes with it. Mutation: move a record tool
+    out of the pack -> red."""
     from acb_skills import skill_families as sf
 
     family = sf.SKILL_FAMILIES[sp.RECORD_PACK]
-    assert tuple(family["tools"]) == tuple(sp.OBJECT_VERB_TOOLS.values())
+    assert set(sp.OBJECT_VERB_TOOLS.values()) <= set(family["tools"])
+    assert not set(sp.OBJECT_VERB_TOOLS.values()) & set(sf.SKILL_FAMILIES["studio"]["tools"])
     assert family["owner"] == "studio-builder" and tp.FOLLOWS[sp.RECORD_PACK] == "studio"
 
 
 def test_an_app_pack_and_its_record_pack_take_two_places_or_none() -> None:
     """Row point 5. An app pack is a skill pack. On no surface it brings
-    ``studio-records`` last, with the layer "skill". With two places taken,
-    the app pack and its pack do not fit, so the app pack is refused with
-    ``pack_cap``, and the code packs stay. Mutation: let a brought pack move a
-    code pack out -> red."""
+    ``studio-more`` last, with the layer "skill", and not the core. With two
+    places taken, the app pack and its pack do not fit, so the existing rule
+    refuses the app pack with ``pack_cap``, and the code packs stay. On the
+    Studio surface ``studio-more`` is held already, so the app pack takes the
+    third place. Mutation: let a brought pack move a code pack out -> red."""
     app = _app()
     assert isinstance(app, sp.SkillPack)
     needs = sp.pack_needs([app], set())
@@ -1841,6 +1845,12 @@ def test_an_app_pack_and_its_record_pack_take_two_places_or_none() -> None:
                      allowed=allow, base_tools=40, skill_packs=needs)
     assert full.slugs == ("email", "crm-records") and full.skills == ()
     assert [(s.slug, why) for s, why, _p in full.skills_refused] == [(app.slug, "pack_cap")]
+    builder = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (),
+                          "make the form blue for my expense claims", True,
+                          surface="studio", skills=(app,))
+    held = tp.choose(builder, allowed=allow, base_tools=40, skill_packs=needs)
+    assert held.slugs == ("studio", "studio-more") and held.skills_refused == ()
+    assert [s.slug for s in held.skills] == [app.slug]
 
 
 def _app_row(**over: Any) -> Any:

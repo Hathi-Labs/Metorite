@@ -283,9 +283,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left"),
     # -- studio ready apps (STU-K1d) --
     "studio_template_list": ("list my studio app templates",),
-    "studio_create_from_template": ("create my studio app from a template",
-                                    # WS-STU F10b-1: a request with no word of another pack.
-                                    "make a studio app from a ready app"),
+    "studio_create_from_template": ("create my studio app from a template",),
     # -- studio records (STU-D2b) --
     "studio_package_get": ("list my studio packages",),
     "studio_record_list": ("show the records of my studio package",),
@@ -511,18 +509,6 @@ KNOWN_GAPS: dict[str, str] = {
     "unpin our page": "the bare 'unpin' is out, and no three-phrase form matches",
 }
 
-#: WS-STU F10b-1 (task 3762, ``ai_studio_rows/F10.md`` point 2): the requests whose
-#: words name the pack of the tool, where the cap of 3 packs then drops that pack.
-#: A Studio word now loads three Studio packs, the whole MAX_PACKS. A fourth pack
-#: that the words name makes the cap drop ``studio-more`` first, as the row says.
-#: So a tool of ``studio-more`` leaves a turn whose words name another pack too.
-#: Each tool here has a second request in :data:`REQUESTS` that loads it. The
-#: fence still checks that the words of each request name a pack of the tool.
-CAP_TRADES: dict[tuple[str, str], str] = {
-    ("studio_create_from_template", "create my studio app from a template"):
-        "'template' loads projects-structure, a fourth pack, so the cap drops studio-more",
-}
-
 #: Ordinary turns and the packs that they load. A change of a word list must
 #: not move any of them.
 CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -573,16 +559,7 @@ def test_every_pack_tool_has_a_request() -> None:
     (tool, words) for tool, reqs in REQUESTS.items() for words in reqs])
 def test_a_plain_request_loads_a_pack_that_holds_the_tool(tool: str, words: str) -> None:
     """The class fence. Mutation: remove a word from a pack, or move a tool to
-    a pack that its request does not load -> that row is red. A row of
-    :data:`CAP_TRADES` names the pack, and the cap drops it: the pack is in the
-    skipped list. Mutation: drop the words of that pack -> red."""
-    if (tool, words) in CAP_TRADES:
-        turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True,
-                           surface="")
-        found = tp.choose(turn, allowed=EVERY, base_tools=BASE)
-        assert set(found.skipped) & holders(tool), (tool, words, found)
-        assert not set(found.slugs) & holders(tool), "a trade that no longer drops: remove it"
-        return
+    a pack that its request does not load -> that row is red."""
     slugs = _chosen(words)
     assert set(slugs) & holders(tool), (tool, words, slugs)
 

@@ -63,15 +63,6 @@ STU-J2b-3a (task 3090) added the dark pack ``studio-approvals`` of four tools,
 with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
 
-WS-STU F10b-1 (task 3762, ``ai_studio_rows/F10.md`` point 2) moved the four
-record tools out of ``studio-more`` into ``studio-records``. That pack follows
-``studio`` with the same surface and words, so a Studio turn takes three
-Studio packs, the whole MAX_PACKS. The ``split`` column was written again.
-:data:`F10B_CHANGES` names each field of :func:`_view` that moved against
-``main``, with its reason. Each other field of a row is as before. The cases
-of the sticky core with twins that came by the surface alone have their own
-rows at the end (:data:`F10B_CASES`).
-
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a
@@ -101,9 +92,7 @@ BASE = 56 + 1
 #: The specialist tools of the base, one for each owner.
 SPECIALISTS = {"projects-assistant": 1, "email-assistant": 1, "crm-assistant": 1}
 TURN = 10
-#: The Studio packs that a Studio turn takes by its surface. F10b-1 added
-#: ``studio-records``.
-STUDIO_PACKS = frozenset({"studio", "studio-records", "studio-more"})
+STUDIO_PACKS = frozenset({"studio", "studio-more"})
 
 
 def _sticky(slug: str, used: int, place: int) -> tp.Sticky:
@@ -405,57 +394,24 @@ def test_the_matrix_equals_the_golden_split() -> None:
         assert got[key] == want[key], key
 
 
-#: WS-STU F10b-1 (task 3762, ``ai_studio_rows/F10.md`` point 2): the fields of
-#: :func:`_view` that the third Studio pack, ``studio-records``, adds to
-#: :data:`NAMED_CHANGES`. A Studio turn now takes three Studio packs, the whole
-#: MAX_PACKS, so a fourth pack makes the cap drop ``studio-more`` (9 tools).
-F10B_CHANGES: dict[str, frozenset[str]] = {
-    # The three Studio packs take each place, so the loader offers no pack and
-    # reaches no owner.
-    **_both("studio_alone", "offered", "via_loader"),
-    **_both("studio_with_workflow_words_and_studio_workflows_off", "offered", "via_loader"),
-    # The skill loses its place to the third Studio pack.
-    **_both("studio_with_a_named_skill", "skills"),
-    # The email pack is a fourth pack, so studio-more leaves: 110 becomes 101.
-    # The turn keeps the core and the record tools.
-    **_both("studio_with_email", "names", "tools"),
-    # The reminder pack is a fourth pack, so studio-more leaves: 99 becomes 90.
-    # With the switch on, the loader offers the email pack in the room left.
-    "studio_with_projects_reminders|held=off": frozenset({"names", "tools"}),
-    "studio_with_projects_reminders|held=on": frozenset({"names", "offered", "tools"}),
-    "studio_with_projects_reminders_and_a_named_skill|held=off": frozenset({"names", "tools"}),
-    "studio_with_projects_reminders_and_a_named_skill|held=on": frozenset(
-        {"names", "offered", "tools"}),
-    # Both sticky packs of other owners leave for the third Studio pack, so the
-    # loader no longer reaches the Projects owner.
-    "studio_with_two_sticky_packs|held=on": frozenset({"via_loader"}),
-    # The dark workflow pack is a fourth pack, so studio-more leaves: 89 becomes 80.
-    "studio_with_workflow_words_and_studio_workflows_on|held=off": frozenset({"names", "tools"}),
-    "studio_with_workflow_words_and_studio_workflows_on|held=on": frozenset(
-        {"names", "offered", "tools"}),
-}
-
-
 def test_the_split_changes_only_the_named_cases() -> None:
     """The fence of the audit: ``main`` and ``split`` differ only where
-    :data:`NAMED_CHANGES` and :data:`F10B_CHANGES` say. Mutation: a ``split``
-    row that changes one more field -> red."""
+    :data:`NAMED_CHANGES` says. Mutation: a ``split`` row that changes one
+    more field -> red."""
     golden = _golden()
     main, split = golden["main"], golden["split"]
     assert sorted(main) == sorted(split)
     for key in main:
         before, after = _view(main[key]), _view(split[key])
         differ = frozenset(f for f in before if before[f] != after[f])
-        named = NAMED_CHANGES.get(key, frozenset()) | F10B_CHANGES.get(key, frozenset())
-        assert differ == named, (key, differ)
+        assert differ == NAMED_CHANGES.get(key, frozenset()), (key, differ)
 
 
 def test_the_core_stays_and_comes_first() -> None:
     """Each turn that held ``studio`` on main holds the core after the split,
-    and the core comes before studio-more and studio-records (F10b-1). The
-    Studio packs take each place of MAX_PACKS where they fit. One case is out:
-    there studio-more was used later than the core, so the core leaves by the
-    order of use."""
+    and the core comes before studio-more. Two places of MAX_PACKS go to the
+    two Studio packs where both fit. One case is out: there studio-more was
+    used later than the core, so the core leaves by the order of use."""
     golden = _golden()
     for key, before in golden["main"].items():
         after = golden["split"][key]["packs"]
@@ -465,11 +421,8 @@ def test_the_core_stays_and_comes_first() -> None:
             continue
         if "studio" in before["packs"]:
             assert "studio" in after, key
-        for twin in ("studio-records", "studio-more"):
-            if twin in after:
-                assert after.index("studio") < after.index(twin), key
-        if "studio-records" in after and "studio-more" in after:
-            assert after.index("studio-records") < after.index("studio-more"), key
+        if "studio-more" in after:
+            assert after.index("studio") < after.index("studio-more"), key
         assert len(after) <= tp.MAX_PACKS, key
 
 
@@ -477,21 +430,17 @@ def test_the_core_stays_and_comes_first() -> None:
     ("case", "before", "after"),
     [
         ("studio_alone", 80, 80),
-        # F10b-1: the email pack is a fourth pack, so studio-more leaves.
-        ("studio_with_email", 110, 101),
+        ("studio_with_email", 110, 110),
         ("studio_with_crm_records_and_calendar_day", 112, 99),
         ("studio_with_email_and_crm_records", 99, 109),
-        # F10b-1: the reminder pack is a fourth pack, so studio-more leaves.
-        ("studio_with_projects_reminders", 99, 90),
-        # F10b-1: both sticky packs leave for the third Studio pack.
-        ("studio_with_two_sticky_packs", 98, 80),
+        ("studio_with_projects_reminders", 99, 99),
+        ("studio_with_two_sticky_packs", 98, 86),
         ("studio_with_a_sticky_pair_and_two_word_packs", 112, 99),
     ],
 )
 def test_the_tool_counts_of_the_audit(case: str, before: int, after: int) -> None:
     """The numbers of the block TS-1b, to read at a glance. 57 + 31 + 10 + 13
-    - 1 = 110 beside the email pack. F10b-1: 57 + 31 + 10 + 4 - 1 = 101, because
-    the cap drops studio-more (9 tools) and keeps studio-records (4 tools)."""
+    - 1 = 110 beside the email pack."""
     golden = _golden()
     for held in HELD:
         key = f"{case}|held={held}"
@@ -504,30 +453,25 @@ def test_a_sticky_pair_keeps_the_core_and_moves_studio_more_out() -> None:
     same answer to "named now". Only the first load differs, and the core was
     loaded first. The cap must move studio-more out, not the core. Before the
     fix the core left: 102 tools with studio-more, crm-records and calendar-day.
-    F10b-1: studio-records came by the surface alone, so it leaves first as a
-    hint (``_hinted_twin``), and the row keeps the packs and the 99 tools.
     Mutation: drop ``_follower_first`` from the cap of ``choose`` -> red."""
     for held in HELD:
         row = _golden()["split"][f"studio_with_a_sticky_pair_and_two_word_packs|held={held}"]
         assert row == matrix()[f"studio_with_a_sticky_pair_and_two_word_packs|held={held}"]
         assert row["packs"] == ["studio", "crm-records", "calendar-day"], held
         assert row["evicted"] == ["studio-more"] and row["tools"] == 99, held
-        assert row["skipped"] == ["studio-records"], held
 
 
 def test_the_twin_rule_does_not_fire_without_a_tie() -> None:
     """Review round 2, the over-fire fence. studio-more was used in turn 9 and
     the core in turn 8, so the key does not tie. The core leaves, as the least
-    recently used, and studio-more stays. F10b-1: studio-more holds 9 tools
-    now, and studio-records came by the surface alone, so it leaves as a hint:
-    102 becomes 98. Mutation: drop the tie condition of ``_follower_first`` ->
-    studio-more leaves -> red."""
+    recently used, and studio-more stays. Mutation: drop the tie condition of
+    ``_follower_first`` -> studio-more leaves -> red."""
     for held in HELD:
         key = f"studio_with_a_sticky_pair_the_follower_used_later|held={held}"
         row = matrix()[key]
         assert row == _golden()["split"][key]
         assert row["packs"] == ["studio-more", "crm-records", "calendar-day"], held
-        assert row["evicted"] == ["studio"] and row["tools"] == 98, held
+        assert row["evicted"] == ["studio"] and row["tools"] == 102, held
 
 
 def test_the_other_follow_packs_keep_the_order_of_main() -> None:
@@ -537,7 +481,7 @@ def test_the_other_follow_packs_keep_the_order_of_main() -> None:
     holds from the code of 3de2813f0: the parent leaves. Mutation: drop the
     same-surface-and-words condition (``_twin_follower``) -> the follow pack
     leaves first -> red."""
-    assert [s for s in tp.FOLLOWS if tp._twin_follower(s)] == ["studio-more", "studio-records"]
+    assert [s for s in tp.FOLLOWS if tp._twin_follower(s)] == ["studio-more"]
     golden = _golden()
     got = matrix()
     for key in golden["main"]:
@@ -594,11 +538,10 @@ SKILL_LAYER_ROWS: dict[str, dict[str, Any]] = {
         "packs": ["crm-records"], "layers": {"crm-records": "skill"}, "skipped": [],
         "evicted": [], "skills": ["skill-lead-digest"], "skills_skipped": [], "tools": 69,
     },
-    # F10b-1: the three Studio packs take each place, and the tools stay 80.
     "studio_with_a_skill_that_brings_a_pack": {
-        "packs": ["studio", "studio-records", "studio-more"],
-        "layers": {"studio": "surface", "studio-records": "surface", "studio-more": "surface"},
-        "skipped": [], "evicted": [], "skills": [], "skills_skipped": [], "tools": 80,
+        "packs": ["studio", "studio-more"],
+        "layers": {"studio": "surface", "studio-more": "surface"}, "skipped": [],
+        "evicted": [], "skills": [], "skills_skipped": [], "tools": 80,
     },
 }
 
@@ -629,99 +572,7 @@ def test_a_skill_pack_has_its_own_layer_outside_the_golden() -> None:
         ("skill-lead-digest", "pack_cap", ("crm-records",))]
 
 
-# -- F10b-1: a sticky core and its twins that came by the surface alone --------
-
-#: WS-STU F10b-1 (task 3762). A pack becomes sticky only after one of its tools
-#: ran, so a Studio chat often holds a sticky core while ``studio-records`` and
-#: ``studio-more`` come in by the surface alone. These cases are NOT in
-#: :data:`CASES`, so the golden file does not hold them. Each keeps its row
-#: inline (:data:`F10B_ROWS`).
-F10B_CASES: dict[str, dict[str, Any]] = {
-    # The common state: the core is sticky, and both twins are a hint. Two word
-    # packs make five packs, so both twins leave as hints and the core stays.
-    "a_sticky_core_with_two_hinted_twins_and_two_word_packs": {
-        "words": "log a call on the Acme deal and rebuild my day",
-        "sticky": (tp.Sticky(slug="studio", first=(5, 0), used=9),),
-    },
-    # The state of a chat that used each Studio pack: all three are sticky and
-    # tie. The twins leave in the order of the cap: studio-more, then
-    # studio-records. The core stays.
-    "three_sticky_studio_packs_that_tie_and_two_word_packs": {
-        "words": "log a call on the Acme deal and rebuild my day",
-        "sticky": (
-            tp.Sticky(slug="studio", first=(5, 0), used=9),
-            tp.Sticky(slug="studio-records", first=(5, 1), used=9),
-            tp.Sticky(slug="studio-more", first=(5, 2), used=9),
-        ),
-    },
-    # One word pack: the core is sticky, and one twin must go. The later twin in
-    # PACKS (studio-more) leaves, and the record tools stay.
-    "a_sticky_core_with_two_hinted_twins_and_the_email_pack": {
-        "words": "check my emails",
-        "sticky": (tp.Sticky(slug="studio", first=(5, 0), used=9),),
-    },
-    # The words name Studio and the plan pack of Projects, on no surface. The
-    # plan pack takes the place of the core Projects pack, as on main, because
-    # the twins do not count in that test. The cap then drops studio-more.
-    "studio_words_with_the_projects_plan_words": {
-        "surface": "",
-        "words": "update the studio app manifest and show the task dependencies",
-    },
-    # The words alone name Studio and the dark workflow pack, where the owner
-    # turned that pack on, on no surface. No pack is a hint, so the cap drops the
-    # twin that came with its parent, studio-more, and the workflow pack stays
-    # (``_new_victim``). The workflow pack comes after studio-more in PACKS, so
-    # with no twin step the cap would drop it.
-    "studio_words_with_the_workflow_words_and_no_surface": {
-        "surface": "",
-        "words": "open my studio app and publish the workflow",
-        "workflows": True,
-    },
-}
-
-#: The pinned fields of each row of :data:`F10B_CASES`, the same for each value
-#: of ``HELD_CARD_WRITES_ORGS``.
-F10B_ROWS: dict[str, dict[str, Any]] = {
-    "a_sticky_core_with_two_hinted_twins_and_two_word_packs": {
-        "packs": ["studio", "crm-records", "calendar-day"],
-        "skipped": ["studio-more", "studio-records"], "evicted": [], "tools": 99,
-    },
-    "three_sticky_studio_packs_that_tie_and_two_word_packs": {
-        "packs": ["studio", "crm-records", "calendar-day"],
-        "skipped": [], "evicted": ["studio-more", "studio-records"], "tools": 99,
-    },
-    "a_sticky_core_with_two_hinted_twins_and_the_email_pack": {
-        "packs": ["studio", "email", "studio-records"],
-        "skipped": ["studio-more"], "evicted": [], "tools": 101,
-    },
-    "studio_words_with_the_projects_plan_words": {
-        "packs": ["projects-plan", "studio", "studio-records"],
-        "skipped": ["projects", "studio-more"], "evicted": [], "tools": 97,
-    },
-    "studio_words_with_the_workflow_words_and_no_surface": {
-        "packs": ["studio", "studio-records", "studio-workflows"],
-        "skipped": ["studio-more"], "evicted": [], "tools": 80,
-    },
-}
-
-
-def test_a_sticky_core_keeps_its_place_before_its_hinted_twins() -> None:
-    """F10b-1, point 2 of the row: when a turn wants a fourth pack, the cap
-    drops studio-more first, then studio-records, and the core stays. A twin
-    that came by the surface alone is a hint, so it leaves before its sticky
-    parent. Mutation: drop ``_hinted_twin`` from the cap of ``choose`` -> the
-    sticky core leaves and studio-records stays -> red. Mutation: pick the
-    first tied twin in ``_follower_first`` -> studio-records leaves before
-    studio-more -> red. Mutation: count the twins in the test of a pack that
-    takes the place of its core pack -> the Studio core leaves -> red.
-    Mutation: drop the twin step of ``_new_victim`` -> studio-workflows leaves
-    a turn whose words name Studio and a workflow write -> red. The approval
-    rows of ``test_pack_requests.py`` fence that step too."""
-    got = matrix(F10B_CASES)
-    assert not set(F10B_CASES) & set(CASES)
-    for key, row in got.items():
-        want = F10B_ROWS[key.split("|", 1)[0]]
-        assert {field: row[field] for field in want} == want, key
+# -- The sticky state of a chat from before the split (item 7) ---------------
 
 
 def test_a_sticky_studio_pack_from_before_the_split_loads_the_core() -> None:

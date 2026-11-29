@@ -4684,9 +4684,7 @@ async def _apply_tool_packs(
         return None
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
     # its parent off, as it is on where the pack flag names its parent.
-    # F10b-1: a toggle of ``studio-more`` binds the record tools that left it.
-    disabled = tool_packs.with_followers(
-        tool_packs.with_moved(_load_disabled_skill_families(agent_name)))
+    disabled = tool_packs.with_followers(_load_disabled_skill_families(agent_name))
     allow = frozenset(allowed) - disabled
     # TOF-3a F12c: the repair pack is off for an org off the switches of the
     # repair, so neither ``choose`` nor the loader offers it there.
@@ -5998,8 +5996,7 @@ async def _pack_available(
 
     # STU-G1 and J1-1: the one check of the studio pack filter, read once for
     # the run. A run whose packs hold no ``studio`` reads no member.
-    # WS-67 TS-1b: it relies on FOLLOWS (``studio-more`` and, F10b-1,
-    # ``studio-records`` follow ``studio``).
+    # WS-67 TS-1b: it relies on FOLLOWS (``studio-more`` follows ``studio``).
     studio_ok = "studio" in allow and await _studio_member_open()
 
     def _available(owner: str) -> bool:

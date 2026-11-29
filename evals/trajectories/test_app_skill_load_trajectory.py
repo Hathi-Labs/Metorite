@@ -3,17 +3,17 @@
 
 The run path is ``_turn_with_skills`` (the read of the app skills of the member,
 then the match by the name of the app) and ``_apply_tool_packs`` (the pack
-``studio-records`` that the app pack brings). The store and the tool builders
+``studio-more`` that the app pack brings). The store and the tool builders
 are stubs, so the eval is offline. The rules of the real database are in
 ``tests/unit/test_package_skill_packs_r8.py`` (R8). Three turns:
 
 1. A load by name: "show my expense claims" loads the app pack, and the pack
-   brings ``studio-records`` with the layer "skill". The run holds the four
-   record tools and no other Studio tool.
+   brings ``studio-more`` with the layer "skill". The run holds the four
+   record tools and no tool of the ``studio`` core pack.
 2. The flag off: ``STUDIO_APP_SKILLS_ORGS`` leaves the org out, so the turn
    reads no app skill and builds no pack.
-3. A builder turn: the Studio surface loads the three Studio packs, so the app
-   pack does not fit, and the cap leaves it out.
+3. A builder turn: the Studio surface loads the two Studio packs. The app pack
+   needs no pack of its own there, so it takes the third place.
 
 Each case reads the tool names of the run and the log lines, never a word of
 the skill text.
@@ -84,13 +84,14 @@ def _names(agent: Any) -> list[str]:
     return [tool_name(t) for t in agent.default_options["tools"]]
 
 
-async def test_an_app_loads_by_its_name_with_the_record_tools_only(ti, monkeypatch) -> None:  # noqa: F811
+async def test_an_app_loads_by_its_name_with_no_core_tool(ti, monkeypatch) -> None:  # noqa: F811
     run = _stub_run(ti, monkeypatch, flag=True)
     applied, agent = await _run_apply(ti, "show my expense claims",
                                       allowed=tp.with_followers({"studio"}))
     assert applied is not None and run["built"] == [sp.RECORD_PACK]
     assert applied.record.skills == (sp.app_slug(_PKG),)
-    assert tuple(n for n in _names(agent) if n.startswith("studio_")) == _RECORDS
+    assert set(_RECORDS) <= set(_names(agent))
+    assert not set(sf.SKILL_FAMILIES["studio"]["tools"]) & set(_names(agent))
     loaded = _events(run["lines"], "executor.skill_loaded")
     assert [(e["skill"], e["version"]) for e in loaded] == [(sp.app_skill_id(_PKG), 2)]
     assert "Ask for the title" not in repr(run["lines"]), "the log holds no skill text"
@@ -103,15 +104,14 @@ async def test_with_the_flag_off_no_app_skill_loads(ti, monkeypatch) -> None:  #
     assert applied is None and run["built"] == [] and run["reads"] == 0
 
 
-async def test_a_builder_turn_leaves_the_app_pack_out(ti, monkeypatch) -> None:  # noqa: F811
+async def test_a_builder_turn_gives_the_app_pack_the_third_place(ti, monkeypatch) -> None:  # noqa: F811
     run = _stub_run(ti, monkeypatch, flag=True)
     turn = _turn("make the form blue for my expense claims")
     applied, agent = await _run_apply(
         ti, "", allowed=tp.with_followers({"studio"}),
         turn=tp.PackTurn(turn.org, turn.session, turn.member_part, 1, (), turn.words, True,
                          surface="studio"))
-    assert applied is not None and applied.record.skills == ()
-    assert run["built"] == ["studio", "studio-records", "studio-more"]
+    assert applied is not None and applied.record.skills == (sp.app_slug(_PKG),)
+    assert run["built"] == ["studio", "studio-more"]
     assert set(_RECORDS) <= set(_names(agent))
-    assert _events(run["lines"], "executor.skills_skipped") == [
-        {"skills": [sp.app_slug(_PKG)], "reason": "cap"}]
+    assert _events(run["lines"], "executor.skills_skipped") == []

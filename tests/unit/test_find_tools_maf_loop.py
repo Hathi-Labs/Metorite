@@ -87,9 +87,6 @@ from tests.unit.test_tool_search_off import (
 MORE = "studio-more"
 MORE_TOOLS = frozenset(sf.SKILL_FAMILIES[MORE]["tools"])
 CORE_TOOLS = frozenset(sf.SKILL_FAMILIES["studio"]["tools"])
-#: WS-STU F10b-1: the second follow pack of the core, the record tools.
-RECORDS = "studio-records"
-RECORDS_TOOLS = frozenset(sf.SKILL_FAMILIES[RECORDS]["tools"])
 #: The tool that the scripted model finds, and its query.
 FOUND = "studio_delete_package"
 QUERY = json.dumps({"query": "delete an app for good"})
@@ -183,8 +180,7 @@ def test_the_loop_binds_one_finder_with_the_record_of_the_apply(store, monkeypat
     assert loader is not None and finder.record is loader.record
     assert finder.run_key == loader.run_key and finder._lock is loader._lock
     assert finder.found[0] == FOUND and finder.searches == 1
-    # WS-STU F10b-1: both follow packs of the core are candidates.
-    assert len(finder.found) <= tp.FIND_LIMIT and set(finder.found) <= MORE_TOOLS | RECORDS_TOOLS
+    assert len(finder.found) <= tp.FIND_LIMIT and set(finder.found) <= MORE_TOOLS
 
 
 # ── 2. The join: the order of the providers ─────────────────────────────────
@@ -343,11 +339,11 @@ async def test_an_admin_who_turned_studio_off_gets_no_studio_more_candidate(
     _studio(monkeypatch)
     applied, finder = await _apply_plain(monkeypatch, store, frozenset())
     assert applied is not None and finder is not None
-    assert finder.candidates.packs == ("studio", RECORDS, MORE), "non-vacuity: each on"
+    assert finder.candidates.packs == ("studio", MORE), "non-vacuity: both on"
     applied, finder = await _apply_plain(monkeypatch, store, frozenset({"studio"}))
     assert applied is not None, "the flag on: the apply binds the run key"
     assert finder is not None and finder.candidates.packs == ()
-    assert not set(finder.candidates.tools) & (MORE_TOOLS | CORE_TOOLS | RECORDS_TOOLS)
+    assert not set(finder.candidates.tools) & (MORE_TOOLS | CORE_TOOLS)
     assert "- studio" not in finder.tool.description
 
 
@@ -375,8 +371,7 @@ async def test_a_sticky_pack_that_left_at_the_start_is_no_candidate(
         lines[on] = tp.left_line(applied.record)
         assert (finder is not None) is on
         if on:
-            # WS-STU F10b-1: studio-records did not leave, so it stays a candidate.
-            assert finder.candidates.packs == ("studio", RECORDS)
+            assert finder.candidates.packs == ("studio",)
             assert not set(finder.candidates.tools) & MORE_TOOLS
     assert lines[True] == lines[False] and "left this chat" in lines[True]
 

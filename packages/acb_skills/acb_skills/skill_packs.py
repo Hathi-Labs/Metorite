@@ -71,8 +71,9 @@ Only an ``object:<name>.<verb>`` action of a declared object serves, through
 :func:`action_tool`. Each other action gives ``action_unserved`` until F10b-2.
 The rules name the app, its package id, and its objects with their field
 keys. The strip, the refusal of a prompt variable and the caps bind that text
-too. :func:`pack_needs` gives the pack :data:`RECORD_PACK` for a record tool
-of such a pack, and for a ``studio_skills`` skill it gives no ``studio_`` pack.
+too. :func:`pack_needs` gives the code pack :data:`RECORD_PACK`
+(``studio-more``) for a record tool of such a pack, and for a ``studio_skills``
+skill it gives no ``studio_`` pack.
 """
 from __future__ import annotations
 
@@ -215,10 +216,12 @@ OBJECT_VERB_TOOLS: Mapping[str, str] = {
     "delete": "studio_record_delete",
 }
 
-#: F10b-1. The code pack that holds the record tools of :data:`OBJECT_VERB_TOOLS`.
-#: A record tool of the pack of an app brings it (:func:`pack_needs`). The fence
-#: ``test_skill_packs.py`` holds its tools equal to the record tools.
-RECORD_PACK = "studio-records"
+#: F10b-1. The code pack that holds the record tools of :data:`OBJECT_VERB_TOOLS`:
+#: ``studio-more``, the follow pack of the Studio core (dispatcher decision of
+#: 2026-11-30, ``ai_studio_rows/F10.md``). A record tool of the pack of an app
+#: brings it (:func:`pack_needs`), and the core ``studio`` pack never comes with
+#: it. The fence ``test_skill_packs.py`` holds that it holds each record tool.
+RECORD_PACK = "studio-more"
 
 
 #: TOF-1a. The prefix of a chat tool action of the catalog: ``tool:<name>``.

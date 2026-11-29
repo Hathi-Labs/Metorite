@@ -1994,13 +1994,7 @@ class TestTheCoreList:
         all three. FIND-6 kept resolve_person in the list, because the parity
         of D-FIND-3 does not hold (find_engine.md §5.3), so the trade holds.
         The exit of resolve_person gives a place back only to an org with the
-        profile on. With the profile off it is not in the list at all.
-
-        WS-STU F10b-1 (task 3762): a Studio turn takes three Studio packs now,
-        so the email pack is a fourth pack, and the cap of 3 packs drops
-        studio-more for each org. The request keeps email, studio and
-        studio-records: 101 tools, and 102 on FIND_ORGS. So the flag drops no
-        more pack."""
+        profile on. With the profile off it is not in the list at all."""
         from acb_skills import skill_families as sf
         from acb_skills import tool_packs as tp
 
@@ -2021,8 +2015,7 @@ class TestTheCoreList:
         dark = tp.choose(turn, allowed=_allowed(False), base_tools=BASE, specialists=SPECIALISTS)
         lit = tp.choose(turn, allowed=_allowed(False), base_tools=BASE + added,
                         specialists=SPECIALISTS)
-        kept = ("email", "studio", "studio-records")
-        size = {s: len(sf.SKILL_FAMILIES[s]["tools"]) for s in kept}
-        assert BASE + sum(size.values()) - 1 == 101 <= tp.MAX_REQUEST_TOOLS
-        assert dark.slugs == kept and dark.skipped == ("studio-more",)
-        assert lit.slugs == kept and lit.skipped == ("studio-more",)
+        size = {s: len(sf.SKILL_FAMILIES[s]["tools"]) for s in ("email", "studio", "studio-more")}
+        assert BASE + sum(size.values()) - 1 == tp.MAX_REQUEST_TOOLS
+        assert dark.slugs == ("email", "studio", "studio-more") and dark.skipped == ()
+        assert lit.slugs == ("email", "studio") and lit.skipped == ("studio-more",)

@@ -605,9 +605,7 @@ def test_the_pack_holds_the_one_tool_and_stays_dark() -> None:
     pack = tp.PACKS["studio-share"]
     assert pack.tools == ("studio_skill_share",) and pack.owner == "studio-builder"
     assert pack.surface_slugs == () and "studio-share" not in tp.FOLLOWS
-    # WS-STU F10b-1: studio-records follows the core too, and the share pack does not.
-    assert tp.with_followers({"studio", "studio-more"}) == {
-        "studio", "studio-more", "studio-records"}
+    assert tp.with_followers({"studio", "studio-more"}) == {"studio", "studio-more"}
     assert pack.delegation_refusal == tp.PACKS["studio"].delegation_refusal
     named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", pack.rules))
     assert named == {"studio_skill_share"}
