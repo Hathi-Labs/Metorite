@@ -57,6 +57,47 @@ def test_words_that_may_mean_more_bind_nothing(asked: str, fit: list[str]) -> No
     assert got.bound == () and sorted(got.fit) == sorted(fit)
 
 
+#: Names with dots, spaces and letter case, as a CRM of one org stores them.
+SPELLED = [
+    "R.K. Enterprises", "RK Enterprises", "Ravi Kumar",
+    "L.G. Electronics", "Lalit Gupta",
+    "A B C Traders", "Abc Ltd",
+    "PhonePe Pvt. Ltd.", "PHONEPE PVT LTD",
+    "iPhone Store", "M/s Gupta Traders", "Plot 1A", "Sector 1 2", "Sector 12",
+]
+
+
+@pytest.mark.parametrize(("asked", "bound"), [
+    ("rk enterprises", ["R.K. Enterprises", "RK Enterprises"]),
+    ("R.K. Enterprises", ["R.K. Enterprises", "RK Enterprises"]),
+    ("phonepe", ["PhonePe Pvt. Ltd.", "PHONEPE PVT LTD"]),
+    ("PhonePe", ["PhonePe Pvt. Ltd.", "PHONEPE PVT LTD"]),
+    ("PHONEPE", ["PhonePe Pvt. Ltd.", "PHONEPE PVT LTD"]),
+    ("Phone Pe", ["PhonePe Pvt. Ltd.", "PHONEPE PVT LTD"]),
+    ("iphone", ["iPhone Store"]),
+    ("ms gupta", ["M/s Gupta Traders"]),
+    ("sector 12", ["Sector 12"]),
+    ("sector 1 2", ["Sector 1 2"]),
+])
+def test_dots_spaces_and_case_keep_one_customer_whole(asked: str, bound: list[str]) -> None:
+    got = name_binding(asked, SPELLED)
+    assert sorted(got.bound) == sorted(bound), got
+
+
+@pytest.mark.parametrize(("asked", "fit"), [
+    ("rk", ["R.K. Enterprises", "Ravi Kumar"]),
+    ("lg", ["L.G. Electronics", "Lalit Gupta"]),
+    ("abc", ["A B C Traders", "Abc Ltd"]),
+])
+def test_dotted_initials_never_hide_a_second_customer(asked: str, fit: list[str]) -> None:
+    got = name_binding(asked, SPELLED)
+    assert got.bound == () and sorted(got.fit) == sorted(fit), got
+
+
+def test_a_number_is_never_cut_by_a_letter() -> None:
+    assert name_binding("Plot 1", SPELLED).bound == ()
+
+
 @pytest.mark.parametrize("asked", [
     "Plot 1", "Orbital", "zenith global private limited", "दिल्ली", "+", "", "  ",
 ])
@@ -72,8 +113,10 @@ def test_a_cut_read_binds_a_full_name_only() -> None:
 
 
 def test_the_read_patterns_hold_each_name_that_the_words_may_mean() -> None:
-    assert field_sql.name_patterns(name_words("Acme_Tra%ders"))[0] == "%acme%"
-    assert "%q%l%l%" in field_sql.name_patterns(name_words("QLL"))
+    assert field_sql.name_patterns(name_words("Acme_Tra%ders"))[0] == [
+        "%a%c%m%e%", "%t%r%a%", "%d%e%r%s%"]
+    assert field_sql.name_patterns(name_words("QLL")) == [["%q%l%l%"]]
+    assert field_sql.name_patterns(name_words("R.K. Steels")) == [["%r%k%", "%s%t%e%e%l%s%"]]
     assert field_sql.name_patterns(name_words("& -")) == []
 
 
@@ -89,6 +132,16 @@ def test_a_hidden_field_and_a_record_id_are_never_resolved() -> None:
     hidden = field_sql.FieldScope(owner="Invoices", column="fields",
                                   fields={"C": ref("lookup", False)})
     assert field_sql._name_filters(hidden, probe, ("lookup",)) == []
+
+
+def test_a_lookup_with_no_stored_name_builds_the_clause_of_before() -> None:
+    ref = field_sql.FieldRef(key="C", label="C", type="lookup")
+    scope = field_sql.FieldScope(owner="Invoices", column="fields", fields={"C": ref})
+    off = field_sql.module_where(scope, "Invoices", [("C", "Acme")], zone="UTC")
+    assert "_sn" not in off.sql and not any(k.endswith("_sn") for k in off.params)
+    on = field_sql.module_where(scope, "Invoices", [("C", "Acme")], zone="UTC",
+                                matches={0: ["Acme Traders"]})
+    assert on.params["agf_v0_sn"] == ["acme traders"]
 
 
 # ── The chat tool ───────────────────────────────────────────────────────────

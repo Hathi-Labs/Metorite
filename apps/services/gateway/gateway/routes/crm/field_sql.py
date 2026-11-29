@@ -3275,34 +3275,54 @@ _NAME_KEY = "agf_nk"
 _NAME_LIKE = "agf_nl"
 
 
-def _entity_names_sql(narrow: bool) -> str:
-    """The distinct stored names of one lookup field of a module, the most
-    frequent first. With *narrow*, only a name that holds a pattern."""
+def _entity_names_sql(narrow: int) -> str:
+    """The distinct stored names of one lookup field of a module: the names
+    that a caller said first, then the most frequent. *narrow* is the count of
+    bound pattern lists, and a name must hold each pattern of one list. With
+    none, each name is read."""
     name = f"btrim({_lookup_name(DETOAST_COLUMN, _NAME_KEY)}, {_TEXT_TRIM})"
-    like = f"AND {name} ILIKE ANY(CAST(:{_NAME_LIKE} AS text[])) " if narrow else ""
+    like = " OR ".join(
+        f"{name} ILIKE ALL (CAST(:{_NAME_LIKE}{i} AS text[]))" for i in range(narrow))
+    like = f"AND ({like}) " if like else ""
     return (
-        f"SELECT {name} AS n FROM crm_module_records{DETOAST_JOIN} "
+        f"SELECT agf_t.n AS n FROM (SELECT {name} AS n, count(*) AS c "
+        f"FROM crm_module_records{DETOAST_JOIN} "
         "WHERE organization_id = CAST(:agf_org AS uuid) "
         f"AND module = :{_MODULE} AND coalesce({name}, '') <> '' {like}"
-        "GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT :agf_limit"
+        "GROUP BY 1) agf_t "
+        "ORDER BY lower(agf_t.n) = ANY(CAST(:agf_said AS text[])) DESC, "
+        "agf_t.c DESC, agf_t.n LIMIT :agf_limit"
     )
 
 
-def name_patterns(words: Sequence[str]) -> list[str]:
-    """The ``ILIKE`` patterns that hold each name which *words* may mean:
-    the first word anywhere, and for one short word its letters in order,
-    for the initials of a name. Pure."""
+def name_patterns(words: Sequence[str]) -> list[list[str]]:
+    """The ``ILIKE`` patterns of one asked name: each letter of a word in
+    order, so a name with dots or spaces in a word is read too, and so are the
+    initials of a name. A stored name must hold each pattern of ONE list (the
+    NFC and the NFD spelling). Pure."""
     import unicodedata
 
-    from gateway.crm_sync.terms import INITIALS_MAX
+    out: list[list[str]] = []
+    for form in ("NFC", "NFD"):
+        found = ["%" + "%".join(like_pattern(ch)[1:-1]
+                                for ch in unicodedata.normalize(form, word)) + "%"
+                 for word in words]
+        if found and found not in out:
+            out.append(found)
+    return out
 
-    if not words:
-        return []
-    first = words[0]
-    out = [like_pattern(unicodedata.normalize(form, first)) for form in ("NFC", "NFD")]
-    if len(words) == 1 and 2 <= len(first) <= INITIALS_MAX and first.isalpha():
-        out.append("%" + "%".join(first) + "%")
-    return list(dict.fromkeys(out))
+
+async def _stored_names(db: Any, org: str, module: str, key: str,
+                        patterns: Sequence[list[str]], said: Sequence[str],
+                        limit: int) -> list[str]:
+    """One bounded read of the stored names of one lookup field, in the
+    caller's tenant session."""
+    bound = {f"{_NAME_LIKE}{i}": found for i, found in enumerate(patterns)}
+    rows = (await db.execute(text(_entity_names_sql(len(bound))), {
+        "agf_org": str(org), _MODULE: module, _NAME_KEY: key, **bound,
+        "agf_said": [_folded(x) for x in said], "agf_limit": limit,
+    })).fetchall()
+    return [str(r.n) for r in rows]
 
 
 def _name_filters(scope: FieldScope, probe: Sequence[tuple[str, str]],
@@ -3347,26 +3367,34 @@ async def lookup_names(db: Any, org: str, scope: FieldScope, module: str,
     ``ambiguous_value``, with at most :data:`NEAREST_MAX` of them. A name
     that fits none takes no entry, so its total is an honest zero. Off
     SEMANTIC_MODEL_ORGS it reads nothing."""
+    import asyncio
+
     from gateway.crm_sync.terms import name_binding, name_words
     from gateway.routes.crm.flags import semantic_model_allowed
 
     if not semantic_model_allowed(org):
         return {}
-    out: dict[int, list[str]] = {}
+    # ONE read for each key: each read of a module scans it.
+    asked: dict[str, list[tuple[int, FieldRef, str, list[str]]]] = {}
     for index, ref, said in _name_filters(scope, probe, ("lookup",)):
-        patterns = name_patterns(name_words(said))
-        if index in ids or not patterns:
-            continue
-        rows = (await db.execute(text(_entity_names_sql(True)), {
-            "agf_org": str(org), _MODULE: module, _NAME_KEY: ref.key,
-            _NAME_LIKE: patterns, "agf_limit": NAME_SCAN + 1,
-        })).fetchall()
-        found = name_binding(said, [str(r.n) for r in rows[:NAME_SCAN]],
-                             complete=len(rows) <= NAME_SCAN)
-        if found.bound:
-            out[index] = list(found.bound)
-        elif found.fit or not found.complete:
-            raise _ambiguous_value(ref, said, found.fit, found.complete)
+        words = name_words(said)
+        if index not in ids and words:
+            asked.setdefault(ref.key, []).append((index, ref, said, words))
+    out: dict[int, list[str]] = {}
+    for key, wanted in asked.items():
+        patterns: list[list[str]] = []
+        for _index, _ref, _said, words in wanted:
+            patterns.extend(p for p in name_patterns(words) if p not in patterns)
+        names = await _stored_names(db, org, module, key, patterns,
+                                    [said for _i, _r, said, _w in wanted], NAME_SCAN + 1)
+        complete = len(names) <= NAME_SCAN
+        for index, ref, said, _words in wanted:
+            found = await asyncio.to_thread(
+                name_binding, said, names[:NAME_SCAN], complete=complete)
+            if found.bound:
+                out[index] = list(found.bound)
+            elif found.fit or not found.complete:
+                raise _ambiguous_value(ref, said, found.fit, found.complete)
     return out
 
 
@@ -3378,9 +3406,11 @@ def rank_stored(said: str, names: Sequence[str], *,
 
 
 async def near_values(db: Any, org: str, scope: FieldScope, module: str,
-                      probe: Sequence[tuple[str, str]]) -> dict[str, list[str]] | None:
+                      probe: Sequence[tuple[str, str]],
+                      counted: Mapping[str, Any]) -> dict[str, list[str]] | None:
     """For a total that counted no record: each name filter whose value no
-    record stores, with the stored names nearest to it. An empty map says
+    record stores, with the stored names nearest to it. A lookup key of
+    *counted* bound a stored name, so it is not asked again. An empty map says
     that the org reads names this way and none is near. Off
     SEMANTIC_MODEL_ORGS it reads nothing and gives None."""
     import asyncio
@@ -3392,17 +3422,17 @@ async def near_values(db: Any, org: str, scope: FieldScope, module: str,
     if not semantic_model_allowed(org):
         return None
     out: dict[str, list[str]] = {}
+    read: dict[str, list[str]] = {}
     for _index, ref, said in _name_filters(scope, probe, ("lookup", *ALIAS_TYPES)):
-        if ref.type == "lookup":
-            rows = (await db.execute(text(_entity_names_sql(False)), {
-                "agf_org": str(org), _MODULE: module, _NAME_KEY: ref.key,
-                "agf_limit": NEAR_NAMES_SCAN,
-            })).fetchall()
-            names = [str(r.n) for r in rows]
-        else:
-            names = [v for v, _n in await value_counts(
-                db, org, module, ref.key, NEAR_NAMES_SCAN)]
-        if name_binding(said, names).bound:
+        if ref.type == "lookup" and ref.key in counted:
+            continue
+        if ref.key not in read:
+            read[ref.key] = (
+                await _stored_names(db, org, module, ref.key, [], [said], NEAR_NAMES_SCAN)
+                if ref.type == "lookup" else
+                [v for v, _n in await value_counts(db, org, module, ref.key, NEAR_NAMES_SCAN)])
+        names = read[ref.key]
+        if (await asyncio.to_thread(name_binding, said, names)).bound:
             continue
         found = await asyncio.to_thread(rank_stored, said, names,
                                         deadline=name_match.scoring_deadline())

@@ -1335,7 +1335,8 @@ async def _read(
     if module is not None and scope is not None and not sum(
             acc.rows for acc in values.values()):
         probe = [*filter_probe(scope, pairs, finding)[0], *query_probe(scope, nodes)]
-        close_names = await near_values(db, str(current_tenant()), scope, module, probe)
+        close_names = await near_values(db, str(current_tenant()), scope, module, probe,
+                                        matched)
     labels = await _labels(db, found, group_by) if found and group_by else {}
     order = (
         await _status_order(db, found) if found and group_by == "status" else {}

@@ -72,6 +72,10 @@ ROWS_A = [
     _row(3, "Acme Traders", 1000),
     _row(4, "Acme Foods", 2000),
     _row(5, "मुंबई ट्रेडर्स", 7),
+    _row(6, "R.K. Steels", 11),
+    _row(7, "RK STEELS", 13),
+    _row(8, "PhonePe Pvt. Ltd.", 17),
+    _row(9, "PHONEPE PVT LTD", 19),
 ]
 #: Org B holds the same keys, and names that org A never holds.
 ROWS_B = [_row(1, "Bluewater Secret Holdings", 99999), _row(2, "Zenith Foreign", 55555)]
@@ -131,6 +135,21 @@ async def test_a_part_of_a_name_counts_each_spelling_of_one_customer(vr, app_eng
     assert (got["total"], got["records"]) == (7, 1)
 
 
+async def test_dots_and_case_keep_one_customer_whole(vr, app_engine) -> None:
+    for asked, total in (("rk steels", 24), ("R.K. Steels", 24), ("rk", 24),
+                         ("phonepe", 36), ("PhonePe", 36), ("phone pe", 36)):
+        got = await _by(vr, vr.org_a, asked)
+        assert (got["total"], got["records"]) == (total, 2), (asked, got)
+
+
+async def test_a_cut_read_still_counts_a_full_stored_name(vr, app_engine, monkeypatch) -> None:
+    from gateway.routes.crm import field_sql
+
+    monkeypatch.setattr(field_sql, "NAME_SCAN", 1)
+    got = await _by(vr, vr.org_a, "acme traders")
+    assert (got["total"], got["records"]) == (1000, 1), got
+
+
 async def test_two_customers_never_share_a_total(vr, app_engine) -> None:
     for pairs in ({"field.Customer": "acme"}, {"field.Customer.not": "acme"},
                   {"field.Customer.in": "zenith,acme"},
@@ -152,7 +171,7 @@ async def test_the_words_the_query_and_the_list_count_the_same(vr, app_engine) -
     assert (got["total"], got["records"]) == (2300, 3), got
     assert (await _by(vr, vr.org_a, "zenith,acme foods",
                       "field.Customer.in"))["total"] == 2300
-    assert (await _by(vr, vr.org_a, "zenith", "field.Customer.not"))["total"] == 3007
+    assert (await _by(vr, vr.org_a, "zenith", "field.Customer.not"))["total"] == 3067
     listed = await call(vr, member(vr.org_a), "GET",
                         "/crm/modules/Invoices/records?field.Customer=zenith")
     assert listed.status_code == 200, listed.text
@@ -204,7 +223,7 @@ async def test_a_cut_read_binds_no_part_of_a_name(vr, app_engine, monkeypatch) -
     from gateway.routes.crm import field_sql
 
     monkeypatch.setattr(field_sql, "NAME_SCAN", 1)
-    res = await call(vr, member(vr.org_a), "GET", _path({"field.Customer": "zenith"}))
+    res = await call(vr, member(vr.org_a), "GET", _path({"field.Customer": "zen"}))
     assert res.status_code == 422, res.text
     assert res.json()["detail"]["code"] == "ambiguous_value"
 

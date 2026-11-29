@@ -393,10 +393,6 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
 
 # ── A record name in part (WS-SEM SEM-3) ───────────────────────────────────
 
-#: The longest one-word name that is also read as initials.
-INITIALS_MAX = 6
-
-
 @dataclass(frozen=True)
 class NameBinding:
     """What a record name in a filter stands for. *bound* holds the stored
@@ -409,18 +405,57 @@ class NameBinding:
     complete: bool = True
 
 
+#: A capital that starts a word inside a name: "PhonePe". A digit before a
+#: capital splits no word, so "Plot 1A" keeps "1a".
+_NAME_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+#: The spaces of a name key: each one that does not stand between two digits.
+_KEY_SPACE = re.compile(r"(?<![0-9]) | (?![0-9])")
+
+
+def _name_form(words: str) -> str:
+    """The words of a name as :func:`name_binding` compares them: no meaning
+    mark, and a run of one-letter words as one word, so "R.K." reads as
+    "RK"."""
+    out: list[str] = []
+    joins = False
+    for part in _plain(words).split():
+        one = len(part) == 1 and part.isalpha()
+        if one and joins:
+            out[-1] += part
+        else:
+            out.append(part)
+        joins = one
+    return " ".join(out)
+
+
+def _name_forms(text: str) -> set[str]:
+    """Both readings of the letter case of a name: "PhonePe" as one word, and
+    as "Phone Pe"."""
+    return {_name_form(_value_words(spelled.lower()))
+            for spelled in (text, _NAME_CAMEL.sub(" ", text))}
+
+
+def _name_key(text: str) -> tuple[str, tuple[str, ...]]:
+    """What makes two stored names ONE name: the same letters and digits in
+    any case, with any spaces and punctuation, and the same meaning marks.
+    Two numbers stay apart: "Plot 1 2" is not "Plot 12"."""
+    words = _value_words(text.lower())
+    return _KEY_SPACE.sub("", _plain(words)), tuple(_meaning(words))
+
+
 def name_words(asked: Any) -> list[str]:
-    """The words of *asked* as :func:`name_binding` compares them. The
-    caller narrows its read of the stored names with them."""
-    return _plain(_value_words(asked)).split()
+    """The words of *asked* with no letter case split. The caller narrows its
+    read of the stored names with them."""
+    return _name_form(_value_words(str(asked or "").lower())).split()
 
 
 def _starts_name(word: str, name: str) -> bool:
     """True when *name* starts with *word*, as its first words or as a short
-    form. A number is never cut: "Plot 1" is not the start of "Plot 10"."""
+    form. A number is never cut: "Plot 1" starts no "Plot 10" and no
+    "Plot 1A"."""
     if name.startswith(word) and len(name) > len(word):
         rest = name[len(word)]
-        if word[-1].isdigit() and rest.isdigit():
+        if word[-1].isdigit() and rest.isalnum():
             return False
         if rest == " " or (_letters(word) >= SHORT_MIN and not _is_mark(rest)):
             return True
@@ -432,7 +467,7 @@ def name_binding(asked: Any, names: Sequence[str], *, complete: bool = True) -> 
     model §5 step 4).
 
     * The same name in another case, with other spaces or punctuation, binds
-      each such spelling. An exact name binds alone.
+      each such spelling (:func:`_name_key`). An exact name binds alone.
     * Else the one stored name that starts with the words, or has them as its
       initials, binds. Its meaning marks must match.
     * Two or more names that hold the words give ``fit`` and bind nothing.
@@ -440,20 +475,26 @@ def name_binding(asked: Any, names: Sequence[str], *, complete: bool = True) -> 
       read. Two different records of the org never share one total.
 
     No name that holds the words gives an empty answer."""
-    target = _value_words(asked)
-    if not _letters(target):
+    said = str(asked or "")
+    key = _name_key(said)
+    if not _letters(key[0]):
         return NameBinding()
-    classes: dict[str, list[str]] = {}
+    classes: dict[tuple[str, tuple[str, ...]], list[str]] = {}
     for name in names:
-        classes.setdefault(_value_words(name), []).append(name)
-    if target in classes:
-        return NameBinding(bound=tuple(classes[target]), complete=complete)
-    word = _plain(target)
-    parts = set(word.split())
-    holds = [c for c in classes if c and (
-        _starts_name(word, _plain(c)) or parts <= set(_plain(c).split()))]
-    if (complete and len(holds) == 1 and _meaning(holds[0]) == _meaning(target)
-            and _starts_name(word, _plain(holds[0]))):
+        classes.setdefault(_name_key(name), []).append(name)
+    if key in classes:
+        return NameBinding(bound=tuple(classes[key]), complete=complete)
+    asks = {form for form in _name_forms(said) if form}
+    holds: list[tuple[str, tuple[str, ...]]] = []
+    leads: set[tuple[str, tuple[str, ...]]] = set()
+    for found, members in classes.items():
+        forms = {form for member in members for form in _name_forms(member) if form}
+        if any(_starts_name(a, n) for a in asks for n in forms):
+            leads.add(found)
+            holds.append(found)
+        elif any(set(a.split()) <= set(n.split()) for a in asks for n in forms):
+            holds.append(found)
+    if complete and len(holds) == 1 and holds[0] in leads and holds[0][1] == key[1]:
         return NameBinding(bound=tuple(classes[holds[0]]))
     return NameBinding(fit=tuple(classes[c][0] for c in holds), complete=complete)
 

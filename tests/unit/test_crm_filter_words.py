@@ -164,12 +164,14 @@ def test_a_text_field_that_holds_numbers_takes_a_range_and_each_word() -> None:
 #: The SQL and the bound values of five old calls, as sha256, proven on the
 #: base commit 96dad67f3 (field_sql.py before this slice). Task 4282 moved the
 #: pins of a text filter: it trims a no-break space, and nothing else differs.
+#: SEM-3 moved the third pin: this call gives stored names to a lookup filter,
+#: and the filter now counts them. Only SEMANTIC_MODEL_ORGS gives any.
 _OLD = [
     ([("Notes", "Abc")], "080c0eeb42ccbb91ecdbe843a25324085bd9300ea52aae0e66d897e3ce8c5428"),
     ([("Amount", "5"), ("Amount.from", "1"), ("Amount.to", "9")],
      "0335614d439870b55914f693dc3804cd4f0c78ee6d90bc4e7580ba790e5a75bd"),
     ([("Site", "Acme"), ("Status", "Open"), ("Paid", "true"), ("Due", "2026-01-02")],
-     "e81518f5a35febdf03905566a802c855dd2371f04fbe698c4277ac4f9cf2e6a6"),
+     "e10838c507891264f5f19b0a88dd03fd467615bd5d703fc83c6c61d3ecd8c5dd"),
     ([("Due.from", "2026-01-01"), ("Due.to", "2026-02-01")],
      "d82dbf9304607f16fda565d7c7de205da3d6e38d4fe0a14752840ca828503645"),
     ([("Notes.has", "x")], "eed64cef32c25bc012bb4da7951d186f2f8440c6a63d98071439a45a29c84d6f"),
