@@ -597,8 +597,12 @@ class TestTheShapes:
         from agent_edge import bearer, mcp, prompts, resources, token_endpoint, tools
 
         bearer_src = inspect.getsource(bearer.authenticate)
-        assert "effective_scopes(found.scope, found.scopes)" in bearer_src
-        assert "agent_oauth.effective_scopes(token_scope, connection_scopes)" in (
+        # SW-77a: the bearer also passes the credential of the row, so the
+        # ONE rule counts `box:runner` only for a box token.
+        assert ("effective_scopes(\n        found.scope, found.scopes, "
+                "credential=found.credential)") in bearer_src
+        assert ("agent_oauth.effective_scopes(token_scope, connection_scopes,\n"
+                "                                        credential=credential)") in (
             inspect.getsource(bearer.effective_scopes))
         check = inspect.getsource(token_endpoint._check_refresh_scope)
         assert "granted_scope(found.scope, found.scopes)" in check
