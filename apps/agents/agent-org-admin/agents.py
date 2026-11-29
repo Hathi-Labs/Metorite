@@ -19,7 +19,8 @@ writes in ``acb_skills.notes_write_tools`` (task 4117). The one act of
 the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
 ``my_tasks_calendar_connection`` (P-1c, task 3923). The three tools of the
 dark pack ``chat-threads`` are in ``acb_skills.chat_thread_tools`` (PAR-11
-part a, task 4012). This module keeps no copy. They call the admin and Integrations routes over
+part a, task 4012), and its eight tools of who is in a chat are in
+``acb_skills.chat_room_tools`` (PAR-11 part b, task 4013). This module keeps no copy. They call the admin and Integrations routes over
 HTTP as the member, and take no org or member argument. The routes decide
 each right.
 
@@ -38,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_skills.chat_room_tools import CHAT_ROOM_TOOLS
 from acb_skills.chat_thread_tools import CHAT_THREAD_TOOLS
 from acb_skills.integrations_admin_tools import INTEGRATIONS_ADMIN_TOOLS
 from acb_skills.notes_read_tools import NOTES_READ_TOOLS
@@ -69,7 +71,7 @@ except ImportError:
 
 _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPLE_TOOLS,
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
-          *CHAT_THREAD_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
+          *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

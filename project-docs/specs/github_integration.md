@@ -31,6 +31,8 @@ The owner decided G-1 to G-9 on 2026-10-18 (§3). No owner question is open (§2
 - **A status move other than to Done.** No move to in review on open, and never a move to cancelled. The agent routine moves to in review itself (EA3-39 item 5).
 - **A change to `link_from_text`.** The lazy text links of TR-5 stay as they are (G-3).
 
+**D237 (2026-11-29) opens two of these, for issues only.** `software_factory.md` §4 adds the Issues permission, the `issues` event and one status comment for each step (SF-6 to SF-8). It also adds Dependabot alerts, read only (SF-22). The rules of this section still hold for pull requests and checks.
+
 ## 3. The owner decisions (2026-10-18)
 
 | # | Decision | Why |
