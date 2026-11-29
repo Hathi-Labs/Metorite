@@ -6355,6 +6355,7 @@ The owner asked in chat on 2026-11-14 whether the workflow elements match the mo
 1. **One AI step.** The palette, the catalog, the search and the Copilot offer one step, "Ask Mira". No specialist agent is offered.
 2. **Old graphs keep working until the owner says otherwise.** `known_agent_names()` and the `agent` node type do not change (R6 expand). A graph that names a specialist still validates, publishes and runs. The inspector shows such a node read only, with an upgrade note.
 3. **A new node type, `ask_mira`,** takes a message and a list of packs. It is read only by default, it has a credit ceiling for each node, and it runs with no egress when nobody watches. It ships dark behind `WORKFLOW_ASK_MIRA_ORGS`.
+   Item 3 is the plan for WFC-3, not a decision to build it. WFC-3 is HIGH, and it asks the owner on its own task before it builds.
 4. **The retirement of a legacy step at run time** is a separate step, and it needs the owner's OK (WFC-5).
 5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". `one_assistant_context.md` OA-10 item 4 and the catalog line of `ai_studio.md` follow when the owner confirms.
 
