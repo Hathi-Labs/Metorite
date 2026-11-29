@@ -96,6 +96,14 @@ While ``agent_mcp_2026_enabled`` is off, that includes ``server/discover``.
 While it is on, the edge serves ``server/discover`` (:func:`discover`), and a
 2026-07-28 ``ping`` gets ``-32601`` (spec §5.3a P2, P9). A notification, or a
 response that a client posts, gets 202 with no body.
+
+**The result fields (EA-3c-3, spec §5.3a P6, P7).** Each result of a
+2026-07-28 request gets ``resultType: "complete"`` and the server identity in
+``_meta["io.modelcontextprotocol/serverInfo"]``. The results of the six
+cacheable methods (:data:`CACHE_TTL_MS`) also get ``ttlMs`` and
+``cacheScope: "private"``. :func:`_dispatch` adds them in one place
+(:func:`_stamp_2026`). An error gets none of them, and an older revision gets
+each byte as before.
 """
 from __future__ import annotations
 
@@ -147,6 +155,40 @@ META_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 
 #: EA-3c-1. The method that a 2026-07-28 client MAY call first.
 DISCOVER_METHOD = "server/discover"
+
+#: EA-3c-3 (spec §5.3a P6, P7). The key of the server identity in the
+#: ``_meta`` of a result (schema ``ResultMetaObject``, 2026-07-28). The
+#: schema says a server SHOULD put it on every response.
+META_SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
+
+#: EA-3c-3 (spec §5.3a P6). The freshness hint of a list and of
+#: ``server/discover``, in milliseconds. It is short because these results
+#: change when a flag, a scope or the member's delete switch changes, and the
+#: edge sends no ``listChanged`` notice. One minute bounds that delay.
+LIST_TTL_MS = 60_000
+
+#: EA-3c-3. The freshness hint of ``resources/read``. A task or project read
+#: is the same live read as ``get_task`` or ``get_project``, and an agent
+#: reads it again after its own write. So the edge marks it stale at once.
+READ_TTL_MS = 0
+
+#: EA-3c-3 (spec §5.3a P6). The six methods whose result is a
+#: ``CacheableResult`` in the 2026-07-28 schema (read 2026-11-29), and the
+#: ``ttlMs`` of each. Each answer of the edge depends on the member, so the
+#: ``cacheScope`` is always :data:`CACHE_SCOPE`.
+CACHE_TTL_MS: dict[str, int] = {
+    "server/discover": LIST_TTL_MS,
+    "tools/list": LIST_TTL_MS,
+    "prompts/list": LIST_TTL_MS,
+    "resources/list": LIST_TTL_MS,
+    "resources/templates/list": LIST_TTL_MS,
+    "resources/read": READ_TTL_MS,
+}
+CACHE_SCOPE = "private"
+
+#: EA-3c-3 (spec §5.3a P7). The ``resultType`` of each 2026-07-28 result.
+#: The edge never sends ``input_required``.
+RESULT_COMPLETE = "complete"
 
 #: The biggest body the edge parses. A declared ``Content-Length`` over it is
 #: refused before any read. Otherwise the edge reads the stream until the
@@ -427,13 +469,13 @@ def discover(scopes: Iterable[str] = ()) -> dict[str, Any]:
     schema: ``supportedVersions``, ``capabilities`` and ``instructions``.
     The ``instructions`` are the text of ``initialize`` for the same scopes,
     so the budget of 4,096 characters (MCP-G16) holds for both.
-    ``serverInfo`` is the identity of ``initialize``. EA-3c-3 adds
-    ``resultType``, ``ttlMs``, ``cacheScope`` and the ``_meta`` serverInfo.
+    EA-3c-3: the schema has no ``serverInfo`` field of its own, so the
+    identity goes in ``_meta`` with ``resultType``, ``ttlMs`` and
+    ``cacheScope``. :func:`_stamp_2026` adds them to a 2026-07-28 answer.
     """
     return {
         "supportedVersions": list(SUPPORTED_VERSIONS_2026),
         "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
-        "serverInfo": dict(SERVER_INFO),
         "instructions": instructions(scopes),
     }
 
@@ -1001,10 +1043,52 @@ def _initialize(request_id: Any, params: dict[str, Any], caller: bearer.Caller,
     return answer
 
 
+def _stamp_2026(response: Response, method: str) -> Response:
+    """EA-3c-3 (spec §5.3a P6, P7). The result fields of a 2026-07-28 answer.
+
+    Each result gets ``resultType: "complete"`` and the server identity in
+    ``_meta`` (:data:`META_SERVER_INFO_KEY`), which replaces that one key.
+    Every other key of ``_meta`` stays. The result of a method of :data:`CACHE_TTL_MS` also gets
+    ``ttlMs`` and ``cacheScope``. An error, and a response that is not
+    JSON, go out as they are. The headers stay, so ``Retry-After`` and
+    ``Mcp-Session-Id`` are not lost.
+    """
+    if not isinstance(response, JSONResponse):
+        return response
+    body = json.loads(bytes(response.body))
+    result = body.get("result") if isinstance(body, dict) else None
+    if not isinstance(result, dict):
+        return response
+    meta = result.get("_meta")
+    stamped = {**result, "resultType": RESULT_COMPLETE,
+               "_meta": {**(meta if isinstance(meta, dict) else {}),
+                         META_SERVER_INFO_KEY: dict(SERVER_INFO)}}
+    if method in CACHE_TTL_MS:
+        stamped["ttlMs"] = CACHE_TTL_MS[method]
+        stamped["cacheScope"] = CACHE_SCOPE
+    response.body = response.render({**body, "result": stamped})
+    response.headers["content-length"] = str(len(response.body))
+    return response
+
+
 async def _dispatch(request_id: Any, method: str, params: dict[str, Any],
                     tool: tools.Tool | None, caller: bearer.Caller,
                     key: str, session: str | None = None, *,
                     stateless: bool = False) -> Response:
+    """The answer of one request. EA-3c-3: the ONE place that adds the
+    result fields of a 2026-07-28 request (:func:`_stamp_2026`). A
+    *stateless* request is a 2026-07-28 request, and only the flag
+    ``agent_mcp_2026_enabled`` makes one, so an older revision gets each
+    byte as before."""
+    response = await _answer(request_id, method, params, tool, caller, key,
+                             session, stateless=stateless)
+    return _stamp_2026(response, method) if stateless else response
+
+
+async def _answer(request_id: Any, method: str, params: dict[str, Any],
+                  tool: tools.Tool | None, caller: bearer.Caller,
+                  key: str, session: str | None = None, *,
+                  stateless: bool = False) -> Response:
     if method == DISCOVER_METHOD and agent_oauth.mcp_2026_enabled():
         # EA-3c-1: the method joins the served methods only with the flag on.
         # Off, it keeps the -32601 below, so Claude Code falls back.
@@ -1065,6 +1149,8 @@ async def _dispatch(request_id: Any, method: str, params: dict[str, Any],
 
 
 __all__ = [
+    "CACHE_SCOPE",
+    "CACHE_TTL_MS",
     "CAPABILITIES",
     "DISCOVER_METHOD",
     "HEADER_MISMATCH",
@@ -1077,14 +1163,18 @@ __all__ = [
     "LARGE_BODY_RETRY_AFTER_S",
     "LATEST_VERSION",
     "LEGACY_VERSION",
+    "LIST_TTL_MS",
     "MAX_BODY_BYTES",
     "MAX_UPLOAD_BODY_BYTES",
+    "META_SERVER_INFO_KEY",
     "META_VERSION_KEY",
     "METHOD_HEADER",
     "NAMED_METHODS",
     "NAME_HEADER",
     "NO_KEY_RETRY_AFTER_S",
     "READONLY_SEGMENT",
+    "READ_TTL_MS",
+    "RESULT_COMPLETE",
     "ROUTE_METHODS",
     "SESSION_HEADER",
     "STATELESS_VERSION",
