@@ -4734,8 +4734,7 @@ its own number booked at build time (R1). It is expand-only (R6).
   the table. A constant default rewrites no row.
 - `count_refusal` (`sandbox_capabilities.py:621`) catches the Redis fault
   today and logs it. In that branch it also sets `refusal_count_lost = true`
-  on the row of the token, in a session of the token's org (the seam of
-  `get_db()`, R5).
+  on the row of the token, keyed on the token hash and the token's org.
 - When that UPDATE also fails, the log line names both faults. Persist then
   refuses through the next rule.
 - Persist refuses a run when the row carries the mark, and when
@@ -4753,8 +4752,9 @@ its own number booked at build time (R1). It is expand-only (R6).
 - **Accepted residual (blocker 12).** The INCR fails, the mark UPDATE also
   fails, and Redis recovers before `door_counts`. Then that refusal has no
   count and no mark, and persist can pass. The log line
-  `sandbox.door_refusal_mark_failed` names the token hash and the two error
-  classes. Two stores must fail in the same call for this to happen.
+  `sandbox.door_refusal_mark_failed` names the org and the two error
+  classes. It names no token hash, because no line of the module logs one
+  (`test_sandbox_door_log_lines.py`). Two stores must fail in the same call for this to happen.
 
 **11. The member inputs (G4).** `build_tool(gap_id, read_scopes, brief,
 inputs)` takes a fourth argument.
@@ -4770,9 +4770,10 @@ inputs)` takes a fourth argument.
 
 **12. A plain Studio publish of a stored tool (G6).** The route refuses it.
 
-- When the live version of a package has `files`, the publish route
-  (`routes/studio/packages.py:954`) answers 409 with the code
-  `sandbox_tool_publish_refused`. It writes no version.
+- When the live version of a package has `files`, `publish_version`
+  raises `ToolPublishRefused` under the row lock and writes no version. The
+  route (`routes/studio/packages.py`, `_store_errors`) maps it to 409 with
+  the code `sandbox_tool_publish_refused`. So every caller gets the rule.
 - A copy of the live files was the other choice. It would let a manifest
   change go out with no smoke test and no package check, so it is not
   taken.
@@ -4783,7 +4784,8 @@ inputs)` takes a fourth argument.
 trigger is added.
 
 - The only delete of an `app_versions` row is the cascade of
-  `DELETE FROM apps` (`packages_store.py:481`, `routes/apps/lifecycle.py`).
+  `DELETE FROM apps` (`packages_store.py`, `_DELETE_SQL`, and
+  `routes/apps/lifecycle.py`).
   A trigger on DELETE would block that cascade.
 - `create_package` takes the id from `_new_id()` only. So a deleted package
   id never comes back, and a deleted version never comes back with other
