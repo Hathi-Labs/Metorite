@@ -171,7 +171,7 @@ reader.
 
 | Part | Where |
 |---|---|
-| The table: `task_id` key, `organization_id`, `content_md5`, `embedding` VECTOR(1536), `embedded_at`, `failures`, `closed_at`. FORCE RLS, a partial HNSW cosine index | `infra/postgres/537_pm_task_vectors.sql`, and the four files of `infra/postgres/generated/` |
+| The table: `task_id` key, `organization_id`, `content_md5`, `embedding` VECTOR(1536), `embedded_at`, `failures`, `closed_at`. FORCE RLS, a partial HNSW cosine index | `infra/postgres/540_pm_task_vectors.sql`, and the four files of `infra/postgres/generated/` |
 | The trigger, the job, the prune and the read, in one module | `gateway/routes/projects/task_vectors.py` |
 | The write sites, beside the ALN-1 trigger | `tasks.create_task_in`, `tasks.patch_task`, `tasks.move_task_in`, `intake.capture_intake` |
 | The archive sites | the archive and the unarchive in `tasks.py`, and each source of `merge.merge_tasks` |
