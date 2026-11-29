@@ -89,14 +89,21 @@ class _Db:
     ``stored`` None is no settings row, and ``"\\x00NULL"`` is a row whose
     signature is NULL. ``settings`` is the ``email_signature_settings`` row."""
 
-    def __init__(self, stored: str | None = None, settings: Any = None) -> None:
+    def __init__(self, stored: str | None = None, settings: Any = None,
+                 draft: Any = None) -> None:
         self.stored = stored
         self.settings = settings
+        #: The draft row that ``/drafts/send`` and the seals read (SG-5a).
+        self.draft = draft
         self.sql: list[str] = []
 
     async def execute(self, statement: Any, params: Any = None) -> _Result:
         sql = " ".join(str(statement).split())
         self.sql.append(sql)
+        if sql.startswith("DELETE"):
+            return _Result(None)
+        if "FROM email_messages" in sql:
+            return _Result(self.draft)
         if "FROM email_signature_settings" in sql:
             return _Result(self.settings)
         if "FROM email_assistant_settings" in sql:
@@ -134,10 +141,10 @@ async def test_no_row_resolves_to_the_stored_bytes_unchanged(
         _flag(monkeypatch, value)
         db = _Db(stored)
         assert await sig.resolve_signature(db, _ACC, kind) == _main_bytes(stored)
-        assert await sig.resolve_signature_for_send(db, _ACC, kind, _REPLY) == (
-            _main_bytes(stored))
         forms = await sig.signature_forms(db, _ACC)
+        assert forms.for_body(kind, _REPLY) == _main_bytes(stored)
         assert forms.stored == forms.of(kind) == _main_bytes(stored)
+        assert forms.rendered is False
 
 
 @pytest.mark.parametrize("settings", [None, _template(), _template("none"),
@@ -153,7 +160,7 @@ async def test_with_the_flag_off_the_resolver_runs_the_one_query_of_main(
         assert await sig.resolve_signature(db, _ACC, kind) == "<p>Jane</p>"
         assert db.sql == [sig.STORED_SIGNATURE_SQL], db.sql
         db = _Db("<p>Jane</p>", settings)
-        assert await sig.resolve_signature_for_send(db, _ACC, kind, "") == "<p>Jane</p>"
+        assert (await sig.signature_forms(db, _ACC)).for_body(kind, "") == "<p>Jane</p>"
         assert db.sql == [sig.STORED_SIGNATURE_SQL]
 
 
@@ -276,7 +283,7 @@ async def _send(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
 
 async def _drafted(db: _Db, body: str) -> str:
     """The body that a draft path writes (``upsert_draft``, ``save_draft``)."""
-    return append_signature_text(await drafting._account_signature(db, _ACC), body)
+    return drafting._signed_draft(await drafting._account_forms(db, _ACC), body)
 
 
 @pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
@@ -357,7 +364,8 @@ async def test_rule_7_each_draft_reader_gets_the_bytes_of_main(
     from gateway.routes.email.automation import voice_profile
 
     monkeypatch.setattr(voice_profile, "load_voice_profile_block", _no_profile)
-    assert await drafting._account_signature(_Db(stored), _ACC) == _main_bytes(stored)
+    forms = await drafting._account_forms(_Db(stored), _ACC)
+    assert drafting.draft_form(forms, _REPLY) == _main_bytes(stored)
     _, got = await assistant_mod._load_assistant_about(_Db(stored), _ACC)
     assert got == _main_bytes(stored)
 
@@ -496,18 +504,24 @@ def test_the_scan_passes_a_read_of_another_column(source: str) -> None:
 
 
 #: Each reader of §23.3.3: its file, its function, the resolver call it makes,
-#: and the kinds it passes. The draft paths pass ``new`` until SG-5.
+#: and the kinds it passes. The draft paths pass ``new`` until SG-5b. SG-5a:
+#: a send takes ``signature_forms`` and ``for_body``, and each draft send and
+#: seal takes ``draft_form``.
 READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("routes/email/transport/send.py", "send_email"):
-        ("resolve_signature_for_send", frozenset({"reply", "new"})),
+        ("signature_forms", frozenset({"reply", "new"})),
     ("routes/email/transport/forward.py", "forward_email"):
-        ("resolve_signature_for_send", frozenset({"forward"})),
+        ("signature_forms", frozenset({"forward"})),
     ("routes/notes/dispatch.py", "_dispatch_email"):
         ("resolve_signature", frozenset({"new"})),
-    ("routes/email/automation/drafting.py", "_account_signature"):
-        ("resolve_signature", frozenset({"new"})),
+    ("routes/email/automation/drafting.py", "_account_forms"):
+        ("signature_forms", frozenset()),
+    ("routes/email/automation/drafting.py", "draft_form"):
+        ("for_body", frozenset({"new"})),
     ("routes/email/automation/drafting.py", "send_draft_endpoint"):
-        ("resolve_signature", frozenset({"new"})),
+        ("draft_form", frozenset()),
+    ("routes/email/automation/drafting.py", "draft_seal"):
+        ("draft_form", frozenset()),
     ("routes/email/automation/assistant.py", "_load_assistant_about"):
         ("resolve_signature", frozenset({"new"})),
     ("routes/email/automation/assistant.py", "get_assistant_settings"):
@@ -517,7 +531,7 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("routes/email/automation/reply_card.py", "_load_mail"):
         ("resolve_signature", frozenset({"reply"})),
     ("routes/email/automation/held_card.py", "seal_of"):
-        ("_account_signature", frozenset()),
+        ("draft_form", frozenset()),
 }
 
 
@@ -537,10 +551,11 @@ def _name(call: ast.Call) -> str:
 
 
 def _kinds(fn: ast.AST, resolver: str) -> set[str]:
-    """The kinds that ``fn`` passes to the resolver, or to ``.of(...)``."""
+    """The kinds that ``fn`` passes to the resolver, to ``.of(...)`` or to
+    ``.for_body(...)``."""
     out: set[str] = set()
     for call in _calls(fn):
-        if _name(call) in (resolver, "of"):
+        if _name(call) in (resolver, "of", "for_body"):
             for arg in call.args:
                 out |= {n.value for n in ast.walk(arg) if isinstance(n, ast.Constant)
                         and n.value in sig.SIGNATURE_KINDS}
@@ -557,11 +572,11 @@ def test_each_reader_reaches_the_resolver_with_its_kind(reader: tuple[str, str])
 
 
 def test_the_two_wrappers_call_the_resolver() -> None:
-    """``_account_signature`` and ``_load_assistant_about`` feed each draft
+    """``_account_forms`` and ``_load_assistant_about`` feed each draft
     path, the follow-ups, the rule actions and the compose step."""
     drafting_fns = _functions(_EMAIL / "automation/drafting.py")
     assistant_fns = _functions(_EMAIL / "automation/assistant.py")
-    assert "resolve_signature" in {_name(c) for c in _calls(drafting_fns["_account_signature"])}
+    assert "signature_forms" in {_name(c) for c in _calls(drafting_fns["_account_forms"])}
     assert "resolve_signature" in {
         _name(c) for c in _calls(assistant_fns["_load_assistant_about"])}
 
@@ -570,14 +585,14 @@ def test_the_two_wrappers_call_the_resolver() -> None:
 #: reaches it: a call of a resolver-backed function, or a parameter whose
 #: callers are such functions. A new caller fails until it is added here.
 STRIP_CALLERS: dict[str, str] = {
-    "_cleanup_thread_drafts": "calls _account_signature",
-    "_learn_from_sent": "calls _account_signature",
+    "_cleanup_thread_drafts": "calls _account_forms",
+    "_learn_from_sent": "calls _account_forms",
     "_compose_assist_run": "step.signature, from _ComposeStep.block_1",
     "_compose_draft": "a parameter of _compose_assist_run",
-    "_fold_draft": "a parameter of four callers",
+    "_fold_draft": "a parameter of _fold_own and draft_text_seal",
 }
 #: The names that give a resolved signature.
-_SOURCES = frozenset({"resolve_signature", "resolve_signature_for_send", "signature_forms"})
+_SOURCES = frozenset({"resolve_signature", "signature_forms"})
 
 
 def _scan_defs() -> list[tuple[str, ast.AST]]:
@@ -621,7 +636,7 @@ def test_each_strip_caller_takes_the_resolved_signature() -> None:
         "send must strip the form that the resolver gives (§23.3.3). Add the "
         f"new caller to STRIP_CALLERS with its source: {sorted(callers)}")
     sourced = _sourced_names(defs)
-    assert "_ComposeStep" in sourced and "_account_signature" in sourced
+    assert "_ComposeStep" in sourced and "_account_forms" in sourced
     for name in STRIP_CALLERS:
         assert _is_sourced(name, defs, sourced), name
 
@@ -741,3 +756,791 @@ def test_the_preview_is_a_gated_member_route_that_writes_nothing() -> None:
     source = Path(signature_preview.__file__).read_text(encoding="utf-8")
     for word in ("execute(", "_tenant_session", "get_db", "INSERT", "UPDATE"):
         assert word not in source, word
+
+
+# ── 6. SG-5a: the quote rule and one form for each send (§23.3.6) ───────────
+#
+# Each test of this section drives a real route. The two defects of the SG-5
+# audit went red on main (decisions 2 and 3, done-when a and b):
+#
+# * A reply whose quote holds an earlier compact reply got the table INSIDE
+#   the quote, because ``for_body`` found the compact form there.
+# * A body that holds the compact form, sent by ``/email/drafts/send`` as
+#   ``new``, carried the name two times.
+
+_DRAFT = "0d0d0d0d-0000-4000-8000-0000000005a0"
+_FULL_TEXT = signature_render.render("classic", _FIELDS)[1]
+_SHORT_TEXT = signature_render.render(signature_render.SHORT_LAYOUT, _FIELDS)[1]
+_LAYOUT_TABLE = 'role="presentation"'
+_NEW_TEXT = "Hi Kim,\n\nThe quote stands."
+_MARKER = "On Mon, 9 Nov 2026, Kim wrote:"
+#: The quote of a thread whose earlier reply carried the compact form. The
+#: compact form is one line, so it still matches behind the ``> `` mark.
+_QUOTE_WITH_COMPACT = f"{_MARKER}\n> Is the quote fixed?\n>\n> {_SHORT_TEXT}"
+#: An Outlook quote with no ``>`` mark. The full form matches inside it.
+_OUTLOOK_QUOTE = ("From: Kim <kim@client.test>\nSent: Monday, 9 November 2026\n"
+                  f"To: Jane\nSubject: Quote\n\nIs the quote fixed?\n\n{_FULL_TEXT}")
+
+
+def _draft_row(body: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        provider_message_id="pm-d", subject="Re: Quote",
+        to_addresses=[{"email": "kim@client.test"}], cc_addresses=[], bcc_addresses=[],
+        body_text=body, thread_id=None)
+
+
+async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
+                      expect: Any = None) -> dict[str, Any]:
+    """One ``POST /email/drafts/send`` through the real route, with a fake
+    session and a fake provider. Answers the kwargs of the signing update."""
+    sent: dict[str, Any] = {}
+
+    class _Provider:
+        async def update_draft(self, pmid: str, **kw: Any) -> str:
+            sent.update(kw)
+            return pmid
+
+        async def send_draft(self, pmid: str) -> None:
+            sent["sent"] = pmid
+
+        async def get_message_body(self, _pmid: str) -> Any:
+            return SimpleNamespace(body_text=body, body_html="")
+
+    @asynccontextmanager
+    async def _session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+        yield db
+
+    @asynccontextmanager
+    async def _provider_session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(provider=_Provider())
+
+    async def _owner(*_a: Any, **_k: Any) -> None:
+        return None
+
+    db.draft = _draft_row(body)
+    monkeypatch.setattr(drafting, "_tenant_session", _session)
+    monkeypatch.setattr(drafting, "provider_session", _provider_session)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _owner)
+    await drafting.send_draft_endpoint(drafting.DraftSendRequest(
+        account_id=_ACC, draft_id=_DRAFT, expect=expect), BackgroundTasks(), user=_ME)
+    return sent
+
+
+def _one_table_above(html: str, marker: str) -> None:
+    assert html.count(_LAYOUT_TABLE) == 1, html
+    assert html.index(_LAYOUT_TABLE) < html.index(marker), html
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_a_compact_reply_in_the_quote_keeps_the_table_above_the_quote(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """Defect 1 of the audit (done-when a). A draft path wrote the full form
+    above the quote, and the quote holds an earlier compact reply."""
+    _flag(monkeypatch, "*")
+    body = f"{_NEW_TEXT}\n\n{_FULL_TEXT}\n\n{_QUOTE_WITH_COMPACT}"
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    _one_table_above(sent["body_html"], "Kim wrote:")
+    text = sent["body_text"]
+    # One form above the quote, and the quote stays as it was.
+    assert text.split(_MARKER)[0].count("Jane Doe") == 1, text
+    assert text.endswith(_QUOTE_WITH_COMPACT), text
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_a_compact_draft_above_a_compact_quote_is_kept_once(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """Done-when a for ``/drafts/send``: the new text holds the compact form,
+    and so does the quote."""
+    _flag(monkeypatch, "*")
+    body = f"{_NEW_TEXT}\n\n{_SHORT_TEXT}\n\n{_QUOTE_WITH_COMPACT}"
+    sent = await _send_draft(monkeypatch, _Db("", _template(reply_mode)), body)
+    _one_table_above(sent["body_html"], "Kim wrote:")
+    assert sent["body_text"].split(_MARKER)[0].count("Jane Doe") == 1, sent["body_text"]
+    assert sent["sent"] == "pm-d"
+
+
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+async def test_sg5a_a_compact_body_sent_as_new_carries_the_name_once(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """Defect 2 of the audit. A body that holds the compact form goes out as
+    ``new`` through ``/email/drafts/send`` and through ``/email/send``."""
+    _flag(monkeypatch, "*")
+    body = f"Hi Kim,\n\nThe plan is attached.\n\n{_SHORT_TEXT}"
+    drafted = await _send_draft(monkeypatch, _Db("", _template(reply_mode)), body)
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, None)
+    for out in (drafted, sent):
+        assert out["body_text"].count("Jane Doe") == 1, out["body_text"]
+        assert out["body_html"].count("Jane Doe") == 1, out["body_html"]
+        assert out["body_html"].count(_LAYOUT_TABLE) == 1
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_a_form_only_in_the_quote_gets_the_signature_above_it(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """Done-when b. The quote holds a form and the new text holds none, so
+    the send adds ``of(kind)`` above the quote."""
+    _flag(monkeypatch, "*")
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+    body = f"{_NEW_TEXT}\n\n{_QUOTE_WITH_COMPACT}"
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    _one_table_above(sent["body_html"], "Kim wrote:")
+    above = sent["body_text"].split(_MARKER)[0]
+    assert signature_text(forms.of("reply")) in above, sent["body_text"]
+    # /drafts/send asks for ``new``. The Outlook quote holds the full form.
+    body = f"{_NEW_TEXT}\n\n{_OUTLOOK_QUOTE}"
+    sent = await _send_draft(monkeypatch, _Db("", _template(reply_mode)), body)
+    _one_table_above(sent["body_html"], "From: Kim")
+    assert _FULL_TEXT in sent["body_text"].split("From: Kim")[0], sent["body_text"]
+
+
+# ── 7. SG-5a rule 7: the bytes of main are pinned (done-when c and e) ───────
+#
+# The flag is off, or it is on with no row or a ``custom`` row. Each send, the
+# draft backstop and the seal give the bytes that main gave. Each golden below
+# was taken from main at ``f7550b128``, before the SG-5a change. A compare with
+# ``build_signed_bodies`` would move with the code, so the goldens are literal.
+
+#: A stored signature of one line. It still matches behind the ``> `` mark,
+#: so main finds it in the quote and adds no second one.
+_STORED_LINE = "Ravi Kumar | Acme Ltd"
+_QUOTE_WITH_STORED = f"{_MARKER}\n> Is the quote fixed?\n>\n> {_STORED_LINE}"
+#: Done-when c: a stored signature with a line of five underscores, as its
+#: first line and as a middle line. ``split_quoted_text`` reads that line as
+#: the start of a quote.
+_UNDERSCORE_FIRST = "_____\nRavi Kumar\nAcme Ltd"
+_UNDERSCORE_MIDDLE = "Ravi Kumar\n_____\nAcme Ltd"
+
+#: ``(flag, row)`` of each rule 7 case.
+_RULE_7_CASES: dict[str, tuple[str, Any]] = {
+    "flag-off-template-row": ("", _template("short")),
+    "flag-on-no-row": ("*", None),
+    "flag-on-custom-row": ("*", _template("short", mode="custom", layout=None)),
+}
+
+
+async def _backstop(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str) -> str:
+    """The text that ``PUT /email/drafts`` gives the provider for a new draft:
+    the body after the signature backstop."""
+    made: dict[str, Any] = {}
+
+    class _Provider:
+        async def create_draft(self, **kw: Any) -> str:
+            made.update(kw)
+            return "pm-new"
+
+    @asynccontextmanager
+    async def _session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+        yield db
+
+    @asynccontextmanager
+    async def _provider_session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(provider=_Provider(), owner_email=_ME.email)
+
+    async def _nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    async def _local(*_a: Any, **_k: Any) -> str:
+        return "d-1"
+
+    async def _saved(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(drafting, "_tenant_session", _session)
+    monkeypatch.setattr(drafting, "provider_session", _provider_session)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_upsert_local_draft", _local)
+    monkeypatch.setattr(drafting, "_fetch_message_dict", _saved)
+    monkeypatch.setattr(drafting, "_is_gmail", lambda _p: False)
+    await drafting.upsert_draft(drafting.DraftUpsertRequest(
+        account_id=_ACC, to=["kim@client.test"], subject="Re: Quote", body=body), _ME)
+    return made["body_text"]
+
+
+async def _seal(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str) -> str:
+    """The ``text_digest`` of ``GET /email/drafts/seal`` for a draft of ``body``."""
+    from gateway.routes.email import account_ref
+
+    class _Provider:
+        async def get_message_body(self, _pmid: str) -> Any:
+            return SimpleNamespace(body_text=body, body_html="")
+
+    @asynccontextmanager
+    async def _session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+        yield db
+
+    @asynccontextmanager
+    async def _provider_session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(provider=_Provider())
+
+    async def _nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    async def _account(_db: Any, value: str, *_a: Any, **_k: Any) -> str:
+        return value
+
+    db.draft = _draft_row(body)
+    monkeypatch.setattr(drafting, "_tenant_session", _session)
+    monkeypatch.setattr(drafting, "provider_session", _provider_session)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(account_ref, "resolve_account_filter", _account)
+    out = await drafting.draft_seal(account_id=_ACC, draft_id=_DRAFT, user=_ME)
+    return out["text_digest"]
+
+
+async def _main_paths(monkeypatch: pytest.MonkeyPatch, case: str, stored: str,
+                      body: str) -> dict[str, Any]:
+    """What each path gives for ``body``, under one rule 7 case."""
+    flag, row = _RULE_7_CASES[case]
+    _flag(monkeypatch, flag)
+    out: dict[str, Any] = {}
+    for name, reply_to in (("send_reply", "local-1"), ("send_new", None)):
+        db = _Db(stored, row)
+        sent = await _send(monkeypatch, db, body, reply_to)
+        out[name] = (sent["body_text"], sent["body_html"])
+        if not flag:
+            assert db.sql == [sig.STORED_SIGNATURE_SQL], db.sql
+    sent = await _send_draft(monkeypatch, _Db(stored, row), body)
+    out["drafts_send"] = (sent["body_text"], sent["body_html"])
+    out["backstop"] = await _backstop(monkeypatch, _Db(stored, row), body)
+    out["seal"] = await _seal(monkeypatch, _Db(stored, row), body)
+    return out
+
+
+#: The SG-5a rule 7 bodies: ``(stored signature, body)``.
+_PINNED_BODIES: dict[str, tuple[str, str]] = {
+    "stored-only-in-the-quote": (_STORED_LINE, f"{_NEW_TEXT}\n\n{_QUOTE_WITH_STORED}"),
+    "underscore-first-above-a-quote": (
+        _UNDERSCORE_FIRST, f"{_NEW_TEXT}\n\n{_UNDERSCORE_FIRST}\n\n{_QUOTE_WITH_STORED}"),
+    "underscore-middle-above-a-quote": (
+        _UNDERSCORE_MIDDLE, f"{_NEW_TEXT}\n\n{_UNDERSCORE_MIDDLE}\n\n{_QUOTE_WITH_STORED}"),
+}
+
+#: Main's HTML part of each send, and main's seal digest, for each body of
+#: :data:`_PINNED_BODIES`. Main sent each text unchanged, and its backstop
+#: gave each body unchanged. Main swapped the stored signature INSIDE the quote
+#: of ``stored-only-in-the-quote``. A ``custom`` form keeps that (decision 3).
+_MAIN_GOLDEN: dict[str, tuple[str, str]] = {
+    "stored-only-in-the-quote": (
+        "Hi Kim,<br><br>The quote stands.<br><br>On Mon, 9 Nov 2026, Kim wrote:<br>"
+        "&gt; Is the quote fixed?<br>&gt;<br>&gt; <br><br>Ravi Kumar | Acme Ltd",
+        "536faffad6595a4f77ee42f897f06e3d579738234c8dfdcb4327dc5564b1f771"),
+    "underscore-first-above-a-quote": (
+        "Hi Kim,<br><br>The quote stands.<br><br>_____<br>Ravi Kumar<br>Acme Ltd<br><br>"
+        "On Mon, 9 Nov 2026, Kim wrote:<br>&gt; Is the quote fixed?<br>&gt;<br>"
+        "&gt; Ravi Kumar | Acme Ltd",
+        "55b36ba341d1e8fe1e9a24fe12bcdc21653ccb0c85dee06438210063f47dea58"),
+    "underscore-middle-above-a-quote": (
+        "Hi Kim,<br><br>The quote stands.<br><br>Ravi Kumar<br>_____<br>Acme Ltd<br><br>"
+        "On Mon, 9 Nov 2026, Kim wrote:<br>&gt; Is the quote fixed?<br>&gt;<br>"
+        "&gt; Ravi Kumar | Acme Ltd",
+        "55b36ba341d1e8fe1e9a24fe12bcdc21653ccb0c85dee06438210063f47dea58"),
+}
+
+
+@pytest.mark.parametrize("body_name", list(_PINNED_BODIES))
+@pytest.mark.parametrize("case", list(_RULE_7_CASES))
+async def test_sg5a_rule_7_each_path_gives_the_bytes_of_main(
+    monkeypatch: pytest.MonkeyPatch, case: str, body_name: str,
+) -> None:
+    """Done-when e, and c for a ``custom`` mailbox. With the flag off, only
+    ``STORED_SIGNATURE_SQL`` runs (``_main_paths`` checks it)."""
+    stored, body = _PINNED_BODIES[body_name]
+    html, seal = _MAIN_GOLDEN[body_name]
+    out = await _main_paths(monkeypatch, case, stored, body)
+    for path in ("send_reply", "send_new", "drafts_send"):
+        assert out[path] == (body, html), (path, out[path])
+    assert out["backstop"] == body
+    assert out["seal"] == seal
+
+
+@pytest.mark.parametrize("stored", [_UNDERSCORE_FIRST, _UNDERSCORE_MIDDLE],
+                         ids=["first-line", "middle-line"])
+async def test_sg5a_a_stored_form_with_an_underscore_line_is_found_once(
+    monkeypatch: pytest.MonkeyPatch, stored: str,
+) -> None:
+    """Done-when c with a ``template`` row: the draft was written in ``custom``
+    mode, and the mode changed before the send. ``split_quoted_text`` cuts at
+    the underscore line, but the form starts above the quote, so it counts."""
+    _flag(monkeypatch, "*")
+    body = f"{_NEW_TEXT}\n\n{stored}\n\n{_QUOTE_WITH_STORED}"
+    sent = await _send(monkeypatch, _Db(stored, _template("short")), body, "local-1")
+    drafted = await _send_draft(monkeypatch, _Db(stored, _template("short")), body)
+    for out in (sent, drafted):
+        assert out["body_text"] == body
+        assert out["body_html"].count("Ravi Kumar<br>") == 1, out["body_html"]
+        assert "Jane Doe" not in out["body_html"]
+        assert out["body_html"].index("Acme Ltd") < out["body_html"].index("Kim wrote:")
+
+
+# ── 8. SG-5a: the one quote rule and the one form of the seals ──────────────
+
+
+@pytest.mark.parametrize(("body", "want"), [
+    ("Hi\n\nRavi Kumar\n\nOn Mon, Kim wrote:\n> q", True),        # above the quote
+    ("Hi\n\nOn Mon, Kim wrote:\n> Ravi Kumar", False),            # only in the quote
+    ("Hi\n\nRavi Kumar\n\nOn Mon, Kim wrote:\n> Ravi Kumar", True),  # first match above
+    ("Hi\n\nNo form here.", False),
+    ("Hi\n\nRavi Kumar", True),                                   # no quote at all
+])
+def test_sg5a_held_above_quote_reads_the_first_match(body: str, want: bool) -> None:
+    assert sig.held_above_quote("Ravi Kumar", body) is want
+    # With ``quoted_thread`` False the whole body is new text (task 3605).
+    assert sig.held_above_quote("Ravi Kumar", body, quoted_thread=False) is (
+        "Ravi Kumar" in body)
+
+
+def test_sg5a_a_form_that_starts_with_the_quote_marker_counts() -> None:
+    """Done-when c. ``split_quoted_text`` cuts at the underscore line, so the
+    quote starts exactly where the form starts. That match counts."""
+    body = f"{_NEW_TEXT}\n\n{_UNDERSCORE_FIRST}\n\n{_QUOTE_WITH_STORED}"
+    assert sig.held_above_quote(_UNDERSCORE_FIRST, body) is True
+    assert sig.held_above_quote(_UNDERSCORE_MIDDLE, f"{_NEW_TEXT}\n\n{_UNDERSCORE_MIDDLE}")
+
+
+def test_sg5a_only_a_rendered_form_takes_the_quote_rule() -> None:
+    """Decision 3. The same body and forms: a ``custom`` mailbox keeps the
+    search of main and finds the form in the quote. A rendered one does not."""
+    body = f"{_NEW_TEXT}\n\n{_QUOTE_WITH_COMPACT}"
+    custom = sig.SignatureForms(stored="", full=_FULL_TEXT, short=_SHORT_TEXT,
+                                reply_mode="short")
+    rendered = sig.SignatureForms(stored="", full=_FULL_TEXT, short=_SHORT_TEXT,
+                                  reply_mode="short", rendered=True)
+    assert custom.for_body("reply", body) == _SHORT_TEXT
+    assert rendered.for_body("reply", body) == _SHORT_TEXT
+    assert build_signed_bodies(_SHORT_TEXT, body)[0] == body  # main: held in the quote
+    signed = build_signed_bodies(_SHORT_TEXT, body, above_quote=True)[0]
+    assert signed.index(_SHORT_TEXT) < signed.index(_MARKER)
+    # A compact body sent as ``new``: only the rendered search finds it.
+    compact = f"Hi Kim,\n\n{_SHORT_TEXT}"
+    assert custom.for_body("new", compact) == _FULL_TEXT
+    assert rendered.for_body("new", compact) == _SHORT_TEXT
+
+
+#: The three seals of a draft (decision 9): the send and its seal check, the
+#: seal route of the card, and the seal of the held card.
+_SEALS = (
+    ("routes/email/automation/drafting.py", "send_draft_endpoint"),
+    ("routes/email/automation/drafting.py", "draft_seal"),
+    ("routes/email/automation/held_card.py", "seal_of"),
+)
+
+
+@pytest.mark.parametrize("seal", _SEALS, ids=lambda s: s[1])
+def test_sg5a_the_three_seals_take_one_form(seal: tuple[str, str]) -> None:
+    """Each seal takes its form from ``draft_form``, and no seal picks a form
+    of its own. Otherwise a chat-card send of a compact reply answers 409."""
+    rel, name = seal
+    called = {_name(c) for c in _calls(_functions(_GATEWAY / rel)[name])}
+    assert "draft_form" in called, (rel, name)
+    assert not called & {"of", "for_body", "resolve_signature"}, (rel, name, called)
+
+
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+async def test_sg5a_the_backstop_signs_above_a_quote_that_holds_the_form(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """The backstop of ``PUT /email/drafts`` uses the quote rule too. A new
+    text with no form, above an Outlook quote that holds the full form, gets
+    the form above the quote. On main the draft kept no signature of its own."""
+    _flag(monkeypatch, "*")
+    body = f"{_NEW_TEXT}\n\n{_OUTLOOK_QUOTE}"
+    drafted = await _backstop(monkeypatch, _Db("", _template(reply_mode)), body)
+    assert _FULL_TEXT in drafted.split("From: Kim")[0], drafted
+    # A body that holds the compact form above the quote keeps it, once.
+    body = f"{_NEW_TEXT}\n\n{_SHORT_TEXT}\n\n{_QUOTE_WITH_COMPACT}"
+    drafted = await _backstop(monkeypatch, _Db("", _template(reply_mode)), body)
+    assert drafted == body
+
+
+def test_sg5a_each_strip_drops_the_form_that_its_text_holds() -> None:
+    """``_fold_own`` folds each text less its own form. A draft that holds the
+    compact form and its record that holds the full form fold the same, so
+    the chat finds its own draft again."""
+    forms = sig.SignatureForms(stored="", full=_FULL_TEXT, short=_SHORT_TEXT,
+                               reply_mode="short", rendered=True)
+    bare = drafting._fold_own(forms, _NEW_TEXT)
+    assert drafting._fold_own(forms, f"{_NEW_TEXT}\n\n{_SHORT_TEXT}") == bare
+    assert drafting._fold_own(forms, f"{_NEW_TEXT}\n\n{_FULL_TEXT}") == bare
+
+
+# ── 9. SG-5a review round 2: the trailing quote, and the frozen bytes of main ─
+#
+# P1 of the review on ``494fcec11``: a quote mark ABOVE the seeded form made
+# the form read as quoted, so the send added a second form. The quote is now
+# the trailing quote block (``quoting.trailing_quote_start``). A ``>`` block
+# quotes only itself, and a From and Sent block quotes to the end only when no
+# ``>`` block trails it. A Forwarded line, an Original Message line, a line of
+# underscores and a bare "On ... wrote:" still quote to the end (the limit of
+# a pasted forward, §23.3.6). P3: a quote at line 0 is a quote too.
+
+_TRAIL = f"{_MARKER}\n> Is the quote fixed?"
+#: The member answers two points of the mail between its quoted lines.
+_INLINE = "Hi Kim,\n\n> Is the quote fixed?\n\nYes, it is.\n\n> And the date?\n\nMonday."
+#: The member pastes a mail header and its text above the form.
+_FROM_SENT = ("Hi Kim,\n\nRavi wrote this to me:\n\nFrom: Ravi <ravi@acme.test>\n"
+              "Sent: Monday, 9 November 2026\nTo: Jane\nSubject: Specs\n\n"
+              "The specs are fine.")
+#: The member pastes a forwarded mail above the form.
+_PASTED_FWD = ("Hi Kim,\n\nSee the mail of Ravi:\n\n---------- Forwarded message ---------\n"
+               "From: Ravi <ravi@acme.test>\nDate: Mon, 9 Nov 2026\nSubject: Specs\n\n"
+               "The specs are fine.")
+
+#: ``(name, body)`` of each P1 input. Each one holds one form, under a quote
+#: mark, above the trailing quote or with no trailing quote.
+_P1_BODIES: dict[str, str] = {
+    "inline-answer-above-a-quote": f"{_INLINE}\n\n{{form}}\n\n{_TRAIL}",
+    "inline-answer-no-trailing-quote": f"{_INLINE}\n\n{{form}}",
+    "inline-answer-at-line-0": "> Is the quote fixed?\n\nYes, it is.\n\n{form}",
+    "from-sent-block-above-a-quote": f"{_FROM_SENT}\n\n{{form}}\n\n{_TRAIL}",
+}
+
+
+def _count(out: dict[str, Any]) -> tuple[int, int, int]:
+    return (out["body_text"].count("Jane Doe"), out["body_html"].count("Jane Doe"),
+            out["body_html"].count(_LAYOUT_TABLE))
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+@pytest.mark.parametrize("form", ["full", "short"])
+@pytest.mark.parametrize("name", list(_P1_BODIES))
+async def test_sg5a_a_quote_mark_above_the_form_gives_one_signature(
+    monkeypatch: pytest.MonkeyPatch, name: str, form: str, reply_mode: str,
+) -> None:
+    """P1 (done-when a). Each body holds one form under a quote mark. The
+    send keeps it, through ``/email/send`` (a reply and new mail) and through
+    ``/email/drafts/send``. Before the fix each one carried "Jane Doe" two
+    times."""
+    _flag(monkeypatch, "*")
+    body = _P1_BODIES[name].format(form=_FULL_TEXT if form == "full" else _SHORT_TEXT)
+    outs = [await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1"),
+            await _send(monkeypatch, _Db("", _template(reply_mode)), body, None),
+            await _send_draft(monkeypatch, _Db("", _template(reply_mode)), body)]
+    for out in outs:
+        assert out["body_text"] == body
+        assert _count(out) == (1, 1, 1), out["body_html"]
+    assert await _backstop(monkeypatch, _Db("", _template(reply_mode)), body) == body
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_an_inline_answer_with_no_form_is_signed_above_the_trailing_quote(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """The send signs where the rule says that the quote starts. The form goes
+    under the last answer and above the trailing quote, not between "Hi Kim"
+    and the first quoted line."""
+    _flag(monkeypatch, "*")
+    body = f"{_INLINE}\n\n{_TRAIL}"
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+    want = signature_text(forms.of("reply"))
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    assert sent["body_text"] == f"{_INLINE}\n\n{want}\n\n{_TRAIL}", sent["body_text"]
+    _one_table_above(sent["body_html"], "Kim wrote:")
+    assert sent["body_html"].index("Monday.") < sent["body_html"].index(_LAYOUT_TABLE)
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """The limit of §23.3.6. A Forwarded line quotes to the end, so the form
+    under a pasted forward reads as part of the forward. The send adds
+    ``of(kind)`` above the Forwarded line. The same rule keeps done-when b for
+    a forward of a mail that holds the form and ends in a ``>`` quote."""
+    _flag(monkeypatch, "*")
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+    want = signature_text(forms.of("reply"))
+    body = f"{_PASTED_FWD}\n\n{_FULL_TEXT}\n\n{_TRAIL}"
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    head, _, tail = sent["body_text"].partition("---------- Forwarded message")
+    assert head == "Hi Kim,\n\nSee the mail of Ravi:\n\n" + want + "\n\n", head
+    assert tail.count("Jane Doe") == 1
+    # Done-when b: a forward of a mail that holds the form, with no new form.
+    body = f"{_PASTED_FWD}\n\n{_SHORT_TEXT}\n\n{_TRAIL}"
+    assert not sig.held_above_quote(_SHORT_TEXT, body)
+    assert forms.for_body("reply", body) == forms.of("reply")
+
+
+@pytest.mark.parametrize("body", [
+    f"{_QUOTE_WITH_COMPACT}",
+    f"---------- Forwarded message ---------\nFrom: Jane\n\n{_SHORT_TEXT}\n\nThe plan.",
+    f"> Is the quote fixed?\n>\n> {_SHORT_TEXT}",
+], ids=["on-wrote", "forwarded", "bare-marks"])
+async def test_sg5a_a_form_in_a_quote_at_line_0_never_counts(
+    monkeypatch: pytest.MonkeyPatch, body: str,
+) -> None:
+    """P3. The body is a quote from line 0, and the quote holds the compact
+    form. The form never counts, so the send adds one after the quote, as main
+    signs a bare quote. The table is never put inside a quoted line. Review
+    round 3: a form that CLOSES a quote from line 0 on lines of its own counts
+    (section 10), so the forwarded body here holds the form above its text."""
+    _flag(monkeypatch, "*")
+    assert sig.held_above_quote(_SHORT_TEXT, body) is False
+    sent = await _send_draft(monkeypatch, _Db("", _template("short")), body)
+    assert sent["body_text"] == f"{body}\n\n{_FULL_TEXT}", sent["body_text"]
+    html = sent["body_html"]
+    assert html.count(_LAYOUT_TABLE) == 1, html
+    assert html.index(_LAYOUT_TABLE) > html.index("The plan." if "plan" in body else "fixed?")
+    assert "&gt; <br><br><table" not in html, html
+
+
+@pytest.mark.parametrize(("body", "want"), [
+    (f"{_INLINE}\n\nRavi Kumar\n\n{_TRAIL}", True),          # an inline answer
+    (f"{_FROM_SENT}\n\nRavi Kumar\n\n{_TRAIL}", True),       # a pasted header
+    (f"{_PASTED_FWD}\n\nRavi Kumar\n\n{_TRAIL}", False),     # the limit
+    (f"{_TRAIL}\n> Ravi Kumar", False),                      # P3: a quote at line 0
+    (f"Hi\n\n{_OUTLOOK_QUOTE}\n\nRavi Kumar", False),        # an Outlook quote to the end
+    ("Hi\n\nOn Mon, Kim wrote:\nRavi Kumar", False),         # a bare "wrote:" quotes to the end
+    ("Ravi Kumar\n\n> q\n\nanswer", True),
+])
+def test_sg5a_the_quote_is_the_trailing_quote_block(body: str, want: bool) -> None:
+    assert sig.held_above_quote("Ravi Kumar", body) is want
+
+
+# The frozen code of main at ``092093d0d``, the oracle of rule 7. A ``custom``
+# form, and a send with ``above_quote`` False, must give these bytes.
+
+
+def _main_build_signed_bodies(
+    signature: str, body_text: str, body_html: str | None = None, *,
+    quoted_thread: bool = True,
+) -> tuple[str, str | None]:
+    from gateway.routes.email.quoting import split_quoted_html, split_quoted_text
+    from gateway.routes.email.signature import _text_to_html, signature_html
+
+    s = (signature or "").strip()
+    if not s:
+        return body_text, body_html
+    sig_text, sig_html = signature_text(s), signature_html(s)
+    body_text = body_text or ""
+    if sig_text and sig_text in body_text:
+        if body_html and body_html.strip():
+            return body_text, body_html
+        idx = body_text.find(sig_text)
+        pre = body_text[:idx].rstrip("\n")
+        post = body_text[idx + len(sig_text):].strip("\n")
+        out_html = f"{_text_to_html(pre)}<br><br>{sig_html}" if pre else sig_html
+        if post:
+            out_html += f"<br><br>{_text_to_html(post)}"
+        return body_text, out_html
+    main_text, quoted_text = (split_quoted_text(body_text) if quoted_thread
+                              else (body_text, ""))
+    out_text = f"{main_text.rstrip()}\n\n{sig_text}" if main_text.strip() else sig_text
+    if quoted_text:
+        out_text = f"{out_text}\n\n{quoted_text}"
+    if body_html and body_html.strip():
+        main_html, quoted_html = (split_quoted_html(body_html) if quoted_thread
+                                  else (body_html, ""))
+        out_html = f"{main_html}<br><br>{sig_html}{quoted_html}"
+    else:
+        out_html = f"{_text_to_html(main_text)}<br><br>{sig_html}"
+        if quoted_text:
+            out_html += f"<br><br>{_text_to_html(quoted_text)}"
+    return out_text, out_html
+
+
+def _main_for_body(forms: sig.SignatureForms, kind: str, body_text: str | None) -> str:
+    def held(s: str) -> bool:
+        t = signature_text(s)
+        return bool(t) and t in (body_text or "")
+
+    signature = forms.of(kind)
+    if held(signature):
+        return signature
+    for other in (forms.full, forms.stored):
+        if other != signature and held(other):
+            return other
+    return signature
+
+
+def _corpus() -> list[str]:
+    """Bodies with each quote shape, and each place of a form."""
+    forms = [_STORED_LINE, _UNDERSCORE_FIRST, _UNDERSCORE_MIDDLE, _FULL_TEXT, _SHORT_TEXT, ""]
+    news = ["", "Hi Kim,\n\nThe quote stands.", _INLINE, _FROM_SENT, _PASTED_FWD,
+            "> Is it fixed?\n\nYes."]
+    quotes = ["", _TRAIL, _QUOTE_WITH_COMPACT, _QUOTE_WITH_STORED, _OUTLOOK_QUOTE,
+              f"---------- Forwarded message ---------\nFrom: Kim\n\nq\n\n{_FULL_TEXT}",
+              "-----Original Message-----\nFrom: Kim\n\nq", "_____\nFrom: Kim\nSent: Mon\n\nq"]
+    bodies = []
+    for new in news:
+        for form in forms:
+            for quote in quotes:
+                parts = [p for p in (new, form, quote) if p]
+                bodies.append("\n\n".join(parts))
+                bodies.append("\n\n".join(reversed(parts)))
+    return bodies
+
+
+@pytest.mark.parametrize("stored", [_STORED_LINE, _UNDERSCORE_FIRST, "<p>Ravi <b>Kumar</b></p>",
+                                    _FULL_TEXT, "", "-- \nRavi Kumar"])
+def test_sg5a_a_custom_form_gives_the_frozen_bytes_of_main(stored: str) -> None:
+    """Rule 7 over a corpus (P1 of the review: keep the equivalence). A form
+    with ``rendered`` False, and a send with ``above_quote`` False, give the
+    bytes of the frozen code of main for each body, kind and quote mode."""
+    shapes = [sig.SignatureForms(stored=stored, full=stored),
+              sig.SignatureForms(stored=stored, full=stored, reply_mode="none"),
+              sig.SignatureForms(stored=stored, full=_FULL_TEXT, short=_SHORT_TEXT,
+                                 reply_mode="short")]
+    html_parts = [None, "<p>Hi</p><div class=\"gmail_quote\">q</div>"]
+    checked = 0
+    for body in _corpus():
+        for forms in shapes:
+            for kind in sig.SIGNATURE_KINDS:
+                signature = forms.for_body(kind, body)
+                assert signature == _main_for_body(forms, kind, body), (kind, body)
+                for html in html_parts:
+                    for quoted in (True, False):
+                        assert build_signed_bodies(
+                            signature, body, html, quoted_thread=quoted,
+                        ) == _main_build_signed_bodies(
+                            signature, body, html, quoted_thread=quoted), body
+                        checked += 1
+    assert checked > 4000
+
+
+# ── 10. SG-5a review round 3: a form under a quote at line 0 ────────────────
+#
+# P1 of the review on ``7c0a7f9ad``. A body with no new text starts with a
+# quote that runs to the end. A writer that signs as main does adds the form
+# at the END of such a body, inside that quote. The next save or send then
+# added a second form. A form that closes such a body on lines of its own now
+# counts (``signature.held_above_quote``).
+
+#: Bodies that are only a quote from line 0 that runs to the end.
+_LINE_0_QUOTES: dict[str, str] = {
+    "forwarded": ("---------- Forwarded message ----------\nFrom: Ravi <ravi@acme.test>\n"
+                  "Subject: Specs\n\nThe specs are fine."),
+    "outlook": ("From: Bob <bob@acme.test>\nSent: Monday, 9 November 2026\nTo: Jane\n"
+                "Subject: Specs\n\nThe specs are fine."),
+    "underscores": "________________________________\nFrom: Bob\nSent: Monday\n\nThe specs are fine.",
+}
+
+
+async def _rule_forward(quote: str, signature: str) -> str:
+    """The body that a rule FORWARD with no content writes, through the real
+    action (``actions._apply_rule_actions``). It signs with the call of main."""
+    from unittest.mock import AsyncMock, patch
+
+    from gateway.routes.email.automation import actions
+
+    made: dict[str, Any] = {}
+
+    class _Provider:
+        async def create_draft(self, **kw: Any) -> str:
+            made.update(kw)
+            return "pm-rule"
+
+    body = quote.split("\n\n", 1)[1]
+    with patch.object(actions, "_skip_for_paired_mailbox", AsyncMock(return_value=False)):
+        done = await actions._apply_rule_actions(
+            AsyncMock(), _Provider(), "msg-1", "pm-parent",
+            [{"type": "FORWARD", "content": "", "to_address": "geo@acme.test"}],
+            email={"from": "Ravi <ravi@acme.test>", "subject": "Specs", "body": body},
+            signature=signature)
+    assert done == ["FORWARD"], done
+    return made["body_text"]
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+@pytest.mark.parametrize("writer", ["backstop", "rule-forward"])
+@pytest.mark.parametrize("name", list(_LINE_0_QUOTES))
+async def test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once(
+    monkeypatch: pytest.MonkeyPatch, name: str, writer: str, reply_mode: str,
+) -> None:
+    """P1 of review round 3. A writer signs a body that is only a quote from
+    line 0. Two more saves through the backstop, then each send, keep one
+    form in the text and one in the HTML."""
+    _flag(monkeypatch, "*")
+    quote = _LINE_0_QUOTES[name]
+    if writer == "backstop":
+        body = await _backstop(monkeypatch, _Db("", _template(reply_mode)), quote)
+    else:
+        forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+        if name == "forwarded":
+            body = await _rule_forward(quote, forms.of("new"))
+        else:
+            body = append_signature_text(forms.of("new"), quote)  # main's call
+    assert body.count("Jane Doe") == 1, body
+    for _ in range(2):
+        again = await _backstop(monkeypatch, _Db("", _template(reply_mode)), body)
+        assert again == body, again
+    outs = [await _send_draft(monkeypatch, _Db("", _template(reply_mode)), body),
+            await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1"),
+            await _send(monkeypatch, _Db("", _template(reply_mode)), body, None)]
+    for out in outs:
+        assert out["body_text"] == body
+        assert _count(out) == (1, 1, 1), out["body_html"]
+    # The seal and the send agree on the form (decision 9).
+    assert await _seal(monkeypatch, _Db("", _template(reply_mode)), body)
+
+
+@pytest.mark.parametrize("name", list(_LINE_0_QUOTES))
+def test_sg5a_a_form_inside_the_text_of_a_line_0_quote_still_never_counts(name: str) -> None:
+    """The round 3 rule is narrow. A form that does not close the body, or
+    that sits on a quoted ``>`` line, still reads as part of the quote."""
+    quote = _LINE_0_QUOTES[name]
+    inside = quote.replace("The specs are fine.", f"{_SHORT_TEXT}\n\nThe specs are fine.")
+    assert sig.held_above_quote(_SHORT_TEXT, inside) is False
+    assert sig.held_above_quote(_SHORT_TEXT, f"{quote}\n\n{_SHORT_TEXT}") is True
+    assert sig.held_above_quote(_SHORT_TEXT, f"{quote}\n\n{_SHORT_TEXT}\n\n") is True
+    # A ``>`` quote at line 0: the form behind ``> `` stays quoted.
+    assert sig.held_above_quote(_SHORT_TEXT, f"{_TRAIL}\n> {_SHORT_TEXT}") is False
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_an_outlook_quote_over_a_quote_block_is_signed_under_the_new_text(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """Review round 3 note. An Outlook From and Sent quote holds a literal
+    ``>`` block, and the body holds no form. The send adds the form under the
+    new text and above the From line, where main signs."""
+    _flag(monkeypatch, "*")
+    body = (f"{_NEW_TEXT}\n\nFrom: Kim <kim@client.test>\nSent: Monday\nTo: Jane\n"
+            f"Subject: Quote\n\nIs the quote fixed?\n\n{_TRAIL}")
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+    want = signature_text(forms.of("reply"))
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    assert sent["body_text"].startswith(f"{_NEW_TEXT}\n\n{want}\n\nFrom: Kim"), sent["body_text"]
+    _one_table_above(sent["body_html"], "From: Kim")
+    # The next save sees that form, and adds no second one.
+    assert await _backstop(monkeypatch, _Db("", _template(reply_mode)),
+                           sent["body_text"]) == sent["body_text"]
+
+
+#: The shapes of the known limit of §23.3.6 (owner decision, 2026-11-29). Each
+#: one quotes to the end from line 0. A ``>`` quote is not one of them.
+_LIMIT_QUOTES: dict[str, str] = {
+    **_LINE_0_QUOTES,
+    "bare-wrote": "On Mon, 9 Nov 2026, Bob wrote:\nThe specs are fine.",
+}
+
+
+@pytest.mark.parametrize("name", list(_LIMIT_QUOTES))
+async def test_sg5a_known_limit_a_note_over_a_bare_signed_quote_gives_two_forms(
+    monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """KNOWN LIMIT, pinned on purpose (§23.3.6 "SG-5a known limits"). Flip
+    this test when a task fixes the limit, before ``EMAIL_SIGNATURE_TEMPLATES_ORGS``
+    holds any org.
+
+    A writer signs a body with no new text at its END (here the backstop of
+    ``PUT /email/drafts``). The member then types a note above it. The form at
+    the end now sits under new text, inside the quote, so it no longer counts.
+    The next save and the send each add a second form above the quote. This
+    test asserts the two forms of today. The ``>`` shape keeps one form."""
+    _flag(monkeypatch, "*")
+    signed = await _backstop(monkeypatch, _Db("", _template("short")), _LIMIT_QUOTES[name])
+    assert signed.count("Jane Doe") == 1, signed
+    noted = f"Geo, see below.\n\n{signed}"
+    saved = await _backstop(monkeypatch, _Db("", _template("short")), noted)
+    assert saved.count("Jane Doe") == 2, saved
+    sent = await _send_draft(monkeypatch, _Db("", _template("short")), noted)
+    assert sent["body_text"].count("Jane Doe") == 2, sent["body_text"]
+    # The ``>`` shape is fine: the form under a ``>`` block is new text.
+    quote = f"{_TRAIL}\n> Sure."
+    signed = await _backstop(monkeypatch, _Db("", _template("short")), quote)
+    noted = f"Geo, see below.\n\n{signed}"
+    assert await _backstop(monkeypatch, _Db("", _template("short")), noted) == noted

@@ -33,9 +33,10 @@ or a contact (``participant``), a sender domain to a CRM company
 AMBIGUOUS row for each candidate, at 1/n (§4.2). The candidates are directory
 fields only, never a private field of ``people``. A company domain is the
 host of its website. A free-mail domain of ``CONSUMER_DOMAINS``, a host of
-:data:`SITE_HOSTS` and a host that two companies share map to no company. A
-sender host that names one company also becomes an alias of its customer
-entity, through ``registry.add_aliases``.
+:data:`SITE_HOSTS` and a host that two companies share map to no company.
+The sweep makes no entity and writes no alias for a company (KG-31b). An
+entity that only an org mail made would tell a member who cannot read that
+mail that the mail exists. The ``domain_company`` edge holds the match.
 
 **The exact keys grow (KG-21).** Behind ``GRAPH_KEYS_ORGS``, the phone
 form reads each phone in E.164 form (:data:`KEY_FORMS`). A national number
@@ -46,10 +47,7 @@ the list, the sweep runs :data:`SWEEP_FORMS` as it did before KG-21.
 **Identifier rows follow the data.** An identifier row carries ``created_by``
 :data:`RESOLVER`. Each sweep sets its provenance and confidence to the match
 of today and deletes it when the match is gone (:func:`_reconcile`). A
-removed row (§4.4), a structural row and a page row never change. On a
-customer entity the sweep owns each host-shaped alias, and it removes one
-that is not the one-company host of its company today, through
-``registry.remove_aliases``.
+removed row (§4.4), a structural row and a page row never change.
 
 **When it runs.** The job kind :data:`SWEEP_KIND` runs on the shared job
 queue. :func:`seed` is a ``worker.seed_hooks`` hook. It enqueues one job for
@@ -97,7 +95,6 @@ from sqlalchemy import text
 
 from gateway.db import current_tenant, tenant_session
 from gateway.jobs import queue, worker
-from gateway.kb_entities import registry, visibility
 from gateway.routes.email.automation.identity import recipient_lists_sql
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.knowledge import core
@@ -351,7 +348,7 @@ _COMPANY_HOSTS = (
 )
 
 #: Each host that exactly one company of the org holds. A host that two
-#: companies share names no company, so it gives no edge and no alias.
+#: companies share names no company, so it gives no edge.
 _ONE_COMPANY_HOSTS = (
     f"SELECT min(c.t) AS t, c.k FROM ({_COMPANY_HOSTS}) AS c "
     "GROUP BY c.k HAVING count(DISTINCT c.t) = 1"
@@ -631,10 +628,16 @@ _ORG_NUMBERS_SQL = (
 )
 
 
+async def org_default_code(db: Any, org: str) -> DefaultCode | None:
+    """The default calling code of *org*, from its own WhatsApp numbers
+    (:func:`default_code`). KG-20 reads it for the phones of a Books customer."""
+    rows = (await db.execute(text(_ORG_NUMBERS_SQL), {"org": org})).fetchall()
+    return default_code([str(r[0] or "") for r in rows])
+
+
 async def _calling_params(db: Any, org: str) -> dict[str, Any]:
     """``:cc`` and ``:nsn`` of a ``calling`` form for *org*."""
-    rows = (await db.execute(text(_ORG_NUMBERS_SQL), {"org": org})).fetchall()
-    found = default_code([str(r[0] or "") for r in rows])
+    found = await org_default_code(db, org)
     return {"cc": found.code if found else None,
             "nsn": found.national if found else NATIONAL_DIGITS}
 
@@ -655,6 +658,155 @@ def sweep_forms(organization_id: str | None) -> tuple[EdgeForm, ...]:
     if not keys_allowed(organization_id):
         return SWEEP_FORMS
     return tuple(_REPLACES.get(f, f) for f in SWEEP_FORMS)
+
+# ── The KG-20 forms: the customers of a Books connection ────────────────────
+#
+# The keys of a Books customer come from an outside read, never from a table.
+# So each form reads them from bound arrays, and the keys live only in the
+# memory of the pass and in the parameters of one statement. No row holds a
+# key, a name or any field value: a row holds the two ids only (§3.4).
+# ``gateway/kb_entities/graph_connections.py`` runs the pass.
+
+def address_key(raw: Any) -> str:
+    """An address in its match form, as :func:`_address_key` makes it:
+    trimmed of spaces and in lower case. Empty unless it is ``LIKE
+    '%_@_%'``, the test of the address candidates."""
+    key = str(raw or "").strip(" ").lower()
+    return key if re.search(r".@.", key, re.S) else ""
+
+
+def domain_key(address: str) -> str:
+    """The domain of an address key, after its last ``@``
+    (:func:`_domain_of_sql`). Empty for a free-mail domain or no domain."""
+    found = re.search(r"@([^@]+)$", address or "")
+    host = found.group(1) if found else ""
+    if not re.fullmatch(r".+[.].+", host) or host in CONSUMER_DOMAINS:
+        return ""
+    return host
+
+
+def website_key(raw: Any) -> str:
+    """The host of a website, as :data:`_WEBSITE_HOST` reads it: lower case
+    first, then no scheme, no ``www.``, no port and no path."""
+    host = str(raw or "").strip(" ").lower()
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", host, count=1)
+    host = re.sub(r"^www[.]|[/:?#].*$", "", host)
+    if not re.fullmatch(r".+[.].+", host) or host in CONSUMER_DOMAINS:
+        return ""
+    return host
+
+
+#: The kinds of key of a Books customer, and the prefix of each in the
+#: contact form. The prefix keeps an address and a phone apart.
+CONNECTION_KEY_KINDS: tuple[str, ...] = ("address", "phone", "domain")
+
+#: The source end and its keys of the contact form: two bound arrays.
+_CONNECTION_IDS = (
+    "SELECT i.s AS s, i.k AS k FROM unnest(CAST(:conn_s AS text[]), "
+    "CAST(:conn_k AS text[])) AS i(s, k) WHERE CAST(:org AS uuid) IS NOT NULL"
+)
+
+#: The candidates of the contact form: the address candidates of KG-5 and the
+#: E.164 phone candidates of KG-21, each key with its prefix.
+_CONNECTION_CANDIDATES = (
+    "SELECT a.tk, a.t, 'a:' || a.k AS k FROM (" + _ADDRESS_CANDIDATES + ") AS a "
+    "UNION ALL SELECT p.tk, p.t, 'p:' || p.k FROM (" + _E164_CANDIDATES + ") AS p"
+)
+
+#: The rows of the contact form. Two counts, two rules:
+#:
+#: * ``c.n`` counts the candidates of ONE key. A key that
+#:   :data:`SHARED_KEY_MIN` candidates or more hold gives no row (KG-21).
+#: * ``n`` counts the DISTINCT candidates of one customer across ALL its keys,
+#:   as the company form does. One national phone gives two keys (the digits
+#:   as written and the default code with them), and an address is one more
+#:   key. Counted by key, each key could meet one other record at n = 1, and
+#:   one customer would link two records at 1.0 (review of KG-20, P1). Counted
+#:   by customer, two candidates give AMBIGUOUS rows for each. A person counts
+#:   as a candidate too, as in KG-5, and the form keeps the contacts.
+_CONNECTION_CONTACTS = (
+    f"WITH ids AS ({_CONNECTION_IDS}), cand AS ({_CONNECTION_CANDIDATES}), "
+    "counted AS (SELECT c.tk, c.t, c.k, count(*) OVER (PARTITION BY c.k) AS n "
+    "FROM cand c WHERE c.k <> ''), "
+    "met AS (SELECT DISTINCT i.s, c.tk, c.t FROM ids i JOIN counted c ON c.k = i.k "
+    f"WHERE c.n < {int(SHARED_KEY_MIN)}), "
+    "per AS (SELECT m.s, m.tk, m.t, count(*) OVER (PARTITION BY m.s) AS n FROM met m) "
+    "SELECT p.s AS s, p.t AS t, p.n AS n FROM per p WHERE p.tk = 'contact'"
+)
+
+#: Each company that a domain of a customer names, by the one KG-5 host rule.
+#: ``n`` counts the companies of one customer, so two give AMBIGUOUS rows.
+_CONNECTION_COMPANIES = (
+    "SELECT m.s AS s, m.t AS t, count(*) OVER (PARTITION BY m.s) AS n FROM ("
+    "SELECT DISTINCT i.s, o.t FROM unnest(CAST(:conn_ds AS text[]), "
+    "CAST(:conn_dk AS text[])) AS i(s, k) "
+    f"JOIN ({_ONE_COMPANY_HOSTS}) AS o ON o.k = i.k "
+    "WHERE CAST(:org AS uuid) IS NOT NULL) AS m"
+)
+
+#: The two forms of ``books_customer`` (§4.1). One form for each target kind,
+#: because the reconcile of a form owns every row of its ends and relation.
+CONNECTION_FORMS: tuple[EdgeForm, ...] = (
+    EdgeForm("books_customer", "connection_record", "contact", _CONNECTION_CONTACTS,
+             ambiguous=True, identifier=True, calling=True),
+    EdgeForm("books_customer", "connection_record", "company", _CONNECTION_COMPANIES,
+             ambiguous=True, identifier=True),
+)
+
+
+async def write_connection_edges(db: Any, org: str,
+                                 keys: list[tuple[str, str, str]]) -> SweepResult:
+    """Write the ``books_customer`` rows of one FULL pass of *org* (KG-20).
+
+    *keys* holds ``(source id, key kind, key)`` triples, the source id being
+    ``<connection id>:<record key>``. A key kind is one of
+    :data:`CONNECTION_KEY_KINDS`. *db* is a session bound to *org*.
+
+    ⚠️ Call it only after a read of EVERY record of the source. A pass that
+    stopped early writes nothing and calls no writer (review of KG-20, P2):
+    the shared rule and the counts need every customer. Each form first
+    reconciles its own rows: a row whose record or match is gone is deleted,
+    and each other row takes the count of today. A removed row keeps its key,
+    so no pass writes it again (§4.4).
+    """
+    contact_s: list[str] = []
+    contact_k: list[str] = []
+    domain_s: list[str] = []
+    domain_k: list[str] = []
+    for source_id, kind, key in keys:
+        if not source_id or not key:
+            continue
+        if kind == "address":
+            contact_s.append(source_id)
+            contact_k.append("a:" + key)
+        elif kind == "phone":
+            contact_s.append(source_id)
+            contact_k.append("p:" + key)
+        elif kind == "domain":
+            domain_s.append(source_id)
+            domain_k.append(key)
+        else:
+            raise ValueError(f"not a key kind: {kind!r}")
+    extra = await _calling_params(db, org) | {
+        "conn_s": contact_s, "conn_k": contact_k,
+        "conn_ds": domain_s, "conn_dk": domain_k}
+    result = SweepResult()
+    for form in CONNECTION_FORMS:
+        check_form(form)  # a bad form is a code defect: it raises, never logs
+        name = f"{form.relation}:{form.target_kind}"
+        try:
+            async with db.begin_nested():
+                updated, deleted = await _reconcile(db, org, form, extra)
+                made = await _write_edges(db, org, form, extra)
+        except Exception as exc:  # one form must not stop the other
+            _log.warning("graph.connections.form_failed", relation=form.relation,
+                         target_kind=form.target_kind, error=type(exc).__name__)
+            continue
+        result.written[name] = made
+        result.updated[name] = updated
+        result.deleted[name] = deleted
+    return result
+
 
 #: The pairs of one form, with the lowest ``n`` of each pair. ``{count}`` is
 #: ``1`` for a form that is not ``ambiguous``, or ``x.n``.
@@ -764,15 +916,12 @@ class SweepResult:
     """What one sweep of one org changed. Counts only.
 
     ``written``, ``updated`` and ``deleted`` count edges by relation.
-    ``aliases`` and ``aliases_removed`` count the domain aliases of customer
-    entities. ``total`` counts the edges written. ``changes`` counts every
-    row that the sweep changed, so a sweep with no change gives 0."""
+    ``total`` counts the edges written. ``changes`` counts every row that
+    the sweep changed, so a sweep with no change gives 0."""
 
     written: dict[str, int] = field(default_factory=dict)
     updated: dict[str, int] = field(default_factory=dict)
     deleted: dict[str, int] = field(default_factory=dict)
-    aliases: int = 0
-    aliases_removed: int = 0
 
     @property
     def total(self) -> int:
@@ -780,86 +929,11 @@ class SweepResult:
 
     @property
     def changes(self) -> int:
-        return (self.total + sum(self.updated.values()) + sum(self.deleted.values())
-                + self.aliases + self.aliases_removed)
-
-
-#: The most domain aliases that one sweep adds, and the most that it
-#: removes. Read at call time, so a test can lower it.
-ALIAS_BATCH = 1000
-
-
-#: An alias that looks like a host. On an entity of a CRM company, only the
-#: sweep writes such an alias, so the sweep owns it. The one shape lives in
-#: ``visibility.py``, which hides each such alias from every member (KG-31).
-_HOST_SHAPE = visibility.HOST_SHAPE
-
-
-def _alias_add_sql() -> str:
-    """Each one-company host that an email of the org sends from, and that
-    can still become an alias of the customer entity of that company.
-
-    It leaves out a host that the entity holds already, a host longer than
-    ``registry.ALIAS_MAX``, an entity at ``registry.ALIASES_MAX`` and an org
-    that is not the bound tenant, where ``ensure_entity`` makes nothing. So
-    no row that can never be written takes a place in the batch, and each
-    night's batch moves on. Ids and hosts only."""
-    return (
-        f"SELECT o.t AS company_id, o.k AS domain FROM ({_ONE_COMPANY_HOSTS}) AS o "
-        f"WHERE length(o.k) <= {int(registry.ALIAS_MAX)} "
-        f"AND CAST(:org AS uuid) = {registry.BOUND_TENANT_SQL} "
-        f"AND o.k IN (SELECT d.k FROM ({_SENDER_DOMAINS}) AS d) "
-        "AND NOT EXISTS (SELECT 1 FROM kb_entities e "
-        "WHERE e.organization_id = CAST(:org AS uuid) AND e.ref_table = 'crm_companies' "
-        "AND e.ref_id = CAST(o.t AS uuid) "
-        f"AND (cardinality(e.aliases) >= {int(registry.ALIASES_MAX)} "
-        "OR EXISTS (SELECT 1 FROM unnest(e.aliases) AS ea(v) WHERE lower(ea.v) = o.k))) "
-        "ORDER BY o.t, o.k LIMIT :n"
-    )
-
-
-def _alias_remove_sql() -> str:
-    """Each host-shaped alias of a customer entity that is not the host of
-    its company today.
-
-    That covers a company that changed its website, a host that two
-    companies now share, and a host of ``SITE_HOSTS`` or ``CONSUMER_DOMAINS``,
-    because none of them is a one-company host. The test is the shape of a host, so a dotted name such as
-    ``J.P.Morgan`` also matches. That is safe only while the sweep is the one
-    writer of these aliases: ``test_the_sweep_is_the_only_writer_of_company_aliases``
-    fences it. An entity of any other ``ref_table`` is never read here. Ids
-    and aliases only."""
-    return (
-        "SELECT e.id::text AS entity_id, ea.v AS domain "
-        "FROM kb_entities e CROSS JOIN LATERAL unnest(e.aliases) AS ea(v) "
-        f"LEFT JOIN ({_ONE_COMPANY_HOSTS}) AS o ON o.t = e.ref_id::text "
-        "WHERE e.organization_id = CAST(:org AS uuid) AND e.ref_table = 'crm_companies' "
-        f"AND lower(ea.v) ~ '{_HOST_SHAPE}' AND (o.k IS NULL OR lower(ea.v) <> o.k) "
-        "ORDER BY 1, 2 LIMIT :n"
-    )
-
-
-async def _sync_domain_aliases(db: Any, org: str) -> tuple[int, int]:
-    """Remove each host alias that no longer names its company, then add
-    each one-company sender host to the aliases of its customer entity. Both
-    go through the registry. Answers ``(added, removed)``."""
-    gone = (await db.execute(text(_alias_remove_sql()),
-                             {"org": org, "n": ALIAS_BATCH})).fetchall()
-    removed = 0
-    for row in gone:
-        removed += await registry.remove_aliases(db, row.entity_id, [row.domain])
-    rows = (await db.execute(text(_alias_add_sql()),
-                             {"org": org, "n": ALIAS_BATCH})).fetchall()
-    added = 0
-    for row in rows:
-        entity = await registry.ensure_entity(db, "crm_companies", row.company_id)
-        if entity is not None:
-            added += await registry.add_aliases(db, entity, [row.domain])
-    return added, removed
+        return self.total + sum(self.updated.values()) + sum(self.deleted.values())
 
 
 async def sweep_org(db: Any, org: str) -> SweepResult:
-    """Bring the graph rows of *org* to today, then the domain aliases.
+    """Bring the graph rows of *org* to today.
 
     A structural form writes each edge that is not in ``kb_links`` yet. An
     identifier form first reconciles its own rows, then writes. *db* is a
@@ -887,11 +961,6 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
         if form.identifier:
             result.updated[name] = result.updated.get(name, 0) + updated
             result.deleted[name] = result.deleted.get(name, 0) + deleted
-    try:
-        async with db.begin_nested():
-            result.aliases, result.aliases_removed = await _sync_domain_aliases(db, org)
-    except Exception as exc:  # the edges stay when the aliases fail
-        _log.warning("graph.sweep.aliases_failed", error=type(exc).__name__)
     return result
 
 
@@ -930,7 +999,6 @@ async def sweep_job(db: Any, payload: dict[str, Any]) -> None:
         return
     result = await sweep_org(db, str(org))
     _log.info("graph.sweep.done", total=result.total, changes=result.changes,
-              aliases=result.aliases, aliases_removed=result.aliases_removed,
               **result.written)
 
 
@@ -1170,6 +1238,8 @@ async def neighbour_edges(
 
 __all__ = [
     "APP_KINDS",
+    "CONNECTION_FORMS",
+    "CONNECTION_KEY_KINDS",
     "INFERRED_FLOOR",
     "KEY_FORMS",
     "MAX_EDGES",
@@ -1191,12 +1261,15 @@ __all__ = [
     "Neighbour",
     "Relation",
     "SweepResult",
+    "address_key",
     "calling_code",
     "check_form",
     "default_code",
+    "domain_key",
     "e164_keys",
     "keys_allowed",
     "neighbour_edges",
+    "org_default_code",
     "read_edges",
     "remove_edge",
     "search_allowed",
@@ -1205,4 +1278,6 @@ __all__ = [
     "sweep_forms",
     "sweep_job",
     "sweep_org",
+    "website_key",
+    "write_connection_edges",
 ]

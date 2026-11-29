@@ -21,6 +21,11 @@ R7, the mutations (each turns a row here red):
 * **S9** a completed verifier passes ``verify`` -> ``verifier_completed_is_claimed``.
 * **S10** a job beats the GitHub checks state -> ``ci_github_failing_beats_job``.
 * **S11** ``_mark_skipped`` overwrites a claim -> ``claim_behind_merge_keeps_its_detail``.
+* **S12** a record passes ``release`` for a reference that is not merged ->
+  ``record_of_an_open_pr``.
+* **S13** the LAST record decides ``release`` -> ``the_earliest_record_decides``.
+* **S14** ``_RELEASES_SQL`` drops an org arm or the GitHub arm ->
+  ``test_the_release_read_has_both_org_arms``.
 """
 
 from __future__ import annotations
@@ -218,6 +223,21 @@ CASES: list[tuple[str, dict[str, Any], dict[str, tuple[Any, ...]], str | None]] 
                               "releases": [{"pull_requests": [PR2], "released_at": t(40),
                                             "live_at": t(45), "link": REL}]},
      {"release": st("pending", detail=NR)}, "release"),
+    # SW-72: a record passes nothing for a reference that is not merged.
+    ("record_of_an_open_pr", {"refs": [pr("open", 10)],
+                              "releases": [{"pull_requests": [PR], "released_at": t(40),
+                                            "live_at": t(45), "link": REL}]},
+     {"build": st("passed", 10, PR), "merge": st("pending"),
+      "release": st("pending", detail=NR), "live": st("pending", detail=NR)}, "verify"),
+    # SW-72: the read gives the earliest record first, and the first record
+    # that lists the merged pull request decides.
+    ("the_earliest_record_decides", {"refs": [pr("merged", 10, merged=30)],
+                                     "releases": [
+                                         {"pull_requests": [PR], "released_at": t(40),
+                                          "live_at": t(41), "link": REL},
+                                         {"pull_requests": [PR], "released_at": t(50),
+                                          "live_at": t(51), "link": CI2}]},
+     {"release": st("passed", 40, REL), "live": st("passed", 41, REL)}, None),
 ]
 
 
@@ -317,9 +337,11 @@ class _FakeDB:
     """Answers the four statements of :func:`ws.task_stages` by their text,
     and records each one that ran."""
 
-    def __init__(self, task: str, refs: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self, task: str, refs: list[dict[str, Any]] | None = None,
+                 releases: list[dict[str, Any]] | None = None) -> None:
         self.task = task
         self.refs = [pr("open", 10)] if refs is None else refs
+        self.releases = releases or []
         self.ran: list[str] = []
 
     async def execute(self, stmt: Any, params: dict[str, Any]) -> _FakeResult:
@@ -336,6 +358,8 @@ class _FakeDB:
             return _FakeResult([NS(**r, task_id=self.task) for r in self.refs])
         if sql == ws._CATEGORY_SQL:
             return _FakeResult([NS(id=self.task, category="todo")])
+        if sql == ws._RELEASES_SQL:
+            return _FakeResult([NS(**r, task_id=self.task) for r in self.releases])
         raise AssertionError(sql)
 
 
@@ -426,11 +450,52 @@ def test_a_row_object_reads_as_a_dict() -> None:
     assert stages_of(got)["build"] == st("passed", 10, PR)
 
 
-def test_no_release_record_exists_yet() -> None:
-    """SW-72 (task 4251) has no store on main. The hook returns no record, so
-    ``release`` and ``live`` stay pending. When SW-72 lands, this test changes
-    with it."""
-    assert _run(ws.release_records(None, ["t"])) == {}
+def test_the_release_read_sends_nothing_for_no_task() -> None:
+    assert _run(ws.release_records(_NoDB(), [])) == {}
+
+
+def test_the_release_read_gives_the_shape_that_work_stage_reads(monkeypatch) -> None:
+    """SW-72 (task 4251). ``release_records`` reads ``pm_release_events``
+    through the references of the tasks, and gives each row as
+    ``{pull_requests, released_at, live_at, link}``. A merged reference then
+    reads ``release`` and ``live`` as passed, with the run URL as the link."""
+    monkeypatch.setattr(ws, "agent_runs_enabled", lambda: False)
+    rows = [{"url": PR, "released_at": t(40), "live_at": t(45), "run_url": REL}]
+    db = _FakeDB("t1", refs=[pr("merged", 10, merged=30)], releases=rows)
+    assert _run(ws.release_records(db, ["t1"])) == {"t1": [
+        {"pull_requests": [PR], "released_at": t(40), "live_at": t(45), "link": REL}]}
+    got = _run(ws.task_stages(db, ["t1"]))["t1"]
+    found = stages_of(got)
+    assert found["release"] == st("passed", 40, REL)
+    assert found["live"] == st("passed", 45, REL)
+    assert got["stage"] is None
+
+
+def test_a_record_never_passes_an_open_reference(monkeypatch) -> None:
+    """The merged rule (S12): the read gives the record for any reference, and
+    :func:`ws.work_stage` passes a stage only for a merged one."""
+    monkeypatch.setattr(ws, "agent_runs_enabled", lambda: False)
+    rows = [{"url": PR, "released_at": t(40), "live_at": t(45), "run_url": REL}]
+    db = _FakeDB("t1", refs=[pr("open", 10)], releases=rows)
+    found = stages_of(_run(ws.task_stages(db, ["t1"]))["t1"])
+    assert found["release"] == st("pending", detail=NR)
+    assert found["live"] == st("pending", detail=NR)
+
+
+def test_the_release_read_has_both_org_arms() -> None:
+    """S14. Both tables carry the org arm beside FORCE RLS, the join is on the
+    ref key, and only a GitHub pull request reference matches: a Bitbucket
+    reference has the same ``owner/repo#N`` key. The earliest release comes
+    first."""
+    sql = ws._RELEASES_SQL
+    assert sql.count(ws.BOUND_ORG_SQL) == 2
+    assert f"r.organization_id = {ws.BOUND_ORG_SQL}" in sql
+    assert f"e.organization_id = {ws.BOUND_ORG_SQL}" in sql
+    assert "e.organization_id = r.organization_id" in sql
+    assert "e.pr_refs @> ARRAY[r.ref]" in sql
+    assert "r.kind = 'pull_request'" in sql and "r.provider = 'github'" in sql
+    assert "r.task_id = ANY(CAST(:ids AS uuid[]))" in sql
+    assert "e.released_at ASC" in sql
 
 
 def test_the_edge_copies_the_words_and_shapes_the_fields() -> None:
@@ -481,8 +546,33 @@ def test_no_arm_of_the_read_filters_on_display_data() -> None:
 
     display = re.compile(r"\b(?:agent_label|agent_host|agent_host_kind|agent_model|"
                          r"dispatched_by_run_id|job_kind)\b")
-    for sql in (ws._RUNS_SQL, ws._CHILDREN_SQL, ws._REFS_SQL, ws._CATEGORY_SQL):
+    for sql in (ws._RUNS_SQL, ws._CHILDREN_SQL, ws._REFS_SQL, ws._CATEGORY_SQL,
+                ws._RELEASES_SQL):
         for arm in re.split(r"\b(?:WHERE|JOIN|ON)\b", sql)[1:]:
             assert not display.search(arm.split("SELECT")[0]), arm
     assert "c.parent_run_id = ANY(CAST(:runs AS uuid[]))" in ws._CHILDREN_SQL
     assert "r.task_id = ANY(CAST(:ids AS uuid[]))" in ws._RUNS_SQL
+
+
+def test_the_map_names_the_record_that_decides_each_claim() -> None:
+    """AMR-11 (task 4229). With ``with_records``, each stage carries the id of
+    the newest record that decides its claim, the one that ``_claim`` reads.
+    A stage that GitHub decides, or that no record reads, carries None. With
+    no flag, the items keep :data:`STAGE_ITEM_KEYS` (``get_task``, the edge)."""
+    given = {
+        "children": [sub("verifier-old", 1, "completed", 2, cid="v-old"),
+                     sub("verifier-new", 3, "completed", 4, cid="v-new"),
+                     sub("reviewer", 5, "failed", 6, cid="rv"),
+                     job("ci_local", 7, cid="ci-job")],
+        "refs": [pr("open", 10, checks="passing", fetched=12)],
+    }
+    plain = ws.work_stage(**given)
+    assert all(tuple(i) == ws.STAGE_ITEM_KEYS for i in plain["stages"])
+    got = ws.work_stage(**given, with_records=True)
+    assert all(tuple(i) == ws.MAP_STAGE_ITEM_KEYS for i in got["stages"])
+    records = {i["stage"]: i["record"] for i in got["stages"]}
+    assert records == {"audit": None, "build": None, "verify": "v-new", "review": "rv",
+                       "preview": None, "ci": None, "merge": None, "release": None,
+                       "live": None}
+    queued = ws.work_stage(children=[job("merge_queue", 1, cid="mq")], with_records=True)
+    assert {i["stage"]: i["record"] for i in queued["stages"]}["merge"] == "mq"

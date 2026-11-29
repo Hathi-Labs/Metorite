@@ -171,7 +171,13 @@ def machine(tmp_path):
         '  "pr create") echo "https://github.com/example/repo/pull/$n" ;;\n'
         "esac\n"))
     m.gh_calls, m.haspr = calls, haspr
-    m.claude = script(bin_ / "claude", f'cat "{agents_file}"\n')
+    stopped = tmp_path / "stopped"
+    m.claude = script(bin_ / "claude", (
+        'case "$1" in\n'
+        f'  agents) cat "{agents_file}" ;;\n'
+        f'  stop) echo "$2" >> "{stopped}" ;;\n'
+        "esac\n"))
+    m.agents_file, m.stopped = agents_file, stopped
     return m
 
 
@@ -302,7 +308,7 @@ def test_off_runs_nothing(monkeypatch, capsys):
 
 
 def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S4")
+    monkeypatch.setenv("IDLE_WORK_MODE", "apply:S9")
     monkeypatch.setenv("IDLE_WORK_NOW", str(NOW))
     made = []
     real = iw.Finder
@@ -315,7 +321,7 @@ def test_apply_runs_dry_and_says_so(machine, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(iw, "Finder", make)
     out = tmp_path / "report.tsv"
     assert iw.main(["--report", str(out)]) == 0
-    assert "no action is built yet for S4" in capsys.readouterr().out
+    assert "no action is built yet for S9" in capsys.readouterr().out
     assert made and isinstance(made[0], real)
     rows = out.read_text(encoding="utf-8").splitlines()
     assert rows and all(r.split("\t")[3] == "would" for r in rows)
@@ -547,7 +553,7 @@ def test_s3_reads_every_pr_head_not_a_capped_list(machine):
         return iw.run(argv, cwd, **kw)
 
     finder(machine, runner=runner).scan()
-    [gh] = [a for a in calls if a[0] == machine.gh]
+    [gh] = [a for a in calls if a[0] == machine.gh and a[1] == "api"]
     assert "--paginate" in gh and not any("--limit" in x for x in gh)
 
 
@@ -852,3 +858,335 @@ def test_no_draft_opens_when_the_worktree_list_cannot_be_read(machine, monkeypat
     f = drafts(machine, runner=runner)
     assert creates(machine) == []
     assert "the worktree list cannot be read" in s3_row(f, "devx-nopr-mt-dddd4444")
+
+
+
+# ── IDLE-4: stop an idle session (S4), release a stale run (S5) ─────────────
+
+TASK_ID = "0000abcd-1111-2222-3333-444444444444"  # short id mt-0000abcd
+
+
+class Runs:
+    """The Metorite side: the open runs, and each release with its handoff."""
+
+    def __init__(self, runs=None, ok=True):
+        self.runs = runs if runs is not None else [
+            {"id": "run-idle", "task_id": TASK_ID, "status": "in_progress",
+             "agent_label": {"untrusted_text": "lane-idle"}, "agent_host": {"untrusted_text": "metorite-home"}},
+            {"id": "run-other-host", "task_id": TASK_ID, "status": "in_progress", "agent_label": "lane-idle",
+             "agent_host": "VJ laptop"},
+            {"id": "run-done", "task_id": TASK_ID, "status": "completed", "agent_label": "lane-idle",
+             "agent_host": "metorite-home"},
+        ]
+        self.ok = ok
+        self.released: list[tuple[str, dict]] = []
+
+    def release(self, run_id, handoff):
+        self.released.append((run_id, handoff))
+        return self.ok
+
+
+def stopped(m) -> list[str]:
+    return m.stopped.read_text(encoding="utf-8").split() if m.stopped.exists() else []
+
+
+def task_tree(m, when=OLD, dirty=False):
+    """The worktree of lane-idle's task: a branch that carries mt-0000abcd, pushed and with a PR."""
+    wt = m.tree("idle4", "devx-idle4-mt-0000abcd")
+    commit(wt, "w.txt", "work", when=when)
+    git(wt, "push", "-q", "origin", "devx-idle4-mt-0000abcd")
+    prs = m.gh_calls.parent / "prs.json"
+    prs.write_text(prs.read_text(encoding="utf-8") + "devx-idle4-mt-0000abcd\n", encoding="utf-8")
+    if dirty:
+        (wt / "wip.txt").write_text("unsaved", encoding="utf-8")
+        age(wt / "wip.txt", OLD)
+    return wt
+
+
+def stop_run(m, runs=None, states=("S4",), **kw):
+    runs = runs or Runs()
+    kw.setdefault("open_runs_reader", lambda: runs.runs)
+    f = finder(m, releaser=runs.release, **kw)
+    f.scan()
+    f.apply(set(states))
+    return f, runs
+
+
+def s4_row(f, name) -> str:
+    return next(ln for ln in f.report() if ln.split("\t")[2] == "S4" and ln.split("\t")[4] == name)
+
+
+def test_an_idle_session_is_stopped_and_its_run_released_with_a_handoff(machine):
+    task_tree(machine)
+    f, runs = stop_run(machine)
+    assert stopped(machine) == ["s1"]  # lane-idle only
+    assert [r for r, _ in runs.released] == ["run-idle"]  # not another host's run, not a done one
+    handoff = runs.released[0][1]
+    assert all(handoff[k] for k in ("done", "left", "next"))
+    row = s4_row(f, "lane-idle")
+    assert row.split("\t")[3] == "did" and "1 run(s) released with a handoff" in row
+
+
+def test_a_keeper_lane_and_a_keep_listed_session_are_never_stopped(machine):
+    """Rule 4 (keeper-lanes.txt) and rule 7 (idle-keep.txt)."""
+    task_tree(machine)
+    f, _runs = stop_run(machine)
+    assert "s2" not in stopped(machine) and "s3" not in stopped(machine)
+    assert "never stopped" in s4_row(f, "lane-keep") and "never stopped" in s4_row(f, "lane-keeper")
+    assert s4_row(f, "lane-keep").split("\t")[3] == "would"
+
+
+def test_on_a_persons_machine_nothing_is_stopped(machine):
+    task_tree(machine)
+    _f, runs = stop_run(machine, person=True)
+    assert stopped(machine) == [] and runs.released == []
+
+
+def test_a_session_whose_worktree_changed_in_the_last_hour_is_not_stopped(machine):
+    """Rule 2: the worktree of its task is clean and pushed, and its last change
+    (a commit) is 30 minutes old. Only the one-hour rule can stop the stop."""
+    task_tree(machine, when=NOW - 1800)
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "changed in the last hour (rule 2)" in s4_row(f, "lane-idle")
+
+
+def test_a_session_whose_task_worktree_holds_unsaved_work_is_not_stopped(machine):
+    task_tree(machine, dirty=True)
+    f, _runs = stop_run(machine)
+    assert stopped(machine) == []
+    assert "holds unsaved work" in s4_row(f, "lane-idle")
+
+
+def test_a_session_with_no_mapped_worktree_is_not_stopped(machine):
+    """Its cwd is the primary checkout, as on the box: with no worktree for its
+    runs' tasks there is nothing to check, so it keeps running."""
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "no worktree here maps to its runs' tasks" in s4_row(f, "lane-idle")
+
+
+def test_two_sessions_with_one_name_stop_nothing(machine):
+    """An old session and a new one share a name: their runs cannot be told
+    apart, so the stop of the old one could release the new one's run."""
+    task_tree(machine)
+    agents = json.loads(machine.agents_file.read_text(encoding="utf-8"))
+    agents.append({**next(a for a in agents if a["name"] == "lane-idle"), "sessionId": "s9", "id": "s9",
+                   "state": "working"})
+    machine.agents_file.write_text(json.dumps(agents), encoding="utf-8")
+    f, runs = stop_run(machine)
+    assert stopped(machine) == [] and runs.released == []
+    assert "another session here has the same name" in s4_row(f, "lane-idle")
+
+
+def test_a_session_that_is_working_now_is_not_stopped(machine):
+    task_tree(machine)
+    agents = json.loads(machine.agents_file.read_text(encoding="utf-8"))
+    f = finder(machine, releaser=Runs().release, open_runs_reader=lambda: Runs().runs)
+    f.scan()
+    for a in agents:
+        if a["name"] == "lane-idle":
+            a["state"] = "working"
+    machine.agents_file.write_text(json.dumps(agents), encoding="utf-8")
+    f.apply({"S4"})
+    assert stopped(machine) == []
+    assert "it is working now" in s4_row(f, "lane-idle")
+
+
+def test_unreadable_runs_leave_the_session_running(machine):
+    task_tree(machine)
+    f, runs = stop_run(machine, open_runs_reader=lambda: None)
+    assert stopped(machine) == [] and runs.released == []
+    assert "its runs cannot be read" in s4_row(f, "lane-idle")
+
+
+def test_a_failed_release_is_reported_and_left_for_s5(machine):
+    task_tree(machine)
+    f, _runs = stop_run(machine, runs=Runs(ok=False))
+    assert stopped(machine) == ["s1"]
+    assert "1 release(s) failed (S5 next pass)" in s4_row(f, "lane-idle")
+
+
+def test_a_release_never_goes_out_without_a_handoff(machine, monkeypatch):
+    task_tree(machine)
+    monkeypatch.setattr(iw, "STOP_HANDOFF", {"done": "x", "left": "", "next": "y"})
+    f, runs = stop_run(machine)
+    assert runs.released == []  # the empty "left" stops the release itself
+    assert "1 release(s) failed" in s4_row(f, "lane-idle")
+
+
+def test_a_stale_run_whose_session_is_gone_is_released_with_a_handoff(machine):
+    stale = [{"id": "run-stale", "task_id": "t1", "stranded": True, "agent_label": "lane-gone",
+              "agent_host": "metorite-home"},
+             {"id": "run-live", "task_id": "t2", "stranded": True, "agent_label": "lane-idle",
+              "agent_host": "metorite-home"}]
+    runs = Runs()
+    f = finder(machine, runs_reader=lambda: stale, releaser=runs.release,
+               open_runs_reader=lambda: runs.runs)
+    f.scan()
+    f.apply({"S5"})
+    assert [r for r, _ in runs.released] == ["run-stale"]
+    assert all(runs.released[0][1][k] for k in ("done", "left", "next"))
+    assert stopped(machine) == []
+
+
+
+# ── IDLE-5: route each rescued item (S6 a person, S7 a lane) ────────────────
+
+BOX = "box@example.com"
+TASKS = {
+    "mt-ffff6666": {"id": "task-ffff", "project_id": "proj-x", "assignees": [BOX, "agent:lane-docx"]},
+    "mt-77778888": {"id": "task-7777", "project_id": "proj-mapped", "assignees": [BOX]},
+}
+
+
+class Board:
+    def __init__(self, tasks=None, ok=True):
+        self.tasks = tasks if tasks is not None else dict(TASKS)
+        self.ok = ok
+        self.comments: list[tuple[str, str]] = []
+
+    def read(self, short):
+        return self.tasks.get(short)
+
+    def comment(self, task_id, body):
+        self.comments.append((task_id, body))
+        return self.ok
+
+
+def route_run(m, board=None, states=("S6", "S7"), now=NOW, **kw):
+    board = board or Board()
+    f = finder(m, task_reader=board.read, commenter=board.comment, member=BOX, now=now, **kw)
+    f.scan()
+    f.apply(set(states))
+    return f, board
+
+
+def rows_of(f, state):
+    return [ln.split("\t") for ln in f.report() if ln.split("\t")[2] == state]
+
+
+def notes(m) -> list[str]:
+    p = m.lanes / "merge-queue.log"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def test_an_agent_assignee_routes_the_item_to_that_lane(machine):
+    f, board = route_run(machine)
+    [row] = [r for r in rows_of(f, "S7") if r[5] == "mt-ffff6666"]
+    assert row[3] == "did" and "landing lane lane-docx (its agent: assignee)" in row[6]
+    assert any("FOR lane-docx" in n and "rescue/devx-saved/20261128" in n for n in notes(machine))
+    assert ("task-ffff", board.comments[0][1]) == board.comments[0] and "lane-docx" in board.comments[0][1]
+
+
+def test_a_mapped_project_routes_to_its_lane_and_an_unknown_lane_is_ignored(machine):
+    (machine.lanes / "lane-projects.tsv").write_text(
+        "proj-mapped\tlane-keeper\nproj-other\tlane-nobody\n", encoding="utf-8")
+    f, _board = route_run(machine)
+    [row] = [r for r in rows_of(f, "S7") if r[5] == "mt-77778888"]
+    assert "landing lane lane-keeper (lane-projects.tsv)" in row[6]
+    errors = [r for r in rows_of(f, "ERROR") if "lane-nobody" in r[6]]
+    assert errors and "not on keeper-lanes.txt" in errors[0][6]
+
+
+def test_a_person_gets_one_digest_a_day_and_never_a_second(machine):
+    tasks = {"mt-ffff6666": {"id": "task-ffff", "project_id": "p", "assignees": [BOX, "ishaan@example.com"]},
+             "mt-77778888": {"id": "task-7777", "project_id": "p", "assignees": ["ishaan@example.com"]}}
+    f, board = route_run(machine, board=Board(tasks))
+    assert len(board.comments) == 1  # ONE digest for both items
+    body = board.comments[0][1]
+    assert body.startswith("@ishaan@example.com") and "mt-ffff6666" in body and "mt-77778888" in body
+    assert all(r[3] == "did" for r in rows_of(f, "S6"))
+    # The same day: no second digest.
+    _f2, board2 = route_run(machine, board=Board(tasks))
+    assert board2.comments == []
+    # The next day: one more.
+    _f3, board3 = route_run(machine, board=Board(tasks), now=NOW + 86400)
+    assert len(board3.comments) == 1
+
+
+def test_the_box_member_alone_is_never_asked(machine):
+    tasks = {"mt-ffff6666": {"id": "t1", "project_id": "p", "assignees": [BOX]},
+             "mt-77778888": {"id": "t2", "project_id": "p", "assignees": []}}
+    f, board = route_run(machine, board=Board(tasks))
+    assert board.comments == [] and rows_of(f, "S6") == []
+    assert len(rows_of(f, "DIGEST")) == 2
+
+
+def test_a_lane_note_goes_out_once_per_item(machine):
+    route_run(machine)
+    first = len(notes(machine))
+    f, board = route_run(machine)
+    assert len(notes(machine)) == first and board.comments == []
+    assert any("already sent to lane-docx" in r[6] for r in rows_of(f, "S7"))
+
+
+def test_a_failed_comment_sends_no_note_and_is_retried_next_run(machine):
+    f, _board = route_run(machine, board=Board(ok=False))
+    assert notes(machine) == []
+    assert any("the task comment failed" in r[6] for r in rows_of(f, "S7"))
+    _f2, board2 = route_run(machine)
+    assert board2.comments  # retried
+
+
+def test_no_token_means_no_route(machine):
+    f = finder(machine)
+    f.scan()
+    f.apply({"S6", "S7"})
+    assert rows_of(f, "S7") == [] and notes(machine) == []
+    assert any("no Metorite token" in r[6] for r in rows_of(f, "S6"))
+
+
+def test_an_idle3_draft_is_routed_too(machine, tmp_path):
+    drafts = tmp_path / "drafts.json"
+    drafts.write_text(json.dumps([{"number": 42, "title": "Rescue: devx-x-mt-ffff6666 (mt-ffff6666)",
+                                   "isDraft": True},
+                                  {"number": 43, "title": "Rescue: y (mt-77778888)", "isDraft": False}]),
+                      encoding="utf-8")
+
+    def runner(argv, cwd, **kw):
+        if argv[:3] == [machine.gh, "pr", "list"] and "isDraft" in " ".join(argv):
+            return 0, drafts.read_text(encoding="utf-8")
+        return iw.run(argv, cwd, **kw)
+
+    f, _board = route_run(machine, runner=runner)
+    targets = [r[4] for r in rows_of(f, "S7")]
+    assert "PR #42" in targets and "PR #43" not in targets
+
+
+def test_an_agent_assignee_wins_over_the_project_map(machine):
+    (machine.lanes / "lane-projects.tsv").write_text("proj-x\tlane-keeper\n", encoding="utf-8")
+    f, _board = route_run(machine)
+    [row] = [r for r in rows_of(f, "S7") if r[5] == "mt-ffff6666"]
+    assert "landing lane lane-docx" in row[6]
+
+
+
+def test_two_items_on_one_task_get_one_comment_and_one_note(machine):
+    """One question per task: the rescue ref and a draft of the same task share it."""
+    tasks = {"mt-ffff6666": {"id": "task-same", "project_id": "p", "assignees": ["agent:lane-docx"]},
+             "mt-77778888": {"id": "task-same", "project_id": "p", "assignees": ["agent:lane-docx"]}}
+    f, board = route_run(machine, board=Board(tasks))
+    assert len(board.comments) == 1
+    assert "rescue/devx-saved/20261128" in board.comments[0][1]
+    assert "rescue/box-wt-boxsave/20261128" in board.comments[0][1]
+    assert sum("FOR lane-docx" in n for n in notes(machine)) == 1
+    assert all(r[3] == "did" for r in rows_of(f, "S7"))
+
+
+def test_an_unknown_box_member_asks_nobody(machine):
+    """whoami failed: the box member could be any assignee, so no S6 at all."""
+    tasks = {"mt-ffff6666": {"id": "t1", "project_id": "p", "assignees": [BOX]},
+             "mt-77778888": {"id": "t2", "project_id": "p", "assignees": ["ishaan@example.com"]}}
+    board = Board(tasks)
+    f = finder(machine, task_reader=board.read, commenter=board.comment, member="")
+    f.scan()
+    f.apply({"S6", "S7"})
+    assert board.comments == [] and rows_of(f, "S6") == []
+
+
+def test_a_broken_state_file_is_replaced_not_a_crash(machine):
+    (machine.lanes / "idle-routed.json").write_text("[1, 2]", encoding="utf-8")
+    _f, board = route_run(machine)
+    assert board.comments
+    assert isinstance(json.loads((machine.lanes / "idle-routed.json").read_text(encoding="utf-8")), dict)

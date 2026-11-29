@@ -56,6 +56,9 @@ from agent_edge import tools
 #: The JSON-RPC error of a resource that is not found (MCP, ``-32002``).
 NOT_FOUND = -32002
 TEXT_NOT_FOUND = "Resource not found"
+#: EA-3c-4 (spec §5.3a P8): the same error for a 2026-07-28 request is
+#: Invalid Params (SEP-2164).
+NOT_FOUND_2026 = -32602
 TEXT_BAD_PARAMS = "Invalid params: uri must be a resource URI."
 
 #: Hex in either case. Only the id is case-blind: the scheme and the kind are not.
@@ -283,5 +286,5 @@ async def read(ctx: tools.Context, params: Any) -> dict[str, Any]:
     }]}
 
 
-__all__ = ["COMPANY_CONTEXT_URI", "NOT_FOUND", "RESOURCES", "Resource", "ResourceBadParams", "ResourceNotFound",
+__all__ = ["COMPANY_CONTEXT_URI", "NOT_FOUND", "NOT_FOUND_2026", "RESOURCES", "Resource", "ResourceBadParams", "ResourceNotFound",
            "listed", "offered", "read", "templates"]
