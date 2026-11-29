@@ -179,7 +179,11 @@ cmd_preflight() {
     perms="cloudsql.instances.create cloudsql.instances.update cloudsql.databases.create cloudsql.users.update compute.networks.get"
     if [ "$PSC" = "1" ]; then
         say "Route: Private Service Connect (subnet $SUBNET, endpoint $PSC_NAME at $PSC_ADDR)"
-        perms="$perms compute.subnetworks.create compute.subnetworks.use compute.addresses.create compute.forwardingRules.create compute.forwardingRules.use"
+        # Google registers each PSC endpoint in Service Directory (namespace
+        # goog-psc-default), so the forwarding rule also needs these two. Live
+        # run 2026-11-29 04:30 UTC: they were missing, and step 4 failed after
+        # the instance existed.
+        perms="$perms compute.subnetworks.create compute.subnetworks.use compute.addresses.create compute.forwardingRules.create compute.forwardingRules.use servicedirectory.namespaces.create servicedirectory.services.create"
     else
         say "Route: private services access (range $RANGE_NAME, VPC peering)"
         perms="$perms compute.globalAddresses.create servicenetworking.services.addPeering"
@@ -355,9 +359,12 @@ create_psa() {
         # PG16 defaults to Enterprise Plus, which has no custom tier.
         # The BETA track: in SDK 594 the GA command has no --labels and no
         # --allocated-ip-range-name, and it refuses both.
+        # --zone and no --region: gcloud takes at most one of the two, and it
+        # refuses both with "At most one of --region | --gce-zone". The zone
+        # sets the region (asia-south1-a is in asia-south1, guard_config).
         gc beta sql instances create "$INSTANCE" \
             --database-version=POSTGRES_16 --edition=enterprise --tier="$TIER" \
-            --region="$REGION" --zone="$ZONE" --availability-type=zonal \
+            --zone="$ZONE" --availability-type=zonal \
             --storage-type=SSD --storage-size="${DISK_GB}GB" --storage-auto-increase \
             --network="projects/$PROJECT/global/networks/$NETWORK" --no-assign-ip \
             --allocated-ip-range-name="$RANGE_NAME" \
@@ -391,7 +398,7 @@ create_psc() {
         # no peered IP. It is reached only through the endpoint of step 4.
         gc beta sql instances create "$INSTANCE" \
             --database-version=POSTGRES_16 --edition=enterprise --tier="$TIER" \
-            --region="$REGION" --zone="$ZONE" --availability-type=zonal \
+            --zone="$ZONE" --availability-type=zonal \
             --storage-type=SSD --storage-size="${DISK_GB}GB" --storage-auto-increase \
             --enable-private-service-connect --allowed-psc-projects="$PROJECT" --no-assign-ip \
             --ssl-mode=ENCRYPTED_ONLY --deletion-protection \

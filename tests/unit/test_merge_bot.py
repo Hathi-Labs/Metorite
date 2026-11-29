@@ -260,13 +260,13 @@ class Env:
         self.view(n, headRefOid=sha)
         return sha
 
-    def queue(self, n, sha=None, tier="STANDARD", note="note", path=None, wt="/x"):
+    def queue(self, n, sha=None, tier="STANDARD", note="note", path=None, wt="/x", lane="lane-x"):
         path = path or self.tmp / "queue.tsv"
         new = not path.exists()
         with path.open("a", encoding="utf-8", newline="\n") as f:
             if new:
                 f.write("# PR\ttask\tworktree\tlane\thead_sha\ttier\tnote\n")
-            f.write(f"{n}\t99\t{wt}\tlane-x\t{sha or self.heads[n]}\t{tier}\t{note}\n")
+            f.write(f"{n}\t99\t{wt}\t{lane}\t{sha or self.heads[n]}\t{tier}\t{note}\n")
 
     def view(self, n, **fields):
         p = self.fix / f"view_{n}.json"
@@ -1543,3 +1543,87 @@ def test_civ28c_fix1_a_failed_scrub_posts_no_reason(env, tmp_path):
     assert FAKE_KEY not in body and "fence failed" not in body
     assert "credential scrub failed" in body
     assert env.log.startswith("BACK 5 premerge: ")
+
+
+# ── SW-116b (task 4223): the bot ends the merge_queue job of a hand-over ─────
+
+RUN = "6a0c6c1e-6f8e-4a51-9a52-2f3b1b2e9d10"
+
+
+def _report_env(env, code=0, sleep=0):
+    """A fake report_job command: one line of its arguments per call."""
+    fake = env.tmp / "bin" / "fake_report.sh"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{(env.tmp / "reports").as_posix()}"\n'
+        f"sleep {sleep}\n"
+        "echo noise; echo noise >&2\n"
+        f"exit {code}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    fake.chmod(0o755)
+    return {"REPORT_JOB_CMD": f"bash {fake.as_posix()}", "METORITE_RUN_ID": None}
+
+
+def _reports(env):
+    p = env.tmp / "reports"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def test_sw116b_a_done_line_reports_the_job_passed(env):
+    env.pr(5, queue=False)
+    env.queue(5, lane=f"session@pc run={RUN} job=merge_queue:5:1")
+    env.run(**_report_env(env))
+    assert env.log == "DONE 5 abc123\n"
+    assert _reports(env) == [f"--run {RUN} merge_queue merge_queue:5:1 passed merge queue"]
+
+
+def test_sw116b_a_back_line_reports_the_job_failed(env):
+    env.pr(5, checks={n: "pass" for n in REQUIRED} | {"Lint": "fail"}, queue=False)
+    env.queue(5, lane=f"session@pc run={RUN} job=merge_queue:5:1")
+    env.run(**_report_env(env))
+    assert env.log == "BACK 5 red: Lint\n"
+    assert _reports(env) == [f"--run {RUN} merge_queue merge_queue:5:1 failed merge queue"]
+
+
+def test_sw116b_with_no_job_the_id_is_the_number_of_the_hand_over(env):
+    env.pr(5, checks={n: "pass" for n in REQUIRED} | {"Lint": "fail"}, queue=False)
+    env.queue(5, lane=f"session@pc run={RUN}")
+    env.run(**_report_env(env))
+    env.checks(5)
+    env.queue(5, lane=f"session@pc run={RUN}", note="again")
+    env.run(**_report_env(env))
+    assert env.log == "BACK 5 red: Lint\nDONE 5 abc123\n"
+    assert _reports(env) == [
+        f"--run {RUN} merge_queue merge_queue:5:1 failed merge queue",
+        f"--run {RUN} merge_queue merge_queue:5:2 passed merge queue",
+    ]
+
+
+def test_sw116b_a_line_with_no_run_reports_nothing(env):
+    env.pr(5)  # the lane field is "lane-x", as before SW-116b
+    env.pr(6, queue=False)
+    env.queue(6, lane="session@pc run=newest job=merge_queue:6:1")  # not a run id
+    # The bot never reads a run from its own environment.
+    env.run(**(_report_env(env) | {"METORITE_RUN_ID": RUN}))
+    assert env.log == "DONE 5 abc123\nDONE 6 abc123\n"
+    assert _reports(env) == []
+
+
+def test_sw116b_a_failed_or_slow_report_changes_nothing(env):
+    env.pr(5, queue=False)
+    env.queue(5, lane=f"session@pc run={RUN}")
+    env.pr(6, checks={n: "pass" for n in REQUIRED} | {"Lint": "fail"}, queue=False)
+    env.queue(6, lane=f"session@pc run={RUN}")
+    r = env.run(**_report_env(env, code=1, sleep=5), REPORT_JOB_TIMEOUT="1")
+    assert env.log == "DONE 5 abc123\nBACK 6 red: Lint\n"
+    assert len(_reports(env)) == 2
+    assert "noise" not in r.stdout + r.stderr
+
+
+def test_sw116b_a_dry_run_reports_nothing(env):
+    env.pr(5, queue=False)
+    env.queue(5, lane=f"session@pc run={RUN}")
+    env.run(**_report_env(env), MERGE_BOT_DRY_RUN="1")
+    assert _reports(env) == []

@@ -68,6 +68,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from gateway.routes.crm.fields import custom_defs
+from gateway.routes.crm.flags import module_find_allowed
 from gateway.routes.crm.modules import KNOWN_TARGETS, _field_defs
 from sqlalchemy import text
 
@@ -697,13 +698,52 @@ _ELSEWHERE_SQL = (
 )
 
 
+#: SEM-4: the most filled fields that an ``unknown_field`` 422 names.
+FILLED_MAX = 8
+#: The most characters of a 422 that the chat tool reads
+#: (``crm_tools.CRM_DETAIL_MAX``). A test holds the two equal.
+DETAIL_READ_MAX = 800
+
+
+async def filled_hint(db: Any, org: str, module: str, finding: bool,
+                      room: int = DETAIL_READ_MAX) -> str:
+    """SEM-4: the filter operators that *module* takes, then its most filled
+    fields that the org does not hide, at most :data:`FILLED_MAX` and only as
+    many as fit in *room* characters. With no fill count, only the operators.
+    *finding* is the flag of the filter words (CRM-Q34-5)."""
+    from gateway.routes.crm.fill_rank import annotate, read_fill
+    from gateway.routes.crm.modules import _mapping
+
+    entity = _mapping().module_entity(module)
+    defs = annotate(await _field_defs(db, module), await read_fill(db, org, entity),
+                    module=True)
+    filled = sorted((d for d in defs if d.visible and d.fill), key=lambda d: (-d.fill, d.key))
+    ops = ("To filter, give field.<key>=<value>, or field.<key>.from and .to for a "
+           "number or date field")
+    if finding:
+        ops += ", or a word " + ", ".join(w for w in FILTER_WORDS)
+    ops += ". "
+    head, tail = "The most filled fields are: ", ". "
+    shown: list[str] = []
+    for d in filled[:FILLED_MAX]:
+        # A long label drops first, then the field itself: the key is the name
+        # that the next call needs.
+        for name in (_named(d.key, d.label), _quoted(d.key)):
+            if len(ops) + len(head) + len(", ".join([*shown, name])) + len(tail) <= room:
+                shown.append(name)
+                break
+        else:
+            break
+    return f"{ops}{head}{', '.join(shown)}{tail}" if shown else ops
+
+
 async def field_hint(db: Any, module: str, exc: HTTPException) -> HTTPException:
-    """*exc* with one more sentence when it is the 422 ``unknown_field``:
-    the other mirrored modules that hold a field with the asked key or
-    label (task 3690). Each other 422 comes back as it was. One bounded read
-    in the caller's tenant session, for the bound org, after the read of the
-    mirrored set. A module name is an API name, never record data. With no
-    such module, the 422 names none."""
+    """*exc* with more words when it is the 422 ``unknown_field``: the other
+    mirrored modules that hold a field with the asked key or label (task
+    3690), and the most filled fields and the filter operators of this module
+    (SEM-4). Each other 422 comes back as it was. Bounded reads in the
+    caller's tenant session, for the bound org. A module name is an API name,
+    never record data. With no such module, the 422 names none."""
     detail = exc.detail
     asked = detail.get("key") if isinstance(detail, dict) else None
     if (exc.status_code != 422 or not isinstance(detail, dict)
@@ -716,19 +756,27 @@ async def field_hint(db: Any, module: str, exc: HTTPException) -> HTTPException:
     mirrored = await mirrored_modules(db)
     others = [f"{MODULE_OWNER}{m}" for m in sorted(mirrored) if m != module]
     org = current_tenant()
-    if not others or not org:
+    if not org:
         return exc
+    message = str(detail.get("message", ""))
     rows = (await db.execute(text(_ELSEWHERE_SQL), {
         "agf_org": str(org), "agf_entities": others,
         "agf_name": str(asked).strip().lower(),
-    })).fetchall()
-    if not rows:
-        return exc
-    names = ", ".join(_quoted(r[0]) for r in rows)
-    # The hint goes FIRST: the tool cuts the message at 800 characters, and the
-    # list of keys that follows can be long (verifier F2 of task 3693).
-    message = (f"A field {_quoted(asked)} is on: {names}. Give that module as the "
-               f"entity. {detail.get('message', '')}")
+    })).fetchall() if others else []
+    elsewhere = ""
+    if rows:
+        names = ", ".join(_quoted(r[0]) for r in rows)
+        # The hint goes FIRST: the tool cuts the message at 800 characters, and
+        # the list of keys that follows can be long (verifier F2 of task 3693).
+        elsewhere = (f"A field {_quoted(asked)} is on: {names}. Give that module as the "
+                     "entity. ")
+    # SEM-4: before the long list of keys, which the tool may cut, and in the
+    # room that the words before it leave.
+    first, mark, rest = message.partition("Its fields are:")
+    first = first if mark else f"{message} "
+    legal = await filled_hint(db, str(org), module, module_find_allowed(org),
+                              DETAIL_READ_MAX - len(elsewhere) - len(first))
+    message = f"{elsewhere}{first}{legal}{mark}{rest}".strip()
     return HTTPException(status_code=422, detail={**detail, "message": message})
 
 

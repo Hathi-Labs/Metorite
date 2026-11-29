@@ -20,6 +20,17 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BULK_RELEASE_ORGS` opens the release of a session on the Agents map
+(`agent_coordination.md` SW-62 item 4, task 4137). For each listed org,
+`POST /projects/agents/sessions/{node_id}/release` releases the open runs of
+one session, and the `session=` read of the map says `can_release: true`. `*`
+lists every org, and the default is empty. Empty means the route answers 404
+and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
+`AGENT_MAP_ORGS`. Its one reader is
+`gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
+owner preview.
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -173,6 +184,18 @@ empty. Empty gives each prompt of before, byte for byte.
 
 Its one reader is `acb_skills.chat_focus.focus_on`. The executor asks it at
 the start of each turn, and each write and each block ask it again. So a
+reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_GUIDANCE_ORGS` turns on the guidance of the task in focus in the chat
+(`memory_architecture.md` §11.2 row MEM-11). For each listed org, the
+per-turn context of the chat shows the guidance blocks of the task in focus,
+nearest first, as data. The chat reads them as the member, through the reader
+of the MCP edge. The task in focus needs `CHAT_FOCUS_ORGS`, and the read
+needs `AGENT_GUIDANCE_ORGS`. `*` lists every org, and the default is empty.
+Empty gives each prompt of before, byte for byte.
+
+Its one reader is `gateway.routes.agent_guidance.chat_guidance_allowed`. The
+executor asks it at the start of each turn, and the block asks it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `CHAT_JOIN_SHADOW_ORGS` turns on the shadow join log

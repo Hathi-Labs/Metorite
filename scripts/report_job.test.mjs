@@ -3,10 +3,10 @@
 // tests/unit/test_report_job_script.py runs it in the unit suite.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-import { KINDS, STATES, main, parseArgs, send } from './report_job.mjs'
+import { KINDS, NO_RUN, STATES, main, parseArgs, send } from './report_job.mjs'
 
 const RUN = '6a0c6c1e-6f8e-4a51-9a52-2f3b1b2e9d10'
 const LINK = 'https://github.com/acme/repo/actions/runs/42'
@@ -89,8 +89,37 @@ test('main sends the call, and skips with no hook, no run or the off switch', as
   assert.equal(JSON.parse(f.calls[0].init.body).params.arguments.kind, 'merge_queue')
   assert.equal(await main(argv, { REPORT_JOB: 'off' }, { hook: fakeHook(), fetchImpl: f }), 'skip: off')
   assert.match(await main(argv, {}, { hook: async () => null, fetchImpl: f }), /^skip: no hook module/)
-  assert.match(await main(argv.slice(2), {}, { hook: fakeHook(), fetchImpl: f }), /^skip: no --run/)
+  assert.equal(await main(argv.slice(2), {}, { hook: fakeHook(), fetchImpl: f }), `skip: ${NO_RUN}`)
   assert.equal(f.calls.length, 1)
+})
+
+// SW-116b (task 4223): the lane wrappers name no --run. The run id comes from
+// METORITE_RUN_ID, which the lane sets when it claims a task.
+test('with no --run, the run id comes from METORITE_RUN_ID', async () => {
+  const { args } = parseArgs(['ci_local', 'ci_local:abc', 'running', 'local CI'], { METORITE_RUN_ID: ` ${RUN.toUpperCase()}\n` })
+  assert.equal(args.run_id, RUN)
+  const f = fakeFetch()
+  const argv = ['github_action', 'gh:77:abc', 'running', 'GitHub checks', LINK]
+  assert.equal(await main(argv, { METORITE_RUN_ID: RUN }, { hook: fakeHook(), fetchImpl: f }), 'ok')
+  assert.equal(JSON.parse(f.calls[0].init.body).params.arguments.run_id, RUN)
+})
+
+test('--run wins over METORITE_RUN_ID', () => {
+  const other = '11111111-2222-4333-8444-555555555555'
+  const { args } = parseArgs(['--run', RUN, 'release', 'r1', 'queued', 'release'], { METORITE_RUN_ID: other })
+  assert.equal(args.run_id, RUN)
+  // A bad --run is a skip, and the environment never fills in for it.
+  assert.ok(parseArgs(['--run', 'x', 'release', 'r1', 'queued', 'release'], { METORITE_RUN_ID: other }).skip)
+})
+
+test('no run at all is a silent skip, and a bad METORITE_RUN_ID is a named skip', async () => {
+  const f = fakeFetch()
+  const argv = ['ci_local', 'ci_local:abc', 'running', 'local CI']
+  for (const env of [{}, { METORITE_RUN_ID: '' }, { METORITE_RUN_ID: '  ' }]) {
+    assert.equal(await main(argv, env, { hook: fakeHook(), fetchImpl: f }), `skip: ${NO_RUN}`)
+  }
+  assert.match(await main(argv, { METORITE_RUN_ID: 'newest' }, { hook: fakeHook(), fetchImpl: f }), /^skip: no usable run id/)
+  assert.equal(f.calls.length, 0)
 })
 
 test('the script exits 0 on a bad line and on a crash path', () => {
@@ -99,4 +128,22 @@ test('the script exits 0 on a bad line and on a crash path', () => {
     // execFileSync throws on a non-zero exit, so a return is the proof.
     execFileSync(process.execPath, [script, ...argv], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, HOME: '/nonexistent' } })
   }
+})
+
+test('the script prints nothing and exits 0 with no run', () => {
+  const script = fileURLToPath(new URL('./report_job.mjs', import.meta.url))
+  const env = { ...process.env, HOME: '/nonexistent' }
+  delete env.METORITE_RUN_ID
+  const r = spawnSync(process.execPath, [script, 'ci_local', 'ci_local:abc', 'running', 'local CI'], { env, encoding: 'utf-8' })
+  assert.equal(r.status, 0)
+  assert.equal(r.stdout + r.stderr, '')
+})
+
+test('the script exits 0 when the report fails (no MCP entry, a run from the environment)', () => {
+  const script = fileURLToPath(new URL('./report_job.mjs', import.meta.url))
+  const env = { ...process.env, HOME: '/nonexistent', METORITE_RUN_ID: RUN }
+  const r = spawnSync(process.execPath, [script, 'ci_local', 'ci_local:abc', 'running', 'local CI'], { env, encoding: 'utf-8' })
+  assert.equal(r.status, 0)
+  assert.equal(r.stdout, '')
+  assert.match(r.stderr, /^report_job: (skip|fail)/)
 })

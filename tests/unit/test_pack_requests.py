@@ -418,6 +418,15 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "edit_chat": ("rename this chat to Budget", "archive this chat",
                   "move this chat to the topic Finance"),
     "delete_chat": ("delete the chat about the old offsite",),
+    # PAR-11 part b (task 4013): who is in a chat, in the same dark pack.
+    "chat_room": ("who is in the chat about the offsite?",),
+    "share_directory": ("who can I share the chat with?",),
+    "share_chat": ("share the chat about the offsite with Bo",),
+    "change_chat_role": ("make Bo a watcher in the chat about the offsite, his role in the chat",),
+    "remove_from_chat": ("take Bo out of the chat about the offsite", "leave the chat about the offsite"),
+    "set_chat_history": ("in the chat about the offsite, new people read only from when they join",),
+    "add_chat_agent": ("add the CRM agent to the chat about the offsite",),
+    "remove_chat_agent": ("remove the CRM agent from the chat about the offsite",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
