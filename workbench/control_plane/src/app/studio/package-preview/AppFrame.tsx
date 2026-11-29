@@ -20,6 +20,7 @@ import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 
 import GenerativeUINode from "@/components/GenerativeUINode";
+import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
@@ -148,24 +149,26 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
   return (
     // The scroll margins keep the item clear of the page edge and of the phone bar (`--phone-nav-h`).
     <div ref={box} className={`${PANEL} scroll-mt-3 scroll-mb-[var(--phone-nav-h)]`} data-queue-item={shownId ?? undefined}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {/* The steps keep one place for any title (STU-LY-6b). The title takes the free room and truncates.
+          Beside the list, the steps sit at the right end of the title row. Below that width they take a row
+          of their own under the title, at the right end, and "Back to the list" stays beside the title. */}
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h2 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
           {recordTitle(fields, pane.row)}
         </h2>
-        <div className="flex flex-wrap items-center gap-2">
-          {steps ? (
-            <div role="group" aria-label="Move in the list" className="flex items-center gap-1">
-              <span className="text-xs text-muted-foreground" data-queue-position="">{steps.position}</span>
-              <Button variant="ghost" size="icon-sm" icon="ChevronLeft" aria-label="Previous item"
-                disabled={steps.prev === null} onClick={() => steps.prev !== null && onChoose(steps.prev)} />
-              <Button variant="secondary" size="sm" icon="ChevronRight" disabled={steps.next === null}
-                onClick={() => steps.next !== null && onChoose(steps.next)}>Next</Button>
-            </div>
-          ) : null}
-          <span className="@4xl:hidden">
-            <Button variant="ghost" size="sm" icon="ArrowUp" onClick={back}>Back to the list</Button>
-          </span>
-        </div>
+        <span className="shrink-0 @4xl:hidden">
+          <Button variant="ghost" size="sm" icon="ArrowUp" onClick={back}>Back to the list</Button>
+        </span>
+        {steps ? (
+          <div role="group" aria-label="Move in the list" data-queue-steps=""
+            className="flex w-full shrink-0 items-center justify-end gap-1 @4xl:w-auto">
+            <span className="whitespace-nowrap text-xs text-muted-foreground" data-queue-position="">{steps.position}</span>
+            <Button variant="ghost" size="icon-sm" icon="ChevronLeft" aria-label="Previous item"
+              disabled={steps.prev === null} onClick={() => steps.prev !== null && onChoose(steps.prev)} />
+            <Button variant="secondary" size="sm" disabled={steps.next === null}
+              onClick={() => steps.next !== null && onChoose(steps.next)}>Next<Icon name="ChevronRight" size={14} /></Button>
+          </div>
+        ) : null}
       </div>
       <StudioDetail fields={fields} record={pane.row} />
     </div>

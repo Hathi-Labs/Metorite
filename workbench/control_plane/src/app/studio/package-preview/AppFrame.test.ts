@@ -323,8 +323,8 @@ describe("Previous and Next of the queue item (STU-LY-6b)", () => {
     }));
   };
   const button = (html: string, label: RegExp) => html.match(new RegExp(`<button[^>]*${label.source}[^>]*>`))?.[0] ?? "";
-  // The open tag of the Next button: the one button whose text ends in "Next".
-  const nextTag = (html: string) => html.match(/(<button[^>]*>)(?:(?!<\/button>)[\s\S])*Next<\/button>/)?.[1] ?? "";
+  // The open tag of the Next button: the word comes first, and the arrow after it.
+  const nextTag = (html: string) => html.match(/(<button[^>]*>)Next<svg[^>]*lucide-chevron-right/)?.[1] ?? "";
   beforeEach(() => clearCache());
 
   it("says the place of the open item, and offers both steps in the middle", () => {
