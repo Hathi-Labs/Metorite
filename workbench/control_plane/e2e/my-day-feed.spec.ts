@@ -31,6 +31,8 @@ import { expect, test, type Page, type Request, type Route } from "@playwright/t
  *      A card that loses its sentences closes the box, and the box does not
  *      come back with the sentences. Mutation, run by hand (2026-11-26): drop
  *      the reset of `whyOpen` in `FeedCard`, and this case fails.
+ *      The box takes the focus when it opens (LOOP-4c). Mutation, run by
+ *      hand (2026-11-28): drop the focus call of `WhyBox`, and case 7 fails.
  */
 
 const SESSION = {
@@ -464,6 +466,8 @@ test.describe("My Day feed, the life of a card (MD-2b)", () => {
     await expect(menu.getByRole("menuitem").last()).toHaveText("Why am I seeing this");
     await menu.getByRole("menuitem", { name: "Why am I seeing this" }).click();
     await expect(box.getByRole("listitem")).toHaveText(why);
+    // The box takes the focus, after the menu gave it back to the "···".
+    await expect(box).toBeFocused();
     // It takes a line of its own, under the row's text.
     const boxAt = (await box.boundingBox())!;
     const title = (await row.locator("h2").boundingBox())!;

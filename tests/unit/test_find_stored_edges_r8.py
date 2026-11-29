@@ -511,3 +511,63 @@ async def test_the_route_adds_the_neighbour_only_with_the_flag(
     off = await ask()
     assert off["hits"] == on["hits"]
     assert w["seen"] not in repr(off)
+
+
+async def _names(p: Any, user: Any, name: str) -> dict:
+    """``GET /search/names?card=true`` through FastAPI, as a request runs it."""
+    import httpx
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from fastapi import FastAPI
+    from gateway.retrieval import names
+
+    from tests.unit._tenant_ladder import tenant_engine_scope
+
+    async def _caller() -> Any:
+        bind_tenant(user.organization_id)
+        return user
+
+    app = FastAPI()
+    app.include_router(names.router)
+    app.dependency_overrides[get_current_user] = _caller
+    scope = clear_tenant()
+    try:
+        async with (
+            tenant_engine_scope(_app_dsn(p)),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                              base_url="http://kg7.test") as client,
+        ):
+            res = await client.get("/search/names", params={"name": name, "card": "true"})
+    finally:
+        release_tenant(scope)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+@_DB_GATE
+async def test_the_card_of_resolve_name_shows_no_hidden_record(
+        ns, world, monkeypatch) -> None:  # noqa: F811
+    """KG-7 (task 792): the card of the one sure record holds the records that
+    the member can open, and never a hidden one. The other member's card of the
+    same record holds the hidden ones, so the gates are the reason."""
+    from gateway.retrieval import names
+
+    monkeypatch.setattr(names, "NAMES_BUDGET_S", 120.0)
+    monkeypatch.setattr("gateway.retrieval.company.CARD_BUDGET_S", 120.0)
+    w = world
+    name = f"Zed Card{TAG}"
+    with ns.admin_engine.begin() as c:
+        c.execute(text("UPDATE people SET name = :n WHERE id = CAST(:i AS uuid)"),
+                  {"n": name, "i": w["anchor"]})
+    me = _user(w["me"], w["org"])
+    mine = await _names(ns, me, name)
+    assert mine["verdict"] in ("one", "partial"), mine
+    card = mine["card"]
+    assert card["of"] == f"person:{w['anchor']}"
+    ids = {h["id"] for h in card["related"]}
+    assert w["seen"] in ids
+    for hidden in HIDDEN:
+        assert w[hidden] not in repr(mine), hidden
+    other = _user(w["other"], w["org"])
+    theirs = await _names(ns, other, name)
+    assert {w["group_task"], w["private_task"]} <= {h["id"] for h in theirs["card"]["related"]}

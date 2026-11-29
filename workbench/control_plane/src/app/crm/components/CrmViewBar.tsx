@@ -5,7 +5,7 @@
  *
  * The view chips come from the shared `ViewChips`. This file adds the CRM's
  * own controls at the right end: the pipeline picker, the List and Board
- * switch, "Board options" (a board), "Columns" and "Export" (a list). They
+ * switch, "Board options" (a board), "Columns" (a list) and "Export" (both). They
  * used to sit in the app bar. The app bar keeps only Refresh and New.
  *
  * `Board options` holds the board choices in one panel: the stages that
@@ -17,9 +17,11 @@ import { useRef, useState, type ReactNode } from "react";
 import { ModeSwitch } from "@/components/ModeSwitch";
 import AnchoredPanel from "@/components/ui/AnchoredPanel";
 import Button from "@/components/ui/Button";
+import ExportMenu from "@/components/ExportMenu";
 import ViewChips from "@/components/ViewChips";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useDismiss } from "@/hooks/useDismiss";
+import type { ExportFormat } from "@/lib/export";
 
 import type { ViewActions } from "../lib/useViewActions";
 import { CARD_SORT_CHOICES, type CardSort } from "../lib/nextActivity";
@@ -48,7 +50,7 @@ export type CrmViewBarProps = {
   /** Open the columns dialog. A list only. */
   onColumns?: (() => void) | null;
   /** Export what is on screen. A list only. */
-  onExport?: (() => void) | null;
+  onExport?: ((format: ExportFormat) => Promise<void> | void) | null;
   exporting?: boolean;
 };
 
@@ -164,20 +166,16 @@ export default function CrmViewBar({
         </Button>
       ) : null}
       {onExport ? (
-        // WS-26i-export — the filter that is on screen, as a CSV. It is on
-        // the lists only: the board is a page of each lane, so an export
-        // could not honestly claim to be what the member was looking at.
-        <Button
-          variant="ghost"
+        // WS-26i-export, task 4139 — the records of the filter on screen, as
+        // Excel or CSV. The server reads every matching record, not a page,
+        // so the board offers it too: the file is the filter, not the lanes.
+        <ExportMenu
+          onExport={onExport}
+          busy={exporting}
           size={size}
-          icon="Download"
-          loading={exporting}
-          aria-label="Export CSV"
-          title="Export what is on screen as a CSV"
-          onClick={onExport}
-        >
-          {isMobile ? null : "Export"}
-        </Button>
+          showLabel={!isMobile}
+          what="the records of these filters"
+        />
       ) : null}
     </div>
   );

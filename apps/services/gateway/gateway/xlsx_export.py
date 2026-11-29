@@ -688,6 +688,42 @@ def workbook_response(built: Built) -> Response:
     )
 
 
+#: A file name that a response header may carry: the export routes build it
+#: from an entity slug or an id, never from record text.
+_SAFE_FILENAME = re.compile(r"[A-Za-z0-9._-]{1,120}")
+
+
+def list_workbook(
+    headers: Sequence[str], rows: Sequence[Sequence[Any]], *, filename: str,
+    sheet: str = "Export",
+) -> Response:
+    """A list export as one ``.xlsx`` sheet (task 4139): the Excel twin of
+    ``csv_export.csv_document``, for the Export menus of the CRM and Projects.
+
+    The columns and rows are the CSV's, in its order. Each column gets its
+    type from its values, the header is frozen, and each cell goes through the
+    same guard as every other file of this writer.
+    """
+    if not _SAFE_FILENAME.fullmatch(filename):
+        raise ValueError("an export file name is a slug")
+    keys = [f"c{i}" for i in range(len(headers))]
+    table = Table(
+        fields=[Field(k, str(h)) for k, h in zip(keys, headers, strict=True)],
+        rows=[dict(zip(keys, row, strict=True)) for row in rows],
+    )
+    plan = SheetPlan(name=sheet_names([sheet])[0], source={},
+                     columns=tuple(Column(field=k) for k in keys))
+    built = build([plan], [table])
+    return Response(
+        content=built.data,
+        media_type=MEDIA_TYPE,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Export-Rows": str(built.rows),
+        },
+    )
+
+
 __all__ = [
     "MAX_EXPORT_ROWS",
     "MAX_SPEC_CHARS",
@@ -702,6 +738,7 @@ __all__ = [
     "build",
     "cell_value",
     "infer_type",
+    "list_workbook",
     "parse_query_spec",
     "parse_spec",
     "shape",
