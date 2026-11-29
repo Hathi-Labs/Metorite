@@ -283,6 +283,30 @@ class TestTheForwardRoute:
         assert html.count('role="presentation"') == 1, html
         assert html.index('role="presentation"') < html.index("Kim wrote:"), html
 
+    @pytest.mark.parametrize("layout", ["compact", "classic"])
+    async def test_a_note_that_answers_a_quote_above_its_form_carries_one_signature(
+        self, monkeypatch, layout: str,
+    ) -> None:
+        """WS-17 SG-5a review round 2, P1. The note answers a quoted line of
+        the mail above its form. A ``>`` block quotes only itself, so the form
+        under the answer counts, and the forward adds no second one. Before
+        the fix the name came out two times."""
+        from acb_common import get_settings
+        from gateway.routes.email import signature_render
+
+        monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*",
+                            raising=False)
+        fields = {"name": "Dana Iyer", "title": "Buyer", "company": "Fracktal Works"}
+        row = SimpleNamespace(mode="template", layout="classic", fields=fields,
+                              reply_mode="short")
+        h = _Harness(monkeypatch, settings=row)
+        form = signature_render.render(layout, fields)[1]
+        await _forward(note=f"Geo,\n\n> Can you check the price?\n\nYes, see below.\n\n{form}")
+        text, html = h.sent[0]["body_text"], h.sent[0]["body_html"]
+        assert text.count("Dana Iyer") == 1, text
+        assert html.count("Dana Iyer") == 1, html
+        assert html.index('role="presentation"') < html.index("Forwarded message")
+
     async def test_the_act_record_reads_the_sender_of_the_jsonb_dict(self, monkeypatch) -> None:
         """WS-PZ MM-1 review P1: ``from_address`` is JSONB, a dict, so the
         domain came out None. The row also holds no address that the SMTP

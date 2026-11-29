@@ -31,7 +31,11 @@ from html.parser import HTMLParser
 from typing import Any
 
 from acb_common import get_logger
-from gateway.routes.email.quoting import split_quoted_html, split_quoted_text
+from gateway.routes.email.quoting import (
+    split_quoted_html,
+    split_quoted_text,
+    trailing_quote_start,
+)
 from sqlalchemy import text
 
 _log = get_logger("gateway.email.signature")
@@ -178,9 +182,10 @@ def build_signed_bodies(
 
     ``above_quote`` (WS-17 SG-5a, §23.3.6 decision 2): the dedupe and the
     swap below count the signature text only when its first match starts
-    above the quote (:func:`held_above_quote`). A send passes
-    ``SignatureForms.rendered``. False keeps the search of main, which reads
-    the whole body, so a ``custom`` signature keeps its bytes (decision 3).
+    above the quote (:func:`held_above_quote`). The insert then cuts the text
+    at that same quote. A send passes ``SignatureForms.rendered``. False keeps
+    the search and the split of main, so a ``custom`` signature keeps its
+    bytes (decision 3).
     """
     sig = (signature or "").strip()
     if not sig:
@@ -211,8 +216,13 @@ def build_signed_bodies(
             out_html += f"<br><br>{_text_to_html(post)}"
         return body_text, out_html
 
-    main_text, quoted_text = (split_quoted_text(body_text) if quoted_thread
-                               else (body_text, ""))
+    if not quoted_thread:
+        main_text, quoted_text = body_text, ""
+    elif above_quote:
+        # SG-5a: the form goes above the quote that the dedupe reads.
+        main_text, quoted_text = _split_at_trailing_quote(body_text)
+    else:
+        main_text, quoted_text = split_quoted_text(body_text)
     out_text = (
         f"{main_text.rstrip()}\n\n{sig_text}" if main_text.strip() else sig_text
     )
@@ -312,36 +322,35 @@ def _in_body(signature: str, body_text: str | None) -> bool:
     return bool(sig_text) and sig_text in (body_text or "")
 
 
-def _quote_start(body: str) -> int:
-    """The index of the first character of the quote that
-    :func:`split_quoted_text` cuts from ``body``, or ``len(body)`` when it cuts
-    none. The split is the one rule of a quote."""
-    main, quoted = split_quoted_text(body)
-    if not quoted:
-        return len(body)
-    # Only white space lies between ``main`` and the quote, and the quote
-    # starts with a character that is not white space, so this finds it.
-    start = body.find(quoted, len(main))
-    return start if start >= 0 else len(main)
-
-
 def held_above_quote(sig_text: str, body: str | None, *, quoted_thread: bool = True) -> bool:
     """True when the first match of ``sig_text`` in ``body`` starts above the
     quote, or at its first character (WS-17 SG-5a, §23.3.6 decision 2).
 
     THE one quote rule of a held form: ``SignatureForms.for_body`` and the
-    dedupe and the swap of :func:`build_signed_bodies` use it. A form in the
-    quote is part of an earlier mail, so it never counts. The split cuts at a
-    line of five underscores, and a signature can hold such a line (done-when
-    c). A signature that starts above that line counts, and a signature that
-    starts with it starts at the quote, so it counts too. With
-    ``quoted_thread`` False the body holds no quote, as in
+    dedupe, the swap and the insert of :func:`build_signed_bodies` use it.
+    The quote is the trailing quote block of
+    :func:`~gateway.routes.email.quoting.trailing_quote_start`, so a quote
+    mark that the member put above the form does not hide it (review round
+    2). A form in the quote is part of an earlier mail, so it never counts.
+    A line of five underscores starts a quote, and a signature can hold such
+    a line (done-when c). A signature that starts above that line counts, and
+    a signature that starts with it starts at the quote, so it counts too.
+    With ``quoted_thread`` False the body holds no quote, as in
     :func:`build_signed_bodies`."""
     body = body or ""
     idx = body.find(sig_text) if sig_text else -1
     if idx < 0:
         return False
-    return not quoted_thread or idx <= _quote_start(body)
+    return not quoted_thread or idx <= trailing_quote_start(body)
+
+
+def _split_at_trailing_quote(body: str) -> tuple[str, str]:
+    """``(new_text, quote)`` of ``body``, cut where the trailing quote block
+    starts. With no quote, or no new text above it, the body stays whole, as
+    in :func:`split_quoted_text`."""
+    cut = trailing_quote_start(body)
+    main, quoted = body[:cut].rstrip(), body[cut:].strip()
+    return (main, quoted) if main.strip() and quoted else (body, "")
 
 
 @dataclass(frozen=True)

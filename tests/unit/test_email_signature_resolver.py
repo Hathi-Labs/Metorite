@@ -1165,3 +1165,235 @@ def test_sg5a_each_strip_drops_the_form_that_its_text_holds() -> None:
     bare = drafting._fold_own(forms, _NEW_TEXT)
     assert drafting._fold_own(forms, f"{_NEW_TEXT}\n\n{_SHORT_TEXT}") == bare
     assert drafting._fold_own(forms, f"{_NEW_TEXT}\n\n{_FULL_TEXT}") == bare
+
+
+# ── 9. SG-5a review round 2: the trailing quote, and the frozen bytes of main ─
+#
+# P1 of the review on ``494fcec11``: a quote mark ABOVE the seeded form made
+# the form read as quoted, so the send added a second form. The quote is now
+# the trailing quote block (``quoting.trailing_quote_start``). A ``>`` block
+# quotes only itself, and a From and Sent block quotes to the end only when no
+# ``>`` block trails it. A Forwarded line, an Original Message line, a line of
+# underscores and a bare "On ... wrote:" still quote to the end (the limit of
+# a pasted forward, §23.3.6). P3: a quote at line 0 is a quote too.
+
+_TRAIL = f"{_MARKER}\n> Is the quote fixed?"
+#: The member answers two points of the mail between its quoted lines.
+_INLINE = "Hi Kim,\n\n> Is the quote fixed?\n\nYes, it is.\n\n> And the date?\n\nMonday."
+#: The member pastes a mail header and its text above the form.
+_FROM_SENT = ("Hi Kim,\n\nRavi wrote this to me:\n\nFrom: Ravi <ravi@acme.test>\n"
+              "Sent: Monday, 9 November 2026\nTo: Jane\nSubject: Specs\n\n"
+              "The specs are fine.")
+#: The member pastes a forwarded mail above the form.
+_PASTED_FWD = ("Hi Kim,\n\nSee the mail of Ravi:\n\n---------- Forwarded message ---------\n"
+               "From: Ravi <ravi@acme.test>\nDate: Mon, 9 Nov 2026\nSubject: Specs\n\n"
+               "The specs are fine.")
+
+#: ``(name, body)`` of each P1 input. Each one holds one form, under a quote
+#: mark, above the trailing quote or with no trailing quote.
+_P1_BODIES: dict[str, str] = {
+    "inline-answer-above-a-quote": f"{_INLINE}\n\n{{form}}\n\n{_TRAIL}",
+    "inline-answer-no-trailing-quote": f"{_INLINE}\n\n{{form}}",
+    "inline-answer-at-line-0": "> Is the quote fixed?\n\nYes, it is.\n\n{form}",
+    "from-sent-block-above-a-quote": f"{_FROM_SENT}\n\n{{form}}\n\n{_TRAIL}",
+}
+
+
+def _count(out: dict[str, Any]) -> tuple[int, int, int]:
+    return (out["body_text"].count("Jane Doe"), out["body_html"].count("Jane Doe"),
+            out["body_html"].count(_LAYOUT_TABLE))
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+@pytest.mark.parametrize("form", ["full", "short"])
+@pytest.mark.parametrize("name", list(_P1_BODIES))
+async def test_sg5a_a_quote_mark_above_the_form_gives_one_signature(
+    monkeypatch: pytest.MonkeyPatch, name: str, form: str, reply_mode: str,
+) -> None:
+    """P1 (done-when a). Each body holds one form under a quote mark. The
+    send keeps it, through ``/email/send`` (a reply and new mail) and through
+    ``/email/drafts/send``. Before the fix each one carried "Jane Doe" two
+    times."""
+    _flag(monkeypatch, "*")
+    body = _P1_BODIES[name].format(form=_FULL_TEXT if form == "full" else _SHORT_TEXT)
+    outs = [await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1"),
+            await _send(monkeypatch, _Db("", _template(reply_mode)), body, None),
+            await _send_draft(monkeypatch, _Db("", _template(reply_mode)), body)]
+    for out in outs:
+        assert out["body_text"] == body
+        assert _count(out) == (1, 1, 1), out["body_html"]
+    assert await _backstop(monkeypatch, _Db("", _template(reply_mode)), body) == body
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_an_inline_answer_with_no_form_is_signed_above_the_trailing_quote(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """The send signs where the rule says that the quote starts. The form goes
+    under the last answer and above the trailing quote, not between "Hi Kim"
+    and the first quoted line."""
+    _flag(monkeypatch, "*")
+    body = f"{_INLINE}\n\n{_TRAIL}"
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+    want = signature_text(forms.of("reply"))
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    assert sent["body_text"] == f"{_INLINE}\n\n{want}\n\n{_TRAIL}", sent["body_text"]
+    _one_table_above(sent["body_html"], "Kim wrote:")
+    assert sent["body_html"].index("Monday.") < sent["body_html"].index(_LAYOUT_TABLE)
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """The limit of §23.3.6. A Forwarded line quotes to the end, so the form
+    under a pasted forward reads as part of the forward. The send adds
+    ``of(kind)`` above the Forwarded line. The same rule keeps done-when b for
+    a forward of a mail that holds the form and ends in a ``>`` quote."""
+    _flag(monkeypatch, "*")
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+    want = signature_text(forms.of("reply"))
+    body = f"{_PASTED_FWD}\n\n{_FULL_TEXT}\n\n{_TRAIL}"
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    head, _, tail = sent["body_text"].partition("---------- Forwarded message")
+    assert head == "Hi Kim,\n\nSee the mail of Ravi:\n\n" + want + "\n\n", head
+    assert tail.count("Jane Doe") == 1
+    # Done-when b: a forward of a mail that holds the form, with no new form.
+    body = f"{_PASTED_FWD}\n\n{_SHORT_TEXT}\n\n{_TRAIL}"
+    assert not sig.held_above_quote(_SHORT_TEXT, body)
+    assert forms.for_body("reply", body) == forms.of("reply")
+
+
+@pytest.mark.parametrize("body", [
+    f"{_QUOTE_WITH_COMPACT}",
+    f"---------- Forwarded message ---------\nFrom: Jane\n\nThe plan.\n\n{_SHORT_TEXT}",
+    f"> Is the quote fixed?\n>\n> {_SHORT_TEXT}",
+], ids=["on-wrote", "forwarded", "bare-marks"])
+async def test_sg5a_a_form_in_a_quote_at_line_0_never_counts(
+    monkeypatch: pytest.MonkeyPatch, body: str,
+) -> None:
+    """P3. The body is a quote from line 0, and the quote holds the compact
+    form. The form never counts, so the send adds one after the quote, as main
+    signs a bare quote. The table is never put inside a quoted line."""
+    _flag(monkeypatch, "*")
+    assert sig.held_above_quote(_SHORT_TEXT, body) is False
+    sent = await _send_draft(monkeypatch, _Db("", _template("short")), body)
+    assert sent["body_text"] == f"{body}\n\n{_FULL_TEXT}", sent["body_text"]
+    html = sent["body_html"]
+    assert html.count(_LAYOUT_TABLE) == 1, html
+    assert html.index(_LAYOUT_TABLE) > html.index("The plan." if "plan" in body else "fixed?")
+    assert "&gt; <br><br><table" not in html, html
+
+
+@pytest.mark.parametrize(("body", "want"), [
+    (f"{_INLINE}\n\nRavi Kumar\n\n{_TRAIL}", True),          # an inline answer
+    (f"{_FROM_SENT}\n\nRavi Kumar\n\n{_TRAIL}", True),       # a pasted header
+    (f"{_PASTED_FWD}\n\nRavi Kumar\n\n{_TRAIL}", False),     # the limit
+    (f"{_TRAIL}\n> Ravi Kumar", False),                      # P3: a quote at line 0
+    (f"Hi\n\n{_OUTLOOK_QUOTE}\n\nRavi Kumar", False),        # an Outlook quote to the end
+    ("Hi\n\nOn Mon, Kim wrote:\nRavi Kumar", False),         # a bare "wrote:" quotes to the end
+    ("Ravi Kumar\n\n> q\n\nanswer", True),
+])
+def test_sg5a_the_quote_is_the_trailing_quote_block(body: str, want: bool) -> None:
+    assert sig.held_above_quote("Ravi Kumar", body) is want
+
+
+# The frozen code of main at ``092093d0d``, the oracle of rule 7. A ``custom``
+# form, and a send with ``above_quote`` False, must give these bytes.
+
+
+def _main_build_signed_bodies(
+    signature: str, body_text: str, body_html: str | None = None, *,
+    quoted_thread: bool = True,
+) -> tuple[str, str | None]:
+    from gateway.routes.email.quoting import split_quoted_html, split_quoted_text
+    from gateway.routes.email.signature import _text_to_html, signature_html
+
+    s = (signature or "").strip()
+    if not s:
+        return body_text, body_html
+    sig_text, sig_html = signature_text(s), signature_html(s)
+    body_text = body_text or ""
+    if sig_text and sig_text in body_text:
+        if body_html and body_html.strip():
+            return body_text, body_html
+        idx = body_text.find(sig_text)
+        pre = body_text[:idx].rstrip("\n")
+        post = body_text[idx + len(sig_text):].strip("\n")
+        out_html = f"{_text_to_html(pre)}<br><br>{sig_html}" if pre else sig_html
+        if post:
+            out_html += f"<br><br>{_text_to_html(post)}"
+        return body_text, out_html
+    main_text, quoted_text = (split_quoted_text(body_text) if quoted_thread
+                              else (body_text, ""))
+    out_text = f"{main_text.rstrip()}\n\n{sig_text}" if main_text.strip() else sig_text
+    if quoted_text:
+        out_text = f"{out_text}\n\n{quoted_text}"
+    if body_html and body_html.strip():
+        main_html, quoted_html = (split_quoted_html(body_html) if quoted_thread
+                                  else (body_html, ""))
+        out_html = f"{main_html}<br><br>{sig_html}{quoted_html}"
+    else:
+        out_html = f"{_text_to_html(main_text)}<br><br>{sig_html}"
+        if quoted_text:
+            out_html += f"<br><br>{_text_to_html(quoted_text)}"
+    return out_text, out_html
+
+
+def _main_for_body(forms: sig.SignatureForms, kind: str, body_text: str | None) -> str:
+    def held(s: str) -> bool:
+        t = signature_text(s)
+        return bool(t) and t in (body_text or "")
+
+    signature = forms.of(kind)
+    if held(signature):
+        return signature
+    for other in (forms.full, forms.stored):
+        if other != signature and held(other):
+            return other
+    return signature
+
+
+def _corpus() -> list[str]:
+    """Bodies with each quote shape, and each place of a form."""
+    forms = [_STORED_LINE, _UNDERSCORE_FIRST, _UNDERSCORE_MIDDLE, _FULL_TEXT, _SHORT_TEXT, ""]
+    news = ["", "Hi Kim,\n\nThe quote stands.", _INLINE, _FROM_SENT, _PASTED_FWD,
+            "> Is it fixed?\n\nYes."]
+    quotes = ["", _TRAIL, _QUOTE_WITH_COMPACT, _QUOTE_WITH_STORED, _OUTLOOK_QUOTE,
+              f"---------- Forwarded message ---------\nFrom: Kim\n\nq\n\n{_FULL_TEXT}",
+              "-----Original Message-----\nFrom: Kim\n\nq", "_____\nFrom: Kim\nSent: Mon\n\nq"]
+    bodies = []
+    for new in news:
+        for form in forms:
+            for quote in quotes:
+                parts = [p for p in (new, form, quote) if p]
+                bodies.append("\n\n".join(parts))
+                bodies.append("\n\n".join(reversed(parts)))
+    return bodies
+
+
+@pytest.mark.parametrize("stored", [_STORED_LINE, _UNDERSCORE_FIRST, "<p>Ravi <b>Kumar</b></p>",
+                                    _FULL_TEXT, "", "-- \nRavi Kumar"])
+def test_sg5a_a_custom_form_gives_the_frozen_bytes_of_main(stored: str) -> None:
+    """Rule 7 over a corpus (P1 of the review: keep the equivalence). A form
+    with ``rendered`` False, and a send with ``above_quote`` False, give the
+    bytes of the frozen code of main for each body, kind and quote mode."""
+    shapes = [sig.SignatureForms(stored=stored, full=stored),
+              sig.SignatureForms(stored=stored, full=stored, reply_mode="none"),
+              sig.SignatureForms(stored=stored, full=_FULL_TEXT, short=_SHORT_TEXT,
+                                 reply_mode="short")]
+    html_parts = [None, "<p>Hi</p><div class=\"gmail_quote\">q</div>"]
+    checked = 0
+    for body in _corpus():
+        for forms in shapes:
+            for kind in sig.SIGNATURE_KINDS:
+                signature = forms.for_body(kind, body)
+                assert signature == _main_for_body(forms, kind, body), (kind, body)
+                for html in html_parts:
+                    for quoted in (True, False):
+                        assert build_signed_bodies(
+                            signature, body, html, quoted_thread=quoted,
+                        ) == _main_build_signed_bodies(
+                            signature, body, html, quoted_thread=quoted), body
+                        checked += 1
+    assert checked > 4000

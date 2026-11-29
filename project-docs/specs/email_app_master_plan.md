@@ -23713,7 +23713,8 @@ the kind of each draft. SG-5c makes the composers ask by kind.
    signature in `none` mode.
 2. **The quote rule.** A form counts as held when its first match starts above the boundary of
    `split_quoted_text`. The rule binds `for_body`, the dedupe and the HTML swap in
-   `build_signed_bodies`. `sign_html` already searches only the text above the quote.
+   `build_signed_bodies`. `sign_html` already searches only the text above the quote. Review
+   round 2 of SG-5a narrowed the boundary to the trailing quote block (the SG-5a limits below).
 3. **Rule 7 and the quote rule.** The quote rule applies only to a rendered form: `template`,
    and `company` after SG-4. SG-5a adds a `rendered` flag to `SignatureForms` to mark it. A `custom` form keeps the
    search of main, so its bytes do not change.
@@ -23758,6 +23759,30 @@ the kind of each draft. SG-5c makes the composers ask by kind.
 - e. The flag is off, or the flag is on with no row or a `custom` row. Each send, seal and
   backstop gives the bytes of main. That includes a reply whose quote holds the stored
   signature and whose new text does not. Only `STORED_SIGNATURE_SQL` runs.
+
+**SG-5a, the trailing quote block (review round 2, 2026-11-29).** The first SG-5a cut at the
+first quote mark of `split_quoted_text`. A quote mark above the seeded form then hid the form,
+and the send added a second one. `quoting.trailing_quote_start` now gives the boundary:
+
+- A `>` block quotes only its own lines. The new text of an inline answer under it is new text.
+  The `>` block at the end of the text takes the "On ... wrote:" line above it.
+- These header lines quote each line under them, to the end: a Forwarded line, an Original
+  Message line, five underscores, and a bare "On ... wrote:".
+- A From and Sent block quotes to the end only when no `>` block ends the text.
+- A quote at line 0 is a quote. A form in it never counts. The send adds the form under that
+  quote, where main signs a quote at line 0.
+
+**SG-5a known limits.** The text alone cannot tell these cases from a real quote:
+
+- **A pasted forward.** A member pastes a forwarded mail, then the form, above the quote. The
+  Forwarded line quotes to the end, so the form reads as part of the forward. The send then adds
+  a second form above the Forwarded line. The same rule keeps done-when b for a forward of a
+  mail that holds the form and ends in a `>` quote. A pasted From and Sent block with no `>`
+  block under it acts the same.
+- **A bare From and Sent quote that ends in a `>` block.** The From and Sent block is then new
+  text. When the new text holds no form and that block holds one, the send adds no form.
+- Fences: `test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit` and
+  `test_sg5a_the_quote_is_the_trailing_quote_block` in `test_email_signature_resolver.py`.
 
 **SG-5b done when.**
 
@@ -24073,8 +24098,10 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 **SG-5a as built (2026-11-23).** These points narrow 23.3.3 and 23.3.6:
 
 - `signature.held_above_quote` is the one quote rule. A form counts when its first match starts
-  above the `split_quoted_text` boundary, or at the first character of the quote. A signature
-  that starts with a line of five underscores starts at the boundary, so it counts (done-when c).
+  above the boundary of `quoting.trailing_quote_start`, or at the first character of the quote.
+  A signature that starts with a line of five underscores starts at the boundary, so it counts
+  (done-when c). With `above_quote`, `build_signed_bodies` also cuts at that boundary to add a
+  form. Review round 2 replaced the `split_quoted_text` boundary (23.3.6, the SG-5a limits).
 - `SignatureForms.rendered` is True for a `template` row only. SG-4 sets it for `company`. With
   `rendered`, `for_body` searches `of(kind)`, then the full, the short and the stored form, above
   the quote. With `rendered` False, `for_body` runs the code of main.
@@ -24088,14 +24115,16 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   a stored draft, for `/drafts/send`, `GET /drafts/seal`, `held_card.seal_of`, the backstops of
   `PUT /drafts` and `/drafts/save`, and the strips of `_cleanup_thread_drafts`,
   `_learn_from_sent`, `_upsert_reply_draft` and `trash_chat_draft`. Each strip takes the form of
-  its own text.
+  its own text. The live check of `trash_chat_draft_live` (task 3978) does the same.
 - `/drafts/send` calls `signature_forms` with no `try`, as main called `resolve_signature`. So a
   failed read there still answers 500, as on main.
 - The compose strips (`_compose_assist_run`, `_compose_draft`) still take `step.signature`, the
   `new` form. SG-5b changes `_load_assistant_about` (decision 10).
 - Fences: sections 6 to 8 of `test_email_signature_resolver.py`, with literal goldens of main
   for rule 7. Also `test_held_text_seal.py::test_the_three_seals_agree_on_a_compact_draft_and_its_send_goes`
-  and two cases in `test_email_forward.py`.
+  and three cases in `test_email_forward.py`. Section 9 of `test_email_signature_resolver.py`
+  holds the P1 and P3 inputs of review round 2 and the frozen code of main. Rule 7 runs over a
+  corpus of more than 4000 cases there.
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
