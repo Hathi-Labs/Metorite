@@ -516,7 +516,7 @@ reading.
 | SBX-2 | Built, dark behind `SANDBOX_DOOR_ORGS` (task 3801, merged 2026-11-26, `209884bac`). Migration 503 | `SANDBOX_ROUTES` in `acb_common/app_manifests`. `acb_auth/sandbox_capabilities.py`. `tests/unit/test_sandbox_capability.py` |
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
-| SBX-5 | SBX-5a built dark on its branch, not merged. §12.6 holds the spec and splits it into SBX-5a, 5b and 5c (task 3804) | `git log --grep SBX-5` finds the spec commits only. Its input B7 is built |
+| SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b and SBX-5c not built. §12.6 holds the spec, the split and the done-when 1 to 30 (tasks 3804, 4231, 4232) | `git log --grep SBX-5` finds the spec commits only. Its input B7 is built |
 | SBX-6 | Not built | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
 | SBX-7 | Not built | No `sandbox` row in `task_catalog` (`git grep` of the SQL) |
@@ -4503,9 +4503,10 @@ mutation testing (`engineering_practice.md` §4).
 
 ### 12.6 SBX-5 — run a tool, keep it, and use it again
 
-**Status (2026-11-28).** SBX-5a is built dark on the branch
-`mt-a9d3ce83-sbx5` (task 3804), and it is not merged. Done-when 1 to 6
-pass. SBX-5b and SBX-5c are not built.
+**Status (2026-11-29).** SBX-5a is merged dark (task 3804, PR 2982,
+`541b395f37`, migration 534). Done-when 1 to 6 pass. SBX-5b and SBX-5c are
+not built. The pre-work of SBX-5b (task 4231) wrote their done-when (7 to
+30) and closed the gaps G1, G4, G6, G7 and G8 (decisions 10 to 15).
 
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
@@ -4657,15 +4658,96 @@ SBX-5b and SBX-5c change these files:
 - `_tool_injection.py`: the room of `run_tool`, as for `build_tool`.
 - `tool_gaps.py`: the move to `built`.
 - `settings.py`: `user_tool_run_command_seconds`.
-- `gateway/sandbox_door.py`: the mark of decision 8.
+- `sandbox_capabilities.py` (`count_refusal`): the mark of decisions 8
+  and 10. A new migration adds its column, with a number booked at build.
 - The host check of decision 7.
- SBX-5c also changes
-`check_package` and the build card. SBX-5b and SBX-5c do not edit
+- `routes/studio/packages.py`: the refusal of decision 12.
+- `packages_store.py`: the read of the live files for `run_tool`.
+
+SBX-5c also changes `check_package` and the build card. SBX-5b and SBX-5c do not edit
 `sandbox_held.py`, because an open pull request edits `watch_held`.
+
+SBX-5b and SBX-5c get their numbered done-when below. The pre-work of
+SBX-5b (task 4231, 2026-11-29) wrote them and closed the gaps G1, G4, G6,
+G7 and G8 of the delta audit. G2 is decision 7 ("No answer"). G3 and G5
+closed in the audit (decisions 2 and 7).
+
+#### The closed gaps (pre-work of SBX-5b, 2026-11-29)
+
+**10. The mark of decision 8 (G1).** SBX-5b adds a second migration, with
+its own number booked at build time (R1). It is expand-only (R6).
+
+- `ALTER TABLE sandbox_capabilities ADD COLUMN IF NOT EXISTS
+  refusal_count_lost boolean NOT NULL DEFAULT false`. Migration 503 made
+  the table. A constant default rewrites no row.
+- `count_refusal` (`sandbox_capabilities.py:621`) catches the Redis fault
+  today and logs it. In that branch it also sets `refusal_count_lost = true`
+  on the row of the token, in a session of the token's org (the seam of
+  `get_db()`, R5).
+- When that UPDATE also fails, the log line names both faults. Persist then
+  refuses through the next rule.
+- Persist refuses a run when the row carries the mark, and when
+  `door_counts` raises. A refusal that nobody counted never lets a tool
+  persist.
+
+**11. The member inputs (G4).** `build_tool(gap_id, read_scopes, brief,
+inputs)` takes a fourth argument.
+
+- `inputs` is a JSON object of at most 16,384 bytes in the canonical form
+  of G8. Any other value answers `REFUSED_INPUT` before the acquire.
+- The engine writes it as `input.json` in the run-data dir. It never goes
+  into the environment, the scopes, the org or the thread.
+- After the smoke pass, the engine checks `inputs` against the
+  `input_schema` of `tool.json`. A mismatch stops the build before the
+  first run. The gap moves to `build_failed`, and nothing persists.
+- `run_tool(package_id, inputs)` uses the same rule and the same cap.
+
+**12. A plain Studio publish of a stored tool (G6).** The route refuses it.
+
+- When the live version of a package has `files`, the publish route
+  (`routes/studio/packages.py:954`) answers 409 with the code
+  `sandbox_tool_publish_refused`. It writes no version.
+- A copy of the live files was the other choice. It would let a manifest
+  change go out with no smoke test and no package check, so it is not
+  taken.
+- A new version of a stored tool comes from a build only (SBX-12 repairs
+  later). `rollback` still copies both columns (SBX-5a).
+
+**13. Delete and insert of a version row (G7).** A fence holds it, and no
+trigger is added.
+
+- The only delete of an `app_versions` row is the cascade of
+  `DELETE FROM apps` (`packages_store.py:481`, `routes/apps/lifecycle.py`).
+  A trigger on DELETE would block that cascade.
+- `create_package` takes the id from `_new_id()` only. So a deleted package
+  id never comes back, and a deleted version never comes back with other
+  files.
+- `run_tool` also checks the hash of decision 14 before each run.
+
+**14. The hash rule, and its reader (G8).** `files_sha256` is the sha256 of
+`json.dumps(files, sort_keys=True, separators=(",", ":"),
+ensure_ascii=False)` in UTF-8. The keys are in code-point order, with no
+ASCII escape. It is not the hash of `files::text`.
+
+- `packages_store.files_text` is the one writer of that form.
+- `run_tool` computes the hash of the stored `files` again before it
+  writes them to the run-data dir. A mismatch refuses the run and logs
+  `user_tool.files_hash_mismatch`, with no file text in the line.
+
+**15. The gate of `run_tool`.** It joins the chat with the same gate as
+`build_tool`: `build_tool_open(org)`, the orchestrator agent, a pack turn
+that is not WhatsApp, and `tools:<org>` in `MAF_CODING_SCOPE`. It shares
+the room of `build_tool` under the cap of 110 tools (`_tool_injection.py`).
+
+- `package_id` comes from the `pkg:` choice of `find_tools`
+  (`tool_gap_path.py:75`). The store reads the package in the bound org
+  only.
+- A package with no `files` in its live version is not a sandbox tool. It
+  answers `REFUSED_INPUT`.
 
 #### Done when
 
-SBX-5a:
+SBX-5a (merged dark 2026-11-29, PR 2982, `541b395f37`, migration 534):
 
 1. An UPDATE of `files` or `files_sha256` raises.
    `tests/unit/test_app_versions_files_r8.py::test_files_never_change`.
@@ -4680,32 +4762,90 @@ SBX-5a:
 6. `publish_version` writes both columns, and the SQL names both.
    `tests/unit/test_studio_packages_store.py::test_publish_writes_the_files`.
 
-SBX-5b and SBX-5c get their numbered done-when in the docs pre-work of
-SBX-5b, before their build. That pre-work also closes two gaps of the delta
-audit:
+SBX-5b (task 4231). The tests are in `tests/unit/test_user_tool_build.py`
+unless a line names another file. A test marked (docker) has a
+`sandbox_docker` half. A test marked (R8) runs on a real database.
 
-- **G1.** The mark of decision 8 needs a column on `sandbox_capabilities`
-  (migration 503). So SBX-5b adds a second migration, with its own booked
-  number.
-- **G4.** `build_tool(gap_id, read_scopes, brief)` takes no member inputs,
-  and the first run of decision 2 needs them. SBX-5b defines the inputs
-  argument and its fence.
-- **G6 (review of SBX-5a).** A plain publish in Studio
-  (`routes/studio/packages.py:954`) calls `publish_version` with no files. So
-  a new version of a stored tool would hold no files. SBX-5b decides it:
-  refuse that publish, or copy the files of the live version.
-- **G7 (review of SBX-5a).** The no-change trigger guards UPDATE only. A
-  DELETE and then an INSERT of the same `(app_id, version)` could change the
-  files. No code deletes `app_versions` rows today. SBX-5b adds a fence that
-  no code deletes a version row, or a trigger on DELETE.
-- **G8 (review of SBX-5a).** The hash of `files_sha256` is the sha256 of
-  `json.dumps(files, sort_keys=True, separators=(",", ":"),
-  ensure_ascii=False)` in UTF-8: keys in code-point order, no ASCII escape.
-  It is not the hash of `files::text`. A later reader that checks the hash
-  uses this rule.
+7. A smoke pass and a good first run persist version 1, with the five
+   files and their hash.
+   `::test_a_good_first_run_persists_version_1` (docker).
+8. A failed smoke test, or a failed first run, persists nothing. The gap
+   moves to `build_failed`.
+   `::test_a_failed_first_run_persists_nothing` (docker).
+9. The first run uses the package of the build, before the engine frees the
+   tool dir (decision 2).
+   `::test_the_first_run_uses_the_build_package`.
+10. The gap moves from `no_match` to `built` after the persist, and only
+    then (decision 3, D9).
+    `tests/unit/test_tool_gap_detection.py::test_a_persisted_build_moves_the_gap_to_built` (R8).
+11. The stored manifest has no new key. Its `runtime` key holds `sandbox`
+    and `packages`, and `runtime.packages` agrees with the lock (decision
+    3, SBX-F12).
+    `::test_the_manifest_runtime_agrees_with_the_lock`.
+12. A new thread finds version 1 through the `pkg:` choice of `find_tools`
+    and runs it with no build (decision 4).
+    `::test_a_new_thread_reuses_version_1` (docker).
+13. The run capability has the phase `run`, the scopes of the stored
+    `tool.json` and a TTL of 900 s. It is revoked on each path, a cancel
+    included (decision 5).
+    `::test_the_run_capability_comes_from_tool_json[ok|fail|cancel]`.
+14. The reinstall has the package hosts only, and the run command has the
+    door host only (decision 5, SBX-Q2).
+    `::test_the_run_opens_one_host_at_a_time` (docker).
+15. A run command stops at `user_tool_run_command_seconds` (600 s), and the
+    run step stays at 900 s (decision 6).
+    `::test_the_run_command_has_its_own_limit`.
+16. A locked package younger than 14 days, or with a high or critical
+    advisory, stops the persist. A PyPI or OSV fault stops it too
+    (decision 7).
+    `::test_the_host_package_check_fails_closed[young|advisory|no_answer]`.
+17. A licence outside the allowed list of `ai_studio.md` §19.5 stops the
+    persist (decision 7).
+    `::test_a_licence_outside_the_list_stops_the_persist`.
+18. A Redis fault in `count_refusal` sets `refusal_count_lost`, and persist
+    refuses that run. A fault of `door_counts` also refuses it (decisions 8
+    and 10).
+    `tests/unit/test_sandbox_capability.py::test_a_lost_refusal_count_marks_the_capability` (R8).
+19. The mark migration adds the column with its default, and a second run
+    of it changes nothing (decision 10).
+    `tests/unit/test_sandbox_capability.py::test_the_mark_migration_runs_twice` (R8).
+20. `inputs` that are not an object, or are above 16,384 bytes, refuse
+    before the acquire. Inputs that fail the `input_schema` stop the build
+    before the first run (decision 11).
+    `::test_the_inputs_rule[not_object|too_large|schema]`.
+21. A plain Studio publish of a package whose live version has files
+    answers 409 and writes no version (decision 12).
+    `tests/unit/test_studio_packages_store.py::test_a_plain_publish_of_a_stored_tool_refuses`.
+22. No code deletes an `app_versions` row except the cascade of
+    `DELETE FROM apps`, and `create_package` takes its id from `_new_id()`
+    only (decision 13).
+    `tests/unit/test_studio_packages_store.py::test_no_code_deletes_a_version_row`.
+23. A stored `files` whose hash differs refuses the run (decision 14).
+    `::test_a_files_hash_mismatch_refuses_the_run`.
+24. `run_tool` is offered only where `build_tool` is offered, and a package
+    of another org, or one with no files, refuses (decision 15).
+    `tests/unit/test_user_tool_injection.py::test_run_tool_has_the_gate_of_build_tool`.
+25. On the dev stack, with `DEV_UP_TOOL_BUILD=1`, a member asks for a
+    read-only tool in the chat. The tool builds, runs, persists, and runs
+    again in a new thread. The captures go on task 4231.
 
- Each names its test, and the run needs
-`sandbox_docker`, R8 and the dev stack.
+SBX-5c (task 4232):
+
+26. The build card shows the write scopes beside the read scopes, fenced
+    (decision 9).
+    `::test_the_build_card_shows_the_write_scopes`.
+27. `check_package` takes a write scope only when the card showed it, and
+    refuses each other write scope.
+    `::test_check_package_takes_only_the_approved_write_scopes`.
+28. The run mints the write scopes of the stored `tool.json`. Each write
+    goes through the batch and its card (SBX-3).
+    `::test_a_tool_write_goes_through_the_card` (docker).
+29. `watch_held` runs beside the run command with the thread of the run
+    binding, never a model argument.
+    `::test_the_watcher_takes_the_run_binding_thread`.
+30. After a 409 or a 503 on an act, no further card shows for that run.
+    Each held row gets 403 at its deadline, and the chat shows one line.
+    `::test_a_failed_act_stops_the_cards_of_the_run`.
 
 #### Verification commands
 
@@ -4723,12 +4863,34 @@ bash scripts/premerge.sh
 A run with any skipped test fails the slice. `test_app_versions_files_r8.py`
 joins the `must_run` list of `tests/fences.json`.
 
+SBX-5b and SBX-5c (one R8 file at a time on the box, by the disk rule):
+
+```bash
+bash scripts/dev_db.sh
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_user_tool_build.py tests/unit/test_user_tool_injection.py -q -rs
+timeout 900 uv run pytest tests/unit/test_tool_gap_detection.py -q -rs
+timeout 900 uv run pytest tests/unit/test_sandbox_capability.py -q -rs
+timeout 900 uv run pytest tests/unit/test_studio_packages_store.py -q -rs
+timeout 1800 uv run pytest -m sandbox_docker tests/unit/test_user_tool_build.py -q -rs
+bash scripts/premerge.sh
+```
+
+The `sandbox_docker` half also runs in the `sandbox-docker` workflow on
+GitHub, and a skip there fails it. Done-when 25 runs on the dev stack
+(`scripts/dev_up.sh` with `DEV_UP_TOOL_BUILD=1`).
+
 #### Fences
 
 | # | Test file | What it holds |
 |---|---|---|
 | SBX-F30 | `tests/unit/test_app_versions_files_r8.py` | Done when 1 to 5 of SBX-5a |
 | — | `tests/unit/test_studio_packages_store.py` | Done when 6 of SBX-5a |
+| SBX-F31 | `tests/unit/test_user_tool_build.py` | Done when 7 to 9, 11 to 17, 20 and 23 of SBX-5b, and 26 to 30 of SBX-5c |
+| SBX-F32 | `tests/unit/test_sandbox_capability.py` | Done when 18 and 19 of SBX-5b (R8) |
+| — | `tests/unit/test_tool_gap_detection.py` | Done when 10 of SBX-5b (R8) |
+| — | `tests/unit/test_studio_packages_store.py` | Done when 21 and 22 of SBX-5b |
+| — | `tests/unit/test_user_tool_injection.py` | Done when 24 of SBX-5b |
 
 ---
 
@@ -4971,3 +5133,8 @@ here, and each needs its own check before anyone acts on it.
   `ai_studio.md` §19.5 and adds the fail-closed rule. The interim licence
   refusal is recorded in §19.5. The two package-check hosts join SBX-G8 and
   SBX-9. Gaps G1 and G4 go to the SBX-5b pre-work.
+- 2026-11-29 — SBX-5a merged dark (PR 2982, `541b395f37`, migration 534).
+  The pre-work of SBX-5b (task 4231) closed the gaps G1, G4, G6, G7 and G8
+  in §12.6 decisions 10 to 15. It wrote the done-when 7 to 25 of SBX-5b and
+  26 to 30 of SBX-5c, each with one named test, and the fences SBX-F31 and
+  SBX-F32. Docs only.
