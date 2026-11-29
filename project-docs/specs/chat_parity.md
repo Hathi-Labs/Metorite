@@ -420,6 +420,46 @@ picker. Fence: `tests/unit/test_chat_thread_tools.py`.
 - A box with `TOOL_PACKS=*` turns the pack on. So the owner's `TOOL_PACKS`
   line is the switch.
 
+**PAR-11 part b (task 4013, rung 8) is BUILT, 2026-11-29, dark.** The chat
+reads and changes who is in a chat. Eight tools join the pack `chat-threads`
+(`acb_skills/chat_room_tools.py`). `chat_room` reads who is in a chat.
+`share_directory` reads the people that a chat can add. Six writes change who
+is in a chat: `share_chat`, `change_chat_role`, `remove_from_chat`,
+`set_chat_history`, `add_chat_agent` and `remove_chat_agent`.
+
+Each write ALWAYS shows one card. The tools pay eight chat rows, so the chat
+ceiling goes from 19 to 11. §6.4 holds the block of the slice, and §7 item 15
+holds the five decisions of the owner. Fences:
+`tests/unit/test_chat_room_tools.py` and `tests/unit/test_chat_room_tools_r8.py`
+(R8).
+
+**PAR-11 part b, the facts for the owner.**
+
+- **A write acts only in a clear pack call.** A missing mark does not prove
+  that a chat read no mail. So each write refuses unless the run is a pack
+  call of the main chat and its mark reads clear.
+- **Known limit.** Some text comes from a mail and carries no mark. Pasted
+  text is one case, and a task that a member made from a mail is another. The
+  main chat can then still show a card. The member must approve it, and each
+  value on the card comes from the server.
+- **No write acts on the chat that it runs in.** This is stricter than
+  decision 1. So the chat cannot share the chat that the member types in, and
+  the member uses Share there.
+- **The share route still takes an outside address (task 4116).** The tool
+  sends only an address that the directory gives.
+- **The pack now holds 11 tools.** It is last in `PACKS`, so the cap drops
+  it first.
+- **Finding for the board: an address in mixed case.** The share route writes
+  the subject in lower case. `resolve_room_access` compares the exact address
+  of the reader. So a member whose address has a capital letter cannot open a
+  chat after Share adds that member. The R8 test found it, and this slice
+  does not change the route. The chat refuses to add such an address, with
+  plain words. The UI still adds it.
+- **Round 2 of the verify (2026-11-29).** The cards now say what the room
+  rule does, row by row. A card shows the address of the server first, and a
+  display name loses each `@`, bracket and quote. A write that widens who
+  reads refuses when the target chat itself read outside text.
+
 **P-1a (task 3112) is BUILT, 2026-11-22, with no flag.** The chat lists the
 connected calendars, and proposes a clearer title or the missing fields of a
 task. It pays three debt rows: tasks 9 to 7, calendar 5 to 4. §6.4 holds the
@@ -811,10 +851,11 @@ to 52. Task 3955 took crm from 52 to 46, and task 3994 took it from 46 to 43. Ta
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
 3963 took notes to 45, and task 4117 took it to 41. P-5b-5 took people to 5.
-PAR-11 part a took chat to 19. SBX-1b took studio to 4, AP-2a took shell to 9,
-and ACC-2 took admin to 12 (the next paragraph).
+PAR-11 part a took chat to 19, and PAR-11 part b took it to 11. SBX-1b took
+studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
+paragraph).
 
-The total of `DEBT_CEILING` is 218. The "Today" column above does not show
+The total of `DEBT_CEILING` is 210. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
 3951, 3954, 3953, 3955 and 3994.
 
@@ -1184,6 +1225,8 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   pack `chat-threads`, and makes three rows chat exemptions. The vote row
   waits for the owner's ruling on its kind. The demo needs the owner to add
   `chat-threads` to `TOOL_PACKS` (§7, item 1).
+- **Rung 8, PAR-11 part b (task 4013).** It pays eight chat rows of who is in
+  a chat, in the same dark pack. The block below holds it.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **Rung 7.** The two actions are a people lookup and the end of a CRM task.
@@ -1195,6 +1238,132 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   board sets the order (D118). So P-5b-1 was built before rung 6 closed. The
   owner accepted this on task 3114. The ladder keeps People on rung 7 for its
   demo (task 3907). A slice of P-5b does not wait for rung 6.
+
+**PAR-11 part b: who is in a chat (task 4013, rung 8, HIGH).**
+
+- **Gate.** AGENT-SAFE to build, dark. The owner approves the card previews
+  (D145) and the merge (D-PAR-4). The owner turns the pack on with a
+  `TOOL_PACKS` line that names `chat-threads`.
+- **Scope.** Eight tools of `acb_skills/chat_room_tools.py` join the pack
+  `chat-threads` of `org-admin`. Each tool sends the route of the share sheet
+  or of the room rail, as the verified member of the run.
+
+  | Tool | Card | Gateway route | The body |
+  |---|---|---|---|
+  | `chat_room` | no | `GET /chat/sessions/{id}/room` | none |
+  | `share_directory` | no | `GET /chat/directory` | none, the query `q` |
+  | `share_chat` | yes | `POST /chat/sessions/{id}/participants` | `subject` from the directory, and `role` |
+  | `change_chat_role` | yes | `PATCH /chat/sessions/{id}/participants/{subject}` | `role` |
+  | `remove_from_chat` | yes | `DELETE /chat/sessions/{id}/participants/{subject}` | none |
+  | `set_chat_history` | yes | `PATCH /chat/sessions/{id}/room` | `history_visibility` alone |
+  | `add_chat_agent` | yes | `POST /chat/sessions/{id}/agents` | `agent_name`, and the role `mentioned` |
+  | `remove_chat_agent` | yes | `DELETE /chat/sessions/{id}/agents/{name}` | none |
+
+- **The rules.**
+  1. No tool takes an org or a member argument (R5). Each tool finds a chat id
+     in the member's own chat list first.
+  2. Each write needs a chat id, and it never acts on the chat of this run.
+     A shared room, a WhatsApp run and a run with no verified member get
+     words and no request.
+  3. A role is `member` or `viewer`. No write changes or removes a row of the
+     role `owner`. The member never leaves as an owner. The test of an owner
+     compares the address with no case, and two rows of one address refuse.
+  4. A share sends only the address that `GET /chat/directory` gives for one
+     active person. A group, `org`, the member, a person in the chat and a
+     name that two people share get words and no write. An address with a
+     capital letter gets words and no write, because the room rule compares
+     the exact address and the route writes it in lower case.
+  5. Each write reads the room and shows ONE card that the server built. The
+     card is bound to the member, and its default is deny. After the approve
+     the tool reads the room again, and sends nothing when the room changed.
+     A share reads the directory again too.
+  6. Each share card says if the person reads the whole chat or only from now
+     on. It also says that Metorite deletes the summary of the chat.
+  6a. Each card shows the address of the server first, then the display name
+     in brackets. The name loses each `@`, bracket and quote, and a title
+     loses each quote. So the text of another member cannot fake an address.
+  6b. The history card names each row of the room, as
+     `gateway/rooms.py` `resolve_room_access` reads it. The limit of
+     `since_join` is the join mark of the row that names a person directly,
+     whatever its role. Only the share route writes a join mark, and it
+     writes `added_by` in the same row. So the card names each person row
+     with `addedBy` as limited, an owner too, and each other person row as
+     reading the whole chat. A person who reads through a group row, the row
+     of the organization or the visibility `org` has no direct row, so the
+     card says that such a person still reads the whole chat.
+  6c. The remove card and the leave card name what keeps the access of the
+     person: the visibility `org`, the row of the organization and its role,
+     or each group row. Read and send are each true when ANY path that stays
+     gives them. So no card says that a person cannot send while a group row
+     with the role `member` or `owner` stays, and a Watcher card names each
+     row that can still let the person send.
+  6d. A history card with many people names the first ones and counts the
+     rest exactly, so it fits in 500 characters. When even the counts do not
+     fit, the tool refuses, and the words say that the chat has too many
+     people and groups for one card. Another card that does not fit shows
+     nothing, and the words send the member to Share.
+  7. A name with a character that no person sees gets words and no card.
+     Each read puts the text of other people in ONE `UntrustedFrame` block.
+  8. The agent of an add must be in the agent list of the member
+     (`GET /agent`).
+- **The hold.** Each write says `open_world=True`, so a held build drops it
+  while `HELD_CARD_WRITES_ORGS` is empty. `org-admin` is in
+  `egress.HELD_WRITE_OWNERS`, so the owner rule drops it while the switch names
+  the org. At call time `_write_held` refuses unless each test passes.
+  1. `pack_call` is True, and a run key of the pack is bound.
+  2. The scope names `org-admin` as the agent.
+  3. The run may send. It is in no covered chain, it is no batch run, and it
+     delivers to no parent.
+  4. This process saw no mark of the session, and the answer that the run
+     boundary bound is not marked (`egress.chat_marked_now`).
+  5. The frame names a tenant and a session.
+  6. The mark store reads clear. A fault of the store refuses.
+- **The mark of the target chat (decision 4, the reading used).** A write that
+  widens who reads a chat refuses when the TARGET chat read outside text:
+  `share_chat`, `set_chat_history` to `full`, and `add_chat_agent`.
+  `_target_marked` reads the mark store for the id of the target chat, in the
+  bound tenant, with `fail_closed=True`. So a fault refuses. The tool reads it
+  before the card and again after the approve. The words send the member to
+  Share in the app.
+- **Why no `HELD_OFF_PACK_WRITES` entry.** An entry takes the whole family out
+  of `egress._owner_tool_names()`. Then the test of a bare name would keep
+  `edit_chat` and `delete_chat` too. The owner rule and `open_world=True`
+  already drop each write with the switch empty and set.
+- **Non-goals.** No tool changes `visibility` or `floor_mode` (D25.4). No
+  tool makes an agent the main agent of a chat. No tool adds a group or the whole
+  organization, and no tool gives or takes the Owner role. This slice does not
+  change the share route, which still takes an outside address (task 4116).
+  It adds no route, no BFF path, no migration, no flag and no `FOLLOWS` entry.
+- **Acceptance.**
+  1. The eight rows are COVERED, and the chat ceiling is 11
+     (`test_chat_parity.py`).
+  2. Each write shows one card, and only an approve sends one write. A deny,
+     a timeout, a closed card, a run with no person and `refuse_cards` send
+     nothing.
+  3. A room that changed while the card waited gets no write.
+  4. A person that the directory does not list exactly once gets no write.
+  5. `owner`, `org`, a group, `primary`, `floor_mode` and `visibility` never
+     reach a body.
+  6. A shared room, a WhatsApp run and a run with no verified member send
+     nothing.
+  7. A hostile mail that asks for a share changes nobody in each run shape
+     that can reach the tool, with the switch empty and set.
+  8. On a real database, a share reaches only the named person, and
+     `since_join` hides the older turns from that person.
+  9. On a real database, each history card and each remove card says what
+     each person then reads, also an owner that Share added, a reader through a
+     group, a reader of an org-visible chat and the row of the organization.
+  10. A name cannot fake an address on a card. An address with a capital
+      letter and a target chat with its own mark add nobody.
+- **Done when** the commands below pass, and the owner approves the previews
+  and the merge.
+
+```bash
+PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
+timeout 1500 uv run pytest tests/unit/test_chat_room_tools.py tests/unit/test_chat_thread_tools.py tests/unit/test_chat_parity.py tests/unit/test_run_member_address.py tests/unit/test_held_card_writes.py tests/unit/test_no_egress_tool_audit.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_pack_requests.py tests/unit/test_pack_cues.py tests/unit/test_studio_split_matrix.py tests/unit/test_pack_outside_text_digest.py -q -p no:cacheprovider --timeout=120
+~/lanes/r8run timeout 600 uv run pytest tests/unit/test_chat_room_tools_r8.py -q -rs -p no:cacheprovider
+uv run ruff check packages/acb_skills/acb_skills/chat_room_tools.py tests/unit/test_chat_room_tools.py tests/unit/test_chat_room_tools_r8.py
+```
 
 **The P-5b slices (rung 7, task 3114).** People and Memory held 24 debt rows
 before P-5b-1: 19 of people and 5 of memory. The table names the owner of
@@ -1570,7 +1739,8 @@ he approves the merge.
     Add `calendar-connections` before the demo of rung 4 (task 3904). It holds
     the act of P-1c.
     Add `chat-threads` before the demo of rung 8 (task 3908). It holds the
-    three chat list tools of PAR-11 part a.
+    three chat list tools of PAR-11 part a and the eight room tools of PAR-11
+    part b.
 2. **The previews.** Approve the preview of each new card: the invite, the
    Knowledge writes, and the Admin, Settings and Integrations writes. Approve
    the card of the send of my brief (P-5b-5) too. Approve
@@ -1624,3 +1794,22 @@ he approves the merge.
 14. **The documents rung (§6.6). ANSWERED 2026-11-26 (task 3979).** The
     converter runs on the sandbox worker `aroh-sandbox-1`, through the broker,
     which is option (a).
+15. **PAR-11 part b: the five decisions. DECIDED by the owner, 2026-11-28
+    (task 4013, answer 66e7b392, "Approve all five as written").**
+    1. The chat never manages the chat that it runs in when that chat is
+       shared. It acts only from the member's own solo chat, on a chat that
+       the member names. So "leave" does not work inside the shared chat.
+    2. The chat never gives the Owner role, and never removes it.
+    3. The chat adds only a named person from the directory of the
+       organization (`GET /chat/directory`). It never adds the whole
+       organization, a group or an address outside the directory.
+    4. A chat that read mail adds nobody. Each add card says in plain words if
+       the person reads the whole history or only from now on.
+    5. This slice does not fix the outside addresses that the share route
+       takes. Task 4116 owns that.
+
+    **The reading of decision 4 that the slice uses (coordinator, 2026-11-29).**
+    The risk that the owner accepted is that a new person reads the mail that a
+    chat holds. So a write that widens who reads also refuses when the target
+    chat has its own mark. Those writes are a share, a change of the history to
+    `full` and an agent add.

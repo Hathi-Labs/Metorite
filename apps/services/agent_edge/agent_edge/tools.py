@@ -3195,6 +3195,12 @@ HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
 #: session. ``agent_runs.AGENT_RUN_ROLES`` holds the same, and a pin test
 #: compares the two. Display data only: a role grants nothing.
 RUN_ROLES: tuple[str, ...] = ("orchestrator", "builder", "verifier", "reviewer", "merger")
+#: SW-115 (``agent_coordination.md`` §3.12.10 and §3.12.11). The topology of
+#: the team that the agent of a run leads. ``agent_runs.RUN_TOPOLOGIES`` holds
+#: the same, and a pin test compares the two. Display data only.
+RUN_TOPOLOGIES: tuple[str, ...] = (
+    "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic",
+    "hierarchical", "swarm", "debate")
 
 #: SW-32 (task 1049, D140.7). The plan of a run: at most 30 steps, each of at
 #: most 200 characters, with four statuses. The gateway holds the same
@@ -10290,7 +10296,7 @@ AGENT_MAP_KEYS: tuple[str, ...] = (
     "viewer")
 AGENT_MAP_SESSION_KEYS: tuple[str, ...] = (
     "id", "person", "name", "client", "state", "last_at", "run_count", "quiet_count",
-    "quiet_last_at", "role", "host", "host_kind", "host_source", "model",
+    "quiet_last_at", "role", "team", "topology", "host", "host_kind", "host_source", "model",
 )
 AGENT_MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
@@ -10303,8 +10309,13 @@ AGENT_MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 
 #: The keys of one line of who dispatched whom: the node id of the
 #: dispatcher and of the agent it dispatched. A copy of ``MAP_LINE_KEYS`` of
-#: SW-107. Any other key of a line never leaves the edge.
-AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
+#: SW-107. Any other key of a line never leaves the edge. SW-115 adds
+#: ``kind``, one of :data:`AGENT_MAP_LINE_KINDS`.
+AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to", "kind")
+#: SW-115 (§3.12.11). The kinds of a line and of a sub-agent. A copy of
+#: ``MAP_LINE_KINDS`` of the gateway, pinned equal by ``test_agent_map_r8.py``.
+AGENT_MAP_LINE_KINDS: tuple[str, ...] = (
+    "dispatched_by", "hands_off_to", "verifies", "reviews", "merges")
 
 #: SW-118. The keys of one "handed to" line of a handoff note. A copy of
 #: ``MAP_HANDOFF_KEYS`` of the gateway, and the most lines of one answer, a
@@ -10320,7 +10331,7 @@ _MAP_HANDOFF_TAKERS = frozenset({"agent", "person"})
 #: SW-116 adds ``job_kind`` and ``link``: a job is a child too.
 AGENT_MAP_CHILD_KEYS: tuple[str, ...] = (
     "child_id", "run_id", "session_id", "name", "state", "model", "age", "last_at",
-    "job_kind", "link",
+    "job_kind", "link", "kind",
 )
 
 #: The id of a session node: the first 24 hex characters of a sha256
@@ -10356,6 +10367,9 @@ _MAP_SESSION_SCHEMA = _object({
     "quiet_last_at": _NULLABLE_STRING,
     # SW-59a: the role of the session, one fixed word or null.
     "role": _NULLABLE_STRING,
+    # SW-115: the node id of the team, and the topology record, a fixed word
+    # or null. Both are display data.
+    "team": _NULLABLE_STRING, "topology": _NULLABLE_STRING,
     # SW-106: the machine, its kind, its source and the model. The machine and
     # the model are text that an agent wrote: untrusted. The kind and the
     # source are two fixed words, or null.
@@ -10377,7 +10391,9 @@ _MAP_RUN_SCHEMA = _object({
         "target": _SHAPED_OR_NULL,
     }), {"type": "null"}]},
 })
-_MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING})
+# SW-115: the kind of a line is a fixed word.
+_MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING,
+                            "kind": _NULLABLE_STRING})
 # SW-118: a "handed to" line. The kind and the taker are fixed words. The
 # person is a member address as untrusted text, or null when the viewer may
 # not see it.
@@ -10393,6 +10409,8 @@ _MAP_CHILD_SCHEMA = _object({
     # SW-116: the kind of a job is a fixed word. Its link is text that an
     # agent wrote. Both are null for a sub-agent.
     "job_kind": _NULLABLE_STRING, "link": _UNTRUSTED_OR_NULL,
+    # SW-115: the kind of the child, a fixed word.
+    "kind": _NULLABLE_STRING,
 })
 _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "people": {"type": "array", "items": _MAP_PERSON_SCHEMA},
@@ -10428,6 +10446,11 @@ _MAP_ROLES = frozenset(RUN_ROLES)
 #: SW-116. The five kinds of a job. :data:`JOB_KINDS` is defined further down,
 #: so the map holds the same list here, and a pin test holds the two equal.
 _MAP_JOB_KINDS = frozenset({"github_action", "ci_local", "merge_queue", "release", "review"})
+#: SW-115. The fixed words of the kind of a line, of the kind of a child (a
+#: line kind or a job kind) and of a topology.
+_MAP_LINE_KINDS = frozenset(AGENT_MAP_LINE_KINDS)
+_MAP_CHILD_KINDS = _MAP_LINE_KINDS | _MAP_JOB_KINDS
+_MAP_TOPOLOGIES = frozenset(RUN_TOPOLOGIES)
 
 
 def _map_word(value: Any, allowed: frozenset[str]) -> str | None:
@@ -10443,8 +10466,9 @@ def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
     """One session node (§3.12.2), with the pinned keys only. The person, the
     name of the session, the client, the machine and the model are untrusted
     text (§3.12.4 rule 3). The kind of machine, its source and the role
-    (SW-59a) are fixed words. A key that the gateway adds later does not leave until a slice maps it
-    here."""
+    (SW-59a) are fixed words. SW-115: ``team`` leaves only as a node id, and
+    ``topology`` only as a fixed word. A key that the gateway adds later does
+    not leave until a slice maps it here."""
     return {
         "id": _map_node(row.get("id")),
         "person": untrusted(row.get("person")),
@@ -10456,6 +10480,8 @@ def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
         "quiet_count": _map_count(row.get("quiet_count")),
         "quiet_last_at": _map_time(row.get("quiet_last_at")),
         "role": _map_word(row.get("role"), _MAP_ROLES),
+        "team": _map_node(row.get("team")),
+        "topology": _map_word(row.get("topology"), _MAP_TOPOLOGIES),
         "host": untrusted(row.get("host")),
         "host_kind": _map_word(row.get("host_kind"), _MAP_HOST_KINDS),
         "host_source": _map_word(row.get("host_source"), _MAP_HOST_SOURCES),
@@ -10505,10 +10531,12 @@ def map_run(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def map_line(row: Mapping[str, Any]) -> dict[str, Any]:
-    """One line of who dispatched whom (SW-107): ``from`` and ``to`` only,
-    each a node id in its shape or null. Any other key, such as a session
-    key or a machine, does not leave."""
-    return {key: _map_node(row.get(key)) for key in AGENT_MAP_LINE_KEYS}
+    """One line of who dispatched whom (SW-107): ``from`` and ``to``, each a
+    node id in its shape or null, and ``kind`` (SW-115), one of the fixed
+    words of :data:`AGENT_MAP_LINE_KINDS` or null. Any other key, such as a
+    session key or a machine, does not leave."""
+    return {"from": _map_node(row.get("from")), "to": _map_node(row.get("to")),
+            "kind": _map_word(row.get("kind"), _MAP_LINE_KINDS)}
 
 
 def map_handoff(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -10543,6 +10571,8 @@ def map_child(row: Mapping[str, Any]) -> dict[str, Any]:
         # SW-116: the kind of a job, one of five fixed words, and its link.
         "job_kind": _map_word(row.get("job_kind"), _MAP_JOB_KINDS),
         "link": untrusted(row.get("link")),
+        # SW-115: the kind of the child, a line kind or a job kind.
+        "kind": _map_word(row.get("kind"), _MAP_CHILD_KINDS),
     }
 
 
@@ -10622,6 +10652,365 @@ GET_AGENT_MAP = Tool(
     not_found=TEXT_MAP_NOT_FOUND,
     run=_get_agent_map,
     routes=(AGENT_MAP_ROUTE,),
+)
+
+
+# ── search_company and get_entity (WS-KG KG-8) ──────────────────────────────
+#
+# ``knowledge_graph.md`` §9 (the KG-8 row) and §11 Q3: two named platform
+# tools beside the four tools of the app door. ``search_company`` reads
+# ``GET /search/company``. ``get_entity`` reads ``GET /search/names`` with
+# ``card=true``: the card mode of ``resolve_name`` (D-FIND-3), not a second
+# name tool. Both are reads with no approval (D124.1). The gateway runs each
+# source as the member of the connection, so the member's own visibility
+# decides each record (D128.3).
+#
+# **One scope for each app (D124.1, MCP-Q7).** A composite read needs the
+# read scope of each app that it shows. A record of an app whose scope the
+# connection does not hold never leaves, and ``left_out`` names that app.
+# Tasks need ``projects:read``. A door app needs ``<app>:read`` while the door
+# flag serves it (``agent_oauth.door_serves``). Every other app has no scope
+# yet, so it is always left out. ``agent_oauth.search_apps_open`` is the ONE
+# rule (local contract rule 3), and this module only calls it.
+
+#: The route of ``search_company``.
+COMPANY_SEARCH_ROUTE = "/search/company"
+#: The route of ``get_entity``.
+NAMES_ROUTE = "/search/names"
+
+#: The most records of one ``search_company`` answer that leave the edge.
+SEARCH_HITS_MAX = 50
+#: The most related records of one answer (the gateway gives at most 15).
+SEARCH_RELATED_MAX = 15
+#: The bounds of ``query``: ``company.MIN_CHARS`` and ``company.MAX_CHARS``.
+COMPANY_QUERY_MIN = 2
+COMPANY_QUERY_MAX = 300
+#: The hits of each app: ``company.DEFAULT_K`` and ``company.MAX_K``.
+COMPANY_K_DEFAULT = 5
+COMPANY_K_MAX = 10
+#: The bounds of ``name``: ``names.NAME_MIN`` and ``names.NAME_MAX``.
+ENTITY_NAME_MIN = 2
+ENTITY_NAME_MAX = 60
+
+#: A link inside the app: one path, never a second host. The edge prefixes
+#: ``app_public_url``. Any other value gives a null ``url``.
+_APP_PATH_RE = re.compile(r"/(?!/)[A-Za-z0-9/_.~%?=&:#-]{0,300}")
+
+#: Why ``get_entity`` gives no card (a closed list).
+ENTITY_REASONS: tuple[str, ...] = ("not_one", "kind", "scope")
+
+TEXT_ENTITY_OFF = "The entity card is off for this organization. Use search_company."
+#: The fixed note of each answer of ``get_entity``.
+ENTITY_NOTES: Mapping[str, str] = {
+    "card": ("The card is one sure record and the records linked to it that this"
+             " member can open, in the apps that this connection may read."),
+    "not_one": ("No one sure record holds this name: none, or more than one. Give"
+                " a fuller name, or use search_company."),
+    "kind": ("The one record of this name is a kind with no card. Use"
+             " search_company."),
+    "scope": ("This connection may not read the apps that hold the records of a"
+              " card. left_out names them. The member can grant their scopes."),
+}
+
+_SEARCH_RECORD_PROPERTIES: dict[str, Any] = {
+    "app": {"type": "string"},
+    "kind": {"type": "string"},
+    "id": {"type": "string"},
+    "title": _UNTRUSTED_SCHEMA,
+    "hint": _UNTRUSTED_OR_NULL,
+    "snippet": _UNTRUSTED_OR_NULL,
+    "when": _NULLABLE_STRING,
+    "url": _NULLABLE_STRING,
+}
+#: The keys of one record of ``search_company`` and of a card.
+SEARCH_RECORD_KEYS: tuple[str, ...] = tuple(_SEARCH_RECORD_PROPERTIES)
+#: The keys of one related record: a record, and the hit it hangs from.
+SEARCH_RELATED_KEYS: tuple[str, ...] = (*SEARCH_RECORD_KEYS, "from", "edge")
+
+_SEARCH_RECORD_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": _SEARCH_RECORD_PROPERTIES,
+    "required": list(SEARCH_RECORD_KEYS),
+    "additionalProperties": False,
+}
+_SEARCH_RELATED_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {**_SEARCH_RECORD_PROPERTIES, "from": {"type": "string"},
+                   "edge": _NULLABLE_STRING},
+    "required": list(SEARCH_RELATED_KEYS),
+    "additionalProperties": False,
+}
+_APP_LIST_SCHEMA: dict[str, Any] = {"type": "array", "items": {"type": "string"}}
+
+_COMPANY_SEARCH_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "minLength": COMPANY_QUERY_MIN,
+                  "maxLength": COMPANY_QUERY_MAX, "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+                  "description": "The words to find, such as a customer, a deal or a topic."},
+        "per_app": {"type": "integer", "minimum": 1, "maximum": COMPANY_K_MAX,
+                    "default": COMPANY_K_DEFAULT,
+                    "description": "The most hits of each app."},
+    },
+    "required": ["query"],
+    "additionalProperties": False,
+}
+
+#: The keys of a ``search_company`` result.
+COMPANY_SEARCH_KEYS: tuple[str, ...] = ("hits", "related", "skipped", "left_out")
+
+_COMPANY_SEARCH_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "hits": {"type": "array", "items": _SEARCH_RECORD_SCHEMA},
+        "related": {"type": "array", "items": _SEARCH_RELATED_SCHEMA},
+        "skipped": _APP_LIST_SCHEMA,
+        "left_out": _APP_LIST_SCHEMA,
+    },
+    "required": list(COMPANY_SEARCH_KEYS),
+    "additionalProperties": False,
+}
+
+_ENTITY_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "minLength": ENTITY_NAME_MIN, "maxLength": ENTITY_NAME_MAX,
+                 "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+                 "description": "One name of a person, a contact or a company, at most 3 words."},
+    },
+    "required": ["name"],
+    "additionalProperties": False,
+}
+
+#: The keys of a ``get_entity`` result, and of its card.
+ENTITY_KEYS: tuple[str, ...] = ("card", "reason", "note", "left_out")
+ENTITY_CARD_KEYS: tuple[str, ...] = ("record", "related", "loaded", "cut", "more")
+
+_ENTITY_OUTPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "card": {"anyOf": [{
+            "type": "object",
+            "properties": {
+                "record": {
+                    "type": "object",
+                    "properties": {"app": {"type": "string"}, "kind": {"type": "string"},
+                                   "id": {"type": "string"}, "name": _UNTRUSTED_SCHEMA,
+                                   "url": _NULLABLE_STRING},
+                    "required": ["app", "kind", "id", "name", "url"],
+                    "additionalProperties": False,
+                },
+                "related": {"type": "array", "items": _SEARCH_RELATED_SCHEMA},
+                "loaded": {"type": "boolean"},
+                "cut": {"type": "boolean"},
+                "more": {"type": "object", "additionalProperties": {"type": "integer"}},
+            },
+            "required": list(ENTITY_CARD_KEYS),
+            "additionalProperties": False,
+        }, {"type": "null"}]},
+        "reason": {"anyOf": [{"type": "string", "enum": list(ENTITY_REASONS)},
+                             {"type": "null"}]},
+        "note": {"type": "string"},
+        "left_out": _APP_LIST_SCHEMA,
+    },
+    "required": list(ENTITY_KEYS),
+    "additionalProperties": False,
+}
+
+
+def _app_url(href: Any) -> str | None:
+    """The full link of an app path, or ``None`` for any other value."""
+    if not isinstance(href, str) or not _APP_PATH_RE.fullmatch(href):
+        return None
+    return str(get_settings().app_public_url or "").rstrip("/") + href
+
+
+def search_record(hit: Any, opened: frozenset[str]) -> dict[str, Any] | None:
+    """One record of a search answer with the pinned keys, or ``None`` when
+    its app is not open or its app, kind or id has no plain shape."""
+    if not isinstance(hit, dict):
+        return None
+    app, kind, rid = _key(hit.get("app")), _key(hit.get("kind")), _key(hit.get("id"))
+    if app is None or kind is None or rid is None or app not in opened:
+        return None
+    when = hit.get("when")
+    return {
+        "app": app,
+        "kind": kind,
+        "id": rid,
+        "title": untrusted(str(hit.get("title") or "")),
+        "hint": untrusted(hit.get("hint")) if hit.get("hint") else None,
+        "snippet": untrusted(hit.get("snippet")) if hit.get("snippet") else None,
+        "when": when if isinstance(when, str) and _ISO_TIME_RE.fullmatch(when) else None,
+        "url": _app_url(hit.get("href")),
+    }
+
+
+def related_record(hit: Any, opened: frozenset[str], shown: set[str]) -> dict[str, Any] | None:
+    """One related record, or ``None``. It hangs from a record that left the
+    edge (*shown* holds each ``<kind>:<id>``). So a related record never names
+    a hit of an app that is not open."""
+    record = search_record(hit, opened)
+    origin = hit.get("from") if isinstance(hit, dict) else None
+    if record is None or not isinstance(origin, str) or origin not in shown:
+        return None
+    return {**record, "from": origin, "edge": _key(hit.get("edge"))}
+
+
+def _skipped_apps(value: Any, opened: frozenset[str]) -> list[str]:
+    """The open apps that the gateway named in ``skipped``: a key, or a row
+    with ``app``. An app that is not open never shows."""
+    out: list[str] = []
+    for item in value if isinstance(value, list) else []:
+        app = _key(item.get("app") if isinstance(item, dict) else item)
+        if app is not None and app in opened and app not in out:
+            out.append(app)
+    return out
+
+
+def company_search(body: Any, opened: frozenset[str]) -> dict[str, Any]:
+    """The answer of ``search_company``: the records of the open apps only."""
+    if not isinstance(body, dict) or not isinstance(body.get("hits"), list):
+        raise ToolError(TEXT_BUSY)
+    hits = [r for r in (search_record(h, opened) for h in body["hits"]) if r is not None]
+    hits = hits[:SEARCH_HITS_MAX]
+    shown = {f"{r['kind']}:{r['id']}" for r in hits}
+    found = body.get("related")
+    related = [r for r in (related_record(h, opened, shown)
+                           for h in (found if isinstance(found, list) else []))
+               if r is not None]
+    return {
+        "hits": hits,
+        "related": related[:SEARCH_RELATED_MAX],
+        "skipped": _skipped_apps(body.get("skipped"), opened),
+        "left_out": agent_oauth.search_left_out(opened),
+    }
+
+
+async def _search_company(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    opened = agent_oauth.search_apps_open(ctx.caller.scopes)
+    if not opened:
+        return company_search({"hits": []}, opened)
+    per_app = int(args.get("per_app", COMPANY_K_DEFAULT))
+    query = [("q", str(args["query"])), ("k", str(per_app))]
+    body = await _get(ctx, COMPANY_SEARCH_ROUTE, TEXT_BUSY, query=query)
+    return company_search(body, opened)
+
+
+SEARCH_COMPANY = Tool(
+    name="search_company",
+    title="Search the company",
+    description=(
+        "Find records by words across the apps of the company, as this member."
+        " It searches only the apps that this connection may read: tasks, and"
+        " Knowledge pages when it may read Knowledge. Only records that the member"
+        " can open come back. Use it for a customer or a topic; use search_tasks"
+        " for tasks alone. hits are"
+        " the records that match, best first. related are records linked to a hit,"
+        " each with from (the hit) and edge. left_out names each app that this"
+        " connection may not read, so its records are not here. skipped names each"
+        " app that did not answer in time. The search changes nothing."
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema=_COMPANY_SEARCH_INPUT,
+    output_schema=_COMPANY_SEARCH_OUTPUT,
+    route=COMPANY_SEARCH_ROUTE,
+    params={"query": "q", "per_app": "k"},
+    not_found=TEXT_BUSY,
+    run=_search_company,
+    routes=(COMPANY_SEARCH_ROUTE,),
+)
+
+
+def _entity_answer(card: dict[str, Any] | None, reason: str | None,
+                   opened: frozenset[str]) -> dict[str, Any]:
+    return {"card": card, "reason": reason, "note": ENTITY_NOTES[reason or "card"],
+            "left_out": agent_oauth.search_left_out(opened)}
+
+
+def entity_card(body: Any, opened: frozenset[str]) -> dict[str, Any]:
+    """The answer of ``get_entity`` from a names answer with ``card=true``.
+
+    No ``card`` key means ``GRAPH_SEARCH_ORGS`` leaves the organization out,
+    so the card mode is off (:data:`TEXT_ENTITY_OFF`). A card of no record
+    gives ``not_one`` or ``kind``. A card whose record is of an app that is
+    not open gives ``scope``. The related records keep the open apps only,
+    and ``more`` counts the kinds of the open apps only."""
+    if not isinstance(body, dict):
+        raise ToolError(TEXT_BUSY)
+    card = body.get("card")
+    if not isinstance(card, dict):
+        raise ToolError(TEXT_ENTITY_OFF)
+    ref = card.get("of")
+    if not isinstance(ref, str) or not ref:
+        reason = "kind" if card.get("reason") == "kind" else "not_one"
+        return _entity_answer(None, reason, opened)
+    rows = body.get("rows") if isinstance(body.get("rows"), list) else []
+    row = next((r for r in rows if isinstance(r, dict)
+                and f"{r.get('kind')}:{r.get('id')}" == ref), None)
+    app = _key(row.get("app")) if row is not None else None
+    kind, rid = (_key(row.get("kind")), _key(row.get("id"))) if row is not None else (None, None)
+    if (row is None or app is None or kind is None or rid is None or app not in opened
+            or kind not in agent_oauth.CARD_KINDS):
+        return _entity_answer(None, "scope", opened)
+    found = card.get("related")
+    related = []
+    for hit in found if isinstance(found, list) else []:
+        record = search_record(hit, opened)
+        if record is not None:
+            related.append({**record, "from": ref, "edge": _key(hit.get("edge"))})
+    more = card.get("more") if isinstance(card.get("more"), dict) else {}
+    counts = {k: n for k, n in more.items()
+              if agent_oauth.CARD_KIND_APPS.get(k) in opened
+              and _int_or_none(n) is not None and n > 0}
+    shown = {
+        "record": {"app": app, "kind": kind, "id": rid,
+                   "name": untrusted(str(row.get("name") or "")),
+                   "url": _app_url(row.get("href"))},
+        "related": related[:SEARCH_RELATED_MAX],
+        "loaded": card.get("loaded") is True,
+        "cut": card.get("cut") is True,
+        "more": counts,
+    }
+    return _entity_answer(shown, None, opened)
+
+
+async def _get_entity(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    opened = agent_oauth.search_apps_open(ctx.caller.scopes)
+    kinds = agent_oauth.name_kinds_open(opened)
+    # No card kind is open: no request, so the gateway reads no record.
+    if not set(kinds) & agent_oauth.CARD_KINDS:
+        return _entity_answer(None, "scope", opened)
+    query = [("name", str(args["name"])), ("kinds", ",".join(kinds)), ("card", "true")]
+    body = await _get(ctx, NAMES_ROUTE, TEXT_ENTITY_OFF, query=query)
+    return entity_card(body, opened)
+
+
+GET_ENTITY = Tool(
+    name="get_entity",
+    title="Read the card of a name",
+    description=(
+        "Read the card of one name: the one sure record that holds it, such as a"
+        " person, a contact or a company, and the records linked to it in every"
+        " app that this connection may read, newest first. Only records that the"
+        " member can open come back. card is null when no one sure record holds"
+        " the name, when the record is a kind with no card, or when this"
+        " connection may not read its app; reason and note say which. left_out"
+        " names each app that this connection may not read. more counts the"
+        " linked records of each kind past the first four. loaded is false when"
+        " an app did not answer in time, so do not say that nothing links to it."
+        " It changes nothing."
+        + _UNTRUSTED_NOTE
+    ),
+    required_scope=agent_oauth.PROJECTS_READ,
+    input_schema=_ENTITY_INPUT,
+    output_schema=_ENTITY_OUTPUT,
+    route=NAMES_ROUTE,
+    params={"name": "name"},
+    not_found=TEXT_ENTITY_OFF,
+    run=_get_entity,
+    routes=(NAMES_ROUTE,),
 )
 
 
@@ -11333,6 +11722,15 @@ _PLAN_INPUT: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
+        # SW-115 (§3.12.11): the topology record of the team that the run leads.
+        "topology": {
+            "type": "string", "enum": list(RUN_TOPOLOGIES),
+            "description": ("The topology of the team that you lead: pipeline, router,"
+                            " fan_out, orchestrator_workers, creator_critic, hierarchical,"
+                            " swarm or debate. A value replaces the one that the run"
+                            " holds. Leave it out to keep it. It is display data only"
+                            " and grants nothing."),
+        },
     },
     "required": ["run_id", "steps"],
     "additionalProperties": False,
@@ -11348,9 +11746,13 @@ async def _set_run_plan(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     steps = args["steps"]
     for step in steps:
         _refuse_nul(step, ("content",))
+    payload: dict[str, Any] = {"steps": steps}
+    # SW-115: the topology goes in the body only when the agent sends one.
+    if args.get("topology") is not None:
+        payload["topology"] = args["topology"]
     _status, body = await _write(
         ctx, "PUT", RUN_PLAN_ROUTE, TEXT_RUN_NOT_FOUND,
-        path_params={"run_id": str(args["run_id"])}, json_body={"steps": steps},
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
         texts={409: TEXT_RUN_CONFLICT})
     activity = body.get("activity") if isinstance(body, dict) else None
     if not isinstance(activity, dict):
@@ -11370,13 +11772,15 @@ SET_RUN_PLAN = Tool(
         " with a count such as 3 of 7, and the run panel shows the list. Each"
         " call also counts as a thought: it keeps the run active. It also ends"
         " a wait, so post the wait after the plan. Send [] to"
-        " clear the plan. Use it only on your own open run." + _UNTRUSTED_NOTE
+        " clear the plan. Use it only on your own open run. An orchestrator"
+        " also sends topology: the shape of the team that it leads, for the"
+        " agent map. It is display data and grants nothing." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_PLAN_INPUT,
     output_schema=_PLAN_OUTPUT,
     route=RUN_PLAN_ROUTE,
-    params={"run_id": "run_id", "steps": "steps"},
+    params={"run_id": "run_id", "steps": "steps", "topology": "topology"},
     not_found=TEXT_RUN_NOT_FOUND,
     run=_set_run_plan,
     method="PUT",
@@ -11971,6 +12375,10 @@ SUBAGENT_EVENTS: tuple[str, ...] = ("start", "stop")
 #: the edge may not import the gateway. A pin test holds each copy equal.
 SUBAGENT_ID_MAX = 64
 SUBAGENT_ID_PATTERN = r"^[A-Za-z0-9._:-]+$"
+#: SW-114c. The path word that the edge sends in place of a run id when the
+#: call names no run_id. The gateway then takes the newest open run of this
+#: MCP session. A copy of ``agent_runs.CHILD_SESSION_RUN``, held by a pin test.
+SUBAGENT_SESSION_RUN = "session"
 #: The body keys of the POST, and no other (agent edge rule 18).
 SUBAGENT_BODY_KEYS: tuple[str, ...] = ("agent_id", "event", "agent_label", "model")
 #: Copies of the gateway's fixed details, read to choose a text and never
@@ -11986,7 +12394,7 @@ CHILD_KEY_USED_DETAIL = "That agent_id is the key of another run of yours."
 TEXT_SUBAGENT_RUN_NOT_FOUND = (
     "No open run of this session holds a task with that run_id, or sub-agent"
     " reports are off for this organization. Send the run_id of your own open"
-    " run.")
+    " run. With no run_id, this MCP session must hold an open run.")
 TEXT_SUBAGENT_OTHER_CONNECTION = (
     "That run belongs to another connection of this member. Report a sub-agent"
     " only under a run of this connection.")
@@ -12006,8 +12414,11 @@ _SUBAGENT_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "run_id": {**_RUN_ID_INPUT,
-                   "description": "Your open run that the sub-agent works under. The"
-                                  " run_id from claim_task or start_agent_run."},
+                   "description": (
+                       "Your open run that the sub-agent works under. The run_id"
+                       " from claim_task or start_agent_run. Optional: with no"
+                       " run_id, Metorite uses the newest open run of this MCP"
+                       " session. It never uses a run of another session.")},
         "agent_id": {"type": "string", "minLength": 1, "maxLength": SUBAGENT_ID_MAX,
                      "pattern": SUBAGENT_ID_PATTERN,
                      "description": (
@@ -12024,7 +12435,7 @@ _SUBAGENT_INPUT: dict[str, Any] = {
             "The model of the sub-agent, when its definition names one. It is"
             " display data only.")},
     },
-    "required": ["run_id", "agent_id", "agent_type", "event"],
+    "required": ["agent_id", "agent_type", "event"],
     "additionalProperties": False,
 }
 
@@ -12066,7 +12477,11 @@ async def _report_subagent(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
     """POST one event of a sub-agent (SW-114). The body holds the keys of
     :data:`SUBAGENT_BODY_KEYS` only, and ``agent_type`` goes as
     ``agent_label``. The gateway takes the member, the connection and the
-    organization from the signed context. Each refusal maps to a fixed text."""
+    organization from the signed context. Each refusal maps to a fixed text.
+
+    SW-114c: with no ``run_id``, the path holds :data:`SUBAGENT_SESSION_RUN`.
+    The gateway then takes the newest open run of the signed MCP session,
+    which ``_write`` sends as ``X-Agent-Session`` as for every write."""
     _refuse_nul(args, ("agent_type", "model"))
     payload: dict[str, Any] = {"agent_id": str(args["agent_id"]),
                                "event": str(args["event"]),
@@ -12075,8 +12490,8 @@ async def _report_subagent(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
         payload["model"] = str(args["model"])
     _, body = await _write(
         ctx, "POST", RUN_CHILDREN_ROUTE, TEXT_SUBAGENT_RUN_NOT_FOUND,
-        path_params={"run_id": str(args["run_id"])}, json_body=payload,
-        details=_SUBAGENT_DETAILS)
+        path_params={"run_id": str(args.get("run_id") or SUBAGENT_SESSION_RUN)},
+        json_body=payload, details=_SUBAGENT_DETAILS)
     found = body if isinstance(body, dict) else {}
     return {"child": subagent_child(found.get("run")),
             "created": found.get("created") is True,
@@ -12091,6 +12506,7 @@ REPORT_SUBAGENT = Tool(
         " own open run. People then see the sub-agent under your run. A hook"
         " of your client calls it, and you do not need to call it yourself."
         " The run must be of this connection, and it must hold its task."
+        " With no run_id, it uses the newest open run of this MCP session."
         " A run holds at most 20 open sub-agents. A sub-agent holds no task"
         " and no claim. It works only where the agent map is on for the"
         " organization, and elsewhere it answers not found." + _UNTRUSTED_NOTE
@@ -13361,6 +13777,10 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # WS-MCP SW-113: the agent map of SW-102. A read, so it shows with the
     # writes flag off. The gateway reads AGENT_MAP_ORGS, and the edge does not.
     GET_AGENT_MAP,
+    # WS-KG KG-8: company search and the card of a name. Reads of
+    # projects:read. Each record leaves only for an app whose scope the
+    # connection holds (agent_oauth.search_apps_open, MCP-Q7).
+    SEARCH_COMPANY, GET_ENTITY,
     SET_TASK_STATUS, ADD_TASK_REFERENCE, CREATE_TASK, UPDATE_TASK, UPDATE_TASKS,
     ADD_COMMENT, UPDATE_COMMENT, DELETE_COMMENT, CLAIM_TASK, SET_ASSIGNEES,
     ADD_TASK_LINK, REMOVE_TASK_LINK,
@@ -13547,6 +13967,7 @@ __all__ = [
     "AGENT_MAP_HANDOFF_KEYS",
     "AGENT_MAP_KEYS",
     "AGENT_MAP_LINE_KEYS",
+    "AGENT_MAP_LINE_KINDS",
     "AGENT_MAP_ROUTE",
     "AGENT_MAP_RUNS_MAX",
     "AGENT_MAP_RUN_KEYS",
@@ -13608,6 +14029,12 @@ __all__ = [
     "COMMENT_ROUTE",
     "COMMENT_UPDATE_KEYS",
     "COMMENT_UPDATE_REPLAY_KEYS",
+    "COMPANY_K_DEFAULT",
+    "COMPANY_K_MAX",
+    "COMPANY_QUERY_MAX",
+    "COMPANY_QUERY_MIN",
+    "COMPANY_SEARCH_KEYS",
+    "COMPANY_SEARCH_ROUTE",
     "COMPLETED_CATEGORY",
     "CONTENT_IMAGE",
     "CONTENT_NONE",
@@ -13635,6 +14062,12 @@ __all__ = [
     "DOOR_RESULT_MAX_BYTES",
     "DOOR_SCHEMA_MAX_BYTES",
     "ENDED_RUN_STATUSES",
+    "ENTITY_CARD_KEYS",
+    "ENTITY_KEYS",
+    "ENTITY_NAME_MAX",
+    "ENTITY_NAME_MIN",
+    "ENTITY_NOTES",
+    "ENTITY_REASONS",
     "EPIC_CHECK_COUNT_DETAIL",
     "EPIC_CHECK_KEYS",
     "EPIC_CONTRACTS_OFF_DETAIL",
@@ -13659,6 +14092,7 @@ __all__ = [
     "GET_AGENT_RUN",
     "GET_ATTACHMENT",
     "GET_ATTACHMENT_KEYS",
+    "GET_ENTITY",
     "GET_PLAN",
     "GET_PROJECT",
     "GET_TASK",
@@ -13726,6 +14160,7 @@ __all__ = [
     "MY_WORK_REASONS",
     "MY_WORK_ROW_KEYS",
     "MY_WORK_RUNS_PAGES",
+    "NAMES_ROUTE",
     "NODES_ROUTE",
     "NOTE_IMAGE",
     "NOTE_MISMATCH",
@@ -13773,7 +14208,12 @@ __all__ = [
     "RUN_KEYS",
     "RUN_STATES",
     "RUN_STATUSES",
+    "SEARCH_COMPANY",
+    "SEARCH_HITS_MAX",
     "SEARCH_HIT_KEYS",
+    "SEARCH_RECORD_KEYS",
+    "SEARCH_RELATED_KEYS",
+    "SEARCH_RELATED_MAX",
     "SEARCH_TASKS",
     "SECRET_WORDS",
     "SEQUENCE_NAME_PATTERN",
@@ -13787,6 +14227,7 @@ __all__ = [
     "SUBAGENT_BODY_KEYS",
     "SUBAGENT_CHILD_KEYS",
     "SUBAGENT_EVENTS",
+    "SUBAGENT_SESSION_RUN",
     "SUBTASK_KEYS",
     "SUBTASK_NOT_BELOW",
     "SUBTASK_WORDS",
@@ -13835,6 +14276,7 @@ __all__ = [
     "TEXT_DOOR_LIMIT",
     "TEXT_DOOR_NOT_FOUND",
     "TEXT_DOOR_READ_CAP",
+    "TEXT_ENTITY_OFF",
     "TEXT_EPIC_CHECK_COUNT",
     "TEXT_EPIC_CONTRACTS_OFF",
     "TEXT_EPIC_CONTRACT_ALONE",
@@ -13987,12 +14429,14 @@ __all__ = [
     "check_input",
     "check_of",
     "comment",
+    "company_search",
     "decode_image",
     "delete_switch_on",
     "door_cut",
     "door_limit",
     "door_rows",
     "door_value",
+    "entity_card",
     "epic_contract",
     "field_value",
     "image_bytes_match",
@@ -14012,8 +14456,10 @@ __all__ = [
     "plain_shape",
     "preview_id",
     "reference",
+    "related_record",
     "run_activity",
     "scope_of",
+    "search_record",
     "session_text",
     "shown_inputs",
     "task_held_text",

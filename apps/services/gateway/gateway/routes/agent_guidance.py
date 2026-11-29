@@ -21,6 +21,8 @@ not listed). The router checks the flag first, then ``feature:projects``
   with ``written_by`` and ``written_at``.
 * ``GET /agent-guidance/tasks/{task_id}`` — the blocks that apply to a task.
   This is the route of the MCP edge (``get_task_context`` and ``claim_task``).
+  Its body is :func:`read_task_guidance`, the ONE reader. The chat calls the
+  same function for the task in focus (MEM-11, behind ``CHAT_GUIDANCE_ORGS``).
 * ``GET /agent-guidance/refs`` — for ``my_work``: the id and version of the
   nearest block for each of up to 25 projects (``project_ids``, one comma
   list). No body. A project that the caller cannot see gets null, the same
@@ -127,6 +129,20 @@ HIDDEN_SOURCE: dict[str, bool] = {"hidden": True}
 # ── The flag ────────────────────────────────────────────────────────────────
 
 
+def _org_listed(field: str, organization_id: str | None) -> bool:
+    """True when the org list *field* of the settings holds the org, or ``*``.
+
+    It reads ``get_settings()`` on each call, so a flag reload applies a
+    change with no restart. No org is False.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), field, "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 def guidance_allowed(organization_id: str | None) -> bool:
     """True when ``AGENT_GUIDANCE_ORGS`` holds the org, or holds ``*``. Default OFF.
 
@@ -134,12 +150,20 @@ def guidance_allowed(organization_id: str | None) -> bool:
     input (R5). It reads ``get_settings()`` on each call, so a flag reload
     applies a change with no restart.
     """
-    org = str(organization_id or "").strip().lower()
-    if not org:
-        return False
-    raw = str(getattr(get_settings(), "agent_guidance_orgs", "") or "")
-    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
-    return "*" in listed or org in listed
+    return _org_listed("agent_guidance_orgs", organization_id)
+
+
+def chat_guidance_allowed(organization_id: str | None) -> bool:
+    """True when ``CHAT_GUIDANCE_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    MEM-11 (``memory_architecture.md`` §11.2). THE reader of the chat switch.
+    On, the chat shows the guidance of the task in focus in its per-turn
+    context (``orchestrator.chat_guidance``). The chat also needs
+    ``AGENT_GUIDANCE_ORGS`` (:func:`guidance_allowed`), so the chat reads only
+    what the MCP edge reads. The org is the run's bound tenant, never request
+    input (R5). A flag reload applies a change with no restart.
+    """
+    return _org_listed("chat_guidance_orgs", organization_id)
 
 
 async def require_guidance(user: UserContext = Depends(get_current_user)) -> None:
@@ -346,6 +370,30 @@ async def blocks_for_project(db: Any, vis: Any, project_id: str) -> tuple[list[d
     return cut_to_answer(blocks)
 
 
+async def read_task_guidance(db: Any, user: UserContext, task_id: str) -> dict[str, Any]:
+    """THE reader of the guidance of one task: ``{"blocks": [...], "dropped": n}``.
+
+    The blocks are nearest first: the task's project, each parent up to the
+    space, the org, then the Metorite default. ``dropped`` counts the
+    farthest blocks that :data:`ANSWER_MAX` cut. Two callers, one reader
+    (MEM-11, ``memory_architecture.md`` §11.2):
+
+    * :func:`task_guidance`, the route ``GET /agent-guidance/tasks/{task_id}``
+      that the MCP edge reads;
+    * the chat, through ``orchestrator.chat_guidance.guidance_for_task``.
+
+    *db* is a session of the caller's tenant, and *user* is the member, from
+    the session (R5). The member must be able to open the task
+    (``load_visible_task``): an unknown task and a hidden task both raise the
+    same 404. Fences: ``tests/unit/test_agent_guidance_r8.py`` and
+    ``tests/unit/test_chat_reads_guidance.py``.
+    """
+    vis = await resolve_visibility(db, user)
+    task = await load_visible_task(db, vis, task_id)
+    blocks, dropped = await blocks_for_project(db, vis, str(task.project_id))
+    return {"blocks": blocks, "dropped": dropped}
+
+
 # ── The routes ──────────────────────────────────────────────────────────────
 
 
@@ -447,10 +495,7 @@ async def task_guidance(
     the answer cut."""
     tid = _uuid_or_404(task_id, "Task")
     async with _tenant_session() as db:
-        vis = await resolve_visibility(db, user)
-        task = await load_visible_task(db, vis, tid)
-        blocks, dropped = await blocks_for_project(db, vis, str(task.project_id))
-    return {"blocks": blocks, "dropped": dropped}
+        return await read_task_guidance(db, user, tid)
 
 
 @router.get("/refs")

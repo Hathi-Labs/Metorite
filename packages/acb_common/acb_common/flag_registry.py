@@ -46,6 +46,18 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: release the runs of a session (WS-MCP SW-62 item 4, task 4137) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `POST /projects/agents/sessions/{node_id}/release`
+    # answers 404, and the `session=` read of the map says `can_release: false`,
+    # so the Agents view shows no "Release all runs" button. The route also
+    # needs AGENTS_VIEW_ORGS and AGENT_MAP_ORGS. The one reader is
+    # `gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_bulk_release_r8.py.
+    agent_bulk_release_orgs: str = ""
+
     # EA-17c-1 (D-EA-13, spec §10.8): the organizations where a member may
     # change the grant of their own agent connection, through
     # `PATCH /agent-access/connections/{id}`. The same shape as
@@ -428,6 +440,20 @@ class FlagRegistry(BaseSettings):
     # change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_focus_item.py.
     chat_focus_orgs: str = ""
+
+    # ── The chat reads guidance (MEM-11, memory_architecture.md §11.2) ──────
+    #
+    # CHAT_GUIDANCE_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default, and each turn keeps the bytes of its prompt. On, the
+    # per-turn context of the orchestrator shows the guidance blocks of the
+    # task in focus (CHAT_FOCUS_ORGS), nearest first, as data, after the focus
+    # block. The read is the reader of the MCP edge
+    # (`agent_guidance.read_task_guidance`), as the member, so it also needs
+    # AGENT_GUIDANCE_ORGS. The one reader is
+    # `gateway.routes.agent_guidance.chat_guidance_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). It calls no model.
+    # Fence: tests/unit/test_chat_reads_guidance.py.
+    chat_guidance_orgs: str = ""
 
     # ── The shadow join log (chat_organization.md §7, WS-CO CO-4) ──────────
     #

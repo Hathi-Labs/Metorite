@@ -1914,10 +1914,24 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
 async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     """One run of the providers: the answer, and what the read cache needs
     to keep it (its time edges, and whether item 18 lets it be stored)."""
-    fr = await feed_cards(user, read=True)
+    # PZ-57: the member's own concerns, read beside the providers. With the
+    # flag off for the org, no task starts and no session opens.
+    watch = asyncio.create_task(state.concern_read(user)) if state.concerns_on(user) else None
+    try:
+        fr = await feed_cards(user, read=True)
+    except BaseException:
+        if watch is not None:
+            watch.cancel()
+        raise
     joined, closed, now, tz = fr.joined, fr.closed, fr.now, fr.tz
     assert closed is not None  # read=True runs the Handled reads
     cards = feed_rank.order(fr.cards, size)
+    # A concern moves a card up inside its group, after the cut, so the set
+    # of cards is the set of `order` (§20.1 item 3).
+    concern_ok = True
+    if watch is not None:
+        found, concern_ok = await watch
+        cards = feed_rank.by_concern(cards, found)
     # LOOP-4b (W1, W2): only the cards of this answer take `why_seen`, each in
     # a new dict, so no card of `fr.cards` changes. Only when the org learns
     # and both reads were sound. So an org off the list keeps its bytes (P5).
@@ -1955,5 +1969,6 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
         edges.append(joined.snooze_edge)
     # LOOP-4a: a fault of the learned path sets `cacheable` False and leaves
     # `ok` True, so the answer is served and not stored.
-    kept = joined.ok and joined.cacheable and fr.band_ok
+    # PZ-57 review P2: a failed concern read is served, never stored.
+    kept = joined.ok and joined.cacheable and fr.band_ok and concern_ok
     return cache.Computed(body, tuple(edges), cache.storable(body, state_ok=kept))
