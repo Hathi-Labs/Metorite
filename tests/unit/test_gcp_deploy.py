@@ -321,9 +321,11 @@ def test_the_app_role_statement_works_for_a_non_superuser_owner():
     alter = [ln for ln in db.splitlines() if ln.startswith("ALTER ROLE")]
     assert len(alter) == 1
     # Only a superuser may name these, and the Cloud SQL owner is not one.
-    assert "SUPERUSER" not in alter[0] and "BYPASSRLS" not in alter[0]
+    # REPLICATION too: PG 16 refuses that clause from an owner without it.
+    for attr in ("SUPERUSER", "BYPASSRLS", "REPLICATION"):
+        assert attr not in alter[0], attr
     assert ":'app_pw_scram'" in alter[0], "a SCRAM verifier, so no plain password reaches the server log"
-    assert "SELECT rolsuper OR rolbypassrls FROM pg_roles" in db
+    assert "SELECT rolsuper OR rolbypassrls OR rolreplication FROM pg_roles" in db
 
 
 def test_the_console_dsn_reaches_psql_without_its_password():
