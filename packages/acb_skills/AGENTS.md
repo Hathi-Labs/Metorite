@@ -15,10 +15,12 @@ not write a second copy of that seam. A bare test file name is under
 `tests/unit/`, and a bare spec name is under `project-docs/specs/`.
 
 1. loader.py -- `load_agent()` is the main entry point. It supports a GitHub `repo_url` and a `local_path`.
-   - Task 691 (H-281): each load gives each process spawn in `agents.py` the `child_env` env. `wrapper_env.py` is the ONE check, with no I/O. Fence: `test_old_wrapper_upgrade.py`.
-   - The receiver of a call decides if it is a spawn: `subprocess`, `os`, `pty` or `asyncio`, under any alias. A method of another object is never a spawn. A function with no spawn never changes.
-   - The loader upgrades a spawn with no `env=`, `env=None` or a form of `os.environ`. When no edit fits, its function raises at the import and starts no process. A module-level spawn that no edit fits fails the whole load.
-   - The import runs the text that the gate read, and it keeps that text by the SHA-256 of the bytes. The disk write is atomic. It never goes through a link, and it never touches a file with a change that nobody committed. The bot commit takes `agents.py` only.
+   - Task 691 (H-281): the import gate gives each process spawn in `agents.py` the `child_env` env, in memory only. `wrapper_env.py` is the ONE check, with no I/O. Fence: `test_old_wrapper_upgrade.py`.
+   - Nothing rewrites a clone. An old wrapper stays on disk until a person edits it, and the gate protects each load. `_sync_new_skills` stays as it is on main.
+   - The receiver of a call decides if it is a spawn: `subprocess`, `os`, `pty` or `asyncio`, under any alias, or a partial of one. A method of another object is never a spawn. A function with no spawn never changes.
+   - The gate upgrades a spawn with no `env=`, `env=None` or a form of `os.environ`. When no edit fits, its function raises and starts no process. A module-level spawn that no edit fits fails the whole load.
+   - The import runs the text that the gate read, and it keeps that text by the SHA-256 of the bytes.
+   - A test that runs a refused shape uses `spawn_trap`, so a broken gate fails the test and never replaces the test process.
 2. integrations.py -- `build_integrations()` resolves credentials from the Integration Registry.
 3. agent_tools.py -- `call_agent`, `call_agents_parallel` and `call_agent_background` for cross-agent delegation.
 4. web_tools.py -- `web_search` and `fetch_page` (spec `web_research.md` §3.1). They need no credential.

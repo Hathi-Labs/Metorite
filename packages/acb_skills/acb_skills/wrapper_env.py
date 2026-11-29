@@ -77,7 +77,12 @@ _SEAM_FNS = frozenset({
 _ENVIRON = frozenset({"obj:os.environ", "obj:os.environb"})
 #: A module that a function may only reach through an attribute. Passed as a
 #: value, it can reach a spawn that this check cannot see.
-_SPAWN_MODULES = frozenset({"mod:subprocess", "mod:asyncio.subprocess", "mod:pty", "mod:os"})
+_SPAWN_MODULES = frozenset({
+    "mod:subprocess", "mod:asyncio", "mod:asyncio.subprocess", "mod:pty", "mod:os", "mod:sys",
+})
+#: A method of an event loop that starts a process. The receiver is a loop
+#: object that the resolver cannot follow, so the name alone decides.
+_LOOP_SPAWNS = frozenset({"subprocess_exec", "subprocess_shell"})
 _COPIES = frozenset({"copy.copy", "copy.deepcopy"})
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -378,6 +383,15 @@ class _Analysis:
     def _call_symbol(self, expr: ast.Call, scope: _Scope, depth: int) -> frozenset[str]:
         func = self.resolve(expr.func, scope, depth + 1)
         args = expr.args
+        if "fn:functools.partial" in func and args:
+            # ``partial(<spawn>, ...)`` is a spawn too, and so is each call of it.
+            inner = _spawn_names(self.resolve(args[0], scope, depth + 1))
+            if inner:
+                return frozenset("partial:" + name for name in inner)
+        if (isinstance(expr.func, ast.Attribute) and expr.func.attr == "get" and args
+                and _is_str(args[0])
+                and "fn:sys.modules" in self.resolve(expr.func.value, scope, depth + 1)):
+            return frozenset({"mod:" + _norm(args[0].value)})  # type: ignore[attr-defined]
         if args and _is_str(args[0]):
             name = args[0].value  # type: ignore[attr-defined]
             if "builtin:__import__" in func:
@@ -391,6 +405,10 @@ class _Analysis:
 
     def fns(self, expr: ast.AST, scope: _Scope) -> set[str]:
         return {s[3:] for s in self.resolve(expr, scope) if s.startswith("fn:")}
+
+    def spawns(self, expr: ast.AST, scope: _Scope) -> set[str]:
+        """The spawn that *expr* stands for: a spawn function, or a partial of one."""
+        return _spawn_names(self.resolve(expr, scope))
 
     # -- the env of a spawn -------------------------------------------------
 
@@ -553,17 +571,15 @@ class _Analysis:
     def spawn_kind(self, call: ast.Call, scope: _Scope) -> str | None:
         """``"env"`` for a spawn that takes ``env=``, ``"no_env"`` for one that
         does not, and ``None`` for a call that starts no process."""
-        fns = self.fns(call.func, scope)
-        if fns & _ENV_SPAWNS:
-            return "env"
-        if fns & _NO_ENV_SPAWNS:
+        if isinstance(call.func, ast.Attribute) and call.func.attr in _LOOP_SPAWNS:
             return "no_env"
-        if fns & _FORWARDERS and call.args:
-            first = self.fns(call.args[0], scope)
-            if first & _ENV_SPAWNS:
-                return "env"
-            if first & _NO_ENV_SPAWNS:
-                return "no_env"
+        spawns = self.spawns(call.func, scope)
+        if not spawns and self.fns(call.func, scope) & _FORWARDERS and call.args:
+            spawns = self.spawns(call.args[0], scope)
+        if spawns & _NO_ENV_SPAWNS:
+            return "no_env"
+        if spawns & _ENV_SPAWNS:
+            return "env"
         return None
 
     def handed_on(self, node: ast.AST, scope: _Scope) -> bool:
@@ -574,7 +590,7 @@ class _Analysis:
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             return False
         syms = self.resolve(node, scope)
-        is_fn = any(s.startswith("fn:") and s[3:] in _SPAWNS for s in syms)
+        is_fn = bool(_spawn_names(syms))
         is_mod = bool(syms & _SPAWN_MODULES)
         if not (is_fn or is_mod):
             return False
@@ -597,6 +613,16 @@ class _Analysis:
                     and len(parent.args) >= 2 and parent.args[0] is node and _is_str(parent.args[1])):
                 return False
         return not (is_mod and isinstance(parent, ast.Attribute) and parent.value is node)
+
+
+def _spawn_names(symbols: frozenset[str]) -> set[str]:
+    """The spawn functions in *symbols*: ``fn:<spawn>`` and ``partial:<spawn>``."""
+    out: set[str] = set()
+    for sym in symbols:
+        head, _, name = sym.partition(":")
+        if head in ("fn", "partial") and name in _SPAWNS:
+            out.add(name)
+    return out
 
 
 def _seam_text(extras: list[tuple[str, str]]) -> str:
@@ -644,8 +670,16 @@ class _Plan:
         env_kw = next((k for k in call.keywords if k.arg == "env"), None)
         if env_kw is None:
             parts: list[ast.AST] = [*call.args, *(k.value for k in call.keywords)]
-            if not parts or any(k.arg is None for k in call.keywords):
-                unit.refuse = "a spawn with no env= and no place to add it"
+            if any(k.arg is None for k in call.keywords):
+                unit.refuse = "a spawn with no env= and a **kwargs that may hold one"
+                return
+            if not parts:
+                # ``p()`` of a partial: put the keyword inside the parentheses.
+                at = self.src.end(call) - 1
+                if self.src.text[at: at + 1] != ")":
+                    unit.refuse = "a spawn with no env= and no place to add it"
+                    return
+                unit.edits.append((at, at, "env=_child_env()"))
                 return
             last = max(parts, key=lambda p: (p.end_lineno, p.end_col_offset))  # type: ignore[attr-defined]
             at = self.src.end(last)

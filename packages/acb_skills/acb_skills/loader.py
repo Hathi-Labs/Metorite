@@ -41,7 +41,6 @@ import ast
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -1084,8 +1083,10 @@ def _sync_source_to_cache(source_dir: Path, cache_dir: Path) -> None:
 # Old auto-sync wrappers (task 691, HANDOFF H-281)
 # ---------------------------------------------------------------------------
 # ``wrapper_env`` finds each process spawn in ``agents.py`` and gives it the
-# ``child_env`` env, or refuses the function that holds it. This part does the
-# I/O: the disk upgrade in a clean clone, and the import gate.
+# ``child_env`` env, or refuses the function that holds it. This part is the
+# import gate. It changes the text in memory only. The clone on disk is never
+# rewritten (owner decision, 2026-11-29), so an old wrapper stays there until a
+# person edits it, and the gate protects each load.
 
 
 def _log_wrappers(
@@ -1100,83 +1101,6 @@ def _log_wrappers(
             hint="A spawn in agents.py passes the whole env, and no edit gives it "
                  "child_env. The function raises until a person edits it.",
         )
-
-
-def _agents_file_is_clean(agent_dir: Path) -> bool:
-    """True when git holds ``agents.py`` with no uncommitted change.
-
-    The upgrade commits the file, and a failed commit restores it with
-    ``git checkout``. Both would take a change that nobody committed.
-    """
-    try:
-        status = _run_git(["status", "--porcelain", "--", "agents.py"], cwd=agent_dir, timeout=15)
-    except Exception:  # no git means no safe commit
-        return False
-    return status.returncode == 0 and not status.stdout.strip()
-
-
-def _replace_atomically(path: Path, data: bytes, temp_dir: Path) -> bool:
-    """Write *data* to *path* in one step, with the file's own mode.
-
-    A failure keeps the old bytes and leaves no temp file. *temp_dir* must be
-    on the same file system, and outside the work tree.
-    """
-    import contextlib
-    import stat
-    import tempfile
-
-    try:
-        mode = stat.S_IMODE(path.stat().st_mode)
-        fd, tmp = tempfile.mkstemp(prefix=".agents.py.", suffix=".tmp", dir=temp_dir)
-    except OSError:
-        return False
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        return False
-    return True
-
-
-def _upgrade_agents_file(agent_dir: Path) -> bool:
-    """Upgrade the old wrappers in a clone's ``agents.py`` on disk.
-
-    Returns True when the file changed, and the caller commits it. A refused
-    wrapper stays on disk as it is, because a person may have edited it.
-    ``LoadedAgent.build_agents`` refuses it at the import. The disk stays as
-    it is for a link, and for a file with a change that nobody committed. The
-    import gate covers both.
-    """
-    agents_file = agent_dir / "agents.py"
-    if agents_file.is_symlink() or not agents_file.is_file():
-        return False
-    bom = b"\xef\xbb\xbf"
-    try:
-        raw = agents_file.read_bytes()
-        head = bom if raw.startswith(bom) else b""
-        text = raw[len(head):].decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False  # the gate in build_agents still covers it
-    new_text, upgraded, refused = upgrade_old_wrappers(text)
-    _log_wrappers(agent_dir.name, upgraded, refused, where="clone")
-    if new_text == text:
-        return False
-    if not _agents_file_is_clean(agent_dir):
-        _log.warning(
-            "loader.wrapper_upgrade_skipped", agent=agent_dir.name, reason="uncommitted_change",
-            hint="agents.py holds a change that nobody committed. The import upgrades "
-                 "the wrappers in memory.",
-        )
-        return False
-    git_dir = agent_dir / ".git"
-    temp_dir = git_dir if git_dir.is_dir() and not git_dir.is_symlink() else agent_dir.parent
-    return _replace_atomically(agents_file, head + new_text.encode("utf-8"), temp_dir)
 
 
 #: The text that the gate checked, by the SHA-256 of the bytes and the path
@@ -1210,11 +1134,10 @@ def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
     It reads the file once, with the importer's own decode, and the import
     runs this text. So a change on disk after the check cannot reach the
     import. ``wrapper_env`` gives each spawn the ``child_env`` env in memory,
-    or it turns off the function that holds the spawn. The disk upgrade in
-    ``_sync_new_skills`` can miss: the local-path load never calls it, a link
-    or a change that nobody committed stops it, and a failed commit restores
-    the old file. The checked text is kept by the SHA-256 of the bytes, so a
-    load of the same bytes does not check them again.
+    or it turns off the function that holds the spawn. Nothing writes the
+    clone, so this gate is the one protection, on each load of each path. The
+    checked text is kept by the SHA-256 of the bytes, so a load of the same
+    bytes does not check them again.
 
     Raises :class:`AgentLoadError` when the file does not read, or when a
     spawn that passes the whole env is still in the text.
@@ -1275,23 +1198,18 @@ def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
 
     After each git pull, scans the agent repo for Python scripts that don't yet
     appear as tool functions in agents.py.  For each new script, injects an async
-    subprocess wrapper and adds it to tools=[...]. It commits agents.py locally and
-    never pushes: a pending_commit row waits for approval in the inbox.
+    subprocess wrapper and adds it to tools=[...].  Commits and pushes directly to
+    the current branch so the update is live on the next run.
 
-    Non-fatal — if agents.py doesn't exist, has no tools=[...], or the commit fails,
+    Non-fatal — if agents.py doesn't exist, has no tools=[...], or the push fails,
     the loader continues normally; the sync will be retried on the next pull.
     """
+    import re  # noqa: PLC0415
+
     agents_file = agent_dir / "agents.py"
     if not agents_file.exists():
         return
-    if agents_file.is_symlink():
-        # Task 691: a link can point outside the clone. Never write through it.
-        _log.warning("loader.auto_sync_skipped", agent=agent_dir.name, reason="agents_py_is_a_link")
-        return
 
-    # Task 691 (H-281): upgrade each old wrapper first, so the commit below
-    # carries the upgrade too.
-    upgraded = _upgrade_agents_file(agent_dir)
     current = agents_file.read_text(encoding="utf-8", errors="replace")
 
     # Discover scripts in skills/*/scripts/ whose stem doesn't appear in agents.py
@@ -1303,12 +1221,6 @@ def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
             new_scripts.append(script)
 
     if not new_scripts:
-        if upgraded:
-            _commit_agents_file(
-                agent_dir, settings,
-                "auto-sync: upgrade the old tool wrappers to child_env (WS-49 BH-1)",
-                [],
-            )
         return
 
     _log.info(
@@ -1350,14 +1262,7 @@ def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
     # Insert new tool defs immediately before build_agents()
     marker = "\ndef build_agents("
     if marker not in current:
-        # Unexpected structure: add no tool, but keep an upgrade.
-        if upgraded:
-            _commit_agents_file(
-                agent_dir, settings,
-                "auto-sync: upgrade the old tool wrappers to child_env (WS-49 BH-1)",
-                [],
-            )
-        return
+        return  # unexpected structure — skip silently
 
     auto_block = "\n# ── Auto-synced tools (added by Metorite) ──────────────────────────\n"
     auto_block += "".join(tool_defs)
@@ -1374,32 +1279,20 @@ def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
 
     agents_file.write_text(updated, encoding="utf-8")
 
+    # Commit locally (no push) — the pending_commit row will appear in the inbox
+    bot_name: str = getattr(settings, "github_bot_name", "metorite-bot")
+    bot_email: str = getattr(settings, "github_bot_email", "") or f"{bot_name}@users.noreply.github.com"
+    _run_git(["config", "user.name", bot_name], cwd=agent_dir)
+    _run_git(["config", "user.email", bot_email], cwd=agent_dir)
+    _run_git(["add", "agents.py"], cwd=agent_dir)
     names_summary = ", ".join(s.stem for s in new_scripts[:5])
     if len(new_scripts) > 5:
         names_summary += f" (+{len(new_scripts) - 5} more)"
     commit_msg = (
         f"auto-sync: add {len(new_scripts)} new tool(s) to agents.py\n\nAdded: {names_summary}"
     )
-    if upgraded:
-        commit_msg += "\n\nUpgraded the old tool wrappers to child_env (WS-49 BH-1)."
-    _commit_agents_file(agent_dir, settings, commit_msg, tool_names)
-
-
-def _commit_agents_file(
-    agent_dir: Path, settings: Any, commit_msg: str, tool_names: list[str]
-) -> None:
-    """Commit ``agents.py`` locally. The pending_commit row waits in the inbox.
-
-    The commit takes ``agents.py`` only (task 691). A file that something else
-    staged stays staged, and it never rides on a bot commit.
-    """
-    bot_name: str = getattr(settings, "github_bot_name", "metorite-bot")
-    bot_email: str = getattr(settings, "github_bot_email", "") or f"{bot_name}@users.noreply.github.com"
-    _run_git(["config", "user.name", bot_name], cwd=agent_dir)
-    _run_git(["config", "user.email", bot_email], cwd=agent_dir)
-    _run_git(["add", "agents.py"], cwd=agent_dir)
     commit_r = _run_git(
-        ["commit", "-m", commit_msg, "--", "agents.py"],
+        ["commit", "-m", commit_msg],
         cwd=agent_dir,
         timeout=30,
     )
@@ -1423,10 +1316,7 @@ def _commit_agents_file(
                 tool_names=tool_names,
             )
     else:
-        # The commit failed. Unstage agents.py, then restore it from the index,
-        # which now holds the committed file. A bare ``checkout --`` after the
-        # ``add`` would restore the staged new text, and so change nothing.
-        _run_git(["reset", "-q", "--", "agents.py"], cwd=agent_dir)
+        # Nothing staged (e.g. git noticed no effective diff) — restore original
         _run_git(["checkout", "--", "agents.py"], cwd=agent_dir)
 
 

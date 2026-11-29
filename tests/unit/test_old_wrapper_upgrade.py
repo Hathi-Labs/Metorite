@@ -3,8 +3,14 @@
 The loader writes a tool wrapper into an agent repo's ``agents.py`` for each
 new skill script (``acb_skills.loader._sync_new_skills``). Before WS-49 BH-1
 the template gave the script the whole gateway env. A clone keeps such a
-wrapper until it changes. The loader now upgrades it on each load, and the
-import refuses a generated wrapper that it cannot upgrade.
+wrapper until a person edits it. Nothing rewrites the clone (owner decision,
+2026-11-29). The import gate (``loader._safe_agents_source`` and
+``wrapper_env``) gives each spawn the ``child_env`` env in memory, or it turns
+off the function that holds the spawn.
+
+A test that runs a refused shape traps every spawn and exec of the test
+process (``spawn_trap``). A broken gate then fails the test, and it never
+replaces or leaves the pytest process.
 
 The old shapes come from the git history of the template:
 
@@ -133,6 +139,45 @@ def secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BH1_CANARY_SECRET", "bh1canary")
 
 
+#: Each call that can start, or become, another process. ``spawn_trap`` stubs
+#: all of them for a test that runs a shape the gate must refuse.
+_TRAPPED = {
+    "os": ["system", "popen", "startfile", "posix_spawn", "posix_spawnp",
+           "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+           "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp",
+           "spawnvpe", "fork", "forkpty"],
+    "subprocess": ["run", "Popen", "call", "check_call", "check_output", "getoutput",
+                   "getstatusoutput"],
+    "asyncio": ["create_subprocess_exec", "create_subprocess_shell"],
+    "pty": ["spawn", "fork"],
+}
+
+
+class TrappedSpawn(Exception):
+    """A refused shape reached a spawn: the gate is broken."""
+
+
+@pytest.fixture
+def spawn_trap(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stub each spawn and exec. A call records its name and raises, so the
+    test fails, and the test process stays as it is."""
+    import importlib
+
+    started: list[str] = []
+    for module_name, names in _TRAPPED.items():
+        module = importlib.import_module(module_name)
+        for name in names:
+            if not hasattr(module, name):
+                continue
+
+            def trap(*_a: object, _n: str = f"{module_name}.{name}", **_k: object) -> None:
+                started.append(_n)
+                raise TrappedSpawn(_n)
+
+            monkeypatch.setattr(module, name, trap)
+    return started
+
+
 @pytest.fixture
 def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     calls: list[list[str]] = []
@@ -172,28 +217,27 @@ def test_a_shape_b_wrapper_no_longer_leaks_the_env(tmp_path: Path, secret: None)
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_the_sync_upgrades_the_wrapper_and_keeps_every_other_byte(
+def test_the_gate_upgrades_in_memory_and_keeps_every_other_byte(
     tmp_path: Path, git_calls: list[list[str]], newline: str
 ) -> None:
     agent_dir = _clone(tmp_path, OLD_A, newline=newline)
     before = (agent_dir / "agents.py").read_bytes()
     loader._sync_new_skills(agent_dir, SimpleNamespace())
-    after = (agent_dir / "agents.py").read_bytes()
+    # The clone is never rewritten, and no bot commit runs.
+    assert (agent_dir / "agents.py").read_bytes() == before
+    assert git_calls == []
+    after = loader._safe_agents_source("probe", agent_dir / "agents.py").encode("utf-8")
 
     old_line = b'    _env = {**_os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}'
-    nl = newline.encode()
     new_lines = (
-        b"    from acb_common.child_env import child_env as _child_env" + nl
+        b"    from acb_common.child_env import child_env as _child_env\n"
         + b'    _env = _child_env(extra={"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})'
     )
-    assert before.count(old_line) == 1
-    assert after == before.replace(old_line, new_lines)
+    # The importer's decode turns each line break into LF.
+    assert after == before.replace(b"\r\n", b"\n").replace(old_line, new_lines)
     assert not WHOLE_ENV.search(after.decode("utf-8").split("# ──")[1])
     # The hand-written function still reads os.environ: nobody touched it.
     assert b'return os.environ.get("HOME", "")' in after
-    assert ["add", "agents.py"] in git_calls
-    commit = next(c for c in git_calls if c[0] == "commit")
-    assert "child_env" in commit[2]
 
 
 def test_the_upgrade_keeps_the_wrappers_own_extra_values() -> None:
@@ -228,7 +272,7 @@ def test_a_current_wrapper_and_hand_written_code_stay_the_same(
 
 
 def test_the_upgrade_logs_the_agent_and_the_skill_and_no_value(
-    tmp_path: Path, git_calls: list[list[str]], monkeypatch: pytest.MonkeyPatch, secret: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: None
 ) -> None:
     lines: list[tuple[str, dict[str, object]]] = []
     monkeypatch.setattr(
@@ -239,37 +283,32 @@ def test_the_upgrade_logs_the_agent_and_the_skill_and_no_value(
         ),
     )
     agent_dir = _clone(tmp_path, OLD_A)
-    loader._sync_new_skills(agent_dir, SimpleNamespace())
+    loader._safe_agents_source("probe", agent_dir / "agents.py")
     upgraded = [k for e, k in lines if e == "loader.wrapper_env_upgraded"]
-    assert upgraded == [{"agent": agent_dir.name, "skill": "probe", "tool": "env_dump", "where": "clone"}]
+    assert upgraded == [{"agent": "probe", "skill": "probe", "tool": "env_dump", "where": "import"}]
     assert "fake-master-key-691" not in repr(lines)
 
 
 # ── fail closed ─────────────────────────────────────────────────────────────
 
 
-def test_a_failed_commit_still_starts_no_child_with_the_whole_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: None
+def test_the_sync_never_writes_or_commits_an_old_wrapper(
+    tmp_path: Path, git_calls: list[list[str]], secret: None
 ) -> None:
-    """The commit fails, and the loader restores the old file. The import
-    upgrades the wrapper in memory, so the child still gets child_env."""
+    """Owner decision, 2026-11-29: the clone keeps its bytes. The gate alone
+    gives the child the child_env set, on each load."""
     agent_dir = _clone(tmp_path, OLD_A)
     original = (agent_dir / "agents.py").read_bytes()
-
-    def fake(args: list[str], **_kw: object) -> SimpleNamespace:
-        if args[:2] == ["checkout", "--"]:
-            (agent_dir / "agents.py").write_bytes(original)
-        return SimpleNamespace(returncode=1 if args[0] == "commit" else 0, stdout="", stderr="")
-
-    monkeypatch.setattr(loader, "_run_git", fake)
-    loader._sync_new_skills(agent_dir, SimpleNamespace())
+    for _ in range(2):
+        loader._sync_new_skills(agent_dir, SimpleNamespace())
     assert (agent_dir / "agents.py").read_bytes() == original
+    assert git_calls == []
     names = asyncio.run(_load_tools(agent_dir, "t691c")["env_dump"]()).split()
     assert SECRET not in names and "PATH" in names
 
 
 def test_a_wrapper_no_shape_fits_is_refused_and_starts_nothing(
-    tmp_path: Path, git_calls: list[list[str]], monkeypatch: pytest.MonkeyPatch, secret: None
+    tmp_path: Path, git_calls: list[list[str]], spawn_trap: list[str], secret: None
 ) -> None:
     agent_dir = _clone(tmp_path, ODD)
     before = (agent_dir / "agents.py").read_bytes()
@@ -278,12 +317,10 @@ def test_a_wrapper_no_shape_fits_is_refused_and_starts_nothing(
     assert (agent_dir / "agents.py").read_bytes() == before
     assert git_calls == []
 
-    started: list[object] = []
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: started.append(a))
     tools = _load_tools(agent_dir, "t691d")
     with pytest.raises(RuntimeError, match="This tool is off"):
         asyncio.run(tools["env_dump"]())
-    assert started == []
+    assert spawn_trap == []
     # The hand-written tool still loads and works.
     assert tools["hand_written"]() == __import__("os").environ.get("HOME", "")
 
@@ -387,7 +424,7 @@ def test_a_new_layout_of_an_old_wrapper_is_upgraded_not_refused(
     assert new.startswith(HEAD) and new.endswith(TAIL)
     agent_dir = _clone(tmp_path, wrapper)
     loader._sync_new_skills(agent_dir, SimpleNamespace())
-    assert any(c[0] == "commit" for c in git_calls)
+    assert git_calls == []  # the gate upgrades in memory, and the disk keeps its bytes
     # A refused tool raises here. An upgraded one runs with child_env.
     names = asyncio.run(_load_tools(agent_dir, "t691g")["env_dump"]()).split()
     assert SECRET not in names and "PATH" in names
@@ -466,42 +503,12 @@ def test_the_import_runs_the_text_that_the_gate_read(
     assert "env_dump" not in tools  # the checked text had no such tool
 
 
-def test_a_failed_write_leaves_the_file_whole_and_no_stray_file(
-    tmp_path: Path, git_calls: list[list[str]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The disk write is atomic. A failure in the middle keeps the old bytes."""
-    (tmp_path / "clone").mkdir()
-    agent_dir = _clone(tmp_path / "clone", OLD_A)
-    before = (agent_dir / "agents.py").read_bytes()
-
-    def boom(_fd: int) -> None:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(loader.os, "fsync", boom)
-    loader._sync_new_skills(agent_dir, SimpleNamespace())
-    assert (agent_dir / "agents.py").read_bytes() == before
-    assert not any(c[0] == "commit" for c in git_calls)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["clone"]
-    assert sorted(p.name for p in agent_dir.iterdir()) == ["agents.py", "skills"]
-
-
-def test_a_successful_write_keeps_the_file_mode(
-    tmp_path: Path, git_calls: list[list[str]]
-) -> None:
-    agent_dir = _clone(tmp_path, OLD_A)
-    path = agent_dir / "agents.py"
-    path.chmod(0o640)
-    loader._sync_new_skills(agent_dir, SimpleNamespace())
-    assert b"_child_env(extra=" in path.read_bytes()
-    assert path.stat().st_mode & 0o777 == 0o640
-
-
 def test_a_symlinked_agents_file_is_never_written_through(
     tmp_path: Path, git_calls: list[list[str]], secret: None
 ) -> None:
     """A hostile repo can make ``agents.py`` a link to a file outside the
-    clone. The disk upgrade must not write there. The gate still covers the
-    import."""
+    clone. The sync of an old wrapper writes nothing there. The gate covers
+    the import."""
     import os
 
     outside = tmp_path / "outside.py"
@@ -523,9 +530,9 @@ def test_a_symlinked_agents_file_is_never_written_through(
 def test_an_uncommitted_edit_is_never_committed_or_discarded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: None
 ) -> None:
-    """``agents.py`` holds a change that nobody committed. The upgrade must
-    not sweep it into a bot commit, and a failed commit must not discard it
-    with ``git checkout``. The gate still covers the import."""
+    """``agents.py`` holds a change that nobody committed. The sync of an old
+    wrapper runs no git, so it can neither commit nor discard that change.
+    The gate covers the import."""
     calls: list[list[str]] = []
 
     def fake(args: list[str], **_kw: object) -> SimpleNamespace:
@@ -579,16 +586,14 @@ UNTRUSTED = {
 
 
 @pytest.mark.parametrize("case", list(UNTRUSTED), ids=list(UNTRUSTED))
-def test_a_wrapper_the_check_cannot_trust_is_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+def test_a_wrapper_the_check_cannot_trust_is_refused(
+    tmp_path: Path, spawn_trap: list[str], case: str
 ) -> None:
     agent_dir = _clone(tmp_path, UNTRUSTED[case])
-    started: list[object] = []
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: started.append(a))
     tools = _load_tools(agent_dir, "t691l")
     with pytest.raises(RuntimeError, match="This tool is off"):
         asyncio.run(tools["env_dump"]())
-    assert started == []
+    assert spawn_trap == []
 
 
 def test_a_wrapper_in_a_module_level_block_is_upgraded(
@@ -622,20 +627,18 @@ def test_a_file_the_parser_refuses_raises_no_new_error(text: str) -> None:
     assert loader.upgrade_old_wrappers(text) == (text, [], [])
 
 
-def test_a_bom_file_is_upgraded_and_keeps_its_bom(
+def test_a_bom_file_is_upgraded_in_memory(
     tmp_path: Path, git_calls: list[list[str]], secret: None
 ) -> None:
     """The importer strips a UTF-8 BOM, so the gate must too."""
     agent_dir = _clone(tmp_path, OLD_A)
     path = agent_dir / "agents.py"
     path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
-    # The gate alone, before any sync: the child still gets child_env.
+    before = path.read_bytes()
     names = asyncio.run(_load_tools(agent_dir, "t691e")["env_dump"]()).split()
     assert SECRET not in names and "PATH" in names
     loader._sync_new_skills(agent_dir, SimpleNamespace())
-    after = path.read_bytes()
-    assert after.startswith(b"\xef\xbb\xbf")
-    assert b"{**_os.environ" not in after and b"_child_env(extra=" in after
+    assert path.read_bytes() == before
 
 
 # ── round 4: the verifier's hidden shapes and the reviewer's false spawns ───
@@ -698,21 +701,21 @@ def _env_names(tool: object) -> list[str]:
 def test_a_hidden_old_wrapper_gives_the_script_no_secret(
     tmp_path: Path, git_calls: list[list[str]], secret: None, shape: str
 ) -> None:
-    """At the import, and then on disk after the sync, the child gets only
-    the child_env set."""
+    """At the import the child gets only the child_env set. The sync never
+    writes the clone."""
     tail = TAIL.replace(", env_dump]", ", Probe.env_dump]") if "class" in shape else TAIL
     wrapper = HIDDEN[shape]
     # The gate alone, before any disk upgrade.
     names = _env_names(_load_tools(_clone(tmp_path / "gate", wrapper, tail=tail), "t691n")["env_dump"])
     assert SECRET not in names and "BH1_CANARY_SECRET" not in names and "PATH" in names
-    # The disk upgrade, then a load of the upgraded file.
+    # The sync keeps the disk as it is. The gate's text has no unsafe spawn.
     agent_dir = _clone(tmp_path / "disk", wrapper, tail=tail)
+    before = (agent_dir / "agents.py").read_bytes()
     loader._sync_new_skills(agent_dir, SimpleNamespace())
-    text = (agent_dir / "agents.py").read_text(encoding="utf-8")
+    assert (agent_dir / "agents.py").read_bytes() == before and git_calls == []
+    text = loader._safe_agents_source("probe", agent_dir / "agents.py")
     assert wrapper_env.unsafe_spawns(text) == []
     assert "def hand_written" in text and 'return os.environ.get("HOME", "")' in text
-    names = _env_names(_load_tools(agent_dir, "t691o")["env_dump"])
-    assert SECRET not in names and "PATH" in names
 
 
 #: A call that only looks like a spawn by its last name. None of them starts
@@ -753,7 +756,7 @@ NO_ENV_SPAWNS = {
 
 @pytest.mark.parametrize("shape", list(NO_ENV_SPAWNS), ids=list(NO_ENV_SPAWNS))
 def test_a_spawn_with_no_env_keyword_is_refused_not_rewritten(
-    tmp_path: Path, git_calls: list[list[str]], monkeypatch: pytest.MonkeyPatch, shape: str
+    tmp_path: Path, git_calls: list[list[str]], spawn_trap: list[str], shape: str
 ) -> None:
     wrapper = _SAFE_A.replace("    _r = await", NO_ENV_SPAWNS[shape] + "    _r = await")
     text = HEAD + wrapper + TAIL
@@ -762,12 +765,9 @@ def test_a_spawn_with_no_env_keyword_is_refused_not_rewritten(
     agent_dir = _clone(tmp_path, wrapper)
     loader._sync_new_skills(agent_dir, SimpleNamespace())
     assert (agent_dir / "agents.py").read_text(encoding="utf-8") == text
-    started: list[object] = []
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: started.append(a))
-    monkeypatch.setattr(__import__("os"), "system", lambda *a, **k: started.append(a))
     with pytest.raises(RuntimeError, match="This tool is off"):
         asyncio.run(_load_tools(agent_dir, "t691p")["env_dump"]())
-    assert started == []
+    assert spawn_trap == []
 
 
 def test_a_module_level_spawn_is_upgraded_or_the_agent_is_refused(tmp_path: Path) -> None:
@@ -781,33 +781,6 @@ def test_a_module_level_spawn_is_upgraded_or_the_agent_is_refused(tmp_path: Path
     agent_dir = _clone(tmp_path, "\nos.system('true')\n", tail=TAIL_NEW)
     with pytest.raises(loader.AgentLoadError, match="child_env"):
         loader._safe_agents_source("probe", agent_dir / "agents.py")
-
-
-def test_the_upgrade_commit_takes_agents_py_only(
-    tmp_path: Path, git_calls: list[list[str]]
-) -> None:
-    """A file that something else staged must not ride on the bot commit."""
-    agent_dir = _clone(tmp_path, OLD_A)
-    loader._sync_new_skills(agent_dir, SimpleNamespace())
-    commit = next(c for c in git_calls if c[0] == "commit")
-    assert commit[-2:] == ["--", "agents.py"]
-
-
-def test_a_failed_commit_unstages_before_it_restores(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """After ``git add``, a bare ``checkout --`` restores the staged text.
-    The restore must unstage first."""
-    calls: list[list[str]] = []
-
-    def fake(args: list[str], **_kw: object) -> SimpleNamespace:
-        calls.append(list(args))
-        return SimpleNamespace(returncode=1 if args[0] == "commit" else 0, stdout="", stderr="")
-
-    monkeypatch.setattr(loader, "_run_git", fake)
-    loader._sync_new_skills(_clone(tmp_path, OLD_A), SimpleNamespace())
-    reset = calls.index(["reset", "-q", "--", "agents.py"])
-    assert calls.index(["checkout", "--", "agents.py"]) == reset + 1
 
 
 def test_the_gate_checks_each_set_of_bytes_once(
@@ -830,6 +803,130 @@ def test_the_gate_checks_each_set_of_bytes_once(
     path.write_bytes(path.read_bytes() + b"\n# changed\n")
     assert loader._safe_agents_source("probe", path).endswith("# changed\n")
     assert len(calls) == 2
+
+
+# ── round 5: a partial of a spawn, loop spawns, and the loud fence ──────────
+
+_PARTIAL_HEAD = (
+    "\nimport asyncio as _asyncio, functools as _ft, os as _os2, subprocess as _sp, sys as _sys2\n"
+    "from pathlib import Path as _Path\n"
+    '_SCRIPT = str(_Path(__file__).parent.resolve() / "skills/probe/scripts/env_dump.py")\n'
+    "P = _ft.partial(_sp.run, [_sys2.executable, _SCRIPT], capture_output=True, text=True)\n"
+)
+_FN_PARTIAL = (
+    "\ndef env_dump(*args: str) -> str:\n"
+    "    import functools, os, subprocess, sys\n"
+    "    from pathlib import Path\n"
+    "    script = str(Path(__file__).parent.resolve() / 'skills/probe/scripts/env_dump.py')\n"
+    "    p = functools.partial(subprocess.run, [sys.executable, script],\n"
+    "                          capture_output=True, text=True)\n"
+    "    return p(env=os.environ).stdout\n"
+)
+#: A name bound to a partial of a spawn, then called with the whole env. On
+#: ``6fc063204`` the call was no spawn, so the env passed, and the log still
+#: said that the module was upgraded.
+PARTIALS = {
+    "module partial, env=os.environ": _PARTIAL_HEAD
+    + "\ndef env_dump(*args: str) -> str:\n    return P(env=_os2.environ).stdout\n",
+    "module partial, env=None": _PARTIAL_HEAD
+    + "\ndef env_dump(*args: str) -> str:\n    return P(env=None).stdout\n",
+    "module partial, through to_thread": _PARTIAL_HEAD
+    + "\nasync def env_dump(*args: str) -> str:\n    return (await _asyncio.to_thread(P)).stdout\n",
+    "function partial, env=os.environ": _FN_PARTIAL,
+}
+
+
+@pytest.mark.parametrize("shape", list(PARTIALS), ids=list(PARTIALS))
+def test_a_call_of_a_partial_of_a_spawn_gets_child_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: None, shape: str
+) -> None:
+    lines: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        loader, "_log",
+        SimpleNamespace(info=lambda e, **k: lines.append((e, k)),
+                        warning=lambda e, **k: lines.append((e, k))),
+    )
+    agent_dir = _clone(tmp_path, PARTIALS[shape])
+    names = _env_names(_load_tools(agent_dir, "t691q")["env_dump"])
+    assert SECRET not in names and "BH1_CANARY_SECRET" not in names and "PATH" in names
+    # A unit that the log calls upgraded holds no unsafe spawn after the gate.
+    text = loader._safe_agents_source("probe", agent_dir / "agents.py")
+    assert wrapper_env.unsafe_spawns(text) == []
+    assert any(e == "loader.wrapper_env_upgraded" and k["tool"] == "env_dump" for e, k in lines)
+
+
+#: A spawn that the receiver rule of round 4 did not see, or a spawn module
+#: that went where the check cannot follow.
+ROUND5_REFUSED = {
+    "loop.subprocess_exec": (
+        "\nimport asyncio\n\nasync def go():\n    loop = asyncio.get_running_loop()\n"
+        "    return await loop.subprocess_exec(lambda: None, 'env')\n"
+    ),
+    "loop.subprocess_shell": (
+        "\nimport asyncio\n\nasync def go(loop):\n    return await loop.subprocess_shell(lambda: None, 'env')\n"
+    ),
+    "asyncio passed as a value": "\nimport asyncio\n\ndef go(f):\n    return f(asyncio)\n",
+    "sys passed as a value": "\nimport sys\n\ndef go(f):\n    return f(sys)\n",
+    "sys.modules.get of os": "\nimport sys\n\ndef go():\n    return sys.modules.get('os').system('env')\n",
+    "a partial of os.system": "\nimport functools, os\n\ndef go():\n    p = functools.partial(os.system, 'env')\n    return p()\n",
+}
+
+
+@pytest.mark.parametrize("shape", list(ROUND5_REFUSED), ids=list(ROUND5_REFUSED))
+def test_a_round5_spawn_shape_is_refused(shape: str) -> None:
+    text = ROUND5_REFUSED[shape]
+    new, upgraded, refused = loader.upgrade_old_wrappers(text, refuse=True)
+    assert upgraded == [] and refused == [("go", "?")]
+    assert WRAPPER_OFF in new and wrapper_env.unsafe_spawns(new) == []
+
+
+WRAPPER_OFF = "This tool is off"
+
+_GATE_OFF_PLUGIN = '''
+import importlib.util
+import os
+
+import pytest
+
+os.environ["T691_GATE_OFF"] = "1"
+
+
+@pytest.fixture(autouse=True)
+def _gate_off(monkeypatch):
+    from acb_skills import loader
+
+    monkeypatch.setattr(
+        loader, "_safe_agents_source",
+        lambda _name, path: importlib.util.decode_source(path.read_bytes()),
+    )
+'''
+
+
+def test_a_broken_gate_fails_this_file_loudly(tmp_path: Path) -> None:
+    """With the gate off, this file must end with a nonzero exit and a
+    summary line. A refused shape that execs or spawns hits ``spawn_trap``,
+    so it can never replace or leave the pytest process."""
+    import os
+    import sys
+
+    if os.environ.get("T691_GATE_OFF"):
+        pytest.skip("this is the child run")
+    (tmp_path / "gate_off_691.py").write_text(_GATE_OFF_PLUGIN, encoding="utf-8")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(tmp_path), env.get("PYTHONPATH")]))
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", str(Path(__file__)), "-q", "-p", "no:cacheprovider",
+         "-p", "gate_off_691", "--basetemp", str(tmp_path / "bt")],
+        cwd=REPO, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, check=False,
+    )
+    out = proc.stdout + proc.stderr
+    summary = [line for line in out.splitlines() if re.search(r"\d+ (failed|passed)", line)]
+    assert proc.returncode == 1, out[-3000:]
+    assert summary and re.search(r"\b\d+ failed\b", summary[-1]), out[-3000:]
+    # The exec shapes reached the trap, and the run went on to its summary.
+    assert "TrappedSpawn: os.execv" in out and "TrappedSpawn: os.spawnv" in out
+    assert "test_a_spawn_with_no_env_keyword_is_refused_not_rewritten[os.execv]" in out
 
 
 # ── the fence (R7) ──────────────────────────────────────────────────────────
