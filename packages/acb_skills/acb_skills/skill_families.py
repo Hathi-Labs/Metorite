@@ -1206,7 +1206,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # P-5b-1 (chat_parity.md section 6.4, task 3114, owner answer OD4 A of
     # 2026-11-25): four reads of the People app and of the Reach preview. Each
     # tool calls a route as the member, and the route projects each field by
-    # the right of the member (D-PC-10). The owner is org-admin, which never
+    # the right of the member (D-PC-10). P-5b-5 (task 3946, OD7 A) adds one
+    # send: reach_send_brief sends the member's own brief to the member's own
+    # WhatsApp, after one card each time. The owner is org-admin, which never
     # runs as an agent. It is NOT in FOLLOWS: only the owner's pack list turns
     # it on (tool_packs.packs_on). Fence: test_people_tools.py.
     # P-5b-2 (task 3943, owner answer OD1 B): five writes of the member's own
@@ -1215,18 +1217,21 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "People directory",
         "summary": (
             "Read the people directory, your own row, the open work of a person and "
-            "what Reach would send you now, and change your own row after one card."
+            "what Reach would send you now, change your own row, and send your own "
+            "brief to your WhatsApp, each write after one card."
         ),
         "description": (
             "A tool pack: four reads of the People app and of the Reach preview, for the "
             "main assistant to load when a turn asks about the people of the "
-            "organization. Each tool calls the routes as the member, so the member sees "
-            "only the fields that the People app shows to that member. Five writes change "
-            "only the member's own record: the profile, the skills, the credentials and "
-            "the absences. Each write shows one card first, and no write changes the "
-            "email address. One more write changes the work schedule of the company, for an "
-            "admin, after one card. A run loads a pack only where tool packs are on, so "
-            "until then this switch has no effect."
+            "organization or about the brief. Each tool calls the routes as the member, "
+            "so the member sees only the fields that the People app shows to that "
+            "member. Five writes change only the member's own record: the profile, the "
+            "skills, the credentials and the absences. Each write shows one card first, "
+            "and no write changes the email address. One more write changes the work "
+            "schedule of the company, for an admin, after one card. One send sends the "
+            "member's own brief only to the member's own WhatsApp, and it shows one card "
+            "first, each time. A run loads a pack only where tool packs are on, so until "
+            "then this switch has no effect."
         ),
         "tools": (
             "people_directory",
@@ -1239,6 +1244,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "add_my_absence",
             "remove_my_absence",
             "set_work_schedule",
+            "reach_send_brief",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1276,21 +1282,25 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # Task 3963 (chat_parity.md section 6.4, P-4d): six reads of the Notes app,
     # the notes read tools. Each calls GET routes as the member. Each route checks
     # the owner of a meeting or reads the rows of the member only. Thirteen
-    # reads wait for task 3966. The pack follows the example of "people": owned by
+    # reads wait for task 3966. Task 4117 adds four writes of the member's own
+    # settings, copilot instructions and glossary, each after one card
+    # (notes_write_tools). The pack follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
-    # "*" (tool_packs.packs_on). Fence: test_notes_read_tools.py.
+    # "*" (tool_packs.packs_on). Fences: test_notes_read_tools.py and
+    # test_notes_write_tools.py.
     "notes": {
         "label": "Meeting notes",
         "summary": (
-            "Read your meetings, one meeting with its transcript, "
-            "the Note Taker settings, the templates, your glossary and your copilot "
-            "instructions."
+            "Read your meetings, their transcripts and your Note Taker setup, and "
+            "change your settings, copilot instructions and glossary after one card."
         ),
         "description": (
             "A tool pack: six reads of the Notes app, for the main assistant to "
             "load when a turn asks about your meetings or the Note Taker settings. "
-            "Each tool calls the routes as the member. No tool writes, joins a "
+            "Each tool calls the routes as the member. Four writes change only your "
+            "own Note Taker settings, your copilot instructions and your glossary. "
+            "Each write shows one card first. No tool changes a meeting, joins a "
             "meeting or starts a bot. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1301,6 +1311,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_templates",
             "notes_glossary",
             "notes_copilot_instructions",
+            "notes_update_settings",
+            "notes_set_copilot_instructions",
+            "notes_add_glossary_term",
+            "notes_delete_glossary_term",
         ),
         "owner": "org-admin",
         "core": False,

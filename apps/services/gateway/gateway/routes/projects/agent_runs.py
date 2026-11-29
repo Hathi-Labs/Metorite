@@ -10,6 +10,9 @@ decisions EA12-1 to EA12-13) and row EA-12a of §15.
     POST /projects/agent-runs/{run_id}/activities → {activity, run, created}
     POST /projects/agent-runs/{run_id}/finish     → {run, activity}
     POST /projects/agent-runs/{run_id}/release    → {run, released}   (EA-14a)
+    POST /projects/agents/sessions/{node_id}/release
+                                                  → {released, skipped, waiting}
+                                                                      (SW-62 item 4)
     POST /projects/agent-runs/{run_id}/resume     → {run, activity, resumed, created}
                                                                       (SW-11a)
     POST /projects/tasks/{task_id}/archive-request    → {activity, run, created}
@@ -175,6 +178,7 @@ from gateway.routes.projects.filters import (
     holder_free,
     holder_free_sql,
     lease_expired,
+    lease_held_sql,
     live_answer_sql,
     open_recovery_sql,
     open_strand_sql,
@@ -185,6 +189,7 @@ from gateway.routes.projects.filters import (
     waiting_of,
 )
 from gateway.routes.projects.notifications import (
+    deliverable,
     excerpt_of,
     mark_rows_read,
     mark_rows_unread,
@@ -192,7 +197,7 @@ from gateway.routes.projects.notifications import (
     task_audience,
 )
 from gateway.routes.projects.tasks import archive_task_in
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -248,6 +253,21 @@ HostKind = Literal["computer", "server", "cloud"]
 AGENT_HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
 #: SW-104 (SW-50). The kind that a box token sets.
 BOX_HOST_KIND = "server"
+#: SW-59a (``agent_coordination.md`` SW-59 and §3.12.10). The role of an
+#: agent session. Display data only: it grants nothing (R7).
+RunRole = Literal["orchestrator", "builder", "verifier", "reviewer", "merger"]
+#: The roles, in the order of the spec. The CHECK of the migration holds them.
+AGENT_RUN_ROLES: tuple[str, ...] = ("orchestrator", "builder", "verifier", "reviewer", "merger")
+#: SW-115 (``agent_coordination.md`` §3.12.10 and §3.12.11). The topology of
+#: the team that the agent of a run leads. Display data only: it grants
+#: nothing (R7). The edge holds a copy (``tools.RUN_TOPOLOGIES``), and
+#: ``test_agent_label_fence.py`` pins the two equal.
+RunTopology = Literal["pipeline", "router", "fan_out", "orchestrator_workers",
+                      "creator_critic", "hierarchical", "swarm", "debate"]
+#: The topologies, in the order of the spec. The CHECK of the migration holds them.
+RUN_TOPOLOGIES: tuple[str, ...] = (
+    "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic",
+    "hierarchical", "swarm", "debate")
 #: SW-107 (``agent_coordination.md`` §3.12.3). ``dispatched_by`` of a body is
 #: the id of a run, else 422 at the schema. The edge has the same pattern.
 DISPATCHED_BY_PATTERN = (
@@ -352,7 +372,8 @@ class StartIn(BaseModel):
     it is 422. SW-104: ``host``, ``model`` and ``host_kind`` name the machine
     and the model of the session, by the same rule. SW-107:
     ``dispatched_by`` is the run of the session that dispatched this one, by
-    the same rule. A member
+    the same rule. SW-59a: ``role`` is the role of the session, one of
+    :data:`AGENT_RUN_ROLES`, by the same rule. A member
     (EA-12d) also sends ``connection_id``, one of their own live agent
     connections, and ``body``, the first ``prompt``. The tenant and the member
     never come from this body (R5).
@@ -371,6 +392,7 @@ class StartIn(BaseModel):
                               pattern=AGENT_PLACE_PATTERN)
     host_kind: HostKind | None = None
     dispatched_by: str | None = Field(default=None, pattern=DISPATCHED_BY_PATTERN)
+    role: RunRole | None = None
 
 
 #: Task 1045a. The longest ``note`` of a wait, in characters.
@@ -389,16 +411,71 @@ ATTACHMENT_NOT_IMAGE = "attachment_not_image"
 ATTACHMENTS_NOT_ON_TYPE = "attachments_not_on_type"
 
 
+#: SW-117. The bound and the shape of ``ref.job``: the ``job_id`` of SW-116
+#: (:data:`JOB_ID_MAX`, :data:`JOB_ID_PATTERN`, defined further down), which
+#: the row id of a job also fits. ``test_agent_run_wait_ref_r8.py`` pins the
+#: copies equal.
+WAITING_REF_JOB_MAX = 64
+WAITING_REF_JOB_PATTERN = r"^[A-Za-z0-9._:-]+$"
+
+
+class WaitingRefIn(BaseModel):
+    """``waiting.ref`` of an agent activity (WS-MCP SW-117,
+    ``agent_coordination.md`` §3.12.12). The holder of the work that the
+    agent waits on, with exactly one key:
+
+    * ``run_id``: another task run of the same organization;
+    * ``job``: an open job of SW-116 under the same run, by the id that
+      ``report_job`` answered or by the ``job_id`` that the agent reported;
+    * ``member``: the address of a member who can see the task;
+    * ``question``: the activity id of an open question on the task.
+
+    :func:`wait_ref_of` checks the target before any write. A holder is
+    display data only, and it grants nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: uuid.UUID | None = None
+    job: str | None = Field(default=None, min_length=1, max_length=WAITING_REF_JOB_MAX,
+                            pattern=WAITING_REF_JOB_PATTERN)
+    member: str | None = Field(default=None, min_length=3,
+                               max_length=agent_oauth.RUN_WAITING_REF_TARGET_MAX)
+    question: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> WaitingRefIn:
+        if len(self.model_fields_set & set(WAITING_REF_KEYS)) != 1 or sum(
+                getattr(self, key) is not None for key in WAITING_REF_KEYS) != 1:
+            raise ValueError("ref takes exactly one of run_id, job, member and question.")
+        return self
+
+    def kind_and_raw(self) -> tuple[str, str]:
+        """``(kind, raw target)``: the kind is a word of
+        ``agent_oauth.RUN_WAITING_REF_KINDS``."""
+        for key, kind in zip(WAITING_REF_KEYS, agent_oauth.RUN_WAITING_REF_KINDS, strict=True):
+            value = getattr(self, key)
+            if value is not None:
+                return kind, str(value)
+        raise ValueError("ref takes exactly one key.")  # pragma: no cover - the validator
+
+
+#: SW-117. The keys of ``waiting.ref``, in the order of
+#: ``agent_oauth.RUN_WAITING_REF_KINDS``: the key of each kind.
+WAITING_REF_KEYS: tuple[str, ...] = ("run_id", "job", "member", "question")
+
+
 class WaitingIn(BaseModel):
     """``waiting`` of an agent activity (task 1045a, ``agent_coordination.md``
     §3.2). What the agent waits on, how long, and a short note. The run reads
-    ``waiting`` until the time passes or a later activity comes."""
+    ``waiting`` until the time passes or a later activity comes. SW-117: an
+    optional ``ref`` names the holder of the work (:class:`WaitingRefIn`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     on: Literal["ci", "review", "deploy", "member", "agent"]
     until_minutes: int = Field(ge=1, le=AGENT_RUN_WAITING_MAX_MIN)
     note: str | None = Field(default=None, max_length=MAX_WAITING_NOTE)
+    ref: WaitingRefIn | None = None
 
 
 class ActivityIn(BaseModel):
@@ -436,11 +513,52 @@ HANDOFF_KEYS: tuple[str, ...] = ("done", "left", "evidence", "next")
 #: SW-24. The refusal of a handoff with work left and no next step.
 HANDOFF_NEEDS_NEXT = "A handoff with work left needs a next step."
 
+#: SW-118. The keys of ``handoff.to``, in the order of
+#: ``agent_oauth.RUN_HANDOFF_TO_KINDS``: the key of each kind.
+HANDOFF_TO_KEYS: tuple[str, ...] = ("run_id", "lane", "member")
+
+
+class HandoffToIn(BaseModel):
+    """``handoff.to`` (WS-MCP SW-118, ``agent_coordination.md`` §3.12.12). Who
+    takes the work, with exactly one key:
+
+    * ``run_id``: another task run of the same organization;
+    * ``lane``: the label of a session of the same member, by the rules of
+      :func:`clean_agent_label`. The map resolves it when it reads;
+    * ``member``: the address of a member who can see the task.
+
+    :func:`handoff_to_of` checks the target before any write. A taker is
+    display data only, and it grants nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: uuid.UUID | None = None
+    lane: str | None = Field(default=None, min_length=1, max_length=AGENT_LABEL_INPUT_MAX)
+    member: str | None = Field(default=None, min_length=3,
+                               max_length=agent_oauth.RUN_WAITING_REF_TARGET_MAX)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> HandoffToIn:
+        if len(self.model_fields_set & set(HANDOFF_TO_KEYS)) != 1 or sum(
+                getattr(self, key) is not None for key in HANDOFF_TO_KEYS) != 1:
+            raise ValueError("to takes exactly one of run_id, lane and member.")
+        return self
+
+    def kind_and_raw(self) -> tuple[str, str]:
+        """``(kind, raw target)``: the kind is a word of
+        ``agent_oauth.RUN_HANDOFF_TO_KINDS``."""
+        for key, kind in zip(HANDOFF_TO_KEYS, agent_oauth.RUN_HANDOFF_TO_KINDS, strict=True):
+            value = getattr(self, key)
+            if value is not None:
+                return kind, str(value)
+        raise ValueError("to takes exactly one key.")  # pragma: no cover - the validator
+
 
 class HandoffIn(BaseModel):
     """SW-24. The note of an agent that stops: what is done, what is left, the
     proof, and the next step. Plain strings, at most :data:`HANDOFF_TEXT_MAX`
-    characters each. ``left`` names work that remains, so it needs ``next``."""
+    characters each. ``left`` names work that remains, so it needs ``next``.
+    SW-118: an optional ``to`` names who takes the work (:class:`HandoffToIn`)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -448,6 +566,7 @@ class HandoffIn(BaseModel):
     left: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
     evidence: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
     next: str | None = Field(default=None, max_length=HANDOFF_TEXT_MAX)
+    to: HandoffToIn | None = None
 
 
 class FinishIn(BaseModel):
@@ -470,6 +589,23 @@ class ReleaseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     handoff: HandoffIn | None = None
+
+
+class SessionReleaseIn(BaseModel):
+    """``POST /projects/agents/sessions/{node_id}/release`` (SW-62 item 4,
+    task 4137). The node is the path, and the actor is the context.
+
+    ``confirm`` releases a run that waits on a person (``awaiting``) too.
+    Without it, such a run makes the route answer 409 with their count, and
+    nothing is released. A run parked on a pending wait (``waiting``) with a
+    live lease is working, so no ``confirm`` releases it.
+    ``project_id`` keeps the scope of the map that the member sees, as the
+    ``session=`` read takes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    project_id: str | None = None
 
 
 class ResumeIn(BaseModel):
@@ -570,11 +706,16 @@ class PlanStepIn(BaseModel):
 
 class PlanIn(BaseModel):
     """``PUT /projects/agent-runs/{id}/plan`` (SW-32, D140.7). The list
-    replaces the whole plan. An empty list clears it."""
+    replaces the whole plan. An empty list clears it.
+
+    SW-115: ``topology`` is the topology of the team that the agent leads,
+    one of :data:`RUN_TOPOLOGIES`, else 422 at the schema. A value replaces
+    the one that the run holds, and no value keeps it. Display data only."""
 
     model_config = ConfigDict(extra="forbid")
 
     steps: list[PlanStepIn] = Field(max_length=MAX_PLAN_STEPS)
+    topology: RunTopology | None = None
 
 
 #: The two options of every typed archive request. The server fixes them,
@@ -819,35 +960,45 @@ def clean_agent_place(value: str | None) -> str | None:
 @dataclass(frozen=True, slots=True)
 class AgentPlace:
     """SW-104. The machine, the kind of machine and the model of an agent
-    session, each cleaned, or ``None`` when the agent sent none."""
+    session, each cleaned, or ``None`` when the agent sent none. SW-59a: and
+    the role of the session, one of :data:`AGENT_RUN_ROLES` or ``None``."""
 
     host: str | None = None
     model: str | None = None
     host_kind: str | None = None
+    role: str | None = None
 
     def empty(self) -> bool:
-        return self.host is None and self.model is None and self.host_kind is None
+        return (self.host is None and self.model is None and self.host_kind is None
+                and self.role is None)
 
 
 def agent_place_of(user: UserContext, host: str | None, model: str | None,
-                   host_kind: str | None) -> AgentPlace:
+                   host_kind: str | None, role: str | None = None) -> AgentPlace:
     """SW-104. The cleaned ``host``, ``model`` and ``host_kind`` of the body
-    of a claim or a start.
+    of a claim or a start. SW-59a: and its ``role``.
 
     Only a signed agent names its own machine and model, as only it names its
     session (:func:`agent_label_of`). So a person's body that names one is
     422. The values come only from that body, never from a header. A box
-    token's connection name wins later (:func:`_box_place`).
+    token's connection name wins later (:func:`_box_place`). The role is
+    display data only: no gate, holder rule or session key reads it (R7).
     """
-    if host is None and model is None and host_kind is None:
+    if host is None and model is None and host_kind is None and role is None:
         return AgentPlace()
     if getattr(user, "agent", None) is None:
+        if role is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Only an agent sends role, the role of its session.",
+            )
         raise HTTPException(
             status_code=422,
             detail="Only an agent sends host, model and host_kind, the place of its session.",
         )
     return AgentPlace(host=clean_agent_place(host), model=clean_agent_place(model),
-                      host_kind=host_kind if host_kind in AGENT_HOST_KINDS else None)
+                      host_kind=host_kind if host_kind in AGENT_HOST_KINDS else None,
+                      role=role if role in AGENT_RUN_ROLES else None)
 
 
 def dispatched_by_of(user: UserContext, value: str | None) -> str | None:
@@ -880,7 +1031,8 @@ _BOX_NAME_SQL = (
 async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlace:
     """SW-104. For a box token, the connection name wins over ``host``, and
     ``host_kind`` is ``server`` (``agent_coordination.md`` §3.12.3, §3.12.7
-    rule 5). Any other caller keeps *place*. The model stays the agent's own.
+    rule 5). Any other caller keeps *place*. The model stays the agent's own,
+    and so does the role (SW-59a).
 
     The stamp ``mcp:box:`` of branch 0 marks a box caller, and the row's
     ``credential`` confirms it. Display data only: the result chooses no run.
@@ -894,7 +1046,7 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
     if row is None or row.credential != agent_oauth.BOX_CREDENTIAL:
         return place
     return AgentPlace(host=clean_agent_place(row.client_name) or place.host,
-                      model=place.model, host_kind=BOX_HOST_KIND)
+                      model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
 def agent_label_of(user: UserContext, value: str | None) -> str | None:
@@ -913,7 +1065,7 @@ def agent_label_of(user: UserContext, value: str | None) -> str | None:
     return clean_agent_label(value)
 
 
-def _handoff_of(note: HandoffIn | None) -> dict[str, str] | None:
+def _handoff_of(note: HandoffIn | None) -> dict[str, Any] | None:
     """The cleaned handoff note, or ``None`` when it holds no text (SW-24).
 
     Each text is trimmed by :func:`_clean_body`, and an empty one is left out.
@@ -922,16 +1074,47 @@ def _handoff_of(note: HandoffIn | None) -> dict[str, str] | None:
     """
     if note is None:
         return None
-    clean = {k: v for k in HANDOFF_KEYS if (v := _clean_body(getattr(note, k))) is not None}
+    clean: dict[str, Any] = {
+        k: v for k in HANDOFF_KEYS if (v := _clean_body(getattr(note, k))) is not None}
     if "left" in clean and "next" not in clean:
         raise HTTPException(status_code=422, detail=HANDOFF_NEEDS_NEXT)
-    return clean or None
+    # SW-118. A note with only `to` is a note too. The route adds the checked
+    # `to` (:func:`handoff_to_of`) before it writes.
+    return clean if clean or note.to is not None else None
 
 
-def _handoff_body(note: dict[str, str]) -> str:
-    """The Markdown of the timeline comment of a handoff note."""
+#: SW-118. The words of the comment line of a taker, by kind. They name no
+#: run, no session and no person, because each reader of the task reads the
+#: comment. The map names the taker only to a viewer who may see it.
+HANDOFF_TO_WORDS: dict[str, str] = {
+    "run": "another agent", "lane": "another agent", "member": "a person",
+}
+
+
+def _handoff_body(note: dict[str, Any]) -> str:
+    """The Markdown of the timeline comment of a handoff note. SW-118: a
+    checked ``to`` adds one line of :data:`HANDOFF_TO_WORDS`, never its
+    target."""
     labels = {"done": "Done", "left": "Left", "evidence": "Evidence", "next": "Next"}
-    return "\n".join(f"**{labels[k]}:** {note[k]}" for k in HANDOFF_KEYS if k in note)
+    lines = [f"**{labels[k]}:** {note[k]}" for k in HANDOFF_KEYS if k in note]
+    to = note.get("to")
+    if isinstance(to, dict) and to.get("kind") in HANDOFF_TO_WORDS:
+        lines.append(f"**Handed to:** {HANDOFF_TO_WORDS[to['kind']]}")
+    return "\n".join(lines)
+
+
+def _shown_content(content: Any) -> Any:
+    """SW-118. *content* of an activity as each reader of the task gets it.
+    The address of a ``member`` taker of a handoff note stays on the row and
+    leaves as null, because the run read goes to each reader of the task. A
+    run id and a lane label leave as they are."""
+    if not isinstance(content, dict):
+        return content
+    note = content.get("handoff")
+    to = note.get("to") if isinstance(note, dict) else None
+    if not isinstance(to, dict) or to.get("kind") != "member":
+        return content
+    return {**content, "handoff": {**note, "to": {"kind": "member", "target": None}}}
 
 
 def _check_link(value: str | None) -> str | None:
@@ -970,7 +1153,7 @@ def _activity_out(row: Any) -> dict[str, Any]:
         "task_id": str(row.task_id),
         "seq": int(row.seq),
         "type": row.type,
-        "content": with_image_urls(from_jsonb(row.content) or {}),
+        "content": with_image_urls(_shown_content(from_jsonb(row.content) or {})),
         "content_metadata": from_jsonb(row.content_metadata),
         "ephemeral": bool(row.ephemeral),
         "signal": row.signal,
@@ -1153,6 +1336,9 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             "agent_host": getattr(row, "agent_host", None),
             "agent_model": getattr(row, "agent_model", None),
             "agent_host_kind": getattr(row, "agent_host_kind", None),
+            # SW-59a: the role of the session, one of AGENT_RUN_ROLES or
+            # None. Display data only: it grants nothing.
+            "role": getattr(row, "role", None),
             # SW-107: the run that dispatched this one, an id or None. The
             # gateway checked it on the write. Display data only.
             "dispatched_by_run_id": wire(getattr(row, "dispatched_by_run_id", None)),
@@ -1581,6 +1767,170 @@ async def _task_images(db: Any, task_id: str, ids: list[str]) -> list[dict[str, 
     return out
 
 
+# ── SW-117: the holder of a wait (agent_coordination.md §3.12.12) ──────────
+
+#: SW-117. The code of the 422 of a holder that :func:`wait_ref_of` refuses.
+#: The edge maps it to one fixed text.
+WAITING_REF_REFUSED = agent_oauth.RUN_WAITING_REF_REFUSED
+
+#: SW-117. The fixed text of each refusal, by kind. No text echoes the input.
+WAITING_REF_REFUSALS: dict[str, str] = {
+    "run": "ref.run_id must be another agent run of your organization.",
+    "job": "ref.job must be an open job of this run. Report it with report_job first.",
+    "member": "ref.member must be a member who can see the task of this run.",
+    "question": "ref.question must be an open question on the task of this run.",
+}
+
+#: SW-117. A task run of the bound organization, by id. FORCE RLS hides a run
+#: of another organization, and the org predicate is defence in depth.
+_WAIT_REF_RUN_SQL = (
+    "SELECT id FROM pm_agent_runs"
+    " WHERE id = CAST(:target AS uuid) AND task_id IS NOT NULL"
+    f"   AND organization_id = {BOUND_ORG_SQL}"
+)
+
+#: SW-117. An OPEN job (SW-116) of THIS run, by its row id or by the key of
+#: its ``job_id`` (:func:`job_key`). A sub-agent is no job, and an ended job
+#: holds no work. The index ``pm_agent_runs_parent`` serves the read.
+_WAIT_REF_JOB_SQL = (
+    "SELECT id FROM pm_agent_runs"
+    " WHERE kind = 'child' AND job_kind IS NOT NULL"
+    "   AND parent_run_id = CAST(:rid AS uuid) AND status = ANY(:open)"
+    "   AND (CAST(id AS text) = :target OR idempotency_key = :key)"
+    " ORDER BY created_at, id LIMIT 1"
+)
+
+#: SW-117. The run of an elicitation on the task. :data:`_OPEN_ELICITATIONS_SQL`
+#: then decides whether it is open: the ONE rule of an open question.
+_WAIT_REF_QUESTION_SQL = (
+    "SELECT a.run_id FROM pm_agent_run_activities a"
+    " WHERE a.id = CAST(:target AS uuid) AND a.task_id = CAST(:tid AS uuid)"
+    "   AND a.type = 'elicitation'"
+)
+
+
+def _wait_ref_refused(kind: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": WAITING_REF_REFUSED, "message": WAITING_REF_REFUSALS[kind]})
+
+
+async def _other_task_run(db: Any, run: Any, raw: str) -> str | None:
+    """SW-117 and SW-118. The id of the task run *raw* of the bound
+    organization, or ``None``. *run* itself is never the answer. ONE check
+    for the holder of a wait (:func:`wait_ref_of`) and the taker of a handoff
+    (:func:`handoff_to_of`)."""
+    if raw == str(run.id):
+        return None
+    found = (await db.execute(text(_WAIT_REF_RUN_SQL), {"target": raw})).scalar()
+    return str(found) if found is not None else None
+
+
+async def _member_who_sees(db: Any, run: Any, raw: str) -> str | None:
+    """SW-117 and SW-118. The address *raw* in lower case when
+    :func:`notifications.deliverable` finds that it can open the task of
+    *run*, else ``None``. That is the one rule of who can see a task (both
+    arms, and the tenant). ONE check for :func:`wait_ref_of` and
+    :func:`handoff_to_of`."""
+    address = raw.strip().lower()
+    if not address or run.task_id is None:
+        return None
+    return address if await deliverable(db, [address], str(run.task_id)) else None
+
+
+# ── SW-118: the taker of a handoff (agent_coordination.md §3.12.12) ────────
+
+#: SW-118. The code of the 422 of a taker that :func:`handoff_to_of` refuses.
+HANDOFF_TO_REFUSED = agent_oauth.RUN_HANDOFF_TO_REFUSED
+
+#: SW-118. The fixed text of each refusal, by kind. No text echoes the input.
+HANDOFF_TO_REFUSALS: dict[str, str] = {
+    "run": "handoff.to.run_id must be another agent run of your organization.",
+    "lane": "handoff.to.lane must be the name of a session, as agent_label takes it.",
+    "member": "handoff.to.member must be a member who can see the task of this run.",
+}
+
+
+def _handoff_to_refused(kind: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": HANDOFF_TO_REFUSED, "kind": kind, "message": HANDOFF_TO_REFUSALS[kind]})
+
+
+async def handoff_to_of(db: Any, run: Any, to: HandoffToIn | None) -> dict[str, str] | None:
+    """SW-118. ``{"kind", "target"}`` of the taker that *to* names, after the
+    check of its kind, else ``None`` with no ``to``. It runs inside the
+    caller's transaction and before any write, so a refusal (422
+    :data:`HANDOFF_TO_REFUSED`) leaves the run and the task as they were:
+
+    * ``run``: a task run of the bound organization, and not *run* itself
+      (:func:`_other_task_run`). The target is the run id.
+    * ``lane``: a session label, cleaned by :func:`clean_agent_label`. The
+      write checks only its shape. The map read resolves it to the newest
+      session node of that label of the SAME member as *run*, that the viewer
+      sees (``agent_summary._MAP_HANDOFFS_SQL``).
+    * ``member``: an address that can open the task of *run*
+      (:func:`_member_who_sees`). The target is the address in lower case.
+
+    The taker is display data only. No gate, holder rule or visibility seam
+    reads it. The comment of the note says only :data:`HANDOFF_TO_WORDS`."""
+    if to is None:
+        return None
+    kind, raw = to.kind_and_raw()
+    if kind == "run":
+        target = await _other_task_run(db, run, raw)
+    elif kind == "lane":
+        target = clean_agent_label(raw)
+    else:
+        target = await _member_who_sees(db, run, raw)
+    if target is None:
+        raise _handoff_to_refused(kind)
+    return {"kind": kind, "target": target}
+
+
+async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str, str] | None:
+    """SW-117. ``(kind, target)`` of the holder that *ref* names, after the
+    check of its kind, else ``None`` with no ref. It runs inside the caller's
+    transaction and before any write, so a refusal (422
+    :data:`WAITING_REF_REFUSED`) leaves the wait as it was:
+
+    * ``run``: a task run of the bound organization, and not *run* itself.
+    * ``job``: an open job of SW-116 under *run*. The target is the row id
+      of the job, which the map gives as ``child_id``.
+    * ``member``: an address that :func:`notifications.deliverable` finds can
+      open the task of *run*: the one rule of who can see a task (both arms,
+      and the tenant). The target is the address in lower case.
+    * ``question``: an elicitation on the task of *run* that
+      :data:`_OPEN_ELICITATIONS_SQL` reads as open: no prompt answers it.
+
+    The holder is display data only. No gate, holder rule or visibility
+    seam reads it. The map read gives its target only to a viewer who may see
+    it (``agent_summary._wait_ref_out``)."""
+    if ref is None:
+        return None
+    kind, raw = ref.kind_and_raw()
+    run_id, task_id = str(run.id), str(run.task_id)
+    target: str | None = None
+    if kind == "run":
+        target = await _other_task_run(db, run, raw)
+    elif kind == "job":
+        found = (await db.execute(text(_WAIT_REF_JOB_SQL), {
+            "rid": run_id, "open": list(AGENT_RUN_OPEN_STATUSES), "target": raw.lower(),
+            "key": job_key(run_id, raw)})).scalar()
+        target = str(found) if found is not None else None
+    elif kind == "member":
+        target = await _member_who_sees(db, run, raw)
+    else:
+        found = (await db.execute(text(_WAIT_REF_QUESTION_SQL),
+                                  {"target": raw, "tid": task_id})).scalar()
+        if found is not None:
+            open_rows = (await db.execute(text(_OPEN_ELICITATIONS_SQL),
+                                          {"ids": [str(found)]})).fetchall()
+            if any(str(r.id) == raw for r in open_rows):
+                target = raw
+    if target is None:
+        raise _wait_ref_refused(kind)
+    return kind, target
+
+
 async def _write_activity(
     db: Any,
     run: Any,
@@ -1639,6 +1989,12 @@ async def _write_activity(
     :func:`_move_run` sets ``waiting_on`` and ``waiting_until``. An activity
     with no *waiting* clears both, whoever writes it.
 
+    SW-117. ``waiting.ref`` names the holder of the work. :func:`wait_ref_of`
+    checks it after the replay check and before any write, so a refusal is a
+    422 that leaves the wait as it was. :func:`_move_run` writes the holder
+    in the same assignment as the wait. The holder stays out of ``content``,
+    because the timeline shows the content to each reader of the task.
+
     CIV-14b (spec §12.9 item 2). *attachment_ids* are images of the run's
     task, read AFTER the replay check, so a retry returns its first row.
     :func:`_task_images` refuses an id of another task or a file that is not
@@ -1659,6 +2015,8 @@ async def _write_activity(
         raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
     # CIV-14b: before any write, so a refused id moves no status.
     images = await _image_content(db, task_id, attachment_ids)
+    # SW-117: before any write too, so a refused holder leaves the wait as it was.
+    wait_ref = await wait_ref_of(db, run, waiting.ref if waiting is not None else None)
 
     new_status = transition(run.status, event or _event_of(kind, signal))
     reopened_end: str | None = None
@@ -1766,6 +2124,7 @@ async def _write_activity(
         # status keeps a wait.
         wait=((waiting.on, waiting.until_minutes)
               if waiting is not None and new_status == "in_progress" else None),
+        wait_ref=wait_ref,
     )
     return _Written(made, True, commented, cleared)
 
@@ -1853,7 +2212,8 @@ _END_CHILDREN_SQL = (
     "UPDATE pm_agent_runs SET"
     " status = CASE WHEN job_kind IS NULL THEN :status ELSE :abandoned END,"
     " ended_at = :ts, last_activity_at = :ts,"
-    " waiting_on = NULL, waiting_until = NULL"
+    " waiting_on = NULL, waiting_until = NULL,"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
     " WHERE parent_run_id = CAST(:rid AS uuid) AND kind = 'child'"
     "   AND status = ANY(:open)"
 )
@@ -1883,6 +2243,7 @@ async def _move_run(
     via: str | None,
     error_body: str | None = None, error_activity: str | None = None, stop: bool = False,
     wait: tuple[str, int] | None = None,
+    wait_ref: tuple[str, str] | None = None,
 ) -> list[str]:
     """Set the run's status and stamps. Column names are fixed here, and
     only the values are bound.
@@ -1899,6 +2260,12 @@ async def _move_run(
     ``waiting_until``, which is *ts* plus the minutes. Every other move
     clears both: a later activity of any author, and a close. So the run
     reads ``waiting`` only while the waiting line is the newest activity.
+
+    SW-117. *wait_ref* is ``(kind, target)`` of the holder that
+    :func:`wait_ref_of` checked. ``waiting_ref_kind`` and
+    ``waiting_ref_target`` take it in the same assignment as the wait, and
+    only while *wait* is set. So every move that clears the wait clears the
+    holder too, and the CHECK ``pm_agent_runs_waiting_ref_pair`` holds.
 
     *user* is ``None`` only for a move that the server makes with no caller:
     the archive close of the SW-10a sweep (:func:`close_archived_run`). Such a
@@ -1924,11 +2291,17 @@ async def _move_run(
         "waiting_on = CAST(:won AS text)",
         "waiting_until = CASE WHEN CAST(:won AS text) IS NULL THEN NULL"
         " ELSE CAST(:ts AS timestamptz) + make_interval(mins => CAST(:wmin AS integer)) END",
+        # SW-117: the holder moves with the wait, in this one assignment.
+        "waiting_ref_kind = CAST(:wrk AS text)",
+        "waiting_ref_target = CAST(:wrt AS text)",
     ]
+    held = wait_ref if wait is not None else None
     params: dict[str, Any] = {
         "rid": str(run.id), "status": new_status, "ts": ts,
         "won": wait[0] if wait is not None else None,
         "wmin": wait[1] if wait is not None else None,
+        "wrk": held[0] if held is not None else None,
+        "wrt": held[1] if held is not None else None,
     }
     if via is not None:
         agent = getattr(user, "agent", None)
@@ -2084,17 +2457,29 @@ async def list_task_agent_runs(
         )).fetchall()
         # SW-24. The newest handoff note of the task, for `get_task_context`.
         # It rides on this read, so the context makes no new gateway call.
+        # SW-118: a note that holds only `to` has no text, so it is no note
+        # here (:data:`_NOTE_WITH_TEXT_SQL`), as `newestHandoff` of the web.
         note = (await db.execute(
             text(
                 "SELECT a.content, a.actor, a.actor_via, a.run_id, a.created_at"
                 "  FROM pm_agent_run_activities a"
                 " WHERE a.task_id = CAST(:tid AS uuid) AND a.type = 'response'"
-                "   AND a.content -> 'handoff' IS NOT NULL"
+                f"   AND {_NOTE_WITH_TEXT_SQL}"
                 " ORDER BY a.seq DESC LIMIT 1"
             ),
             {"tid": task_id},
         )).fetchone()
         return {"rows": await _runs_out(db, list(rows)), "handoff": _handoff_out(note)}
+
+
+#: SW-118. True in SQL when the activity ``a`` holds a handoff note with at
+#: least one of the four texts. The write stores only a text that is not
+#: empty (:func:`_handoff_of`), so a key that is there holds text. A note that
+#: holds only ``to`` draws a map line, and it is no note for a reader.
+_NOTE_WITH_TEXT_SQL = (
+    "jsonb_exists_any(a.content -> 'handoff', ARRAY["
+    + ", ".join(f"'{k}'" for k in HANDOFF_KEYS) + "])"
+)
 
 
 def _handoff_out(row: Any) -> dict[str, Any] | None:
@@ -2357,11 +2742,11 @@ _INSERT_RUN_SQL = (
     "(task_id, member_email, connection_id, client_via, status, started_by, "
     " started_at, external_link, last_activity_at, last_agent_activity_at, "
     " idempotency_key, session_key, agent_label, agent_host, agent_model, "
-    " agent_host_kind) "
+    " agent_host_kind, role) "
     "VALUES (CAST(:tid AS uuid), :me, CAST(:cid AS uuid), :via, :status, :by, "
     "        :started, :link, :ts, :agent_ts, :key, CAST(:sk AS text), "
     "        CAST(:label AS text), CAST(:host AS text), CAST(:model AS text), "
-    "        CAST(:kind AS text)) "
+    "        CAST(:kind AS text), CAST(:role AS text)) "
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -2406,24 +2791,29 @@ _SET_PLACE_SQL = (
     "UPDATE pm_agent_runs SET"
     " agent_host = COALESCE(CAST(:host AS text), agent_host),"
     " agent_model = COALESCE(CAST(:model AS text), agent_model),"
-    " agent_host_kind = COALESCE(CAST(:kind AS text), agent_host_kind)"
+    " agent_host_kind = COALESCE(CAST(:kind AS text), agent_host_kind),"
+    " role = COALESCE(CAST(:role AS text), role)"
     " WHERE id = CAST(:rid AS uuid)"
     "   AND (agent_host IS DISTINCT FROM COALESCE(CAST(:host AS text), agent_host)"
     "        OR agent_model IS DISTINCT FROM COALESCE(CAST(:model AS text), agent_model)"
     "        OR agent_host_kind IS DISTINCT FROM"
-    "           COALESCE(CAST(:kind AS text), agent_host_kind))"
+    "           COALESCE(CAST(:kind AS text), agent_host_kind)"
+    "        OR role IS DISTINCT FROM COALESCE(CAST(:role AS text), role))"
 )
 
 
 def _place_binds(place: AgentPlace | None) -> dict[str, str | None]:
-    """The binds ``host``, ``model`` and ``kind`` of *place* (SW-104)."""
+    """The binds ``host``, ``model`` and ``kind`` of *place* (SW-104), and
+    ``role`` (SW-59a)."""
     place = place or AgentPlace()
-    return {"host": place.host, "model": place.model, "kind": place.host_kind}
+    return {"host": place.host, "model": place.model, "kind": place.host_kind,
+            "role": place.role}
 
 
 async def _set_run_place(db: Any, run_id: str, place: AgentPlace | None) -> None:
     """SW-104. Set the machine, its kind and the model of an open run that the
-    caller already owns, as :func:`_set_run_label` sets the label. A value
+    caller already owns, as :func:`_set_run_label` sets the label. SW-59a:
+    and the role, by the same rule, so a later role replaces it. A value
     that the call did not send keeps the old one. A Resume and a reopen clear
     them with the label (:func:`_clear_run_label`). The run came from the
     gate, so the place never chooses the run."""
@@ -2520,10 +2910,11 @@ def warn_dispatch(result: dict[str, Any], dropped: str | None) -> None:
 #: SW-104: the machine, its kind and the model of that session go with it.
 _CLEAR_LABEL_SQL = (
     "UPDATE pm_agent_runs SET agent_label = NULL, agent_host = NULL,"
-    " agent_model = NULL, agent_host_kind = NULL"
+    " agent_model = NULL, agent_host_kind = NULL, role = NULL"
     " WHERE id = CAST(:rid AS uuid)"
     "   AND (agent_label IS NOT NULL OR agent_host IS NOT NULL"
-    "        OR agent_model IS NOT NULL OR agent_host_kind IS NOT NULL)"
+    "        OR agent_model IS NOT NULL OR agent_host_kind IS NOT NULL"
+    "        OR role IS NOT NULL)"
 )
 
 
@@ -2534,7 +2925,8 @@ async def _clear_run_label(db: Any, run_id: str) -> None:
     keep the old one (:func:`_set_run_label`). It is a separate statement,
     so no run-slot rule names the label (the fence of §3.7). SW-104: the
     machine, its kind and the model go in the same statement, by the same
-    rule. SW-107: the dispatcher stays by design (§3.12.3)."""
+    rule. SW-59a: so does the role, because it is the role of that session.
+    SW-107: the dispatcher stays by design (§3.12.3)."""
     await db.execute(text(_CLEAR_LABEL_SQL), {"rid": run_id})
 
 
@@ -2638,8 +3030,10 @@ async def start_agent_run(
     body = _clean_body(payload.body)
     # SW-7b: an agent's own label, display data only. A person's is 422.
     label = agent_label_of(user, payload.agent_label)
-    # SW-104: and its machine, its kind and its model. A person's is 422.
-    place = agent_place_of(user, payload.host, payload.model, payload.host_kind)
+    # SW-104: and its machine, its kind and its model. SW-59a: and its role.
+    # A person's is 422.
+    place = agent_place_of(user, payload.host, payload.model, payload.host_kind,
+                           payload.role)
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = dispatched_by_of(user, payload.dispatched_by)
     dropped: str | None = None
@@ -2967,7 +3361,8 @@ _OPEN_CHILDREN_SQL = (
 #: parent, and an ended child stays as it is.
 _STOP_CHILD_SQL = (
     "UPDATE pm_agent_runs SET status = :status, ended_at = :ts, last_activity_at = :ts,"
-    " waiting_on = NULL, waiting_until = NULL"
+    " waiting_on = NULL, waiting_until = NULL,"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
     " WHERE kind = 'child' AND parent_run_id = CAST(:rid AS uuid)"
     "   AND idempotency_key = :key AND member_email = :me"
     "   AND status = ANY(:open)"
@@ -3672,18 +4067,16 @@ async def finish_agent_run(
 ) -> dict[str, Any]:
     """The agent finishes its run: ``completed``, with an optional final
     ``response``. A Stop wins: on a ``stopping`` run this gives ``stopped``.
-    A person cannot finish a run. They press Stop."""
+    A person cannot finish a run. They press Stop. SW-118: ``handoff.to``
+    names who takes the work. :func:`handoff_to_of` checks it after the replay
+    check and before any write, and a refused taker is 422 with nothing
+    written."""
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
     if _agent_via(user) is None:
         raise HTTPException(status_code=403, detail="Only the agent finishes its run.")
     summary = _clean_body(payload.summary)
     handoff = _handoff_of(payload.handoff)
-    # SW-24. A note with no summary is its own summary, so the finish still
-    # writes the one `response` that moves the run.
-    if handoff is not None and not summary:
-        summary = _handoff_body(handoff)
-    note = {"handoff": handoff} if handoff is not None else None
     written: _Written | None = None
     cleared: list[str] = []
     async with _tenant_session() as db:
@@ -3695,6 +4088,15 @@ async def finish_agent_run(
             return {"run": out_run, "activity": _activity_out(replay)}
         if run.member_email != _member(user):
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
+        if handoff is not None and payload.handoff is not None and payload.handoff.to is not None:
+            # SW-118. The taker is checked before any write, so a refused
+            # `to` is a 422 and the finish does not happen.
+            handoff["to"] = await handoff_to_of(db, run, payload.handoff.to)
+        # SW-24. A note with no summary is its own summary, so the finish still
+        # writes the one `response` that moves the run.
+        if handoff is not None and not summary:
+            summary = _handoff_body(handoff)
+        note = {"handoff": handoff} if handoff is not None else None
         if not summary and run.status in _FINISHED:
             # A retry of a finish with no summary. That finish wrote no
             # activity, so no key finds it. The run is the result, as the
@@ -3986,7 +4388,7 @@ def _lane_report(lane: Any, *, moved: bool, reason: str) -> dict[str, Any]:
 
 
 async def _settle_task_lane(
-    db: Any, run: Any, user: UserContext, handoff: dict[str, str] | None,
+    db: Any, run: Any, user: UserContext, handoff: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Move the task of a released run to the right lane, in the release's own
     transaction. Returns the report for the tool and the status move, if any.
@@ -4075,6 +4477,90 @@ async def _settle_task_lane(
     }
 
 
+class _Released:
+    """What one release did, for the answer and for the events after commit
+    (:func:`_release_locked`, :func:`_after_release`)."""
+
+    __slots__ = ("cleared", "lane", "move", "written")
+
+    def __init__(self, written: _Written | None, cleared: list[str],
+                 lane: dict[str, Any] | None, move: dict[str, Any] | None) -> None:
+        self.written = written
+        self.cleared = cleared
+        self.lane = lane
+        self.move = move
+
+
+async def _release_locked(
+    db: Any, run: Any, user: UserContext, handoff: dict[str, Any] | None, *,
+    note_is_work: bool = True, quiet: bool = False, to: HandoffToIn | None = None,
+) -> _Released:
+    """Release ONE locked run in the caller's transaction: the one release
+    write. The route of one run (:func:`release_agent_run`) and the release of
+    a session (:func:`release_session_runs`, SW-62 item 4) both call it, so a
+    release has one SQL path and one lane rule (:func:`_settle_task_lane`).
+
+    The caller locked *run* and checked :func:`may_end_run`. A run that is
+    already ``released`` writes nothing, and ``lane`` is ``None``.
+
+    *note_is_work* passes *handoff* to :func:`_settle_task_lane`, which reads
+    its ``done`` as started work. The release of a session passes False,
+    because its fixed note records no work. So the lane rule reads only the
+    references of the task. *quiet* keeps the timeline comment of the note
+    and sends no bell.
+
+    *to* is the SW-118 taker of the handoff. :func:`handoff_to_of` checks it
+    after the replay check and before any write, so a refused taker is 422
+    with nothing written. It applies only with a *handoff*. The release of a
+    session passes none.
+    """
+    via = _agent_via(user)
+    me = _member(user)
+    if run.status == "released":
+        return _Released(None, [], None, None)
+    if handoff is not None and to is not None:
+        # SW-118. The taker is checked before any write, so a refused
+        # `to` is a 422 and the release does not happen.
+        handoff["to"] = await handoff_to_of(db, run, to)
+    written: _Written | None = None
+    if handoff is not None:
+        # SW-24. The note and the release are ONE move, in this
+        # transaction: the `response` is written under the event
+        # `release`, so it sets `released` itself.
+        written = await _write_activity(
+            db, run, user, kind="response", key=None,
+            body=_handoff_body(handoff), event="release",
+            extra={"handoff": handoff}, quiet=quiet,
+        )
+        cleared = written.cleared
+    else:
+        new_status = transition(run.status, "release")
+        ts = await _clock(db)
+        cleared = await _move_run(db, run, new_status, ts=ts, user=user, via=via)
+    client = agent_oauth.client_label(via) if via else "the app"
+    await _system_activity(
+        db, run, actor_email=me, via=via,
+        body=f"Released by {await _member_name(db, me)}/{client}",
+    )
+    # Task 3648: the task goes to the right lane in the same
+    # transaction, so a released task is never left In progress with
+    # nobody on it.
+    lane, move = await _settle_task_lane(db, run, user, handoff if note_is_work else None)
+    return _Released(written, cleared, lane, move)
+
+
+async def _after_release(user: UserContext, done: _Released, task_id: str | None) -> None:
+    """After the commit of one release: the events and the My Day moves."""
+    # AP-BUG-3: a release of an awaiting run closes its question, and a
+    # release emits no `pm.*` event, so each cleared member's My Day moves here.
+    if done.written is not None and done.written.commented and task_id is not None:
+        await emit("pm.task.comment_added", {"task_id": task_id})
+    await _bump_cleared(user, done.cleared)
+    if done.move is not None:
+        await emit("pm.task.updated", {"task_id": done.move["task_id"]})
+        await emit("pm.task.status_changed", done.move)
+
+
 @router.post("/agent-runs/{run_id}/release", dependencies=_ENABLED)
 async def release_agent_run(
     run_id: str, payload: ReleaseIn, user: UserContext = Depends(get_current_user),
@@ -4095,16 +4581,13 @@ async def release_agent_run(
       has no right to release gets 403.
     * A run that is already ``released`` answers 200 again, with no write.
       Any other terminal run is 409.
+    * SW-118: ``handoff.to`` names who takes the work. :func:`handoff_to_of`
+      checks it before any write, and a refused taker is 422 with nothing
+      written.
     """
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
-    via = _agent_via(user)
-    me = _member(user)
     handoff = _handoff_of(payload.handoff)
-    cleared: list[str] = []
-    written: _Written | None = None
-    lane: dict[str, Any] | None = None
-    move: dict[str, Any] | None = None
     async with _tenant_session() as db:
         await _load_visible_run(db, user, run_id)
         run = await _lock_run(db, run_id)
@@ -4112,31 +4595,12 @@ async def release_agent_run(
             raise HTTPException(
                 status_code=403, detail="You may not release this agent run.",
             )
-        if run.status != "released":
-            if handoff is not None:
-                # SW-24. The note and the release are ONE move, in this
-                # transaction: the `response` is written under the event
-                # `release`, so it sets `released` itself.
-                written = await _write_activity(
-                    db, run, user, kind="response", key=None,
-                    body=_handoff_body(handoff), event="release",
-                    extra={"handoff": handoff},
-                )
-                cleared = written.cleared
-            else:
-                new_status = transition(run.status, "release")
-                ts = await _clock(db)
-                cleared = await _move_run(db, run, new_status, ts=ts, user=user, via=via)
-            client = agent_oauth.client_label(via) if via else "the app"
-            await _system_activity(
-                db, run, actor_email=me, via=via,
-                body=f"Released by {await _member_name(db, me)}/{client}",
-            )
-            # Task 3648: the task goes to the right lane in the same
-            # transaction, so a released task is never left In progress with
-            # nobody on it.
-            lane, move = await _settle_task_lane(db, run, user, handoff)
+        # SW-118: the taker rides into the one release body, which checks
+        # it after the replay check and before any write.
+        to = payload.handoff.to if payload.handoff is not None else None
+        done = await _release_locked(db, run, user, handoff, to=to)
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
+        lane = done.lane
         if lane is None:
             # A second release of a released run: no write, the lane as it is.
             held = None
@@ -4147,15 +4611,189 @@ async def release_agent_run(
                     if held is not None
                     else {"name": None, "category": None, "moved": False,
                           "reason": "no_task"})
-    # AP-BUG-3: a release of an awaiting run closes its question, and a
-    # release emits no `pm.*` event, so each cleared member's My Day moves here.
-    if written is not None and written.commented:
-        await emit("pm.task.comment_added", {"task_id": out_run["task_id"]})
-    await _bump_cleared(user, cleared)
-    if move is not None:
-        await emit("pm.task.updated", {"task_id": move["task_id"]})
-        await emit("pm.task.status_changed", move)
+    await _after_release(user, done, out_run["task_id"])
     return {"run": out_run, "released": True, "task_status": lane}
+
+
+# ── The release of a session (SW-62 item 4, task 4137) ──────────────────────
+
+#: The handoff note of each run that the release of a session ends. ``{who}``
+#: is the name of the member who released it and ``{date}`` the day in UTC,
+#: as ``YYYY-MM-DD``.
+SESSION_RELEASE_DONE = "Released in bulk by {who} on {date}: the session ended."
+SESSION_RELEASE_LEFT = "Whatever the run did not finish."
+SESSION_RELEASE_NEXT = "Claim the task again with my_work."
+
+#: The 409 of a release of a session that holds a run that waits on a person.
+#: The route releases nothing until the member confirms.
+SESSION_RELEASE_WAITING = (
+    "{n} of these runs wait on a person. Confirm to release them too."
+)
+SESSION_RELEASE_WAITING_ONE = "1 of these runs waits on a person. Confirm to release it too."
+
+
+def session_release_waiting(n: int) -> str:
+    """The message of the 409 for *n* runs that wait on a person."""
+    return SESSION_RELEASE_WAITING_ONE if n == 1 else SESSION_RELEASE_WAITING.format(n=n)
+
+def _session_class_sql() -> str:
+    """The class of each open run of a session, in one statement.
+
+    ``may_end`` is the person half of the end rule (:func:`person_may_end_sql`).
+    ``waits`` is a run that waits on a person (``awaiting``). ``live``
+    is a run whose lease holds on a live connection (:func:`lease_held_sql`).
+    A run with ``live`` and not ``waits`` is working, and no release of a
+    session ends it. A run parked on a pending wait (task 1045a) is
+    ``in_progress``, so its lease decides it: a live park is working. The lease is read when the text is built, never at import.
+    """
+    return (
+        "SELECT r.id, r.status,"
+        f" {person_may_end_sql('r')} AS may_end,"
+        " (r.status = 'awaiting') AS waits,"
+        f" (COALESCE({lease_held_sql('r')}, false) AND NOT {connection_gone_sql('r')}) AS live"
+        " FROM pm_agent_runs r"
+        " WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
+        " ORDER BY r.id"
+    )
+
+
+def _session_kind(row: Any, *, admin: bool) -> str:
+    """``closed``, ``refused``, ``waits``, ``working`` or ``free``: what the
+    release of a session does with the run *row* of :func:`_session_class_sql`.
+    An admin passes the end rule by :data:`RELEASE_ADMIN_PERMISSION`."""
+    if row.status not in OPEN_STATUSES:
+        return "closed"
+    if not (admin or row.may_end):
+        return "refused"
+    if row.waits:
+        return "waits"
+    return "working" if row.live else "free"
+
+
+async def may_end_any(db: Any, user: UserContext, ids: list[str]) -> bool:
+    """True when the person *user* may end at least one OPEN task run of *ids*
+    (SW-62 item 4). The ``session=`` read of the map reads it for
+    ``can_release``, so the view never offers a release that ends nothing.
+
+    The rule is the end rule of :func:`may_end_run`: the admin permission, or
+    the ONE text :func:`person_may_end_sql`. A signed agent ends no run of a
+    session, so it is False.
+    """
+    if not ids or _agent_via(user) is not None:
+        return False
+    open_ = ", ".join(f"'{st}'" for st in AGENT_RUN_OPEN_STATUSES)
+    if user.has_permission(RELEASE_ADMIN_PERMISSION):
+        held = (await db.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pm_agent_runs r WHERE r.id = ANY(CAST(:ids AS uuid[]))"
+            f" AND r.task_id IS NOT NULL AND r.status IN ({open_}))"), {"ids": ids})).scalar()
+        return bool(held)
+    held = (await db.execute(text(
+        "SELECT EXISTS (SELECT 1 FROM pm_agent_runs r WHERE r.id = ANY(CAST(:ids AS uuid[]))"
+        f" AND r.task_id IS NOT NULL AND r.status IN ({open_}) AND {person_may_end_sql('r')})"),
+        {"ids": ids, "me": _member(user), "lead_runs": lead_runs_param(user)},
+    )).scalar()
+    return bool(held)
+
+
+async def _session_classes(db: Any, user: UserContext, ids: list[str]) -> dict[str, str]:
+    rows = (await db.execute(text(_session_class_sql()), {
+        "ids": ids, "me": _member(user), "lead_runs": lead_runs_param(user),
+    })).fetchall()
+    admin = user.has_permission(RELEASE_ADMIN_PERMISSION)
+    return {str(r.id): _session_kind(r, admin=admin) for r in rows}
+
+
+@router.post("/agents/sessions/{node_id}/release", dependencies=_ENABLED)
+async def release_session_runs(
+    node_id: str, payload: SessionReleaseIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Release each open run of one session node of the Agents map (SW-62
+    item 4, ``agent_coordination.md`` §3.12.10 cause 4). Answers
+    ``{released, skipped, waiting}``.
+
+    * Dark: ``agent_runs_enabled``, ``AGENTS_VIEW_ORGS``, ``AGENT_MAP_ORGS``
+      and ``AGENT_BULK_RELEASE_ORGS`` must hold the org, or it is 404, as the
+      dark map is. A bad node id and a bad ``project_id`` are the same 404.
+    * A person only. A signed agent gets 403: it releases its own run.
+    * The node resolves to its open runs through the ONE ``seen`` text of the
+      map (``agent_summary.session_open_runs``, D12). A node that the caller
+      sees no current run of is 404.
+    * Each run takes the end rule (:func:`may_end_run`, SW-62 item 6). A run
+      that the caller may not end is skipped. A working run is skipped, and
+      it is never released. ``skipped`` counts both.
+    * A run that waits on a person (``awaiting``) is released only with
+      ``confirm``. Without it, the route answers 409 with their count in
+      ``detail.waiting`` and releases nothing. ``waiting`` counts them.
+    * Each run is released by :func:`_release_locked`, the one release write,
+      in its own transaction, with the fixed handoff note. The lane rule reads
+      the references of the task only (To Do when work started, else the lane
+      that the claim left). The note sends no bell.
+    * A second call finds no open run, so it releases nothing.
+    """
+    from gateway.routes.projects.agent_summary import (
+        MAP_NODE_ID,
+        agent_bulk_release_allowed,
+        agent_map_allowed,
+        agents_view_allowed,
+        parse_map_query,
+        session_open_runs,
+    )
+
+    org = getattr(user, "organization_id", None)
+    if not (agents_view_allowed(org) and agent_map_allowed(org)
+            and agent_bulk_release_allowed(org)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if MAP_NODE_ID.fullmatch(node_id) is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    parsed = parse_map_query(payload.project_id, None)
+    if parsed is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if _agent_via(user) is not None:
+        raise HTTPException(status_code=403, detail="Only a member releases a session.")
+    ids = await session_open_runs(user, node_id=node_id, project_id=parsed[0])
+    if ids is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not ids:
+        return {"released": 0, "skipped": 0, "waiting": 0}
+
+    me = _member(user)
+    async with _tenant_session() as db:
+        kinds = await _session_classes(db, user, ids)
+        who = await _member_name(db, me)
+        day = (await _clock(db)).date().isoformat()
+    waiting = sum(1 for k in kinds.values() if k == "waits")
+    if waiting and not payload.confirm:
+        raise HTTPException(status_code=409, detail={
+            "error": "runs_wait", "waiting": waiting,
+            "message": session_release_waiting(waiting),
+        })
+    note = {"done": SESSION_RELEASE_DONE.format(who=who, date=day),
+            "left": SESSION_RELEASE_LEFT, "next": SESSION_RELEASE_NEXT}
+    released = skipped = 0
+    for rid, kind in kinds.items():
+        if kind == "closed":
+            continue
+        if kind in ("refused", "working"):
+            skipped += 1
+            continue
+        async with _tenant_session() as db:
+            try:
+                run = await _lock_run(db, rid)
+            except HTTPException:
+                continue  # A delete took the run since the read.
+            # Read again under the lock: the run may have moved since.
+            now_kind = (await _session_classes(db, user, [rid])).get(rid, "closed")
+            if now_kind == "closed":
+                continue
+            if (now_kind not in ("free", "waits") or not await may_end_run(db, run, user)
+                    or (now_kind == "waits" and not payload.confirm)):
+                skipped += 1
+                continue
+            done = await _release_locked(db, run, user, dict(note), note_is_work=False,
+                                         quiet=True)
+        await _after_release(user, done, str(run.task_id))
+        released += 1
+    return {"released": released, "skipped": skipped, "waiting": waiting}
 
 
 # ── Resume (WS-55 SW-11a, spec §12.7) ───────────────────────────────────────
@@ -4728,9 +5366,14 @@ _SPEND_CLOSE_LINE_SQL = (
 )
 
 #: The wait that the run had before the close, restored with the run.
+#: SW-117: the holder of the wait does not come back. The marker keeps no
+#: holder, because the close line shows to each reader of the task, and a
+#: member address must not. So the wait comes back with no holder.
 _RESTORE_WAIT_SQL = (
     "UPDATE pm_agent_runs SET waiting_on = CAST(:won AS text),"
-    " waiting_until = CAST(:wun AS timestamptz) WHERE id = CAST(:rid AS uuid)"
+    " waiting_until = CAST(:wun AS timestamptz),"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
+    " WHERE id = CAST(:rid AS uuid)"
 )
 
 
@@ -5384,8 +6027,13 @@ async def set_run_plan(
     * **A heartbeat.** The call writes one ``action`` activity, with the
       counts as its parameters. The plan itself stays in ``plan``, so the
       step text is in no activity and in no comment.
+    * **The topology (SW-115).** A ``topology`` in the body replaces the one
+      of the run, in the same write as the plan. No ``topology`` keeps it.
+      It goes through the same checks as the plan, so a run of another
+      member or another client gets the same 404 or 403.
 
-    Fence: ``tests/unit/test_agent_runs_r8.py`` (the plan tests).
+    Fence: ``tests/unit/test_agent_runs_r8.py`` (the plan tests) and
+    ``tests/unit/test_agent_map_r8.py`` (``TestTheLineKinds``).
     """
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
@@ -5411,9 +6059,10 @@ async def set_run_plan(
             action=PLAN_ACTION, parameters=counts,
         )
         await db.execute(
-            text("UPDATE pm_agent_runs SET plan = CAST(:plan AS jsonb)"
+            text("UPDATE pm_agent_runs SET plan = CAST(:plan AS jsonb),"
+                 " topology = COALESCE(CAST(:topology AS text), topology)"
                  " WHERE id = CAST(:rid AS uuid)"),
-            {"plan": _jsonb(steps), "rid": run_id},
+            {"plan": _jsonb(steps), "topology": payload.topology, "rid": run_id},
         )
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         out_activity = _activity_out(written.activity)
