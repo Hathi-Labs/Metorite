@@ -33,6 +33,8 @@
 
 **AMR-8 (task 4209, teams on the Agents map, §3.12.16) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr8-mt-1f1eb3fa-team-frames`. It stacks on AMR-11. It reads the SW-115 record and line kinds, and it adds no write. The visual review and the owner preview are open.**
 
+**AMR-12 (task 4292, the arrows of the Agents map, §3.12.17) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr12-mt-01cc94bc-arrows`. It stacks on AMR-8. The visual review and the owner preview are open.**
+
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
 **SW-104 (the machine and the model on each run) is built, 2026-11-21 (task 3625). migration 470.**
@@ -1237,8 +1239,9 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
    - In a row or a ring, the child rows of a card stand under the card. A ring can be wider than the sub-agent column. Then the rail stands right of it.
    - The gap between the orchestrator column and the agent column is 94 px on the whole map, so a label fits between two cards.
 5. **The lines.** A line between two cards says its SW-115 kind: "hands off to", "verifies", "reviews" or "merges". A line of the kind `dispatched_by` has no label. In a frame, a lane that another member dispatched draws only the line of that member. The head draws no second line to it.
-   - **The label stands in a free spot** (`placeLabels`). It goes above the card for a line of a row, else in the gap left of the card. Then it tries above or under the card. A spot on a card, a row, a frame head or another label is not free. A line with no free spot draws no label.
-   - A labelled line between two cards of one column runs through the gap at their left. So it and its label stay clear of the sub-agent rows.
+   - **The label stands in a free spot** (`placeLabels`). AMR-12 (§3.12.17) changes the first spots. A routed line puts its label on its last run, just behind the head. Then it tries beside that run, clear of the head. Then the gap left of the card, then above or under the card. A spot on a card, a row, a frame head, a head or another label is not free. A line with no free spot draws no label.
+   - **One label for each kind** (AMR-12). The lines of one kind into one card draw ONE label with a count, such as "reviews ×6".
+   - A line between two cards of one column goes from the bottom to the top when that route is clear (AMR-12). Else it runs from the left edge to the left edge, through the gap at their left. So it and its label stay clear of the sub-agent rows.
 6. **Roll up a team.** The chevron of the frame is the AMR-7 fold of the orchestrator. It rolls the team into the orchestrator card. That card keeps the place of the frame and says "Pipeline · 3 agents · working". A member that needs the viewer adds "1 needs you". The folds are the one `TreeFolds`. A team of one and a nested frame have no chevron.
    - **The focus follows the fold.** A fold moves the chevron from the frame to the card, and an unfold moves it back. When a chevron had the focus, the focus moves to the chevron that holds the fold now (`foldHolder`).
    - **The rollup fits.** The rolled-up card says its rollup on a line of its own, and its title holds the whole text. Under 60 % zoom it takes two large lines (`ROLLUP_FIT.team`), and "(inferred)" stays in the title.
@@ -1251,6 +1254,22 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 **The write.** SW-115 built it. `set_run_plan` (the edge tool and `PUT /projects/agent-runs/{id}/plan`) takes an optional `topology` on the caller's own open run, with the eight values. `tests/unit/test_mcp_edge_run_plan.py` and `test_agent_map_r8.py` fence it. AMR-8 adds no write, no read and no migration. `dispatch_task` takes the topology when SW-108b builds it.
 
 **The data gaps.** A team draws as its kind only when its lanes send `role` (SW-59a, task 4135) and its head records a topology (task 4138). Until then most teams read "Orchestrator and workers (inferred)". A sub-agent gives its kind only on the tree read, so a team of one shows only under All.
+
+#### 3.12.17 The arrows of the Agents map (AMR-12, task 4292, 2026-11-29)
+
+**The ask.** Step 1 measured the arrows of the whole map (task 4292). The head grew with the stroke, so it was 4.4 px at rest and 9.7 px on a lit trunk. A line in one column entered the right edge of its target and crossed a card. Six lines into one card ended at one point. metorite-78 set the design. Where it differs from §3.12.16, this section wins.
+
+**The rules.** `lib/agentLines.ts` holds each rule as a pure function.
+
+1. **One head size.** The head is in flow units (`markerUnits="userSpaceOnUse"`), so the stroke never changes it. The glyph is 14.4 flow units across, about 7 px at the fit zoom of 0.5. It is the same at rest, lit and on a trunk. Lit changes only the stroke and the colour. The head takes the colour of its stroke (`arrowHead`). React Flow makes one marker for each colour, and each has the same size. The old map (`AgentMapView`) uses the same head.
+2. **The trunk.** A baton into a trunk draws no head. The trunk line into the station keeps one head. The trunk stands `TRUNK_GAP` (24) left of the station, so the head has a gap to the count chip. The rail moves to 1568 to keep that room.
+3. **The sides of a line.** On the whole map, `layoutGraph` routes each line between two agent cards. The route has right angles and round turns (offset 24, radius 8). Where the target stands sets the sides (`bearingOf`, `sidesOf`). To the right: right edge to left edge. To the left: left edge to left edge, under the cards. In the same column: bottom to top, or top to bottom when the target is above. A line of a row leaves the head from its own slot. A line to the rail keeps the line of React Flow.
+4. **No crossing.** A route crosses no card that it does not join, when a clear route exists. `routeLine` tries one turn first, then a detour round the cards near the line. A line in one column with no clear route goes left edge to left edge, through the gap. `layoutGraph` computes each route, and the view draws those points. So the test and the screen agree.
+5. **The ends.** The ends on one side of a card spread from 20 to 80 % of that side. They take the order of their sources. Then they do not cross. When the heads would overlap there, the lines of one kind join just before the card. They enter as one line with one head. Six heads of 14.4 units cannot fit in 60 % of a card 82 units tall.
+6. **The labels.** The lines of one kind into one card draw ONE label with a count, such as "reviews ×6". The label stands on the last run, just behind the head, and never on a head (§3.12.16 rule 5).
+7. **The handles (task 4340).** Each node declares its size and its handles (`flowNodeFrame`, `nodeHandles`). React Flow then never drops them when the list of nodes changes. So a line always has its two ends, and Fit counts every node, also the ones off screen.
+
+**Not in this slice.** The bounded map of Active keeps its lines, and a line in one column there still enters the right edge.
 
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
 
@@ -2797,6 +2816,16 @@ They keep their own gates.
 - **Built, 2026-11-29.** Items 1 to 10 of §3.12.16 are built, client only.
 - **Review fixes, 2026-11-29.** The labels stand in free spots, and a filter changes no team and hides no count. The focus follows the fold, and a row wraps at 3 cards. The lines of a row leave the head from their own points, and the rollup fits.
 
+#### AMR-12 · The arrows of the Agents map
+
+- **Metorite task.** 4292. Epic 321.
+- **Scope.** §3.12.17. One head size at rest, lit and on a trunk. The sides of a line come from where its target stands, and no route crosses a card that it does not join. The ends into one card spread from 20 to 80 %, with one label for each kind. Each node declares its handles (task 4340).
+- **Non-goals.** No read, no write and no migration. The bounded map of Active keeps its lines. The baton lines to the rail do not change.
+- **Done when.** Vitest pins the marker units, the head at rest, lit and on a trunk, and the sides for each place of the target. It pins the no-crossing check and the spread of the ends too. It also pins the "×6" label and the declared handles. tsc, eslint and the projects vitest pass.
+- **Fence.** `lib/agentLines.test.ts`, and the AMR-8 label tests in `lib/agentTeams.test.ts`.
+- **Risk.** STANDARD (UI, the pure function of the layout). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-8.
+- **Built, 2026-11-29.** Rules 1 to 7 of §3.12.17 are built, client only.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -3189,6 +3218,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-6 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-11 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_run_handoff_to_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-8 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_run_plan.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-12 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then `visual-review` of the five cases of step 1 |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -3402,6 +3432,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.
 - **2026-11-29, the work path.** Task 4229. It adds §3.12.15, the row AMR-11 and its verify row. The slice is built and dark. `session=` gives the task of each handoff line.
+- **2026-11-29, the arrows of the map.** Task 4292. It adds §3.12.17, the row AMR-12 and its verify row, and it changes the label rules of §3.12.16 rule 5. The slice is built, client only, and dark.
 - **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.

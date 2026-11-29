@@ -66,6 +66,21 @@ import {
 } from "./agentLenses";
 import { type LineKind } from "./agentMap";
 import { type Place } from "./agentPlace";
+import {
+  type Block,
+  HEAD,
+  type Pt,
+  ROUTE,
+  type Side,
+  bearingOf,
+  endsFit,
+  headBox,
+  routeHits,
+  routeLine,
+  sidePoint,
+  sidesOf,
+  spreadFractions,
+} from "./agentLines";
 import { type SubTeam, type Team, lineLabel } from "./agentTeams";
 import {
   type FindPath,
@@ -192,6 +207,13 @@ export interface GraphEdge {
    * the end of the line. A line with no free spot draws no label. Never on a card.
    */
   label?: { text: string; x: number; y: number; w: number; h: number };
+  /**
+   * AMR-12: on the whole map, the route of a line between two agent cards, on
+   * right angles. The view draws these points, so the test and the screen agree.
+   * `from` and `to` are the sides it leaves and enters. Absent: React Flow
+   * draws the line between the handles.
+   */
+  route?: { from: Side; to: Side; points: Pt[] };
 }
 
 /**
@@ -275,7 +297,7 @@ export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 12
  * AMR-8: the gap between the orchestrator (612 + 214) and the agents is 94, so the
  * label of a line ("hands off to") fits in it, clear of both cards.
  */
-export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 920, sub: 1216, rail: 1560 } as const;
+export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 920, sub: 1216, rail: 1568 } as const;
 export const GRAPH_W = {
   root: 142,
   person: 206,
@@ -318,6 +340,11 @@ export const ROW_MAX = 3;
 export const DOWN_SLOTS = 6;
 /** AMR-8: the size of the label of a line. The view draws the box at this size. */
 export const LABEL_H = 16;
+/**
+ * AMR-12: the room between a trunk node and its station. The head of the
+ * trunk line (9.6 units long) fits in it, with a gap to the count chip.
+ */
+export const TRUNK_GAP = 24;
 export const labelWidth = (text: string): number => Math.ceil(text.length * 6.2) + 10;
 
 /**
@@ -1120,17 +1147,127 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   // AMR-8: a row or a ring can stand wider than the sub-agent column. The rail
   // then stands right of it, with the room of the trunk nodes.
   const right = Math.max(0, ...nodes.map((n) => n.x + n.w), ...frames.map((f) => f.x + f.w)) / u;
-  const railX = Math.max(TREE_X.rail, Math.ceil(right + GRAPH_W.trunk + 12 + COLUMN_GAP));
+  const railX = Math.max(TREE_X.rail, Math.ceil(right + GRAPH_W.trunk + TRUNK_GAP + COLUMN_GAP));
   if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed, reach, x: railX, batonFrom: lastSub });
   if (path) graph.matches = [...path.matches].filter((id) => own.has(id)).map(sessionNodeId);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (const edge of edges) edge.side = byId.get(edge.to)!.x <= byId.get(edge.from)!.x;
+  routeCards(graph, u);
   placeLabels(graph, u);
   return graph;
 }
 
 type Box = { x: number; y: number; w: number; h: number };
 const hits = (a: Box, b: Box): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** AMR-12: the key of the kind of a line. Lines of one kind into one card share one label. */
+const kindKey = (edge: GraphEdge): string => lineLabel(edge.line) ?? `:${edge.kind}`;
+
+/**
+ * AMR-12. On the whole map, the route of each line between two agent cards
+ * (`agentLines.ts`): the lines inside a team frame, and the lines between
+ * teams. The sides come from where the target stands. The ends on one side
+ * of a card spread from 20 to 80 %, in the order of their sources. When the
+ * ends of a side would put two heads on top of each other, the lines of one
+ * kind join just before the card, and enter as one line with one head. A
+ * line in one column with no clear route goes left edge to left edge,
+ * through the gap. A `down` line leaves the head from its own slot. A line to
+ * the rail keeps the line of React Flow.
+ */
+function routeCards(graph: Graph, u: number): void {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const isCard = (n: GraphNode | undefined): n is GraphNode => n !== undefined && (n.kind === "session" || n.kind === "orch");
+  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; looped: boolean };
+  const lines: Line[] = [];
+  for (const edge of graph.edges) {
+    const s = byId.get(edge.from);
+    const t = byId.get(edge.to);
+    if (!isCard(s) || !isCard(t)) continue;
+    lines.push({ edge, s, t, from: "right", to: "left", start: { x: 0, y: 0 }, looped: false });
+  }
+  if (lines.length === 0) return;
+  // The boxes a route keeps out of: every node, and the head band of each frame.
+  const blocks: Block[] = [
+    ...graph.nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h, weight: 10 })),
+    ...(graph.frames ?? []).map((f) => ({ x: f.x, y: f.y, w: f.w, h: (f.nested ? NEST_HEAD : TEAM_HEAD) * u, weight: 1 })),
+  ];
+  const margin = 3 * ROUTE.offset * u;
+  const nearBlocks = (a: Box, b: Box) => {
+    const x0 = Math.min(a.x, b.x) - margin;
+    const y0 = Math.min(a.y, b.y) - margin;
+    const x1 = Math.max(a.x + a.w, b.x + b.w) + margin;
+    const y1 = Math.max(a.y + a.h, b.y + b.h) + margin;
+    return blocks.filter((k) => k.x < x1 && k.x + k.w > x0 && k.y < y1 && k.y + k.h > y0);
+  };
+  const place = (l: Line) => {
+    if (l.looped) {
+      l.from = "left";
+      l.to = "left";
+    } else if (l.edge.down) {
+      l.from = "bottom";
+      l.to = "top";
+    } else {
+      ({ from: l.from, to: l.to } = sidesOf(bearingOf(l.s, l.t)));
+    }
+    l.start = l.edge.down && !l.looped ? { x: l.s.x + ((((l.edge.slot ?? 0) + 0.5) / DOWN_SLOTS) * l.s.w), y: l.s.y + l.s.h } : sidePoint(l.s, l.from);
+  };
+  // The second pass routes again only the lines whose ends moved.
+  const memo = new Map<string, Pt[]>();
+  const solve = () => {
+    for (const l of lines) place(l);
+    // The ends of each side of each card.
+    const sides = new Map<string, Line[]>();
+    for (const l of lines) {
+      const key = `${l.t.id}|${l.to}`;
+      sides.set(key, [...(sides.get(key) ?? []), l]);
+    }
+    const ends = new Map<Line, { at: Pt; joined: boolean }>();
+    for (const list of sides.values()) {
+      const { t, to } = list[0];
+      const across = to === "left" || to === "right";
+      const along = across ? t.h : t.w;
+      const order = (l: Line) => (across ? l.s.y + l.s.h / 2 : l.s.x + l.s.w / 2);
+      list.sort((a, b) => order(a) - order(b) || a.edge.id.localeCompare(b.edge.id));
+      // One end for each line, or one for each kind when the heads would overlap.
+      let groups: Line[][] = list.map((l) => [l]);
+      if (!endsFit(groups.length, along)) {
+        const byKind = new Map<string, Line[]>();
+        for (const l of list) byKind.set(kindKey(l.edge), [...(byKind.get(kindKey(l.edge)) ?? []), l]);
+        groups = [...byKind.values()].sort((a, b) => order(a[0]) - order(b[0]));
+      }
+      const fractions = spreadFractions(groups.length, along);
+      groups.forEach((g, i) => {
+        const at = sidePoint(t, to, fractions[i]);
+        for (const l of g) ends.set(l, { at, joined: g.length > 1 });
+      });
+    }
+    let changed = false;
+    for (const l of lines) {
+      const end = ends.get(l)!;
+      const near = nearBlocks(l.s, l.t);
+      const bearing = bearingOf(l.s, l.t);
+      const opts = { below: l.to === "left" && l.from === "left", unit: u };
+      // A joined line runs to a point just out of the card, then in, so the lines share one head.
+      const out = ROUTE.offset * u;
+      const join: Pt = l.to === "left" ? { x: end.at.x - out, y: end.at.y } : l.to === "right" ? { x: end.at.x + out, y: end.at.y } : l.to === "top" ? { x: end.at.x, y: end.at.y - out } : { x: end.at.x, y: end.at.y + out };
+      const key = `${l.edge.id}|${l.from}|${l.to}|${l.start.x},${l.start.y}|${end.at.x},${end.at.y}|${end.joined}`;
+      const points =
+        memo.get(key) ??
+        (end.joined
+        ? [...routeLine({ at: l.start, side: l.from }, { at: join, side: l.to }, { source: l.s, target: l.t }, near, { ...opts, endRun: ROUTE.radius * u }), end.at]
+        : routeLine({ at: l.start, side: l.from }, { at: end.at, side: l.to }, { source: l.s, target: l.t }, near, opts));
+      memo.set(key, points);
+      l.edge.route = { from: l.from, to: l.to, points };
+      // A line of one column that finds no clear route goes through the gap at the left.
+      if (!l.looped && (bearing === "below" || bearing === "above") && routeHits(points, near) > 0) {
+        l.looped = true;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+  if (solve()) solve();
+}
 
 /**
  * AMR-8. The label of each line of a SW-115 kind, in a free spot near the card
@@ -1144,13 +1281,25 @@ const hits = (a: Box, b: Box): boolean => a.x < b.x + b.w && b.x < a.x + a.w && 
 function placeLabels(graph: Graph, u: number): void {
   // The head of each frame holds its chip and its count: no label goes there.
   const taken: Box[] = (graph.frames ?? []).map((f) => ({ x: f.x, y: f.y, w: f.w, h: (f.nested ? NEST_HEAD : TEAM_HEAD) * u }));
+  // AMR-12: no label covers the head of a routed line.
+  for (const e of graph.edges) if (e.route) taken.push(headBox(e.route.points[e.route.points.length - 1], e.route.to));
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  // AMR-12: the routed lines of one kind into one card draw ONE label, "reviews ×6".
+  const count = new Map<string, number>();
+  const groupOf = (e: GraphEdge) => `${e.to}|${kindKey(e)}`;
+  for (const e of graph.edges) if (e.route && lineLabel(e.line)) count.set(groupOf(e), (count.get(groupOf(e)) ?? 0) + 1);
+  const done = new Set<string>();
   for (const edge of graph.edges) {
-    const text = lineLabel(edge.line);
+    const kind = lineLabel(edge.line);
     const from = byId.get(edge.from);
     const to = byId.get(edge.to);
-    if (!text || !from || !to) continue;
-    if (edge.side && !edge.down && Math.abs(from.x - to.x) < 1) edge.loop = true;
+    if (!kind || !from || !to) continue;
+    if (edge.route) {
+      if (done.has(groupOf(edge))) continue;
+      done.add(groupOf(edge));
+    } else if (edge.side && !edge.down && Math.abs(from.x - to.x) < 1) edge.loop = true;
+    const n = edge.route ? (count.get(groupOf(edge)) ?? 1) : 1;
+    const text = n > 1 ? `${kind} ×${n}` : kind;
     const w = labelWidth(text) * u;
     const h = LABEL_H * u;
     const gap = 6 * u;
@@ -1158,12 +1307,30 @@ function placeLabels(graph: Graph, u: number): void {
     const above = at(to.x + to.w / 2, to.y - gap - h / 2);
     const left = at(to.x - gap - w / 2, to.y + to.h / 2);
     const under = at(to.x + to.w / 2, to.y + to.h + gap + h / 2);
-    const spots = edge.down ? [above, left, under] : [left, above, under];
+    const spots = edge.route ? [...besideEnd(edge.route, w, h, u), left, above, under] : edge.down ? [above, left, under] : [left, above, under];
     const free = spots.find((b) => !graph.nodes.some((n) => hits(b, n)) && !taken.some((t) => hits(b, t)));
     if (!free) continue;
     taken.push(free);
     edge.label = { text, ...free };
   }
+}
+
+/**
+ * AMR-12. The spots of a label at the last run of a routed line, clear of its
+ * head: on the run just behind the head first. Then above or under a run
+ * that enters a side, or right or left of a run that enters the top or the
+ * bottom.
+ */
+function besideEnd(route: NonNullable<GraphEdge["route"]>, w: number, h: number, u: number): Box[] {
+  const end = route.points[route.points.length - 1];
+  const clear = HEAD.across / 2 + 2 * u;
+  const gap = 6 * u;
+  const back = HEAD.along + 2 * u;
+  const box = (x: number, y: number): Box => ({ x: Math.round(x), y: Math.round(y), w, h });
+  if (route.to === "left") return [box(end.x - back - w, end.y - h / 2), box(end.x - gap - w, end.y - clear - h), box(end.x - gap - w, end.y + clear)];
+  if (route.to === "right") return [box(end.x + back, end.y - h / 2), box(end.x + gap, end.y - clear - h), box(end.x + gap, end.y + clear)];
+  if (route.to === "top") return [box(end.x - w / 2, end.y - back - h), box(end.x + clear, end.y - gap - h), box(end.x - clear - w, end.y - gap - h)];
+  return [box(end.x - w / 2, end.y + back), box(end.x + clear, end.y + gap), box(end.x - clear - w, end.y + gap)];
 }
 
 /**
@@ -1249,7 +1416,7 @@ function placeRail(
       count: list.length,
       tone,
       target,
-      x: x - (GRAPH_W.trunk + 12) * u,
+      x: x - (GRAPH_W.trunk + TRUNK_GAP) * u,
       y: end.y + end.h / 2 - th / 2,
       w: GRAPH_W.trunk * u,
       h: th,
