@@ -63,6 +63,9 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
 8. **Post progress on your task at least once a minute**
    (`post_agent_activity`), as CLAUDE.md requires. Metorite is the source of
    truth for progress.
+   Before each wait, send `waiting` with `ref` when you know who holds the
+   work. Send one key: `run_id`, `job` (from `report_job`), `member` or
+   `question`. The map then names the holder (SW-117).
 9. **Keep going.** After each slice that you merge or hand to lane-merge, take
    the next free task in your lane. Stop only when your lane has no free
    AGENT-SAFE task, or at an account usage limit. Before you stop, release or

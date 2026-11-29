@@ -1783,7 +1783,7 @@ describe("why am I seeing this (LOOP-4b)", () => {
 
   it("draws one sentence on each line, and a Hide button", () => {
     const html = renderToStaticMarkup(createElement(WhyBox, { lines: LINES, onHide: noop }));
-    expect(html).toMatch(/<div role="region" aria-label="Why am I seeing this" data-feed-why-box=""/);
+    expect(html).toMatch(/<div role="region" aria-label="Why am I seeing this" data-feed-why-box="" tabindex="-1"/);
     expect([...html.matchAll(/<li[^>]*>([^<]*)<\/li>/g)].map((m) => m[1])).toEqual(LINES);
     expect(html).toMatch(/<button[^>]*>(<[^>]+>)*Hide(<[^>]+>)*<\/button>/);
   });

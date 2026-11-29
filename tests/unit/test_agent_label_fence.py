@@ -147,6 +147,22 @@ splits the sub-agent count from the job count.
 * L30. ``claim_gate.py``: read ``job_kind``.
   ``test_no_gate_reads_the_job_kind``.
 
+**SW-117 extends the fence to the holder of a wait** (§3.12.12).
+``waiting_ref_kind`` and ``waiting_ref_target`` name what a wait waits on. They
+are display data: no authorization check, visibility seam, run slot, gate,
+index or session key reads them. ``agent_runs.py`` writes them in the same
+assignment as the wait, and the map read of ``agent_summary.py`` shows them.
+No ``WHERE`` arm names them. The R8 half is ``test_agent_run_wait_ref_r8.py``.
+
+* L31. ``F`` ``holder_sql``: read ``h.waiting_ref_kind``.
+  ``test_no_visibility_seam_reads_the_holder``.
+* L32. ``G`` ``_HOLDER_SQL``: add ``AND r.waiting_ref_target IS NULL``.
+  ``test_no_run_slot_rule_reads_the_holder``.
+* L33. ``S`` ``_SEEN_RUNS_SQL``: add ``AND r.waiting_ref_kind IS NULL``.
+  ``test_no_where_arm_names_the_holder``.
+* L34. ``G`` ``_END_CHILDREN_SQL``: clear the wait and keep the holder.
+  ``test_each_clear_of_the_wait_clears_the_holder``.
+
 **SW-59a extends the fence** (``agent_coordination.md`` SW-59 and §3.12.10,
 task 4135). ``pm_agent_runs.role``, the role of a session (``orchestrator``,
 ``builder``, ``verifier``, ``reviewer`` or ``merger``), is display data under
@@ -157,20 +173,20 @@ name the word at all (:data:`_ROLE`). A seam that does name one must not name
 the run role (:data:`_RUN_ROLE`): its list, its type, a value of it or a
 column read of a run. The R8 half of SW-59a is ``test_agent_run_role_r8.py``.
 
-* L31. ``G`` ``_HOLDER_SQL``: add ``AND r.role = 'orchestrator'``.
+* L35. ``G`` ``_HOLDER_SQL``: add ``AND r.role = 'orchestrator'``.
   ``test_no_run_slot_rule_reads_the_role``.
-* L32. ``F`` ``holder_sql``: read ``h.role``.
+* L36. ``F`` ``holder_sql``: read ``h.role``.
   ``test_no_visibility_seam_reads_the_role``.
-* L33. ``authority.py``: add a ``RunRole`` arm. ``test_no_visibility_seam_reads_the_role``.
-* L34. A migration: an index ``ON pm_agent_runs (role)``.
+* L37. ``authority.py``: add a ``RunRole`` arm. ``test_no_visibility_seam_reads_the_role``.
+* L38. A migration: an index ``ON pm_agent_runs (role)``.
   ``test_no_index_of_the_runs_table_names_the_role``.
-* L35. ``G`` ``_RESUME_KEY_SQL`` (or any other run read): add ``AND r.role IS
+* L39. ``G`` ``_RESUME_KEY_SQL`` (or any other run read): add ``AND r.role IS
   NOT NULL`` after its ``WHERE``. ``test_no_run_read_names_the_role_after_a_where``.
-* L36. ``E`` ``_place_body``: drop ``role``.
+* L40. ``E`` ``_place_body``: drop ``role``.
   ``test_the_claim_and_the_start_send_the_role_in_the_body``.
-* L37. ``E`` ``agent_run``: send ``role`` as it came.
+* L41. ``E`` ``agent_run``: send ``role`` as it came.
   ``test_the_run_wire_my_work_and_the_map_send_the_role_as_a_fixed_word``.
-* L38. ``G`` ``agent_place_of``: skip the person check for a role.
+* L42. ``G`` ``agent_place_of``: skip the person check for a role.
   ``test_a_person_body_with_a_role_is_refused``.
 """
 
@@ -279,6 +295,9 @@ _CHILD_READS = ["_MAP_CHILDREN_SQL", "_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_S
 
 #: SW-116. The column of the kind of a job, as code reads it.
 _JOB = re.compile(r"\bjob_kind\b")
+
+#: SW-117. The two columns of the holder of a wait, as code reads them.
+_REF = re.compile(r"\bwaiting_ref_(?:kind|target)\b")
 
 
 def _read(path: Path) -> str:
@@ -1006,6 +1025,158 @@ class TestTheJobMigration:
         assert (agent_runs.JOB_ID_MAX, agent_runs.JOB_ID_PATTERN) == (
             tools.JOB_ID_MAX, tools.JOB_ID_PATTERN)
         assert agent_runs.JOB_LINK_MAX == tools.JOB_LINK_MAX == 2048
+
+
+class TestTheWaitRefGrantsNothing:
+    """SW-117 (``agent_coordination.md`` §3.12.12). The holder of a wait is
+    display data. No seam that decides access, a holder, a run slot, a gate or
+    a session reads ``waiting_ref_kind`` or ``waiting_ref_target``. The
+    writer is ``agent_runs.py`` and the reader is the map of
+    ``agent_summary.py``."""
+
+    def _ref_offenders(self, path: Path, names: tuple[str, ...]) -> list[str]:
+        rel = path.relative_to(_REPO).as_posix()
+        return [f"{rel}::{name}" for name, body in _named_sources(path, names).items()
+                if _REF.search(body)]
+
+    def test_the_pattern_sees_each_reader(self) -> None:
+        for hit in ("r.waiting_ref_kind", "waiting_ref_target = NULL"):
+            assert _REF.search(hit), hit
+        for miss in ("waiting_ref", "RUN_WAITING_REF_KINDS", "waiting_on"):
+            assert not _REF.search(miss), miss
+
+    def test_no_visibility_seam_reads_the_holder(self) -> None:
+        whole = [_GATEWAY / "authority.py", _GATEWAY / "filters.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _REF.search(_read(p))]
+        bad += self._ref_offenders(_GATEWAY / "core.py", (
+            "resolve_visibility", "resolve_visibility_for", "load_visible_task",
+            "task_visibility_clause", "_AGENT_REACH_SQL"))
+        bad += self._ref_offenders(_GATEWAY / "notifications.py", ("deliverable",))
+        assert not bad, f"SW-117: the holder grants nothing. Remove it from: {bad}"
+
+    def test_no_run_slot_rule_reads_the_holder(self) -> None:
+        bad = self._ref_offenders(_GATEWAY / "agent_runs.py", (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_RUN_SELECT",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "start_agent_run", "_parent_for_child",
+            "_check_open_parent", "_child_writes_on", "wait_ref_of"))
+        assert not bad, (
+            "SW-117: a holder never chooses a run, a holder of the task or a session."
+            f" Remove it from: {bad}")
+
+    def test_no_gate_reads_the_holder(self) -> None:
+        for name in ("claim_gate.py", "claim_scope.py", "refs.py", "tasks.py",
+                     "needs_attention.py", "agent_questions.py"):
+            assert not _REF.search(_read(_GATEWAY / name)), name
+
+    def test_no_index_names_the_holder(self) -> None:
+        for path in sorted(_MIGRATIONS.glob("[0-9]*_*.sql")):
+            for found in _RUNS_INDEX.finditer(_read(path)):
+                assert not _REF.search(found.group(0)), (path.name, found.group(0))
+
+    def test_only_the_writer_and_the_map_name_the_holder(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _REF.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == ["apps/services/gateway/gateway/routes/projects/agent_runs.py",
+                         "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+
+    def test_no_where_arm_names_the_holder(self) -> None:
+        """L33. No ``WHERE`` clause of either file names a holder column, so
+        no read or write picks a row by its holder."""
+        for name in ("agent_runs.py", "agent_summary.py"):
+            source = _read(_GATEWAY / name)
+            for node in ast.parse(source).body:
+                joined = " ".join(sub.value for sub in ast.walk(node)
+                                  if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+                bad = [c for c in _where_clauses(joined) if _REF.search(c)]
+                assert not bad, (name, getattr(node, "name", node.lineno), bad)
+        for admin in (True, False):
+            assert not _REF.search(agent_summary._reach_sql(admin)), admin
+
+    def test_each_clear_of_the_wait_clears_the_holder(self) -> None:
+        """L34. Each statement that sets ``waiting_on`` to NULL sets the two
+        holder columns to NULL in the same assignment. ``_move_run`` binds
+        them from the checked holder only while the wait is set."""
+        for sql in (agent_runs._END_CHILDREN_SQL, agent_runs._STOP_CHILD_SQL):
+            assert "waiting_on = NULL" in sql, sql
+            assert "waiting_ref_kind = NULL, waiting_ref_target = NULL" in sql, sql
+        assert "waiting_ref_kind = NULL, waiting_ref_target = NULL" in (
+            agent_runs._RESTORE_WAIT_SQL)
+        body = _named_sources(_GATEWAY / "agent_runs.py", ("_move_run",))["_move_run"]
+        assert '"waiting_ref_kind = CAST(:wrk AS text)"' in body
+        assert '"waiting_ref_target = CAST(:wrt AS text)"' in body
+        assert "held = wait_ref if wait is not None else None" in body
+        source = _read(_GATEWAY / "agent_runs.py")
+        namers = []
+        for node in ast.parse(source).body:
+            joined = " ".join(sub.value for sub in ast.walk(node)
+                              if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+            if _REF.search(joined):
+                namers.append(getattr(node, "name", None) or node.targets[0].id)
+        assert sorted(namers) == ["_END_CHILDREN_SQL", "_RESTORE_WAIT_SQL",
+                                  "_STOP_CHILD_SQL", "_move_run"], namers
+
+    def test_the_session_key_never_meets_the_holder(self) -> None:
+        files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py",
+                 _EDGE / "tools.py"]
+        bad = [p.relative_to(_REPO).as_posix() for p in files if _REF.search(_read(p))]
+        assert not bad, bad
+        assert "waiting_ref" not in _read(_EDGE / "mcp.py")
+        assert "waiting_ref" not in _read(_EDGE / "bearer.py")
+
+    def test_the_edge_says_display_data_only_and_names_no_grant(self) -> None:
+        got = tools._WAITING_REF_INPUT["description"]
+        assert "display data only" in got
+        assert not re.search(r"projects:|scope|admin|permission", got)
+
+
+class TestTheWaitRefMigration:
+    """SW-117. Found by CONTENT, never by number (R1)."""
+
+    def _file(self) -> Path:
+        found = [p for p in _MIGRATIONS.glob("[0-9]*_*.sql")
+                 if "ADD COLUMN IF NOT EXISTS waiting_ref_kind TEXT NULL" in _read(p)]
+        assert len(found) == 1, found
+        return found[0]
+
+    def test_it_adds_two_nullable_columns_and_three_checks(self) -> None:
+        sql = self._file().read_text(encoding="utf-8")
+        body = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
+        for column in ("waiting_ref_kind", "waiting_ref_target"):
+            assert (f"ALTER TABLE pm_agent_runs ADD COLUMN IF NOT EXISTS {column} TEXT NULL;"
+                    in body), column
+        assert "waiting_ref_kind IN ('run', 'job', 'member', 'question')" in _squash(body)
+        assert "char_length(waiting_ref_target) BETWEEN 1 AND 254" in _squash(body)
+        assert "CHECK ((waiting_ref_kind IS NULL) = (waiting_ref_target IS NULL))" in body
+        assert body.count("NOT VALID") == 3
+        for name in ("pm_agent_runs_waiting_ref_kind_check",
+                     "pm_agent_runs_waiting_ref_target_length",
+                     "pm_agent_runs_waiting_ref_pair"):
+            assert f"VALIDATE CONSTRAINT {name}" in body, name
+        assert "SET lock_timeout = '5s';" in body
+        # Expand only (R6): no index, no policy, no drop, no default, no backfill.
+        for word in ("INDEX", "POLICY", "DROP", "DEFAULT", "UPDATE"):
+            assert word not in body, word
+
+    def test_the_number_is_unique(self) -> None:
+        number = self._file().name.split("_", 1)[0]
+        assert [p.name for p in _MIGRATIONS.glob(f"{number}_*.sql")] == [self._file().name]
+
+    def test_the_kinds_and_the_cap_are_one_list(self) -> None:
+        from acb_auth import agent_oauth
+
+        assert agent_oauth.RUN_WAITING_REF_KINDS == ("run", "job", "member", "question")
+        assert agent_oauth.RUN_WAITING_REF_TARGET_MAX == 254
 
 
 class TestTheChildMigration:
