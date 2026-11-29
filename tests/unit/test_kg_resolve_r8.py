@@ -2,16 +2,15 @@
 
 Spec: ``project-docs/specs/knowledge_graph.md`` §3.3, §4.1 (``participant``,
 ``domain_company`` and the address half of ``attendee``), §4.2, §4.3, §4.4
-and the KG-5 row of §9. Code: ``gateway/kb_entities/graph.py`` and
-``registry.add_aliases`` / ``registry.remove_aliases``. The checks with no
-database are in ``tests/unit/test_kg_links_writer.py``.
+and the KG-5 and KG-31b rows of §9. Code: ``gateway/kb_entities/graph.py``.
+The checks with no database are in ``tests/unit/test_kg_links_writer.py``.
 
 Against a REAL Postgres with the phase-4 promotion, as the NON-privileged
 role (no superuser, no BYPASSRLS):
 
 1. the exact case: one address, one contact phone or one website host with
-   one candidate gives an EXTRACTED row at 1.0, and the host becomes an
-   alias of the customer entity. ``WWW.Client`` matches ``client``;
+   one candidate gives an EXTRACTED row at 1.0. The sweep makes no entity
+   and no alias for the company (KG-31b). ``WWW.Client`` matches ``client``;
 2. the ambiguous case: two candidates give one AMBIGUOUS row for each, at
    0.5, and never a guess. A host that two companies share gives no row;
 3. the free-mail and site cases: a free-mail sender, a linkedin.com or a
@@ -21,16 +20,22 @@ role (no superuser, no BYPASSRLS):
    does not make a contact match AMBIGUOUS;
 5. the rows follow the data: EXTRACTED turns AMBIGUOUS and back, a stale row
    goes, a removed row stays removed, and a sweep with no change changes 0
-   rows. A host alias goes when two companies share the host;
-6. the alias batch moves on each night, and a host that can never be an
-   alias takes no place in it. A company that moves its website loses the
-   old host alias, and the company that takes the host gets it;
+   rows. The edge goes when two companies share the host;
+6. each one-company host that sends mail gets its edge and no entity, also a
+   host longer than an alias may be. A company that moves its website loses
+   the old edge, and the company that takes the host gets it;
 7. tenant isolation: org B holds the same addresses, and no sweep reads or
-   writes across the orgs.
+   writes across the orgs;
+8. KG-21, behind ``GRAPH_KEYS_ORGS``: a national contact phone links the
+   E.164 ``wa_id`` of a sender under the org's own calling code. Two
+   candidates give AMBIGUOUS, a number that ``SHARED_KEY_MIN`` contacts hold
+   links nothing, two calling codes give no default, and the flag off writes
+   what KG-5 wrote.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import uuid
 from typing import Any
@@ -267,10 +272,9 @@ async def test_the_exact_ambiguous_free_mail_and_site_cases(kg, app_engine) -> N
     assert not any(k[1] in {a["e4"], a["e5"], a["e6"]} for k in got)
     # The private phone of Ravi gives no WhatsApp edge to a person.
     assert not any(k[0] == "whatsapp" and k[3] == "person" for k in got)
-    # Only the one-company host is an alias. The shared, free-mail and
-    # linkedin.com and github.com hosts are aliases of nothing.
-    assert result.aliases == 1
-    assert _aliases(kg, kg.org_a) == {a["client"]: [CLIENT]}
+    # KG-31b: the sweep makes no entity and writes no alias, also for the
+    # one-company host. The edge above holds the match.
+    assert _aliases(kg, kg.org_a) == {}
 
 
 @_DB_GATE
@@ -282,7 +286,7 @@ async def test_the_rows_follow_the_data_and_a_removed_row_stays(kg) -> None:
     first = await _sweep(kg, o)
     assert first.changes > 0
     quiet = await _sweep(kg, o)
-    assert quiet.changes == 0, quiet  # no insert, no update, no delete, no alias
+    assert quiet.changes == 0, quiet  # no insert, no update, no delete
 
     twin, other = _id(), _id()
     try:
@@ -346,11 +350,11 @@ async def test_the_rows_follow_the_data_and_a_removed_row_stays(kg) -> None:
 
 
 @_DB_GATE
-async def test_a_host_that_turns_shared_loses_its_edge_and_its_alias(kg) -> None:
+async def test_a_host_that_turns_shared_loses_its_edge(kg) -> None:
     a, o = kg.seeded["a"], kg.org_a
     domain_key = ("email", a["e1"], "domain_company", "company", a["client"])
     await _sweep(kg, o)
-    assert _aliases(kg, o) == {a["client"]: [CLIENT]}
+    assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
     try:
         _admin(kg, "UPDATE crm_companies SET website = :w WHERE id = CAST(:i AS uuid)",
                {"w": f"https://{CLIENT}", "i": a["shared1"]})
@@ -360,24 +364,21 @@ async def test_a_host_that_turns_shared_loses_its_edge_and_its_alias(kg) -> None
         rows = _rows(kg, o)
         assert domain_key not in rows
         assert rows[("email", a["e2"], "domain_company", "company", a["shared2"])] == ONE
-        assert r.deleted["domain_company"] == 1 and r.aliases_removed == 1
-        assert _aliases(kg, o) == {a["client"]: [], a["shared2"]: [SHARED]}
+        assert r.deleted["domain_company"] == 1
+        assert _aliases(kg, o) == {}
     finally:
         _admin(kg, "UPDATE crm_companies SET website = :w WHERE id = CAST(:i AS uuid)",
                {"w": SHARED, "i": a["shared1"]})
     r = await _sweep(kg, o)
     assert _rows(kg, o) == _expected(a)
-    assert (r.aliases, r.aliases_removed) == (1, 1)
-    assert _aliases(kg, o) == {a["client"]: [CLIENT], a["shared2"]: []}
+    assert (r.written["domain_company"], r.deleted["domain_company"]) == (1, 1)
+    assert _aliases(kg, o) == {}
 
 
 @_DB_GATE
-async def test_the_alias_batch_moves_on_each_night(kg, monkeypatch) -> None:
-    from gateway.kb_entities import graph
-
+async def test_each_one_company_host_gets_its_edge_and_no_entity(kg) -> None:
     a, o = kg.seeded["a"], kg.org_a
     extra = {f"b{i}-{TAG}.test": (_id(), _id()) for i in (1, 2)}
-    monkeypatch.setattr(graph, "ALIAS_BATCH", 2)
     try:
         with kg.admin_engine.begin() as c:
             for host, (company, mail) in extra.items():
@@ -386,13 +387,15 @@ async def test_the_alias_batch_moves_on_each_night(kg, monkeypatch) -> None:
                     "VALUES (CAST(:i AS uuid), :h, :h, CAST(:o AS uuid))"),
                     {"i": company, "h": host, "o": o})
                 _mail(c, o, a["account"], mail, f"x@{host}", [])
-        # Three one-company hosts send mail, and the batch is 2.
+        # Three one-company hosts send mail. Each gets its edge, and the
+        # sweep makes no entity for any of them (KG-31b).
         first = await _sweep(kg, o)
-        second = await _sweep(kg, o)
-        third = await _sweep(kg, o)
-        assert (first.aliases, second.aliases, third.aliases) == (2, 1, 0)
-        want = {a["client"]: [CLIENT]} | {c: [h] for h, (c, _m) in extra.items()}
-        assert _aliases(kg, o) == want
+        assert first.written["domain_company"] == 3
+        rows = _rows(kg, o)
+        for _host, (company, mail) in extra.items():
+            assert rows[("email", mail, "domain_company", "company", company)] == ONE
+        assert _aliases(kg, o) == {}
+        assert (await _sweep(kg, o)).changes == 0
     finally:
         with kg.admin_engine.begin() as c:
             for _host, (company, mail) in extra.items():
@@ -417,7 +420,7 @@ async def test_org_b_reads_and_writes_nothing_of_org_a(kg) -> None:
     ids_a, ids_b = set(a.values()), set(b.values())
     assert all({k[1], k[4]} <= ids_a for k in rows_a)
     assert all({k[1], k[4]} <= ids_b for k in rows_b)
-    assert _aliases(kg, kg.org_b) == {b["client"]: [CLIENT]}
+    assert _aliases(kg, kg.org_a) == {} and _aliases(kg, kg.org_b) == {}
 
     # A sweep in the session of B that names org A changes nothing of A.
     before_a = _rows(kg, kg.org_a)
@@ -434,47 +437,16 @@ async def test_org_b_reads_and_writes_nothing_of_org_a(kg) -> None:
     assert _aliases(kg, kg.org_a) == {} and _aliases(kg, kg.org_b) == {}
 
 
-@_DB_GATE
-async def test_the_alias_writers_change_once_and_never_across_orgs(kg) -> None:
-    from gateway.kb_entities import registry
-
-    a = kg.seeded["a"]
-
-    async def make(db: Any) -> Any:
-        eid = await registry.ensure_entity(db, "crm_companies", a["client"])
-        first = await registry.add_aliases(db, eid, ["Client Co", " client  co ", ""])
-        again = await registry.add_aliases(db, eid, ["CLIENT CO"])
-        return eid, first, again
-
-    eid, first, again = await _in_org(kg, kg.org_a, make)
-    assert (first, again) == (1, 0)
-    assert _aliases(kg, kg.org_a) == {a["client"]: ["Client Co"]}
-    # Org B names the entity of org A: nothing is read or written.
-    assert await _in_org(kg, kg.org_b,
-                         lambda db: registry.add_aliases(db, eid, ["Stolen"])) == 0
-    assert await _in_org(kg, kg.org_b,
-                         lambda db: registry.remove_aliases(db, eid, ["client co"])) == 0
-    assert _aliases(kg, kg.org_a) == {a["client"]: ["Client Co"]}
-    assert await _in_org(kg, kg.org_a,
-                         lambda db: registry.remove_aliases(db, eid, ["CLIENT  co"])) == 1
-    assert _aliases(kg, kg.org_a) == {a["client"]: []}
-
-
-LONG = f"{'a' * 60}.{'b' * 55}-{TAG}.test"  # 130 characters: never an alias
+LONG = f"{'a' * 60}.{'b' * 55}-{TAG}.test"  # 130 characters: longer than an alias
 
 
 @_DB_GATE
-async def test_a_host_that_can_never_be_an_alias_takes_no_place_in_the_batch(
-        kg, monkeypatch) -> None:
-    from gateway.kb_entities import graph
-
+async def test_a_host_longer_than_an_alias_gets_its_edge_and_no_entity(kg) -> None:
     assert len(LONG) == 130
     a, o = kg.seeded["a"], kg.org_a
-    # The long host sorts first in the batch, by its company id.
     long_co = "00000000-0000-4000-8000-" + uuid.uuid4().hex[:12]
     extra_host, extra_co = f"b9-{TAG}.test", _id()
     mails = [_id(), _id()]
-    monkeypatch.setattr(graph, "ALIAS_BATCH", 2)
     try:
         with kg.admin_engine.begin() as c:
             for company, host, mail in ((long_co, LONG, mails[0]),
@@ -484,9 +456,11 @@ async def test_a_host_that_can_never_be_an_alias_takes_no_place_in_the_batch(
                     "VALUES (CAST(:i AS uuid), 'Batch', :h, CAST(:o AS uuid))"),
                     {"i": company, "h": host, "o": o})
                 _mail(c, o, a["account"], mail, f"x@{host}", [])
-        first = await _sweep(kg, o)
-        assert first.aliases == 2
-        assert _aliases(kg, o) == {a["client"]: [CLIENT], extra_co: [extra_host]}
+        await _sweep(kg, o)
+        rows = _rows(kg, o)
+        assert rows[("email", mails[0], "domain_company", "company", long_co)] == ONE
+        assert rows[("email", mails[1], "domain_company", "company", extra_co)] == ONE
+        assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
     finally:
         with kg.admin_engine.begin() as c:
             c.execute(text("DELETE FROM email_messages WHERE id = ANY(CAST(:i AS uuid[]))"),
@@ -496,7 +470,7 @@ async def test_a_host_that_can_never_be_an_alias_takes_no_place_in_the_batch(
 
 
 @_DB_GATE
-async def test_a_company_that_moves_its_website_loses_the_old_alias(
+async def test_a_company_that_moves_its_website_loses_the_old_edge(
         kg, monkeypatch) -> None:
     from acb_common import get_settings
     from gateway.kb_entities import resolver
@@ -508,7 +482,7 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
     monkeypatch.setattr(settings, "crm_enabled", True, raising=False)
     monkeypatch.setattr(settings, "crm_orgs", "*", raising=False)
     await _sweep(kg, o)
-    assert _aliases(kg, o) == {a["client"]: [CLIENT]}
+    assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
     try:
         # The client moves to a new host, and another company takes the old.
         with kg.admin_engine.begin() as c:
@@ -521,12 +495,17 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
                 {"i": taker, "w": CLIENT, "o": o})
             _mail(c, o, a["account"], mail, f"hello@{moved}", [])
         r = await _sweep(kg, o)
-        assert (r.aliases, r.aliases_removed) == (2, 1)
-        assert _aliases(kg, o) == {a["client"]: [moved], taker: [CLIENT]}
+        rows = _rows(kg, o)
+        assert ("email", a["e1"], "domain_company", "company", a["client"]) not in rows
+        assert rows[("email", a["e1"], "domain_company", "company", taker)] == ONE
+        assert rows[("email", mail, "domain_company", "company", a["client"])] == ONE
+        assert (r.written["domain_company"], r.deleted["domain_company"]) == (2, 1)
+        assert _aliases(kg, o) == {}  # KG-31b: no entity, no alias
         member = _principal(_address("crm"), o, "feature:crm", "admin:access:manage")
+        # KG-31b: no alias exists, so no member resolves the old host.
         hits = await _in_org(kg, o, lambda db: resolver.resolve_alias(
             db, member, CLIENT, "customer"))
-        assert [h["ref_id"] for h in hits] == [taker]
+        assert hits == []
         assert (await _sweep(kg, o)).changes == 0
     finally:
         with kg.admin_engine.begin() as c:
@@ -537,3 +516,223 @@ async def test_a_company_that_moves_its_website_loses_the_old_alias(
             c.execute(text("UPDATE crm_companies SET website = :w "
                            "WHERE id = CAST(:i AS uuid)"),
                       {"w": f"HTTPS://WWW.{CLIENT.upper()}/about", "i": a["client"]})
+
+
+# ── KG-21: the phone in E.164 form, behind GRAPH_KEYS_ORGS ──────────────────
+#
+# The org's own WhatsApp number gives the default calling code. A national
+# contact phone then meets the E.164 `wa_id` of a sender. A number that
+# `SHARED_KEY_MIN` contacts hold links nothing. With the org off the flag,
+# the sweep writes what KG-5 wrote.
+
+#: The org's own WhatsApp number in each org: an Indian number.
+OWN_NUMBER = "+91 80123 44420"
+#: A national number with 10 digits, unique to this run.
+NAT = "7" + f"{int(TAG, 16) % 10**9:09d}"
+#: A number that many contacts share, unique to this run.
+SHARED_NAT = "6" + f"{int(TAG, 16) % 10**9:09d}"
+
+
+def _national(nsn: str) -> str:
+    """*nsn* as a member writes it at home: a trunk 0 and a space."""
+    return f"0{nsn[:5]} {nsn[5:]}"
+
+
+def _wa_message(c: Any, org: str, s: dict[str, str], mid: str, wa_id: str) -> None:
+    c.execute(text(
+        "INSERT INTO wa_messages (id, account_id, chat_id, wa_message_id, sender, "
+        "organization_id) VALUES (CAST(:m AS uuid), CAST(:a AS uuid), CAST(:c AS uuid), "
+        "'wamid-' || :m, jsonb_build_object('wa_id', CAST(:w AS text), 'name', 'X'), "
+        "CAST(:o AS uuid))"),
+        {"m": mid, "a": s["wa_account"], "c": s["chat"], "w": wa_id, "o": org})
+
+
+def _contact(c: Any, org: str, cid: str, *, phone: str | None = None,
+             mobile: str | None = None) -> None:
+    c.execute(text(
+        "INSERT INTO crm_contacts (id, first_name, phone, mobile, organization_id) "
+        "VALUES (CAST(:i AS uuid), 'Key', :p, :m, CAST(:o AS uuid))"),
+        {"i": cid, "p": phone, "m": mobile, "o": org})
+
+
+@pytest.fixture
+def keyed(kg, monkeypatch):
+    """Each org's WhatsApp account holds an Indian number. The test sets
+    `graph_keys_orgs` itself. It removes each row it adds."""
+    made: dict[str, list[str]] = {"contacts": [], "messages": [], "accounts": []}
+    with kg.admin_engine.begin() as c:
+        before = {o: c.execute(text(
+            "SELECT phone_number FROM wa_accounts WHERE id = CAST(:i AS uuid)"),
+            {"i": kg.seeded[k]["wa_account"]}).scalar_one()
+            for k, o in (("a", kg.org_a), ("b", kg.org_b))}
+        for k in ("a", "b"):
+            c.execute(text("UPDATE wa_accounts SET phone_number = :n "
+                           "WHERE id = CAST(:i AS uuid)"),
+                      {"n": OWN_NUMBER, "i": kg.seeded[k]["wa_account"]})
+    kg.made = made
+    yield kg
+    with kg.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM wa_messages WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": made["messages"]})
+        c.execute(text("DELETE FROM crm_contacts WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": made["contacts"]})
+        c.execute(text("DELETE FROM wa_accounts WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": made["accounts"]})
+        for k, o in (("a", kg.org_a), ("b", kg.org_b)):
+            c.execute(text("UPDATE wa_accounts SET phone_number = :n "
+                           "WHERE id = CAST(:i AS uuid)"),
+                      {"n": before[o], "i": kg.seeded[k]["wa_account"]})
+
+
+def _keys(monkeypatch: Any, value: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "graph_keys_orgs", value, raising=False)
+
+
+@_DB_GATE
+async def test_kg21_a_national_phone_links_the_e164_whatsapp_sender(
+        keyed, monkeypatch) -> None:
+    from gateway.kb_entities import graph
+
+    kg = keyed
+    a, b = kg.seeded["a"], kg.seeded["b"]
+    nat_a, nat_b, twin, wa2 = _id(), _id(), _id(), _id()
+    kg.made["contacts"] += [nat_a, nat_b, twin]
+    kg.made["messages"].append(wa2)
+    with kg.admin_engine.begin() as c:
+        # Both orgs hold the national number. Only org A has the message.
+        _contact(c, kg.org_a, nat_a, phone=_national(NAT))
+        _contact(c, kg.org_b, nat_b, phone=_national(NAT))
+        _wa_message(c, kg.org_a, a, wa2, "91" + NAT)
+    wa2_key = ("whatsapp", wa2, "participant", "contact", nat_a)
+
+    # The flag off: the sweep writes what KG-5 wrote, and no KG-21 row.
+    _keys(monkeypatch, "")
+    await _sweep(kg, kg.org_a)
+    assert _rows(kg, kg.org_a) == _expected(a)
+
+    # The flag on: the national number meets the E.164 `wa_id`. The contact
+    # of org B is no second candidate.
+    _keys(monkeypatch, "*")
+    r = await _sweep(kg, kg.org_a)
+    assert _rows(kg, kg.org_a) == _expected(a) | {wa2_key: ONE}
+    assert r.written["participant"] == 1
+    assert (await _sweep(kg, kg.org_a)).changes == 0
+
+    # Org B links nothing of org A, and holds only its own ids.
+    await _sweep(kg, kg.org_b)
+    rows_b = _rows(kg, kg.org_b)
+    assert rows_b == _expected(b)
+    ids_b = set(b.values()) | {nat_b}
+    assert all({k[1], k[4]} <= ids_b for k in rows_b)
+    wrote = await _in_org(kg, kg.org_b, lambda db: graph.sweep_org(db, kg.org_a))
+    assert wrote.changes == 0
+
+    # A second contact with the number in E.164 form: two candidates.
+    with kg.admin_engine.begin() as c:
+        _contact(c, kg.org_a, twin, mobile="+91 " + NAT)
+    await _sweep(kg, kg.org_a)
+    rows = _rows(kg, kg.org_a)
+    assert rows[wa2_key] == HALF
+    assert rows[("whatsapp", wa2, "participant", "contact", twin)] == HALF
+
+    # The flag off again: the KG-5 form owns the rows. The national match
+    # goes, and the digits of the twin still match, now with one candidate.
+    _keys(monkeypatch, "")
+    r = await _sweep(kg, kg.org_a)
+    assert _rows(kg, kg.org_a) == _expected(a) | {
+        ("whatsapp", wa2, "participant", "contact", twin): ONE}
+    assert (r.deleted["participant"], r.updated["participant"]) == (1, 1)
+
+
+@_DB_GATE
+async def test_kg21_a_shared_number_links_nothing(keyed, monkeypatch) -> None:
+    from gateway.kb_entities import graph
+
+    kg = keyed
+    a, o = kg.seeded["a"], kg.org_a
+    wa3 = _id()
+    held = [_id() for _ in range(graph.SHARED_KEY_MIN)]
+    kg.made["contacts"] += held
+    kg.made["messages"].append(wa3)
+    _keys(monkeypatch, "*")
+    with kg.admin_engine.begin() as c:
+        _wa_message(c, o, a, wa3, "91" + SHARED_NAT)
+        # One fewer than the limit, in three forms of one number.
+        forms = (_national(SHARED_NAT), SHARED_NAT, "+91" + SHARED_NAT, "0091 " + SHARED_NAT)
+        for cid, phone in zip(held[:-1], itertools.cycle(forms), strict=False):
+            _contact(c, o, cid, phone=phone)
+    await _sweep(kg, o)
+    rows = _rows(kg, o)
+    share = ("AMBIGUOUS", round(1 / (graph.SHARED_KEY_MIN - 1), 4))
+    assert {k: v for k, v in rows.items() if k[1] == wa3} == {
+        ("whatsapp", wa3, "participant", "contact", cid): share for cid in held[:-1]}
+
+    # The limit: the number links nothing, and the rows of before go.
+    with kg.admin_engine.begin() as c:
+        _contact(c, o, held[-1], mobile=_national(SHARED_NAT))
+    r = await _sweep(kg, o)
+    assert not any(k[1] == wa3 for k in _rows(kg, o))
+    assert r.deleted["participant"] == graph.SHARED_KEY_MIN - 1
+    assert _rows(kg, o) == _expected(a)
+
+
+@_DB_GATE
+async def test_kg21_two_calling_codes_give_no_default(keyed, monkeypatch) -> None:
+    kg = keyed
+    a, o = kg.seeded["a"], kg.org_a
+    nat, plus, wa2, account = _id(), _id(), _id(), _id()
+    kg.made["contacts"] += [nat]
+    kg.made["messages"].append(wa2)
+    kg.made["accounts"].append(account)
+    _keys(monkeypatch, "*")
+    with kg.admin_engine.begin() as c:
+        # A second WhatsApp number of the org, in the US.
+        c.execute(text(
+            "INSERT INTO wa_accounts (id, user_id, phone_number, phone_number_id, "
+            "credentials_encrypted, organization_id) VALUES (CAST(:i AS uuid), :u, "
+            "'+1 415 555 0100', 'pn-' || :i, 'x', CAST(:o AS uuid))"),
+            {"i": account, "u": f"kg21-{TAG}@kg5-r8.test", "o": o})
+        _contact(c, o, nat, phone=_national(NAT))
+        _wa_message(c, o, a, wa2, "91" + NAT)
+    await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a)
+    # A number in E.164 form still links with no default.
+    kg.made["contacts"].append(plus)
+    with kg.admin_engine.begin() as c:
+        _contact(c, o, plus, phone="+91 " + NAT)
+    await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {
+        ("whatsapp", wa2, "participant", "contact", plus): ONE}
+
+
+#: A Singapore number with 10 digits, unique to this run.
+SG = "659" + f"{int(TAG, 16) % 10**7:07d}"
+
+
+@_DB_GATE
+async def test_kg21_a_foreign_number_with_no_plus_keeps_its_kg5_link(
+        keyed, monkeypatch) -> None:
+    """The org is Indian (91, 10 digits). A Singapore contact stored as
+    `65 9123 4567`, with no +, has the national length too. It gives both
+    keys, so the KG-5 link to the Singapore sender never drops."""
+    kg = keyed
+    a, o = kg.seeded["a"], kg.org_a
+    sg, wa4 = _id(), _id()
+    kg.made["contacts"].append(sg)
+    kg.made["messages"].append(wa4)
+    with kg.admin_engine.begin() as c:
+        _contact(c, o, sg, phone=f"{SG[:2]} {SG[2:6]} {SG[6:]}")
+        _wa_message(c, o, a, wa4, SG)
+    key = ("whatsapp", wa4, "participant", "contact", sg)
+
+    _keys(monkeypatch, "")
+    await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {key: ONE}
+
+    # The flag on: the same row stays, with no update and no delete.
+    _keys(monkeypatch, "*")
+    r = await _sweep(kg, o)
+    assert _rows(kg, o) == _expected(a) | {key: ONE}
+    assert r.changes == 0, r

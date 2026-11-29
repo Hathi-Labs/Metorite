@@ -385,6 +385,11 @@ class Settings(FlagRegistry):
     # Spec: project-docs/specs/saas_multitenancy.md MT-1g. Fence:
     # tests/unit/test_object_store.py.
     object_store_enabled: bool = False
+    # `s3` (the default, the two ways above) or `gcs` (AROH-6, task 4243):
+    # Google Cloud Storage with the VM's attached service account and no stored
+    # key. With `gcs`, only the bucket is read. Another value turns the store
+    # off. Fence: tests/unit/test_object_store_gcs.py.
+    object_store_backend: str = "s3"
     object_store_endpoint: str = ""
     object_store_region: str = "us-east-1"
     object_store_bucket: str = ""
@@ -1340,6 +1345,20 @@ class Settings(FlagRegistry):
     # only a task URL on this host, so a staging URL never links in production.
     app_public_url: str = "https://app.metorite.com"
 
+    # ── The release record (WS-MCP SW-72, agent_coordination.md row SW-72) ──
+    #
+    # OPERATOR settings in the pattern of GH-1. They live in /opt/acb/app/.env,
+    # and the `app-env` entry of scripts/secrets.sh pushes them. In v1 each box
+    # serves ONE org: `release_record_org` is the org of every record, and the
+    # route never takes the org from the body. `release_record_secret` is the
+    # HMAC key of X-Metorite-Signature on `POST /releases`. The deploy workflow
+    # holds the same key as the secret METORITE_RELEASE_KEY. With either value
+    # empty, the route answers 404 and checks nothing. The names start with
+    # RELEASE_, a platform prefix of `env_guard`, so no tenant write can set
+    # one. Fence: tests/unit/test_release_events_r8.py.
+    release_record_secret: str = ""
+    release_record_org: str = ""
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,
@@ -1488,6 +1507,10 @@ class Settings(FlagRegistry):
     user_tool_max_per_org: int = 1
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
+    # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
+    # build session of `build_tool`. The default is the tier of `code_task`.
+    # Fence: tests/unit/test_user_tool_build.py.
+    user_tool_build_model: str = "tier-balanced"
     # Disk checks of §7.1 rule 10. The floor is the free space of the file
     # system that holds state_root(). The owner sizes it at WS43-G3.
     sandbox_min_free_disk_mb: int = 5120
@@ -1920,6 +1943,14 @@ class Settings(FlagRegistry):
     # Only the edge reads it. `acb_auth.agent_oauth.mcp_sessions_enabled` is
     # the one reader. 🔴 A flip on a box is gate `enforcement-flip`.
     agent_mcp_sessions_enabled: bool = False
+    # EA-3c-1 (external_agent_access.md §5.3a, §12.5a): the MCP revision
+    # `2026-07-28` at the edge. Default OFF. While it is false, the edge
+    # answers each byte as before: `server/discover` gets `-32601`, a
+    # `2026-07-28` header gets 400 `-32600`, and `initialize` never answers
+    # `2026-07-28`. Only the edge reads it.
+    # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
+    # a box is gate `enforcement-flip`, after EA-3c-4 and EA-3c-5.
+    agent_mcp_2026_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default
     # OFF. While it is false, the edge bearer check and the connection read

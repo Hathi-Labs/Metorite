@@ -12,6 +12,14 @@
 
 §10.9 holds the security review, and the client proof passed. Two Opus readers reviewed the first draft, and §10.9 holds the fixes. The slices are EA-19a to EA-19e. They ship dark behind `agent_box_tokens_enabled`.
 
+**EA-3c-1 is MERGED 2026-11-29 (PR 3059, 8249aaf76, Metorite task 4155). It ships dark behind `agent_mcp_2026_enabled`.** With the flag off, the edge does not change. The fence is `tests/unit/test_mcp_edge_protocol.py`. The flip is OWNER-GATE (`enforcement-flip`), after EA-3c-4 and EA-3c-5.
+
+**EA-3c-4 is BUILT 2026-11-29 and not merged (branch `ea3c4-mt-4de5ed35`, Metorite task 4158). It ships dark behind `agent_mcp_2026_enabled`.** A 2026-07-28 request gets `-32602` for an unknown resource, and the older revisions keep `-32002`. The edge requires no client capability, so `-32021` is a named constant only. The fence is `tests/unit/test_mcp_edge_resources.py` `TestTheNotFoundCodeByRevision`.
+
+**EA-3c-3 is MERGED 2026-11-29 (PR 3068, 530a2f745, Metorite task 4157). It ships dark behind `agent_mcp_2026_enabled`.** Each result of a 2026-07-28 request holds `resultType` and the `_meta` serverInfo. The six cacheable results also hold `ttlMs` and `cacheScope: "private"`. The fence is `tests/unit/test_mcp_edge_protocol.py` `TestThe2026ResultFields`.
+
+**EA-3c-2 is MERGED 2026-11-29 (PR 3064, 0c66ea3e5, Metorite task 4156). It ships dark behind `agent_mcp_2026_enabled`.** A 2026-07-28 request needs `Mcp-Method`, and its three named methods need `Mcp-Name`, or it gets 400 `-32020`. The fence is `tests/unit/test_mcp_edge_protocol.py` `TestThe2026Headers`.
+
 **MCP-G17f is BUILT 2026-11-26 and not merged (branch `devx-refresh-grace`, Metorite task 4032). It ships dark.** Owner directive 2026-11-26: a grace window on rule 5, the setting `agent_refresh_reuse_grace_s`, default 0. At 0 nothing changes. The fence is `tests/unit/test_agent_connection_tokens.py` (`TestTheGraceWindow`, R8).
 
 **EA-19a is MERGED (`334cdfa4c`, migration 348, Metorite task 1838).** **EA-19b is BUILT 2026-11-06 and not merged (branch `mt-109299c5-ea19b-box-token-store`, Metorite task 1839). It ships dark.** **EA-19c is BUILT 2026-11-07 and not merged (branch `mt-2112998d-ea19c-box-token-routes`, stacked on EA-19b, Metorite task 1840). It ships dark.** EA-19d is not built.
@@ -305,12 +313,48 @@ The table names the first revision that carries each rule. The tests of EA-3b pi
 
 **What EA-2a already built.** PKCE with S256 only, no token in a query string, RFC 8414 metadata, `iss` in the redirect (RFC 9207), and Client ID Metadata Documents. Its fence is `tests/unit/test_agent_oauth_server.py`.
 
-**What came from the 2026-07-28 text only.** The owner-side research of 2026-10-10 read it at `modelcontextprotocol.io/specification/latest`. No copy of that text is in the tree. EA-3 builds no rule that exists only in it.
+**What came from the 2026-07-28 text only.** The owner-side research of 2026-10-10 read it at `modelcontextprotocol.io/specification/latest`. EA-3 builds no rule that exists only in it. **Amended 2026-11-28:** §5.3a now holds the pinned points of that text, and the rows EA-3c-1 to EA-3c-6 build them.
 
 - The 2026-07-28 revision is real, and its wire shape differs. A request is stateless and carries required `_meta` fields, and a result carries a `resultType`. EA-3c accepts that revision after a copy of its text is in the tree (§15).
 - It prefers Client ID Metadata Documents, and it marks Dynamic Client Registration as deprecated.
 - It says that the tool list may differ by authorization and must not differ by connection state. EA-3 keeps this, because the older revisions allow it. The list varies only by scope.
 - A server must validate inputs, check access, limit the rate and sanitize outputs. EA-3, EA-7 and §9.4 cover these.
+
+### 5.3a The 2026-07-28 revision: the pinned points (task 4134, read 2026-11-28)
+
+**Source.** Task 4134 read these pages on 2026-11-28. The points below are the copy in the tree that EA-3c needs. Re-read the pages at the build of each EA-3c row, because the text can move.
+
+- `https://modelcontextprotocol.io/specification/2026-07-28/changelog`
+- `https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http`
+- `https://blog.modelcontextprotocol.io/posts/2026-07-28`
+- `https://modelcontextprotocol.io/seps/2640` (the Skills extension)
+
+**Not read yet.** The versioning page, and the pages of MRTR, tasks and authorization. A point that needs one of them says "check at build".
+
+**Read at the build of EA-3c-1 (2026-11-29).** `https://modelcontextprotocol.io/specification/2026-07-28/schema` and `https://modelcontextprotocol.io/seps/2640`. Rows P2 and P4 hold the names that EA-3c-1 took from them.
+
+**Read at the build of EA-3c-3 (2026-11-29).** `https://modelcontextprotocol.io/specification/2026-07-28/schema` again. Rows P6 and P7 hold what EA-3c-3 took from it.
+
+**What changes on the wire.**
+
+| # | Point | The 2026-07-28 text | What the edge does |
+|---|---|---|---|
+| P1 | No handshake | The changelog removes `initialize` and `notifications/initialized`. Each request carries `_meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. A client SHOULD send `io.modelcontextprotocol/clientInfo` | EA-3c-1 serves a 2026-07-28 request with no `initialize`. The older revisions keep `initialize` |
+| P2 | `server/discover` | A server MUST implement it. It gives the supported versions, the capabilities and the identity of the server. A client MAY call it first. SEP-2640 names an `instructions` field of its result. **Pinned 2026-11-29 from the schema page (`DiscoverResult`):** `supportedVersions` (a string list), `capabilities` (`ServerCapabilities`) and the optional `instructions` (a string). The schema requires `resultType`, `ttlMs` and `cacheScope`. The identity goes in `_meta["io.modelcontextprotocol/serverInfo"]`, and the result has no `serverInfo` field of its own. SEP-2640 says that the server instructions are "the instructions field of the server/discover result" | EA-3c-1. The result holds `supportedVersions`, `capabilities` and the same `instructions` as `initialize`, with the same 4,096-character budget (MCP-G16). EA-3c-3 adds `resultType`, `ttlMs`, `cacheScope` and the `_meta` serverInfo. It removes the top-level `serverInfo` of EA-3c-1, because the schema puts the identity in `_meta` |
+| P3 | No protocol session | The changelog removes protocol sessions and `Mcp-Session-Id`. A server of this revision ignores the header, and mints and echoes no id. The blog says that an app that needs state mints a handle in a tool, and the model sends it back as an argument | EA-3c-5, §12.5a |
+| P4 | The version header | Each POST MUST carry `MCP-Protocol-Version`. It MUST equal the `_meta` version, or the server answers 400 with `HeaderMismatch`. A version that the server does not support gets 400 with `UnsupportedProtocolVersionError`, which lists the supported versions. **Pinned 2026-11-29 from the schema page:** the `_meta` key is `io.modelcontextprotocol/protocolVersion` (`RequestMetaObject`). `HEADER_MISMATCH` is `-32020`. `UNSUPPORTED_PROTOCOL_VERSION` is `-32022`, and the list is in `error.data.supported`, beside `error.data.requested`. Both errors need HTTP 400 | EA-3c-1. The `-32022` body is `{"code": -32022, "message": "Unsupported protocol version", "data": {"supported": [...], "requested": "..."}}`, with `id: null` (EA3-13). For two headers, `requested` holds both values with a comma between them |
+| P5 | `Mcp-Method` and `Mcp-Name` | Each request carries `Mcp-Method`. `tools/call`, `resources/read` and `prompts/get` also carry `Mcp-Name`, from `params.name` or `params.uri`. A missing or different header gets 400 with `HeaderMismatch` (`-32020`). `x-mcp-header` in an `inputSchema` adds `Mcp-Param-{Name}` headers | EA-3c-2 checks the two headers. The edge declares no `x-mcp-header` |
+| P6 | Caching | `CacheableResult`: `ttlMs` (a freshness hint, in milliseconds) and `cacheScope` (`public` or `private`) on the results of `server/discover`, `tools/list`, `prompts/list`, `resources/list`, `resources/read` and `resources/templates/list`. The blog names only four of the six. **Pinned 2026-11-29 from the schema page:** exactly these six results extend `CacheableResult`. `ttlMs` is a number, at least 0, and the schema requires both fields. A value of 0 means the result is stale at once | EA-3c-3. Each answer of the edge depends on the member, so `cacheScope` is always `private`. The edge serves all six. `ttlMs` is 60,000 (`mcp.LIST_TTL_MS`) on the five lists and on `server/discover`, because they change when a flag or a scope changes and the edge sends no `listChanged` notice. It is 0 (`mcp.READ_TTL_MS`) on `resources/read`, because a task read is a live read that an agent repeats after its own write |
+| P7 | `resultType` | Each result has `resultType`: `complete` or `input_required`. A client reads a missing value as `complete`. **Pinned 2026-11-29 from the schema page:** `Result` requires `resultType`, and each result type extends `Result`, `CallToolResult` and `GetPromptResult` too. `ResultMetaObject` has `io.modelcontextprotocol/serverInfo` (an `Implementation`), and a server SHOULD put it on every response | EA-3c-3 sends `complete` and the `_meta` serverInfo on each 2026-07-28 result. An error gets neither. The edge never sends `input_required` |
+| P8 | Error codes | Not found is `-32602` (Invalid Params), not `-32002` (SEP-2164). `HeaderMismatch` moves from `-32001` to `-32020`. `MissingRequiredClientCapability` moves from `-32003` to `-32021`. `UnsupportedProtocolVersion` moves from `-32004` to `-32022` | EA-3c-4, for 2026-07-28 requests only. The older revisions keep `-32002` |
+| P9 | Other removals | `ping`, `logging/setLevel`, the GET stream, `Last-Event-ID` resumability and `notifications/roots/list_changed` | The edge serves no GET stream and no resumable stream. EA-3c-1 answers `ping` only for the older revisions |
+| P10 | The `Accept` header | A request lists both `application/json` and `text/event-stream` | The edge answers JSON only, which the text allows |
+
+**What the edge skips.** MRTR (SEP-2322: `input_required` and `inputRequests`), elicitation, sampling, roots, the tasks extension (SEP-2663) and `subscriptions/listen`. The edge uses none of them. `ask_on_task` carries each question to a person (EA-18).
+
+**Authorization.** The 2026-07-28 text prefers Client ID Metadata Documents and deprecates Dynamic Client Registration. Authorization servers SHOULD send `iss` (RFC 9207), and a client MUST check it. EA-2a already built CIMD and the `iss` of the redirect. EA-2b (DCR) stays unbuilt. Credentials bound to an issuer are a client rule. EA-3c-6 checks these facts against the authorization page.
+
+**Skills (SEP-2640).** The page header reads "Status: Final" and "Type: Extensions Track". So it is an extension, not core. A server declares `io.modelcontextprotocol/skills` in `capabilities.extensions`. It MUST serve `skills/list` and `skills/get`. It SHOULD use `skill://<skill-path>/<file-path>`, for example `skill://git-workflow/SKILL.md`. Task 4133 (MCP-SK1) is the spike, and it reads this point.
 
 ### 5.4 Where members and admins manage it: the Integrations app (D-EA-9, decided 2026-10-14)
 
@@ -602,7 +646,7 @@ Scopes are coarse on purpose. A member must be able to read the consent page in 
 
 | Scope | Lets the agent | Tools |
 |---|---|---|
-| `projects:read` | Read projects, tasks, comments and the timeline the member can see | `list_projects`, `get_project`, `list_tasks`, `get_task`, `get_task_timeline`, `search_tasks` |
+| `projects:read` | Read projects, tasks, comments and the timeline the member can see | `list_projects`, `get_project`, `list_tasks`, `get_task`, `get_task_timeline`, `search_tasks`, and `search_company` and `get_entity` (KG-8) for the apps that the other scopes open |
 | `projects:write` | Create tasks, change fields and status, comment, assign members, add references, make and change projects, and move tasks to another project | `create_task`, `update_task`, `update_tasks`, `set_task_status`, `add_comment`, `claim_task`, `set_assignees`, `add_task_reference`, `create_project`, `update_project`, `preview_move_tasks`, `move_tasks` |
 | `context:read` | Read the company context of D-EA-6 | `get_company_context`, plus the matching resources |
 | `offline_access` | Receive a refresh token | none. Per the MCP spec the server does not advertise this scope as a resource need |
@@ -721,6 +765,19 @@ The timeline rule stays. MCP-G18 adds one separate key, by owner decision (2026-
 - `list_tasks` makes at most 1 + N. N is the count of distinct projects on the page, and the edge caps N at 10. The 10 are the first 10 distinct `project_id` values, in page order. The edge reads those statuses at most four at a time. A task in a project past the cap gets a status `name` of null, as a task in a project that the member cannot open does. Since OP-11 the default `include_subtree` brings many subprojects into one page. So the cap applies more often, and more status `name` values are null.
 
 `get_company_context` is not in EA-3. EA-5 adds it, with the `context:read` scope (§13). It makes one call, `GET /auth/me`. It returns `name` (U) and `slug` (S, the shape of the signup slug rule), and no other key. The organization of the answer must be the organization of the token row, or the tool gives the busy text. It shows only for an organization of `agent_resources_orgs`.
+
+**`search_company` and `get_entity` (WS-KG KG-8, task 793, built 2026-11-29).** `knowledge_graph.md` §9 owns the slice, and its §11 Q3 makes them two named platform tools beside the four tools of the app door.
+
+- **The routes.** `search_company` calls `GET /search/company` once. `query` maps to `q` and `per_app` maps to `k`. `get_entity` calls `GET /search/names` once, with `card=true`: the card mode of `resolve_name` (`find_engine.md` D-FIND-3), not a second name tool. `name` maps to `name`. Neither tool has an edge input.
+- **The member.** Each source runs as the member of the connection, through branch 0. So the member's own visibility decides each record (D128.3). Each tool needs `projects:read`, has the hints of a read and takes no approval (D124.1).
+- **One scope for each app (MCP-Q7).** The gateway reads an app for an agent only when the connection holds the read scope of that app. Tasks need `projects:read`. A door app needs `<id>:read` while the door flag serves the app. `agent_oauth.search_apps_open` is the one rule. Today that opens the tasks, and Knowledge pages with `knowledge:read`. The mail, the CRM and People open when their scopes exist (MCP-P2a).
+- **`left_out`.** It names each app that the scopes leave out. It depends on the scopes alone, never on what an app holds. It never names `chat` or a dark `studio`.
+- **The gateway narrows first.** For a caller with `user.agent`, `GET /search/company` asks only the open apps. `sources.agent_closed` also closes each other read of a closed app. That covers the related step, the stored edges, the near names and the card. `GET /search/names` asks no closed app and no saved name. The edge applies the same rule a second time. A member's own request has no `agent`, so its answer does not change.
+- **No model call and no write (AD-11).** For an agent, the route turns off the vector half of each source and starts no query embed. It also writes no `kb_gaps` row, so a read writes nothing.
+- **`search_company` returns** `hits` and `related`, each record with `app`, `kind`, `id`, `title` (U), `hint` (U), `snippet` (U), `when` and `url`. A related record also has `from` and `edge`. A related record whose `from` hit stayed out stays out too. The answer also has `skipped` (the open apps that did not answer) and `left_out`.
+- **`get_entity` returns** `card`, `reason`, `note` and `left_out`. The edge asks only for the kinds of the open apps. With no open card kind, it sends no request and answers `reason: scope`. `reason` is `not_one`, `kind` or `scope` when `card` is null. A card holds `record` (`app`, `kind`, `id`, `name` (U), `url`), `related`, `loaded`, `cut` and `more`. `more` counts only the kinds of the open apps. While `FIND_ORGS` or `GRAPH_SEARCH_ORGS` leaves the organization out, the tool gives the one off text.
+- **`url`.** The edge prefixes `app_public_url` to a path of the app. Any other link gives null.
+- **The fences.** `tests/unit/test_mcp_company_search.py`, `tests/unit/test_mcp_company_search_r8.py` and `tests/unit/test_mcp_edge_coverage.py`.
 
 **`list_templates` (WS-39 TPL-1a).** It needs `projects:read`. It calls `GET /projects/templates` once, and returns each template of the organization with its id, its kind, its counts and the date it was made. The input `template_id` reads one template by its id. The name and the description leave as `untrusted_text`. The route answers 404 while `PROJECTS_TEMPLATES_ORGS` does not hold the organization. A connection with pins or a left-out list sees only a template whose source project it can see (`project_management_app.md` §14.8).
 
@@ -1120,6 +1177,8 @@ SW-31a (`agent_coordination.md` SW-31) adds two read pairs: `GET /agent-guidance
 - **The wrap.** Each block body and each source name leaves as `{"untrusted_text": ...}` (§9.4). A block of a project that the member cannot see has the source `{"hidden": true}`, with no name and no project id.
 - **`dropped`.** It counts the farthest blocks that the cap of the gateway cut. A value above 0 tells the agent that the answer does not hold all the rules.
 - **`guidance_ref`.** Each `my_work` row gains `guidance_ref`: the id and the version of the nearest block, or null. It holds no body. A project that the member cannot see gets null, as an unknown id does.
+
+WS-KG KG-8 (`knowledge_graph.md` §9) adds two read pairs: `GET /search/company` and `GET /search/names`. They are not Projects routes, and no manifest carries them, so `NAMED_EXCEPTIONS` of the fence names each one (rule 2). Neither pair changes branch 0. §9.1 holds the scope rule of each record.
 
 **What stays untouched.** Do not edit `apps/skills/skill-projects/skill_projects/manifest.py`, with one exception. Do not edit `tests/unit/test_projects_chat_coverage.py` or `tests/unit/test_projects_field_parity.py`.
 
@@ -1771,6 +1830,7 @@ The review of 2026-11-06 had two Opus readers, a spec audit and an adversarial r
 - The scopes are the ones that consent offers, parsed by `agent_oauth.parse_scope` and held to the same ceiling. `offline_access` is dropped. The default is `projects:read projects:write`. An app scope is on only when the member ticks it. A write scope works only while `agent_oauth.writes_enabled()` is true.
 - The organization is the one that the member's session bound at the mint. `org_allowed` (EA-10p) is checked at the mint and on every call. The mint body may carry `pinned_projects`, `left_out_projects` and `include_personal`, with the validation and caps of §10.8, and the `box-mint` ticket binds them. The dialog of version 1 offers the personal switch (off by default) and no project tree, so a box reaches all the projects the member sees unless an API caller pins it. Change access (EA-17c) does not apply to a box. A member who wants another grant makes another token. `requested_scopes` stays NULL.
 - **A box token reaches what the same member's OAuth connection of the same grant reaches, and no more.** The parity test in `test_agent_box_token_routes.py` runs every scope the mint accepts through the consent validator.
+- **The runner scope `box:runner` (SW-77a, task 1923).** It is the one exception to the parity rule, and only the box mint grants it. It stands alone on its token, and a mint with another scope gets 422 `box_runner_alone`. It covers `report_box_health` and nothing else. `agent_coordination.md` SW-77a owns the rules, and `test_agent_box_health_r8.py` is the fence.
 - An agent cannot mint. `MCP_ROUTES` is an allow list, and the mint routes are not in it. The test asserts the absence, and names the routes (R7). Branch 0 admits only listed pairs.
 - The rate limits are the existing ones: the write cap and the door caps. EA-19 adds none.
 
@@ -2323,7 +2383,7 @@ While the flag is off, `yours` is false in every row. Fences: `test_mcp_edge_con
 
 - `agent_label`, a display name for a session, is built (SW-7b, task 2858, migration 418). It is display only: `claim_task` and `start_agent_run` take it, and no gate, slot or session key reads it (`agent_coordination.md` SW-7b).
 - A write by run id (an activity, a finish, a release) checks the member, and the release checks the stamp too. It does not check the session.
-- A client that sends no `Mcp-Session-Id`, and the 2026-07-28 revision when EA-3c accepts it, run with no session. Such a call keeps the transition rule only.
+- A client that sends no `Mcp-Session-Id` runs with no session. Such a call keeps the transition rule only. **Amended 2026-11-28:** a 2026-07-28 client gets its key from §12.5a.
 - **The deploy order.** The deploy restarts the gateway before the edge (`vps_apply.sh`). The new gateway accepts an old edge, because a call with no session signs the old string. The edge starts to send `X-Agent-Session` only after its own restart.
 
 **Fence.**
@@ -2334,6 +2394,40 @@ While the flag is off, `yours` is false in every row. Fences: `test_mcp_edge_con
 - `tests/unit/test_mcp_edge_context.py`: `my_work`.
 
  The digest of branch 0 in `test_tenant_request_binding.py` changed, and its comment says why.
+
+### 12.5a The session key with no `Mcp-Session-Id` (EA-3c-5, task 4134, 2026-11-28)
+
+**The problem.** SW-7 (§12.5) rests on `Mcp-Session-Id`. The edge mints it at each `initialize`, and the gateway reads its key from the signed `X-Agent-Session`. The hold, the heartbeat, `yours` and "a run of another terminal is never yours" all rest on that key. The 2026-07-28 revision has no `initialize` and no `Mcp-Session-Id` (§5.3a P1 and P3). So a client of that revision must still map to one session key, or two terminals of one connection share their runs again.
+
+**The rule.** The edge gets the key of a 2026-07-28 request from one of two carriers, in this order. It never reads a key from `Mcp-Session-Id` on that revision.
+
+1. **A session header from the client side.** The header `Metorite-Session` holds a key of 22 base64url characters, the shape of the key of `agent_signing.mint_mcp_session`. The header helper of EA-19g (`metorite_box_headers.sh`) or the plugin of SW-82 makes the key once for each Claude Code process, and prints it beside the bearer. So the model never carries it.
+2. **A handle from a tool.** A client with no helper calls the new read tool `open_session` once. It answers a signed handle `s1.<key>.<hex HMAC>` from `agent_signing.mint_mcp_session`, bound to the connection. Each tool takes an optional `session` input, and the instructions tell the agent to send the handle on each call. This is the pattern of the 2026-07-28 blog (§5.3a P3).
+
+**The checks.**
+
+- A handle that does not verify for this connection gets a tool error, and the call runs with no session. The edge does not answer 404, because a 2026-07-28 client cannot start a new session by a new `initialize`.
+- A request with both carriers, and two different keys, gets 400 with `-32602`.
+- The edge signs the key into `X-Agent-Session` as today. The gateway does not change. Branch 0 still reads the key only from the signed header (R5).
+- **A client-made key has the trust of the bearer.** The server does not sign a header key. So a client that knows a sibling's key can act as that sibling. It needs the same bearer for that, so it gets no more than §12.5 already allows ("It can only steal one, which is the trust level of the bearer token"). The key is bound to the connection, because the own run is member + stamp + connection + key.
+- **The binding (metorite-78, 2026-11-28 14:06 UTC).** Each carrier binds the key to the member and the connection, as the signed id does today. The fallback of SW-114c (`agent_coordination.md`) reads the same key. So a carrier never lets one session act on a run of another session.
+- **A request with no carrier runs with no session.** It keeps the transition rule only, as a client with no `Mcp-Session-Id` does today. So a model that forgets the handle meets the behaviour of the flag off, and never a new session for each call.
+
+**The instructions with no `initialize`.** `server/discover` gives the same `instructions` text as `initialize`, with the same budget of 4,096 characters (§5.3a P2, MCP-G16). The text says to call `open_session` once only when the client has no session header.
+
+**The flag and the order.**
+
+- One edge setting, `agent_mcp_2026_enabled`, default off, gates the whole revision: `server/discover`, the 2026-07-28 version and both carriers. While it is off, `server/discover` keeps `-32601`, and a client falls back to `initialize` with `2025-11-25` (§9.6, §17.1). Claude Code probes `server/discover` today, so an answer to the probe changes the path of each live client.
+- Turn it on only after a real Claude Code test with two terminals on one connection. Each terminal must keep its own runs, and a resume must keep its key.
+- A client of 2026-07-28 can drop the handle in that test. Then the edge offers 2026-07-28 only to the clients of an allowlist, `agent_mcp_2026_clients`. The other clients stay on `2025-11-25`.
+
+**What stays.** `2025-06-18` and `2025-11-25` keep `initialize`, `Mcp-Session-Id` and §12.5 as they are. The flag of SW-7 (`agent_mcp_sessions_enabled`) still gates the key on every revision.
+
+**Fence.**
+
+- `tests/unit/test_mcp_edge_session.py`, extended: both carriers, their order, the mismatch and no carrier.
+- `tests/unit/test_mcp_edge_signing.py`: the signed header holds the key of each carrier.
+- `tests/unit/test_agent_run_exclusive.py`, R8: two 2026-07-28 sessions of one connection keep their own runs.
 
 ### 12.6 Stranded runs (SW-10a)
 
@@ -2766,7 +2860,13 @@ Each slice is **AGENT-SAFE** unless it says **OWNER-GATE**. An agent builds the 
 | EA-3a | **MERGED 2026-10-13 (#946, `d5d8244f5`), dark, after fix rounds 1 to 5.** **The gateway half of the read tools.** Branch 0 in `acb_auth/deps.py` (§10.1). `UserContext.agent` and `AgentScope` in `roles.py`, and the `Visibility` narrowing in `gateway/routes/projects/core.py` (§7.3). The new `packages/acb_auth/acb_auth/agent_signing.py`. `MCP_ROUTES`, `actor_via_for` and `ACTOR_VIA_PATTERN` in `agent_oauth.py` (§9.5). The connection read in `agent_tokens.py`, and the wider `_CONNECTION_LIVE_SQL` (§7.1). The three Settings of §5.5. No migration: migration 248 already holds `scopes`, `pinned_projects`, `include_personal` and `client_origin`. It ships dark. Its merge deploys it live but inert, because no current caller sends `X-Agent-*` or `mcp:*`. The audit checked `skill_projects` (`client.py:135`) and the workbench | D1, D2, D3, D4 and D14 (the gateway 401) of §15.2. D15 rules 1 and 2 | AGENT-SAFE |
 | EA-3b-1 | **MERGED 2026-10-13 (#954, `355c18bcf`), dark, after fix rounds 1 and 2.** **The edge transport and two task tools (EA3-22).** `agent_edge/mcp.py`, `bearer.py`, `gateway_client.py`, `cursor.py`, and `tools.py` with `list_tasks` and `search_tasks` only. The wire contract of §9.6, with the order of checks. The `httpx` dependency of the edge (§5.5). It ships dark, and it does not stamp `last_used_at` | D5, D6, D7, D8, D10, D11, D16, D17, D18 and D19. The MCP half of D14. D15 rules 3 and 4. D9, D12 and D13 for `list_tasks` and `search_tasks` | AGENT-SAFE |
 | EA-3b-2 | **MERGED 2026-10-13, dark, after fix rounds 1 and 2.** **The other five read tools, and the fence edit (EA3-9).** `whoami`, `list_projects`, `get_project`, `get_task` and `get_task_timeline`, with the field lists and the `meta` allowlist of §9.1. The edit of `test_agent_oauth_server.py` of §9.4 | D9, D12 and D13 for the five tools. D20 | AGENT-SAFE |
-| EA-3c | **Accept the 2026-07-28 revision, after a copy of its text is in the tree.** Its requests are stateless with required `_meta` fields, and its results carry a `resultType` (§5.3) | A test with the pinned text shows a `2026-07-28` client can list and call each tool. EA-11 repeats it with a real client | AGENT-SAFE |
+| EA-3c | **Accept the 2026-07-28 revision. Amended 2026-11-28 (task 4134): §5.3a holds the pinned points, and the six rows below build them, additive and dark.** `2025-06-18` and `2025-11-25` keep working as they are. Order: EA-3c-1, then EA-3c-2 to EA-3c-4 in any order, then EA-3c-5. EA-3c-6 is separate | Each row below | AGENT-SAFE |
+| EA-3c-1 | **MERGED 2026-11-29 (PR 3059, 8249aaf76), dark.** **Metorite task 4155.** **`server/discover` and the version (§5.3a P1, P2, P4, P9).** One edge setting, `agent_mcp_2026_enabled`, default off (§12.5a). On, `SUPPORTED_VERSIONS` adds `2026-07-28`. `server/discover` answers the versions, the capabilities, `serverInfo` and `instructions`. A 2026-07-28 request needs no `initialize`, and its header version must equal its `_meta` version. Off, the edge does not change, and `server/discover` keeps `-32601` | `tests/unit/test_mcp_edge_protocol.py` (extended): off, `server/discover` gets `-32601` and nothing else changes. On, a 2026-07-28 client calls `server/discover` and then `tools/list` with no `initialize`. A version mismatch gets 400 `-32020`. An unsupported version gets 400 `-32022` with the list of versions. This row adds both codes. A `2025-11-25` client still runs `initialize`. The instructions hold the 4,096-character budget | AGENT-SAFE. HIGH tier (the version and session seam). The flip of `agent_mcp_2026_enabled` is OWNER-GATE (`enforcement-flip`), after EA-3c-4 and EA-3c-5 |
+| EA-3c-2 | **MERGED 2026-11-29 (PR 3064, 0c66ea3e5), dark.** As built: `mcp._method_headers_of` runs at the end of `_version_of`, so the check runs before the session, the scope, the dispatch and each gateway call. The compare is exact. Another method needs no `Mcp-Name`, and the edge ignores one that it sends. A notification and a response get no check. **Metorite task 4156.** **`Mcp-Method` and `Mcp-Name` (§5.3a P5).** For a 2026-07-28 request only, the edge reads both headers before it reads the body. A missing header, or one that differs from `method`, `params.name` or `params.uri`, gets 400 with `-32020`. The edge declares no `x-mcp-header` | `test_mcp_edge_protocol.py`: each of the three named methods with a right, a missing and a wrong `Mcp-Name`. A `2025-11-25` request with no header passes | AGENT-SAFE. STANDARD tier |
+| EA-3c-3 | **MERGED 2026-11-29 (PR 3068, 530a2f745), dark.** As built: `mcp._dispatch` calls `mcp._stamp_2026` on the answer of each 2026-07-28 request, so one place adds the fields. It merges the serverInfo into any `_meta` that a result holds, and it keeps the headers. An error and an older revision get no new key. `tools/call` and `prompts/get` get `resultType` and `_meta` only. `server/discover` has no top-level `serverInfo` now. `ttlMs` is 60,000 on the lists and `server/discover`, and 0 on `resources/read` (§5.3a P6). **Metorite task 4157.** **The result fields (§5.3a P6, P7).** For a 2026-07-28 request only: `ttlMs` and `cacheScope: "private"` on the six cacheable results, `resultType: "complete"` on each result, and `io.modelcontextprotocol/serverInfo` in the result `_meta`. Check the list of six against the schema page at build | `test_mcp_edge_protocol.py` pins the fields on each method. A `2025-11-25` answer holds none of them | AGENT-SAFE. STANDARD tier |
+| EA-3c-4 | **BUILT 2026-11-29, dark and not merged (branch `ea3c4-mt-4de5ed35`).** As built: `mcp._resources_method` takes `stateless` from `_answer`. A not-found read answers `resources.NOT_FOUND_2026` (`-32602`) for a 2026-07-28 request and `resources.NOT_FOUND` (`-32002`) otherwise, with the same text. No edge path requires a client capability, so `mcp.MISSING_CLIENT_CAPABILITY` (`-32021`) is a named constant that nothing sends. **Metorite task 4158.** **The error codes (§5.3a P8).** For a 2026-07-28 request: `-32602` for an unknown resource (`resources.NOT_FOUND`), and `-32021` for a missing client capability. EA-3c-1 already adds `-32020` and `-32022`. The older revisions keep `-32002` | The resource test reads an unknown URI on both revisions and gets the two codes | AGENT-SAFE. LOW tier |
+| EA-3c-5 | **Metorite task 4159.** **The session key with no `Mcp-Session-Id` (§12.5a).** The two carriers, their order and their checks. The tool `open_session`, the optional `session` input, and the helper line of EA-19g. A 2026-07-28 request never reads `Mcp-Session-Id` | The fences of §12.5a. Then a real Claude Code with two terminals on one connection keeps two sessions, before any flip | AGENT-SAFE to build. HIGH tier (the session and identity seam). The flip of `agent_mcp_2026_enabled` is OWNER-GATE (`enforcement-flip`) |
+| EA-3c-6 | **Metorite task 4160.** **The 2026-07-28 auth changes (§5.3a, "Authorization").** Read the authorization page. Check that EA-2a meets each MUST: CIMD, `iss` in the redirect (RFC 9207) and the credentials bound to their issuer. List each gap as a row. EA-2b (DCR) stays unbuilt, because the text deprecates it | A written result on task 4160, with a row for each gap | AGENT-SAFE. HIGH tier (auth). The owner reviews the result |
 | EA-4a | **MERGED 2026-10-13, dark, after fix rounds 1 and 2** (branch `ws55-ea4-consent`). **The consent page (§10.5).** The page `/connect/authorize`, the two BFF routes, the consent ticket, the CSRF and frame rules, `redirect_display` and the RFC 8252 redirect forms. It ships dark | `test_agent_oauth_server.py`: approve with no ticket, a spent ticket or a tampered ticket gives 400. A test checks each binding field. A Redis outage gives 503. The display cases hold, `x-evil://claude.ai/cb` included. Each RFC 8252 form passes or fails as §10.5 says. vitest: each BFF route refuses `Sec-Fetch-Site: cross-site` and a missing header with 403, and never answers a 3xx. A test asserts the `SameSite=Lax` session cookie. Playwright `e2e/connect-authorize.spec.ts`, with the BFF mocked through `page.route`: the page renders, narrowing works, approve navigates, deny navigates, and the frame headers are present | AGENT-SAFE |
 | EA-4b | **MERGED 2026-10-14, live.** **Connections and revoke, in the Integrations app (§5.4, D-EA-9).** It is not a go-live gate for a pilot (EA3-25). **The store** (`agent_tokens.py`): `list_connections(org, *, member_email=None)` gives the live rows with `id`, `client_name`, `client_origin`, `scopes`, `pinned_projects`, `include_personal`, `created_at`, `last_used_at`, `expires_at` and `member_email`. `revoke_connection_scoped(org, connection_id, *, member_email=None)` revokes with `AND organization_id`, and with `AND member_email` for a member, and it revokes the tokens only when the `UPDATE` returns a row. `revoke_connection` and branch 0 do not change. **The four routes.** `GET /agent-access/connections` and `DELETE /agent-access/connections/{connection_id}` for the member, in `routes/agent_access.py`. The member is `_member(user)` and the organization is `current_tenant()`. They do not check the organization allowlist, so an organization off the list can still list and revoke. `GET /integrations/agent-connections` and `DELETE /integrations/agent-connections/{connection_id}` for an admin, in the new `routes/integrations_agents.py`, behind `feature:integrations` and `integrations:manage`. Each route answers 404 while `agent_access_enabled` is off. Each revoke writes one `acb_audit` row with the action `agent_connection.revoke`. **The BFF** relays the four routes, and each DELETE refuses a `Sec-Fetch-Site` that is not `same-origin`. **The view** is "AI agents" in the Integrations rail: the connect card, the member's agents and, for `integrations:manage`, every agent connection of the organization. `last_used_at` is stamped on a token issue and a refresh only, so the view labels it "Last token refresh" | **A1** a member lists only their own live rows (R8, two members, two organizations). **A2** a member's DELETE of the id of another member or of another organization gives 404 and changes nothing. **A3** an admin lists each row of the organization and no row of organization B. **A4** a member gets 403 on the admin routes, and so does a holder of `feature:integrations` without `integrations:manage`. **A5** after a revoke, the next `/mcp` call gets 401 and a refresh gets `invalid_grant`, through `ASGITransport` on the real gateway and edge apps. **A6** a suspended member gets 401. **A7** no answer holds a token or a hash (a sentinel test). The flag off gives 404. An organization off the allowlist can still list and revoke. **A8** each revoke writes one audit row. **A9** vitest: a member with no grants sees `/integrations` and the agents view only, the org views stay hidden, and a cross-site BFF DELETE gets 403. **A10** Playwright `e2e/integrations-agents.spec.ts`, with `page.route` mocks: the card renders, copy writes the URL, the tabs switch, revoke confirms and removes the row, an admin sees the org table and a member does not. Each item goes red first under a named mutation | AGENT-SAFE |
 | EA-4c | **The organization switch and the client allow list (D-EA-8).** It is not a go-live gate for a pilot (EA3-25) | With the switch off, `check` and `approve` refuse. They also refuse a client outside the allow list | AGENT-SAFE |
@@ -2846,7 +2946,7 @@ Each slice is **AGENT-SAFE** unless it says **OWNER-GATE**. An agent builds the 
 | MCP-G24c | **SPECIFIED 2026-11-11, not built. No Metorite task yet.** **One Projects manifest.** The chat manifest moves into `app_manifests/projects.py`, and `skill_projects/manifest.py` re-exports it, as Knowledge did (AD-1). This ends the exception of D208.2 | The two tables are one tuple, and both coverage fences stay green | `tests/unit/test_projects_chat_coverage.py` and `tests/unit/test_projects_door_coverage.py` | AGENT-SAFE. STANDARD tier |
 | MCP-L1 | **BUILT 2026-11-17 (Metorite task 3648, owner ask). Dark: no flag, it changes the release of a run that the agent runs flag already gates.** **A released task goes to the right lane.** The board showed 409 tasks In progress with nobody on them, because `release_task` kept the status. The release now settles the lane (`agent_runs._settle_task_lane`, `core.pick_lane`, `core.lane_for_stage`, `core.lane_like`) as the release above says. The answer holds `task_status`. The server instructions (`prompts.LANE_RULE`, at the tail, after the safety rules and the 4,096 cut) say what each stage means. A started task never goes to Backlog. They also name the classes where the agent asks the member once with `ask_on_task` and does not guess: a task of a paused project, an umbrella whose first slice merged and whose next slices did not start, a task with only its spec merged, a task that waits for a production proof or an owner flip, and a board whose lanes do not map to the stages. **Not built:** a status change in `update_tasks` (the optional point 6 of the task), and the one-time clean-up of the board | `tests/unit/test_agent_release_lane_r8.py` (R8: an open pull request, a review lane, a branch, a handoff, no To Do lane, nothing started, a lane of the same name, two To Do lanes, a second release, a done task) and `tests/unit/test_release_lane_pins.py` (the pure lane rule, the stages and the ask classes in the instructions, the reasons of the answer equal on both sides) | AGENT-SAFE. STANDARD tier |
 
-Order: EA-0, then EA-1 and EA-2, then EA-3a, then EA-3b-1 and EA-3b-2, then EA-2c, then EA-4a and EA-5, then EA-6 to EA-9, then EA-10 and EA-11. EA-4b and EA-4c come later, and neither gates a pilot (EA3-25). EA-2c touches no file of EA-3b, so it can run in parallel with EA-3b. It must merge before EA-4. EA-6 and EA-5 can run in parallel after EA-3b-2. EA-3c runs when a copy of the 2026-07-28 text is in the tree. EA-6e and EA-6g build in parallel, because EA-6e touches `mcp.py` and not `tools.py`, and EA-6g touches `tools.py` and not `mcp.py`.
+Order: EA-0, then EA-1 and EA-2, then EA-3a, then EA-3b-1 and EA-3b-2, then EA-2c, then EA-4a and EA-5, then EA-6 to EA-9, then EA-10 and EA-11. EA-4b and EA-4c come later, and neither gates a pilot (EA3-25). EA-2c touches no file of EA-3b, so it can run in parallel with EA-3b. It must merge before EA-4. EA-6 and EA-5 can run in parallel after EA-3b-2. EA-3c runs in the order of its row, and §5.3a is the copy of the 2026-07-28 text in the tree. EA-6e and EA-6g build in parallel, because EA-6e touches `mcp.py` and not `tools.py`, and EA-6g touches `tools.py` and not `mcp.py`.
 
 **EA-13 order.**
 
@@ -2857,6 +2957,30 @@ Order: EA-0, then EA-1 and EA-2, then EA-3a, then EA-3b-1 and EA-3b-2, then EA-2
 `github_integration.md` §18 names the files of each batch, so EA-13 and the GitHub slices build in parallel.
 
 ### 15.1 Verification commands
+
+**EA-3c-1 (task 4155).** The new classes `TestThe2026RevisionOff` and `TestThe2026RevisionOn`, with the edge suites that must stay green. Then lint and types:
+
+```
+uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_protocol.py tests/unit/test_mcp_client_conformance.py tests/unit/test_mcp_edge_session.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_readonly.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_signing.py tests/unit/test_agent_oauth_server.py
+uv run ruff check apps/services/agent_edge/agent_edge/mcp.py packages/acb_auth/acb_auth/agent_oauth.py packages/acb_common/acb_common/settings.py tests/unit/test_mcp_client_conformance.py
+uv run mypy --ignore-missing-imports apps/services/agent_edge packages/acb_auth/acb_auth/agent_oauth.py
+```
+
+**EA-3c-2 (task 4156).** The new class `TestThe2026Headers`, with the edge suites that must stay green. Then lint:
+
+```
+uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_protocol.py tests/unit/test_mcp_client_conformance.py tests/unit/test_mcp_edge_session.py tests/unit/test_mcp_edge_readonly.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_prompts.py
+uv run ruff check apps/services/agent_edge/agent_edge/mcp.py
+```
+
+**EA-3c-3 (task 4157).** The new class `TestThe2026ResultFields`, with the edge suites that must stay green. Then lint:
+
+```
+uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_protocol.py tests/unit/test_mcp_client_conformance.py tests/unit/test_mcp_edge_session.py tests/unit/test_mcp_edge_readonly.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py
+uv run ruff check apps/services/agent_edge/agent_edge/mcp.py
+```
+
+**EA-3c-4 (task 4158).** `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_resources.py tests/unit/test_mcp_edge_protocol.py tests/unit/test_mcp_client_conformance.py tests/unit/test_mcp_edge_coverage.py`. The new class is `TestTheNotFoundCodeByRevision`. Then `uv run ruff check apps/services/agent_edge/agent_edge/mcp.py apps/services/agent_edge/agent_edge/resources.py`.
 
 **EA-5 (task 1051).** `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_resources.py tests/unit/test_mcp_edge_protocol.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_readonly.py`, and the new R8 file `tests/unit/test_mcp_edge_company_context_r8.py`. Export the R8 database first.
 
@@ -3690,6 +3814,7 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
   1. Owner directive: a machine stays signed in, unless an owner switches its organization. The org switch is the one act that ends a sign-in.
   2. `scripts/metorite_switch_org.sh` swaps the token in `box.env`, proves it with `whoami`, and logs the switch. It runs no `claude mcp` command.
   3. Fix round 1 (verifier and review, 2026-11-26). The checks of `box.env` run before a stop. The fix adds a `flock`, a signal trap, the address rule of `session-handoff.mjs` and no redirect. It also refuses a token that no org file holds, and it names the late sessions.
+- 2026-11-28 — MCP-2607 for task 4134. §5.3a pins the points of the 2026-07-28 revision, from the changelog, the transport page, the blog and SEP-2640. §12.5a replaces `Mcp-Session-Id` for that revision with a session header or a signed handle. The rows EA-3c-1 to EA-3c-6 (tasks 4155 to 4160) replace the one row EA-3c. No code.
 
 ## 19. One manifest, two doors: every app over the MCP (MCP-P0, D136)
 

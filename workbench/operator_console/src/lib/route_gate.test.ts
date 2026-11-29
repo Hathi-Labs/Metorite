@@ -27,7 +27,14 @@ const API_ROOT = join(process.cwd(), "src", "app", "api", "operator");
 //:
 //: ⚠️ Adding a second entry here is an edit somebody has to justify in review.
 //: That is the whole reason this is a list and not a predicate.
-const UNGATED = new Set(["session"]);
+//:
+//: `google` — AROH-5 (task 4242), the second door. Its two routes are the
+//: Google OAuth code flow, which a person runs BEFORE they hold a session, so
+//: they cannot require one. `start` grants nothing: it sets a random state and
+//: a PKCE verifier. `callback` mints a session only when the Console accepts
+//: Google's signed ID token. Both answer 404 unless `OPERATOR_TOKEN_SOURCE` is
+//: `google` (`google/google.test.ts`).
+const UNGATED = new Set(["session", "google"]);
 
 //: Anything that reaches `gate()`. `proxyToConsole` and `gateStaff` both call
 //: it, so naming it alone would miss the routes that use the wrappers.

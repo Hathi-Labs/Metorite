@@ -57,6 +57,7 @@ from tests.unit._crm_agent_fakes import (
     approve,
     deny,
     fake_gateway,
+    is_read,
     load_agent_module,
     writes,
 )
@@ -167,6 +168,29 @@ def _mapping(call: dict) -> Any:
     raise AssertionError(f"a tool reached an unexpected route: {method} {path}")
 
 
+#: What :func:`_setup` gives for a call that is not a set-up call.
+_NOT_SETUP = object()
+
+
+def _setup(call: dict) -> Any:
+    """The set-up routes of CRM-M2e: the writes of task 3951, and the mode,
+    the count of a stage, the deletes and the order of task 3994."""
+    path, method, body = call["path"], call["method"], call["json"] or {}
+    if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
+        # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
+        made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
+        return {"id": made, **body}
+    if path == "/crm/mode" and method == "GET":
+        return {"mode": "native"}
+    if path in ("/crm/deals", "/crm/leads") and method == "GET":
+        return {"rows": [], "total": 0}
+    if method == "DELETE" and path.startswith(("/crm/statuses/", "/crm/lost-reasons/")):
+        return {"deleted": path.rsplit("/", 1)[-1]}
+    if method == "PUT" and path.endswith("/order"):
+        return list(_STATUSES)
+    return _NOT_SETUP
+
+
 #: CRM-M2f and CRM-M2i (task 3953): one field that goes to custom, and the
 #: plan: version 1 superseded, 2 approved, 3 a draft on 2.
 _FIELD_KEY = "Industry_Code"
@@ -216,6 +240,8 @@ def _by_prefix(call: dict) -> Any:
         return _pipelines(call)
     if call["path"].startswith(("/crm/field-rules", "/crm/mapping/plans")):
         return _field_map(call)
+    if call["path"].startswith("/crm/questions"):
+        return _questions(call)  # CRM-M2h (task 3955), defined below
     return _mapping(call)
 
 
@@ -230,7 +256,8 @@ def _responder(call: dict) -> Any:
         return _STATUSES
     if path == "/crm/lost-reasons" and method == "GET":
         return _REASONS
-    if path.startswith(("/crm/mapping/", "/crm/analysis/", "/crm/pipelines", "/crm/field-rules")):
+    if path.startswith(("/crm/mapping/", "/crm/analysis/", "/crm/pipelines", "/crm/field-rules",
+                        "/crm/questions")):
         return _by_prefix(call)
     if path == f"/crm/deals/{_DEAL_ID}":
         return {**_DEAL, **body}
@@ -254,10 +281,9 @@ def _responder(call: dict) -> Any:
         return {"id": str(uuid4()), **body}
     if path == "/crm/leads" and method == "POST":
         return {**body, "id": _NEW_LEAD_ID, "owner_email": _USER}
-    if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
-        # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
-        made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
-        return {"id": made, **body}
+    setup = _setup(call)
+    if setup is not _NOT_SETUP:
+        return setup
     if method == "PATCH" and path.count("/") == 3:
         return {"id": path.rsplit("/", 1)[-1], "name": "Acme AMC",
                 "first_name": "Ravi", **body}
@@ -357,6 +383,56 @@ _CALLS["crm_rerun_analysis"] = lambda: _M.crm_rerun_analysis()
 _CARD_MUST_NAME["crm_decide_suggestion"] = "Commercials"  # the module being used
 _CARD_MUST_NAME["crm_rerun_analysis"] = "AI analysis"     # the act itself
 
+# CRM-M2h (task 3955): the three card writes of the setup questions. Each reads
+# the open questions before its card.
+_QUESTION = {
+    "id": "purpose:Collection", "kind": "purpose", "module": "Collection",
+    "label": "Collection", "part": "purpose", "reason": "open", "records": 12,
+    "money": False, "why": "What is Collection?", "none": True, "other": True,
+    "dismissible": True,
+    "choices": [{"value": "payment_in", "label": "Payment received", "best": True}],
+    "options": [{"value": "invoice", "label": "Invoice"}],
+}
+
+
+def _questions(call: dict) -> Any:
+    """The routes of the setup questions (task 3955)."""
+    path, method = call["path"], call["method"]
+    if path == "/crm/questions" and method == "GET":
+        return {"open": 1, "more": 0, "plan": 7, "shown": [_QUESTION], "answered": []}
+    body = call["json"] or {}
+    if path == "/crm/questions/accept-best" and body.get("dry_run") is True:
+        # The route's own dry run: what the batch applies, and no write.
+        return {"dry_run": True, "version": None, "items": [
+            {"id": _QUESTION["id"], "label": "Collection", "part": "purpose",
+             "value": "payment_in", "value_label": "Payment received",
+             "line": "Collection is now a payment received module."}]}
+    if method == "POST":
+        return {"id": _QUESTION["id"], "kind": "purpose", "version": 8, "dry_run": False,
+                "items": []}
+    raise AssertionError(f"a tool reached an unexpected route: {method} {path}")
+
+
+_WRITE_TOOLS += ["crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses"]
+_CALLS["crm_answer_setup_question"] = lambda: _M.crm_answer_setup_question(
+    "purpose:Collection", "Payment received")
+_CALLS["crm_dismiss_question"] = lambda: _M.crm_dismiss_question("purpose:Collection")
+_CALLS["crm_accept_best_guesses"] = lambda: _M.crm_accept_best_guesses()
+_CARD_MUST_NAME["crm_answer_setup_question"] = "«Collection»"  # the module of the question
+_CARD_MUST_NAME["crm_dismiss_question"] = "«Collection»"       # the module of the question
+_CARD_MUST_NAME["crm_accept_best_guesses"] = "«Collection»"    # the module of each guess
+
+
+# Task 3994: the two deletes and the order of the set-up. Each reads first.
+_WRITE_TOOLS += ["crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses"]
+_CALLS["crm_delete_status"] = lambda: _M.crm_delete_status("deal", "Negotiation")
+_CALLS["crm_delete_lost_reason"] = lambda: _M.crm_delete_lost_reason("Price")
+_CALLS["crm_order_statuses"] = lambda: _M.crm_order_statuses(
+    "deal", ["Negotiation", "Qualification", "Closed Lost"])
+_CARD_MUST_NAME["crm_delete_status"] = "Negotiation"   # the stage being deleted
+_CARD_MUST_NAME["crm_delete_lost_reason"] = "Price"    # the reason being deleted
+_CARD_MUST_NAME["crm_order_statuses"] = "Negotiation → Qualification → Closed Lost"
+
 
 def test_the_call_table_covers_every_write_tool() -> None:
     annotations = pytest.importorskip("acb_skills.tool_annotations")
@@ -420,8 +496,9 @@ async def test_everything_read_before_the_confirmation_is_a_read(
     import acb_skills.ask_tools as ask_tools
     monkeypatch.setattr(ask_tools, "request_confirmation", _snapshot)
     await _CALLS[tool]()
-    assert all(c["method"] == "GET" for c in before), (
-        f"{tool} issued {[(c['method'], c['path']) for c in before if c['method'] != 'GET']} "
+    # A read is a GET, or the one dry run of a batch (``is_read``, task 3955).
+    assert all(is_read(c) for c in before), (
+        f"{tool} issued {[(c['method'], c['path']) for c in before if not is_read(c)]} "
         "before anybody approved anything"
     )
 
@@ -498,7 +575,7 @@ def test_the_confirmation_is_asked_for_before_the_write_is_issued(tool: str) -> 
     """
     fn = _tool_def(tool)
     confirmations = _call_lines(fn, {"request_confirmation"})
-    mutations = _call_lines(fn, {"_post", "_patch"})
+    mutations = _call_lines(fn, {"_post", "_patch", "_delete", "_put"})
     assert confirmations, f"{tool} never asks for confirmation"
     assert mutations, f"{tool} issues no write at all — is it still a write tool?"
     assert min(confirmations) < min(mutations), (
