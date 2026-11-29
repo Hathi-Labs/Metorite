@@ -172,6 +172,7 @@ const PURGE_LABELS: Record<string, string> = {
   member_settings: "personal settings record",
   // WS-66 PN-1: a browser or Home Screen app that gets the member's pushes.
   push_devices: "notification device",
+  agent_box_health: "box health record",
   audit_entries: "app audit entry",
   audit_events: "audit event",
   agent_runs: "agent run trace",

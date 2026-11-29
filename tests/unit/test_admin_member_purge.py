@@ -573,6 +573,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "member_settings": 1,
         # WS-66 PN-1: the fake holds no push device of the member.
         "push_devices": 0,
+        # SW-77a (task 1923): the fake holds no box health row of the member.
+        "agent_box_health": 0,
         # WS-CAL CE-4: her two entries (their attendee rows go by cascade),
         # and her seat on the event of a colleague.
         "calendar_entries": 2,

@@ -984,6 +984,13 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # cascade (migration 331).
     _PersonRows("calendar_entries", "calendar_entries",
                 f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"),
+    # SW-77a (task 1923): the health record of the member's boxes. It is
+    # display data about the member's own machines, so it goes with the
+    # member. The connection stays (it is on the known-unpurged list), and a
+    # new report from a box of another member writes a new row. The clause
+    # names the bound org beside RLS, as `calendar_entries` does.
+    _PersonRows("agent_box_health", "agent_box_health",
+                f"lower(member_email) = :email AND organization_id = {_BOUND_ORG}"),
     # The member's own rows on the entries of colleagues: their seat, RSVP
     # and lead time. The entry stays with its owner. The clause leaves out
     # the rows on the member's own entries, which the cascade above deletes,

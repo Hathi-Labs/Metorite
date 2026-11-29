@@ -207,6 +207,11 @@ def test_one_channel_writes_the_machine_record() -> None:
     assert hits == {
         "apps/services/gateway/gateway/routes/box_health.py",
         _migration_path().relative_to(_REPO).as_posix(),
+        # The member purge deletes the member's rows. It carries no health to
+        # the app, so it is not a second channel (rung 0 fix, 2026-11-29).
+        "apps/services/gateway/gateway/routes/admin/members.py",
+        # The purge's confirm copy names the count with a label. Display only.
+        "workbench/control_plane/src/app/settings/organization/OrganizationAdmin.tsx",
     }, sorted(hits)
 
 
