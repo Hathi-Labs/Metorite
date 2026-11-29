@@ -183,7 +183,9 @@ _CODE_SUFFIXES = {".py", ".sql", ".ts", ".tsx", ".js", ".mjs", ".sh"}
 #: The derived copies of the migration: the tenancy phases and the dump.
 _DERIVED = (_REPO / "infra" / "postgres" / "generated",
             _REPO / "infra" / "postgres" / "schema.generated.sql")
-_TABLE = re.compile(r"\bagent_box_health\b")
+#: Case-insensitive: Postgres folds an unquoted name to lower case, so
+#: AGENT_BOX_HEALTH names the same table (review of 789c00085f).
+_TABLE = re.compile(r"\bagent_box_health\b", re.IGNORECASE)
 
 
 def test_one_channel_writes_the_machine_record() -> None:

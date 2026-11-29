@@ -736,6 +736,11 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
         if refused is not None:
             return refused
     if read_only:
+        if tools.is_box_runner(caller):
+            # SW-77a: a runner token has no business on the read-only door.
+            # Narrowed, its scopes would be empty, and the box gate would then
+            # list the tools for any live token. So it gets nothing here.
+            return http_error(403, INVALID_REQUEST, "box_runner_only")
         # SW-34b: the one narrowing of the read-only door. Every later check
         # reads `caller.scopes`, so no second scope rule exists.
         caller = bearer.read_only(caller)

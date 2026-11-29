@@ -303,10 +303,20 @@ class TestTheRunnerScope:
 
     async def test_the_runner_lists_its_tool_on_the_normal_path_only(self, open_edge):
         assert await _names(NORMAL, token=RUNNER) == BOX_TOOLS
-        for token in (RUNNER, FULL, READ):
+        for token in (FULL, READ):
             assert not set(await _names(READONLY, token=token)) & set(BOX_TOOLS), token
 
-    @pytest.mark.parametrize("token", [RUNNER, FULL])
+    async def test_a_runner_token_gets_nothing_on_the_readonly_door(self, open_edge):
+        """Narrowed, a runner's scopes would be empty, and the box gate would
+        then list the tools for any live token. The door refuses it first
+        (review of 789c00085f)."""
+        listed = await _post(READONLY, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token=RUNNER)
+        called = await _post(READONLY, _call("whoami", {}), token=RUNNER)
+        assert listed.status_code == 403 and called.status_code == 403
+        assert "box_runner_only" in listed.text
+        assert open_edge.gateway.requests == []
+
+    @pytest.mark.parametrize("token", [FULL])
     async def test_the_readonly_path_never_runs_the_box_tool(self, open_edge, token):
         for name in BOX_TOOLS:
             r = await _post(READONLY, _call(name, {"sessions": 1}), token=token)
