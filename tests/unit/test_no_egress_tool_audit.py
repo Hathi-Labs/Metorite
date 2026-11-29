@@ -88,6 +88,9 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # Task 3953: the approve of a mapping plan is class C and approves the
         # field map of the whole org. No owner decision keeps it in a held run.
         "crm_approve_mapping_plan",
+        # Task 4001: a new AI analysis spends AI credits that nothing can undo
+        # (D169). It stays class B, but a held run drops it.
+        "crm_rerun_analysis",
         # Task 3955: the batch of best guesses is a bulk act (D169.3).
         "crm_accept_best_guesses",
         # Task 3994: a delete of a stage or a lost reason is class C, and the
