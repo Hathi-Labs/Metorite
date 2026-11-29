@@ -4,6 +4,10 @@
 after CP-12j.** Done-whens 1, 5 and 30 to 41 are MET, and 2 to 29 stay true.
 🔴 The owner still owes H-54, and no sign-in works until they finish it.
 
+⛔ **AROH-5 added a SECOND token source on 2026-11-28 (task 4242).** Aroh has
+no Supabase, so a box can check a Google ID token against Google's keys. §4.1a
+holds it. It ships dark: `OPERATOR_TOKEN_SOURCE` defaults to `supabase`.
+
 ⛔ **CP-12i added a SECOND admission mode on 2026-09-02 (D71).** The owner
 assigns operators Gmail and outside addresses, so the Workspace directory
 cannot describe the staff. §4.1b holds the mode, the email fallback and the
@@ -415,6 +419,79 @@ them, and the third is the operator's own row.
 A console that reaches every customer organization must still never admit a
 person on inbox control alone. D71.4 keeps that true for everybody the owner
 does not name.
+
+### 4.1a A Google ID token — the second token source (AROH-5)
+
+<!-- ste-tier: strict -->
+
+**Board:** task 4242 (AROH-5), epic 4236. AROH-0 point 4 chose plain Google
+OpenID Connect, not Identity Platform. **Ships dark.**
+
+**The setting.** `OPERATOR_TOKEN_SOURCE` picks where the sign-in token comes
+from. It has two values:
+
+- `supabase` (the default). The Console asks Supabase `/auth/v1/user` who
+  holds the token. Nothing changes on a box that sets nothing.
+- `google`. Aroh has no Supabase, so it uses this value. The Console checks a
+  Google ID token against Google's public keys.
+
+An unknown value is a 503. The variable lives in BOTH containers, as
+`OPERATOR_SIGNIN_PROVIDER` does (§4.2a).
+
+**The Console check** (`customer_console/operator_google.py`):
+
+1. PyJWT checks the signature. It accepts RS256 only, so `alg=none` and the
+   HS256 key-confusion attack fail.
+2. The key comes from `https://www.googleapis.com/oauth2/v3/certs`, by `kid`.
+   The Console keeps the keys for one hour. The Console tries a fetch at most
+   once a minute, and the gap also starts at a fetch that fails. Only one caller fetches at a
+   time, outside the lock. When a fetch fails, the old keys stay in use for
+   24 hours at most.
+3. `iss` is `https://accounts.google.com` or `accounts.google.com`.
+4. `aud` is exactly `OPERATOR_GOOGLE_CLIENT_ID`, and `azp` is the same client
+   when it is present. A token of the member app never opens this console.
+5. `exp` is in the future, and `iat` is no older than 10 minutes.
+6. `email_verified` is the boolean `true`.
+7. The `hd` claim becomes the directory claim. Then §4.1 runs unchanged:
+   `operators.admit` checks `hd` against `OPERATOR_GOOGLE_HD`.
+
+A box on `google` also needs `OPERATOR_SIGNIN_PROVIDER=google`. Without it,
+the Console answers 503, because a Google token carries no Entra `tid`.
+
+**Why a local check is safe here.** The Supabase path asks the issuer, for
+revocation (§4.1). Google has no endpoint that revokes an ID token. So the
+token buys one exchange, and it must be fresh (check 5). After the exchange,
+our own `cc_sess_` session carries the operator, and an admin can revoke it.
+
+**The console side** (`workbench/operator_console/src/lib/googleSignin.ts`).
+The OAuth authorization-code flow runs on the console's server:
+
+1. `/api/operator/google/start` makes a random `state` and a PKCE pair. It
+   keeps both in an httpOnly cookie for 10 minutes.
+2. Google returns the browser to `/api/operator/google/callback`.
+3. The callback checks `state`, and swaps the code for the ID token with
+   `OPERATOR_GOOGLE_CLIENT_SECRET` and the PKCE verifier.
+4. The callback posts the ID token to `POST /operators/session`, in the field
+   `access_token`.
+
+The ID token never reaches browser JavaScript. Both routes answer 404 unless
+`OPERATOR_TOKEN_SOURCE=google`. On a box that is not on `supabase`, the old route
+`POST /api/operator/session` refuses a token from the browser with a 400.
+
+**The settings of an Aroh box.** Console: `OPERATOR_TOKEN_SOURCE=google`,
+`OPERATOR_GOOGLE_CLIENT_ID`, `OPERATOR_SIGNIN_PROVIDER=google`,
+`OPERATOR_GOOGLE_HD` (the Dewin domain), `OPERATOR_STAFF_DOMAINS`. Console
+app: the same `OPERATOR_TOKEN_SOURCE`, `OPERATOR_GOOGLE_CLIENT_ID` and
+`OPERATOR_SIGNIN_PROVIDER`, plus `OPERATOR_GOOGLE_CLIENT_SECRET` and
+`OPERATOR_CONSOLE_ORIGIN`. Leave `OPERATOR_ALLOW_EMAIL_OTP` off, because
+Supabase sends that mail. The redirect address of the OAuth client is
+`<OPERATOR_CONSOLE_ORIGIN>/api/operator/google/callback`.
+
+**Fences:** `tests/unit/test_operator_google_token.py` checks the token and
+the switch. The `google` cases at the end of `tests/unit/test_operator_signin.py`
+run the route on a real Postgres. In the console,
+`src/app/api/operator/google/google.test.ts` and `src/lib/googleSignin.test.ts`
+check the flow.
 
 ### 4.1b `registry` admission — the second mode (D71)
 
@@ -1184,6 +1261,7 @@ uv run pytest tests/unit/test_operator_admin.py -q
 uv run pytest tests/unit/test_operator_elevation.py -q
 uv run pytest tests/unit/test_operator_activity.py -q
 uv run pytest tests/unit/test_operator_signin.py -q
+uv run pytest tests/unit/test_operator_google_token.py -q   # AROH-5, no database
 
 # The seam ratchets must stay green.
 uv run pytest tests/unit/test_db_engine_seam.py tests/unit/test_tenant_coverage.py -q

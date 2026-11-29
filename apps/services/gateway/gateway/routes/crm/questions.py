@@ -1608,6 +1608,13 @@ def _cands_entry(src: Any, cands: Sequence[Any]) -> str:
     return f"{src.module}:cands:{digest}"
 
 
+async def cached_evidence(org: str, module: str) -> dict[str, tuple[str, ...]] | None:
+    """The evidence of *module* from its cache only, or None (SEM-2b). It
+    never runs the check, so a total never waits for it."""
+    found, _left = await _cached_evidence(org, module)
+    return found
+
+
 async def module_evidence(db: Any, org: str, src: Any,
                           cands: Sequence[Any] | None = None) -> dict[str, tuple[str, ...]]:
     """The evidence of the module *src*: the cache, else one fresh check,

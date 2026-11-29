@@ -5,10 +5,21 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildLensModel } from "../lib/agentLenses";
-import { BEN, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
+import { BEN, BATON_NOW, endedFleet, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
 import { AgentDetails, firstRun } from "./AgentDetails";
-import { AgentLenses, type AgentLensesProps, NO_AGENT_OF_YOURS, NO_AGENT_WORKS } from "./AgentLenses";
+import {
+  AgentLenses,
+  type AgentLensesProps,
+  COLLAPSE_ALL,
+  EXPAND_ALL,
+  NO_AGENT_OF_YOURS,
+  NO_AGENT_WORKS,
+  TREE_FAILED_COPY,
+  endedPillText,
+} from "./AgentLenses";
+import { type AgentMapQuery, agentMapQuery, mapDetail } from "../lib/api";
 import { Legend, panToShow, startViewport } from "./AgentGraphLens";
+import { refreshMap } from "./AgentsAtWork";
 import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
@@ -37,9 +48,15 @@ const phone = (over: Partial<AgentsPhoneProps> = {}) =>
       ...over,
     }),
   );
-/** The markup inside the toolbar: after its own tag, up to the tag that opens the map. */
-const toolbar = (out: string) =>
-  out.slice(out.indexOf(">", out.indexOf('role="toolbar"')) + 1, out.lastIndexOf("<", out.indexOf('data-agent-graph=""')));
+/**
+ * The markup inside the toolbar: after its own tag, up to the tag that opens
+ * the map. AMR-10: the program strip stands between them, so it ends there.
+ */
+const toolbar = (out: string) => {
+  const strip = out.indexOf('data-agent-program="map"');
+  const end = strip >= 0 ? strip : out.indexOf('data-agent-graph=""');
+  return out.slice(out.indexOf(">", out.indexOf('role="toolbar"')) + 1, out.lastIndexOf("<", end));
+};
 /** The accessible names and the words of the controls of a piece of markup. */
 const words = (html: string) => html.replace(/<[^>]*>/g, "|").split("|").map((w) => w.trim()).filter(Boolean);
 
@@ -242,5 +259,230 @@ describe("the view of the graph", () => {
   it("pans a selected node past the right edge into view, and leaves a visible one", () => {
     expect(panToShow({ x: 500, w: 300 }, { x: 0, zoom: 1 }, 600)).toBe(-224);
     expect(panToShow({ x: 100, w: 300 }, { x: 0, zoom: 1 }, 600)).toBeNull();
+  });
+});
+
+describe("the program strip and the ended fold (AMR-10)", () => {
+  const ended = (over: Partial<AgentLensesProps> = {}) =>
+    lenses({ read: { kind: "ready", map: endedFleet() }, nowMs: BATON_NOW, initialMode: "all", ...over });
+  /** The two forms of the map line: the wrapping row (md and wider) and the ScrollStrip (under md). */
+  const forms = (out: string) => {
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    const scroll = line.indexOf('data-agent-program-line="scroll"');
+    return { wrap: line.slice(line.indexOf('data-agent-program-line="wrap"'), scroll), scroll: line.slice(scroll) };
+  };
+  const ALL_FACTS = ["working", "ci", "merge", "people", "main", "quota", "disk", "orch"];
+  it("draws the strip between the toolbar and the map, with every group", () => {
+    const out = ended();
+    const strip = out.indexOf('data-agent-program="map"');
+    expect(strip).toBeGreaterThan(out.indexOf('role="toolbar"'));
+    expect(strip).toBeLessThan(out.indexOf('data-agent-graph=""'));
+    // Flow today and Plan have no data today. The map line still draws them, with a dim "—".
+    for (const key of ["now", "health", "flow", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+  });
+  it("wraps the map line at md and wider, and scrolls it under md", () => {
+    const { wrap, scroll } = forms(ended());
+    // At md and wider: a row that wraps, with no ScrollStrip, so no fact hides behind an arrow.
+    const out = ended();
+    expect(out).toContain(
+      '<div role="group" aria-label="Delivery and health" data-agent-program-line="wrap" class="hidden flex-wrap items-center gap-x-5 gap-y-1 md:flex">',
+    );
+    expect(wrap).not.toContain("overflow-x-auto");
+    // Under md: the one ScrollStrip, which never wraps.
+    expect(scroll).toContain('class="flex md:hidden"');
+    expect(scroll).toContain("overflow-x-auto");
+    expect(scroll).toContain("flex-nowrap");
+    // A dot ends the span of its fact, so a wrapped line never starts with a dot.
+    const now = wrap.slice(wrap.indexOf('data-agent-program-group="now"'));
+    expect(now).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span></span>');
+    expect(now).not.toContain('gap-x-1.5"><span aria-hidden="true" class="text-muted-foreground">·');
+  });
+  it("puts Now first, as the phone does, and draws each \"—\" fact dim in its place with no tail", () => {
+    const out = ended();
+    for (const form of Object.values(forms(out))) {
+      const order = [...form.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]);
+      expect(order).toEqual(["now", "health", "flow", "plan"]);
+      for (const key of ALL_FACTS) expect(form).toContain(`data-agent-program-fact="${key}"`);
+      // Merge queue has no data: it reads a dim "—" between On CI and Waits on people.
+      expect(form).toContain(
+        'data-agent-program-fact="merge" class="whitespace-nowrap text-muted-foreground">Merge queue <span aria-hidden="true">—</span>',
+      );
+      expect(form.indexOf('data-agent-program-fact="ci"')).toBeLessThan(form.indexOf('data-agent-program-fact="merge"'));
+      expect(form.indexOf('data-agent-program-fact="merge"')).toBeLessThan(form.indexOf('data-agent-program-fact="people"'));
+      expect(form).not.toContain("data-agent-program-missing");
+      expect(form).not.toContain("No data yet:");
+    }
+    const phoneOut = phone({ model: buildLensModel(endedFleet(), new Map(), BEN), nowMs: BATON_NOW });
+    const list = phoneOut.slice(phoneOut.indexOf('data-agent-program="phone"'));
+    expect([...list.matchAll(/data-agent-program-group="(\w+)"/g)].map((m) => m[1]).slice(0, 4)).toEqual(["now", "health", "flow", "plan"]);
+  });
+  it("draws no strip while the read loads, fails or is dark", () => {
+    for (const read of [{ kind: "loading" }, { kind: "error" }, { kind: "dark" }] as const) {
+      expect(lenses({ read })).not.toContain("data-agent-program");
+    }
+  });
+  it("puts the pill in the toolbar, folded, with the count", () => {
+    const bar = toolbar(ended());
+    expect(bar).toContain('data-agent-ended-fold="folded"');
+    expect(bar).toContain(endedPillText(2));
+    expect(bar).toContain('aria-pressed="false"');
+  });
+  it("draws no pill when nothing ended", () => {
+    expect(lenses()).not.toContain("data-agent-ended-fold");
+  });
+  it("gives the phone the same four groups as a list", () => {
+    const out = phone({ model: buildLensModel(endedFleet(), new Map(), BEN), nowMs: BATON_NOW });
+    expect(out).toContain('data-agent-program="phone"');
+    for (const key of ["flow", "now", "health", "plan"]) expect(out).toContain(`data-agent-program-group="${key}"`);
+    // The phone has no map to filter, so no number is a button.
+    const list = out.slice(out.indexOf('data-agent-program="phone"'), out.indexOf("data-agent-phone-rail"));
+    expect(list).not.toContain("<button");
+    expect(list).toContain('data-agent-program-fact="merge"');
+    // Every group, and every fact of a group with data, with no tail. A group
+    // with no data reads its label and one "—".
+    for (const key of ["working", "ci", "merge", "people", "main", "quota", "disk", "orch"]) {
+      expect(list).toContain(`data-agent-program-fact="${key}"`);
+    }
+    expect(list).not.toContain("data-agent-program-missing");
+    // A dot ends the span of its fact, so a wrapped line never starts with a dot.
+    expect(list).toContain('<span aria-hidden="true" class="text-muted-foreground">·</span></span>');
+    expect(list).not.toContain('gap-x-1.5"><span aria-hidden="true" class="text-muted-foreground">·');
+  });
+});
+
+describe("the whole map (AMR-7)", () => {
+  it("puts Collapse all and Expand all beside the switch under All only", () => {
+    const all = toolbar(lenses({ initialMode: "all" }));
+    expect(all).toContain(`aria-label="${COLLAPSE_ALL}"`);
+    expect(all).toContain(`aria-label="${EXPAND_ALL}"`);
+    expect(all.indexOf(COLLAPSE_ALL)).toBeGreaterThan(all.indexOf('aria-label="Agents shown"'));
+    const active = toolbar(lenses());
+    expect(active).not.toContain(COLLAPSE_ALL);
+    expect(active).not.toContain(EXPAND_ALL);
+  });
+  it("adds the scale group to the one strip under All, first in the line", () => {
+    const out = lenses({ initialMode: "all" });
+    const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
+    expect(line).toContain('data-agent-program-scale=""');
+    expect(line.indexOf("data-agent-program-scale")).toBeLessThan(line.indexOf("data-agent-program-group"));
+    // Both forms hold it first: the wrap row at md and wider, and the ScrollStrip under md.
+    expect(line.split("data-agent-program-scale").length - 1).toBe(2);
+    const wrapRow = line.slice(line.indexOf('data-agent-program-line="wrap"'), line.indexOf('data-agent-program-line="scroll"'));
+    const scrollRow = line.slice(line.indexOf('data-agent-program-line="scroll"'));
+    for (const row of [wrapRow, scrollRow]) {
+      expect(row.indexOf("data-agent-program-scale")).toBeGreaterThan(-1);
+      expect(row.indexOf("data-agent-program-scale")).toBeLessThan(row.indexOf('data-agent-program-group="now"'));
+    }
+    expect(line).not.toContain("data-agent-program-missing");
+    for (const key of ["people", "machines", "orchestrators", "agents", "subagents", "working"]) {
+      expect(line).toContain(`data-agent-scale-fact="${key}"`);
+    }
+    // Each number is a text button: it opens the map to its level, or narrows it.
+    expect(line).toMatch(/<button[^>]*data-agent-scale-fact="machines"/);
+    // One strip: no second strip of the map.
+    expect(out.split('data-agent-program="map"').length - 1).toBe(1);
+    expect(lenses()).not.toContain("data-agent-program-scale");
+  });
+  it("never changes the scope on a click of a node", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    const pick = source.slice(source.indexOf("const onPick = useCallback"), source.indexOf("/** Unfolds the way to a session"));
+    expect(pick).toContain("setSelection");
+    expect(pick).not.toMatch(/setPerson|keep\(|setMode|setFind/);
+  });
+  it("makes exactly one read for each refresh: the tree under All, the summary under Active", async () => {
+    const read = vi.fn(async (q: AgentMapQuery) => (agentMapQuery(q) ? fleet() : null));
+    const pid = "0b1c2d3e-0000-4000-8000-000000000001";
+    await refreshMap(mapDetail(true, "all"), { projectId: pid }, read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(agentMapQuery(read.mock.calls[0][0])).toBe(`shape=map&project_id=${pid}&detail=tree`);
+    await refreshMap(mapDetail(true, "active"), { projectId: pid }, read);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(agentMapQuery(read.mock.calls[1][0])).toBe(`shape=map&project_id=${pid}&detail=summary`);
+    await refreshMap(mapDetail(false, "all"), { showQuiet: true }, read);
+    expect(agentMapQuery(read.mock.calls[2][0])).toBe("shape=map&show_quiet=true");
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the phone outline (AMR-7 item 10)", () => {
+  it("draws the outline under All on a phone, with chevrons and the fold buttons", () => {
+    const out = lenses({ phone: true, initialMode: "all" });
+    expect(out).toContain('data-agent-outline=""');
+    expect(out).toContain('role="tree"');
+    expect(out).toContain('data-agent-outline-row="person"');
+    expect(out).toContain('data-agent-outline-row="machine"');
+    expect(out).toContain('data-agent-outline-row="orch"');
+    expect(out).toContain("data-agent-outline-chevron");
+    expect(out).toContain('aria-label="Collapse all"');
+    expect(out).toContain('aria-label="Expand all"');
+    expect(out).not.toContain("data-agent-graph");
+    expect(out).not.toContain('role="toolbar"');
+  });
+  it("keeps the level view under Active, with the switch to reach the outline", () => {
+    const out = lenses({ phone: true });
+    expect(out).not.toContain("data-agent-outline");
+    expect(out).toContain('aria-label="Agents shown"');
+  });
+  it("draws untrusted names as text in the outline", () => {
+    const map = fleet();
+    map.sessions[0].name = "<img src=x onerror=1>";
+    expect(lenses({ read: { kind: "ready", map }, phone: true, initialMode: "all" })).not.toContain("<img src=x");
+  });
+});
+
+describe("the + marks follow the cut of the tree read (AMR-7)", () => {
+  const scaleLine = (out: string) => out.slice(out.indexOf("data-agent-program-scale"), out.indexOf('data-agent-program-group="now"'));
+  it("puts no + on any count when the per-session cap cut only sub-agents", () => {
+    const map = { ...fleet(), truncated: true, cut: { sessions: 0, subagents: 4 } };
+    const out = lenses({ read: { kind: "ready", map }, initialMode: "all" });
+    const line = scaleLine(out);
+    expect(line).not.toMatch(/\d\+ (people|person|machines?|orchestrators?|agents?)\b/);
+    expect(line).toMatch(/\d\+ subagents?/);
+    // The Now counts of the program strip read no + either.
+    const now = out.slice(out.indexOf('data-agent-program-group="now"'));
+    expect(now.slice(0, now.indexOf("</div>"))).not.toContain("+");
+  });
+  it("puts + on the session counts when the read left out sessions", () => {
+    const map = { ...fleet(), truncated: true, cut: { sessions: 3, subagents: 0 } };
+    const line = scaleLine(lenses({ read: { kind: "ready", map }, initialMode: "all" }));
+    expect(line).toMatch(/\d\+ agents/);
+    expect(line).not.toMatch(/\d\+ subagents?/);
+  });
+});
+
+describe("a failed or a changing read keeps the switch (AMR-7)", () => {
+  it("keeps the switch and Read again on the error view", () => {
+    const onRefresh = vi.fn();
+    const out = lenses({ read: { kind: "error" }, initialMode: "all", onRefresh });
+    expect(out).toContain('data-agent-lenses="error"');
+    expect(out).toContain('aria-label="Agents shown"');
+    expect(out).toContain("The map did not load.");
+    expect(out).toContain(">Read again<");
+  });
+  it("draws the summary that stands in for a failed tree, with the switch, the note and Read again", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), treeFailed: true }, initialMode: "all", onRefresh: () => {} });
+    expect(out).toContain('data-agent-tree-failed=""');
+    expect(out).toContain(TREE_FAILED_COPY);
+    expect(out).toContain(">Read again<");
+    expect(out).toContain('aria-label="Agents shown"');
+    expect(out).toContain('data-agent-graph=""');
+    // The whole map draws: its fold buttons are there.
+    expect(out).toContain('aria-label="Collapse all"');
+  });
+  it("keeps the last map, the toolbar and the switch while a new choice loads, with a small cue", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), stale: true }, initialMode: "all" });
+    expect(out).toContain('data-agent-loading-cue=""');
+    expect(out).toContain('role="toolbar"');
+    // The cue sits inline in the toolbar, beside the switch: it adds no row above the canvas.
+    expect(toolbar(out)).toContain('data-agent-loading-cue=""');
+    expect(out).not.toContain("data-agent-read-note");
+    expect(out).toContain('data-agent-graph=""');
+    expect(out).not.toContain('data-agent-lenses="loading"');
+    expect(lenses()).not.toContain("data-agent-loading-cue");
+  });
+  it("says the tree did not load on the phone outline too", () => {
+    const out = lenses({ read: { kind: "ready", map: fleet(), treeFailed: true }, initialMode: "all", phone: true, onRefresh: () => {} });
+    expect(out).toContain('data-agent-outline=""');
+    expect(out).toContain(TREE_FAILED_COPY);
   });
 });
