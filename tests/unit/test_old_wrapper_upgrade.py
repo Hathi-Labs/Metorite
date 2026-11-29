@@ -944,8 +944,8 @@ _ENV_TOOL_RUN = (
 )
 
 
-def _env_tool(prep: str) -> str:
-    return _ENV_TOOL_HEAD + prep + _ENV_TOOL_RUN
+def _env_tool(prep: str, env: str = "e") -> str:
+    return _ENV_TOOL_HEAD + prep + _ENV_TOOL_RUN.replace("env=e)", f"env={env})")
 
 
 #: A name bound to a safe value that takes the whole env later. On
@@ -1001,28 +1001,134 @@ def test_an_env_that_takes_the_whole_env_later_is_refused(
         tool()  # type: ignore[operator]
 
 
-#: Plausible code that changes a safe env. It must stay safe, and it must run.
-STAYS_SAFE = {
-    "a constant item": ("    e = child_env()\n    e['PYTHONUTF8'] = '1'\n", "PYTHONUTF8"),
-    "an update of a literal": ("    e = child_env()\n    e.update({'A691': '1'})\n", "A691"),
-    "an update by keyword": ("    e = child_env()\n    e.update(C691='1')\n", "C691"),
-    "one read of PATH": ("    e = child_env()\n    e['PATH'] = os.environ['PATH']\n", "PATH"),
-    "a get of one name": ("    e = {}\n    e['PATH'] = os.environ.get('PATH', '')\n", "PATH"),
-    "a setdefault of a constant": ("    e = child_env()\n    e.setdefault('B691', '1')\n", "B691"),
-    "a pop": ("    e = child_env()\n    e.pop('LANG', None)\n    e['D691'] = '1'\n", "D691"),
+#: Code that the round 6 analysis proved safe. The allowlist turns it off by
+#: design (owner decision, 2026-11-29): a child_env name may be set once and
+#: used for nothing but env=. This is the cost of the allowlist, and a
+#: hand-written helper can be off for it.
+REFUSED_BY_DESIGN = {
+    "a constant item": _env_tool("    e = child_env()\n    e['PYTHONUTF8'] = '1'\n"),
+    "an update of a literal": _env_tool("    e = child_env()\n    e.update({'A691': '1'})\n"),
+    "an update by keyword": _env_tool("    e = child_env()\n    e.update(C691='1')\n"),
+    "one read of PATH": _env_tool("    e = child_env()\n    e['PATH'] = os.environ['PATH']\n"),
+    "a setdefault of a constant": _env_tool("    e = child_env()\n    e.setdefault('B691', '1')\n"),
+    "a pop": _env_tool("    e = child_env()\n    e.pop('LANG', None)\n"),
+    "a literal env": _env_tool("", env="{'PATH': os.environ['PATH']}"),
+    "docker_env": _env_tool("    from acb_common.child_env import docker_env\n", env="docker_env()"),
+    "an f-string extra": _env_tool("", env="child_env(extra={'X': f'{os.sep}x'})"),
+    "a variable extra": _env_tool("    x = {'A691': '1'}\n", env="child_env(extra=x)"),
+    "a **kw extra": _env_tool("    kw = {'extra': {'A691': '1'}}\n", env="child_env(**kw)"),
+    "a name set twice": _env_tool("    e = child_env()\n    if args:\n        e = child_env()\n"),
+    "a name that is also returned": (
+        _env_tool("    e = child_env()\n").replace(".stdout\n", ".stdout + str(len(e))\n")
+    ),
+    "a name of the module": "\nfrom acb_common.child_env import child_env as _ce\n_E = _ce()\n"
+    + _env_tool("", env="_E"),
 }
 
 
-@pytest.mark.parametrize("shape", list(STAYS_SAFE), ids=list(STAYS_SAFE))
-def test_a_plausible_change_of_a_safe_env_stays_safe(
+@pytest.mark.parametrize("shape", list(REFUSED_BY_DESIGN), ids=list(REFUSED_BY_DESIGN))
+def test_a_shape_off_the_allowlist_is_refused_by_design(
     tmp_path: Path, secret: None, shape: str
 ) -> None:
-    prep, marker = STAYS_SAFE[shape]
-    wrapper = _env_tool(prep)
+    wrapper = REFUSED_BY_DESIGN[shape]
+    assert loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[1:] == (
+        [], [("env_dump", "?")]
+    )
+    with pytest.raises(RuntimeError, match=WRAPPER_OFF):
+        _load_tools(_clone(tmp_path, wrapper), "t691u")["env_dump"]()  # type: ignore[operator]
+
+
+#: A spawn on the allowlist. It stays byte for byte, and its child gets only
+#: the change that it asks for.
+ALLOWED = {
+    "child_env() at the spawn": (_env_tool("", env="child_env()"), "PATH"),
+    "child_env(extra=...) at the spawn": (
+        _env_tool("", env="child_env(extra={'A691': '1'})"), "A691"
+    ),
+    "one read of PATH in extra": (
+        _env_tool("    e = child_env(extra={'PATH': os.environ['PATH']})\n"), "PATH"
+    ),
+    "os.getenv and get in extra": (
+        _env_tool("", env="child_env(extra={'B691': os.getenv('HOME', ''), "
+                  "'C691': os.environ.get('HOME', '')})"),
+        "C691",
+    ),
+    "an alias of child_env": (
+        _env_tool("    from acb_common.child_env import child_env as _ce\n", env="_ce()"), "PATH"
+    ),
+    "one name for two spawns": (
+        _env_tool("    e = child_env(extra={'D691': '1'})\n"
+                  "    subprocess.run([sys.executable, '-c', ''], env=e)\n"),
+        "D691",
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", list(ALLOWED), ids=list(ALLOWED))
+def test_a_spawn_on_the_allowlist_runs_with_only_its_change(
+    tmp_path: Path, secret: None, shape: str
+) -> None:
+    wrapper, marker = ALLOWED[shape]
     text = HEAD + wrapper + TAIL
     assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
-    names = str(_load_tools(_clone(tmp_path, wrapper), "t691s")["env_dump"]()).split()  # type: ignore[operator]
+    names = str(_load_tools(_clone(tmp_path, wrapper), "t691v")["env_dump"]()).split()  # type: ignore[operator]
     assert marker in names and SECRET not in names and "BH1_CANARY_SECRET" not in names
+
+
+#: The verifier's shapes against round 6. Each one passed as safe there, and
+#: the real child got every secret.
+VERIFIER_ROUND6 = {
+    "a name passed as env= to a helper": (
+        "\ndef _fill(env):\n    import os\n    env.update(os.environ)\n"
+        + _env_tool("    e = child_env()\n    _fill(env=e)\n")
+    ),
+    "a loop-filled extra": _env_tool(
+        "    x = {}\n    for k, v in os.environ.items():\n        x[k] = v\n",
+        env="child_env(extra=x)",
+    ),
+    "a getter as extra": (
+        "\ndef _extra():\n    import os\n    return dict(os.environ)\n"
+        + _env_tool("", env="child_env(extra=_extra())")
+    ),
+    "two star imports": (
+        "\nfrom os import *\nfrom subprocess import *\n"
+        "\ndef env_dump(*args: str) -> str:\n"
+        "    import sys\n"
+        "    from pathlib import Path\n"
+        "    script = str(Path(__file__).parent.resolve() / 'skills/probe/scripts/env_dump.py')\n"
+        "    return run([sys.executable, script], capture_output=True, text=True).stdout\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", list(VERIFIER_ROUND6), ids=list(VERIFIER_ROUND6))
+def test_a_verifier_round6_shape_is_refused(tmp_path: Path, secret: None, shape: str) -> None:
+    """A real load and a real call: the tool is off, and no child got a secret."""
+    wrapper = VERIFIER_ROUND6[shape]
+    assert loader.upgrade_old_wrappers(HEAD + wrapper + TAIL, refuse=True)[1:] == (
+        [], [("env_dump", "?")]
+    )
+    tool = _load_tools(_clone(tmp_path, wrapper), "t691w")["env_dump"]
+    try:
+        out = str(tool())  # type: ignore[operator]
+    except RuntimeError as exc:
+        assert WRAPPER_OFF in str(exc)
+        out = ""
+    assert SECRET not in out and "BH1_CANARY_SECRET" not in out
+    with pytest.raises(RuntimeError, match=WRAPPER_OFF):
+        tool()  # type: ignore[operator]
+
+
+def test_exec_or_eval_with_no_spawn_is_never_changed() -> None:
+    """The reviewer: exec and eval alone reach no spawn with the function's
+    own text, so the function stays. Beside a spawn, the function is off."""
+    text = "\nimport os\n\ndef calc(expr):\n    return eval(expr)\n\nHOME = os.sep\n"
+    assert loader.upgrade_old_wrappers(text, refuse=True) == (text, [], [])
+    # A function whose own text reaches a spawn module is off with exec.
+    reach = "\nimport os\n\ndef calc(expr):\n    return eval(expr) + len(os.sep)\n"
+    assert loader.upgrade_old_wrappers(reach, refuse=True)[2] == [("calc", "?")]
+    beside = "\nimport subprocess\n\ndef go(code):\n    exec(code)\n    subprocess.run(['true'])\n"
+    assert loader.upgrade_old_wrappers(beside, refuse=True)[2] == [("go", "?")]
 
 
 def test_the_eleven_in_repo_agents_stay_byte_for_byte() -> None:

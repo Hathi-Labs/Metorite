@@ -1,27 +1,26 @@
-"""The env check of each process spawn in an agent's ``agents.py`` (task 691).
+"""The env allowlist of each process spawn in an agent's ``agents.py`` (task 691).
 
 Before WS-49 BH-1 the wrapper template of ``loader._sync_new_skills`` gave the
-script the whole gateway env. A clone keeps such a wrapper until it changes,
-and a person may have edited it. So this module reads the code through
-``ast`` and finds each call that starts a process. It never looks for the
-names that the template used.
+script the whole gateway env. A clone keeps such a wrapper until a person
+edits it. So this module reads the code through ``ast`` and finds each call
+that starts a process. It never looks for the names that the template used.
 
-A spawn is safe when its ``env=`` comes from ``acb_common.child_env``, or is
-a literal that names no form of ``os.environ``. A spawn with no ``env=``,
-with ``env=None`` or with a form of ``os.environ`` (an alias, a copy, an
-unpack, a name bound from it) gets the whole env. This module upgrades such a
-spawn to ``child_env`` when it can. Otherwise it refuses the function that
-holds it. A function with no spawn is never changed.
+A spawn passes only on an allowlist (owner decision, 2026-11-29). Its
+``env=`` is a ``child_env(...)`` call written at the spawn, or a name that
+the same function sets once from such a call and uses for nothing but
+``env=``. Each ``extra=`` value is a string constant, or one read of a
+constant name from ``os.environ``. Any other env turns off the function that
+holds the spawn. There is one exception: an old template shape, or a known
+form of the whole env, is upgraded to the allowed form. A function with no
+spawn is never changed.
 
 The receiver of a call decides if the call is a spawn: ``subprocess``, ``os``,
-``pty`` and ``asyncio`` under any alias, and the names imported from them. A
-method of any other object (``client.run``, ``_a.run``) is never a spawn.
-``asyncio.to_thread`` and ``functools.partial`` count only when their first
-argument is a spawn.
+``pty`` and ``asyncio`` under any alias, the names imported from them, and a
+partial of a spawn. A method of any other object (``client.run``) is never a
+spawn.
 
 This module holds no I/O. ``loader`` runs it at the import, in memory. Nothing
-writes the clone (owner decision, 2026-11-29).
-Fence: ``tests/unit/test_old_wrapper_upgrade.py``.
+writes the clone. Fence: ``tests/unit/test_old_wrapper_upgrade.py``.
 """
 from __future__ import annotations
 
@@ -71,33 +70,13 @@ _NO_ENV_SPAWNS = frozenset({
 _SPAWNS = _ENV_SPAWNS | _NO_ENV_SPAWNS
 #: A call that passes its keywords on to its first argument.
 _FORWARDERS = frozenset({"asyncio.to_thread", "functools.partial"})
-_SEAM_FNS = frozenset({
-    "acb_common.child_env.child_env", "acb_common.child_env.copilot_env",
-    "acb_common.child_env.docker_env",
-})
+#: The one env call that the allowlist takes.
+_SEAM = "fn:acb_common.child_env.child_env"
 _ENVIRON = frozenset({"obj:os.environ", "obj:os.environb"})
 #: A module that a function may only reach through an attribute. Passed as a
 #: value, it can reach a spawn that this check cannot see.
 _SPAWN_MODULES = frozenset({
     "mod:subprocess", "mod:asyncio", "mod:asyncio.subprocess", "mod:pty", "mod:os", "mod:sys",
-})
-#: A method of a dict that reads it and changes nothing.
-_READ_METHODS = frozenset({
-    "get", "keys", "values", "items", "copy", "__getitem__", "__contains__", "__len__",
-    "__iter__", "__repr__",
-})
-#: A builtin that may take an env dict as an argument and changes nothing in it.
-_READ_BUILTINS = frozenset({
-    f"builtin:{name}" for name in (
-        "dict", "len", "sorted", "list", "repr", "str", "bool", "print", "isinstance", "iter",
-        "set", "tuple",
-    )
-})
-#: A module constant that holds no env value.
-_SAFE_CONSTANTS = frozenset({
-    "fn:os.sep", "fn:os.pathsep", "fn:os.linesep", "fn:os.curdir", "fn:os.pardir",
-    "fn:os.devnull", "fn:sys.executable", "fn:sys.prefix", "fn:sys.base_prefix",
-    "fn:sys.platform",
 })
 #: A method of an event loop that starts a process. The receiver is a loop
 #: object that the resolver cannot follow, so the name alone decides.
@@ -106,6 +85,7 @@ _COPIES = frozenset({"copy.copy", "copy.deepcopy"})
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _DEPTH = 16
+_EXEC = frozenset({"builtin:exec", "builtin:eval"})
 
 
 def _norm(name: str) -> str:
@@ -191,13 +171,6 @@ class _Scope:
     star_modules: list[str] = field(default_factory=list)
 
 
-@dataclass
-class _Env:
-    kind: str  # "safe", "whole" or "unknown"
-    extras: list[tuple[str, str]] = field(default_factory=list)
-    binding: _Binding | None = None
-
-
 @dataclass(eq=False)
 class _Unit:
     key: tuple[str, ...]
@@ -260,12 +233,9 @@ class _Analysis:
         self.module = _Scope(tree, None, None, ())
         self.scopes: list[_Scope] = [self.module]
         self.own: dict[int, list[ast.AST]] = {}
-        # Each cache holds a fail-closed value while its entry is in work, so
-        # a cycle (``a = b`` and ``b = a``) ends at once.
+        # The cache holds a fail-closed value while its entry is in work, so a
+        # cycle (``a = b`` and ``b = a``) ends at once.
         self._resolved: dict[tuple[int, int], frozenset[str]] = {}
-        self._envs: dict[tuple[int, int], _Env] = {}
-        self._mentions: dict[tuple[int, int], bool] = {}
-        self._uses: dict[tuple[str, int], bool] = {}
         self._build(self.module)
 
     # -- the scopes ------------------------------------------------------
@@ -355,9 +325,11 @@ class _Analysis:
         return self._star(name)
 
     def _star(self, name: str) -> list[_Binding] | None:
-        for module in self.module.star_modules:
-            return [_Binding("import", self.module, symbol=_symbol(f"{module}.{name}"))]
-        return None
+        """A name from ``from m import *``. The check cannot tell which star
+        import gives the name, so each one is a candidate."""
+        found = [_Binding("import", self.module, symbol=_symbol(f"{m}.{name}"))
+                 for m in self.module.star_modules]
+        return found or None
 
     # -- what an expression stands for -------------------------------------
 
@@ -432,299 +404,130 @@ class _Analysis:
 
     # -- the env of a spawn -------------------------------------------------
 
-    def is_environ(self, expr: ast.AST, scope: _Scope, depth: int = 0) -> bool:
-        """True when *expr* holds the whole env, by name or by value."""
-        if (isinstance(expr, ast.Name | ast.Attribute | ast.Subscript | ast.Call)
-                and self.resolve(expr, scope, depth) & _ENVIRON):
-            return True
-        if isinstance(expr, ast.Name):
-            return self.env_class(expr, scope, depth + 1).kind == "whole"
-        return False
-
-    def mentions_whole(self, expr: ast.AST, scope: _Scope, depth: int = 0) -> bool:
-        """True when *expr* uses the whole env. One read (``E["X"]``,
-        ``E.get("X")``) is not a use."""
-        key = (id(expr), id(scope))
-        if key not in self._mentions:
-            self._mentions[key] = True
-            self._mentions[key] = self._mentions_whole(expr, scope, depth)
-        return self._mentions[key]
-
-    def _mentions_whole(self, expr: ast.AST, scope: _Scope, depth: int) -> bool:
-        if depth > _DEPTH:
-            return True
-        for node in ast.walk(expr):
-            if not self.is_environ(node, scope, depth + 1):
-                continue
-            parent = self.parent.get(node)
-            if isinstance(parent, ast.Subscript) and parent.value is node:
-                continue
-            outer = self.parent.get(parent) if parent is not None else None
-            if (isinstance(parent, ast.Attribute) and parent.value is node and parent.attr == "get"
-                    and isinstance(outer, ast.Call) and outer.func is parent):
-                continue
-            return True
-        return False
+    # -- the allowlist -----------------------------------------------------
 
     def _seg(self, node: ast.AST) -> str:
         return self.src.segment(node)
 
-    def env_class(self, expr: ast.AST, scope: _Scope, depth: int = 0) -> _Env:
-        """What the env value *expr* gives a child."""
-        key = (id(expr), id(scope))
-        if key not in self._envs:
-            self._envs[key] = _Env("unknown")
-            self._envs[key] = self._env_class(expr, scope, depth)
-        return self._envs[key]
-
-    def _env_class(self, expr: ast.AST, scope: _Scope, depth: int) -> _Env:
-        if depth > _DEPTH:
-            return _Env("unknown")
-        if isinstance(expr, ast.Constant) and expr.value is None:
-            return _Env("whole")
-        if not isinstance(expr, ast.Name) and self.resolve(expr, scope, depth) & _ENVIRON:
-            return _Env("whole")
-        if isinstance(expr, ast.Name):
-            return self._name_env(expr, scope, depth)
-        if isinstance(expr, ast.Call):
-            return self._call_env(expr, scope, depth)
-        if isinstance(expr, ast.Dict):
-            return self._dict_env(expr, scope, depth)
-        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
-            left = self.env_class(expr.left, scope, depth + 1)
-            right = self.env_class(expr.right, scope, depth + 1)
-            if "unknown" in (left.kind, right.kind):
-                return _Env("unknown")
-            if left.kind == right.kind == "safe":
-                return _Env("safe")
-            extras: list[tuple[str, str]] = []
-            for side, env in ((expr.left, left), (expr.right, right)):
-                if env.kind == "whole":
-                    extras += env.extras
-                elif isinstance(side, ast.Dict) and None not in side.keys:
-                    extras += [(self._seg(k), self._seg(v))  # type: ignore[arg-type]
-                               for k, v in zip(side.keys, side.values, strict=True)]
-                else:
-                    return _Env("unknown")  # a safe name: its pairs are out of reach
-            return _Env("whole", extras)
-        return _Env("unknown")
-
-    def _name_env(self, expr: ast.Name, scope: _Scope, depth: int) -> _Env:
-        bindings = self.lookup(expr.id, scope)
-        if not bindings:
-            return _Env("unknown")
-        classes: list[_Env] = []
-        for b in bindings:
-            if b.kind == "import":
-                classes.append(_Env("whole" if b.symbol in _ENVIRON else "unknown"))
-            elif b.kind == "assign" and b.value is not None:
-                classes.append(self.env_class(b.value, b.scope, depth + 1))
-            else:
-                classes.append(_Env("unknown"))
-        if not self.uses_safe(expr.id, bindings, depth):
-            return _Env("unknown")
-        kinds = {c.kind for c in classes}
-        if kinds == {"safe"}:
-            return _Env("safe")
-        if "unknown" in kinds or "safe" in kinds:
-            return _Env("unknown")
-        if len(bindings) == 1 and bindings[0].kind == "assign":
-            return _Env("whole", classes[0].extras, bindings[0])
-        return _Env("whole")
-
-    # -- each use of an env name ---------------------------------------------
-
-    def uses_safe(self, name: str, bindings: list[_Binding], depth: int) -> bool:
-        """True when no use of the variable can put the whole env in it.
-
-        The walk takes each load of the variable in each scope: a subscript
-        store, a method call, an alias and an argument. Each one must carry a
-        value that is proven safe. Any other use fails closed.
-        """
-        key = (name, id(bindings))
-        if key not in self._uses:
-            self._uses[key] = False  # a cycle fails closed
-            self._uses[key] = depth <= _DEPTH and all(
-                self._use_safe(node, scope, depth + 1) for node, scope in self._uses_of(name, bindings)
-            )
-        return self._uses[key]
-
-    def _uses_of(self, name: str, bindings: list[_Binding]) -> list[tuple[ast.Name, _Scope]]:
-        out: list[tuple[ast.Name, _Scope]] = []
-        for scope in self.scopes:
-            for node in self.own[id(scope)]:
-                if (isinstance(node, ast.Name) and node.id == name
-                        and isinstance(node.ctx, ast.Load) and self.lookup(name, scope) is bindings):
-                    out.append((node, scope))
-        return out
-
-    def _use_safe(self, node: ast.Name, scope: _Scope, depth: int) -> bool:
-        parent = self.parent.get(node)
-        if isinstance(parent, ast.keyword):
-            return parent.arg == "env"  # the spawn reads it
-        if isinstance(parent, ast.Subscript) and parent.value is node:
-            if isinstance(parent.ctx, ast.Load | ast.Del):
-                return True
-            return self._store_safe(parent, scope, depth)
-        if isinstance(parent, ast.Attribute) and parent.value is node:
-            call = self.parent.get(parent)
-            if parent.attr in _READ_METHODS:
-                return True
-            if not (isinstance(call, ast.Call) and call.func is parent):
-                return False  # ``u = e.update`` hides the mutation
-            return self._mutator_safe(parent.attr, call, scope, depth)
-        if isinstance(parent, ast.Assign | ast.AnnAssign) and parent.value is node:
-            # A walrus is not here: ``(f := e).update(...)`` uses the value too.
-            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
-            if (len(targets) != 1 or not isinstance(targets[0], ast.Name)
-                    or isinstance(scope.node, ast.ClassDef)):
-                return False
-            alias = self.lookup(targets[0].id, scope)
-            return alias is not None and self.uses_safe(targets[0].id, alias, depth)
-        if isinstance(parent, ast.Call) and node in parent.args:
-            callee = self.resolve(parent.func, scope)
-            return bool(callee) and callee <= _READ_BUILTINS
-        if isinstance(parent, ast.Dict):
-            return any(k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True))
-        if isinstance(parent, ast.For | ast.comprehension):
-            return parent.iter is node
-        if isinstance(parent, ast.If | ast.While | ast.Assert):
-            return parent.test is node
-        if isinstance(parent, ast.BoolOp):
-            outer = self.parent.get(parent)
-            return isinstance(outer, ast.If | ast.While | ast.Assert) and outer.test is parent
-        return isinstance(parent, ast.Compare | ast.Return | ast.Expr | ast.FormattedValue) or (
-            isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not)
-        )
-
-    def _store_safe(self, target: ast.Subscript, scope: _Scope, depth: int) -> bool:
-        """``e[k] = v``. A constant key takes one value, so a single read of
-        the env is enough. Any other key needs a value that is proven safe."""
-        stmt = self.parent.get(target)
-        if isinstance(stmt, ast.Assign) and target in stmt.targets:
-            value: ast.AST | None = stmt.value
-        elif isinstance(stmt, ast.AugAssign | ast.AnnAssign) and stmt.target is target:
-            value = stmt.value
-        else:
-            return False
-        if value is None:
-            return True
-        if _is_str(target.slice):
-            return not self.mentions_whole(value, scope, depth)
-        return self.safe_value(value, scope, depth)
-
-    def _mutator_safe(self, attr: str, call: ast.Call, scope: _Scope, depth: int) -> bool:
-        if attr in ("pop", "popitem", "clear", "__delitem__"):
-            return True
-        if attr in ("update", "__ior__"):
-            for arg in call.args:
-                if isinstance(arg, ast.Dict):
-                    if any(k is None or not _is_str(k) for k in arg.keys) or any(
-                        self.mentions_whole(v, scope, depth) for v in arg.values
-                    ):
-                        return False
-                elif self.env_class(arg, scope, depth).kind != "safe":
-                    return False
-            for kw in call.keywords:
-                if kw.arg is None:
-                    if self.env_class(kw.value, scope, depth).kind != "safe":
-                        return False
-                elif self.mentions_whole(kw.value, scope, depth):
-                    return False
-            return True
-        if attr in ("setdefault", "__setitem__"):
-            if call.keywords or not call.args:
-                return False
-            if len(call.args) < 2:
-                return True
-            if _is_str(call.args[0]):
-                return not self.mentions_whole(call.args[1], scope, depth)
-            return self.safe_value(call.args[1], scope, depth)
-        return False
-
-    def safe_value(self, expr: ast.AST, scope: _Scope, depth: int = 0) -> bool:
-        """True for a value that holds no env value of a name chosen at run
-        time: a constant, one read of a constant name, or text built of them."""
-        if depth > _DEPTH:
-            return False
+    def allowed_value(self, expr: ast.AST, scope: _Scope) -> bool:
+        """A value that ``extra=`` may take: a string constant (or ``None``),
+        or one read of a constant name: ``os.environ["X"]``,
+        ``os.environ.get("X")`` or ``os.getenv("X")``. An f-string is out,
+        because each of its parts is a value of the run."""
         if isinstance(expr, ast.Constant):
-            return True
-        if isinstance(expr, ast.JoinedStr):
-            return all(self.safe_value(v, scope, depth + 1) for v in expr.values)
-        if isinstance(expr, ast.FormattedValue):
-            return self.safe_value(expr.value, scope, depth + 1)
-        if isinstance(expr, ast.BinOp):
-            return (self.safe_value(expr.left, scope, depth + 1)
-                    and self.safe_value(expr.right, scope, depth + 1))
+            return expr.value is None or type(expr.value) is str
         if isinstance(expr, ast.Subscript):
             return _is_str(expr.slice) and bool(self.resolve(expr.value, scope) & _ENVIRON)
-        if isinstance(expr, ast.Call):
-            return self._safe_call_value(expr, scope, depth)
-        if isinstance(expr, ast.Attribute):
-            syms = self.resolve(expr, scope)
-            return bool(syms) and all(s in _SAFE_CONSTANTS for s in syms)
-        if isinstance(expr, ast.Name):
-            bindings = self.lookup(expr.id, scope)
-            return bool(bindings) and all(
-                b.kind == "assign" and b.value is not None
-                and self.safe_value(b.value, b.scope, depth + 1) for b in bindings
-            )
-        return False
-
-    def _safe_call_value(self, expr: ast.Call, scope: _Scope, depth: int) -> bool:
-        parts = [*expr.args, *(k.value for k in expr.keywords)]
-        if not all(self.safe_value(p, scope, depth + 1) for p in parts[1:]):
+        if not (isinstance(expr, ast.Call) and expr.args and _is_str(expr.args[0])
+                and len(expr.args) <= 2 and not expr.keywords):
+            return False
+        if len(expr.args) == 2 and not (isinstance(expr.args[1], ast.Constant)
+                                        and self.allowed_value(expr.args[1], scope)):
             return False
         func = expr.func
-        if (isinstance(func, ast.Attribute) and func.attr == "get" and expr.args
-                and _is_str(expr.args[0]) and self.resolve(func.value, scope) & _ENVIRON):
-            return True  # E.get("NAME", <default>)
-        syms = self.resolve(func, scope)
-        if syms == {"fn:os.getenv"} and expr.args and _is_str(expr.args[0]):
-            return True
-        if syms and syms <= {"builtin:str", "builtin:int"}:
-            return all(self.safe_value(p, scope, depth + 1) for p in parts)
-        return False
+        if isinstance(func, ast.Attribute) and func.attr == "get":
+            return bool(self.resolve(func.value, scope) & _ENVIRON)
+        return self.resolve(func, scope) == {"fn:os.getenv"}
 
-    def _call_env(self, expr: ast.Call, scope: _Scope, depth: int) -> _Env:
-        func = self.resolve(expr.func, scope, depth + 1)
-        fns = {s[3:] for s in func if s.startswith("fn:")}
-        if func and all(s.startswith("fn:") for s in func) and fns <= _SEAM_FNS:
-            ok = not expr.args and all(k.arg == "extra" for k in expr.keywords) and not any(
-                self.mentions_whole(k.value, scope, depth + 1) for k in expr.keywords
-            )
-            return _Env("safe" if ok else "unknown")
-        kw_extras = [(repr(k.arg), self._seg(k.value)) for k in expr.keywords if k.arg]
-        kw_whole = any(self.mentions_whole(k.value, scope, depth + 1) for k in expr.keywords if k.arg)
-        if func == {"builtin:dict"} and not kw_whole:
-            unpacks = [k.value for k in expr.keywords if k.arg is None]
-            inner = [self.env_class(v, scope, depth + 1) for v in [*expr.args, *unpacks]]
-            if len(expr.args) > 1 or any(i.kind == "unknown" for i in inner):
-                return _Env("unknown")
-            if all(i.kind == "safe" for i in inner):
-                return _Env("safe")
-            return _Env("whole", [e for i in inner for e in i.extras] + kw_extras)
+    def _allowed_extras(self, pairs: list[tuple[ast.AST | None, ast.AST]], scope: _Scope) -> bool:
+        return all(k is not None and _is_str(k) and self.allowed_value(v, scope) for k, v in pairs)
+
+    def allowed_call(self, expr: ast.AST, scope: _Scope) -> bool:
+        """Rule (a): ``child_env()`` or ``child_env(extra={<str>: <value>})``,
+        written at the place, with ``child_env`` from the seam."""
+        if not (isinstance(expr, ast.Call) and self.resolve(expr.func, scope) == {_SEAM}
+                and not expr.args):
+            return False
+        if not expr.keywords:
+            return True
+        if len(expr.keywords) != 1 or expr.keywords[0].arg != "extra":
+            return False
+        extra = expr.keywords[0].value
+        return isinstance(extra, ast.Dict) and self._allowed_extras(
+            list(zip(extra.keys, extra.values, strict=True)), scope
+        )
+
+    def env_only_name(self, name: str, scope: _Scope, unit: ast.AST | None) -> list[_Binding] | None:
+        """The one binding of *name* when it is a local of *unit*, set once,
+        and loaded only as the ``env=`` of a spawn in *unit*. Else ``None``."""
+        bindings = self.lookup(name, scope)
+        if unit is None or not bindings or len(bindings) != 1 or bindings[0].kind != "assign":
+            return None
+        home = next((s for s in self.scopes if s.node is unit), None)
+        if home is None or home.names.get(name) is not bindings:
+            return None  # a global, or a name of another scope
+        for other in self.scopes:
+            for node in self.own[id(other)]:
+                if not (isinstance(node, ast.Name) and node.id == name
+                        and self.lookup(name, other) is bindings):
+                    continue
+                if not isinstance(node.ctx, ast.Load):
+                    continue  # the one Assign target
+                kw = self.parent.get(node)
+                call = self.parent.get(kw) if isinstance(kw, ast.keyword) else None
+                if not (isinstance(call, ast.Call) and kw.arg == "env"  # type: ignore[union-attr]
+                        and other.unit is unit and self.spawn_kind(call, other)):
+                    return None
+        return bindings
+
+    def whole_extras(self, expr: ast.AST, scope: _Scope, depth: int = 0) -> list[tuple[str, str]] | None:
+        """The extras of a known form of the whole env, as source text, when
+        each one is an allowed value. ``None`` for any other form."""
+        if depth > _DEPTH:
+            return None
+        if isinstance(expr, ast.Constant) and expr.value is None:
+            return []
+        if not isinstance(expr, ast.Name) and self.resolve(expr, scope) & _ENVIRON:
+            return []
+        if isinstance(expr, ast.Name):
+            bindings = self.lookup(expr.id, scope)
+            if not bindings or len(bindings) != 1:
+                return None
+            b = bindings[0]
+            if b.kind == "import":
+                return [] if b.symbol in _ENVIRON else None
+            if b.kind == "assign" and b.value is not None:
+                return self.whole_extras(b.value, b.scope, depth + 1)
+            return None
+        if isinstance(expr, ast.Dict):
+            unpacks = [v for k, v in zip(expr.keys, expr.values, strict=True) if k is None]
+            pairs = [(k, v) for k, v in zip(expr.keys, expr.values, strict=True) if k is not None]
+            if len(unpacks) != 1 or not self._allowed_extras(pairs, scope):
+                return None
+            inner = self.whole_extras(unpacks[0], scope, depth + 1)
+            return None if inner is None else inner + [(self._seg(k), self._seg(v)) for k, v in pairs]
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+            left = self.whole_extras(expr.left, scope, depth + 1)
+            right = self.whole_extras(expr.right, scope, depth + 1)
+            sides = []
+            for side, extras in ((expr.left, left), (expr.right, right)):
+                if extras is not None:
+                    sides.append(extras)
+                elif isinstance(side, ast.Dict) and self._allowed_extras(
+                        list(zip(side.keys, side.values, strict=True)), scope):
+                    sides.append([(self._seg(k), self._seg(v)) for k, v in zip(side.keys, side.values, strict=True)])
+                else:
+                    return None
+            return sides[0] + sides[1] if left is not None or right is not None else None
+        if isinstance(expr, ast.Call):
+            return self._whole_call_extras(expr, scope, depth)
+        return None
+
+    def _whole_call_extras(self, expr: ast.Call, scope: _Scope, depth: int) -> list[tuple[str, str]] | None:
+        func = self.resolve(expr.func, scope)
         is_copy = (isinstance(expr.func, ast.Attribute) and expr.func.attr == "copy"
                    and not expr.args and not expr.keywords)
-        if is_copy or (fns & _COPIES and len(expr.args) == 1 and not expr.keywords):
-            target = expr.func.value if is_copy else expr.args[0]  # type: ignore[union-attr]
-            inner = self.env_class(target, scope, depth + 1)
-            return inner if inner.kind != "whole" else _Env("whole", inner.extras)
-        return _Env("unknown")
-
-    def _dict_env(self, expr: ast.Dict, scope: _Scope, depth: int) -> _Env:
-        pairs = [(k, v) for k, v in zip(expr.keys, expr.values, strict=True) if k is not None]
-        unpacks = [v for k, v in zip(expr.keys, expr.values, strict=True) if k is None]
-        if any(not _is_str(k) or self.mentions_whole(v, scope, depth + 1) for k, v in pairs):
-            return _Env("unknown")
-        inner = [self.env_class(v, scope, depth + 1) for v in unpacks]
-        if any(i.kind == "unknown" for i in inner):
-            return _Env("unknown")
-        if all(i.kind == "safe" for i in inner):
-            return _Env("safe")
-        extras = [e for i in inner for e in i.extras]
-        extras += [(self._seg(k), self._seg(v)) for k, v in pairs if k is not None]
-        return _Env("whole", extras)
+        if is_copy:
+            return self.whole_extras(expr.func.value, scope, depth + 1)  # type: ignore[union-attr]
+        if func & {f"fn:{c}" for c in _COPIES} and len(expr.args) == 1 and not expr.keywords:
+            return self.whole_extras(expr.args[0], scope, depth + 1)
+        if func == {"builtin:dict"} and len(expr.args) == 1:
+            inner = self.whole_extras(expr.args[0], scope, depth + 1)
+            if inner is None or any(k.arg is None or not self.allowed_value(k.value, scope)
+                                    for k in expr.keywords):
+                return None
+            return inner + [(repr(k.arg), self._seg(k.value)) for k in expr.keywords]
+        return None
 
     # -- the spawns ---------------------------------------------------------
 
@@ -805,19 +608,29 @@ class _Plan:
         self.an = _Analysis(tree, self.src)
         self.units: dict[tuple[str, ...], _Unit] = {}
         unit_key = {id(s.node): s.key for s in self.an.scopes if isinstance(s.node, _DEFS)}
+        execs: dict[tuple[str, ...], ast.AST | None] = {}
+        reach: set[tuple[str, ...]] = set()
         for scope in self.an.scopes:
             key = unit_key[id(scope.unit)] if scope.unit is not None else ()
             for node in self.an.own[id(scope)]:
-                if (isinstance(node, ast.Call)
-                        and self.an.resolve(node.func, scope) & {"builtin:exec", "builtin:eval"}):
-                    # Code in a string is out of the check's reach.
-                    self._unit(key, scope.unit).refuse = "exec or eval runs code the check cannot read"
+                if isinstance(node, ast.Name | ast.Attribute | ast.Subscript | ast.Call):
+                    syms = self.an.resolve(node, scope)
+                    if syms & (_SPAWN_MODULES | _ENVIRON) or _spawn_names(syms):
+                        reach.add(key)
                 if isinstance(node, ast.Call):
+                    if self.an.resolve(node.func, scope) & _EXEC:
+                        execs[key] = scope.unit
                     kind = self.an.spawn_kind(node, scope)
                     if kind is not None:
+                        reach.add(key)
                         self._spawn(self._unit(key, scope.unit), node, kind, scope)
                 if self.an.handed_on(node, scope):
                     self._unit(key, scope.unit).refuse = "a spawn goes where the check cannot follow"
+        for key, node in execs.items():
+            if key in reach:
+                # Code in a string is out of the check's reach, and this
+                # function reaches a spawn with its own text.
+                self._unit(key, node).refuse = "exec or eval beside a spawn"
         for unit in self.units.values():
             if unit.refuse is None and unit.edits:
                 self._anchor_import(unit)
@@ -830,6 +643,12 @@ class _Plan:
     def _spawn(self, unit: _Unit, call: ast.Call, kind: str, scope: _Scope) -> None:
         if kind == "no_env":
             unit.refuse = "a spawn that takes no env= gets the whole env"
+            return
+        callee = self.an.resolve(call.func, scope)
+        if len(callee) > 1:
+            # Two star imports, or a rebound name: an edit could break a
+            # call that is not a spawn, so the function is off.
+            unit.refuse = "the callee of a spawn is not certain"
             return
         env_kw = next((k for k in call.keywords if k.arg == "env"), None)
         if env_kw is None:
@@ -849,22 +668,25 @@ class _Plan:
             at = self.src.end(last)
             unit.edits.append((at, at, ", env=_child_env()"))
             return
-        env = self.an.env_class(env_kw.value, scope)
-        if env.kind == "safe":
+        value = env_kw.value
+        if self.an.allowed_call(value, scope):
+            return  # rule (a)
+        if isinstance(value, ast.Name):
+            local = self.an.env_only_name(value.id, scope, unit.node)
+            if local is not None and self.an.allowed_call(local[0].value, local[0].scope):  # type: ignore[arg-type]
+                return  # rule (b)
+        extras = self.an.whole_extras(value, scope)
+        if extras is None:
+            unit.refuse = "an env= that is not on the allowlist"
             return
-        if env.kind == "unknown":
-            unit.refuse = "an env= that the check cannot prove"
-            return
-        b = env.binding
-        if (b is not None and unit.node is not None and b.scope.unit is unit.node
-                and isinstance(b.node, ast.Assign | ast.AnnAssign) and b.value is not None):
+        b = local[0] if isinstance(value, ast.Name) and local is not None else None
+        if b is not None and isinstance(b.node, ast.Assign | ast.AnnAssign) and b.value is not None:
+            # The old template shape A: upgrade the one binding in place.
             if id(b.node) not in unit.edited_bindings:
                 unit.edited_bindings.add(id(b.node))
-                unit.edits.append((self.src.start(b.value), self.src.end(b.value),
-                                   _seam_text(env.extras)))
+                unit.edits.append((self.src.start(b.value), self.src.end(b.value), _seam_text(extras)))
             return
-        unit.edits.append((self.src.start(env_kw.value), self.src.end(env_kw.value),
-                           _seam_text(env.extras)))
+        unit.edits.append((self.src.start(value), self.src.end(value), _seam_text(extras)))
 
     def _anchor_import(self, unit: _Unit) -> None:
         """Put the seam import before the first statement of the unit that

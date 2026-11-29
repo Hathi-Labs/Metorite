@@ -17,7 +17,7 @@ in `HANDOFF.md`.
 | BH-8 | #741 | `5d04ca78d` | merged |
 | BH-2 part 1: the probe, the rollback script and conf, BH-F3 part 1 | #748 | `8b12ba75e` | merged |
 | BH-1 | #751 | `980c04a49` | merged. It is on the box since the BH-7 deploy |
-| BH-1 follow-up H-281 (task 691): the import gate gives each spawn in `agents.py` the `child_env` env in memory, and it turns off a function that it cannot upgrade. The clones are NOT rewritten, so the H-281 box grep finds the old lines until a person edits them. The gate protects every load | — | branch `oldwrap691-mt-4bf63fcd` | built 2026-11-29, not merged, not on the box |
+| BH-1 follow-up H-281 (task 691): the import gate puts each spawn in `agents.py` on an allowlist, in memory. The `env=` is a `child_env(...)` call at the spawn, or a name set once from one and used only as `env=`. The gate upgrades an old template shape, and any other env turns its function off. The cost: a hand-written helper that builds an env can be off. The clones are NOT rewritten, so the H-281 box grep finds the old lines until a person edits them. The gate protects every load | — | branch `oldwrap691-mt-4bf63fcd` | built 2026-11-29, not merged, not on the box |
 | BH-7, with the drop-ins of the four other units of BH-2 item 3 | #756 | `469f50813` | merged, deployed and live-checked on 2026-10-09 |
 | The deploy re-exec fix | #757 | `7e9844a48` | merged, and live on 2026-10-09 |
 | BH-6a, the value guard of the root backup and the root compose unit | #764 | `373453b83` | merged on 2026-10-09 |
