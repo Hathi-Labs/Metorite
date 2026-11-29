@@ -189,6 +189,8 @@ INTERNAL_ERROR = -32603
 #: sends them, and only while ``agent_mcp_2026_enabled`` is on.
 HEADER_MISMATCH = -32020
 UNSUPPORTED_PROTOCOL_VERSION = -32022
+# The longest header echo in the -32022 data (the caller's own input).
+REQUESTED_MAX = 200
 
 SERVED_METHODS = frozenset({"initialize", "ping", "tools/list", "tools/call",
                             "prompts/list", "prompts/get",
@@ -639,8 +641,8 @@ def _meta_version(params: Any) -> Any:
     return meta.get(META_VERSION_KEY) if isinstance(meta, dict) else None
 
 
-def _version_of(request: Request, method: str | None,
-                params: Any) -> tuple[bool, Response | None]:
+def _version_of(request: Request, method: str | None, params: Any,
+                is_request: bool = True) -> tuple[bool, Response | None]:
     """Check 7, the version: ``(stateless, None)``, or ``(False, refusal)``.
 
     After ``initialize``, ``MCP-Protocol-Version`` must be absent or one of
@@ -667,7 +669,11 @@ def _version_of(request: Request, method: str | None,
         return False, http_error(
             400, UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version",
             data={"supported": list(SUPPORTED_VERSIONS_2026),
-                  "requested": ", ".join(versions)})
+                  "requested": ", ".join(versions)[:REQUESTED_MAX]})
+    if not is_request:
+        # P1 and P4 put the _meta version on a request only. A notification
+        # or a response that carries the 2026-07-28 header is still 202.
+        return False, None
     header = versions[0] if versions else None
     meta = _meta_version(params)
     if STATELESS_VERSION not in (header, meta):
@@ -853,7 +859,8 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
 
     method = message.get("method") if kind != "response" else None
     # 7. The version (EA-3c-1: and the 2026-07-28 request).
-    stateless, refused = _version_of(request, method, message.get("params"))
+    stateless, refused = _version_of(request, method, message.get("params"),
+                                     is_request=kind == "request")
     if refused is not None:
         return refused
     # 7b. The session (SW-7). A 2026-07-28 request reads no Mcp-Session-Id

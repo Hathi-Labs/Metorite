@@ -1054,6 +1054,18 @@ class TestThe2026RevisionOn:
         _assert_error_body(r, 400, -32020)
         assert not on2026.gateway.requests
 
+    async def test_a_notification_with_the_2026_header_is_still_202(self, on2026):
+        # Review P2: a notification carries no _meta version (P1, P4).
+        body = {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": 1}}
+        r = await _post(body, version=V2026)
+        assert r.status_code == 202, r.text
+
+    async def test_the_minus_32022_echo_is_capped(self, on2026):
+        r = await _post(_rpc26("tools/list", meta="x"), version="9" * 500)
+        _assert_error_body(r, 400, -32022)
+        assert len(r.json()["error"]["data"]["requested"]) == mcp.REQUESTED_MAX
+
     async def test_a_meta_version_that_is_not_a_string_is_400_minus_32020(self, on2026):
         body = _rpc("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": 7}})
         r = await _post(body, version=V2026)
