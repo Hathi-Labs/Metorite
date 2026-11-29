@@ -20,6 +20,14 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
+the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
+lists every org, and the default is empty. Empty means the edge does not list
+the tool and the route answers 404. Its one reader is
+`acb_auth.agent_oauth.box_health_allowed`. A reload applies a change on the
+gateway, and the edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BULK_RELEASE_ORGS` opens the release of a session on the Agents map
 (`agent_coordination.md` SW-62 item 4, task 4137). For each listed org,
 `POST /projects/agents/sessions/{node_id}/release` releases the open runs of
