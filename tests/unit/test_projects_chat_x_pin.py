@@ -46,10 +46,12 @@ GROUPS = frozenset({
     "admin-count",    # the count shown before an admin deletes a shared entry
     "mcp-door",       # a door for an outside agent only
     "card-answer",    # the answer to an agent request, given on the task card only
+    "map-dock",       # a member act in the dock of the Agents map, until its chat tool exists
 })
 
 #: Where OP-6 ends. 28 routes, WS-64 OP-11 adds the My tasks Overview,
-#: SW-39 adds the two child-run routes, and SW-27a adds the reserve route.
+#: SW-39 adds the two child-run routes, SW-27a adds the reserve route, and
+#: SW-62 item 4 adds the release of a session.
 STAYS_X: dict[str, str] = {
     # client plumbing, or a second door to a read the chat has
     "GET /projects/nodes": "plumbing",
@@ -106,6 +108,10 @@ STAYS_X: dict[str, str] = {
     "POST /projects/reservations/{reservation_id}/mark": "mcp-door",
     # WS-64 OP-6e, D-OP-13 and EA3-40: only the run's member answers, on the card
     "POST /projects/agent-runs/{run_id}/archive-approval": "card-answer",
+    # SW-62 item 4 (task 4137): the release of the open runs of one session of
+    # the Agents map. A member acts in the map dock. SW-62 item 5 builds the
+    # chat tool and then moves the route out of class X.
+    "POST /projects/agents/sessions/{node_id}/release": "map-dock",
 }
 
 #: Routes that later slices of OP-6 move out of class X. Each value is the slice.
@@ -180,11 +186,14 @@ def test_the_counts_the_spec_states() -> None:
     wait for the tools of CC-10: 37. SW-116 (task 4206) added the job route
     of an agent: 38. DOC-6 (task 4144) added the Excel file of a task query,
     a second door to a read the chat has: 39. Task 4139 added the Excel twin
-    of the tasks CSV for the Export menu: 35 stay, and 40 in all."""
-    assert len(STAYS_X) == 35
+    of the tasks CSV for the Export menu: 35 stay, and 40 in all. SW-62 item 4
+    (task 4137) added the release of a session of the Agents map, a member
+    act in the map dock until SW-62 item 5 gives the chat a tool: 36 stay, and
+    41 in all."""
+    assert len(STAYS_X) == 36
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 5
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 40
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 41
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

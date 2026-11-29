@@ -176,6 +176,12 @@ export interface AgentMap {
   truncated: boolean;
   viewer: string;
   /**
+   * SW-62 item 4: the `session=` read says that the release of a session is on
+   * for the org (`AGENT_BULK_RELEASE_ORGS`). It grants nothing: the route
+   * checks each run. Absent on every other read.
+   */
+  canRelease?: boolean;
+  /**
    * AMR-7 (task 4208): present on the tree read (`detail=tree`) only. How many
    * sessions and sub-agent rows the caps of the read left out.
    */
@@ -610,6 +616,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
     count: whole(body.count),
     truncated: body.truncated === true,
     viewer: text(body.viewer),
+    ...(body.can_release === true ? { canRelease: true } : {}),
     ...(cutRow
       ? { cut: { sessions: whole(cutRow.sessions), subagents: whole(cutRow.subagents), jobs: whole(cutRow.jobs) } }
       : {}),

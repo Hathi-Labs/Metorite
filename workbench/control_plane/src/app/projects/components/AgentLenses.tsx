@@ -25,7 +25,8 @@
  * The strip gains the scale of the map. Active keeps the summary view.
  *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
- * panel or of the question card, and each keeps its own route.
+ * panel, of the question card or of the session details ("Release all runs",
+ * SW-62 item 4), and each keeps its own route.
  *
  * ⚠️ Every name in the map is untrusted text, drawn as text.
  */
@@ -749,6 +750,8 @@ export function AgentLenses({
         nowMs={nowMs}
         read={selected ? reads.get(selected) : undefined}
         onRetryRead={retry}
+        projectId={projectId}
+        onReleased={onRefresh}
       />
     ) : null;
   const sheet = (
