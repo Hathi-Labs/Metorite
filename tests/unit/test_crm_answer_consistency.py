@@ -914,8 +914,8 @@ def test_the_text_filter_is_one_bound_list_in_any_case() -> None:
                                    matches={0: ["Mumbai", "MUM", "MUMBAI"]})
     # Task 3127: a module filter reads the one detoasted copy of the row.
     assert (f"lower(btrim(agf_d.agf_fields ->> :agf_k0, {field_sql._TEXT_TRIM})) "
-            "= ANY(CAST(:agf_v0 AS text[]))" in where.sql)
-    assert where.params["agf_v0"] == ["mum", "mumbai"]
+            "= ANY(ARRAY(SELECT lower(btrim(agf_w, " in where.sql)
+    assert where.params["agf_v0"] == ["MUM", "MUMBAI", "Mumbai"]
     assert "Mumbai" not in where.sql  # every value is bound
 
 

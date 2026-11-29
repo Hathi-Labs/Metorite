@@ -456,6 +456,56 @@ async def test_a_filter_reads_every_value_of_a_large_field(
     assert await total("north%20east") == (200, 2)
 
 
+async def test_a_text_filter_counts_each_value_that_the_answer_states(
+    af, app_engine, monkeypatch,
+) -> None:
+    """Task 4351: Python and Postgres lower some letters in two ways, and
+    Python trims more spaces. The filter bound the Python form, so a value
+    that the answer stated was not always counted."""
+    from urllib.parse import quote
+
+    from acb_common import get_settings
+
+    # The words `.not` and `.in` belong to the module find flag.
+    monkeypatch.setattr(get_settings(), "crm_module_find_orgs", "*", raising=False)
+    p = af
+    seed(p, p.org_a)
+    rows = {"\u0130stanbul": 1, "istanbul": 10, "\u039f\u0394\u039f\u03a3": 100,
+            "\u03bf\u03b4\u03bf\u03c2": 1000, "Mu\u2003": 10000, "Mu": 100000,
+            "Mu\u3000": 1000000}
+    with p.admin_engine.begin() as c:
+        for i, (circle, ipf) in enumerate(rows.items()):
+            row = _row(3000 + i, circle, "2027-04-10", ipf, 1, 1, 1)
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": p.org_a, "e": row["Name"], "f": json.dumps(row)})
+
+    async def read(circle: str, how: str = "") -> dict[str, Any]:
+        got = await call(p, member(p.org_a), "GET",
+                         "/crm/aggregate?entity=module:Invoices&measure=sum&field=IPF_Charges"
+                         f"&field.Circle{how}={quote(circle)}"
+                         "&field.Invoice_Date.from=2027-04-01"
+                         "&field.Invoice_Date.to=2027-04-30")
+        assert got.status_code == 200, got.text
+        return got.json()
+
+    for asked in ("istanbul", "\u0130stanbul", "\u03bf\u03b4\u03bf\u03c2", "\u039f\u0394\u039f\u03a3",
+                  "mu", "Mu\u2003"):
+        got = await read(asked)
+        stated = set(got["matched"]["Circle"])
+        assert got["total"] == sum(rows[v] for v in stated), (ascii(asked), got)
+        assert got["records"] == len(stated), (ascii(asked), got)
+        assert len(stated) >= 2, (ascii(asked), stated)
+    # `.not` is the complement, and `.in` counts the values of each part.
+    whole = sum(rows.values())
+    one = await read("istanbul")
+    assert (await read("istanbul", ".not"))["total"] == whole - one["total"]
+    both = await read("istanbul,mu", ".in")
+    assert both["total"] == one["total"] + (await read("mu"))["total"]
+
+
 async def test_the_term_fact_reaches_the_facts(af, app_engine, monkeypatch) -> None:
     from gateway.routes.crm.facts import crm_facts
 

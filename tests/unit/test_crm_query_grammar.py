@@ -245,8 +245,8 @@ def test_in_compiles_to_or_of_the_eq_clauses() -> None:
     where = query_sql(_SCOPE, nodes, zone=_ZONE)
     assert " OR " in where.sql
     assert where.sql.startswith("((") and where.sql.endswith("))")
-    assert where.params["agf_qv0_0"] == ["paid"]
-    assert where.params["agf_qv0_1"] == ["sent"]
+    assert where.params["agf_qv0_0"] == ["Paid"]
+    assert where.params["agf_qv0_1"] == ["Sent"]
 
 
 # ── 3. The lowering table equals the old parameters ──────────────────────────

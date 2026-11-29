@@ -1912,14 +1912,18 @@ def _filter_value(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: 
     # holds a JSON array, and the array arm matches one of its options.
     # WS-53 §18.16 part 6: in any case, and each stored variant in *also*.
     # The CASE keeps the array read off a value that is no array.
-    # Task 4282: both sides trim a no-break space, as `_folded` does.
-    wanted = sorted({_folded(x) for x in (value, *also) if _folded(x)})
+    # Task 4377: the values are bound as they are, and Postgres alone trims and
+    # lowers both sides. Python lowers the dotted capital I and a capital
+    # sigma at the end of a word in another way, and it trims more spaces, so
+    # a value that the answer states would not be counted.
+    wanted = sorted({str(x) for x in (value, *also) if _folded(x)})
+    side = (f"ARRAY(SELECT lower(btrim(agf_w, {_TEXT_TRIM})) "
+            f"FROM unnest(CAST(:{v} AS text[])) AS agf_w)")
     return (
-        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) = ANY(CAST(:{v} AS text[])) OR "
+        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) = ANY({side}) OR "
         f"CASE WHEN jsonb_typeof({column} -> :{k}) = 'array' THEN EXISTS (SELECT 1 FROM "
         f"jsonb_array_elements_text({column} -> :{k}) agf_e "
-        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) = "
-        f"ANY(CAST(:{v} AS text[]))) ELSE false END)",
+        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) = ANY({side})) ELSE false END)",
         wanted or [""],
     )
 
@@ -2110,7 +2114,10 @@ async def text_matches(db: Any, org: str, scope: FieldScope, module: str,
     read: dict[str, Any] = {}
     for index, (name, value) in enumerate(pairs):
         ref = scope.fields.get(name)
-        if ref is None or ref.type not in ALIAS_TYPES or ref.parts or not str(value).strip():
+        # Task 4377: a field that the org hides names no stored value, so it
+        # takes no spelling and no short form.
+        if (ref is None or ref.type not in ALIAS_TYPES or ref.parts or not ref.visible
+                or not str(value).strip()):
             continue
         if ref.key not in read:
             found = await value_counts(db, org, module, ref.key, ALIAS_VALUES + 1)
