@@ -30,16 +30,18 @@ export interface LayoutBodyProps {
   titleOf: (id: string) => string;
   /** A control row above the table of a table workspace, such as the Columns menu (STU-LY-2b). */
   tableHeader?: ReactNode;
+  /** A control row above the stats of a dashboard, such as the period (STU-LY-7b). */
+  layoutHeader?: ReactNode;
 }
 
 /** The presets that this file draws. A later slice adds one. */
 export const DRAWN_LAYOUTS: readonly LayoutName[] = ["table_workspace", "board", "dashboard", "work_queue", "approval_queue"];
 
-export default function LayoutBody({ layout, regions, renderView, titleOf, tableHeader }: LayoutBodyProps) {
+export default function LayoutBody({ layout, regions, renderView, titleOf, tableHeader, layoutHeader }: LayoutBodyProps) {
   if (!DRAWN_LAYOUTS.includes(layout)) {
     return <p data-layout-pending={layout} className="text-sm text-muted-foreground">This layout is not drawn yet.</p>;
   }
-  if (layout === "dashboard") return <Dashboard regions={regions} renderView={renderView} titleOf={titleOf} />;
+  if (layout === "dashboard") return <Dashboard regions={regions} renderView={renderView} titleOf={titleOf} header={layoutHeader} />;
   if (layout === "work_queue" || layout === "approval_queue") {
     return <Queue layout={layout} regions={regions} renderView={renderView} titleOf={titleOf} />;
   }
@@ -68,7 +70,7 @@ export default function LayoutBody({ layout, regions, renderView, titleOf, table
  * labelled region, and the caller of `renderView` gives each one its own loading and error state, so one
  * failed tile never blanks the page.
  */
-function Dashboard({ regions, renderView, titleOf }: Pick<LayoutBodyProps, "regions" | "renderView" | "titleOf">) {
+function Dashboard({ regions, renderView, titleOf, header }: Pick<LayoutBodyProps, "regions" | "renderView" | "titleOf"> & { header?: ReactNode }) {
   const tile = (id: string) => {
     const node = renderView(id);
     // A stat with a long value takes two columns, so its number stays large enough to read (`StudioStat`).
@@ -82,6 +84,7 @@ function Dashboard({ regions, renderView, titleOf }: Pick<LayoutBodyProps, "regi
   }
   return (
     <div data-layout="dashboard" className="@container flex min-w-0 flex-col gap-3 sm:gap-4">
+      {header ?? null}
       {/* The width of the page decides, not of the window: the shell rail and the app rail take room (DESIGN_SYSTEM §6). */}
       <div data-dashboard-kpis className="grid grid-cols-2 gap-3 sm:gap-4 @3xl:grid-cols-4">{kpis}</div>
       {charts.length > 0 ? <div data-dashboard-charts className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-2">{charts}</div> : null}
