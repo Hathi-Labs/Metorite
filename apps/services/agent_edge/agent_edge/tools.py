@@ -3195,6 +3195,12 @@ HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
 #: session. ``agent_runs.AGENT_RUN_ROLES`` holds the same, and a pin test
 #: compares the two. Display data only: a role grants nothing.
 RUN_ROLES: tuple[str, ...] = ("orchestrator", "builder", "verifier", "reviewer", "merger")
+#: SW-115 (``agent_coordination.md`` §3.12.10 and §3.12.11). The topology of
+#: the team that the agent of a run leads. ``agent_runs.RUN_TOPOLOGIES`` holds
+#: the same, and a pin test compares the two. Display data only.
+RUN_TOPOLOGIES: tuple[str, ...] = (
+    "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic",
+    "hierarchical", "swarm", "debate")
 
 #: SW-32 (task 1049, D140.7). The plan of a run: at most 30 steps, each of at
 #: most 200 characters, with four statuses. The gateway holds the same
@@ -10290,7 +10296,7 @@ AGENT_MAP_KEYS: tuple[str, ...] = (
     "viewer")
 AGENT_MAP_SESSION_KEYS: tuple[str, ...] = (
     "id", "person", "name", "client", "state", "last_at", "run_count", "quiet_count",
-    "quiet_last_at", "role", "host", "host_kind", "host_source", "model",
+    "quiet_last_at", "role", "team", "topology", "host", "host_kind", "host_source", "model",
 )
 AGENT_MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
@@ -10303,8 +10309,13 @@ AGENT_MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 
 #: The keys of one line of who dispatched whom: the node id of the
 #: dispatcher and of the agent it dispatched. A copy of ``MAP_LINE_KEYS`` of
-#: SW-107. Any other key of a line never leaves the edge.
-AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
+#: SW-107. Any other key of a line never leaves the edge. SW-115 adds
+#: ``kind``, one of :data:`AGENT_MAP_LINE_KINDS`.
+AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to", "kind")
+#: SW-115 (§3.12.11). The kinds of a line and of a sub-agent. A copy of
+#: ``MAP_LINE_KINDS`` of the gateway, pinned equal by ``test_agent_map_r8.py``.
+AGENT_MAP_LINE_KINDS: tuple[str, ...] = (
+    "dispatched_by", "hands_off_to", "verifies", "reviews", "merges")
 
 #: SW-118. The keys of one "handed to" line of a handoff note. A copy of
 #: ``MAP_HANDOFF_KEYS`` of the gateway, and the most lines of one answer, a
@@ -10320,7 +10331,7 @@ _MAP_HANDOFF_TAKERS = frozenset({"agent", "person"})
 #: SW-116 adds ``job_kind`` and ``link``: a job is a child too.
 AGENT_MAP_CHILD_KEYS: tuple[str, ...] = (
     "child_id", "run_id", "session_id", "name", "state", "model", "age", "last_at",
-    "job_kind", "link",
+    "job_kind", "link", "kind",
 )
 
 #: The id of a session node: the first 24 hex characters of a sha256
@@ -10356,6 +10367,9 @@ _MAP_SESSION_SCHEMA = _object({
     "quiet_last_at": _NULLABLE_STRING,
     # SW-59a: the role of the session, one fixed word or null.
     "role": _NULLABLE_STRING,
+    # SW-115: the node id of the team, and the topology record, a fixed word
+    # or null. Both are display data.
+    "team": _NULLABLE_STRING, "topology": _NULLABLE_STRING,
     # SW-106: the machine, its kind, its source and the model. The machine and
     # the model are text that an agent wrote: untrusted. The kind and the
     # source are two fixed words, or null.
@@ -10377,7 +10391,9 @@ _MAP_RUN_SCHEMA = _object({
         "target": _SHAPED_OR_NULL,
     }), {"type": "null"}]},
 })
-_MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING})
+# SW-115: the kind of a line is a fixed word.
+_MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING,
+                            "kind": _NULLABLE_STRING})
 # SW-118: a "handed to" line. The kind and the taker are fixed words. The
 # person is a member address as untrusted text, or null when the viewer may
 # not see it.
@@ -10393,6 +10409,8 @@ _MAP_CHILD_SCHEMA = _object({
     # SW-116: the kind of a job is a fixed word. Its link is text that an
     # agent wrote. Both are null for a sub-agent.
     "job_kind": _NULLABLE_STRING, "link": _UNTRUSTED_OR_NULL,
+    # SW-115: the kind of the child, a fixed word.
+    "kind": _NULLABLE_STRING,
 })
 _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "people": {"type": "array", "items": _MAP_PERSON_SCHEMA},
@@ -10428,6 +10446,11 @@ _MAP_ROLES = frozenset(RUN_ROLES)
 #: SW-116. The five kinds of a job. :data:`JOB_KINDS` is defined further down,
 #: so the map holds the same list here, and a pin test holds the two equal.
 _MAP_JOB_KINDS = frozenset({"github_action", "ci_local", "merge_queue", "release", "review"})
+#: SW-115. The fixed words of the kind of a line, of the kind of a child (a
+#: line kind or a job kind) and of a topology.
+_MAP_LINE_KINDS = frozenset(AGENT_MAP_LINE_KINDS)
+_MAP_CHILD_KINDS = _MAP_LINE_KINDS | _MAP_JOB_KINDS
+_MAP_TOPOLOGIES = frozenset(RUN_TOPOLOGIES)
 
 
 def _map_word(value: Any, allowed: frozenset[str]) -> str | None:
@@ -10443,8 +10466,9 @@ def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
     """One session node (§3.12.2), with the pinned keys only. The person, the
     name of the session, the client, the machine and the model are untrusted
     text (§3.12.4 rule 3). The kind of machine, its source and the role
-    (SW-59a) are fixed words. A key that the gateway adds later does not leave until a slice maps it
-    here."""
+    (SW-59a) are fixed words. SW-115: ``team`` leaves only as a node id, and
+    ``topology`` only as a fixed word. A key that the gateway adds later does
+    not leave until a slice maps it here."""
     return {
         "id": _map_node(row.get("id")),
         "person": untrusted(row.get("person")),
@@ -10456,6 +10480,8 @@ def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
         "quiet_count": _map_count(row.get("quiet_count")),
         "quiet_last_at": _map_time(row.get("quiet_last_at")),
         "role": _map_word(row.get("role"), _MAP_ROLES),
+        "team": _map_node(row.get("team")),
+        "topology": _map_word(row.get("topology"), _MAP_TOPOLOGIES),
         "host": untrusted(row.get("host")),
         "host_kind": _map_word(row.get("host_kind"), _MAP_HOST_KINDS),
         "host_source": _map_word(row.get("host_source"), _MAP_HOST_SOURCES),
@@ -10505,10 +10531,12 @@ def map_run(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def map_line(row: Mapping[str, Any]) -> dict[str, Any]:
-    """One line of who dispatched whom (SW-107): ``from`` and ``to`` only,
-    each a node id in its shape or null. Any other key, such as a session
-    key or a machine, does not leave."""
-    return {key: _map_node(row.get(key)) for key in AGENT_MAP_LINE_KEYS}
+    """One line of who dispatched whom (SW-107): ``from`` and ``to``, each a
+    node id in its shape or null, and ``kind`` (SW-115), one of the fixed
+    words of :data:`AGENT_MAP_LINE_KINDS` or null. Any other key, such as a
+    session key or a machine, does not leave."""
+    return {"from": _map_node(row.get("from")), "to": _map_node(row.get("to")),
+            "kind": _map_word(row.get("kind"), _MAP_LINE_KINDS)}
 
 
 def map_handoff(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -10543,6 +10571,8 @@ def map_child(row: Mapping[str, Any]) -> dict[str, Any]:
         # SW-116: the kind of a job, one of five fixed words, and its link.
         "job_kind": _map_word(row.get("job_kind"), _MAP_JOB_KINDS),
         "link": untrusted(row.get("link")),
+        # SW-115: the kind of the child, a line kind or a job kind.
+        "kind": _map_word(row.get("kind"), _MAP_CHILD_KINDS),
     }
 
 
@@ -11333,6 +11363,15 @@ _PLAN_INPUT: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
+        # SW-115 (§3.12.11): the topology record of the team that the run leads.
+        "topology": {
+            "type": "string", "enum": list(RUN_TOPOLOGIES),
+            "description": ("The topology of the team that you lead: pipeline, router,"
+                            " fan_out, orchestrator_workers, creator_critic, hierarchical,"
+                            " swarm or debate. A value replaces the one that the run"
+                            " holds. Leave it out to keep it. It is display data only"
+                            " and grants nothing."),
+        },
     },
     "required": ["run_id", "steps"],
     "additionalProperties": False,
@@ -11348,9 +11387,13 @@ async def _set_run_plan(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     steps = args["steps"]
     for step in steps:
         _refuse_nul(step, ("content",))
+    payload: dict[str, Any] = {"steps": steps}
+    # SW-115: the topology goes in the body only when the agent sends one.
+    if args.get("topology") is not None:
+        payload["topology"] = args["topology"]
     _status, body = await _write(
         ctx, "PUT", RUN_PLAN_ROUTE, TEXT_RUN_NOT_FOUND,
-        path_params={"run_id": str(args["run_id"])}, json_body={"steps": steps},
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
         texts={409: TEXT_RUN_CONFLICT})
     activity = body.get("activity") if isinstance(body, dict) else None
     if not isinstance(activity, dict):
@@ -11370,13 +11413,15 @@ SET_RUN_PLAN = Tool(
         " with a count such as 3 of 7, and the run panel shows the list. Each"
         " call also counts as a thought: it keeps the run active. It also ends"
         " a wait, so post the wait after the plan. Send [] to"
-        " clear the plan. Use it only on your own open run." + _UNTRUSTED_NOTE
+        " clear the plan. Use it only on your own open run. An orchestrator"
+        " also sends topology: the shape of the team that it leads, for the"
+        " agent map. It is display data and grants nothing." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_PLAN_INPUT,
     output_schema=_PLAN_OUTPUT,
     route=RUN_PLAN_ROUTE,
-    params={"run_id": "run_id", "steps": "steps"},
+    params={"run_id": "run_id", "steps": "steps", "topology": "topology"},
     not_found=TEXT_RUN_NOT_FOUND,
     run=_set_run_plan,
     method="PUT",
@@ -13547,6 +13592,7 @@ __all__ = [
     "AGENT_MAP_HANDOFF_KEYS",
     "AGENT_MAP_KEYS",
     "AGENT_MAP_LINE_KEYS",
+    "AGENT_MAP_LINE_KINDS",
     "AGENT_MAP_ROUTE",
     "AGENT_MAP_RUNS_MAX",
     "AGENT_MAP_RUN_KEYS",
