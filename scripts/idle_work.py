@@ -20,7 +20,9 @@ Spec: ``project-docs/specs/engineering_practice.md`` §7b.11 (IDLE-0, task 4204)
 
 **The actions.** S1 and S2 (IDLE-2) save the worktree to a rescue ref
 (§7b.11.3) and change nothing in it: no file, no index, no branch. See
-``Rescuer``. S4 and S5 (IDLE-4) stop an idle session and release its runs, or
+``Rescuer``. S6 and S7 (IDLE-5) route each rescued item with a task: a NOTE and a
+task comment for its landing lane, or one daily digest comment for another
+person on the task. See ``Router``. S4 and S5 (IDLE-4) stop an idle session and release its runs, or
 release a stale run whose session is gone, each with a handoff. See
 ``Stopper``. S3 (IDLE-3) opens a draft PR for the branch, with a ``Task:``
 line and a ``Rescue: no review`` line, at most ``MAX_DRAFTS`` in one run. It
@@ -93,7 +95,7 @@ PERSON_HEAD_RE = re.compile(r"^(ishaan-|auto-revert/)")
 PROTECTED_HEAD_RE = re.compile(r"^(main|master|release|release/.*|green/.*|HEAD)$")
 SHORT_ID_RE = re.compile(r"\bmt-([0-9a-f]{8})\b")
 #: The states whose action is built. IDLE-3 to IDLE-5 add the others.
-BUILT_ACTIONS = frozenset({"S1", "S2", "S3", "S4", "S5"})
+BUILT_ACTIONS = frozenset({"S1", "S2", "S3", "S4", "S5", "S6", "S7"})
 #: The most draft PRs one run opens (IDLE-3). A backlog drains over several
 #: runs, so one pass never floods the repo or the reviewers' lists.
 #: Each draft starts a pr-check run, so the default is small.
@@ -164,7 +166,10 @@ class Finder:
                  lanes_dir: Path = LANES_DIR, proc: bool | None = None,
                  runs_reader: Callable[[], list[dict] | None] | None = None,
                  open_runs_reader: Callable[[], list[dict] | None] | None = None,
-                 releaser: Callable[[str, dict], bool] | None = None):
+                 releaser: Callable[[str, dict], bool] | None = None,
+                 task_reader: Callable[[str], dict | None] | None = None,
+                 commenter: Callable[[str, str], bool] | None = None,
+                 member: str = ""):
         self.now, self.machine, self.person, self.repo = now, machine, person, repo
         self.run, self.gh, self.claude = runner, gh, claude
         self.projects, self.keep_file, self.lanes_dir = projects, keep_file, lanes_dir
@@ -174,6 +179,11 @@ class Finder:
         #: and the release of one run with a handoff. None: no Metorite token.
         self.open_runs_reader = open_runs_reader
         self.releaser = releaser
+        #: IDLE-5: a task by its short id (id, project_id, assignees), a task
+        #: comment, and the email of the box member. None: no Metorite token.
+        self.task_reader = task_reader
+        self.commenter = commenter
+        self.member = member.lower()
         self.lines: list[tuple[str, str, str, str]] = []
         #: The index of each line whose action ran ("did" in the report).
         self.did: set[int] = set()
@@ -187,6 +197,10 @@ class Finder:
         #: S4 sessions and S5 runs, for the actions of IDLE-4.
         self.session_items: dict[str, dict] = {}
         self.run_items: dict[str, dict] = {}
+        #: IDLE-5: the rescued items (rescue refs and IDLE-3 drafts) with a task,
+        #: and their routes (state, item).
+        self.rescued: list[tuple[str, str]] = []
+        self.route_items: list[tuple[str, dict]] = []
         #: False when ``git worktree list`` failed: then no draft opens (the
         #: live-worktree guard of IDLE-3 has nothing to read).
         self.trees_ok = True
@@ -433,8 +447,83 @@ class Finder:
         for sha, ref in refs:
             name = ref.removeprefix("refs/heads/")
             task = self.rescue_task(sha)
-            self.add("RESCUE", name, task, "IDLE-5 decides S6 (a person) or S7 (a box lane)"
-                     if task else "no task found: report only")
+            self.add("RESCUE", name, task, "routed below (S6 or S7)" if task else "no task found: report only")
+            if task:
+                self.rescued.append((name, task))
+
+    def find_drafts(self) -> None:
+        """The open draft PRs that IDLE-3 opened (title ``Rescue: <head> (mt-...)``)."""
+        rc, out = self.run([self.gh, "pr", "list", "--state", "open", "--limit", "300",
+                            "--json", "number,title,isDraft"], self.repo, timeout=300)
+        try:
+            prs = json.loads(out) if rc == 0 else []
+        except ValueError:
+            prs = []
+        for pr in prs if isinstance(prs, list) else []:
+            title = str(pr.get("title") or "")
+            m = SHORT_ID_RE.search(title)
+            if pr.get("isDraft") and title.startswith("Rescue: ") and m:
+                self.rescued.append((f"PR #{pr.get('number')}", f"mt-{m.group(1)}"))
+
+    def lane_projects(self) -> dict[str, str]:
+        """``~/lanes/lane-projects.tsv``: project id TAB lane. A lane that is not on
+        keeper-lanes.txt is dropped, with an ERROR line (fenced in the tests)."""
+        keeper = self.names(self.lanes_dir / "keeper-lanes.txt")
+        out: dict[str, str] = {}
+        path = self.lanes_dir / "lane-projects.tsv"
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return out
+        for ln in lines:
+            ln = ln.split("#", 1)[0].strip()
+            if not ln:
+                continue
+            project, _, lane = (x.strip() for x in ln.partition("\t"))
+            if not project or not lane:
+                continue
+            if lane not in keeper:
+                self.add("ERROR", str(path), None, f"lane {lane} is not on keeper-lanes.txt: ignored")
+                continue
+            out[project] = lane
+        return out
+
+    def route(self) -> None:
+        """S6 and S7 for each rescued item with a task (7b.11.2, metorite-78 2026-11-29).
+
+        1. S7 when the task has an ``agent:<lane>`` assignee: that lane.
+        2. Else S7 when ``lane-projects.tsv`` maps the task's project: that lane.
+        3. Else S6 when an assignee is a person who is not the box member.
+        4. Else the item stays in the digest of the report, with no question."""
+        if not self.rescued:
+            return
+        if self.task_reader is None:
+            self.add("S6", "-", None, "skipped: no Metorite token on this machine, so no task to read")
+            return
+        lanes = self.lane_projects()
+        for target, short in self.rescued:
+            task = self.task_reader(short)
+            if not task:
+                self.add("DIGEST", target, short, "the task cannot be read")
+                continue
+            assignees = [str(a) for a in task.get("assignees") or []]
+            agent = next((a.split(":", 1)[1] for a in assignees if a.startswith("agent:")), None)
+            lane = agent or lanes.get(str(task.get("project_id") or ""))
+            item = {"target": target, "short": short, "task_id": str(task.get("id") or ""),
+                    "line": len(self.lines)}
+            if lane:
+                item["lane"] = lane
+                self.route_items.append(("S7", item))
+                self.add("S7", target, short, f"landing lane {lane}"
+                         + (" (its agent: assignee)" if agent else " (lane-projects.tsv)"))
+                continue
+            people = [a for a in assignees if "@" in a and a.lower() != self.member]
+            if people:
+                item["person"] = people[0]
+                self.route_items.append(("S6", item))
+                self.add("S6", target, short, f"ask {people[0]} (in the daily digest)")
+            else:
+                self.add("DIGEST", target, short, "no lane and no other person: report only")
 
     def rescue_task(self, sha: str) -> str | None:
         """The task through the source branch, never the ref name (7b.11.3)."""
@@ -485,6 +574,8 @@ class Finder:
         self.find_sessions(held, agents)
         self.find_runs(agents)
         self.find_rescues()
+        self.find_drafts()
+        self.route()
         self.find_delegated()
         return self.lines
 
@@ -507,6 +598,8 @@ class Finder:
             drafter = Drafter(self)
             for name, item in sorted(self.branch_items.items()):
                 drafter.open(name, item)
+        if states & {"S6", "S7"}:
+            Router(self).act(states)
         if states & {"S4", "S5"}:
             stopper = Stopper(self)
             if "S4" in states:
@@ -515,6 +608,94 @@ class Finder:
             if "S5" in states:
                 for run_id, item in sorted(self.run_items.items()):
                     stopper.release_stale(run_id, item)
+
+
+class Router:
+    """IDLE-5: act on the routes of :meth:`Finder.route`.
+
+    S7 writes one NOTE for the landing lane in ``~/lanes/merge-queue.log`` and
+    one comment on the task, once for each item. S6 sends each person ONE
+    digest a day: a single task comment that names them (an ``@`` mention
+    rings their bell) and lists all their items. ``ask_on_task`` asks only
+    the member of the connection, so it cannot reach another person. The
+    state file ``~/lanes/idle-routed.json`` keeps what was sent, so a run never
+    repeats an item, and never sends a second digest to a person on one day.
+    Fence: ``tests/unit/test_idle_work.py``."""
+
+    def __init__(self, finder: Finder):
+        self.f = finder
+        self.path = finder.lanes_dir / "idle-routed.json"
+        self.day = dt.datetime.fromtimestamp(finder.now, dt.UTC).strftime("%Y-%m-%d")
+        try:
+            self.state = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.state = {}
+        self.state.setdefault("s7", {})
+        self.state.setdefault("s6", {})
+
+    def save(self) -> None:
+        try:
+            self.path.write_text(json.dumps(self.state, indent=1, sort_keys=True), encoding="utf-8")
+        except OSError:
+            self.f.add("ERROR", str(self.path), None, "cannot write the routing state")
+
+    def note(self, i: int, text: str, *, did: bool = False) -> None:
+        s, t, k, r = self.f.lines[i]
+        self.f.lines[i] = (s, t, k, f"{r}; {text}")
+        if did:
+            self.f.did.add(i)
+
+    def act(self, states: set[str]) -> None:
+        if self.f.commenter is None:
+            return
+        if "S7" in states:
+            for state, item in self.f.route_items:
+                if state == "S7":
+                    self.land(item)
+        if "S6" in states:
+            by_person: dict[str, list[dict]] = {}
+            for state, item in self.f.route_items:
+                if state == "S6":
+                    by_person.setdefault(item["person"], []).append(item)
+            for person, items in sorted(by_person.items()):
+                self.digest(person, items)
+        self.save()
+
+    def land(self, item: dict) -> None:
+        key = f"{item['target']}|{item['short']}"
+        if key in self.state["s7"]:
+            return self.note(item["line"], f"already sent to {item['lane']} on {self.state['s7'][key]}")
+        text = (f"{item['lane']}: the rescued item {item['target']} belongs to your task "
+                f"{item['short']}. Take it over and land it, or close it (scripts/idle_work.py, IDLE-5).")
+        if not self.f.commenter(item["task_id"], text):
+            return self.note(item["line"], "not sent: the task comment failed")
+        line = (f"NOTE\tidle_work ({self.f.machine})\t{_iso(self.f.now)}: FOR {item['lane']}: "
+                f"{text}\n")
+        try:
+            with open(self.f.lanes_dir / "merge-queue.log", "a", encoding="utf-8") as fh:
+                fh.write(line)
+        except OSError:
+            return self.note(item["line"], "task comment sent, the NOTE failed")
+        self.state["s7"][key] = self.day
+        self.note(item["line"], f"sent to {item['lane']}", did=True)
+
+    def digest(self, person: str, items: list[dict]) -> None:
+        sent = self.state["s6"].get(person)
+        if sent == self.day:
+            for it in items:
+                self.note(it["line"], f"digest to {person} already sent today")
+            return
+        body = (f"@{person}, idle work holds {len(items)} rescued item(s) on your tasks. "
+                "Take each over, or say to close it:\n"
+                + "".join(f"- {it['target']} (task {it['short']})\n" for it in items)
+                + "\n(scripts/idle_work.py, IDLE-5: one digest a day.)")
+        if not self.f.commenter(items[0]["task_id"], body):
+            for it in items:
+                self.note(it["line"], "not sent: the digest comment failed")
+            return
+        self.state["s6"][person] = self.day
+        for it in items:
+            self.note(it["line"], f"in today's digest to {person}", did=True)
 
 
 #: The handoff that every release of IDLE-4 carries (a run is released only with one).
@@ -969,6 +1150,49 @@ def metorite_release(run_id: str, handoff: dict) -> bool:
     return True
 
 
+def metorite_task(short: str) -> dict | None:
+    """The task with this short id (search_tasks, then get_task), or None."""
+    m = _metorite()
+    if m is None:
+        return None
+    token, sid, aw = m
+    try:
+        hits = aw._payload(aw._rpc(token, sid, 5, "search_tasks", {"query": short, "limit": 2})).get("hits") or []
+        if len(hits) != 1:
+            return None  # no hit, or two tasks share the prefix: never guess
+        task = aw._payload(aw._rpc(token, sid, 6, "get_task", {"task_id": hits[0]["id"]})).get("task") or {}
+    except Exception:
+        return None
+    return {"id": task.get("id"), "project_id": task.get("project_id"),
+            "assignees": [_plain(a) for a in task.get("assignees") or []]}
+
+
+def metorite_comment(task_id: str, body: str) -> bool:
+    """One task comment. False on any failure."""
+    m = _metorite()
+    if m is None or not task_id:
+        return False
+    token, sid, aw = m
+    key = "idle5-" + hashlib.sha256(f"{task_id}|{body}".encode()).hexdigest()[:40]
+    try:
+        aw._rpc(token, sid, 7, "add_comment", {"task_id": task_id, "body": body, "idempotency_key": key})
+    except Exception:
+        return False
+    return True
+
+
+def metorite_member() -> str:
+    """The email of the member that the box token acts for, or ""."""
+    m = _metorite()
+    if m is None:
+        return ""
+    token, sid, aw = m
+    try:
+        return str(aw._payload(aw._rpc(token, sid, 8, "whoami", {})).get("email") or "")
+    except Exception:
+        return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Report the idle work on this machine, and act on the built states.")
     ap.add_argument("--dry-run", action="store_true", help="report, whatever IDLE_WORK_MODE says")
@@ -993,6 +1217,7 @@ def main(argv: list[str] | None = None) -> int:
     now = float(os.environ.get("IDLE_WORK_NOW") or time.time())
     f = Finder(now=now, machine=machine, person=person, runs_reader=metorite_runs,
                open_runs_reader=metorite_open_runs, releaser=metorite_release,
+               task_reader=metorite_task, commenter=metorite_comment, member=metorite_member(),
                gh=os.environ.get("IDLE_WORK_GH", "gh"), claude=os.environ.get("IDLE_WORK_CLAUDE", "claude"))
     f.scan()
     if asked:
