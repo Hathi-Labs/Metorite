@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.notes.core import _get_db, _log, _tenant_session, router
+from gateway.routes.notes.core import _log, _tenant_session, router
 from pydantic import BaseModel
 from sqlalchemy import text
 
