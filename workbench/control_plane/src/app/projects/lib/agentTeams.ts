@@ -187,15 +187,22 @@ function walkOrder<S extends Member>(head: S, lanes: readonly S[]): S[] {
  * The team of one unit of the whole tree: the head and its lanes. `null` when
  * the unit is no team: a lone session with no record and no sub-agent that
  * verifies or reviews.
+ *
+ * `all` is the whole group before any filter: the station filter, "working
+ * now", a topology count and the ended fold. The topology and the order come
+ * from `all`, so a filter never changes them. `lanes` are the lanes that draw.
  */
-export function teamOf(head: LensSession, lanes: readonly LensSession[]): Team | null {
-  const inferredTopology = inferTopology(head, lanes);
-  const topology = head.topology ?? inferredTopology;
+export function teamOf(head: LensSession, lanes: readonly LensSession[], all: readonly LensSession[] = lanes): Team | null {
+  const topology = head.topology ?? inferTopology(head, all);
   if (!topology) return null;
-  let ordered = [...lanes];
-  if (topology === "hierarchical" || topology === "swarm") ordered = walkOrder(head, lanes);
-  if (topology === "pipeline") ordered = ordered.map((l, i) => ({ l, i })).sort((a, b) => pipeRank(a.l) - pipeRank(b.l) || a.i - b.i).map((x) => x.l);
-  if (topology === "fan_out") ordered = [...ordered.filter((l) => l.role !== "merger"), ...ordered.filter((l) => l.role === "merger")];
+  let full = [...all];
+  if (topology === "hierarchical" || topology === "swarm") full = walkOrder(head, all);
+  if (topology === "pipeline") full = full.map((l, i) => ({ l, i })).sort((a, b) => pipeRank(a.l) - pipeRank(b.l) || a.i - b.i).map((x) => x.l);
+  if (topology === "fan_out") full = [...full.filter((l) => l.role !== "merger"), ...full.filter((l) => l.role === "merger")];
+  const drawn = new Set(lanes.map((l) => l.id));
+  const ordered = full.filter((l) => drawn.has(l.id));
+  // A lane that draws but is not in `all` (a caller that gives no `all`) goes last.
+  for (const l of lanes) if (!ordered.includes(l)) ordered.push(l);
   const members = [head, ...ordered];
   const layout: TeamLayout =
     ordered.length === 0
@@ -214,7 +221,7 @@ export function teamOf(head: LensSession, lanes: readonly LensSession[]): Team |
     inferred: head.topology === null,
     layout,
     ...checkCounts(members),
-    subTeams: topology === "hierarchical" ? subTeamsOf(head, ordered) : [],
+    subTeams: topology === "hierarchical" ? subTeamsOf(head, full, drawn) : [],
   };
 }
 
@@ -231,8 +238,12 @@ function checkCounts(members: readonly LensSession[]): Pick<Team, "reviewers" | 
   };
 }
 
-/** Hierarchical: each lane under the head that leads lanes, with the block under it. */
-function subTeamsOf(head: LensSession, ordered: readonly LensSession[]): SubTeam[] {
+/**
+ * Hierarchical: each lane under the head that leads lanes, with the block
+ * under it. The topology of a block reads the whole group. Its members are
+ * the ones that draw (`drawn`).
+ */
+function subTeamsOf(head: LensSession, ordered: readonly LensSession[], drawn: ReadonlySet<string>): SubTeam[] {
   const parent = parents(head, ordered);
   const under = (id: string, s: LensSession): boolean => {
     let at = parent.get(s.id);
@@ -246,17 +257,18 @@ function subTeamsOf(head: LensSession, ordered: readonly LensSession[]): SubTeam
   };
   const out: SubTeam[] = [];
   for (const lead of ordered) {
-    if (parent.get(lead.id) !== head.id) continue;
+    if (parent.get(lead.id) !== head.id || !drawn.has(lead.id)) continue;
     const block = ordered.filter((s) => under(lead.id, s));
-    if (block.length === 0) continue;
+    const shown = block.filter((s) => drawn.has(s.id));
+    if (block.length === 0 || shown.length === 0) continue;
     const inferred = inferTopology(lead, block) ?? "orchestrator_workers";
     out.push({
       id: `${teamNodeId(head.id)}:${lead.id}`,
       head: lead,
-      members: [lead, ...block],
+      members: [lead, ...shown],
       topology: lead.topology ?? inferred,
       inferred: lead.topology === null,
-      ...checkCounts([lead, ...block]),
+      ...checkCounts([lead, ...shown]),
     });
   }
   return out;

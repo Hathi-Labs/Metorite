@@ -71,7 +71,7 @@ import {
   scaleCounts,
   subsNodeId,
   toggleFold,
-  topologyCounts,
+  scopeTopologyCounts,
   topologySessions,
   treeNodeCount,
   wholeTree,
@@ -477,7 +477,7 @@ export function AgentLenses({
     if (!whole || !model || (!workingOnly && !topologyOnly)) return only;
     // AMR-8: the members of the teams of the picked topology, in the tree of the station filter.
     const teams = topologyOnly
-      ? topologySessions(wholeTree(model, { person: scope, only, ended, pin: selected, starts: seenStarts, me: mine }), topologyOnly)
+      ? topologySessions(wholeTree(model, { person: scope, ended, pin: selected, starts: seenStarts, me: mine }), topologyOnly)
       : null;
     // A topology with no team left filters nothing.
     const inTeam = teams && teams.size > 0 ? teams : null;
@@ -670,10 +670,11 @@ export function AgentLenses({
         ? [
             ...scaleFacts(scaleCounts(shape), { cut: shown?.cut ?? null, truncated: shown?.truncated ?? false, doneFolded }),
             // AMR-8: the topology counts join the one scale group. They add no second strip.
-            ...topologyFacts(topologyCounts(shape)),
+            // They read the tree before the filters, so no filter hides a count or changes a team.
+            ...topologyFacts(model ? scopeTopologyCounts(model, { person: scope, ended, pin: selected, starts: seenStarts, me: mine }) : []),
           ]
         : null,
-    [shape, shown, doneFolded],
+    [shape, shown, doneFolded, model, scope, ended, selected, seenStarts, mine],
   );
   const onStation = useCallback(
     (key: StationKey) => setPicked((old) => (old?.key === key && old.scope === scope ? null : { key, scope })),

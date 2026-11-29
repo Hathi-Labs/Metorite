@@ -7,13 +7,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { type GraphOptions, layoutGraph } from "../lib/agentGraph";
+import { GRAPH_H, type GraphOptions, layoutGraph } from "../lib/agentGraph";
 import { buildLensModel } from "../lib/agentLenses";
 import { run, session } from "../lib/agentLensesFixtures";
 import { parseAgentMap } from "../lib/agentMap";
 import { NEW_VIEW } from "../lib/agentScale";
 import { OPEN_TREE, toggleFold, wholeTree } from "../lib/agentTree";
-import { GraphCard, TeamFrame } from "./AgentGraphLens";
+import { GraphCard, ROLLUP_FIT, TeamFrame, foldHolder } from "./AgentGraphLens";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const sessions = [
@@ -72,5 +72,41 @@ describe("the frame of a team (AMR-8)", () => {
     } as unknown as Parameters<typeof GraphCard>[0]["data"];
     const out = text(renderToStaticMarkup(createElement(GraphCard, { data })));
     expect(out).toContain("Pipeline (inferred) · 3 agents · working");
+  });
+});
+
+describe("the review fixes of the frame (AMR-8)", () => {
+  const tree = wholeTree(model, { person: "" });
+  const open = layoutGraph(model, options());
+  const rolled = layoutGraph(model, options(toggleFold(OPEN_TREE, tree, "s:o", false)));
+  const cardOf = (g: typeof open, namesOnly: boolean) => {
+    const node = g.nodes.find((n) => n.id === "s:o")!;
+    const data = {
+      node, selected: false, dim: false, nowMs: NOW, nameOf: (e: string) => e, subsOpen: false, namesOnly,
+      onPick: () => {}, onFold: () => {}, onHover: () => {}, onToggleSubs: () => {}, onRest: () => {},
+      onBucket: () => {}, onPickSession: () => {}, onPickId: () => {}, reach: null,
+    } as unknown as Parameters<typeof GraphCard>[0]["data"];
+    return renderToStaticMarkup(createElement(GraphCard, { data }));
+  };
+
+  it("keeps the focus with the fold: the frame chevron and the card chevron name the same fold", () => {
+    expect(foldHolder(open, "s:o")).toBe("frame");
+    expect(foldHolder(rolled, "s:o")).toBe("node");
+    const lead = open.nodes.find((n) => n.id === "s:o")!;
+    const frameHtml = renderToStaticMarkup(createElement(TeamFrame, { data: { frame: open.frames![0], lead, onFold: () => {}, namesOnly: false } }));
+    expect(frameHtml).toContain('data-agent-fold="s:o"');
+    expect(cardOf(rolled, false)).toContain('data-agent-fold="s:o"');
+    // The open card holds no chevron of its own: the frame holds the fold.
+    expect(cardOf(open, false)).not.toContain('data-agent-fold="s:o"');
+  });
+
+  it("fits the rollup of a rolled-up team: its own line, and two large lines that fit the card", () => {
+    const tall = ROLLUP_FIT.pad + ROLLUP_FIT.nameLine + ROLLUP_FIT.team * ROLLUP_FIT.line;
+    expect(tall).toBeLessThanOrEqual(GRAPH_H.orch);
+    const small = cardOf(rolled, false);
+    expect(small).toMatch(/data-agent-rollup="" title="Pipeline \(inferred\) · 3 agents · working"/);
+    const large = cardOf(rolled, true);
+    expect(large).toContain('data-agent-rollup="large" title="Pipeline · 3 agents · working"');
+    expect(large).toContain("line-clamp-2");
   });
 });

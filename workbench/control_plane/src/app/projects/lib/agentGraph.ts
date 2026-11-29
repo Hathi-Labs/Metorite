@@ -66,7 +66,7 @@ import {
 } from "./agentLenses";
 import { type LineKind } from "./agentMap";
 import { type Place } from "./agentPlace";
-import { type SubTeam, type Team } from "./agentTeams";
+import { type SubTeam, type Team, lineLabel } from "./agentTeams";
 import {
   type FindPath,
   type TreeFolds,
@@ -183,6 +183,15 @@ export interface GraphEdge {
   line?: LineKind;
   /** AMR-8: the line runs from the bottom of the head to the top of a card in the row under it. */
   down?: boolean;
+  /** AMR-8: the bottom handle of the head that a `down` line leaves from, 0 to `DOWN_SLOTS` - 1. */
+  slot?: number;
+  /** AMR-8: a labelled line between two cards of one column runs left edge to left edge, through the gap. */
+  loop?: boolean;
+  /**
+   * AMR-8: the label of the line and its box, in a free spot near the card at
+   * the end of the line. A line with no free spot draws no label. Never on a card.
+   */
+  label?: { text: string; x: number; y: number; w: number; h: number };
 }
 
 /**
@@ -261,8 +270,12 @@ export interface OpenSubs {
  */
 export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 1240 } as const;
 /** AMR-7: the columns of the whole map. The machine column stands between the person and the orchestrator. */
-/** The rail stands clear of the sub-agent column (1148 + 230), with room for the trunk nodes. */
-export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 852, sub: 1148, rail: 1490 } as const;
+/**
+ * The rail stands clear of the sub-agent column (1216 + 230), with room for the trunk nodes.
+ * AMR-8: the gap between the orchestrator (612 + 214) and the agents is 94, so the
+ * label of a line ("hands off to") fits in it, clear of both cards.
+ */
+export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 920, sub: 1216, rail: 1560 } as const;
 export const GRAPH_W = {
   root: 142,
   person: 206,
@@ -298,7 +311,14 @@ export const TEAM_HEAD = 28;
 export const TEAM_PAD = 10;
 /** AMR-8: the room of the head of a nested frame, and the gap between the head and the row under it. */
 const NEST_HEAD = 24;
-const ROW_GAP = 30;
+const ROW_GAP = 40;
+/** AMR-8: the most cards on one line of a row. More wrap to the next line, so the rail stays in its column. */
+export const ROW_MAX = 3;
+/** AMR-8: the bottom handles of a head, so each line of a row leaves from its own point. */
+export const DOWN_SLOTS = 6;
+/** AMR-8: the size of the label of a line. The view draws the box at this size. */
+export const LABEL_H = 16;
+export const labelWidth = (text: string): number => Math.ceil(text.length * 6.2) + 10;
 
 /**
  * AMR-8. The centres of `n` boxes of `w` by `h` on a ring, the first at the
@@ -671,11 +691,19 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   const frames: GraphFrame[] = [];
   const graph: Graph = { nodes, edges, frames };
   const seen = new Set<string>();
-  const link = (from: string, to: string, kind: GraphEdgeKind, extra: Pick<GraphEdge, "line" | "down"> = {}) => {
+  const link = (from: string, to: string, kind: GraphEdgeKind, extra: Pick<GraphEdge, "line" | "down" | "slot"> = {}) => {
     const id = `${from}>${to}`;
     if (from === to || seen.has(id)) return;
     seen.add(id);
-    edges.push({ id, from, to, kind, side: false, ...(extra.line ? { line: extra.line } : {}), ...(extra.down ? { down: true } : {}) });
+    edges.push({
+      id,
+      from,
+      to,
+      kind,
+      side: false,
+      ...(extra.line ? { line: extra.line } : {}),
+      ...(extra.down ? { down: true, slot: extra.slot ?? 0 } : {}),
+    });
   };
   /** AMR-8: the SW-115 kind of the line from one session to another. */
   const lineOf = (from: string, to: string): LineKind | undefined => model.lineKinds?.get(lineKey(from, to));
@@ -765,7 +793,15 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
    * rows under it. The head draws the line only to a card that no other member
    * dispatched: the line of that member draws instead. Returns its bottom.
    */
-  const cardAt = (s: LensSession, head: LensSession, inTeam: ReadonlySet<string>, x: number, top: number, down: boolean): number => {
+  const cardAt = (
+    s: LensSession,
+    head: LensSession,
+    inTeam: ReadonlySet<string>,
+    x: number,
+    top: number,
+    down: boolean,
+    slot = 0,
+  ): number => {
     const id = sessionNodeId(s.id);
     const fade = fadeOf(s);
     put(
@@ -778,8 +814,8 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     own.add(s.id);
     rep.set(s.id, id);
     const hid = sessionNodeId(head.id);
-    if (s.dispatchers.includes(head.id)) link(hid, id, "dispatch", { line: lineOf(head.id, s.id), down });
-    else if (!s.dispatchers.some((d) => inTeam.has(d))) link(hid, id, "tree", { down });
+    if (s.dispatchers.includes(head.id)) link(hid, id, "dispatch", { line: lineOf(head.id, s.id), down, slot });
+    else if (!s.dispatchers.some((d) => inTeam.has(d))) link(hid, id, "tree", { down, slot });
     const bottom = subRows(s, top + (GRAPH_H.session + 6) * u, x);
     return Math.max(top + GRAPH_H.session * u, bottom - 6 * u);
   };
@@ -863,21 +899,25 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     const layout = inFrame && team ? team.layout : "column";
     const inTeam = new Set([orch.id, ...lanes.map((s) => s.id)]);
     if (layout === "row") {
-      // The head above, the lanes in a row under it, each with its rows under its card.
+      // The head above, the lanes in rows of at most ROW_MAX under it, each with its rows under its card.
       const step = GRAPH_W.session + COLUMN_GAP;
-      const xs = lanes.map((_, k) => TREE_X.orch + k * step);
+      const perLine = Math.min(lanes.length, ROW_MAX);
+      const xs = lanes.map((_, k) => TREE_X.orch + (k % ROW_MAX) * step);
       const headX =
         team?.topology === "debate" && lanes.length > 0
-          ? Math.round((xs[0] + xs[xs.length - 1] + GRAPH_W.session) / 2 - GRAPH_W.orch / 2)
+          ? Math.round((xs[0] + xs[perLine - 1] + GRAPH_W.session) / 2 - GRAPH_W.orch / 2)
           : TREE_X.orch;
       const top = y;
       putOrch(headX, top);
       // The head's own rows stand to its right, in the band of the head.
       const headBottom = Math.max(top + tall, subRows(orch, top, headX + GRAPH_W.orch + COLUMN_GAP) - 6 * u);
-      const laneTop = headBottom + ROW_GAP * u;
+      let lineTop = headBottom + ROW_GAP * u;
       let bottom = headBottom;
       lanes.forEach((s, k) => {
-        bottom = Math.max(bottom, cardAt(s, orch, inTeam, xs[k], laneTop, true));
+        if (k > 0 && k % ROW_MAX === 0) lineTop = bottom + ROW_GAP * u;
+        // Each line leaves the head from its own point, left to right as the cards stand.
+        const slot = Math.min(DOWN_SLOTS - 1, Math.floor((k * DOWN_SLOTS) / lanes.length));
+        bottom = Math.max(bottom, cardAt(s, orch, inTeam, xs[k], lineTop, true, slot));
       });
       y = bottom + GAP * u;
       return top + tall / 2;
@@ -1085,7 +1125,45 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   if (path) graph.matches = [...path.matches].filter((id) => own.has(id)).map(sessionNodeId);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (const edge of edges) edge.side = byId.get(edge.to)!.x <= byId.get(edge.from)!.x;
+  placeLabels(graph, u);
   return graph;
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+const hits = (a: Box, b: Box): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/**
+ * AMR-8. The label of each line of a SW-115 kind, in a free spot near the card
+ * at its end: above the card for a line from the head of a row, else in the gap
+ * left of the card. Then above or under the card. A spot on any node or on
+ * another label is not free. A line with no free spot draws no label.
+ *
+ * A labelled line between two cards of one column runs left edge to left edge
+ * (`loop`), so it and its label stay in the gap, clear of the sub-agent rows.
+ */
+function placeLabels(graph: Graph, u: number): void {
+  // The head of each frame holds its chip and its count: no label goes there.
+  const taken: Box[] = (graph.frames ?? []).map((f) => ({ x: f.x, y: f.y, w: f.w, h: (f.nested ? NEST_HEAD : TEAM_HEAD) * u }));
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const edge of graph.edges) {
+    const text = lineLabel(edge.line);
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!text || !from || !to) continue;
+    if (edge.side && !edge.down && Math.abs(from.x - to.x) < 1) edge.loop = true;
+    const w = labelWidth(text) * u;
+    const h = LABEL_H * u;
+    const gap = 6 * u;
+    const at = (cx: number, cy: number): Box => ({ x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), w, h });
+    const above = at(to.x + to.w / 2, to.y - gap - h / 2);
+    const left = at(to.x - gap - w / 2, to.y + to.h / 2);
+    const under = at(to.x + to.w / 2, to.y + to.h + gap + h / 2);
+    const spots = edge.down ? [above, left, under] : [left, above, under];
+    const free = spots.find((b) => !graph.nodes.some((n) => hits(b, n)) && !taken.some((t) => hits(b, t)));
+    if (!free) continue;
+    taken.push(free);
+    edge.label = { text, ...free };
+  }
 }
 
 /**

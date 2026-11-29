@@ -41,7 +41,8 @@ export const subsNodeId = (sessionId: string): string => `u:${sessionId}`;
 
 /** One orchestrator and its lanes, or one lane with no orchestrator. */
 export type TreeUnit =
-  | { kind: "group"; orch: LensSession; lanes: LensSession[] }
+  /** AMR-8: `all` is the whole group before the filters, so a filter never changes its topology. */
+  | { kind: "group"; orch: LensSession; lanes: LensSession[]; all?: LensSession[] }
   | { kind: "lane"; session: LensSession };
 
 export interface TreeMachine {
@@ -92,7 +93,7 @@ const unitSessions = (unit: TreeUnit): LensSession[] =>
  * lanes, or a team of one (`teamOf`). `null` when the unit is no team.
  */
 export function unitTeam(unit: TreeUnit): Team | null {
-  return unit.kind === "group" ? teamOf(unit.orch, unit.lanes) : teamOf(unit.session, []);
+  return unit.kind === "group" ? teamOf(unit.orch, unit.lanes, unit.all ?? unit.lanes) : teamOf(unit.session, []);
 }
 
 /**
@@ -113,7 +114,7 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
     const units: TreeUnit[] = [];
     for (const group of orderGroups(p.groups, options.starts)) {
       const lanes = group.sessions.filter(keep);
-      if (group.orch && (lanes.length > 0 || keep(group.orch))) units.push({ kind: "group", orch: group.orch, lanes });
+      if (group.orch && (lanes.length > 0 || keep(group.orch))) units.push({ kind: "group", orch: group.orch, lanes, all: group.sessions });
       else for (const s of lanes) units.push({ kind: "lane", session: s });
     }
     if (units.length === 0) continue;
@@ -313,6 +314,16 @@ export function topologyCounts(tree: WholeTree): TopologyCount[] {
     by.set(team.topology, c);
   }
   return TOPOLOGIES.flatMap((t) => (by.has(t) ? [by.get(t)!] : []));
+}
+
+/**
+ * AMR-8. The topology counts of the scale group. They read the tree of the
+ * scope and the ended fold, before the station filter, "working now" and a
+ * topology count narrow it. So each count stays on the strip, and a member
+ * can pick another topology while one is on.
+ */
+export function scopeTopologyCounts(model: LensModel, options: Omit<TreeOptions, "only">): TopologyCount[] {
+  return topologyCounts(wholeTree(model, { ...options, only: null }));
 }
 
 /** AMR-8. The sessions of the teams of one topology: a count of the scale group narrows the map to them. */

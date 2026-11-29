@@ -11,6 +11,7 @@ import {
   type GraphFrame,
   type GraphNode,
   type GraphOptions,
+  ROW_MAX,
   TEAM_HEAD,
   TREE_X,
   layoutGraph,
@@ -30,7 +31,16 @@ import {
   teamRollupParts,
   topologyChip,
 } from "./agentTeams";
-import { OPEN_TREE, type TreeFolds, outlineRows, toggleFold, topologyCounts, topologySessions, wholeTree } from "./agentTree";
+import {
+  OPEN_TREE,
+  type TreeFolds,
+  outlineRows,
+  scopeTopologyCounts,
+  toggleFold,
+  topologyCounts,
+  topologySessions,
+  wholeTree,
+} from "./agentTree";
 
 const ANA = "ana@x.test";
 const NOW = Date.parse("2026-11-26T12:00:00Z");
@@ -460,5 +470,154 @@ describe("the bounded map of Active keeps no frame (AMR-8)", () => {
     const model = mapOf([ORCH("o"), session("a", { role: "reviewer" })], [run("r-o", "o"), run("r-a", "a")], [{ from: "o", to: "a", kind: "reviews" }]);
     const g = layoutGraph(buildLensModel(model, new Map(), { email: ANA }), options({ whole: null, mode: "active" }));
     expect(g.frames ?? []).toEqual([]);
+  });
+});
+
+/* ── Review fixes of 2037bbb23e ─────────────────────────────────────────── */
+
+type Box = { x: number; y: number; w: number; h: number };
+const overlap = (a: Box, b: Box) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+describe("the label of each line stands in a free spot (AMR-8 review, P1)", () => {
+  const fixtures: Array<[string, LensModel]> = [
+    [
+      "creator_critic",
+      modelOf([session("c", { role: "builder" }), session("k", { role: "reviewer" })], [{ from: "c", to: "k", kind: "reviews" }]),
+    ],
+    [
+      "fan_out",
+      modelOf([ORCH("o"), session("a", { role: "builder" }), session("b", { role: "builder" }), session("m", { role: "merger" })], [
+        { from: "o", to: "a", kind: "hands_off_to" },
+        { from: "o", to: "b", kind: "hands_off_to" },
+        { from: "o", to: "m", kind: "merges" },
+      ]),
+    ],
+    [
+      "pipeline",
+      modelOf([ORCH("o"), session("b", { role: "builder" }), session("v", { role: "verifier" }), session("r", { role: "reviewer" })], [
+        { from: "o", to: "b", kind: "hands_off_to" },
+        { from: "o", to: "v", kind: "verifies" },
+        { from: "o", to: "r", kind: "reviews" },
+      ]),
+    ],
+    [
+      "debate",
+      modelOf([ORCH("j"), session("x", { role: "reviewer" }), session("y", { role: "reviewer" })], [
+        { from: "j", to: "x", kind: "reviews" },
+        { from: "j", to: "y", kind: "reviews" },
+      ]),
+    ],
+    [
+      "swarm",
+      modelOf(["p1", "p2", "p3", "p4"].map((id) => session(id, { role: "builder" })), [
+        { from: "p1", to: "p2", kind: "hands_off_to" },
+        { from: "p2", to: "p3", kind: "hands_off_to" },
+        { from: "p3", to: "p4", kind: "hands_off_to" },
+      ]),
+    ],
+    [
+      "hierarchical",
+      modelOf([ORCH("top"), ORCH("mid"), session("w1", { role: "builder" }), session("w2", { role: "verifier" })], [
+        { from: "top", to: "mid" },
+        { from: "mid", to: "w1", kind: "hands_off_to" },
+        { from: "mid", to: "w2", kind: "verifies" },
+      ]),
+    ],
+  ];
+
+  for (const [topology, model] of fixtures) {
+    it(`${topology}: each label is inside no card, no row and no other label`, () => {
+      const g = layoutGraph(model, options());
+      expect(g.frames!.find((f) => !f.nested)!.team.topology).toBe(topology);
+      const labelled = g.edges.filter((e) => e.label);
+      const kinds = g.edges.filter((e) => e.line && e.line !== "dispatched_by");
+      // Every line of a kind finds a free spot for its label in these teams.
+      expect(labelled.map((e) => e.id).sort()).toEqual(kinds.map((e) => e.id).sort());
+      for (const e of labelled) {
+        for (const n of g.nodes) expect(overlap(e.label!, n), `${e.id} on ${n.id}`).toBe(false);
+        for (const f of labelled) if (f !== e) expect(overlap(e.label!, f.label!), `${e.id} on ${f.id}`).toBe(false);
+      }
+    });
+  }
+
+  it("Creator and critic: the reviews label stands whole in the gap between the two cards", () => {
+    const g = layoutGraph(fixtures[0][1], options());
+    const line = g.edges.find((e) => e.line === "reviews")!;
+    const [c, k] = [card(g, "c"), card(g, "k")];
+    expect(line.label!.x).toBeGreaterThanOrEqual(c.x + c.w);
+    expect(line.label!.x + line.label!.w).toBeLessThanOrEqual(k.x);
+    expect(line.label!.text).toBe("reviews");
+  });
+
+  it("Pipeline: each label stands just above its own card, and each line leaves the head from its own point", () => {
+    const g = layoutGraph(fixtures[2][1], options());
+    const lines = g.edges.filter((e) => e.from === "s:o" && e.down).sort((a, b) => card(g, a.to.slice(2)).x - card(g, b.to.slice(2)).x);
+    expect(lines.map((e) => e.slot)).toEqual([...new Set(lines.map((e) => e.slot))].sort((a, b) => a! - b!));
+    for (const e of lines) {
+      const end = node(g, e.to);
+      expect(e.label!.y + e.label!.h).toBeLessThanOrEqual(end.y);
+      expect(Math.abs(e.label!.x + e.label!.w / 2 - (end.x + end.w / 2))).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("a line between two cards of one column runs through the gap at their left, with its label there", () => {
+    const g = layoutGraph(fixtures[5][1], options());
+    const line = g.edges.find((e) => e.from === "s:mid" && e.to === "s:w1")!;
+    expect(line.loop).toBe(true);
+    expect(line.label!.x + line.label!.w).toBeLessThanOrEqual(TREE_X.session);
+  });
+});
+
+describe("a filter never changes a team or hides a topology count (AMR-8 review, P2)", () => {
+  const model = modelOf(
+    [
+      ORCH("o1"),
+      session("b1", { role: "builder", state: "working" }),
+      session("v1", { role: "verifier", state: "quiet" }),
+      ORCH("o3"),
+      session("x", { role: "builder" }),
+      session("y", { role: "builder" }),
+      session("m", { role: "merger" }),
+    ],
+    [
+      { from: "o1", to: "b1" },
+      { from: "o1", to: "v1" },
+      { from: "o3", to: "x" },
+      { from: "o3", to: "y" },
+      { from: "o3", to: "m" },
+    ],
+  );
+
+  it("infers the team from the whole group, so a filter that drops the verifier keeps the Pipeline", () => {
+    const only = new Set(["o1", "b1", "o3", "x", "y", "m"]);
+    const tree = wholeTree(model, { person: "", only });
+    const g = layoutGraph(model, options({ only }));
+    expect(frame(g, "o1").team.topology).toBe("pipeline");
+    expect(frame(g, "o1").team.members.map((s) => s.id)).toEqual(["o1", "b1"]);
+    expect(topologyCounts(tree).map((c) => c.topology)).toEqual(["pipeline", "fan_out"]);
+  });
+
+  it("counts the topologies before the filters, so every count stays while one is on", () => {
+    const pipelines = topologySessions(wholeTree(model, { person: "" }), "pipeline");
+    const narrowed = wholeTree(model, { person: "", only: pipelines });
+    expect(topologyCounts(narrowed).map((c) => c.topology)).toEqual(["pipeline"]);
+    expect(scopeTopologyCounts(model, { person: "" }).map((c) => c.topology)).toEqual(["pipeline", "fan_out"]);
+  });
+});
+
+describe("a long row wraps (AMR-8 review, P2)", () => {
+  it("puts at most ROW_MAX cards on a line, and keeps the rail in its column", () => {
+    const lanes = ["a", "b", "c", "d", "e", "f", "g"];
+    const model = modelOf(
+      [ORCH("o"), ...lanes.map((id, i) => session(id, { role: i === 0 ? "builder" : "verifier" }))],
+      lanes.map((id) => ({ from: "o", to: id, kind: "verifies" })),
+    );
+    const g = layoutGraph(model, options({ rail: { board: batonBoard(model.sessions, NOW), picked: null } }));
+    const cards = lanes.map((id) => card(g, id));
+    expect(new Set(cards.map((n) => n.x)).size).toBe(ROW_MAX);
+    expect(new Set(cards.map((n) => n.y)).size).toBe(Math.ceil(lanes.length / ROW_MAX));
+    for (const st of g.nodes.filter((n) => n.kind === "station")) expect(st.x).toBe(TREE_X.rail);
+    expectNoCardOverlap(g);
   });
 });

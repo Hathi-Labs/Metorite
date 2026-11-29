@@ -1225,16 +1225,24 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 1. **A team.** A team is an orchestrator or a judge, its lanes of the same person, and their verifiers and reviewers. It is the group of `buildLensModel`, so the map adds no second grouping. A lane of another person stays under that person. Its line still joins the two. A session with no lane is a team of one when it holds a record. A sub-agent that verifies or reviews makes one too. `teamOf` in `lib/agentTeams.ts` holds the rule.
 2. **The frame.** On the whole map, the cards of a team draw inside ONE rounded frame, behind the cards and the lines. The frame has a chip with the topology name and a count, such as "4 agents · 2 reviewers". The reviewers are the lanes of the role `reviewer` and the sub-agents of the kind `reviews`. The verifiers count the same way. A frame is no node. It holds no line and counts in no bound, and only its chip and its chevron take a press. `layoutGraph` places it (`Graph.frames`).
 3. **The record first.** The chip reads the SW-115 record of the head (`topology` on the session node). With no record, `inferTopology` infers it from the SW-59a roles and the lines, and the chip says "Pipeline (inferred)". The rules, in order: a lane that leads lanes makes Hierarchical when it is an orchestrator, and else Swarm. An orchestrator with two or more lanes that all review makes Debate. A merger and two or more builders make Fan-out. A verifier lane makes Pipeline. One builder and one reviewer make Creator and critic. A builder and a reviewer make Pipeline. Any other team is Orchestrator and workers. A Router reads only from a record.
+   - **No filter changes a team.** The inference reads the whole group, before the station filter, "working now", a topology count and the ended fold. A filter changes only which cards draw.
 4. **The places inside a frame** (`Team.layout`):
    - Orchestrator and workers, Router, Fan-out and Creator and critic: the head left, the lanes in a column. Fan-out puts the merger last. Creator and critic stand side by side.
-   - Pipeline: the head above, then a row of builder, verifier, reviewer and merger, from left to right. Each line runs from the bottom of the head to the top of a card.
+   - Pipeline: the head above, then a row of builder, verifier, reviewer and merger, from left to right. Each line leaves the head from its own point and ends at the top centre of its card.
+   - A row holds at most 3 cards on a line (`ROW_MAX`). More cards wrap to the next line, so the rail stays in its column.
    - Debate: the sides in a row, with the judge above and centred.
    - Swarm of three or more: the peers on a ring, the head at the top. `ringSpots` grows the ring until no two cards overlap.
    - Hierarchical: the column, with a nested frame around each sub-orchestrator under the head and its lanes. A deeper sub-orchestrator stays in the block of its parent.
-   - In a row or a ring, the child rows of a card stand under the card. A row or a ring can be wider than the sub-agent column. Then the rail stands right of it.
+   - In a row or a ring, the child rows of a card stand under the card. A ring can be wider than the sub-agent column. Then the rail stands right of it.
+   - The gap between the orchestrator column and the agent column is 94 px on the whole map, so a label fits between two cards.
 5. **The lines.** A line between two cards says its SW-115 kind: "hands off to", "verifies", "reviews" or "merges". A line of the kind `dispatched_by` has no label. In a frame, a lane that another member dispatched draws only the line of that member. The head draws no second line to it.
+   - **The label stands in a free spot** (`placeLabels`). It goes above the card for a line of a row, else in the gap left of the card. Then it tries above or under the card. A spot on a card, a row, a frame head or another label is not free. A line with no free spot draws no label.
+   - A labelled line between two cards of one column runs through the gap at their left. So it and its label stay clear of the sub-agent rows.
 6. **Roll up a team.** The chevron of the frame is the AMR-7 fold of the orchestrator. It rolls the team into the orchestrator card. That card keeps the place of the frame and says "Pipeline · 3 agents · working". A member that needs the viewer adds "1 needs you". The folds are the one `TreeFolds`. A team of one and a nested frame have no chevron.
-7. **Filter by topology.** The scale group of AMR-7 adds a count for each topology, such as "2 pipelines · 1 fan-out" (`topologyFacts`). Its tip says how many the map inferred. A click narrows the map to the teams of that topology, and a second click clears it. A nested sub-team counts no team of its own. No second strip.
+   - **The focus follows the fold.** A fold moves the chevron from the frame to the card, and an unfold moves it back. When a chevron had the focus, the focus moves to the chevron that holds the fold now (`foldHolder`).
+   - **The rollup fits.** The rolled-up card says its rollup on a line of its own, and its title holds the whole text. Under 60 % zoom it takes two large lines (`ROLLUP_FIT.team`), and "(inferred)" stays in the title.
+   - The frame chevron is a tab stop just before its head card. In the minimap, a frame is an outline only.
+7. **Filter by topology.** The scale group of AMR-7 adds a count for each topology, such as "2 pipelines · 1 fan-out" (`topologyFacts`). Its tip says how many the map inferred. A click narrows the map to the teams of that topology, and a second click clears it. The counts read the tree before the filters, so each count stays while a filter is on. A nested sub-team counts no team of its own. No second strip.
 8. **Display only.** The record, the inference and the line kind grant nothing and change no access (D140.2, §3.12.4 rule 2).
 9. **The phone.** In the AMR-7 outline, a team is one level. Its orchestrator row, or the row of a team of one, shows its topology chip. Its lanes follow the order of the frame.
 10. **Active.** The bounded map of Active draws no frame and no line label. It does not change.
@@ -2749,6 +2757,7 @@ They keep their own gates.
 - **Fence.** `lib/agentTeams.test.ts` and `components/AgentTeamFrame.test.ts`. The write: `tests/unit/test_mcp_edge_run_plan.py` and `tests/unit/test_agent_map_r8.py` (SW-115).
 - **Risk.** STANDARD (UI, the one pure layout function). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-7, AMR-11, SW-115.
 - **Built, 2026-11-29.** Items 1 to 10 of §3.12.16 are built, client only.
+- **Review fixes, 2026-11-29.** The labels stand in free spots, and a filter changes no team and hides no count. The focus follows the fold, and a row wraps at 3 cards. The lines of a row leave the head from their own points, and the rollup fits.
 
 #### SW-39 · Child runs
 
