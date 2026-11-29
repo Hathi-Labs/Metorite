@@ -254,6 +254,16 @@ BOX_HOST_KIND = "server"
 RunRole = Literal["orchestrator", "builder", "verifier", "reviewer", "merger"]
 #: The roles, in the order of the spec. The CHECK of the migration holds them.
 AGENT_RUN_ROLES: tuple[str, ...] = ("orchestrator", "builder", "verifier", "reviewer", "merger")
+#: SW-115 (``agent_coordination.md`` §3.12.10 and §3.12.11). The topology of
+#: the team that the agent of a run leads. Display data only: it grants
+#: nothing (R7). The edge holds a copy (``tools.RUN_TOPOLOGIES``), and
+#: ``test_agent_label_fence.py`` pins the two equal.
+RunTopology = Literal["pipeline", "router", "fan_out", "orchestrator_workers",
+                      "creator_critic", "hierarchical", "swarm", "debate"]
+#: The topologies, in the order of the spec. The CHECK of the migration holds them.
+RUN_TOPOLOGIES: tuple[str, ...] = (
+    "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic",
+    "hierarchical", "swarm", "debate")
 #: SW-107 (``agent_coordination.md`` §3.12.3). ``dispatched_by`` of a body is
 #: the id of a run, else 422 at the schema. The edge has the same pattern.
 DISPATCHED_BY_PATTERN = (
@@ -675,11 +685,16 @@ class PlanStepIn(BaseModel):
 
 class PlanIn(BaseModel):
     """``PUT /projects/agent-runs/{id}/plan`` (SW-32, D140.7). The list
-    replaces the whole plan. An empty list clears it."""
+    replaces the whole plan. An empty list clears it.
+
+    SW-115: ``topology`` is the topology of the team that the agent leads,
+    one of :data:`RUN_TOPOLOGIES`, else 422 at the schema. A value replaces
+    the one that the run holds, and no value keeps it. Display data only."""
 
     model_config = ConfigDict(extra="forbid")
 
     steps: list[PlanStepIn] = Field(max_length=MAX_PLAN_STEPS)
+    topology: RunTopology | None = None
 
 
 #: The two options of every typed archive request. The server fixes them,
@@ -5763,8 +5778,13 @@ async def set_run_plan(
     * **A heartbeat.** The call writes one ``action`` activity, with the
       counts as its parameters. The plan itself stays in ``plan``, so the
       step text is in no activity and in no comment.
+    * **The topology (SW-115).** A ``topology`` in the body replaces the one
+      of the run, in the same write as the plan. No ``topology`` keeps it.
+      It goes through the same checks as the plan, so a run of another
+      member or another client gets the same 404 or 403.
 
-    Fence: ``tests/unit/test_agent_runs_r8.py`` (the plan tests).
+    Fence: ``tests/unit/test_agent_runs_r8.py`` (the plan tests) and
+    ``tests/unit/test_agent_map_r8.py`` (``TestTheLineKinds``).
     """
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
@@ -5790,9 +5810,10 @@ async def set_run_plan(
             action=PLAN_ACTION, parameters=counts,
         )
         await db.execute(
-            text("UPDATE pm_agent_runs SET plan = CAST(:plan AS jsonb)"
+            text("UPDATE pm_agent_runs SET plan = CAST(:plan AS jsonb),"
+                 " topology = COALESCE(CAST(:topology AS text), topology)"
                  " WHERE id = CAST(:rid AS uuid)"),
-            {"plan": _jsonb(steps), "rid": run_id},
+            {"plan": _jsonb(steps), "topology": payload.topology, "rid": run_id},
         )
         out_run = (await _runs_out(db, [await _load_run(db, run_id)]))[0]
         out_activity = _activity_out(written.activity)
