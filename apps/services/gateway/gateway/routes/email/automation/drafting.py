@@ -3737,13 +3737,14 @@ def _people_set(values: Any) -> frozenset[str]:
     return frozenset(out)
 
 
-def _live_is_stored_draft(live: Any, row: Any, sig: str) -> bool:
+def _live_is_stored_draft(live: Any, row: Any, forms: SignatureForms) -> bool:
     """True when the provider's live draft *live* is the stored copy *row*:
     the same text (the fold of :func:`_live_is_chat_text`), the same subject,
-    the same To, Cc and Bcc, and no file on either side (task 3978)."""
+    the same To, Cc and Bcc, and no file on either side (task 3978). SG-5a:
+    each text drops the form that it holds (``_fold_own``)."""
     stored = {k: _addresses_of(getattr(row, k)) for k in
               ("to_addresses", "cc_addresses", "bcc_addresses")}
-    return (_fold_draft(sig, _live_draft_text(live)) == _fold_draft(sig, row.body_text or "")
+    return (_fold_own(forms, _live_draft_text(live)) == _fold_own(forms, row.body_text)
             # Case folds: Outlook's createReply names a reply draft "RE: x",
             # and the stored copy says "Re: x" until the next sync.
             and " ".join(str(getattr(live, "subject", "") or "").split()).casefold()
@@ -3797,7 +3798,7 @@ async def trash_chat_draft_live(
             {"id": draft_id, "user_id": owner})).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Draft not found")
-        sig = await _account_signature(db, str(row.account_id))
+        forms = await _account_forms(db, str(row.account_id))
         provider, pmid, account_id, store = await _provider_for_message(db, draft_id, owner)
     # The read at the provider, with no session open.
     live = await _read_live_draft(provider, pmid)
@@ -3809,7 +3810,7 @@ async def trash_chat_draft_live(
         except Exception as exc:  # the next sign-in refreshes again
             _log.warning("email.chat_draft_creds_unsaved", error=type(exc).__name__)
     ok = (live is not None and str(row.folder or "").lower() in ("drafts", "draft")
-          and _live_is_stored_draft(live, row, sig))
+          and _live_is_stored_draft(live, row, forms))
     if not ok:
         raise HTTPException(
             status_code=409,
