@@ -34,7 +34,7 @@
 -- acb_auth/agent_oauth.py holds the one copy of each rule (`BOX_*`).
 --
 -- The number (R1): 535 was booked for task 1923 when the branch took main
--- (main's top was 534). Check it again at merge. Pinned by
+-- (main's top was 534). The merge gate renumbered it to 539, above main's 536. Pinned by
 -- tests/unit/test_agent_box_health_r8.py, which finds this file by CONTENT,
 -- never by number.
 -- ============================================================================

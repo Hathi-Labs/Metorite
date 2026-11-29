@@ -304,7 +304,7 @@ async def test_the_purge_forgets_each_crm_key_of_the_member_and_no_other() -> No
 #: decision. A NEW table keyed by a member email must join the purge
 #: (`routes/admin/members._PURGE_DELETES`), or this list, with a reason.
 KNOWN_UNPURGED: dict[str, str] = {
-    "agent_box_health": "SW-77a: deleted by the cascade of its agent_connection (535), so it follows that row",
+    "agent_box_health": "SW-77a: deleted by the cascade of its agent_connection (539), so it follows that row",
     "agent_connection": "WS-55, before CRM-Q33",
     "artifact_member": "artifacts, before CRM-Q33",
     "calendar_task_links": "CE-13: deleted by the cascade of the connection delete in the purge (426)",

@@ -2223,7 +2223,7 @@ They keep their own gates.
 
 #### SW-77a · The box heartbeat: the write of the machine record
 
-**Built and dark (2026-11-29, migration 535), behind `AGENT_BOX_HEALTH_ORGS`.** The write is on main. The read and "offline" are SW-77b.
+**Built and dark (2026-11-29, migration 539), behind `AGENT_BOX_HEALTH_ORGS`.** The write is on main. The read and "offline" are SW-77b.
 
 - **Metorite task.** 1923. **Rung.** M4 (demo task 3622), R10.
 - **One channel.** SW-77 is the one channel that carries the health of a box to the app. No second channel, table or file read carries it. The fence is a structural test: the name `agent_box_health` appears in one writer module and in the migration only.
