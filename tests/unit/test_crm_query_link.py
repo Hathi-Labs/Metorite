@@ -190,15 +190,19 @@ def test_a_dash_after_a_letter_is_no_sign() -> None:
     assert link_field([F("P", "Phase-2 Amount", "currency")], "phase 2 amount").linked
 
 
-@pytest.mark.parametrize("word", ["slab 1.5", "slab 1-5", "Slab 1 5", "slab .5", "slab -5"])
-def test_a_shared_term_id_is_seen(word: str) -> None:
-    answers = {terms.term_id("Invoices", word): "A"}
-    assert terms.shared_term_answer(answers, "Invoices", word)
+@pytest.mark.parametrize(("asked", "word"), [
+    ("gst %", "gst"), ("gst 18%", "gst 18"), ("slab .5", "slab 5"), ("slab -5", "slab 5"),
+    ("slab 1.5", "slab 1-5"), (None, "gst"),
+])
+def test_an_answer_decides_only_the_word_of_its_question(asked: str | None, word: str) -> None:
+    assert not terms.same_term(asked, word)
 
 
-def test_a_word_with_one_number_shares_no_term_id() -> None:
-    answers = {terms.term_id("Invoices", "ipf 2 billing"): "A"}
-    assert not terms.shared_term_answer(answers, "Invoices", "ipf 2 billing")
+@pytest.mark.parametrize(("asked", "word"), [
+    ("IP billing", "ip billing"), ("ipf billing", "IPF  Billing"), ("gst %", "GST %"),
+])
+def test_the_asked_word_in_another_case_is_the_same_term(asked: str, word: str) -> None:
+    assert terms.same_term(asked, word)
 
 
 def test_a_near_fit_needs_every_word_of_the_word() -> None:

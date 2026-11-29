@@ -26,8 +26,8 @@ Non-vacuity (each mutation was run once, and the named test went red):
   ``test_two_names_of_one_field_are_refused`` fails;
 * link a term with no evidence:
   ``test_a_term_with_no_checked_evidence_picks_nothing`` fails;
-* drop the shared check of ``_term_inputs``:
-  ``test_a_term_that_shares_its_id_across_numbers_picks_nothing`` fails;
+* take an answer with no ``same_term`` check:
+  ``test_a_term_that_shares_its_id_picks_nothing`` fails;
 * let a word of a hidden answer fall to a label:
   ``test_a_term_answer_of_a_hidden_field_links_nothing`` fails;
 * drop ``visible`` from ``linkable``: ``test_a_hidden_field_is_never_linked``
@@ -381,10 +381,14 @@ async def test_org_b_links_its_own_word_over_its_own_records(lk, app_engine) -> 
 
 
 def _answer_term(p: Any, org: str, word: str, key: str) -> None:
+    """An admin's answer, with the word that the chat asked about, as the term
+    route stores both."""
     from gateway.crm_sync.terms import term_id
 
+    qid = term_id("Invoices", word)
     cursor(p, org, "zoho:questions",
-           {"term_answers": {term_id("Invoices", word): {"field": key}}})
+           {"terms": {qid: {"module": "Invoices", "word": word}},
+            "term_answers": {qid: {"field": key}}})
 
 
 async def _warm(p: Any, org: str, word: str) -> None:
@@ -422,14 +426,27 @@ async def test_an_admin_term_answer_links_its_field(lk, app_engine) -> None:
     assert other["code"] == "unknown_field", other
 
 
-async def test_a_term_that_shares_its_id_across_numbers_picks_nothing(lk, app_engine) -> None:
-    """The admin answered "slab 1.5". "slab 1-5" shares that term id, so it
-    must not take the answer."""
+@pytest.mark.parametrize(("answered", "word"), [
+    ("slab 1.5", "slab 1-5"),
+    ("slab 1.5", "slab 1.5"),
+    ("ip fee %", "ip fee"),
+])
+async def test_a_term_that_shares_its_id_picks_nothing(
+    lk, app_engine, answered: str, word: str,
+) -> None:
+    """One term id holds many words. The answer of "ip fee %" must not decide
+    "ip fee", and "slab 1.5" reads no term step at all."""
     lk.flag(lk.org_a)
-    _answer_term(lk, lk.org_a, "slab 1.5", "Rent_Amt")
-    for word in ("slab 1.5", "slab 1-5"):
-        detail = await _refused(lk, lk.org_a, measure="sum", field=word)
-        assert detail["code"] == "term_shared_name", (word, detail)
+    _answer_term(lk, lk.org_a, answered, "Rent_Amt")
+    detail = await _refused(lk, lk.org_a, measure="sum", field=word)
+    assert detail["code"] == "term_shared_name", (word, detail)
+
+
+async def test_the_tool_words_a_padded_key_with_its_filter(lk, app_engine, monkeypatch) -> None:
+    lk.flag(lk.org_a)
+    out = await _tool(lk, member(lk.org_a), monkeypatch, measure="count",
+                      field_filters={" Circle.not": "Pune"})
+    assert "Circle is not Pune" in out and 'Read "Circle"' not in out, out
 
 
 async def test_a_term_answer_waits_for_the_questions_flag(lk, app_engine, monkeypatch) -> None:

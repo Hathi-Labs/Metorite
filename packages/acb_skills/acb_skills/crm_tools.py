@@ -2629,7 +2629,7 @@ def _linked_note(data: dict[str, Any]) -> str:
     or empty. The word and the key are data, so both are quoted."""
     out = [f"Read {_quoted_name(word)} as the field {_quoted_name(key)}"
            f"{' ' + _LINK_HOW[step] if step in _LINK_HOW else ''}."
-           for word, key, step in _links_of(data)]
+           for word, key, step in _links_of(data) if word != key]
     if not out:
         return ""
     return "\n" + " ".join(out) + " Tell the member this."

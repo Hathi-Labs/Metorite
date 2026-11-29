@@ -2288,9 +2288,9 @@ def _term_hidden(word: str) -> HTTPException:
 
 
 def _term_shared(word: str) -> HTTPException:
-    """The 422 of a word whose numbers share the term id of an admin's answer.
-    The term route would read that answer, and the link cannot tell that it
-    was given for this word. Nothing is picked."""
+    """The 422 of a word that shares the term id of an admin's answer, while
+    the link cannot take that answer for it. The term route would read the
+    answer, so no other field is picked."""
     return HTTPException(status_code=422, detail={
         "code": "term_shared_name",
         "message": f"A CRM admin set a figure with a name like {_quoted(word)}. "
@@ -2305,30 +2305,38 @@ async def _term_inputs(
            Mapping[str, Sequence[str]] | None]:
     """The admin's term answers, the fills and the cached GST evidence of
     *module*, for ``terms.link_field``, or three ``None``. Only an org on
-    ``CRM_QUESTIONS_ORGS``. An answer that names a hidden field of *scope* is
-    the 422 :func:`_term_hidden`. The fills and the evidence are read only
-    when one of *words* has an answer that names a field of *scope*. The
-    evidence comes from its cache only, because a fresh check is a long read.
-    With no evidence there, such a word is the 422
-    :func:`_term_not_ready`."""
+    ``CRM_QUESTIONS_ORGS``. A word whose term id has an answer must be the
+    word that the admin was asked about (``terms.same_term``) and a word that
+    ``link_field`` reads as a term, else it is the 422 :func:`_term_shared`.
+    An answer that names a hidden field of *scope* is the 422
+    :func:`_term_hidden`. The fills and the evidence are read only when one of
+    *words* has an answer that names a field of *scope*. The evidence comes
+    from its cache only, because a fresh check is a long read. With no
+    evidence there, such a word is the 422 :func:`_term_not_ready`."""
     from gateway.crm_sync import runs
     from gateway.crm_sync.questions import QUESTIONS_ROW
-    from gateway.crm_sync.terms import shared_term_answer, term_answer, term_state
+    from gateway.crm_sync.terms import same_term, term_answer, term_id, term_state
     from gateway.routes.crm.flags import questions_allowed
 
     if not org or not questions_allowed(org):
         return None, None, None
     cursors = await runs.read_cursors(db, org, QUESTIONS_ROW)
-    answers = term_state(getattr(cursors.get(QUESTIONS_ROW), "state", None)).answers
+    state = term_state(getattr(cursors.get(QUESTIONS_ROW), "state", None))
+    answers = state.answers
     shown = {r.key for r in linkable(scope)}
+    answered: list[str] = []
     for word in words:
-        if shared_term_answer(answers, module, word):
+        qid = term_id(module, word.strip())
+        key = answers.get(qid)
+        if key not in scope.fields:
+            continue
+        if not same_term(state.asked.get(qid, {}).get("word"), word):
             raise _term_shared(word)
-    named = {w: term_answer(answers, module, w) for w in words}
-    for word, key in named.items():
-        if key in scope.fields and not scope.fields[key].visible:
+        if key not in shown:
             raise _term_hidden(word)
-    answered = [w for w, key in named.items() if key in shown]
+        if term_answer(answers, module, word) is None:
+            raise _term_shared(word)
+        answered.append(word)
     if not answered:
         return None, None, None
     from gateway.routes.crm.catalogue import _load
@@ -2393,8 +2401,7 @@ async def link_names(
                           evidence=evidence)
         if link.linked:
             found[word] = link.keys[0]
-            if link.keys[0] != word.strip():  # a padded key names itself
-                linked.append(LinkedWord(word.strip(), link.keys[0], link.step))
+            linked.append(LinkedWord(word.strip(), link.keys[0], link.step))
         elif link.step == "ambiguous":
             raise _ambiguous(scope, word, link)
     if not found:

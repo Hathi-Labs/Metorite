@@ -470,15 +470,11 @@ def term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> st
     return answers.get(term_id(module, trimmed))
 
 
-def shared_term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> bool:
-    """True when an admin answered the term id of *word*, and *word* holds
-    numbers that the id does not keep apart. "Slab 1.5" and "Slab 1-5" share
-    one id, so the answer of one must not decide the other."""
-    trimmed = word.strip()
-    if not (module and answers and words(trimmed)):
-        return False
-    numbered = _BETWEEN_DIGITS.search(trimmed) or _BEFORE_NUMBER.search(trimmed)
-    return bool(numbered) and term_id(module, trimmed) in answers
+def same_term(asked: str | None, word: str) -> bool:
+    """True when *word* is the word that the admin was asked about. One term id
+    holds many words ("gst" and "gst %", "slab 1.5" and "slab 1-5"), so an
+    answer decides only the word of its question, after :func:`_fold`."""
+    return bool(asked) and _fold(str(asked).strip()) == _fold(word.strip())
 
 
 def _stored(fields: Iterable[Any]) -> list[tuple[str, str, str]]:
@@ -615,7 +611,7 @@ __all__ = [
     "decide",
     "link_field",
     "rule_pick",
-    "shared_term_answer",
+    "same_term",
     "slug",
     "term_answer",
     "term_id",
