@@ -826,6 +826,14 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "and each call of `expire_due` after it binds one organization with "
         "`tenant_session`. The loop starts only while "
         "`PACKAGE_EXPIRY_ENABLED` is on",
+    ("apps/services/gateway/gateway/routes/notes/live.py",
+     "_meeting_org"):
+        "Task 4126: which org owns the meeting that the meeting-bot worker "
+        "asks about on `/live/wanted`. The worker has no member, so the read "
+        "cannot run bound. It reads only through the SECURITY DEFINER "
+        "`notes_meeting_org`, granted to `acb_app` alone, AFTER the bot-token "
+        "check. The route binds the org it returns with `tenant_session`, and "
+        "the org never leaves the gateway",
     ("apps/services/gateway/gateway/routes/github/webhook.py",
      "_installation_org"):
         "WS-54 GH-4: which org owns the GitHub installation of a webhook. "

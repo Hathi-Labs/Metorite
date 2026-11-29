@@ -2081,8 +2081,10 @@ def _word_filter(scope: FieldScope, ref: FieldRef, end: str, k: str, v: str, val
 
 #: §18.16 part 6: the types whose filter value counts its stored variants.
 ALIAS_TYPES: tuple[str, ...] = ("text", "select")
-#: The most distinct values that one alias read takes.
-ALIAS_VALUES = 500
+#: The most distinct values that one alias read takes. It is a guard of
+#: memory, far above the largest field that a read has met (32,098 values,
+#: task 4339). A read that passes it counts no short form.
+ALIAS_VALUES = 100_000
 
 
 async def text_matches(db: Any, org: str, scope: FieldScope, module: str,
@@ -2095,8 +2097,14 @@ async def text_matches(db: Any, org: str, scope: FieldScope, module: str,
     take none.
 
     CRM-Q34-5: ONE read for each key. The values of an ``.in`` are each a
-    pair of the probe (:func:`filter_probe`), and they share the read."""
-    from gateway.crm_sync.terms import value_matches
+    pair of the probe (:func:`filter_probe`), and they share the read.
+
+    Task 4339: the read takes EVERY distinct value, because a short form is
+    sure only when each stored value was seen. The values are folded once for
+    each key, in a thread, off the event loop."""
+    import asyncio
+
+    from gateway.crm_sync.terms import value_index, value_matches
 
     out: dict[int, list[str]] = {}
     read: dict[str, Any] = {}
@@ -2105,8 +2113,10 @@ async def text_matches(db: Any, org: str, scope: FieldScope, module: str,
         if ref is None or ref.type not in ALIAS_TYPES or ref.parts or not str(value).strip():
             continue
         if ref.key not in read:
-            read[ref.key] = await value_counts(db, org, module, ref.key, ALIAS_VALUES)
-        out[index] = value_matches(str(value), read[ref.key])
+            found = await value_counts(db, org, module, ref.key, ALIAS_VALUES + 1)
+            read[ref.key] = await asyncio.to_thread(
+                value_index, found[:ALIAS_VALUES], complete=len(found) <= ALIAS_VALUES)
+        out[index] = await asyncio.to_thread(value_matches, str(value), read[ref.key])
     return out
 
 

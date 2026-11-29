@@ -93,8 +93,9 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the app box. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
+| `10.40.16.0/20` | `aroh-prod`, the production box `aroh-prod-1`, built (AROH-7, task 4257) |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
+| `10.40.48.0/20` | `aroh-test`, the test box `aroh-app-test`. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
 
 Do not use these ranges. Local machines use them.
@@ -472,17 +473,113 @@ GitHub and the Metorite MCP as `dev` (`docs/home_box.md` §5).
 - OpenAI shape: `https://aiplatform.googleapis.com/v1/projects/metorite-513907/locations/global/endpoints/openapi/chat/completions`, with model `google/<model>`
 
 **A fixed API key does not work on Vertex.** The OpenAI endpoint answers 401,
-"Expected OAuth 2 access token". The AI Router keeps one secret per provider
-(`customer_console/router.py`, `provider_credential`). So the Router cannot
-call Vertex today. H-449 holds the two ways forward.
+"Expected OAuth 2 access token". So the AI Router signs each Vertex call with
+a Google identity (§7a).
 
 **LiteLLM reaches Vertex** as `vertex_ai/<model>`, with `vertex_project` and
-`vertex_location`, when the `google-auth` package is present. The repo's
-`.venv` does not hold `google-auth` today.
+`vertex_location`, when the `google-auth` package is present.
 
 **Trap: zsh changes `$m:generateContent`.** In zsh, `$var:g...` and
 `$var:r...` are modifiers, so the URL breaks and Google answers with an HTML
 404. Write `${m}:generateContent`, or run the loop under bash.
+
+## 7a. The AI Router and Vertex (AROH-4, task 4241)
+
+The AI Router can call Gemini on Vertex with the identity of the machine. The
+code is `customer_console/vertex_identity.py`. The fence is
+`tests/unit/test_router_vertex_identity.py`. No live call ran yet.
+
+**The setting.** Set it in the environment of the Console unit, then restart
+the unit. Metorite sets neither line, so Metorite does not change.
+
+| Variable | Value for aroh | When it is not set |
+|---|---|---|
+| `CUSTOMER_CONSOLE_VERTEX_PROJECT` | `metorite-513907` | Vertex is off |
+| `CUSTOMER_CONSOLE_VERTEX_LOCATION` | `global` | `global` |
+
+**The identity.** `google-auth` reads Application Default Credentials. On a
+Google Cloud VM that is the attached service account. On a dev box it is the
+account of `gcloud auth application-default login`. Make no key file. The
+organization blocks key files (§2).
+
+⚠️ **Advisory, with no test.** The Router refuses a key file that a setting
+names. It does not read the gcloud ADC file. If that file holds a service
+account key, `google-auth` signs with the key, and Vertex still runs.
+
+**The token comes first.** litellm keeps one token cache for the process. Its
+async refresh holds a lock that works on one event loop only. The Console
+calls from many loops, so that lock failed or hung under load. The Router
+now gets the token on a thread before each Vertex call, with a thread lock.
+Then litellm finds a fresh token and takes no lock. If no token comes, the
+Router skips the step, and the chain tries the next one.
+
+**Settings that stop Vertex.** Set none of these in the Console unit. Each one
+names a key file or sends the token to another host. While one is set, the
+Router skips each Vertex step.
+
+- `VERTEXAI_CREDENTIALS`, `VERTEX_CREDENTIALS`,
+  `GOOGLE_APPLICATION_CREDENTIALS`
+- `VERTEXAI_API_BASE`, `VERTEX_API_BASE`
+
+The service account of the VM needs the role `roles/aiplatform.user`. We
+cannot give a role to a service account (§2), so the admin must give it.
+
+**What it serves.** Chat on a `vertex_ai/gemini-<name>` model, and nothing
+else. Speech, transcription, pictures, embeddings and partner models such as
+Claude do not run on Vertex here. The Router skips such a step, and the chain
+tries the next one.
+
+**What the setting changes.**
+
+- The Router needs no stored key for `vertex_ai`. It ignores a platform row.
+- An organization with a live `vertex_ai` row of its own chose to pay Google
+  itself. The Router skips the Vertex steps for it, so its calls never bill
+  our project. One warning names the vendor and the organization id.
+- The Router drops `api_key` and `api_base`, so the token goes to Google only.
+- The catalog health view counts `vertex_ai` as a vendor that can serve.
+- The usage of a Vertex call bills as a platform key does.
+
+**What a Vertex request holds.** All tenants share one machine identity. So
+the Router builds each request again from a short list of fields. It drops
+every other field, for example `cache_control` and `thinking_blocks`. A
+request that breaks a rule below is refused.
+
+- A picture, file or audio part holds inline base64 data only. A `gs://`
+  link, a web link or a file id is refused.
+- A tool is a plain function. A Vertex built-in tool, such as search or URL
+  context, is refused.
+- The Router builds each JSON schema again, in a tool and in
+  `response_format`, from a closed list of keywords. Each kept value is a
+  schema, a map of names to schemas, a scalar or a list of scalars.
+  The Router drops every other keyword, for example `default`, `examples`,
+  `discriminator` and `dependencies`. It also drops a value of the wrong
+  shape. A `$ref` must start with `#`, so it points inside the schema.
+  The Router refuses any other `$ref`, and a schema deeper than 64 levels.
+- `response_format` keeps `type`, `response_schema` and `json_schema.schema`
+  only. These are the keys that litellm reads for Vertex.
+- Plain text that mentions a link passes.
+- `presence_penalty`, `frequency_penalty` and `logit_bias` do not reach
+  Vertex.
+
+**A refusal skips the Vertex steps only.** The chain tries the next step of
+another vendor. When no such step is left, the caller gets HTTP 400.
+
+To add a field or a model family, an engineer must change the list and its
+test. Treat that change as HIGH.
+
+**To serve a model**, an operator declares it in the operator console, gives
+it a price, and binds it to a tier. Do those steps before the first call.
+
+**Not done yet.**
+
+- The operator console Tiers page still shows "no key installed" for a Vertex
+  step.
+- The model picker offers no Vertex model, so the operator types its id.
+- Provider health shows no Vertex outage.
+- Catalog health shows a Vertex step as working for every task. The Router
+  serves chat only, so do not bind Vertex to another task.
+- ⚠️ The gateway has a direct litellm arm for a dev box. `google-auth` lets
+  that arm sign a `vertex_ai` model too, and that call skips this allow list.
 
 ## 8. The coding eval of 2026-11-18 and 19
 
@@ -519,4 +616,4 @@ IAM blockers and the region.
   on 2026-11-23, and that approval replaces "only when production moves here".
   The patch route is Cloud NAT `aroh-nat` on `aroh-sandbox` only, chosen on
   2026-11-25 (§4a).
-- **The Router and Vertex** (H-449).
+- **The first live Vertex call** (H-449). The code is in place (§7a).
