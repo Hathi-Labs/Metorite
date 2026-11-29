@@ -12,6 +12,7 @@
 // a stale row after a 409 reads as success"). So every write path sets
 // `error` on failure and re-fetches on every response, refusals included.
 
+import type { ExportFormat } from "@/lib/export";
 import { create } from "zustand";
 import * as api from "./api";
 import { CrmError, TRY_AGAIN } from "./api";
@@ -222,7 +223,7 @@ type CrmState = {
    * filter is wider than the export cap, and a download button that silently
    * did nothing would read as broken.
    */
-  exportList: (entity: EntitySlug, view: CrmView) => Promise<void>;
+  exportList: (entity: EntitySlug, view: CrmView, format?: ExportFormat) => Promise<void>;
   loadRecord: (entity: EntitySlug, id: string) => Promise<void>;
   loadRelated: (entity: EntitySlug, id: string) => Promise<void>;
   loadDirectories: () => Promise<void>;
@@ -595,10 +596,10 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     }
   },
 
-  async exportList(entity, view) {
+  async exportList(entity, view, format = "csv") {
     set({ error: null });
     try {
-      await api.exportRecords(entity, exportQuery(entity, view));
+      await api.exportRecords(entity, exportQuery(entity, view), format);
     } catch (err) {
       set({ error: message(err) });
     }

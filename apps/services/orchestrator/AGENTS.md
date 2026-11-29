@@ -172,6 +172,7 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - A build that only measures the context runs inside `_interview_peek` (PZ-32). The token count of a native session and the fallback text are two such builds. So they leave `_INTERVIEW_SHOWN` as they found it.
    - In `_compose_maf_run`, the context that the model reads is the first step after the peek, before any import. A failed import then still records the memo. Fences: `test_profile_pz32.py::test_native_session_keeps_interview_memo`, `test_the_model_reads_the_due_line_and_the_memo_records_it` and `test_an_import_fault_still_records_the_memo`.
    - The persona gains the offer line of PZ-32 (`_PROFILE_CARD_SWAP`) only with `ASSISTANT_PROFILE_CARD_WRITES_ORGS` naming the org (`agents._profile_card_writes_enabled`). Fence: `test_profile_pz32.py::test_the_offer_line_follows_the_org`.
+   - The persona gains the concern line of PZ-54 (`_PROFILE_CONCERN_SWAP`) only with the card writes on and `ASSISTANT_PROFILE_CONCERNS_ORGS` naming the org (`agents._profile_concerns_enabled`). Fence: `test_profile_concern.py`.
    - PZ-20b: the "used your profile" mark leaves the stream only through `_ProfileMarkHold`. It goes right after the first event that alone makes the fold save a row (`_is_answer_event`). A turn with no output sends no mark, so the fold saves no row for it. Do not yield the mark anywhere else. Fence: `test_profile_used_event.py`.
 25. **The orchestrator's per-turn context carries the member's corrections and limits of the chat** (spec `one_assistant_context.md` §4).
    - `_prime_chat_constraints` runs only for the agent `orchestrator`, with `CHAT_CONSTRAINTS` on, a solo room and a verified member. A delegated run inherits the list and never opens the tools.
@@ -180,6 +181,15 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - `_chat_focus_slot` has the gates of the briefing: the orchestrator, a solo room, a verified member, a run that shows cards, not batch and not delegated. Its one Redis read starts in `_EarlyReads`, and `_prime_chat_focus` binds it after the OA-4 prime (lap `focus`).
    - `_chat_focus_block` goes right after the OA-4 block. `_record_pack_call` and the sub-run hook beside `_record_email_working_set` write the item, through `_record_chat_focus`. A derived run context drops the binding (`_without_focus_key`).
    - Fences: `test_focus_item.py`, `test_setup_laps.py`, `evals/trajectories/test_focus_item_trajectory.py`.
+25b. **The orchestrator's per-turn context carries the member's glossary terms of the run's org** (MEM-10, spec `memory_architecture.md` §11.2). It ships dark behind `CHAT_GLOSSARY_ORGS`.
+   - `chat_glossary.py` holds no SQL. It reads through `glossary.read_glossary_terms`, the one reader of the Notes route. Never add a second query of `notes_glossary` here.
+   - `_prime_chat_glossary` runs after the guidance prime (lap `glossary`). Only the verified member of a solo room gets the block. `_chat_glossary_block` goes right after the guidance block.
+   - Fences: `test_chat_glossary_block.py`, `test_memory_isolation_r8.py` (R8), `test_setup_laps.py`.
+25c. **The orchestrator's per-turn context carries the topics that the member watches** (PZ-57b, spec `personalization.md` §20.1 item 3). It ships dark behind `ASSISTANT_PROFILE_CONCERNS_ORGS`, with no new flag.
+   - `chat_concern.py` holds no SQL. It reads through `assistant_profile.member_concerns`, the one reader that My Day calls too. Never add a second read of a concern.
+   - `_prime_chat_concerns` runs after the glossary prime (lap `concerns`). It needs the orchestrator, a run that shows cards, not a batch run, not a delegated run, and the verified member of a solo room. `_chat_concern_block` goes right after the glossary block.
+   - This block is the ONLY way that a concern reaches a model. `without_concerns` still strips each concern from the profile block, the brief and "What the assistant sees". No log line holds a topic.
+   - Fences: `test_chat_concern_block.py`, `test_memory_isolation_r8.py` (R8), `test_setup_laps.py`.
 26. **A pack tool acts as its owner acts in a sub-run of this chat** (spec `one_assistant_context.md` §4.2.3). `_tool_injection._pack_tools(slug, run_ctx)` is the one builder. Since OA-7c its live caller is `_apply_tool_packs` (contract 27).
    - STRICT within a turn (the owner confirmed it on 2026-10-27): the first email call marks the chat. Each later call of the turn runs held. An egress tool then does not run, and it answers `egress.EGRESS_HELD_PACK_ANSWER`.
    - The run check of each call keys on `tool_packs.PACK_RUN_KEY`, which the server mints for each run. It never keys on `run_id`, which a client can set.
