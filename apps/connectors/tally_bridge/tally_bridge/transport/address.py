@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
@@ -28,6 +29,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from tally_bridge.localcopy.store import CopyStore
 from tally_bridge.reader import TallyReader
 from tally_bridge.secret_store import SecretStore, token_matches
 from tally_bridge.settings import LiveSettings, Settings, SettingsError, SettingsStore
@@ -44,6 +46,10 @@ def build_address_app(
     secrets: SecretStore,
     reader: TallyReader,
     store: SettingsStore | None = None,
+    copy: CopyStore | None = None,
+    link: object | None = None,
+    on_machine_saved: Callable[[Settings], str | None] | None = None,
+    machine_check: Callable[[Settings], str | None] | None = None,
 ) -> ASGIApp:
     """The app of address mode: ``/mcp``, ``/health`` and the setup page.
 
@@ -52,7 +58,7 @@ def build_address_app(
     """
     live = settings if isinstance(settings, LiveSettings) else LiveSettings(settings)
     settings = live.current
-    mcp = build_read_server(reader, live)  # type: ignore[arg-type]
+    mcp = build_read_server(reader, live, copy)  # type: ignore[arg-type]
     mcp.settings.streamable_http_path = MCP_PATH
     mcp.settings.stateless_http = True
     mcp.settings.json_response = True
@@ -73,9 +79,25 @@ def build_address_app(
 
     app.router.routes.append(Route("/health", health, methods=["GET"]))
     app.router.routes.extend(
-        build_setup_routes(live, store or _NoSaveStore(settings), secrets, reader)
+        build_setup_routes(
+            live,
+            store or _NoSaveStore(settings),
+            secrets,
+            reader,
+            # TLY-4: a company that leaves the allow-list loses its copy at once.
+            on_saved=(lambda new: copy.keep_only(new.allowed_companies)) if copy else None,
+            # TLY-2b: the link controller, for the pair step of the page.
+            link=link,
+            # TLY-2d: the entry point applies the machine switches.
+            on_machine_saved=on_machine_saved,
+            machine_check=machine_check,
+        )
     )
-    return BearerGuard(app, secrets)
+    guard = BearerGuard(app, secrets)
+    # TLY-2: link mode runs a request of Metorite against this app in the same
+    # process. Only ``/mcp`` (transport.link.dispatch.MCP_PATH).
+    guard.inner = app
+    return guard
 
 
 class _NoSaveStore:
@@ -110,6 +132,7 @@ class BearerGuard:
     def __init__(self, app: ASGIApp, secrets: SecretStore) -> None:
         self._app = app
         self._secrets = secrets
+        self.inner: ASGIApp = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (

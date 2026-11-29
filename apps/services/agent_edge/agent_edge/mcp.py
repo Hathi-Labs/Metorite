@@ -45,9 +45,31 @@ takes no slot, and the edge reads no byte of its body. The token check runs
 once: :func:`_serve_body` takes the caller that it found.
 7. Version: after ``initialize``, ``MCP-Protocol-Version`` must be absent
    (served as ``2025-03-26``) or one of :data:`SUPPORTED_VERSIONS`, or 400.
+   EA-3c-1 (spec §5.3a P1, P4), while ``agent_mcp_2026_enabled`` is on: the
+   header may also be ``2026-07-28`` (:data:`SUPPORTED_VERSIONS_2026`). A
+   header outside the three, or two headers, is 400 ``-32022`` with the
+   versions in ``error.data.supported``. A request whose header or
+   ``params._meta`` version names ``2026-07-28`` is a 2026-07-28 request.
+   It needs no ``initialize``, and its header and its ``_meta`` version must
+   both be present and equal, or 400 ``-32020``.
+   EA-3c-2 (spec §5.3a P5): a 2026-07-28 request must also carry one
+   ``Mcp-Method`` equal to its ``method``. A ``tools/call`` or a
+   ``prompts/get`` must carry one ``Mcp-Name`` equal to ``params.name``, and
+   a ``resources/read`` one equal to ``params.uri``. A missing, doubled or
+   different header is 400 ``-32020`` (:func:`_method_headers_of`). The
+   edge compares the exact strings. The edge parses the body to learn the
+   method, but this check runs right after the version and before the
+   session, the scope, the dispatch and each gateway call. So for the edge,
+   "reads both headers before it reads the body" means that no part of the
+   body acts before the headers pass. Another method needs no ``Mcp-Name``,
+   and the edge ignores one that it sends. A notification and a response get
+   no check. The edge declares no ``x-mcp-header`` in a tool schema, so it
+   reads no ``Mcp-Param-{Name}`` header.
 7b. Session (SW-7): after ``initialize``, an ``Mcp-Session-Id`` must be
    absent or one that this connection's session minted. Two of them are
-   400. One that does not verify is 404.
+   400. One that does not verify is 404. A 2026-07-28 request skips 7b: the
+   edge does not read the header, and the request runs with no session
+   (spec §12.5a, until EA-3c-5).
 8. Scope: a ``tools/call`` of a known tool that the effective scopes do not
    cover is 403 ``insufficient_scope``. ONLY this check sends that error. A
    write tool while the writes flag is off skips it, and the call answers a
@@ -63,11 +85,17 @@ narrowed scopes, so a write tool gets the 403 of check 8 there.
 
 **The error body (EA3-13).** Each 4xx and each 503 carries a JSON-RPC error
 with ``id: null``. The code is ``-32700`` for a body that is not JSON,
-``-32603`` for a 503, and ``-32600`` for every other case.
+``-32603`` for a 503, and ``-32600`` for every other case. While
+``agent_mcp_2026_enabled`` is on, check 7 also sends ``-32020`` (the header
+and the ``_meta`` version differ, or EA-3c-2: ``Mcp-Method`` or ``Mcp-Name``
+is missing or differs) and ``-32022`` (a version that the edge does
+not support), both with HTTP 400.
 
-**Methods (EA3-14).** Any other method, ``server/discover`` included, gets
-``-32601`` at once with HTTP 200. A notification, or a response that a client
-posts, gets 202 with no body.
+**Methods (EA3-14).** Any other method gets ``-32601`` at once with HTTP 200.
+While ``agent_mcp_2026_enabled`` is off, that includes ``server/discover``.
+While it is on, the edge serves ``server/discover`` (:func:`discover`), and a
+2026-07-28 ``ping`` gets ``-32601`` (spec §5.3a P2, P9). A notification, or a
+response that a client posts, gets 202 with no body.
 """
 from __future__ import annotations
 
@@ -91,11 +119,34 @@ _log = get_logger("agent_edge.mcp")
 #: The revisions the edge accepts in the ``MCP-Protocol-Version`` header.
 SUPPORTED_VERSIONS: tuple[str, ...] = ("2025-06-18", "2025-11-25")
 
+#: EA-3c-1 (spec §5.3a). The revision with no handshake and no protocol
+#: session. The edge serves it only while ``agent_mcp_2026_enabled`` is on.
+STATELESS_VERSION = "2026-07-28"
+
+#: EA-3c-1. The revisions the edge accepts in the header while
+#: ``agent_mcp_2026_enabled`` is on. ``server/discover`` lists them, and so
+#: does the ``-32022`` error (``error.data.supported``).
+SUPPORTED_VERSIONS_2026: tuple[str, ...] = (*SUPPORTED_VERSIONS, STATELESS_VERSION)
+
+#: EA-3c-1 (spec §5.3a P1, §12.5a "What stays"). The revisions that
+#: ``initialize`` negotiates, whatever the flag. It is a separate tuple on
+#: purpose: ``2026-07-28`` has no ``initialize``, so an ask for it gets
+#: :data:`LATEST_VERSION`. Fence: ``test_mcp_edge_protocol.py``
+#: ``TestThe2026RevisionOn``.
+INITIALIZE_VERSIONS: tuple[str, ...] = ("2025-06-18", "2025-11-25")
+
 #: The revision of a request after ``initialize`` that sends no header.
 LEGACY_VERSION = "2025-03-26"
 
 #: The answer of ``initialize`` when the client asks for another revision.
 LATEST_VERSION = "2025-11-25"
+
+#: EA-3c-1. The key of the version in ``params._meta`` (schema
+#: ``RequestMetaObject``, 2026-07-28).
+META_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+
+#: EA-3c-1. The method that a 2026-07-28 client MAY call first.
+DISCOVER_METHOD = "server/discover"
 
 #: The biggest body the edge parses. A declared ``Content-Length`` over it is
 #: refused before any read. Otherwise the edge reads the stream until the
@@ -139,6 +190,16 @@ UPLOAD_TOOL = "upload_task_image"
 #: The header of the MCP session (SW-7, spec §12.5).
 SESSION_HEADER = "Mcp-Session-Id"
 
+#: EA-3c-2 (spec §5.3a P5). The two headers of a 2026-07-28 request that
+#: repeat the body. Starlette reads a header name with no regard to case.
+METHOD_HEADER = "Mcp-Method"
+NAME_HEADER = "Mcp-Name"
+
+#: EA-3c-2. The methods that also need :data:`NAME_HEADER`, and the key of
+#: ``params`` that the header must equal.
+NAMED_METHODS: dict[str, str] = {"tools/call": "name", "prompts/get": "name",
+                                 "resources/read": "uri"}
+
 #: The ``Retry-After`` of a missing signing key (EA3-18).
 NO_KEY_RETRY_AFTER_S = 30
 
@@ -147,6 +208,13 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
+#: EA-3c-1 (spec §5.3a P4, P8). ``HeaderMismatch`` and
+#: ``UnsupportedProtocolVersion`` of the 2026-07-28 schema. Only check 7
+#: sends them, and only while ``agent_mcp_2026_enabled`` is on.
+HEADER_MISMATCH = -32020
+UNSUPPORTED_PROTOCOL_VERSION = -32022
+# The longest header echo in the -32022 data (the caller's own input).
+REQUESTED_MAX = 200
 
 SERVED_METHODS = frozenset({"initialize", "ping", "tools/list", "tools/call",
                             "prompts/list", "prompts/get",
@@ -351,6 +419,24 @@ def instructions(scopes: Iterable[str] = ()) -> str:
         text += prompts.LANE_RULE_NO_RUNS
     return text + _IMAGE_INSTRUCTIONS
 
+
+def discover(scopes: Iterable[str] = ()) -> dict[str, Any]:
+    """The result of ``server/discover`` (EA-3c-1, spec §5.3a P2).
+
+    The field names are those of ``DiscoverResult`` in the 2026-07-28
+    schema: ``supportedVersions``, ``capabilities`` and ``instructions``.
+    The ``instructions`` are the text of ``initialize`` for the same scopes,
+    so the budget of 4,096 characters (MCP-G16) holds for both.
+    ``serverInfo`` is the identity of ``initialize``. EA-3c-3 adds
+    ``resultType``, ``ttlMs``, ``cacheScope`` and the ``_meta`` serverInfo.
+    """
+    return {
+        "supportedVersions": list(SUPPORTED_VERSIONS_2026),
+        "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
+        "serverInfo": dict(SERVER_INFO),
+        "instructions": instructions(scopes),
+    }
+
 #: The methods the route accepts, so that check 3 answers and not the router.
 ROUTE_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -387,15 +473,21 @@ def _issuer_origin() -> str:
 # ── Answers ─────────────────────────────────────────────────────────────────
 
 
-def _error_body(code: int, message: str, request_id: Any = None) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": request_id,
-            "error": {"code": code, "message": message}}
+def _error_body(code: int, message: str, request_id: Any = None,
+                data: Any = None) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
 def http_error(status: int, code: int, message: str,
-               headers: dict[str, str] | None = None) -> JSONResponse:
-    """A transport refusal: HTTP *status* and a JSON-RPC error with ``id: null``."""
-    return JSONResponse(_error_body(code, message), status_code=status,
+               headers: dict[str, str] | None = None, *,
+               data: Any = None) -> JSONResponse:
+    """A transport refusal: HTTP *status* and a JSON-RPC error with ``id: null``.
+
+    *data* is the ``error.data`` member, only when it is not None (EA-3c-1)."""
+    return JSONResponse(_error_body(code, message, data=data), status_code=status,
                         headers=headers)
 
 
@@ -564,26 +656,112 @@ def _kind(message: Any) -> str | None:
     return None
 
 
+def _meta_version(params: Any) -> Any:
+    """The ``io.modelcontextprotocol/protocolVersion`` of ``params._meta``,
+    or None when the message has no such value (EA-3c-1)."""
+    if not isinstance(params, dict):
+        return None
+    meta = params.get("_meta")
+    return meta.get(META_VERSION_KEY) if isinstance(meta, dict) else None
+
+
+def _version_of(request: Request, method: str | None, params: Any,
+                is_request: bool = True) -> tuple[bool, Response | None]:
+    """Check 7, the version: ``(stateless, None)``, or ``(False, refusal)``.
+
+    After ``initialize``, ``MCP-Protocol-Version`` must be absent or one of
+    :data:`SUPPORTED_VERSIONS`, or of :data:`SUPPORTED_VERSIONS_2026` with
+    the flag on. While ``agent_mcp_2026_enabled`` is off, a
+    refusal is 400 ``-32600``, as before EA-3c-1, and no request is
+    stateless.
+
+    While the flag is on (EA-3c-1, spec §5.3a P1 and P4), a refusal is 400
+    ``-32022`` with the supported versions in ``error.data.supported``. A
+    request is *stateless* (a 2026-07-28 request) when its header or its
+    ``_meta`` version names :data:`STATELESS_VERSION`. Then both must be
+    present and equal, or 400 ``-32020``. The edge does not read
+    ``clientCapabilities`` or ``clientInfo`` here (EA-3c-4). Then
+    :func:`_method_headers_of` checks ``Mcp-Method`` and ``Mcp-Name``
+    (EA-3c-2), so a 2026-07-28 request passes check 7 only with both.
+    """
+    if method == "initialize":
+        return False, None
+    versions = request.headers.getlist("mcp-protocol-version")
+    if not agent_oauth.mcp_2026_enabled():
+        if len(versions) > 1 or (versions and versions[0] not in SUPPORTED_VERSIONS):
+            return False, http_error(400, INVALID_REQUEST, "Unsupported protocol version")
+        return False, None
+    if len(versions) > 1 or (versions and versions[0] not in SUPPORTED_VERSIONS_2026):
+        return False, http_error(
+            400, UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version",
+            data={"supported": list(SUPPORTED_VERSIONS_2026),
+                  "requested": ", ".join(versions)[:REQUESTED_MAX]})
+    if not is_request:
+        # P1 and P4 put the _meta version on a request only. A notification
+        # or a response that carries the 2026-07-28 header is still 202.
+        return False, None
+    header = versions[0] if versions else None
+    meta = _meta_version(params)
+    if STATELESS_VERSION not in (header, meta):
+        return False, None
+    if header != meta:
+        return False, http_error(
+            400, HEADER_MISMATCH,
+            "Header mismatch: MCP-Protocol-Version must equal the _meta protocolVersion.")
+    # EA-3c-2 (spec §5.3a P5): a 2026-07-28 request also needs its two method
+    # headers. Only a stateless request comes here.
+    refused = _method_headers_of(request, str(method), params)
+    if refused is not None:
+        return False, refused
+    return True, None
+
+
+def _method_headers_of(request: Request, method: str,
+                       params: Any) -> Response | None:
+    """Check 7, EA-3c-2 (spec §5.3a P5): None, or the 400 ``-32020``.
+
+    Only for a 2026-07-28 request. :func:`_version_of` runs it at its end,
+    before the session, the scope and the dispatch. So
+    no part of the body acts before both headers pass, and a refusal sends
+    nothing to the gateway. ``Mcp-Method`` must be one header equal to
+    *method*. For a method of :data:`NAMED_METHODS`, ``Mcp-Name`` must be
+    one header equal to ``params.name`` or ``params.uri``. The compare is
+    exact, so a value that is not a string never matches. Another method
+    needs no ``Mcp-Name``: P5 names three methods, and a header that P5
+    does not give to a method states nothing to check, so the edge ignores
+    it.
+    """
+    sent = request.headers.getlist(METHOD_HEADER)
+    if len(sent) != 1 or sent[0] != method:
+        return http_error(400, HEADER_MISMATCH,
+                          "Header mismatch: send one Mcp-Method equal to the method.")
+    key = NAMED_METHODS.get(method)
+    if key is None:
+        return None
+    names = request.headers.getlist(NAME_HEADER)
+    value = params.get(key) if isinstance(params, dict) else None
+    if len(names) != 1 or not isinstance(value, str) or names[0] != value:
+        return http_error(400, HEADER_MISMATCH,
+                          f"Header mismatch: send one Mcp-Name equal to params.{key}.")
+    return None
+
+
 def _session_of(request: Request, caller: bearer.Caller,
                 method: str | None) -> tuple[str | None, Response | None]:
-    """Checks 7 and 7b: ``(session key, None)``, or ``(None, refusal)``.
+    """Check 7b: ``(session key, None)``, or ``(None, refusal)``.
 
-    Check 7, the version: after ``initialize``, ``MCP-Protocol-Version``
-    must be absent or one of :data:`SUPPORTED_VERSIONS`, or 400.
-
-    Check 7b, the session (SW-7). While ``agent_mcp_sessions_enabled`` is
+    The session (SW-7). While ``agent_mcp_sessions_enabled`` is
     off, any id is read as no session and never refused, because a client
     may hold an id from a time the flag was on. ``initialize`` reads no
     session, because it starts one. Any other
     message with no ``Mcp-Session-Id`` has no session. Two ids are 400. An
     id that no usable key minted for THIS connection is 404, so the client
     starts a new session (the transport rule of 2025-03-26 and later).
+
+    A 2026-07-28 request never comes here (EA-3c-1, spec §12.5a).
     """
     if method == "initialize":
         return None, None
-    versions = request.headers.getlist("mcp-protocol-version")
-    if len(versions) > 1 or (versions and versions[0] not in SUPPORTED_VERSIONS):
-        return None, http_error(400, INVALID_REQUEST, "Unsupported protocol version")
     if not agent_oauth.mcp_sessions_enabled():
         return None, None
     sent = request.headers.getlist(SESSION_HEADER)
@@ -741,10 +919,20 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
         caller = bearer.read_only(caller)
 
     method = message.get("method") if kind != "response" else None
-    # 7. The version, and 7b. the session (SW-7).
-    session, refused = _session_of(request, caller, method)
+    # 7. The version (EA-3c-1: and the 2026-07-28 request). EA-3c-2: for a
+    # 2026-07-28 request, also the two method headers, before any part of
+    # the body acts.
+    stateless, refused = _version_of(request, method, message.get("params"),
+                                     is_request=kind == "request")
     if refused is not None:
         return refused
+    # 7b. The session (SW-7). A 2026-07-28 request reads no Mcp-Session-Id
+    # and runs with no session (spec §12.5a, until EA-3c-5).
+    session: str | None = None
+    if not stateless:
+        session, refused = _session_of(request, caller, method)
+        if refused is not None:
+            return refused
 
     params: dict[str, Any] = message.get("params") or {}
     tool = None
@@ -765,7 +953,7 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
     if kind != "request":
         return Response(status_code=202)
     return await _dispatch(message["id"], str(method), params, tool, caller, key,
-                           session)
+                           session, stateless=stateless)
 
 
 async def _resources_method(request_id: Any, method: str, params: dict[str, Any],
@@ -789,28 +977,46 @@ async def _resources_method(request_id: Any, method: str, params: dict[str, Any]
     return _result(request_id, result)
 
 
+def _initialize(request_id: Any, params: dict[str, Any], caller: bearer.Caller,
+                key: str) -> Response:
+    """The answer of ``initialize``, with the id of a new session while
+    ``agent_mcp_sessions_enabled`` is on (SW-7)."""
+    # EA-3c-1: INITIALIZE_VERSIONS, never SUPPORTED_VERSIONS_2026. An ask for
+    # 2026-07-28 gets LATEST_VERSION, because that revision has no
+    # initialize (spec §5.3a P1).
+    asked = params.get("protocolVersion")
+    version = asked if asked in INITIALIZE_VERSIONS else LATEST_VERSION
+    answer = _result(request_id, {
+        "protocolVersion": version,
+        "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
+        "serverInfo": dict(SERVER_INFO),
+        "instructions": instructions(caller.scopes),
+    })
+    # SW-7: each `initialize` starts a new session, with a new key, while
+    # `agent_mcp_sessions_enabled` is on. Off, no id: the transport of
+    # before SW-7.
+    if agent_oauth.mcp_sessions_enabled():
+        answer.headers[SESSION_HEADER] = agent_signing.mint_mcp_session(
+            key, str(caller.lookup.connection_id))
+    return answer
+
+
 async def _dispatch(request_id: Any, method: str, params: dict[str, Any],
                     tool: tools.Tool | None, caller: bearer.Caller,
-                    key: str, session: str | None = None) -> Response:
+                    key: str, session: str | None = None, *,
+                    stateless: bool = False) -> Response:
+    if method == DISCOVER_METHOD and agent_oauth.mcp_2026_enabled():
+        # EA-3c-1: the method joins the served methods only with the flag on.
+        # Off, it keeps the -32601 below, so Claude Code falls back.
+        return _result(request_id, discover(caller.scopes))
     if method not in SERVED_METHODS:
         return _rpc_error(request_id, METHOD_NOT_FOUND, "Method not found")
     if method == "initialize":
-        asked = params.get("protocolVersion")
-        version = asked if asked in SUPPORTED_VERSIONS else LATEST_VERSION
-        answer = _result(request_id, {
-            "protocolVersion": version,
-            "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
-            "serverInfo": dict(SERVER_INFO),
-            "instructions": instructions(caller.scopes),
-        })
-        # SW-7: each `initialize` starts a new session, with a new key, while
-        # `agent_mcp_sessions_enabled` is on. Off, no id: the transport of
-        # before SW-7.
-        if agent_oauth.mcp_sessions_enabled():
-            answer.headers[SESSION_HEADER] = agent_signing.mint_mcp_session(
-                key, str(caller.lookup.connection_id))
-        return answer
+        return _initialize(request_id, params, caller, key)
     if method == "ping":
+        if stateless:
+            # EA-3c-1: 2026-07-28 removes ping (spec §5.3a P9).
+            return _rpc_error(request_id, METHOD_NOT_FOUND, "Method not found")
         return _result(request_id, {})
     if method == "tools/list":
         # EA-6h: one signed read of the member's switch, so `delete_task`
@@ -860,6 +1066,9 @@ async def _dispatch(request_id: Any, method: str, params: dict[str, Any],
 
 __all__ = [
     "CAPABILITIES",
+    "DISCOVER_METHOD",
+    "HEADER_MISMATCH",
+    "INITIALIZE_VERSIONS",
     "LARGE_BODIES_AT_ONCE",
     "LARGE_BODIES_PER_CONNECTION",
     "LARGE_BODY_MAX_BRACKETS",
@@ -870,14 +1079,22 @@ __all__ = [
     "LEGACY_VERSION",
     "MAX_BODY_BYTES",
     "MAX_UPLOAD_BODY_BYTES",
+    "META_VERSION_KEY",
+    "METHOD_HEADER",
+    "NAMED_METHODS",
+    "NAME_HEADER",
     "NO_KEY_RETRY_AFTER_S",
     "READONLY_SEGMENT",
     "ROUTE_METHODS",
     "SESSION_HEADER",
+    "STATELESS_VERSION",
     "SUPPORTED_VERSIONS",
+    "SUPPORTED_VERSIONS_2026",
+    "UNSUPPORTED_PROTOCOL_VERSION",
     "UPLOAD_TOOL",
     "challenge_401",
     "challenge_403",
+    "discover",
     "endpoint",
     "path",
     "readonly_endpoint",

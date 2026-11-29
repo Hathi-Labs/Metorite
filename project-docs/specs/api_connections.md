@@ -12,6 +12,14 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   refuses every call. §2.3a holds its decisions. No live call ran with a real
   credential.
 - **API-5 is built dark (task 3791).** The connector row of Zoho Books, "Connect an API", the pick sheet, the result card and the used-by line (§2.12). It also closes gaps 1, 3 and 4 of §2.11.
+- **API-10a is built dark (task 4274).** The Zoho Books template has the
+  class A read `list_contacts`, with the page keys only. The status says
+  `operations_changed`. The console shows it in API-10a-ui (task 4278).
+- **API-10b is built dark (task 4275).** Steps 5 to 9 of the read route
+  moved into one seam, `connections/api_egress.py`. The new entry
+  `connections/api_org_read.py` `org_read` reads with no member, through the
+  same seam. It spends at most a quarter of the daily budget. No code calls
+  it yet (KG-20).
 - No chat tool calls a connection yet (API-4).
 
 Zoho Books is an owner priority and the first template. Verified
@@ -400,7 +408,7 @@ the writer of each line (CSY rule 2):
   about 1,300 characters after SEM-14. `api_find_operations` gives the rest.
 
 **Dependencies.** API-4 needs CSY-1 (task 3400), because the chat routes on
-the brief. D-CSY-1 must be decided first.
+the brief. D-CSY-1 is decided: yes (2026-11-21, owner in chat).
 
 **Logs.** The chat-side gate writes `mcp.call` (CSY-2) with `kind=api`. The
 gateway writes `api.call` for the outbound request. No third log name.
@@ -769,7 +777,7 @@ until the owner answers D-API-2, D-API-4 and D-API-9.
 | API-1 (task 3787) | The template grammar and its validator. The split of `build_call` into a builder over one `Route`, with query shapes and encoded path values. The Zoho Books template with read operations and the total mark | STANDARD | AGENT-SAFE. Built |
 | API-2 (task 3788) | The connect flow: the Zoho client with Books scopes, the context step, the test read, the status, the admin-only default grant. §2.11 | HIGH (identity, a credential) | AGENT-SAFE to build dark. The first real consent is OWNER-GATE. Built dark |
 | API-3 (task 3789) | The four gateway routes: the org check, the grant, the class at call time, the write switch, the limits, the refresh, the guard, the total, the strips and the log line | HIGH (egress, a credential) | AGENT-SAFE to build dark, with sentinel tokens and a fake `send`. A live call with a real credential is OWNER-GATE. Built dark |
-| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs. Needs CSY-1 (task 3400) and D-CSY-1 | HIGH (permission) | AGENT-SAFE to build dark |
+| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21) | HIGH (permission) | AGENT-SAFE to build dark |
 | API-5 (task 3791) | The console: the connector list rows, the result card (IN-9) and the "used by" sheet (IN-10). Built, dark (§2.12) | STANDARD | AGENT-SAFE |
 | API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE |
 
@@ -781,6 +789,29 @@ stops before these acts. The owner does them, or grants them by date in
 - A call or a consent with a live credential of a real org.
 - The flip of `API_CONNECTIONS_ORGS` to a value that is not empty
   (`enforcement-flip`).
+
+### 4.0 The graph read (rows for KG-20, 2026-11-29)
+
+`knowledge_graph.md` KG-20 makes each Zoho Books customer a node of the
+company graph. It needs two rows here. This spec owns the template, the
+call door and its egress steps. metorite-78 decided both on 2026-11-29
+(lane log, 00:12 UTC). KG-20 depends on both.
+
+| Id | What | Tier | Label |
+|---|---|---|---|
+| API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | **BUILT dark (task 4274).** The query takes `page` and `per_page` only, and a page holds at most 19 contacts, so a page with custom fields fits the answer cap. The status route sends `operations_changed`. The console shows it in API-10a-ui (task 4278). No live call ran with a real credential |
+| API-10b (task 4275) | A background org read with no member, for the graph sweep. Steps 6 to 9 of the route (the guard, the host check, the secret forms and the scrub) move into one shared function. The route and the new `org_read` entry both call it, so no second egress seam exists. `org_read` takes a tenant session, a connection name and a class A op. It refuses each class B or C op. It spends from its own capped share of the daily budget, and it logs one line with no credential. The grant mark of the connection still decides who sees a result: the graph hides a node from a member without the grant (KG-20). Fences: `test_api_call_egress.py`, `test_api_no_env_credentials.py`, `test_api_connections_r8.py` (extended: no read across orgs, no write, no spend past the share) | HIGH (egress, identity) | **BUILT dark (task 4275).** `connections/api_egress.py` holds steps 5 to 9 and the daily counter. The route and `org_read` call it. The session tenant must equal the org argument. The share is a quarter of the daily budget, so the members keep three quarters. The share counts before the connection budget. No code calls `org_read` yet, and KG-20 adds the first caller. No live call ran with a real credential |
+
+The first live call with a real credential stays an owner act (§4).
+
+**Rules for the first caller of `org_read` (KG-20, review of API-10b).**
+
+- Stop the pass at the code `org_read_share`. The share counts after the per-minute window that members share, so a loop that goes on blocks the chat.
+- Read the grant mark of the row again before a node shows. `org_read` returns no grant mark.
+- Close the database session before the outside fetch, as the route does. `org_read` holds the caller's transaction open during the fetch.
+- Keep the fence `test_nothing_calls_org_read_yet` true for each new path. It scans `apps/` only.
+
+**Before API-4 (review of API-10a).** No console view shows the step yet. API-10a-ui (task 4278) shows "Connect again" in the dialog "Connect an API", the connection list and the member view (`my_integrations.py`, ACC-3). `granted` does not check `ops_hash`, so those views read the row as usable until then. API-10a-ui lands before the chat calls a connection.
 
 ### 4.1 Verify API-3
 
@@ -813,6 +844,7 @@ The R8 suite skips with no `TENANT_LADDER_DATABASE_URL`. A skip is not a pass.
 | API-5: the connector list holds `api:zoho_books`, and the Studio fence has no exemption | `test_studio_connect_in_place.py::test_the_api_connection_of_zoho_books_is_a_listed_org_row`, `test_connector_list.py` |
 | API-5: the console shows `connected` only from the gateway status. A dark org sees "Add API". The relays pass only their own shapes | `src/app/integrations/lib/apiConnect.test.ts`, `components/ApiConnect.test.tsx`, `src/app/api/integrations/api/zoho_books/route.test.ts` |
 | The limiter and the daily budget stop a loop. A cut answer is refused | `tests/unit/test_api_call_limits.py` (new) |
+| API-10b: the route and `org_read` share one egress seam. `org_read` refuses a class B or C op, a dark org, a changed template and an org that is not the session tenant. It stops at its share, and logs no credential | `tests/unit/test_api_call_egress.py`, `tests/unit/test_api_org_read.py` (new), `tests/unit/test_api_connections_r8.py` (R8) |
 | The gate refuses a write op with no member and in WhatsApp | `tests/unit/test_maf_mcp_confirm.py` (extended) |
 | Find and describe carry no MCP marker and ask no card. Their T2 and T3 text is framed | `tests/unit/test_api_chat_tools.py` (new) |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
