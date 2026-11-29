@@ -60,6 +60,13 @@ record, in both directions, as ids only. The caller opens each end through
 its app as the member (§6, KG-6). :func:`remove_edge` sets ``removed_at`` on
 a graph row for a holder of ``knowledge:manage``.
 
+**The review (KG-23a).** :func:`review_sets` reads the candidate sets of the
+org, as ids. :func:`confirm_edge` keeps one candidate at EXTRACTED 1.0 with
+the manager's address in ``created_by``, so the sweep owns it no more, and
+removes the others of its set. :func:`unconfirm_edge` and :func:`restore_edge`
+undo. ``routes/knowledge/graph_review.py`` opens each end as the member
+first, behind ``GRAPH_REVIEW_ORGS`` (:func:`review_allowed`).
+
 **The neighbour read of search (CI-R1b).** :func:`neighbour_edges` reads the
 edges of the hits of ``GET /search/company`` in one statement, in its own
 tenant session, so ``gateway/retrieval/`` holds no SQL. It drops each
@@ -1118,6 +1125,377 @@ async def remove_edge(db: Any, user: UserContext, edge_id: str) -> bool:
     return row is not None
 
 
+# ── The review of KG-23a: the candidate sets, confirm and their undo ────────
+#
+# A candidate set is the AMBIGUOUS rows that one identifier gave to two
+# records or more (§4.2). No column holds the identifier, so the set is
+# found from what the identifier forms write:
+#
+# * the same source record, the same relation and the same confidence. A form
+#   writes 1/n on each candidate of one identifier, so the rows of one
+#   identifier share it. Two identifiers of one source with the same n meet
+#   in one set. A confirm then removes the candidates of both, and the
+#   unconfirm brings them all back. The read shows the set whole, so the
+#   manager sees each row that a confirm removes;
+# * the target kind too for a relation of SETS_BY_TARGET_KIND. Its forms
+#   count each target kind apart. The two `participant` forms of an email
+#   count a person and a contact together, so that set spans both kinds.
+#
+# A confirm keeps one row: EXTRACTED at 1.0, with `created_by` the address
+# of the manager. The sweep owns only the rows of `created_by` RESOLVER
+# (_OWN_ROWS), so it never changes or deletes the kept row again. Each other
+# row of the set gets `removed_at`, and `removed_by` CONFIRM_MARK and the id
+# of the kept row. The unconfirm finds exactly those rows by that mark, with
+# no migration.
+
+#: The prefix of ``removed_by`` on a row that a confirm removed. The id of
+#: the kept row follows it.
+CONFIRM_MARK = "confirm:"
+
+#: The relations whose identifier forms count each target kind apart, so a
+#: candidate set holds one target kind. ``test_kg_link_confirm.py`` pins it
+#: to the forms.
+SETS_BY_TARGET_KIND: frozenset[str] = frozenset({"books_customer"})
+
+#: ``(source kind, relation, target kind)`` of each identifier form. Only a
+#: row of these ends was a RESOLVER row, so only such a row unconfirms.
+IDENTIFIER_ENDS: frozenset[tuple[str, str, str]] = frozenset(
+    (f.source_kind, f.relation, f.target_kind)
+    for f in RESOLVE_FORMS + KEY_FORMS + CONNECTION_FORMS if f.identifier)
+
+#: The most AMBIGUOUS rows that one review read takes.
+MAX_REVIEW_ROWS = 1000
+
+
+def review_allowed(organization_id: str | None) -> bool:
+    """True when ``GRAPH_REVIEW_ORGS`` holds the org, or holds ``*``. Default
+    OFF. The one reader of the setting. It reads the setting on each call, so
+    a reload takes effect with no restart. Off, the review routes answer 404."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "graph_review_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def set_key(source_kind: str, source_id: str, relation: str, target_kind: str,
+            confidence: float) -> tuple[str, str, str, float, str]:
+    """The key of the candidate set of one AMBIGUOUS row. Pure. The SQL twin
+    is :data:`_SET_OF`."""
+    by_kind = target_kind if relation in SETS_BY_TARGET_KIND else ""
+    return (source_kind, source_id, relation, float(confidence), by_kind)
+
+
+#: Row ``l`` is a live candidate of the set of row ``k`` (:func:`set_key`).
+#: It binds ``:resolver`` and ``:by_kind``.
+_SET_OF = (
+    "l.organization_id = k.organization_id AND l.page_id IS NULL "
+    "AND l.removed_at IS NULL AND l.created_by = :resolver "
+    "AND l.provenance = 'AMBIGUOUS' AND l.source_kind = k.source_kind "
+    "AND l.source_id = k.source_id AND l.relation = k.relation "
+    "AND l.confidence = k.confidence "
+    "AND (NOT (k.relation = ANY(CAST(:by_kind AS text[]))) "
+    "OR l.target_kind = k.target_kind)"
+)
+
+#: Row ``k`` is a live AMBIGUOUS row of the resolver.
+_K_IS_CANDIDATE = (
+    "k.removed_at IS NULL AND k.created_by = :resolver AND k.provenance = 'AMBIGUOUS'"
+)
+
+
+def _set_params() -> dict[str, Any]:
+    return {"resolver": RESOLVER, "by_kind": sorted(SETS_BY_TARGET_KIND)}
+
+
+@dataclass(frozen=True)
+class EdgeSet:
+    """One graph row and the rows that a review act on it touches, as ids.
+
+    ``members`` holds the row first, then each other row: the live candidates
+    of its set, or the rows that its confirm removed. ``refs`` holds each end
+    as ``<kind>:<id>``, for the open check of the caller (§13.5)."""
+
+    edge: Edge
+    members: tuple[Edge, ...]
+
+    @property
+    def others(self) -> tuple[str, ...]:
+        return tuple(m.id for m in self.members if m.id != self.edge.id)
+
+    @property
+    def refs(self) -> tuple[str, ...]:
+        out: list[str] = []
+        for m in self.members:
+            for ref in (f"{m.source_kind}:{m.source_id}", f"{m.target_kind}:{m.target_id}"):
+                if ref not in out:
+                    out.append(ref)
+        return tuple(out)
+
+
+_EDGE_COLUMNS = (
+    "l.id::text AS id, l.source_kind, l.source_id, l.relation, l.target_kind, "
+    "l.target_id, l.provenance, l.confidence, (l.removed_at IS NOT NULL) AS removed"
+)
+
+#: Row ``:eid``, then the live candidates of its set, or the rows that its
+#: confirm removed. A page row and a row of another org give nothing.
+_EDGE_SET_SQL = (
+    f"SELECT {_EDGE_COLUMNS}, (l.id = k.id) AS own FROM kb_links k JOIN kb_links l "
+    "ON l.organization_id = k.organization_id AND l.page_id IS NULL "
+    "WHERE k.organization_id = CAST(:org AS uuid) AND k.id = CAST(:eid AS uuid) "
+    "AND k.page_id IS NULL AND (l.id = k.id "
+    f"OR ({_K_IS_CANDIDATE} AND {_SET_OF}) "
+    "OR l.removed_by = CAST(:mark AS text) || k.id::text) "
+    "ORDER BY (l.id = k.id) DESC, l.target_kind, l.target_id LIMIT :n"
+)
+
+
+def _edge(r: Any) -> Edge:
+    return Edge(id=r.id, source_kind=r.source_kind, source_id=r.source_id,
+                relation=r.relation, target_kind=r.target_kind, target_id=r.target_id,
+                provenance=r.provenance, confidence=float(r.confidence),
+                removed=bool(r.removed))
+
+
+async def edge_set(db: Any, user: UserContext, edge_id: str) -> EdgeSet | None:
+    """Graph row *edge_id* of the caller's org and the rows that a review act
+    on it touches. None for a bad id, a page row or a row of another org.
+
+    It checks no visibility. The review routes open :attr:`EdgeSet.refs` as
+    the member, and a hidden end is the same as no row (§13.5)."""
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return None
+    rows = (await db.execute(text(_EDGE_SET_SQL), {
+        "org": core.org_of(user), "eid": eid, "mark": CONFIRM_MARK,
+        "n": MAX_EDGES, **_set_params(),
+    })).fetchall()
+    if not rows or not rows[0].own:
+        return None
+    return EdgeSet(edge=_edge(rows[0]), members=tuple(_edge(r) for r in rows))
+
+
+@dataclass(frozen=True)
+class ReviewAct:
+    """What one confirm or unconfirm changed: the row, and the ids of the
+    other rows that it removed or restored."""
+
+    edge_id: str
+    changed: tuple[str, ...]
+
+
+def _manager_address(user: UserContext) -> str:
+    """The address of a holder of ``knowledge:manage``. 403 for anyone else,
+    and for a principal with no address: the address marks a kept row."""
+    if not core.is_manager(user):
+        raise core.forbidden("Reviewing a graph edge needs knowledge:manage.")
+    who = core.viewer_email(user)
+    if "@" not in who:
+        raise core.forbidden("Reviewing a graph edge needs a member address.")
+    return who
+
+
+#: The row to keep: a live graph row of the resolver, AMBIGUOUS or EXTRACTED.
+_CONFIRM_ROW_SQL = (
+    "SELECT id::text AS id, provenance FROM kb_links "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:eid AS uuid) "
+    "AND page_id IS NULL AND removed_at IS NULL AND created_by = :resolver "
+    "AND provenance IN ('AMBIGUOUS', 'EXTRACTED') FOR UPDATE"
+)
+
+#: Remove each other live candidate of the set of the kept row ``k``. Only
+#: an id of ``:ids`` is touched when ``:all`` is false.
+_REMOVE_SIBLINGS_SQL = (
+    "UPDATE kb_links l SET removed_at = now(), removed_by = CAST(:mark AS text) || k.id::text "
+    "FROM kb_links k WHERE k.organization_id = CAST(:org AS uuid) "
+    f"AND k.id = CAST(:eid AS uuid) AND l.id <> k.id AND {_K_IS_CANDIDATE} "
+    f"AND {_SET_OF} AND (CAST(:all AS boolean) OR l.id::text = ANY(CAST(:ids AS text[]))) "
+    "RETURNING l.id::text AS id"
+)
+
+#: The kept row: EXTRACTED at 1.0, and no longer a row of the resolver.
+_KEEP_SQL = (
+    "UPDATE kb_links SET provenance = 'EXTRACTED', confidence = :conf, created_by = :by "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:eid AS uuid) "
+    "AND page_id IS NULL RETURNING id"
+)
+
+
+async def confirm_edge(db: Any, user: UserContext, edge_id: str, *,
+                       siblings: list[str] | tuple[str, ...] | None = None,
+                       ) -> ReviewAct | None:
+    """Keep graph row *edge_id* and remove the other candidates of its set.
+
+    Only a holder of ``knowledge:manage`` with an address may confirm, and
+    anyone else gets 403. The row must be a live row of the resolver,
+    AMBIGUOUS or EXTRACTED, of the caller's org, and not a page row. Any
+    other row gives None and changes nothing. *db* is one transaction, so the
+    kept row and the removed rows change together.
+
+    *siblings*, when given, holds the only ids that may be removed: the
+    route passes the rows it opened, so a candidate that a sweep wrote after
+    the open check stays as it is. None removes the whole set.
+    """
+    who = _manager_address(user)
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return None
+    org = core.org_of(user)
+    row = (await db.execute(text(_CONFIRM_ROW_SQL), {
+        "org": org, "eid": eid, "resolver": RESOLVER})).fetchone()
+    if row is None:
+        return None
+    removed: list[str] = []
+    if row.provenance == "AMBIGUOUS":
+        found = (await db.execute(text(_REMOVE_SIBLINGS_SQL), {
+            "org": org, "eid": eid, "mark": CONFIRM_MARK, "all": siblings is None,
+            "ids": [str(s) for s in siblings or ()], **_set_params(),
+        })).fetchall()
+        removed = sorted(r.id for r in found)
+    await db.execute(text(_KEEP_SQL), {
+        "org": org, "eid": eid, "by": who, "conf": EXTRACTED_CONFIDENCE})
+    _log.info("graph.review.confirm", removed=len(removed))
+    return ReviewAct(edge_id=eid, changed=tuple(removed))
+
+
+#: A kept row: live, EXTRACTED, with an address in ``created_by``.
+_CONFIRMED_ROW_SQL = (
+    "SELECT id::text AS id, source_kind, relation, target_kind FROM kb_links "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:eid AS uuid) "
+    "AND page_id IS NULL AND removed_at IS NULL AND provenance = 'EXTRACTED' "
+    "AND created_by LIKE '%@%' FOR UPDATE"
+)
+
+#: The rows that the confirm of ``:eid`` removed, live again.
+_RESTORE_SIBLINGS_SQL = (
+    "UPDATE kb_links SET removed_at = NULL, removed_by = NULL "
+    "WHERE organization_id = CAST(:org AS uuid) AND page_id IS NULL "
+    "AND removed_at IS NOT NULL AND removed_by = CAST(:mark AS text) || CAST(:eid AS text) "
+    "RETURNING id::text AS id, confidence"
+)
+
+#: The kept row, a row of the resolver again. AMBIGUOUS hides it from search
+#: until the next sweep sets the provenance and the confidence of today.
+_UNKEEP_SQL = (
+    "UPDATE kb_links SET provenance = 'AMBIGUOUS', confidence = :conf, "
+    "created_by = :resolver WHERE organization_id = CAST(:org AS uuid) "
+    "AND id = CAST(:eid AS uuid) AND page_id IS NULL RETURNING id"
+)
+
+
+async def unconfirm_edge(db: Any, user: UserContext, edge_id: str) -> ReviewAct | None:
+    """Undo the confirm of graph row *edge_id*.
+
+    The row goes back to the resolver, AMBIGUOUS, and each row that its
+    confirm removed is live again. The rows hold the confidence of the
+    confirm, and the kept row takes it too (1.0 when no row comes back). The
+    next sweep sets the provenance and the confidence of today, or deletes a
+    row whose match is gone. A row that is not a live kept row of an
+    identifier form gives None and changes nothing. 403 as for a confirm.
+    """
+    _manager_address(user)
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return None
+    org = core.org_of(user)
+    row = (await db.execute(text(_CONFIRMED_ROW_SQL), {"org": org, "eid": eid})).fetchone()
+    if row is None or (row.source_kind, row.relation, row.target_kind) not in IDENTIFIER_ENDS:
+        return None
+    back = (await db.execute(text(_RESTORE_SIBLINGS_SQL), {
+        "org": org, "eid": eid, "mark": CONFIRM_MARK})).fetchall()
+    conf = min((float(r.confidence) for r in back), default=EXTRACTED_CONFIDENCE)
+    await db.execute(text(_UNKEEP_SQL), {
+        "org": org, "eid": eid, "conf": conf, "resolver": RESOLVER})
+    _log.info("graph.review.unconfirm", restored=len(back))
+    return ReviewAct(edge_id=eid, changed=tuple(sorted(r.id for r in back)))
+
+
+#: A row that an admin removed. A row that a confirm removed comes back only
+#: through the unconfirm of its kept row, so the set stays whole.
+_RESTORE_SQL = (
+    "UPDATE kb_links SET removed_at = NULL, removed_by = NULL "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:eid AS uuid) "
+    "AND page_id IS NULL AND removed_at IS NOT NULL "
+    "AND (removed_by IS NULL OR removed_by NOT LIKE CAST(:mark AS text) || '%') RETURNING id"
+)
+
+
+async def restore_edge(db: Any, user: UserContext, edge_id: str) -> bool:
+    """Bring back a graph row that :func:`remove_edge` removed (§4.4). True
+    when this call restored it. 403 without ``knowledge:manage``.
+
+    A row of the resolver is the sweep's again, so the next sweep keeps it
+    while its match holds and deletes it when the match is gone."""
+    if not core.is_manager(user):
+        raise core.forbidden("Restoring a graph edge needs knowledge:manage.")
+    eid = core.parse_id(edge_id)
+    if eid is None:
+        return False
+    row = (await db.execute(text(_RESTORE_SQL), {
+        "org": core.org_of(user), "eid": eid, "mark": CONFIRM_MARK})).fetchone()
+    return row is not None
+
+
+@dataclass(frozen=True)
+class ReviewSet:
+    """One candidate set, as ids and codes only. ``candidates`` holds the
+    rows of the set, in target order."""
+
+    source_kind: str
+    source_id: str
+    relation: str
+    confidence: float
+    candidates: tuple[Edge, ...]
+
+    @property
+    def refs(self) -> tuple[str, ...]:
+        return (f"{self.source_kind}:{self.source_id}",
+                *(f"{c.target_kind}:{c.target_id}" for c in self.candidates))
+
+
+#: The live AMBIGUOUS rows of the resolver in the org, in set order.
+_REVIEW_SQL = (
+    f"SELECT {_EDGE_COLUMNS} FROM kb_links l "
+    "WHERE l.organization_id = CAST(:org AS uuid) AND l.page_id IS NULL "
+    "AND l.removed_at IS NULL AND l.created_by = :resolver "
+    "AND l.provenance = 'AMBIGUOUS' "
+    "ORDER BY l.source_kind, l.source_id, l.relation, l.confidence DESC, "
+    "l.target_kind, l.target_id LIMIT :n"
+)
+
+
+def group_sets(rows: list[Edge], *, cut: bool = False) -> list[ReviewSet]:
+    """The candidate sets of *rows*, in their first order. Pure.
+
+    With *cut*, the read stopped at its limit, so the last set may miss a
+    row. It is left out, and a later read shows it whole."""
+    groups: dict[tuple[str, str, str, float, str], list[Edge]] = {}
+    for e in rows:
+        key = set_key(e.source_kind, e.source_id, e.relation, e.target_kind, e.confidence)
+        groups.setdefault(key, []).append(e)
+    keys = list(groups)
+    if cut and keys:
+        keys = keys[:-1]
+    return [ReviewSet(source_kind=k[0], source_id=k[1], relation=k[2], confidence=k[3],
+                      candidates=tuple(groups[k])) for k in keys]
+
+
+async def review_sets(db: Any, user: UserContext,
+                      limit: int = MAX_REVIEW_ROWS) -> list[ReviewSet]:
+    """The candidate sets of the caller's org, from at most *limit* AMBIGUOUS
+    rows. 403 without ``knowledge:manage``.
+
+    It answers ids and codes only, and checks no visibility. The review route
+    shows a set only when the manager opens its source and every candidate
+    (§13.5, D236.2)."""
+    if not core.is_manager(user):
+        raise core.forbidden("Reviewing the graph needs knowledge:manage.")
+    n = max(1, min(int(limit), MAX_REVIEW_ROWS))
+    rows = (await db.execute(text(_REVIEW_SQL), {
+        "org": core.org_of(user), "resolver": RESOLVER, "n": n})).fetchall()
+    return group_sets([_edge(r) for r in rows], cut=len(rows) >= n)
+
+
 # ── The neighbour read of search (CI-R1b, §5) ───────────────────────────────
 
 #: The least confidence of an INFERRED edge that search uses (§4.2).
@@ -1238,11 +1616,14 @@ async def neighbour_edges(
 
 __all__ = [
     "APP_KINDS",
+    "CONFIRM_MARK",
     "CONNECTION_FORMS",
     "CONNECTION_KEY_KINDS",
+    "IDENTIFIER_ENDS",
     "INFERRED_FLOOR",
     "KEY_FORMS",
     "MAX_EDGES",
+    "MAX_REVIEW_ROWS",
     "NATIONAL_DIGITS",
     "NODE_KINDS",
     "ONE_COMPANY_HOSTS_SQL",
@@ -1250,6 +1631,7 @@ __all__ = [
     "RELATIONS",
     "RESOLVER",
     "RESOLVE_FORMS",
+    "SETS_BY_TARGET_KIND",
     "SHARED_KEY_MIN",
     "SITE_HOSTS",
     "STRUCTURAL_FORMS",
@@ -1258,26 +1640,37 @@ __all__ = [
     "DefaultCode",
     "Edge",
     "EdgeForm",
+    "EdgeSet",
     "Neighbour",
     "Relation",
+    "ReviewAct",
+    "ReviewSet",
     "SweepResult",
     "address_key",
     "calling_code",
     "check_form",
+    "confirm_edge",
     "default_code",
     "domain_key",
     "e164_keys",
+    "edge_set",
+    "group_sets",
     "keys_allowed",
     "neighbour_edges",
     "org_default_code",
     "read_edges",
     "remove_edge",
+    "restore_edge",
+    "review_allowed",
+    "review_sets",
     "search_allowed",
     "seed",
+    "set_key",
     "sweep_allowed",
     "sweep_forms",
     "sweep_job",
     "sweep_org",
+    "unconfirm_edge",
     "website_key",
     "write_connection_edges",
 ]

@@ -37,8 +37,9 @@ source of ``retrieval/sources.REGISTRY``. Every AMBIGUOUS row and every
 removed row drops. ``retrieval/company._related_step``, the related step of
 company search and of the card of ``resolve_name``, calls
 :func:`shown_links` as a second check, with the refs that the step opened
-already. :func:`visible_links` and :func:`open_refs` have no production
-caller until KG-8, KG-22 and KG-23.
+already. ``routes/knowledge/graph_review.py`` (KG-23a) calls :func:`open_refs`
+on every end of a candidate set. :func:`visible_links` has no production
+caller until KG-8 and KG-22.
 
 **The readers.** ``tests/unit/test_kg_entity_visibility.py`` fails when a
 new module reads ``kb_entities.aliases`` or ``kb_links`` outside the listed

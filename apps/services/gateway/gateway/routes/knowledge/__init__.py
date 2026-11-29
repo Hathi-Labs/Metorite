@@ -11,7 +11,8 @@ KB-9a adds the gap routes (``gaps.py``): the questions that Knowledge
 could not answer, behind ``KNOWLEDGE_GAPS``. KC-1a adds the source routes
 (``sources.py``): connect Google Drive, read its folder tree, disconnect,
 behind ``KNOWLEDGE_SOURCES`` and ``KNOWLEDGE_SOURCE_GOOGLE``
-(``knowledge_curation.md`` §7 and §17).
+(``knowledge_curation.md`` §7 and §17). KG-23a adds the graph review routes
+(``graph_review.py``) behind ``GRAPH_REVIEW_ORGS`` (``knowledge_graph.md`` §8).
 
 Same layout as ``routes/crm``: ``core`` is the leaf. It holds the router, the
 one visibility rule (``visible_pages_clause``) and the data helpers. The
@@ -31,6 +32,7 @@ from gateway.routes.knowledge import (  # noqa: F401 — registers routes
     backlinks,
     entities,
     gaps,
+    graph_review,
     history,
     home,
     maintenance,
