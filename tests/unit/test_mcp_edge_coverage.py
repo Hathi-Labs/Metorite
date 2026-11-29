@@ -126,7 +126,7 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
     ),
     # WS-MCP SW-77b (agent_coordination.md SW-77b): the read of the machine
     # record. It is not a Projects route, and the chat never reaches it.
-    ("GET", "/agent/machines"): (
+    ("GET", "/agent-machines"): (
         "SW-77b. `list_agent_machines` reads the health of the boxes that the"
         " member may see. It is not a Projects route."
     ),

@@ -2298,10 +2298,10 @@ They keep their own gates.
 
 #### SW-77b · The machine record read and "offline"
 
-**Built and dark (2026-11-29, no migration), behind `AGENT_BOX_HEALTH_ORGS`.** The read `GET /agent/machines` and the MCP tool `list_agent_machines` are in the one module of the record, `box_health.py`. The read leaves out `account_note`, because no reader of SW-77b needs the free text of a box.
+**Built and dark (2026-11-29, no migration), behind `AGENT_BOX_HEALTH_ORGS`.** The read `GET /agent-machines` and the MCP tool `list_agent_machines` are in the one module of the record, `box_health.py`. The read leaves out `account_note`, because no reader of SW-77b needs the free text of a box.
 
 - **Metorite task.** 4289. **Rung.** M4.
-- **Scope.** The read `GET /agent/machines` (`list_agent_machines` on the MCP) returns the `agent_box_health` rows of the caller's organization. A member sees the boxes of the member's own connections, and a holder of `data:org:read` sees every box of the organization. A row whose `reported_at` is older than 3 minutes reads `offline: true`. SW-110b (the machine card), SW-81 (the Quota and Disk fields of the Health strip) and IDLE-6 (the "Idle work (M)" pill) read it.
+- **Scope.** The read `GET /agent-machines` (`list_agent_machines` on the MCP) returns the `agent_box_health` rows of the caller's organization. A member sees the boxes of the member's own connections, and a holder of `data:org:read` sees every box of the organization. A row whose `reported_at` is older than 3 minutes reads `offline: true`. SW-110b (the machine card), SW-81 (the Quota and Disk fields of the Health strip) and IDLE-6 (the "Idle work (M)" pill) read it.
 - **Done when.** R8: own boxes only, the holder of `data:org:read` sees all, org B's boxes never show, and a test with a fixed clock cuts "offline" at 3 minutes.
 - **Fence.** `test_agent_box_health_r8.py`, `test_tenant_coverage.py`.
 - **Risk.** HIGH (visibility). **Gate.** AGENT-SAFE dark behind `AGENT_BOX_HEALTH_ORGS`. **Depends on.** SW-77a.

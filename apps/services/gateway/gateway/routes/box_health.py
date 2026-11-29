@@ -33,7 +33,7 @@ stamps the row, never a time of the box.
 **No rate cap of its own.** The write cap of a connection covers the report,
 and the upsert keeps one row for each box.
 
-**The read (SW-77b).** ``GET /agent/machines`` (``list_agent_machines`` on
+**The read (SW-77b).** ``GET /agent-machines`` (``list_agent_machines`` on
 the MCP) lives here too, so one module still holds the record. It sits
 behind the same flag. A member reads the rows of the member's own
 connections (``member_email``), and a holder of ``data:org:read`` reads

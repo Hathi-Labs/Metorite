@@ -832,7 +832,7 @@ BOX_COUNT_MAX = 1_000_000
 #: SW-77b. The read of the machine record, for ``list_agent_machines``. A
 #: pair of :data:`MCP_ROUTES`, never of :data:`BOX_WRITE_ROUTES`, so a
 #: runner token gets 403 :data:`BOX_RUNNER_ONLY_CODE` on it.
-BOX_MACHINES_ROUTE = "/agent/machines"
+BOX_MACHINES_ROUTE = "/agent-machines"
 #: SW-77b. A box whose last report is older than this many seconds reads
 #: ``offline: true`` (3 minutes, three missed reports of one a minute).
 BOX_OFFLINE_AFTER_S = 180

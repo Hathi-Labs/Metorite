@@ -2626,7 +2626,7 @@ from gateway.routes.box_health import machines_router as _box_machines_router  #
 from gateway.routes.box_health import router as _box_health_router  # noqa: E402
 
 app.include_router(_box_health_router)
-# WS-MCP SW-77b: the read `GET /agent/machines` (`list_agent_machines`), in
+# WS-MCP SW-77b: the read `GET /agent-machines` (`list_agent_machines`), in
 # the same module, behind the same flag.
 app.include_router(_box_machines_router)
 
