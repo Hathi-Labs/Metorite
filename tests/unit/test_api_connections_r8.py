@@ -230,7 +230,8 @@ async def test_read_runs_class_a_only_and_write_refuses_every_call(ns, monkeypat
     r = await _call(ns, admin, "POST", WRITE, body=f.read("list_invoices"))
     assert (r.status_code, r.json()["detail"]["code"]) == (403, "wrong_class")
     found = await _call(ns, admin, "GET", FIND)
-    assert [o["op"] for o in found.json()["operations"]] == ["get_invoice", "list_invoices"]
+    assert [o["op"] for o in found.json()["operations"]] == [
+        "get_invoice", "list_contacts", "list_invoices"]
     described = await _call(ns, admin, "GET", "/connections/api/zoho_books/ops/create_invoice")
     assert described.status_code == 404
     assert ns.wire.sent == []
