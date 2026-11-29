@@ -86,10 +86,14 @@ export interface StudioPageProps {
   onCloseSide: () => void;
   /** Draw one view, or return `null` when its block is not built. */
   renderView: (viewId: string) => ReactNode;
+  /** The first line of an App Home page (LOOK-1). */
+  homeGreeting?: ReactNode;
   /** Controls above the grid, such as a filter. */
   toolbar?: ReactNode;
   /** A control row above the table of a table workspace, such as the Columns menu (STU-LY-2b). */
   tableHeader?: ReactNode;
+  /** A control row above the stats of a dashboard, such as the period (STU-LY-7b). */
+  layoutHeader?: ReactNode;
   /** The list bar (STU-AF4) in its own row under the toolbar, over the table or board. */
   filterBar?: ReactNode;
   /**
@@ -142,7 +146,7 @@ function NotBuilt({ view, label }: { view: string; label: string }) {
 }
 
 export default function StudioPage({
-  title, subtitle, back, manifest, pageId, state, onTab, onCloseSide, renderView, toolbar, tableHeader, filterBar, record, bare = false,
+  title, subtitle, back, manifest, pageId, state, onTab, onCloseSide, renderView, homeGreeting, toolbar, tableHeader, layoutHeader, filterBar, record, bare = false,
 }: StudioPageProps) {
   const built = buildPage(manifest, pageId, state.tab);
   const { page, cells } = built;
@@ -214,7 +218,8 @@ export default function StudioPage({
           {filterBar && <div className="mb-3 sm:mb-4">{filterBar}</div>}
           {page.layout ? (
             <LayoutBody layout={page.layout} regions={page.regions} renderView={renderView}
-              titleOf={(id) => titleOf(manifest.views, id)} tableHeader={tableHeader} />
+              titleOf={(id) => titleOf(manifest.views, id)} tableHeader={tableHeader}
+              layoutHeader={layoutHeader} greeting={homeGreeting} />
           ) : cells.length === 0 ? (
             <p className="text-sm text-muted-foreground">This page has no views.</p>
           ) : (

@@ -106,6 +106,14 @@ _CARD_ANSWER_REASON = (
     "Only the run's member answers an agent's request, on the task card (EA3-40, "
     "D-OP-13). The chat lists the request and links the card."
 )
+#: SW-62 item 4: the release of a session on the Agents map. SW-62 item 5 gives
+#: the chat its own tool (class B, one confirm card). Until then the chat
+#: releases one run at a time through `release_agent_run`.
+_SESSION_RELEASE_REASON = (
+    "The release of the open runs of one session node of the Agents map (SW-62 "
+    "item 4). SW-62 item 5 builds its chat tool. Until then the chat releases one "
+    "run at a time."
+)
 #: SW-39 (task 3799). A child run is a sub-agent of an open run. A hook of
 #: the agent writes it, and only a signed agent may (a person gets 422). The
 #: chat starts no sub-agent, and SW-114 adds the edge tool.
@@ -612,6 +620,10 @@ MANIFEST: tuple[Route, ...] = (
     # a task up. The assignees stay, and the task moves to its lane (task 3648), a
     # status write on a task the caller holds, so class B.
     Route("POST", "/projects/agent-runs/{run_id}/release", "release_agent_run", "B"),
+    # WS-MCP SW-62 item 4 (task 4137). A person releases the open runs of one
+    # session node of the Agents map, dark behind AGENT_BULK_RELEASE_ORGS.
+    Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
+          _SESSION_RELEASE_REASON),
     # WS-55 SW-11a (spec §12.7). A person hands a stalled run back to an agent:
     # one member prompt, with the rule of Release. The task does not change, so
     # class B. The chat gets the tool with the other run tools in EA-12e.
@@ -699,7 +711,8 @@ MANIFEST: tuple[Route, ...] = (
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
     # Dark behind PROJECTS_TEMPLATES_ORGS. A template is org-wide. The save
     # and the apply are class C: one card each, and neither has an undo in
-    # the app. The MCP edge reaches the same three routes.
+    # the app. The MCP edge reaches the list only. The save and the apply
+    # stay off it until each has a preview and a confirm step (§14.8).
     Route("GET", "/projects/templates", "list_templates", "A"),
     Route("POST", "/projects/templates", "save_as_template", "C"),
     Route("POST", "/projects/templates/{template_id}/apply", "create_project_from_template", "C"),
@@ -2268,6 +2281,10 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    "agentRunsApi.releaseSession": (
+        "The Release all runs button of a session on the Agents map (SW-62 item 4). "
+        "The route is class X until SW-62 item 5 builds its chat tool."
+    ),
     "agentRunsApi.archiveApproval": (
         "The run's member answers an agent's request on the task card only "
         "(EA3-40, D-OP-13). The chat lists the request and links the card."
