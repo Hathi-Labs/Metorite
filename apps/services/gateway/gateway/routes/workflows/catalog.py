@@ -30,7 +30,7 @@ from sqlalchemy import text
 ASK_MIRA_AGENT = "orchestrator"
 ASK_MIRA_LABEL = "Ask Mira"
 #: Member words. No product name of another vendor, and no model or tier name.
-ASK_MIRA_DESCRIPTION = (
+ASK_MIRA_DESCRIPTION = branded(
     "Give Mira, the Metorite assistant, a message about the data of this run. "
     "Mira can sort, sum up, decide or draft text. The answer goes to the next step."
 )

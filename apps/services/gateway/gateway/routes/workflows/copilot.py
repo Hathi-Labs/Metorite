@@ -58,7 +58,7 @@ SHORTLIST_LIMIT = 12
 
 #: The words for a NEW agent node that names an agent the palette does not
 #: offer (WFC-2). The maker sees them, and the repair round sends them back.
-RETIRED_AGENT_MESSAGE = "Use Ask Mira: Metorite retired this assistant."
+RETIRED_AGENT_MESSAGE = branded("Use Ask Mira: Metorite retired this assistant.")
 
 COPILOT_SYSTEM_PROMPT = branded("""\
 You are the Workflow Copilot for Metorite's visual workflow editor. The
