@@ -15,6 +15,11 @@
  *   `pm_release_events`). It holds the deployed commit and the merged pull
  *   requests. Next release: no row yet. The release slots are a rule of one
  *   organization, so the read must give them.
+ * - Flow today, release (AMR-6, task 4205): the newest job of the kind
+ *   `release` (SW-116) in the tree read, and its stage. The release watcher
+ *   reports it under its own run. The lane wiring
+ *   that reports it is task 4223. Until then, and under Active, which reads no
+ *   job rows, the fact reads "—".
  * - Now, Merge queue: SW-117, SW-118 and SW-119, through `stationOf` in
  *   `agentBaton.ts`. Then this strip reads the station with no change here.
  * - Health, main green or red: no row yet. A server read of the CI state of
@@ -27,6 +32,7 @@
 import { NOT_REPORTED } from "./agentPlace";
 import { type BatonBoard, type StationKey, ageWords } from "./agentBaton";
 import { type MapCut, NO_DATA, OLDEST_WORD } from "./agentMap";
+import { type JobState } from "./agentDownstream";
 import { type LensSession } from "./agentLenses";
 import { type ScaleCounts, type ScaleLevel } from "./agentTree";
 
@@ -63,6 +69,7 @@ export const FACT_WORDS = {
   merged: "Merged",
   released: "Released",
   next: "Next release",
+  release: "Release",
   working: "Working",
   ci: "On CI",
   merge: "Merge queue",
@@ -176,6 +183,41 @@ function orchFact(sessions: readonly LensSession[], nowMs: number): ProgramFact 
   return { key: "orch", label: FACT_WORDS.orch, value, filter: null, tone: "warn" };
 }
 
+/** AMR-6. The word of the release fact for each stage of the newest release job. */
+export const RELEASE_WORDS: Record<Exclude<JobState, "unknown">, string> = {
+  running: "running",
+  queued: "queued",
+  open: "open",
+  failed: "failed",
+  passed: "done",
+};
+
+/** "21:30": the UTC time of an ISO time, or "" when it does not parse. AMR-11 reads it too. */
+export function utcClock(iso: string | null): string {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) return "";
+  const d = new Date(at);
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * AMR-6 (task 4205). The newest release: the newest job of the kind `release`
+ * of the sessions in scope. The strip reads "Release running", "Release
+ * queued", "Release failed", or "Release done 21:30", with the UTC time of its
+ * end. "Release —" with no such job. A job that its parent ended first tells
+ * no stage, so it does not count.
+ */
+export function releaseFact(sessions: readonly Pick<LensSession, "jobRows">[]): ProgramFact {
+  const newest = sessions
+    .flatMap((s) => s.jobRows)
+    .filter((j) => j.job === "release" && j.jobState !== "unknown")
+    .sort((a, b) => (a.age ?? Infinity) - (b.age ?? Infinity) || a.id.localeCompare(b.id))[0];
+  if (!newest || newest.jobState === "unknown") return blank("release", FACT_WORDS.release);
+  const word = RELEASE_WORDS[newest.jobState];
+  const at = newest.jobState === "passed" ? utcClock(newest.lastAt) : "";
+  return { key: "release", label: FACT_WORDS.release, value: at ? `${word} ${at}` : word, filter: null };
+}
+
 /**
  * The order of the strip, on the map line and on the phone. Now comes first:
  * the first question of a PM is what moves now. Then Health, Flow today and Plan.
@@ -194,7 +236,12 @@ export function programStrip(sessions: readonly LensSession[], board: BatonBoard
     flow: {
       key: "flow",
       label: PROGRAM_WORDS.flow,
-      facts: [blank("merged", FACT_WORDS.merged), blank("released", FACT_WORDS.released), blank("next", FACT_WORDS.next)],
+      facts: [
+        blank("merged", FACT_WORDS.merged),
+        blank("released", FACT_WORDS.released),
+        blank("next", FACT_WORDS.next),
+        releaseFact(sessions),
+      ],
     },
     plan: { key: "plan", label: PROGRAM_WORDS.plan, facts: [blank("rung", FACT_WORDS.rung)] },
   };

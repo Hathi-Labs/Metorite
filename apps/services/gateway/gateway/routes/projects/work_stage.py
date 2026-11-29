@@ -108,6 +108,12 @@ STATES: tuple[str, ...] = ("pending", "passed", "failed", "waived", "na")
 DONE_STATES: frozenset[str] = frozenset({"passed", "waived", "na"})
 #: The keys of one stage.
 STAGE_ITEM_KEYS: tuple[str, ...] = ("stage", "state", "since", "link", "detail")
+#: AMR-11 (task 4229). The map read adds ``record`` to each stage: the id of
+#: the child run (a sub-agent or a job) whose claim decides the stage, or
+#: null. :func:`attach_map_stages` keeps the id only when that child is a row
+#: of the same answer, so only through the ONE ``seen`` text. ``get_task`` and
+#: the MCP tool keep :data:`STAGE_ITEM_KEYS`.
+MAP_STAGE_ITEM_KEYS: tuple[str, ...] = (*STAGE_ITEM_KEYS, "record")
 #: The keys that each task row and each map run gets.
 STAGE_KEYS: tuple[str, ...] = (
     "stages", "stage", "stage_since", "stage_link",
@@ -213,6 +219,11 @@ def _claim(stage: str, records: Sequence[Any]) -> dict[str, Any]:
     if not records:
         return _item(stage, "pending")
     newest = _newest(records)
+    return {**_claim_item(stage, newest), "_record": _get(newest, "id")}
+
+
+def _claim_item(stage: str, newest: Any) -> dict[str, Any]:
+    """The item of a claim stage by its newest record (:func:`_claim`)."""
     status = _get(newest, "status")
     link = _get(newest, "external_link") if _get(newest, "job_kind") else None
     ended = _first(_get(newest, "ended_at"), _get(newest, "created_at"))
@@ -303,6 +314,7 @@ def _mark_skipped(stages: list[dict[str, Any]]) -> None:
 def work_stage(
     *, runs: Sequence[Any] = (), children: Sequence[Any] = (), refs: Sequence[Any] = (),
     category: str | None = None, releases: Sequence[Any] = (), task_id: str | None = None,
+    with_records: bool = False,
 ) -> dict[str, Any]:
     """THE system stages of one task (see the module text). Pure.
 
@@ -362,6 +374,12 @@ def work_stage(
         out.append(_item("live", "passed", live_at, _get(record, "link")) if live_at is not None
                    else _item("live", "pending"))
 
+    # AMR-11: the record of a claim. Only the map read asks for it, and
+    # ``attach_map_stages`` masks every id that its answer does not hold.
+    for item in out:
+        record = item.pop("_record", None)
+        if with_records:
+            item["record"] = str(record) if record is not None else None
     asks = [_first(_get(r, "ask_at"), _get(r, "last_activity_at")) for r in open_runs
             if _get(r, "status") == "awaiting" or _get(r, "waits_on_member") is True]
     waiting = bool(asks) and category not in CLOSED_CATEGORIES
@@ -465,7 +483,8 @@ async def release_records(db: Any, task_ids: Sequence[str]) -> dict[str, list[An
     return {}
 
 
-async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+async def task_stages(db: Any, task_ids: Iterable[str], *,
+                      with_records: bool = False) -> dict[str, dict[str, Any]]:
     """The fields of :data:`STAGE_KEYS` of each task in *task_ids*, through the session *db*
     of the bound tenant. The caller passes only tasks that the member sees.
     The runs and their children are read only while the runs flag is on."""
@@ -500,7 +519,8 @@ async def task_stages(db: Any, task_ids: Iterable[str]) -> dict[str, dict[str, A
         by_task.get(str(_get(ref, "task_id")), {"refs": []})["refs"].append(ref)
     return {
         t: work_stage(runs=got["runs"], children=got["children"], refs=got["refs"],
-                      category=categories.get(t), releases=releases.get(t, []), task_id=t)
+                      category=categories.get(t), releases=releases.get(t, []), task_id=t,
+                      with_records=with_records)
         for t, got in by_task.items()
     }
 
@@ -527,13 +547,23 @@ async def attach_work_stage(
 async def attach_map_stages(answer: dict[str, Any]) -> dict[str, Any]:
     """Fill :data:`STAGE_KEYS` on each run of a map answer (``task_id``), in
     place. The one call site of ``shape=map``, after the read closed its
-    session. A map with no run opens no session."""
+    session. A map with no run opens no session.
+
+    AMR-11: each stage gets ``record`` (:data:`MAP_STAGE_ITEM_KEYS`). The id
+    stays only when the child is a row of ``children`` of this answer, which
+    the ONE ``seen`` text gave. Any other id reads null, so a record of a run
+    that the viewer cannot see names no one and leaks no id."""
     runs = [r for r in answer.get("runs") or () if isinstance(r, dict)]
     ids = [str(r["task_id"]) for r in runs if r.get("task_id")]
     stages: dict[str, dict[str, Any]] = {}
     if ids:
         async with _tenant_session() as db:
-            stages = await task_stages(db, ids)
+            stages = await task_stages(db, ids, with_records=True)
+    shown = {str(c.get("child_id")) for c in answer.get("children") or ()
+             if isinstance(c, dict) and c.get("child_id")}
     for run in runs:
-        run.update(stages.get(str(run.get("task_id"))) or empty_stage())
+        got = stages.get(str(run.get("task_id"))) or empty_stage()
+        run.update({**got, "stages": [
+            {**item, "record": item["record"] if item.get("record") in shown else None}
+            for item in got["stages"]]})
     return answer

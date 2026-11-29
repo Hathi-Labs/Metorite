@@ -33,9 +33,10 @@ or a contact (``participant``), a sender domain to a CRM company
 AMBIGUOUS row for each candidate, at 1/n (§4.2). The candidates are directory
 fields only, never a private field of ``people``. A company domain is the
 host of its website. A free-mail domain of ``CONSUMER_DOMAINS``, a host of
-:data:`SITE_HOSTS` and a host that two companies share map to no company. A
-sender host that names one company also becomes an alias of its customer
-entity, through ``registry.add_aliases``.
+:data:`SITE_HOSTS` and a host that two companies share map to no company.
+The sweep makes no entity and writes no alias for a company (KG-31b). An
+entity that only an org mail made would tell a member who cannot read that
+mail that the mail exists. The ``domain_company`` edge holds the match.
 
 **The exact keys grow (KG-21).** Behind ``GRAPH_KEYS_ORGS``, the phone
 form reads each phone in E.164 form (:data:`KEY_FORMS`). A national number
@@ -46,10 +47,7 @@ the list, the sweep runs :data:`SWEEP_FORMS` as it did before KG-21.
 **Identifier rows follow the data.** An identifier row carries ``created_by``
 :data:`RESOLVER`. Each sweep sets its provenance and confidence to the match
 of today and deletes it when the match is gone (:func:`_reconcile`). A
-removed row (§4.4), a structural row and a page row never change. On a
-customer entity the sweep owns each host-shaped alias, and it removes one
-that is not the one-company host of its company today, through
-``registry.remove_aliases``.
+removed row (§4.4), a structural row and a page row never change.
 
 **When it runs.** The job kind :data:`SWEEP_KIND` runs on the shared job
 queue. :func:`seed` is a ``worker.seed_hooks`` hook. It enqueues one job for
@@ -97,7 +95,6 @@ from sqlalchemy import text
 
 from gateway.db import current_tenant, tenant_session
 from gateway.jobs import queue, worker
-from gateway.kb_entities import registry, visibility
 from gateway.routes.email.automation.identity import recipient_lists_sql
 from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.knowledge import core
@@ -351,7 +348,7 @@ _COMPANY_HOSTS = (
 )
 
 #: Each host that exactly one company of the org holds. A host that two
-#: companies share names no company, so it gives no edge and no alias.
+#: companies share names no company, so it gives no edge.
 _ONE_COMPANY_HOSTS = (
     f"SELECT min(c.t) AS t, c.k FROM ({_COMPANY_HOSTS}) AS c "
     "GROUP BY c.k HAVING count(DISTINCT c.t) = 1"
@@ -764,15 +761,12 @@ class SweepResult:
     """What one sweep of one org changed. Counts only.
 
     ``written``, ``updated`` and ``deleted`` count edges by relation.
-    ``aliases`` and ``aliases_removed`` count the domain aliases of customer
-    entities. ``total`` counts the edges written. ``changes`` counts every
-    row that the sweep changed, so a sweep with no change gives 0."""
+    ``total`` counts the edges written. ``changes`` counts every row that
+    the sweep changed, so a sweep with no change gives 0."""
 
     written: dict[str, int] = field(default_factory=dict)
     updated: dict[str, int] = field(default_factory=dict)
     deleted: dict[str, int] = field(default_factory=dict)
-    aliases: int = 0
-    aliases_removed: int = 0
 
     @property
     def total(self) -> int:
@@ -780,86 +774,11 @@ class SweepResult:
 
     @property
     def changes(self) -> int:
-        return (self.total + sum(self.updated.values()) + sum(self.deleted.values())
-                + self.aliases + self.aliases_removed)
-
-
-#: The most domain aliases that one sweep adds, and the most that it
-#: removes. Read at call time, so a test can lower it.
-ALIAS_BATCH = 1000
-
-
-#: An alias that looks like a host. On an entity of a CRM company, only the
-#: sweep writes such an alias, so the sweep owns it. The one shape lives in
-#: ``visibility.py``, which hides each such alias from every member (KG-31).
-_HOST_SHAPE = visibility.HOST_SHAPE
-
-
-def _alias_add_sql() -> str:
-    """Each one-company host that an email of the org sends from, and that
-    can still become an alias of the customer entity of that company.
-
-    It leaves out a host that the entity holds already, a host longer than
-    ``registry.ALIAS_MAX``, an entity at ``registry.ALIASES_MAX`` and an org
-    that is not the bound tenant, where ``ensure_entity`` makes nothing. So
-    no row that can never be written takes a place in the batch, and each
-    night's batch moves on. Ids and hosts only."""
-    return (
-        f"SELECT o.t AS company_id, o.k AS domain FROM ({_ONE_COMPANY_HOSTS}) AS o "
-        f"WHERE length(o.k) <= {int(registry.ALIAS_MAX)} "
-        f"AND CAST(:org AS uuid) = {registry.BOUND_TENANT_SQL} "
-        f"AND o.k IN (SELECT d.k FROM ({_SENDER_DOMAINS}) AS d) "
-        "AND NOT EXISTS (SELECT 1 FROM kb_entities e "
-        "WHERE e.organization_id = CAST(:org AS uuid) AND e.ref_table = 'crm_companies' "
-        "AND e.ref_id = CAST(o.t AS uuid) "
-        f"AND (cardinality(e.aliases) >= {int(registry.ALIASES_MAX)} "
-        "OR EXISTS (SELECT 1 FROM unnest(e.aliases) AS ea(v) WHERE lower(ea.v) = o.k))) "
-        "ORDER BY o.t, o.k LIMIT :n"
-    )
-
-
-def _alias_remove_sql() -> str:
-    """Each host-shaped alias of a customer entity that is not the host of
-    its company today.
-
-    That covers a company that changed its website, a host that two
-    companies now share, and a host of ``SITE_HOSTS`` or ``CONSUMER_DOMAINS``,
-    because none of them is a one-company host. The test is the shape of a host, so a dotted name such as
-    ``J.P.Morgan`` also matches. That is safe only while the sweep is the one
-    writer of these aliases: ``test_the_sweep_is_the_only_writer_of_company_aliases``
-    fences it. An entity of any other ``ref_table`` is never read here. Ids
-    and aliases only."""
-    return (
-        "SELECT e.id::text AS entity_id, ea.v AS domain "
-        "FROM kb_entities e CROSS JOIN LATERAL unnest(e.aliases) AS ea(v) "
-        f"LEFT JOIN ({_ONE_COMPANY_HOSTS}) AS o ON o.t = e.ref_id::text "
-        "WHERE e.organization_id = CAST(:org AS uuid) AND e.ref_table = 'crm_companies' "
-        f"AND lower(ea.v) ~ '{_HOST_SHAPE}' AND (o.k IS NULL OR lower(ea.v) <> o.k) "
-        "ORDER BY 1, 2 LIMIT :n"
-    )
-
-
-async def _sync_domain_aliases(db: Any, org: str) -> tuple[int, int]:
-    """Remove each host alias that no longer names its company, then add
-    each one-company sender host to the aliases of its customer entity. Both
-    go through the registry. Answers ``(added, removed)``."""
-    gone = (await db.execute(text(_alias_remove_sql()),
-                             {"org": org, "n": ALIAS_BATCH})).fetchall()
-    removed = 0
-    for row in gone:
-        removed += await registry.remove_aliases(db, row.entity_id, [row.domain])
-    rows = (await db.execute(text(_alias_add_sql()),
-                             {"org": org, "n": ALIAS_BATCH})).fetchall()
-    added = 0
-    for row in rows:
-        entity = await registry.ensure_entity(db, "crm_companies", row.company_id)
-        if entity is not None:
-            added += await registry.add_aliases(db, entity, [row.domain])
-    return added, removed
+        return self.total + sum(self.updated.values()) + sum(self.deleted.values())
 
 
 async def sweep_org(db: Any, org: str) -> SweepResult:
-    """Bring the graph rows of *org* to today, then the domain aliases.
+    """Bring the graph rows of *org* to today.
 
     A structural form writes each edge that is not in ``kb_links`` yet. An
     identifier form first reconciles its own rows, then writes. *db* is a
@@ -887,11 +806,6 @@ async def sweep_org(db: Any, org: str) -> SweepResult:
         if form.identifier:
             result.updated[name] = result.updated.get(name, 0) + updated
             result.deleted[name] = result.deleted.get(name, 0) + deleted
-    try:
-        async with db.begin_nested():
-            result.aliases, result.aliases_removed = await _sync_domain_aliases(db, org)
-    except Exception as exc:  # the edges stay when the aliases fail
-        _log.warning("graph.sweep.aliases_failed", error=type(exc).__name__)
     return result
 
 
@@ -930,7 +844,6 @@ async def sweep_job(db: Any, payload: dict[str, Any]) -> None:
         return
     result = await sweep_org(db, str(org))
     _log.info("graph.sweep.done", total=result.total, changes=result.changes,
-              aliases=result.aliases, aliases_removed=result.aliases_removed,
               **result.written)
 
 

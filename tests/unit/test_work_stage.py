@@ -486,3 +486,27 @@ def test_no_arm_of_the_read_filters_on_display_data() -> None:
             assert not display.search(arm.split("SELECT")[0]), arm
     assert "c.parent_run_id = ANY(CAST(:runs AS uuid[]))" in ws._CHILDREN_SQL
     assert "r.task_id = ANY(CAST(:ids AS uuid[]))" in ws._RUNS_SQL
+
+
+def test_the_map_names_the_record_that_decides_each_claim() -> None:
+    """AMR-11 (task 4229). With ``with_records``, each stage carries the id of
+    the newest record that decides its claim, the one that ``_claim`` reads.
+    A stage that GitHub decides, or that no record reads, carries None. With
+    no flag, the items keep :data:`STAGE_ITEM_KEYS` (``get_task``, the edge)."""
+    given = {
+        "children": [sub("verifier-old", 1, "completed", 2, cid="v-old"),
+                     sub("verifier-new", 3, "completed", 4, cid="v-new"),
+                     sub("reviewer", 5, "failed", 6, cid="rv"),
+                     job("ci_local", 7, cid="ci-job")],
+        "refs": [pr("open", 10, checks="passing", fetched=12)],
+    }
+    plain = ws.work_stage(**given)
+    assert all(tuple(i) == ws.STAGE_ITEM_KEYS for i in plain["stages"])
+    got = ws.work_stage(**given, with_records=True)
+    assert all(tuple(i) == ws.MAP_STAGE_ITEM_KEYS for i in got["stages"])
+    records = {i["stage"]: i["record"] for i in got["stages"]}
+    assert records == {"audit": None, "build": None, "verify": "v-new", "review": "rv",
+                       "preview": None, "ci": None, "merge": None, "release": None,
+                       "live": None}
+    queued = ws.work_stage(children=[job("merge_queue", 1, cid="mq")], with_records=True)
+    assert {i["stage"]: i["record"] for i in queued["stages"]}["merge"] == "mq"

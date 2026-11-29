@@ -7,15 +7,18 @@
  * under the run of the lane when the lane reports it.
  *
  * USAGE.
- *   node scripts/report_job.mjs --run <run_id> <kind> <job_id> <state> <name> [link]
+ *   node scripts/report_job.mjs [--run <run_id>] <kind> <job_id> <state> <name> [link]
  *   kind:  github_action | ci_local | merge_queue | release | review
  *   state: queued | running | passed | failed
  *
- * WHY --run IS REQUIRED. The hook of SW-114b finds the run of a session from
- * the transcript that Claude Code gives a hook. A plain script that a lane
- * calls from its shell gets no transcript path, and the newest transcript on
- * the disk can belong to another session on the same box. So the caller
- * passes the run id that `claim_task` or `start_agent_run` gave it.
+ * WHY THE CALLER NAMES THE RUN. The hook of SW-114b finds the run of a
+ * session from the transcript that Claude Code gives a hook. A plain script
+ * that a lane calls from its shell gets no transcript path, and the newest
+ * transcript on the disk can belong to another session on the same box. So
+ * the caller passes the run id that `claim_task` or `start_agent_run` gave it:
+ * `--run <run_id>`, or else the environment variable METORITE_RUN_ID
+ * (SW-116b, task 4223). With neither, the script skips with no output. It
+ * never guesses a run.
  *
  * HOW. It reuses `mcpEntry` and `bearerFrom` of the SW-114b hook
  * (`.claude/hooks/subagent-report.mjs`): the MCP entry of the user config
@@ -43,6 +46,8 @@ const NAME_MAX = 40
 const LINK_MAX = 2048
 const TIMEOUT_MS = 4000
 const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+/** The skip with no run at all. The script prints nothing for it. */
+export const NO_RUN = 'no run'
 const HOOK = new URL('../.claude/hooks/subagent-report.mjs', import.meta.url)
 
 /** Clean one value as the edge does: no control character, a cap. */
@@ -58,16 +63,21 @@ function clean(v, max) {
  * `{ skip: reason }`. A bad value is skipped, never changed, so two reports
  * of one job always name the same row or make no call.
  */
-export function parseArgs(argv) {
+export function parseArgs(argv, env = {}) {
   const rest = []
   let run = null
+  let given = false
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--run') {
       run = argv[i + 1] ?? null
+      given = true
       i++
     } else rest.push(argv[i])
   }
-  if (typeof run !== 'string' || !UUID.test(run)) return { skip: 'no --run <run_id>' }
+  // SW-116b: with no --run, the run id of the environment.
+  if (!given) run = typeof env.METORITE_RUN_ID === 'string' ? env.METORITE_RUN_ID.trim() : ''
+  if (!given && !run) return { skip: NO_RUN }
+  if (typeof run !== 'string' || !UUID.test(run)) return { skip: 'no usable run id (--run or METORITE_RUN_ID)' }
   const [kind, jobId, state, rawName, rawLink] = rest
   if (!KINDS.includes(kind)) return { skip: `unknown kind: ${kind}` }
   if (typeof jobId !== 'string' || !jobId || jobId.length > JOB_ID_MAX || !JOB_ID.test(jobId)) {
@@ -128,7 +138,7 @@ async function loadHook() {
 /** The script. Each path resolves to a status, and the caller exits 0. */
 export async function main(argv = process.argv.slice(2), env = process.env, { hook = loadHook, fetchImpl } = {}) {
   if (env.REPORT_JOB === 'off') return 'skip: off'
-  const built = parseArgs(argv)
+  const built = parseArgs(argv, env)
   if (built.skip) return `skip: ${built.skip}`
   const h = await hook()
   if (!h) return 'skip: no hook module (.claude/hooks/subagent-report.mjs of SW-114b)'
@@ -139,7 +149,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, { ho
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main()
     .then((s) => {
-      if (s !== 'ok') process.stderr.write(`report_job: ${s}\n`)
+      if (s !== 'ok' && s !== `skip: ${NO_RUN}`) process.stderr.write(`report_job: ${s}\n`)
     })
     .catch(() => process.stderr.write('report_job: crash\n'))
     .finally(() => process.exit(0))
