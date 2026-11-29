@@ -3,7 +3,9 @@
 **Status: ACTIVE (D237, 2026-11-29). Verified against the code on 2026-11-29
 (`origin/main` at `76bd6ea94`).** This is the spec of epic 4305, WS-SF. SF-0
 is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
-(§3.1). Nothing else in §3 to §8 is built.
+(§3.1). SF-7 (task 4314) is BUILT in the backend, dark behind
+`GITHUB_APP_ENABLED`, `GITHUB_APP_ORGS` and the opt-in of each repo (§4.2).
+Its screens are SF-7a. Nothing else in §3 to §8 is built.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -283,6 +285,10 @@ credential.
 
 ### 4.2 Issues in (SF-7, task 4314)
 
+**Status: BUILT (task 4314), backend only, dark.** The record is below the
+verify command. The repo list screen, the project picker, the Issues filter and
+the link write are SF-7a (§4.2.1). No verdict code exists (SF-3, SF-3b).
+
 **Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
 `GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
 After GH-8, the opt-in of one repo is the only switch for its issues.
@@ -375,6 +381,43 @@ and `routes/projects/task_vectors.py`, all in
     eval "$(bash scripts/dev_db.sh --export)"
     uv run pytest tests/unit/test_github_issues_r8.py tests/unit/test_github_webhook_r8.py tests/unit/test_github_reconcile_r8.py -rs
     uv run python scripts/affected_tests.py --run
+
+**What was built:**
+
+| Part | Where |
+|---|---|
+| The two tables, with FORCE RLS and a same-org trigger on each | `infra/postgres/546_pm_github_issues.sql`, and the four files of `infra/postgres/generated/` |
+| The one writer of both tables, the one apply function, the reconcile pass and the GitHub reads | `gateway/github_issues.py` |
+| The one capture core | `gateway/routes/projects/intake.capture_task_in` |
+| The `issues` event | `gateway/routes/github/webhook.py` |
+| The pass of each tick | `gateway/github_reconcile_loop.run_org` |
+| `GET /integrations/github/app/repos` and `PUT /integrations/github/app/repos/{repo_id}` | `gateway/routes/github/connect.py` |
+| The payer | `gateway/routes/projects/task_vectors.read_state` |
+| Fences | `test_github_issues_r8.py` (R8), `test_github_issues_one_writer.py`, `test_pm_fk_same_org_r8.py`, `test_align_trigger.py` |
+
+**The rules that the build added:**
+1. A webhook creates a task on `opened` only. The reconcile creates one for an
+   open issue that GitHub created after the opt-in time.
+2. A refused or capped issue writes no row. So a row with no task means that a
+   person deleted the task.
+3. GitHub stamps whole seconds. The row keeps a digest of each webhook event of
+   its last stamp, so a repeated delivery changes nothing. A list read is the
+   state of GitHub now.
+4. A task in an archived or sealed project takes no write.
+5. A reopen that moves a task emits `pm.task.updated` and
+   `pm.task.status_changed`, as the merge rule does. No other change emits an
+   event.
+6. A text change from GitHub starts no alignment check.
+7. The reconcile reads the repository list of the installation first. So it
+   follows a rename, and it never reads a name that another repo now holds.
+8. The cursor never passes a capped, skipped or failed issue. The updates of
+   later issues still apply.
+9. A turn from off to on, or a new installation, sets a new opt-in time and
+   admin, and clears the cursor. A save of a repo that is on keeps them.
+10. The opt-in list gives the suggested projects for each repo. A project that
+    the caller cannot open shows nowhere.
+11. The new routes have no chat parity row, because no screen sends them yet.
+    SF-7a adds the chat act.
 
 #### 4.2.1 A project and its repository (SF-7a, task 4380)
 
