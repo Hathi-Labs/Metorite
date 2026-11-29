@@ -227,11 +227,13 @@ from gateway.routes.crm.field_sql import (
     label_resolved,
     link_names,
     lookup_ids,
+    lookup_names,
     matched_values,
     measure_sql,
     module_measure,
     module_scope,
     module_where,
+    near_values,
     one_group_order,
     overlay_amount,
     overlay_close,
@@ -246,6 +248,7 @@ from gateway.routes.crm.field_sql import (
     q_refusal,
     query_core_refusal,
     query_off_refusal,
+    query_probe,
     query_ranges,
     query_where,
     split_sql,
@@ -626,6 +629,11 @@ class AggregateResponse(BaseModel):
     #: CRM-Q34-7: ``q`` counted no record. At most 3 stored names nearest to
     #: ``q``, for the next call. Absent otherwise.
     nearest: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: SEM-3: a total that counted no record, on SEMANTIC_MODEL_ORGS: each
+    #: name filter whose value no record stores → the stored names nearest to
+    #: it. An empty map says that none is near. Absent otherwise.
+    near_values: dict[str, list[str]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     #: CRM-Q34-10: the second group field, its label and its stored type.
     #: Absent with one group field.
     group_field2: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1006,6 +1014,8 @@ class _Read:
     #: the nearest stored names of a ``q`` that counted no record.
     near: list[str] | None = None
     nearest: list[str] | None = None
+    #: SEM-3: the stored names near each name filter of a total of no record.
+    near_values: dict[str, list[str]] | None = None
     #: CRM-Q34-11: each text field that the read took as a number, with its
     #: counts (``field_sql.admit_text_numbers``).
     text_numbers: dict[str, TextNumbers] = dc_field(default_factory=dict)
@@ -1321,6 +1331,11 @@ async def _read(
         values, near, nearest = await _near_pass(db, scope, words, plain, bound, fetch,
                                                   values)
         _take_back(kept, near, periods, days)
+    close_names = None
+    if module is not None and scope is not None and not sum(
+            acc.rows for acc in values.values()):
+        probe = [*filter_probe(scope, pairs, finding)[0], *query_probe(scope, nodes)]
+        close_names = await near_values(db, str(current_tenant()), scope, module, probe)
     labels = await _labels(db, found, group_by) if found and group_by else {}
     order = (
         await _status_order(db, found) if found and group_by == "status" else {}
@@ -1333,7 +1348,8 @@ async def _read(
     )
     return _Read(values, labels, order, measured, grouped, zone, keys, matched=matched,
                  currency=currency, codes=codes, split=split, day=day, days=days,
-                 near=near, nearest=nearest, text_numbers=text_numbers,
+                 near=near, nearest=nearest, near_values=close_names,
+                 text_numbers=text_numbers,
                  filter_words=filter_words, base=base, periods=periods,
                  statuses=statuses, linked=linked, group_field=group_field)
 
@@ -1516,10 +1532,12 @@ async def _module_filters(
     matches = await text_matches(db, str(current_tenant()), scope, module, probe)
     # Task 3128: a lookup filter by a Metorite id also matches its Zoho id.
     ids = await lookup_ids(db, str(current_tenant()), scope, probe)
-    where = module_where(scope, module, pairs, zone=zone, matches=matches, ids=ids,
-                         words=finding)
+    # SEM-3: a lookup filter by name counts the one stored name that it means.
+    stored = await lookup_names(db, str(current_tenant()), scope, module, probe, ids)
+    where = module_where(scope, module, pairs, zone=zone, matches={**matches, **stored},
+                         ids=ids, words=finding)
     where_sql, bound, source = where.sql, dict(where.params), where.source
-    matched = matched_values(pairs, owners, matches)
+    matched = matched_values(pairs, owners, {**matches, **stored})
     await _seed_aliases(db, module, probe, matches)
     # SEM-1b-1: the query joins the old filters by AND.
     where_sql, source = await _with_query(db, scope, module, nodes, zone, where_sql,
@@ -2275,6 +2293,7 @@ async def _compute(
         matched=read.matched or None,
         near=read.near,
         nearest=read.nearest,
+        near_values=read.near_values,
         filter_words=read.filter_words or None,
         linked_as=_linked_as(read.linked),
         split=_split_totals(read, measure, total, values, empty, [acc for _g, acc in rest]),

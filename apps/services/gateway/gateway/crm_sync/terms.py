@@ -391,6 +391,73 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     return found or [asked]
 
 
+# ── A record name in part (WS-SEM SEM-3) ───────────────────────────────────
+
+#: The longest one-word name that is also read as initials.
+INITIALS_MAX = 6
+
+
+@dataclass(frozen=True)
+class NameBinding:
+    """What a record name in a filter stands for. *bound* holds the stored
+    spellings of ONE name. *fit* holds one spelling of each name that the
+    words may mean, when the server cannot be sure of one. *complete* is
+    False when the read of the stored names was cut."""
+
+    bound: tuple[str, ...] = ()
+    fit: tuple[str, ...] = ()
+    complete: bool = True
+
+
+def name_words(asked: Any) -> list[str]:
+    """The words of *asked* as :func:`name_binding` compares them. The
+    caller narrows its read of the stored names with them."""
+    return _plain(_value_words(asked)).split()
+
+
+def _starts_name(word: str, name: str) -> bool:
+    """True when *name* starts with *word*, as its first words or as a short
+    form. A number is never cut: "Plot 1" is not the start of "Plot 10"."""
+    if name.startswith(word) and len(name) > len(word):
+        rest = name[len(word)]
+        if word[-1].isdigit() and rest.isdigit():
+            return False
+        if rest == " " or (_letters(word) >= SHORT_MIN and not _is_mark(rest)):
+            return True
+    return " " not in word and _letters(word) >= 2 and word == _initials(name)
+
+
+def name_binding(asked: Any, names: Sequence[str], *, complete: bool = True) -> NameBinding:
+    """The ONE stored name that the filter value *asked* means (semantic
+    model §5 step 4).
+
+    * The same name in another case, with other spaces or punctuation, binds
+      each such spelling. An exact name binds alone.
+    * Else the one stored name that starts with the words, or has them as its
+      initials, binds. Its meaning marks must match.
+    * Two or more names that hold the words give ``fit`` and bind nothing.
+      So does one name that holds a word only in its middle, and each cut
+      read. Two different records of the org never share one total.
+
+    No name that holds the words gives an empty answer."""
+    target = _value_words(asked)
+    if not _letters(target):
+        return NameBinding()
+    classes: dict[str, list[str]] = {}
+    for name in names:
+        classes.setdefault(_value_words(name), []).append(name)
+    if target in classes:
+        return NameBinding(bound=tuple(classes[target]), complete=complete)
+    word = _plain(target)
+    parts = set(word.split())
+    holds = [c for c in classes if c and (
+        _starts_name(word, _plain(c)) or parts <= set(_plain(c).split()))]
+    if (complete and len(holds) == 1 and _meaning(holds[0]) == _meaning(target)
+            and _starts_name(word, _plain(holds[0]))):
+        return NameBinding(bound=tuple(classes[holds[0]]))
+    return NameBinding(fit=tuple(classes[c][0] for c in holds), complete=complete)
+
+
 @dataclass
 class TermState:
     """The term buckets of ``zoho:questions``."""
@@ -682,6 +749,7 @@ __all__ = [
     "WHY",
     "Candidate",
     "Link",
+    "NameBinding",
     "Pick",
     "TermState",
     "alias_lines",
@@ -689,6 +757,8 @@ __all__ = [
     "close",
     "decide",
     "link_field",
+    "name_binding",
+    "name_words",
     "rule_pick",
     "same_term",
     "slug",

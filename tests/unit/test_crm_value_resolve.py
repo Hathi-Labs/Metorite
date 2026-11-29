@@ -1,0 +1,131 @@
+"""A record name in part: the pure rules (SEM-3, task 4279).
+
+Spec: ``project-docs/specs/semantic_model.md`` §5 step 4 and §10.2 row SEM-3.
+Every name here is synthetic.
+"""
+
+from __future__ import annotations
+
+import pytest
+from gateway.crm_sync.terms import name_binding, name_words
+from gateway.routes.crm import field_sql
+
+NAMES = [
+    "Zenith Global Pvt Ltd",
+    "ZENITH GLOBAL PVT. LTD.",
+    "Acme Traders",
+    "Acme Foods",
+    "New Orbit Corp",
+    "Plot 10",
+    "Quantum Leap Labs",
+    "Nova+",
+    "Delta",
+    "Delta Motors",
+    "मुंबई ट्रेडर्स",
+]
+
+
+@pytest.mark.parametrize(("asked", "bound"), [
+    ("Delta", ["Delta"]),
+    ("delta  motors", ["Delta Motors"]),
+    ("zenith", ["Zenith Global Pvt Ltd", "ZENITH GLOBAL PVT. LTD."]),
+    ("Zenith Global", ["Zenith Global Pvt Ltd", "ZENITH GLOBAL PVT. LTD."]),
+    ("zen", ["Zenith Global Pvt Ltd", "ZENITH GLOBAL PVT. LTD."]),
+    ("acme tra", ["Acme Traders"]),
+    ("QLL", ["Quantum Leap Labs"]),
+    ("मुंबई", ["मुंबई ट्रेडर्स"]),
+])
+def test_words_that_mean_one_name_bind_each_of_its_spellings(
+    asked: str, bound: list[str],
+) -> None:
+    got = name_binding(asked, NAMES)
+    assert sorted(got.bound) == sorted(bound) and got.fit == ()
+
+
+@pytest.mark.parametrize(("asked", "fit"), [
+    # Two customers never share a total, whatever the figures are.
+    ("acme", ["Acme Traders", "Acme Foods"]),
+    ("delt", ["Delta", "Delta Motors"]),
+    # One name that holds the word only in its middle is a question too.
+    ("orbit", ["New Orbit Corp"]),
+    ("traders", ["Acme Traders"]),
+    # A name with a meaning mark is never bound by words without it.
+    ("nov", ["Nova+"]),
+])
+def test_words_that_may_mean_more_bind_nothing(asked: str, fit: list[str]) -> None:
+    got = name_binding(asked, NAMES)
+    assert got.bound == () and sorted(got.fit) == sorted(fit)
+
+
+@pytest.mark.parametrize("asked", [
+    "Plot 1", "Orbital", "zenith global private limited", "दिल्ली", "+", "", "  ",
+])
+def test_words_that_no_name_holds_give_nothing(asked: str) -> None:
+    got = name_binding(asked, NAMES)
+    assert (got.bound, got.fit) == ((), ())
+
+
+def test_a_cut_read_binds_a_full_name_only() -> None:
+    assert name_binding("delta", NAMES, complete=False).bound == ("Delta",)
+    part = name_binding("zenith", NAMES, complete=False)
+    assert part.bound == () and part.fit and not part.complete
+
+
+def test_the_read_patterns_hold_each_name_that_the_words_may_mean() -> None:
+    assert field_sql.name_patterns(name_words("Acme_Tra%ders"))[0] == "%acme%"
+    assert "%q%l%l%" in field_sql.name_patterns(name_words("QLL"))
+    assert field_sql.name_patterns(name_words("& -")) == []
+
+
+def test_a_hidden_field_and_a_record_id_are_never_resolved() -> None:
+    def ref(kind: str, visible: bool = True) -> field_sql.FieldRef:
+        return field_sql.FieldRef(key="C", label="C", type=kind, visible=visible)
+
+    probe = [("C", "acme")]
+    scope = field_sql.FieldScope(owner="Invoices", column="fields", fields={"C": ref("lookup")})
+    assert field_sql._name_filters(scope, probe, ("lookup",))
+    for value in ("5000000000012345", "0b6a2d9e-1111-4222-8333-944445555666"):
+        assert field_sql._name_filters(scope, [("C", value)], ("lookup",)) == []
+    hidden = field_sql.FieldScope(owner="Invoices", column="fields",
+                                  fields={"C": ref("lookup", False)})
+    assert field_sql._name_filters(hidden, probe, ("lookup",)) == []
+
+
+# ── The chat tool ───────────────────────────────────────────────────────────
+
+
+async def test_the_tool_asks_the_member_and_never_picks_a_name() -> None:
+    from acb_skills import crm_tools
+
+    async def read() -> str:
+        raise crm_tools._GatewayError(
+            "refused", "ambiguous_value", status=422,
+            detail="Not counted: 2 stored names of 'Customer' fit 'acme'.")
+
+    out = await crm_tools._answers_refusals(read)()
+    assert out.startswith("Refused:") and "fit 'acme'" in out
+    assert out.endswith(crm_tools.ASK_WHICH_NEXT) and "Fix the argument" not in out
+
+
+async def test_another_refusal_keeps_its_own_words() -> None:
+    from acb_skills import crm_tools
+
+    async def read() -> str:
+        raise crm_tools._GatewayError("refused", "unfit_field", status=422)
+
+    with pytest.raises(crm_tools._GatewayError):
+        await crm_tools._answers_refusals(read)()
+
+
+def test_a_zero_total_names_the_nearest_stored_names() -> None:
+    from acb_skills import crm_tools
+
+    params = {"entity": "module:Invoices", "field.Customer": "zenit"}
+    off = crm_tools._no_match(params, {"records": 0}, "Total")
+    assert off is not None and crm_tools.EXACT_FILTER_LINE in off
+    none_near = crm_tools._no_match(params, {"records": 0, "near_values": {}}, "Total")
+    assert none_near is not None and crm_tools.NAME_FILTER_LINE in none_near
+    assert crm_tools.EXACT_FILTER_LINE not in none_near
+    near = crm_tools._no_match(
+        params, {"records": 0, "near_values": {"Customer": ["Zenith Global"]}}, "Total")
+    assert near is not None and "Zenith Global" in near and "Ask the member" in near
