@@ -136,7 +136,12 @@ reaches it (task 4267). A copy of the instance needs its own endpoint.
    `aroh-dev-1`, use `/snap/bin/gcloud` when `gcloud` is not found.
 2. The instance `aroh-sql-test` must exist, with the ladder applied
    (task 4238, `scripts/aroh/sql_test.sh --psc`).
-3. No test run of task 4238 may use the instance at that time.
+3. No test run of task 4238 may use the instance at that time. Its script
+   holds a lock. This command must print `free`:
+
+   ```bash
+   flock -n ~/lanes/aroh-sql-test.lock echo free || echo busy
+   ```
 4. Set the project and the region for the shell:
 
    ```bash
@@ -187,7 +192,11 @@ exists.
      -Atc 'SELECT count(*) FROM schema_migrations'
    ```
 
-   Write the number down.
+   Write the number down. If the secret does not exist, the script kept the
+   password in `~/lanes/aroh-sql-test.pgpass`. Then use
+   `export PGPASSFILE=~/lanes/aroh-sql-test.pgpass` in place of `PGPASSWORD`.
+
+   Run `unset PGPASSWORD` when you stop, also after a failed check.
 
 2. Wait 5 minutes. Then take the restore time, in UTC:
 
@@ -209,7 +218,7 @@ exists.
      --format='yaml(ipAddresses,settings.ipConfiguration,pscServiceAttachmentLink,settings.userLabels)'
    ```
 
-   `ipAddresses` must hold no `PRIMARY` address. `pscEnabled` must be `true`,
+   `ipAddresses` must hold no `PRIMARY` and no `PRIVATE` address. `pscEnabled` must be `true`,
    and `pscServiceAttachmentLink` must have a value. If a check fails, stop,
    and delete the copy (§3.4).
 
@@ -259,9 +268,11 @@ gcloud sql instances patch aroh-sql-restore-drill $P --no-deletion-protection
 gcloud sql instances delete aroh-sql-restore-drill $P
 gcloud sql instances list $P
 gcloud compute forwarding-rules list $P
+gcloud compute addresses list $P
+unset PGPASSWORD
 ```
 
-The last two commands must show nothing with `restore-drill` in its name.
+The three lists must show nothing with `restore-drill` in its name.
 
 ### 3.5 Post the evidence
 
@@ -270,7 +281,7 @@ Put on task 4243:
 - the restore time `T`,
 - the time that step 3 of §3.3 took,
 - the row count of the source and of the copy,
-- the output of the last two commands of §3.4.
+- the output of the three lists of §3.4.
 
 ### 3.6 A real restore
 
