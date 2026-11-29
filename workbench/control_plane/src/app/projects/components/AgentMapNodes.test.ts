@@ -10,7 +10,8 @@ import { type GraphNode, layoutGraph } from "../lib/agentGraph";
 import { buildLensModel } from "../lib/agentLenses";
 import { splitFleet } from "../lib/agentLensesFixtures";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
-import { AgentDetails } from "./AgentDetails";
+import { AgentDetails, machineSelection, selectionNodeId, selectionTitle } from "./AgentDetails";
+import { MachineChip, machineChipLabel } from "./AgentSessionCard";
 import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
 import { GRAPH_H } from "../lib/agentGraph";
 import { FOLDED_TREE, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
@@ -140,7 +141,7 @@ describe("the node cards of the map", () => {
   });
 });
 
-describe("the cards of the whole map (AMR-7)", () => {
+describe("the cards of the whole map with Group by machine (AMR-7, AMR-20)", () => {
   const whole = layoutGraph(
     buildLensModel(
       {
@@ -150,7 +151,7 @@ describe("the cards of the whole map (AMR-7)", () => {
       new Map(),
       { email: "ana@x.test" },
     ),
-    { ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: OPEN_TREE, subs: new Map() } },
+    { ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } },
   );
   const machine = whole.nodes.find((n) => n.kind === "machine" && n.label === "metorite-home")!;
   const unnamed = whole.nodes.find((n) => n.kind === "machine" && n.machineKey === "none")!;
@@ -209,7 +210,8 @@ describe("a collapsed node of the whole map shows its rollup at every zoom (AMR-
     const toOrch = layoutGraph(m, { ...base, whole: { folds: foldsToLevel(wholeTree(m, { person: "" }), "orchestrators"), subs: new Map() } });
     const orch = toOrch.nodes.find((n) => n.kind === "orch" && n.folded)!;
     expect(draw(orch, true)).toContain('data-agent-rollup="large"');
-    const toMachines = layoutGraph(m, { ...base, whole: { folds: foldsToLevel(wholeTree(m, { person: "" }), "machines"), subs: new Map() } });
+    const grouped = wholeTree(m, { person: "", byMachine: true });
+    const toMachines = layoutGraph(m, { ...base, whole: { folds: foldsToLevel(grouped, "machines"), subs: new Map(), byMachine: true } });
     const machine = toMachines.nodes.find((n) => n.kind === "machine")!;
     expect(draw(machine, true)).toContain('data-agent-rollup="large"');
     expect(text(draw(machine, true))).toMatch(/\d+ agents?/);
@@ -255,5 +257,69 @@ describe("the large rollup fits its card at the zoom of Fit (AMR-7)", () => {
     const person = g.nodes.find((n) => n.id === "p:ana@x.test")!;
     const html = renderToStaticMarkup(createElement(GraphCard, { data: data(person, { namesOnly: true }) }));
     expect(html).toMatch(/data-agent-rollup-rest="" class="[^"]*line-clamp-2/);
+  });
+});
+
+describe("the host chip is the machine (AMR-20, task 4374)", () => {
+  const m = buildLensModel(
+    {
+      ...splitFleet(),
+      sessions: splitFleet().sessions.map((x, i) =>
+        i < 3 ? { ...x, host: "metorite-home", host_kind: "server" as const, host_source: "reported" as const } : x,
+      ),
+    },
+    new Map(),
+    { email: "ana@x.test" },
+  );
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  const g = layoutGraph(m, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
+  const named = m.sessions.find((x) => x.host === "metorite-home")!;
+  const plain = m.sessions.find((x) => !x.host)!;
+  const cardOf = (id: string) => g.nodes.find((n) => n.id === `s:${id}`)!;
+  it("draws no machine node by default", () => {
+    expect(g.nodes.some((n) => n.kind === "machine")).toBe(false);
+  });
+  it("shows the host and the kind icon on the chip, and 'Machine not named' with no host", () => {
+    const out = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(named.id), { onMachine: () => {} }) }));
+    expect(out).toMatch(/<button[^>]*aria-label="Open the machine metorite-home"[^>]*data-agent-machine="server\|metorite-home\|reported"|<button[^>]*data-agent-machine="server\|metorite-home\|reported"[^>]*aria-label="Open the machine metorite-home"/);
+    expect(out).toContain("lucide-server");
+    const none = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(plain.id), { onMachine: () => {} }) }));
+    expect(text(none)).toContain(NO_MACHINE_WORD);
+    expect(none).toContain(`aria-label="${machineChipLabel(NO_MACHINE_WORD)}"`);
+    // With no handler, the chip is no button.
+    const still = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(named.id)) }));
+    expect(still).not.toContain("Open the machine");
+    expect(still).toContain('data-agent-machine="server|metorite-home|reported"');
+  });
+  it("opens the machine card with a click on the chip, and never the card under it", () => {
+    const onOpen = vi.fn();
+    const chip = MachineChip({ session: named, onOpen }) as ReactElement<{ onClick: (e: { stopPropagation: () => void }) => void }>;
+    const stop = vi.fn();
+    chip.props.onClick({ stopPropagation: stop });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
+    // The card hands its own session to the action of the map.
+    const onMachine = vi.fn();
+    const card = GraphCard({ data: data(cardOf(named.id), { onMachine }) }) as ReactElement<{ children: ReactElement<{ onMachine: () => void }>[] }>;
+    const sessionCard = (Array.isArray(card.props.children) ? card.props.children : [card.props.children])[0];
+    sessionCard.props.onMachine();
+    expect(onMachine).toHaveBeenCalledWith(named);
+  });
+  it("draws the machine card in the dock: the host, the kind, the source, the live sessions and no made-up health", () => {
+    const selection = machineSelection(named);
+    expect(selection).toEqual({ kind: "machine", key: "server|metorite-home|reported", from: named.id });
+    expect(selectionTitle(m, selection, (e) => e)).toBe("metorite-home");
+    expect(selectionNodeId(selection)).toBe(`s:${named.id}`);
+    const out = renderToStaticMarkup(
+      createElement(AgentDetails, { model: m, selection, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW }),
+    );
+    expect(out).toContain('data-agent-details="machine"');
+    for (const part of ["metorite-home", "Server", "Reported by the agent", "Health", "Not reported", "Live sessions on this machine"]) {
+      expect(text(out)).toContain(part);
+    }
+    // A machine with no name opens too, under "Machine not named".
+    expect(selectionTitle(m, machineSelection(plain), (e) => e)).toBe(NO_MACHINE_WORD);
+    // A machine that left the map closes its card.
+    expect(selectionTitle(m, { kind: "machine", key: "cloud|gone|reported", from: "x" }, (e) => e)).toBeNull();
   });
 });

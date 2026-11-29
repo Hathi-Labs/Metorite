@@ -16,6 +16,10 @@
  * session works, a still edge waits, a warning edge needs a person, and a slow
  * glow is idle. The map and the phone draw this one card.
  * Every name and line is untrusted text, drawn as text.
+ *
+ * AMR-20 (task 4374): the host chip of a map card is the machine. It shows the
+ * kind icon and the host, or "Machine not named". With `onMachine`, it is a
+ * button that opens the card of the machine.
  */
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -41,6 +45,8 @@ import {
   workLine,
 } from "../lib/agentLenses";
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
+import { hostKindWord } from "../lib/agentPlace";
+import { machineChip } from "../lib/agentTree";
 import { JobShort } from "./AgentJobs";
 
 export const STATE_PILL = "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[11px] font-medium";
@@ -121,6 +127,54 @@ export function DownShort({ session, icon }: { session: Pick<LensSession, "subs"
 export const CHIP =
   "max-w-[55%] shrink-0 overflow-hidden whitespace-nowrap rounded bg-secondary px-1 text-[11px] font-normal text-muted-foreground";
 
+/** AMR-20: the words of the button of a host chip. */
+export const machineChipLabel = (label: string): string => `Open the machine ${label}`;
+
+/**
+ * AMR-20 (task 4374). The host chip of a map card: the kind icon and the host,
+ * or "Machine not named". With `onOpen`, it is a button that opens the card of
+ * the machine, and its click never opens the card that holds it.
+ *
+ * ⚠️ No machine state reaches the map read yet: the heartbeat read of SW-77b
+ * (task 4289) is not built. So the chip has no warning tone.
+ */
+export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "host" | "hostKind" | "hostSource">; onOpen?: () => void }) {
+  const chip = machineChip(session);
+  const title = session.hostKind ? `${chip.label} · ${hostKindWord(session.hostKind)}` : chip.label;
+  const body = (
+    <>
+      <Icon name={chip.icon} size={11} className="shrink-0" aria-hidden />
+      <span className="min-w-0 truncate">{chip.label}</span>
+    </>
+  );
+  const look = "inline-flex max-w-[50%] shrink-0 items-center gap-0.5 rounded bg-secondary px-1 text-[11px] text-muted-foreground";
+  if (!onOpen) {
+    return (
+      <span className={look} title={title} data-agent-machine={chip.key}>
+        {body}
+      </span>
+    );
+  }
+  return (
+    <Button
+      variant="ghost"
+      size="none"
+      layout={look}
+      title={title}
+      aria-label={machineChipLabel(chip.label)}
+      data-agent-machine={chip.key}
+      onClick={(e) => {
+        // The chip sits on the card: its click opens the machine, never the card.
+        e.stopPropagation();
+        onOpen();
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      {body}
+    </Button>
+  );
+}
+
 /** The raised face of a card inside an agent edge. */
 export const CARD_FACE =
   "relative flex h-full w-full min-w-0 cursor-pointer flex-col justify-center gap-0.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left text-foreground shadow-sm hover:shadow-md";
@@ -136,6 +190,7 @@ export function SessionCard({
   onMap = false,
   inScope = null,
   jobsUnfold = false,
+  onMachine,
 }: {
   session: LensSession;
   nowMs: number;
@@ -153,6 +208,8 @@ export function SessionCard({
   inScope?: ReadonlySet<string> | null;
   /** AMR-6: the whole map, where the jobs unfold with the sub-agents. Elsewhere only sub-agents unfold. */
   jobsUnfold?: boolean;
+  /** AMR-20: the host chip opens the card of the machine. */
+  onMachine?: () => void;
 }) {
   const loud = session.state === "you" || session.state === "waiting" || session.state === "failed";
   const age = relativeTime(session.lastAt, nowMs);
@@ -181,7 +238,7 @@ export function SessionCard({
             <span className="min-w-0 truncate text-xl font-semibold">{session.name}</span>
           </span>
         ) : onMap ? (
-          <MapBody session={session} nowMs={nowMs} age={age} holdCount={toggle !== undefined} inScope={inScope} />
+          <MapBody session={session} nowMs={nowMs} age={age} holdCount={toggle !== undefined} inScope={inScope} onMachine={onMachine} />
         ) : (
           <>
             <span className="flex min-w-0 items-center gap-1.5">
@@ -268,6 +325,7 @@ function MapBody({
   age,
   holdCount,
   inScope,
+  onMachine,
 }: {
   session: LensSession;
   nowMs: number;
@@ -275,6 +333,7 @@ function MapBody({
   /** The count is a button above the card, so the body only keeps its room. */
   holdCount: boolean;
   inScope: ReadonlySet<string> | null;
+  onMachine?: () => void;
 }) {
   // AMR-6: the foot summary says the sub-agents and the jobs ("2 subagents · 1 job running").
   const down = downWords(session);
@@ -287,11 +346,7 @@ function MapBody({
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{workLine(session, nowMs)}</span>
-        {session.host ? (
-          <span className="max-w-[50%] shrink-0 truncate rounded bg-secondary px-1 text-[11px] text-muted-foreground" data-agent-machine="">
-            {session.host}
-          </span>
-        ) : null}
+        <MachineChip session={session} onOpen={onMachine} />
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
         <CardFact session={session} nowMs={nowMs} inScope={inScope} />

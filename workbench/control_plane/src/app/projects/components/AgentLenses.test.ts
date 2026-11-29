@@ -384,6 +384,20 @@ describe("the whole map (AMR-7)", () => {
     expect(out.split('data-agent-program="map"').length - 1).toBe(1);
     expect(lenses()).not.toContain("data-agent-program-scale");
   });
+  it("offers Group by machine under All only, off by default, and draws no machine node (AMR-20)", () => {
+    const all = toolbar(lenses({ initialMode: "all" }));
+    expect(all).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Group by machine"/);
+    expect(toolbar(lenses())).not.toContain("Group by machine");
+    expect(lenses({ initialMode: "all" })).not.toContain("data-agent-graph-machine");
+  });
+  it("turns Group by machine on from 'N machines', and opens a host chip to its machine card (AMR-20)", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    const scale = source.slice(source.indexOf("const onScale = useCallback"), source.indexOf("const scale = useMemo"));
+    expect(scale).toContain("openToLevel(");
+    expect(scale).toContain("setByMachine(next.byMachine)");
+    const chip = source.slice(source.indexOf("const onMachine = useCallback"), source.indexOf("/** Unfolds the way to a session"));
+    expect(chip).toContain("setSelection(machineSelection(s))");
+  });
   it("never changes the scope on a click of a node", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     const pick = source.slice(source.indexOf("const onPick = useCallback"), source.indexOf("/** Unfolds the way to a session"));
@@ -411,7 +425,9 @@ describe("the phone outline (AMR-7 item 10)", () => {
     expect(out).toContain('data-agent-outline=""');
     expect(out).toContain('role="tree"');
     expect(out).toContain('data-agent-outline-row="person"');
-    expect(out).toContain('data-agent-outline-row="machine"');
+    // AMR-20: no machine row by default. The switch "Group by machine" sits at the top, off.
+    expect(out).not.toContain('data-agent-outline-row="machine"');
+    expect(out).toMatch(/data-agent-outline-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Group by machine"/);
     expect(out).toContain('data-agent-outline-row="orch"');
     expect(out).toContain("data-agent-outline-chevron");
     expect(out).toContain('aria-label="Collapse all"');

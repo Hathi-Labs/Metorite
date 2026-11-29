@@ -3,19 +3,26 @@
  * `agent_coordination.md` §3.12.13).
  *
  * With Active or All set to All, the map draws every level open: the person,
- * the machine, the orchestrator, the agent and its sub-agents. A click on a
+ * the orchestrator, the agent and its sub-agents. A click on a
  * node never changes the scope. Each parent node folds in place with its
  * chevron, and a folded node keeps its place and shows its rollup. This file
  * holds the pure rules: the tree, the folds, the rollups, the scale counts and
  * the find path. It draws nothing and it reads nothing, so a vitest proves
  * each rule (fence: `agentTree.test.ts`). `layoutGraph` places the tree.
  *
+ * AMR-20 (task 4374): the tree draws no machine level by default. A line of
+ * the tree means "who started whom", and a machine starts nothing. The host
+ * chip on each card names its machine. "Group by machine" (`byMachine`) puts
+ * the machine level back between the person and the orchestrator.
+ *
  * ⚠️ The machine level reuses THE machine grouping (`groupMachines` in
  * `agentMap.ts`), the one of "Group by machine". It adds no second grouping.
+ * The tree groups the machines of each person in both forms, so the person
+ * rollup ("2 machines") and the machine count of the strip keep one rule.
  */
 import { type DownRow, type JobRow, DOWN_ROWS_MAX, capRows, isJobRow, jobWords } from "./agentDownstream";
-import { NO_MACHINE_KEY, TOPOLOGIES, type Topology, groupMachines } from "./agentMap";
-import { type Place } from "./agentPlace";
+import { NO_MACHINE_KEY, TOPOLOGIES, type Topology, groupMachines, machineKey } from "./agentMap";
+import { type Place, hostKindIcon } from "./agentPlace";
 import {
   type LensModel,
   type LensSession,
@@ -57,7 +64,10 @@ export interface TreeMachine {
 export interface TreePerson {
   id: string;
   person: string;
+  /** The machines of the person. Always set: the rollup and the scale count read them. */
   machines: TreeMachine[];
+  /** AMR-20: the units in the order of the map, for the tree with no machine level. */
+  units: TreeUnit[];
   sessions: LensSession[];
 }
 
@@ -65,6 +75,25 @@ export interface WholeTree {
   people: TreePerson[];
   /** Every session of the tree, in the order of the tree. */
   sessions: LensSession[];
+  /** AMR-20: "Group by machine" is on, so a machine node stands under each person. */
+  byMachine: boolean;
+}
+
+/**
+ * AMR-20. One level under a person: a machine node with "Group by machine", or
+ * else one branch with no node (`id` and `machine` are `null`).
+ */
+export interface TreeBranch {
+  id: string | null;
+  machine: TreeMachine | null;
+  units: TreeUnit[];
+  sessions: LensSession[];
+}
+
+/** AMR-20. The branches under one person: its machines with "Group by machine", else one branch with no node. */
+export function branchesOf(tree: Pick<WholeTree, "byMachine">, p: TreePerson): TreeBranch[] {
+  if (tree.byMachine) return p.machines.map((m) => ({ id: m.id, machine: m, units: m.units, sessions: m.sessions }));
+  return [{ id: null, machine: null, units: p.units, sessions: p.sessions }];
 }
 
 export interface TreeOptions {
@@ -78,6 +107,8 @@ export interface TreeOptions {
   pin?: string | null;
   starts?: ReadonlyMap<string, number>;
   me?: string;
+  /** AMR-20: "Group by machine". Off by default: the tree has no machine level. */
+  byMachine?: boolean;
 }
 
 const unitPlace = (unit: TreeUnit) => {
@@ -97,11 +128,13 @@ export function unitTeam(unit: TreeUnit): Team | null {
 }
 
 /**
- * The whole tree: each person, their machines, the orchestrators and the lanes
- * on each machine. An orchestrator stands on its own machine, and its lanes
- * hang from it wherever they run: each lane card names its own machine. A
- * lane with no orchestrator stands on its own machine. The people and the
- * groups keep the order of the map (decision G4).
+ * The whole tree: each person, the orchestrators and the lanes. AMR-20: by
+ * default an orchestrator and a lane with no orchestrator hang from the person,
+ * and each card names its own machine with its host chip. With "Group by
+ * machine", the machines of each person stand between: an orchestrator stands
+ * on its own machine, and its lanes hang from it wherever they run. A lane with
+ * no orchestrator stands on its own machine. The people and the groups keep the
+ * order of the map (decision G4).
  */
 export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
   const only = options.only ?? null;
@@ -125,9 +158,11 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
       units: g.items,
       sessions: g.items.flatMap(unitSessions),
     }));
-    people.push({ id: personNodeId(p.person), person: p.person, machines, sessions: machines.flatMap((m) => m.sessions) });
+    const byMachine = options.byMachine === true;
+    const sessions = byMachine ? machines.flatMap((m) => m.sessions) : units.flatMap(unitSessions);
+    people.push({ id: personNodeId(p.person), person: p.person, machines, units, sessions });
   }
-  return { people, sessions: people.flatMap((p) => p.sessions) };
+  return { people, sessions: people.flatMap((p) => p.sessions), byMachine: options.byMachine === true };
 }
 
 /* ── The folds ──────────────────────────────────────────────────────────── */
@@ -165,13 +200,13 @@ export function branchIds(tree: WholeTree, id: string): string[] {
   const ofSession = (s: LensSession): string[] => (hasDown(s) ? [subsNodeId(s.id)] : []);
   const ofUnit = (u: TreeUnit): string[] =>
     u.kind === "group" ? [sessionNodeId(u.orch.id), ...[u.orch, ...u.lanes].flatMap(ofSession)] : ofSession(u.session);
-  const ofMachine = (m: TreeMachine): string[] => [m.id, ...m.units.flatMap(ofUnit)];
-  const ofPerson = (p: TreePerson): string[] => [p.id, ...p.machines.flatMap(ofMachine)];
+  const ofBranch = (b: TreeBranch): string[] => [...(b.id ? [b.id] : []), ...b.units.flatMap(ofUnit)];
+  const ofPerson = (p: TreePerson): string[] => [p.id, ...branchesOf(tree, p).flatMap(ofBranch)];
   if (id === TREE_ROOT_ID) return [TREE_ROOT_ID, ...tree.people.flatMap(ofPerson)];
   for (const p of tree.people) {
     if (p.id === id) return ofPerson(p);
-    for (const m of p.machines) {
-      if (m.id === id) return ofMachine(m);
+    for (const m of branchesOf(tree, p)) {
+      if (m.id === id) return ofBranch(m);
       for (const u of m.units) {
         if (u.kind === "group" && sessionNodeId(u.orch.id) === id) return ofUnit(u);
       }
@@ -196,8 +231,8 @@ export function hiddenBy(tree: WholeTree, id: string): ReadonlySet<string> {
   if (id === TREE_ROOT_ID) return new Set(tree.sessions.map((s) => s.id));
   for (const p of tree.people) {
     if (p.id === id) return new Set(p.sessions.map((s) => s.id));
-    for (const m of p.machines) {
-      if (m.id === id) return new Set(m.sessions.map((s) => s.id));
+    for (const m of branchesOf(tree, p)) {
+      if (m.id !== null && m.id === id) return new Set(m.sessions.map((s) => s.id));
       for (const u of m.units) {
         if (u.kind === "group" && sessionNodeId(u.orch.id) === id) return new Set(u.lanes.map((s) => s.id));
       }
@@ -279,12 +314,13 @@ export interface ScaleCounts {
 
 /** The counts of the scale strip, of the tree as the member scoped it: what the canvas draws. */
 export function scaleCounts(tree: WholeTree): ScaleCounts {
+  // AMR-20: the machines count by the same rule with or without "Group by machine".
   const groups = tree.people.flatMap((p) => p.machines);
   return {
     people: tree.people.length,
     machines: groups.filter((m) => m.key !== NO_MACHINE_KEY).length,
     unnamed: groups.filter((m) => m.key === NO_MACHINE_KEY).length,
-    orchestrators: groups.reduce((k, m) => k + m.units.filter((u) => u.kind === "group").length, 0),
+    orchestrators: tree.people.reduce((k, p) => k + p.units.filter((u) => u.kind === "group").length, 0),
     agents: tree.sessions.length,
     subagents: tree.sessions.reduce((n, s) => n + s.subs.total, 0),
     working: tree.sessions.filter((s) => s.state === "working").length,
@@ -305,7 +341,7 @@ export interface TopologyCount {
  */
 export function topologyCounts(tree: WholeTree): TopologyCount[] {
   const by = new Map<Topology, TopologyCount>();
-  for (const unit of tree.people.flatMap((p) => p.machines).flatMap((m) => m.units)) {
+  for (const unit of tree.people.flatMap((p) => p.units)) {
     const team = unitTeam(unit);
     if (!team) continue;
     const c = by.get(team.topology) ?? { topology: team.topology, teams: 0, inferred: 0 };
@@ -329,7 +365,7 @@ export function scopeTopologyCounts(model: LensModel, options: Omit<TreeOptions,
 /** AMR-8. The sessions of the teams of one topology: a count of the scale group narrows the map to them. */
 export function topologySessions(tree: WholeTree, topology: Topology): ReadonlySet<string> {
   const out = new Set<string>();
-  for (const unit of tree.people.flatMap((p) => p.machines).flatMap((m) => m.units)) {
+  for (const unit of tree.people.flatMap((p) => p.units)) {
     const team = unitTeam(unit);
     if (team?.topology === topology) for (const s of team.members) out.add(s.id);
   }
@@ -342,15 +378,16 @@ export type ScaleLevel = "people" | "machines" | "orchestrators" | "agents" | "s
 /**
  * The folds that open the map down to one level and fold what is under it. A
  * click on "4 machines" shows the people and their machines, each folded with
- * its rollup. "Subagents" opens every level.
+ * its rollup: the view turns "Group by machine" on first (AMR-20), so `tree`
+ * has its machine level. "Subagents" opens every level.
  */
 export function foldsToLevel(tree: WholeTree, level: ScaleLevel): TreeFolds {
   if (level === "subagents") return OPEN_TREE;
   const fold = new Set<string>();
   for (const p of tree.people) {
     if (level === "people") fold.add(p.id);
-    for (const m of p.machines) {
-      if (level === "machines") fold.add(m.id);
+    for (const m of branchesOf(tree, p)) {
+      if (level === "machines" && m.id) fold.add(m.id);
       for (const u of m.units) {
         if (u.kind === "group" && level === "orchestrators") fold.add(sessionNodeId(u.orch.id));
         for (const s of unitSessions(u)) if (hasDown(s)) fold.add(subsNodeId(s.id));
@@ -361,14 +398,30 @@ export function foldsToLevel(tree: WholeTree, level: ScaleLevel): TreeFolds {
 }
 
 /**
+ * AMR-20 (task 4374). What a level number of the scale group does: "N
+ * machines" turns "Group by machine" on, so the machine level that it opens to
+ * draws. Every other level keeps the switch as it is. Returns the switch, the
+ * tree under it, and the folds that open the map down to the level.
+ */
+export function openToLevel(
+  model: LensModel,
+  options: TreeOptions,
+  level: ScaleLevel,
+): { byMachine: boolean; tree: WholeTree; folds: TreeFolds } {
+  const byMachine = level === "machines" ? true : options.byMachine === true;
+  const tree = wholeTree(model, { ...options, byMachine });
+  return { byMachine, tree, folds: foldsToLevel(tree, level) };
+}
+
+/**
  * How many nodes the tree draws with every level open: the root, the people,
- * the machines, the sessions and the child rows (`subs`, or the count of the
+ * the machines (with "Group by machine" only), the sessions and the child rows (`subs`, or the count of the
  * read). AMR-6: a card draws at most `DOWN_ROWS_MAX` rows and one "+N more".
  * Past `WHOLE_NODES_MAX` the done sessions stay folded.
  */
 export function treeNodeCount(tree: WholeTree, subs?: ReadonlyMap<string, readonly DownRow[]> | null): number {
   let n = 1;
-  for (const p of tree.people) n += 1 + p.machines.length;
+  for (const p of tree.people) n += 1 + (tree.byMachine ? p.machines.length : 0);
   for (const s of tree.sessions) {
     const held = subs?.get(s.id)?.length ?? s.subs.total + s.jobRows.length;
     n += 1 + Math.min(held, DOWN_ROWS_MAX + 1);
@@ -405,12 +458,13 @@ export function findPath(tree: WholeTree, find: string, nameOf: (email: string) 
   const matches = new Set<string>();
   const open = new Set<string>();
   for (const p of tree.people) {
-    for (const m of p.machines) {
+    for (const m of branchesOf(tree, p)) {
       for (const u of m.units) {
         for (const s of unitSessions(u)) {
           if (!matchesFind(s, find, nameOf(s.person))) continue;
           matches.add(s.id);
-          open.add(TREE_ROOT_ID).add(p.id).add(m.id);
+          open.add(TREE_ROOT_ID).add(p.id);
+          if (m.id) open.add(m.id);
           if (u.kind === "group" && s.id !== u.orch.id) open.add(sessionNodeId(u.orch.id));
           if (hasDown(s)) open.add(subsNodeId(s.id));
         }
@@ -425,15 +479,16 @@ export function foldedOnMap(folds: TreeFolds, path: FindPath | null, id: string)
   return isFolded(folds, id) && !(path?.open.has(id) ?? false);
 }
 
-/** The fold ids on the way to one session: the root, its person, its machine and its orchestrator. */
+/** The fold ids on the way to one session: the root, its person, its machine (when grouped) and its orchestrator. */
 export function pathTo(tree: WholeTree, sessionId: string): string[] {
   for (const p of tree.people) {
-    for (const m of p.machines) {
+    for (const m of branchesOf(tree, p)) {
+      const way = [TREE_ROOT_ID, p.id, ...(m.id ? [m.id] : [])];
       for (const u of m.units) {
-        if (u.kind === "lane" && u.session.id === sessionId) return [TREE_ROOT_ID, p.id, m.id];
+        if (u.kind === "lane" && u.session.id === sessionId) return way;
         if (u.kind !== "group") continue;
-        if (u.orch.id === sessionId) return [TREE_ROOT_ID, p.id, m.id];
-        if (u.lanes.some((s) => s.id === sessionId)) return [TREE_ROOT_ID, p.id, m.id, sessionNodeId(u.orch.id)];
+        if (u.orch.id === sessionId) return way;
+        if (u.lanes.some((s) => s.id === sessionId)) return [...way, sessionNodeId(u.orch.id)];
       }
     }
   }
@@ -449,7 +504,10 @@ export function openAll(folds: TreeFolds, ids: readonly string[]): TreeFolds {
 
 /* ── The phone outline (§3.12.13 item 10) ───────────────────────────────── */
 
-/** One row of the phone outline. `depth` 0 is a person, 4 is a sub-agent or a job. */
+/**
+ * One row of the phone outline. `depth` 0 is a person. A sub-agent or a job is
+ * at depth 3, or at depth 4 with "Group by machine" (AMR-20).
+ */
 export type OutlineRow = {
   /** The fold id of the row, or the row id of a sub-agent. */
   id: string;
@@ -479,7 +537,8 @@ export type OutlineRow = {
 
 /**
  * The rows of the phone outline: the same levels as the whole map (person,
- * machine, orchestrator, agent, sub-agent), the same folds (`TreeFolds`) and
+ * orchestrator, agent, sub-agent, and the machine with "Group by machine"
+ * only, AMR-20), the same folds (`TreeFolds`) and
  * the same find path. A folded row keeps its place and hides what is under it.
  * A find opens the path to each match and dims the rest.
  */
@@ -537,27 +596,33 @@ export function outlineRows(
       withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, machines: p.machines.length, folded: pFolded }, miss(p.id)),
     );
     if (pFolded) continue;
-    for (const m of p.machines) {
-      const mFolded = folded(m.id);
-      out.push(withFade({ id: m.id, depth: 1, kind: "machine", label: machineLabel(m), place: m.place, sessions: m.sessions, folded: mFolded }, miss(m.id)));
-      if (mFolded) continue;
+    for (const m of branchesOf(tree, p)) {
+      // AMR-20: with no machine level, the orchestrators stand one level higher.
+      const base = m.machine ? 2 : 1;
+      if (m.id && m.machine) {
+        const mFolded = folded(m.id);
+        out.push(
+          withFade({ id: m.id, depth: 1, kind: "machine", label: machineLabel(m.machine), place: m.machine.place, sessions: m.sessions, folded: mFolded }, miss(m.id)),
+        );
+        if (mFolded) continue;
+      }
       for (const u of m.units) {
         // AMR-8: a team is one level, with its topology chip, and its lanes in the order of its frame.
         const team = unitTeam(u);
         if (u.kind === "lane") {
-          agentRows(u.session, 2, team);
+          agentRows(u.session, base, team);
           continue;
         }
         const oid = sessionNodeId(u.orch.id);
         const oFolded = u.lanes.length > 0 && folded(oid);
         out.push(
           withFade(
-            { id: oid, depth: 2, kind: "orch", session: u.orch, lanes: u.lanes, folded: oFolded, ...(team ? { team } : {}) },
+            { id: oid, depth: base, kind: "orch", session: u.orch, lanes: u.lanes, folded: oFolded, ...(team ? { team } : {}) },
             fadeOf(u.orch),
           ),
         );
         if (oFolded) continue;
-        for (const s of team?.lanes ?? u.lanes) agentRows(s, 3);
+        for (const s of team?.lanes ?? u.lanes) agentRows(s, base + 1);
       }
     }
   }
@@ -574,8 +639,8 @@ export function drawnSessionIds(tree: WholeTree, folds: TreeFolds, path: FindPat
   if (folded(TREE_ROOT_ID)) return out;
   for (const p of tree.people) {
     if (folded(p.id)) continue;
-    for (const m of p.machines) {
-      if (folded(m.id)) continue;
+    for (const m of branchesOf(tree, p)) {
+      if (m.id && folded(m.id)) continue;
       for (const u of m.units) {
         if (u.kind === "lane") {
           out.add(u.session.id);
@@ -599,7 +664,31 @@ export function pruneFolds(folds: TreeFolds, valid: ReadonlySet<string> | null, 
   return { base: folds.base, flip: new Set(kept.slice(Math.max(kept.length - max, 0))) };
 }
 
-/** Every fold id of the whole tree of a model, whatever the scope and the ended fold. */
+/**
+ * Every fold id of the whole tree of a model, whatever the scope, the ended
+ * fold and "Group by machine". AMR-20: the machine folds count too, so a fold
+ * made with the switch on stays when the member turns it off and on again.
+ */
 export function treeFoldIds(model: LensModel): ReadonlySet<string> {
-  return new Set(branchIds(wholeTree(model, { person: "", ended: { ids: new Set(), open: true } }), TREE_ROOT_ID));
+  return new Set(branchIds(wholeTree(model, { person: "", ended: { ids: new Set(), open: true }, byMachine: true }), TREE_ROOT_ID));
+}
+
+/* ── The host chip (AMR-20) ─────────────────────────────────────────────── */
+
+/** AMR-20. The machine of one card: the key of THE machine grouping, its words and its kind icon. */
+export interface MachineChip {
+  key: string;
+  label: string;
+  icon: string;
+}
+
+/** AMR-20. The host chip of a card: the host, or "Machine not named", with the icon of its kind. */
+export function machineChip(s: Pick<LensSession, "host" | "hostKind" | "hostSource">): MachineChip {
+  const place = { host: s.host, kind: s.hostKind, source: s.hostSource };
+  return { key: machineKey(place), label: s.host ? s.host : NO_MACHINE_WORD, icon: hostKindIcon(s.hostKind) };
+}
+
+/** AMR-20. The sessions of the model on one machine (`machineChip(s).key`), for the machine card. */
+export function machineSessions(sessions: readonly LensSession[], key: string): LensSession[] {
+  return sessions.filter((s) => machineChip(s).key === key);
 }

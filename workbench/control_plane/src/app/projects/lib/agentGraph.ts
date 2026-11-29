@@ -22,8 +22,9 @@
  * Stations are not cards: they count in no bound.
  *
  * AMR-7 (task 4208): with `whole`, the map draws the whole tree, every level
- * open: the scope, the person, the machine, the orchestrator, the agent and its
- * sub-agents. No bound folds a card. Each parent node folds in place, and a
+ * open: the scope, the person, the orchestrator, the agent and its sub-agents.
+ * AMR-20 (task 4374): the machine level draws only with "Group by machine"
+ * (`WholeInput.byMachine`), and then the card columns move one level right. No bound folds a card. Each parent node folds in place, and a
  * folded node keeps its place and stands for what it holds. A find opens the
  * path to each match and dims the rest. `agentTree.ts` holds the rules.
  *
@@ -95,6 +96,7 @@ import {
   type WholeTree,
   cardRows,
   findPath,
+  branchesOf,
   foldedOnMap,
   machineLabel,
   subsNodeId,
@@ -267,6 +269,8 @@ export interface WholeInput {
   subs: ReadonlyMap<string, readonly DownRow[]> | null;
   /** The answer is not a tree: the rows did not load, and each note says so. */
   failed?: boolean;
+  /** AMR-20: "Group by machine". Off by default: no machine node, and the card columns move left. */
+  byMachine?: boolean;
 }
 
 export interface GraphOptions extends PlanOptions {
@@ -298,13 +302,37 @@ export interface OpenSubs {
  * an open sub-agent column never moves it.
  */
 export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 1240 } as const;
-/** AMR-7: the columns of the whole map. The machine column stands between the person and the orchestrator. */
 /**
+ * AMR-7: the columns of the whole map with "Group by machine" (AMR-20). The
+ * machine column stands between the person and the orchestrator.
  * The rail stands clear of the sub-agent column (1216 + 230), with room for the trunk nodes.
  * AMR-8: the gap between the orchestrator (612 + 214) and the agents is 94, so the
  * label of a line ("hands off to") fits in it, clear of both cards.
  */
-export const TREE_X = { root: 0, person: 166, machine: 388, orch: 612, session: 920, sub: 1216, rail: 1568 } as const;
+export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 388, orch: 612, session: 920, sub: 1216, rail: 1568 } as const;
+/** How far the card columns move left when the machine column is gone. */
+const MACHINE_STEP = TREE_X_BY_MACHINE.orch - TREE_X_BY_MACHINE.machine;
+/**
+ * AMR-20 (task 4374): the columns of the whole map by default, with no machine
+ * level. The orchestrator takes the place of the machine column, and every
+ * column right of it moves left by the same step. So the gaps of AMR-8 and
+ * AMR-12 stay: 94 between the orchestrator and the agents, 32 before the
+ * sub-agents, and the room of the trunk nodes before the rail.
+ */
+export const TREE_X = {
+  root: TREE_X_BY_MACHINE.root,
+  person: TREE_X_BY_MACHINE.person,
+  orch: TREE_X_BY_MACHINE.orch - MACHINE_STEP,
+  session: TREE_X_BY_MACHINE.session - MACHINE_STEP,
+  sub: TREE_X_BY_MACHINE.sub - MACHINE_STEP,
+  rail: TREE_X_BY_MACHINE.rail - MACHINE_STEP,
+} as const;
+/** AMR-20. The x of each card column of the whole map. */
+export type TreeColumns = Record<"root" | "person" | "orch" | "session" | "sub" | "rail", number>;
+/** AMR-20. The columns of the whole map with "Group by machine" on or off. */
+export function treeColumns(byMachine: boolean): TreeColumns {
+  return byMachine ? TREE_X_BY_MACHINE : TREE_X;
+}
 export const GRAPH_W = {
   root: 142,
   person: 206,
@@ -701,7 +729,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
 
 
 /** AMR-7. The options of `wholeTree` out of the options of the map. */
-function treeOptions(options: PlanOptions) {
+function treeOptions(options: PlanOptions & { whole?: WholeInput | null }) {
   return {
     person: options.person,
     only: options.only ?? null,
@@ -709,12 +737,14 @@ function treeOptions(options: PlanOptions) {
     pin: options.pin,
     starts: options.starts,
     me: options.me,
+    byMachine: options.whole?.byMachine === true,
   };
 }
 
 /**
- * AMR-7 (task 4208). The whole map: the scope, each person, their machines,
- * the orchestrators and the agents, and the sub-agent rows of each agent. No
+ * AMR-7 (task 4208). The whole map: the scope, each person, their machines
+ * (with "Group by machine" only, AMR-20), the orchestrators and the agents,
+ * and the sub-agent rows of each agent. No
  * bound folds a card. A folded node keeps its place: the nodes under it draw
  * no card, and it stands for them, so a dispatch line still has an end. A
  * find dims each node off the path to a match, and removes none.
@@ -743,6 +773,8 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   /** AMR-8: the SW-115 kind of the line from one session to another. */
   const lineOf = (from: string, to: string): LineKind | undefined => model.lineKinds?.get(lineKey(from, to));
   const tree: WholeTree = wholeTree(model, treeOptions(options));
+  // AMR-20: with no machine level, each card column stands one level left.
+  const X = treeColumns(tree.byMachine);
   const path: FindPath | null = findPath(tree, options.find, options.nameOf);
   const folded = (id: string) => foldedOnMap(input.folds, path, id);
   /** A node that a find dims: off the path, and no match. */
@@ -768,7 +800,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
    * `DOWN_ROWS_MAX` sub-agents and jobs, the most urgent first, then "+N more"
    * (AMR-6). Returns the bottom.
    */
-  const subRows = (s: LensSession, top: number, x: number = TREE_X.sub): number => {
+  const subRows = (s: LensSession, top: number, x: number = X.sub): number => {
     if (!hasDown(s) || folded(subsNodeId(s.id))) return top;
     const from = sessionNodeId(s.id);
     const h = GRAPH_H.sub * u;
@@ -808,7 +840,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     const fade = fadeOf(s);
     put(
       { id, kind: "session", session: s, subsOpen: hasDown(s) && !folded(subsNodeId(s.id)), ...(fade ? { fade } : {}) },
-      TREE_X.session,
+      X.session,
       GRAPH_W.session,
       GRAPH_H.session,
       y,
@@ -902,7 +934,8 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
    * up, the lanes stand in the column of AMR-7. In a frame, the topology of the
    * team sets the places (`Team.layout`). Returns the centre of the orchestrator.
    */
-  const placeGroup = (orch: LensSession, lanes: readonly LensSession[], machine: string, team: Team | null, inFrame: boolean): number => {
+  /** `holder`: the node that holds the orchestrator, its machine or (AMR-20) its person. */
+  const placeGroup = (orch: LensSession, lanes: readonly LensSession[], holder: string, team: Team | null, inFrame: boolean): number => {
     const oid = sessionNodeId(orch.id);
     const oFolded = folded(oid);
     const tall = GRAPH_H.orch * u;
@@ -929,7 +962,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       );
       own.add(orch.id);
       rep.set(orch.id, oid);
-      link(machine, oid, "tree");
+      link(holder, oid, "tree");
     };
     const layout = inFrame && team ? team.layout : "column";
     const inTeam = new Set([orch.id, ...lanes.map((s) => s.id)]);
@@ -937,11 +970,11 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       // The head above, the lanes in rows of at most ROW_MAX under it, each with its rows under its card.
       const step = GRAPH_W.session + COLUMN_GAP;
       const perLine = Math.min(lanes.length, ROW_MAX);
-      const xs = lanes.map((_, k) => TREE_X.orch + (k % ROW_MAX) * step);
+      const xs = lanes.map((_, k) => X.orch + (k % ROW_MAX) * step);
       const headX =
         team?.topology === "debate" && lanes.length > 0
           ? Math.round((xs[0] + xs[perLine - 1] + GRAPH_W.session) / 2 - GRAPH_W.orch / 2)
-          : TREE_X.orch;
+          : X.orch;
       const top = y;
       putOrch(headX, top);
       // The head's own rows stand to its right, in the band of the head.
@@ -971,7 +1004,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       const minY = Math.min(...spots.map((p) => p.y));
       const maxY = Math.max(...spots.map((p) => p.y));
       const top = y;
-      const at = (i: number) => ({ x: TREE_X.orch + spots[i].x - minX, y: top + (spots[i].y - minY) * u });
+      const at = (i: number) => ({ x: X.orch + spots[i].x - minX, y: top + (spots[i].y - minY) * u });
       putOrch(at(0).x, at(0).y);
       subRows(orch, at(0).y + tall + 6 * u, at(0).x);
       lanes.forEach((s, k) => cardAt(s, orch, inTeam, at(k + 1).x, at(k + 1).y, false));
@@ -1014,7 +1047,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       }
     }
     const top = centred(laneKids, from, tall);
-    putOrch(TREE_X.orch, top);
+    putOrch(X.orch, top);
     y = Math.max(y, top + tall + GAP * u);
     // The orchestrator's own sub-agents come after its lanes, in the sub-agent column.
     const bottom = subRows(orch, y);
@@ -1029,27 +1062,34 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     const blockTop = y;
     const kids: number[] = [];
     if (!pFolded) {
-      for (const m of p.machines) {
-        const mFolded = folded(m.id);
+      for (const b of branchesOf(tree, p)) {
+        const mFolded = b.id !== null && folded(b.id);
         const mTop = y;
         const mKids: number[] = [];
+        // AMR-20: with no machine node, the orchestrators and the lone lanes hang from the person.
+        const holder = b.id ?? p.id;
         if (!mFolded) {
-          for (const unit of m.units) {
+          for (const unit of b.units) {
             // AMR-8: a team draws inside one frame. The fold of its orchestrator rolls it up.
             const team = unitTeam(unit);
             if (unit.kind === "lane") {
               const lane = unit.session;
-              mKids.push(team ? framed(team, null, () => card(lane, m.id, null)) : card(lane, m.id, null));
+              mKids.push(team ? framed(team, null, () => card(lane, holder, null)) : card(lane, holder, null));
               continue;
             }
             const oid = sessionNodeId(unit.orch.id);
             if (!team || folded(oid)) {
-              mKids.push(placeGroup(unit.orch, unit.lanes, m.id, team, false));
+              mKids.push(placeGroup(unit.orch, unit.lanes, holder, team, false));
               continue;
             }
             const lead = unit.lanes.length > 0 ? oid : null;
-            mKids.push(framed(team, lead, () => placeGroup(unit.orch, team.lanes, m.id, team, true)));
+            mKids.push(framed(team, lead, () => placeGroup(unit.orch, team.lanes, holder, team, true)));
           }
+        }
+        const m = b.machine;
+        if (b.id === null || m === null) {
+          kids.push(...mKids);
+          continue;
         }
         const tall = GRAPH_H.machine * u;
         const top = centred(mKids, mTop, tall);
@@ -1067,7 +1107,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
             canFold: true,
             ...(fade ? { fade } : {}),
           },
-          TREE_X.machine,
+          TREE_X_BY_MACHINE.machine,
           GRAPH_W.machine,
           GRAPH_H.machine,
           top,
@@ -1092,7 +1132,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
         machines: p.machines.length,
         ...(fade ? { fade } : {}),
       },
-      TREE_X.person,
+      X.person,
       GRAPH_W.person,
       pFolded ? GRAPH_H.card : GRAPH_H.person,
       top,
@@ -1109,7 +1149,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   for (const c of contexts) {
     const id = contextNodeId(c.id);
     const h = GRAPH_H.context * u;
-    nodes.push({ id, kind: "context", context: c, person: null, x: TREE_X.orch * u, y, w: GRAPH_W.orch * u, h });
+    nodes.push({ id, kind: "context", context: c, person: null, x: X.orch * u, y, w: GRAPH_W.orch * u, h });
     placed.add(c.id);
     link(ROOT_ID, id, "tree");
     centers.push(y + h / 2);
@@ -1125,7 +1165,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     sessions: [...inScope],
     folded: rootFolded,
     canFold: true,
-    x: TREE_X.root,
+    x: X.root,
     y: Math.max(Math.min(middle - tall / 2, ROOT_LOWEST * u), 0),
     w: GRAPH_W.root * u,
     h: tall,
@@ -1155,7 +1195,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   // AMR-8: a row or a ring can stand wider than the sub-agent column. The rail
   // then stands right of it, with the room of the trunk nodes.
   const right = Math.max(0, ...nodes.map((n) => n.x + n.w), ...frames.map((f) => f.x + f.w)) / u;
-  const railX = Math.max(TREE_X.rail, Math.ceil(right + GRAPH_W.trunk + TRUNK_GAP + COLUMN_GAP));
+  const railX = Math.max(X.rail, Math.ceil(right + GRAPH_W.trunk + TRUNK_GAP + COLUMN_GAP));
   if (options.rail) placeRail(graph, model, options.rail, { u, rep, own, placed, reach, x: railX, batonFrom: lastSub });
   if (path) graph.matches = [...path.matches].filter((id) => own.has(id)).map(sessionNodeId);
   const byId = new Map(nodes.map((n) => [n.id, n]));

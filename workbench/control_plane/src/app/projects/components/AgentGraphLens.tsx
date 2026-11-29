@@ -116,7 +116,7 @@ import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/ag
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -153,6 +153,8 @@ export interface NodeActions {
   onStation?: (key: StationKey) => void;
   /** AMR-9: a click on a People row opens the questions of that person. */
   onPersonRow?: (person: string) => void;
+  /** AMR-20: a click on the host chip of a card opens the card of its machine. */
+  onMachine?: (session: LensSession) => void;
 }
 
 interface NodeData extends Record<string, unknown>, NodeActions {
@@ -287,6 +289,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         onMap
         inScope={data.reach}
         jobsUnfold={whole}
+        onMachine={data.onMachine ? () => data.onMachine?.(node.session) : undefined}
       />
         {subsFolded && namesOnly ? (
           <span
@@ -580,11 +583,7 @@ export function GraphCard({ data }: { data: NodeData }) {
             <>
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{workLine(s, nowMs)}</span>
-                {s.host ? (
-                  <span className="max-w-[50%] shrink-0 truncate rounded bg-secondary px-1 text-[11px] text-muted-foreground" title={place}>
-                    {s.host}
-                  </span>
-                ) : null}
+                <MachineChip session={s} onOpen={data.onMachine ? () => data.onMachine?.(s) : undefined} />
               </span>
               <span className="flex min-w-0 items-baseline gap-2 text-[11px] text-muted-foreground">
                 {node.folded && teamParts ? (
@@ -1385,7 +1384,7 @@ export function AgentGraphLens({
   const [namesOnly, setNamesOnly] = useState(false);
   const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
   const whole = Boolean(options.whole);
-  const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow } = actions;
+  const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow, onMachine } = actions;
   const pickId = useCallback(
     (sessionId: string) => {
       const session = model.byId.get(sessionId);
@@ -1478,6 +1477,7 @@ export function AgentGraphLens({
           onPickId: pickId,
           onStation,
           onPersonRow,
+          onMachine,
           reach: graph.reach ?? null,
         },
         draggable: false,
@@ -1485,7 +1485,7 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow],
+    [graph, selectedId, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
   );
   const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
   return (
