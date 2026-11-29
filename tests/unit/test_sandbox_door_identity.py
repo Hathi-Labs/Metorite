@@ -809,8 +809,10 @@ _STORE_DIGESTS: dict[tuple[int, int], str] = {
     # `except` of `count_refusal`) and its reader `refusal_marked`. The pins
     # before it were 3.12 ``51e708c7…bb9fecc5`` and 3.13 ``665a6129…69f14a45``.
     # CPython 3.12.16 and 3.13.18 gave the new pins.
-    # REVIEW PENDING: the Opus diff-reviewer and the independent verifier of
-    # §12.4 decision 9 must name these two values in a follow-up commit.
+    # Reviewed: the Opus diff-reviewer APPROVE of a8c1a070f6 wrote "Digest
+    # d7d4aa08… (py3.12) and 6593a2bf… (py3.13) of sandbox_capabilities.py
+    # approved by this review". Verified: the independent Opus ws-verifier
+    # PASS of a8c1a070f6, which recomputed both values. Task 4231, 2026-11-29.
     (3, 12): "d7d4aa0864c256167f5b0e5676c9182f4c716015436052939fb17f07b10dcd5a",
     (3, 13): "6593a2bf8f536ecd57765fd11c4fb0516e42911682187a0b685f5e64e854cb20",
 }
