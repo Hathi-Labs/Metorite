@@ -5136,5 +5136,5 @@ here, and each needs its own check before anyone acts on it.
 - 2026-11-29 — SBX-5a merged dark (PR 2982, `541b395f37`, migration 534).
   The pre-work of SBX-5b (task 4231) closed the gaps G1, G4, G6, G7 and G8
   in §12.6 decisions 10 to 15. It wrote the done-when 7 to 25 of SBX-5b and
-  26 to 30 of SBX-5c, each with one named test, and the fences SBX-F31 and
+  26 to 30 of SBX-5c. Each has one named test. The fences are SBX-F31 and
   SBX-F32. Docs only.
