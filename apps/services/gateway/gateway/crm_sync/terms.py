@@ -135,6 +135,15 @@ def _hit(word: str, field_words: Sequence[str]) -> bool:
                for w in field_words)
 
 
+def _near_hit(word: str, field_words: Sequence[str]) -> bool:
+    """:func:`_hit`, or the same for the word with no final "s". Only the
+    ``near`` step of :func:`link_field` calls it, so it suggests and never
+    links or ranks a candidate."""
+    if _hit(word, field_words):
+        return True
+    return word.endswith("s") and len(word) > NEAR_MIN and _hit(word[:-1], field_words)
+
+
 @dataclass(frozen=True)
 class Candidate:
     key: str
@@ -388,18 +397,51 @@ class Link:
     more: int = 0
 
 
+def _keeps(ch: str) -> bool:
+    """True for a character that says what a label holds, or what a filter
+    asks, so :func:`_fold` keeps it. "Customer #" is not "Customer", "$" is
+    not "₹", and "region !=" or "amount >" is no name of a field. ``+`` is
+    left out: a word that holds it is a sum, which :func:`link_field` passes
+    through, and a label may hold it."""
+    if ch in "#!^*":
+        return True
+    category = unicodedata.category(ch)
+    return category == "Sc" or (category == "Sm" and ch != SUM_KEY_JOIN)
+
+
+#: The characters between two digits: "1.2", "1,5", "1/5" and "1 5" are not
+#: the number "12" or "15".
+_BETWEEN_DIGITS = re.compile(r"(?<=\d)[\W_]+(?=\d)")
+#: A point before a number with no digit before it, and a sign before a
+#: number: ".5" is not "5", and "-2" is not "2". A dash after a letter
+#: ("Phase-2") is no sign.
+_BEFORE_NUMBER = re.compile(r"(?<!\d)[.,](?=\d)|(?<![^\s(\[])[-\u2212\u2013\u2014\u00b1](?=[.,]?\d)")
+
+
+def _number_mark(found: re.Match[str]) -> str:
+    """The mark of the characters between two digits. A space and ``_`` read
+    as one separator, and each other character keeps its own."""
+    kept = "".join(f"{ord(ch):x}" for ch in found.group() if ch != "_" and not ch.isspace())
+    return f" numsep{kept or 'sp'} "
+
+
 def _fold(text: Any) -> str:
     """A label in one form: lower case in NFC, with each character that is not a
     letter, a digit or a combining mark dropped (the variation selectors
     U+FE00 to U+FE0F too). A combining vowel sign stays, so two words of an
-    Indic script stay apart. ``%`` reads as :data:`PERCENT_WORD` first. This
+    Indic script stay apart. ``%`` reads as :data:`PERCENT_WORD` first. A
+    :func:`_keeps` character and a dash at either end stay too, and so do a
+    sign or a point before a number and what stands between two digits. This
     module imports no route, so it keeps its own copy of the rule."""
     text = str(text or "").replace("%", f" {PERCENT_WORD} ")
-    text = unicodedata.normalize("NFC", text.lower())
-    # A ``#`` or a currency sign says what the label holds, so it must not
-    # fold away: "Customer #" is not "Customer", and "$" is not "₹".
-    text = "".join(f" sym{ord(ch):x} " if ch == "#" or unicodedata.category(ch) == "Sc"
-                   else ch for ch in text)
+    text = unicodedata.normalize("NFC", text.lower()).strip()
+    # A dash at an end reads as "not" or as a sign: "-region" is not "region".
+    ends = (text[:1], text[-1:])
+    text = _BETWEEN_DIGITS.sub(_number_mark, text)
+    text = _BEFORE_NUMBER.sub(lambda m: f" numpre{ord(m.group()):x} ", text)
+    text = "".join(f" sym{ord(ch):x} " if _keeps(ch) else ch for ch in text)
+    marks = ["" if not e or unicodedata.category(e) != "Pd" else "symdash" for e in ends]
+    text = f"{marks[0]}{text}{marks[1]}"
     return "".join(ch for ch in text
                    if ch.isalnum()
                    or (unicodedata.category(ch).startswith("M") and not 0xFE00 <= ord(ch) <= 0xFE0F))
@@ -416,6 +458,23 @@ def _own_term(word: str) -> bool:
     return (len("-".join(words(word))) < SLUG_MAX
             and not any(ch.isalnum() and not ch.isascii() for ch in word)
             and _fold(word) == "".join(words(word)))
+
+
+def term_answer(answers: Mapping[str, str] | None, module: str, word: str) -> str | None:
+    """The field that an admin set for *word* in *module*, as the term step of
+    :func:`link_field` reads it, or None. A word that :func:`_own_term`
+    refuses reads no answer."""
+    trimmed = word.strip()
+    if not (module and answers and words(trimmed) and _own_term(trimmed)):
+        return None
+    return answers.get(term_id(module, trimmed))
+
+
+def same_term(asked: str | None, word: str) -> bool:
+    """True when *word* is the word that the admin was asked about. One term id
+    holds many words ("gst" and "gst %", "slab 1.5" and "slab 1-5"), so an
+    answer decides only the word of its question, after :func:`_fold`."""
+    return bool(asked) and _fold(str(asked).strip()) == _fold(word.strip())
 
 
 def _stored(fields: Iterable[Any]) -> list[tuple[str, str, str]]:
@@ -448,7 +507,8 @@ def _link(found: Sequence[tuple[str, str, str]], step: str) -> Link:
 
 def link_field(fields: Iterable[Any], word: str, *, module: str = "",
                answers: Mapping[str, str] | None = None,
-               fills: Mapping[str, float] | None = None) -> Link:
+               fills: Mapping[str, float] | None = None,
+               evidence: Mapping[str, Sequence[str]] | None = None) -> Link:
     """The stored field that *word* names, or the fields it can mean.
 
     *fields* have ``key``, ``label`` and ``type``, as :func:`candidates`
@@ -465,7 +525,9 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     2. ``term``: the admin's answer of the term question of *word* in
        *module*, first as in :func:`decide`: the answer counts only when its
        field is one of :func:`candidates` of *word* (*fills* is the fill of
-       each key, as the caller read it). *answers* is
+       each key and *evidence* the arithmetic evidence of each key, as the
+       caller read them, so a field that includes GST drops here as it does
+       in :func:`candidates`). *answers* is
        ``term_state(...).answers``, which the caller read. With no *module*
        or no *answers*, or a word that :func:`_own_term` refuses, the step
        does not run;
@@ -473,8 +535,9 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
        joins it, so the word is ``ambiguous``;
     4. ``label``: the label, folded by :func:`_fold`;
     5. ``near``: each word of *word* of :data:`NEAR_MIN` letters or more hits
-       a word of the label or of the key (:func:`_hit`). It suggests and
-       never links.
+       a word of the label or of the key (:func:`_hit`). A word that ends in
+       "s" also hits by its form with no "s", so "fees" suggests "Fee". It
+       suggests and never links.
 
     One field at steps 1 to 4 is the link (``linked``). Two or more give
     ``ambiguous`` and pick none. The result never holds *word*, and the
@@ -490,9 +553,9 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     found = [f for f in pool if f[0] == trimmed]
     if found:
         return _link(found, "exact")
-    if module and answers and words(trimmed) and _own_term(trimmed):
-        picked = answers.get(term_id(module, trimmed))
-        allowed = {c.key for c in candidates(fields, fills, trimmed)}
+    picked = term_answer(answers, module, trimmed)
+    if picked:
+        allowed = {c.key for c in candidates(fields, fills, trimmed, evidence)}
         found = [f for f in pool if f[0] == picked and f[0] in allowed]
         if found:
             return _link(found, "term")
@@ -513,7 +576,7 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     wanted = [w for w in dict.fromkeys(words(trimmed)) if len(w) >= NEAR_MIN]
     if wanted:
         found = [f for f in pool
-                 if all(_hit(w, list(dict.fromkeys([*words(f[1]), *words(f[0])])))
+                 if all(_near_hit(w, list(dict.fromkeys([*words(f[1]), *words(f[0])])))
                         for w in wanted)]
         if found:
             return _link(found, "near")
@@ -548,7 +611,9 @@ __all__ = [
     "decide",
     "link_field",
     "rule_pick",
+    "same_term",
     "slug",
+    "term_answer",
     "term_id",
     "term_state",
     "term_words",

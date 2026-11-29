@@ -72,7 +72,17 @@ PUT_KEYS: tuple[str, ...] = ("learning", "address", "style", "celebrations")
 FORMALITY: tuple[str, ...] = ("casual", "neutral", "formal")
 GREETING: tuple[str, ...] = ("none", "brief", "warm")
 LENGTH: tuple[str, ...] = ("short", "default", "detailed")
-FACT_KINDS: tuple[str, ...] = ("about", "routine", "preference", "work", "relationship")
+#: The kind of a concern (PZ-54, ``personalization.md`` §20.1): what the member
+#: worries about, or asks Metorite to watch, in the member's own words. Only the
+#: member sees it. A row exists only after the yes on the offer card of
+#: D-PZ-22, and only while ``ASSISTANT_PROFILE_CONCERNS_ORGS`` names the org
+#: (:func:`concerns_for`). It counts in :data:`FACTS_MAX`.
+CONCERN = "concern"
+#: The kinds that a plain save takes, from the chat or from Settings. A
+#: concern is not one of them: it comes only from the offer card.
+PLAIN_FACT_KINDS: tuple[str, ...] = ("about", "routine", "preference", "work", "relationship")
+#: Every kind that the stored profile holds. An unknown kind reads as ``about``.
+FACT_KINDS: tuple[str, ...] = (*PLAIN_FACT_KINDS, CONCERN)
 FACT_SOURCES: tuple[str, ...] = ("chat", "whatsapp", "settings")
 
 #: The preferences that an app reads from the profile, and declares here
@@ -89,7 +99,11 @@ APP_PREFERENCES: dict[str, dict[str, Any]] = {
     # WS-63 PZ-35 (``personalization.md`` §15.5): "Keep chat summaries". The
     # job of PZ-33b reads ``app_prefs(raw, "chat")["summaries"]`` and writes
     # no new summary while it reads False.
-    "chat": {"summaries": True},
+    # Task 4002: "Show follow-up suggestions", off by default (Ishaan,
+    # 2026-11-26). While it reads False, the chat draws no "Follow up" pills
+    # and sends no request to ``/api/chat/suggestions``. Change the default
+    # here to show them to each member who made no choice.
+    "chat": {"summaries": True, "follow_up_suggestions": False},
 }
 
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -469,7 +483,8 @@ def _stored_fact(item: Any) -> dict[str, Any] | None:
         return None
     # A kind this build does not know (a later slice may add one) reads as
     # ``about``. The fact still counts against the caps, so the member must
-    # see it to delete it (PZ-1 verify, finding 2).
+    # see it to delete it (PZ-1 verify, finding 2). A concern reads as a
+    # concern (PZ-54), so :func:`without_concerns` can drop it.
     kind = item.get("kind") if item.get("kind") in FACT_KINDS else "about"
     out: dict[str, Any] = {"id": item["id"], "text": text, "kind": kind}
     if item.get("source") in FACT_SOURCES:
@@ -807,6 +822,56 @@ def briefing_for(org_id: str | None) -> bool:
         return enabled_for(org)
     except Exception:
         return False
+
+
+def concerns_for(org_id: str | None) -> bool:
+    """True when the concerns of PZ-54 are on for *org_id*. Fails closed.
+
+    ``ASSISTANT_PROFILE_CONCERNS_ORGS`` (``assistant_profile_concerns_orgs``)
+    is a comma list of organization ids, or ``*`` for each one. Empty means
+    off, which is the default. It is the one reader of the flag
+    (``personalization.md`` §20.1). On for an org, the offer card of D-PZ-22
+    may keep a :data:`CONCERN`. Off, no path writes a concern, and the chat
+    and the routes answer as before PZ-54. The offer needs the card writes
+    too (:func:`card_writes_for`), and the tool asks them at each call.
+
+    The caller passes the bound tenant of the run or the server-side
+    ``UserContext``, never an id from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload
+    (``gateway/flag_reload.py``) applies a change with no restart. Fences:
+    ``tests/unit/test_assistant_profile.py`` and
+    ``tests/unit/test_profile_concern.py``.
+    """
+    try:
+        org = str(org_id or "").strip().lower()
+        if not org:
+            return False
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "assistant_profile_concerns_orgs", "") or "")
+        orgs = _parse_orgs(raw, star=True)
+        return "*" in orgs or org in orgs
+    except Exception:
+        return False
+
+
+def without_concerns(profile: dict[str, Any]) -> dict[str, Any]:
+    """*profile*, a value of :func:`stored_profile`, with no :data:`CONCERN`.
+
+    The ONE filter of §20.1 item 1 (PZ-54). A concern is for the member's own
+    eyes only. So each reader that is not the member's own read of their own
+    profile calls this: the per-turn block (:func:`render_block`, so the
+    executor, the brief and "What the assistant sees" too), and any later
+    reader of facts for a model, a colleague or a shared room. Only the
+    member's own ``GET`` and export of ``/auth/me/assistant-profile`` show a
+    concern. Pure, and it does not change *profile*. Fence:
+    ``tests/unit/test_assistant_profile_concern_r8.py``.
+    """
+    facts = profile.get("facts")
+    if not isinstance(facts, list):
+        return dict(profile)
+    return {**profile, "facts": [f for f in facts
+                                 if not (isinstance(f, dict) and f.get("kind") == CONCERN)]}
 
 
 def address_forms_for(org_id: str | None) -> bool:
@@ -2134,7 +2199,8 @@ def render_block(raw: Any, fallback_name: str = "", *, forms: bool = False) -> s
     Pure, apart from one log line when the cap sheds an item. It reads the
     value through :func:`stored_profile`, so an item of the wrong shape
     drops. ``learning`` off still renders: it stops new learning (PZ-6),
-    and the member's saved words still apply.
+    and the member's saved words still apply. A concern never goes in the
+    block (:func:`without_concerns`, PZ-54).
 
     **The name** (§5.2, PZ-4). A stored ``address.name`` wins, else
     *fallback_name*, which the caller resolves with
@@ -2158,7 +2224,8 @@ def render_block(raw: Any, fallback_name: str = "", *, forms: bool = False) -> s
     header, the address line and the style line. The same value always
     gives the same bytes, so the block sits well in a cached prefix.
     """
-    profile = stored_profile(raw)
+    # PZ-54: the block goes to a model, so no concern goes in it (§20.1).
+    profile = without_concerns(stored_profile(raw))
     address = {k: v for k, v in profile["address"].items()}
     style = {k: v for k, v in profile["style"].items()}
     notes = [_one_line(n) for n in style.pop("notes", []) if _one_line(n)]

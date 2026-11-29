@@ -22,6 +22,7 @@ Credentials JSON shape for generic IMAP accounts:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import email as email_lib
 import imaplib
 import logging
@@ -53,7 +54,11 @@ from .base import (
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
+    sign_in_fault,
 )
+
+#: The provider name in the text of a sign-in check that got no answer.
+_SIGN_IN_NAME = "IMAP"
 
 _log = logging.getLogger(__name__)
 
@@ -316,12 +321,26 @@ class IMAPProvider(BaseEmailProvider):
             pass
 
     async def authenticate(self) -> bool:
+        """Log in once and log out.
+
+        False only when the sign-in is refused: the server answers NO to the
+        login (``imaplib.IMAP4.error``), or the credentials are missing. Any
+        other fault raises ``ProviderSignInUnchecked`` (task 4211): a timeout,
+        a refused connection, a name that does not resolve, a TLS failure or
+        a dropped connection (``imaplib.IMAP4.abort``). The text never holds
+        the password, because the errors of the connect never take it."""
         try:
             conn = await self._connect_imap()
-            conn.logout()
-            return True
-        except Exception:
+        except imaplib.IMAP4.abort as exc:
+            raise sign_in_fault(_SIGN_IN_NAME, "login", exc) from None
+        except (imaplib.IMAP4.error, ValueError):
             return False
+        except Exception as exc:  # a fault, never a refusal
+            raise sign_in_fault(_SIGN_IN_NAME, "login", exc) from None
+        # The login worked, so a failed logout does not fail the check.
+        with contextlib.suppress(Exception):
+            conn.logout()
+        return True
 
     async def list_folders(self) -> list[EmailFolder]:
         imap = await self._get_imap()

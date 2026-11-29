@@ -1326,7 +1326,9 @@ async def redeem_code_on_console(
 # join `access._ORG_OWNER_SQL` uses (via the public `access.org_owner_of` seam) —
 # no second owner grammar — and every read + the marker write go through
 # `get_session_factory`, the unbound idiom this module already uses ("the tenant
-# is the ANSWER"): no new engine site (R5(b)), no tenant/identity from request
+# is the ANSWER"), except the owner read inside `org_owner_of`, which binds the
+# org it found (`tenant_session(org)`, task 4174: `user_role` and `app_user` are
+# FORCE-RLS'd): no new engine site (R5(b)), no tenant/identity from request
 # input (R11 — the sweep takes nothing from a caller, it re-drives what the tenant
 # plane already persisted).
 #

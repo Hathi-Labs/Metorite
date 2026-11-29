@@ -965,3 +965,16 @@ def test_civ_live_one_bad_tail_does_not_stop_the_pass(keeper, monkeypatch):
     agents = json.dumps([_agent("lane-a", "s-a", "done"), _agent("lane-b", "s-b", "done")])
     assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-a", "lane-b"]
     assert "cause lane-a: read failed (RuntimeError), so cause=normal" in _log(home)
+
+
+def test_a_lane_start_runs_in_the_lanes_slice_when_the_box_names_one(monkeypatch):
+    """BOX-RES (task 4235): KEEPER_LANE_SLICE wraps each start in a scope of that slice."""
+    lk = _load()
+    monkeypatch.setenv("KEEPER_LANE_SLICE", "metorite-lanes.slice")
+    monkeypatch.setattr(lk.shutil, "which", lambda name: "/usr/bin/systemd-run")
+    argv = lk.in_lane_slice(["claude", "--bg", "-n", "lane-a"])
+    assert argv[:6] == ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                        "--slice=metorite-lanes.slice"]
+    assert argv[6:] == ["--", "claude", "--bg", "-n", "lane-a"]
+    monkeypatch.delenv("KEEPER_LANE_SLICE")
+    assert lk.in_lane_slice(["claude", "--bg"]) == ["claude", "--bg"]

@@ -45,6 +45,13 @@ that it does not name.
     status, the time and the size. Never an argument value, a header or a
     token.
 
+⚠️ **One egress seam (API-10b).** Steps 5 to 9 and the counter of the daily
+budget run in ``gateway/connections/api_egress.py``. This route only turns its
+:class:`~gateway.connections.api_egress.Refused` into the same
+``HTTPException`` as before (:func:`_http`). The background org read
+(``connections/api_org_read.py``) calls the same functions, so no second copy
+of the guard, the host check, the secret forms or the scrub exists.
+
 **The gateway total.** ``read`` with ``total`` reads the pages of a list op
 with a total mark, up to ``MAX_TOTAL_PAGES``. Each page after the first
 spends one call of the limiter and the budget. A limit stops the loop, and the
@@ -60,38 +67,25 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-import httpx
 from acb_auth import UserContext, get_current_user
 from acb_auth.permissions import integration_use_permission
 from acb_common import get_logger, tenant_redis
-from acb_common.app_manifests.base import ARG_KEY_PATTERN, BadCall
-from acb_skills.hidden_text import strip_hidden
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from gateway import outbound_guard
 from gateway.connections import api as api_templates
-from gateway.connections import mcp_tools, shared_token, store
+from gateway.connections import api_egress, mcp_tools, store
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
     MAX_TOTAL_PAGES,
     TEMPLATE_ID_PATTERN,
     Operation,
     Template,
-    build,
 )
-from gateway.crm_sources.base import (
-    NeedsReconnect,
-    SourceCredential,
-    SourceError,
-    UntrustedHost,
-)
-from gateway.crm_sources.zoho import auth
 from gateway.db import tenant_session
-from gateway.routes.crm import connection as crm_connection
 from gateway.routes.integrations_api_connect import (
     MANAGE_PERMISSION,
     OWNING_APP,
@@ -103,9 +97,10 @@ _log = get_logger("gateway.api_connections")
 
 #: The namespace of the limiter counters of an API call. The Studio live read
 #: keeps ``mcp_tools.LIVE_NAMESPACE``, so the two never share a counter.
-API_NAMESPACE = "api-call"
-#: The namespace of the daily budget of each connection.
-BUDGET_NAMESPACE = "api-budget"
+API_NAMESPACE = api_egress.API_NAMESPACE
+#: The namespace of the daily budget of each connection (one value, in the
+#: shared egress seam).
+BUDGET_NAMESPACE = api_egress.BUDGET_NAMESPACE
 
 #: The refusal of every call of the write route (D-API-4). It is a constant:
 #: no setting, flag or column opens writes in API-3.
@@ -117,10 +112,9 @@ NOT_FOUND = "Not Found"
 #: The most ops that one find answers.
 MAX_FIND = 20
 #: The most argument keys of one call.
-MAX_ARGS = 32
+MAX_ARGS = api_egress.MAX_ARGS
 
 _TEMPLATE_ID = re.compile(TEMPLATE_ID_PATTERN)
-_ARG_KEY = re.compile(ARG_KEY_PATTERN)
 _WORD = re.compile(r"[a-z0-9]+")
 
 #: The values of ``provider_meta.grant`` that the gateway knows. Each one, and
@@ -157,11 +151,6 @@ def _redis() -> tenant_redis.TenantRedis:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
-
-
-async def _https(method: str, url: str, headers: dict[str, str]) -> outbound_guard.Answer:
-    """One request to a template host: https on 443 only, through the guard."""
-    return await outbound_guard.request_https(method, url, headers=headers)
 
 
 # ── Refusals ────────────────────────────────────────────────────────────────
@@ -270,6 +259,16 @@ def _visible_op(template: Template, name: str) -> Operation | None:
 # ── Step 4: the limiter and the daily budget ────────────────────────────────
 
 
+def _http(refused: api_egress.Refused) -> HTTPException:
+    """The ``HTTPException`` of one refusal of the shared egress seam. It is
+    the same answer that the route gave before API-10b."""
+    if refused.code == api_egress.NOT_FOUND:
+        return _not_found()
+    if refused.retry_after is not None:
+        return _limited(refused.retry_after, refused.code)
+    return _refused(refused.status, refused.code, **refused.extra)
+
+
 async def _spend_limiter(found: _Found) -> None:
     try:
         await mcp_tools._spend(found.org, found.member, namespace=API_NAMESPACE)
@@ -280,27 +279,14 @@ async def _spend_limiter(found: _Found) -> None:
 
 
 async def _spend_day(found: _Found) -> None:
-    """One call of the connection's daily budget, in ONE MULTI block.
-
-    The INCR and an EXPIREAT at the end of the UTC day run together, so no
-    key lives without an end and no second command races the first.
-    """
-    day, ends_at, left = call.utc_day(_utcnow())
-    cap = call.daily_budget(found.template)
+    """One call of the connection's daily budget (``api_egress.spend_day``)."""
     try:
-        with tenant_redis.organization_scope(found.org):
-            client = _redis()
-            key = client.key(BUDGET_NAMESPACE, str(found.row.id), day)
-            pipe = client.pipeline(transaction=True)
-            pipe.incr(key)
-            pipe.expireat(key, ends_at)
-            result = await pipe.execute()
-        count = int(result[0])
-    except Exception as exc:  # the class only: fail closed
-        _log.warning("api.budget_unavailable", error=type(exc).__name__)
-        raise _refused(503, "budget_unavailable") from None
-    if count > cap:
-        raise _limited(left, "daily_budget")
+        await api_egress.spend_day(
+            found.org, _redis, _utcnow(), namespace=BUDGET_NAMESPACE,
+            counter=str(found.row.id), cap=call.daily_budget(found.template),
+            code="daily_budget")
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
 async def _spend(found: _Found) -> None:
@@ -308,127 +294,44 @@ async def _spend(found: _Found) -> None:
     await _spend_day(found)
 
 
-# ── Steps 5 to 9: one request ───────────────────────────────────────────────
+# ── Steps 5 to 9: the shared egress seam (API-10b) ──────────────────────────
 
 
 def _check_args(found: _Found, op: Operation, args: dict[str, Any]) -> None:
-    """Step 5. The ONE builder refuses a key outside the row, a key that the
-    gateway sets, and a value outside its shape. The error names the key
-    only when it has the shape of a key."""
-    if len(args) > MAX_ARGS:
-        raise _refused(422, "bad_argument", why="too_many")
+    """Step 5, through ``api_egress.check_args``."""
     try:
-        build(found.template, op.name, args)
-    except BadCall as exc:
-        named = exc.name if _ARG_KEY.fullmatch(str(exc.name)) else None
-        raise _refused(422, "bad_argument", argument=named, why=exc.why) from None
+        api_egress.check_args(found.template, op, args)
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
-def _refresher(template: Template) -> Callable[[SourceCredential], Awaitable[SourceCredential]]:
-    """The refresh of the template's client (§2.3a, decision i)."""
-    if template.sign_in.client == "zoho":
-        async def _zoho(credential: SourceCredential) -> SourceCredential:
-            return await auth.refresh(crm_connection.zoho_oauth_config(), credential)
-        return _zoho
-    raise _refused(503, "sign_in_unsupported")
-
-
-@dataclass(frozen=True)
-class _Ready:
-    found: _Found
-    op: Operation
-    host: str
-    token: str
-    context: dict[str, str]
-    forms: tuple[str, ...]
-
-
-async def _ready(found: _Found, op: Operation) -> _Ready:
-    """Steps 6 and 7: a fresh credential, and the checked host."""
-    row_id = found.row.id
+async def _ready(found: _Found, op: Operation) -> api_egress.Ready:
+    """Steps 6 and 7, through ``api_egress.ready``."""
     try:
-        credential = await shared_token.fresh_credential(
-            found.org, provider=found.template.provider, owning_app=OWNING_APP,
-            refresh=_refresher(found.template), needs_refresh=auth.needs_refresh,
-            now=auth.utcnow, accept=lambda row: row.id == row_id,
-        )
-    except NeedsReconnect:
-        raise _refused(409, "needs_reconnect") from None
-    except SourceError:
-        raise _refused(503, "refresh_failed") from None
-    if credential is None:
-        raise _not_found()
-    forms = call.secret_forms(
-        (credential.access_token, credential.refresh_token, credential.client_secret),
-        scheme=found.template.sign_in.scheme)
-    # §2.3a: each secret is plain and at least call.MIN_SECRET long, so the
-    # remover never takes a short value. An empty refresh token or client
-    # secret is absent, and passes.
-    if not call.token_is_plain(credential.access_token) or not all(
-            not value or call.token_is_plain(value)
-            for value in (credential.refresh_token, credential.client_secret)):
-        raise _refused(503, "credential_unusable")
-    domain = (credential.provider_meta.get(auth.META_API_DOMAIN)
-              or found.row.provider_meta.get(auth.META_API_DOMAIN))
-    try:
-        host = call.check_host(found.template, domain, api_templates.CLIENT_HOSTS)
-        context = call.context_values(found.template, found.row.provider_meta)
-    except UntrustedHost:
-        raise _refused(502, "untrusted_host") from None
-    except call.AnswerRefused as exc:
-        raise _refused(409, exc.code) from None
-    return _Ready(found=found, op=op, host=host, token=credential.access_token,
-                  context=context, forms=forms)
+        return await api_egress.ready(found.org, found.template, found.row, op)
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
 def _too_large(op: Operation) -> HTTPException:
-    page = op.paging.size_key if op.paging is not None else None
-    return _refused(422, "answer_too_large", page_argument=page)
+    return _http(api_egress.too_large(op))
 
 
-@dataclass
-class _Record:
-    """The facts of the one ``api.call`` line. No value of the caller."""
-
-    status: int = 0
-    upstream: int | None = None
-    size: int = 0
+#: The facts of the one ``api.call`` line. No value of the caller.
+_Record = api_egress.Record
 
 
-async def _fetch(ready: _Ready, args: dict[str, Any], record: _Record, *,
+async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record, *,
                  exact: bool = False) -> Any:
-    """Steps 7 to 9 for one request. Returns the cleaned JSON."""
-    op, template = ready.op, ready.found.template
+    """Steps 7 to 9 for one request, through ``api_egress.fetch``."""
     try:
-        url = connect.call_url(ready.host, template, op.name, args, ready.context)
-    except BadCall as exc:
-        raise _refused(422, "bad_argument", why=exc.why) from None
-    headers = connect.auth_headers(template, ready.token)
-    try:
-        answer = await _https(op.method, url, headers)
-    except outbound_guard.OutboundRefused as exc:
-        raise _refused(502, "refused", reason=call.clean_text(exc.reason, ready.forms, strip_hidden)) from None
-    except httpx.HTTPError as exc:
-        raise _refused(502, "transport_error", kind=type(exc).__name__) from None
-    record.upstream = answer.status_code
-    record.size += len(answer.body)
-    if answer.cut:
-        raise _too_large(op)
-    if not answer.is_success:
-        raise _refused(502, "upstream_error", status=answer.status_code,
-                       message=call.error_message(answer.body, ready.forms, strip_hidden))
-    try:
-        data = call.clean(call.parse(answer.body, exact=exact),
-                          secret_fields=op.secret_fields, forms=ready.forms,
-                          strip=strip_hidden)
-    except call.AnswerRefused as exc:
-        raise _refused(502, exc.code) from None
-    if call.size_of(data) > op.answer_cap:
-        raise _too_large(op)
-    return data
+        return await api_egress.fetch(ready, args, record, exact=exact)
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
-async def _total(ready: _Ready, args: dict[str, Any], record: _Record) -> dict[str, Any]:
+async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
+                 record: _Record) -> dict[str, Any]:
     """The gateway total (§2.3a, decision d). Page 1 has spent already."""
     op = ready.op
     if op.total is None or op.paging is None:
@@ -440,7 +343,7 @@ async def _total(ready: _Ready, args: dict[str, Any], record: _Record) -> dict[s
     for page in range(1, pages + 1):
         if page > 1:
             try:
-                await _spend(ready.found)
+                await _spend(found)
             except HTTPException as exc:
                 if exc.status_code != 429:
                     raise
@@ -601,7 +504,7 @@ async def read_operation(
         ready = await _ready(found, op)
         if body.total:
             out = {"connection": found.template.id, "op": op.name,
-                   **await _total(ready, dict(body.args), record)}
+                   **await _total(found, ready, dict(body.args), record)}
         else:
             data = await _fetch(ready, args, record)
             out = {"connection": found.template.id, "op": op.name,

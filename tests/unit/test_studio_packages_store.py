@@ -792,3 +792,68 @@ def test_a_rollback_to_a_version_the_catalog_no_longer_serves_writes_nothing() -
     with pytest.raises(store.PackageStoreError):
         _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={}))
     assert _verbs(db) == ["SELECT id::text, slug,", "SELECT v.app_id::text, v.version,"]
+
+
+# ── i. The files of a tool version (SBX-5a) ─────────────────────────────────
+
+_TOOL_FILES = {"tool.json": '{"name": "count"}', "main.py": "print('é')\n"}
+
+
+def test_publish_writes_the_files() -> None:
+    """SBX-5a done when 6 (``agent_sandbox.md`` §12.6). ``publish_version``
+    writes ``files`` and ``files_sha256``, and the SQL names both. The store
+    computes the hash of the canonical JSON (sorted keys, no whitespace). A
+    publish with no files binds NULL to both. A rollback copies both from
+    the old version in its INSERT."""
+    doc = _manifest()
+    db = _FakeDb(_pkg_row(doc), _ver_row(doc, 1))
+    ver = _run(store.publish_version(
+        db, "ana@x.test", str(uuid.uuid4()), "", catalog={}, files=_TOOL_FILES))
+    assert ver is not None
+    sql, params = db.calls[1]
+    assert sql.startswith("INSERT INTO app_versions")
+    columns = sql.split("(", 1)[1].split(")", 1)[0]
+    assert [c.strip() for c in columns.split(",")][-2:] == ["files", "files_sha256"]
+    assert "CAST(:files AS jsonb), :files_sha" in sql
+    assert json.loads(params["files"]) == _TOOL_FILES
+    canon = json.dumps(_TOOL_FILES, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert canon == store.files_text(_TOOL_FILES)
+    assert params["files_sha"] == hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    # The key order of the caller does not change the hash.
+    flipped = dict(reversed(list(_TOOL_FILES.items())))
+    assert store.check_files(flipped)[1] == params["files_sha"]
+    # No files: both NULL, the same statement.
+    bare = _FakeDb(_pkg_row(doc), _ver_row(doc, 1))
+    _run(store.publish_version(bare, "ana@x.test", str(uuid.uuid4()), "", catalog={}))
+    assert bare.calls[1][0] == sql
+    assert (bare.calls[1][1]["files"], bare.calls[1][1]["files_sha"]) == (None, None)
+    # The rollback copies both columns of :from_v, and binds no files of its own.
+    old = _manifest(name="Old name")
+    back = _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), _ver_row(old, 3))
+    _run(store.rollback(back, "ana@x.test", str(uuid.uuid4()), 1, catalog={}))
+    copy_sql, copy_params = back.calls[2]
+    assert copy_sql == store._VERSION_COPY_SQL and copy_params["from_v"] == 1
+    assert "files" not in copy_params and "files_sha" not in copy_params
+    assert "SELECT s.files FROM app_versions s" in copy_sql
+    assert "SELECT s.files_sha256 FROM app_versions s" in copy_sql
+    assert copy_sql.count("s.version = :from_v") == 2
+    assert "organization_id" not in copy_sql
+
+
+@pytest.mark.parametrize("files", [
+    ["main.py"], "main.py", {"": "x"}, {"main.py": 5}, {"main.py": {"a": 1}}, {5: "x"},
+    {"main.py": "a\x00b"}, {"ma\x00in.py": "x"}, {"main.py": "ok " + chr(0xD800)},
+    {"main.py": "x" * store.MAX_FILES_BYTES}])
+def test_bad_files_are_refused_before_the_db(files: Any) -> None:
+    db = _FakeDb()
+    with pytest.raises(store.PackageStoreError) as exc:
+        _run(store.publish_version(
+            db, "ana@x.test", str(uuid.uuid4()), "", catalog={}, files=files))
+    assert db.calls == []
+    assert exc.value.paths == ["$.files"]
+    # A refusal names no content of a file.
+    assert "xxxx" not in str(exc.value) + " ".join(e.message for e in exc.value.errors)
+
+
+def test_the_files_r8_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_app_versions_files_r8.py" in r8_lists.must_run()

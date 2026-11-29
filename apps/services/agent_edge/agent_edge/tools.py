@@ -2310,7 +2310,7 @@ _SEARCH_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "query": {"type": "string", "minLength": 1, "maxLength": 200,
-                  "description": "Words to find, or a task number such as 7."},
+                  "description": "Words to find, a task number such as 7, or a short id such as mt-ca6db440."},
         "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX,
                   "default": SEARCH_LIMIT_MAX, "description": "The most hits to return."},
     },
@@ -2380,7 +2380,7 @@ SEARCH_TASKS = Tool(
     name="search_tasks",
     title="Search tasks",
     description=(
-        "Find the tasks this member can see by words or by task number, best"
+        "Find the tasks this member can see by words, by task number or by short id (mt-<8 hex>), best"
         " match first. Returns at most 50 hits with the task id, number,"
         " title, project, status and due date, and truncated is true when"
         " more tasks match. A text query needs at least three letters."
@@ -3191,6 +3191,16 @@ _WAITING_SCHEMA = _object({
 #: of a session. ``agent_runs.AGENT_HOST_KINDS`` holds the same, and a pin
 #: test compares the two.
 HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
+#: SW-59a (``agent_coordination.md`` SW-59 and §3.12.10). The roles of a
+#: session. ``agent_runs.AGENT_RUN_ROLES`` holds the same, and a pin test
+#: compares the two. Display data only: a role grants nothing.
+RUN_ROLES: tuple[str, ...] = ("orchestrator", "builder", "verifier", "reviewer", "merger")
+#: SW-115 (``agent_coordination.md`` §3.12.10 and §3.12.11). The topology of
+#: the team that the agent of a run leads. ``agent_runs.RUN_TOPOLOGIES`` holds
+#: the same, and a pin test compares the two. Display data only.
+RUN_TOPOLOGIES: tuple[str, ...] = (
+    "pipeline", "router", "fan_out", "orchestrator_workers", "creator_critic",
+    "hierarchical", "swarm", "debate")
 
 #: SW-32 (task 1049, D140.7). The plan of a run: at most 30 steps, each of at
 #: most 200 characters, with four statuses. The gateway holds the same
@@ -3219,6 +3229,8 @@ _RUN_SCHEMA = _object({
     "agent_host": _UNTRUSTED_OR_NULL,
     "agent_model": _UNTRUSTED_OR_NULL,
     "agent_host_kind": {"type": ["string", "null"], "enum": [*HOST_KINDS, None]},
+    # SW-59a. The role of the session. A value of a database CHECK, so (S).
+    "role": {"type": ["string", "null"], "enum": [*RUN_ROLES, None]},
     # SW-107. The run that dispatched this one. The column is a uuid that the
     # gateway checked, so it leaves as an id (S), never as text.
     "dispatched_by_run_id": _NULLABLE_STRING,
@@ -3399,12 +3411,13 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
     The link is (S). The question and the line hold free text, so (U).
     SW-7b: ``agent_label`` is the name that an agent gave its session, so (U).
     SW-104: ``agent_host`` and ``agent_model`` are (U) for the same reason.
-    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`. SW-107:
+    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`. SW-59a:
+    ``role`` leaves only as one of :data:`RUN_ROLES`. SW-107:
     ``dispatched_by_run_id`` leaves only in the shape of an id.
     """
     label = row.get("agent_label")
     host, model = row.get("agent_host"), row.get("agent_model")
-    kind = row.get("agent_host_kind")
+    kind, role = row.get("agent_host_kind"), row.get("role")
     out = {
         "id": str(row.get("id")),
         "task_id": str(row.get("task_id")),
@@ -3423,6 +3436,7 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "agent_host": untrusted(host) if isinstance(host, str) else None,
         "agent_model": untrusted(model) if isinstance(model, str) else None,
         "agent_host_kind": kind if kind in HOST_KINDS else None,
+        "role": role if role in RUN_ROLES else None,
         "dispatched_by_run_id": _id(row.get("dispatched_by_run_id")),
         "waiting": _waiting(row.get("waiting")),
         "plan": _plan(row.get("plan")),
@@ -4024,6 +4038,81 @@ def cycle_of(raw: Any) -> dict[str, Any] | None:
     }
 
 
+# ── SW-119: the system stages of the task (the read half of SW-71) ────────
+
+#: SW-119. The keys of ``work_stage`` of ``get_task``. The gateway derives them
+#: (``gateway/routes/projects/work_stage.py``), and the edge holds a copy of
+#: the stage words, the states and the details, as it does for the job kinds.
+WORK_STAGE_KEYS: tuple[str, ...] = (
+    "stages", "stage", "stage_since", "stage_link",
+    "waiting_on_person", "waiting_since", "waiting_link",
+)
+WORK_STAGE_ITEM_KEYS: tuple[str, ...] = ("stage", "state", "since", "link", "detail")
+WORK_STAGES: tuple[str, ...] = (
+    "audit", "build", "verify", "review", "preview", "ci", "merge", "release", "live",
+)
+WORK_STAGE_STATES: tuple[str, ...] = ("pending", "passed", "failed", "waived", "na")
+WORK_STAGE_DETAILS: tuple[str, ...] = (
+    "not tracked yet", "run open", "running", "unknown", "in queue",
+    "claimed", "claimed failed", "skipped", "no release record",
+)
+_STAGE_OR_NULL: dict[str, Any] = {"anyOf": [{"enum": list(WORK_STAGES)}, {"type": "null"}]}
+_WORK_STAGE_ITEM_SCHEMA = _object({
+    "stage": {"enum": list(WORK_STAGES)},
+    "state": {"enum": list(WORK_STAGE_STATES)},
+    "since": _NULLABLE_STRING,
+    "link": _SHAPED_OR_NULL,
+    "detail": {"anyOf": [{"enum": list(WORK_STAGE_DETAILS)}, {"type": "null"}]},
+})
+_WORK_STAGE_SCHEMA = _object({
+    "stages": {"type": "array", "items": _WORK_STAGE_ITEM_SCHEMA},
+    "stage": _STAGE_OR_NULL,
+    "stage_since": _NULLABLE_STRING,
+    "stage_link": _SHAPED_OR_NULL,
+    "waiting_on_person": {"type": "boolean"},
+    "waiting_since": _NULLABLE_STRING,
+    "waiting_link": _NULLABLE_STRING,
+})
+
+
+def _work_stage_item(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One stage of the gateway, or ``None`` when its stage or state is not a
+    known word. The link is shaped as a reference URL is."""
+    stage, state, detail = item.get("stage"), item.get("state"), item.get("detail")
+    if stage not in WORK_STAGES or state not in WORK_STAGE_STATES:
+        return None
+    return {
+        "stage": stage,
+        "state": state,
+        "since": _str_or_none(item.get("since")),
+        "link": _capped(item.get("link"), _URL_RE, MAX_LINK_CHARS),
+        "detail": detail if detail in WORK_STAGE_DETAILS else None,
+    }
+
+
+def work_stage(row: Mapping[str, Any]) -> dict[str, Any]:
+    """SW-119. The system stages of a task row of the gateway, the current
+    stage, and the flag of a person wait. A word that is not known reads null
+    or drops the stage, and each link is shaped as a reference URL is
+    (:func:`reference`). ``waiting_link`` is the edge's own :func:`task_url`
+    of the task, never a value of the gateway. While the gateway keeps the
+    read dark, each key is null, empty or false."""
+    raw = row.get("stages")
+    items = [_work_stage_item(i) for i in raw if isinstance(i, dict)] \
+        if isinstance(raw, list) else []
+    stage = row.get("stage")
+    waiting = row.get("waiting_on_person") is True
+    return {
+        "stages": [i for i in items if i is not None],
+        "stage": stage if stage in WORK_STAGES else None,
+        "stage_since": _str_or_none(row.get("stage_since")),
+        "stage_link": _capped(row.get("stage_link"), _URL_RE, MAX_LINK_CHARS),
+        "waiting_on_person": waiting,
+        "waiting_since": _str_or_none(row.get("waiting_since")) if waiting else None,
+        "waiting_link": task_url(str(row.get("id"))) if waiting and row.get("id") else None,
+    }
+
+
 _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "task": _TASK_SCHEMA,
     "subtasks": {"type": "array", "items": _SUBTASK_SCHEMA},
@@ -4033,6 +4122,8 @@ _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "cycle": _CYCLE_SCHEMA,
     # SP-8a: the contract of an epic, or null.
     "epic_contract": _EPIC_CONTRACT_SCHEMA,
+    # SW-119: where the work is.
+    "work_stage": _WORK_STAGE_SCHEMA,
     "rollup": _ROLLUP_SCHEMA,
 })
 # `rollup` is present for an epic only, so it is the one key that is not required.
@@ -4164,6 +4255,8 @@ async def _get_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "cycle": cycle_of(row.get("cycle")),
         # SP-8a: from the task row itself, so no request more.
         "epic_contract": epic_contract(row.get("epic_contract")),
+        # SW-119: where the work is, from the same task read.
+        "work_stage": work_stage(row),
     }
     # SP-9. The same read, the same visibility: the gateway counted for this
     # member, and a pin of the agent narrowed it there.
@@ -4199,7 +4292,13 @@ GET_TASK = Tool(
         " links itself to the task. epic_contract is the contract of an epic:"
         " the outcome, 3 to 7 acceptance checks, what is out of scope, the risk"
         " tier, the appetite in credits and review hours, the workstream and the"
-        " spec link. It is null for a task that is not an epic." + _UNTRUSTED_NOTE
+        " spec link. It is null for a task that is not an epic. work_stage holds"
+        " the nine delivery stages (audit, build, verify, review, preview, ci,"
+        " merge, release, live), each with a state: pending, passed, failed,"
+        " waived or na. A verify, a review or a job that an agent reports is a"
+        " claim and never passes. stage is the first stage after the furthest"
+        " passed stage that is not passed, waived or na. waiting_on_person is true while a question waits on a person, and"
+        " waiting_link opens the task." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_TASK_ID_INPUT,
@@ -5812,15 +5911,17 @@ PLAN_KEY = "plan"
 #: The keys of one row of ``my_work`` (§12.4). ``version`` is the token that
 #: ``claim_task`` sends back as ``expected_version``. SW-104: the machine, its
 #: kind and the model of the row's run, as on the run wire, or null. SW-107:
-#: the run that dispatched the row's run, an id or null.
+#: the run that dispatched the row's run, an id or null. SW-59a: the role of
+#: the row's run, one fixed word or null.
 MY_WORK_ROW_KEYS: tuple[str, ...] = (
     "task_id", "task_number", "title", "status", "project_id", "version", "reason",
     "run_id", "held_by", "yours", "external_link",
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id",
+    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role",
 )
-#: SW-104 and SW-107. The keys of the run wire that a ``my_work`` row copies.
+#: SW-104, SW-107 and SW-59a. The keys of the run wire that a ``my_work`` row
+#: copies.
 _WORK_RUN_KEYS: tuple[str, ...] = (
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id")
+    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role")
 
 #: SW-7b (``agent_coordination.md`` §3.7 item 2). The most characters of
 #: ``agent_label``. The gateway cleans the value and caps it at the same
@@ -5867,6 +5968,7 @@ _MY_WORK_ROW_SCHEMA = _optional(_object({
     "agent_model": _RUN_SCHEMA["properties"]["agent_model"],
     "agent_host_kind": _RUN_SCHEMA["properties"]["agent_host_kind"],
     "dispatched_by_run_id": _RUN_SCHEMA["properties"]["dispatched_by_run_id"],
+    "role": _RUN_SCHEMA["properties"]["role"],
 }), GUIDANCE_REF_KEY, _GUIDANCE_REF_SCHEMA)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, PLAN_KEY, _object({
     "epic_id": {"type": "string"}, "ready": {"type": "boolean"},
@@ -6144,7 +6246,7 @@ def _work_row(task_id: str, row: Mapping[str, Any] | None, reason: str,
     the run, shaped as on the run wire, or null (CIV-14a). SW-104: the
     machine, its kind and the model of *run*, shaped by :func:`agent_run`,
     or null for a row with no run. SW-107: and its dispatcher, by the same
-    rule."""
+    rule. SW-59a: and its role."""
     shown = _capped(link, _URL_RE, MAX_LINK_CHARS)
     wire = agent_run(run) if run is not None else {}
     place = {key: wire.get(key) for key in _WORK_RUN_KEYS}
@@ -8565,6 +8667,13 @@ _HOST_KIND_INPUT: dict[str, Any] = {
         "The kind of the machine: computer for the PC or laptop of a person,"
         " server for a VPS or a box, cloud for a hosted agent sandbox. It is"
         " display data only.")}
+#: SW-59a. The optional role of this session, on a claim and a start.
+_ROLE_INPUT: dict[str, Any] = {
+    "type": "string", "enum": list(RUN_ROLES),
+    "description": (
+        "The role of this session: orchestrator, builder, verifier, reviewer"
+        " or merger. The map shows it on your session. It is display data"
+        " only, and it grants nothing. A new value replaces the old one.")}
 
 #: SW-107 (``agent_coordination.md`` §3.12.3). The optional run id of the
 #: session that dispatched this one, on a claim and a start.
@@ -8753,6 +8862,7 @@ _CLAIM_INPUT: dict[str, Any] = {
         "model": _MODEL_INPUT,
         "host_kind": _HOST_KIND_INPUT,
         "dispatched_by": _DISPATCHED_BY_INPUT,
+        "role": _ROLE_INPUT,
     },
     "required": ["task_id", "expected_version"],
     "additionalProperties": False,
@@ -8773,8 +8883,9 @@ _CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, TIPS_KEY, _TIPS_SCHEMA)
 
 def _place_body(args: Mapping[str, Any]) -> dict[str, str]:
     """SW-104. The ``host``, ``model`` and ``host_kind`` of *args* that the
-    agent sent, for the body of a claim or a start. Never a header."""
-    return {key: value for key in ("host", "model", "host_kind")
+    agent sent, for the body of a claim or a start. SW-59a: and ``role``.
+    Never a header."""
+    return {key: value for key in ("host", "model", "host_kind", "role")
             if (value := _str_or_none(args.get(key))) is not None}
 
 
@@ -8882,7 +8993,8 @@ CLAIM_TASK = Tool(
         " another agent holds this task. Do not retry. Pick another"
         " task.[[SHARED]] Send external_link, an https link to"
         " your session, when you have one. The run then shows it. A new link"
-        " replaces the old one. A holder with no activity for 2 hours loses"
+        " replaces the old one. Send role: orchestrator, builder, verifier,"
+        " reviewer or merger. It is display data and grants nothing. A holder with no activity for 2 hours loses"
         " the task to the next claim. When the organization turned on guidance,"
         " the result also has guidance: the organization's written rules for this"
         " task, nearest block first. The last block may be the Metorite default"
@@ -8899,7 +9011,7 @@ CLAIM_TASK = Tool(
     params={"task_id": "task_id", "expected_version": "If-Match",
             "external_link": "external_link", "agent_label": "agent_label",
             "host": "host", "model": "model", "host_kind": "host_kind",
-            "dispatched_by": "dispatched_by"},
+            "dispatched_by": "dispatched_by", "role": "role"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_claim_task,
     routes=(TASK_ROUTE, STATUSES_ROUTE, GUIDANCE_ROUTE),
@@ -10180,27 +10292,46 @@ AGENT_MAP_CHILDREN_MAX = 200
 
 #: The top keys of a map answer, in the order of ``agent_summary.MAP_KEYS``.
 AGENT_MAP_KEYS: tuple[str, ...] = (
-    "people", "sessions", "runs", "lines", "children", "count", "truncated", "viewer")
+    "people", "sessions", "runs", "lines", "handoffs", "children", "count", "truncated",
+    "viewer")
 AGENT_MAP_SESSION_KEYS: tuple[str, ...] = (
     "id", "person", "name", "client", "state", "last_at", "run_count", "quiet_count",
-    "quiet_last_at", "host", "host_kind", "host_source", "model",
+    "quiet_last_at", "role", "team", "topology", "host", "host_kind", "host_source", "model",
 )
 AGENT_MAP_RUN_KEYS: tuple[str, ...] = (
     "run_id", "session_id", "task_id", "task_number", "title", "state", "quiet", "age",
-    "last_at", "waiting_on", "waiting_until",
+    "last_at", "waiting_on", "waiting_until", "waiting_ref",
 )
+#: SW-117. The keys of ``waiting_ref`` of a run. A copy of
+#: ``MAP_WAIT_REF_KEYS`` of the gateway, pinned equal by
+#: ``test_agent_run_wait_ref_r8.py``.
+AGENT_MAP_WAIT_REF_KEYS: tuple[str, ...] = ("kind", "target")
 
 #: The keys of one line of who dispatched whom: the node id of the
 #: dispatcher and of the agent it dispatched. A copy of ``MAP_LINE_KEYS`` of
-#: SW-107. Any other key of a line never leaves the edge.
-AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to")
+#: SW-107. Any other key of a line never leaves the edge. SW-115 adds
+#: ``kind``, one of :data:`AGENT_MAP_LINE_KINDS`.
+AGENT_MAP_LINE_KEYS: tuple[str, ...] = ("from", "to", "kind")
+#: SW-115 (§3.12.11). The kinds of a line and of a sub-agent. A copy of
+#: ``MAP_LINE_KINDS`` of the gateway, pinned equal by ``test_agent_map_r8.py``.
+AGENT_MAP_LINE_KINDS: tuple[str, ...] = (
+    "dispatched_by", "hands_off_to", "verifies", "reviews", "merges")
+
+#: SW-118. The keys of one "handed to" line of a handoff note. A copy of
+#: ``MAP_HANDOFF_KEYS`` of the gateway, and the most lines of one answer, a
+#: copy of ``MAP_HANDOFFS_MAX``. ``test_agent_map_r8.py`` pins them equal.
+AGENT_MAP_HANDOFF_KEYS: tuple[str, ...] = ("kind", "from", "to", "taker", "person", "at")
+AGENT_MAP_HANDOFFS_MAX = 300
+#: SW-118. The one kind of a handoff line, and the two kinds of its taker.
+_MAP_HANDOFF_KINDS = frozenset({"handed_to"})
+_MAP_HANDOFF_TAKERS = frozenset({"agent", "person"})
 
 #: SW-110. The keys of one child run (a sub-agent) of a listed run. A copy of
 #: ``MAP_CHILD_KEYS`` of the gateway. Any other key of a child never leaves.
 #: SW-116 adds ``job_kind`` and ``link``: a job is a child too.
 AGENT_MAP_CHILD_KEYS: tuple[str, ...] = (
     "child_id", "run_id", "session_id", "name", "state", "model", "age", "last_at",
-    "job_kind", "link",
+    "job_kind", "link", "kind",
 )
 
 #: The id of a session node: the first 24 hex characters of a sha256
@@ -10234,6 +10365,11 @@ _MAP_SESSION_SCHEMA = _object({
     "client": _UNTRUSTED_OR_NULL, "state": _NULLABLE_STRING, "last_at": _NULLABLE_STRING,
     "run_count": {"type": "integer"}, "quiet_count": {"type": "integer"},
     "quiet_last_at": _NULLABLE_STRING,
+    # SW-59a: the role of the session, one fixed word or null.
+    "role": _NULLABLE_STRING,
+    # SW-115: the node id of the team, and the topology record, a fixed word
+    # or null. Both are display data.
+    "team": _NULLABLE_STRING, "topology": _NULLABLE_STRING,
     # SW-106: the machine, its kind, its source and the model. The machine and
     # the model are text that an agent wrote: untrusted. The kind and the
     # source are two fixed words, or null.
@@ -10247,8 +10383,24 @@ _MAP_RUN_SCHEMA = _object({
     "last_at": _NULLABLE_STRING,
     # AMR-1: what a waiting run waits on (a fixed word), and until when.
     "waiting_on": _NULLABLE_STRING, "waiting_until": _NULLABLE_STRING,
+    # SW-117: the holder of the wait. The kind is a fixed word. The target is
+    # an id, or a member address as untrusted text, or null when the viewer
+    # may not see it.
+    "waiting_ref": {"anyOf": [_object({
+        "kind": {"type": "string", "enum": list(agent_oauth.RUN_WAITING_REF_KINDS)},
+        "target": _SHAPED_OR_NULL,
+    }), {"type": "null"}]},
 })
-_MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING})
+# SW-115: the kind of a line is a fixed word.
+_MAP_LINE_SCHEMA = _object({"from": _NULLABLE_STRING, "to": _NULLABLE_STRING,
+                            "kind": _NULLABLE_STRING})
+# SW-118: a "handed to" line. The kind and the taker are fixed words. The
+# person is a member address as untrusted text, or null when the viewer may
+# not see it.
+_MAP_HANDOFF_SCHEMA = _object({
+    "kind": _NULLABLE_STRING, "from": _NULLABLE_STRING, "to": _NULLABLE_STRING,
+    "taker": _NULLABLE_STRING, "person": _UNTRUSTED_OR_NULL, "at": _NULLABLE_STRING,
+})
 # SW-110: a sub-agent. Its name and its model are text that an agent wrote.
 _MAP_CHILD_SCHEMA = _object({
     "child_id": _NULLABLE_STRING, "run_id": _NULLABLE_STRING, "session_id": _NULLABLE_STRING,
@@ -10257,6 +10409,8 @@ _MAP_CHILD_SCHEMA = _object({
     # SW-116: the kind of a job is a fixed word. Its link is text that an
     # agent wrote. Both are null for a sub-agent.
     "job_kind": _NULLABLE_STRING, "link": _UNTRUSTED_OR_NULL,
+    # SW-115: the kind of the child, a fixed word.
+    "kind": _NULLABLE_STRING,
 })
 _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "people": {"type": "array", "items": _MAP_PERSON_SCHEMA},
@@ -10264,6 +10418,8 @@ _AGENT_MAP_OUTPUT: dict[str, Any] = _object({
     "runs": {"type": "array", "items": _MAP_RUN_SCHEMA},
     # SW-107 fills the lines of who dispatched whom: two node ids each.
     "lines": {"type": "array", "items": _MAP_LINE_SCHEMA},
+    # SW-118: who handed work to whom, in the last 24 hours.
+    "handoffs": {"type": "array", "items": _MAP_HANDOFF_SCHEMA},
     # SW-110: the sub-agents (child runs) of the listed runs.
     "children": {"type": "array", "items": _MAP_CHILD_SCHEMA},
     "count": {"type": "integer"},
@@ -10285,9 +10441,16 @@ def _map_count(value: Any) -> int:
 #: A copy of ``AGENT_HOST_KINDS`` of the gateway, which the edge may not import.
 _MAP_HOST_KINDS = frozenset({"computer", "server", "cloud"})
 _MAP_HOST_SOURCES = frozenset({"checked", "reported"})
+#: SW-59a. The fixed words of the role of a session (:data:`RUN_ROLES`).
+_MAP_ROLES = frozenset(RUN_ROLES)
 #: SW-116. The five kinds of a job. :data:`JOB_KINDS` is defined further down,
 #: so the map holds the same list here, and a pin test holds the two equal.
 _MAP_JOB_KINDS = frozenset({"github_action", "ci_local", "merge_queue", "release", "review"})
+#: SW-115. The fixed words of the kind of a line, of the kind of a child (a
+#: line kind or a job kind) and of a topology.
+_MAP_LINE_KINDS = frozenset(AGENT_MAP_LINE_KINDS)
+_MAP_CHILD_KINDS = _MAP_LINE_KINDS | _MAP_JOB_KINDS
+_MAP_TOPOLOGIES = frozenset(RUN_TOPOLOGIES)
 
 
 def _map_word(value: Any, allowed: frozenset[str]) -> str | None:
@@ -10302,9 +10465,10 @@ def _map_node(value: Any) -> str | None:
 def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
     """One session node (§3.12.2), with the pinned keys only. The person, the
     name of the session, the client, the machine and the model are untrusted
-    text (§3.12.4 rule 3). The kind of machine and its source are fixed words.
-    A key that the gateway adds later does not leave until a slice maps it
-    here."""
+    text (§3.12.4 rule 3). The kind of machine, its source and the role
+    (SW-59a) are fixed words. SW-115: ``team`` leaves only as a node id, and
+    ``topology`` only as a fixed word. A key that the gateway adds later does
+    not leave until a slice maps it here."""
     return {
         "id": _map_node(row.get("id")),
         "person": untrusted(row.get("person")),
@@ -10315,6 +10479,9 @@ def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
         "run_count": _map_count(row.get("run_count")),
         "quiet_count": _map_count(row.get("quiet_count")),
         "quiet_last_at": _map_time(row.get("quiet_last_at")),
+        "role": _map_word(row.get("role"), _MAP_ROLES),
+        "team": _map_node(row.get("team")),
+        "topology": _map_word(row.get("topology"), _MAP_TOPOLOGIES),
         "host": untrusted(row.get("host")),
         "host_kind": _map_word(row.get("host_kind"), _MAP_HOST_KINDS),
         "host_source": _map_word(row.get("host_source"), _MAP_HOST_SOURCES),
@@ -10322,9 +10489,31 @@ def map_session(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+#: SW-117. The kinds of holder whose target is an id. The target of any other
+#: kind is a member address, and it leaves as untrusted text.
+_MAP_REF_ID_KINDS = frozenset({"run", "job", "question"})
+
+
+def _map_wait_ref(raw: Any) -> dict[str, Any] | None:
+    """``waiting_ref`` of a run (SW-117): the kind, one of the fixed words,
+    and the target. The target of a run, a job or a question leaves only in
+    the shape of an id. A member address leaves as untrusted text. A kind
+    that the edge does not know gives null."""
+    if not isinstance(raw, dict):
+        return None
+    kind = _map_word(raw.get("kind"), frozenset(agent_oauth.RUN_WAITING_REF_KINDS))
+    if kind is None:
+        return None
+    target = raw.get("target")
+    if kind in _MAP_REF_ID_KINDS:
+        return {"kind": kind, "target": _id(target)}
+    return {"kind": kind,
+            "target": untrusted(target) if isinstance(target, str) and target else None}
+
+
 def map_run(row: Mapping[str, Any]) -> dict[str, Any]:
     """One listed run of the map, with the pinned keys only. The task title is
-    untrusted text."""
+    untrusted text. SW-117: the holder of a wait (:func:`_map_wait_ref`)."""
     return {
         "run_id": _id(row.get("run_id")),
         "session_id": _map_node(row.get("session_id")),
@@ -10337,14 +10526,32 @@ def map_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "last_at": _map_time(row.get("last_at")),
         "waiting_on": _map_word(row.get("waiting_on"), frozenset(agent_oauth.RUN_WAITING_ON)),
         "waiting_until": _map_time(row.get("waiting_until")),
+        "waiting_ref": _map_wait_ref(row.get("waiting_ref")),
     }
 
 
 def map_line(row: Mapping[str, Any]) -> dict[str, Any]:
-    """One line of who dispatched whom (SW-107): ``from`` and ``to`` only,
-    each a node id in its shape or null. Any other key, such as a session
-    key or a machine, does not leave."""
-    return {key: _map_node(row.get(key)) for key in AGENT_MAP_LINE_KEYS}
+    """One line of who dispatched whom (SW-107): ``from`` and ``to``, each a
+    node id in its shape or null, and ``kind`` (SW-115), one of the fixed
+    words of :data:`AGENT_MAP_LINE_KINDS` or null. Any other key, such as a
+    session key or a machine, does not leave."""
+    return {"from": _map_node(row.get("from")), "to": _map_node(row.get("to")),
+            "kind": _map_word(row.get("kind"), _MAP_LINE_KINDS)}
+
+
+def map_handoff(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One "handed to" line (SW-118), with the pinned keys only. ``from`` and
+    ``to`` leave only as node ids. ``person`` is a member address, so it
+    leaves as untrusted text. The kind and the taker are fixed words."""
+    person = row.get("person")
+    return {
+        "kind": _map_word(row.get("kind"), _MAP_HANDOFF_KINDS),
+        "from": _map_node(row.get("from")),
+        "to": _map_node(row.get("to")),
+        "taker": _map_word(row.get("taker"), _MAP_HANDOFF_TAKERS),
+        "person": untrusted(person) if isinstance(person, str) and person else None,
+        "at": _map_time(row.get("at")),
+    }
 
 
 def map_child(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -10364,6 +10571,8 @@ def map_child(row: Mapping[str, Any]) -> dict[str, Any]:
         # SW-116: the kind of a job, one of five fixed words, and its link.
         "job_kind": _map_word(row.get("job_kind"), _MAP_JOB_KINDS),
         "link": untrusted(row.get("link")),
+        # SW-115: the kind of the child, a line kind or a job kind.
+        "kind": _map_word(row.get("kind"), _MAP_CHILD_KINDS),
     }
 
 
@@ -10382,9 +10591,11 @@ def agent_map(body: Any) -> dict[str, Any]:
 
     people, sessions, runs = rows("people"), rows("sessions"), rows("runs")
     lines, children = rows("lines"), rows("children")
+    handoffs = rows("handoffs")
     viewer = body.get("viewer")
     cut = (len(runs) > AGENT_MAP_RUNS_MAX or len(sessions) > AGENT_MAP_SESSIONS_MAX
-           or len(lines) > AGENT_MAP_RUNS_MAX or len(children) > AGENT_MAP_CHILDREN_MAX)
+           or len(lines) > AGENT_MAP_RUNS_MAX or len(children) > AGENT_MAP_CHILDREN_MAX
+           or len(handoffs) > AGENT_MAP_HANDOFFS_MAX)
     return {
         "people": [{"person": untrusted(p.get("person")),
                     "sessions": _map_count(p.get("sessions"))} for p in people],
@@ -10392,6 +10603,8 @@ def agent_map(body: Any) -> dict[str, Any]:
         "runs": [map_run(r) for r in runs[:AGENT_MAP_RUNS_MAX]],
         # SW-107 fills the lines. Each keeps ``from`` and ``to`` only.
         "lines": [map_line(line) for line in lines[:AGENT_MAP_RUNS_MAX]],
+        # SW-118: the "handed to" lines, each with the pinned keys only.
+        "handoffs": [map_handoff(h) for h in handoffs[:AGENT_MAP_HANDOFFS_MAX]],
         # SW-110: the sub-agents of the listed runs, each under its run_id.
         "children": [map_child(c) for c in children[:AGENT_MAP_CHILDREN_MAX]],
         "count": _map_count(body.get("count")),
@@ -10426,7 +10639,9 @@ GET_AGENT_MAP = Tool(
         " lists at most 300 runs, and truncated is true when it cut some. count"
         " counts every open run that you can see. children lists the open"
         " sub-agents of the listed runs, each under the run_id of its run, with"
-        " its own model; count does not count them. The map changes nothing."
+        " its own model; count does not count them. handoffs lists who handed"
+        " work to whom in the last 24 hours: from a session to the session of"
+        " the agent that takes it, or to a person. The map changes nothing."
         + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
@@ -10574,6 +10789,7 @@ _START_INPUT: dict[str, Any] = {
         "model": _MODEL_INPUT,
         "host_kind": _HOST_KIND_INPUT,
         "dispatched_by": _DISPATCHED_BY_INPUT,
+        "role": _ROLE_INPUT,
     },
     "required": ["task_id", "idempotency_key"],
     "additionalProperties": False,
@@ -10616,7 +10832,9 @@ START_AGENT_RUN = Tool(
         " minutes with no activity, the task shows the run as idle. When you"
         " need a decision from a person, use ask_on_task. When the work is"
         " done, call finish_agent_run. If a person stops the run, the state"
-        " becomes stopping: stop the work at once." + _UNTRUSTED_NOTE
+        " becomes stopping: stop the work at once. Send role: orchestrator,"
+        " builder, verifier, reviewer or merger. It is display data and grants"
+        " nothing." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_START_INPUT,
@@ -10625,7 +10843,7 @@ START_AGENT_RUN = Tool(
     params={"task_id": "task_id", "external_link": "external_link",
             "idempotency_key": "idempotency_key", "agent_label": "agent_label",
             "host": "host", "model": "model", "host_kind": "host_kind",
-            "dispatched_by": "dispatched_by"},
+            "dispatched_by": "dispatched_by", "role": "role"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_start_agent_run,
     method="POST",
@@ -10644,6 +10862,37 @@ MAX_WAITING_MINUTES = agent_oauth.RUN_WAITING_MAX_MIN
 MAX_WAITING_NOTE = 200
 #: The types of an activity that take ``waiting``.
 WAITING_TYPES: tuple[str, ...] = ("thought", "action", "response")
+#: SW-117. The bound and the shape of ``waiting.ref.job``: those of the
+#: ``job_id`` of ``report_job`` (:data:`JOB_ID_MAX`, defined further down),
+#: which the id of a job also fits. A pin test holds the copies equal.
+WAITING_REF_JOB_MAX = 64
+WAITING_REF_JOB_PATTERN = r"^[A-Za-z0-9._:-]+$"
+#: SW-117 (``agent_coordination.md`` §3.12.12). The holder of the work that
+#: the agent waits on, with exactly one key. The gateway checks the target.
+_WAITING_REF_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {"type": "string", "pattern": _UUID_PATTERN,
+                   "description": "Another agent run of your organization that holds"
+                                  " the work. An id from get_agent_map."},
+        "job": {"type": "string", "minLength": 1, "maxLength": WAITING_REF_JOB_MAX,
+                "pattern": WAITING_REF_JOB_PATTERN,
+                "description": "An open job of this run: the id that report_job"
+                               " returned, or the job_id that you reported."},
+        "member": {"type": "string", "minLength": 3,
+                   "maxLength": agent_oauth.RUN_WAITING_REF_TARGET_MAX,
+                   "description": "The email address of a member who can see the task."},
+        "question": {"type": "string", "pattern": _UUID_PATTERN,
+                     "description": "An open question on the task: the id of its"
+                                    " activity."},
+    },
+    "minProperties": 1,
+    "maxProperties": 1,
+    "additionalProperties": False,
+    "description": (
+        "Optional. Who holds the work that you wait on, with exactly one key."
+        " Send it when you know the holder. It is display data only."),
+}
 _WAITING_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -10654,6 +10903,7 @@ _WAITING_INPUT: dict[str, Any] = {
                           "description": "How long you expect to wait, 1 to 120 minutes."},
         "note": {"type": "string", "maxLength": MAX_WAITING_NOTE,
                  "description": "A short note about the wait."},
+        "ref": _WAITING_REF_INPUT,
     },
     "required": ["on", "until_minutes"],
     "additionalProperties": False,
@@ -10667,6 +10917,12 @@ WAITING_TEXTS: Mapping[str, str] = {
     "waiting_too_long": (
         "until_minutes passes the lease of this server. Send a shorter wait,"
         " then send a new waiting line when it ends."),
+    # SW-117: one fixed text for each refused holder. Nothing changed.
+    agent_oauth.RUN_WAITING_REF_REFUSED: (
+        "The ref names no holder that this wait may name, so nothing changed."
+        " A run_id must be another agent run of your organization. A job must be"
+        " an open job of this run. A member must be a member who can see the"
+        " task. A question must be an open question on the task."),
 }
 
 #: CIV-14b (spec §12.9 item 2). The codes of a 422 of ``attachment_ids``:
@@ -10782,7 +11038,9 @@ POST_AGENT_ACTIVITY = Tool(
         " sub-agents work, send a thought at least once a minute. The run then"
         " stays working. Before a wait of more than 2 minutes on CI, a review,"
         " a deploy, a member or another agent, add waiting with on and"
-        " until_minutes (at most 120). The run then reads waiting, not idle. A wait on a person for longer than 120"
+        " until_minutes (at most 120). The run then reads waiting, not idle. When you"
+        " know who holds the work, add waiting.ref with one of run_id, job, member"
+        " or question. A wait on a person for longer than 120"
         " minutes is a question: use ask_on_task.[[LINE_IMAGES]]" + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
@@ -11105,6 +11363,15 @@ _PLAN_INPUT: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
+        # SW-115 (§3.12.11): the topology record of the team that the run leads.
+        "topology": {
+            "type": "string", "enum": list(RUN_TOPOLOGIES),
+            "description": ("The topology of the team that you lead: pipeline, router,"
+                            " fan_out, orchestrator_workers, creator_critic, hierarchical,"
+                            " swarm or debate. A value replaces the one that the run"
+                            " holds. Leave it out to keep it. It is display data only"
+                            " and grants nothing."),
+        },
     },
     "required": ["run_id", "steps"],
     "additionalProperties": False,
@@ -11120,9 +11387,13 @@ async def _set_run_plan(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     steps = args["steps"]
     for step in steps:
         _refuse_nul(step, ("content",))
+    payload: dict[str, Any] = {"steps": steps}
+    # SW-115: the topology goes in the body only when the agent sends one.
+    if args.get("topology") is not None:
+        payload["topology"] = args["topology"]
     _status, body = await _write(
         ctx, "PUT", RUN_PLAN_ROUTE, TEXT_RUN_NOT_FOUND,
-        path_params={"run_id": str(args["run_id"])}, json_body={"steps": steps},
+        path_params={"run_id": str(args["run_id"])}, json_body=payload,
         texts={409: TEXT_RUN_CONFLICT})
     activity = body.get("activity") if isinstance(body, dict) else None
     if not isinstance(activity, dict):
@@ -11142,13 +11413,15 @@ SET_RUN_PLAN = Tool(
         " with a count such as 3 of 7, and the run panel shows the list. Each"
         " call also counts as a thought: it keeps the run active. It also ends"
         " a wait, so post the wait after the plan. Send [] to"
-        " clear the plan. Use it only on your own open run." + _UNTRUSTED_NOTE
+        " clear the plan. Use it only on your own open run. An orchestrator"
+        " also sends topology: the shape of the team that it leads, for the"
+        " agent map. It is display data and grants nothing." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_PLAN_INPUT,
     output_schema=_PLAN_OUTPUT,
     route=RUN_PLAN_ROUTE,
-    params={"run_id": "run_id", "steps": "steps"},
+    params={"run_id": "run_id", "steps": "steps", "topology": "topology"},
     not_found=TEXT_RUN_NOT_FOUND,
     run=_set_run_plan,
     method="PUT",
@@ -11473,6 +11746,32 @@ LIST_AGENT_RUNS = Tool(
 #: plain strings of at most 1000 characters. ``left`` names work that remains,
 #: so it needs ``next`` (the gateway answers 422, and the edge says why).
 _HANDOFF_TEXT_INPUT: dict[str, Any] = {"type": "string", "minLength": 1, "maxLength": 1000}
+#: SW-118 (``agent_coordination.md`` §3.12.12). The keys of ``handoff.to``, in
+#: the order of ``agent_oauth.RUN_HANDOFF_TO_KINDS``. A pin test holds the
+#: copy equal to ``agent_runs.HANDOFF_TO_KEYS`` of the gateway.
+HANDOFF_TO_KEYS: tuple[str, ...] = tuple(
+    "run_id" if kind == "run" else kind for kind in agent_oauth.RUN_HANDOFF_TO_KINDS)
+#: SW-118. Who takes the work, with exactly one key. The gateway checks it.
+_HANDOFF_TO_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {"type": "string", "pattern": _UUID_PATTERN,
+                   "description": "Another agent run of your organization that takes"
+                                  " the work. An id from get_agent_map."},
+        "lane": {**{k: v for k, v in _LABEL_INPUT.items() if k != "description"},
+                 "description": "The agent_label of another session of your member"
+                                " that takes the work, such as lane-merge."},
+        "member": {"type": "string", "minLength": 3,
+                   "maxLength": agent_oauth.RUN_WAITING_REF_TARGET_MAX,
+                   "description": "The email address of a member who can see the task."},
+    },
+    "minProperties": 1,
+    "maxProperties": 1,
+    "additionalProperties": False,
+    "description": (
+        "Optional. Who takes the work, with exactly one key. The map then draws"
+        " a handed-to line for 24 hours. It is display data only."),
+}
 _HANDOFF_INPUT: dict[str, Any] = {
     "type": "object",
     "description": "Optional. What you leave for the next agent. Plain text, at"
@@ -11482,9 +11781,36 @@ _HANDOFF_INPUT: dict[str, Any] = {
         "left": {**_HANDOFF_TEXT_INPUT, "description": "What is left. Needs next."},
         "evidence": {**_HANDOFF_TEXT_INPUT, "description": "The proof: a PR, a test."},
         "next": {**_HANDOFF_TEXT_INPUT, "description": "The next step."},
+        "to": _HANDOFF_TO_INPUT,
     },
     "additionalProperties": False,
 }
+
+
+#: SW-118. The fixed text of each refused taker, by the kind that the gateway
+#: names. Nothing changed: the finish or the release did not happen.
+HANDOFF_TO_TEXTS: Mapping[str, str] = {
+    "run": ("handoff.to names no agent run that takes the work, so nothing changed."
+            " A run_id must be another agent run of your organization."),
+    "lane": ("handoff.to names no session, so nothing changed. A lane must be a"
+             " session name, as agent_label takes it."),
+    "member": ("handoff.to names no member who takes the work, so nothing changed."
+               " A member must be a member who can see the task."),
+}
+TEXT_HANDOFF_TO_REFUSED = (
+    "handoff.to names no taker that this note may name, so nothing changed.")
+
+
+def _handoff_to_text(detail: Mapping[str, Any]) -> str:
+    """SW-118. The text of a refused taker: one fixed text for each kind that
+    the gateway names in its detail. The detail itself never leaves."""
+    kind = detail.get("kind")
+    return HANDOFF_TO_TEXTS.get(kind, TEXT_HANDOFF_TO_REFUSED) if isinstance(
+        kind, str) else TEXT_HANDOFF_TO_REFUSED
+
+
+#: SW-118. The coded 422 of ``finish_agent_run`` and ``release_task``.
+_HANDOFF_CODED: Mapping[str, Any] = {agent_oauth.RUN_HANDOFF_TO_REFUSED: _handoff_to_text}
 
 _FINISH_INPUT: dict[str, Any] = {
     "type": "object",
@@ -11507,13 +11833,21 @@ _FINISH_OUTPUT: dict[str, Any] = _object({
 _FINISHED_STATUSES: frozenset[str] = frozenset({"completed", "stopped"})
 
 
-def _handoff_payload(args: Mapping[str, Any]) -> dict[str, str] | None:
+def _handoff_payload(args: Mapping[str, Any]) -> dict[str, Any] | None:
     """The ``handoff`` of a call as the gateway takes it, or ``None`` (SW-24).
-    Only the four known keys with a string value go on."""
+    Only the four known keys with a string value go on. SW-118: ``to`` goes
+    on with its known keys of a string value only. The schema already holds
+    it to exactly one."""
     raw = args.get("handoff")
     if not isinstance(raw, dict):
         return None
-    note = {k: raw[k] for k in HANDOFF_TEXT_KEYS if isinstance(raw.get(k), str)}
+    note: dict[str, Any] = {
+        k: raw[k] for k in HANDOFF_TEXT_KEYS if isinstance(raw.get(k), str)}
+    to = raw.get("to")
+    if isinstance(to, dict):
+        taker = {k: to[k] for k in HANDOFF_TO_KEYS if isinstance(to.get(k), str)}
+        if taker:
+            note["to"] = taker
     return note or None
 
 
@@ -11533,7 +11867,8 @@ async def _finish_agent_run(ctx: Context, args: dict[str, Any]) -> dict[str, Any
             ctx, "POST", RUN_FINISH_ROUTE, TEXT_RUN_NOT_FOUND,
             path_params={"run_id": run_id}, json_body=payload,
             texts={409: TEXT_RUN_CONFLICT},
-            details={(422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT})
+            details={(422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT},
+            coded=_HANDOFF_CODED)
     except ToolError as exc:
         if exc.text != TEXT_RUN_CONFLICT or "summary" in args or handoff is not None:
             raise
@@ -11557,7 +11892,8 @@ FINISH_AGENT_RUN = Tool(
         "Finish your agent run when your work on the task is done. Put what"
         " you did and what is left in summary. It becomes a comment on the"
         " task. Send handoff {done, left, evidence, next} to leave a note for"
-        " the next agent. If left has text, next is required. The run status"
+        " the next agent. If left has text, next is required. Add handoff.to"
+        " with one of run_id, lane or member to name who takes the work. The run status"
         " becomes completed, or stopped when a person pressed Stop. This does not change the status of the task: use"
         " set_task_status for that. A member can reply on the task later. The"
         " reply opens the run again, and list_agent_runs with needs_agent true"
@@ -11626,7 +11962,8 @@ async def _release_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         json_body={"handoff": handoff} if (handoff := _handoff_payload(args)) else {},
         texts={409: TEXT_RUN_CONFLICT},
         details={(403, "You may not release this agent run."): TEXT_RELEASE_FORBIDDEN,
-                 (422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT})
+                 (422, HANDOFF_NEEDS_NEXT_DETAIL): TEXT_HANDOFF_NEEDS_NEXT},
+        coded=_HANDOFF_CODED)
     return {"run": agent_run(_run_body(body)), "released": True,
             "task_status": _task_status(body)}
 
@@ -11639,7 +11976,8 @@ RELEASE_TASK = Tool(
         " task that you claimed and you will not finish it. Send the run_id"
         " from claim_task or start_agent_run. Send handoff {done, left, evidence,"
         " next} so the next agent starts with a note. If left has text, next is"
-        " required. The run becomes released. The assignees stay, and another"
+        " required. Add handoff.to with one of run_id, lane or member to name who"
+        " takes the work. The run becomes released. The assignees stay, and another"
         " AI session may claim the task. The release undoes your claim: when"
         " your claim moved the task into In progress, it moves again, and"
         " task_status names the lane. An open pull request keeps it in"
@@ -13250,8 +13588,11 @@ __all__ = [
     "AGENT_LINK_TYPES",
     "AGENT_MAP_CHILDREN_MAX",
     "AGENT_MAP_CHILD_KEYS",
+    "AGENT_MAP_HANDOFFS_MAX",
+    "AGENT_MAP_HANDOFF_KEYS",
     "AGENT_MAP_KEYS",
     "AGENT_MAP_LINE_KEYS",
+    "AGENT_MAP_LINE_KINDS",
     "AGENT_MAP_ROUTE",
     "AGENT_MAP_RUNS_MAX",
     "AGENT_MAP_RUN_KEYS",
@@ -13709,6 +14050,7 @@ __all__ = [
     "listed_for",
     "looks_like_text",
     "map_child",
+    "map_handoff",
     "map_line",
     "map_run",
     "map_session",
