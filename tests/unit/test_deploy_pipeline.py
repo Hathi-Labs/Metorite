@@ -63,6 +63,17 @@ def _batch_job(job: str) -> dict:
     return _batch()["jobs"][job]
 
 
+def _batch_on() -> dict:
+    """PyYAML reads the bare key `on` as the boolean True."""
+    doc = _batch()
+    return doc["on"] if "on" in doc else doc[True]
+
+
+def _flat(run: str) -> str:
+    """A `run:` text on one line, with no backslash line breaks."""
+    return " ".join(run.replace("\\\n", " ").split())
+
+
 def test_the_workflow_exists_and_parses(parsed: dict) -> None:
     # Guards the guard: an unparseable workflow makes every test below vacuous,
     # and GitHub reports a broken workflow as "no runs" rather than as a failure.
@@ -1117,10 +1128,10 @@ SPLIT_FLAGS = (
 def test_the_unit_run_keeps_its_flags_and_writes_a_report(parsed: dict) -> None:
     step = _named_step(parsed, UNIT_RUN)
     assert step in _batch_job("shard")["steps"]
-    run = " ".join(step["run"].split())
+    run = _flat(step["run"])
     assert run.startswith("set -f " + UNIT_FLAGS), "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
     assert step["env"] == {"PYTEST_PATHS": "${{ inputs.paths }}"}
-    assert _batch()["on"]["workflow_call"]["inputs"]["paths"]["default"] == "tests/unit/"
+    assert _batch_on()["workflow_call"]["inputs"]["paths"]["default"] == "tests/unit/"
     assert "--junitxml=junit/shard-${{ matrix.shard }}.xml" in run and "-o junit_family=xunit1" in run
 
 
@@ -1386,8 +1397,8 @@ def test_test_is_a_caller_job_that_keeps_its_contract(parsed: dict) -> None:
         "deploy.yml leaves `tip_branch` and `paths` at their defaults"
     )
     assert "steps" not in job and "runs-on" not in job
-    call = _batch()["on"]["workflow_call"]
-    assert set(_batch()["on"]) == {"workflow_call"}, "the batch runs only when deploy.yml calls it"
+    call = _batch_on()["workflow_call"]
+    assert set(_batch_on()) == {"workflow_call"}, "the batch runs only when deploy.yml calls it"
     assert call["outputs"]["tested"]["value"] == "${{ jobs.tip.outputs.tested }}"
     assert call["inputs"]["release_sha"]["required"] is True
     assert call["inputs"]["tip_branch"]["default"] == "main"
@@ -1408,15 +1419,15 @@ def test_the_shard_count_is_all_shards() -> None:
     assert shard["strategy"]["matrix"]["shard"] == list(range(1, n + 1))
     assert shard["strategy"]["fail-fast"] is False
     assert shard["name"] == f"Unit batch (shard ${{{{ matrix.shard }}}}/{n})"
-    run = " ".join(_named_step({}, UNIT_RUN)["run"].split())
+    run = _flat(_named_step({}, UNIT_RUN)["run"])
     assert SPLIT_FLAGS.format(n=n) in run
     reports = next(s for s in _batch_job("aggregate")["steps"] if s.get("name") == REPORTS_CHECK)
     assert f"for n in {' '.join(str(i) for i in range(1, n + 1))}; do" in reports["run"]
 
 
 def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
-    run = " ".join(_named_step({}, UNIT_RUN)["run"].split())
-    pr_run = " ".join(_job_step(pr_check, "test", "Run unit tests (this shard)")["run"].split())
+    run = _flat(_named_step({}, UNIT_RUN)["run"])
+    pr_run = _flat(_job_step(pr_check, "test", "Run unit tests (this shard)")["run"])
     for flag in ("--group ${{ matrix.shard }}", "--splitting-algorithm duration_based_chunks"):
         assert flag in run and flag in pr_run, flag
     assert "--splits " in pr_run

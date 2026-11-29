@@ -221,7 +221,8 @@ def test_the_mark_moves_the_commit_that_test_tested(parsed: dict) -> None:
     # job's: the tip on a batch, else the release commit that `test` passes.
     assert parsed["jobs"]["test"]["with"]["release_sha"] == RESOLVED
     batch = yaml.safe_load(BATCH.read_text(encoding="utf-8"))
-    assert batch["on"]["workflow_call"]["outputs"]["tested"]["value"] == "${{ jobs.tip.outputs.tested }}"
+    # PyYAML reads the bare key `on` as the boolean True.
+    assert batch[True]["workflow_call"]["outputs"]["tested"]["value"] == "${{ jobs.tip.outputs.tested }}"
     assert batch["jobs"]["tip"]["outputs"]["tested"] == (
         "${{ steps.tip.outputs.sha || inputs.release_sha }}"
     )
