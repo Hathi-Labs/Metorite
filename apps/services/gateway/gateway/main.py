@@ -1046,6 +1046,14 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # With GITHUB_APP_ENABLED off it answers 404. routes/github/webhook.py.
     "/webhooks/github",
 
+    # WS-MCP SW-72 — the release record that the deploy workflow posts.
+    # HMAC-SHA256 of the raw body (X-Metorite-Signature, through
+    # github.webhook.signature_ok) after a 64 KiB stream cap. The org comes
+    # only from the box setting RELEASE_RECORD_ORG, never from the body. With
+    # no RELEASE_RECORD_SECRET or no org it answers 404. It only stores the
+    # record. routes/releases.py.
+    "/releases",
+
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
     "/agent/webhook/{source}",
@@ -1986,6 +1994,15 @@ try:
     from gateway.routes.github.webhook import router as _github_webhook_router
 
     app.include_router(_github_webhook_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # WS-MCP SW-72 — POST /releases, in PUBLIC_ROUTES above. It
+    # authenticates itself with the HMAC of agent_coordination.md row SW-72.
+    from gateway.routes.releases import router as _releases_router
+
+    app.include_router(_releases_router)
 except Exception:  # pragma: no cover
     pass
 

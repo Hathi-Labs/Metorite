@@ -187,6 +187,9 @@ EXPECTED_SCOPED = {
     # the numbered ladder for three member tables of the task routes, so each
     # statement there can name the bound org.
     "calendar_day_state", "calendar_rollover_log", "task_accounts",
+    # WS-MCP SW-72 (2026-11-29, task 4251): migration 532, the release record,
+    # keyed at CREATE time, FORCE RLS.
+    "pm_release_events",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`
