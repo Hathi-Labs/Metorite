@@ -169,6 +169,7 @@ from acb_common.number_sense import (
     part_period,
 )
 from acb_common.number_sense import findings as number_findings
+from acb_common.tool_refusals import record_semantic_refusal
 from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
@@ -1981,18 +1982,39 @@ async def aggregate(
     group_field, bucket = group_field or None, bucket or None
     fields, group_field2 = fields or None, group_field2 or None
     query = query or None
-    _found, module = _check(entity, measure, group_by, group_field, field, bucket, fields)
-    # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
-    # overlay they filter the module. With none, compute refuses them.
-    pairs = (field_pairs(request.query_params) if module is None
-             else _check_filters(module, request))
-    return await compute(
-        entity, measure=measure, group_by=group_by, field=field,
-        group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
-        fields=fields, long_read=long_read, group_field2=group_field2,
-        group_page=group_page, group_page_size=group_page_size, query=query,
-        link=True,
-    )
+    try:
+        _found, module = _check(entity, measure, group_by, group_field, field, bucket,
+                                fields)
+        # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
+        # overlay they filter the module. With none, compute refuses them.
+        pairs = (field_pairs(request.query_params) if module is None
+                 else _check_filters(module, request))
+        return await compute(
+            entity, measure=measure, group_by=group_by, field=field,
+            group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
+            fields=fields, long_read=long_read, group_field2=group_field2,
+            group_page=group_page, group_page_size=group_page_size, query=query,
+            link=True,
+        )
+    except HTTPException as exc:
+        await _count_refusal(entity, exc)
+        raise
+
+
+async def _count_refusal(entity: str, exc: HTTPException) -> None:
+    """SEM-4: the log line and the daily count of a refused query of a member:
+    a 422, or the 404 of a module. The code is the ``detail.code``, else
+    ``invalid`` (a 404: ``not_found``). The entity of a 404 is not counted,
+    because it names no module. The digest and a verified question call
+    :func:`compute`, so they count nothing."""
+    if exc.status_code not in (404, 422):
+        return
+    detail = exc.detail
+    code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
+    missing = exc.status_code == 404
+    await record_semantic_refusal(
+        current_tenant(), "crm", code or ("not_found" if missing else "invalid"),
+        "unknown" if missing else entity)
 
 
 async def compute(

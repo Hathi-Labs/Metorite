@@ -469,6 +469,9 @@ class RunReads:
     #: SEM-8: a facts read of this run served a verified question, so the
     #: run form of ``org_facts`` may read one (``org_facts_tools``).
     verified: bool = False
+    #: SEM-4: the ``crm_aggregate`` calls in a row that the gateway refused
+    #: with a 422. A total that answers sets it back to 0.
+    refused: int = 0
 
     def spend(self, tool: str) -> str | None:
         """Count one read of *tool*. The budget line when the read is past
@@ -518,6 +521,8 @@ class _ToolCall:
     spare: bool = False
     #: True when a total of this call answered: the call read, so it counts.
     answered: bool = False
+    #: SEM-4: True when the gateway refused a total of this call with a 422.
+    rejected: bool = False
 
 
 #: The tool call on this frame. :func:`_budgeted` opens it and closes it.
@@ -600,9 +605,34 @@ async def _spend(name: str, fn: Callable[..., Awaitable[str]], call: _ToolCall,
         # read nothing, so it spends no aggregate budget. It still spent one
         # read of READ_BUDGET above, so a run of refusals still stops.
         reads.spare(name)
+    if name == "crm_aggregate":
+        out = _one_repair(reads, call, out)
     if key is not None and isinstance(out, str) and not out.startswith("Refused"):
         reads.fields[key] = out
     return out
+
+
+#: SEM-4: the "Next:" line of the second refused total in a row. A query gets
+#: one repair (``semantic_model.md`` §5 step 10).
+REPAIR_SPENT_NEXT = (
+    "Next: That was the one repair. Tell the member in plain words what failed, "
+    "and what you need to know. Do not call crm_aggregate again for this total."
+)
+
+
+def _one_repair(reads: RunReads, call: _ToolCall, out: str) -> str:
+    """*out*, with :data:`REPAIR_SPENT_NEXT` in place of its "Next:" line when
+    this is the second total in a row that the gateway refused (SEM-4). A call
+    that answered sets the count back."""
+    if call.answered:
+        reads.refused = 0
+        return out
+    if not call.rejected:
+        return out
+    reads.refused += 1
+    if reads.refused < 2:
+        return out
+    return f"{out.split(chr(10) + 'Next:')[0]}\n{REPAIR_SPENT_NEXT}"
 
 
 def _answers_refusals(
@@ -731,6 +761,8 @@ async def _aggregate_read(params: dict[str, Any]) -> dict[str, Any]:
     try:
         answer = await _get("/crm/aggregate", params) or {}
     except _GatewayError as exc:
+        if exc.status == 422 and call is not None:
+            call.rejected = True  # SEM-4: the one repair counts it
         if exc.status == 422 and call is not None and not call.long_used and not call.answered:
             # CRM-Q34-3: the route refused an argument and read nothing.
             call.spare = True
