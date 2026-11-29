@@ -811,6 +811,16 @@ each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
 
+`STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
+the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
+names the app loads the pack of its skill and the record tools that it needs.
+`*` lists every org, and the default is empty. Empty means that no turn reads
+an app skill. Its one reader is
+`gateway.routes.studio.flags.app_skills_allowed`, and each turn of a member
+with Studio asks it once. The read also needs `STUDIO_ORGS` and the tool pack
+switches. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
@@ -887,16 +897,6 @@ member owns or has installed. `*` lists every org, and the default is empty.
 Its one reader is `gateway.routes.studio.flags.search_allowed`, and each search
 asks it. The source also needs `STUDIO_ORGS`. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
-
-`STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
-the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
-names the app loads the pack of its skill and the record tools that it needs.
-`*` lists every org, and the default is empty. Empty means that no turn reads
-an app skill. Its one reader is
-`gateway.routes.studio.flags.app_skills_allowed`, and each turn of a member
-with Studio asks it once. The read also needs `STUDIO_ORGS` and the tool pack
-switches. A reload applies a change, and the flip stays OWNER-GATE
-(`enforcement-flip`).
 
 `STUDIO_SKILL_OFFER_ORGS` opens the card "Save this as a skill?" in the chat
 (`ai_studio.md` §14 TOF-1d). For each listed org, a finished turn that passes
