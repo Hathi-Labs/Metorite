@@ -264,7 +264,9 @@ PEOPLE_TOOLS = ("people_directory", "people_me", "people_work", "reach_preview",
                 "update_my_profile", "set_my_skills", "set_my_credentials",
                 "add_my_absence", "remove_my_absence",
                 # P-5b-4 (task 3945): the work schedule of the company.
-                "set_work_schedule")
+                "set_work_schedule",
+                # P-5b-5 (task 3946): the one send of the same pack.
+                "reach_send_brief")
 
 
 def test_flag_off_the_people_pack_reaches_no_chat(store, monkeypatch) -> None:

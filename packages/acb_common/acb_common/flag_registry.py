@@ -46,6 +46,18 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: release the runs of a session (WS-MCP SW-62 item 4, task 4137) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `POST /projects/agents/sessions/{node_id}/release`
+    # answers 404, and the `session=` read of the map says `can_release: false`,
+    # so the Agents view shows no "Release all runs" button. The route also
+    # needs AGENTS_VIEW_ORGS and AGENT_MAP_ORGS. The one reader is
+    # `gateway.routes.projects.agent_summary.agent_bulk_release_allowed`. A
+    # SIGHUP reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_bulk_release_r8.py.
+    agent_bulk_release_orgs: str = ""
+
     # EA-17c-1 (D-EA-13, spec §10.8): the organizations where a member may
     # change the grant of their own agent connection, through
     # `PATCH /agent-access/connections/{id}`. The same shape as
@@ -279,6 +291,21 @@ class FlagRegistry(BaseSettings):
     # a change (`gateway/flag_reload.py`). Fence:
     # tests/unit/test_profile_pz32.py.
     assistant_profile_card_writes_orgs: str = ""
+
+    # ── The concerns of the member profile (WS-63 PZ-54, D235.1) ────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On for an org, the offer card of D-PZ-22 may keep a fact of
+    # the kind `concern`: what the member worries about, or asks Metorite to
+    # watch (`personalization.md` §20.1). The offer needs
+    # `assistant_profile_card_writes_orgs` too. Off, no path writes a concern,
+    # and every answer, prompt and tool list is as before PZ-54. Only the
+    # member reads a concern. The one reader is
+    # `acb_common.assistant_profile.concerns_for`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). Fences:
+    # tests/unit/test_profile_concern.py,
+    # tests/unit/test_assistant_profile_concern_r8.py.
+    assistant_profile_concerns_orgs: str = ""
 
     assistant_profile_orgs: str = ""
 
@@ -959,6 +986,27 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # WS-KG KG-21 (knowledge_graph.md §9). The organization ids whose graph
+    # sweep reads a phone in E.164 form: a national number takes the calling
+    # code of the org's own WhatsApp numbers, and a number that 5 records or
+    # more share links nothing. `*` is each org. Empty, the default, keeps
+    # the KG-5 phone form, so the sweep writes what it wrote before. It needs
+    # `graph_sweep_orgs` too. The one reader is
+    # `gateway.kb_entities.graph.keys_allowed`. It calls no model. AGENT-SAFE:
+    # a flip is gate `enforcement-flip`. Fences:
+    # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
+    graph_keys_orgs: str = ""
+    # WS-KG CI-R1b (knowledge_graph.md §8 and §9.1). The organization ids
+    # whose company search also reads the stored edges of `kb_links` in the
+    # related step, each neighbour opened again as the member. `*` is each org.
+    # Empty, the default, means no organization: no edge is read, and the
+    # answer is the one of FIND-3. It acts only with FIND_ORGS and
+    # CONTEXT_RECENCY on. It calls no model and spends nothing. The one reader
+    # is `gateway.kb_entities.graph.search_allowed`. A SIGHUP reload applies a
+    # change. A flip is gate `enforcement-flip`.
+    # Fences: tests/unit/test_find_stored_edges.py, test_find_stored_edges_r8.py.
+    graph_search_orgs: str = ""
+
     # WS-KG KG-4 (knowledge_graph.md §4.1 and §8). The organization ids whose
     # records the graph sweep joins each night, in the grammar of
     # `knowledge_orgs`. `*` is each org. Empty, the default, means no
@@ -1183,7 +1231,7 @@ class FlagRegistry(BaseSettings):
 
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
-    # `write_brief`, `review_my_fleet`, `run_retro`). The same shape as
+    # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`). The same shape as
     # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
     # default, keeps them dark. The edge and the gateway read it, at each call, through
     # `acb_auth.agent_oauth.playbook_allowed`. 🔴 A change on a box is gate

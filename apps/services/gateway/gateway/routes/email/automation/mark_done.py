@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email.core import (
     _instantiate_provider,
@@ -504,7 +505,11 @@ async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
     store = get_key_store()
     creds = json.loads(store.decrypt(acc.credentials_encrypted))
     provider = _instantiate_provider(acc.provider, creds)
-    if not await provider.authenticate():
+    try:
+        authed = await provider.authenticate()
+    except ProviderSignInUnchecked:  # task 4211: no answer, as before
+        authed = False
+    if not authed:
         _log.warning("email.mark_done_labels_auth_failed", account_id=account_id)
         return None
     return provider, store

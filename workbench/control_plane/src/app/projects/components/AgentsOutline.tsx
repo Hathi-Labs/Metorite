@@ -1,0 +1,223 @@
+"use client";
+
+/**
+ * The Agents view on a phone, under All (WS-MCP AMR-7, task 4208,
+ * `agent_coordination.md` §3.12.13 item 10).
+ *
+ * Reading this as: the whole map as an outline list, with the same levels as
+ * the canvas (person, machine, orchestrator, agent, sub-agent) and the same
+ * chevrons. A tap on a chevron folds or opens that row in place. Shift and a
+ * tap (a keyboard on a tablet) folds the whole branch. "Collapse all" and
+ * "Expand all" sit at the top. A tap on an agent opens it in the bottom sheet.
+ * Find opens the path to each match and dims the rest.
+ *
+ * AMR-6 (task 4205): an agent unfolds to its sub-agents and its jobs, one
+ * line for each child, at most 8, then "+N more". A job line says its kind,
+ * its name and its state. A tap opens the sheet, which lists every child and
+ * the link of each job.
+ *
+ * ⚠️ It reads nothing and keeps no fold of its own. The rows come from
+ * `outlineRows`, and the folds are the one `TreeFolds` of the whole map, so a
+ * fold made on the canvas holds here too. Every name is untrusted text.
+ */
+import Icon from "@/components/Icon";
+import { PersonAvatar } from "@/components/room/Identity";
+import Button from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+
+import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
+import { type LensSession, lensWord } from "../lib/agentLenses";
+import { hostKindIcon } from "../lib/agentPlace";
+import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, outlineRows, rollupText } from "../lib/agentTree";
+import { JobLine } from "./AgentJobs";
+import { CHEVRON_TIP } from "./AgentGraphLens";
+import { pressKeys } from "./AgentSessionCard";
+import { Square } from "./AgentSquares";
+
+export const OUTLINE_LABEL = "Outline of the whole map";
+export const OUTLINE_FIND_LABEL = "Find a session, task or subagent";
+export const OUTLINE_COLLAPSE = "Collapse all";
+export const OUTLINE_EXPAND = "Expand all";
+/** The words of a sub-agent row that the tree read did not load. The canvas note says the same. */
+export const OUTLINE_SUBS_FAILED = "The subagents did not load. Open the session.";
+
+/** The indent of each level, in the spacing scale. */
+const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
+
+export interface AgentsOutlineProps {
+  tree: WholeTree;
+  folds: TreeFolds;
+  /** The sub-agent and job rows of the tree read (AMR-6). `null` while it loads. */
+  subs: ReadonlyMap<string, readonly DownRow[]> | null;
+  /** The answer is not a tree: each sub-agent row says it did not load. */
+  failed?: boolean;
+  find: string;
+  onFind: (text: string) => void;
+  /** A chevron: the fold id of its row, and `deep` for Shift and a tap. */
+  onFold: (id: string, deep: boolean) => void;
+  onCollapseAll: () => void;
+  onExpandAll: () => void;
+  onOpenSession: (session: LensSession) => void;
+  nameOf: (email: string) => string;
+}
+
+function Chevron({ folded, name, onFold }: { folded: boolean; name: string; onFold: (deep: boolean) => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      icon={folded ? "ChevronRight" : "ChevronDown"}
+      aria-label={`${folded ? "Unfold" : "Fold"} ${name}`}
+      aria-expanded={!folded}
+      title={CHEVRON_TIP}
+      data-agent-outline-chevron=""
+      onClick={(e) => onFold(e.shiftKey)}
+    />
+  );
+}
+
+/** The words and the icon of one row. */
+function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => string }) {
+  if (row.kind === "person") {
+    const name = nameOf(row.person);
+    return (
+      <>
+        <PersonAvatar email={row.person} displayName={name} size={20} />
+        <span className="min-w-0 truncate font-semibold text-foreground">{name}</span>
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{rollupText(row.sessions, { machines: row.machines })}</span>
+      </>
+    );
+  }
+  if (row.kind === "machine") {
+    return (
+      <>
+        <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 truncate font-medium text-foreground">{row.label}</span>
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{rollupText(row.sessions)}</span>
+      </>
+    );
+  }
+  if (row.kind === "orch") {
+    const s = row.session;
+    return (
+      <>
+        <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+        <Square state={s.state} />
+        <span className="min-w-0 truncate font-medium text-foreground">{s.name}</span>
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+          {row.folded ? rollupText(row.lanes) : lensWord(s.state)}
+        </span>
+      </>
+    );
+  }
+  if (row.kind === "agent") {
+    const s = row.session;
+    return (
+      <>
+        <Square state={s.state} />
+        <span className="min-w-0 truncate text-foreground">{s.name}</span>
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+          {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
+        </span>
+      </>
+    );
+  }
+  if (row.kind === "job") {
+    return (
+      <>
+        <JobLine row={row.row} compact />
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground" data-agent-job-state={row.row.jobState}>
+          {JOB_STATE_WORDS[row.row.jobState]}
+        </span>
+      </>
+    );
+  }
+  if (row.kind === "sub") {
+    return (
+      <>
+        <Square state={row.row.state} />
+        <span className="min-w-0 truncate text-foreground">{row.row.name}</span>
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{lensWord(row.row.state)}</span>
+      </>
+    );
+  }
+  return (
+    <span className="truncate text-muted-foreground">
+      {row.failed ? OUTLINE_SUBS_FAILED : row.count === null ? "Loading the subagents…" : `+${row.count} more · open the session`}
+    </span>
+  );
+}
+
+/** The name of a row, for its chevron. */
+function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
+  if (row.kind === "person") return nameOf(row.person);
+  if (row.kind === "machine") return `machine ${row.label}`;
+  if (row.kind === "orch") return row.session.name;
+  if (row.kind === "agent") return `subagents of ${row.session.name}`;
+  return "";
+}
+
+export function AgentsOutline(props: AgentsOutlineProps) {
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf } = props;
+  const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
+  return (
+    <section aria-label={OUTLINE_LABEL} data-agent-outline="" className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-2">
+      <div className="flex items-center gap-1 pb-2">
+        <div className="min-w-0 flex-1">
+          <Input
+            inputSize="sm"
+            icon="Search"
+            value={find}
+            onChange={(e) => onFind(e.target.value)}
+            placeholder="Find"
+            aria-label={OUTLINE_FIND_LABEL}
+          />
+        </div>
+        <Button variant="ghost" size="icon-sm" icon="ChevronsDownUp" aria-label={OUTLINE_COLLAPSE} onClick={props.onCollapseAll} />
+        <Button variant="ghost" size="icon-sm" icon="ChevronsUpDown" aria-label={OUTLINE_EXPAND} onClick={props.onExpandAll} />
+      </div>
+      <p className="pb-1 text-xs text-muted-foreground" data-agent-outline-total="">
+        {rollupText(tree.sessions)}
+      </p>
+      <ul role="tree" aria-label={OUTLINE_LABEL} className="flex flex-col">
+        {rows.map((row) => {
+          const foldable =
+            row.kind === "person" || row.kind === "machine" || (row.kind === "orch" && row.lanes.length > 0) || (row.kind === "agent" && row.folded !== null);
+          const folded = foldable && "folded" in row ? Boolean(row.folded) : false;
+          const foldId = row.kind === "agent" ? `u:${row.session.id}` : row.id;
+          const session =
+            row.kind === "orch" || row.kind === "agent" || row.kind === "sub" || row.kind === "job" || row.kind === "subrest" ? row.session : null;
+          // A tap on a person or a machine folds it. A tap on an agent opens its sheet.
+          const press = session ? () => onOpenSession(session) : () => onFold(foldId, false);
+          return (
+            <li
+              key={row.id}
+              role="treeitem"
+              aria-level={row.depth + 1}
+              aria-selected={false}
+              aria-expanded={foldable ? !folded : undefined}
+              data-agent-outline-row={row.kind}
+              data-agent-fade={row.fade}
+              className={`flex min-h-9 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}`}
+            >
+              <span className="flex w-6 shrink-0 justify-center">
+                {foldable ? <Chevron folded={folded} name={rowName(row, nameOf)} onFold={(deep) => onFold(foldId, deep)} /> : null}
+              </span>
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={press}
+                onKeyDown={pressKeys(press)}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1.5 text-xs"
+              >
+                <RowBody row={row} nameOf={nameOf} />
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export default AgentsOutline;

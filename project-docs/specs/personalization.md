@@ -386,6 +386,14 @@ into `apps.<app>`. A bool key takes a bool, and a time takes `HH:MM` from
 00:00 to 23:59. The GET answers `apps`, each app over its defaults. The
 brief's keys are the first: `enabled`, `brief_time` and `closeout_time`.
 
+**The chat's keys.** `chat.summaries` is "Keep chat summaries" (PZ-35).
+`chat.follow_up_suggestions` is "Show follow-up suggestions" (task 4002), off by
+default (Ishaan, 2026-11-26). While it is off, the web chat draws no "Follow up"
+pill and sends no request to `/api/chat/suggestions`. The starter pills of an
+empty chat stay. Settings → Assistant holds the switch, and the PUT above writes
+it also while the profile flag is off. Fences:
+`src/lib/followUpPref.test.ts` and `e2e/chat-starter-pills.spec.ts`.
+
 A member with no `user_settings` row gets one on the first write, with the
 calendar seed, as `prefs.py` does.
 
@@ -4646,9 +4654,60 @@ date, and no text.
 
 | Slice | Task | What | Fence (R7) | Gate · tier |
 |---|---|---|---|---|
-| **PZ-54** | 4188 | The kind `concern` in `FACT_KINDS`, the offer card of D-PZ-22 for it, and the rules of §20.1 items 1, 2 and 5 | `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` (new: member B and an admin route read no concern of member A) | AGENT-SAFE, dark · HIGH (personal data) |
+| **PZ-54** | 4188 | The kind `concern` in `FACT_KINDS`, the offer card of D-PZ-22 for it, and the rules of §20.1 items 1, 2 and 5 | `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` (new: member B and an admin route read no concern of member A), `test_profile_concern.py` (new: the tool and the persona) | AGENT-SAFE, dark · HIGH (personal data). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
 | **PZ-55** | 4189 | "What I watch" in Assistant settings, with Edit and Delete | Vitest of the settings section (extended) | Owner preview (a new section) · STANDARD UI |
 | **PZ-56** | 4190 | `valid_to` and the append-only history of §20.2. A migration, number at build time. It builds on PZ-22 | `test_assistant_profile_history_r8.py` (new: a replace writes one history row, forget leaves a tombstone with no text, org B reads no row of org A) | AGENT-SAFE, dark, after PZ-22 · HIGH (migration) |
-| **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD |
+| **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD. **BUILT DARK 2026-11-29 (My Day only), flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The lead of an answer waits on a decision |
 
 **The order:** PZ-54, then PZ-55 and PZ-57 side by side. PZ-56 after PZ-22.
+
+**As built (PZ-54, 2026-11-29, dark).** No migration: a concern is a fact
+in `user_settings.assistant_profile`, with the kind `concern`.
+
+- **The flag.** `ASSISTANT_PROFILE_CONCERNS_ORGS` is a comma list of
+  organization ids, or `*`. Empty means off, and that is the default.
+  `assistant_profile.concerns_for(org)` is its one reader. The offer needs
+  `ASSISTANT_PROFILE_CARD_WRITES_ORGS` too. A SIGHUP reload applies a flip.
+- **Flag off.** No path writes a concern. Each refusal, the tool schema and
+  the persona are the text from before PZ-54, byte for byte.
+- **The only write (item 2).** `profile_remember(kind="concern",
+  offer=true)` shows the offer card "Watch this for you?". Only the yes
+  writes. The POST then carries `X-Profile-Via: chat` and
+  `X-Profile-Offer: 1`. The gateway refuses a concern from Settings, from
+  WhatsApp and from a chat save with no card. A concern takes no `replaces`
+  and no `area`.
+- **No change after the yes.** A PATCH never changes a concern, and an undo
+  never brings one back. The guard of the PATCH sits in its one `UPDATE`.
+  A DELETE and Forget all remove a concern.
+- **Only the member reads it (item 1).** `assistant_profile.without_concerns`
+  is the one filter. `render_block` calls it, so the per-turn block, the
+  brief and "What the assistant sees" hold no concern. Only the member's own
+  GET and export show one. No staff route reads the profile column
+  (`test_assistant_profile_private.py`). The MCP allowlist holds no route of
+  the profile, so an outside agent reads no fact.
+- **The cap (item 5).** A concern counts in the 40 facts.
+- **Left for later.** The Settings list shows a concern with no label of its
+  own until PZ-55 adds "What I watch". PZ-57 decides how a concern reaches
+  My Day and an answer.
+
+**As built (PZ-57, 2026-11-29, dark).** No migration and no new flag.
+
+- **One reader.** `assistant_profile.member_concerns(db, org, member)` is
+  the one reader of the concerns for a ranking. It reads the member's own
+  row in the caller's session. It gives nothing when
+  `ASSISTANT_PROFILE_CONCERNS_ORGS` or the profile is off for the org, or
+  when the org is not the bound tenant. The org and the member come from
+  the session, never from request input (R5).
+- **My Day (item 3).** `state.concerns` runs the reader beside the
+  providers. Then `feed_rank.by_concern` runs after `feed_rank.order`, so
+  the cut is already made. Inside its group and its seen band, a card whose
+  title or why line holds a word of a concern comes first. A word counts
+  with four letters or more, and a plural matches. Code makes the match, and
+  no model runs. The set of cards stays the same, and no read widens.
+- **Flag off.** No read starts, and the answer is the answer from before,
+  byte for byte. The read cache adds `concerns=1` to its key only for a
+  listed org, so a flip misses at once.
+- **The lead of an answer is not built.** The per-turn block holds no
+  concern (PZ-54), so a fixed line in the prompt has no topic to lead
+  with. The owner must decide if a concern may enter the member's own
+  per-turn context before an answer can lead with it.

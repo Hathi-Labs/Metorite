@@ -106,6 +106,14 @@ _CARD_ANSWER_REASON = (
     "Only the run's member answers an agent's request, on the task card (EA3-40, "
     "D-OP-13). The chat lists the request and links the card."
 )
+#: SW-62 item 4: the release of a session on the Agents map. SW-62 item 5 gives
+#: the chat its own tool (class B, one confirm card). Until then the chat
+#: releases one run at a time through `release_agent_run`.
+_SESSION_RELEASE_REASON = (
+    "The release of the open runs of one session node of the Agents map (SW-62 "
+    "item 4). SW-62 item 5 builds its chat tool. Until then the chat releases one "
+    "run at a time."
+)
 #: SW-39 (task 3799). A child run is a sub-agent of an open run. A hook of
 #: the agent writes it, and only a signed agent may (a person gets 422). The
 #: chat starts no sub-agent, and SW-114 adds the edge tool.
@@ -124,6 +132,10 @@ _UI_STATE_REASON = "Client UI state. The browser writes it, and a chat has no vi
 #: (``calendar_ai_review.md`` §4). A second caller would be a second planner.
 #: CAL-1a (task 1675): the main chat reaches it through the ``calendar-day``
 #: pack, which holds the My Tasks planner tools. No Projects tool calls these routes.
+_SPREADSHEET_REASON = (
+    "The Excel file of a task query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6). It reads the tasks through the CSV export as the member."
+)
 _PLANNER_REASON = (
     "The day planner is the Calendar app's and the Tasks assistant's (calendar_ai_review.md §4). "
     "The chat reaches it through the calendar-day pack (my_tasks_plan_day and its siblings)."
@@ -434,6 +446,12 @@ MANIFEST: tuple[Route, ...] = (
     ),
     # WS-64 OP-6c: the CSV comes back as a document of the chat. A read, so no card.
     Route("GET", "/projects/export/tasks.csv", "export_tasks", "A"),
+    # Task 4139: the Excel twin of the CSV export, for the Export menu. The
+    # chat makes Excel with make_document (format spreadsheet).
+    Route("GET", "/projects/export/tasks.xlsx", "", "X", _SPREADSHEET_REASON),
+    # DOC-6 (chat_parity.md): the Excel file of a task query. The platform tool
+    # make_document (format spreadsheet) calls it. No tool of this skill does.
+    Route("GET", "/projects/export/workbook.xlsx", "", "X", _SPREADSHEET_REASON),
     Route(
         "GET",
         "/projects/delta/tasks",
@@ -602,6 +620,10 @@ MANIFEST: tuple[Route, ...] = (
     # a task up. The assignees stay, and the task moves to its lane (task 3648), a
     # status write on a task the caller holds, so class B.
     Route("POST", "/projects/agent-runs/{run_id}/release", "release_agent_run", "B"),
+    # WS-MCP SW-62 item 4 (task 4137). A person releases the open runs of one
+    # session node of the Agents map, dark behind AGENT_BULK_RELEASE_ORGS.
+    Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
+          _SESSION_RELEASE_REASON),
     # WS-55 SW-11a (spec §12.7). A person hands a stalled run back to an agent:
     # one member prompt, with the rule of Release. The task does not change, so
     # class B. The chat gets the tool with the other run tools in EA-12e.
@@ -2258,6 +2280,10 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    "agentRunsApi.releaseSession": (
+        "The Release all runs button of a session on the Agents map (SW-62 item 4). "
+        "The route is class X until SW-62 item 5 builds its chat tool."
+    ),
     "agentRunsApi.archiveApproval": (
         "The run's member answers an agent's request on the task card only "
         "(EA3-40, D-OP-13). The chat lists the request and links the card."

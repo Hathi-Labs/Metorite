@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import mimetypes
@@ -46,16 +47,24 @@ from .base import (
     InlineRead,
     ProviderMailTooLarge,
     ProviderRateLimited,
+    ProviderSignInThrottled,
+    ProviderSignInUnchecked,
     RefreshingBearer,
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
     normalize_content_id,
+    probe_answer,
     received_key,
+    refresh_for_sign_in,
+    sign_in_fault,
 )
 
 logger = logging.getLogger(__name__)
+
+#: The provider name in the text of a sign-in check that got no answer.
+_SIGN_IN_NAME = "Gmail"
 
 # Gmail system label IDs → canonical folder keys (D-EM-33). A message can carry
 # several labels, and the first match in this order wins. A message with none of
@@ -1348,7 +1357,10 @@ class GmailProvider(BaseEmailProvider):
         # (EM-T4c). It also waits out a rate limit (EM-G4a), so each Gmail
         # call through this client gets one rule.
         if self._http is None:
-            await self.authenticate()
+            # A check that got no answer does not stop the client (task
+            # 4211). Its calls raise their own errors, as before.
+            with contextlib.suppress(ProviderSignInUnchecked):
+                await self.authenticate()
             self._http = guard_client(httpx.AsyncClient(
                 base_url=GMAIL_API_BASE,
                 headers={"Content-Type": "application/json"},
@@ -1429,11 +1441,17 @@ class GmailProvider(BaseEmailProvider):
             self._creds_dirty = True
 
     async def authenticate(self) -> bool:
-        """Validate and refresh token if needed."""
+        """Validate and refresh token if needed.
+
+        False only when Google refused the sign-in: no refresh token, a 400
+        or a 401 of the token endpoint, or a 401 or a 403 of the profile
+        read. A 403 with a rate-limit reason is a throttle and no refusal. A
+        timeout, a network error, a 5xx or a 429 raises
+        ``ProviderSignInUnchecked`` (task 4211), because it proves nothing."""
         if not self._access_token:
-            if self._refresh_token:
-                await self._refresh_access_token()
-            else:
+            if not self._refresh_token:
+                return False
+            if not await refresh_for_sign_in(self, _SIGN_IN_NAME):
                 return False
 
         # Test the token with a lightweight API call
@@ -1443,16 +1461,17 @@ class GmailProvider(BaseEmailProvider):
                 timeout=10.0,
             ) as client:
                 resp = await client.get(f"{GMAIL_API_BASE}/users/me/profile")
-                # A token that a refresh on this instance made, and that
-                # still gets a 401, gets no second refresh (EM-T4c). A sync
-                # calls this twice, once itself and once in _get_client.
-                if (resp.status_code == 401 and self._refresh_token
-                        and not self._creds_dirty):
-                    await self._refresh_access_token()
-                    return True
-                return resp.is_success
-        except Exception:
-            return False
+        except httpx.HTTPError as exc:
+            raise sign_in_fault(_SIGN_IN_NAME, "profile check", exc) from None
+        # A token that a refresh on this instance made, and that still gets
+        # a 401, gets no second refresh (EM-T4c). A sync calls this twice,
+        # once itself and once in _get_client.
+        if (resp.status_code == 401 and self._refresh_token
+                and not self._creds_dirty):
+            return await refresh_for_sign_in(self, _SIGN_IN_NAME)
+        if await _is_rate_limit(resp):
+            raise ProviderSignInThrottled(_SIGN_IN_NAME, "profile check", resp)
+        return probe_answer(_SIGN_IN_NAME, "profile check", resp)
 
     async def list_folders(self) -> list[EmailFolder]:
         client = await self._get_client()
