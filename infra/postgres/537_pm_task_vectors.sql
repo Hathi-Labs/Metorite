@@ -90,4 +90,29 @@ COMMENT ON TABLE pm_task_vectors IS
     'gateway/routes/projects/task_vectors.py writes and reads it. '
     'software_factory.md §3.1.';
 
+-- The key names a task of the SAME organization (R5, the fence of
+-- tests/unit/test_pm_fk_same_org_r8.py: `test_every_pm_key_has_a_guard`). The
+-- job copies the org from the task row, so it never writes another org. The
+-- trigger makes the database refuse it for any other writer. It fires on an
+-- INSERT and on an UPDATE of the key or the org, so a cascade never calls it.
+CREATE OR REPLACE FUNCTION pm_task_vectors_same_org() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pm_tasks
+         WHERE id = NEW.task_id AND organization_id = NEW.organization_id
+    ) THEN
+        RAISE EXCEPTION 'pm_task_vectors: the task is not a task of this organization'
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+    RETURN NEW;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS pm_task_vectors_same_org ON pm_task_vectors;
+CREATE TRIGGER pm_task_vectors_same_org
+    BEFORE INSERT OR UPDATE OF organization_id, task_id
+    ON pm_task_vectors
+    FOR EACH ROW EXECUTE FUNCTION pm_task_vectors_same_org();
+
 COMMIT;

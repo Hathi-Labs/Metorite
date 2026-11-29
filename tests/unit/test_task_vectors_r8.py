@@ -332,6 +332,26 @@ def test_r8_force_rls_and_one_policy(w: Any) -> None:
                    "WHERE tablename = 'pm_task_vectors'") == [(True, True)]
 
 
+def test_r8_a_row_cannot_name_a_task_of_another_org(w: Any) -> None:
+    """R5, SF-1. The key and the org of a row must agree. The admin engine
+    bypasses RLS, so only the trigger of 537 can refuse the pair. A mutation
+    that drops the trigger turns this red (the fence of the pm_* keys too)."""
+    p = w.p
+    ta = _create(w, w.a, w.team_a, TEXT, type_id=w.bug_a)
+    with pytest.raises(DBAPIError) as caught:
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_task_vectors (task_id, organization_id, content_md5) "
+                "VALUES (CAST(:t AS uuid), CAST(:o AS uuid), 'x')"),
+                {"t": ta, "o": p.org_b})
+    assert "not a task of this organization" in str(caught.value)
+    with p.admin_engine.begin() as c:  # the same task and its own org is fine
+        c.execute(text(
+            "INSERT INTO pm_task_vectors (task_id, organization_id, content_md5) "
+            "VALUES (CAST(:t AS uuid), CAST(:o AS uuid), 'x') "
+            "ON CONFLICT (task_id) DO NOTHING"), {"t": ta, "o": p.org_a})
+
+
 # ── 1. Two orgs ──────────────────────────────────────────────────────────────
 
 
