@@ -226,3 +226,37 @@ async def test_a_map_change_writes_the_cell_of_the_card_and_keeps_the_rest(
         "auto", "region")
     assert _q(p, "SELECT count(*) FROM crm_convert_mappings WHERE organization_id = "
                  "CAST(:o AS uuid)", o=p.org_b)[0][0] == 0
+
+
+async def test_a_change_between_the_card_and_the_click_is_not_undone(
+    studio, monkeypatch,
+) -> None:
+    """Review of task 3952: the PATCH of a new option carries the option list
+    of the first read. Another admin retires an option while the card is
+    open. The chat writes nothing, and the retire stays. Mutation: drop the
+    second read of crm_edit_field -> the option is live again -> red."""
+    import acb_skills.ask_tools as ask_tools
+
+    p = studio
+    made = await _field(p.org_a, "deals", {
+        "label": "Tier", "type": "select",
+        "options": [{"label": "Gold"}, {"label": "Silver"}]})
+    key = made["key"]
+    cards: list[dict] = []
+
+    async def other_admin_then_approve(**card: Any) -> bool:
+        cards.append(card)
+        changed = await _as_admin(p.org_a, "PATCH", f"/crm/fields/deals/{key}", {"options": [
+            {"label": "Gold", "value": "gold", "retired": True},
+            {"label": "Silver", "value": "silver"}]})
+        assert changed.status_code == 200, changed.text
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", other_admin_then_approve)
+    out = await _through(p.org_a, monkeypatch, lambda: _M.crm_edit_field(
+        "deals", "change", "Tier", options=["Bronze"]))
+    assert len(cards) == 1, out
+    assert "changed after the card was shown, so nothing was written" in out, out
+    row = next(f for f in (await _layout(p.org_a))["fields"] if f["key"] == key)
+    assert [(o["label"], bool(o.get("retired"))) for o in row["options"]] == [
+        ("Gold", True), ("Silver", False)]

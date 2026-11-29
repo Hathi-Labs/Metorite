@@ -445,9 +445,12 @@ async def test_a_form_that_changed_after_the_card_is_not_written(monkeypatch) ->
 async def test_the_map_read_names_each_cell(monkeypatch) -> None:
     _gateway(monkeypatch)
     out = await _M.crm_conversion_mapping()
-    assert ("• «Region» («select»): Contact → auto, «Region»; Organization → auto, no "
-            "field with the same key, so nothing; Deal → «Deal region»") in out
-    assert "• «Score» («number»): Contact → auto, no field with the same key" in out
+    nothing = "auto, nothing (no free field with the same key and a type that fits)"
+    assert (f"• «Region» («select»): Contact → auto, «Region»; Organization → {nothing}; "
+            "Deal → «Deal region»") in out
+    assert f"• «Score» («number»): Contact → {nothing}" in out
+    # A same-key field that auto skips is no "field with the same key" claim.
+    assert "no field with the same key" not in out
     assert "Deal → nothing (skipped)" in out
 
 
@@ -463,6 +466,7 @@ async def test_a_map_change_keeps_every_other_cell(monkeypatch) -> None:
     ]})]
     text = cards[0]["context"]
     for line in ("Now: «Deal region»", "New: «Zone»", "Records: no record changes now",
+                 "Retired fields: the write forgets what each retired lead field fills",
                  "The next lead conversion follows the new map"):
         assert line in text, line
     assert cards[0]["title"] == "Change what «Region» fills in a Deal?"
@@ -565,3 +569,126 @@ async def test_a_declined_map_change_writes_nothing(monkeypatch) -> None:
     calls = _gateway(monkeypatch)
     out = await _M.crm_map_conversion_field("Region", "deal", "Zone")
     assert writes(calls) == [] and "did not change" in out
+
+
+# ── Fix round (task 3952 review) ────────────────────────────────────────────
+
+
+async def test_a_field_that_changed_after_the_card_is_not_patched(monkeypatch) -> None:
+    """The PATCH of a new option sends the option list of the first read. An
+    option that another admin retires while the card is open would come
+    back. Mutation: drop the second read -> a PATCH -> red."""
+    reads = {"n": 0}
+
+    def moving(call: dict) -> Any:
+        found = _responder(call)
+        if call["method"] == "GET" and isinstance(found, dict) and "sections" in found:
+            reads["n"] += 1
+            if reads["n"] > 1:
+                found["fields"][2]["options"][0]["retired"] = True
+        return found
+
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, moving)
+    out = await _M.crm_edit_field("deals", "change", "Region", options=["East"])
+    assert len(cards) == 1 and writes(calls) == []
+    assert "changed after the card was shown, so nothing was written" in out
+    assert reads["n"] == 2
+
+
+async def test_an_unchanged_field_is_patched_after_the_second_read(monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_edit_field("deals", "change", "Region", required=True)
+    assert [c["method"] for c in calls] == ["GET", "GET", "PATCH"]
+
+
+async def test_two_retired_fields_of_one_name_say_they_are_retired(monkeypatch) -> None:
+    def twice(call: dict) -> Any:
+        found = _responder(call)
+        if isinstance(found, dict) and "sections" in found:
+            found["fields"].append({**found["fields"][4], "key": "old_code_2"})
+        return found
+
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, twice)
+    for call in (lambda: _M.crm_edit_field("deals", "change", "Old code", required=True),
+                 lambda: _M.crm_retire_field("deals", "Old code")):
+        out = await call()
+        assert "Each deal field called «Old code» is retired" in out, out
+        assert "has no field called" not in out
+    assert cards == [] and writes(calls) == []
+
+
+@pytest.mark.parametrize("call", [
+    lambda: _M.crm_edit_field("deals", "change", "Region", required=True),
+    lambda: _M.crm_retire_field("deals", "Region"),
+])
+async def test_a_server_key_that_no_path_takes_is_refused_before_the_card(
+    call: Any, monkeypatch,
+) -> None:
+    def odd(c: dict) -> Any:
+        found = _responder(c)
+        if isinstance(found, dict) and "sections" in found:
+            found["fields"][2]["key"] = "re/../gion"
+        return found
+
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, odd)
+    # A GatewayRefusal: the registered tool answers it as text.
+    with pytest.raises(RuntimeError, match="field key that the chat cannot use"):
+        await call()
+    assert cards == [] and writes(calls) == []
+
+
+async def test_a_lead_retire_says_that_a_later_map_change_forgets_it(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch)
+    await _M.crm_retire_field("leads", "Region")
+    await _M.crm_retire_field("deals", "Region")
+    assert "Map: a later change of the lead conversion map forgets what it fills" in (
+        cards[0]["context"])
+    assert "Map:" not in cards[1]["context"]
+
+
+@pytest.mark.parametrize(("act", "name", "new"), [
+    ("add", "None", None), ("add", "no  section", None), ("add", "-", None),
+    ("rename", "More", "none"),
+])
+async def test_a_section_never_takes_the_word_for_no_section(
+    act: str, name: str, new: Any, monkeypatch,
+) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_edit_field_section("deals", act, name, new_label=new)
+    assert "is the word for no section" in out
+    assert cards == [] and calls == []
+
+
+def _with_none_section(call: dict) -> Any:
+    """The deal form, with its section More called None."""
+    found = _responder(call)
+    if isinstance(found, dict) and "sections" in found:
+        found["sections"][1]["label"] = "None"
+    return found
+
+
+async def test_a_real_section_called_none_wins_over_the_word(monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_none_section)
+    await _M.crm_edit_field("deals", "change", "Next note", section="none")
+    await _M.crm_edit_field("deals", "change", "Region", section="")
+    assert [c[2] for c in _sent(calls)] == [
+        {"section_id": sf.SEC_MORE}, {"section_id": None}]
+
+
+async def test_an_order_names_a_real_section_called_none(monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_none_section)
+    await _M.crm_order_fields("deals", [
+        {"section": "None", "fields": ["Region"]},
+        {"section": "Main", "fields": ["Deal name", "Amount"]},
+        {"section": "", "fields": ["Next note"]}])
+    body = _sent(calls)[0][2]
+    assert body["sections"] == [sf.SEC_MORE, sf.SEC_MAIN]
+    assert body["fields"][-1] == {"key": "next_note", "section_id": None}

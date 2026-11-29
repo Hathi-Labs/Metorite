@@ -3290,7 +3290,9 @@ _STUDIO_LABEL_MAX = 80
 _STUDIO_OPTION_MAX = 120
 _STUDIO_HELP_MAX = 500
 
-#: The words that put a field in no section.
+#: The words that put a field in no section. A real section of one of these
+#: names wins over the word, and an empty name always means no section. No
+#: tool makes or renames a section to one of these words.
 _NO_SECTION_WORDS: frozenset[str] = frozenset({"none", "no section", "-"})
 
 #: The key of a field, as a path segment. The route keys a field by one
@@ -3432,6 +3434,11 @@ def _one_studio_field(
         return live[0], ""
     if len(found) == 1:
         return found[0], ""
+    if found:
+        return None, (
+            f"Each {noun} field called {data(wanted)} is retired, so nothing was "
+            "changed. The chat cannot restore a field."
+        )
     return None, (
         f"The {noun} form has no field called {data(wanted)}, so nothing was "
         f"changed. Its fields are: {_fenced_names(_live_fields(layout))}."
@@ -3465,10 +3472,28 @@ def _section_pick(
     if section is None:
         return False, None, ""
     words = " ".join(str(section).split())
-    if not words or words.lower() in _NO_SECTION_WORDS:
+    if not words:
+        return True, None, ""
+    if words.lower() in _NO_SECTION_WORDS and not _matches_by_name(
+            _rows_of(layout.get("sections")), "label", words):
         return True, None, ""
     found, refusal = _one_section(layout, words, noun)
     return True, found, refusal
+
+
+#: The values of a field of the layout read that are no part of its state.
+_FIELD_READ_ONLY = frozenset({"fill", "distinct", "position"})
+
+
+def _field_by_key(layout: dict[str, Any], key: Any) -> dict[str, Any] | None:
+    """The field of *key* in a layout read, with the values that a change
+    of another member can move, or None. The section list joins it, because
+    a section id of the PATCH must still name the same section."""
+    for f in _rows_of(layout.get("fields")):
+        if key and f.get("key") == key:
+            return {**{k: v for k, v in f.items() if k not in _FIELD_READ_ONLY},
+                    "sections": _rows_of(layout.get("sections"))}
+    return None
 
 
 def _section_label(layout: dict[str, Any], section_id: Any) -> str:
@@ -3691,6 +3716,7 @@ def _field_change_plan(
             f"The {noun} field {data(title)} is retired, so nothing was changed. "
             "The chat cannot restore a field."
         )
+    _field_key(target.get("key"))  # refuse a key that no path takes, before the card
     system = bool(target.get("is_system"))
     if system and (required is not None or help_text is not None or options is not None):
         return None, (
@@ -3734,6 +3760,7 @@ def _field_change_plan(
         "detail": f"{data(title)} · " + ", ".join(k.removeprefix("field ") for k in lines),
         "card": {"kind": f"{noun} field", "name": data(title), **lines},
         "body": payload, "key": str(target.get("key") or ""), "lines": lines,
+        "row": _field_by_key(layout, target.get("key")),
         "name": title, "unchanged": f"The {noun} field {data(title)} did not change.",
     }, ""
 
@@ -3766,7 +3793,7 @@ async def crm_edit_field(
       ``lookup_target`` is the record type that a lookup links to.
     - "change": the field called ``label``. Send only what changes:
       ``new_label``, ``required``, ``hidden`` (true hides it on the form),
-      ``help_text``, ``section`` (a section name, or "none"), or ``options``
+      ``help_text``, ``section`` (a section name, or "" for no section), or ``options``
       (new options to add to a picklist). A standard field takes a new name,
       a section and ``hidden`` only.
 
@@ -3830,6 +3857,13 @@ async def crm_edit_field(
             f"Added the {noun} field {data(row.get('label') or plan['name'])}. "
             "Change history keeps no row of it. Retire it with crm_retire_field."
         )
+    # The PATCH carries values of the first read: the whole option list, and
+    # the section. A change of the field since the card would be undone with
+    # no card, so a second read refuses it. The read and the PATCH are two
+    # requests with no version, so a change between them still lands first.
+    again = _field_by_key(await _studio_layout(slug), plan["key"])
+    if again != plan["row"]:
+        return _STUDIO_CHANGED.format(what=f"{noun} field {data(plan['name'])}")
     record = _field_key(plan["key"])
     await _patch(f"/crm/fields/{slug}/{record}", plan["body"])
     return (
@@ -3869,26 +3903,31 @@ async def crm_retire_field(entity: str, label: str) -> str:
         )
     if target.get("retired"):
         return f"The {noun} field {data(title)} is retired already. Nothing was changed."
+    record = _field_key(target.get("key"))
+    card: dict[str, Any] = {
+        "kind": f"{noun} field", "name": data(title),
+        "field Values": "each record keeps its value of it",
+        "field Forms": (
+            "no form, list or filter shows it. A saved view that filters "
+            "on it skips that filter"
+        ),
+        "field Conversion": "a lead conversion copies no value to it or from it",
+    }
+    if slug == "leads":
+        card["field Map"] = (
+            "a later change of the lead conversion map forgets what it fills"
+        )
+    card["field Restore"] = "CRM settings can restore it, with its values"
     from acb_skills.ask_tools import request_confirmation
     answer = await request_confirmation(
         # Task 2494: the member's chat message closes the card.
         close_on_steer=True,
         title=f"Retire the {noun} field {data(title)}?",
         detail=f"{data(title)} · retire",
-        context=await _held_fields_block({
-            "kind": f"{noun} field", "name": data(title),
-            "field Values": "each record keeps its value of it",
-            "field Forms": (
-                "no form, list or filter shows it. A saved view that filters "
-                "on it skips that filter"
-            ),
-            "field Conversion": "a lead conversion copies no value to it or from it",
-            "field Restore": "CRM settings can restore it, with its values",
-        }, note=_RETIRE_NOTE),
+        context=await _held_fields_block(card, note=_RETIRE_NOTE),
     )
     if not answer:
         return _not_written(answer, unchanged=f"The {noun} field {data(title)} was not retired.")
-    record = _field_key(target.get("key"))
     await _delete(f"/crm/fields/{slug}/{record}")
     return (
         f"Retired the {noun} field {data(title)}. Each record keeps its value, and "
@@ -3922,6 +3961,12 @@ async def crm_edit_field_section(
     wanted, refusal = _clean_studio_label(label, "A section", _STUDIO_LABEL_MAX)
     if refusal:
         return refusal
+    fresh = wanted if act == "add" else " ".join(str(new_label or "").split())
+    if fresh.lower() in _NO_SECTION_WORDS:
+        return (
+            f"{data(fresh)} is the word for no section, so a section cannot take "
+            "that name. Nothing was changed. Ask for another name."
+        )
     layout = await _studio_layout(slug)
     refusal = await _studio_refusal(layout)
     if refusal:
@@ -4116,7 +4161,7 @@ def _order_groups(
     if isinstance(groups, (str, dict)) or not isinstance(groups, (list, tuple)):
         return None, (
             "Give groups as a list, one entry for each section in the new order: "
-            '{"section": "<name>" or "none", "fields": ["<field>", ...]}. '
+            '{"section": "<name>" or "", "fields": ["<field>", ...]}. '
             "Nothing was changed."
         )
     out: list[tuple[dict[str, Any] | None, list[dict[str, Any]]]] = []
@@ -4126,7 +4171,7 @@ def _order_groups(
     for group in groups:
         if not isinstance(group, dict):
             return None, "Each entry of groups is a section and its fields. Nothing was changed."
-        _given, place, refusal = _section_pick(layout, group.get("section") or "none", noun)
+        _given, place, refusal = _section_pick(layout, group.get("section") or "", noun)
         if refusal:
             return None, refusal
         if place is None:
@@ -4204,7 +4249,7 @@ async def crm_order_fields(entity: str, groups: list[dict[str, Any]]) -> str:
     ``entity`` is "leads", "deals", "contacts" or "organizations". ``groups``
     is the whole new form, one entry for each section in the new order:
     {"section": "<section name>", "fields": ["<field name>", ...]}. Use
-    {"section": "none", "fields": [...]} for the fields in no section. Name
+    {"section": "", "fields": [...]} for the fields in no section. Name
     each section once, also an empty one, and each field that is not retired
     once, standard fields too. Read the form with crm_field_layout first. No
     record changes. There is no Undo."""
@@ -4316,7 +4361,9 @@ def _map_rows(
 ) -> list[dict[str, Any]]:
     """The whole map as the PUT takes it, with one cell changed or none.
 
-    The route writes the whole map, so each other cell keeps its choice. An
+    The route writes the whole map, so each other cell of a live lead field
+    keeps its choice. The read lists no retired lead field, so the write
+    forgets its rows, as ``rowsWith`` of the UI does. An
     "auto" cell sends no row, because no row is "auto" (``rowsWith`` of
     ``convertMapping.ts``)."""
     rows: list[dict[str, Any]] = []
@@ -4354,7 +4401,7 @@ def _cell_words(mapping: dict[str, Any], entity: str, cell: Any) -> str:
     elif cell.get("target_key"):
         out = f"auto, {_map_target_label(mapping, entity, cell.get('target_key'))}"
     else:
-        out = "auto, no field with the same key, so nothing"
+        out = "auto, nothing (no free field with the same key and a type that fits)"
     problem = _MAP_PROBLEMS.get(str(cell.get("problem") or ""))
     return f"{out} ({problem}, so a conversion skips it)" if problem else out
 
@@ -4471,6 +4518,10 @@ def _map_plan(
     others = _map_side_effects(mapping, entity, source, cell, choice)
     if others:
         card["field Other cells"] = others
+    card["field Retired fields"] = (
+        "the write forgets what each retired lead field fills. A restored field "
+        "goes back to auto"
+    )
     card["field Records"] = "no record changes now"
     return {
         "key": str(source.get("key")), "choice": choice, "name": str(source.get("label")),
@@ -4519,9 +4570,10 @@ async def crm_map_conversion_field(lead_field: str, entity: str, target: str) ->
     ``lead_field`` is the name of the lead field. ``entity`` is "contact",
     "organization" or "deal". ``target`` is the name of a field of that
     record type, or "auto" (the field with the same key), or "skip" (copy
-    nothing). Every other cell of the map stays as it is. Read the map with
-    crm_conversion_mapping first. No record changes now. The next lead
-    conversion follows the new map."""
+    nothing). Each other cell of a live lead field keeps its choice. The
+    write forgets the stored map of each retired lead field, as CRM settings
+    does. Read the map with crm_conversion_mapping first. No record changes
+    now. The next lead conversion follows the new map."""
     where = _map_target_entity(entity)
     wanted = " ".join(str(lead_field or "").split())
     if not wanted:
