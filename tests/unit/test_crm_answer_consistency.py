@@ -843,15 +843,18 @@ def test_a_short_form_reads_a_second_owner_past_five_hundred_values() -> None:
     assert field_sql.ALIAS_VALUES >= 100_000
 
 
-def test_a_cut_read_counts_no_short_form() -> None:
+@pytest.mark.parametrize(("asked", "whole", "cut"), [
+    ("mumbai", ["Mumbai", "mumbai", "MUM"], ["Mumbai", "mumbai"]),
+    ("Mum", ["Mumbai", "mumbai", "MUM"], ["MUM"]),
+    ("Mumb", ["Mumbai", "mumbai", "MUM"], ["Mumb"]),
+])
+def test_a_cut_read_counts_no_short_form(asked: str, whole: list[str],
+                                         cut: list[str]) -> None:
     from gateway.crm_sync.terms import value_index, value_matches
 
-    distinct = [("Mumbai", 9), ("mumbai", 3), ("MUM", 2), ("Mumbai West", 1)]
-    cut = value_index(distinct, complete=False)
-    assert value_matches("mumbai", cut) == ["Mumbai", "mumbai"]
-    assert value_matches("Mum", cut) == ["MUM"]
-    assert value_matches("Mumb", cut) == ["Mumb"]
-    assert "MUM" in value_matches("mumbai", value_index(distinct[:3]))
+    distinct = [("Mumbai", 9), ("mumbai", 3), ("MUM", 2)]
+    assert value_matches(asked, value_index(distinct)) == whole
+    assert value_matches(asked, value_index(distinct, complete=False)) == cut
 
 
 def test_one_index_serves_each_value_of_a_call_alike() -> None:
