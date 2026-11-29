@@ -1935,7 +1935,7 @@ class Settings(FlagRegistry):
     # `2026-07-28` header gets 400 `-32600`, and `initialize` never answers
     # `2026-07-28`. Only the edge reads it.
     # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
-    # a box is gate `enforcement-flip`, after EA-3c-3 and EA-3c-5.
+    # a box is gate `enforcement-flip`, after EA-3c-5.
     agent_mcp_2026_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default
