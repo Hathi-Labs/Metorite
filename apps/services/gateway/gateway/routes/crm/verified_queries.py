@@ -366,11 +366,20 @@ def _kind_seen(kind: str, said: Sequence[str]) -> bool:
     return True
 
 
+def question_words(text: str) -> list[str]:
+    """The words of a question in any script, as a match compares them
+    (task 4349). :func:`terms.words` keeps a-z and 0-9 only, so two questions
+    that differ in another script read alike. An ASCII text gives the words of
+    :func:`terms.words`."""
+    found = (w.lstrip("-") for w in terms._value_words(text).split())
+    return [w for w in found if any(ch.isalnum() for ch in w)]
+
+
 def wanted_words(question: str) -> list[str]:
     """The words of a saved question that a match needs: each word that is
     no glue and no parameter."""
     bare = cat._PLACEHOLDER.sub(" ", question)
-    return [w for w in dict.fromkeys(terms.words(bare)) if w not in GLUE_WORDS]
+    return [w for w in dict.fromkeys(question_words(bare)) if w not in GLUE_WORDS]
 
 
 def match(asked: str, items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -378,7 +387,7 @@ def match(asked: str, items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
     question is a word of *asked* (the prefix rule of the term matcher),
     and the words can hold a value of each time and number parameter. The
     most words first, at most :data:`MATCH_MAX`. Pure: nothing is kept."""
-    said = terms.words(str(asked)[:ASKED_MAX])
+    said = question_words(str(asked)[:ASKED_MAX])
     found: list[tuple[int, str, Mapping[str, Any]]] = []
     for item in items:
         wanted = wanted_words(str(item.get("question") or ""))
