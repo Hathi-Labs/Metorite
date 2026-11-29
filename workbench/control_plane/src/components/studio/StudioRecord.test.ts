@@ -50,7 +50,9 @@ describe("StudioRecord", () => {
   });
 
   it("opens the panel from a record link with no page load, and keeps the full page one column", () => {
-    expect(frame).toContain("parseRecordLink");
+    // The frame reads a link through `takeFrameLink` (STU-LY-6), which opens a record by `parseRecordLink`.
+    expect(frame).toContain('takeFrameLink(e, a?.getAttribute("href")');
+    expect(read("../../lib/studio/queueModel.ts")).toContain("parseRecordLink(href)");
     expect(frame).toContain("onClickCapture");
     expect(page).toContain("max-w-3xl");
     expect(page).toContain('data-record-page="full"');
