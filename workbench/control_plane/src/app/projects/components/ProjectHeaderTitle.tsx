@@ -142,7 +142,7 @@ export function ProjectHeaderTitle({
             <Button
               variant="text"
               size="none"
-              className="shrink-0 text-xs text-primary"
+              className="shrink-0 text-xs"
               aria-haspopup="dialog"
               aria-expanded={open}
               data-header-more=""
@@ -151,7 +151,10 @@ export function ProjectHeaderTitle({
                 setOpen((now) => !now);
               }}
             >
-              More
+              {/* The shared text Button keeps its own colour. The accent sits
+                  on the inner span, as in NowNextBar, so More follows the
+                  accent token and the Button carries no colour override. */}
+              <span className="font-medium text-primary">More</span>
             </Button>
           ) : null}
           {facts ? (
