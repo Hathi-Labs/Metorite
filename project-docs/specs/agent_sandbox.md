@@ -4521,6 +4521,12 @@ only), 19, 21 and 22 pass. The Opus diff-reviewer approved the re-pin of
 the store digest at a8c1a070f6, and the independent verifier recomputed it
 (§12.4 decision 9).
 
+SBX-5b2 (task 4293) is built dark on branch `mt-373e59bc-sbx5b2`, not
+merged (2026-11-29). It adds `user_tool_pkgcheck.py`, the host package
+check of decision 19. No production module calls it yet. SBX-5b3 adds the
+call from persist. Done-when 16 and 17 pass. It adds no flag, no route and
+no migration.
+
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.
 
@@ -4866,6 +4872,27 @@ persist step calls it.
 - The licence comes from `license_expression`, then from the
   `License ::` classifiers. A licence outside the allowed list of
   `ai_studio.md` §19.5, or no licence, refuses.
+
+SBX-5b2 (task 4293) settles these points of decision 19:
+
+- The check reads no free text `info.license`. The allowed SPDX ids are
+  `MIT`, each `BSD-<n>-Clause`, `Apache-2.0`, `ISC` and `MPL-2.0`. A `+`,
+  a `WITH` exception or a `LicenseRef-` refuses.
+- In an SPDX expression, AND needs each term on the list. OR needs one
+  term on the list, because the user can take that licence.
+- The classifiers do not say AND or OR. So each `License ::` classifier
+  must be on the list.
+- A CVSS v3 or v2 vector gets its base score from the published formula.
+  A CVSS v4 vector, a part vector or an unknown label refuses, because the
+  module cannot score it. This fails closed.
+- OSV pages are read to the end, up to 5 pages. A sixth page refuses.
+- A name or a version that fails the strict pattern refuses before any
+  call. The name takes its PEP 503 form. A version with a local part
+  refuses.
+- An answer above 8 MiB, a redirect or a time in the future refuses.
+- The check runs 4 packages at a time. Its verdict names the first refused
+  package in name order. At the deadline, it names the first package
+  with no verdict.
 
 **20. A door call that answered 5xx (blocker 10).** §6.5 condition 3 says
 "No door call answered 5xx". SBX-5b3 counts a 5xx answer of the door under

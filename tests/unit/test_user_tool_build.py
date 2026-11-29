@@ -2,7 +2,9 @@
 
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.4. This file holds
 done-when 7 to 18 and 27 of SBX-4b1, and 14b and 18b of the audit. SBX-4b2
-adds 31, 35 and 36.
+adds 31, 35 and 36. SBX-5b2 (task 4293) adds done-when 16 and 17 of §12.6,
+the host package check. No production module calls that check yet, so its
+tests call ``user_tool_pkgcheck`` directly, through ``httpx.MockTransport``.
 
 Three halves:
 
@@ -2162,3 +2164,376 @@ async def test_the_chat_builds_a_read_only_tool_end_to_end(
     assert smoke[0]["gap_id"] == GAP
     assert real.rows[-1]["phase"] == "build" and real.rows[-1]["outcome"] == "succeeded"
     assert real.caps == {}, "the round revoked its capability"
+
+
+# ── SBX-5b2: the host package check (done-when 16 and 17) ──────────────────
+#
+# Task 4293, ``agent_sandbox.md`` §12.6 decisions 7 and 19. No production
+# module calls ``user_tool_pkgcheck`` yet. SBX-5b3 calls it from the persist
+# step. So these tests call the module directly, through
+# ``httpx.MockTransport``, and never reach the network.
+
+_PKG_NOW = __import__("datetime").datetime(2026, 11, 29, 12, 0, tzinfo=__import__("datetime").UTC)
+_PKG_OLD = "2026-01-02T03:04:05.000000Z"
+_PKG_HOSTS = {"pypi.org", "api.osv.dev"}
+
+
+def _pkg_pypi(*, uploads: list[str] | None = None, expression: str | None = "MIT",
+              classifiers: list[str] | None = None) -> dict[str, Any]:
+    info: dict[str, Any] = {"classifiers": classifiers or []}
+    if expression is not None:
+        info["license_expression"] = expression
+    times = [_PKG_OLD] if uploads is None else uploads
+    return {"info": info, "urls": [{"upload_time_iso_8601": t} for t in times]}
+
+
+class _PkgWorld:
+    """A stub of PyPI and OSV. Each request must go to one of the two hosts
+    (the host fence of decision 7)."""
+
+    def __init__(self) -> None:
+        self.pypi: dict[str, Any] = {}
+        self.osv: dict[str, Any] = {}
+        self.status: dict[str, int] = {}
+        self.raw: dict[str, bytes] = {}
+        self.delay: float = 0.0
+        self.fault: Exception | None = None
+        self.seen: list[Any] = []
+
+    async def handler(self, request: Any) -> Any:
+        import httpx
+
+        assert request.url.scheme == "https"
+        assert request.url.host in _PKG_HOSTS, request.url.host
+        self.seen.append(request)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fault is not None:
+            raise self.fault
+        if request.url.host == "pypi.org":
+            key = request.url.path
+            body: Any = self.pypi.get(key, _pkg_pypi())
+        else:
+            import json as _json
+            query = _json.loads(request.content)
+            assert query["package"]["ecosystem"] == "PyPI"
+            key = f"osv:{query['package']['name']}:{query.get('page_token', '')}"
+            body = self.osv.get(key, {})
+        status = self.status.get(key, 200)
+        if key in self.raw:
+            return httpx.Response(status, content=self.raw[key])
+        return httpx.Response(status, json=body)
+
+    def client(self) -> Any:
+        import httpx
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
+
+
+async def _pkg_check(world: _PkgWorld, lock: dict[str, str]) -> Any:
+    from acb_skills import user_tool_pkgcheck as pc
+
+    async with world.client() as client:
+        verdict = await pc.check_lock(lock, client=client, now=_PKG_NOW)
+    assert all(r.url.host in _PKG_HOSTS for r in world.seen)
+    return verdict
+
+
+def _pkg_vuln(**fields: Any) -> dict[str, Any]:
+    return {"vulns": [{"id": "GHSA-xxxx", **fields}]}
+
+
+@pytest.mark.parametrize("case", ["young", "advisory", "no_answer"])
+async def test_the_host_package_check_fails_closed(case: str) -> None:
+    """Done-when 16 (decision 7). A version younger than 14 days, a high
+    advisory, or a PyPI or OSV fault refuses the lock. A good lock passes.
+
+    Mutations: drop the age rule, ignore the OSV severity, or swallow the
+    timeout -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    assert await _pkg_check(world, {"Requests": "2.32.3"}) == pc.OK
+    assert next(r.url.path for r in world.seen) == "/pypi/requests/2.32.3/json"
+    world = _PkgWorld()
+    if case == "young":
+        # The earliest file counts: an old wheel and a new one pass.
+        world.pypi["/pypi/requests/2.32.3/json"] = _pkg_pypi(
+            uploads=["2026-11-28T00:00:00Z", "2026-11-15T11:59:59Z"])
+        assert await _pkg_check(world, {"Requests": "2.32.3"}) == pc.OK
+        world = _PkgWorld()
+        world.pypi["/pypi/requests/2.32.3/json"] = _pkg_pypi(
+            uploads=["2026-11-28T00:00:00Z", "2026-11-15T12:00:01+00:00"])
+        want = pc.YOUNG
+    elif case == "advisory":
+        world.osv["osv:requests:"] = _pkg_vuln(database_specific={"severity": "HIGH"})
+        want = pc.ADVISORY_HIGH
+    else:
+        import httpx
+        world.fault = httpx.ConnectTimeout("no answer")
+        want = pc.TIMEOUT
+    verdict = await _pkg_check(world, {"Requests": "2.32.3"})
+    assert verdict == pc.Verdict(ok=False, reason=want, package="requests")
+
+
+@pytest.mark.parametrize("expression,classifiers,ok", [
+    ("GPL-3.0-only", [], False),
+    ("MIT AND GPL-3.0-only", [], False),
+    ("MIT OR GPL-3.0-only", [], True),
+    ("(Apache-2.0 OR GPL-2.0-only) AND BSD-3-Clause", [], True),
+    ("GPL-2.0-only OR LGPL-3.0-only AND MIT", [], False),
+    ("Apache-2.0 WITH LLVM-exception", [], False),
+    ("Apache-2.0+", [], False),
+    ("LicenseRef-Proprietary", [], False),
+    ("MIT AND", [], False),
+    ("bsd-2-clause", [], True),
+    ("MPL-2.0", [], True),
+    ("ISC", [], True),
+    (None, ["License :: OSI Approved :: BSD License"], True),
+    (None, ["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"], False),
+    (None, ["License :: OSI Approved :: MIT License",
+            "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"], False),
+    (None, ["Programming Language :: Python"], False),
+    (None, [], False),
+])
+async def test_a_licence_outside_the_list_stops_the_persist(
+        expression: str | None, classifiers: list[str], ok: bool) -> None:
+    """Done-when 17 (decision 7, ``ai_studio.md`` §19.5). The expression
+    comes first, then the ``License ::`` classifiers. AND needs each term on
+    the list, and OR needs one. No licence refuses. The free text
+    ``info.license`` is never read.
+
+    Mutation: make the licence rule always pass -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    body = _pkg_pypi(expression=expression, classifiers=classifiers)
+    body["info"]["license"] = "MIT"  # free text: never trusted
+    world.pypi["/pypi/pkg/1.0/json"] = body
+    verdict = await _pkg_check(world, {"pkg": "1.0"})
+    if ok:
+        assert verdict == pc.OK
+    else:
+        assert not verdict.ok and verdict.package == "pkg"
+        assert verdict.reason in {pc.LICENCE_OUTSIDE, pc.LICENCE_MISSING}
+
+
+@pytest.mark.parametrize("vuln,reason", [
+    ({"database_specific": {"severity": "CRITICAL"}}, "advisory_high"),
+    ({"database_specific": {"severity": "MODERATE"}}, None),
+    ({"database_specific": {"severity": "WEIRD"}}, "advisory_unscored"),
+    ({}, "advisory_no_severity"),
+    ({"severity": []}, "advisory_no_severity"),
+    ({"severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"}]}, None),
+    ({"database_specific": {"severity": "LOW"},
+      "severity": [{"type": "CVSS_V3",
+                    "score": "CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V2", "score": "AV:N/AC:L/Au:N/C:P/I:P/A:P"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V2", "score": "AV:N/AC:M/Au:N/C:N/I:P/A:N"}]}, None),
+    ({"severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/"
+                    "VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"}]}, "advisory_unscored"),
+    ({"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L"}]}, "advisory_unscored"),
+    ({"severity": [{"type": "CVSS_V3", "score": "7.5"}]}, "advisory_high"),
+    ({"severity": [{"type": "CVSS_V3", "score": "6.9"}]}, None),
+])
+async def test_the_osv_severity_rule(vuln: dict[str, Any], reason: str | None) -> None:
+    """Decision 19: the label HIGH or CRITICAL, a CVSS score of 7.0 or more,
+    or no severity refuses. A vector that the module cannot score (CVSS v4,
+    or a part vector) refuses too, so the rule fails closed."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = _pkg_vuln(**vuln)
+    verdict = await _pkg_check(world, {"pkg": "1.0"})
+    assert verdict == (pc.OK if reason is None else pc.Verdict(False, reason, "pkg"))
+
+
+@pytest.mark.parametrize("vector,score", [
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", 9.8),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", 10.0),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", 6.1),
+    ("CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", 5.5),
+    ("CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N", 5.9),
+    ("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", 8.8),
+    ("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:L/I:L/A:N", 6.4),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", 0.0),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U", 9.8),
+    ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H", None),
+    ("CVSS:3.1/AV:N/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", None),
+    ("CVSS:2.0/AV:N/AC:L/Au:N/C:P/I:P/A:P", None),
+])
+def test_the_cvss3_base_score(vector: str, score: float | None) -> None:
+    """The CVSS v3.1 base score, against the scores of the FIRST calculator.
+    A part vector, a repeated metric or another version gives None."""
+    from acb_skills.user_tool_pkgcheck import cvss3_base_score
+
+    assert cvss3_base_score(vector) == score
+
+
+async def test_each_pypi_or_osv_fault_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision 19: a call over its time, a status that is not 200, a
+    transport error, bad JSON, a missing field and a page token loop all
+    refuse. An empty lock passes with no call."""
+    import httpx
+    from acb_skills import user_tool_pkgcheck as pc
+
+    path = "/pypi/pkg/1.0/json"
+    world = _PkgWorld()
+    assert await _pkg_check(world, {}) == pc.OK and world.seen == []
+
+    async def refused(world: _PkgWorld) -> str | None:
+        verdict = await _pkg_check(world, {"pkg": "1.0"})
+        assert verdict.package == "pkg" or verdict.ok
+        return verdict.reason
+
+    world = _PkgWorld()
+    world.status[path] = 404
+    assert await refused(world) == pc.HTTP_STATUS
+    world = _PkgWorld()
+    world.status["osv:pkg:"] = 503
+    assert await refused(world) == pc.HTTP_STATUS
+    world = _PkgWorld()
+    world.status[path] = 301  # no redirect is followed
+    assert await refused(world) == pc.HTTP_STATUS
+    world = _PkgWorld()
+    world.raw[path] = b"<html>not json"
+    assert await refused(world) == pc.BAD_JSON
+    world = _PkgWorld()
+    world.raw["osv:pkg:"] = b"{"
+    assert await refused(world) == pc.BAD_JSON
+    world = _PkgWorld()
+    world.pypi[path] = {"info": {"license_expression": "MIT"}}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = {"info": {"license_expression": "MIT"},
+                        "urls": [{"filename": "x.whl"}]}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = _pkg_pypi(uploads=["2026-01-02T03:04:05"])  # no zone
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.pypi[path] = _pkg_pypi(uploads=[])
+    assert await refused(world) == pc.NO_FILES
+    world = _PkgWorld()
+    world.pypi[path] = _pkg_pypi(uploads=["2027-01-01T00:00:00Z"])  # a skewed clock
+    assert await refused(world) == pc.YOUNG
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"vulns": "many"}
+    assert await refused(world) == pc.BAD_FIELD
+    world = _PkgWorld()
+    world.fault = httpx.ConnectError("refused")
+    assert await refused(world) == pc.HTTP_ERROR
+    world = _PkgWorld()
+    world.fault = httpx.ReadTimeout("slow")
+    assert await refused(world) == pc.TIMEOUT
+    monkeypatch.setattr(pc, "MAX_BODY_BYTES", 10)
+    world = _PkgWorld()
+    assert await refused(world) == pc.TOO_LARGE
+    monkeypatch.setattr(pc, "MAX_BODY_BYTES", 8 * 1024 * 1024)
+
+    # A page token: page 2 is read, and its advisory counts.
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"vulns": [], "next_page_token": "p2"}
+    world.osv["osv:pkg:p2"] = _pkg_vuln(database_specific={"severity": "CRITICAL"})
+    assert await refused(world) == pc.ADVISORY_HIGH
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"vulns": [], "next_page_token": "p2"}
+    world.osv["osv:pkg:p2"] = {"vulns": []}
+    assert await refused(world) is None
+    # A token that never ends refuses after MAX_OSV_PAGES.
+    world = _PkgWorld()
+    world.osv["osv:pkg:"] = {"next_page_token": "loop"}
+    world.osv["osv:pkg:loop"] = {"next_page_token": "loop"}
+    assert await refused(world) == pc.OSV_PAGED
+    assert len([r for r in world.seen if r.url.host == "api.osv.dev"]) == pc.MAX_OSV_PAGES
+
+
+async def test_a_slow_call_and_a_slow_check_refuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision 19: one call has 10 s, and the whole check has 30 s. Each
+    limit is cut here, so the test runs fast. A timeout refuses and is never
+    swallowed.
+
+    Mutation: catch the timeout and pass -> red."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    assert (pc.CONNECT_TIMEOUT_S, pc.CALL_TIMEOUT_S, pc.CHECK_TIMEOUT_S) == (5.0, 10.0, 30.0)
+    monkeypatch.setattr(pc, "CALL_TIMEOUT_S", 0.05)
+    world = _PkgWorld()
+    world.delay = 1.0
+    verdict = await _pkg_check(world, {"pkg": "1.0"})
+    assert verdict == pc.Verdict(False, pc.TIMEOUT, "pkg")
+
+    # Each call is inside its own limit, but the sum is not.
+    monkeypatch.setattr(pc, "CALL_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(pc, "CHECK_TIMEOUT_S", 0.15)
+    monkeypatch.setattr(pc, "MAX_PARALLEL", 1)
+    world = _PkgWorld()
+    world.delay = 0.06
+    verdict = await _pkg_check(world, {"aaa": "1.0", "bbb": "1.0"})
+    assert verdict.ok is False and verdict.reason == pc.DEADLINE
+    assert verdict.package in {"aaa", "bbb"}
+
+
+@pytest.mark.parametrize("lock,reason", [
+    ({"../evil": "1.0"}, "bad_name"),
+    ({"pkg/../x": "1.0"}, "bad_name"),
+    ({"pkg?x=1": "1.0"}, "bad_name"),
+    ({"-pkg": "1.0"}, "bad_name"),
+    ({"pkg": "1.0/../../x"}, "bad_version"),
+    ({"pkg": "1.0#frag"}, "bad_version"),
+    ({"pkg": "1.0+local"}, "bad_version"),
+    ({"pkg": "latest"}, "bad_version"),
+    ({"pkg": ""}, "bad_version"),
+    ({"Foo_Bar": "1.0", "foo-bar": "1.0"}, "duplicate_name"),
+])
+async def test_a_bad_name_or_version_refuses_before_any_call(
+        lock: dict[str, str], reason: str) -> None:
+    """Decision 19: a name or a version outside the strict pattern refuses
+    before any call, so no URL injection reaches PyPI or OSV."""
+    world = _PkgWorld()
+    verdict = await _pkg_check(world, lock)
+    assert verdict.ok is False and verdict.reason == reason
+    assert world.seen == []
+
+
+async def test_the_name_is_normalised_and_the_first_refusal_wins() -> None:
+    """PEP 503: ``Zope.Interface`` asks for ``zope-interface``. Of two
+    refused packages, the first in name order is named."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    world = _PkgWorld()
+    world.pypi["/pypi/zope-interface/7.1/json"] = _pkg_pypi(expression="GPL-3.0-only")
+    world.pypi["/pypi/aaa/1.0/json"] = _pkg_pypi(uploads=["2026-11-28T00:00:00Z"])
+    verdict = await _pkg_check(world, {"Zope.Interface": "7.1", "aaa": "1.0"})
+    assert verdict == pc.Verdict(False, pc.YOUNG, "aaa")
+    paths = {r.url.path for r in world.seen if r.url.host == "pypi.org"}
+    assert paths == {"/pypi/zope-interface/7.1/json", "/pypi/aaa/1.0/json"}
+
+
+def test_the_package_check_reaches_two_hosts_only() -> None:
+    """The host fence of decision 7: the module names ``pypi.org`` and
+    ``api.osv.dev`` and no other URL. It imports no database, Redis or
+    settings module, and no production module imports it yet (SBX-5b3
+    adds the first caller and edits this fence)."""
+    from acb_skills import user_tool_pkgcheck as pc
+
+    src = (REPO_ROOT / "packages/acb_skills/acb_skills/user_tool_pkgcheck.py").read_text(
+        encoding="utf-8")
+    assert {pc.PYPI_HOST, pc.OSV_HOST} == _PKG_HOSTS
+    hosts = re.findall(r"https?://([^/\"\s]+)", src)
+    assert hosts and set(hosts) == {"{PYPI_HOST}", "{OSV_HOST}"}, hosts
+    assert "http://" not in src
+    for banned in ("acb_common", "redis", "sqlalchemy", "asyncpg", "os.environ", "getenv"):
+        assert banned not in src, banned
+    callers = [
+        p for p in (REPO_ROOT / "apps").rglob("*.py")
+        if "user_tool_pkgcheck" in p.read_text(encoding="utf-8", errors="ignore")
+    ] + [
+        p for p in (REPO_ROOT / "packages").rglob("*.py")
+        if p.name != "user_tool_pkgcheck.py"
+        and "user_tool_pkgcheck" in p.read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert callers == [], callers
