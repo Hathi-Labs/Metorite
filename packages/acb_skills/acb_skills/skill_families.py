@@ -1297,8 +1297,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Meeting notes",
         "summary": (
             "Read your meetings, their transcripts, notes, actions and agenda, the live "
-            "state and the notetaker, and your Note Taker setup. Change your settings, "
-            "copilot instructions, glossary and your own meetings after one card."
+            "state, the notetaker and your Note Taker setup, and change your settings, "
+            "copilot instructions, glossary and own meetings after one card."
         ),
         "description": (
             "A tool pack: fourteen reads of the Notes app, for the main assistant to "
