@@ -181,6 +181,10 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - `_chat_focus_slot` has the gates of the briefing: the orchestrator, a solo room, a verified member, a run that shows cards, not batch and not delegated. Its one Redis read starts in `_EarlyReads`, and `_prime_chat_focus` binds it after the OA-4 prime (lap `focus`).
    - `_chat_focus_block` goes right after the OA-4 block. `_record_pack_call` and the sub-run hook beside `_record_email_working_set` write the item, through `_record_chat_focus`. A derived run context drops the binding (`_without_focus_key`).
    - Fences: `test_focus_item.py`, `test_setup_laps.py`, `evals/trajectories/test_focus_item_trajectory.py`.
+25b. **The orchestrator's per-turn context carries the member's glossary terms of the run's org** (MEM-10, spec `memory_architecture.md` §11.2). It ships dark behind `CHAT_GLOSSARY_ORGS`.
+   - `chat_glossary.py` holds no SQL. It reads through `glossary.read_glossary_terms`, the one reader of the Notes route. Never add a second query of `notes_glossary` here.
+   - `_prime_chat_glossary` runs after the guidance prime (lap `glossary`). Only the verified member of a solo room gets the block. `_chat_glossary_block` goes right after the guidance block.
+   - Fences: `test_chat_glossary_block.py`, `test_memory_isolation_r8.py` (R8), `test_setup_laps.py`.
 26. **A pack tool acts as its owner acts in a sub-run of this chat** (spec `one_assistant_context.md` §4.2.3). `_tool_injection._pack_tools(slug, run_ctx)` is the one builder. Since OA-7c its live caller is `_apply_tool_packs` (contract 27).
    - STRICT within a turn (the owner confirmed it on 2026-10-27): the first email call marks the chat. Each later call of the turn runs held. An egress tool then does not run, and it answers `egress.EGRESS_HELD_PACK_ANSWER`.
    - The run check of each call keys on `tool_packs.PACK_RUN_KEY`, which the server mints for each run. It never keys on `run_id`, which a client can set.

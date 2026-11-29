@@ -25,6 +25,10 @@ g. A read of a row with no folder (``_to_detail``, ``_effective_manifest``)
 h. Publish, versions and rollback (A4): the order of the statements, the
    catalog check, the row lock, and a source scan that finds no UPDATE of
    ``app_versions``, no review proposal and no ``record_app_audit``.
+i. The files of a tool version (SBX-5a).
+j. A stored tool (SBX-5b1, ``agent_sandbox.md`` §12.6 decisions 12 and
+   13): a plain publish of a package whose live version has files refuses
+   and writes nothing, and no code deletes a version row.
 """
 
 from __future__ import annotations
@@ -857,3 +861,120 @@ def test_bad_files_are_refused_before_the_db(files: Any) -> None:
 
 def test_the_files_r8_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_app_versions_files_r8.py" in r8_lists.must_run()
+
+
+# ── j. A stored tool and its version rows (SBX-5b1) ─────────────────────────
+
+
+def test_a_plain_publish_of_a_stored_tool_refuses() -> None:
+    """SBX-5b done-when 21 (``agent_sandbox.md`` §12.6 decision 12). When the
+    live version holds files, a publish with no files raises
+    ``ToolPublishRefused`` under the row lock, and no INSERT runs. The read
+    of the live version filters on the bound org, the format and the member.
+    A live version with no files, and a publish WITH files, go on. The route
+    answers 409 ``sandbox_tool_publish_refused``. Mutation: drop the check,
+    or run it only when files are given -> red."""
+    from fastapi import HTTPException
+    from gateway.routes.studio import packages as routes
+
+    doc = _manifest()
+    pid = str(uuid.uuid4())
+    db = _FakeDb(_pkg_row(doc, live=2), (True,))
+    with pytest.raises(store.ToolPublishRefused) as exc:
+        _run(store.publish_version(db, "Ana@X.test", pid, "Edit.", catalog={}))
+    assert str(exc.value) == store.TOOL_PUBLISH_REFUSED_TEXT
+    assert _verbs(db) == ["SELECT id::text, slug,", "SELECT v.files IS"]
+    assert db.calls[0][0].rstrip().endswith("FOR UPDATE"), "the check runs under the lock"
+    sql, params = db.calls[1]
+    assert sql == store._LIVE_HAS_FILES_SQL
+    assert params == {"m": "ana@x.test", "id": pid, "v": 2}
+    assert f"a.organization_id = {store._BOUND_ORG}" in sql
+    assert f"v.organization_id = {store._BOUND_ORG}" in sql
+    assert "a.format = 'manifest'" in sql and "a.owner_email = :m" in sql
+    assert not any(c[0].startswith(("INSERT", "UPDATE")) for c in db.calls)
+
+    # A live version with no files: the publish goes on.
+    plain = _FakeDb(_pkg_row(doc, live=2), (False,), _ver_row(doc, 3))
+    ver = _run(store.publish_version(plain, "ana@x.test", pid, "", catalog={}))
+    assert ver is not None and ver.version == 3
+    assert _verbs(plain)[:3] == ["SELECT id::text, slug,", "SELECT v.files IS",
+                                 "INSERT INTO app_versions"]
+
+    # A publish with files (the build) does not read the live files.
+    built = _FakeDb(_pkg_row(doc, live=2), _ver_row(doc, 3))
+    assert _run(store.publish_version(
+        built, "ana@x.test", pid, "", catalog={}, files=_TOOL_FILES)) is not None
+    assert "SELECT v.files IS" not in _verbs(built)
+
+    # The route maps the refusal to 409 with its code, and the session rolls back.
+    with pytest.raises(HTTPException) as answer, routes._store_errors():
+        raise store.ToolPublishRefused(store.TOOL_PUBLISH_REFUSED_TEXT)
+    assert answer.value.status_code == 409
+    assert answer.value.detail == {"code": "sandbox_tool_publish_refused",
+                                   "message": store.TOOL_PUBLISH_REFUSED_TEXT}
+    assert routes.SANDBOX_TOOL_PUBLISH_REFUSED == "sandbox_tool_publish_refused"
+
+
+_DELETE_VERSIONS = re.compile(
+    r"\b(DELETE\s+FROM|TRUNCATE(\s+TABLE)?)\s+(ONLY\s+)?(public\.)?app_versions\b", re.I)
+_DELETE_APPS = re.compile(r"\bDELETE\s+FROM\s+apps\b", re.I)
+
+
+def _sql_sites(pattern: re.Pattern[str]) -> dict[str, int]:
+    """Each Python file of apps/ and packages/ with a string constant that
+    matches *pattern*, and the count of such constants."""
+    found: dict[str, int] = {}
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if not pattern.search(source):
+                continue
+            hits = sum(1 for node in ast.walk(ast.parse(source))
+                       if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                       and pattern.search(node.value))
+            if hits:
+                found[path.relative_to(_ROOT).as_posix()] = hits
+    return found
+
+
+def test_no_code_deletes_a_version_row() -> None:
+    """SBX-5b done-when 22 (``agent_sandbox.md`` §12.6 decision 13, the gap
+    G7). No code deletes or truncates an ``app_versions`` row. The one way a
+    version row goes is the cascade of ``DELETE FROM apps``, which only the
+    store and the App Workshop lifecycle hold. ``create_package`` takes the
+    package id from ``_new_id()`` only, so a deleted package id, and its
+    versions with other files, never come back.
+
+    Mutation: add a ``DELETE FROM app_versions`` string to any module, a
+    third ``DELETE FROM apps`` site, or a ``create_package`` that takes an id
+    from the manifest -> red."""
+    assert _sql_sites(_DELETE_VERSIONS) == {}
+    assert set(_sql_sites(_DELETE_APPS)) == {
+        "apps/services/gateway/gateway/studio/packages_store.py",
+        "apps/services/gateway/gateway/routes/apps/lifecycle.py"}
+    ddl = (_ROOT / "infra" / "postgres" / "114_custom_apps.sql").read_text(encoding="utf-8")
+    versions = ddl.split("CREATE TABLE IF NOT EXISTS app_versions", 1)[1].split(");", 1)[0]
+    assert "app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE" in versions
+
+    # create_package: the id is `str(new_id)`, and `new_id` is `_new_id()` only.
+    fn = next(n for n in ast.walk(ast.parse(inspect.getsource(store)))
+              if isinstance(n, ast.AsyncFunctionDef) and n.name == "create_package")
+    assigned = [n for n in ast.walk(fn) if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "new_id" for t in n.targets)]
+    assert [ast.unparse(n.value) for n in assigned] == ["_new_id()"]
+    ids = [ast.unparse(v) for d in ast.walk(fn) if isinstance(d, ast.Dict)
+           for k, v in zip(d.keys, d.values, strict=True)
+           if isinstance(k, ast.Constant) and k.value == "id"]
+    assert ids == ["str(new_id)"], ids
+    assert not any(isinstance(n, ast.DictComp) for n in ast.walk(fn))
+    [new_id] = [n for n in ast.walk(ast.parse(inspect.getsource(store)))
+                if isinstance(n, ast.FunctionDef) and n.name == "_new_id"]
+    assert ast.unparse(new_id.body[-1]) == "return uuid.uuid4()"
+    users = sorted(n.name for n in ast.walk(ast.parse(inspect.getsource(store)))
+                   if isinstance(n, ast.AsyncFunctionDef | ast.FunctionDef)
+                   and any(isinstance(x, ast.Name) and x.id == "_CREATE_SQL"
+                           for x in ast.walk(n)))
+    assert users == ["create_package"]
