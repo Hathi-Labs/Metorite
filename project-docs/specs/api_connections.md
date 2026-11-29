@@ -782,6 +782,20 @@ stops before these acts. The owner does them, or grants them by date in
 - The flip of `API_CONNECTIONS_ORGS` to a value that is not empty
   (`enforcement-flip`).
 
+### 4.0 The graph read (rows for KG-20, 2026-11-29)
+
+`knowledge_graph.md` KG-20 makes each Zoho Books customer a node of the
+company graph. It needs two rows here, because this spec owns the template,
+the call door and its egress steps. metorite-78 decided both on 2026-11-29
+(lane log, 00:12 UTC). KG-20 depends on both.
+
+| Id | What | Tier | Label |
+|---|---|---|---|
+| API-10a (task 4274) | The Zoho Books template gains the class A read op `list_contacts`, with a closed query shape and pages. The new op changes `connect.ops_hash`. So each connected org answers "operations changed" until an admin approves again (`routes/api_connections.py` `_resolve`). The console names that step. Fences: `test_api_templates.py` (extended), `test_api_connect_zoho_books.py` (the re-approval case) | HIGH (egress) | AGENT-SAFE dark behind `API_CONNECTIONS_ORGS` |
+| API-10b (task 4275) | A background org read with no member, for the graph sweep. Steps 6 to 9 of the route (the guard, the host check, the secret forms and the scrub) move into one shared function. The route and the new `org_read` entry both call it, so no second egress seam exists. `org_read` takes a tenant session, a connection name and a class A op. It refuses each class B or C op. It spends from its own capped share of the daily budget, and it logs one line with no credential. The grant mark of the connection still decides who sees a result: the graph hides a node from a member without the grant (KG-20). Fences: `test_api_call_egress.py`, `test_api_no_env_credentials.py`, `test_api_connections_r8.py` (extended: no read across orgs, no write, no spend past the share) | HIGH (egress, identity) | AGENT-SAFE dark behind `API_CONNECTIONS_ORGS` |
+
+The first live call with a real credential stays an owner act (§4).
+
 ### 4.1 Verify API-3
 
 Run each command alone, with the private Postgres of the box up.
