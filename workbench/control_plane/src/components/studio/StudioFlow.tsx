@@ -16,7 +16,7 @@
  * owns the loading, error and empty states (§3.4), so a manifest writes none of them.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Background, BackgroundVariant, Controls, MarkerType, ReactFlow, type Edge, type Node } from "@xyflow/react";
+import { Background, BackgroundVariant, Controls, MarkerType, ReactFlow, useReactFlow, useStore, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useTheme } from "next-themes";
 
@@ -73,6 +73,16 @@ function edgeLook(e: FlowEdgeView): Edge {
   } as Edge;
 }
 
+/** Fits the whole graph when the frame gets a new width, so a phone and a window resize show all steps. */
+function RefitOnWidth() {
+  const width = useStore((st) => st.width);
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    if (width > 0) void fitView({ padding: 0.06, maxZoom: 1.1 });
+  }, [width, fitView]);
+  return null;
+}
+
 /** The graph alone: no state of its own, no network. A test and the page both draw it. */
 export function FlowGraph({
   nodes, edges, dark = false, height,
@@ -99,13 +109,16 @@ export function FlowGraph({
         zoomOnScroll={false}
         preventScrolling={false}
         colorMode={dark ? "dark" : "light"}
+        // The frame (bg-card) paints the canvas, so it follows every mode and density.
+        style={{ "--xy-background-color": "transparent" } as React.CSSProperties}
         fitView
         fitViewOptions={{ padding: 0.06, maxZoom: 1.1 }}
-        minZoom={0.3}
+        minZoom={0.1}
         proOptions={{ hideAttribution: true }}
         defaultEdgeOptions={{ type: "ccEdge" }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} />
+        <RefitOnWidth />
         <Controls showInteractive={false} />
       </ReactFlow>
     </div>
