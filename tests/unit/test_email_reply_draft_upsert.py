@@ -83,7 +83,8 @@ class _Db:
     def _ns(r: dict[str, Any]) -> Any:
         return types.SimpleNamespace(
             id=r["id"], provider_message_id=r["pmid"], body_text=r["body"],
-            cc_addresses=r["cc"], bcc_addresses=r["bcc"])
+            cc_addresses=r["cc"], bcc_addresses=r["bcc"],
+            internet_message_id=None)  # task 4100: the trash reads it
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
         sql = str(stmt)
@@ -188,10 +189,10 @@ class _Imap(_Outlook):
 
 @pytest.fixture(autouse=True)
 def _no_signature(monkeypatch) -> None:
-    async def sig(_db: Any, _aid: str) -> str:
-        return ""
+    async def no_forms(_db: Any, _aid: str) -> Any:
+        return drafting._NO_FORMS
 
-    monkeypatch.setattr(drafting, "_account_signature", sig)
+    monkeypatch.setattr(drafting, "_account_forms", no_forms)
 
 
 async def _write(db: _Db, provider: Any, body: str = "New chat text",

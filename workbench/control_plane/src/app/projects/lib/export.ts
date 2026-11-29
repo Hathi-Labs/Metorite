@@ -16,8 +16,9 @@
  * fetching rather than navigating.
  */
 
+import type { ExportFormat } from "@/lib/export";
 import { type Filters, type SubtaskMode, toQuery } from "./grouping";
-import type { AgentFocus } from "./agentRuns";
+import type { AnyAgentFocus } from "./agentRuns";
 import { agentReadParams } from "./paging";
 import { subtaskReadParams } from "./subtaskView";
 import { type TableSort, sortQuery } from "./table";
@@ -38,7 +39,7 @@ export interface ExportRequest {
   subtasks?: SubtaskMode | null;
   /** Task #986 — the board's agent filters, so the file holds the rows on screen. */
   waitingOnMe?: boolean;
-  agentFocus?: AgentFocus | null;
+  agentFocus?: AnyAgentFocus | null;
   agentWork?: boolean;
 }
 
@@ -74,9 +75,12 @@ export function exportQuery(request: ExportRequest): Record<string, string> {
 }
 
 /** `exportQuery` as the path the BFF proxy serves. */
-export function exportPath(request: ExportRequest): string {
+export function exportPath(request: ExportRequest, format: ExportFormat = "csv"): string {
   const qs = new URLSearchParams(exportQuery(request));
-  return `/api/projects/export/tasks.csv?${qs.toString()}`;
+  // Two literal paths, so the chat parity reader follows each one.
+  const path =
+    format === "xlsx" ? "/api/projects/export/tasks.xlsx" : "/api/projects/export/tasks.csv";
+  return `${path}?${qs.toString()}`;
 }
 
 /**
@@ -86,6 +90,11 @@ export function exportPath(request: ExportRequest): string {
  * uses when there is nothing to read.
  */
 export const EXPORT_FILENAME = "projects-tasks.csv";
+
+/** `EXPORT_FILENAME` for a format (task 4139). */
+export function exportFilename(format: ExportFormat = "csv"): string {
+  return `projects-tasks.${format}`;
+}
 
 /**
  * Whether the Export button does anything.

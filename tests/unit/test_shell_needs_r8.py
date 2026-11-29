@@ -111,7 +111,7 @@ def _one_instant(monkeypatch):
 #: The sources of a member with Projects and Email, and no Approvals.
 #: WS-66 RM-2b: `reminders` is a needs source, absent while the flag is off.
 SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals": "absent",
-           "projects": "ok", "email": "ok"}
+           "projects": "ok", "email": "ok", "providers": "absent"}
 
 
 def _member(email: str, *extra: str, is_admin: bool = False) -> UserContext:
@@ -708,7 +708,7 @@ class TestTheStudioApprovalSource:
             assert ada["sources"]["studio"] == "ok"
             rows = [i for i in ada["items"] if i["app"] == "studio"]
             assert [r["id"] for r in rows] == [want]
-            assert rows[0]["kind"] == "approval" and rows[0]["href"] == shell.STUDIO_HREF
+            assert rows[0]["kind"] == "approval" and rows[0]["href"] == f"{shell.STUDIO_HREF}?pkg={pid}&v=1"
             assert "manifest" not in rows[0]
             # The owner holds the right here, and still gets no row of their own.
             owen = await self._read(world.a, OWEN)
