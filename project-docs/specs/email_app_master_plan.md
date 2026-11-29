@@ -23769,8 +23769,14 @@ and the send added a second one. `quoting.trailing_quote_start` now gives the bo
 - These header lines quote each line under them, to the end: a Forwarded line, an Original
   Message line, five underscores, and a bare "On ... wrote:".
 - A From and Sent block quotes to the end only when no `>` block ends the text.
-- A quote at line 0 is a quote. A form in it never counts. The send adds the form under that
-  quote, where main signs a quote at line 0.
+- A quote at line 0 is a quote. A form in its text never counts. The send adds the form under
+  that quote, where main signs a quote at line 0.
+- Review round 3 (2026-11-29). A form that closes a quote from line 0, on lines of its own,
+  counts. A rule FORWARD with no note, the backstop of a draft and the send all put the form
+  there. So the next save or send adds no second form.
+- To add a form, a From and Sent block always starts the quote. So the form goes under the new
+  text, above an Outlook quote that holds a `>` block, where main signs it. Before round 3 the
+  form went under the text of the quoted mail. The held rule above does not change.
 
 **SG-5a known limits.** The text alone cannot tell these cases from a real quote:
 
@@ -23781,8 +23787,13 @@ and the send added a second one. `quoting.trailing_quote_start` now gives the bo
   block under it acts the same.
 - **A bare From and Sent quote that ends in a `>` block.** The From and Sent block is then new
   text. When the new text holds no form and that block holds one, the send adds no form.
-- Fences: `test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit` and
-  `test_sg5a_the_quote_is_the_trailing_quote_block` in `test_email_signature_resolver.py`.
+- **A forward with no note of a mail that ends in the form.** That form closes a quote from
+  line 0, so it counts. The send adds no form, and the mail carries one form, at its end.
+- Fences: `test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit`,
+  `test_sg5a_the_quote_is_the_trailing_quote_block`,
+  `test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once` and
+  `test_sg5a_an_outlook_quote_over_a_quote_block_is_signed_under_the_new_text` in
+  `test_email_signature_resolver.py`.
 
 **SG-5b done when.**
 
@@ -24102,6 +24113,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   A signature that starts with a line of five underscores starts at the boundary, so it counts
   (done-when c). With `above_quote`, `build_signed_bodies` also cuts at that boundary to add a
   form. Review round 2 replaced the `split_quoted_text` boundary (23.3.6, the SG-5a limits).
+  Review round 3 counts a form that closes a quote from line 0 (`signature._held_at`).
 - `SignatureForms.rendered` is True for a `template` row only. SG-4 sets it for `company`. With
   `rendered`, `for_body` searches `of(kind)`, then the full, the short and the stored form, above
   the quote. With `rendered` False, `for_body` runs the code of main.
@@ -24123,7 +24135,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - Fences: sections 6 to 8 of `test_email_signature_resolver.py`, with literal goldens of main
   for rule 7. Also `test_held_text_seal.py::test_the_three_seals_agree_on_a_compact_draft_and_its_send_goes`
   and three cases in `test_email_forward.py`. Section 9 of `test_email_signature_resolver.py`
-  holds the P1 and P3 inputs of review round 2 and the frozen code of main. Rule 7 runs over a
+  holds the P1 and P3 inputs of review round 2 and the frozen code of main. Section 10 holds
+  the line-0 inputs of review round 3. Rule 7 runs over a
   corpus of more than 4000 cases there.
 
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The

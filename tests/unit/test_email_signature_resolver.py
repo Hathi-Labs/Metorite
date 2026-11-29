@@ -1266,7 +1266,7 @@ async def test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit(
 
 @pytest.mark.parametrize("body", [
     f"{_QUOTE_WITH_COMPACT}",
-    f"---------- Forwarded message ---------\nFrom: Jane\n\nThe plan.\n\n{_SHORT_TEXT}",
+    f"---------- Forwarded message ---------\nFrom: Jane\n\n{_SHORT_TEXT}\n\nThe plan.",
     f"> Is the quote fixed?\n>\n> {_SHORT_TEXT}",
 ], ids=["on-wrote", "forwarded", "bare-marks"])
 async def test_sg5a_a_form_in_a_quote_at_line_0_never_counts(
@@ -1274,7 +1274,9 @@ async def test_sg5a_a_form_in_a_quote_at_line_0_never_counts(
 ) -> None:
     """P3. The body is a quote from line 0, and the quote holds the compact
     form. The form never counts, so the send adds one after the quote, as main
-    signs a bare quote. The table is never put inside a quoted line."""
+    signs a bare quote. The table is never put inside a quoted line. Review
+    round 3: a form that CLOSES a quote from line 0 on lines of its own counts
+    (section 10), so the forwarded body here holds the form above its text."""
     _flag(monkeypatch, "*")
     assert sig.held_above_quote(_SHORT_TEXT, body) is False
     sent = await _send_draft(monkeypatch, _Db("", _template("short")), body)
@@ -1397,3 +1399,112 @@ def test_sg5a_a_custom_form_gives_the_frozen_bytes_of_main(stored: str) -> None:
                             signature, body, html, quoted_thread=quoted), body
                         checked += 1
     assert checked > 4000
+
+
+# ── 10. SG-5a review round 3: a form under a quote at line 0 ────────────────
+#
+# P1 of the review on ``7c0a7f9ad``. A body with no new text starts with a
+# quote that runs to the end. A writer that signs as main does adds the form
+# at the END of such a body, inside that quote. The next save or send then
+# added a second form. A form that closes such a body on lines of its own now
+# counts (``signature.held_above_quote``).
+
+#: Bodies that are only a quote from line 0 that runs to the end.
+_LINE_0_QUOTES: dict[str, str] = {
+    "forwarded": ("---------- Forwarded message ----------\nFrom: Ravi <ravi@acme.test>\n"
+                  "Subject: Specs\n\nThe specs are fine."),
+    "outlook": ("From: Bob <bob@acme.test>\nSent: Monday, 9 November 2026\nTo: Jane\n"
+                "Subject: Specs\n\nThe specs are fine."),
+    "underscores": "________________________________\nFrom: Bob\nSent: Monday\n\nThe specs are fine.",
+}
+
+
+async def _rule_forward(quote: str, signature: str) -> str:
+    """The body that a rule FORWARD with no content writes, through the real
+    action (``actions._apply_rule_actions``). It signs with the call of main."""
+    from unittest.mock import AsyncMock, patch
+
+    from gateway.routes.email.automation import actions
+
+    made: dict[str, Any] = {}
+
+    class _Provider:
+        async def create_draft(self, **kw: Any) -> str:
+            made.update(kw)
+            return "pm-rule"
+
+    body = quote.split("\n\n", 1)[1]
+    with patch.object(actions, "_skip_for_paired_mailbox", AsyncMock(return_value=False)):
+        done = await actions._apply_rule_actions(
+            AsyncMock(), _Provider(), "msg-1", "pm-parent",
+            [{"type": "FORWARD", "content": "", "to_address": "geo@acme.test"}],
+            email={"from": "Ravi <ravi@acme.test>", "subject": "Specs", "body": body},
+            signature=signature)
+    assert done == ["FORWARD"], done
+    return made["body_text"]
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+@pytest.mark.parametrize("writer", ["backstop", "rule-forward"])
+@pytest.mark.parametrize("name", list(_LINE_0_QUOTES))
+async def test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once(
+    monkeypatch: pytest.MonkeyPatch, name: str, writer: str, reply_mode: str,
+) -> None:
+    """P1 of review round 3. A writer signs a body that is only a quote from
+    line 0. Two more saves through the backstop, then each send, keep one
+    form in the text and one in the HTML."""
+    _flag(monkeypatch, "*")
+    quote = _LINE_0_QUOTES[name]
+    if writer == "backstop":
+        body = await _backstop(monkeypatch, _Db("", _template(reply_mode)), quote)
+    else:
+        forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+        if name == "forwarded":
+            body = await _rule_forward(quote, forms.of("new"))
+        else:
+            body = append_signature_text(forms.of("new"), quote)  # main's call
+    assert body.count("Jane Doe") == 1, body
+    for _ in range(2):
+        again = await _backstop(monkeypatch, _Db("", _template(reply_mode)), body)
+        assert again == body, again
+    outs = [await _send_draft(monkeypatch, _Db("", _template(reply_mode)), body),
+            await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1"),
+            await _send(monkeypatch, _Db("", _template(reply_mode)), body, None)]
+    for out in outs:
+        assert out["body_text"] == body
+        assert _count(out) == (1, 1, 1), out["body_html"]
+    # The seal and the send agree on the form (decision 9).
+    assert await _seal(monkeypatch, _Db("", _template(reply_mode)), body)
+
+
+@pytest.mark.parametrize("name", list(_LINE_0_QUOTES))
+def test_sg5a_a_form_inside_the_text_of_a_line_0_quote_still_never_counts(name: str) -> None:
+    """The round 3 rule is narrow. A form that does not close the body, or
+    that sits on a quoted ``>`` line, still reads as part of the quote."""
+    quote = _LINE_0_QUOTES[name]
+    inside = quote.replace("The specs are fine.", f"{_SHORT_TEXT}\n\nThe specs are fine.")
+    assert sig.held_above_quote(_SHORT_TEXT, inside) is False
+    assert sig.held_above_quote(_SHORT_TEXT, f"{quote}\n\n{_SHORT_TEXT}") is True
+    assert sig.held_above_quote(_SHORT_TEXT, f"{quote}\n\n{_SHORT_TEXT}\n\n") is True
+    # A ``>`` quote at line 0: the form behind ``> `` stays quoted.
+    assert sig.held_above_quote(_SHORT_TEXT, f"{_TRAIL}\n> {_SHORT_TEXT}") is False
+
+
+@pytest.mark.parametrize("reply_mode", ["full", "short"])
+async def test_sg5a_an_outlook_quote_over_a_quote_block_is_signed_under_the_new_text(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str,
+) -> None:
+    """Review round 3 note. An Outlook From and Sent quote holds a literal
+    ``>`` block, and the body holds no form. The send adds the form under the
+    new text and above the From line, where main signs."""
+    _flag(monkeypatch, "*")
+    body = (f"{_NEW_TEXT}\n\nFrom: Kim <kim@client.test>\nSent: Monday\nTo: Jane\n"
+            f"Subject: Quote\n\nIs the quote fixed?\n\n{_TRAIL}")
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+    want = signature_text(forms.of("reply"))
+    sent = await _send(monkeypatch, _Db("", _template(reply_mode)), body, "local-1")
+    assert sent["body_text"].startswith(f"{_NEW_TEXT}\n\n{want}\n\nFrom: Kim"), sent["body_text"]
+    _one_table_above(sent["body_html"], "From: Kim")
+    # The next save sees that form, and adds no second one.
+    assert await _backstop(monkeypatch, _Db("", _template(reply_mode)),
+                           sent["body_text"]) == sent["body_text"]

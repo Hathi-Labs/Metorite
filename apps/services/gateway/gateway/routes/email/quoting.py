@@ -101,7 +101,7 @@ def _trailing_run(lines: list[str]) -> int:
     return above if above >= 0 and _WROTE_LINE.match(lines[above]) else run
 
 
-def trailing_quote_start(text: str) -> int:
+def trailing_quote_start(text: str, *, from_block_quotes: bool = False) -> int:
     """The index of the first character of the trailing quote block of
     ``text``, or ``len(text)`` when the text ends in new text.
 
@@ -118,7 +118,11 @@ def trailing_quote_start(text: str) -> int:
     * A From and Sent block quotes to the end only when no ``>`` block trails
       the text. Above a trailing ``>`` block it is new text.
 
-    Unlike the split, a quote at line 0 is a quote (review round 2, P3)."""
+    Unlike the split, a quote at line 0 is a quote (review round 2, P3).
+
+    ``from_block_quotes`` True makes a From and Sent block quote to the end
+    always. The insert of a form passes it, so a form goes above an Outlook
+    quote that holds a ``>`` block (review round 3)."""
     text = text or ""
     lines = text.split("\n")
     run = _trailing_run(lines)
@@ -135,7 +139,7 @@ def trailing_quote_start(text: str) -> int:
             if not _QUOTED_LINE.match(ahead):
                 start = i
                 break
-        if run == len(lines) and _from_header(lines, i):
+        if (from_block_quotes or run == len(lines)) and _from_header(lines, i):
             start = i
             break
     if start >= len(lines):

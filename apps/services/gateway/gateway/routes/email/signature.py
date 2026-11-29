@@ -207,8 +207,9 @@ def build_signed_bodies(
     if held:
         if body_html and body_html.strip():
             return body_text, body_html
-        # The first match. With ``above_quote`` it starts above the quote.
-        idx = body_text.find(sig_text)
+        # The first match. With ``above_quote``, the match that counts.
+        idx = (_held_at(sig_text, body_text, quoted_thread=quoted_thread) if above_quote
+               else body_text.find(sig_text))
         pre = body_text[:idx].rstrip("\n")
         post = body_text[idx + len(sig_text):].strip("\n")
         out_html = f"{_text_to_html(pre)}<br><br>{sig_html}" if pre else sig_html
@@ -323,32 +324,55 @@ def _in_body(signature: str, body_text: str | None) -> bool:
 
 
 def held_above_quote(sig_text: str, body: str | None, *, quoted_thread: bool = True) -> bool:
-    """True when the first match of ``sig_text`` in ``body`` starts above the
-    quote, or at its first character (WS-17 SG-5a, §23.3.6 decision 2).
+    """True when ``body`` holds ``sig_text`` outside the quote (WS-17 SG-5a,
+    §23.3.6 decision 2). :func:`_held_at` gives the match that counts.
 
     THE one quote rule of a held form: ``SignatureForms.for_body`` and the
-    dedupe, the swap and the insert of :func:`build_signed_bodies` use it.
-    The quote is the trailing quote block of
-    :func:`~gateway.routes.email.quoting.trailing_quote_start`, so a quote
-    mark that the member put above the form does not hide it (review round
-    2). A form in the quote is part of an earlier mail, so it never counts.
-    A line of five underscores starts a quote, and a signature can hold such
-    a line (done-when c). A signature that starts above that line counts, and
-    a signature that starts with it starts at the quote, so it counts too.
+    dedupe, the swap and the insert of :func:`build_signed_bodies` use it."""
+    return _held_at(sig_text, body, quoted_thread=quoted_thread) >= 0
+
+
+def _held_at(sig_text: str, body: str | None, *, quoted_thread: bool = True) -> int:
+    """The index of the match of ``sig_text`` that counts as held, or ``-1``.
+
+    * The first match counts when it starts above the quote, or at its first
+      character. The quote is the trailing quote block of
+      :func:`~gateway.routes.email.quoting.trailing_quote_start`, so a quote
+      mark that the member put above the form does not hide it (review round
+      2). A line of five underscores starts a quote, and a signature can hold
+      such a line (done-when c). A signature that starts with that line
+      starts at the quote, so it counts too.
+    * Review round 3. A body with no new text is a quote from line 0 to the
+      end. A writer that signs as main does puts the form at the END of such
+      a body. So the last match counts when it starts a line and only white
+      space follows it. Else the next save or send adds a second form.
+    * Any other match is in the quote, part of an earlier mail. It never
+      counts.
+
     With ``quoted_thread`` False the body holds no quote, as in
     :func:`build_signed_bodies`."""
     body = body or ""
     idx = body.find(sig_text) if sig_text else -1
-    if idx < 0:
-        return False
-    return not quoted_thread or idx <= trailing_quote_start(body)
+    if idx < 0 or not quoted_thread:
+        return idx
+    start = trailing_quote_start(body)
+    if idx <= start:
+        return idx
+    last = body.rfind(sig_text)
+    if (not body[:start].strip() and body[last - 1] == "\n"
+            and not body[last + len(sig_text):].strip()):
+        return last
+    return -1
 
 
 def _split_at_trailing_quote(body: str) -> tuple[str, str]:
     """``(new_text, quote)`` of ``body``, cut where the trailing quote block
     starts. With no quote, or no new text above it, the body stays whole, as
-    in :func:`split_quoted_text`."""
-    cut = trailing_quote_start(body)
+    in :func:`split_quoted_text`. Here a From and Sent block always starts
+    the quote, so a form goes under the new text, where main signs. The held
+    rule still reads a From and Sent block above a ``>`` block as new text
+    (review round 3)."""
+    cut = trailing_quote_start(body, from_block_quotes=True)
     main, quoted = body[:cut].rstrip(), body[cut:].strip()
     return (main, quoted) if main.strip() and quoted else (body, "")
 
