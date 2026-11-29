@@ -114,6 +114,21 @@ def test_one_space_apart_is_another_customer(one: str, other: str) -> None:
     assert list(name_binding(other, [one, other]).bound) == [other]
 
 
+@pytest.mark.parametrize(("asked", "one", "other"), [
+    ("sairam", "Sai Ram Traders", "Sairam Traders"),
+    ("sai ram", "Sai Ram Traders", "Sairam Traders"),
+    ("sriram", "Sri Ram Agencies", "Sriram Agencies"),
+    ("hitech", "Hi-Tech Engineers", "Hitech Engineers"),
+    ("Hi-Tech", "Hi-Tech Engineers", "Hitech Engineers"),
+    ("dsouza", "D'Souza Traders", "Dsouza Traders"),
+    ("d'souza", "D'Souza Traders", "Dsouza Traders"),
+    ("emart", "E-Mart Retail", "Emart Retail"),
+])
+def test_a_part_that_spans_a_gap_asks(asked: str, one: str, other: str) -> None:
+    got = name_binding(asked, [one, other])
+    assert got.bound == () and sorted(got.fit) == sorted([one, other]), got
+
+
 def test_a_loose_first_word_asks_between_two_such_customers() -> None:
     got = name_binding("vivek", ["Vivek Anand", "Vivekanand"])
     assert got.bound == () and len(got.fit) == 2

@@ -444,6 +444,20 @@ def _name_key(text: str) -> tuple[str, tuple[str, ...]]:
     return _name_form(words), tuple(_meaning(words))
 
 
+#: Each space of a name form that does not stand between two digits.
+_GAP = re.compile(r"(?<![0-9]) | (?![0-9])")
+
+
+def _spans(word: str, name: str) -> bool:
+    """True when *name* starts with the letters of *word* with the gaps left
+    out: "hitech" and "Hi-Tech", "sai ram" and "Sairam". Such a name is a
+    question, and it never binds by this. A number is never cut."""
+    word, name = _GAP.sub("", word), _GAP.sub("", name)
+    if _letters(word) < SHORT_MIN or not name.startswith(word):
+        return False
+    return not (word[-1].isdigit() and name[len(word):][:1].isdigit())
+
+
 def name_words(asked: Any) -> list[str]:
     """The words of *asked* with no letter case split. The caller narrows its
     read of the stored names with them."""
@@ -476,6 +490,9 @@ def name_binding(asked: Any, names: Sequence[str], *, complete: bool = True) -> 
     * Two or more names that hold the words give ``fit`` and bind nothing.
       So does one name that holds a word only in its middle, and each cut
       read. Two different records of the org never share one total.
+    * A name that differs from the words by a gap inside a word
+      (:func:`_spans`) also holds them, so "hitech" asks between "Hi-Tech"
+      and "Hitech".
 
     No name that holds the words gives an empty answer."""
     said = str(asked or "")
@@ -495,7 +512,8 @@ def name_binding(asked: Any, names: Sequence[str], *, complete: bool = True) -> 
         if any(a == n or _starts_name(a, n) for a in asks for n in forms):
             leads.add(found)
             holds.append(found)
-        elif any(set(a.split()) <= set(n.split()) for a in asks for n in forms):
+        elif any(set(a.split()) <= set(n.split()) or _spans(a, n)
+                 for a in asks for n in forms):
             holds.append(found)
     if complete and len(holds) == 1 and holds[0] in leads and holds[0][1] == key[1]:
         return NameBinding(bound=tuple(classes[holds[0]]))
