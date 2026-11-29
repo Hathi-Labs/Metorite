@@ -723,7 +723,8 @@ library over the route cap says "at least" and never says "last page". The
 pack is not in `FOLLOWS`. A run loads it where the owner lists `notes` in
 `TOOL_PACKS`, or where `TOOL_PACKS` is `*`.
 
-The 32 Notes write rows stay debt. Thirteen read rows wait for task 3966. Twelve
+After task 4117, 28 Notes write rows stay debt. Thirteen read rows wait for task
+3966. Twelve
 gateway routes read a meeting by its id with no owner check, or they refresh a
 bot and write rows. They are `/note`, `/actions`, `/agenda`, `/agenda/progress`,
 `/context`, `/bot`, `/bot/diagnostics`, `/live/session`, `/live/roster`,
@@ -740,6 +741,39 @@ member. The 13 held-back read rows may now be built. Task 3966 did not change
 profile of the bot.
 This change does not build a chat tool and does not change `DEBT`.
 
+**PAR-4e-1 (task 4117) is BUILT, 2026-11-27, with no flag, in the dark pack
+`notes`.** Four write tools pay four Notes rows (45 to 41). Each writes only the
+rows of the member of the run.
+
+| Tool | Gateway route |
+|---|---|
+| `notes_update_settings` | `PUT /notes/settings` |
+| `notes_set_copilot_instructions` | `PUT /notes/copilot/instructions` |
+| `notes_add_glossary_term` | `POST /notes/glossary` |
+| `notes_delete_glossary_term` | `DELETE /notes/glossary/{}` |
+
+Each tool reads first and shows ONE card with the old and the new value. It
+writes only after the member approves, and it reads again before the write. A
+held chat holds off the four writes, because `org-admin` is in
+`egress.HELD_WRITE_OWNERS`.
+
+The settings route replaces the whole row. So the tool sends each field that the
+member did not name as it read it. The gateway answers a failed read with the
+defaults. So the tool writes nothing when every value that it read is a default.
+
+The route also drops the stored text of a template that no longer ships. The
+card names each such text. The card names the cost when live transcription goes
+from off to on.
+
+⚠️ **The settings write needs task 3966 (PR 2940).** Before PR 2940, the
+settings read was not bound to the tenant. As the app role under row security, it
+answered with the defaults, and the tool wrote nothing. PR 2940 is on `main` now,
+and with its bound read the tool saves. A member who never changed a setting makes the first
+change in the Notes app. The other three writes do not need that change.
+
+Fences: `tests/unit/test_notes_write_tools.py` and
+`tests/unit/test_notes_write_tools_r8.py`.
+
 **Later than this reading (2026-11-25).** The table does not change after its
 date. For the debt of today, read `DEBT_CEILING`.
 
@@ -752,9 +786,10 @@ took it to 7, and P-5b-4 took it to 6. Tasks 3951 and 3954 took crm to 60, and t
 to 52. Task 3955 took crm from 52 to 46. Task 3960 took whatsapp to 13, and task 3961 took it to 6.
 
 P-1b took tasks to 1, and P-1c took calendar to 2. PAR-9 took apps to 2. Task
-3963 took notes to 45. PAR-11 part a took chat to 19.
+3963 took notes to 45, and task 4117 took it to 41. PAR-11 part a took chat
+to 19.
 
-The total of `DEBT_CEILING` is 226. The "Today" column above does not show
+The total of `DEBT_CEILING` is 222. The "Today" column above does not show
 all of these changes. The crm row is different: it shows the changes of tasks
 3951, 3954, 3953 and 3955.
 

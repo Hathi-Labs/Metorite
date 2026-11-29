@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from gateway.reach import classes, exceptions, plan
 from gateway.routes.shell import feed, feed_rank, feed_why, state
 from gateway.routes.shell.needs import Signal, link
 
@@ -51,6 +52,9 @@ LOWER_LINE = ('In today\'s count of the last 30 days, you marked this kind "Not 
               'you acted on it, so it ranks lower.')
 NOT_LOWERED_LINE = ('In today\'s count, your "Not useful" marks on this kind outnumber your acts. '
                     'This card needs you, so they do not lower it.')
+
+HELD_LINE = ('In today\'s count, you marked this kind "Not useful" 3 times or more, so it is not '
+             'sent to you as an interrupt. It stays here.')
 
 #: The first words of each sentence of rows 2a to 2c.
 TIME_ROWS = ("It is 1 day late.", PASSED_LINE, SOON_LINE)
@@ -460,3 +464,128 @@ class TestRealCards:
         got = _explain(card)
         assert got == [FYI_LINE, "You saw it 1 time today, so it ranks a little lower."]
         assert not [line for line in got if "act" in line.split()]
+
+
+# ── Row 7: the kind that the learner holds back (LOOP-4c) ───────────────────
+
+
+def _marked(*kinds: str, count: int = state.LOWER_AFTER) -> state.Learned:
+    """What the learner reads from *count* "Not useful" on each of *kinds*."""
+    counts = {k: {"shown": 5, "acted": 0, "not_useful": count} for k in kinds}
+    return state.Learned(lowered=state.lowered_kinds(counts))
+
+
+def _built(*signals: Signal) -> dict:
+    cards = feed.build_cards(list(signals), NOW, TZ, TODAY)
+    (out,) = state.join(cards, {}, CTX, _taught())
+    return out
+
+
+def _mail() -> Signal:
+    return _signal("needs_reply", "email:m1",
+                   {"who": "Ravi", "waiting_since": NOW.isoformat()}, app="email")
+
+
+def _mention(sid: str) -> Signal:
+    return _signal("notification", sid, {"notification": "mention", "at": NOW.isoformat()})
+
+
+def _approval(sid: str) -> Signal:
+    """An approval ranks above a mention, so it stays the main kind."""
+    return _signal("approval", sid, {}, app="approvals")
+
+
+def _overdue(sid: str) -> Signal:
+    return _signal("overdue", sid, {"days_late": 2})
+
+
+def _soon(sid: str) -> Signal:
+    return _signal("block_soon", sid, {"minutes": 20}, app="calendar",
+                   urgent=NOW + timedelta(minutes=20))
+
+
+def _held(card: dict, taught: state.Learned) -> bool:
+    return HELD_LINE in _explain(card, taught)
+
+
+def _sends(card: dict, taught: state.Learned, *, rules: bool = False) -> list[dict]:
+    return plan.interrupt_candidates([card], set(), NOW, rules=rules, lowered=taught.lowered)
+
+
+class TestRow7TheLoweredKind:
+    def test_pass_a_needs_card_lowered_to_brief_is_last_in_the_list(self):
+        card, taught = _built(_mail()), _marked("needs_reply")
+        assert _explain(card, taught) == [NEEDS_YOU_LINE, HELD_LINE]
+        # The claim is the one of the gate: it sends before, and not after.
+        assert _sends(card, _taught()) and not _sends(card, taught)
+        assert classes.reach_class(card, taught.lowered) == "brief"
+
+    def test_pass_after_the_visits(self):
+        card = {**_built(_mail()), "visits": 1}
+        assert _explain(card, _marked("needs_reply"))[-2:] == [
+            "You saw it 1 time today, so it ranks a little lower.", HELD_LINE]
+
+    def test_pass_a_mention(self):
+        assert _held(_built(_mention("tasks:t9")), _marked("notification"))
+
+    def test_pass_both_the_main_and_the_folded_kind_lowered(self):
+        card = _built(_approval("tasks:p1"), _mention("tasks:p1"))
+        assert (card["kind"], card["folded"]) == ("approval", ["notification"])
+        assert _held(card, _marked("approval", "notification"))
+
+    def test_pass_with_the_exception_rules_on(self):
+        card = _built(_signal("approval", "approvals:a1", {}, app="approvals"))
+        card = {**card, "at": (NOW - timedelta(hours=3)).isoformat()}
+        taught = _marked("approval")
+        assert _sends(card, _taught(), rules=True) and not _sends(card, taught, rules=True)
+        assert _held(card, taught)
+
+    def test_fail_under_the_count(self):
+        card = _built(_mail())
+        assert not _held(card, _marked("needs_reply", count=state.LOWER_AFTER - 1))
+
+    def test_fail_another_kind_is_lowered(self):
+        assert not _held(_built(_mail()), _marked("approval"))
+
+    @pytest.mark.parametrize("kind", ["overdue", "waiting_quiet", "doc_needs_review"])
+    def test_fail_a_kind_that_never_interrupted(self, kind):
+        card = _built(_signal(kind, "tasks:b1", {"days_late": 2, "waited_days": 4}))
+        assert not _held(card, _marked(kind))
+
+    def test_fail_a_folded_mention_still_interrupts(self):
+        card, taught = _built(_approval("tasks:p1"), _mention("tasks:p1")), _marked("approval")
+        assert (card["kind"], card["folded"]) == ("approval", ["notification"])
+        assert _sends(card, taught)
+        assert not _held(card, taught)
+
+    def test_fail_only_the_folded_kind_is_marked(self):
+        # The card is held, but the member never marked "this kind", overdue.
+        card, taught = _built(_overdue("tasks:f1"), _mention("tasks:f1")), _marked("notification")
+        assert (card["kind"], card["folded"]) == ("overdue", ["notification"])
+        assert not _sends(card, taught)
+        assert not _held(card, taught)
+
+    def test_fail_the_main_kind_never_interrupted_by_itself(self):
+        card = _built(_overdue("tasks:f1"), _mention("tasks:f1"))
+        assert not _held(card, _marked("overdue", "notification"))
+
+    def test_fail_a_notify_me_card(self):
+        card = _card("notify_me", group="needs_you", facts={"self": True})
+        assert not _held(card, state.Learned(lowered=frozenset({"notify_me"})))
+
+    def test_fail_block_soon_main(self):
+        card, taught = _built(_soon("tasks:k1")), _marked("block_soon")
+        # With the rules on and `block_notify`, the loop still sends it.
+        (marked,) = exceptions.with_notify([card], True)
+        assert _sends(marked, taught, rules=True)
+        assert not _held(card, taught)
+
+    def test_fail_block_soon_folded(self):
+        card = _built(_mail(), _soon("email:m1"))
+        assert "block_soon" in (card["kind"], *card["folded"])
+        taught = _marked("needs_reply", "block_soon")
+        assert not _held(card, taught)
+
+    def test_the_count_is_the_one_of_the_learner(self):
+        assert f" {state.LOWER_AFTER} times or more" in feed_why.HELD_BACK
+        assert feed_why.HELD_BACK == HELD_LINE

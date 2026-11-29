@@ -503,3 +503,248 @@ def test_the_sweep_is_the_only_writer_of_company_aliases() -> None:
                     and any(k.arg == "aliases" for k in node.keywords)):
                 callers.setdefault("ensure_entity(aliases=)", []).append(rel)
     assert callers == {"ensure_entity(aliases=)": ["routes/knowledge/entities.py"]}, callers
+
+
+# ── KG-21: the phone in E.164 form, behind GRAPH_KEYS_ORGS ──────────────────
+#
+# Fences (R7): `kg-e164-phone` (the normaliser and the default code),
+# `kg-shared-key` (a key that SHARED_KEY_MIN records hold links nothing) and
+# `kg-keys-switch` (with the org off GRAPH_KEYS_ORGS, the sweep runs the
+# statements of KG-5 and reads no WhatsApp account). R8:
+# `test_kg_resolve_r8.py`.
+
+_IN = graph.DefaultCode("91", 10)
+
+
+_SG = graph.DefaultCode("65", 8)
+_SAME = "919876543210"
+
+
+@pytest.mark.parametrize(("raw", "default", "want"), [
+    # A trunk 0 takes the default code.
+    ("098765 43210", _IN, {_SAME}),
+    ("(0)98765 43210", _IN, {_SAME}),
+    # The national length with no + is read both ways: the digits as
+    # written (the KG-5 key) and the default code with the digits.
+    ("98765-43210", _IN, {_SAME, "9876543210"}),
+    # A Singapore contact with no + still gives its KG-5 key.
+    ("65 9123 4567", _IN, {"6591234567", "916591234567"}),
+    ("65 9123 4567", None, {"6591234567"}),
+    # A number with + or 00 stays, with or without a default.
+    ("+91 98765 43210", _IN, {_SAME}),
+    ("+91 98765 43210", None, {_SAME}),
+    ("0091 98765 43210", None, {_SAME}),
+    ("+1 (415) 555-0100", _IN, {"14155550100"}),
+    ("+65 9123 4567", _IN, {"6591234567"}),
+    # A number that already holds a code stays.
+    ("919876543210", _IN, {_SAME}),
+    ("14155550100", None, {"14155550100"}),
+    # With no default, a trunk 0 links nothing, and 10 digits give the
+    # KG-5 key only.
+    ("098765 43210", None, set()),
+    ("9876543210", None, {"9876543210"}),
+    # The national length comes from the default, so a short one works.
+    ("9123 4567", _SG, {"6591234567", "91234567"}),
+    # Leading white space: both twins trim the six ASCII spaces, so a tab
+    # before + keeps the +. A non-breaking space stays in both, so the +
+    # is lost and the number reads as national.
+    ("\t+65 9123 4567", _IN, {"6591234567"}),
+    (" \n +65 9123 4567", _IN, {"6591234567"}),
+    ("\u00a0+65 9123 4567", _IN, {"6591234567", "916591234567"}),
+    # Too short or too long is no phone.
+    ("12345", _IN, set()),
+    ("+1234567890123456", _IN, set()),
+    ("", _IN, set()),
+    (None, _IN, set()),
+])
+def test_the_e164_normaliser(raw: Any, default: Any, want: Any) -> None:
+    assert graph.e164_keys(raw, default) == frozenset(want)
+
+
+def test_the_sql_twin_trims_the_same_space_as_python() -> None:
+    main, second = graph._e164_keys_sql("y.raw", "y.d")
+    trim = f"regexp_replace(coalesce(y.raw, ''), '{graph._LEAD_SPACE}', '') LIKE '+%'"
+    assert trim in main and trim in second
+    assert graph._LEAD_SPACE == r"^[ \t\n\r\f\v]+"
+    assert "btrim" not in main + second
+    # Both keys go into the candidates, and each contact counts once a key.
+    assert "SELECT DISTINCT x.tk, x.t, x.k" in graph._E164_CANDIDATES
+    assert f"(VALUES ({main}), ({second})) AS kk(k)" in graph._E164_CANDIDATES
+
+
+def test_the_calling_code_of_an_international_number() -> None:
+    assert graph.calling_code("14155550100") == "1"
+    assert graph.calling_code("79161234567") == "7"
+    assert graph.calling_code("919876543210") == "91"
+    assert graph.calling_code("447700900123") == "44"
+    assert graph.calling_code("971501234567") == "971"
+    assert graph.calling_code("0987654321") is None
+    assert graph.calling_code("12345") is None
+
+
+def test_the_default_code_needs_one_code_from_the_org_numbers() -> None:
+    # One code: each WhatsApp number of the org is Indian.
+    assert graph.default_code(["+91 80123 44420", "+919876543210"]) == _IN
+    # Two codes give no default.
+    assert graph.default_code(["+91 80123 44420", "+1 415 555 0100"]) is None
+    # One code with two national lengths gives no default.
+    assert graph.default_code(["+91 80123 44420", "+91 8012 3444"]) is None
+    # No account, or a number that is not international, gives no default.
+    assert graph.default_code([]) is None
+    assert graph.default_code(["080123 44420"]) is None
+    # A number with no + or 00 is free text: no default (fail closed). It
+    # never reads as international (`98` would be Iran).
+    assert graph.default_code(["9876543210"]) is None
+    assert graph.default_code(["919876543210"]) is None
+    assert graph.default_code(["9876543210", "+919876543210"]) is None
+    # An empty value (a pairing row of the bridge) is skipped.
+    assert graph.default_code(["", "+919876543210"]) == _IN
+    assert graph.default_code(["  ", "0091 98765 43210"]) == _IN
+    assert graph.default_code([""]) is None
+    # A + number of India and a + number of the US give no default.
+    assert graph.default_code(["+919876543210", "+1 415 555 0100"]) is None
+
+
+async def test_the_calling_params_read_the_org_numbers_only() -> None:
+    class _Rows:
+        def __init__(self, rows: list[tuple[str]]) -> None:
+            self.rows = rows
+
+        def fetchall(self) -> list[tuple[str]]:
+            return self.rows
+
+    class _Db:
+        def __init__(self, rows: list[tuple[str]]) -> None:
+            self.rows, self.seen = rows, []
+
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            self.seen.append((str(stmt), params))
+            return _Rows(self.rows)
+
+    one = _Db([("+91 80123 44420",)])
+    assert await graph._calling_params(one, "o") == {"cc": "91", "nsn": 10}
+    (sql, params), = one.seen
+    assert "FROM wa_accounts a WHERE a.organization_id = CAST(:org AS uuid)" in sql
+    assert params == {"org": "o"}
+    two = _Db([("+91 80123 44420",), ("+14155550100",)])
+    assert await graph._calling_params(two, "o") == {"cc": None, "nsn": graph.NATIONAL_DIGITS}
+    none = _Db([])
+    assert await graph._calling_params(none, "o") == {"cc": None, "nsn": graph.NATIONAL_DIGITS}
+
+
+def test_a_shared_key_links_nothing() -> None:
+    """A key that SHARED_KEY_MIN candidates hold gives no row. One fewer
+    still gives AMBIGUOUS rows (the R8 suite seeds both sides)."""
+    assert graph.SHARED_KEY_MIN == 5
+    (form,) = graph.KEY_FORMS
+    assert f"WHERE c.tk = 'contact' AND c.n < {graph.SHARED_KEY_MIN}" in form.select
+    assert form.ambiguous and form.identifier and form.calling
+    assert graph.check_form(form).name == "participant"
+    # The KG-5 forms keep no limit, so their output does not change.
+    for kg5 in graph.RESOLVE_FORMS:
+        assert "c.n <" not in kg5.select
+
+
+def test_the_key_form_holds_no_third_record_and_no_private_field() -> None:
+    from gateway.routes.tasks.people import PRIVATE_FIELDS
+
+    (form,) = graph.KEY_FORMS
+    named = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+)\b", form.select))
+    assert named - {"ids", "cand", "counted", "LATERAL"} == {"wa_messages", "crm_contacts"}
+    assert "organization_id = CAST(:org AS uuid)" in form.select
+    for name in PRIVATE_FIELDS:
+        assert not re.search(rf"\bp\.{name}\b", form.select), name
+    assert "people" not in named
+    assert "CAST(:cc AS text)" in form.select and "CAST(:nsn AS integer)" in form.select
+
+
+@pytest.fixture
+def keys(monkeypatch):
+    from acb_common import get_settings
+
+    def set_(value: str) -> None:
+        monkeypatch.setattr(get_settings(), "graph_keys_orgs", value, raising=False)
+
+    return set_
+
+
+def test_the_keys_switch_is_off_by_default() -> None:
+    from acb_common.settings import Settings
+
+    assert Settings.model_fields["graph_keys_orgs"].default == ""
+
+
+def test_the_keys_switch_picks_the_forms(keys) -> None:
+    a, b = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    keys("")
+    assert not graph.keys_allowed(a)
+    assert graph.sweep_forms(a) is graph.SWEEP_FORMS
+    keys(f" {a.upper()} ")
+    assert graph.keys_allowed(a) and not graph.keys_allowed(b)
+    assert graph.sweep_forms(b) is graph.SWEEP_FORMS
+    on = graph.sweep_forms(a)
+    # The keyed form takes the place of the KG-5 phone form, and only it.
+    assert len(on) == len(graph.SWEEP_FORMS)
+    changed = [(old, new) for old, new in zip(graph.SWEEP_FORMS, on, strict=True)
+               if old is not new]
+    assert len(changed) == 1
+    old, new = changed[0]
+    assert (old.relation, old.source_kind, old.target_kind) == (
+        new.relation, new.source_kind, new.target_kind) == ("participant", "whatsapp", "contact")
+    assert new is graph.KEY_FORMS[0]
+    keys("*")
+    assert graph.keys_allowed(b)
+    assert not graph.keys_allowed(None)
+
+
+class _SweepDb:
+    """A session that records each statement and its parameters."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, dict[str, Any]]] = []
+
+    def begin_nested(self) -> Any:
+        import contextlib
+
+        @contextlib.asynccontextmanager
+        async def _nested() -> Any:
+            yield
+
+        return _nested()
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+        self.seen.append((str(stmt), dict(params)))
+
+        class _R:
+            rowcount = 0
+
+            def fetchall(self) -> list[Any]:
+                return []
+
+        return _R()
+
+
+async def test_with_the_keys_off_the_sweep_runs_the_kg5_statements(keys) -> None:
+    org = "11111111-1111-4111-8111-111111111111"
+    keys("")
+    off = _SweepDb()
+    await graph.sweep_org(off, org)
+    assert not any("wa_accounts" in sql for sql, _p in off.seen)
+    assert not any("cc" in p or "nsn" in p for _s, p in off.seen)
+    selects = {f.select for f in graph.SWEEP_FORMS}
+    assert not any(graph.KEY_FORMS[0].select in sql for sql, _p in off.seen)
+    assert all(any(s in sql for sql, _p in off.seen) for s in selects)
+
+    keys(org)
+    on = _SweepDb()
+    await graph.sweep_org(on, org)
+    reads = [sql for sql, _p in on.seen if "wa_accounts" in sql]
+    assert len(reads) == 1
+    keyed = [p for sql, p in on.seen if graph.KEY_FORMS[0].select in sql]
+    assert len(keyed) == 3  # the delete, the update and the insert
+    assert all(p["cc"] is None and p["nsn"] == graph.NATIONAL_DIGITS for p in keyed)
+    # Every other statement is the same as with the keys off.
+    rest = [(s, p) for s, p in on.seen
+            if "wa_accounts" not in s and graph.KEY_FORMS[0].select not in s]
+    phone = graph._PHONE_FORM.select
+    assert rest == [(s, p) for s, p in off.seen if phone not in s]

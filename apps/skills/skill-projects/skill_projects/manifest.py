@@ -438,6 +438,9 @@ MANIFEST: tuple[Route, ...] = (
     ),
     # WS-64 OP-6c: the CSV comes back as a document of the chat. A read, so no card.
     Route("GET", "/projects/export/tasks.csv", "export_tasks", "A"),
+    # Task 4139: the Excel twin of the CSV export, for the Export menu. The
+    # chat makes Excel with make_document (format spreadsheet).
+    Route("GET", "/projects/export/tasks.xlsx", "", "X", _SPREADSHEET_REASON),
     # DOC-6 (chat_parity.md): the Excel file of a task query. The platform tool
     # make_document (format spreadsheet) calls it. No tool of this skill does.
     Route("GET", "/projects/export/workbook.xlsx", "", "X", _SPREADSHEET_REASON),
