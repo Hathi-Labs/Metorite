@@ -1838,11 +1838,13 @@ def _filter(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: str,
 def _by_names(column: str, k: str, v: str, also: Sequence[str],
               keys: dict[str, Any]) -> str:
     """The arm of a lookup filter that counts the stored names of *also*
-    (SEM-3, :func:`lookup_names`), with its bound list in *keys*."""
+    (SEM-3, :func:`lookup_names`), with its bound list in *keys*. Each name
+    is bound as the read gave it, and Postgres alone trims and lowers both
+    sides, so a name that the answer states is a name that the arm counts."""
     n = f"{v}_sn"
-    keys[n] = sorted({_folded(x) for x in also if _folded(x)})
-    return (f"lower(btrim({_lookup_name(column, k)}, {_TEXT_TRIM})) "
-            f"= ANY(CAST(:{n} AS text[]))")
+    keys[n] = sorted({str(x) for x in also if str(x)})
+    return (f"lower(btrim({_lookup_name(column, k)}, {_TEXT_TRIM})) = ANY(ARRAY("
+            f"SELECT lower(agf_s) FROM unnest(CAST(:{n} AS text[])) AS agf_s))")
 
 
 def _decimal(name: str, value: str, said: str | None = None) -> str:
@@ -3269,6 +3271,8 @@ def row_near_name(scope: FieldScope, name: Any, fields: Mapping[str, Any],
 #: The most stored names that one resolve read takes. A read that reaches it
 #: is cut, and a cut read binds no part of a name.
 NAME_SCAN = 5000
+#: The longest stored name that the refusal of two names gives.
+FIT_NAME_CHARS = 160
 #: A value of this shape is a Zoho record id, so it is no name.
 _ZOHO_ID = re.compile(r"^[0-9]{10,}$")
 _NAME_KEY = "agf_nk"
@@ -3342,8 +3346,10 @@ def _name_filters(scope: FieldScope, probe: Sequence[tuple[str, str]],
 
 def _ambiguous_value(ref: FieldRef, said: str, fit: Sequence[str],
                      complete: bool) -> HTTPException:
-    shown = [stored_name(n) for n in fit[:NEAREST_MAX]]
-    listed = ", ".join(_quoted(n) for n in shown)
+    # The member sends one of these back as the full name, so a long name is
+    # cut late: two names must not read alike.
+    shown = [" ".join(str(n).split())[:FIT_NAME_CHARS] for n in fit[:NEAREST_MAX]]
+    listed = ", ".join("'" + n.replace("'", "\u2019") + "'" for n in shown)
     if len(fit) == 1 and complete:
         why = (f"{_quoted(said)} is no full stored name of '{ref.key}'. One stored name "
                f"holds it: {listed}. Ask the member if they mean it.")

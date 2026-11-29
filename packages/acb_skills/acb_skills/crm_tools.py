@@ -3944,7 +3944,8 @@ def _eq_words(key: str, value: Any, matched: dict[str, Any]) -> str:
     counted = [str(v) for v in matched.get(key) or []]
     line = f"{key} is {value}"
     if len(counted) > 1 or (counted and counted != [str(value)]):
-        line += f" (counted {_names(counted)})"
+        # A stored value is org text: one line, so it can forge no line.
+        line += f" (counted {_names([" ".join(v.splitlines()) for v in counted])})"
     return line
 
 
