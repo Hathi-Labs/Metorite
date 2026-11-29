@@ -583,6 +583,15 @@ def test_a_refused_stream_open_gives_the_count_back(turn, capsys) -> None:
     assert _state(turn)["turns"] == 0
 
 
+def test_a_stream_open_with_no_status_keeps_its_count(turn) -> None:
+    """A status of 0 is a timeout or a lost connection. The gateway may have
+    started the model, so the turn keeps its count."""
+    Path(turn._test_state).write_text(json.dumps({"month": "2026-11", "turns": 0}),
+                                      encoding="utf-8")
+    assert _run(turn, Fake(status=0), _on(turn)) == 1
+    assert _state(turn)["turns"] == 1
+
+
 def test_a_stream_that_opened_keeps_its_count(turn) -> None:
     """A 200 stream may have called the model before it broke, so it counts."""
     fake = Fake(frames=[b'data: {"type":"error","message":"boom"}\n'])

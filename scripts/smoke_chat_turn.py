@@ -517,9 +517,11 @@ def run(base: str, cookie: str, sid: str, cfg: Config, call: Call, *,
     if bad:
         print(f"FAIL T2 stream: {bad}")
         failed = True
-        if status != 200:
+        if status >= 400:
             # The open was refused, so no model call ran. A 200 stream that
-            # fails later may have spent, and keeps its count.
+            # fails later may have spent, and keeps its count. A status of 0
+            # (a timeout or a lost connection) may hide a model call that
+            # started, so it keeps its count too.
             print(f"note T2 {give_back_turn(cfg.state_path, at.strftime('%Y-%m'))}")
     else:
         bad = _saved_answer(base, cookie, sid, aid, call, nap)
