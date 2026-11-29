@@ -8,6 +8,8 @@
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
 
+**SW-115 (kinds of lines and the topology record, task 4154) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-29. Migration 531. `dispatch_task` takes the topology when SW-108b builds it.**
+
 **SW-119 (the read of the SW-71 system stages, task 4226) is built and dark behind `AGENT_MAP_ORGS`, not merged, 2026-11-28. It adds no migration and no store. `release` and `live` wait for SW-72 (task 4251).**
 
 **SW-27a (the project sequences: migration 477 and the reserve route) is merged, 2026-11-22 (`14972af16`). SW-27b (the MCP tool `reserve_number`, task 3893) is merged, 2026-11-24 (`eca634ead`). SW-27c2 (a merge marks the numbers used, task 3894) is merged, 2026-11-25 (`c61dc98d6`). SW-27c1 (`mark_number`, task 3938) is built and dark, 2026-11-25. SW-27c3 and SW-27d are open.**
@@ -2709,6 +2711,7 @@ They keep their own gates.
 - **Done when.** R8: a `set_run_plan` with `topology: pipeline` stores it, and a later call replaces it. A bad value gets 422. A topology on a run of another session gets the one not-found. A line to a run with the role `verifier` reads `verifies`. A line to a run with no role, or with `orchestrator`, reads `dispatched by`. A node with a builder run and a later verifier run gives one line, with the kind of the newest run. Each session node carries its `team`, and a node whose dispatcher the viewer cannot see carries its own id. Org B sees nothing of org A.
 - **Fence.** `tests/unit/test_agent_map_r8.py` (a new class `TestTheLineKinds`), `tests/unit/test_agent_label_fence.py` (extended to `topology`), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a migration, and a visibility read of the map). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-59 (the roles), SW-107. `dispatch_task` gets the input when SW-108b builds it.
+- **As built (task 4154), 2026-11-29.** Migration 531 adds `topology` with its two CHECKs. `set_run_plan` takes `topology` (`agent_runs.RUN_TOPOLOGIES`) in the same write as the plan, through the checks of the plan. A run of another member or client gets 403, and a run of another organization gets 404. A run of another session of the same connection passes, as the plan write does. `dispatch_task` does not exist yet, so it takes no topology. The wire words of a kind are `agent_summary.MAP_LINE_KINDS`: `dispatched_by`, `hands_off_to`, `verifies`, `reviews` and `merges`. The edge holds a pinned copy. A line reads the role of the node at `to`, which is the role of its newest run. A sub-agent of another type reads `dispatched_by`. `team` is the node at `from` of the newest line into the node, from the lines of the answer. So it never names a node that the answer does not list. `topology` is that of the newest run of the node that holds one. A context row of AMR-5b gives neither key. Fences: `tests/unit/test_agent_map_r8.py` (`TestTheLineKinds`), `tests/unit/test_agent_label_fence.py` (`TestTheTopologyGrantsNothing`), `tests/unit/test_mcp_edge_run_plan.py`.
 
 #### SW-119 · The system stages of SW-71, read (as built)
 
