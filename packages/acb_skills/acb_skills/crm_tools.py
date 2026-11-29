@@ -2194,7 +2194,7 @@ EXACT_FILTER_LINE = (
 #: SEM-3: the line in its place when the route reads a name in part.
 NAME_FILTER_LINE = (
     "A lookup filter counts the one stored name that its words mean. "
-    "A text filter matches the exact stored value."
+    "A text filter counts the stored value in any case."
 )
 #: The arguments that shape a total and filter no record.
 _SHAPE_KEYS = frozenset({
@@ -2477,7 +2477,7 @@ async def crm_aggregate(
     picklist, boolean, lookup or date field; a date needs bucket 'month',
     'quarter' or 'year'. A module takes field_filters: {key: value}, or {'key.from': N, 'key.to': M} for a
     number field, and the same with dates for a date field; text such as 'NA' counts as no value.
-    A text filter matches the exact value. A lookup takes a name or id. A module field
+    A text filter takes a value in any case. A lookup takes a name or id. A module field
     may be named by its label: the server finds the key, or it names the keys.
     On a module, q searches the name and text fields, where the CRM serves it.
     On a module,
