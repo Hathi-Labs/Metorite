@@ -462,14 +462,32 @@ def _edge() -> httpx.AsyncClient:
         base_url=ISSUER)
 
 
+def _headers26(body: Any) -> dict[str, str]:
+    """EA-3c-2: the right ``Mcp-Method`` and ``Mcp-Name`` for a request body,
+    as a 2026-07-28 client sends them (spec §5.3a P5)."""
+    if not isinstance(body, dict) or "id" not in body or not isinstance(body.get("method"), str):
+        return {}
+    method = body["method"]
+    sent = {"mcp-method": method}
+    params = body.get("params")
+    key = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}.get(method)
+    if key and isinstance(params, dict) and isinstance(params.get(key), str):
+        sent["mcp-name"] = params[key]
+    return sent
+
+
 async def _post(body: Any, *, token: str | None = GOOD, version: str | None = "2025-11-25",
                 headers: dict[str, str] | None = None, raw: bytes | None = None,
-                method: str = "POST") -> httpx.Response:
+                method: str = "POST", headers26: bool = True) -> httpx.Response:
+    """*headers26*: with a 2026-07-28 header, also send the right EA-3c-2
+    headers. A test of a missing header passes False."""
     sent: dict[str, str] = {"content-type": "application/json"}
     if token is not None:
         sent["authorization"] = f"Bearer {token}"
     if version is not None:
         sent["mcp-protocol-version"] = version
+    if headers26 and version == "2026-07-28" and raw is None:
+        sent.update(_headers26(body))
     sent.update(headers or {})
     content = raw if raw is not None else json.dumps(body).encode()
     async with _edge() as client:
@@ -1084,6 +1102,7 @@ class TestThe2026RevisionOn:
                 "/mcp", content=json.dumps(_rpc26("tools/list")),
                 headers=[("authorization", f"Bearer {GOOD}"),
                          ("content-type", "application/json"),
+                         ("mcp-method", "tools/list"),
                          ("mcp-protocol-version", V2026),
                          ("mcp-protocol-version", V2026)])
         _assert_error_body(r, 400, -32022)
@@ -1184,12 +1203,182 @@ class TestThe2026RevisionOn:
                 mcp.readonly_path(), content=json.dumps(_rpc26("server/discover")),
                 headers={"authorization": f"Bearer {GOOD}",
                          "content-type": "application/json",
+                         "mcp-method": "server/discover",
                          "mcp-protocol-version": V2026})
         assert r.status_code == 200, r.text
         text = r.json()["result"]["instructions"]
         assert text == mcp.instructions(("projects:read",))
         assert text != mcp.instructions(scopes)
         assert "claim_task" not in text
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-2 (task 4156): Mcp-Method and Mcp-Name on a 2026-07-28 request
+# (spec §5.3a P5)
+#
+# The mutations (R7). M is apps/services/agent_edge/agent_edge/mcp.py.
+#
+# * H1. M `_method_headers_of`: no compare of `Mcp-Name` with the body.
+#   test_h1_a_wrong_mcp_name_is_400_minus_32020.
+# * H2. M `_version_of`: run the header check on a request that is not
+#   stateless. test_h2_a_2025_request_needs_no_header.
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: The three named methods, a body for each, and the right Mcp-Name.
+NAMED = [
+    ("tools/call", {"name": "list_tasks", "arguments": {}}, "list_tasks"),
+    ("resources/read", {"uri": "metorite://company/context"}, "metorite://company/context"),
+    ("prompts/get", {"name": "metorite_task_workflow"}, "metorite_task_workflow"),
+]
+NAMED_IDS = [m for m, _, _ in NAMED]
+
+
+class TestThe2026Headers:
+    """``agent_mcp_2026_enabled`` on: the two headers of EA-3c-2."""
+
+    @pytest.mark.parametrize("method,params,name", NAMED, ids=NAMED_IDS)
+    async def test_a_right_mcp_name_passes(self, on2026, method, params, name):
+        r = await _post(_rpc26(method, params), version=V2026, headers26=False,
+                        headers={"mcp-method": method, "mcp-name": name})
+        assert r.status_code == 200, r.text
+        assert r.json().get("error", {}).get("code") != -32020
+
+    @pytest.mark.parametrize("method,params,name", NAMED, ids=NAMED_IDS)
+    async def test_a_missing_mcp_name_is_400_minus_32020(self, on2026, method, params, name):
+        r = await _post(_rpc26(method, params), version=V2026, headers26=False,
+                        headers={"mcp-method": method})
+        _assert_error_body(r, 400, -32020)
+        assert not on2026.gateway.requests
+
+    @pytest.mark.parametrize("method,params,name", NAMED, ids=NAMED_IDS)
+    @pytest.mark.parametrize("wrong", ["other", "UPPER", " pad "],
+                             ids=["other", "case", "spaces"])
+    async def test_h1_a_wrong_mcp_name_is_400_minus_32020(
+            self, on2026, method, params, name, wrong):
+        sent = {"other": "my_work", "UPPER": name.upper(), " pad ": f" {name} "}[wrong]
+        r = await _post(_rpc26(method, params), version=V2026, headers26=False,
+                        headers={"mcp-method": method, "mcp-name": sent})
+        _assert_error_body(r, 400, -32020)
+        assert not on2026.gateway.requests
+
+    async def test_two_mcp_names_are_400_minus_32020(self, on2026):
+        async with _edge() as client:
+            r = await client.post(
+                "/mcp", content=json.dumps(_call26("list_tasks", {})),
+                headers=[("authorization", f"Bearer {GOOD}"),
+                         ("content-type", "application/json"),
+                         ("mcp-protocol-version", V2026),
+                         ("mcp-method", "tools/call"),
+                         ("mcp-name", "list_tasks"),
+                         ("mcp-name", "list_tasks")])
+        _assert_error_body(r, 400, -32020)
+        assert not on2026.gateway.requests
+
+    async def test_a_name_that_is_not_a_string_is_400_minus_32020(self, on2026):
+        r = await _post(_rpc26("tools/call", {"name": 7}), version=V2026,
+                        headers26=False,
+                        headers={"mcp-method": "tools/call", "mcp-name": "7"})
+        _assert_error_body(r, 400, -32020)
+
+    @pytest.mark.parametrize("sent", [None, "tools/call", "TOOLS/LIST", "tools/list "],
+                             ids=["missing", "other", "case", "spaces"])
+    async def test_a_missing_or_wrong_mcp_method_is_400_minus_32020(self, on2026, sent):
+        headers = {} if sent is None else {"mcp-method": sent}
+        r = await _post(_rpc26("tools/list"), version=V2026, headers26=False,
+                        headers=headers)
+        _assert_error_body(r, 400, -32020)
+        assert not on2026.gateway.requests
+
+    async def test_a_missing_mcp_method_on_a_named_method_is_400(self, on2026):
+        r = await _post(_call26("list_tasks", {}), version=V2026, headers26=False,
+                        headers={"mcp-name": "list_tasks"})
+        _assert_error_body(r, 400, -32020)
+        assert not on2026.gateway.requests
+
+    async def test_two_mcp_methods_are_400_minus_32020(self, on2026):
+        async with _edge() as client:
+            r = await client.post(
+                "/mcp", content=json.dumps(_rpc26("tools/list")),
+                headers=[("authorization", f"Bearer {GOOD}"),
+                         ("content-type", "application/json"),
+                         ("mcp-protocol-version", V2026),
+                         ("mcp-method", "tools/list"),
+                         ("mcp-method", "tools/list")])
+        _assert_error_body(r, 400, -32020)
+
+    async def test_header_names_are_read_with_no_regard_to_case(self, on2026):
+        r = await _post(_call26("list_tasks", {}), version=V2026, headers26=False,
+                        headers={"MCP-METHOD": "tools/call", "mcp-NAME": "list_tasks"})
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["isError"] is False
+
+    async def test_tools_list_needs_no_mcp_name(self, on2026):
+        r = await _post(_rpc26("tools/list"), version=V2026, headers26=False,
+                        headers={"mcp-method": "tools/list"})
+        assert r.status_code == 200, r.text
+        assert [t["name"] for t in r.json()["result"]["tools"]] == ALL_TOOLS
+
+    async def test_an_mcp_name_on_another_method_is_ignored(self, on2026):
+        """P5 gives Mcp-Name to three methods only. On another method it
+        states nothing to check, so the edge ignores it."""
+        r = await _post(_rpc26("tools/list"), version=V2026, headers26=False,
+                        headers={"mcp-method": "tools/list", "mcp-name": "anything"})
+        assert r.status_code == 200, r.text
+
+    async def test_h2_a_2025_request_needs_no_header(self, on2026):
+        """A 2025-11-25 request with no EA-3c-2 header passes as today, and
+        so does one with headers that differ from the body."""
+        for headers in ({}, {"mcp-method": "tools/list", "mcp-name": "x"}):
+            r = await _post(_call("list_tasks", {}), version="2025-11-25", headers=headers)
+            assert r.status_code == 200, r.text
+            assert r.json()["result"]["isError"] is False
+        bare = await _post(_call("list_tasks", {}), version=None)
+        assert bare.status_code == 200, bare.text
+
+    async def test_the_flag_off_keeps_minus_32600(self, armed):
+        """Off, a 2026-07-28 request with the right headers still gets the
+        400 ``-32600`` of the version, and the edge reads no EA-3c-2 header."""
+        r = await _post(_call26("list_tasks", {}), version=V2026)
+        _assert_error_body(r, 400, -32600)
+        r = await _post(_call("list_tasks", {}), version="2025-11-25",
+                        headers={"mcp-method": "wrong"})
+        assert r.status_code == 200, r.text
+
+    async def test_a_notification_needs_no_mcp_method(self, on2026):
+        body = {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": 1}}
+        r = await _post(body, version=V2026, headers26=False)
+        assert r.status_code == 202, r.text
+        r = await _post(body, version=V2026, headers={"mcp-method": "wrong"})
+        assert r.status_code == 202, r.text
+
+    async def test_a_response_needs_no_mcp_method(self, on2026):
+        body = {"jsonrpc": "2.0", "id": 3, "result": {}}
+        r = await _post(body, version=V2026, headers26=False)
+        assert r.status_code == 202, r.text
+
+    async def test_the_header_check_runs_before_the_scope(self, on2026):
+        """The check runs right after the version: a call that the scopes do
+        not cover gets -32020, not the 403 of check 8."""
+        on2026.store.tokens[GOOD] = _lookup(scope="context:read", scopes=("context:read",))
+        r = await _post(_call26("list_tasks", {}), version=V2026, headers26=False,
+                        headers={"mcp-method": "tools/call"})
+        _assert_error_body(r, 400, -32020)
+        assert "www-authenticate" not in r.headers
+
+    def test_no_tool_declares_an_x_mcp_header(self):
+        """P5: the edge declares no ``x-mcp-header``, so it needs no
+        ``Mcp-Param-{Name}`` header."""
+        def walk(node: Any) -> bool:
+            if isinstance(node, dict):
+                return "x-mcp-header" in node or any(walk(v) for v in node.values())
+            if isinstance(node, list):
+                return any(walk(v) for v in node)
+            return False
+
+        assert tools.TOOLS
+        for tool in tools.TOOLS.values():
+            assert not walk(tool.input_schema), tool.name
 
 
 # ═══════════════════════════════════════════════════════════════════════════
