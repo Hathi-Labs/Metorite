@@ -1223,6 +1223,10 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
      list. Its title, card and answer claim no older mail.
   7. The trash card says that the mail goes to Trash in Metorite and at the
      provider, and that Gmail deletes a draft for good. It promises no undo.
+- **Known limit.** Some text comes from a mail and carries no mail mark. A
+  task that a member made from a mail earlier is one case, and pasted text is
+  another. The main chat can then still show a removal card. The member must
+  approve it, and each value on the card comes from the server.
 - **Verify P-2b.** Run these commands in the worktree.
 
 ```bash
