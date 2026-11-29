@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from acb_common.db import current_tenant
 from gateway.routes.notes.core import _get_db, _log, media_dir
 from sqlalchemy import text
 
@@ -71,7 +72,12 @@ async def run_transcription(
         # Bias transcription toward the owner's org vocabulary (glossary).
         from gateway.routes.notes.glossary import glossary_prompt
 
-        prompt = await glossary_prompt(owner.owner_email if owner else "")
+        # Task 4276: the terms of the request's own organization. The spawned
+        # task carries the binding of the request that started it, and an
+        # unbound job (the meeting-bot poller) gets no glossary.
+        prompt = await glossary_prompt(
+            owner.owner_email if owner else "", current_tenant(),
+        )
 
         from acb_stt import (
             AudioInput,
