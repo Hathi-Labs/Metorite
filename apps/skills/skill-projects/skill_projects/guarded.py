@@ -3080,7 +3080,7 @@ async def ask_person(
             {"person": data(who), "question": data(words), "task": title},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     body: dict[str, Any] = {"addressee": who, "question": words}
     if choices:
         body["choices"] = choices
@@ -3138,7 +3138,7 @@ async def withdraw_ask(task_id: str, ask_id: str | None = None) -> str:
             {"person": person, "task": title},
         ),
     ):
-        return CANCELLED
+        return _not_confirmed()
     try:
         await post(f"/projects/asks/{aid}/withdraw")
     except GatewayRefusal as exc:

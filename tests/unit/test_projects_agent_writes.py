@@ -4026,7 +4026,9 @@ async def test_ask_person_cancel_writes_nothing(monkeypatch) -> None:
     asked = deny(monkeypatch)
     calls = _ask_gateway(monkeypatch)
     out = await skill_projects.ask_person(LIVE, "priya@x.io", "Is it final?")
-    assert "Cancelled" in out and len(asked) == 1 and writes(calls) == []
+    # HRD-7: one vocabulary of card outcomes, as every other guarded tool.
+    assert out == card_outcome_text(CARD_DECLINED)
+    assert len(asked) == 1 and writes(calls) == []
 
 
 @pytest.mark.parametrize("call", [
