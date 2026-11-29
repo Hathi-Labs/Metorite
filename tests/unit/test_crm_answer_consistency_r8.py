@@ -351,6 +351,49 @@ async def test_a_symbol_and_a_no_break_space_keep_each_value(
     assert (asked.json()["total"], asked.json()["records"]) == (10, 1), asked.json()
 
 
+async def test_a_filter_reads_every_value_of_a_large_field(
+    af, app_engine, monkeypatch,
+) -> None:
+    """Task 4339: the read took the 500 most frequent values, so a second
+    owner of a short form, and a rare spelling, were not seen."""
+    p = af
+    seed(p, p.org_a)
+    rows = [(f"Zone {i:04d}", 1) for i in range(600)] * 2
+    # "Nagpur" sits in the first 500 values by count, "Nagina Road" past them.
+    rows += [("Nagpur", 10)] * 4 + [("Nagina Road", 20), ("North East", 100),
+                                    ("North East", 100), ("North-East", 1000)]
+    with p.admin_engine.begin() as c:
+        for i, (circle, ipf) in enumerate(rows):
+            row = _row(1000 + i, circle, "2027-03-10", ipf, 1, 1, 1)
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, "
+                "ext_id, name, fields) VALUES (CAST(:o AS uuid), 'Invoices', 'zoho', :e, "
+                ":e, CAST(:f AS jsonb))"),
+                {"o": p.org_a, "e": row["Name"], "f": json.dumps(row)})
+
+    async def total(circle: str) -> tuple[Any, int]:
+        got = await call(p, member(p.org_a), "GET",
+                         "/crm/aggregate?entity=module:Invoices&measure=sum&field=IPF_Charges"
+                         f"&field.Circle={circle}&field.Invoice_Date.from=2027-03-01"
+                         "&field.Invoice_Date.to=2027-03-31")
+        assert got.status_code == 200, got.text
+        return got.json()["total"], got.json()["records"]
+
+    # Two values start with "Nag", so it counts neither.
+    assert (await total("Nag"))[1] == 0
+    assert await total("Nagp") == (40, 4)
+    # The rare spelling counts with the frequent one.
+    assert await total("north%20east") == (1200, 3)
+    # A read that passes the guard counts the equal values that it read, and
+    # no short form.
+    from gateway.routes.crm import field_sql
+
+    monkeypatch.setattr(field_sql, "ALIAS_VALUES", 400)
+    assert (await total("Nagp"))[1] == 0
+    assert await total("nagpur") == (40, 4)
+    assert await total("north%20east") == (200, 2)
+
+
 async def test_the_term_fact_reaches_the_facts(af, app_engine, monkeypatch) -> None:
     from gateway.routes.crm.facts import crm_facts
 

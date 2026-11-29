@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
 > **Built 2026-11-29, task 4282:** a filter value keeps "+", "#" and a leading minus, and a no-break space no longer hides a record (§18.16.6).
 > **Built 2026-11-29, task 4280:** a text or picklist filter of a module counts only the value that the member asked for, in every script (§18.16.6).
 > **Built 2026-11-18, CRM-Q34-12 (task 3761):** a module route takes the API name or the label of a module. `modules.resolve_module` is the one resolver. It tries the API name, the folded API name, then the label, plural label and singular label. It never guesses between two modules, and an unknown module answers a 404 that names up to 3 close ones. The list, record, timeline, field list, field search, term and aggregate paths use it. No flag, no new tool. Fence: `tests/unit/test_crm_module_resolver.py`.
@@ -8610,6 +8611,10 @@ total of each of the first 2 fields, with the call's filters.
   before it, so "-5" is not "5". A short form never drops "+" or "#", and a
   value with a mark still makes a short form ambiguous. Both sides of the
   filter trim a no-break space (task 4282).
+- The read takes **every** distinct value of the field, because a short form
+  is sure only when each value was seen. The guard is `ALIAS_VALUES`
+  (100,000). A read that passes it counts the values equal to the asked one,
+  and no short form (task 4339).
 - `field_sql.text_matches` reads the distinct values of the field, and
   `terms.value_matches` counts each spelling of the value and each short
   form of it.
