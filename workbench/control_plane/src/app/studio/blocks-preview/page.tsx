@@ -126,6 +126,14 @@ export default function BlocksPreviewPage() {
               To see a refusal of the server, move a visit that is not done into Closed.
             </p>
           </section>
+
+          <section aria-label="Process flow" className={PANEL}>
+            <h2 className="mb-2 text-sm font-semibold text-foreground">Process flow</h2>
+            <FlowPreview />
+            <p className="mt-3 text-xs text-muted-foreground">
+              A read-only view of a workflow and its latest run. A run that is live updates its steps as they finish.
+            </p>
+          </section>
         </StudioDataContext.Provider>
 
         <StudioDataContext.Provider value={assetDoor}>
@@ -144,14 +152,6 @@ export default function BlocksPreviewPage() {
             </p>
           </section>
         </StudioDataContext.Provider>
-
-        <section aria-label="Process flow" className={PANEL}>
-          <h2 className="mb-2 text-sm font-semibold text-foreground">Process flow</h2>
-          <FlowPreview />
-          <p className="mt-3 text-xs text-muted-foreground">
-            A read-only view of a workflow and its latest run. A run that is live updates its steps as they finish.
-          </p>
-        </section>
 
         <StudioDataContext.Provider value={door}>
           <div className="grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2">
