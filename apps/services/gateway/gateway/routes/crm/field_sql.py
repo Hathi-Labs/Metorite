@@ -700,13 +700,17 @@ _ELSEWHERE_SQL = (
 
 #: SEM-4: the most filled fields that an ``unknown_field`` 422 names.
 FILLED_MAX = 8
+#: The most characters of a 422 that the chat tool reads
+#: (``crm_tools.CRM_DETAIL_MAX``). A test holds the two equal.
+DETAIL_READ_MAX = 800
 
 
-async def filled_hint(db: Any, org: str, module: str, finding: bool) -> str:
-    """SEM-4: the :data:`FILLED_MAX` most filled fields of *module* that the org
-    does not hide, and the filter operators that the module takes, as one
-    phrase for a 422. With no fill count, only the operators. *finding* is the
-    flag of the filter words (CRM-Q34-5)."""
+async def filled_hint(db: Any, org: str, module: str, finding: bool,
+                      room: int = DETAIL_READ_MAX) -> str:
+    """SEM-4: the filter operators that *module* takes, then its most filled
+    fields that the org does not hide, at most :data:`FILLED_MAX` and only as
+    many as fit in *room* characters. With no fill count, only the operators.
+    *finding* is the flag of the filter words (CRM-Q34-5)."""
     from gateway.routes.crm.fill_rank import annotate, read_fill
     from gateway.routes.crm.modules import _mapping
 
@@ -714,13 +718,23 @@ async def filled_hint(db: Any, org: str, module: str, finding: bool) -> str:
     defs = annotate(await _field_defs(db, module), await read_fill(db, org, entity),
                     module=True)
     filled = sorted((d for d in defs if d.visible and d.fill), key=lambda d: (-d.fill, d.key))
-    shown = ", ".join(_named(d.key, d.label) for d in filled[:FILLED_MAX])
-    head = f"The most filled fields are: {shown}. " if shown else ""
     ops = ("To filter, give field.<key>=<value>, or field.<key>.from and .to for a "
            "number or date field")
     if finding:
         ops += ", or a word " + ", ".join(w for w in FILTER_WORDS)
-    return f"{head}{ops}. "
+    ops += ". "
+    head, tail = "The most filled fields are: ", ". "
+    shown: list[str] = []
+    for d in filled[:FILLED_MAX]:
+        # A long label drops first, then the field itself: the key is the name
+        # that the next call needs.
+        for name in (_named(d.key, d.label), _quoted(d.key)):
+            if len(ops) + len(head) + len(", ".join([*shown, name])) + len(tail) <= room:
+                shown.append(name)
+                break
+        else:
+            break
+    return f"{ops}{head}{', '.join(shown)}{tail}" if shown else ops
 
 
 async def field_hint(db: Any, module: str, exc: HTTPException) -> HTTPException:
@@ -745,20 +759,24 @@ async def field_hint(db: Any, module: str, exc: HTTPException) -> HTTPException:
     if not org:
         return exc
     message = str(detail.get("message", ""))
-    # SEM-4: before the long list of keys, which the tool may cut.
-    legal = await filled_hint(db, str(org), module, module_find_allowed(org))
-    message = (message.replace("Its fields are:", f"{legal}Its fields are:", 1)
-               if "Its fields are:" in message else f"{message} {legal}".strip())
     rows = (await db.execute(text(_ELSEWHERE_SQL), {
         "agf_org": str(org), "agf_entities": others,
         "agf_name": str(asked).strip().lower(),
     })).fetchall() if others else []
+    elsewhere = ""
     if rows:
         names = ", ".join(_quoted(r[0]) for r in rows)
         # The hint goes FIRST: the tool cuts the message at 800 characters, and
         # the list of keys that follows can be long (verifier F2 of task 3693).
-        message = f"A field {_quoted(asked)} is on: {names}. Give that module as the " \
-                  f"entity. {message}"
+        elsewhere = (f"A field {_quoted(asked)} is on: {names}. Give that module as the "
+                     "entity. ")
+    # SEM-4: before the long list of keys, which the tool may cut, and in the
+    # room that the words before it leave.
+    first, mark, rest = message.partition("Its fields are:")
+    first = first if mark else f"{message} "
+    legal = await filled_hint(db, str(org), module, module_find_allowed(org),
+                              DETAIL_READ_MAX - len(elsewhere) - len(first))
+    message = f"{elsewhere}{first}{legal}{mark}{rest}".strip()
     return HTTPException(status_code=422, detail={**detail, "message": message})
 
 

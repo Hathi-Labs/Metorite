@@ -149,6 +149,7 @@ Fence: ``tests/unit/test_feed_crm_kinds_r8.py``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -1982,9 +1983,14 @@ async def aggregate(
     group_field, bucket = group_field or None, bucket or None
     fields, group_field2 = fields or None, group_field2 or None
     query = query or None
+    # SEM-4: the entity key that a refusal line may hold. A core slug once it
+    # is checked, and a module once the read resolved its name.
+    seen = _SEEN_ENTITY.set("")
     try:
-        _found, module = _check(entity, measure, group_by, group_field, field, bucket,
-                                fields)
+        found, module = _check(entity, measure, group_by, group_field, field, bucket,
+                               fields)
+        if found is not None:
+            _SEEN_ENTITY.set(found.slug)
         # CRM-Q20-3a: a core entity passes its field.<key> filters on. With an
         # overlay they filter the module. With none, compute refuses them.
         pairs = (field_pairs(request.query_params) if module is None
@@ -1997,16 +2003,20 @@ async def aggregate(
             link=True,
         )
     except HTTPException as exc:
-        await _count_refusal(entity, exc)
+        await _count_refusal(_SEEN_ENTITY.get(), exc)
         raise
+    finally:
+        _SEEN_ENTITY.reset(seen)
 
 
 async def _count_refusal(entity: str, exc: HTTPException) -> None:
     """SEM-4: the log line and the daily count of a refused query of a member:
-    a 422, or the 404 of a module. The code is the ``detail.code``, else
-    ``invalid`` (a 404: ``not_found``). The entity of a 404 is not counted,
-    because it names no module. The digest and a verified question call
-    :func:`compute`, so they count nothing."""
+    a 422 or a 404 that the route raises. FastAPI refuses a parameter of the
+    wrong type before the route runs, and that is not counted. The code is the
+    ``detail.code``, else ``invalid`` (a 404: ``not_found``). *entity* is a
+    real entity key or empty, which reads as ``unknown``, so no text of the
+    caller is logged. The digest and a verified question call :func:`compute`,
+    so they count nothing."""
     if exc.status_code not in (404, 422):
         return
     detail = exc.detail
@@ -2014,7 +2024,7 @@ async def _count_refusal(entity: str, exc: HTTPException) -> None:
     missing = exc.status_code == 404
     await record_semantic_refusal(
         current_tenant(), "crm", code or ("not_found" if missing else "invalid"),
-        "unknown" if missing else entity)
+        entity or "unknown")
 
 
 async def compute(
@@ -2072,6 +2082,12 @@ async def compute(
     )
 
 
+#: SEM-4: the entity key of the aggregate of this request, for its refusal
+#: line: empty until it names a real entity.
+_SEEN_ENTITY: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "crm_aggregate_entity", default="")
+
+
 def _query_nodes(query: str | None, module: str | None) -> tuple[QueryNode, ...] | None:
     """SEM-1b-1: the checked nodes of *query*, or None with no query. From an
     org off ``SEMANTIC_MODEL_ORGS``, and on a core entity, a query is a 422
@@ -2117,6 +2133,7 @@ async def _compute(
         # CRM-Q34-12: the paged path takes the API name too.
         async with _tenant_session() as db:
             module = resolve_module(await mirrored_modules(db), module)
+        _SEEN_ENTITY.set(f"{MODULE_PREFIX}{module}")
         paged = await _compute_pages(
             module, measure=measure, field=field, group_field=group_field,
             group_field2=group_field2, bucket=bucket, pairs=pairs, params=params,
@@ -2130,6 +2147,7 @@ async def _compute(
                 # CRM-Q34-12: a label or a plural gives the API name, and a
                 # miss is the 404 that names the close modules.
                 module = resolve_module(await mirrored_modules(db), module)
+                _SEEN_ENTITY.set(f"{MODULE_PREFIX}{module}")
             # CRM-Q20-3a: a core entity whose slot has an approved overlay
             # reads the module. With none, the read of today, unchanged.
             overlay = (

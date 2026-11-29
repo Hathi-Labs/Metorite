@@ -107,6 +107,7 @@ from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     GatewayRefusal,
     RefusalVoice,
+    is_refusal,
     refusals_as_text,
     response_body,
     route_template,
@@ -469,9 +470,10 @@ class RunReads:
     #: SEM-8: a facts read of this run served a verified question, so the
     #: run form of ``org_facts`` may read one (``org_facts_tools``).
     verified: bool = False
-    #: SEM-4: the ``crm_aggregate`` calls in a row that the gateway refused
-    #: with a 422. A total that answers sets it back to 0.
-    refused: int = 0
+    #: SEM-4: ``(entity, measure)`` → the ``crm_aggregate`` calls of that
+    #: query in a row that the gateway refused. A total of it that answers
+    #: sets it back.
+    refused: dict[tuple[str, str], int] = dataclasses.field(default_factory=dict)
 
     def spend(self, tool: str) -> str | None:
         """Count one read of *tool*. The budget line when the read is past
@@ -521,7 +523,7 @@ class _ToolCall:
     spare: bool = False
     #: True when a total of this call answered: the call read, so it counts.
     answered: bool = False
-    #: SEM-4: True when the gateway refused a total of this call with a 422.
+    #: SEM-4: True when the gateway refused a total of this call (404 or 422).
     rejected: bool = False
 
 
@@ -606,13 +608,13 @@ async def _spend(name: str, fn: Callable[..., Awaitable[str]], call: _ToolCall,
         # read of READ_BUDGET above, so a run of refusals still stops.
         reads.spare(name)
     if name == "crm_aggregate":
-        out = _one_repair(reads, call, out)
+        out = _one_repair(reads, _query_of(args, kwargs), call, out)
     if key is not None and isinstance(out, str) and not out.startswith("Refused"):
         reads.fields[key] = out
     return out
 
 
-#: SEM-4: the "Next:" line of the second refused total in a row. A query gets
+#: SEM-4: the "Next:" line of the second refusal of one query. A query gets
 #: one repair (``semantic_model.md`` §5 step 10).
 REPAIR_SPENT_NEXT = (
     "Next: That was the one repair. Tell the member in plain words what failed, "
@@ -620,17 +622,26 @@ REPAIR_SPENT_NEXT = (
 )
 
 
-def _one_repair(reads: RunReads, call: _ToolCall, out: str) -> str:
+def _query_of(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, str]:
+    """The query of one ``crm_aggregate`` call: its entity and its measure. A
+    repair keeps both and changes a field or a filter."""
+    entity = kwargs.get("entity", args[0] if args else "")
+    measure = kwargs.get("measure", args[2] if len(args) > 2 else "count")
+    return str(entity).strip().lower(), str(measure).strip().lower()
+
+
+def _one_repair(reads: RunReads, query: tuple[str, str], call: _ToolCall, out: str) -> str:
     """*out*, with :data:`REPAIR_SPENT_NEXT` in place of its "Next:" line when
-    this is the second total in a row that the gateway refused (SEM-4). A call
-    that answered sets the count back."""
+    this is the second refusal in a row of *query* (SEM-4). An answer that is
+    no refusal (a hint of the gateway) does not count, and a call that
+    answered sets the count of its query back."""
     if call.answered:
-        reads.refused = 0
+        reads.refused.pop(query, None)
         return out
-    if not call.rejected:
+    if not call.rejected or not is_refusal(out):
         return out
-    reads.refused += 1
-    if reads.refused < 2:
+    reads.refused[query] = reads.refused.get(query, 0) + 1
+    if reads.refused[query] < 2:
         return out
     return f"{out.split(chr(10) + 'Next:')[0]}\n{REPAIR_SPENT_NEXT}"
 
@@ -761,7 +772,7 @@ async def _aggregate_read(params: dict[str, Any]) -> dict[str, Any]:
     try:
         answer = await _get("/crm/aggregate", params) or {}
     except _GatewayError as exc:
-        if exc.status == 422 and call is not None:
+        if exc.status in (404, 422) and call is not None:
             call.rejected = True  # SEM-4: the one repair counts it
         if exc.status == 422 and call is not None and not call.long_used and not call.answered:
             # CRM-Q34-3: the route refused an argument and read nothing.

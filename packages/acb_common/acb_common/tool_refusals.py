@@ -42,6 +42,7 @@ Fences: ``tests/unit/test_projects_agent_refusals.py`` (F4, F5) and
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import re
 from collections.abc import Awaitable, Callable
@@ -61,6 +62,7 @@ __all__ = [
     "REFUSED",
     "SEMANTIC_REFUSALS",
     "SEMANTIC_REFUSAL_TTL_S",
+    "SEMANTIC_REFUSAL_WAIT_S",
     "WRAPPED_ATTR",
     "GatewayRefusal",
     "RefusalVoice",
@@ -84,6 +86,10 @@ REFUSED = "Refused:"
 #: (SEM-11) reads a whole week.
 SEMANTIC_REFUSALS = "semantic_refusals"
 SEMANTIC_REFUSAL_TTL_S = 8 * 24 * 3600
+#: The most seconds that the count waits for Redis, as ``mcp_use`` waits. The
+#: client sets no socket timeout, so a stalled server would else hold the
+#: refusal.
+SEMANTIC_REFUSAL_WAIT_S = 1.0
 #: The shape of an entity key: a core slug or ``module:<ApiName>``. Anything
 #: else reads as ``unknown``, so no text of a caller is logged.
 _ENTITY_KEY = re.compile(r"(?:module:)?[A-Za-z][A-Za-z0-9_]{0,79}")
@@ -93,10 +99,13 @@ _REFUSAL_CODE = re.compile(r"[a-z_]{1,40}")
 async def record_semantic_refusal(organization_id: str | None, source: str, code: str,
                                   entity: str) -> None:
     """One ``semantic.refusal`` line and one count for one refused query
-    (SEM-4). Both hold the org, the source, the code and the entity key, and
-    no value of the query. The count is a field ``<source>:<code>`` of the hash
-    of the UTC day, in the org's own Redis keys. A Redis fault never changes
-    the refusal."""
+    (SEM-4). Both hold the org, the source and the code, and the line holds
+    the entity key. No value of the query is in either. The caller passes only
+    an entity key that names a real entity, because this function checks its
+    shape and not that it exists. The count is a field ``<source>:<code>`` of
+    the hash of the UTC day, in the org's own Redis keys. A Redis fault or a
+    stall never changes the refusal: the count waits at most
+    :data:`SEMANTIC_REFUSAL_WAIT_S`."""
     org = str(organization_id or "")
     if not org:
         return
@@ -109,8 +118,12 @@ async def record_semantic_refusal(organization_id: str | None, source: str, code
         with organization_scope(org):
             redis = get_tenant_redis()
             day = key(SEMANTIC_REFUSALS, datetime.now(UTC).strftime("%Y%m%d"))
-            await redis.hincrby(day, f"{source}:{word}", 1)
-            await redis.expire(day, SEMANTIC_REFUSAL_TTL_S)
+
+            async def count() -> None:
+                await redis.hincrby(day, f"{source}:{word}", 1)
+                await redis.expire(day, SEMANTIC_REFUSAL_TTL_S)
+
+            await asyncio.wait_for(count(), SEMANTIC_REFUSAL_WAIT_S)
     except Exception as exc:  # a count is advice: the refusal stands
         _log.warning("semantic.refusal_count_failed", error_type=type(exc).__name__)
 

@@ -11,19 +11,23 @@ each key carries its tenant prefix.
 3. Two orgs count in two keys.
 4. An entity that is no entity key, and a code that is no code, read as
    ``unknown`` and ``invalid``.
-5. A Redis fault never changes the refusal. With no org, nothing is written.
+5. A Redis fault or a stall never changes the refusal, and a stall costs at
+   most a second. With no org, nothing is written.
 6. The aggregate route counts a 422 and a 404, and no other status.
 
 Non-vacuity (each mutation was run once, and the named test went red):
 
 * log the raw entity: ``test_a_caller_text_never_reaches_the_line`` fails;
 * drop ``expire``: ``test_one_refusal_counts_once_for_eight_days`` fails;
-* let a Redis fault raise: ``test_a_redis_fault_keeps_the_refusal`` fails.
+* let a Redis fault raise: ``test_a_redis_fault_keeps_the_refusal`` fails;
+* await the count with no limit: ``test_a_stalled_redis_costs_a_second`` fails.
 """
 
 from __future__ import annotations
 
 import ast
+import asyncio
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,8 +57,11 @@ class _Raw:
         self.hashes: dict[str, dict[str, int]] = {}
         self.ttls: dict[str, int] = {}
         self.fail: BaseException | None = None
+        self.stall = False
 
     async def hincrby(self, name: str, field: str, amount: int = 1) -> int:
+        if self.stall:
+            await asyncio.sleep(30)
         if self.fail is not None:
             raise self.fail
         fields = self.hashes.setdefault(name, {})
@@ -133,6 +140,16 @@ async def test_a_redis_fault_keeps_the_refusal(seam: tuple) -> None:
         "semantic.refusal", "semantic.refusal_count_failed"]
 
 
+async def test_a_stalled_redis_costs_a_second(seam: tuple) -> None:
+    raw, lines = seam
+    raw.stall = True
+    started = time.monotonic()
+    await asyncio.wait_for(
+        record_semantic_refusal(ORG_A, "crm", "unknown_field", "deals"), 10)
+    assert time.monotonic() - started < 5
+    assert lines.lines[-1][0] == "semantic.refusal_count_failed"
+
+
 async def test_no_org_writes_nothing(seam: tuple) -> None:
     raw, lines = seam
     await record_semantic_refusal(None, "crm", "unknown_field", "deals")
@@ -160,7 +177,8 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
     (HTTPException(422, {"code": "unknown_field", "message": "m"}),
      (ORG_A, "crm", "unknown_field", "module:Invoices")),
     (HTTPException(422, "plain words"), (ORG_A, "crm", "invalid", "module:Invoices")),
-    (HTTPException(404, "Module not found"), (ORG_A, "crm", "not_found", "unknown")),
+    (HTTPException(404, "Module not found"),
+     (ORG_A, "crm", "not_found", "module:Invoices")),
 ])
 async def test_the_route_counts_a_refusal(
     counted: list, exc: HTTPException, expected: tuple,
@@ -171,12 +189,26 @@ async def test_the_route_counts_a_refusal(
     assert counted == [expected]
 
 
+async def test_an_entity_that_names_nothing_reads_as_unknown(counted: list) -> None:
+    from gateway.routes.crm.aggregate import _count_refusal
+
+    await _count_refusal("", HTTPException(404, "Module not found"))
+    assert counted == [(ORG_A, "crm", "not_found", "unknown")]
+
+
 @pytest.mark.parametrize("status", [401, 403, 409, 500, 503])
 async def test_another_status_is_not_a_refused_query(counted: list, status: int) -> None:
     from gateway.routes.crm.aggregate import _count_refusal
 
     await _count_refusal("deals", HTTPException(status, "m"))
     assert counted == []
+
+
+def test_the_tool_reads_as_many_characters_as_the_hint_assumes() -> None:
+    from acb_skills import crm_tools
+    from gateway.routes.crm import field_sql
+
+    assert field_sql.DETAIL_READ_MAX == crm_tools.CRM_DETAIL_MAX
 
 
 def test_the_route_calls_the_count() -> None:
