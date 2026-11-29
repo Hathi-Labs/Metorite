@@ -133,7 +133,9 @@ around.
 - **An answer in use, a dismissal and a pick.** `crm_change_setup_answer`
   changes an answer in use: the purpose of a module, a key field or the
   meaning of revenue. Read the answers first with `crm_list_questions` and
-  `include_answered=true`. `crm_undo_dismissal` asks a dismissed question
+  `include_answered=true`. It cannot give an answer back to Metorite. For
+  that, an admin uses "Let Metorite choose" in the CRM settings, on the tab
+  Your answers. `crm_undo_dismissal` asks a dismissed question
   again. `crm_clear_my_question_pick` clears the member's own pick, and the
   answer of the organization does not change. Each shows a card first. A chat
   that read outside mail has none of the three. Then send an admin to the tab

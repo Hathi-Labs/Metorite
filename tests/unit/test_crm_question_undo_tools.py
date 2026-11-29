@@ -388,23 +388,39 @@ async def test_a_sum_and_none_of_these_reach_the_body(monkeypatch) -> None:
         {"amount": ["Sub_Total", "Tax"]}, {"amount": None}]
 
 
-async def test_auto_gives_an_admin_answer_back_to_the_ai(monkeypatch) -> None:
+@pytest.mark.parametrize("word", ["auto", "@auto", "Auto", " reset ", "Let Metorite choose",
+                                  "@anything"])
+@pytest.mark.parametrize("qid", ["key:Invoices:amount", "purpose:Invoices", "revenue"])
+async def test_auto_is_refused_with_no_request(qid: str, word: str, monkeypatch) -> None:
+    """No read shows what ``@auto`` writes: ``clear_parts`` puts back a cached
+    answer, or ``code_parts`` fills the part with another field, or revenue
+    asks again. So no card can show it, and the chat refuses it before any
+    request. Mutation: send ``@auto`` -> a PUT -> red."""
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch)
-    await _M.crm_change_setup_answer("key:Invoices:amount", "auto")
-    assert [c["json"] for c in writes(calls)] == [{"amount": "@auto"}]
+    out = await _M.crm_change_setup_answer(qid, word)
+    assert calls == [] and cards == []
+    assert out == _M._NO_AUTO
+    assert "Let Metorite choose" in out
+
+
+def test_the_agent_never_sends_auto() -> None:
+    """The string ``"@auto"`` is no value that the agent builds."""
+    source = inspect.getsource(_M)
+    assert '"@auto"' not in source.replace('``"@auto"``', "")
+    assert "_auto_effect" not in source
+
+
+async def test_none_on_a_purpose_stores_the_purpose_other(monkeypatch) -> None:
+    """As the answer route stores it (``questions.answer_item``). A null would
+    leave the module with no purpose."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    await _M.crm_change_setup_answer("purpose:Invoices", "none")
+    assert [c["json"] for c in writes(calls)] == [{"purpose": "other"}]
     context = cards[0]["context"]
-    assert "new answer: the choice of the AI, or none" in context
-    assert ("the part stays empty: totals use no field for it, and the CRM asks the "
-            "question again") in context
-
-
-async def test_auto_on_a_choice_of_the_ai_shows_no_card(monkeypatch) -> None:
-    cards = approve(monkeypatch)
-    calls = _gateway(monkeypatch)
-    out = await _M.crm_change_setup_answer("purpose:Invoices", "auto")
-    assert cards == [] and writes(calls) == []
-    assert "chose this answer already" in out
+    assert "new answer: None of these (the purpose Other)" in context
+    assert "what changes: «Invoices» gets the purpose Other." in context
 
 
 async def test_a_change_after_the_card_writes_nothing(monkeypatch) -> None:
@@ -532,25 +548,6 @@ async def test_a_change_with_no_shown_pick_still_says_that_hidden_picks_go(monke
     await _M.crm_change_setup_answer("key:Invoices:amount", "Sub Total")
     assert ("picks that go: Each pick of a member on this question goes, also a pick "
             "that equals the answer in use, which the card cannot show") in cards[0]["context"]
-
-
-@pytest.mark.parametrize(("qid", "base", "words"), [
-    ("revenue", _REVENUE, "each total of revenue reads Billed, the default"),
-    ("purpose:Invoices", {**_PURPOSE, "by": "admin"},
-     "the code decides it, or the CRM asks the question again"),
-])
-async def test_auto_says_what_happens_with_no_choice_of_the_ai(
-    qid: str, base: dict, words: str, monkeypatch,
-) -> None:
-    """``catalogue.clear_parts`` drops a part that the pipeline holds no answer
-    for. Mutation: promise a choice of the AI -> red."""
-    cards = approve(monkeypatch)
-    state = _State()
-    state.answered = [base]
-    calls = _gateway(monkeypatch, state)
-    await _M.crm_change_setup_answer(qid, "auto")
-    assert words in cards[0]["context"]
-    assert [list(c["json"].values()) for c in writes(calls)] == [["@auto"]]
 
 
 async def test_the_three_titles_take_no_join_of_card_summary(monkeypatch) -> None:

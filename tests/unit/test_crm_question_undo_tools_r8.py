@@ -181,3 +181,35 @@ async def test_the_change_card_names_the_picks_that_the_route_clears(
     left = (cursor_state(p, p.org_a, "zoho:questions") or {}).get("proposals") or {}
     assert qid not in left, left
     assert item_of(p, p.org_a, "Payment_Received")["purpose"] == "invoice"
+
+
+async def test_none_on_a_key_field_of_a_core_module_leaves_no_field(
+    q_env, app_engine, monkeypatch,
+) -> None:
+    """F3: ``code_parts`` gives a core entity its fixed columns, so a part
+    that leaves the item would come back filled. "None of these" stores
+    ``null`` with ``by: admin``, and ``entry_of`` reads a stored part before
+    code. So the card line "uses no field" and the entry agree."""
+    p = q_env
+    seed_a(p)
+    admin = _user(p.org_a)
+    body = (await call(p, admin, "GET", "/crm/questions?limit=200&all=1")).json()
+    core = {"Deals", "Leads", "Contacts", "Accounts"}
+    q = next((x for x in body["answered"] if x["kind"] == "key_field"
+              and x.get("module") in core and x.get("current") is not None
+              and x.get("none")), None)
+    assert q is not None, [(x["id"], x.get("current"), x.get("by")) for x in body["answered"]]
+    module, part = q["module"], q["part"]
+    cards = approve(monkeypatch)
+
+    out = await _as_tool(p, admin, monkeypatch,
+                         lambda: _M.crm_change_setup_answer(q["id"], "none"))
+
+    assert len(cards) == 1, out
+    words = {"amount": "the amount", "date": "the date", "status": "the status",
+             "parent": "the customer"}[part]
+    assert f"uses no field for {words}." in cards[0]["context"], cards[0]["context"]
+    entry = next(e for e in (await call(p, admin, "GET", "/crm/catalogue")).json()["entries"]
+                 if e["module"] == module)
+    assert part in entry["fields"] and entry["fields"][part] is None, entry
+    assert entry["by"][part] == "admin", entry

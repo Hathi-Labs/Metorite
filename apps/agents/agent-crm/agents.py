@@ -4790,12 +4790,20 @@ _CATALOGUE_PART_WORDS: dict[str, str] = {
 #: The org-level item of the catalogue (``crm_sync/catalogue.ORG_MODULE``).
 _ORG_MODULE = "@org"
 
-#: The value that puts a part back to the choice of Metorite: the AI or the
-#: code (``routes/crm/catalogue.AUTO``).
-_AUTO = "@auto"
+#: The words that ask to give a part back to Metorite (the UI's "Let Metorite
+#: choose", ``"@auto"``). The chat refuses them: no read shows what Metorite
+#: then picks, so no card can show what the route writes. This agent never
+#: sends ``"@auto"``.
+_AUTO_WORDS = frozenset({"auto", "reset", "let metorite choose",
+                         "the choice of metorite"})
 
-#: The words that ask for :data:`_AUTO` in ``choice``.
-_AUTO_WORDS = frozenset({"auto", "@auto", "reset", "the choice of metorite"})
+#: The refusal of those words, before any card.
+_NO_AUTO = (
+    "The chat does not give an answer back to Metorite, because no read shows what "
+    "Metorite would then choose. Nothing was changed. An admin uses \"Let Metorite "
+    "choose\" on the tab Your answers of the Open questions section of the CRM "
+    "settings, or gives the chat a field or a purpose."
+)
 
 #: The module part of the PUT path, as :data:`_LISTED_WRITES` spells it.
 _MODULE_NAME = re.compile(_CATALOGUE_MODULE)
@@ -5044,24 +5052,6 @@ def _answered(body: dict[str, Any], qid: str) -> dict[str, Any] | None:
                  if isinstance(q, dict) and q.get("id") == qid), None)
 
 
-def _auto_effect(q: dict[str, Any], part: str) -> str:
-    """What ``@auto`` does to *part*, in true words. ``catalogue.clear_parts``
-    puts back the answer that the pipeline of the AI cached for the module.
-    With none, the part leaves the stored item: a key part is then empty and
-    asks its question again, a purpose is decided by the code or asked again,
-    and revenue reads Billed, the default (``catalogue.DEFAULT_REVENUE``)."""
-    what = _question_label(q)
-    if part == "revenue":
-        return ("The meaning of revenue goes back to the answer of the AI. With no "
-                "answer of the AI, each total of revenue reads Billed, the default.")
-    if part == "purpose":
-        return (f"The purpose of {what} goes back to the choice of the AI. With no choice "
-                "of the AI, the code decides it, or the CRM asks the question again.")
-    return (f"{_CATALOGUE_PART_WORDS[part].capitalize()} of {what} goes back to the choice "
-            "of the AI. With no choice of the AI, the part stays empty: totals use no "
-            "field for it, and the CRM asks the question again.")
-
-
 def _picks_that_go(q: dict[str, Any]) -> str:
     """The card line of the picks that a change clears. The read hides a pick
     that equals the answer in use (``questions.live_proposals``), and the
@@ -5079,15 +5069,19 @@ def _change_plan(
     q: dict[str, Any], part: str, choice: str, fields: Any,
 ) -> tuple[dict[str, Any] | None, str]:
     """The value, its words and what changes, or the words of a refusal."""
-    if _norm(choice) in _AUTO_WORDS and not fields:
-        if q.get("by") != "admin":
-            return None, ("The AI or the code chose this answer already, so nothing was "
-                          "changed.")
-        return {"value": _AUTO, "label": "the choice of the AI, or none",
-                "effect": _auto_effect(q, part)}, ""
+    if _norm(choice) in _AUTO_WORDS or _norm(choice).startswith("@"):
+        return None, _NO_AUTO
     found, refusal = _answer_plan(q, choice, fields)
     if found is None:
         return None, refusal
+    if part == "purpose" and found["value"] is None:
+        # "None of these" on a purpose is the purpose Other, as the answer
+        # route stores it (``questions.answer_item``). A PUT of null would
+        # leave the module with no purpose at all.
+        if q.get("current") == "other":
+            return None, "That is the answer in use already, so nothing was changed."
+        return {"value": "other", "label": "None of these (the purpose Other)",
+                "effect": _answer_effect(q, None)}, ""
     if found["value"] == q.get("current"):
         return None, "That is the answer in use already, so nothing was changed."
     label = found["label"] if found["label"] is not None else "None of these"
@@ -5107,12 +5101,14 @@ async def crm_change_setup_answer(
 
     ``question_id`` is the id of an answered question, as crm_list_questions
     with include_answered=true shows it. ``choice`` is the key or the label of
-    one answer, "none" for "None of these", or "auto" to give the part back
-    to the choice of the AI. With no choice of the AI, a key part is then
-    empty. For the amount of a module, ``fields`` gives a
+    one answer, or "none" for "None of these": a key field then uses no
+    field, and a module gets the purpose Other. The chat never gives an
+    answer back to Metorite, and refuses "auto". For the amount of a module, ``fields`` gives a
     sum of 2 to 5 currency fields in place of ``choice``. An open question
     takes crm_answer_setup_question."""
     qid = _question_segment(question_id)
+    if _norm(choice) in _AUTO_WORDS or _norm(choice).startswith("@"):
+        return _NO_AUTO
     body = await _read_questions(everything=True)
     q = _answered(body, qid)
     if q is None:
@@ -5173,8 +5169,7 @@ async def crm_change_setup_answer(
     out = f"Changed the answer about {_question_label(q)}: {plan['label']}. {plan['effect']}"
     if row.get("version") is not None:
         out += f" The field map is at version {row.get('version')} now."
-    return (out + " To undo it, call this tool again with the answer of before, or with "
-            'choice="auto" to give it back to the choice of the AI.')
+    return out + " To undo it, call this tool again with the answer of before."
 
 
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
