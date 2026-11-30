@@ -34,6 +34,8 @@
 -- CONTENT, never by number (R1).
 -- ============================================================================
 
+SET lock_timeout = '5s';
+
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS pm_github_repos (
