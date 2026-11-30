@@ -600,7 +600,15 @@ jobs:
           # [...-False-tier-fast], and the log shows no cause. `faulthandler_timeout`
           # prints the stack of every thread when one test runs over 900 s. It kills
           # nothing, and no test takes more than 260 s.
+          # CIV-4e-2 (task 4499). `-n 4 --dist loadfile`: the runner has 4 vCPU, so
+          # 4 pytest-xdist workers run the shard's group, one FILE at a time each.
+          # pytest-split picks the group in each worker, and the result is the same.
+          # tests/conftest.py gives each worker its own R8 databases on the two
+          # services (`acb_tenant_gw0`, `cc_platform_gw0`, ...). No `-x`, as above.
+          # scripts/ci_pc/run_suite.sh swaps this literal for `-n 0` on the PC.
+          # Fences: test_xdist_worker_databases.py, test_ci_unit_guard.py, test_ci_pc.py.
           uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
+            -n 4 --dist loadfile \
             $(python3 scripts/fences.py pytest-ignore) \
             --splits ${{ steps.pick.outputs.splits }} --group ${{ matrix.shard }} \
             --splitting-algorithm duration_based_chunks \

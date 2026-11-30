@@ -204,8 +204,12 @@ if [ -n "$SELECT_FILE" ]; then
              --ctx "steps.pick.outputs.paths=$(tr '\n' ' ' < "$SELECT_FILE")"
              --ctx "needs.changes.outputs.shards=[1,2,3,4,5,6]")
 fi
+# CIV-4e-2 (task 4499). pr-check runs each shard under 4 pytest-xdist workers.
+# Here a shard container has a 4 GB cap, sized for ONE pytest process, and this
+# PC runs more shards instead. So `-n 0` turns the workers off.
 for i in $(seq 1 "$SHARDS"); do
-  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS"
+  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS" \
+    "--replace=-n 4 --dist loadfile=>-n 0"
 done
 job lint "" lint
 job migrations "ci-ladder-$TAG" migrations

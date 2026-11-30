@@ -141,6 +141,12 @@ def test_every_shard_runs_and_writes_a_report() -> None:
     assert "-o faulthandler_timeout=900" in run
     assert "junit_family=xunit1" in run
     assert "--junitxml=" in run
+    # CIV-4e-2: 4 pytest-xdist workers, one file at a time each. tests/conftest.py
+    # gives each worker its own R8 databases. No `-x`: one run reports every
+    # failure. The guard below reads the controller's one report.
+    assert "-n 4 --dist loadfile" in run
+    assert " -x " not in f" {run} "
+    assert "--junitxml=junit/shard-${{ matrix.shard }}.xml" in run
 
 
 def test_the_timings_file_exists() -> None:

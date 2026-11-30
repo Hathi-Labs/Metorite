@@ -102,6 +102,17 @@ def test_the_local_shard_count_rewrites_the_split_that_pr_check_names():
     assert '"--replace=--splits 6=>--splits $SHARDS"' in _RUN_SUITE
 
 
+def test_the_local_shards_run_without_xdist_workers():
+    # CIV-4e-2. pr-check runs 4 xdist workers in each shard. A PC shard has a
+    # 4 GB cap for one pytest process, so run_suite.sh swaps the literal for
+    # `-n 0`. The swap is an error when the text is gone, so pr-check keeps it.
+    run = steps.render("test", _CTX, {}, {"-n 4 --dist loadfile": "-n 0"}).split(
+        "== Run unit tests")[1]
+    assert "--reruns 1 \\\n  -n 0 \\" in run
+    assert "-n 4" not in run and "--dist" not in run
+    assert '"--replace=-n 4 --dist loadfile=>-n 0"' in _RUN_SUITE
+
+
 def test_a_replacement_that_matches_nothing_is_an_error():
     # A silent miss would run 12 groups of a 6-way split: half the suite twice.
     with pytest.raises(SystemExit, match="not found"):

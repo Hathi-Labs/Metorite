@@ -2,9 +2,139 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
+import time
 
 import pytest
+
+# ── CIV-4e-2 (task 4499): one database pair for each pytest-xdist worker ────
+#
+# pr-check runs each unit shard under pytest-xdist (`-n 4 --dist loadfile`).
+# The R8 suites build their schema in the databases of
+# TENANT_LADDER_DATABASE_URL and CUSTOMER_CONSOLE_DATABASE_URL, and the files
+# share those two databases one after the other. Four workers on ONE pair
+# would run four files at once on the same rows, and a session sweep of one
+# worker would delete the organizations of another.
+#
+# So each worker gets its own pair on the same server: the database name plus
+# `_<worker id>`, for example `acb_tenant_gw0`. `loadfile` keeps each file on
+# one worker, so a worker sees what a serial run of its own files sees. A
+# dedicated database of a suite takes its name from the worker database, so it
+# is private to the worker too.
+#
+# The rewrite runs at import, before the launch snapshots below and before any
+# test module reads a DSN. A run with no worker, or with no DSN, changes
+# nothing. A failed CREATE stops the worker: a worker that quietly kept the
+# shared pair would race the other workers.
+# Fence: tests/unit/test_xdist_worker_databases.py.
+
+#: The ids that pytest-xdist gives its workers. Anything else is refused,
+#: because the id becomes part of a database name.
+_XDIST_WORKER_ID = re.compile(r"^gw\d{1,3}$")
+#: The R8 variables that get a database for each worker.
+XDIST_DATABASE_VARS = ("TENANT_LADDER_DATABASE_URL", "CUSTOMER_CONSOLE_DATABASE_URL")
+#: Set to the worker id after the rewrite. A second import of this file, or a
+#: pytest that a test starts in a subprocess, then keeps the worker's pair and
+#: does not add a second suffix.
+XDIST_DONE = "_ACB_XDIST_WORKER_DATABASES"
+#: SQLSTATE 42P04 and 55006.
+_DUPLICATE_DATABASE = "42P04"
+_OBJECT_IN_USE = "55006"
+
+
+def worker_database_urls(environ) -> dict[str, str]:
+    """The DSN of each R8 variable for this pytest-xdist worker.
+
+    Empty outside a worker, after the rewrite, and for each variable that is
+    unset. The server, the user and the driver stay. Only the name changes.
+    """
+    worker = environ.get("PYTEST_XDIST_WORKER", "").strip()
+    if not worker or environ.get(XDIST_DONE, "") == worker:
+        return {}
+    if not _XDIST_WORKER_ID.match(worker):
+        raise RuntimeError(
+            f"PYTEST_XDIST_WORKER is {worker!r}, not a pytest-xdist id like 'gw0'. "
+            "The id names a database, so the R8 setup refuses it (CIV-4e-2)."
+        )
+    from sqlalchemy.engine import make_url
+
+    urls: dict[str, str] = {}
+    for var in XDIST_DATABASE_VARS:
+        dsn = environ.get(var, "").strip()
+        if not dsn:
+            continue
+        url = make_url(dsn)
+        if not url.database or '"' in url.database:
+            raise RuntimeError(f"{var} names no usable database (CIV-4e-2)")
+        urls[var] = url.set(database=f"{url.database}_{worker}").render_as_string(
+            hide_password=False
+        )
+    return urls
+
+
+def create_worker_database(base_dsn: str, dsn: str, *, tries: int = 5) -> None:
+    """CREATE the database of *dsn* on the server of *base_dsn*, if it is missing.
+
+    It connects to the base database, which exists. A database that is already
+    there stays, as the base database stays between two local runs. Another
+    run that creates the same name first is not an error. "template1 is in
+    use" (55006) gets another try after one second.
+    """
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.pool import NullPool
+
+    base = make_url(base_dsn)
+    if base.drivername == "postgresql+asyncpg":
+        base = base.set(drivername="postgresql+psycopg")
+    name = make_url(dsn).database
+    eng = create_engine(base, isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    try:
+        with eng.connect() as c:
+            for attempt in range(tries):
+                if c.execute(
+                    text("SELECT 1 FROM pg_database WHERE datname = :d"), {"d": name}
+                ).first():
+                    return
+                try:
+                    c.execute(text(f'CREATE DATABASE "{name}"'))
+                    return
+                except DBAPIError as exc:
+                    state = getattr(exc.orig, "sqlstate", None)
+                    if state == _DUPLICATE_DATABASE:
+                        return
+                    if state != _OBJECT_IN_USE or attempt == tries - 1:
+                        raise
+                time.sleep(1)
+    finally:
+        eng.dispose()
+
+
+def point_the_worker_at_its_own_databases(environ=os.environ, create=create_worker_database):
+    """Give this pytest-xdist worker its own R8 databases. Return the new DSNs.
+
+    Every CREATE runs before the first variable changes, so a failure leaves
+    the environment as it was.
+    """
+    urls = worker_database_urls(environ)
+    for var, dsn in urls.items():
+        create(environ[var], dsn)
+    for var, dsn in urls.items():
+        environ[var] = dsn
+    if "TENANT_LADDER_DATABASE_URL" in urls:
+        # The controller took this snapshot of the SHARED database before it
+        # started the worker, and the worker inherits it. The setdefault below
+        # would keep it, so the worker sets its own.
+        environ["_ACB_TENANT_LADDER_URL_AT_LAUNCH"] = urls["TENANT_LADDER_DATABASE_URL"]
+    worker = environ.get("PYTEST_XDIST_WORKER", "").strip()
+    if worker:
+        environ[XDIST_DONE] = worker
+    return urls
+
+
+point_the_worker_at_its_own_databases()
 
 # Snapshot DATABASE_URL before any test module imports. `import litellm`
 # (reached through acb_llm by several test modules) calls load_dotenv() at

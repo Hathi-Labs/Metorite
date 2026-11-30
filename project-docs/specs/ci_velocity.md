@@ -23,6 +23,8 @@ CIV-33e are BUILT.
 
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
+**CIV-4e-2 is BUILT on 2026-11-30** (task 4499, branch `civ4e2`). Each pr-check
+unit shard runs 4 pytest-xdist workers, and each worker has its own R8 databases.
 
 **CIV-30 is BUILT on 2026-11-13** (task 3055, branch
 `civ30-green-pointer-mt-b1b2dd41`). HIGH tier. When the batch of a push
@@ -512,7 +514,9 @@ test of the group must pass before the merge.
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
 
 **Status: CIV-4e-1 is BUILT (2026-11-30).** Branch `civ4e-mt-58dbaa7c`, task 4495.
-The other slices are open. HIGH tier, because the slices touch the merge gate.
+**CIV-4e-2 is BUILT (2026-11-30).** Branch `civ4e2`, task 4499. The pr-check run
+of its pull request is the live test. The other slices are open. HIGH tier,
+because the slices touch the merge gate.
 
 **The measurement (2026-11-30).** The audit read the jobs API for 25 pr-check runs.
 
@@ -543,7 +547,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | Slice | Rung | Gate | What |
 |---|---|---|---|
 | 4e-1 | 0 | AGENT-SAFE | The timings land every day. This slice. The refresh records each new slow scanner. The fence reads the diff. gitleaks allows one fake value |
-| 4e-2 | 1 | AGENT-SAFE, HIGH | pytest-xdist in each shard, with one database for each worker. R8 work |
+| 4e-2 | 1 | AGENT-SAFE, HIGH | BUILT (task 4499). pytest-xdist in each shard, with one database for each worker. R8 work |
 | 4e-3 | 1 | AGENT-SAFE | CIV-9: one template database for the R8 files (the row above) |
 | 4e-4 | 2 | AGENT-SAFE | Each FULL shard gets its own file list. Collection goes from 3.3 min to 0.5 min |
 | 4e-5 | 2 | AGENT-SAFE | A sharper selection. The CIV-32 repair works across a merge of main |
@@ -597,6 +601,44 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 `tests/unit/test_refresh_test_durations.py`.
 **Verify:** `uv run pytest tests/unit/test_scanner_budget.py tests/unit/test_refresh_test_durations.py -q`,
 and `gitleaks detect` over the diff of the next refresh PR gives no finding.
+
+**CIV-4e-2 as built.**
+
+- The step "Run unit tests (this shard)" of pr-check adds `-n 4 --dist loadfile`.
+  The runner has 4 vCPU. `loadfile` keeps each file on one worker, in its order.
+- Every file runs under xdist. No file runs in a second, serial pass. The R8
+  files are about two thirds of the test time, so a serial pass would keep
+  most of the cost.
+- `tests/conftest.py` gives each worker its own pair of R8 databases. It runs
+  at import, before the launch snapshots and before a test module reads a DSN.
+- The worker database takes the base name plus the worker id, for example
+  `acb_tenant_gw0` and `cc_platform_gw0`. It is on the same server as the base.
+- The conftest creates a missing worker database and keeps one that exists.
+  A failed CREATE stops the worker. A worker never falls back to the shared pair.
+- A worker sees what a serial run of its own files sees. A dedicated database
+  of a suite takes its name from the worker database, so it is private too.
+- The worker also sets `_ACB_TENANT_LADDER_URL_AT_LAUNCH` to its own DSN. The
+  marker `_ACB_XDIST_WORKER_DATABASES` stops a second suffix in a subprocess.
+- The roles are global to the server. The audit found a separate role name in
+  each file, and each shared role is made in a block that catches a duplicate.
+  Each `pg_terminate_backend` names one database.
+- `scripts/pytest_only_selected.py` keeps its two variables in an xdist
+  controller. Each worker reads the list and then takes them out. Before this
+  change, each worker would collect the whole tree.
+- The step keeps no `-x`, as before. One run reports every failure. The batch
+  shards and deploy.yml do not change.
+- `scripts/ci_pc/run_suite.sh` replaces the flags with `-n 0`. A PC shard has a
+  4 GB cap for one pytest process.
+- `pytest-xdist>=3.6` joins the dev group, and `uv.lock` holds 3.8.0.
+
+**Fences.** `tests/unit/test_xdist_worker_databases.py` (R8, in the `must_run`
+list), `tests/unit/test_pytest_only_selected.py`,
+`tests/unit/test_ci_unit_guard.py`, `tests/unit/test_ci_pc.py` and
+`tests/unit/test_deploy_pipeline.py`.
+**Verify:** run each of the five files with `uv run pytest <file> -q`, with
+both R8 variables set. The live test is one FULL pr-check run of the pull
+request. Its shards must be green, and the test step of each shard must take
+about one third of its time before the change.
 
 ### CIV-4c · Every R8 skip of a release runs in the R8 gate (HIGH: deploy path)
 

@@ -563,7 +563,8 @@
       "tests/unit/test_workflows_run_steps_r8.py",
       "tests/unit/test_workflows_timer_r8.py",
       "tests/unit/test_workflows_trigger_state_r8.py",
-      "tests/unit/test_workflows_triggers_r8.py"
+      "tests/unit/test_workflows_triggers_r8.py",
+      "tests/unit/test_xdist_worker_databases.py"
     ]
   }
 }
