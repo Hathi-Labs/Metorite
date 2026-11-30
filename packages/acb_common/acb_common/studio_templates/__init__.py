@@ -7,6 +7,11 @@ creates, publishes and installs a copy for a member in one step.
 
 A template holds no colour, no size in px and no credential (D12, the manifest
 conformance fence). ``tests/unit/test_studio_templates.py`` holds the registry.
+
+MKT-1 grows this folder into the one first-party registry of the App Store
+(``app_marketplace.md`` section 5). A template with a listing file in ``store/``
+is a listing. ``bundles.py`` reads the store files, and
+``tests/unit/test_studio_bundles.py`` holds them.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-__all__ = ["TEMPLATE_IDS", "TemplateInfo", "get_template", "list_templates"]
+__all__ = ["TEMPLATE_IDS", "TemplateInfo", "get_template", "list_listings", "list_templates"]
 
 _DIR = Path(__file__).resolve().parent
 
@@ -58,3 +63,7 @@ def list_templates() -> list[TemplateInfo]:
         doc = _load(tid)
         out.append(TemplateInfo(id=doc["id"], name=doc["name"], purpose=doc["purpose"]))
     return out
+
+
+# Imported last: ``bundles`` reads ``TEMPLATE_IDS`` and ``get_template`` of this module.
+from acb_common.studio_templates.bundles import list_listings  # noqa: E402
