@@ -39,6 +39,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import HTTPException
 
 _log = get_logger("crm.text_asks")
@@ -64,7 +65,7 @@ PICK_MAX = 200
 
 #: The replies of a settle, in plain words.
 REPLY_MOVED = "That question changed, so nothing was saved. Ask me again for the latest figure."
-REPLY_FAILED = "That choice did not save. You can answer it in the Metorite web app."
+REPLY_FAILED = branded("That choice did not save. You can answer it in the Metorite web app.")
 
 
 def _key(member: str, channel: str) -> Any:

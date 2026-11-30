@@ -43,6 +43,9 @@ is the one shape of that stamp, and the Projects routes import it from here.
 :data:`CLIENT_LABELS` and :func:`client_label` give the name of a stamp.
 EA-19b adds the box stamp ``mcp:box:<slug>-<8 hex>`` (spec §10.9), and
 :func:`box_tokens_enabled` is the one reader of the box-token flag.
+SW-77a adds the box scope :data:`BOX_RUNNER`, its pairs
+:data:`BOX_WRITE_ROUTES`, the rules of the heartbeat body, and
+:func:`box_health_allowed`, the one reader of ``agent_box_health_orgs``.
 
 **The app door (MCP-P1a, spec §19).** The app scopes come from
 ``acb_common.app_manifests`` (:data:`APP_SCOPES`), and :func:`covered_scopes`
@@ -98,6 +101,25 @@ SUPPORTED_SCOPES: tuple[str, ...] = (
 #: The scopes the resource itself needs. ``offline_access`` is not one: the MCP
 #: specification says a resource does not advertise it (spec §8).
 RESOURCE_SCOPES: tuple[str, ...] = (*FIXED_RESOURCE_SCOPES, *APP_SCOPES)
+
+#: SW-77a (``agent_coordination.md`` SW-77a, Q18). The scope of a box runner.
+#: ⚠️ It is a BOX scope, not a resource scope. It is not in
+#: :data:`SUPPORTED_SCOPES`, so :func:`parse_scope` drops it, and
+#: ``/authorize``, the consent page and ``/oauth/token`` never grant it.
+#: :func:`read_only` drops it too. Only the box mint takes it
+#: (:func:`parse_box_scope`), and it stands alone on its token
+#: (:data:`BOX_RUNNER_ALONE`). :func:`effective_scopes` counts it only for a
+#: token of credential ``box``. It covers the pairs of
+#: :data:`BOX_WRITE_ROUTES` and nothing else. Fence:
+#: ``tests/unit/test_agent_box_health_r8.py``.
+BOX_RUNNER = "box:runner"
+
+#: Every box scope, in the canonical order.
+BOX_SCOPES: tuple[str, ...] = (BOX_RUNNER,)
+
+#: SW-77a. The 422 code of a box mint that names :data:`BOX_RUNNER` with
+#: another scope. The runner token is a second token with this scope alone.
+BOX_RUNNER_ALONE = "box_runner_alone"
 
 
 def covered_by(scope: str) -> str | None:
@@ -179,6 +201,33 @@ def scope_string(scopes: Iterable[str]) -> str:
     return " ".join(s for s in SUPPORTED_SCOPES if s in wanted)
 
 
+def box_scopes_in(value: str | Iterable[str] | None) -> tuple[str, ...]:
+    """The box scopes that *value* names, in the canonical order (SW-77a).
+
+    *value* is a space-separated scope string or a list of scopes. Any other
+    word is ignored, so the answer is a subset of :data:`BOX_SCOPES`.
+    """
+    if value is None:
+        return ()
+    words = value.split(" ") if isinstance(value, str) else [str(v) for v in value]
+    named = set(words)
+    return tuple(s for s in BOX_SCOPES if s in named)
+
+
+def parse_box_scope(value: str | None) -> tuple[str, ...]:
+    """:func:`parse_scope` of a box mint, then each box scope that *value*
+    names (SW-77a). Only the box mint calls it. A malformed token still
+    raises ``ValueError``."""
+    return (*parse_scope(value), *box_scopes_in(value))
+
+
+def box_scope_string(scopes: Iterable[str]) -> str:
+    """:func:`scope_string`, then each box scope of *scopes* (SW-77a). The
+    mint and the rotation of a box token write their token scope with it."""
+    held = list(scopes)
+    return " ".join(w for w in (scope_string(held), *box_scopes_in(held)) if w)
+
+
 # ── What a token may do (EA-17c-3, D-EA-13 rule 2, spec §7.1 step 4) ────────
 #
 # ⚠️ A token minted at ``approve`` carries every resource scope that the agent
@@ -201,7 +250,8 @@ def _token_scopes(token_scope: str | None) -> set[str]:
 
 
 def effective_scopes(
-    token_scope: str | None, connection_scopes: Iterable[str]
+    token_scope: str | None, connection_scopes: Iterable[str], *,
+    credential: str | None = None,
 ) -> frozenset[str]:
     """The resource scopes that a token may use NOW. The ONE rule.
 
@@ -211,9 +261,29 @@ def effective_scopes(
     malformed token scope gives no scope. ``offline_access`` is never in the
     answer. The edge bearer check calls it on each call, and
     :func:`granted_scope` and ``agent_tokens.ceiling_of`` build on it.
+
+    SW-77a (Q18): a box scope (:data:`BOX_SCOPES`) counts only when
+    *credential* is :data:`BOX_CREDENTIAL` and the token AND the connection
+    both name it. Then it stands alone: the answer holds the box scopes and
+    no resource scope. A token of any other credential never holds one,
+    whatever its rows say. ``granted_scope`` and ``ceiling_of`` pass no
+    credential, so a box scope never reaches a token answer or a ceiling.
     """
-    return frozenset(
-        covered_scopes(_token_scopes(token_scope)) & covered_scopes(connection_scopes))
+    held = list(connection_scopes)
+    if credential == BOX_CREDENTIAL and _well_formed(token_scope):
+        boxed = set(box_scopes_in(token_scope)) & set(box_scopes_in(held))
+        if boxed:
+            return frozenset(boxed)
+    return frozenset(covered_scopes(_token_scopes(token_scope)) & covered_scopes(held))
+
+
+def _well_formed(token_scope: str | None) -> bool:
+    """True when :func:`parse_scope` reads *token_scope* with no error."""
+    try:
+        parse_scope(token_scope)
+    except ValueError:
+        return False
+    return True
 
 
 def granted_scope(token_scope: str | None, connection_scopes: Iterable[str]) -> str:
@@ -319,6 +389,12 @@ RUN_HANDOFF_TO_KINDS: tuple[str, ...] = ("run", "lane", "member")
 #: SW-118. The code of the 422 of a taker that the gateway refuses. The detail
 #: names the kind too, and the edge maps each kind to one fixed text.
 RUN_HANDOFF_TO_REFUSED = "handoff_to_refused"
+#: AP-16 (``waiting_on_me.md`` §4.5, D239). The longest address in ``for`` of
+#: ``ask_on_task``: the person that the question is for.
+RUN_ASK_FOR_MAX = 254
+#: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
+#: maps it to one fixed text, and no text echoes the input.
+RUN_ASK_FOR_REFUSED = "ask_for_refused"
 
 
 def answer_change_enabled() -> bool:
@@ -340,6 +416,19 @@ def task_checks_enabled() -> bool:
     ``tools/list``. So both units need the same value.
     """
     return bool(get_settings().agent_task_checks_enabled)
+
+
+def agent_review_enabled() -> bool:
+    """True when ``agent_review_enabled`` is on (SW-18a).
+
+    The ONE reader of the flag, for both units. While it is false, the
+    gateway answers 404 on the approve route (``POST /projects/tasks/{id}/
+    agent-review``), and an agent's move to done goes to done whatever the
+    policy ``review_required`` says. The edge leaves the review sentences and
+    the review note out of its tool texts and results. So both units need the
+    same value.
+    """
+    return bool(get_settings().agent_review_enabled)
 
 
 @functools.lru_cache(maxsize=16)
@@ -702,6 +791,72 @@ def sequence_marks_allowed(organization_id: object) -> bool:
         return False
     orgs = _parse_orgs(str(get_settings().sequence_marks_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
+
+
+def box_health_allowed(organization_id: object) -> bool:
+    """True when ``agent_box_health_orgs`` allows *organization_id* (SW-77a).
+
+    The ONE reader of ``AGENT_BOX_HEALTH_ORGS``, for both units. It keeps the
+    box heartbeat dark: the edge hides ``report_box_health`` for an
+    organization that it refuses, and the gateway route answers 404. The
+    shape and the parser are those of ``sequence_marks_orgs``, and the
+    default is empty. The caller passes the organization of the session or
+    of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_box_health_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+# ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
+#
+# ONE copy of each rule of the heartbeat body, for both units: the gateway
+# route checks the body against them (422), and the edge offers them in the
+# input schema of ``report_box_health``. The CHECKs of the migration hold the
+# same ranges and lists. Each value is untrusted display data of the box.
+
+#: The route of ``report_box_health``. A pair of :data:`MCP_WRITE_ROUTES` and
+#: of :data:`BOX_WRITE_ROUTES`.
+BOX_HEALTH_ROUTE = "/agent-box-health"
+#: The ``detail`` of the 403 of a box pair from a caller that is not a box
+#: with :data:`BOX_RUNNER`. Never a 401, so a client keeps its token.
+BOX_ONLY_CODE = "box_only"
+#: The ``detail`` of the 403 of any other pair from a connection that holds
+#: :data:`BOX_RUNNER`. The runner scope covers its pairs and nothing else.
+BOX_RUNNER_ONLY_CODE = "box_runner_only"
+#: The closed lists of the three states. ``account_state`` is best effort.
+BOX_SIGN_IN_STATES: tuple[str, ...] = ("signed_in", "signed_out", "unknown")
+BOX_ACCOUNT_STATES: tuple[str, ...] = ("ok", "rate_limited", "unknown")
+BOX_QUOTA_STATES: tuple[str, ...] = ("ok", "near_limit", "limited", "unknown")
+#: The keys of ``idle_counts``: the states of ``scripts/idle_work.py``. Each
+#: holds ``did`` and ``would`` only. Counts only: no item detail leaves a box.
+BOX_IDLE_KEYS: tuple[str, ...] = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "UNKNOWN")
+BOX_IDLE_LEAF_KEYS: tuple[str, ...] = ("did", "would")
+#: The ranges. Memory and disk in MB, the load of one minute, the sessions.
+BOX_MB_MAX = 10_000_000
+BOX_LOAD_MAX = 1000
+BOX_SESSIONS_MAX = 1000
+#: The longest ``account_note``, in characters. No control character: a
+#: character of :data:`BOX_NOTE_CONTROL` (the Unicode class Cc) is a 422.
+BOX_NOTE_MAX = 200
+BOX_NOTE_CONTROL = r"[\x00-\x1f\x7f-\x9f]"
+#: ``leases``: at most this many kinds, each kind of this shape, and each
+#: count from 0 to :data:`BOX_COUNT_MAX`. The idle counts share the cap.
+BOX_LEASE_KINDS_MAX = 16
+BOX_LEASE_KIND_PATTERN = r"[a-z][a-z0-9_]{0,31}"
+BOX_COUNT_MAX = 1_000_000
+
+#: SW-77b. The read of the machine record, for ``list_agent_machines``. A
+#: pair of :data:`MCP_ROUTES`, never of :data:`BOX_WRITE_ROUTES`, so a
+#: runner token gets 403 :data:`BOX_RUNNER_ONLY_CODE` on it.
+BOX_MACHINES_ROUTE = "/agent-machines"
+#: SW-77b. A box whose last report is older than this many seconds reads
+#: ``offline: true`` (3 minutes, three missed reports of one a minute).
+BOX_OFFLINE_AFTER_S = 180
+#: SW-77b. The most rows that one read returns. ``truncated`` says the rest.
+BOX_MACHINES_MAX = 500
 
 
 #: SW-27c1. The ``detail`` of the 404 of the mark route while
@@ -1194,6 +1349,9 @@ REQUEST_READ_ROUTE: tuple[str, str] = ("GET", "/agent-access/requests/{request_i
 #: ``record_outside_decision``. An agent records a decision that its member
 #: made outside Metorite, on its OWN awaiting run. It writes an agent
 #: ``response`` and never a ``prompt``, and it refuses a typed request.
+#: SW-25 adds no write route: `add_task_link` takes the types `relates_to`
+#: and `affects` and a `note` over the SW-16a POST. The route checks both
+#: ends. Its one read, ``GET /projects/affects-notes``, is in MCP_ROUTES.
 #: SW-16a adds the link pair: the POST and the DELETE of a task link, the
 #: routes of ``add_task_link`` and ``remove_task_link``. The route checks that
 #: the member sees BOTH tasks. SW-16b owns the write fence for these routes.
@@ -1308,6 +1466,21 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # CIV-14b: `upload_task_image`. One image, multipart. The route checks
     # the first bytes against the type and refuses an SVG for every caller.
     ("POST", "/projects/tasks/{task_id}/attachments"),
+    # WS-MCP SW-77a: `report_box_health`, the heartbeat of a box. It needs
+    # `box:runner` on a box connection, in place of `projects:write`
+    # (`BOX_WRITE_ROUTES`).
+    ("POST", BOX_HEALTH_ROUTE),
+})
+
+#: SW-77a. The pairs of :data:`MCP_WRITE_ROUTES` that a box runner sends, each
+#: with the box scope that it needs IN PLACE of ``projects:write``. Branch 0
+#: (``deps._claim_call``) admits such a pair only for a connection of
+#: credential ``box`` that holds the scope, else the coded 403
+#: :data:`BOX_ONLY_CODE`. A connection that holds a box scope reaches no other
+#: pair (:data:`BOX_RUNNER_ONLY_CODE`). The route checks the box stamp and the
+#: scope again. Fence: ``tests/unit/test_agent_box_health_r8.py``.
+BOX_WRITE_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
+    ("POST", BOX_HEALTH_ROUTE): BOX_RUNNER,
 })
 
 #: The ONE allowlist of the MCP edge (EA3-6). Each pair is a method and the
@@ -1360,6 +1533,12 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # the id in the list of THIS task, and sends no bytes call otherwise.
     ("GET", "/projects/attachments/{attachment_id}/{filename}"),
     ("GET", "/projects/search"),
+    # WS-SF SF-2 (software_factory.md §3.2): `find_similar_tasks`. A read. For
+    # an agent the route embeds nothing (AD-11): a text search runs the exact
+    # and the lexical layers, and a search by a task reads its stored vector.
+    # It answers 404 with SIMILAR_TASKS_OFF while SIMILAR_TASKS_ORGS leaves the
+    # org out.
+    ("GET", "/projects/search/similar"),
     ("GET", "/projects/tasks/{task_id}/agent-runs"),
     ("GET", "/projects/agent-runs"),
     ("GET", "/projects/agent-runs/{run_id}"),
@@ -1383,6 +1562,10 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # WS-39 TPL-1a: `list_templates`. It answers 404 while
     # `PROJECTS_TEMPLATES_ORGS` does not hold the org.
     ("GET", "/projects/templates"),
+    # WS-MCP SW-25: the unread affects notes of the tasks that `my_work`
+    # holds. A read. BOTH ends pass the visibility clause of the member, and
+    # the route never marks a note read.
+    ("GET", "/projects/affects-notes"),
     # WS-MCP SW-113 (agent_coordination.md §3.12.7 rule 12): `get_agent_map`.
     # The edge sends `shape=map` only. The route answers 404 while
     # `AGENTS_VIEW_ORGS` or `AGENT_MAP_ORGS` does not hold the org, and for a
@@ -1397,6 +1580,11 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # `GRAPH_SEARCH_ORGS` does.
     ("GET", "/search/company"),
     ("GET", "/search/names"),
+    # WS-MCP SW-77b (agent_coordination.md SW-77b): `list_agent_machines`. The
+    # route answers 404 while `AGENT_BOX_HEALTH_ORGS` leaves the org out. A
+    # member reads the boxes of the member's own connections, and a holder of
+    # `data:org:read` reads every box of the org. A runner token gets 403.
+    ("GET", BOX_MACHINES_ROUTE),
     *MCP_WRITE_ROUTES,
 })
 
@@ -1441,6 +1629,12 @@ MCP_PATH_SHAPES: Mapping[tuple[str, str], Mapping[str, str]] = MappingProxyType(
 #: the edge maps it to a tool text that says the feature is off. ONE copy:
 #: the gateway may not be imported by the edge.
 PROJECT_UPDATES_OFF = "Project updates are off for this organization."
+
+#: WS-SF SF-2. The ``detail`` of the 404 of ``GET /projects/search/similar``
+#: while ``SIMILAR_TASKS_ORGS`` does not hold the org. The gateway sends it, and
+#: the edge and the chat tool map it to a text that says the feature is off.
+#: ONE copy: the gateway may not be imported by the edge.
+SIMILAR_TASKS_OFF = "Similar tasks are off for this organization."
 
 #: The ``detail`` of the 403 of a door call for an app that the door flag
 #: does not name (§19.6). The edge maps it to a fixed tool error.
@@ -1845,10 +2039,30 @@ __all__ = [
     "APP_OFF_CODE",
     "APP_SCOPES",
     "ATTACHMENT_FILENAME_PATTERN",
+    "BOX_ACCOUNT_STATES",
     "BOX_CLIENT_ID",
+    "BOX_COUNT_MAX",
     "BOX_CREDENTIAL",
+    "BOX_HEALTH_ROUTE",
+    "BOX_IDLE_KEYS",
+    "BOX_IDLE_LEAF_KEYS",
+    "BOX_LEASE_KINDS_MAX",
+    "BOX_LEASE_KIND_PATTERN",
+    "BOX_LOAD_MAX",
+    "BOX_MB_MAX",
+    "BOX_NOTE_CONTROL",
+    "BOX_NOTE_MAX",
+    "BOX_ONLY_CODE",
+    "BOX_QUOTA_STATES",
+    "BOX_RUNNER",
+    "BOX_RUNNER_ALONE",
+    "BOX_RUNNER_ONLY_CODE",
+    "BOX_SCOPES",
+    "BOX_SESSIONS_MAX",
+    "BOX_SIGN_IN_STATES",
     "BOX_SLUG_MAX",
     "BOX_STAMP_PREFIX",
+    "BOX_WRITE_ROUTES",
     "CARD_KINDS",
     "CARD_KIND_APPS",
     "CLIENT_LABELS",
@@ -1885,6 +2099,7 @@ __all__ = [
     "SEQUENCE_MARK_FINAL",
     "SEQUENCE_NOT_YOUR_RUN",
     "SEQUENCE_RUN_NOT_YOURS",
+    "SIMILAR_TASKS_OFF",
     "SUPPORTED_SCOPES",
     "WRITES_DISABLED_CODE",
     "WRITE_BATCH_NAMESPACE",
@@ -1899,10 +2114,14 @@ __all__ = [
     "actor_via_for",
     "advertised_resource_scopes",
     "advertised_scopes",
+    "agent_review_enabled",
     "allowed_orgs",
     "ascii_host",
     "authorization_redirect",
     "authorize_url",
+    "box_health_allowed",
+    "box_scope_string",
+    "box_scopes_in",
     "box_slug",
     "box_tokens_enabled",
     "client_host",
@@ -1929,6 +2148,7 @@ __all__ = [
     "mint_scope",
     "name_kinds_open",
     "org_allowed",
+    "parse_box_scope",
     "parse_scope",
     "path_shapes",
     "pkce_matches",

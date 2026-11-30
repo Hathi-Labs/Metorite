@@ -24,6 +24,7 @@ from typing import Any, Literal
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp.core import (
     _instantiate_provider,
@@ -279,8 +280,8 @@ async def list_waba_phone_numbers(
 #: flags none or more than one of them as on the app. A retry reads the same
 #: list, so the text names the cause and does not ask for a new selection.
 COEXISTENCE_CANNOT_TELL = (
-    "This WhatsApp Business account has several numbers, and Metorite cannot "
-    "tell which one you linked from the app. Contact support.")
+    branded("This WhatsApp Business account has several numbers, and Metorite cannot "
+    "tell which one you linked from the app. Contact support."))
 
 
 def select_phone_number_id(

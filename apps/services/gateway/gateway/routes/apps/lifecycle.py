@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_auth import UserContext
+from acb_common.brand import product_name
 from acb_skills import safe_open
 from fastapi import Depends, HTTPException
 from gateway.routes.apps._common import (
@@ -157,10 +158,10 @@ def starter_index_html(name: str) -> str:
 <body>
   <!-- .cc-card is one of the platform's pre-styled, on-brand blocks (see
        the Design section of your instructions) — no colors/borders/radius
-       to hand-write, it already matches Metorite. -->
+       to hand-write, it already matches {product_name()}. -->
   <main class="cc-card">
     <h1>{safe}</h1>
-    <p>Built in the Metorite Workshop — describe changes in the build chat.</p>
+    <p>Built in the {product_name()} Workshop — describe changes in the build chat.</p>
   </main>
   <script>
     // The platform injects `window.cc` into this frame (identity, storage, AI).

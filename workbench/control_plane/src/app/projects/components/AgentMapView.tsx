@@ -24,7 +24,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Handle,
-  MarkerType,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -78,6 +77,7 @@ import {
   sessionStateIcon,
   sessionStateWord,
 } from "../lib/agentMap";
+import { arrowHead } from "../lib/agentLines";
 import {
   MODEL_ICON,
   NOT_REPORTED,
@@ -426,7 +426,8 @@ function Canvas({
         ...(edge.kind === "line"
           ? {
               style: { strokeDasharray: "4 4", stroke: DISPATCH_LINE },
-              markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: DISPATCH_LINE },
+              // AMR-12: the one head of the Agents map, in the colour of the line.
+              markerEnd: arrowHead(DISPATCH_LINE),
             }
           : {}),
       })),

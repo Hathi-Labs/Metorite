@@ -49,7 +49,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.align.trigger import enqueue_check
+from gateway.align.trigger import enqueue_check, enqueue_triage
 from gateway.db import current_tenant
 from gateway.routes.projects.core import (
     CLIENT_TASK_SOURCES,
@@ -82,6 +82,7 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import parse_when
 from gateway.routes.projects.personal import stored_due
+from gateway.routes.projects.task_vectors import enqueue_embed
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -324,6 +325,10 @@ async def capture_intake(
         # project (§1.2) gets no job. Fence: `test_align_trigger.py`.
         if not getattr(target, "personal_owner", None):
             await enqueue_check(db, str(task.id), current_tenant(), row=task, known_team=True)
+        # WS-SF SF-1 (`software_factory.md` §3.1). The vector job of a Bug or
+        # Ticket task, in THIS transaction, beside ALN-1. Off, no SQL. Fence:
+        # `test_task_vectors.py`.
+        await enqueue_embed(db, str(task.id), current_tenant(), row=task)
         wrapper = await insert_row(db, "pm_intake", {
             "task_id": str(task.id),
             "status": "pending",
@@ -331,6 +336,10 @@ async def capture_intake(
             "source_ref": (payload.source_ref or "").strip() or None,
             "created_by": actor(user),
         })
+        # WS-SF SF-3b (`software_factory.md` §3.3b). The triage job of the item,
+        # in THIS transaction, after the wrapper exists. A savepoint holds it, so
+        # it never fails the capture. Off, no SQL. Fence: `test_alignment_findings.py`.
+        await enqueue_triage(db, str(task.id), current_tenant(), row=task, known_intake=True)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=str(task.id), body="Captured to intake",

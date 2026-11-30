@@ -208,6 +208,22 @@ _CLEAN = {"learning": _clean_learning, "address": _clean_address, "style": _clea
 #: The keys that only Settings writes: a chat write of one is a 422.
 SETTINGS_ONLY_KEYS = frozenset({"learning", "apps"})
 
+#: The one preference of ``apps`` that a chat write may set (VLANG-1, task
+#: 4553): ``apps.chat.voice_language``. The member says "set my voice language
+#: to Hindi", and ``profile_set`` writes it. Every other key of ``apps`` stays
+#: a Settings act, and so does a write of more than this one key.
+CHAT_APP_KEYS = frozenset({("chat", "voice_language")})
+
+
+def _chat_may_set_apps(value: Any) -> bool:
+    """True when *value* (``{<app>: {<key>: ...}}``) holds ONLY keys of
+    :data:`CHAT_APP_KEYS`. :func:`clean_app_prefs` already checked its shape."""
+    if not isinstance(value, dict) or len(value) != 1:
+        return False
+    ((app, prefs),) = value.items()
+    return isinstance(prefs, dict) and bool(prefs) and all(
+        (app, key) in CHAT_APP_KEYS for key in prefs)
+
 
 class ProfilePut(BaseModel):
     """What ``PUT /auth/me/assistant-profile`` accepts: one key, its value."""
@@ -475,6 +491,14 @@ _PUT_LAST_MERGE = (
 )
 
 
+#: The record of a chat PUT of ``apps`` (VLANG-1): the base, and the prior
+#: value of ``apps.<:app>.<:pref>`` (null when it was not set).
+_APPS_LAST_NEW = f"{_LAST} || jsonb_build_object('prior', CAST('null' AS jsonb))"
+_APPS_LAST_MERGE = (
+    f"{_LAST} || jsonb_build_object('prior', "
+    "user_settings.assistant_profile -> 'apps' -> CAST(:app AS text) -> CAST(:pref AS text))"
+)
+
 def _item_last(after: bool) -> str:
     """The record of a PATCH (*after*) or a DELETE: the item as it was, and
     for a PATCH the item as it becomes."""
@@ -602,6 +626,15 @@ LEARNING_OFF = "learning_off"
 #: The row of this member, locked, so a concurrent switch waits (PZ-6a).
 _READ_LOCKED_SQL = _READ_SQL + " FOR UPDATE"
 
+#: Drop ``last_change`` from the session's own row. A chat write of ``apps``
+#: lands in the row that the brief reads, which can be a case variant of the
+#: session's row. The undo reads the session's row, so it must not find an
+#: older change there (VLANG-1).
+_CLEAR_LAST_SQL = (
+    "UPDATE user_settings SET assistant_profile = assistant_profile - '" + LAST_CHANGE + "' "
+    "WHERE organization_id = {org} AND user_id = :uid AND assistant_profile -> '" + LAST_CHANGE + "' IS NOT NULL"
+)
+
 
 def _via(value: str | None) -> str | None:
     """The channel of a chat write, or ``None`` for a Settings write. The
@@ -711,6 +744,43 @@ def undo_last_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
     return _undo_change(raw, now)
 
 
+def _undo_apps_change(out: dict[str, Any], last: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """VLANG-1: undo a chat write of one app preference. It undoes only while
+    the value is still the one that the chat wrote. *out* has no
+    ``last_change`` already."""
+    app, pref = last.get("app"), last.get("pref")
+    if (app, pref) not in CHAT_APP_KEYS:
+        return None, UNDO_NOTHING
+    apps = out.get("apps") if isinstance(out.get("apps"), dict) else {}
+    chat = apps.get(app) if isinstance(apps.get(app), dict) else {}
+    if chat.get(pref) != last.get("after"):
+        return None, UNDO_CHANGED
+    chat = {k: v for k, v in chat.items() if k != pref}
+    if isinstance(last.get("prior"), str):
+        chat[pref] = last["prior"]
+    out["apps"] = {**apps, app: chat}
+    return out, ""
+
+
+def _undo_put_change(out: dict[str, Any], last: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Undo a chat ``put``: an app preference (VLANG-1), or the whole object
+    of the address, the style or the celebrations. *out* has no
+    ``last_change`` already."""
+    key = last.get("key")
+    if key == "apps":
+        return _undo_apps_change(out, last)
+    if key not in ("address", "style", "celebrations") or out.get(key) != last.get("after"):
+        return None, UNDO_CHANGED
+    prior = last.get("prior")
+    out[key] = prior if isinstance(prior, dict) else {}
+    # A chat change of the address or the style answers `name`,
+    # `language` or `detail` (fix of 2026-10-27, PZ-32). Its undo opens
+    # each area that it answered again (`put_areas`, the one rule).
+    for area in sorted(put_areas(last)):
+        _reopen(out, area)
+    return out, ""
+
+
 def _undo_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
     """The stored column with its last chat change undone, or ``(None, why)``.
 
@@ -732,17 +802,7 @@ def _undo_change(raw: Any, now: float) -> tuple[dict[str, Any] | None, str]:
         return None, UNDO_TOO_OLD
     op = last.get("op")
     if op == "put":
-        key = last.get("key")
-        if key not in ("address", "style", "celebrations") or out.get(key) != last.get("after"):
-            return None, UNDO_CHANGED
-        prior = last.get("prior")
-        out[key] = prior if isinstance(prior, dict) else {}
-        # A chat change of the address or the style answers `name`,
-        # `language` or `detail` (fix of 2026-10-27, PZ-32). Its undo opens
-        # each area that it answered again (`put_areas`, the one rule).
-        for area in sorted(put_areas(last)):
-            _reopen(out, area)
-        return out, ""
+        return _undo_put_change(out, last)
     lkey = last.get("list")
     if lkey not in ("facts", "aliases"):
         return None, UNDO_NOTHING
@@ -1092,7 +1152,8 @@ async def put_assistant_profile(
 ) -> dict[str, Any]:
     """Save one key. Every other key of the column stays. A chat write
     cannot set ``learning`` or ``apps``, which only the member sets in
-    Settings. A PUT of ``apps`` merges the keys of its one app into the
+    Settings. The one exception is ``apps.chat.voice_language``
+    (:data:`CHAT_APP_KEYS`). A PUT of ``apps`` merges the keys of its one app into the
     row that the brief reads (the row rule, ``APP_ROW_SQL_TEMPLATE``), and
     its answer carries ``apps`` as the GET does."""
     uid = _member(user)
@@ -1103,7 +1164,8 @@ async def put_assistant_profile(
         # PZ-43: off for this org, so the member cannot SET it. A write that
         # only clears stays open, so a saved value can still be deleted (§7).
         raise _refuse("celebrations are not on for your organization")
-    if via is not None and put.key in SETTINGS_ONLY_KEYS:
+    if via is not None and put.key in SETTINGS_ONLY_KEYS and not (
+            put.key == "apps" and _chat_may_set_apps(put.value)):
         raise _refuse(f"{put.key} is set in Settings, not from the chat")
     params = {"pkey": put.key, "pval": json.dumps(put.value)}
     new, merge, where = _NEW_KEY, _MERGE_KEY, ""
@@ -1111,10 +1173,22 @@ async def put_assistant_profile(
         (params["app"],) = put.value
         new, merge = _NEW_APP, _MERGE_APP
     if via is not None:
-        params["last"] = _last({"op": "put", "key": put.key, "after": put.value})
-        new = _with_last(_NEW_KEY, _PUT_LAST_NEW)
-        merge = _with_last(_MERGE_KEY, _PUT_LAST_MERGE)
         where = _LEARNING_NOT_OFF
+        if put.key == "apps":
+            # A chat write of ``apps`` (the voice language) records its own
+            # undo: the key and its prior value. "Undo that" then restores it
+            # and never reverts an earlier change of the profile.
+            ((_app, _prefs),) = put.value.items()
+            ((_pref, _after),) = _prefs.items()
+            params["pref"] = _pref
+            params["last"] = _last({"op": "put", "key": "apps", "app": _app,
+                                    "pref": _pref, "after": _after})
+            new = _with_last(_NEW_APP, _APPS_LAST_NEW)
+            merge = _with_last(_MERGE_APP, _APPS_LAST_MERGE)
+        else:
+            params["last"] = _last({"op": "put", "key": put.key, "after": put.value})
+            new = _with_last(_NEW_KEY, _PUT_LAST_NEW)
+            merge = _with_last(_MERGE_KEY, _PUT_LAST_MERGE)
 
     async def _run(db: Any) -> Any:
         await _learning_gate(db, uid, via)
@@ -1126,6 +1200,8 @@ async def put_assistant_profile(
         stored = await _upsert(db, row_uid, new, merge, params, where)
         if stored is None:
             raise HTTPException(status_code=409, detail=LEARNING_OFF)
+        if put.key == "apps" and via is not None and row_uid != uid:
+            await db.execute(_sql(_CLEAR_LAST_SQL), {"uid": uid})
         _check_caps(stored)
         if put.key != "apps":
             return stored, None

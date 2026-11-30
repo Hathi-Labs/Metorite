@@ -13,6 +13,7 @@ from acb_auth import (UserContext, UserRole, get_current_user,
 from acb_auth.secret_check import check_startup_secrets
 from acb_common import configure_logging, get_logger, get_settings
 from acb_common import db_busy
+from acb_common.brand import branded
 from acb_common.db import TenantUnbound, clear_tenant, release_tenant
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -193,7 +194,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:
             _log.warning("gateway.clone_scrub_failed", error=str(exc)[:200])
         try:
-            from acb_skills.loader import _install_agent_deps, load_agent
+            from acb_skills.loader import load_agent, warm_install_agent_deps
 
             from gateway.routes.agent import _AGENT_REGISTRY, _load_dynamic_agents
             from gateway.routes.workspace import _agent_workspace_dir
@@ -234,9 +235,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     # Already cloned — ensure its declared deps are installed
                     # into agent-site (WS-49 BH-7; idempotent, a no-op when
                     # unchanged), so its tools work before the next run.
+                    # Task 3850: through the first-party gate. Only a
+                    # local_path inside apps/agents installs. A refusal logs
+                    # the agent and skips it, and never stops startup.
                     try:
                         await _asyncio.to_thread(
-                            _install_agent_deps, _ws, settings
+                            warm_install_agent_deps, name, _ws, settings,
+                            local_path=local_path,
                         )
                     except Exception:
                         pass
@@ -269,30 +274,25 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_tools_warm_skipped", error=str(exc)[:200])
 
-    # Load provider API keys from encrypted Postgres store into litellm SDK.
+    # Seed the encrypted store from the env on first boot, and load the
+    # built-in integration credentials.
     #
     # H4: lifespan startup — there is no request, no session and no bound
-    # tenant, and the destination (`configure_litellm` / `configure_integrations`
-    # → `litellm.<provider>_api_key` + `os.environ`) is process-global anyway.
-    # See `acb_llm.client._ensure_keys_loaded`'s H4 note for the full argument;
-    # MT-1j slice 5 records this site rather than threading a guessed tenant
-    # through it (`saas_multitenancy.md` §11).
+    # tenant. D58.2 (task 625): NO provider key goes into a process global
+    # here. Each direct model call takes its own organization's key per call
+    # (`acb_llm.client.call_credentials`). `configure_integrations` still
+    # writes `os.environ` for integration credentials; that is task 3176
+    # (IN-3), not this site. MT-1j slice 5 records this site rather than
+    # threading a guessed tenant through it (`saas_multitenancy.md` §11).
     try:
-        from acb_llm.key_store import get_key_store
+        from acb_llm.key_store import PROVIDER_ENV_VARS, get_key_store
         store = get_key_store()
         existing = await store.get_all()
         if not existing:
-            _env_to_provider = {
-                "GEMINI_API_KEY": "gemini", "OPENAI_API_KEY": "openai",
-                "ANTHROPIC_API_KEY": "anthropic", "DEEPSEEK_API_KEY": "deepseek",
-                "OPENROUTER_API_KEY": "openrouter", "GROQ_API_KEY": "groq",
-                "MISTRAL_API_KEY": "mistral", "TOGETHER_API_KEY": "together",
-            }
-            for env_var, provider in _env_to_provider.items():
+            for provider, env_var in PROVIDER_ENV_VARS.items():
                 val = os.environ.get(env_var, "")
                 if val and val.strip():
                     await store.put(provider, val.strip())
-        await store.configure_litellm()
         await store.configure_integrations()
         _log.info("gateway.keys_loaded_from_store")
     except Exception as exc:
@@ -585,6 +585,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.align_jobs_skipped", error=str(exc))
     try:
+        # The task vector kind and its prune hook register at import (WS-SF
+        # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
+        # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.
+        from gateway.routes.projects import task_vectors as _task_vectors  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.task_vector_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The stored triage verdict kind registers at import (WS-SF SF-3b,
+        # gateway/align/triage.py). Dark: the enqueue needs TRIAGE_VERDICT_ORGS.
+        # Its own try, for the reason above.
+        from gateway.align import triage as _align_triage  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.align_triage_jobs_skipped", error=type(exc).__name__)
+    try:
         # The headless turn (WS-AUTO AUTO-8a, gateway/jobs/headless_turn.py)
         # registers `auto.turn` at import, only with JOB_QUEUE on. Dark: no
         # code enqueues it, and HEADLESS_TURN_ORGS ships empty.
@@ -620,6 +634,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import provider_alerts as _provider_alerts  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The write-back kind of GitHub issues registers at import (WS-SF
+        # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
+        # (SF-8b), and GITHUB_WRITEBACK_ORGS ships empty. Its own try, as above.
+        from gateway import github_writeback as _github_writeback  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.github_writeback_jobs_skipped", error=type(exc).__name__)
     try:
         from gateway.jobs.worker import start_job_worker
         _log.info("gateway.job_worker", started=await start_job_worker())
@@ -938,7 +959,7 @@ async def _prewarm_prompt_cache() -> None:
     if os.environ.get("PROMPT_CACHE_PREWARM", "0") != "1":
         return
     try:
-        from acb_llm.client import _TIER_MODEL, ensure_model_registered
+        from acb_llm.client import _TIER_MODEL, call_credentials, ensure_model_registered
         from acb_llm.prompt_cache import is_anthropic_model
         from litellm import acompletion
         from orchestrator.agents import build_orchestrator_agent
@@ -971,6 +992,10 @@ async def _prewarm_prompt_cache() -> None:
             warmed.add(model)
             ensure_model_registered(model)
             try:
+                # D58.2: no tenant is bound at startup. With BYOK off
+                # `call_credentials` answers the operator's platform key. With
+                # BYOK on, the sole organization's stored key, and else the
+                # platform key. Never a key that a process global holds.
                 await acompletion(
                     model=model,
                     messages=[
@@ -979,6 +1004,7 @@ async def _prewarm_prompt_cache() -> None:
                     ],
                     max_tokens=1,
                     temperature=0.0,
+                    **(await call_credentials(model)),
                 )
                 _log.info(
                     "gateway.cache_prewarm_complete", tier=tier_id, model=model
@@ -1105,6 +1131,10 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
     "/notes/stt/bot-live-token",
+    # Task 4126: the worker asks if it may stream. The route checks the bot
+    # token first, then binds the tenant of the meeting through the SECURITY
+    # DEFINER `notes_meeting_org`. The body is {wanted, reason} only.
+    "/notes/meetings/{meeting_id}/live/wanted",
 
     # Workflow webhook trigger — the unguessable per-workflow hook token IS
     # the credential (+ optional HMAC); rate-limited and it only fires
@@ -1282,8 +1312,8 @@ async def _db_unavailable(request: Request, exc: Exception):
             headers={"Retry-After": "3"},
             content={
                 "detail": (
-                    "Metorite is busy for a moment, often during an update."
-                    " Try again in a moment."
+                    branded("Metorite is busy for a moment, often during an update."
+                    " Try again in a moment.")
                 ),
                 "code": "db_busy",
             },
@@ -1645,6 +1675,7 @@ if _HAS_MAF:
                 enriched = await enrich_instructions_with_memory(
                     agent, user_id, last_user_msg,
                     thread_id=_thread_id_for_mem,
+                    organization_id=_organization_id,
                 )
                 opts = agent.default_options
                 if isinstance(opts, dict) and enriched:
@@ -2605,6 +2636,18 @@ app.include_router(_agent_kit_router)
 from gateway.sandbox_batch import router as _sandbox_batch_router  # noqa: E402
 
 app.include_router(_sandbox_batch_router)
+
+# WS-MCP SW-77a — the heartbeat of an agent box (agent_coordination.md
+# SW-77a): the write of `report_box_health`, for a box token with
+# `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold the
+# caller's org. A plain import, so a real import error stops the start.
+from gateway.routes.box_health import machines_router as _box_machines_router  # noqa: E402
+from gateway.routes.box_health import router as _box_health_router  # noqa: E402
+
+app.include_router(_box_health_router)
+# WS-MCP SW-77b: the read `GET /agent-machines` (`list_agent_machines`), in
+# the same module, behind the same flag.
+app.include_router(_box_machines_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md

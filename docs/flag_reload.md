@@ -20,6 +20,14 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
+the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
+lists every org, and the default is empty. Empty means the edge does not list
+the tool and the route answers 404. Its one reader is
+`acb_auth.agent_oauth.box_health_allowed`. A reload applies a change on the
+gateway, and the edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BULK_RELEASE_ORGS` opens the release of a session on the Agents map
 (`agent_coordination.md` SW-62 item 4, task 4137). For each listed org,
 `POST /projects/agents/sessions/{node_id}/release` releases the open runs of
@@ -36,6 +44,19 @@ owner preview.
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
 The policy store does not read it until SW-46 (`agent_policies.FLAGS_NOT_YET`).
 A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
+with a process spawn whose `env=` is off the allowlist (task 691,
+`box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the
+wrappers that the auto-sync of the loader wrote. Each other function stays as
+it is, and the gate logs `loader.wrapper_would_refuse` with the path, the
+function, the line and the reason.
+
+`enforce` upgrades each known shape and turns off each other function. A
+module-level spawn that no edit fits then fails the load. It is not a
+`*_ORGS` or `*_MODES` key, so set the value in the env file of the gateway and
+restart the unit. A flip to `enforce` is the grant `enforcement-flip`, after
+the owner has read the shadow lines.
 
 `AGENT_LENSES_ORGS` opens the new Agents view of Projects
 (`agent_coordination.md` §5.12, AMR-1). For each listed org, the Agents canvas
@@ -155,6 +176,17 @@ The check is shadow only, and it never changes the answer (D-HRD-6).
 `acb_skills.answer_claims.claim_check_on`. The injection asks it at the start
 of each run, so a reload applies to the next run. A flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`CHAT_CONTINUE_ORGS` turns on "continue a held chat in a fresh chat"
+(`one_assistant_context.md` §9, WT-1, WT-1b and WT-2). For each listed org,
+`POST /chat/sessions/{id}/continue` answers, and a held turn offers the pill.
+The carry gets the stranger frame when it matches a stored mail of the member.
+
+`*` lists every org, and the default is empty. Empty means the route answers
+404 and no pill shows. Its one reader is
+`acb_common.chat_continue_flag.continue_allowed`, and it fails closed. The
+route and the tool layer ask it at each call, so a reload applies at once. The
+flip is WT-5, and it stays OWNER-GATE (`enforcement-flip`, owner-only).
 
 `CHAT_DRAFT_CHOICE_ORGS` turns on the draft choice of the chat (`email_app_master_plan.md`
 §18.13, tasks 3977 and 3978). For each listed org, a trash of a draft in the chat reads
@@ -521,6 +553,18 @@ so the flip is `enforcement-flip`.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
 
+`CRM_TAX_ID_TERM_ORGS` turns on the tax id term of the CRM (`semantic_model.md`
+§10.2, SEM-22). For each listed org, the open questions ask a CRM admin which
+text field of the companies holds the tax id. The answer goes in the store of
+the money terms. `*` lists every org, and the default is empty. Empty offers no
+such question, and the read of the certified field returns None with no SQL.
+The org also needs `CRM_QUESTIONS_ORGS`.
+
+Its one reader is `gateway.routes.crm.flags.tax_id_term_allowed`. The questions
+read and `routes/crm/questions.certified_tax_id_field` ask it on each call. A
+reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`.
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new
@@ -618,6 +662,14 @@ connect routes, the poll and `github.installation_of` ask it, so the lazy
 readers follow the list too. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`GITHUB_WRITEBACK_ORGS` lets Metorite post one comment at each step of a
+GitHub issue, and close the issue at Live (`software_factory.md` §4.3, SF-8a).
+Empty is off, the default. Its one reader is
+`gateway.github_writeback.writeback_org_listed`. The org must also pass
+`GITHUB_APP_ORGS`, and the repo must opt in. Off, nothing queues a job, and the
+handler of `github.writeback` sends nothing. A reload applies a change. The
+flip is owner-only (`enforcement-flip`), because it writes to a third party.
+
 `GRAPH_CONNECTION_ORGS` turns the Zoho Books customers of each listed org
 into graph nodes (`knowledge_graph.md` §9, KG-20). Each night one job reads the
 customers through `org_read`, and writes `books_customer` edges that hold ids
@@ -633,6 +685,15 @@ E.164 form, and a number that 5 records or more share links nothing. Its
 one reader is `gateway.kb_entities.graph.keys_allowed`. The sweep also needs
 `GRAPH_SWEEP_ORGS`. A reload applies a change at the next sweep. The flip is
 AGENT-SAFE under the `enforcement-flip` grant.
+
+`GRAPH_REVIEW_ORGS` opens the graph review routes of KG-23a
+(`knowledge_graph.md` §8). For each listed org, a holder of `knowledge:manage`
+reads the candidate sets of the AMBIGUOUS links, confirms one candidate, and
+removes or restores a link. `*` lists every org, and the default is empty.
+Empty answers 404 on each route. Its one reader is
+`gateway.kb_entities.graph.review_allowed`. A reload applies a change at the
+next request. The flip is AGENT-SAFE under the `enforcement-flip` grant. The
+screen of KG-23b needs owner preview first.
 
 `GRAPH_SEARCH_ORGS` adds the stored edges of `kb_links` to the related records
 of `search_company` (`knowledge_graph.md` §9.1, CI-R1b). For each listed org,
@@ -803,6 +864,31 @@ each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
 
+`SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
+org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
+a text or a task. With the flag off, it answers 404 with no SQL and no embed
+call. `*` lists every org, and the default is empty. The vector half also
+needs `TASK_VECTORS_ORGS`.
+
+Its one reader is
+`gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
+the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
+names the app loads the pack of its skill and the record tools that it needs.
+`*` lists every org, and the default is empty, so no turn reads an app skill.
+Its one reader is `gateway.routes.studio.flags.app_skills_allowed`, and each
+turn of a member with Studio asks it once. The read also needs `STUDIO_ORGS` and the tool pack
+switches. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
+The flip of `STUDIO_APP_SKILLS_ORGS` also needs `APP_REQUESTS_ORGS` and
+`AGENT_ACCESS_ENABLED`. With either off, `_drop_studio_writes_unless_requests`
+drops `studio_record_create`. Then each of the five create-only templates fails
+with `tool_absent` and gives no pack. They are `expense_claims`, `hiring`,
+`purchase_requests`, `spares` and `support_desk`.
+
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
 one `tool:<name>` row for each chat tool of the CRM, Email, Projects and
@@ -915,6 +1001,17 @@ sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
 
+`TASK_VECTORS_ORGS` turns on the task vectors of each listed org
+(`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
+enqueues one `task.embed` job. The job keeps one vector of each open Bug or
+Ticket task in `pm_task_vectors`. `*` lists every org, and the default is
+empty.
+
+Its one reader is
+`gateway.routes.projects.flags.task_vectors_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). The job also
+needs `JOB_QUEUE`.
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).
@@ -945,6 +1042,17 @@ The answer tells the chat to ask the member one question.
 and the default is empty. Its one reader is
 `orchestrator.tool_turn_budget.tool_turn_budget_on`. A flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`TRIAGE_VERDICT_ORGS` turns on the stored triage verdict of each listed org
+(`software_factory.md` §3.3b, SF-3b). A capture of an intake item, and an
+edit of its text, enqueue one `align.triage` job. Then the job writes the
+verdict as one row in `pm_alignment_findings`. `*` lists every org, and the default is empty.
+
+Its one reader is
+`gateway.routes.projects.flags.triage_verdict_allowed`. A reload applies a
+change. The job also needs `JOB_QUEUE`, and the model mode comes from
+`projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
+job spends credits.
 
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is

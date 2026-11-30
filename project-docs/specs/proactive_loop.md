@@ -1,6 +1,8 @@
 # The proactive loop: a member model, and nudges that learn from the member
 
-**Status: PROPOSED, 2026-11-16. This spec builds nothing.** Verified against
+**Status: PROPOSED, except LOOP-28 to LOOP-34: ACTIVE for the accepted parts
+(D235, D236, 2026-11-28).** Written 2026-11-16. This spec builds nothing.
+Verified against
 the code on 2026-11-16, at `origin/main` `320b04375`. Metorite task 3439, in the
 project "Personalization & Memory System".
 
@@ -222,9 +224,11 @@ evidence, `chat_run_continuity.md` §8 and `number_sense.md` state the fact of
 5. **No second store of member preference** (`personalization.md` §12.6).
 6. **No new card kind for a decision.** A decision uses the waiting cards that
    exist (§4.5).
-7. **No shared table of findings.** A stored finding lives in the table of its
-   app. `pm_alignment_findings` will be the first such table, when ALN-7
-   builds it (`project_alignment.md` §4.3). No migration holds it yet.
+7. **No table that mixes apps.** A stored finding lives in the table of its
+   app. `pm_alignment_findings` will be the first such table. SF-3b (task
+   4384, `software_factory.md` §3.3b) builds it, with the triage verdict as
+   its first check kind. ALN-7 adds the rule rows (`project_alignment.md`
+   §4.3).
 8. **No push approves anything** (D-RES-5).
 
 ---

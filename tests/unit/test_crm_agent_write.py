@@ -61,6 +61,8 @@ from tests.unit._crm_agent_fakes import (
     load_agent_module,
     writes,
 )
+from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
+from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 
 #: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
 #: These tests set one, and check the exact bearer.
@@ -174,8 +176,17 @@ _NOT_SETUP = object()
 
 def _setup(call: dict) -> Any:
     """The set-up routes of CRM-M2e: the writes of task 3951, and the mode,
-    the count of a stage, the deletes and the order of task 3994."""
+    the count of a stage, the deletes and the order of task 3994, and the
+    Field studio and the lead conversion map of task 3952."""
     path, method, body = call["path"], call["method"], call["json"] or {}
+    # Task 3952: the Field studio and the lead conversion map.
+    studio = studio_answer(call)
+    if studio is not NOT_STUDIO:
+        return studio
+    # P-3f (task 3956): the business rules, the saved views and the digests.
+    mine = rules_views_answer(call)
+    if mine is not NOT_MINE:
+        return mine
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -240,8 +251,8 @@ def _by_prefix(call: dict) -> Any:
         return _pipelines(call)
     if call["path"].startswith(("/crm/field-rules", "/crm/mapping/plans")):
         return _field_map(call)
-    if call["path"].startswith("/crm/questions"):
-        return _questions(call)  # CRM-M2h (task 3955), defined below
+    if call["path"].startswith(("/crm/questions", "/crm/catalogue")):
+        return _questions(call)  # CRM-M2h and P-3e (task 3955), defined below
     return _mapping(call)
 
 
@@ -257,7 +268,7 @@ def _responder(call: dict) -> Any:
     if path == "/crm/lost-reasons" and method == "GET":
         return _REASONS
     if path.startswith(("/crm/mapping/", "/crm/analysis/", "/crm/pipelines", "/crm/field-rules",
-                        "/crm/questions")):
+                        "/crm/questions", "/crm/catalogue")):
         return _by_prefix(call)
     if path == f"/crm/deals/{_DEAL_ID}":
         return {**_DEAL, **body}
@@ -399,7 +410,22 @@ def _questions(call: dict) -> Any:
     """The routes of the setup questions (task 3955)."""
     path, method = call["path"], call["method"]
     if path == "/crm/questions" and method == "GET":
-        return {"open": 1, "more": 0, "plan": 7, "shown": [_QUESTION], "answered": []}
+        # P-3e: with ``all``, one answer in use that an admin set.
+        answered = [_ANSWERED] if (call["params"] or {}).get("all") else []
+        return {"open": 1, "more": 0, "plan": 7, "shown": [_QUESTION], "answered": answered}
+    if path == "/crm/questions/mine" and method == "GET":
+        return {"choices": [{"id": "purpose:Collection", "question": "What is Collection?",
+                             "value": "invoice", "label": "Invoice", "at": "2026-11-27"}]}
+    if path == "/crm/catalogue" and method == "GET":
+        return {"mode": "mirror", "entries": [
+            {"module": "Fee_Receipts", "label": "Receipts", "kind": "module"},
+            {"module": "Invoices", "label": "Invoices", "kind": "module"}]}
+    if method == "DELETE" and path.endswith("/dismiss"):
+        return {"id": path.split("/")[3], "dismissed": False}
+    if method == "DELETE" and path.endswith("/mine"):
+        return {"id": path.split("/")[3], "cleared": True}
+    if method == "PUT" and path.startswith("/crm/catalogue/"):
+        return {"module": path.rsplit("/", 1)[-1], "version": 9}
     body = call["json"] or {}
     if path == "/crm/questions/accept-best" and body.get("dry_run") is True:
         # The route's own dry run: what the batch applies, and no write.
@@ -432,6 +458,64 @@ _CALLS["crm_order_statuses"] = lambda: _M.crm_order_statuses(
 _CARD_MUST_NAME["crm_delete_status"] = "Negotiation"   # the stage being deleted
 _CARD_MUST_NAME["crm_delete_lost_reason"] = "Price"    # the reason being deleted
 _CARD_MUST_NAME["crm_order_statuses"] = "Negotiation → Qualification → Closed Lost"
+
+# P-3e (task 3955): the Undo of a dismissal, the clear of a pick and the change
+# of an answer in use. Each reads the server first, and its card names what it
+# read: the label of the module, the pick and the new answer.
+_ANSWERED = {
+    "id": "purpose:Invoices", "kind": "purpose", "module": "Invoices",
+    "label": "Invoices", "part": "purpose", "reason": "answered", "records": 3,
+    "money": True, "why": "What is Invoices?", "none": True, "other": True,
+    "dismissible": True, "current": "invoice", "by": "admin", "set_by": "Veena Rao",
+    "choices": [], "options": [{"value": "invoice", "label": "Invoice"},
+                               {"value": "payment_in", "label": "Payment received"}],
+}
+_WRITE_TOOLS += ["crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer"]
+_CALLS["crm_undo_dismissal"] = lambda: _M.crm_undo_dismissal("purpose:Fee_Receipts")
+_CALLS["crm_clear_my_question_pick"] = lambda: _M.crm_clear_my_question_pick(
+    "purpose:Collection")
+_CALLS["crm_change_setup_answer"] = lambda: _M.crm_change_setup_answer(
+    "purpose:Invoices", "Payment received")
+_CARD_MUST_NAME["crm_undo_dismissal"] = "«Receipts»"         # the label from the catalogue
+_CARD_MUST_NAME["crm_clear_my_question_pick"] = "«Invoice»"  # the pick from the server
+_CARD_MUST_NAME["crm_change_setup_answer"] = "«Payment received»"  # the new answer
+
+
+# Task 3952: the Field studio and the lead conversion map. Each reads first.
+_WRITE_TOOLS += ["crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+                 "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field"]
+_CALLS["crm_edit_field"] = lambda: _M.crm_edit_field("deals", "change", "Region", required=True)
+_CALLS["crm_retire_field"] = lambda: _M.crm_retire_field("deals", "Next note")
+_CALLS["crm_edit_field_section"] = lambda: _M.crm_edit_field_section(
+    "deals", "rename", "More", new_label="Extra")
+_CALLS["crm_delete_field_section"] = lambda: _M.crm_delete_field_section("deals", "More")
+_CALLS["crm_order_fields"] = lambda: _M.crm_order_fields("deals", [
+    {"section": "More", "fields": ["Region"]},
+    {"section": "Main", "fields": ["Amount", "Deal name"]},
+    {"section": "none", "fields": ["Next note"]}])
+_CALLS["crm_map_conversion_field"] = lambda: _M.crm_map_conversion_field(
+    "Region", "deal", "Zone")
+_CARD_MUST_NAME["crm_edit_field"] = "«Region»"          # the field being changed
+_CARD_MUST_NAME["crm_retire_field"] = "«Next note»"     # the field being retired
+_CARD_MUST_NAME["crm_edit_field_section"] = "«More» → «Extra»"
+_CARD_MUST_NAME["crm_delete_field_section"] = "«More»"  # the section being deleted
+_CARD_MUST_NAME["crm_order_fields"] = "«Main»: «Amount» → «Deal name»"
+_CARD_MUST_NAME["crm_map_conversion_field"] = "«Zone»"  # the new target of the cell
+
+
+# P-3f (task 3956): a business rule and a saved view. Each reads first.
+_WRITE_TOOLS += ["crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view"]
+_CALLS["crm_edit_rule"] = lambda: said("save this for all: amounts are in lakh",
+                                       lambda: _M.crm_edit_rule("add", "Amounts are in lakh",
+                                                                scope="org"))
+_CALLS["crm_delete_rule"] = lambda: _M.crm_delete_rule("all-amounts-net-of-gst")
+_CALLS["crm_edit_view"] = lambda: _M.crm_edit_view("change", "deals", "Big pumps",
+                                                   search="valve")
+_CALLS["crm_delete_view"] = lambda: _M.crm_delete_view("deals", "Big pumps")
+_CARD_MUST_NAME["crm_edit_rule"] = "«Amounts are in lakh»"        # the new rule
+_CARD_MUST_NAME["crm_delete_rule"] = "«All amounts net of GST»"   # the rule that goes
+_CARD_MUST_NAME["crm_edit_view"] = "search: «pump» → search: «valve»"
+_CARD_MUST_NAME["crm_delete_view"] = "«Big pumps»"                # the view that goes
 
 
 def test_the_call_table_covers_every_write_tool() -> None:

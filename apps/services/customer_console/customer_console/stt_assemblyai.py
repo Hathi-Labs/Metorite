@@ -60,6 +60,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from customer_console.vendor_body import VendorBodyRefused, post_capped
+from customer_console.voice_language import assemblyai_languages
 from customer_console.wav import wav_seconds
 
 if TYPE_CHECKING:
@@ -206,6 +208,11 @@ class AssemblyAIHandler:
             )
             raise NativeProviderError(None, "model id is not an AssemblyAI id")
         vendor_model, languages = parsed
+        # VLANG-2: a hint that the model takes replaces the id's own list for
+        # this clip. A code that the model does not take leaves it unchanged.
+        hinted = assemblyai_languages(payload.language, LANGUAGES)
+        if hinted is not None:
+            languages = hinted
 
         # ``wav_seconds`` counts the frames that the bytes hold and copies
         # none of them. This handler never cuts a clip, as Sarvam must, so it
@@ -252,11 +259,24 @@ class AssemblyAIHandler:
             async with httpx.AsyncClient(
                 transport=self._transport, timeout=payload.timeout
             ) as client:
-                response = await client.post(
+                response = await post_capped(
+                    client,
                     url,
                     headers={"Authorization": payload.api_key, MODEL_HEADER: vendor_model},
                     files=files,
                 )
+        except VendorBodyRefused as exc:
+            # No status, so the chain moves on. Task 2452.
+            _log.warning(
+                "stt_assemblyai.body_refused",
+                extra={
+                    "vendor": ASSEMBLYAI_PROVIDER,
+                    "reason": str(exc),
+                    "router_org": payload.organization_id,
+                    "router_request": payload.request_id,
+                },
+            )
+            raise NativeProviderError(None, str(exc)) from exc
         except httpx.HTTPError as exc:
             # No status: a timeout or a dropped connection. Retryable.
             raise NativeProviderError(None, type(exc).__name__) from exc

@@ -130,6 +130,7 @@ from gateway.routes.projects.tasks import check_task_values, create_task_in
 from gateway.routes.projects.tree import (
     TREE_RACE_DETAIL,
     _tree_race_as_409,
+    attach_parent_hidden,
     check_new_child,
     check_node_values,
     create_node_in,
@@ -961,8 +962,11 @@ def _judge(claim: Any, digest: str) -> None:
 async def _replay(db: Any, vis: Visibility, claim: Any) -> dict:
     """The answer to a key whose apply is settled: its project."""
     project = await load_visible_project(db, vis, str(claim.project_id))
+    shown = row_to_dict(project, ProjectModel)
+    # Task 3852 — every node echo carries `parent_hidden`. Additive (R6).
+    await attach_parent_hidden(db, vis, [shown])
     return {
-        "project": row_to_dict(project, ProjectModel),
+        "project": shown,
         "template_id": str(claim.template_id) if claim.template_id else None,
         "replayed": True,
         "own_statuses": bool(getattr(project, "owns_statuses", False)),
@@ -1373,8 +1377,11 @@ async def _fill_project(
         meta={"template_id": tid},
     )
     project = await load_visible_project(db, vis, project_id)
+    shown = row_to_dict(project, ProjectModel)
+    # Task 3852 — every node echo carries `parent_hidden`. Additive (R6).
+    await attach_parent_hidden(db, vis, [shown])
     return {
-        "project": row_to_dict(project, ProjectModel),
+        "project": shown,
         "template_id": tid,
         "replayed": False,
         "own_statuses": owns,

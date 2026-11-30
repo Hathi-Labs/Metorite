@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-11-30, the WS-17 mail incident audit (task 2126, §12.3.13.8.2).** Built on branch `mailfence-mt-de8f397f`, not merged. Main holds most of the incident fix, in part behind switches. The new text fence passes 3 tests. Item 5 is built on branch `cardfit-mt-de8f397f`, not merged. The owner decided on 2026-11-30 that an egress card shows the whole call, or the call does not run.
+
 > **Dated 2026-11-28, a dead mailbox waits (task 4211, §5 row 2.10).** Built on branch `mail-reconnect`, not merged. No flag and no migration. A mailbox whose sign-in failed waits 1 hour, then 6 hours, then 24 hours, and a restart keeps the wait. The banner says who stopped the access and since when.
 
 > **Dated 2026-11-27, the IMAP trash moves the right mail (task 4025, §18.13.3).** Merged in #2923. Task 4095 adds a check of the Message-ID, so a stale UID moves no mail. It is built on branch `imap4095`, not merged. No flag, because it fixes a data loss.
@@ -3218,6 +3220,8 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email s
 
 **Gate.** AGENT-SAFE: all five parts. No part flips a flag. The limit is the setting `EMAIL_MAILBOX_STORAGE_LIMIT_MB`, with a default of 2048 since 2026-11-04 (500 before). A change of it on a box is gate `env-write`. The owner answered the three checks of EM-T6c on 2026-10-02 (§10.2). An agent must not run the removal route of EM-T6c on a production mailbox, because that is a production one-off.
 
+**Narrowed by the owner, 2026-11-28 (task 3918, answer 6e45d0eb).** The chat tool `update_account(remove_before=...)` may send the route after the member approves its card. No agent runs it by itself. A chat that read mail, a no-egress run and a shared mailbox get no removal (`chat_parity.md` §6.4 P-2b and §7 item 16).
+
 **Order.**
 
 1. EM-T6a waits for EM-T4c to merge, because both change `_sync_account` and `providers/outlook.py`.
@@ -3781,7 +3785,9 @@ node ../../.claude/hooks/ste-lint.mjs --staged
 - At mobile width, the action of the notice squeezed the words into a narrow column. The row now wraps, and the action drops below the words.
 - Review round 1 changes no drawn state, so the captures stay current.
 
-**Narrowed (orchestrator, 2026-10-04).** The spec-auditor cleared this slice as GO-NARROWED at `3d11922c2`. The orchestrator accepts the design decisions D1 to D7 below. EM-T6e changes the UI and the BFF proxy only, and the gateway does not change. The gate stays AGENT-SAFE (Gate, above). An agent must not run the removal route on a production mailbox, and the visual review uses the local stack only.
+**Narrowed (orchestrator, 2026-10-04).** The spec-auditor cleared this slice as GO-NARROWED at `3d11922c2`. The orchestrator accepts the design decisions D1 to D7 below. EM-T6e changes the UI and the BFF proxy only, and the gateway does not change. The gate stays AGENT-SAFE (Gate, above). An agent must not run the removal route on a production mailbox by itself, and the visual review uses the local stack only.
+
+The owner narrowed the removal rule on 2026-11-28 for the chat card of P-2b (Gate, above).
 
 **The two routes (EM-T6c, `transport/storage.py`).**
 
@@ -15785,13 +15791,158 @@ full, and then the body.
 The risks are three:
 
 1. A member who approves cards by habit approves a steered send.
-2. A body longer than the view can hide data. A held run would need the full text on the card.
+2. A body longer than the view can hide data. Since task 2126 the view never cuts, so such a call
+   is refused (§12.3.13.8.2, item 5).
 3. A delegated run must reach the member's card channel.
 
 The owner decides if a held run gets this confirm. Until then, (B) stays withheld.
 
 Fence: `tests/unit/test_no_egress_tool_audit.py` (the pinned set of each agent, the held parts,
 the texts, the name line) and `EXPECTED_OPEN_WORLD` in `tests/unit/test_delegation_no_egress.py`.
+
+###### 12.3.13.8.2 The mail hand-off incident of 2026-10-18 (audit, task 2126)
+
+**Status (2026-11-30): one fence BUILT on the branch `mailfence-mt-de8f397f`, not merged. Item 5
+BUILT on the branch `cardfit-mt-de8f397f`, not merged.**
+`tests/unit/test_mail_handoff_incident.py` holds 3 tests, and all 3 pass. Its table names 41
+texts. No migration, no switch and no product code. The fence is a process fence in
+`tests/fences.json`, so in build it warns (`engineering_practice.md` §7a).
+
+**The incident.** On 2026-10-18 the owner asked over WhatsApp for a mail to a contact. The
+assistant refused each email request of the thread. The member read "an outgoing mail needs
+your approval in the Metorite app, and I can't take that step from here". A session built the
+fix on the branch `mail-handoff-refused` (six parts and fix round 1), and nobody merged it.
+
+**What main holds now.** Main closes the incident with other seams. Some work only behind a
+switch.
+
+- **The hand-off card.** `_tool_injection._handoff_child_held` (EM-CR, #1191) asks no card for a
+  hand-off whose child binds `no_egress`.
+- **The sends of a held run.** `egress.CARD_BOUND_SEND_TOOLS` keeps `compose_reply`,
+  `send_draft` and `schedule_send` in a held run. `egress.HELD_CARD_SEND_TOOLS` (§21, #1237) adds
+  a new mail and a forward, only with `EMAIL_HELD_CARD_SEND` on. With it off, a held child gets no
+  `send_email` (`test_a_known_mark_still_holds_the_delegated_send`).
+- **The WhatsApp Confirm.** An egress call after an untrusted answer parks for the Confirm buttons
+  (WAC-P4, #1169). An email write parks for a reply code (H-391, #1285, migration 298). Each park
+  needs writes on for the org (`whatsapp_channel/flags.writes_enabled`). That takes
+  `WHATSAPP_ASSISTANT_NATIVE_UI`, `WHATSAPP_ASSISTANT_WRITES` and
+  `WHATSAPP_ASSISTANT_WRITES_ORGS`. With writes off, a WhatsApp run refuses.
+
+So a new mail in a marked WhatsApp thread needs writes on AND `EMAIL_HELD_CARD_SEND` on.
+
+**The 8 items of fix round 1.** The commit is on the branch `mail-handoff-refused`. The check
+read main at `7cd65dff59`.
+
+| # | Round-1 item (commit) | On main today | The guard, or the reason to drop it |
+|---|---|---|---|
+| 1 | Renumber the `act_home` migration to 285 (`418803a9da`) | **Missing. Drop.** | Main has no `act_home` column and no migration 285. WAC-P4 runs the model again, and H-391 added `298_whatsapp_act_confirm_code.sql`. Nothing needs the number |
+| 2 | Fence the mail-agent keep and the covered grandchild (`3be1173cbd`, `1275e497a4`) | **Held another way. One part only with the switch off** | Main has no `_keeps_own_mail_writes` and no `no_egress_by_mark`. See "Item 2" below |
+| 3 | The replay floor reads server time (`3547f4fc05`) | **Not on main. Drop.** | Main has no replay floor. Review P1-2 of WAC-P4 refused the end of the mark (`whatsapp_assistant_channel.md` §17.5). Fence: `test_no_code_reads_a_replay_horizon_for_the_mark` |
+| 4 | With writes on, the mark holds (`3547f4fc05`) | **Held, for writes on and off** | `egress.session_mark_state`: a mark ends only with `MARK_TTL_S`, and each read slides it. Fence: `test_a_mark_whose_turn_left_the_replay_still_parks_the_call` |
+| 5 | The untrusted card never cuts a call (`6ecbccc89a`) | **Built on `cardfit-mt-de8f397f`** | Owner decision of 2026-11-30. See "Item 5" below. Fence: `tests/unit/test_egress_card_fit.py` |
+| 6 | A platform Confirm runs only after its own card matches (`9a2147e9be`) | **Not needed. Drop.** | Main stores no platform act. `acts.act_function` takes only `ALLOWED_ACTS` and `PROFILE_ACTS`. An egress Confirm runs no stored tool, and `whatsapp_acts.answer_egress` says yes only to the same tool and arguments. Fences: `test_one_confirm_runs_exactly_the_confirmed_call_once`, `test_a_call_with_other_arguments_at_confirm_is_not_approved` |
+| 7 | The fence reads "go to the app" texts too (`29df43094e`) | **This change lands it** | `tests/unit/test_mail_handoff_incident.py` |
+| 8 | Split the long `AGENTS.md` sentences (`bfccfbdc30`) | **Not on main. Drop.** | The sentences describe branch code that main does not hold |
+
+**Item 2, as main holds it.**
+
+- `_tool_injection._delegated_no_egress` passes a parent's hold down, and a child never clears it
+  (`test_a_grandchild_keeps_the_flag`). Main has no softer hold, so no mark can soften one.
+- A child of a marked chat gets no network tool
+  (`test_a_marked_session_passes_no_egress_down`,
+  `test_a_run_that_the_email_assistant_delegates_to_offers_no_network_tool`).
+- Only a pinned name with the pinned parameters stays as a send
+  (`test_a_new_marked_tool_is_held_until_it_has_a_pin`,
+  `test_with_the_held_card_switch_on_only_the_email_sends_join`).
+- The branch kept `send_email` away from the grandchild of a covered Projects run. On main that
+  holds only with `EMAIL_HELD_CARD_SEND` off. With it on, `egress.is_egress_tool` keeps a
+  card-bound send in a covered chain too, behind the held card.
+- The code does this on purpose: rule 4 of the `egress.py` module docstring says it. §21 speaks
+  only of a held chat, so it does not decide a covered chain. `agent_sandbox.md` says that a
+  covered run holds no tool that reaches outside. The two do not agree. No owner decision and no
+  test covers the switch on in a covered chain.
+
+**Item 5, built (task 2126).** The owner answered on the task on 2026-11-30: "Refuse a step that
+does not fit on the card". Nothing runs unseen. In a chat that read mail, a long search or a large
+workflow input is refused, and the assistant must make it shorter.
+
+Before, `egress.egress_call_view` cut the other arguments at 600 characters with "…", and a yes
+ran the whole call. A long `web_search` query hid its end. `workflow` sorts after `payload_json`,
+so a long payload hid which workflow ran.
+
+What the code does now:
+
+- `egress_call_view` shows the tool, then each key field and attachment. Then it shows ALL other
+  arguments as JSON, nested as the call holds them. The last line is `CALL_VIEW_END`. When the
+  whole view does not fit the card of the channel, it gives None. It never cuts and never writes "…".
+  `CALL_OTHER_CHARS` is gone: it only set the cut.
+- The limit is the card of the channel. The web card holds 4000 characters
+  (`WEB_CALL_VIEW_CHARS`, the clip of `ask_tools.request_confirmation`). WhatsApp holds 1024
+  (`EGRESS_VIEW_CHARS`), with the view in one monospace block (`EGRESS_VIEW_ROOM`, 1018).
+- A call that does not fit asks no card, parks nothing, stores no act and does not run. The model
+  reads `egress.EGRESS_CALL_TOO_LONG_TEXT`, the one text of both channels. It names the tool and
+  holds no argument text. It asks for a shorter call.
+- On WhatsApp, a yes whose stored call does not fit runs nothing, and the act closes as unused.
+  This holds for an act stored before this change too (`whatsapp_acts.answer_egress`).
+- The late approve and the resume of a stored call live inside the web card, so a call that never
+  reaches the card takes neither. A hand-off to a held child asks no card, and the child holds no
+  egress tool.
+
+**What the view guarantees (fix round 1, 2026-11-30).** The view shows each character that the
+call holds, so a yes approves only what the member saw.
+
+1. Two arguments never show as one name. The rest keeps its nesting. A name that is not plain
+   letters, digits, `_` or `-` shows as a JSON string. A key that is not a string, or a value that
+   JSON cannot hold, gives no view.
+2. An attachment shows its name first, and the whole attachment shows in the JSON too.
+3. Each character that a person cannot see shows as an escape (`card_body.unseen_escaped`). These
+   are the Unicode categories C and Z but the space. They are also the variation selectors, the
+   tag characters, the combining grapheme joiner and the blank fillers. A space at either end of a value shows as an
+   escape. A backslash in a value shows as an escape, so no text reads as an escape of the view.
+   The MCP card uses the same rule.
+4. A new line in a name or a value shows as an escape, so a value cannot draw a line. The last line
+   of the view is not a `key: value` line. So the web card draws the view as one whole text, and
+   no row rule of `ConfirmationCard.tsx` applies. `isHiddenField` and `withoutRepeats` cannot hide
+   a row.
+5. On WhatsApp, the view sits in one monospace block, so `*`, `_` and `~` stay as text. The view
+   escapes «, » and each backtick, which the summary would take away or which could close the
+   block.
+6. A call that passes an argument by position asks nothing and runs nothing.
+
+What the view does not guarantee:
+
+- Other combining marks show as they are. Each one draws a mark on its letter, so a long run of
+  them is visible noise, not hidden text.
+- A character can look like another character, for example a Cyrillic "а" in a host. The view
+  shows the host first, but it does not mark a mixed script.
+- The MCP card hides a secret value on purpose (`redact_arguments`), and its Approve runs the real
+  value. That card is not this view.
+
+Fence: `tests/unit/test_egress_card_fit.py`. `test_wac_untrusted_confirm.py` now pins a whole body,
+and no "…".
+
+**The guard that this audit adds.** `tests/unit/test_mail_handoff_incident.py` reads the strings
+of `apps/` and `packages/` that match its pattern of "no card here" or "go to the app". Each one
+must name what a WhatsApp member gets, in `NO_CARD_TEXTS`.
+
+A new text fails until a person names it, and a stale entry fails too. The pattern also reads the
+incident's own words. It reads only some wordings, so "Use Share in that chat" passes with no entry.
+
+**Findings of the text trace (2026-11-30).** A WhatsApp member cannot do these acts. The owner
+rule of 2026-10-10 says that a channel changes delivery, never function. Nothing here is fixed.
+
+- A WhatsApp turn loads only the read tools of a pack. So it cannot make a task that keeps the
+  link to a mail, or change who is in a chat or what its files are.
+- For the same reason it cannot set up the Note Taker or send the own brief. It cannot change the
+  own People row or work schedule. It cannot save or build a workflow or a module.
+- A WhatsApp run denies the card of a CRM setup answer, of the sandbox network and of a Home
+  layout. It also denies each Home write that must ask.
+- A WhatsApp run gets no Excel file.
+- No chat approves an app request, so a WhatsApp member must use the web app.
+
+**Also not ported (round 0).** The time limit of a hand-off on WhatsApp is not a guard. A
+specialist tool has no time limit of its own, and `call_agent` waits up to 900 seconds. A
+WhatsApp run ends after 240 seconds, or 420 seconds for a long-read org.
 
 ##### 12.3.13.9 EM-G11f1 and EM-G11f2 — deletion (PR-G7, PR-G8)
 

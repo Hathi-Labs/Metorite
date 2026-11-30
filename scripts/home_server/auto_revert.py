@@ -135,6 +135,9 @@ Commands, for a test or another setup:
       gets no VERIFY: PASS line and no hand-over: a person acts. The parent
       of a culprit that ADDED the test, or that moved or renamed it, is such
       a case. PROBE_PYTEST_CMD sets the pytest command of the helper.
+      CIV-31g: the helper runs pytest in a private network namespace with
+      lo up, and with Python 3.12, as CI does. When the namespace does not
+      start, it exits 3: "cannot judge", and no test runs on the box network.
   AUTO_REVERT_TIMEOUT_S [1800]   the limit of one probe
   GH_CMD [gh]
   AUTO_REVERT_CLAUDE_CMD [claude]   the headless session that opens the task

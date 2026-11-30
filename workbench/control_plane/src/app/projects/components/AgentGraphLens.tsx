@@ -36,7 +36,6 @@ import {
   Background,
   EdgeLabelRenderer,
   Handle,
-  MarkerType,
   MiniMap,
   Panel,
   Position,
@@ -49,6 +48,7 @@ import {
   type EdgeProps,
   type FitViewOptions,
   type Node,
+  type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -83,6 +83,7 @@ import {
   layoutGraph,
   relatedNodes,
 } from "../lib/agentGraph";
+import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
 import {
   type LensModel,
   type LensSession,
@@ -111,11 +112,11 @@ import {
 } from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
-import { agentRollupParts, isNeedsYou, rollupParts, rollupText } from "../lib/agentTree";
+import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, STATE_PILL, SessionCard, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -152,6 +153,8 @@ export interface NodeActions {
   onStation?: (key: StationKey) => void;
   /** AMR-9: a click on a People row opens the questions of that person. */
   onPersonRow?: (person: string) => void;
+  /** AMR-20: a click on the host chip of a card opens the card of its machine. */
+  onMachine?: (session: LensSession) => void;
 }
 
 interface NodeData extends Record<string, unknown>, NodeActions {
@@ -198,8 +201,9 @@ export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 
  * The other parts wrap and clamp to `lines` lines. The title holds the full
  * text.
  */
-export function Rollup({ parts, large, lines = 2 }: { parts: readonly string[]; large: boolean; lines?: 1 | 2 }) {
-  const full = parts.join(" · ");
+export function Rollup({ parts, large, lines = 2, tip }: { parts: readonly string[]; large: boolean; lines?: 1 | 2; tip?: string }) {
+  // AMR-20: a tip adds what the parts leave out, such as the agents with no machine named.
+  const full = tip ? `${parts.join(" · ")} (${tip})` : parts.join(" · ");
   if (!large) {
     return (
       <span data-agent-rollup="" title={full} className="truncate text-[11px] text-muted-foreground">
@@ -286,6 +290,7 @@ export function GraphCard({ data }: { data: NodeData }) {
         onMap
         inScope={data.reach}
         jobsUnfold={whole}
+        onMachine={data.onMachine ? () => data.onMachine?.(node.session) : undefined}
       />
         {subsFolded && namesOnly ? (
           <span
@@ -415,6 +420,7 @@ export function GraphCard({ data }: { data: NodeData }) {
     const name = nameOf(node.person);
     /** AMR-7: the person card of the whole map. */
     const whole = node.machines !== undefined;
+    const personTip = machinesTip({ machines: node.machines ?? 0, unnamed: node.unnamed ?? 0 });
     const counts = countStates(node.sessions);
     const subs = subTotals(node.sessions).total;
     return (
@@ -440,14 +446,14 @@ export function GraphCard({ data }: { data: NodeData }) {
           </span>
           {whole && node.folded ? (
             namesOnly ? (
-              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large lines={ROLLUP_FIT.person} />
+              <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large lines={ROLLUP_FIT.person} tip={personTip} />
             ) : (
               <>
                 <TileCounts counts={counts} />
                 <span className="min-w-0 overflow-hidden">
                   <Squares sessions={node.sessions} nowMs={nowMs} max={CARD_SQUARES} onPick={data.onPickSession} />
                 </span>
-                <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large={false} />
+                <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large={false} tip={personTip} />
               </>
             )
           ) : namesOnly ? null : node.folded ? (
@@ -578,12 +584,8 @@ export function GraphCard({ data }: { data: NodeData }) {
           {namesOnly ? null : (
             <>
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{workLine(s, nowMs)}</span>
-                {s.host ? (
-                  <span className="max-w-[50%] shrink-0 truncate rounded bg-secondary px-1 text-[11px] text-muted-foreground" title={place}>
-                    {s.host}
-                  </span>
-                ) : null}
+                <span className={WORK_LINE_CLASS}>{workLine(s, nowMs)}</span>
+                <MachineChip session={s} onOpen={data.onMachine ? () => data.onMachine?.(s) : undefined} />
               </span>
               <span className="flex min-w-0 items-baseline gap-2 text-[11px] text-muted-foreground">
                 {node.folded && teamParts ? (
@@ -598,6 +600,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
                 <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
+                <RoleChip role={s.role} />
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
@@ -837,10 +840,79 @@ function FlowNode({ data }: NodeProps<Node<NodeData>>) {
 
 const NODE_TYPES = { agentGraph: FlowNode, agentFrame: FrameNode };
 
-/** AMR-8. What a line of a SW-115 kind carries: its label box, and whether it loops through the gap. */
+/**
+ * AMR-8. What a line of a SW-115 kind carries: its label box, and whether it
+ * loops through the gap. AMR-12: `points`, the route of a line between two
+ * cards of one team frame (`GraphEdge.route`).
+ */
 interface LineData extends Record<string, unknown> {
   label: GraphEdge["label"] | null;
   loop: boolean;
+  points?: Pt[] | null;
+}
+
+/** The stroke width of a line at rest, and lit. A trunk line is wider. The head never changes. */
+export const LINE_WIDTH = { rest: 1.4, lit: 2.25, trunk: 0.8 } as const;
+
+/** AMR-12: the handle that a routed line names. The route draws its own ends, so the handle only has to exist. */
+function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): { sourceHandle: string; targetHandle: string } {
+  const sourceHandle = route.from === "left" ? "ls" : route.from === "bottom" && edge.down ? `b${edge.slot ?? 0}` : "r";
+  const targetHandle = route.to === "right" ? "rt" : route.to === "top" ? "t" : "l";
+  return { sourceHandle, targetHandle };
+}
+
+/**
+ * The lines of the map, as React Flow takes them. `lit`: the nodes that a
+ * hover lights, or `null`. AMR-12: every head is the one head of
+ * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
+ */
+export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
+  return graph.edges.map((edge) => {
+    const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
+    // A dispatch line into a card that waits on that dispatcher takes the baton style.
+    const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
+    const dashed = edge.kind === "baton" || edge.waits === true;
+    const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
+    // A baton into a trunk node has no arrow: the trunk carries it on.
+    const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
+    // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
+    const route = edge.route;
+    const custom = Boolean(edge.label || edge.loop || route);
+    const handles = route
+      ? routeHandles(edge, route)
+      : {
+          sourceHandle: edge.down ? `b${edge.slot ?? 0}` : edge.loop ? "ls" : "r",
+          targetHandle: edge.down ? "t" : edge.loop ? "l" : edge.side ? "rt" : "l",
+        };
+    return {
+      id: edge.id,
+      source: edge.from,
+      target: edge.to,
+      ...handles,
+      ...(custom
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null } }
+        : {}),
+      focusable: false,
+      selectable: false,
+      style: {
+        stroke,
+        strokeWidth: (on ? LINE_WIDTH.lit : LINE_WIDTH.rest) + (edge.kind === "trunk" ? LINE_WIDTH.trunk : 0),
+        opacity: lit !== null && !on ? 0.2 : 1,
+        ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
+      },
+      ...(arrow ? { markerEnd: arrowHead(stroke) } : {}),
+    };
+  });
+}
+
+/**
+ * AMR-12 (task 4340). The size and the handles of a node, as React Flow
+ * would measure them. With them, React Flow never drops the ends of a line
+ * when the list of nodes changes, so a line always draws, and Fit counts
+ * every node, also the ones off screen.
+ */
+export function flowNodeFrame(node: Pick<GraphNode, "kind" | "w" | "h">): { measured: { width: number; height: number }; handles: NodeHandle[] } {
+  return { measured: { width: node.w, height: node.h }, handles: nodeHandles(node.w, node.h, node.kind === "orch" ? DOWN_SLOTS : 0) };
 }
 
 /** How far a line between two cards of one column bends into the gap left of them. */
@@ -851,9 +923,12 @@ const LOOP_BEND = 44;
  * label stands in the free spot that `layoutGraph` found for it, never on a card.
  */
 function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, data }: EdgeProps<Edge<LineData>>) {
-  const path = data?.loop
-    ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
-    : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
+  // AMR-12: a routed line draws the points of `layoutGraph`, so the screen draws what the test checks.
+  const path = data?.points
+    ? roundedPath(data.points)
+    : data?.loop
+      ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
+      : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
   const label = data?.label;
   return (
     <>
@@ -1278,11 +1353,23 @@ function useRootScale(): number {
   return scale;
 }
 
+/**
+ * Whether a node dims. A hover dims the nodes outside the hovered ones. MCAP-3:
+ * a picked machine (`selectedIds` not empty) dims every node but its own
+ * agents, by the same dim. No pick, no dim: closing the panel restores all.
+ */
+export function isDimmed(id: string, lit: ReadonlySet<string> | null, selectedIds?: ReadonlySet<string>): boolean {
+  if (lit !== null && !lit.has(id)) return true;
+  return selectedIds !== undefined && selectedIds.size > 0 && !selectedIds.has(id);
+}
+
 export interface AgentGraphLensProps {
   model: LensModel;
   /** What the map shows: the scope, the switch, the find and the folds. */
   options: Omit<GraphOptions, "unit" | "subs">;
   selectedId: string | null;
+  /** MCAP-3: more nodes that the selection lights, the agents of a machine of the Machines panel. */
+  selectedIds?: ReadonlySet<string>;
   nowMs: number;
   /** The one session whose sub-agents show. */
   subs?: GraphOptions["subs"];
@@ -1297,6 +1384,7 @@ export function AgentGraphLens({
   model,
   options,
   selectedId,
+  selectedIds,
   nowMs,
   subs = null,
   actions,
@@ -1312,7 +1400,7 @@ export function AgentGraphLens({
   const [namesOnly, setNamesOnly] = useState(false);
   const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
   const whole = Boolean(options.whole);
-  const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow } = actions;
+  const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow, onMachine } = actions;
   const pickId = useCallback(
     (sessionId: string) => {
       const session = model.byId.get(sessionId);
@@ -1359,6 +1447,9 @@ export function AgentGraphLens({
         position: { x: frame.x, y: frame.y },
         width: frame.w,
         height: frame.h,
+        // AMR-12 (task 4340): a frame holds no line, and React Flow never waits to measure it.
+        measured: { width: frame.w, height: frame.h },
+        handles: [],
         zIndex: -1,
         className: NODE_MOVE,
         style: { pointerEvents: "none" },
@@ -1378,12 +1469,14 @@ export function AgentGraphLens({
         position: { x: node.x, y: node.y },
         width: node.w,
         height: node.h,
+        // AMR-12 (task 4340): the size and the handles are known, so React Flow never waits to measure them.
+        ...flowNodeFrame(node),
         // Decision G4: a move takes 200 ms, and none with reduced motion.
         className: NODE_MOVE,
         data: {
           node,
-          selected: selectedId === node.id,
-          dim: lit !== null && !lit.has(node.id),
+          selected: selectedId === node.id || (selectedIds?.has(node.id) ?? false),
+          dim: isDimmed(node.id, lit, selectedIds),
           nowMs,
           nameOf: options.nameOf,
           onPick,
@@ -1400,6 +1493,7 @@ export function AgentGraphLens({
           onPickId: pickId,
           onStation,
           onPersonRow,
+          onMachine,
           reach: graph.reach ?? null,
         },
         draggable: false,
@@ -1407,40 +1501,9 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow],
+    [graph, selectedId, selectedIds, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
   );
-  const edges: Edge[] = useMemo(
-    () =>
-      graph.edges.map((edge) => {
-        const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
-        // A dispatch line into a card that waits on that dispatcher takes the baton style.
-        const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
-        const dashed = edge.kind === "baton" || edge.waits === true;
-        const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
-        // A baton into a trunk node has no arrow: the trunk carries it on.
-        const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
-        // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
-        const custom = Boolean(edge.label || edge.loop);
-        return {
-          id: edge.id,
-          source: edge.from,
-          target: edge.to,
-          sourceHandle: edge.down ? `b${edge.slot ?? 0}` : edge.loop ? "ls" : "r",
-          targetHandle: edge.down ? "t" : edge.loop ? "l" : edge.side ? "rt" : "l",
-          ...(custom ? { type: "agentLine", data: { label: edge.label ?? null, loop: edge.loop === true } } : {}),
-          focusable: false,
-          selectable: false,
-          style: {
-            stroke,
-            strokeWidth: (on ? 2.25 : 1.4) + (edge.kind === "trunk" ? 0.8 : 0),
-            opacity: lit !== null && !on ? 0.2 : 1,
-            ...(dashed ? { strokeDasharray: BATON_DASH } : {}),
-          },
-          ...(arrow ? { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke } } : {}),
-        };
-      }),
-    [graph, lit],
-  );
+  const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
   return (
     <div
       ref={box}

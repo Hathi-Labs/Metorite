@@ -133,6 +133,19 @@ EXPECTED_OPEN_WORLD = frozenset({
     # crm-assistant, task 3994: the two deletes and the order of the set-up.
     # They never queue for Zoho, and say open_world as each CRM write does.
     "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+    # crm-assistant, task 3952: the six writes of the Field studio and the lead
+    # conversion map. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+    "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field",
+    # crm-assistant, P-3e (task 3955): the Undo of a dismissal, the clear of a
+    # pick and the change of an answer in use. They never queue for Zoho, and say
+    # open_world as each CRM write does.
+    "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+    # crm-assistant, P-3f (task 3956): the writes of a business rule and of a
+    # saved view. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })
@@ -867,6 +880,11 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: gateway, behind one card, and says open_world=False.
 #: 2026-11-11 (SW-43c): change_agent_answer joined. It changes the member's own answer to
 #: an agent through the gateway, behind one card, and says open_world=False.
+#: 2026-11-29 (WS-AP AP-10a): ask_person and withdraw_ask joined. Each is one person ask
+#: through the gateway, behind one card, and says open_world=False.
+#: 2026-11-30 (WS-SF SF-2): find_similar_tasks (a read) joined. It reads one gateway route,
+#: and writes nothing. The route sends a text search only to the metered tier-embed
+#: model of the Console. The tool says open_world=False.
 COVERED_PROJECTS_TOOLS = frozenset({
     "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
@@ -883,6 +901,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle", "close_cycle",
     "set_epic_contract",
     "answer_decision", "my_decisions",
+    "ask_person", "withdraw_ask",
     "report_recipients", "add_report_recipient", "remove_report_recipient", "set_report_schedule",
     "waiting_agent_requests", "needs_attention", "agent_questions", "answer_agent_question",
     "change_agent_answer",
@@ -892,7 +911,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "file_tasks",
     "file_access_ls", "file_access_read", "file_access_read_lines",
     "file_access_replace", "file_access_replace_lines", "file_access_write",
-    "find_conflicts", "find_tasks", "fit_for_task", "get_plan",
+    "find_conflicts", "find_similar_tasks", "find_tasks", "fit_for_task", "get_plan",
     "intake_queue", "link_tasks", "link_tasks_batch", "list_tasks",
     "make_document", "make_report", "mark_notifications_read", "merge_tags", "merge_tasks",
     "move_project", "convert_folder_to_project",

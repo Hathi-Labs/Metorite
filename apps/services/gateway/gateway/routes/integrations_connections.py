@@ -33,8 +33,10 @@ is the boundary.
 
 **Who may do what (§3.5).** The read needs ``admin:members:read``. Each write
 needs ``integrations:manage``. A mailbox and a WhatsApp number belong to a
-member, so the console disconnects neither: it answers 409 and links to the
-owning app (D96.1).
+member, so the console disconnects neither. It answers 409 and links to the
+place that does (D96.1). For a mailbox that is the Email app. For a number it
+is the API keys view of the console, and only the owner of the number gets the
+link (D241.18, QW-4).
 
 **Audit (§4.4).** A disconnect writes one audit event through ``acb_audit``:
 who, what, when, which organization. Fence:
@@ -56,6 +58,7 @@ from acb_auth import (
     require_permission,
 )
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException
 from gateway import outbound_guard
 from gateway.connections import store
@@ -77,10 +80,12 @@ router = APIRouter(
 #: Where each owning app connects its own accounts (D96.1). WS-STU I8a adds
 #: Calendar (its settings sheet, CE-10c) and Knowledge (the Sources view,
 #: KC-1b), so a calendar row and a Drive row link to their own app.
+#: ``whatsapp`` is the one exception (D241.18, QW-4): no page sends a member into
+#: the WhatsApp app. Its owner disconnects a number in the API keys view.
 _SETUP_HREF = {
     "crm": "/crm",
     "email": "/email",
-    "whatsapp": "/whatsapp",
+    "whatsapp": "/integrations?view=keys",
     "calendar": "/calendar?settings=1",
     "knowledge": "/knowledge/sources",
     "integrations": "/integrations",
@@ -139,6 +144,16 @@ def may_connect(user: UserContext, provider: str) -> bool:
 #: The code of an error that the console may show. No provider text.
 _ERR_AUTH = "auth_failed"
 _ERR_SYNC = "sync_failed"
+
+
+def _row_href(app: str, owner: str | None, user: UserContext) -> str | None:
+    """The ``setup_href`` of a row of *app* that *owner* holds, for *user*.
+
+    The API keys view lists the numbers of the caller only. So a WhatsApp
+    number of another member gets no link (D241.18, QW-4)."""
+    if app == "whatsapp" and (not owner or owner != user.email):
+        return None
+    return _SETUP_HREF[app]
 
 
 class Row(BaseModel):
@@ -248,7 +263,7 @@ def _registry_row(conn: store.Connection, user: UserContext) -> Row:
         ),
         last_sync_at=_iso(conn.last_sync_at),
         last_error=store.safe_error_code(conn.last_error) if conn.last_error else None,
-        setup_href=_SETUP_HREF[app],
+        setup_href=_row_href(app, conn.member_email, user),
         can_disconnect=org_scope and conn.status != store.STATUS_DISCONNECTED
         and _can_manage(user),
         detail=detail,
@@ -295,8 +310,9 @@ def _mailbox_row(r: Any) -> Row:
     )
 
 
-def _whatsapp_row(r: Any) -> Row:
+def _whatsapp_row(r: Any, user: UserContext) -> Row:
     failed = r.sync_status == "error"
+    owner = str(r.user_id) if r.user_id else None
     return Row(
         id=f"whatsapp:{r.id}",
         kind="whatsapp",
@@ -304,11 +320,11 @@ def _whatsapp_row(r: Any) -> Row:
         label=str(r.display_name or r.phone_number),
         owning_app="whatsapp",
         scope="member",
-        owner=str(r.user_id) if r.user_id else None,
+        owner=owner,
         status="error" if failed else "connected",
         last_sync_at=_iso(r.last_synced_at),
         last_error=_ERR_SYNC if failed else None,
-        setup_href=_SETUP_HREF["whatsapp"],
+        setup_href=_row_href("whatsapp", owner, user),
         can_disconnect=False,
         detail={"provider": str(getattr(r, "provider", None) or "cloud")},
     )
@@ -479,7 +495,8 @@ async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]
 
     async def _numbers() -> list[Row]:
         async with tenant_session(org) as db:
-            return [_whatsapp_row(r) for r in (await db.execute(text(_WHATSAPP_SQL))).fetchall()]
+            found = (await db.execute(text(_WHATSAPP_SQL))).fetchall()
+        return [_whatsapp_row(r, user) for r in found]
 
     async def _mcp() -> list[Row]:
         return await _mcp_rows(org, user)
@@ -524,10 +541,12 @@ def _audit(user: UserContext, org: str, target: str, **payload: Any) -> None:
     )
 
 
-def _member_refusal(app: str) -> HTTPException:
+def _member_refusal(setup_href: str | None) -> HTTPException:
+    """The 409 of a member connection. *setup_href* is None when the caller has
+    no place to go: a WhatsApp number of another member."""
     return HTTPException(
         status_code=409,
-        detail={"code": "member_connection", "setup_href": _SETUP_HREF.get(app, "/integrations")},
+        detail={"code": "member_connection", "setup_href": setup_href},
     )
 
 
@@ -552,14 +571,14 @@ def _split_id(connection_id: str) -> tuple[str, str]:
     return prefix, rest
 
 
-async def _member_row_exists(org: str, sql: str, key: str) -> bool:
+async def _member_row(org: str, sql: str, key: str) -> Any | None:
+    """The row of a member connection of *org*, or None for an unknown id."""
     try:
         uuid.UUID(key)
     except ValueError:
-        return False
+        return None
     async with tenant_session(org) as db:
-        found = (await db.execute(text(sql), {"id": key})).first()
-    return found is not None
+        return (await db.execute(text(sql), {"id": key})).first()
 
 
 async def _disconnect_registry(org: str, provider: str, key: str, user: UserContext) -> Row:
@@ -568,7 +587,7 @@ async def _disconnect_registry(org: str, provider: str, key: str, user: UserCont
     if conn is None or conn.provider != provider:
         raise _not_found()
     if conn.scope_kind != store.SCOPE_ORG:
-        raise _member_refusal(conn.owning_app)
+        raise _member_refusal(_row_href(_app_of(conn.owning_app), conn.member_email, user))
     if conn.provider == "zoho" and conn.owning_app == "crm":
         from gateway.routes.crm.connection import disconnect_zoho
 
@@ -613,7 +632,7 @@ async def _disconnect_keys(org: str, service: str, user: UserContext) -> dict[st
             raise
         raise HTTPException(status_code=409, detail={
             "code": "key_locked",
-            "message": "Metorite locks this key, so an admin cannot remove it here.",
+            "message": branded("Metorite locks this key, so an admin cannot remove it here."),
         }) from None
     for suffix in suffixes:
         await integrations.delete_integration_key(
@@ -639,17 +658,18 @@ async def disconnect_connection(
     org = _org(user)
     provider, key = _split_id(connection_id)
     if provider == "mailbox":
-        if not await _member_row_exists(
+        if await _member_row(
             org, "SELECT 1 FROM email_accounts WHERE id = CAST(:id AS uuid)", key,
-        ):
+        ) is None:
             raise _not_found()
-        raise _member_refusal("email")
+        raise _member_refusal(_SETUP_HREF["email"])
     if provider == "whatsapp":
-        if not await _member_row_exists(
-            org, "SELECT 1 FROM wa_accounts WHERE id = CAST(:id AS uuid)", key,
-        ):
+        number = await _member_row(
+            org, "SELECT user_id FROM wa_accounts WHERE id = CAST(:id AS uuid)", key,
+        )
+        if number is None:
             raise _not_found()
-        raise _member_refusal("whatsapp")
+        raise _member_refusal(_row_href("whatsapp", number[0], user))
     if provider == "mcp":
         # IN-4: the registry row and any old ``mcp_servers`` row of the org.
         from gateway.connections import mcp as mcp_registry

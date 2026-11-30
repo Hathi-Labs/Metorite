@@ -27,6 +27,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
      While Remote Control is on, build `external_link` from
      `CLAUDE_CODE_BRIDGE_SESSION_ID` as `https://claude.ai/code/<id>`. The map
      of agents shows these values.
+   - An orchestrator sends `role: orchestrator` on its claim. It holds one
+     coordination run, and keeps that run open while one of its lanes runs.
+     It names that run id in each hand-off. Before a quiet stretch it posts
+     `waiting` on `agent`. It does not finish its run while a lane runs.
+   - A lane that gets a run id in its hand-off sends it as `dispatched_by` on
+     each claim and each start. It keeps the id in its note header.
 2. **Read the whole task.** After `claim_task`, call `get_task_context`. Read
    the description and EVERY comment. When the task has more than 20
    comments, read the older ones with `get_task_timeline` (kind comments).
@@ -46,6 +52,8 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    a decision, a D145 preview or a flag flip, you MUST call `ask_on_task`. A
    thought or a comment that says "waits on the owner" does NOT reach the
    owner. Then take your next task.
+   - When a decision belongs to another person, set `for` on `ask_on_task` to
+     that person's email (AP-16, D239).
    - A preview question names the pull request, what changed, where to click,
      and the visual-review result in words. The owner cannot open a localhost
      address on this box, so do not send one.

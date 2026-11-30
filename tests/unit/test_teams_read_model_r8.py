@@ -497,6 +497,8 @@ class TestTheTeamsOfAMember:
             assert gannet.space not in r.text and "gannet" not in r.text.lower()
             top = tern_top(r.json())
             assert (top["level"], top["parent_project_id"]) == ("project", None)
+            # Task 3852. The null id does not make the top a root.
+            assert top["parent_hidden"] is True
         # The admin reads Gannet space, so the top names its parent. Team A
         # still holds only the project, and the space is no top of it.
         tree = await _ok(live, ADMIN, "/projects/tree")
@@ -504,6 +506,7 @@ class TestTheTeamsOfAMember:
         r = await _ok(live, ADMIN, "/projects/teams?team=team-a")
         assert "gannet" not in r.text.lower()
         assert tern_top(r.json())["parent_project_id"] == gannet.space
+        assert tern_top(r.json())["parent_hidden"] is False
         tops = {s["id"] for s in _team_row(r.json(), "team-a")["spaces"]}
         assert gannet.space not in tops
 

@@ -30,6 +30,7 @@ from skill_projects.guarded import (
     answer_decision,
     archive_project,
     archive_task,
+    ask_person,
     attach_to_task,
     bulk_update,
     change_agent_answer,
@@ -63,6 +64,7 @@ from skill_projects.guarded import (
     set_status_set,
     unarchive_project,
     unpin_authority,
+    withdraw_ask,
 )
 from skill_projects.inbox import (
     calendar,
@@ -95,6 +97,7 @@ from skill_projects.reads import (
     analytics_stuck,
     analytics_throughput,
     find_conflicts,
+    find_similar_tasks,
     find_tasks,
     fit_for_task,
     get_plan,
@@ -174,6 +177,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "analytics_stuck",
     "analytics_throughput",
     "find_tasks",
+    # WS-SF SF-2: the tasks most like a report
+    "find_similar_tasks",
     "list_tasks",
     "my_work",
     "people_for",
@@ -323,6 +328,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "grant_access",
     "pin_authority",
     "answer_decision",
+    "ask_person",
+    "withdraw_ask",
     "merge_tags",
     "merge_tasks",
     "move_project",

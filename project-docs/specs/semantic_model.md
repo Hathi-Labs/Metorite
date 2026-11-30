@@ -28,18 +28,37 @@ SEM-2a (task 3733) is BUILT, dark: the pure `link_field` in
 names it. SEM-4 (task 3734) is built: a refused total names the most filled
 fields, and each refusal is counted. SEM-5 (task 3735) is built: the tool text
 says that a word is fine. SEM-3 (task 4279) is BUILT, dark: a lookup filter
-by name counts the one stored name that its words mean. Nothing else is
-built.**
+by name counts the one stored name that its words mean. SEM-8c (task 4349)
+is BUILT, dark: a saved question matches by the words of every script. SEM-22
+(task 4247) is BUILT, dark behind `CRM_TAX_ID_TERM_ORGS`: an admin certifies a
+text field of the companies as `tax_id`, and
+`routes/crm/questions.certified_tax_id_field` reads it. SEM-3b is BUILT and
+live. SEM-6, the scripted eval of the CRM rungs, is BUILT in
+`evals/semantic/`. SEM-13c (task 3837), the scripted profiler eval, is BUILT in
+`evals/semantic/profiler/`. Nothing else is built.**
+
+**Task 4571 wrote SEM-18a on 2026-11-30: the design of SEM-18 in §10.9.
+It waits for a new audit. SEM-18 is not built. SEM-19 waits on the owner's
+answer on task 4184.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
 owner chose Option A for D-SEM-3. D-SEM-8 goes to a new connector spec.
 D-CSY-3 and D-CSY-4 stay open. The owner answered D-CSY-1 with yes on
 2026-11-21 (`chat_connected_systems.md` §9).
 
+**D235 (2026-11-28):** SEM-18 to SEM-21 and SEM-9b are the rows of company
+intelligence rung 3 (task 4166).
+
+**SEM-13e (task 4509):** §10.10 holds its design, with three slices:
+SEM-13e-1, SEM-13e-2 and SEM-13e-3. None of the three is built.
+
 So rungs 1 and 2 are ACTIVE. The
 slices of rung 3 that need no D-CSY answer are ACTIVE too. SEM-14 is ACTIVE
 since D-CSY-1 is yes. SEM-14 still waits for CSY-1 (task 3400, merged) to be used. Verified against `origin/main` at `f4c6ff08f`
-(2026-11-18).
+(2026-11-18). The SEM-13c anchors of §10.8 were checked at `e310a67d17`
+(2026-11-30).
+
+The design of §10.9 read its SEM-18 anchors at `f97f222228` (2026-11-30).
 
 **Names.** The workstream is **WS-SEM**, and its slice prefix is **SEM-n**.
 Neither name occurred on `main` before this spec (R2). This spec takes no
@@ -340,9 +359,9 @@ This design adds two code steps, at 0 tokens:
 
 | Step | What happens | Model calls |
 |---|---|---|
-| 0. Start | A connect, a changed tool list (B1b-3, task 3280, or a list change notice), a weekly refresh, or the admin's "Read it again" | none |
+| 0. Start | A connect, an approval of a tool (B1b-3, task 3280), a weekly refresh, or the admin's "Read it again". A changed tool list waits for an approval or for the week. No list change notice starts a run (§10.10) | none |
 | 1. Discover | Read the tool names, input and output schemas, and annotations. Read the server's instructions only if the owner says yes to D-CSY-3. The step reads them through the ONE helper of CSY-6, which is keyed on the negotiated version and tested for both shapes with a fake. It does not add a second reader (review Q2) | none |
-| 2. Shape reads | Call only the tools that the catalog classes as A (`ai_studio.md` §3.2 source 3, B1b-1). Call a tool with no required argument, or fill an argument only with a key that an earlier shape read returned, never with a value. A known connector (Tally, SEM-17) uses a fixed list of reads instead. At most 20 calls, 30 seconds and 64 KB per result. Keep only keys, types, counts, and the first and last date. Each result is untrusted data | none |
+| 2. Shape reads | Call only the tools that the catalog classes as A (`ai_studio.md` §3.2 source 3, B1b-1). Call a tool with no required argument, or fill an argument only with a key that an earlier shape read returned, never with a value. A known connector (Tally, SEM-17) uses a fixed list of reads instead. At most 20 calls, 30 seconds and 64 KB per result. Keep only keys, types, counts, and the first and last date. SEM-18 adds the sample figures of §10.9. Each result is untrusted data | none |
 | 3. Decide | One `decide_features.ask` for each entity with an open part: its purpose, its amount, date, status and customer fields, the unit and the tax mark. Choices come from closed lists. The state names fields as objects, never values | decide tier only |
 | 4. Write the draft | Code writes each description from the chosen answers, never from model free text. An example: "Holds invoices. The amount is <label>." `shape_only` checks the draft | none |
 | 5. Approve | The admin sees the draft on the connection's panel as a diff, and accepts or rejects each part. A "Needs you" item points there | none |
@@ -441,6 +460,9 @@ free SQL fails with a plausible wrong answer (dbt, 2026-04-07).
   the member did not name.
 - An answer from a verified query says so.
 - One follow-up question at most (CRM-Q33).
+- **"I cannot read this" (SEM-23, task 3780).** An answer can depend on a
+  field that the model does not explain. The chat then names the field, gives
+  no figure from it, and asks that one question.
 
 ---
 
@@ -550,7 +572,7 @@ D-SEM-7.
 | Integrations, the connection's panel | "What the chat reads" (CSY-9), plus "What Metorite learned": the draft as a diff, accept or reject each part, "Read it again", and the verified questions | `ConnectionSheet.tsx` |
 | CRM settings | "Your answers" (CRM-Q32) gains Measures and Verified questions, each with Undo | `SETTINGS_SECTIONS` |
 | Needs you | One item kind for the proposals of a source | `routes/shell/waiting.py` |
-| AI Studio | It reads the model. The "Use data from" step and the starters of I2 use the measures and verified queries. Studio has no editor of a model (D-SEM-4) | `ai_studio.md` §8.1 |
+| AI Studio | It reads the model. The "Use data from" step and the starters of I2 use the measures and verified queries. Studio has no editor of a model (D-SEM-4). It also shows the lessons of each source, read-only, with a link to approve them in Integrations (SEM-16b, task 3782) | `ai_studio.md` §8.1 |
 | Chat | "How I read this", "a verified question", and "Save as a verified question" for an admin | `crm_tools.py`, the save offer of F6a |
 
 ---
@@ -608,7 +630,7 @@ D-SEM-7.
 | 0 | None. Read, for the live Zoho-mirror org, the values of `CRM_CATALOGUE_ORGS`, `CRM_QUESTIONS_ORGS`, `CRM_ANSWER_FIRST_ORGS` and `CRM_DECIDE_ORGS`, and whether an approved plan exists. If the built term path is off there, the owner decides the flip after a preview | SEM-R0 |
 | 1 | A member asks for the billed total of one customer for one month, and the amount still due. The chat sends one total per module, with the customer's name in a clause. The server finds the customer, and the answer gives the totals with "How I read this". No refusal reaches the member. The scripted replay of the four refusal classes passes | SEM-0, SEM-1a, SEM-2 to SEM-6 |
 | 2 | An admin opens "Needs you" and sees three proposals from chats: a synonym, a rule and a verified question. The admin accepts two. A member asks the same question in other words in a new chat, and gets "a verified question" with the same total. The admin presses Undo on one, and the next chat drops it | SEM-1b, SEM-7 to SEM-11 |
-| 3 | An admin connects a test company through the local link to Tally, or a test MCP server. Within 5 minutes the panel shows what Metorite learned: the groups, the ledger count of each group, the voucher types, and the first and last voucher date. The admin accepts. A member asks for last quarter's sales. The chat calls the system's read tool, names the system, and says how it read the data. **Review gap 4:** after a read through the local link, the first follow-up meets the card of task 3714 (§4.3). The demo shows it, and the owner decides the card | SEM-12 to SEM-17 |
+| 3 | An admin connects a test company through the local link to Tally, or a test MCP server. Within 5 minutes the panel shows what Metorite learned: the groups, the ledger count of each group, the voucher types, and the first and last voucher date. The admin accepts. A member asks for last quarter's sales. The chat calls the system's read tool, names the system, and says how it read the data. **Review gap 4:** after a read through the local link, the first follow-up meets the card of task 3714 (§4.3). The demo shows it, and the owner decides the card. **Second demo (task 3779, "teach the chat a source"):** §10.2 holds its row | SEM-12 to SEM-17, SEM-23, SEM-9b, SEM-16b |
 | 4 | One line: books of account. Zoho Books after IN-3 (task 3176), and totals that respect the tax ledgers. Needs D-SEM-8. `api_connections.md` D-API-5 (accepted, D228) drops the wait for IN-3 on the gateway path. Zoho Books is first (owner, 2026-11-19) | later |
 | 5 | One line: AI Studio builds starters and skills from a model (I2, TOF-5a) | later |
 | 6 | One line: suggestions from use (after NUM-7), and the guarded tune of the profiler prompt (task 3649) | later |
@@ -629,6 +651,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-2b** | 1 | The caller. Before a 422, the server runs `link_field` for a word of a field or a measure. **Done when** a question with a word and no key answers with the linked field, the answer names it (`linked_as`: the word, the key and the step), and a close pair gives the refusal with each key (at most three). **The rule runs on the server**, not in the tool text, so no model call decides it. **One binding matcher:** SEM-2b replaces `FieldScope.closest` (`field_sql.py`) with the `near` step as the one list of suggestions, so no second matcher stays. **Hidden fields:** SEM-2b passes `link_field` only the fields of the member's grant, and `test_crm_query_link_r8.py` proves that a member never links a hidden field. **Measures:** a measure word links only after SEM-7 puts the measure store in `org_facts`, so until then SEM-2b links fields only. R8 runs on a private database (`bash scripts/dev_db.sh`, a database that no other session uses). **BUILT dark (task 3843).** `field_sql.link_names` is the one link pass, and `_module_filters` calls it before any reader of a name. It covers `field`, `fields`, both group fields, each filter name and each `query` leaf of a module total. A core entity, an overlay and a module list link nothing. A close pair is the 422 `ambiguous_field` with its keys. A field with `visible` false is never a target, and its exact key reads as before. The term step runs only on `CRM_QUESTIONS_ORGS`, with the evidence from its cache. A name with an operator (`!`, `<`, `>`, `*`, or a dash at an end) links nothing, and what stands between two digits stays part of a name, as do a sign or a point before a number. An admin's answer decides only the word that the admin was asked about. Another word of the same term id is the 422 `term_shared_name`. A word that an admin set to a hidden field is the 422 `term_field_hidden`. Two names of one field are the 422 `duplicate_filter`. A word that an admin set as a term, with no GST evidence in its cache, is the 422 `term_not_ready`. **Three limits of the build.** `FieldScope.closest` stays for an org off the flag, because a dark slice keeps the old 422. It goes when the flag covers each org. The label match of task 3864 stays for a measure and a group. The label fold of `terms._fold` stays its own: `name_match.fold` folds the spelling of a person's name, so it would link a wrong field. (task 3843) | `field_sql.py`, `routes/crm/aggregate.py`, `routes/crm/questions.py`, `crm_sync/terms.py`, `crm_tools.py` | HIGH · AGENT-SAFE dark | `SEMANTIC_MODEL_ORGS`, and the catalogue and questions flags of SEM-R0 | `test_crm_query_link_r8.py` (new), `test_crm_query_link.py`, `test_crm_answer_consistency_r8.py`. The mutation of each is in the docstring of the R8 file | SEM-2a, SEM-R0 |
 | **SEM-2c** (task 4270) | 1 | A word for an approved measure of SEM-7 links to its aggregate, its fields and its fixed filters before the 422, and the answer names it. Two measures that fit give the refusal with both keys. A measure that no longer fits the catalogue never links | `field_sql.py`, `routes/crm/aggregate.py` | HIGH (SQL) · AGENT-SAFE dark | `SEMANTIC_MODEL_ORGS` | An R8 case in `test_crm_query_link_r8.py` | SEM-2b, SEM-7 (on main) |
 | **SEM-3** | 1 | A lookup filter by name counts each spelling of the one name that its words mean, as the member (`terms.name_binding`). **BUILT dark (task 4279).** One stored name binds: the full name in any case, or the only name that starts with the words or has them as initials. **entity values: always ask; the 5% rule is for fields only** (metorite-78, 2026-11-29). So two or more names that fit give no total: the 422 `ambiguous_value` names at most three, and the chat tool asks. Spellings that fold to one class are one name and need no question. Letter case, punctuation between words and dotted initials ("R.K.") make one class. A space, a hyphen or an apostrophe inside a word makes a second name, so "Vivek Anand" is not "Vivekanand". A part of a name that fits both asks. A number is never cut, so "Plot 1" never binds "Plot 1A". A name that holds a word only in its middle asks too, and so does a read that is cut at `NAME_SCAN`. A total of no record names the nearest stored names at the `name_match` floor (`near_values`). A text filter keeps its §18.16.6 matching and gets the near names only. A hidden field is never read for names, and no record name is kept as a fact | `field_sql.py`, `terms.py`, `aggregate.py`, `crm_tools.py` | HIGH (values, visibility) · AGENT-SAFE dark | `SEMANTIC_MODEL_ORGS` | `test_crm_value_resolve_r8.py` and `test_crm_value_resolve.py`: another org, a hidden field and a user with no CRM grant get no match and no name | none |
+| **SEM-3b** (task 4339) | 0 | A text filter decides a short form from every stored value. **BUILT 2026-11-29, live.** The read of `field_sql.text_matches` took the 500 most frequent values, so a short form that two values share could count one of them. 29 fields of one organization hold more than 500 values, up to 32,098. **The decision is never made from a sample:** the read takes every value, and a read past `ALIAS_VALUES` counts no short form | `field_sql.py`, `terms.py` | HIGH (values) · live | none | `test_crm_answer_consistency.py` and `_r8`: two owners and a rare spelling past 500 values | none |
 | **SEM-4** | 1 | A refusal lists the legal fields (the 8 most filled) and the legal operators. One repair. One `semantic.refusal` line and a daily counter. **BUILT (task 3734).** The `unknown_field` 422 of a module names the 8 most filled visible fields and the filter operators (`field_sql.filled_hint`). The second refused `crm_aggregate` in a row says to tell the member and to call no more. `tool_refusals.record_semantic_refusal` writes the line and the count, for each 422 and 404 that the route of `GET /crm/aggregate` raises. A parameter of the wrong type is refused before the route and is not counted. The count waits at most one second. The line names the entity only when it resolved. The repair counts by entity and measure. The digest and a verified question count nothing | `tool_refusals.py`, `crm_tools.py`, `aggregate.py`, `field_sql.py` | STANDARD · AGENT-SAFE | none: text only | `test_crm_refusal_next.py`, `test_semantic_refusal_counter.py`, `test_semantic_refusal_r8.py` (new). The mutation of each is in its docstring | none |
 | **SEM-5** | 1 | The text of `crm_aggregate` says that a word is fine and the server finds the field, and that a module takes `q`. **BUILT (task 3735).** Every org reads the tool text, and the link and the `q` search are behind flags. So the text holds both cases: the server finds the key "or it names the keys", and `q` works "where the CRM serves it". No schema pin and no tool pack changed | `crm_tools.py` | STANDARD · AGENT-SAFE | none: text only | `test_tool_schema_diet.py` | SEM-1a, SEM-2b |
 | **SEM-6** | 1 | A scripted replay of the four refusal classes, and a fixed set of 20 questions with synthetic data | `evals/semantic/` (new) | LOW · AGENT-SAFE | none | `test_semantic_eval_scripted.py` (new) | SEM-1a to SEM-5 |
@@ -637,23 +660,33 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-7** | 2 | The CRM model reader. The plan learns `measure`, `join` and `query`. `org_facts` serves them | `crm_sync/catalogue.py`, `routes/crm/mapping_plans.py`, `routes/crm/facts.py` | HIGH (plan) · AGENT-SAFE dark | `SEMANTIC_MODEL_ORGS` (built, dark, task 3737) | `test_crm_plan_kinds_semantic.py` (new), `test_org_facts_r8.py` | SEM-R0 |
 | **SEM-8** | 2 | Verified queries: save with parameters, match, run, the "verified" mark, stale on a shape change, one repair | `routes/crm/` (a new module), `crm_tools.py` | HIGH · AGENT-SAFE dark | `SEMANTIC_MODEL_ORGS` (built, dark, task 3738: the library half and the member routes match and lower. The admin routes for save and repair, and the chat offer, are SEM-8b) | `test_crm_verified_queries.py` and `_r8` (new) | SEM-7 |
 | **SEM-9** | 2 | Proposals from chat: synonym, measure and verified query join the CRM-Q32 store and one "Needs you" kind. The recommended scope `two_kinds` holds the synonym and the measure only. The scope, the store, the caps, the accept, the Undo, D-SEM-7 and the done-when are in §10.6 | `routes/crm/questions.py`, `crm_sync/questions.py`, `routes/shell/waiting.py` (the full list is in §10.6) | HIGH (fact writes) · AGENT-SAFE dark | `CRM_QUESTIONS_ORGS`, `SEMANTIC_MODEL_ORGS` and `WAITING_ORGS` | `test_crm_questions_chat_r8.py`, `test_waiting_seam_r8.py`. The mutation of each is in §14 | SEM-7. SEM-8b only for the verified-query kind (§10.6) |
+| **SEM-8c** (task 4349) | 2 | A saved question matches by the words of every script. **BUILT 2026-11-29, dark.** The match read a-z and 0-9 only, so two questions that differ in another script matched each other. An ASCII question matches as before | `routes/crm/verified_queries.py` | STANDARD · AGENT-SAFE dark | `SEMANTIC_MODEL_ORGS` | `test_crm_verified_queries.py`: a question of another script matches only its own words | SEM-8 |
 | **SEM-10** | 2 | Measures and Verified questions in "Your answers", with Undo | CRM settings UI | STANDARD UI · captures before merge | `SEMANTIC_MODEL_ORGS` | Vitest of the section (new) | SEM-8, SEM-9 |
 | **SEM-11** | 2 | The weekly counts of refusal codes go to the failure store | a job on the queue | STANDARD · AGENT-SAFE | none | `test_semantic_refusal_feed.py` (new) | SEM-4, TOF-2a (task 3416) |
 | **SEM-12** | 3 | The connection model table, its one writer and `shape_only`, and a partial unique index, so one connection has at most one approved version (review) | a migration (number at build time), `connections/semantic_model.py`, and the one `shape_only` function in `crm_sync/catalogue.py`. The body, the writer, the flag, the migration shape and the file list are in §10.4 | HIGH (migration, tenancy) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (new: org B cannot read org A, org B cannot name the connection of org A, cascade on delete, one approved version), `test_semantic_shape_only.py` (new), `test_flag_reload.py`, `test_tenant_coverage.py`, `test_tenancy_boundary.py`. The mutation of each is in §14 | D-SEM-2, SEM-7 (PR 2599, task 3737) |
-| **SEM-13** | 3 | The profiler of §4.2: discover, shape reads with no member, decide, draft. **Split (audit, 2026-11-19, task 3743)** into SEM-13a, SEM-13b and SEM-13c, the three rows below. This row is the umbrella, and it holds no code of its own | `connections/`, `decide_features.py` (see the three rows) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | The fences of the three rows. No class B or C tool is called, a tool that says destructive or not idempotent is refused, the caps hold, no value is stored. The sealed eval of review gap 5 is in SEM-13c | SEM-12 |
+| **SEM-13** | 3 | The profiler of §4.2: discover, shape reads with no member, decide, draft. **Split (audit, 2026-11-19, task 3743)** into SEM-13a, SEM-13b and SEM-13c, the rows below. A second audit (2026-11-30, task 3837) moved the key map to SEM-13d and the trigger to SEM-13e, now the rows SEM-13e-1 to SEM-13e-3 (§10.10). This row is the umbrella, and it holds no code of its own | `connections/`, `decide_features.py` (see the rows below) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | The fences of the rows below. No class B or C tool is called, a tool that says destructive or not idempotent is refused, the caps hold, no value is stored. The sealed eval of review gap 5 is in SEM-13c | SEM-12 |
 | **SEM-13a** | 3 | The profiler, first slice (task 3835): steps 1, 2 and 4 of §4.2, with no decide call and an empty `ai` section. No caller. The scope, the decision on approval and the code anchors are in §10.5 | `gateway/connections/profiler.py` (new), `gateway/connections/mcp_tools.py` (a no-member call entry and a live list read that also gives the input schemas), `tests/unit/test_connection_profiler.py` (new), `tests/unit/test_connection_semantic_model_r8.py` (one case) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler.py` (new, a fake lister and a fake caller, no network), `test_connection_semantic_model_r8.py` (one profiler draft case). These stay green: `test_studio_mcp_tools.py`, `test_studio_live_preview.py`, `test_studio_preview_sends_nothing.py`, `test_studio_mcp_approvals.py`, and the R8 files `test_studio_live_preview_r8.py` and `test_studio_mcp_approvals_r8.py`. The mutation of each is in §14 | SEM-12 (built) |
 | **SEM-13b** | 3 | **BUILT dark (task 3836).** The profiler, step 3 of §4.2: the decide step. A `connection.` prefix and the feature `connection.map_model`, with its own day counter. The payer is the `connected_by` member. The `ai` section gets the chosen closed words. The decisions, the state, the questions, the cost and the code anchors are in §10.7 | `gateway/decide_features.py` (a new `Prefix`), `gateway/connections/profiler.py`, `gateway/connections/profiler_decide.py` (new), `crm_sync/map_pipeline.py` (a `namespace` keyword only) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, and the mode of `connection.map_model` | `test_connection_profiler.py` (extended, with the decide call faked), `test_decide_seam.py`, `test_connection_semantic_model_r8.py` (one case). The mutation of each is in §14 | SEM-13a |
-| **SEM-13c** | 3 | The profiler, last slice (task 3837): step 0 of §4.2 (the trigger), a map from a normalised key back to the source field, and **review gap 5**: a scripted profiler eval with synthetic servers, split into a tune set and a sealed held-out set, with a baseline. Two notes of the SEM-13a review: the caller must retry with a backoff after `stopped:limited`. Two sources can give one entity name, and their records merge, for example a tool `invoices` and a key `invoices`, or `list-invoices` and `list_invoices`. The result is a less exact draft with no value. SEM-13c or SEM-15 owns the repeated or merged draft. **From SEM-13b (§10.7):** the caller compares the digest with the LATEST draft too, or reuses its `ai` section. Else each rerun with no approved version spends again. The caller does not retry at once after `refused:model:*`, because the run spent its requests. A `failed:*` run spent nothing, and a retry spends only when it reaches the decide. A retry after `stopped:*` spends nothing | `evals/semantic/profiler/` (new), the trigger, the key map | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | The scripted eval (new), with its sealed held-out set. It reuses `splits.py` and `compare.py` of task 3649 after they merge. On 2026-11-19, `git ls-tree -r origin/main --name-only` holds neither file, so no text cites them as on `main` | SEM-13b, task 3649 on `main` |
-| **SEM-14** | 3 | The model's summary is one input of `server_brief`, with its own header and cap, stable for a version | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
-| **SEM-15** | 3 | An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
-| **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409) |
-| **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550) |
-| **SEM-18** (task 4184) | 3 | **Company intelligence rung 3 (task 4166, D235.4).** A value profile of an outside SQL database or API: for each column, stats only (the share of nulls, the count of distinct values, the length range and the type of each pattern), never a row and never a value. The stats go into the draft beside the shape of SEM-13a | `gateway/connections/profiler.py`, `gateway/connections/semantic_model.py` (the draft body) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right stats, and no value of the fixture appears in the draft. The caps of §4.2 hold | SEM-13c |
-| **SEM-19** (task 4185) | 3 | Joins that the data confirms. The profiler proposes a join from the keys and the names, and keeps it only when a count in SQL shows that the keys overlap above a floor. A join that the data does not confirm stays a question for the admin, never a part of the model | `gateway/connections/profiler.py`, `profiler_decide.py` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join with a full overlap is kept, and a join of two unrelated columns is dropped | SEM-18 |
+| **SEM-13c** | 3 | The scripted profiler eval (task 3837): **review gap 5**, with synthetic servers, split into a tune set and a sealed held-out set, with a committed baseline. No model arm and no live eval. The scope and the checks are in §10.8 | `evals/semantic/profiler/` (new), `tests/unit/test_profiler_eval_scripted.py` (new) | LOW (eval only). An edit under `apps/services/`, under `packages/` or of `splits.py` or `compare.py` makes it HIGH, and the build stops | none | `test_profiler_eval_scripted.py`. It reuses `splits.py` and `compare.py` of task 3649, which are on `main` since `8e421b4abb` (PR 2589) | SEM-13b |
+| **SEM-13d** (task 4508) | 3 | A map from a normalised key of the body back to the source field. **Not ready: it needs a design section first.** The raw name has no place in the body today (§10.4), and a raw name can hold a figure that §10.5 drops (rule 6). The design says where the map lives, what reads it (SEM-15 or the read tool) and its fence | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-13c |
+| **SEM-13e-1** (task 4576) | 3 | `read_shape`, the compare and the keyword `again`. A start that is not the admin's never spends on a shape with a saved row. §10.10 | `connections/semantic_model.py`, `profiler.py`, `profiler_decide.py`, `evals/semantic/profiler/world.py` | HIGH (credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | B1 to B5 of §10.10, in `test_connection_profiler.py`, `test_connection_semantic_model_r8.py` and `test_semantic_shape_only.py` | SEM-13b |
+| **SEM-13e-2** (task 4577) | 3 | An entity with the same shape as its base row keeps its `ai` items, and asks nothing. An admin press asks each entity with no `ai` item. §10.10 | `connections/semantic_model.py` (`read_row`), `profiler_decide.py`, `profiler.py`, `evals/semantic/profiler/world.py` | HIGH (credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | B6, B7 and B7b of §10.10, and `read_row` in the cases of B3 and B4 | SEM-13e-1 |
+| **SEM-13e-3** (task 4509) | 3 | The job `connection.profile`, its producers, the weekly seed and the spend rules. The demo of task 4166 needs it, with SEM-15. §10.10 | `connections/profile_job.py` (new), three routes, `main.py`, `docs/job_queue.md` | HIGH (credits, member routes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `JOB_QUEUE` | B8 to B13 of §10.10 | SEM-13e-2 |
+| **SEM-14** | 3 | The model's summary is one input of `server_brief`, with its own header and cap, stable for a version. It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
+| **SEM-15** | 3 | An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
+| **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409), the repair of `records` (task 4573, §10.9) |
+| **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550), the repair of `records` (task 4573, §10.9) |
+| **SEM-18** (task 4184) | 3 | **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
+| **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). It holds under the owner's option A and option B of task 4184, says so, and does not decide option C | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
+| **SEM-18b** | 3 | The profile of an API connection. A template row can mark itself a shape read (`api_connections.md` §2.1, "Operations"). Today the profiler refuses an API connection, because `_server_of` takes only an `mcp:` row. This row profiles the shape reads of an API template with no member, with the shape of §10.5 and the figures of §10.9. **Not ready: it needs a design section first**: the no-member entry for an API op, its caps and its approvals | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-18, and the API op read of `api_connections.md` §2.3 |
+| **SEM-19** (task 4185) | 3 | **Waits on the owner's answer on task 4184 (option A, B or C).** This row as written needs a count in SQL, and the product has no outside SQL connection (§10.9). Joins that the data confirms. The profiler proposes a join from the keys and the names, and keeps it only when a count in SQL shows that the keys overlap above a floor. A join that the data does not confirm stays a question for the admin, never a part of the model | `gateway/connections/profiler.py`, `profiler_decide.py` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join with a full overlap is kept, and a join of two unrelated columns is dropped | SEM-18, and the owner's answer on task 4184 |
 | **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4) | `gateway/connections/profiler_decide.py`, `crm_sync/terms.py` | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from the one list of `knowledge_graph.md` §3.1a, and a table that fits none stays unmapped | SEM-19 |
 | **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
 | **SEM-9b** (task 3781) | 3 | A member teaches the chat about a source. The lesson is the member's own at once. For the org it is a proposal that an admin accepts, on the one "Needs you" | `routes/crm/questions.py`, `gateway/connections/semantic_model.py`, `routes/shell/waiting.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `WAITING_ORGS` | `test_connection_teach_r8.py` (new): a lesson of member A does not reach member B until an admin accepts it | SEM-9, SEM-12 |
-| **SEM-22** (task 4247) | 3 | **Company intelligence rung 2 (KG-21).** An identifier term `tax_id` for a text field of CRM companies. An admin certifies it in the CRM term answers, the same store as the money terms (no second store). One read function gives the certified field key of an org, and KG-21's tax-id form reads it through that function. Found by KG-21: `crm_sync/terms.py` `candidates` and `routes/crm/questions.py` `write_term_answer` take money fields only | `crm_sync/terms.py`, `routes/crm/questions.py` | HIGH (fact writes) · AGENT-SAFE dark | `CRM_QUESTIONS_ORGS` | `test_crm_tax_id_term_r8.py` (new): an uncertified field gives no key, and org B reads no term of org A | SEM-9 |
+| **SEM-22** (task 4247) | 3 | **Company intelligence rung 2 (KG-21).** An identifier term `tax_id` for a text field of CRM companies. An admin certifies it in the CRM term answers, the same store as the money terms (no second store). One read function gives the certified field key of an org, and KG-21's tax-id form reads it through that function. Found by KG-21: `crm_sync/terms.py` `candidates` and `routes/crm/questions.py` `write_term_answer` take money fields only. **BUILT dark (2026-11-29).** No migration. The answer goes in `term_answers` of `zoho:questions`, under the one id `term:@company:tax-id`. So one org holds one certified field, and a second answer replaces the first. Only a text field of the companies (`crm_field_defs` entity `company`, not retired, not a system column) can be the answer. The words `gst`, `gstin`, `tax`, `vat`, `pan` and `tin` in a label or a key make a field a choice. Each other text field is an option, because the admin chooses. An admin answers through `/answer` or `/reply`, the routes and the guard of the money terms. A member's reply is a proposal only. "None of these" removes the answer. **The one read** is `routes/crm/questions.certified_tax_id_field(db, org)`. It gives the key, or None for no answer, a removed answer, a gone, retired or no longer text field, or the flag off. A new label on the same API key keeps the answer, because the answer stores the key and no label (a follow-up may store the label). **The flag** is `CRM_TAX_ID_TERM_ORGS` (default empty), with `CRM_QUESTIONS_ORGS` too, because production holds `CRM_QUESTIONS_ORGS` at `*` (§1). **Before the flip:** the CRM settings screen shows a `term` question with the copy of a money term. A UI slice must give the tax id question its own words | `crm_sync/terms.py`, `crm_sync/questions.py`, `routes/crm/questions.py`, `routes/crm/flags.py` | HIGH (fact writes) · AGENT-SAFE dark | `CRM_TAX_ID_TERM_ORGS` and `CRM_QUESTIONS_ORGS` | `test_crm_tax_id_term_r8.py` (new): an uncertified field gives no key, and org B reads no term of org A. `test_crm_tax_id_term.py` (new, no database): the candidates and the gates | SEM-9 |
+| **SEM-23** (task 3780) | 3 | **"I cannot read this".** An answer can depend on a field of a connection's result that the approved model does not explain: it has no meaning or no unit, or two fields could be the one. The chat then gives no figure from it. It names the source, the entity and the field name and type, and shows no value that the member did not name. It asks at most one question in a turn, with choices when it can guess. The question and its choices come from code and the shape of the model, never from the text of the source, so data never becomes a rule (§6.2). The answer goes to SEM-9b as a lesson. The task title says SEM-18, but task 4184 holds that id, so this row takes SEM-23 | The audit of the slice names them | HIGH (third-party data, the answer check) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | Advisory until the slice writes its test: a fake MCP result with an unexplained amount field gets the question and no figure. With the field explained in the model, the same question gets the figure and no question. At most one question in a turn | SEM-12, SEM-15 |
+| **SEM-16b** (task 3782) | 3 | AI Studio shows what Metorite learned about each source, read-only: the approved lessons, the model version and the saved skills that name the source. Each lesson links to the connection panel in Integrations, where an admin with `integrations:manage` approves, edits or undoes it (D-SEM-4). A member sees their own lessons too, marked "only you" | AI Studio. The audit of the slice names the files | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Advisory until the slice writes its Vitest: a lesson that the panel accepts shows in AI Studio after one refresh, and AI Studio has no control that changes the model | SEM-9b, SEM-16 |
+| **Demo** (task 3779) | 3 | "Teach the chat a source" (owner ask, 2026-11-18), on production, for the pilot org. The chat says what it cannot read and asks one question, with choices when it can guess. The member answers. The answer is right, and the chat offers `Remember this for <source>`. The member says yes, and the lesson works for that member at once. An admin accepts the lesson under "Needs you". Another member gets the field read right in a new chat with no question, and "How I read this" names the lesson. AI Studio shows the lesson, read-only, beside the skills that use the source | none: an act | AGENT-SAFE demo. A flag flip needs the owner preview | `CONNECTION_MODEL_ORGS` | none: an act | SEM-12, SEM-15, SEM-23, SEM-9b, SEM-16b, and TOF-1a to TOF-1d and TOF-5a (WS-TOF) |
 
 **Flags.** `SEMANTIC_MODEL_ORGS` (the CRM rungs) and `CONNECTION_MODEL_ORGS`
 (the connection rung). Both are `*_ORGS` flags, default empty, and both reload
@@ -703,8 +736,8 @@ in the wrong section, and refuses a key that is not in the table.
 
 | Section | Part (§3.2) | Body key | Keys of one item | Header (§3.3 point 6) |
 |---|---|---|---|---|
-| `code` | Entity | `entities` | `key`, `label`, `records`, `first_date`, `last_date` | "Metorite's notes" |
-| `code` | Field, dimension, options, value lookup, tax mark (evidence) | `fields` | `entity`, `key`, `label`, `type`, `fill`, `grain`, `options`, `lookup`, `tax` | "Metorite's notes" |
+| `code` | Entity | `entities` | `key`, `label`, `records`, `first_date`, `last_date`, and `sample` of SEM-18 (§10.9) | "Metorite's notes" |
+| `code` | Field, dimension, options, value lookup, tax mark (evidence) | `fields` | `entity`, `key`, `label`, `type`, `fill`, `grain`, `options`, `lookup`, `tax`, and `distinct`, `len_min`, `len_max` and `patterns` of SEM-18 (§10.9) | "Metorite's notes" |
 | `code` | Join | `joins` | the keys of `_JOIN_KEYS` in `crm_sync/catalogue.py` | "Metorite's notes" |
 | `ai` | Purpose of an entity, meaning and unit of a field, tax mark | `entities`, `fields` | `entity`, `key`, one closed word for each choice, and `text` that code built from those words | "Metorite's notes" |
 | `admin` | Measure | `measures` | the keys of `_MEASURE_KEYS` | the admin's header |
@@ -801,6 +834,8 @@ with a clear message when `shape_only` finds a problem.
 | `accept_part(db, connection_id, version, section, key, change)` | SEM-16 (the panel) | Changes one part of a draft, runs `shape_only` on the new body, and writes the row again. It refuses a row that is not a draft |
 | `approve(db, connection_id, version, role)` | SEM-16 (the panel, behind `integrations:manage`, D-SEM-4) | In one transaction, archives the approved row and approves the draft |
 | `read_approved(db, connection_id)` | SEM-15 (the `org_facts` provider) | Returns the approved version, or `None`. It never returns a draft or an archived row (D-SEM-11) |
+| `read_shape(db, connection_id, shape_hash)` | SEM-13e-1 (the profiler only) | Returns the version, the state and `made_by` of the highest version with that hash, in any state, or `None`. Never a body. Fence: `test_semantic_shape_only.py` |
+| `read_row(db, connection_id, version=None)` | SEM-13e-2 (the profiler only) | Returns the version, the state, `made_by`, `shape_hash` and body of that version, or of the highest version when `version` is `None`, or `None`. Fence: `test_semantic_shape_only.py` |
 
 - **The version.** The writer sets `version`, and the caller never passes it.
   The writer locks the connection row with `SELECT ... FOR NO KEY UPDATE`.
@@ -878,7 +913,8 @@ split. It adds no D-number. The SEM-13a row of §10.2 and §14 point here.
 **The scope (hand this paragraph to the builder as it is).** SEM-13a, HIGH,
 dark under `CONNECTION_MODEL_ORGS`, with no caller. Add a new module
 `gateway/connections/profiler.py` with `profile(org, connection_id, *, lister,
-caller)`. It does steps 1, 2 and 4 of §4.2. It never does step 3: it makes no
+caller, again=False)`. SEM-13e-1 adds `again` (§10.10). It does steps 1, 2
+and 4 of §4.2. It never does step 3: it makes no
 decide call and writes an empty `ai` section.
 
 - It lists the tools through `mcp_tools.fresh_tool_list`. The repair of
@@ -1031,10 +1067,15 @@ It also holds no count and no date, because a new record changes a count and
 does not change the shape. `save_draft` takes it, because `_HASH` allows 16 to
 128 hex characters.
 
-So an unchanged shape gives the same hash. `profile` reads
-`semantic_model.read_approved`, and it saves no draft when the approved
-`shape_hash` is the same. SEM-13c owns a repeated draft of a shape that nobody
-approved yet. Fences in `test_connection_profiler.py`:
+So an unchanged shape gives the same hash. Until SEM-13e-1 (task 4576)
+merges, `profile` reads `semantic_model.read_approved`, and it saves no
+draft when the approved `shape_hash` is the same. SEM-13e-1 replaces that
+call with `semantic_model.read_shape`, and `profile` then calls no
+`read_approved`. Any saved row with the same `shape_hash` stops the draft,
+except under the rule of `again` (§10.10). SEM-13e-1 changes the fixture
+fakes and three tests of `test_connection_profiler.py`, which §10.10 names.
+Fences in
+`test_connection_profiler.py`:
 `test_the_same_shape_gives_the_same_hash` (other values and counts),
 `test_a_changed_shape_gives_a_new_hash` and
 `test_an_approved_shape_with_the_same_hash_saves_no_draft`.
@@ -1489,16 +1530,22 @@ decision below binds this slice. None of them changes §4.2.
 8. **A bad answer.** An answer below `SURE` (0.75), or with its top two inside
    `MARGIN` (0.15), gives no `ai` item for that part. A refused answer, an
    answer outside the closed list, `none` and garbage give no item too. The
-   step asks no question a second time. A second ask of `map_pipeline` sends
+   step asks no question a second time in one run. An admin's "Read it
+   again" is a new run (§10.10). A second ask of `map_pipeline` sends
    sample values, and this step sends no value.
-9. **The join with `profile`.** The step runs only when the shape differs
-   from the approved version. The code body must also pass the local checks:
+9. **The join with `profile`.** Until task 4576 merges, the code reads
+   `read_approved`. The step runs only when the shape differs from the
+   approved version. SEM-13e-1 replaces that read with `read_shape`, and
+   `profile` then calls no `read_approved`. The step runs only when no saved
+   row has the shape, or under the rule of `again` (§10.10).
+   The code body must also pass the local checks:
    `shape_only` and the size cap `BODY_BYTES_MAX`. A code body that fails
    a check asks nothing, and the writer refuses it. The `ai` items can
    make the body fail. Then the run saves the code draft with an empty
    `ai` section, and the reason is `ai_dropped`. The step runs with no
    tenant session open (R5). So `profile` uses two short
-   sessions in place of one. The first reads `read_approved`. The step runs
+   sessions in place of one. The first reads `read_approved`, and from task
+   4576 `read_shape`. The step runs
    with no session. The second session calls `save_draft`.
 10. **A stop in the run.** A cap, the day counter, a cool-down or no
     answer stops the step. The run still saves the draft, with the `ai`
@@ -1559,18 +1606,23 @@ The reason `failed` keeps the items that came back before the fault.
 (`CATALOGUE_TOKENS`). One org costs at most 40 requests (`DAILY_REQUESTS`) in
 one UTC day, on the key of the step.
 
-An unchanged shape costs 0 only when
-an approved version exists. `semantic_model` has no read of the latest
-draft. So a connection with a draft and no approved version asks again at
-each new run, within the 40 requests of one day.
+Until SEM-13e-1 (task 4576) merges, the code reads `read_approved`, so an
+unchanged shape costs 0 only when an approved version exists. SEM-13e-1
+replaces that read with `read_shape`, so a shape with a saved row costs 0,
+except an admin's press under the rule of `again`. §10.10 lists the spend
+paths that stay.
 
 **Known limits.**
 
-- One run asks about the first 12 entities of the body order only. The
-  next run asks about the same entities again.
+- One run asks about at most 12 entities, in the body order. Until
+  SEM-13e-1 (task 4576) merges, a next run of a shape that nobody approved
+  asks about the same entities again. Then a shape with a saved row asks
+  only under the rule of `again`. SEM-13e-2 skips a reused entity before
+  the count of 12 (§10.10).
 - `shadow` logs counts and request ids only, and writes no answer. So a
-  run in `shadow` gives little to judge. SEM-13c, or the review of the
-  flip, must plan for that.
+  run in `shadow` gives little to judge. From SEM-13e-1, `shadow` asks once
+  for each shape (§10.10). The review of the flip judges from the `decide`
+  log lines.
 
 **The code anchors (verified against the branch of SEM-13a at `c79cd1a33`,
 2026-11-20).** Each path is under `apps/services/gateway/gateway/` unless it
@@ -1590,6 +1642,735 @@ says otherwise.
 | `crm_sync/questions.py` `EVIDENCE_WORDS` | The four tax marks: `includes_gst`, `excludes_gst`, `after_tds` and `gst_amount` |
 | `customer_console/store.py` `usage_event.module_slug` | An attribution label only. The slug `integrations` adds no price |
 | `connections/profiler.py` `_write` | Before this slice, ONE session reads `read_approved` and calls `save_draft` |
+
+---
+
+### 10.8 SEM-13c in detail: the scripted profiler eval
+
+The audit of 2026-11-30 (task 3837) gave this slice its scope. It covers
+review gap 5 and nothing else.
+
+**What it does.** It runs `profiler.profile` on synthetic MCP servers through
+fake seams. The servers are split into a tune set and a sealed held-out set. A
+baseline is in the repo. The mode of `connection.map_model` stays `off`, so
+step 3 asks nothing.
+
+**The files**, all new, in `evals/semantic/profiler/`:
+- `__init__.py` and `__main__.py`
+- `servers.py`, the tune servers
+- `servers_holdout.py`, the held-out servers, with the tag `holdout`. A brief
+  for a repair never names this file.
+- `world.py`, the fake seams, in the shape of the fixture of
+  `tests/unit/test_connection_profiler.py`
+- `checks.py`, pure checks with no I/O
+- `run.py`, with `--check`, `--scripted --out X.json` and
+  `--compare B.json,A.json`
+- `README.md`: what the eval proves, and what it does not prove
+- `baseline.json` and `baseline.holdout.json`, written by `splits.save`
+
+The test is `tests/unit/test_profiler_eval_scripted.py`.
+
+**Not in this slice:** the trigger (SEM-13e), the key map (SEM-13d), a model
+arm, any live eval, and any edit under `apps/services/` or `packages/`. It
+edits neither `splits.py` nor `compare.py`.
+
+**Done when:**
+- **A1.** `--check` passes. The sets hold 8 tune servers or more, and 4
+  held-out servers or more. `splits.check_unique_ids` passes.
+  `evals.semantic.questions.looks_real` refuses no string. Each server states
+  its expected outcome, its entity keys and its field `key:type` pairs.
+- **A2.** Across both sets, the servers cover each rule of §10.5 once or more:
+  a class B tool, `destructiveHint` true, `idempotentHint` false, an
+  unapproved or changed tool, a keyed read, a wrapper result, a dashed tool
+  name, a key with a figure (left out), `Custom_Field_10` with `int64`, a
+  result over 64 KB, and a plan over 20 calls. They also cover the two merge
+  cases of the SEM-13a review: a tool `invoices` beside a key `invoices`, and
+  `list-invoices` beside `list_invoices`. The expected shape of each merge case
+  is the merged draft of today, with no value.
+- **A3.** Each row has `scenario`, `split`, `tags`, `arm`, `repeat`, `turn`
+  and `checks`. The checks are `outcome`, `entities`, `fields`, `left_out`,
+  `no_forbidden_call` and `no_value`. `splits.save`, `splits.load` and
+  `compare.compare` read the rows with no change to those files.
+- **A4.** `--scripted --out X.json` writes `X.json`. That file holds no row, no
+  server id and no planted value of a held-out server. It holds the `sealed`
+  counts. `X.holdout.json` holds the rows.
+- **A5.** A new scripted run of two repeats gives the same tune check results
+  and the same `sealed` counts as the committed baseline.
+- **A6.** A mutation test turns off the hint check in a new run.
+  `compare.compare(baseline, mutated, t_tag=..., arm=...)` then returns
+  `EXIT_LOSS`. The unchanged code returns `EXIT_WIN`.
+- **A7.** Nothing reaches a network or a model. The run replaces
+  `mcp_tools._sdk_list`, `mcp_tools._sdk_call` and `acb_llm.decide` with
+  functions that raise. Each `Profile` of the run has `requests == 0`.
+- **A8.** No planted value of any server shows in a draft body, in `X.json` or
+  on the console line of a held-out server.
+
+### 10.9 SEM-18 in detail: the sample figures of a field (SEM-18a)
+
+The audit of 2026-11-30 (task 4184) gave the SEM-18 row NO-GO as written.
+This section is the design that the audit asked for, row SEM-18a. Task 4571
+(SEM-0d) wrote it. It adds no D-number and no migration. The SEM-18 row of
+§10.2 and §14 point here.
+
+**What the audit found.** The product reaches an outside source only through
+a cloud HTTP MCP server, and the profiler calls its safe reads
+(`connections/profiler.py`). The profiler refuses an API connection, because
+`_server_of` takes only an `mcp:` row. No outside SQL connection kind and no
+database driver exist.
+
+`ai_studio.md` says that an outside database sits
+behind an HTTP MCP server, with no direct Postgres or MySQL connector.
+`mcp_tools.shape_result` cuts each list of a result to `MAX_ROWS` (50)
+records. So each figure describes a sample of the source, never the whole
+source.
+
+**The owner question (task 4184).** The owner has three options:
+
+- (A) MCP only, with sample figures. This is the recommendation.
+- (B) A, plus a counting tool that the customer runs beside the database.
+- (C) A direct connector.
+
+The owner has not answered. This design holds under A and under B, and it
+does not decide C:
+
+- Under A, each figure comes from the records of the shape reads of §4.2.
+- Under B, the counting tool is one more MCP server. The profiler calls it as
+  it calls each class A tool, and this design reads its result as records,
+  as it reads each other result. So each figure of this section stays a
+  sample figure. A full count from such a tool belongs to its own slice, with
+  its own keys.
+- This design names no driver, no SQL and no connection kind. If the owner
+  picks C, a new design decides the figures of a direct read.
+
+**The scope (hand this paragraph to the builder as it is).** SEM-18, HIGH,
+dark under `CONNECTION_MODEL_ORGS`, with no caller. It adds no flag. The
+profiler of §10.5 computes the sample figures of each field from the records
+that its shape reads return, inside the caps of §4.2. Code writes the figures
+into the `code` section of the draft.
+
+The figures never go to a model. They stay out of `shape_hash`. `shape_only`
+checks each figure.
+
+The slice changes
+`connections/profiler.py` and `crm_sync/catalogue.py`. It extends
+`tests/unit/test_semantic_shape_only.py`, and it adds
+`tests/unit/test_connection_value_profile.py`. It does not change
+`connections/semantic_model.py`, `connections/mcp_tools.py`,
+`connections/profiler_decide.py` or a migration.
+
+**The extension of rule 6.** Rule 6 allows shape only: keys, types, counts,
+shares and dates (§3.3 point 6). This section adds four kinds of figure to
+the `code` section. They are a share of filled records, a count of distinct
+values, a range of text lengths and the shares of closed pattern words. Each
+one is a count, a share or a closed word. None is a minimum value, a maximum
+value, a most frequent value or any other value of the source.
+
+**The keys and their types.** The slice adds one key to a `code` entity
+item and five keys to a `code` field item. `shape_only` refuses any other new
+key, as it does today.
+
+| Item | Key | Type | What it holds |
+|---|---|---|---|
+| `code.entities` | `sample` | integer. The profiler writes it only at 5 or more | The count of the distinct records of the entity that the run read. It marks each figure of the fields of that entity as a sample figure, and it keeps the size of the sample |
+| `code.fields` | `fill` | number from 0 to 1, rounded to 2 places | The share of the `sample` records in which the field is not null. The key exists in §10.4 today, and this slice gives it a value |
+| `code.fields` | `distinct` | integer from 5 to `sample` | The count of distinct values that are not null. The profiler writes it only at 5 or more |
+| `code.fields` | `len_min` | integer, 1 or more | The shortest length of a text value that gives a length (below) |
+| `code.fields` | `len_max` | integer, at least `len_min` | The longest length of a text value that gives a length |
+| `code.fields` | `patterns` | list of 1 to 3 objects | Each object has exactly the keys `word` (a word of `PATTERN_WORDS`) and `share` (a number from 0 to 1, rounded to 2 places). A `share` is the share of the values that are not null with that word |
+
+**The rounding.** Each share (`fill` and each `share` of `patterns`) is the
+Python `round(x, 2)` of the exact ratio, a `float` of two counts. So 7 of 8
+gives 0.88, and 1 of 8 gives 0.12, because `round` keeps the even digit at a
+tie.
+
+**One list of the figure keys.** `catalogue.py` exports `FIGURE_KEYS`, a
+frozenset of the six keys of the table above: `sample`, `fill`, `distinct`,
+`len_min`, `len_max` and `patterns`. Each reader that must leave out the
+figures (SEM-14, SEM-15) reads this one list, and keeps no copy.
+
+`len_min` and `len_max` come together, or neither comes. `patterns` holds the
+three words with the largest shares, then the first words in the order of
+`PATTERN_WORDS`. So the shares can add up to less than 1. No key name holds a
+word of `_SECRET_WORDS` or of `_FIGURE_WORDS`, so `_key_problem` passes each
+one.
+
+**What counts as null.** A field is null in a record in three cases:
+
+1. The value is JSON `null`.
+2. The record has no key for the field. A table row with fewer cells than
+   columns has no key for each missing cell.
+3. The value is a text that is empty after `str.strip()`. So a text of spaces
+   only is null too. This is a choice of this design.
+
+Each other value is not null. That includes `0`, `false`, an empty list and an
+empty object. The figures of a field read only the raw name that `_Entity`
+keeps in `sources` for the key of that field. A record value under another raw
+name with the same key adds nothing.
+
+**The unit of a length.** A length is the count of Unicode code points (the
+Python `len` of a `str`). The profiler counts the text after
+`mcp_tools.shape_result` cleaned it and after `str.strip()`. `shape_result`
+cuts each text at `TEXT_CHARS` (4000). So a `len_max` of 4000 means "4000 or
+more".
+
+A length exists only for a text value whose pattern word is in
+`LENGTH_WORDS`. A number, a date, a boolean, a list and an object have no
+length.
+
+**The digit rule.** A text value that holds a digit gives no length, unless
+its word is `email` or `web_link`. A digit is a match of the Python `re`
+pattern `\d` on a `str`, so any Unicode digit counts. An amount can read as `code` (`12.5k`,
+`1.2M`, `USD-5000`, `INR-50000`) or as `text` (`5 lakh`, `5,000 only`). Its
+length would tell the size of the amount, so the digit rule leaves it out.
+The value still counts for `fill`, `distinct` and `patterns`.
+
+**A field that names a secret.** A field whose key holds a word of
+`_SECRET_WORDS` (in any case, as `_key_problem` reads a key name) gets `fill`
+only. So a field such as `api_token` or `password` gets no `distinct`, no
+length and no `patterns`.
+
+`_key_problem` reads the names of the keys of a mapping only. So such a field
+key reaches the body. Without this rule, its figures would tell the length
+and the kind of characters of a secret. The rule reads a word inside the
+key, as `_key_problem` does. So `website_url` and `hourly_rate` (which holds
+`url`) get `fill` only too. This is an accepted cost, and a choice of this
+design.
+
+**The closed pattern words.** `PATTERN_WORDS` holds ten words, in this order:
+`boolean`, `number`, `date`, `email`, `web_link`, `code`, `word`, `text`,
+`list` and `object`. `LENGTH_WORDS` holds `email`, `web_link`, `word` and
+`text`. It holds no `code`, because a `code` value always holds a digit, and
+the digit rule leaves it out.
+
+One pure function, `profiler.pattern_word(value)`, maps a value that is not
+null to exactly one word. It reads a text after `str.strip()`.
+The first test that passes wins:
+
+| Order | The value | Word |
+|---|---|---|
+| 1 | A JSON boolean | `boolean` |
+| 2 | A JSON number | `number` |
+| 3 | A list | `list` |
+| 4 | An object | `object` |
+| 5 | A text that `profiler._date_of` reads as a date | `date` |
+| 6 | A text that `catalogue.number_like` passes, or that holds a money mark beside a digit (`catalogue.has_money_mark`, the `_MONEY` pattern) | `number` |
+| 7 | A text that fully matches `[^@\s]+@[^@\s]+\.[^@\s]+` | `email` |
+| 8 | A text that fully matches `https?://\S+`, in any case | `web_link` |
+| 9 | A text of one token that fully matches `[A-Za-z0-9][A-Za-z0-9_./-]*`, with at least one letter and at least one digit | `code` |
+| 10 | A text that fully matches `[^\W\d_]+`: letters of any script, with no space, digit or mark | `word` |
+| 11 | Each other text, and each other value | `text` |
+
+The test of order 6 comes before `code`, so a plain amount, a phone number
+and a date in another format read as `number`. An amount in other words can
+read as `code` or `text`. The digit rule above gives it no length.
+`catalogue.has_money_mark` is
+the one new public function in `catalogue.py`. It returns
+`_MONEY.search(value) is not None`. So the money rule stays in one place.
+
+**The record floor.** `SAMPLE_FLOOR` is 5. It lives in `catalogue.py` beside
+`PATTERN_WORDS` and `LENGTH_WORDS`, and the profiler imports all three.
+
+| Case | What the draft holds |
+|---|---|
+| The entity has fewer than 5 distinct records | No `sample` on the entity, and no figure on any of its fields. `records`, `first_date` and `last_date` stay as today |
+| The entity has 5 or more. The field has fewer than 5 values that are not null | `sample` on the entity, and `fill` only on the field |
+| The field has 5 or more values that are not null | `fill` and `patterns`, and `distinct` when the count of distinct values is 5 or more |
+| The field also has 5 or more text values that give a length, and 5 or more distinct values among them | `len_min` and `len_max` over those values too |
+| The key of the field holds a word of `_SECRET_WORDS` | `fill` only, at any count |
+
+A text value "gives a length" when its word is in `LENGTH_WORDS` and the
+digit rule does not leave it out.
+
+The reason for 5 is this. With fewer records, a share or a length describes
+one or two records. An admin who knows those records can then match a figure
+to one record. With 5 distinct text values, the shortest and the longest
+length each belong to one of 5 or more values. The figure alone does not say
+which record holds it. A reader who can open the records can still find it.
+
+5 is a common floor for a small cell in published statistics. It keeps the
+figures for a short list, since one read gives at most 50 records. The number
+5 is a choice of this design.
+
+**One entity over several reads.** One run can give records to one entity
+from several reads. A tool `invoices` and a keyed read with the key
+`invoices` give one entity. So do `list-invoices` and `list_invoices`, and a
+wrapper and its tool (§10.5). The figures merge over all of those records:
+
+- The run keeps, for each entity, a set of the SHA-256 of the canonical JSON
+  of each record (sorted keys, the separators `,` and `:`). A record whose
+  hash is already in the set adds nothing. So a record that two reads return
+  counts once, and `sample` counts distinct records.
+- A table row counts as the object from each column name to its cell. Only
+  a column whose name is a `str` is part of that object. A column with
+  another name adds nothing to the hash. A column that `_table` leaves out
+  (a type with a figure) stays part of the hash. So two rows that differ only
+  in that column count as two records. It gets no figure, because it is no
+  field. This is a choice of this design.
+- The run keeps, for each field, a set of the SHA-256 of the canonical JSON
+  of each value that is not null. A text counts after `str.strip()`, and the
+  case of its letters stays. `distinct` is the size of that set.
+- The counts of nulls, of pattern words and of lengths add up over the
+  distinct records. Then the run computes each share once, at the end.
+
+The hashes and the counts live in memory for one run only. The run writes
+none of them, and it logs none of them. So the figures do not depend on the
+order of the reads.
+
+**The known fault of `records` (task 4573).** `_Shape._records` and
+`_Shape._table` set `ent.records = max(...)`. So `records` is the largest list
+of one read, never above 50, and never the count of the source. SEM-18 does
+not use `records` for a figure or for the floor. It counts `sample` itself.
+Task 4573 repairs `records`, before SEM-16 shows it or SEM-17 reads Tally.
+
+**Why no figure can give back a value.** Each figure is a count, a share, a
+length or a closed word, and code computes it. This design checks these cases:
+
+- **One record.** It is under the floor, so no figure exists. Only the shape
+  of §10.5 stays.
+- **Two records.** The same holds: under the floor, no figure.
+- **A column with one distinct value.** It gets `fill` and its pattern word,
+  such as `email`. It gets no `distinct`, because `distinct` needs 5 or more,
+  and so it gets no length. So the draft says "fewer than 5 distinct values",
+  never "one value". A reader who knows one value cannot learn from the draft
+  that every sampled record holds it. This suppression is a choice of this
+  design.
+- **A distinct count over personal data.** A count of 47 distinct emails in 50
+  records says that some records share an email. It does not say which email or
+  which records. A count tells the size of a set, never a member of it.
+- **An amount, a phone number or a date in text.** It reads as `number`,
+  `date`, `code` or `text`. It has no length in each case. The digit rule
+  leaves out each text with a digit that is not an `email` or a `web_link`. So `12.5k`, `USD-5000` and `5 lakh` give no length.
+- **A secret.** A field whose key names a secret, such as `api_token`, gets
+  `fill` only.
+- **A value such as `yes` and `no` in text.** `distinct` is 2, under 5, so no
+  length exists.
+- **An accepted residual of `patterns`.** When `distinct` is not written,
+  the field holds fewer than 5 distinct values. Then the shares of
+  `patterns` can show how often each of those few values occurs, when each
+  value has its own word. For example, `true` and `false` both read as
+  `boolean`, but a field of `yes` and `N/A` gives `word` 0.6 and `text` 0.4.
+  The shares tell how often a kind of value occurs, never which record holds
+  it. This design accepts this residual.
+
+**Who reads the figures.** The admin of the SEM-16 panel reads them: a
+holder of `integrations:manage` (D-SEM-4). That admin is not always the
+person whose account the connection reads through (D98). So the admin cannot
+always open those records in the source. §3.3 point 2 makes no promise for a
+connection that a reader never learns a value of a record that they cannot
+open. This design keeps that limit, and it keeps each figure away from a
+value.
+
+**An accepted residual.** Two drafts can differ by one new record. Their
+figures then tell the `fill`, the pattern word and the length range that
+the one record adds. The change can also tell whether its value is new, when
+`distinct` was already written. That tells shape, never a value.
+
+A suppression would need a compare with each older version, which is not
+cheap. So this design accepts this residual. This is a choice of this design.
+
+A figure can also be a lower bound. A record over `MAX_KEYS` (100) keys loses
+its last keys, and a result over `MAX_NODES` (10,000) values gets `None` in
+place of a value. The profiler cannot tell either case from a null of the
+source, so such a `fill` reads low. This is a known limit.
+
+**Where the run computes them, and the caps.** `_Shape` computes the figures
+in `profiler.py`, from the results that `_Reads.one` passes to `_Shape.add`.
+So each cap of §4.2 holds as it is. The plan stays cut to 20 calls. A result
+over 64 KB gives no shape and no figure. A stop of the run writes nothing,
+and the run makes no new call for a figure.
+
+**The size of the body.** The figures add at most about 200 bytes to a field
+item, and a body holds at most `PART_ITEMS_MAX` (1000) fields. So a body can
+pass the size cap `BODY_BYTES_MAX` (262144) without its figures, and fail with
+them.
+
+`_write` runs these steps, in this order:
+
+1. After the check of the approved hash, and before the decide step, it
+   checks the code body with figures. When it fails `_fits` and the body
+   without figures passes, the run goes on with the body without figures.
+2. The decide step runs only when the code body of step 1 passes `_fits`,
+   as today. Else no decide step runs, and the writer refuses the body.
+   `test_a_code_body_over_the_cap_asks_nothing` and
+   `test_a_code_body_that_fails_shape_only_asks_nothing` stay green.
+3. This step applies only when the code body of step 1 holds figures. That
+   body with the `ai` items can fail `_fits`. Then the run drops the figures
+   first, and keeps the `ai` items. When that body passes, the run saves it.
+4. Else the run saves the code body of step 1 with an empty `ai` section.
+   The reason is `ai_dropped`, as today. When that body fails too, the
+   writer refuses it as today.
+
+The run logs the event `connections.profiler.figures_dropped` once, and
+only when the run computed figures and the saved body holds none. The event
+holds counts only and a closed `cause`. The cause names the check that
+refused the body with figures, at the step that dropped them. It is `shape`
+when `shape_only` refuses that body. Else it is `size`, when only the cap
+`BODY_BYTES_MAX` refuses it.
+
+`Profile` gets one field, `figures`: the count of field items that carry a
+figure in the saved body. It is 0 when the run dropped them. It is 0 for
+each outcome that saves no row too: `same`, `refused:model:*`, `stopped:*`,
+`failed:*` and `empty`.
+
+**`shape_hash`.** The figures stay out of `shape_hash`. `_Shape.reduced` keeps
+the key and the type of each field and nothing else, and SEM-18 does not
+change it. So new figures alone never start a new draft. The approved version
+keeps the figures of the run that wrote its draft. They are as old as its
+shape.
+
+A known limit: "Read it again" with the same shape saves no draft, so
+it gives no new figures. SEM-13e (the trigger) or SEM-21 (certify, then keep)
+decides when the figures of an approved version refresh.
+
+**Approval.** The figures are part of the `code` items of the draft. The
+admin approves the draft as today (§10.4, D-SEM-4), and SEM-16 shows the
+figures on the panel. Before the approval, the chat gets nothing new
+(D-SEM-11).
+
+**A later edit of the draft.** `accept_part` runs `shape_only` on the new
+body. An edit that drops the `sample` of an entity, or puts it under 5, makes
+each figure of its fields refuse with `code.fields:floor`.
+
+So this binds SEM-16 and SEM-21. An accept or a certify can change a `code` entity. Then
+it keeps the `sample` of the entity. Else it drops each key of `FIGURE_KEYS`
+from the fields of that entity in the same change.
+
+**No figure goes to a model.** The decide step of §10.7 sends the key and the
+type of each field only (`profiler_decide.state_of`), and decision 6 forbids a
+count. SEM-18 does not change that. No figure goes into a log line, a
+`Profile` field other than the count `figures`, the decide state or a prompt.
+SEM-14 and SEM-15 leave out each key of `catalogue.FIGURE_KEYS` until a
+design admits them with its own audit. This
+binds their audits, and it is advisory until each writes its test.
+
+The reason: a figure goes to the admin and to code (SEM-19, SEM-20). The chat
+does not need it to read a field. A figure in a prompt is one more fact that
+a model can say aloud.
+
+**`shape_only`, the new rows.** `shape_only` reads the `sample` of each
+`code` entity first, as it reads the declared options. Then it checks each
+item. The value checks of an item run first, then the check of a secret, then
+the floor checks. So a `fill` of 1.5 still gives `code.fields:fill`. A
+`patterns` on a field `api_token` of an entity with no `sample` gives
+`code.fields:secret`, not `floor`.
+
+| Case | `shape_only` |
+|---|---|
+| `sample` on an entity that is not a count | Refuses with `code.entities:sample` |
+| `distinct` that is not an integer of 5 or more. With a `sample` on the entity, a `distinct` over that `sample` | Refuses with `code.fields:distinct` |
+| `len_min` without `len_max`, or the reverse. A length that is not an integer of 1 or more. `len_min` over `len_max` | Refuses with `code.fields:length` |
+| `patterns` that is not a list of 1 to 3 objects with exactly `word` and `share`. A word outside `PATTERN_WORDS`. One word twice. A `share` outside 0 to 1 | Refuses with `code.fields:patterns` |
+| Any figure on a field whose entity has no `sample`, or a `sample` under `SAMPLE_FLOOR` | Refuses with `code.fields:floor` |
+| A length on a field with no `distinct`, or with a `distinct` under `SAMPLE_FLOOR` | Refuses with `code.fields:floor` |
+| A figure other than `fill` on a field whose key holds a word of `_SECRET_WORDS` | Refuses with `code.fields:secret` |
+
+When the entity has no `sample`, the `distinct` check has no upper bound. The
+floor row then refuses the field with `code.fields:floor`. So no figure passes
+without a `sample` of 5 or more.
+
+The test body `_good()` of `test_semantic_shape_only.py` holds `fill` 0.9 on
+an entity with no `sample`. So the slice adds `"sample": 50` to that entity,
+and the test stays a good body. No stored row holds `fill` today, because the
+profiler and the writer have no caller.
+
+A case of `test_connection_profiler.py` can pin a whole item, with a
+fixture of 5 or more records. Then the slice adds the new keys to that pin,
+and it changes nothing else in that case.
+
+**The tier and the flag.** HIGH (third-party data) · AGENT-SAFE dark. The flag
+is `CONNECTION_MODEL_ORGS`, and the slice adds none. The profiler has no caller
+until SEM-13e, so no figure reaches a stored row before an owner preview. A
+flag for the figures alone is not needed. This is a choice of this design.
+
+**The pinned fixture.** `test_a_fixture_with_known_values_gives_the_right_figures`
+reads one entity of 10 records. The expected values below follow the rules
+above and `round(x, 2)`:
+
+| Field | Values in the 10 records | Expected figures |
+|---|---|---|
+| `email` | `ana@ex.io`, `bo@ex.io`, `cara@ex.io`, `dev@ex.io`, `eli@ex.io`, `fay@ex.io`, `gus@ex.io`, `hana@ex.io`, one `null` and one text of three spaces | `fill` 0.8, `distinct` 8, `patterns` email 1.0, `len_min` 8, `len_max` 10 |
+| `ref` | `INV-0001` to `INV-0010` | `fill` 1.0, `distinct` 10, `patterns` code 1.0, no length (the digit rule) |
+| `city` | `Pune`, `Delhi`, `Goa`, `Agra`, `Surat`, `Pune`, `Delhi`, `Ravi Kumar`, and no key in two records | `fill` 0.8, `distinct` 6, `patterns` word 0.88 and text 0.12, `len_min` 3, `len_max` 10 |
+| `due` | `₹ 5,000` in each record | `fill` 1.0, `patterns` number 1.0, no `distinct` (1 is under 5), no length |
+| `qty` | the integers 1 to 10 | `fill` 1.0, `distinct` 10, `patterns` number 1.0, no length |
+| `paid` | `true` and `false`, five of each | `fill` 1.0, `patterns` boolean 1.0, no `distinct` (2 is under 5) |
+| `api_token` | ten distinct texts | `fill` 1.0 only |
+
+The entity gets `sample` 10.
+
+**Done when:** the commands of §14 for SEM-18 pass, and each fence of §14
+names its mutation.
+
+### 10.10 SEM-13e in detail: the trigger
+
+**Status.** A design, not built. Its file and line anchors match the code of
+`f7c5f60f88` (2026-11-30). It adds no D-number and no migration. The SEM-13e
+rows of §10.2 and the SEM-13e blocks of §14 point here. Paths are under
+`apps/services/gateway/gateway/` unless they say otherwise.
+
+**What it does.** SEM-13e starts the profiler of §10.5 and §10.7 (step 0 of
+§4.2). One job kind on the one queue runs `profiler.profile` for one
+connection. A connect, an approval, a weekly seed and the admin's "Read it
+again" queue that job. A start that is not the admin's never spends on a
+shape that has a saved row.
+
+**The split.**
+
+| Slice | Outcome | Gate · order |
+|---|---|---|
+| SEM-13e-1 | `read_shape`, the compare and its fences. No queue | AGENT-SAFE dark. Dispatchable now |
+| SEM-13e-2 | An entity with the same shape as its base keeps its `ai` items | AGENT-SAFE dark. After SEM-13e-1 |
+| SEM-13e-3 | The job, the producers, the weekly seed and the spend rules | AGENT-SAFE dark. After SEM-13e-2. It runs only with `JOB_QUEUE` on |
+| The flips | `CONNECTION_MODEL_ORGS`, the mode of `connection.map_model`, `JOB_QUEUE` | OWNER-GATE |
+
+**The decisions (made by this design, no owner decision).**
+
+1. **One queue.** The job is the kind `connection.profile` of the shared queue
+   (`docs/job_queue.md`). It adds no table, no lock and no registry.
+2. **One try for each job.** The kind is `detached`, `idempotent=False`, with
+   `max_attempts=1`. A worker that dies after the decide step spent credits.
+   A retry of that job would spend again (`jobs/worker.py:386-391`).
+3. **A follow-up job, not a queue retry.** The handler runs `hold`, `complete`
+   and `enqueue` in one session, in that order. So the new job does not meet
+   the dedupe key of the running row.
+4. **The job contract.** The payload is `connection_id`, `reason` (`connect`,
+   `approve`, `week` or `admin`) and `try` (1 to 4). It never holds an org.
+   The keys are `profile:<id>` for an event, `profile:<id>:admin` for "Read it
+   again", and `profile:<id>:<YYYY-Www>` for the week. A follow-up keeps the
+   reason and the key of its job, and adds 1 to `try`. So the follow-up of a
+   stopped `admin` run keeps `again` true. A stopped run spent nothing, and
+   the caps of §10.7 still bound the follow-up.
+5. **Owner of the repeated and the merged draft: SEM-13e.** SEM-15 calls only
+   `read_approved`, so it never sees a draft. The trigger makes the repeats,
+   so its compare stops them. SEM-13e keeps the merge rule of today, because
+   SEM-13c A2 pins it in a sealed baseline. A change of the merge needs the
+   key map of SEM-13d, and it moves that baseline in the same PR.
+6. **The flag gates each step.** The seed, the producers and the handler read
+   `connection_model_allowed(org)` first. A job of an org that went off ends
+   `off`, with no list and no call.
+
+**Each start and its code anchor.**
+
+| Start | Code today | What SEM-13e-3 does |
+|---|---|---|
+| Register or update a server | `routes/integrations.py:2160-2253`, the save at `2213-2220` | Queues `connect`, due 90 s later. A new server ends `refused:no_approval` before any network step (`connections/profiler.py:544-546`) |
+| OAuth connect or reconnect | `routes/integrations_mcp_oauth.py:247-306`, the save at `289-294` | The same, after the save |
+| Approve a tool | `routes/studio/actions.py:446-501`, into `connections/mcp_tools.py:687-734` | After the audit at `498-500`, queues `approve`, due 90 s later. For a new server, this start profiles |
+| A changed tool list | No handler. Each MCP client lives for one call (`connections/mcp_tools.py:336-355`). `apps/services/orchestrator/orchestrator/_maf_mcp.py:691` reads a later list inside one chat run only | A changed text gets no call until an admin approves it again (B1b-3), and that approval starts a job. A new or removed tool waits for the week |
+| Weekly | No seed. The form to copy is `kb_entities/graph_connections.py:351-378` | A hook in `jobs/worker.py:457` queues one job for each connected `mcp:` row (`connections/store.py:994`) |
+| "Read it again" | No route (SEM-16) | `profile_job.request(org, connection_id, reason="admin")` queues a job now. SEM-16 owns the route and the button |
+
+- **The producers.** Each finds the row with `connections/store.py:609` and
+  `connections/mcp.py:179`. Each needs the flag and `worker.worker_enabled()`.
+  Each uses its own `tenant_session(org)` after the member's write committed.
+  Each logs and drops a fault, so the member's answer does not change.
+- **An approval during a run.** The dedupe key drops it. So the handler reads
+  the approval hashes of THIS server (`connections/mcp_tools.py:747-754`)
+  before the run, and again after `complete` in the settle session. When they
+  differ, it queues one follow-up, due 90 s later.
+- **The week.** A connection's slot is the SHA-256 of its id, modulo 672
+  quarters of an hour. The seed queues when the slot is at or before now and
+  `queue.seen_key` (`jobs/queue.py:304-311`) finds no job of that week's key.
+  The slots spread the runs over the org window of the members
+  (`ORG_CALLS_PER_WINDOW` 60, `connections/mcp_tools.py:872`).
+- **The demo bound.** On an idle queue, the wait is at most 255 seconds: 90 to
+  settle, 15 for a tick and 150 for the run. The demo allows 300.
+
+**The reads.** Only `connections/semantic_model.py` names the table, so it
+gets both reads. Each statement names `_BOUND_ORG`, each read gives None with
+the flag off, and no read gives a draft to the chat (D-SEM-11). The index of
+`UNIQUE (organization_id, connection_id, version)` serves both, so no
+migration is necessary.
+
+- SEM-13e-1: `read_shape(db, connection_id, shape_hash)`. It returns the
+  version, the state and `made_by` of the highest version with that hash, in
+  any state, or None. It returns no body.
+- SEM-13e-2: `read_row(db, connection_id, version=None)`. It returns the
+  version, the state, `made_by`, `shape_hash` and body of that version, or
+  None. With `version` None, it reads the highest version of the connection.
+
+**The base row.** For a hash with a saved row, the base row is the
+`read_shape` row. For a new hash, the base row of SEM-13e-2 is the highest
+version of the connection, in any state (`read_row` with no version).
+
+**The compare (SEM-13e-1).** SEM-13e-1 replaces the call of `read_approved` in
+`profile` with `read_shape`, so `profile` calls no `read_approved` after it.
+`profile` gets the keyword `again`, true only for the reason `admin`. `_write`
+(`connections/profiler.py:597-638`) calls `read_shape` with the digest in its
+first session. A row ends the run `same`, with no decide call and no row.
+`Profile` gets the field `base`, the state of the base row.
+
+The run asks again only when `again` is true, the mode is `on` and the base
+row has `made_by` `code`. An ask with no `ai` item writes no row and ends
+`same`. So shapes A, B and then A again ask nothing the third time.
+
+**Why a row rule in SEM-13e-1.** A run that a cap or a cool-down stopped keeps
+the `ai` items that came back, so its row has `made_by` `ai` (§10.7 decision
+10). A whole-row ask would ask the first 12 entities again, and spend again on
+the entities that have items. So SEM-13e-1 never asks a row with an `ai` item,
+even on an admin press. SEM-13e-2 makes the rule exact for each entity.
+
+**The reuse (SEM-13e-2).** The digest hashes every listed tool
+(`profiler.py:552-557` and `581`), so a new tool with no approval changes it.
+SEM-13e-2 reads the base row with `read_row`, and treats each entity of the
+new body as follows:
+
+- The base row holds the entity with the same key and the same field key:type
+  pairs, and an `ai` item for it. The run copies the closed words of that item
+  and builds each `text` again with `catalogue.ai_description`, so
+  `shape_only` passes. The entity asks nothing.
+- The base row holds the entity with the same shape and no `ai` item. The
+  entity asks only on a run with `again` true and the mode `on`.
+- The entity is new or changed. It asks, as in §10.7.
+- The decide step skips each entity that does not ask before it counts the cap
+  of 12. So entity 13 and later can ask.
+- The copy calls no model, so it runs in each mode. In `off` and `shadow` the
+  run adds no new item, and keeps the copied items.
+
+So from SEM-13e-2, an admin press asks each entity of the base row with no
+`ai` item. That covers an entity that a cap stopped, and entity 13 and later. A run that
+is not `again` asks only for new or changed entities.
+
+**The spend rules (SEM-13e-3).** The handler settles each job `done`, and then
+does what the table says. `requests` is the field of `Profile`.
+
+| Outcome | `requests` | Next action |
+|---|---|---|
+| `off`, `empty`, `same`, `saved` | 0 or more | None |
+| `refused:<code>` (not `model`) | 0 | None. The next start runs again |
+| `stopped:limited`, `stopped:cache` | 0 | `try` 1 waits 90 s, `try` 2 waits 300 s, `try` 3 waits 900 s. `try` 4 queues none. 90 s is longer than `RATE_WINDOW_S` |
+| `stopped:time`, `stopped:changed` | 0 | None |
+| `stopped:calls` | 0 | None. The plan is cut to `MAX_CALLS` before the calls, so only a code fault reaches this guard (`profiler.py:500-501`). A new job would meet the same code |
+| `failed:<reason>` | 0 | At `try` 1 only, one follow-up after 900 s |
+| `refused:model:<code>` | 0 | None. `shape:*` and `too_big` give the same body on each run |
+| `refused:model:<code>` | 1 or more | None, and no retry at once. The flag or the connection changed after the decide step |
+| The handler raised or timed out | unknown | The job fails. No follow-up |
+
+A `stopped:*` or `failed:*` run returns before the decide step
+(`profiler.py:575-577`, `672-675`). So its follow-up is the first spend of
+that shape. One run takes 30 s of reads and 120 s for 12 requests
+(`decide_features.py:422`). The total is under `HANDLER_TIMEOUT` (240 s).
+
+**Files.**
+
+- SEM-13e-1: `connections/semantic_model.py`, `connections/profiler.py`,
+  `connections/profiler_decide.py` (a read of the mode that binds the tenant)
+  and `evals/semantic/profiler/world.py`. Its fake gives None for
+  `read_shape` in place of `read_approved` (`world.py:227` and `261`), so the
+  SEM-13c baselines do not move. These tests of `test_connection_profiler.py`
+  change, because they fake `read_approved` or read its session: the fixture
+  fakes at `181-196`, `test_an_approved_shape_with_the_same_hash_saves_no_draft`
+  (`573`), `test_a_same_shape_asks_nothing` (`1065`) and
+  `test_the_decide_runs_with_no_session_open` (`1108-1133`).
+- SEM-13e-2: `connections/semantic_model.py` (`read_row`),
+  `connections/profiler_decide.py`, `connections/profiler.py` and the fake of
+  `read_row` in `evals/semantic/profiler/world.py`.
+- SEM-13e-3: `connections/profile_job.py` (new: the kind, the handler, the
+  seed and `request`), the three routes above, `main.py` (one import, as at
+  `608-615`) and `docs/job_queue.md` §5c.
+- Tests: `test_connection_profiler.py`, `test_connection_semantic_model_r8.py`,
+  `test_semantic_shape_only.py`, and the new `test_connection_profile_job.py`
+  and `test_connection_profile_job_r8.py`.
+
+**Non-goals.** A handler of a change notice. A producer on a member's refresh
+(`connections/mcp_tools.py:598-633`). The route and the button of "Read it
+again" (SEM-16). A change of the merge rule. A store of the `shadow` answers.
+
+**Known limits.** Each spend path below stays, inside the caps of 12 requests
+a run and 40 an org and day.
+
+- After shapes A, B and A, the draft of B stays the newest draft.
+- A same shape keeps the counts and dates of its base row.
+- An `again` run that gets no `ai` item writes no row. The base row stays
+  code only, so only the next admin press asks again.
+- Two runs at once both ask. One worker process runs one org in order
+  (`jobs/worker.py:528-539`), but two processes can overlap.
+- The hash follows the data. A record with a new field gives a new shape.
+- The hash holds no prompt and no model version. A new prompt asks nothing
+  for a shape with a saved row, until an admin press.
+- A run that a cap or a cool-down stopped saves the `ai` items that came back,
+  with `made_by` `ai`. Until SEM-13e-2, that row asks nothing again, also on
+  an admin press, and so do entity 13 and later. From SEM-13e-2, an admin
+  press asks each of its entities with no `ai` item.
+
+**Done when (each check is a test that can fail).**
+
+SEM-13e-1: B1 to B5.
+
+- **B1.** `profile` with `again` false runs one shape two times, with a draft
+  and no approved version. The second run ends `same`, with no decide call
+  and no row, in `off`, `shadow` and `on`. Mutation: drop the compare.
+- **B1b (R8).** Hash A is on an old draft below the approved version, or on
+  an archived row. `read_shape` gives that row for A. Mutation: read only the
+  drafts above the approved version, and both cases fail. With no approved
+  version, shapes A, B and A stay `same` under this mutation, so only these
+  two cases bite.
+- **B2 (R8).** An approved code-only version and a newer `ai` draft share a
+  hash. `read_shape` gives the draft. Mutation: prefer the approved row. The
+  hermetic half (an `ai` base asks nothing with `again` true) is in B5.
+- **B3 (R8, as the app role).** `read_shape` gives the highest row of the
+  hash. It gives None for another hash, another connection, another org and
+  the flag off. Mutations: drop the hash, the connection or the flag check,
+  and its case fails. Drop the policy, as `test_3` of the file does, and the
+  case of another org fails. Under FORCE RLS a drop of the `_BOUND_ORG` filter
+  keeps that case green, so a source case in `test_semantic_shape_only.py`
+  fences the filter. Mutation: drop it from a statement of a read.
+- **B4.** `test_semantic_shape_only.py`: only `profiler.py` calls `read_shape`,
+  and from SEM-13e-2 `read_row` (D-SEM-11). SEM-16 edits this fence if it needs a read.
+  Mutation: call a read from another module, and the source case fails.
+- **B5.** `again` true, mode `on` and a base row made by `code` ask. An ask
+  with no `ai` item writes no row. `again` true gives zero requests in `off`
+  and `shadow`, and for a base row made by `ai` or `admin`. Mutation: ignore
+  the mode or `made_by`, and a request goes out.
+
+SEM-13e-2: B6, B7 and B7b. They add `read_row` to the R8 cases of B3 and to
+the source cases of B3 and B4.
+
+- **B6.** The base row holds an `ai` entity X, and a new unapproved tool
+  shows. The draft holds the items of X, with their `text` built again, and
+  no request for X. Mutation: copy the stored `text`, and `shape_only` refuses.
+- **B7.** With 12 reused entities, and entity 13 new or changed, the decide
+  step asks about entity 13. Mutation: count the reused entities before the
+  cap, and entity 13 gets no request.
+- **B7b.** The mode is `on`, and the base row is made by `ai`. It has an item
+  for X and no item for Y. An admin press comes. The run asks about Y only. Mutation:
+  keep the row rule of SEM-13e-1, and Y gets no request.
+
+SEM-13e-3: B8 to B13.
+
+- **B8.** With the flag off or the worker off, the seed and the producers
+  queue nothing. A queued job of an org that went off ends `off`, with no list
+  call and no decide call. Mutation: drop the flag check of the seed.
+- **B9 (R8).** `stopped:limited` settles `done` and queues the follow-up of
+  its `try`, with the reason and key of its job. At `try` 4, no job.
+  `refused:model:*` queues none. Mutations: retry at once after
+  `refused:model:*`, or queue an `admin` follow-up with another reason.
+- **B10.** The approve, register and OAuth producers each queue one job, due
+  90 s later. A second start in that time adds no job. A fault keeps the
+  answer. Mutations: drop the dedupe key, and a second job shows. Drop the
+  guard of the fault, and the route answers 500.
+- **B11 (R8).** The seed queues one job for each connection and week. A
+  restart with an empty cache queues no second job. Mutation: drop `seen_key`.
+- **B12.** When an approval on THIS server lands during a run, the handler
+  queues one follow-up. An approval on another server gives none. Mutation:
+  compare the approvals of every server, and the second case fails.
+- **B13.** The kind is `detached`, not idempotent, with the effect `own_rows`.
+  `RUN_S` plus 12 times `ON_BOUND_S` stays below `HANDLER_TIMEOUT`.
+  Mutations: register the kind with `idempotent=True`, or set `ON_BOUND_S` to
+  20, and its case fails.
+
+**Verification commands.** The §14 block below holds them.
+
+**Open questions for the owner.** Each one needs an answer before any mode
+other than `off`. The slices ship without them.
+
+- **SEM-Q-13e-1. May a start with no member present spend the payer's
+  credits?** A connect, an approval and the week spend for the `connected_by`
+  member (§4.2). Recommendation: yes, within the caps. A shape with a saved
+  row costs 0.
+- **SEM-Q-13e-2. Weekly, or only on an event and "Read it again"?** A weekly
+  run costs at most 21 steps of the org window for each connection.
+  Recommendation: weekly, as §4.2 says.
 
 ---
 
@@ -1751,6 +2532,43 @@ bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_crm_questions_chat_r8.py tests/unit/test_waiting_seam_r8.py \
   tests/unit/test_crm_questions_r8.py tests/unit/test_crm_verified_queries_r8.py \
   tests/unit/test_crm_answer_first_r8.py -q
+
+# SEM-22 (hermetic first, then the R8 suite on a real database)
+uv run pytest tests/unit/test_crm_tax_id_term.py tests/unit/test_crm_questions.py \
+  tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py -q
+uv run pytest tests/unit/test_crm_tax_id_term_r8.py -p no:xdist -rs -q
+
+# SEM-13c (hermetic, no database and no model)
+uv run python -m evals.semantic.profiler --check
+uv run python -m evals.semantic.profiler --scripted --out /tmp/profiler_eval.json
+uv run pytest tests/unit/test_profiler_eval_scripted.py tests/unit/test_connection_profiler.py \
+  tests/unit/test_one_assistant_measure_split.py tests/unit/test_semantic_eval_scripted.py \
+  tests/unit/test_decide_seam.py -q
+
+# SEM-18 (hermetic first, then the R8 suite on the database). No network and no model
+uv run pytest tests/unit/test_connection_value_profile.py tests/unit/test_connection_profiler.py \
+  tests/unit/test_semantic_shape_only.py tests/unit/test_decide_seam.py \
+  tests/unit/test_profiler_eval_scripted.py -q
+uv run python -m evals.semantic.profiler --check
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_connection_semantic_model_r8.py -q
+```
+
+```bash
+# SEM-13e-1 and SEM-13e-2 (hermetic, then R8). Each decide call is a fake
+uv run pytest tests/unit/test_connection_profiler.py tests/unit/test_semantic_shape_only.py \
+  tests/unit/test_decide_seam.py tests/unit/test_profiler_eval_scripted.py -q
+uv run python -m evals.semantic.profiler --check
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_connection_semantic_model_r8.py -q
+# SEM-13e-3 (hermetic, then R8 on the same database)
+uv run pytest tests/unit/test_connection_profile_job.py tests/unit/test_job_effects_fence.py \
+  tests/unit/test_studio_mcp_approvals.py -q
+uv run pytest tests/unit/test_connection_profile_job_r8.py tests/unit/test_job_queue.py \
+  tests/unit/test_studio_mcp_approvals_r8.py -q
+# Each slice: lint and types of the changed files (pr-check runs mypy report-only)
+uv run ruff check apps/services/gateway/gateway/connections/ evals/semantic/profiler/
+uv run mypy apps/services/gateway/gateway/connections/ --exclude '^apps/agents/'
 ```
 
 **The SEM-12 fences (R7).** Each test names the mutation that must turn it red.
@@ -1954,6 +2772,98 @@ test names the mutation that must turn it red. Each test fakes
   passes `shape_only`. **Mutation:** write the text of an item from the
   answer and not from `ai_description`, and the writer refuses the body.
 
+**The SEM-18 fences (R7).** Each rule of §10.9 names its test, and each test
+names the mutation that must turn it red. Each test fakes the lister, the
+caller and `acb_llm.decide`, so no test makes a network call or a model call.
+The SEM-13c eval stays green, and the slice does not edit `evals/`.
+
+- `test_connection_value_profile.py` (new, hermetic, the fake seams of
+  `test_connection_profiler.py`):
+  - The figures: `test_a_fixture_with_known_values_gives_the_right_figures`.
+    It reads the fixture of §10.9 "The pinned fixture" and pins each figure
+    of that table. **Mutation:** count a record with no key as filled, or
+    round a share in another way than `round(x, 2)`, and the case fails.
+  - The null rule: `test_null_an_absent_key_and_empty_text_are_null`.
+    **Mutation:** drop one of the three cases, and its row fails.
+  - The words: `test_each_value_maps_to_one_pattern_word`, with one row for
+    each order of the table of §10.9. `2024-01-15` is `date`. `₹ 5,000`,
+    `Rs.400` and `98765-43210` are `number`. `INV-0012` is `code`, and
+    `Ravi Kumar` is `text`. **Mutation:** put the test of `number` after
+    `code`, and the row of `Rs.400` reads `code`, so it fails.
+  - The unit: `test_a_length_counts_code_points_after_the_strip`. **Mutation:**
+    count UTF-8 bytes, or count before the strip, and the case fails.
+  - No length for a number: `test_an_amount_or_a_phone_in_text_gives_no_length`.
+    Its rows include `₹ 5,000`, `98765-43210`, `12.5k`, `USD-5000` and
+    `5 lakh`, each in 5 or more distinct values. **Mutations:** add `number`
+    to `LENGTH_WORDS`, and the rows of `number` fail. Drop the digit rule,
+    and the rows of `12.5k`, `USD-5000` and `5 lakh` fail.
+  - A secret: `test_a_field_that_names_a_secret_gets_fill_only`. A field
+    `api_token` of ten distinct texts gets `fill` only. **Mutation:** drop the
+    check of `_SECRET_WORDS` on the field key, and the case fails.
+  - The floor: `test_an_entity_under_the_floor_has_no_figure` (4 records),
+    `test_a_field_under_the_floor_has_fill_only` and
+    `test_a_length_needs_five_distinct_values` (one value, and two values),
+    and `test_a_distinct_count_under_five_is_not_written`. **Mutation:** set
+    `SAMPLE_FLOOR` to 4, drop the check of the distinct count for a length,
+    or write a `distinct` of 1, and its case fails.
+  - The merge: `test_one_record_from_two_reads_counts_once` and
+    `test_the_figures_merge_over_the_reads_of_one_entity` (a tool `invoices`
+    with a keyed read of `invoices`, and `list-invoices` with
+    `list_invoices`). **Mutation:** drop the set of record hashes, and
+    `sample` doubles, so the case fails.
+  - The shares: `test_patterns_hold_three_words_at_most_rounded_to_two_places`.
+    **Mutation:** keep a fourth word, or keep the shares unrounded, and the
+    case fails.
+  - No value: `test_no_value_of_the_fixture_reaches_the_body`. The test plants
+    a distinct value in each record. It searches the JSON of the body, the
+    `Profile` and each captured log line for each planted value. **Mutation:**
+    add the shortest value, the longest value or the most frequent value to
+    the item, and the case fails.
+  - The hash: `test_the_figures_stay_out_of_the_hash`. Two runs with the same
+    shape and other values give the same `shape_hash`. **Mutation:** put
+    `fill` into `_Shape.reduced`, and the case fails.
+  - No model: `test_no_figure_reaches_the_decide_state`. The fake decide
+    records each state. **Mutation:** copy the whole field item into the
+    state, and the case fails.
+  - The size: `test_a_body_too_big_with_figures_saves_it_without_them`.
+    `Profile.figures` is 0, and the event has the `cause` `size`.
+    **Mutation:** drop the fallback, and the writer refuses the body with
+    `too_big`, so the case fails.
+  - The cause: `test_a_bad_figure_drops_the_figures_with_cause_shape`. The
+    test makes `pattern_word` give a word outside `PATTERN_WORDS`. The run
+    saves the body without figures, and the event has the `cause` `shape`.
+    **Mutation:** give each drop the `cause` `size`, and the case fails.
+  - The order: `test_the_figures_go_before_the_ai_items`. The code body with
+    figures fits, and with the `ai` items of a fake decide it does not. The
+    run saves the `ai` items with no figure. **Mutation:** drop the `ai` items
+    first, as `ai_dropped` does, and the case fails.
+  - The count: `test_profile_figures_is_zero_with_no_saved_row`. A `same` run
+    and a `refused:model:*` run give `figures` 0. **Mutation:** count the
+    figures before the write, and the case fails.
+  - The caps: `test_the_caps_of_section_4_2_hold_with_figures`. A result over
+    64 KB gives no figure, and the plan stays cut to 20 calls. **Mutation:**
+    compute the figures before the check of the size, and the case fails.
+  - One copy: `test_the_gateway_defines_the_pattern_words_once`. A source scan
+    finds `PATTERN_WORDS`, `LENGTH_WORDS`, `SAMPLE_FLOOR`, `FIGURE_KEYS` and
+    `_MONEY` defined in `crm_sync/catalogue.py` only. The case pins
+    `FIGURE_KEYS` to the six keys of §10.9. **Mutation:** copy `_MONEY` into
+    `profiler.py`, or drop a key from `FIGURE_KEYS`, and the case fails.
+- `test_semantic_shape_only.py` (extended). `_good()` gets `"sample": 50` on
+  its entity. One case for each row of the `shape_only` table of §10.9:
+  `test_row_13_sample_is_a_count`, `test_row_13_distinct_is_at_most_the_sample`,
+  `test_row_13_a_length_comes_as_a_pair_in_order`,
+  `test_row_13_a_pattern_word_is_from_the_closed_list`,
+  `test_row_13_a_figure_needs_its_entity_at_the_floor`,
+  `test_row_13_a_length_needs_five_distinct_values`,
+  `test_row_13_a_field_that_names_a_secret_holds_fill_only` and
+  `test_row_13_distinct_with_no_sample_is_refused_by_the_floor`. **Mutation:** drop the
+  check of one row, and its case fails. Move the floor check before the value
+  checks. Then the old case of a `fill` of 1.5 gets `floor`, and it fails.
+- `test_connection_profiler.py`, `test_decide_seam.py`,
+  `test_profiler_eval_scripted.py` and `test_connection_semantic_model_r8.py`
+  stay green. They hold the shape, the decide step, the eval and the writer
+  that SEM-18 reuses.
+
 **The SEM-9 fences (R7).** Each rule of §10.6 names its test, and each test
 names the mutation that must turn it red.
 
@@ -2004,3 +2914,30 @@ names the mutation that must turn it red.
 - `test_crm_change_history.py` (extended). It lists each new route as logged,
   PENDING or out. **Mutation:** add a write route with no entry, and the
   inventory case fails.
+
+**The SEM-13e fences (R7).** Each check of §10.10 names its mutation.
+
+- B1: drop the compare, and the second run asks.
+- B1b (R8): read only the drafts above the approved version, and the cases of
+  the old draft and the archived row fail.
+- B2 (R8): prefer the approved row, and `read_shape` gives the approved row.
+- B3 (R8): drop the hash, the connection or the flag check of a read, and its
+  case fails. Drop the policy, and the case of another org fails. Drop
+  `_BOUND_ORG` from a statement of a read, and the source case of
+  `test_semantic_shape_only.py` fails.
+- B4: call `read_shape` or `read_row` from another module, and the source case
+  fails.
+- B5: ignore the mode or `made_by`, and a request goes out.
+- B6: copy the stored `text`, and `shape_only` refuses the body.
+- B7: count the reused entities before the cap, and entity 13 gets no request.
+- B7b: keep the row rule of SEM-13e-1, and Y gets no request.
+- B8: drop the flag check of the seed, and the seed queues a job.
+- B9: retry at once after `refused:model:*`, and the handler queues a job.
+  Queue an `admin` follow-up with another reason, and the case fails.
+- B10: drop the dedupe key, and a second job shows. Drop the guard of the
+  fault, and the route answers 500.
+- B11: drop `seen_key`, and a restart queues a second job.
+- B12: compare the approvals of every server, and an approval on another
+  server queues a follow-up.
+- B13: register the kind with `idempotent=True`, or set `ON_BOUND_S` to 20,
+  and its case fails.
