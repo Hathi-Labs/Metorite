@@ -286,6 +286,13 @@ NAMED_GUARDS: dict[tuple[str, str], str] = {
     ("pm_templates", "source_project_id"): "pm_templates_same_org",
     # SF-1 (task 4307). The key of the table is its primary key, so no probe row fits.
     ("pm_task_vectors", "task_id"): "pm_task_vectors_same_org",
+    # SF-3b (task 4384). One named trigger guards each key of the findings store.
+    ("pm_alignment_findings", "project_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "rule_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "subject_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "suggested_epic_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "suggested_project_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "target_task_id"): "pm_alignment_findings_same_org",
 }
 
 

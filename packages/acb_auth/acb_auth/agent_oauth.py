@@ -1469,7 +1469,8 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # WS-MCP SW-108b-1: `dispatch_task`. The orchestrator records a task that
     # it gives out from its own open run. Class X in the chat manifest: only
     # a signed agent sends it, and a person gets 403. Dark behind
-    # AGENT_MAP_ORGS, which only the gateway reads.
+    # AGENT_DISPATCH_RECORD_ORGS, which the gateway and the edge both read,
+    # and AGENT_MAP_ORGS, which only the gateway reads.
     ("POST", "/projects/agent-runs/{run_id}/dispatches"),
     # WS-MCP SW-32: `set_run_plan`. It replaces the plan of the agent's own
     # run, and it writes one `action` activity as a heartbeat.

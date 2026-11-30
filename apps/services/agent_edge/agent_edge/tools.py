@@ -13375,8 +13375,9 @@ DISPATCH_TASK = Tool(
         " the lane to your run when the lane does not send dispatched_by. Send"
         " the session name of the lane as agent_label when you know it. The run must be your own open run of this session, and"
         " you must see the task. A record is display data: it holds no task,"
-        " no claim and no access. It works only where the agent map is on for"
-        " the organization, and elsewhere it answers not found." + _UNTRUSTED_NOTE
+        " no claim and no access. It works only where dispatch records and the"
+        " agent map are on for the organization, and elsewhere it answers not"
+        " found." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_DISPATCH_INPUT,
