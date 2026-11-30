@@ -313,6 +313,12 @@ _BASE: dict[str, dict[str, Any]] = {
     "close_cycle": {"cycle_id": tw.ACTIVE_CYCLE},
     # WS-ALN ALN-2a: a decision of the member. The answer key is the witness.
     "answer_decision": {"decision_id": tw.DECISION_ID},
+    # WS-AP AP-10a: a person ask on the task of the write fence. The addressee
+    # and the question are the witnesses of their own fields.
+    "ask_person": {"task_id": tw.LIVE, "addressee": "priya@x.io",
+                   "question": "Is the drawing final?"},
+    # The withdraw with no ask_id reads the asks of the task first.
+    "withdraw_ask": {"task_id": tw.LIVE},
     # WS-64 OP-6d: the report is the one of the write fence.
     "add_report_recipient": {"report_id": UUID},
     "set_report_schedule": {"report_id": UUID},
@@ -530,6 +536,15 @@ _SAMPLE: dict[str, Any] = {
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
+    # WS-AP AP-10a: the choices and the due date of a person ask.
+    ("POST", "/projects/tasks/{task_id}/asks", "choices"): {
+        "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Which one?",
+        "choices": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}],
+    },
+    ("POST", "/projects/tasks/{task_id}/asks", "due_at"): {
+        "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Is it final?",
+        "due_at": "2030-01-01T10:00:00+00:00",
+    },
     # WS-SF SF-2: a search by a task names no text.
     ("GET", "/projects/search/similar", "task_id"): {"task_id": UUID},
     # D-OP-10 (OP-7): the card sends the ids that the member ticked. One of
