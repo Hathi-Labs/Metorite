@@ -10,7 +10,7 @@
 
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
-import { useState, useRef, useEffect, useCallback, useMemo, useReducer, useSyncExternalStore } from "react";
+import { useState, useRef, useEffect, useCallback, useId, useMemo, useReducer, useSyncExternalStore } from "react";
 import React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -48,7 +48,8 @@ import { type FeedAnswer, feedAppIcon, feedKey, fetchFeed } from "@/lib/shell/fe
 import { holdsOnlyBrief } from "@/lib/shell/briefTurn";
 import { announceHelloOnce, isHelloRow } from "@/lib/shell/buddyHello";
 import { useCachedResource } from "@/lib/useCachedResource";
-import { requestFollowUps, useFollowUps } from "@/lib/followUpPref";
+import { requestFollowUps } from "@/lib/chatFollowUps";
+import { ghostDescription, ghostKey, ghostShown, ghostSuggestion } from "@/lib/chatGhost";
 import ConfirmationQueue, { type ConfirmationAnswer } from "@/components/ConfirmationQueue";
 import { DELETE_EARLIER_ANSWER } from "@/lib/replyCard";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
@@ -1922,22 +1923,29 @@ export default function AgentChat({
   const missingMandatory = missingAgentIntegrations(statuses);
 
   // ── Smart follow-up suggestions (LLM-generated, contextual) ───────
-  // The whole segment is off until the member turns it on (task 4002,
-  // `lib/followUpPref.ts`). Off: no pill, and no request to the model.
-  const followUps = useFollowUps();
-  const [smartSuggestions, setSmartSuggestions] = useState<string[]>([]);
+  // Task 4419: the top follow-up is the gray text in the empty box
+  // (`lib/chatGhost.ts`). Each member gets the request, once for each
+  // finished answer. No gate: the "Follow up" pills and their switch are gone.
+  // Each list names its answer, so an old list never shows under a new answer.
+  const [followUpFor, setFollowUpFor] = useState<{ id: string; items: string[] } | null>(null);
   const lastSuggestedForRef = useRef<string>("");
+  const followUpCtrlRef = useRef<AbortController | null>(null);
+  // Only a closed chat stops the request. A later change of `messages` must not
+  // cut it, because the answer is already marked as asked.
+  useEffect(() => () => followUpCtrlRef.current?.abort(), []);
   useEffect(() => {
-    if (!followUps || isLoading) return;
+    if (isLoading) return;
     const last = lastNonSteer(messages);
     if (last?.role !== "assistant" || !last.content.trim() || last.streaming) return;
+    // The hello and the day's brief have their own chips and starter pills.
+    if (isHelloRow(last.id) || (briefOnly && starterFeedWanted)) return;
     if (lastSuggestedForRef.current === last.id) return; // already fetched
     lastSuggestedForRef.current = last.id;
-    setSmartSuggestions([]); // clear stale suggestions while fetching
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     const ctrl = new AbortController();
+    followUpCtrlRef.current = ctrl;
+    const answerId = last.id;
     requestFollowUps(
-      followUps,
       {
         userMessage: lastUser?.content ?? "",
         assistantMessage: last.content.slice(0, 4000),
@@ -1945,12 +1953,33 @@ export default function AgentChat({
       },
       ctrl.signal,
     )
-      .then((pills) => {
-        if (pills.length > 0) setSmartSuggestions(pills);
+      .then((items) => {
+        if (items.length > 0) setFollowUpFor({ id: answerId, items });
       })
       .catch(() => {});
-    return () => ctrl.abort();
-  }, [followUps, messages, isLoading, currentAgentName]);
+  }, [messages, isLoading, currentAgentName, briefOnly, starterFeedWanted]);
+
+  // The gray text in the empty box (task 4419). `ghostHidden` holds the key of
+  // the suggestion that the member hid (a key, a paste, Esc or Tab), so it stays
+  // hidden for this answer and returns for the next.
+  const ghostId = useId();
+  const [ghostHidden, setGhostHidden] = useState("");
+  const ghostLast = lastNonSteer(messages);
+  const ghostAnswerId =
+    ghostLast?.role === "assistant" && ghostLast.content.trim() && !ghostLast.streaming && !isHelloRow(ghostLast.id)
+      ? ghostLast.id
+      : undefined;
+  const ghostBase = ghostSuggestion({
+    scope: sessionId,
+    busy:
+      isLoading || isRunActive || loadingHistory || !!outage || voicePhase !== "idle" ||
+      interruptedTurn(messages) !== null,
+    starting: messages.length === 0 || (briefOnly && starterFeedWanted),
+    starter: starters[0]?.message,
+    answerId: ghostAnswerId,
+    followUps: followUpFor,
+  });
+  const ghost = ghostShown(ghostBase, input, ghostHidden);
 
   // ── Smart auto-scroll + scroll-to-bottom button ─────────────────────
   const threadRef = useRef<HTMLDivElement>(null);
@@ -2077,6 +2106,19 @@ export default function AgentChat({
     setInput((prev) => mergeCappedText(prev, text));
     inputRef.current?.focus();
   }, []);
+
+  // Task 4419: Tab, or the chip, puts the gray text in the box. It sends
+  // nothing, and the words carry no typed mark (`suggestToComposer`). The caret
+  // goes to the end. The box is empty, so no word of the member is lost.
+  const acceptGhost = useCallback(() => {
+    if (!ghost) return;
+    setGhostHidden(ghost.key);
+    suggestToComposer(ghost.text);
+    requestAnimationFrame(() => {
+      const box = inputRef.current;
+      if (box) box.setSelectionRange(box.value.length, box.value.length);
+    });
+  }, [ghost, suggestToComposer]);
 
   /**
    * Send words. While a run is live they STEER it (owner, 2026-10-12,
@@ -2242,6 +2284,25 @@ export default function AgentChat({
   }, [input]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Task 4419: Tab takes the gray text while it shows, and only then. Shift+Tab
+    // and a Tab with no gray text keep their usual meaning. Esc and a typed
+    // key hide it. Enter in the empty box sends nothing (`canSendMessage`).
+    const ghostAct = ghostKey(
+      { key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, isComposing: e.nativeEvent.isComposing },
+      !!ghost,
+    );
+    if (ghostAct === "accept") {
+      e.preventDefault();
+      acceptGhost();
+      return;
+    }
+    if (ghostAct === "hide" && ghost) {
+      setGhostHidden(ghost.key);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        return;
+      }
+    }
     // VOX-1: while the mic records, Enter stops it and Escape cancels it.
     // Neither sends: the transcript goes in the box first.
     if (voicePhase === "recording" && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -3078,22 +3139,6 @@ export default function AgentChat({
               align="start"
             />
           )}
-          {followUps && !isLoading && !outage && !interruptedId && messages.length > 0 && !(briefOnly && starterFeedWanted) && (() => {
-            const last = lastNonSteer(messages);
-            // No follow-ups under the hello: its chips are the next step (BUD-1).
-            if (last && isHelloRow(last.id)) return null;
-            if (last?.role === "assistant" && last.content.trim() && !last.streaming) {
-              return (
-                <SuggestionPills
-                  suggestions={smartSuggestions.length > 0
-                    ? smartSuggestions
-                    : (AGENT_SUGGESTIONS[currentAgentName] ?? DEFAULT_SUGGESTIONS)}
-                  onPick={handleChoice} label="Follow up" align="start" />
-              );
-            }
-            return null;
-          })()}
-
           {/* Turn errors render once, inline in the thread, via the __ERROR__
               system message (see MessageBubble). The old bottom banner here was
               a duplicate and lingered after recovery, so it was removed. */}
@@ -3281,9 +3326,16 @@ export default function AgentChat({
             canSend ? "" : "pointer-events-none opacity-40",
           ].join(" ")}>
             <PendingChips items={att.items} onRemove={(id) => { att.remove(id); focusAfterPress(); }} onRetry={att.retry} />
+            <div className="relative">
             <textarea ref={inputRef} value={input}
-              onChange={(e) => { setInput(e.target.value); if (composerNotice) setComposerNotice(null); }}
+              onChange={(e) => {
+                setInput(e.target.value);
+                if (ghostBase) setGhostHidden(ghostBase.key);
+                if (composerNotice) setComposerNotice(null);
+              }}
+              aria-describedby={ghost ? ghostId : undefined}
               onPaste={(e) => {
+                if (ghostBase) setGhostHidden(ghostBase.key);
                 // A pasted image goes the same way as an attach. Pasted text
                 // stays text: a copy from a page can carry a picture as well.
                 const cd = e.clipboardData;
@@ -3303,10 +3355,29 @@ export default function AgentChat({
                   ? "Loading previous messages…"
                   : isRunActive
                     ? `Add to the reply of ${currentAgentLabel}…`
-                    : `Message ${currentAgentLabel}…`
+                    : ghost
+                      ? ""
+                      : `Message ${currentAgentLabel}…`
               }
               className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[16px] sm:text-sm text-foreground placeholder-muted-foreground focus:outline-none overflow-y-auto scrollbar-thin disabled:opacity-50 disabled:cursor-not-allowed glass:px-[18px] glass:pt-3.5"
               style={{ minHeight: "36px" }} />
+            {/* Task 4419: the gray suggestion. It overlays the empty box, so the box
+                keeps its height. The line truncates. The chip does what Tab does,
+                for a phone that has no Tab key and for a mouse. */}
+            {ghost && (
+              <div data-chat-ghost="" className="pointer-events-none absolute inset-0 flex items-start gap-2">
+                <span aria-hidden="true" className="min-w-0 flex-1 truncate pl-3 pt-2.5 text-[16px] sm:text-sm text-muted-foreground glass:pl-[18px] glass:pt-3.5">
+                  {ghost.text}
+                </span>
+                <Button type="button" variant="secondary" size="sm" icon="ArrowRightToLine" tabIndex={-1}
+                  aria-label="Tab: use the suggestion" onClick={acceptGhost}
+                  className="pointer-events-auto mr-1.5 shrink-0 self-center">
+                  Tab
+                </Button>
+              </div>
+            )}
+            {ghost && <span id={ghostId} className="sr-only">{ghostDescription(ghost.text)}</span>}
+            </div>
             {/* Glass: the capsule's corner is 20 px, so the text sits 18 px in
                 and the bar 10 px in, clear of the corner (owner, 2026-10-31:
                 the text was too close to the rounded corner). */}
