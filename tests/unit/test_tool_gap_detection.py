@@ -508,7 +508,7 @@ def _live(**over: Any) -> Any:
 
 
 @pytest.mark.parametrize("case", ["stored", "no_files", "no_version", "paused", "archived",
-                                  "other_member", "not_reuse"])
+                                  "other_member", "not_reuse", "not_in_request"])
 async def test_reuse_of_a_stored_tool_names_run_tool(monkeypatch, case) -> None:
     """SBX-5b done-when 35 (§12.6 decision 17). For a ``pkg:`` pick whose
     package is a stored tool of the member (live, not paused, not archived,
@@ -516,14 +516,17 @@ async def test_reuse_of_a_stored_tool_names_run_tool(monkeypatch, case) -> None:
     and the ``pkg:`` id, and no word of the need. The read runs in the
     session of the record (step h), with the member of the run. Each other
     package keeps ``SAY_REUSE``, and a pick that is not a reuse reads no
-    package.
+    package. A request with no ``run_tool`` (fix round P2) keeps
+    ``SAY_REUSE`` and reads no package. The read runs after the gap row,
+    in its own session.
 
     Mutations: give ``SAY_RUN`` for a package with no files, or read the
-    package with a member that is not of the run -> red."""
+    package with a member that is not of the run, or give ``SAY_RUN`` with
+    no ``run_tool`` in the request -> red."""
     stored = {"stored": _live(), "no_files": _live(files=None, files_sha256=None),
               "no_version": _live(version=None, files=None, files_sha256=None),
               "paused": _live(paused=True), "archived": _live(status="archived"),
-              "other_member": None, "not_reuse": _live()}[case]
+              "other_member": None, "not_reuse": _live(), "not_in_request": _live()}[case]
     pick = "none" if case == "not_reuse" else f"pkg:{PKG}"
     world = fk.install(monkeypatch, hits=[fk.hit(PKG)],
                        picks={"answer": (pick, 0.95), "category": ("documents", 0.95)})
@@ -531,14 +534,18 @@ async def test_reuse_of_a_stored_tool_names_run_tool(monkeypatch, case) -> None:
         world.tool_files[(fk.MEMBER, PKG)] = stored
     else:
         world.tool_files[("other@gaps.test", PKG)] = _live()
+    live = [] if case == "not_in_request" else _tools(["run_tool"])
     with fk.in_run():
-        told = await tgp.gap_hook(fk.NEED, [])
+        told = await tgp.gap_hook(fk.NEED, live)
     assert told
-    if case == "not_reuse":
+    if case in ("not_reuse", "not_in_request"):
         assert world.tool_reads == []
         assert "run_tool" not in told
+        if case == "not_in_request":
+            assert told == tgp.SAY_REUSE.format(ref=f"pkg:{PKG}")
         return
-    assert world.tool_reads == [(fk.MEMBER, PKG, 1)], "one read, in the record session"
+    assert world.tool_reads == [(fk.MEMBER, PKG, 1)], "one read, in its own session"
+    assert world.steps[-1] == "record" and world.opened == 3, "after the record session"
     assert fk.NEED not in told
     if case == "stored":
         assert told == tgp.SAY_RUN.format(ref=f"pkg:{PKG}")
@@ -748,3 +755,31 @@ async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:
     for other in ("existing", "reuse", "compose", "no_match", "unsure", "built"):
         with pytest.raises(gaps_store.ToolGapError):
             await _REAL_SET_GAP_OUTCOME(_Db(("x",)), GAP, other)
+
+
+async def test_a_fault_of_the_stored_tool_read_keeps_the_gap_row(monkeypatch) -> None:
+    """SBX-5b4 fix round, P3 (verifier F3). The read of the stored tool runs
+    in its own session after the gap row. A fault of it reads as not
+    runnable: the answer is ``SAY_REUSE``, the gap row stays, and the line
+    names the error class only.
+
+    Mutation: read the package inside the session of ``record_gap``, or let
+    the fault escape -> red."""
+    from gateway.studio import packages_store
+
+    world = fk.install(monkeypatch, hits=[fk.hit(PKG)],
+                       picks={"answer": (f"pkg:{PKG}", 0.95), "category": ("documents", 0.95)})
+    opened_at_read: list[int] = []
+
+    async def broken(db: Any, member: str, package_id: str) -> Any:
+        opened_at_read.append(world.opened)
+        raise ConnectionError("the database is down at " + package_id)
+
+    monkeypatch.setattr(packages_store, "live_tool_files", broken)
+    with fk.in_run():
+        told = await tgp.gap_hook(fk.NEED, _tools(["run_tool"]))
+    assert told == tgp.SAY_REUSE.format(ref=f"pkg:{PKG}")
+    assert len(world.records) == 1 and world.records[0]["outcome"] == "reuse"
+    assert opened_at_read == [3], "the read opens its own session after the record"
+    [line] = world.logs.events(tgp.RUNNABLE_FAILED)
+    assert line == {"error": "ConnectionError"}

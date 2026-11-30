@@ -544,3 +544,36 @@ async def test_run_tool_has_the_gate_of_build_tool(gate_world: Any, monkeypatch,
         case, sorted(names)[:5])
     if case == {}:
         assert names.count("run_tool") == 1 and names.count("build_tool") == 1
+
+
+@pytest.mark.parametrize("off", ["open", "egress_off", "door_orgs_cleared", "no_room"])
+async def test_say_run_needs_run_tool_in_the_request(
+        staging_shape, orchestrator, store, monkeypatch, off) -> None:  # noqa: F811
+    """SBX-5b4 fix round, P2 (verifier F2). The reuse sentence names
+    ``run_tool`` only when ``run_tool`` is in the request of the turn. The
+    real pack step decides the request. A kill switch off
+    (``sandbox_egress_enabled``), ``SANDBOX_DOOR_ORGS`` cleared, and no room
+    under the cap each leave ``run_tool`` out, and then ``find_tools`` gives
+    ``SAY_REUSE`` for the same stored tool. Non-vacuity: the open turn gives
+    ``SAY_RUN``.
+
+    Mutation: give ``SAY_RUN`` with no check of the request -> red."""
+    from tests.unit import _tool_gap_fakes as fk
+    from tests.unit.test_tool_gap_detection import PKG, _live
+
+    switches = {"open": {}, "egress_off": {"sandbox_egress_enabled": False},
+                "door_orgs_cleared": {"sandbox_door_orgs": ""}, "no_room": {}}[off]
+    if off == "no_room":
+        monkeypatch.setattr(ti, "_pack_base_count", lambda *a, **k: tp.MAX_REQUEST_TOOLS)
+    names = await _offered(monkeypatch, orchestrator, switches)
+    assert ("run_tool" in names) is (off == "open"), (off, sorted(names)[:5])
+    if off == "no_room":
+        assert ti._BUILD_ROOM.get() is False
+    live = list(orchestrator[0].default_options["tools"])
+    world = fk.install(monkeypatch, hits=[fk.hit(PKG)],
+                       picks={"answer": (f"pkg:{PKG}", 0.95), "category": ("documents", 0.95)})
+    world.tool_files[(fk.MEMBER, PKG)] = _live()
+    with fk.in_run():
+        told = await tgp.gap_hook(fk.NEED, live)
+    say = tgp.SAY_RUN if off == "open" else tgp.SAY_REUSE
+    assert told == say.format(ref=f"pkg:{PKG}"), (off, told)

@@ -624,6 +624,10 @@ class ToolBuild:
     approved: frozenset[str]
     deadline: float
     gap_id: str | None = None
+    #: The package and the version of a stored run (SBX-5b4). None for a
+    #: build, as §7.3 says for a build that did not persist.
+    app_id: str | None = None
+    version: int | None = None
     backend: str = "docker-runc"
     rounds: int = 0
     passed: bool = False
@@ -1125,7 +1129,8 @@ class ToolBuild:
                     db, member=self.member, run_id=self.run_id, thread_id=self.thread,
                     phase=phase, backend=self.backend, outcome=outcome,
                     exit_code=exit_code, wall_ms=wall_ms, api_reads=api_reads,
-                    error_class=error_class, gap_id=self.gap_id, started_at=started_at,
+                    error_class=error_class, gap_id=self.gap_id, app_id=self.app_id,
+                    version=self.version, started_at=started_at,
                 )
         except Exception as exc:
             _log.warning("user_tool_build.row_failed", phase=phase, error=type(exc).__name__)
@@ -1223,7 +1228,7 @@ async def start_build(
 
 
 @contextlib.asynccontextmanager
-async def start_run() -> AsyncIterator[ToolBuild]:
+async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
     """Start one run of a stored tool in the bound run (SBX-5b4, §12.6
     decisions 5 and 6). The one entry of a run with no build. Only
     :func:`run_tool` calls it, after the store read and the hash check.
@@ -1232,7 +1237,8 @@ async def start_run() -> AsyncIterator[ToolBuild]:
     only (R5). Before any start it refuses a run with no member, egress off,
     and an install host or the door off the grant rules. ``acquire_tool``
     then refuses a second build or run in the thread, and a full cap, with
-    ``SandboxBusy``.
+    ``SandboxBusy``. *app_id* and *version* name the package and the version
+    that run, and the ``run`` row holds them (§7.3).
 
     The block gets a :class:`ToolBuild` with an empty ``pkg/`` and a
     deadline of :data:`RUN_BUDGET_S`. Its end revokes the ``run`` phase and
@@ -1255,6 +1261,7 @@ async def start_run() -> AsyncIterator[ToolBuild]:
         handle=handle, org=binding.org, member=member, thread=binding.thread,
         run_id=_run_id(binding.thread), approved=frozenset(),
         deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
+        app_id=app_id, version=version,
     )
     try:
         try:
@@ -1767,6 +1774,15 @@ RUN_EVENT = "sandbox.tool.run"
 RUN_REFUSED_OFF = "run_tool refused: tool runs are not on for this chat. Nothing ran."
 RUN_REFUSED_INPUT = "run_tool refused: {why}. Nothing ran."
 RUN_REFUSED_PACKAGE = "run_tool refused: the package {package} cannot run ({why}). Nothing ran."
+#: The refusal of inputs that fail the ``input_schema`` (§12.6 decision 11).
+#: It is the ONE place where the schema of a stored tool reaches the model:
+#: fenced as data and cut to :data:`SCHEMA_TEXT_MAX` characters. No sentence
+#: of ``find_tools`` holds it (§12.1 decision 8).
+RUN_REFUSED_SCHEMA = ("run_tool refused: inputs do not match the input_schema of the tool. "
+                      "The input_schema follows as data: {schema} Call run_tool again with "
+                      "inputs that match it. Nothing ran.")
+#: The most characters of the ``input_schema`` in :data:`RUN_REFUSED_SCHEMA`.
+SCHEMA_TEXT_MAX = 2000
 RUN_NOT_STARTED = "run_tool could not start the run of the package {package} ({why})."
 RUN_FAILED = ("The run of version {version} of the package {package} failed ({why}). Tell "
               "the member that the tool gave no result.")
@@ -1837,6 +1853,19 @@ async def _stored_tool(org: str, member: str,
         live.version, None
 
 
+def _schema_text(schema: Any) -> str:
+    """The ``input_schema`` of a stored tool for the model, fenced as data and
+    cut to :data:`SCHEMA_TEXT_MAX` characters. It is text of the package, so
+    it goes in the fence of ``tool_refusals.data``."""
+    from acb_common.tool_refusals import data
+
+    try:
+        text = json.dumps(schema, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = ""
+    return str(data(text[:SCHEMA_TEXT_MAX]))
+
+
 def _log_run(org: str, run: str, package: str, version: int | None, backend: str | None,
              outcome: str, wall_ms: int) -> None:
     """The line of §9.1: ids, an outcome and the time only."""
@@ -1886,10 +1915,10 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
         return RUN_REFUSED_PACKAGE.format(package=pid, why=why)
     if not _valid(copy.package.input_schema, inputs):
         _log_run(org, run, pid, version, None, f"refused_{RUN_INPUT_SCHEMA}", 0)
-        return RUN_REFUSED_INPUT.format(why="inputs do not match the input_schema of the tool")
+        return RUN_REFUSED_SCHEMA.format(schema=_schema_text(copy.package.input_schema))
     backend: str | None = None
     try:
-        async with start_run() as tool_run:
+        async with start_run(app_id=pid, version=int(version or 0)) as tool_run:
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
     except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:

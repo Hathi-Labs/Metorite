@@ -946,10 +946,17 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
                 results.append(await build.run_smoke())
                 write_package(broker.tool_data / "pkg", package_files())
                 results.append(await build.run_smoke())
+            # SBX-5b4 (§7.3): a stored run names its package and version.
+            raw = package_files()
+            copy = ute.CheckedCopy(package=ute._check_files(raw, {"crm:read"}),
+                                   files=_texts(raw), sha256="")
+            async with ute.start_run(app_id=stored_app, version=1) as run:
+                results.append(await run.stored_run(copy, '{"n": 3}'))
             return results
 
+    stored_app = str(uuid.uuid4())
     results = _run(world, go)
-    assert [r.outcome for r in results] == ["refused", "succeeded"]
+    assert [r.outcome for r in results] == ["refused", "succeeded", "succeeded"]
     rows = [r for r in _run_rows(world, ANA) if r.thread_id == chat]
     got = [(r.phase, r.outcome, r.error_class, r.api_reads) for r in rows]
     # The rows come in the order of ``started_at``: the build starts first.
@@ -957,7 +964,17 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
         ("build", "succeeded", None, 3),
         ("smoke", "refused", ute.LOCK_LINE, 0),
         ("smoke", "succeeded", None, 3),
+        ("run", "succeeded", None, 3),
     ], got
+    from sqlalchemy import text
+
+    with world.p.admin_engine.connect() as c:
+        ids = [tuple(r) for r in c.execute(text(
+            "SELECT phase, app_id::text, version FROM user_tool_runs "
+            "WHERE member_email = :m AND thread_id = :t ORDER BY started_at, id"),
+            {"m": ANA, "t": chat})]
+    assert ids == [("build", None, None), ("smoke", None, None), ("smoke", None, None),
+                   ("run", stored_app, 1)], ids
     for row in rows:
         assert row.organization_id == world.a and row.member_email == ANA
         assert row.backend == "docker-runc" and row.credits is None
@@ -3723,6 +3740,8 @@ async def test_the_run_capability_comes_from_tool_json(stored_tool: Any, path: s
     assert w.broker.calls[-1] == ("release",)
     rows = stores.rows
     assert _phases(w) == ["run"] and rows[0]["gap_id"] is None
+    # §7.3: the row of a stored run names the package and the version that ran.
+    assert (rows[0]["app_id"], rows[0]["version"]) == (STORED_PKG, 1)
     assert rows[0]["outcome"] == {"ok": "succeeded", "fail": "failed", "cancel": "cancelled"}[path]
     assert w.cards == [] and w.sessions == [] and w.persisted == [] and w.moves == []
     assert w.store_reads == [(ENGINE_ORG, ENGINE_MEMBER, STORED_PKG)]
@@ -3814,8 +3833,8 @@ async def test_the_run_command_has_its_own_limit(
     real_start = ute.start_run
 
     @contextlib.asynccontextmanager
-    async def start_run() -> Any:
-        async with real_start() as run:
+    async def start_run(**kw: Any) -> Any:
+        async with real_start(**kw) as run:
             deadlines.append(run.deadline - _time.monotonic())
             yield run
 
@@ -3942,8 +3961,8 @@ async def check_run_refusal(w: Any, monkeypatch: pytest.MonkeyPatch, case: str) 
             why=f"the package {STORED_PKG} is not a sandbox tool"),
         "bad_id": ute.RUN_REFUSED_INPUT.format(why="package_id must be a pkg: id from find_tools"),
         "write_scope": ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG, why=ute.WRITE_SCOPE),
-        "inputs_schema": ute.RUN_REFUSED_INPUT.format(
-            why="inputs do not match the input_schema of the tool"),
+        "inputs_schema": ute.RUN_REFUSED_SCHEMA.format(
+            schema=ute._schema_text(json.loads(package_files()["tool.json"])["input_schema"])),
         "inputs_large": ute.RUN_REFUSED_INPUT.format(
             why=f"inputs must be a JSON object of at most {ute.INPUTS_MAX_BYTES} bytes"),
         "gate_off": ute.RUN_REFUSED_OFF,
@@ -3997,7 +4016,11 @@ async def _find_in_new_thread(monkeypatch: pytest.MonkeyPatch, w: Any, package_i
     world.tool_files[(ENGINE_MEMBER, package_id)] = w.stored
     with fk.in_run(org=ENGINE_ORG, member=ENGINE_MEMBER, session_id=thread,
                    run_id="run-find-sbx5b4"):
-        told = await tgp.gap_hook("count the open leads of my team", [])
+        # The request of the turn holds run_tool, as the injection puts it.
+        from orchestrator import _tool_injection as ti
+
+        live = ti._as_agent_tools([w.ute.run_tool])
+        told = await tgp.gap_hook("count the open leads of my team", live)
     monkeypatch.setattr(common_db, "tenant_session", keep_session)
     monkeypatch.setattr(packages_store, "live_tool_files", keep_read)
     assert world.records and world.records[0]["outcome"] == "reuse"
@@ -4055,6 +4078,8 @@ async def test_a_new_thread_reuses_version_1(
     assert _mints(w) == ["smoke", "run", "run"]
     assert _phases(w) == ["smoke", "run", "build", "run"]
     assert w.engine.stores.rows[-1]["thread_id"] == thread
+    last = w.engine.stores.rows[-1]
+    assert (last["app_id"], last["version"]) == (PERSISTED_PKG, 1), "§7.3"
     assert _acquired(w) == 2
     assert w.store_reads == [(ENGINE_ORG, ENGINE_MEMBER, PERSISTED_PKG)]
 
@@ -4111,3 +4136,34 @@ async def _docker_run_tool(real: Any, monkeypatch: pytest.MonkeyPatch, files: di
         release_tenant(token)
         await _stop(real.broker)
     return out
+
+
+async def test_a_new_thread_learns_the_input_schema_from_the_refusal(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b4 fix round, P1 (§12.6 decisions 11 and 17). A new thread has
+    no word of the ``input_schema`` of a stored tool, and the reuse sentence
+    holds no text of the package (§12.1 decision 8). So a call with a wrong
+    key gets the schema back in the refusal, fenced as data and cut to 2000
+    characters, and nothing runs. A second call with the right keys runs.
+
+    Mutation: drop the schema from the refusal -> red."""
+    from acb_common.tool_refusals import data
+    from acb_skills.tool_packs import PACK_RUN_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+
+    w = stored_tool
+    ute = w.ute
+    thread = str(uuid.uuid4())
+    with bound_run(ENGINE_ORG, "orchestrator", member=ENGINE_MEMBER, thread=thread):
+        derive_artifact_context(run_id="run-sbx5b4-schema", **{PACK_RUN_KEY: "key-schema"})
+        wrong = await ute.run_tool(f"pkg:{STORED_PKG}", {"count": 3})
+        assert wrong.startswith("run_tool refused: inputs do not match"), wrong
+        assert '"required": ["n"]' in wrong and '"n": {"type": "integer"}' in wrong, wrong
+        assert "«" in wrong and "»" in wrong, "the schema is fenced as data"
+        assert _acquired(w) == 0 and w.engine.stores.mints == []
+        right = await ute.run_tool(f"pkg:{STORED_PKG}", {"n": 3})
+    assert right == ute.RAN.format(version=1, package=STORED_PKG, result=data('{"pages": 2}'))
+    assert _acquired(w) == 1
+    big = {"type": "object", "description": "x" * 5000}
+    text = ute._schema_text(big)
+    assert len(text) == ute.SCHEMA_TEXT_MAX + 2 and text.startswith("«")

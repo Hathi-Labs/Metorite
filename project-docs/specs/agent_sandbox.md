@@ -4558,8 +4558,16 @@ migration. `sandbox_capabilities.py` and its digest do not change.
 - A run persists nothing. So it reads no mark, no 5xx count and no
   package check. Those gate a persist only (decisions 8, 10, 19 and 20).
 - The run step and the end of `start_run` each revoke the `run` phase.
-- The reuse sentence names `run_tool` only for a package of the member
-  that is not paused or archived, and whose live version has files.
+- The reuse sentence names `run_tool` only when `run_tool` is in the
+  request. The package must be of the member, not paused, not archived,
+  and its live version must have files. The path reads the package after the gap row, in
+  its own session. A fault of that read gives `SAY_REUSE`.
+- The `input_schema` of a stored tool appears in one place only: the answer
+  of `run_tool` when it refuses inputs on the schema. That answer fences
+  it as data and cuts it to 2000 characters. The reuse sentence and the
+  decide context never hold it, because it is text of the package
+  (§12.1 decision 8).
+- The `run` row of a stored run sets `app_id` and `version` (§7.3).
 - With the gate open, the two tools count in the base before the first
   choice. When the always-on base leaves no two places, neither goes in,
   because the cap of 110 wins.
@@ -4568,7 +4576,9 @@ Done-when 12 to 15, 24, 34 and 35 pass. The docker half of 12 and 14
 passed on the home box (2026-11-30), and it runs in the `sandbox-docker`
 job. The R8 half of 24 is
 `test_app_versions_files_r8.py::test_the_run_reads_only_the_live_files_of_the_member`.
-Done-when 25, the demo on the dev stack, is open (task 4230).
+Done-when 25, the demo on the dev stack, is open. Task 4230 blocks it,
+because the dev stack has no model key. Its captures go on task 4231, the
+task that done-when 25 names.
 
 The audit of 2026-11-28 (Opus) gave NO-GO for SBX-5 as one slice. It found nine gaps (D1 to D9). This section
 closes them and splits SBX-5 into three pull requests.

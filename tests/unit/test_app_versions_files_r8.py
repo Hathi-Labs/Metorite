@@ -477,8 +477,10 @@ def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
     version and a live version with no files read NULL files. After a new
     version with other files, the read gives the files of the live version.
 
-    Mutations: drop the ``owner_email`` filter, read ``files`` of version 1
-    and not of ``live_version``, or drop the join on the bound org -> red."""
+    Mutations: drop the ``owner_email`` filter, or read ``files`` of version
+    1 and not of ``live_version`` -> red. The filter on the bound org in the
+    SQL is defence in depth: RLS already hides the rows of another org, so
+    no mutation of that filter alone turns this test red."""
     a, b = world.p.org_a, world.p.org_b
 
     async def read(org: str, member: str, pid: str) -> Any:
