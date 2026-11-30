@@ -7,6 +7,8 @@ pure helpers are in ``gateway/connections/api/connect.py``.
     GET   /integrations/api/zoho/callback
     POST  /integrations/api/zoho_books/pick
     GET   /integrations/api/zoho_books
+    POST  /integrations/api/salesforce/connect    (API-11)
+    GET   /integrations/api/salesforce            (API-11)
 
 ⚠️ **Dark by org.** The first dependency of the router answers 404 while
 ``API_CONNECTIONS_ORGS`` does not hold the org of the session
@@ -59,11 +61,25 @@ response body, a redirect, ``provider_meta`` or a log line. A refusal carries
 a short code (``auth.safe_code``). Fence:
 ``tests/unit/test_api_connect_zoho_books.py``. R8:
 ``tests/unit/test_api_connect_r8.py``.
+
+**Salesforce (API-11, ``api_connections.md`` §2.13).** The admin gives the
+My Domain host, the client id and the secret of the org's own External
+Client App. ``POST .../salesforce/connect`` reads its body by hand, after the
+flag, so a dark route is 404 for any body and no 422 echoes a value. The
+order: the host rule (``connect.admin_host``), the shapes, a token of the
+client credentials flow (``api_egress.client_token``), the test read of
+``list_recent`` with ``limit=1``, then the save under the lock
+``api.connect:<org>:api:salesforce``. A failure writes no row, keeps an older
+row and revokes the new token. After the commit, a reconnect revokes the
+older token at its sealed host. The secret and the host are in the sealed
+blob. ``provider_meta`` holds the public facts of ``connect.client_meta``.
+Fence: ``tests/unit/test_api_connect_salesforce.py``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any
@@ -73,13 +89,18 @@ from acb_auth import UserContext, get_current_user, require_feature_router, requ
 from acb_common import get_logger, tenant_redis
 from acb_common.api_connections_flag import api_connections_allowed
 from acb_common.connector_result_card import result_card
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from gateway import outbound_guard
-from gateway.connections import store
-from gateway.connections.api import connect
+from gateway.connections import api_egress, store
+from gateway.connections.api import connect, salesforce
 from gateway.connections.api.zoho_books import ZOHO_BOOKS
-from gateway.crm_sources.base import SourceCredential, SourceError, UntrustedHost
+from gateway.crm_sources.base import (
+    NeedsReconnect,
+    SourceCredential,
+    SourceError,
+    UntrustedHost,
+)
 from gateway.crm_sources.zoho import auth
 from gateway.db import tenant_session
 from gateway.routes.email.transport.signing import (
@@ -239,10 +260,15 @@ def _status(row: store.Connection | None, choices: list[Choice] | None = None) -
 
 
 def _audit(user: UserContext, org: str, **payload: Any) -> None:
+    audit_integration_api(user, org, PROVIDER, **payload)
+
+
+def audit_integration_api(user: UserContext, org: str, provider: str, **payload: Any) -> None:
+    """The audit line of a connected API connection."""
     # Lazy: the module of the old routes is large.
     from gateway.routes.integrations import audit_integration
 
-    audit_integration(user, org, PROVIDER, action="integration.api.connected", **payload)
+    audit_integration(user, org, provider, action="integration.api.connected", **payload)
 
 
 # ── Seams that a test replaces ──────────────────────────────────────────────
@@ -695,4 +721,183 @@ async def disconnect_books(org: str) -> store.Connection | None:
         return await store.disconnect(db, org, row.id)
 
 
-__all__ = ["disconnect_books", "require_api_connections", "router"]
+# ── Salesforce: a host for each customer (API-11, §2.13) ───────────────────
+
+SALESFORCE = salesforce.SALESFORCE
+SALESFORCE_PROVIDER = SALESFORCE.provider
+SALESFORCE_CONNECT_ROUTE = "/api/salesforce/connect"
+SALESFORCE_STATUS_ROUTE = "/api/salesforce"
+
+#: The largest body of the Salesforce connect. Three short texts fit well.
+MAX_CONNECT_BODY = 4096
+
+#: The keys of the Salesforce connect body, and no other.
+_SALESFORCE_KEYS = frozenset({"domain", "client_id", "client_secret"})
+
+
+class SalesforceStatusOut(BaseModel):
+    """What an admin may see of the Salesforce connection. No token, no
+    secret, no blob."""
+
+    connected: bool = False
+    provider: str = SALESFORCE_PROVIDER
+    status: str | None = None
+    #: The My Domain host, such as ``acme.my.salesforce.com``.
+    domain: str | None = None
+    grant: str | None = None
+    connected_by: str | None = None
+    updated_at: datetime | None = None
+    card: dict[str, Any] | None = None
+    operations_changed: bool = False
+
+
+def _salesforce_status(row: store.Connection | None) -> SalesforceStatusOut:
+    if row is None:
+        return SalesforceStatusOut()
+    meta = row.provider_meta
+    connected = row.status == store.STATUS_CONNECTED
+    try:
+        origin = connect.template_host(SALESFORCE, str(meta.get(auth.META_API_DOMAIN) or ""))
+        domain: str | None = origin.removeprefix("https://")
+    except UntrustedHost:
+        domain = None
+    return SalesforceStatusOut(
+        connected=connected,
+        card=result_card(SALESFORCE_PROVIDER, apps=(), templates=()) if connected else None,
+        status=row.status,
+        domain=domain,
+        grant=str(meta.get(connect.META_GRANT) or "") or None,
+        connected_by=row.connected_by,
+        updated_at=row.updated_at,
+        operations_changed=meta.get(connect.META_OPS_HASH) != connect.ops_hash(SALESFORCE),
+    )
+
+
+async def _salesforce_body(request: Request) -> tuple[str, str, str]:
+    """The host origin, the client id and the secret, read AFTER the flag.
+
+    No 422 names a value or a key that the admin sent: a bad body is
+    ``bad_body``, and a host off the rule is ``bad_domain``.
+    """
+    raw = await request.body()
+    try:
+        data = json.loads(raw) if 0 < len(raw) <= MAX_CONNECT_BODY else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or set(data) != _SALESFORCE_KEYS:
+        raise HTTPException(status_code=422, detail="bad_body")
+    client_id, secret = data["client_id"], data["client_secret"]
+    if not connect.client_text_ok(client_id) or not connect.client_text_ok(secret):
+        raise HTTPException(status_code=422, detail="bad_body")
+    origin = connect.admin_host(SALESFORCE, data["domain"])
+    if origin is None:
+        raise HTTPException(status_code=422, detail="bad_domain")
+    return origin, client_id, secret
+
+
+async def _salesforce_test_read(credential: SourceCredential, origin: str) -> bool:
+    """One read of ``list_recent`` with ``limit=1`` at the checked host."""
+    url = connect.call_url(connect.template_host(SALESFORCE, origin), SALESFORCE,
+                           salesforce.TEST_READ_OP, salesforce.TEST_READ_ARGS, {})
+    try:
+        answer = await _https("GET", url, connect.auth_headers(SALESFORCE, credential.access_token))
+    except (outbound_guard.OutboundRefused, httpx.HTTPError) as exc:
+        _log.warning("api.connect_test_read_failed", error=type(exc).__name__)
+        return False
+    if not answer.is_success or answer.cut:
+        _log.warning("api.connect_test_read_failed", status=answer.status_code)
+        return False
+    return connect.read_answer_ok(SALESFORCE, salesforce.TEST_READ_OP, answer.body)
+
+
+async def _salesforce_revoke(credential: SourceCredential | None, why: str) -> None:
+    """Revoke at the sealed host of *credential*, best effort. The log line
+    holds the reason and the outcome only."""
+    outcome = await api_egress.revoke_client_token(SALESFORCE, credential)
+    if outcome is not None:
+        _log.info("api.connect_revoked", template=SALESFORCE.id, why=why, outcome=outcome)
+
+
+@router.post(SALESFORCE_CONNECT_ROUTE, response_model=SalesforceStatusOut,
+             dependencies=[require_permission(MANAGE_PERMISSION)])
+async def connect_salesforce(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> SalesforceStatusOut:
+    """Connect Salesforce with the org's own app. See the module doc."""
+    org = _organization(user)
+    member = _member(user)
+    origin, client_id, secret = await _salesforce_body(request)
+    meta = connect.client_meta(SALESFORCE, origin, client_id)
+    try:
+        credential = await api_egress.client_token(SALESFORCE, origin, client_id, secret, meta)
+    except UntrustedHost as exc:
+        raise HTTPException(status_code=400, detail="untrusted_host") from exc
+    except NeedsReconnect as exc:
+        _log.warning("api.connect_not_finished", code=auth.safe_code(exc.code) or "refused")
+        raise HTTPException(status_code=400, detail="sign_in_refused") from None
+    except SourceError:
+        _log.warning("api.connect_not_finished", code="token_failed")
+        raise HTTPException(status_code=502, detail="token_failed") from None
+    if not await _salesforce_test_read(credential, origin):
+        await _salesforce_revoke(credential, "test_read_failed")
+        raise HTTPException(status_code=502, detail="test_read_failed")
+    try:
+        async with tenant_session(org) as db:
+            await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{SALESFORCE_PROVIDER}"})
+            old_row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+            old: SourceCredential | None = None
+            if old_row is not None:
+                try:
+                    old = await store.load_credential_locked(db, org, old_row.id)
+                except store.Undecryptable:
+                    _log.warning("api.connect_old_blob_unopened")
+            row = await store.save_credential(
+                db, org, SALESFORCE_PROVIDER, OWNING_APP, credential,
+                connected_by=member, scopes=())
+    except Exception:
+        await _salesforce_revoke(credential, "save_failed")
+        raise
+    # A reconnect: revoke the older token after the commit, so a failed save
+    # never kills it. It goes to the host of the OLD sealed blob.
+    if old is not None and old.access_token and old.access_token != credential.access_token:
+        await _salesforce_revoke(old, "reconnect")
+    audit_integration_api(user, org, SALESFORCE_PROVIDER)
+    _log.info("api.connect_connected", template=SALESFORCE.id)
+    return _salesforce_status(row)
+
+
+@router.get(SALESFORCE_STATUS_ROUTE, response_model=SalesforceStatusOut,
+            dependencies=[require_permission(MANAGE_PERMISSION)])
+async def salesforce_status(user: UserContext = Depends(get_current_user)) -> SalesforceStatusOut:
+    """The state of the org's Salesforce connection, and its domain. No token
+    and no secret."""
+    org = _organization(user)
+    async with tenant_session(org) as db:
+        row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+    return _salesforce_status(row)
+
+
+async def disconnect_salesforce(org: str) -> store.Connection | None:
+    """Revoke at the sealed host, delete the blob and set ``disconnected``.
+
+    The Integrations console calls it for an ``api:salesforce`` row. One
+    transaction under the connect lock. It does not read the flag: the caller
+    owns its gate. ``None`` when the org has no row.
+    """
+    async with tenant_session(org) as db:
+        await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{SALESFORCE_PROVIDER}"})
+        row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+        if row is None or row.status == store.STATUS_DISCONNECTED:
+            return row
+        credential = await store.load_credential(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+        await _salesforce_revoke(credential, "disconnect")
+        return await store.disconnect(db, org, row.id)
+
+
+__all__ = [
+    "SALESFORCE_PROVIDER",
+    "disconnect_books",
+    "disconnect_salesforce",
+    "require_api_connections",
+    "router",
+]

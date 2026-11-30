@@ -4,7 +4,16 @@
 // status and the server's own message, because the MCP guard explains its
 // refusals (a private address, a non-https URL) and the form shows them.
 
-import { parseBooksStatus, pickErrorText, startErrorText, type BooksStatus } from "./apiConnect";
+import {
+  parseBooksStatus,
+  parseSalesforceStatus,
+  pickErrorText,
+  salesforceErrorText,
+  startErrorText,
+  type BooksStatus,
+  type SalesforceForm,
+  type SalesforceStatus,
+} from "./apiConnect";
 import { refusalText, startErrorMessage, type Connection, type McpSwitches } from "./connections";
 import {
   LOAD_FAILED,
@@ -224,6 +233,39 @@ export function cancelBooksBeacon(pick: string): void {
   } catch {
     // Best effort, as above.
   }
+}
+
+// ── Salesforce, a host for each customer (API-11) ─────────────────────────
+
+/** The status of the org's Salesforce connection, or `null` when it is not open to this member. */
+export async function getSalesforceStatus(): Promise<SalesforceStatus | null> {
+  const res = await fetch("/api/integrations/api/salesforce", { cache: "no-store" });
+  if (res.status === 404 || res.status === 403) return null;
+  if (!res.ok) return fail(res);
+  return parseSalesforceStatus(await res.json().catch(() => ({})));
+}
+
+/**
+ * Connect Salesforce with the org's own app. The gateway gets a token, reads
+ * once, then saves. A refusal carries its short code, never a value.
+ */
+export async function connectSalesforce(form: SalesforceForm): Promise<SalesforceStatus> {
+  const res = await fetch("/api/integrations/api/salesforce/connect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      domain: form.domain.trim(),
+      client_id: form.clientId,
+      client_secret: form.clientSecret,
+    }),
+  });
+  const body: unknown = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = (body as { detail?: unknown } | null)?.detail;
+    const code = typeof detail === "string" ? detail : undefined;
+    throw new IntegrationsError(salesforceErrorText(code), res.status, code);
+  }
+  return parseSalesforceStatus(body);
 }
 
 export async function addMcp(body: Record<string, unknown>): Promise<void> {

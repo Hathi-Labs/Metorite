@@ -21,8 +21,10 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   same seam. It spends at most a quarter of the daily budget. KG-20 (task
   4175) is its one caller, the nightly Books customer pass of the graph.
 - No chat tool calls a connection yet (API-4).
-- **API-11 (task 4596) is the Salesforce template** (§2.13), dark behind
-  `API_CONNECTIONS_ORGS`.
+- **API-11 is built dark (task 4596).** The Salesforce template, the host
+  suffix rule, the client credentials sign-in, the two routes and the console
+  form (§2.13), behind `API_CONNECTIONS_ORGS`. No live sign-in to Salesforce
+  ran. The owner question on task 4596 decides the flip.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each

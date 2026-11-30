@@ -35,7 +35,9 @@ _log = get_logger("connections.shared_token")
 #: A refusal that a new consent repairs, or that stops the sync until an admin
 #: looks. ``invalid_client`` is the platform client being wrong, but the sync
 #: must stop all the same and never retry.
-_STOP_CODES = frozenset({"invalid_code", "invalid_grant", "invalid_client"})
+#: ``invalid_client_id`` is the Salesforce word for a client id that the
+#: customer's app does not know (API-11, §2.13).
+_STOP_CODES = frozenset({"invalid_code", "invalid_grant", "invalid_client", "invalid_client_id"})
 
 
 async def fresh_credential(
