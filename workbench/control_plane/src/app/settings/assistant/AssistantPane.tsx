@@ -19,8 +19,9 @@
  */
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import Icon from "@/components/Icon";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -47,6 +48,7 @@ import {
   ProfileError,
   addAlias,
   addFact,
+  addLanguage,
   areaLabel,
   celebrationsGate,
   chatHref,
@@ -60,25 +62,37 @@ import {
   errorText,
   fallbackAddress,
   fetchBlock,
+  focusAfterRemove,
+  pickLanguageButton,
+  type LanguageFocus,
   fetchExport,
   fetchProfileAndGate,
   fetchSummaries,
   forgetAll,
   mergeAddress,
   mergeCelebrations,
+  languageName,
+  languagesToAdd,
   mergeStyle,
+  moveLanguage,
   nearCap,
   patchAlias,
   patchFact,
   reconcileDraft,
+  removeLanguage,
   resetArea,
   resetInterview,
   saveAddress,
   saveCelebrations,
   saveKeepSummaries,
+  saveVoiceLanguage,
   saveLearning,
   saveStyle,
+  styleLanguages,
   shortDate,
+  VOICE_LANGUAGES,
+  VOICE_LANGUAGE_LABELS,
+  type VoiceLanguage,
   sourceLabel,
   withoutArea,
   withoutInterview,
@@ -123,6 +137,8 @@ export interface PaneHandlers {
   onResetInterview: () => void;
   /** Save the birthday, the festival picks or the work-anniversary switch (PZ-43). */
   onCelebrations: (edit: Parameters<typeof mergeCelebrations>[1]) => Promise<boolean>;
+  /** The row "Voice input language" (VLANG-1). */
+  onVoiceLanguage?: (value: VoiceLanguage) => Promise<boolean>;
   /** The switch "Keep chat summaries" (PZ-35). */
   onKeepSummaries: (value: boolean) => Promise<boolean>;
   /** Ask to delete the summary of one chat. A confirm dialog follows (PZ-35). */
@@ -176,6 +192,8 @@ export interface AssistantPaneViewProps extends PaneHandlers {
   block?: BlockState;
   /** "Celebrations" (PZ-43). Without it, the section does not draw (the flag is off). */
   celebrations?: CelebrationsGate;
+  /** The language the member speaks to the chat mic. Missing means `auto`. */
+  voiceLanguage?: VoiceLanguage;
   /** "Recent chats". Without it, the section does not draw (the flag is off). */
   summaries?: SummariesView;
   confirmDeleteSummaries?: boolean;
@@ -229,7 +247,10 @@ const JUMPS = [
 /** The jump links of the sections that draw. "Celebrations" and "Recent chats" come only with their flags. */
 function jumpsFor(v: { summaries?: unknown; celebrations?: unknown }) {
   const out: { id: string; label: string }[] = [...JUMPS];
-  if (v.celebrations) out.splice(3, 0, { id: "assistant-celebrations", label: "Celebrations" });
+  if (v.celebrations) {
+    const at = out.findIndex((j) => j.id === "assistant-facts");
+    out.splice(at, 0, { id: "assistant-celebrations", label: "Celebrations" });
+  }
   if (v.summaries) {
     const at = out.findIndex((j) => j.id === "assistant-download");
     out.splice(at, 0, { id: "assistant-summaries", label: "Recent chats" });
@@ -591,7 +612,7 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
     <Section
       id="assistant-style"
       title="How the assistant answers"
-      description="Length, language and up to five notes on your style."
+      description="Length, languages and up to five notes on your style. Also the language you speak to the microphone."
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Answer length">
@@ -604,18 +625,23 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
             onChange={(x) => v.onStyle({ length: (x || null) as Style["length"] })}
           />
         </Field>
-        <Field label="Language">
+        <Field label="Voice input language">
           <Choice
-            label="Language"
-            value={s.language ?? ""}
-            values={Object.keys(LANGUAGES)}
-            labels={LANGUAGES}
-            none="Same as my message"
-            disabled={busy}
-            onChange={(x) => v.onStyle({ language: x || null })}
+            label="Voice input language"
+            value={v.voiceLanguage ?? "auto"}
+            values={VOICE_LANGUAGES}
+            labels={VOICE_LANGUAGE_LABELS}
+            disabled={v.busy.voice}
+            onChange={(x) => void v.onVoiceLanguage?.(x as VoiceLanguage)}
           />
+          <RowError text={v.errors.voice} />
         </Field>
       </div>
+      <LanguageList
+        languages={styleLanguages(s)}
+        busy={busy}
+        onChange={(languages) => v.onStyle({ languages })}
+      />
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-foreground">Notes</span>
@@ -669,6 +695,227 @@ function StyleSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
       </div>
       <RowError text={v.errors.style} />
     </Section>
+  );
+}
+
+// ── Languages I speak (PZ-53, `personalization.md` §5.3a) ─────────────────
+
+/** The line under the list. The words are the owner's, and the spec quotes them. */
+export const LANGUAGES_HELP =
+  "The assistant understands any of these, and answers in the language you write or speak. Your records are always saved in English.";
+
+/**
+ * The ordered list of languages. Rank 1 is "Preferred". The member reorders
+ * by drag or with the arrow buttons (both reach the keyboard), removes with
+ * the cross, and adds from the menu of the languages not yet in the list.
+ * Every change saves the whole list at once. An empty list stores nothing.
+ */
+function LanguageList({
+  languages,
+  busy,
+  onChange,
+}: {
+  languages: string[];
+  busy?: boolean;
+  onChange: (languages: string[]) => Promise<boolean>;
+}) {
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const [said, setSaid] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  // A save disables every button, and a moved or removed row leaves its
+  // place, so a browser drops the focus. Each change names the buttons that
+  // may take it back. They get it when the save ends, worked or not.
+  const refocus = useRef<LanguageFocus[] | null>(null);
+  const order = languages.join(",");
+  useEffect(() => {
+    if (busy) return;
+    const wants = refocus.current;
+    refocus.current = null;
+    const root = box.current;
+    if (!wants || !root) return;
+    // The member went to another control during the save. Leave them there.
+    const at = document.activeElement;
+    if (at && at !== document.body && !root.contains(at)) return;
+    const rows = Array.from(root.querySelectorAll<HTMLButtonElement>("button[data-tag]"));
+    // No wanted row is left (the list is empty, or an add failed): the Add menu.
+    const add = root.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+    (pickLanguageButton(rows, wants) ?? add)?.focus();
+  }, [order, busy]);
+
+  const move = async (from: number, to: number, act: LanguageFocus["act"]) => {
+    if (busy || to < 0 || to >= languages.length || from === to) return;
+    const tag = languages[from];
+    refocus.current = [{ tag, act }];
+    if (await onChange(moveLanguage(languages, from, to))) {
+      setSaid(`${languageName(tag)} is now number ${to + 1}.`);
+    }
+  };
+  const remove = async (i: number) => {
+    if (busy) return;
+    const name = languageName(languages[i]);
+    refocus.current = focusAfterRemove(languages, i);
+    if (await onChange(removeLanguage(languages, i))) setSaid(`${name} removed.`);
+  };
+  const full = languages.length >= CAPS.languages;
+  const choices = languagesToAdd(languages);
+  const menu = choices.map((t) => ({ value: t, label: `${LANGUAGES[t]} (${t})` }));
+
+  return (
+    <div ref={box} className="space-y-2" data-testid="language-list">
+      <div className="flex items-center justify-between">
+        <span id="assistant-languages-label" className="text-xs font-medium text-foreground">
+          Languages I speak
+        </span>
+        <Counter used={languages.length} cap={CAPS.languages} unit="languages" />
+      </div>
+      {languages.length === 0 ? (
+        <div className="flex min-h-13 items-center gap-2 rounded-lg border border-dashed border-border px-3 py-1 text-xs text-muted-foreground">
+          <strong className="font-medium text-foreground">English</strong>
+          <span>The assistant follows the language of your message. Add a language to set an order.</span>
+        </div>
+      ) : (
+        <ol aria-labelledby="assistant-languages-label" className="space-y-1.5">
+          {languages.map((tag, i) => (
+            <li
+              key={tag}
+              draggable={!busy}
+              onDragStart={(e) => {
+                setDragFrom(i);
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", tag);
+              }}
+              onDragEnd={() => {
+                setDragFrom(null);
+                setOver(null);
+              }}
+              onDragOver={(e) => {
+                if (dragFrom === null) return;
+                e.preventDefault();
+                setOver(i);
+              }}
+              onDragLeave={() => setOver((o) => (o === i ? null : o))}
+              onDrop={(e) => {
+                e.preventDefault();
+                const from = dragFrom;
+                setDragFrom(null);
+                setOver(null);
+                if (from !== null) void move(from, i, "up");
+              }}
+              onKeyDown={(e) => {
+                if (!e.altKey) return;
+                // The button that has the focus keeps it on the moved row.
+                const held = (e.target as HTMLElement).dataset.act as LanguageFocus["act"] | undefined;
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  void move(i, i - 1, held ?? "up");
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  void move(i, i + 1, held ?? "down");
+                }
+              }}
+              className={`flex min-h-13 items-center gap-2 rounded-lg border bg-background py-1 pl-2 pr-1 ${
+                over === i && dragFrom !== null ? "border-primary ring-1 ring-primary" : "border-border"
+              } ${dragFrom === i ? "opacity-50" : ""}`}
+            >
+              <span aria-hidden className="flex h-11 w-5 shrink-0 cursor-grab items-center justify-center text-muted-foreground">
+                <Icon name="GripVertical" size={16} />
+              </span>
+              <span
+                aria-hidden
+                className={`flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  i === 0 ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"
+                }`}
+              >
+                {i + 1}
+              </span>
+              <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                <span className="text-sm font-medium text-foreground">{languageName(tag)}</span>
+                <span className="text-[11px] text-muted-foreground">{tag}</span>
+                {i === 0 ? <span className="text-[11px] font-semibold text-primary">Preferred</span> : null}
+              </span>
+              <LanguageButton
+                act="up"
+                tag={tag}
+                icon="ArrowUp"
+                label={`Move ${languageName(tag)} up`}
+                disabled={busy || i === 0}
+                onClick={() => move(i, i - 1, "up")}
+              />
+              <LanguageButton
+                act="down"
+                tag={tag}
+                icon="ArrowDown"
+                label={`Move ${languageName(tag)} down`}
+                disabled={busy || i === languages.length - 1}
+                onClick={() => move(i, i + 1, "down")}
+              />
+              <LanguageButton
+                act="remove"
+                tag={tag}
+                icon="X"
+                label={`Remove ${languageName(tag)}`}
+                disabled={busy}
+                onClick={() => remove(i)}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+      <SelectButton
+        label="Add a language"
+        value=""
+        options={menu}
+        prompt={full ? `The list is full (${CAPS.languages} languages)` : "Add a language"}
+        defaultValue=""
+        widthClass="w-full"
+        className="min-h-11 text-sm"
+        disabled={busy || full || choices.length === 0}
+        onChange={(x) => {
+          if (!x) return;
+          refocus.current = [{ tag: x, act: "up" }];
+          void onChange(addLanguage(languages, x)).then((ok) => {
+            if (ok) setSaid(`${languageName(x)} added as number ${languages.length + 1}.`);
+          });
+        }}
+      />
+      <p className="text-xs text-muted-foreground">{LANGUAGES_HELP}</p>
+      <p className="sr-only" role="status" aria-live="polite">
+        {said}
+      </p>
+    </div>
+  );
+}
+
+/** One 44 px icon button of a language row. */
+function LanguageButton({
+  act,
+  tag,
+  icon,
+  label,
+  disabled,
+  onClick,
+}: {
+  act: string;
+  tag: string;
+  icon: string;
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="none"
+      icon={icon}
+      aria-label={label}
+      data-act={act}
+      data-tag={tag}
+      disabled={disabled}
+      onClick={onClick}
+      className="h-11 w-11 shrink-0 justify-center text-muted-foreground hover:text-foreground"
+    />
   );
 }
 
@@ -1296,6 +1543,8 @@ export default function AssistantPane() {
   const [gate, setGate] = useState<SummaryGate>({ enabled: false, keep: true });
   // Celebrations (PZ-43): the flag of the organization and the festival list.
   const [celeb, setCeleb] = useState<CelebrationsGate>(celebrationsGate(null));
+  // The language of the chat mic (VLANG-1). It sits in `apps.chat`, beside the summaries switch.
+  const [voice, setVoice] = useState<VoiceLanguage>("auto");
   const [summaries, setSummaries] = useState<SummariesList>({ status: "loading" });
   const [summariesTry, setSummariesTry] = useState(0);
   const [confirmDeleteSummaries, setConfirmDeleteSummaries] = useState(false);
@@ -1356,6 +1605,7 @@ export default function AssistantPane() {
       setProfile(read.profile);
       setGate(read.gate);
       setCeleb(read.celebrations);
+      setVoice(read.voiceLanguage);
       setStatus("ready");
     } catch (e) {
       setLoadError(e instanceof ProfileError ? e.message : errorText("", 502));
@@ -1468,6 +1718,11 @@ export default function AssistantPane() {
       run("celebrations", async () =>
         setProfile(await saveCelebrations(mergeCelebrations(base.celebrations, edit))),
       ),
+    onVoiceLanguage: (value) =>
+      run("voice", async () => {
+        await saveVoiceLanguage(value);
+        setVoice(value);
+      }),
     onKeepSummaries: (value) =>
       run("summaries", async () => {
         await saveKeepSummaries(value);
@@ -1503,6 +1758,7 @@ export default function AssistantPane() {
       fallbackName={fallbackName}
       block={block}
       celebrations={celeb.enabled ? celeb : undefined}
+      voiceLanguage={voice}
       summaries={gate.enabled ? { keep: gate.keep, list: summaries } : undefined}
       confirmDeleteSummaryId={confirmDeleteSummaryId}
       onCancelDeleteSummary={() => setConfirmDeleteSummaryId(null)}

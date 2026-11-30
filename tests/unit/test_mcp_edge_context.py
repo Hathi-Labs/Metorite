@@ -160,6 +160,8 @@ class _Board(_Gateway):
             return 200, self._runs_page(r.pairs)
         if r.path == "/projects/tasks":
             return 200, {"rows": self.assigned, "total": len(self.assigned)}
+        if r.path == "/projects/affects-notes":  # SW-25: no notes on this board
+            return 200, {"notes": []}
         if parts[:2] == ["projects", "tasks"] and len(parts) == 3:
             row = self.tasks.get(parts[2])
             return (200, row) if row is not None else (404, {"detail": "Not Found"})
@@ -672,7 +674,8 @@ class TestMyWork:
                          "run_id": _uuid(6101), "held_by": None,
                          "yours": False, "external_link": None,
                          "agent_host": None, "agent_model": None,
-                         "agent_host_kind": None, "dispatched_by_run_id": None}]
+                         "agent_host_kind": None, "dispatched_by_run_id": None,
+                         "role": None}]
 
     async def test_a_gateway_with_the_runs_flag_off_gives_no_runs(self, board):
         """The units restart one at a time: the edge has the flag on and the
@@ -1321,9 +1324,12 @@ class TestTheHandoffNote:
             schema = tool.input_schema
             assert "handoff" in schema["properties"] and "handoff" not in schema["required"]
             note = schema["properties"]["handoff"]
-            assert set(note["properties"]) == {"done", "left", "evidence", "next"}
+            # SW-118 adds `to`, who takes the work (test_agent_run_handoff_to_r8.py).
+            assert set(note["properties"]) == {"done", "left", "evidence", "next", "to"}
             assert note["additionalProperties"] is False
-            assert all(p["maxLength"] == 1000 for p in note["properties"].values())
+            assert all(p["maxLength"] == 1000 for k, p in note["properties"].items()
+                       if k != "to")
+            assert note["properties"]["to"] is tools._HANDOFF_TO_INPUT
         out = tools.GET_TASK_CONTEXT.output_schema
         assert "handoff" in out["properties"] and "handoff" not in out["required"]
 

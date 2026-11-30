@@ -70,6 +70,7 @@ import {
   archiveExpired,
   archiveRequestOf,
   canReleaseRun,
+  strandedLine,
   clientName,
   heldByLine,
   RELEASE_ADMIN_PERMISSION,
@@ -97,6 +98,7 @@ import {
 } from "../lib/agentRuns";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
+import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
 import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
@@ -143,6 +145,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   /** `null` until the first read. `false` when the routes are off. */
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [run, setRun] = useState<AgentRun | null>(null);
+  /** SW-59b. The newest verifier run of the task, kept across a reopen that clears its role. */
+  const [verifiedBy, setVerifiedBy] = useState<VerifiedBy | null>(null);
   const [activities, setActivities] = useState<AgentActivity[]>([]);
   /** The state the panel shows between a write and the re-read. */
   const [optimistic, setOptimistic] = useState<AgentState | null>(null);
@@ -196,6 +200,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     // Reset FIRST, so the next task never shows the last task's run.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRun(null);
+    setVerifiedBy(null);
     setActivities([]);
     setOptimistic(null);
     setSent(null);
@@ -215,6 +220,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           return;
         }
         setEnabled(true);
+        const verifier = verifiedByOf(runs);
+        setVerifiedBy((held) => keepVerifiedBy(held, verifier));
         const shown = runToShow(runs);
         setOtherOpenMine(hasOpenRunOf(runs.filter((r) => r.id !== shown?.id), meRef.current));
         if (!shown) {
@@ -265,12 +272,17 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
       agent_member_email: run?.member_email ?? null,
       // SW-7b: the card line names the session too.
       agent_label: run?.agent_label ?? null,
+      // Task 1045c: the card drops or gains the strand with the panel. The
+      // polled run is newer than the row, so its strand wins.
+      agent_stranded: run?.stranded ?? null,
     };
     if (
       (task.agent_state ?? null) === next.agent_state &&
       (task.agent_client_via ?? null) === next.agent_client_via &&
       (task.agent_member_email ?? null) === next.agent_member_email &&
-      (task.agent_label ?? null) === next.agent_label
+      (task.agent_label ?? null) === next.agent_label &&
+      // The words, not the object: each poll gives a new stamp.
+      strandedLine(task.agent_stranded) === strandedLine(next.agent_stranded)
     ) {
       return;
     }
@@ -278,7 +290,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     // Only a change of the run's facts reports. The task object changes on
     // every merge, and listing it would report again for each one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, state, run?.client_via, run?.member_email, run?.agent_label]);
+  }, [enabled, state, run?.stranded, run?.client_via, run?.member_email, run?.agent_label]);
 
   // M1 (ORC-3): the panel sits above the task card's tabs, so its first read
   // must not move the Add row and the tab bar. Until the read answers, keep
@@ -338,10 +350,24 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     <HandoffCard activity={noteActivity} labels={personLabels} />
   ) : null;
 
+  // SW-59b. The verifier run is another run than the one that shows.
+  const verifiedLine =
+    verifiedBy && verifiedBy.runId !== run?.id ? (
+      <p
+        className="mb-3 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+        data-agent-verified-by=""
+        title="The agent chose its own role. It is evidence for a reviewer and no gate."
+      >
+        <Icon name="ShieldCheck" size={12} className="shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">{verifiedByText(verifiedBy)}</span>
+      </p>
+    ) : null;
+
   if (!run) {
-    if (!canAsk && !noteCard) return null;
+    if (!canAsk && !noteCard && !verifiedLine) return null;
     return (
       <>
+        {verifiedLine}
         {noteCard}
         {canAsk ? (
           <div className="mb-3 flex items-center" data-ask-agent-row="">
@@ -383,6 +409,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     assignees: task.assignees,
   });
   const canReply = REPLYABLE.has(run.status) && (!cardOpen || archiveStale);
+  // One control for both holder layouts. It ends the row that holds it.
+  const releaseControl = canRelease ? (
+    <Button
+      className="ml-auto shrink-0"
+      variant="ghost"
+      size="sm"
+      icon="LogOut"
+      data-agent-release=""
+      disabled={busy}
+      onClick={() => setConfirmRelease(true)}
+    >
+      {RELEASE_COPY.button}
+    </Button>
+  ) : null;
 
   /** One member write: `send` posts it. The panel guesses the state first. */
   async function write(
@@ -594,36 +634,42 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         ) : null}
       </div>
 
-      {/* EA-14a: who holds the task, and the Release control. */}
+      {/* EA-14a: who holds the task, and the Release control. The holder
+          wraps and never truncates. A strand takes a second row, and Release
+          sits at its end, so the narrow panel clips nothing (task 1045c). */}
       {holding ? (
-        <div className="flex min-w-0 items-center gap-2 text-xs" data-agent-held-by="">
-          <p className="min-w-0 flex-1 truncate text-muted-foreground" title={heldByLine(run, personLabels)}>
-            {heldByLine(run, personLabels)}
+        <div className="flex min-w-0 flex-col gap-1 text-xs" data-agent-held-by="">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <p className="min-w-0 break-words text-muted-foreground" data-agent-holder="">
+              {heldByLine(run, personLabels)}
+            </p>
             {runHolderFree(run) ? (
               <span
-                className="ml-1.5 rounded border border-border px-1 text-[10px] uppercase tracking-wide"
+                className="shrink-0 rounded border border-border px-1 text-[10px] uppercase tracking-wide text-muted-foreground"
                 data-agent-held-stale=""
                 title="No activity for a long time. The next claim can take this task."
               >
                 {STALE_HOLD_TEXT}
               </span>
             ) : null}
-          </p>
-          {canRelease ? (
-            <Button
-              className="shrink-0"
-              variant="ghost"
-              size="sm"
-              icon="LogOut"
-              data-agent-release=""
-              disabled={busy}
-              onClick={() => setConfirmRelease(true)}
-            >
-              {RELEASE_COPY.button}
-            </Button>
+            {run.stranded ? null : releaseControl}
+          </div>
+          {run.stranded ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <p
+                className="min-w-0 break-words text-warning"
+                data-agent-stranded=""
+                title="The run went quiet. Release it to give the task back."
+              >
+                {strandedLine(run.stranded)}
+              </p>
+              {releaseControl}
+            </div>
           ) : null}
         </div>
       ) : null}
+
+      {verifiedLine}
 
       {/* SW-106: where the session runs, and on which model. It shows only when
           the session reported a machine, a kind or a model, so a run with none

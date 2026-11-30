@@ -28,6 +28,7 @@ import {
   type ProviderAvailability,
 } from "../lib/connect";
 import { ConnectChoices } from "./ConnectChoices";
+import { productName } from "@/lib/brand";
 
 /**
  * The app's title bar over the card (owner, 2026-10-10). A member with no
@@ -70,7 +71,7 @@ export function ConnectEmptyState({
           </span>
           <h2 className="text-base font-semibold text-foreground">We could not load your mailboxes</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Your mail is safe. Metorite could not reach the server. Try again in a moment.
+            Your mail is safe. {productName()} could not reach the server. Try again in a moment.
           </p>
           {onRetry && (
             <Button className="mt-4" variant="primary" icon="RefreshCw" onClick={onRetry}>
@@ -93,7 +94,7 @@ export function ConnectEmptyState({
           </span>
           <h2 className="text-lg font-semibold text-foreground">Connect your email</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Bring your inbox into Metorite. The assistant sorts what arrives, drafts replies in your
+            Bring your inbox into {productName()}. The assistant sorts what arrives, drafts replies in your
             voice and turns requests into tasks.
           </p>
 

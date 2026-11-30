@@ -9,12 +9,13 @@ from __future__ import annotations
 import asyncio
 import imaplib
 import json
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user, require_permission
+from acb_common.brand import branded, product_name
+from email_ingestion.auth_failure import needs_reconnect
 from email_ingestion.storage import storage_limit_bytes
 from fastapi import Depends, HTTPException, status
 from gateway.routes.email.account_ref import resolve_account_filter
@@ -270,26 +271,6 @@ async def _unread_counts(
     return {str(r.account_id): int(r.unread) for r in rows}
 
 
-#: The texts of a sync error that mean the sign-in failed. The scheduler
-#: writes ``str(exc)``: a failed ``authenticate``, a refused refresh at the
-#: token endpoint of Microsoft or Google, or a blob with no refresh token.
-_AUTH_FAILURE = re.compile(
-    r"Provider authentication failed|oauth2/v2\.0/token|oauth2\.googleapis\.com/token"
-    r"|accounts\.google\.com/o/oauth2|Missing OAuth credentials|invalid_grant"
-    r"|AADSTS(?:50173|50076|50078|50079|700082|70008|54005|65001|500011)\b",
-    re.IGNORECASE,
-)
-
-
-def needs_reconnect(sync_status: str | None, sync_error: str | None) -> bool:
-    """True when the last sync failed on the sign-in (EM-T8c review).
-
-    Only a sign-in failure blocks a send. A 429 or a 503 during an import also
-    writes ``sync_status = 'error'``, and a send still works then.
-    """
-    return sync_status == "error" and bool(_AUTH_FAILURE.search(sync_error or ""))
-
-
 async def _display_labels(db: Any, owner: str) -> tuple[dict[str, str], dict[str, str]]:
     """The display label of each mailbox of ``owner``, in one read.
 
@@ -501,7 +482,7 @@ async def _guard_imap_login(org: str, member: str) -> Callable[[], Awaitable[Non
         _log.warning("email.imap_login_guard_unavailable", error=type(exc).__name__)
         raise HTTPException(
             status_code=503,
-            detail="Metorite cannot test a mailbox login now. Try again soon.") from None
+            detail=branded("Metorite cannot test a mailbox login now. Try again soon.")) from None
 
     async def _release() -> None:
         try:
@@ -533,7 +514,7 @@ async def _verify_imap_login(
     except TimeoutError:
         raise HTTPException(
             status_code=429,
-            detail="Metorite is testing many mailboxes now. Try again in a minute.",
+            detail=branded("Metorite is testing many mailboxes now. Try again in a minute."),
         ) from None
     try:
         release = await _guard_imap_login(org, member)
@@ -552,7 +533,7 @@ async def _verify_imap_login(
                 _log.info("email.imap_host_refused", which=name, host=h[:100])
                 raise HTTPException(
                     status_code=422,
-                    detail=f"Metorite cannot connect to {h[:100]}. Use the public address of your mail server.",
+                    detail=f"{product_name()} cannot connect to {h[:100]}. Use the public address of your mail server.",
                 ) from None
         try:
             await IMAPProvider(dict(credentials)).verify_login(_IMAP_LOGIN_TIMEOUT)
@@ -568,7 +549,7 @@ async def _verify_imap_login(
                       error=type(exc).__name__)
             raise HTTPException(
                 status_code=502,
-                detail=f"Metorite could not reach {host}:{port}.",
+                detail=f"{product_name()} could not reach {host}:{port}.",
             ) from None
     finally:
         _imap_login_slots.release()

@@ -30,6 +30,8 @@ import {
   LIBRARY_IDS,
   type LibChar,
 } from "@/app/observability/character-library.generated";
+import { productName } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 // ---------------------------------------------------------------------------
 // Pending commits panel (GitHub Copilot agents only)
@@ -85,7 +87,7 @@ function PendingCommits({ agentName }: { agentName: string }) {
         // Native-MAF approval opened a Metorite PR — point the operator to it.
         if (action === "approve" && body.status === "pr_open" && body.pr_url) {
           setCascadeMsg(
-            `Opened a Metorite PR for ${body.target_path ?? "this agent"} — review and merge it on GitHub.`
+            `Opened ${aProduct()} PR for ${body.target_path ?? "this agent"} — review and merge it on GitHub.`
           );
           setTimeout(() => setCascadeMsg(null), 8000);
         } else if (action === "approve" && typeof body.cascade_approved === "number" && body.cascade_approved > 0) {
@@ -1040,7 +1042,7 @@ function AddAgentModal({
           {step === "github" && githubStatus && (
             <div>
               <p className="mb-4 text-sm text-muted-foreground">
-                Connect GitHub so Metorite can clone{" "}
+                Connect GitHub so {productName()} can clone{" "}
                 <span className="font-mono text-foreground">{form.repoUrl}</span> and access
                 private repositories.
               </p>

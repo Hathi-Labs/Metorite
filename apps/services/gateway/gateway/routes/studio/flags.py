@@ -25,6 +25,12 @@ skill load. ``orchestrator._tool_injection._chat_tools_open`` asks it once a
 turn, and for an org that it leaves out, each skill with a ``tool:`` action
 fails to load with ``chat_tools_off``.
 
+``STUDIO_APP_SKILLS_ORGS`` (F10b-1) has the same grammar and the same
+default. It opens the skill of a live Studio app in the chat of the member who
+owns the app. :func:`app_skills_allowed` is its one reader.
+``orchestrator._tool_injection._app_skills_open`` asks it once a turn, and
+for an org that it leaves out, no turn reads an app skill.
+
 ``STUDIO_SKILL_OFFER_ORGS`` (TOF-1d) has the same grammar and the same
 default. It opens the card "Save this as a skill?" in the chat. The shell read
 serves it to the client. :func:`skill_offer_allowed` is its one reader.
@@ -105,6 +111,16 @@ def chat_tools_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_chat_tools_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def app_skills_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_APP_SKILLS_ORGS`` holds the org, or holds ``*``
+    (F10b-1). Default OFF. The one reader of the setting. The org comes from
+    the bound tenant of the run, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_app_skills_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

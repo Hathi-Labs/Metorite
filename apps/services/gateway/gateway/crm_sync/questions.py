@@ -48,6 +48,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from acb_common.brand import branded, product_name
+
 from gateway.crm_sync import catalogue as cat
 
 KIND_PURPOSE = "purpose"
@@ -240,6 +242,10 @@ class Inputs:
     #: ``{"module", "word"}``), and an admin's answer of each (id → key).
     terms: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     term_answers: Mapping[str, str] = field(default_factory=dict)
+    #: SEM-22: the custom fields of the companies (``key``, ``label`` and
+    #: ``type``), read only while ``CRM_TAX_ID_TERM_ORGS`` holds the org.
+    #: Empty gives no tax id question (:func:`tax_id_question`).
+    identifiers: Sequence[Any] = ()
 
 
 # ── Ids and hashes ───────────────────────────────────────────────────────────
@@ -400,7 +406,7 @@ def why_stage(count: int) -> str:
     return f"{count:,} records with this value show as Unsorted."
 
 
-WHY_REVENUE = "Each answer about revenue uses this. Until you answer, Metorite uses Billed."
+WHY_REVENUE = branded("Each answer about revenue uses this. Until you answer, Metorite uses Billed.")
 
 
 # ── The choices ──────────────────────────────────────────────────────────────
@@ -689,6 +695,9 @@ def _tier(q: Question) -> int:
     then the rest."""
     if q.kind == KIND_REVENUE:
         return 0
+    if q.kind == KIND_TERM and not q.money:
+        # SEM-22: an identifier term is no question of money.
+        return 3
     if q.kind in (KIND_KEY, KIND_TERM) or (q.kind in (KIND_SLOT, KIND_STAGE) and q.slot == "deal"):
         return 1
     if q.kind == KIND_PURPOSE:
@@ -761,10 +770,57 @@ def term_question(inputs: Inputs, qid: str, *, answered: bool = False) -> Questi
     )
 
 
+#: SEM-22: the entity of the companies in the catalogue sources.
+COMPANY_ENTITY = "organizations"
+
+
+def tax_id_question(inputs: Inputs, *, answered: bool = False) -> Question | None:
+    """The question of the identifier term ``tax_id`` (SEM-22), or None.
+
+    ``inputs.identifiers`` is empty unless ``CRM_TAX_ID_TERM_ORGS`` holds the
+    org, so the flag off gives None. Its choices are the text fields that
+    look like a tax id (``terms.tax_id_candidates``). Each text field of the
+    companies is an option, because the admin chooses. "None of these" is
+    the admin's refusal: it certifies no field. The question is open while
+    no field is certified and one choice exists. It is answered while
+    ``terms.certified_tax_id`` gives a key, so an answer that names a gone
+    field opens the question again. A new text field changes the hash, so a
+    dismissed question asks again."""
+    from gateway.crm_sync import terms
+
+    fields = terms.identifier_fields(inputs.identifiers)
+    if not fields:
+        return None
+    current = terms.certified_tax_id(inputs.term_answers, inputs.identifiers)
+    if (current is not None) != answered:
+        return None
+    cands = terms.tax_id_candidates(inputs.identifiers)
+    if not answered and not cands:
+        return None
+    src = next((s for s in inputs.sources.values()
+                if getattr(s, "entity", None) == COMPANY_ENTITY), None)
+    label = str(getattr(src, "label", "") or SLOT_LABELS["company"])
+    return Question(
+        id=terms.TAX_ID_QUESTION, kind=KIND_TERM, label=label,
+        reason=REASON_ANSWERED if answered else REASON_OPEN,
+        records=int(getattr(src, "records", 0) or 0), money=False,
+        why=(f"{product_name()} links a company of {label} to the same company in another "
+             "system by its tax id. Choose the field that holds the tax id."),
+        choices=tuple(Choice(value=c.key, label=c.label, best=i == 0)
+                      for i, c in enumerate(cands)),
+        none=True, other=True,
+        options=tuple(Choice(value=c.key, label=c.label) for c in fields),
+        module=getattr(src, "module", None), value=terms.TAX_ID_WORD, current=current,
+        by="admin" if answered else None,
+        hash=_digest(["term", terms.TAX_ID_QUESTION, [c.key for c in fields]], 16),
+    )
+
+
 def term_questions(inputs: Inputs, *, answered: bool = False) -> list[Question]:
     """The term questions of the org: the open ones, or with *answered*
-    each one an admin answered."""
+    each one an admin answered. SEM-22 adds the question of ``tax_id``."""
     out = [term_question(inputs, qid, answered=answered) for qid in sorted(inputs.terms)]
+    out.append(tax_id_question(inputs, answered=answered))
     return [q for q in out if q is not None]
 
 
@@ -857,7 +913,11 @@ def answer_problem(q: Question, value: Any, src: Any = None) -> str | None:
     if q.kind == KIND_REVENUE:
         return None if value in cat.REVENUE_VALUES else "bad_answer"
     if q.kind == KIND_TERM:
-        return None if value in {c.value for c in q.choices} else "bad_answer"
+        # A money term has no option and no "None of these". The tax id term
+        # (SEM-22) takes each option, and "None of these" as a refusal.
+        if value is None:
+            return None if q.none else "bad_answer"
+        return None if value in {c.value for c in (*q.choices, *q.options)} else "bad_answer"
     return "bad_answer"
 
 
@@ -1046,9 +1106,11 @@ def ask_sentence(q: Question) -> str:
     2026-10-18, the words of ``lib/questions.ts``). It never names the
     engine."""
     if q.kind == KIND_REVENUE:
-        return "When you ask about revenue, what should Metorite count?"
+        return branded("When you ask about revenue, what should Metorite count?")
     if q.kind == KIND_PURPOSE:
         return f"What kind of records does {q.label} hold?"
+    if q.kind == KIND_TERM and not q.money:
+        return f"Which field of {q.label} holds the tax id of each company?"
     if q.kind == KIND_TERM:
         return f'When you say "{q.value}", which field of {q.label} do you mean?'
     if q.part == "amount":
@@ -1084,6 +1146,9 @@ def override_of(q: Question, value: str | None, modules: Mapping[str, str]) -> d
                 "modules": sorted(m for m, p in modules.items() if p == value)}
     if q.kind == KIND_PURPOSE:
         return {"purpose": value, "label": value_label(q, value)}
+    if q.kind == KIND_TERM and not q.money:
+        # SEM-22: an identifier term reads no total.
+        return {"term": q.value, "field": value, "label": value_label(q, value)}
     if q.kind == KIND_TERM:
         return {"term": q.value, "field": value, "label": value_label(q, value),
                 "measure": "sum"}
@@ -1512,6 +1577,7 @@ __all__ = [
     "CHANGE_WAITS",
     "CHAT_KINDS",
     "CHOICE_LIMIT",
+    "COMPANY_ENTITY",
     "DEFAULT_KEY",
     "EVIDENCE_WORDS",
     "GST_EXCLUDES",
@@ -1599,6 +1665,7 @@ __all__ = [
     "sum_fields",
     "sum_problem",
     "sum_report",
+    "tax_id_question",
     "term_question",
     "term_questions",
     "value_hash",

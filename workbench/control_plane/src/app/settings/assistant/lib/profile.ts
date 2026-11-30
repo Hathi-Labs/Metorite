@@ -11,6 +11,7 @@
  * answer, the full profile, as the new state.
  */
 
+import { invalidate, put } from "@/lib/dataCache";
 import { filenameFromDisposition } from "@/lib/export";
 
 export const FACT_KINDS = ["about", "routine", "preference", "work", "relationship"] as const;
@@ -26,6 +27,8 @@ export type Length = (typeof LENGTHS)[number];
 export const CAPS = {
   name: 40,
   language: 16,
+  /** Most tags in `style.languages` (PZ-52). */
+  languages: 6,
   notes: 5,
   note: 200,
   fact: 300,
@@ -42,7 +45,10 @@ export interface Address {
 }
 export interface Style {
   length?: Length;
+  /** Always the first tag of `languages` (PZ-52, R6 dual write). */
   language?: string;
+  /** The languages the member speaks, most preferred first (PZ-52). */
+  languages?: string[];
   /** The member ordered this answer language (personalization.md 5.3). */
   language_fixed?: boolean;
   notes?: string[];
@@ -361,10 +367,85 @@ export function mergeAddress(current: Address, edit: { [K in keyof Address]?: Ad
 
 /** The new `style` value, built the same way. */
 export function mergeStyle(current: Style, edit: { [K in keyof Style]?: Style[K] | null | "" }): Style {
-  const next = compact({ ...current, ...edit } as Style);
+  const next = { ...current, ...edit } as Style;
+  // PZ-52: the two keys stay in step. `language` is the first tag of the list.
+  // An edit of the list sets it. An edit of the lone `language` replaces the list.
+  if ("languages" in edit) {
+    const list = Array.isArray(edit.languages) ? edit.languages : [];
+    next.languages = list;
+    next.language = list[0];
+  } else if ("language" in edit) {
+    next.languages = typeof edit.language === "string" && edit.language.trim() ? [edit.language.trim()] : [];
+  }
+  const merged = compact(next);
   // No language, no mark: an emptied language leaves no orphan `language_fixed`.
-  if (!next.language) delete next.language_fixed;
+  if (!merged.language) delete merged.language_fixed;
+  return merged;
+}
+
+/** The languages of a style, most preferred first. An old style holds only `language`. */
+export function styleLanguages(style: Style): string[] {
+  if (style.languages && style.languages.length > 0) return style.languages;
+  return style.language ? [style.language] : [];
+}
+
+/** The name of a language tag. A tag that the picker lacks (set in chat) shows bare. */
+export function languageName(tag: string): string {
+  return LANGUAGES[tag.toLowerCase()] ?? tag;
+}
+
+/** The list with the item at `from` moved to `to`. The same list when either is out of range. */
+export function moveLanguage(list: readonly string[], from: number, to: number): string[] {
+  if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return [...list];
+  const next = [...list];
+  const [one] = next.splice(from, 1);
+  next.splice(to, 0, one);
   return next;
+}
+
+/** The list with `tag` added last. Unknown tags, repeats and a full list change nothing. */
+export function addLanguage(list: readonly string[], tag: string): string[] {
+  if (!(tag in LANGUAGES) || list.includes(tag) || list.length >= CAPS.languages) return [...list];
+  return [...list, tag];
+}
+
+/** The list without the item at `index`. */
+export function removeLanguage(list: readonly string[], index: number): string[] {
+  return list.filter((_, i) => i !== index);
+}
+
+/** One row button that may take the focus after a change of the list. */
+export interface LanguageFocus {
+  tag: string;
+  act: "up" | "down" | "remove";
+}
+
+/** After a remove: the same row if the save fails, else the next row, else the one before. */
+export function focusAfterRemove(list: readonly string[], index: number): LanguageFocus[] {
+  return [list[index], list[index + 1] ?? list[index - 1]]
+    .filter((tag): tag is string => tag !== undefined)
+    .map((tag) => ({ tag, act: "remove" }));
+}
+
+/**
+ * The button that takes the focus. The first wanted row that the list holds
+ * wins: its wanted button, or its first button that is not disabled. Null
+ * when the list holds no wanted row.
+ */
+export function pickLanguageButton<
+  B extends { dataset: { tag?: string; act?: string }; disabled: boolean },
+>(buttons: readonly B[], wants: readonly LanguageFocus[]): B | null {
+  for (const want of wants) {
+    const row = buttons.filter((b) => b.dataset.tag === want.tag && !b.disabled);
+    const hit = row.find((b) => b.dataset.act === want.act) ?? row[0];
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** The picker languages that the list does not hold yet, in the picker order. */
+export function languagesToAdd(list: readonly string[]): string[] {
+  return Object.keys(LANGUAGES).filter((t) => !list.includes(t));
 }
 
 /**
@@ -551,10 +632,67 @@ export async function fetchProfileAndGate(): Promise<{
   profile: Profile;
   gate: SummaryGate;
   celebrations: CelebrationsGate;
+  voiceLanguage: VoiceLanguage;
 }> {
   const raw = await call<Partial<Profile>>("", "GET");
-  return { profile: normalize(raw), gate: summaryGate(raw), celebrations: celebrationsGate(raw) };
+  return {
+    profile: normalize(raw),
+    gate: summaryGate(raw),
+    celebrations: celebrationsGate(raw),
+    voiceLanguage: voiceLanguage(raw),
+  };
 }
+
+/**
+ * The language the member speaks to the chat microphone (VLANG-1,
+ * `apps.chat.voice_language`). A closed list, as the gateway holds it
+ * (`acb_common.assistant_profile.VOICE_LANGUAGES`). `auto` lets the speech
+ * service detect it. `hinglish` is Hindi in Roman letters.
+ */
+export const VOICE_LANGUAGES = [
+  "auto",
+  "en-IN",
+  "hi-IN",
+  "hinglish",
+  "ta-IN",
+  "te-IN",
+  "bn-IN",
+  "mr-IN",
+  "kn-IN",
+  "ml-IN",
+  "gu-IN",
+  "pa-IN",
+] as const;
+export type VoiceLanguage = (typeof VOICE_LANGUAGES)[number];
+
+/** The plain label of each value, as the member reads it. */
+export const VOICE_LANGUAGE_LABELS: Record<VoiceLanguage, string> = {
+  auto: "Auto: detect it for me",
+  "en-IN": "English (India)",
+  "hi-IN": "Hindi (हिंदी)",
+  hinglish: "Hinglish (Hindi in English letters)",
+  "ta-IN": "Tamil (தமிழ்)",
+  "te-IN": "Telugu (తెలుగు)",
+  "bn-IN": "Bengali (বাংলা)",
+  "mr-IN": "Marathi (मराठी)",
+  "kn-IN": "Kannada (ಕನ್ನಡ)",
+  "ml-IN": "Malayalam (മലയാളം)",
+  "gu-IN": "Gujarati (ગુજરાતી)",
+  "pa-IN": "Punjabi (ਪੰਜਾਬੀ)",
+};
+
+/** The voice language of a profile read. A missing or unknown value is `auto`. */
+export function voiceLanguage(raw: unknown): VoiceLanguage {
+  const v = (raw as { apps?: { chat?: { voice_language?: unknown } } } | null)?.apps?.chat
+    ?.voice_language;
+  return typeof v === "string" && (VOICE_LANGUAGES as readonly string[]).includes(v)
+    ? (v as VoiceLanguage)
+    : "auto";
+}
+
+/** The row "Voice input language". Forget keeps it, as it keeps the other app settings. */
+export const saveVoiceLanguage = (value: VoiceLanguage) =>
+  call("", "PUT", { key: "apps", value: { chat: { voice_language: value } } });
 
 /** The switch "Keep chat summaries". Forget keeps it. */
 export const saveKeepSummaries = (value: boolean) =>

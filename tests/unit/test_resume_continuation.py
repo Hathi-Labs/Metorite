@@ -801,7 +801,7 @@ def _stream_world(monkeypatch, *, shared: bool = False) -> dict[str, Any]:
     async def _noop(*_a, **_k):
         return None
 
-    async def _publish(_tid, evt):
+    async def _publish(_tid, evt, **_kw):
         seen["room"].append(evt)
 
     async def _mint(thread_id, message_id, **kw):

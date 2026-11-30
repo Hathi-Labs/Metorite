@@ -69,10 +69,10 @@ package declares. The route registers on the router of ``actions.py``, as
    slot of :data:`READERS_PER_ORG` before this session, and a call past the
    cap gets 503 ``store_busy`` with ``Retry-After`` and opens no session. A
    read of the owner takes no slot.
-9. The executor, in that session. The door opens four reads:
+9. The executor, in that session. The door opens five reads:
    ``object:<name>.get`` (B2a), ``object:<name>.list`` (B2b-1),
-   ``object:<name>.aggregate`` (D4b) and ``object:<name>.tree`` (D18-2a).
-   For a direct call it also runs
+   ``object:<name>.aggregate`` (D4b), ``object:<name>.tree`` (D18-2a) and
+   ``object:<name>.history`` (C4a-2). For a direct call it also runs
    the create, the update and the delete of an object (B2c-1). Each one
    parses the body here, and only here. An object name that the package does not hold gets 404
    ``object_missing``, and a record id that names nothing gets 404 ``Not
@@ -117,6 +117,18 @@ is an ``int`` of minor units with its currency. The grammar refuses an
 average of money with ``query_op_not_allowed`` (C2b). The store sends the
 currency of a money average too, so no average of money can reach the
 client without its unit.
+
+**The history (C4a-2).** It is one more class A read, with each check above
+and the same audit row. The body is ``{id, after?, limit?}`` and no other key
+(:data:`HISTORY_INPUT_KEYS`). ``after`` (a history id) and ``limit`` must each
+be an ``int``, and a bad body is 422 ``query_value_invalid``.
+``objects_store.list_record_changes`` is the one reader. It reads through the
+gate of a get, so a record that the viewer cannot read is 404, as a get is.
+Only the owner reads the history of a deleted record. Each key that the
+viewer may not read leaves ``changes``. A viewer of an install (J2a) reads
+only the keys of the installed version, with no actor and no ``via``. The
+answer is ``{history: [{id, op, actor, via_kind, via_id, changes, at}],
+next}``, oldest first. ``next`` is the ``after`` of the next page, or None.
 
 **The tree (D18-2a).** It is one more class A read, so it takes each check
 above and the same audit row. An empty body means ``{}``, the whole forest.
@@ -324,6 +336,7 @@ import dataclasses
 import hashlib
 import json
 import re
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -336,6 +349,8 @@ from acb_auth import app_requests as store
 from acb_auth import direct_proof as _direct_proof
 from acb_common import app_manifests, get_logger, studio_query
 from acb_common.app_manifests.base import OP_PATTERN, DoorOp
+from acb_common.brand import branded
+from acb_common.connector_list import connector
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
 from acb_common.studio_access import Viewer
@@ -366,6 +381,8 @@ from gateway.studio import logic as _logic
 from gateway.studio import objects_store, packages_store
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_record_event, preview_scope
+from gateway.studio.search import _reads_declared, _stop_if_cancelled
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 __all__ = [
     "AGGREGATE_INPUT_KEYS",
@@ -376,6 +393,7 @@ __all__ = [
     "DIRECT_EXECUTORS",
     "DOOR_OP",
     "DOOR_TEMPLATE",
+    "HISTORY_INPUT_KEYS",
     "LIST_INPUT_KEYS",
     "MAX_AUDIT_TEXT",
     "MAX_BODY_BYTES",
@@ -397,6 +415,7 @@ __all__ = [
     "WORKFLOW_VIA",
     "WRITERS_PER_ORG",
     "WRITERS_TOTAL",
+    "connection_text",
     "may_run_as",
     "plan_workflow_write",
     "router",
@@ -415,9 +434,11 @@ DOOR_OP: tuple[str, str | None] = ("manifest", None)
 
 #: The executors that the door opens, as (source, op): the object ``get`` of
 #: B2a, the object ``list`` of B2b-1, the object ``aggregate`` of D4b, the
-#: object ``tree`` of D18-2a, and the door op of B2b-2b.
+#: object ``tree`` of D18-2a, the object ``history`` of C4a-2, and the door op
+#: of B2b-2b.
 OPEN_EXECUTORS: frozenset[tuple[str, str | None]] = frozenset(
     {("object", "get"), ("object", "list"), ("object", "aggregate"), ("object", "tree"),
+     ("object", "history"),
      DOOR_OP})
 
 #: The mode of :func:`_run_executor` for a door op (B2b-2b).
@@ -484,6 +505,9 @@ LIST_INPUT_KEYS: frozenset[str] = frozenset(studio_query.list_input_schema()["pr
 AGGREGATE_INPUT_KEYS: frozenset[str] = frozenset(
     studio_query.aggregate_input_schema()["properties"])
 
+#: The keys of the body of a history (C4a-2): the record id, and the page.
+HISTORY_INPUT_KEYS: frozenset[str] = frozenset({"id", "after", "limit"})
+
 #: The keys of the body of a tree read (D18-2a). Each is optional: ``root_id``
 #: names the top record, ``depth`` the most levels (1 to 20) and ``limit`` the
 #: most nodes (1 to 2,000). A value outside a range is refused, never clamped.
@@ -524,8 +548,8 @@ REFUSALS: dict[str, str] = {
     APPROVAL_REQUIRED: (
         "This action writes data and needs an approval, which this door cannot ask for yet."),
     SOURCE_NOT_OPEN: (
-        "This door runs get, list, aggregate, tree, create, update and delete on an object, "
-        "and a read of another app where Metorite turned that on."),
+        branded("This door runs get, list, aggregate, tree, history, create, update and delete on an "
+        "object, and a read of another app that Metorite allows.")),
     NO_PERSON: "This run has no person present, so it cannot ask a member to approve a write.",
     READ_ONLY: "This app is shared with you to read, so you cannot change its records.",
     OUTSIDE_AGENT: (
@@ -587,6 +611,37 @@ CONNECTION_STATUS = 409
 CONNECTION_TEXT = (
     "This app needs a connection that you do not have, so it runs no action until "
     "someone connects it.")
+
+#: WS-STU I9b-1: the sentence of each reason of ``needs_connection``. ``missing``
+#: keeps the sentence of I1a. The sentences name no other member and no scope.
+RECONNECT_TEXT = "Reconnect {provider}: your connection does not grant what this app needs."
+#: An ``org`` need of an APPROVED install whose org row lacks scopes: the viewer
+#: does not own the org row, so the sentence asks an admin and offers no link.
+RECONNECT_ORG_TEXT = "Ask an admin to reconnect {provider} with the scopes this app needs."
+ORG_APPROVAL_TEXT = "An admin must approve this app before it can use the org account."
+
+
+def _provider_label(provider: str) -> str:
+    """The name that the IDE shows for *provider* (the same rule as
+    ``connections._label``): the connector list label, or the MCP server name.
+    That helper lives in a route module that imports this one, so the rule is
+    written here too, on the shared ``connector`` list."""
+    if provider.startswith("mcp:"):
+        return provider[len("mcp:"):]
+    row = connector(provider)
+    return str(row["label"]) if row else provider
+
+
+def connection_text(reason: str | None, provider: str | None = None,
+                    whose: str | None = None) -> str:
+    """The one sentence for a reason of ``needs_connection`` (I9b-1)."""
+    if reason == "reconnect" and provider:
+        text = RECONNECT_ORG_TEXT if whose == "org" else RECONNECT_TEXT
+        return text.format(provider=_provider_label(provider))
+    if reason == "org_approval":
+        return ORG_APPROVAL_TEXT
+    return CONNECTION_TEXT
+
 
 #: The two refusals that are not a 403 (J3a and I1a): the status and the one
 #: sentence of each code. Neither code is in :data:`REFUSALS`.
@@ -650,6 +705,8 @@ BAD_LIST_INPUT = (
     "Send a JSON object with only filter, sort, limit and offset, "
     "and whole numbers for limit and offset.")
 BAD_AGGREGATE_INPUT = "Send a JSON object with only filter, group_by and measures."
+BAD_HISTORY_INPUT = (
+    "Send a JSON object with only id, after and limit, and whole numbers for after and limit.")
 BAD_TREE_INPUT = (
     f"Send a JSON object with only root_id, depth and limit. The root_id is a record id, "
     f"depth is a whole number from 1 to {MAX_TREE_DEPTH}, and limit is a whole number "
@@ -718,8 +775,14 @@ class _Outcome:
     unmet: _Unmet | None = None
     record: objects_store.Record | None = None
     page: objects_store.RecordPage | None = None
+    #: REL-R1. The titles of the records that the relation cells of a get or a list
+    #: name: ``{id: title or None}``. None when the object has no relation to an
+    #: object of its own app.
+    names: dict[str, str | None] | None = None
     #: The result of an aggregate (D4b).
     aggregate: objects_store.AggregateResult | None = None
+    #: One page of the history of a record (C4a-2).
+    history: objects_store.ChangePage | None = None
     #: The nodes of a tree read (D18-2a).
     tree: objects_store.TreePage | None = None
     query_error: studio_query.QueryError | None = None
@@ -969,10 +1032,108 @@ def _installed_object(package: _App, name: str) -> bool:
     return not isinstance(package, _viewer.InstalledApp) or name in package.object_names
 
 
+#: REL-R1. The most seconds that the names read of one page takes, for each
+#: target together. A read past it gives None, and the page still draws.
+RELATION_NAMES_BUDGET_S = studio_query.TIMEOUT_MS / 1000
+
+
+def _relation_ids(fields: Any, records: Any) -> list[tuple[str, str]] | None:
+    """REL-R1. The cells of *records* that name a record, as ``(target object
+    name, id)`` pairs, for each relation field of *fields* whose ``to`` is a
+    bare name. The order is stable: record by record, then field by field. A
+    pair is there once. None when no field is one. A lines relation holds no
+    value, and a core target (``<app>.<object>``) is not in this slice."""
+    targets = [f for f in fields if f.type == "relation" and f.lines is None
+               and isinstance(f.to, str) and "." not in f.to]
+    if not targets:
+        return None
+    found: dict[tuple[str, str], None] = {}
+    for rec in records:
+        for f in targets:
+            raw = rec.data.get(f.key)
+            for one in (raw if isinstance(raw, list) else [raw]):
+                rid = one.get("id") if isinstance(one, dict) else None
+                if isinstance(rid, str):
+                    found.setdefault((str(f.to), rid), None)
+    return list(found)
+
+
+async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
+                          viewer: Viewer) -> dict[str, str | None] | None:
+    """REL-R1. The titles of the records that the relation cells of *records*
+    (of *obj*) name, as *viewer* may read them. Each id answers None when the
+    viewer may not read the record, when it is not there, or when it is no
+    UUID. Each id also answers None when the manifest in effect declares no
+    ``get`` or ``list`` of the target, the rule of the door (``_check``). The
+    cases look the same.
+
+    The manifest in effect is the installed version for a viewer (J2a), and
+    the package manifest for the owner. A target that it does not read runs no
+    statement. The first :data:`~objects_store.RELATION_NAMES_CAP` distinct
+    ids of the page, in the order of :func:`_relation_ids`, get a read. The
+    rest answer None."""
+    installed = isinstance(package, _viewer.InstalledApp)
+    fields = package.project(obj).fields if installed else obj.fields
+    cells = _relation_ids(fields, records)
+    if cells is None:
+        return None
+    names: dict[str, str | None] = dict.fromkeys(rid for _, rid in cells)
+    kept = set(list(names)[:objects_store.RELATION_NAMES_CAP])
+    wanted: dict[str, list[str]] = {}
+    for target_name, rid in cells:
+        if rid in kept:
+            wanted.setdefault(target_name, []).append(rid)
+    deadline = time.monotonic() + RELATION_NAMES_BUDGET_S
+    manifest = package.manifest  # the manifest in effect, read by ``_check`` too
+    for target_name, ids in wanted.items():
+        if not (_installed_object(package, target_name)
+                and _reads_declared(manifest, target_name)):
+            continue  # the door refuses a read of the target, so no name either
+        titles = await _target_titles(db, package, target_name, ids, viewer,
+                                      deadline - time.monotonic())
+        for rid, title in titles.items():
+            if names.get(rid) is None:
+                names[rid] = title
+    return names
+
+
+async def _target_titles(db: Any, package: _App, target_name: str, ids: list[str],
+                         viewer: Viewer, left: float) -> dict[str, str | None]:
+    """REL-R1. The titles of *ids* in the object *target_name*, in a SAVEPOINT,
+    with *left* seconds as the deadline of the store (``_time_limit``).
+
+    A refusal of the store, a timeout and a database error give None for each
+    id. The SAVEPOINT rolls back, so the session stays usable, and the page
+    and the invocation record are written as before. A cancel, a
+    ``ProgrammingError`` and each other error are not swallowed."""
+    if left <= 0:
+        return dict.fromkeys(ids)
+    try:
+        async with db.begin_nested():
+            target = await objects_store.get_object_by_name(
+                db, target_name, package_id=package.id)
+            if target is None:
+                return dict.fromkeys(ids)
+            return await objects_store.record_titles(
+                db, target.id, ids, package_id=package.id, viewer=viewer,
+                only_keys=(package.field_keys(target.name)
+                           if isinstance(package, _viewer.InstalledApp) else None),
+                budget_s=left)
+    except (objects_store.ObjectStoreError, studio_query.QueryError, DBAPIError) as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself, never a reason for None
+        _log.warning("studio.invoke.relation_names_failed", error=type(exc).__name__,
+                     timeout=getattr(exc, "code", None) == studio_query.TIMEOUT)
+        return dict.fromkeys(ids)
+
+
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,
-                          raw: bytes, out: _Outcome, viewer: Viewer) -> None:
+                          raw: bytes, out: _Outcome, viewer: Viewer, *,
+                          names: bool = True) -> None:
     """Read one record of the object *ref* of *package*. The id comes from
-    the body, checked by the id rule of C1. The row rules of *viewer* bind (C8a)."""
+    the body, checked by the id rule of C1. The row rules of *viewer* bind (C8a).
+    REL-R1: with *names* False (a run with no viewer), no names read runs."""
     rid = _record_id(raw)
     if rid is None:
         out.invalid = True
@@ -997,13 +1158,16 @@ async def _run_object_get(db: Any, package: _App, ref: UsesRef,
         out.record = package.project_record(obj.name, rec)
     else:
         out.record = rec
+    if out.record is not None and names:
+        out.names = await _relation_names(db, package, obj, [out.record], viewer)
 
 
 async def _run_object_list(db: Any, package: _App, ref: UsesRef,
-                           raw: bytes, out: _Outcome, viewer: Viewer) -> None:
+                           raw: bytes, out: _Outcome, viewer: Viewer, *,
+                           names: bool = True) -> None:
     """Read one page of the records of the object *ref* of *package*. The body
     is checked first, so a refused body reads nothing. The row rules of
-    *viewer* bind (C8a)."""
+    *viewer* bind (C8a). REL-R1: with *names* False, no names read runs."""
     try:
         body = _list_input(raw)
         obj = await objects_store.get_object_by_name(
@@ -1039,6 +1203,8 @@ async def _run_object_list(db: Any, package: _App, ref: UsesRef,
         out.object_missing = True
     else:
         out.page = page
+        if names:
+            out.names = await _relation_names(db, package, obj, page.records, viewer)
 
 
 def _aggregate_input(raw: bytes) -> dict[str, Any]:
@@ -1091,6 +1257,61 @@ async def _run_object_aggregate(db: Any, package: _App, ref: UsesRef,
         out.object_missing = True
     else:
         out.aggregate = result
+
+
+def _history_input(raw: bytes) -> tuple[str, int | None, int | None] | None:
+    """The record id, ``after`` and ``limit`` of a history body *raw* (C4a-2).
+    Answers None when the body names no record id, as a get does. A key
+    outside :data:`HISTORY_INPUT_KEYS`, or an ``after`` or a ``limit`` that is
+    not an ``int``, raises ``query_value_invalid``. So a bool, a null and a
+    float stop here. The sentence never echoes a key or a value."""
+    payload = _json_object(raw) if raw else None
+    if payload is None:
+        return None
+    if (not HISTORY_INPUT_KEYS.issuperset(payload)
+            or any(type(payload[k]) is not int for k in ("after", "limit") if k in payload)):
+        raise studio_query.QueryError(studio_query.VALUE_INVALID, BAD_HISTORY_INPUT)
+    rid = payload.get("id")
+    if not isinstance(rid, str):
+        return None
+    return rid, payload.get("after"), payload.get("limit")
+
+
+async def _run_object_history(db: Any, package: _App, ref: UsesRef,
+                              raw: bytes, out: _Outcome, viewer: Viewer) -> None:
+    """Read one page of the change history of one record of the object *ref*
+    (C4a-2). The body is checked first. The store reads through the gate of a
+    get, with the row rules of *viewer*. A viewer of an install (J2a) reads
+    only the keys of the installed version, and no writer."""
+    installed = isinstance(package, _viewer.InstalledApp)
+    try:
+        found = _history_input(raw)
+        if found is None:
+            out.invalid = True
+            return
+        rid, after, limit = found
+        obj = await objects_store.get_object_by_name(
+            db, str(ref.object), package_id=package.id)
+        if obj is None or not _installed_object(package, obj.name):
+            out.object_missing = True
+            return
+        page = await objects_store.list_record_changes(
+            db, obj.id, rid, package_id=package.id, viewer=viewer, limit=limit, after=after,
+            only=package.field_keys(obj.name) if installed else None)
+    except studio_query.QueryError as exc:
+        out.query_error = exc
+        return
+    except objects_store.ObjectStoreError:
+        # A bad record id, or an after or a limit out of range. The store
+        # checks each before its first statement, so the session stays usable.
+        out.invalid = True
+        return
+    if page is None:
+        out.missing = True
+    else:
+        # J2a: the store read only the installed keys. A viewer of an install
+        # reads no writer, as ``project_record`` drops it.
+        out.history = page.without_writer() if installed else page
 
 
 def _tree_input(raw: bytes) -> dict[str, Any]:
@@ -1185,7 +1406,8 @@ async def _run_object_tree(db: Any, package: _App, ref: UsesRef,
 
 #: The executor of each open read, by its verb.
 _READS = {"get": _run_object_get, "list": _run_object_list, "aggregate": _run_object_aggregate,
-          "tree": _run_object_tree}
+          "tree": _run_object_tree,
+          "history": _run_object_history}
 
 
 def _object_action(manifest: dict[str, Any], action: str) -> bool:
@@ -1203,6 +1425,7 @@ class _Unmet:
 
     provider: str | None
     whose: str | None
+    reason: str = "missing"
 
 
 async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], action: str,
@@ -1214,7 +1437,7 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
     It answers None with no read while ``STUDIO_CONNECTION_GATE_ORGS`` does
     not hold *org* (``studio_flags.connection_gate_on``), so the door is then
     as before I1a. *org* is the org of the session or the run, never request
-    input. The rule is ``resolve.first_unmet_connection``, the one rule of the
+    input. The rule is ``resolve.first_unmet_need``, the one rule of the
     resolve too. The met set comes from ``resolve.met_connections``: the org
     rows of the bound org and the member rows of *member*, never of another
     member. *org_approved* is ``resolve.org_install_approved`` of the install
@@ -1229,9 +1452,9 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
     if names == () or (preview and _object_action(manifest, action)):
         return None
     if names is None:
-        return _Unmet(None, None)
+        return _Unmet(None, None, "missing")
     met = await _resolve.met_connections(db, viewer=member)
-    unmet = _resolve.first_unmet_connection(manifest, met, org_approved)
+    unmet = _resolve.first_unmet_need(manifest, met, org_approved)
     return None if unmet is None else _Unmet(*unmet)
 
 
@@ -1242,6 +1465,8 @@ def _refusal_detail(out: _Outcome, message: str) -> dict[str, Any]:
     detail: dict[str, Any] = {"code": out.refusal, "message": message}
     if out.refusal == NEEDS_CONNECTION and out.unmet is not None and out.unmet.provider:
         detail["provider"], detail["as"] = out.unmet.provider, out.unmet.whose
+        detail["reason"] = out.unmet.reason
+        detail["message"] = connection_text(out.unmet.reason, out.unmet.provider, out.unmet.whose)
     return detail
 
 
@@ -2184,7 +2409,8 @@ async def _run_as_session(db: Any, *, member: str, install_id: str, action: str,
         run = _run_object_list if ref.op == "list" else _run_object_get
         # C8a: the row rules and the hidden keys of the run_as member bind the
         # read. The viewer is that member, from the install row, never a caller.
-        await run(db, app, ref, raw, out, _row_viewer(member))
+        # REL-R1: the result of a run carries no names, so no names read runs.
+        await run(db, app, ref, raw, out, _row_viewer(member), names=False)
 
 
 def _run_as_detail(out: _Outcome, *, member: str | None, install_id: str,
@@ -2403,11 +2629,11 @@ async def _held_live_read(db: Any, member: str, package: _App, ref: UsesRef, out
     return True
 
 
-def _live_unmet(manifest: Any, met: Any) -> tuple[str | None, str | None] | None:
+def _live_unmet(manifest: Any, met: Any) -> tuple[str | None, str | None, str] | None:
     """The first unmet connection need of the draft *manifest* in a live
-    preview, or None (I11a after I9a).
+    preview, as ``(provider, as, reason)``, or None (I11a after I9a and I9b-1).
 
-    The one rule ``resolve.first_unmet_connection``, called as
+    The one rule ``resolve.first_unmet_need``, called as
     :func:`_needs_connection` calls it for a preview of each other source: a
     draft is no install, so ``org_approved`` is False. So an ``org`` need is
     NEVER met here, and ``mcp:<server>`` is an ``org`` need (an MCP server is
@@ -2415,7 +2641,10 @@ def _live_unmet(manifest: Any, met: Any) -> tuple[str | None, str | None] | None
     draft therefore never calls a server. Whether a preview of the owner may
     count the org row is a question for the owner (the I11a row). Do not open
     it here without that decision."""
-    return _resolve.first_unmet_connection(manifest, met, False)
+    # I9b-1: the reason travels too, so the 409 of a live read says
+    # "org_approval" and its sentence for an org need of a draft, as the door
+    # does, and never "missing" (the merge with I11a, task 3169 delta verify).
+    return _resolve.first_unmet_need(manifest, met, False)
 
 
 def _live_args(raw: bytes) -> dict[str, Any] | None:
@@ -2767,14 +2996,18 @@ def _answer(out: _Outcome) -> dict[str, Any] | Response:
 
 
 def _read_answer(out: _Outcome) -> dict[str, Any]:
-    """The answer of a read that ran: a page, an aggregate, a tree (D18-2a), or
-    the record of a get or a write."""
+    """The answer of a read that ran: a page, an aggregate, a tree (D18-2a), a
+    history (C4a-2) or the record of a get or a write. A history is
+    ``{history, next}``, oldest first."""
     if out.page is not None:
-        return dataclasses.asdict(out.page)
+        return {**dataclasses.asdict(out.page), **_names_of(out)}
     if out.aggregate is not None:
         return _aggregate_answer(out.aggregate)
     if out.tree is not None:
         return _tree_answer(out.tree)
+    if out.history is not None:
+        return {"history": [dataclasses.asdict(c) for c in out.history.changes],
+                "next": out.history.next}
     return _record_answer(out)
 
 
@@ -2807,8 +3040,14 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
     if out.missing or out.record is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if out.lines:
-        return {"record": dataclasses.asdict(out.record), "lines": out.lines, **mark}
-    return {"record": dataclasses.asdict(out.record), **mark}
+        return {"record": dataclasses.asdict(out.record), "lines": out.lines,
+                **mark, **_names_of(out)}
+    return {"record": dataclasses.asdict(out.record), **mark, **_names_of(out)}
+
+
+def _names_of(out: _Outcome) -> dict[str, Any]:
+    """REL-R1. The ``names`` key of a get or a list answer, or nothing."""
+    return {} if out.names is None else {"names": out.names}
 
 
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)

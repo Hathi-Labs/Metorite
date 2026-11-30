@@ -108,6 +108,10 @@ gateway reads them.
   drift check. :func:`module_reread_allowed` is the one check. A full read
   spends Zoho API credits inside the budget of the sync run, so its flip is
   gate ``enforcement-flip``. Fence: ``tests/unit/test_crm_module_reread.py``.
+  ⚠️ Task 3870: the same flag turns on the delete walk of that weekly read.
+  A mirror row that two complete weekly reads missed is DELETED, with the
+  guards of the core walk. It deletes mirror rows only, never a Zoho record.
+  Fence: ``tests/unit/test_crm_module_delete_walk.py``.
 * ``CRM_MIRROR_AGE_ORGS`` — the organization ids whose CRM read tools say
   how old the Zoho mirror of a module is (WS-53 CRM-Q30c, task 3868,
   ``crm_platform.md`` §18.11.2). The grammar is the one of ``CRM_ORGS``. An
@@ -126,6 +130,17 @@ gateway reads them.
   none. :func:`semantic_model_allowed` is the one check. A name in the list
   spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_plan_kinds_semantic.py``.
+* ``CRM_TAX_ID_TERM_ORGS`` — the organization ids whose CRM admin may
+  certify one text field of the companies as the identifier term ``tax_id``
+  (WS-SEM SEM-22, task 4247, ``semantic_model.md`` §10.2). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization: the open
+  questions offer no tax id question, and
+  ``routes/crm/questions.certified_tax_id_field`` returns None with no SQL.
+  :func:`tax_id_term_allowed` is the one check. The term also needs
+  :func:`questions_allowed`, which its callers check. A name in the list
+  spends nothing, so its flip is gate ``enforcement-flip``. Fences:
+  ``tests/unit/test_crm_tax_id_term.py``,
+  ``tests/unit/test_crm_tax_id_term_r8.py``.
 
 :func:`require_crm_enabled` is the router dependency in ``core.py``. It runs
 BEFORE ``require_feature_router("crm")``, so an organization outside the list
@@ -487,6 +502,28 @@ def semantic_model_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = semantic_model_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_tax_id_term_orgs() -> frozenset[str]:
+    """The organization ids whose admin may certify the tax id term
+    (SEM-22). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_tax_id_term_orgs or ""))
+
+
+def tax_id_term_allowed(organization_id: str | None) -> bool:
+    """True when this org may certify and read the identifier term
+    ``tax_id`` (SEM-22, task 4247).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_TAX_ID_TERM_ORGS``, or ``*`` there. The term lives in the
+    open questions, so each caller also checks :func:`questions_allowed`. It
+    reads the settings and nothing else, and no module reads it at import,
+    so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_tax_id_term_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

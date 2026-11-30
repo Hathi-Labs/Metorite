@@ -2,7 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Line: 783 (STU-Q7).
 
-> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-11-14 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** AI Studio (`/studio`) · **Updated:** 2026-11-15 · **Owner:** vjvarada
 > **Status:** 🔨 **In build.** §14 holds the state of each slice, and a built row starts with 🔨 **BUILT**. Every built slice is dark behind `STUDIO_ORGS`, which is empty on every box, and no org has the `studio` tool pack. The `/studio` pane (A1, E1) is live in the nav for the beta since 2026-11-05 (D179), and its routes still need `STUDIO_ORGS`. An org that the flag does not list sees a "not open yet" state. §15 holds the stages, and §20 holds the plan for apps that serve people outside the org. A slice never edits this line.
 > **Verified against code on 2026-11-08 at `4439b200f`** (main). A script checked that each of the 114 paths that §16 names exists on that commit.
 > **Board:** WS-STU in `work_plan.md` §2. **Decisions:** D127 (one app, three kinds) and D139 (one coding harness). **D141**: Studio starts now, and a skill creator replaces the agent creator. **D146**: the owner's answers of 2026-10-31, with layered apps, a typed object store and first-party templates. **D193**: the Studio IDE. **D202**: the full web IDE, the UI kit, the sandbox for each org and person, and the new blocks. **D219**: the app frame, with a left sidebar, tabs and record pages (§5.5). **D220**: build on a connection, with a guided connect (§8.1). D124, D130, D131 and D136 bind it too.
@@ -52,6 +52,7 @@ Every company has work that no general product covers. A 3D-printer maker tracks
 4. **No widening.** An app never shows a viewer a record that the viewer cannot open in its owning app (D12, D128.3).
 5. **No cross-company marketplace in this spec.** Templates are first-party. Sharing between organizations needs its own spec.
    A `system` install from reviewed repo code is not a marketplace (D187, `agent_sandbox.md` §6.8).
+   **Amended by D207 (2026-11-11) for stages 1 and 2:** `app_marketplace.md` owns the App Store. A template with a listing file is a listed app.
 6. **No agent creator.** A member builds a skill that Mira loads, not a second assistant (D125, D141).
 7. **No member-authored code on the box.** A member's logic module (B5) runs only on the off-box sandbox (D127.2, D130). A custom screen (L1) compiles and runs only in the browser of the member and of the viewer (D202.4). First-party logic (B4) is reviewed repo code, like any gateway route.
 8. **No general ledger.** Accounting stays in Tally and Zoho Books. A Studio app posts to them through connectors.
@@ -226,7 +227,7 @@ An action is one typed capability: an id, a title, an input schema, an output sc
 **Sources of actions** (slice B1 lists them, and no package invents one):
 
 1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. Projects has a header only (`door = "tools"`, no routes), because its rows live in `skill_projects/manifest.py`. A later slice adds them.
-2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and the specialist agents. `catalog_rows` holds no agent row, and the catalog is not the seam for module actions (WFC-2 cleans it).
+2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and one AI step, Ask Mira (the `orchestrator` agent). It offers no specialist agent (D223, WFC-2). `catalog_rows` holds no agent row, and the catalog is not the seam for module actions.
 3. **The organization's MCP servers** (`connections/mcp.py`). Each tool becomes an action. A tool is class A when `mcp_needs_confirmation` says it needs no confirmation and its server has no `always_confirm`. Every other tool is class B, behind `McpPermissionGate` (B1b-1 holds the one rule).
 4. **Published workflows.** A workflow is one action with its trigger input as the schema.
 5. **The package's own objects:** list, get, create, update and delete for each object, plus each named action in the manifest.
@@ -249,6 +250,7 @@ Studio uses the built engine (`gateway/routes/workflows/`, D6, ADR-028). It comp
 - **A human step** (E4): the step makes a task in the one task store (`pm_tasks`) for a person, then waits until the task is done. A **playbook** is a workflow whose steps are mostly human steps. It needs no second engine.
 - **Catalog nodes** (E5): any action of §3.2 is a node, including an MCP tool.
 - **Fan-in and loops** (E2): `workflows_app.md` §8.3b and §8.3c, unchanged.
+- **Mail** (D238.1): an email rule decides which mail matches, and a workflow does the steps in other apps. The rule action `START_WORKFLOW` starts a workflow through the event `email.rule.matched` (`workflows_app.md` §15).
 
 ⚠️ **An unattended run must bind its tenant first.** Today the event, schedule and webhook runs do not (`workflows_app.md` header, HANDOFF H-328, H4 slice 6c). No S1 workflow goes live on production for a second organization until that lands.
 
@@ -331,7 +333,7 @@ The owner chose the layered model on 2026-10-31 (STU-Q1). The layers grow in pow
 |---|---|---|---|
 | **1 · Manifest** | Objects, relations, product lines, views, workflows, permissions | Validated data. No code | A2, C1, D, E |
 | **2 · Rules** | Formula fields, roll-ups (stock on hand is the sum of the moves), state machines (a PO goes draft → approved → sent), constraints | A closed JSON tree with no I/O, no loops and a step cap | C6, C7a, C7b |
-| **3 · Logic modules** | Computation: an MRP run, a cost roll-up, reorder suggestions, a schedule | A typed function that the catalog serves as an action. It gets its input through the door and returns **proposed** writes. The platform applies them in one transaction, with an audit row and the member's card for class B or C | B4 first-party, B5 member-authored |
+| **3 · Logic modules** | Computation: an MRP run, a cost roll-up, reorder suggestions, a schedule | A typed function that the catalog serves as an action. It gets its input through the door and returns **proposed** writes. The platform applies them in one transaction, with an audit row and the member's card for class B or C. (Amended 2026-11-27 for a B5 module, task 3802, answer `55b542fc`.) The door holds each write of a B5 module for the member's card. The gateway runs each approved row as the member, one by one, not in one transaction (`agent_sandbox.md` §12.5) | B4 first-party, B5 member-authored |
 | **4 · Custom UI block** | A shop-floor screen, a barcode scanner, a 3D scene. D202 calls it a custom screen | Code from the UI kit, in a sandboxed frame in the viewer's browser, with the `--cc-*` tokens only. Every call goes through the door (§5.4) | L1, L4 |
 
 **Two kinds of logic module.** A **first-party** module (B4) is reviewed code in the repository, written by Metorite engineers. The MRP run of template K4 is one. A **member-authored** module (B5) runs only on the off-box sandbox, after SBX-9, because D127.2 keeps member code off the box. The workflow Module Studio (`workflows_app.md` §5) keeps its own scope and does not grow into this layer.
@@ -990,6 +992,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **TOF-1b** | 🔨 BUILT, dark (2026-11-16, task 3411) | HIGH | AGENT-SAFE | [row](ai_studio_rows/TOF-1b.md) |
 | **TOF-1c** | 🔨 BUILT, dark (2026-11-16, task 3412) | HIGH | AGENT-SAFE | [row](ai_studio_rows/TOF-1c.md) |
 | **TOF-1d** | 🔨 BUILT, dark (2026-11-16, task 3413) | STD | AGENT-SAFE | [row](ai_studio_rows/TOF-1d.md) |
+| **TOF-5a** | 🔨 BUILT, dark: TOF-5a-1 (2026-11-18, task 3423). TOF-5a-2 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/TOF-5a.md) |
 
 ### Group C — Objects
 
@@ -1004,8 +1007,8 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C3** | 🔨 BUILT, dark (2026-11-11) | STD | AGENT-SAFE | [row](ai_studio_rows/C3.md) |
 | **C4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4.md) |
 | **C4a-1** | 🔨 BUILT, dark (2026-11-13, task 3084) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4a-1.md) |
-| **C4a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4a-2.md) |
-| **C4b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C4b.md) |
+| **C4a-2** | 🔨 BUILT, dark (2026-11-13, task 3085) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C4a-2.md) |
+| **C4b** | 🔨 BUILT, dark (2026-11-15, task 3086) | STD | AGENT-SAFE | [row](ai_studio_rows/C4b.md) |
 | **C5a** | 🔨 BUILT, dark (2026-11-13, task 1159) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C5a.md) |
 | **C5b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C5b.md) |
 | **C6** | 🔨 BUILT, dark (2026-11-02) | STD | AGENT-SAFE | [row](ai_studio_rows/C6.md) |
@@ -1034,11 +1037,18 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C20** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C20.md) |
 | **C21** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C21.md) |
 | **C22** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C22.md) |
-| **C23** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C23.md) |
+| **C23a** | 🔨 BUILT, dark (2026-11-14, task 2354) | STD | AGENT-SAFE | [row](ai_studio_rows/C23a.md) |
+| **C23b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23b.md) |
+| **C23c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23c.md) |
+| **C23d** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C23d.md) |
 | **C24a** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE | [row](ai_studio_rows/C24a.md) |
 | **C24b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C24b.md) |
 | **C25** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C25.md) |
 | **C26** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C26.md) |
+| **REL-R1** | 🔨 BUILT, dark (2026-11-15, task 3381) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R1.md) |
+| **REL-R2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
+| **REL-R3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
+| **REL-R4** | open | HIGH | OWNER-GATE: one answer | [row](ai_studio_rows/REL-R4.md) |
 
 ### Group D — Blocks and the renderer
 
@@ -1053,17 +1063,20 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D5** | 🔨 BUILT, part (2026-11-13, STU-D5 and D5-W2, task 1165) | STD | AGENT-SAFE | [row](ai_studio_rows/D5.md) |
 | **D6** | 🔨 BUILT, part (2026-11-13, STU-D6, task 1166) | STD | AGENT-SAFE | [row](ai_studio_rows/D6.md) |
 | **D7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D7.md) |
-| **D8** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D8.md) |
+| **D8** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE, with the UI gate | [row](ai_studio_rows/D8.md) |
 | **D9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D9.md) |
 | **D10** | open | STD | OWNER-GATE | [row](ai_studio_rows/D10.md) |
 | **D11a** | 🔨 BUILT (2026-11-02) | STD | AGENT-SAFE | [row](ai_studio_rows/D11a.md) |
 | **D11b** | 🔨 BUILT, preview only (2026-11-03) | STD | AGENT-SAFE | [row](ai_studio_rows/D11b.md) |
 | **D12** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/D12.md) |
 | **D13a** | 🔨 BUILT, dark (2026-11-14, task 1421) | STD | AGENT-SAFE | [row](ai_studio_rows/D13a.md) |
-| **D13b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
+| **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c.md) |
 | **D13d** | open | STD | see row | [row](ai_studio_rows/D13d.md) |
+| **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
+| **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
+| **D14c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14c.md) |
 | **D14** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14.md) |
 | **D15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D15.md) |
 | **D16** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D16.md) |
@@ -1079,11 +1092,14 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D19c** | open | STD | see row | [row](ai_studio_rows/D19c.md) |
 | **D20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D20.md) |
 | **D21** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D21.md) |
-| **D22** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
+| **D22** | 🔨 PART BUILT, dark (2026-11-15, task 3086): D22a only | STD | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
 | **D23a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a.md) |
 | **D23a-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a-2.md) |
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
-| **D24** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24.md) |
+| **D24a** | 🔨 BUILT, dark (2026-11-15, task 3343) | STD | AGENT-SAFE | [row](ai_studio_rows/D24a.md) |
+| **D24b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24b.md) |
+| **D24c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24c.md) |
+| **D24d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24d.md) |
 | **D25** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D25.md) |
 | **D26** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D26.md) |
 | **D27** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D27.md) |
@@ -1105,8 +1121,9 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-3b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-3b.md) |
 | **AF-4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-4.md) |
 | **AF-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5.md) |
+| **AF-5b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5b.md) |
 | **AF-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-6.md) |
-| **AF-7** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-7.md) |
+| **AF-7** | 🔨 BUILT, dark (2026-11-29) | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-7.md) |
 | **AF-8a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8a.md) |
 | **AF-8d** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8d.md) |
 | **AF-8e** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8e.md) |
@@ -1114,6 +1131,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-9** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-9.md) |
 | **AF-10a** | 🔨 BUILT, dark (2026-11-13, task 3158) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10a.md) |
 | **AF-10b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-10b.md) |
+| **AF-10b-3** | 🔨 BUILT, dark (2026-11-29, task 3292) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10b-3.md) |
 | **AF-11a** | open | STD | see row | [row](ai_studio_rows/AF-11a.md) |
 | **AF-11b** | 🔨 BUILT, dark (2026-11-15, AF-11b-1 and AF-11b-2, tasks 3326 and 3327) | STD | AGENT-SAFE | [row](ai_studio_rows/AF-11b.md) |
 
@@ -1127,8 +1145,12 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **E4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E4.md) |
 | **E5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E5.md) |
 | **E6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/E6.md) |
+| **E7c-1** | 🔨 BUILT (2026-11-15, task 3342) | STD | AGENT-SAFE | [row](ai_studio_rows/E7c-1.md) |
 | **E7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E7.md) |
+| **E7a** | 🔨 BUILT (2026-11-15, task 3341) | STD | AGENT-SAFE | [row](ai_studio_rows/E7a.md) |
 | **E7f** | 🔨 BUILT (2026-11-15, task 3382) | STD | AGENT-SAFE | [row](ai_studio_rows/E7f.md) |
+| **E7b** | 🔨 BUILT (2026-11-15, task 3340) | STD | AGENT-SAFE | [row](ai_studio_rows/E7b.md) |
+| **E7e** | 🔨 BUILT (2026-11-15, task 3373) | STD | AGENT-SAFE | [row](ai_studio_rows/E7e.md) |
 | **E8a** | 🔨 BUILT, dark (2026-11-13, task 3095) | HIGH | AGENT-SAFE | [row](ai_studio_rows/E8a.md) |
 | **E8b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E8b.md) |
 | **E8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E8c.md) |
@@ -1140,19 +1162,25 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **E11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E11.md) |
 | **E12** | 🔨 E12a BUILT, dark (2026-11-13, task 2379), the rest open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E12.md) |
 | **E12a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E12a.md) |
+| **E13a** | 🔨 BUILT (2026-11-13, task 3117) | HIGH | AGENT-SAFE | [row](ai_studio_rows/E13a.md) |
+| **E13b** | 🔨 BUILT, dark (2026-11-13, task 3118) | HIGH | OWNER-GATE | [row](ai_studio_rows/E13b.md) |
+| **E13c** | 🔨 Route and Save gate BUILT (task 3119), chat tool open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E13c.md) |
 | **WFC-0** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/WFC-0.md) |
 | **WFC-1** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/WFC-1.md) |
-| **WFC-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-2.md) |
+| **WFC-2** | 🔨 BUILT, dark (2026-11-14). WFC-2c BUILT (2026-11-30, task 4373) | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-2.md) |
 | **WFC-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-3.md) |
 | **WFC-4a-1** | 🔨 BUILT (2026-11-14, task 3287), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-1.md) |
 | **WFC-4a-2a** | 🔨 BUILT (2026-11-15, task 3305), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2a.md) |
-| **WFC-4a-2b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b.md) |
+| **WFC-4a-2b-1** | 🔨 BUILT (2026-11-15, task 3310), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-1.md) |
+| **WFC-4a-2b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-2.md) |
 | **WFC-4a-2s** | 🔨 BUILT (2026-11-15, task 3309) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2s.md) |
 | **WFC-4a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-3.md) |
 | **WFC-4b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4b.md) |
 | **WFC-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-5.md) |
 | **WFC-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/WFC-6.md) |
 | **E12** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E12-dup2.md) |
+
+**Open items for E13a to E13c (STB-6, task 2134).** All three are open. (1) The F13 `list_workflows` output is not in an `UntrustedFrame`. This is known debt. No row fixes it yet, and E13a does not touch it. (2) The room fence pins `PROD_BASE` = 56 and has zero slack. Any new floor tool breaks it. No test ties `_pack_base_count` to 56. (3) These rows have no D-number yet. The owner decision of 2026-11-13 (run answer 09bcb706, option `order_a`) gets one when a collision-free number is free. The research row `studio-builders.md` STB-6 is reference and owns no work.
 
 **The owner questions of the WFC rows (2026-11-14, task 3287).** Both are open.
 
@@ -1248,7 +1276,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
 | **I4** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/I4.md) |
 | **I5** | 🔨 BUILT, dark: the backend seam only (2026-11-11) | STD | AGENT-SAFE | [row](ai_studio_rows/I5.md) |
-| **I6** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/I6.md) |
+| **I6** | 🔨 FHIR map BUILT (2026-11-11), ABDM link open | HIGH | OWNER-GATE | [row](ai_studio_rows/I6.md) |
 | **I7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I7.md) |
 | **I8** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8.md) |
 | **I8a** | 🔨 BUILT, dark (2026-11-14), task 3168 | STD | AGENT-SAFE | [row](ai_studio_rows/I8a.md) |
@@ -1261,6 +1289,8 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8e** | open | HIGH | see row | [row](ai_studio_rows/I8e.md) |
 | **I8f** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
 | **I9** | 🔨 I9a BUILT, dark (2026-11-14, task 3169) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9.md) |
+| **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
+| **I9b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
 | **I10a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
@@ -1280,9 +1310,11 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b.md) |
 | **J2b-1** | 🔨 BUILT, dark (2026-11-13, task 3088) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-1.md) |
 | **J2b-2** | 🔨 BUILT, dark (2026-11-13, task 3089) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-2.md) |
+| **J2b-3a** | 🔨 BUILT, dark (2026-11-13, task 3090) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3a.md) |
+| **J2b-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3b.md) |
 | **J2b-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3.md) |
 | **J2b-4a** | 🔨 BUILT, dark (2026-11-13, task 3091) | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4a.md) |
-| **J2b-4b** | open | STD | see row | [row](ai_studio_rows/J2b-4b.md) |
+| **J2b-4b** | 🔨 BUILT, dark (2026-11-15, task 3377) | STD | UI, D145 preview first | [row](ai_studio_rows/J2b-4b.md) |
 | **J2b-4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4.md) |
 | **J2b-5** | 🔨 BUILT, dark (2026-11-13, task 3103) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-5.md) |
 | **J2c** | 🔨 BUILT, dark (2026-11-18, task 3421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2c.md) |
@@ -1292,7 +1324,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
 | **J3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
-| **J6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
+| **J6** | J6a model built, screen open | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
 | **J7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
@@ -1330,7 +1362,8 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K6.md) |
 | **K7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K7.md) |
 | **K8** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K8.md) |
-| **K9** | open | STD | OWNER-GATE | [row](ai_studio_rows/K9.md) |
+| **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
+| **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
 | **L1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
@@ -1384,7 +1417,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | Wave | What a member gets | Stage | New rows | Starts after |
 |---|---|---|---|---|
 | **1 · Trackers, registers and procedures, with no code** | Line items, template and run, the guided step player, photo, signature and scan fields, auto-number, SLA timers, the Knowledge link, record history and the version lock, Mira inside each app, and AI fills that a person confirms | Stage 3, first | C13, C14, C15, C16, C17 (with C4), C21, D14, D19, D22, D24, D25, E9, F11, I5, B9, B10, B11, then the templates K6, K7 and K8 | Stage 2 delivers its first apps (A5, B2c-1, D2b, D11b, PKG-8, F10). D4 to D11 finish first |
-| **2 · Documents and reach** | Print layouts (D13), versioned documents with e-signatures, offline capture, translation, video to steps, the 3D viewer, generated images, the channel rows, git save history, and the blocks and the template of the clinic study | Stage 3, second. O15 to O21 join Stage 5 | C18, C19, C20, C22, C23, C24, C25, C26, D16, D17, D18, D20, D21, D23b, D26, D27, D30, E10, E11, E12, G14, G17, H4, B12, B13, B14, B15, J8, J9, J10, O15 to O21, and the clinic rows B17, D31, I6 and K9 (D202.8) | Wave 1. Group O keeps its own order (§20.8) |
+| **2 · Documents and reach** | Print layouts (D13), versioned documents with e-signatures, offline capture, translation, video to steps, the 3D viewer, generated images, the channel rows, git save history, and the blocks and the template of the clinic study | Stage 3, second. O15 to O21 join Stage 5 | C18, C19, C20, C22, C23, C24, C25, C26, D16, D17, D18, D20, D21, D23b, D26, D27, D30, E10, E11, E12, G14, G17, H4, B12, B13, B14, B15, J8, J9, J10, O15 to O21, and the clinic rows B17, D31, I6, K9 and K9a (D202.8) | Wave 1. Group O keeps its own order (§20.8) |
 | **3 · Code and extension** | The full code IDE with the UI kit and custom screens, the diagram canvas, 3D scenes, then server code after SBX-9 | Stage 4 | L3 first, then J7, L4, G8, G16, L1, L5, L6, G9, G10, G11, G12, G13, G15, G18, G19, G20 to G26, D15, D28, D29. After SBX-9: B5, B8, L7, B16, G7 | L3 passes. If L3 fails, every code row waits for SBX-9 (D202.4) |
 
 **Rows outside the waves.** B18, I7 and K10 serve HR, and the owner put them later on 2026-11-08 (D202.7). G27, the VS Code extension, comes later too (D202.10). `package_host.md` PKG-14c is the slot row of D202.7, in Phase P3 of that spec.
@@ -1568,7 +1601,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A skill loads only in the state `published`, and only when the member owns it or the org shares it. Org B's skill never loads for org A | New with F3: `tests/unit/test_skill_packs_r8.py` (R8) |
 | A skill pack takes a place of the 3 packs, loads in a fixed order, and fails to load with an unresolved variable, an action with no chat tool or a tool that the run does not hold. TOF-1b: a `tool:` action brings its pack last, in the room that is left. Else the skill fails with `pack_cap`, `pack_off` or `chat_tools_off` | New with F3 and TOF-1b: `tests/unit/test_skill_packs.py` |
 | A record and its lines are one batch of at most 50 writes, and a line names a parent of its own package and org only | New with C13: `tests/unit/test_studio_lines.py` and `tests/unit/test_studio_lines_r8.py` (R8) |
-| Each call of the six record functions, of `read_tree` (D18-2a) and of `aggregate_records` (C2d-a) passes a `viewer`. Each takes it as a required keyword. The test lists each reader path | New with C8a: `test_each_call_of_the_six_passes_a_viewer` and `test_the_six_take_viewer_as_a_required_keyword` in `tests/unit/test_studio_row_rules.py` |
+| Each call of the six record functions, of `read_tree` (D18-2a), of `aggregate_records` (C2d-a) and of `record_titles` (REL-R1) pass a `viewer`. Each takes it as a required keyword. The test lists each reader path | New with C8a: `test_each_call_of_the_six_passes_a_viewer` and `test_the_six_take_viewer_as_a_required_keyword` in `tests/unit/test_studio_row_rules.py` |
 | A viewer reads only the rows of its grants, and a hidden key leaves each answer. A change or a delete of a record that the viewer cannot read answers not found | New with C8a: `tests/unit/test_studio_row_rules_r8.py` (R8) |
 | Each part of a page statement holds the row rule, and a check of a rule reads every record | New with C8a: `test_a_page_with_a_row_rule_holds_it_in_each_part` and `test_a_check_of_a_rule_reads_every_record` in `tests/unit/test_studio_row_rules.py` |
 | The door builds the viewer from the session's member only | New with C8a: `test_the_door_builds_the_viewer_from_the_session_member_only` in `tests/unit/test_studio_row_rules.py`, and `test_the_door_passes_the_owner_of_the_session_as_the_viewer` in `tests/unit/test_studio_action_door.py` |
@@ -1656,9 +1689,9 @@ A new `runtime` key names one of four kinds. No key means `none`. The builder pi
 **Run-time rules that do not bend.**
 
 - **No network at run time.** D130.2 says that a step that can read Metorite data never gets a host. So `runtime` has no `hosts` key. A call to an outside API goes through `integration:<action>` or an MCP tool, and the platform holds the credential.
-- **Input in, proposed writes out.** The code gets one JSON input through the door. It holds no database credential and no token. It returns proposed writes, and the platform applies them (§3.7).
+- **Input in, held writes out.** The code gets one JSON input through the door. It holds no database credential and no token. (Amended 2026-11-27, task 3802, answer `55b542fc`.) It sends each write as a row of the door batch, `POST /sandbox/v1/batch`. The door holds the rows for the member's card. The gateway runs each approved row as the member, one by one (`agent_sandbox.md` §12.5).
 - **A restricted field does not enter a sandbox** unless the logic names it and the reviewer approves that name.
-- **The limits are ceilings, and they are the broker's** (`settings.py:1418-1436`): 1 CPU, 1 GiB of memory, 300 s, 256 processes, 2 GiB of disk. New: at most 5 MiB of input, 5 MiB of output and 5,000 proposed writes.
+- **The limits are ceilings, and they are the broker's** (`settings.py:1418-1436`): 1 CPU, 1 GiB of memory, 300 s, 256 processes, 2 GiB of disk. New: at most 5 MiB of input and 5 MiB of output. Writes follow the door: at most 25 rows in a batch, and 600 door calls in a step (`agent_sandbox.md` §12.5).
 - **Cost.** A step costs at least 1 credit (D130.4). No sandbox meter exists yet, so sandbox runs stay off until one does.
 
 **⚠️ Where it runs today: nowhere.** BH-3 and SBX-9 are on the same box, and SBX-9 is an owner gate. The true off-box step is SBX-10, on a hosted microVM service. It needs an account (SBX-G3) and a data processing agreement before tenant data goes there (SBX-Q7). Each box has 2 vCPU, about 7 GB and no `/dev/kvm`. So plan each Stage 2 and Stage 3 template at kind `none`.
@@ -1682,6 +1715,8 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 
 **An install happens once, at build time, never at run time.** The build step has a network that reaches the registry proxy only. It writes one layer, which the store freezes by hash and ties to one package version. A change of a package is a new version and a new review.
 
+(Amended by `agent_sandbox.md` §12.6 decision 5.) The layer store of B8 does not exist yet. Until it does, the run step of a sandbox-built tool reinstalls the packages of its lock. It uses the lock hashes and the package hosts only. It installs no package that the lock does not name.
+
 | Rule | The limit |
 |---|---|
 | **Sources** | PyPI and npm through one proxy (`pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`). No git URL, tarball URL, private index or local path |
@@ -1689,7 +1724,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 | **No build code** | Python takes wheels only (`--only-binary :all:`). npm runs with `--ignore-scripts` |
 | **No system packages** | No `apt`. A need for one goes to the standard image or to a first-party module |
 | **Age** | A version is at least 14 days old, so that the community has time to find a poisoned release |
-| **Known risk** | No version with a high or critical advisory. A licence outside MIT, BSD, Apache, ISC and MPL goes to the reviewer |
+| **Known risk** | No version with a high or critical advisory. A licence outside MIT, BSD, Apache, ISC and MPL goes to the reviewer. Until `agent_sandbox.md` SBX-6 adds that reviewer, a sandbox-built tool with such a licence is refused (`agent_sandbox.md` §12.6 decision 7) |
 | **Count** | At most 20 direct packages and 150 with their dependencies |
 | **Size** | One download at most 50 MiB. One layer at most 300 MiB unpacked, the cap of T2 today (`install_t2_deps.mjs`). An org holds at most 2 GiB of layers. A layer that two orgs share by hash counts once for each |
 | **Time** | An install takes at most 180 s, the T2 limit |
@@ -1827,7 +1862,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 8 | Code reads and writes with the rights of the viewer, never of the author | §9 item 2, D187.2 | `tests/unit/test_studio_action_door_r8.py` for the door. New with L1: `test_a_screen_call_runs_as_the_viewer` |
 | 9 | A restricted field never enters a sandbox, unless the logic names it and a reviewer approves that name | §19.3, C9 | New with C9 and B5: `test_a_restricted_field_never_enters_a_sandbox` |
 | 10 | A run with no viewer runs as one named member, cut down to the `uses` of the package | B6, §19.2 | `tests/unit/test_studio_run_as_r8.py` for the reads (B6a). The writes stay advisory until a later slice of B6 |
-| 11 | **AI output on a restricted field is always a suggestion that a person accepts (C21).** It never writes to a record by itself, and it never prescribes. The AI reads such a field only after an admin opened it to the AI (D174.6) | C21, C9, task 2327 | New with C21: `test_ai_output_on_a_restricted_field_is_a_suggestion`. New with K9: `test_no_delegated_write_reaches_a_prescription` |
+| 11 | **AI output on a restricted field is always a suggestion that a person accepts (C21).** It never writes to a record by itself, and it never prescribes. The AI reads such a field only after an admin opened it to the AI (D174.6) | C21, C9, task 2327 | New with C21: `test_ai_output_on_a_restricted_field_is_a_suggestion`. New with K9a: `test_no_delegated_write_reaches_a_prescription` |
 | | **Each version** (Dynamic Apps, §11.2) | | |
 | 12 | Build once in a throwaway sandbox. Serve the version from warm runtimes with limits, kept for each org and each version. A call never starts a build | L7 | New with L7: `test_a_second_call_of_one_version_starts_no_build` |
 | 13 | **An atomic switch.** The live pointer moves only after a complete build and a smoke test that passes. A failed build never replaces the live version | A4, L7 | `test_r8_a_failure_after_a_write_rolls_back_the_version_and_the_audit` (A4). New with L7: `test_a_failed_build_never_moves_the_live_version` |
@@ -1839,6 +1874,8 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 
 **The limits for each version (proposed).** Dynamic Apps sets 64 MB of heap, a 30 s run, a 1 MiB request and a 4 MiB response. It also sets 4 MiB of source, 2,000 files and 256 dependencies. The numbers below stay inside the ceilings that the spec already holds. They stay proposals until L6 measures them.
 
+**Status (L6a, task 2417).** The limits and the codes are data only, in `studio_limits.py`, `limits.ts` and `codeErrors.ts`, with a golden file. Only the source size has a refusal test today. The other limits wait on L1, L7, SBX-9 and B5. The code still holds `writes_per_call` 5000 until task 4085 changes it.
+
 | Limit | Screen (kind `browser`) | Server code (kinds `sandbox` and `packages`) | Ceiling today |
 |---|---|---|---|
 | Source of one version | 256 KiB in at most 100 files | 256 KiB in at most 100 files | `app_versions.files` holds 262,144 bytes (`agent_sandbox.md` §7.2) |
@@ -1847,7 +1884,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | One call | No limit of its own. Each door call keeps the limits of the door | 30 s | 300 s (§19.3) |
 | Input of one call | 1 MiB for each door call | 1 MiB | 5 MiB (§19.3) |
 | Output of one call | 4 MiB for each door answer | 4 MiB | 5 MiB (§19.3) |
-| Proposed writes of one call | The class rules of the door (§3.2) | 5,000 | 5,000 (§19.3) |
+| Writes of one call | The class rules of the door (§3.2) | 25 rows in a batch | 25 rows in a batch, and 600 door calls in a step (`agent_sandbox.md` §12.5) |
 | Queue | 20 door calls a second for each frame | 16 calls for each runtime | None yet |
 | Warm runtimes | None | 1 for each org, and an idle runtime stops after 10 minutes | 1 container of this target for each org (`agent_sandbox.md` §5.6) |
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
@@ -1869,6 +1906,237 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | `contract_unsupported` | A folder pins a version of the Studio API contract that the server does not serve (G20) |
 
 **Health data (task 2327).** D174.6 (STU-Q21) binds each clinical field. C9 restricts it by default, and real patient data waits on WS-37 and a lawyer (STU-Q11). Rule 11 applies to each clinical field. This section does not reopen D174.6.
+
+### 19.11 The clinic record (K9, D241)
+
+**Status: SPECIFIED, 2026-11-30 (FO-7, task 4465).** Nothing of this section is built. WS-STU owns it. The plan that orders it is `front_office_apps.md` §2.2 and its Rungs 2 to 4 (WS-FO, epic task 4425). The source is the pilot clinic use case (task 4414).
+
+**What changed.** D241.1 removes "Not an EMR". The Clinic preset now includes the patient record, and K9 holds it. D241.2 lifts nothing: D174.6 holds, and real patient data waits on WS-37 and a lawyer (STU-Q11). Every demo uses sample data.
+
+**Anchor.** `origin/main` at `adddd7cfbb`, read on 2026-11-30. Each path below exists on that commit, unless the text says "planned".
+
+#### 19.11.1 Scope and non-goals
+
+**In scope.**
+
+- The record objects, their fields and the sensitivity of each field (C9).
+- The roles of the doctor and named staff (C8b).
+- Restricted files (FO-G1) and the read audit.
+- Sign, lock and addenda.
+- The patient copy and the FHIR export.
+- The hold-out of clinic objects from each AI and automation path.
+- The shell manifest of the "Patient records" app.
+
+**Non-goals.**
+
+1. **No booking engine, inbox, calendar or payment system** (§20.1). The booking is the store of BK-0 (FO-1). The channel is the org number (O6). The payment is O10.
+2. **No "Online consultations" manifest here.** That app is the booking side, so BK-0 (FO-1) owns its manifest.
+3. **No patient object.** The patient is the CRM contact (O5, D174.7). Contacts read "Patients" through the label seam (D238.6, PRN-1 to PRN-3).
+4. **No new table for a record kind.** Each record kind is a Studio object (D238.3). Clinical data never goes in `package_field_value`, because an uninstall cascades it away (`front_office_apps.md` §2.2).
+5. **No AI write.** An AI value on a clinical field is a suggestion that a person accepts (C21, §19.10 rule 11). The AI never prescribes. The consultation scribe (B17) comes later, outside the rungs.
+6. **No skill and no chat action.** The record package declares no `skill`. So the chat runs no action of it (D238.5, task 3762).
+7. **No drug interaction check.** The drug list is a lookup table of the clinic (C19).
+8. **No ABDM link, no DICOM viewer, no video and no in-person visit flow.** The ABDM link is an owner gate of I6. A video waits on FO-68 (Rung 6). In-person visits stay out of the pilot (use case §4).
+9. **No real patient data** before WS-37 and a lawyer clear it (D174.6).
+
+#### 19.11.2 The record objects
+
+Each object below is a Studio object of the "Patient records" package. Each one has the field `patient`, a required `relation` to `crm.contact`. That relation is the link of D238.3. `studio_fields.RELATION_TO_PATTERN` already takes the form `<app>.<object>`. O5 (task 1510) makes the target `crm.contact` resolve to a CRM contact.
+
+| Object | What one record holds | Its fields: type, then the sensitivity of C9 | Who writes it |
+|---|---|---|---|
+| `history` | The medical history of one patient. One record for each patient | `patient` (relation, normal, hot). `conditions`, `medicines`, `allergies`, `surgeries`, `family_history` (longText, restricted). `updated_on` (date, normal, hot) | A doctor. Record history (C4a-1) keeps each change |
+| `intake` | The answers of one intake form, for one booking | `patient` (relation, normal, hot). `booking` (text, normal, hot: the id of the BK booking). `complaint` (longText, restricted). `since` (text, restricted). `answers` (longText, restricted). `consent_ref` (text, normal: the id of the O16 consent row). `source` (select, normal: `whatsapp_form`, `signed_link` or `staff`). `doctor` (person, normal, hot). `received_on` (date, normal, hot) | The form door of FO-G9, or the front desk. No model reads an answer |
+| `media_set` | The photos and the earlier reports of one booking | `patient` (relation, normal, hot). `booking` (text, normal, hot). `kind` (select, normal: `photo` or `report`). `files` (file, many, restricted, §19.11.4). `caption`, `body_site` (text, restricted). `taken_on` (date, normal, hot) | The patient through the form door, or the front desk |
+| `consult_note` | The doctor's note of one consultation | `patient` (relation, normal, hot). `booking` (text, normal, hot). `doctor` (person, normal, hot). `findings`, `assessment`, `plan`, `prescription` (longText, restricted). `diagnosis` (coded, many, restricted, C23a). `state` (select, normal: `draft` or `signed`). `seen_on` (date, normal, hot). The four sign-off fields | A doctor only |
+| `addendum` | A later change to a signed note (FO-G2) | `note` (relation to `consult_note`, normal, hot). `text` (longText, restricted). The four sign-off fields | A doctor only |
+| `outcome` | The result of one consultation | `patient` (relation, normal, hot). `booking` (text, normal, hot). `doctor` (person, normal, hot). `result` (select, personal: `completed`, `no_show`, `in_person` or `follow_up`). `follow_up_on` (date, normal, hot). `reason` (longText, restricted) | A doctor |
+
+**The four sign-off fields.** `signed_by` (person, normal), `signed_at` (datetime, normal), `meaning` (text, normal) and `content_sha256` (text, normal). They are fields on `consult_note` and on `addendum`. This section decides it, so FO-14 and FO-15 add no object and no table.
+
+**Rules of the objects.**
+
+1. **Each object declares `clinical: true`.** FO-63 adds the key to the manifest grammar (`studio_manifest.py`) and reads it on each path of §19.11.8. A package with a `clinical` object must declare `access` (C9) and `roles` (C8b). The owner of the package gets no pass on a `clinical` object (§19.11.3).
+2. **Hot fields carry no clinical value.** C9 refuses a hot restricted field. A list view filters by patient, booking, doctor and date only.
+3. **The outcome `result` is personal, not restricted.** A front desk card reads it for the refund rules of `front_office_apps.md` §2.1a. A person still decides each refund on a card (O10).
+4. **The prescription is text that a doctor writes.** A drug name may come from the lookup table of the clinic (C19). No delegated write sets it (§19.11.11, the fence of K9a).
+5. **Consent is not an object here.** The consent rows live in the one consent store (O16, CRM-M11). An intake keeps only the id of its row.
+6. **A copy request is not an object here.** It is a task in the one task store (§19.11.7).
+7. **The settings fill the clinic.** The template ships no consent text, no retention period and no named person (§19.11.9).
+
+#### 19.11.3 Who opens a record
+
+The package names three roles: `doctor`, `doctor_own` and `front_desk`. The install maps each role to named people or to a `group:<slug>` (C8b, D12). A member in no mapped role reads nothing. An org admin gets no role by default.
+
+| Object | `doctor` | `doctor_own` | `front_desk` |
+|---|---|---|---|
+| `history` | Read and write all | Read and write all | No access |
+| `intake` | Read all | Read `doctor = $me` | Read and write all |
+| `media_set` | Read all | Read all | Read and write all |
+| `consult_note` | Read and write all | Read `doctor = $me`. Write | No access |
+| `addendum` | Read and write all | Read and write all | No access |
+| `outcome` | Read and write all | Read `doctor = $me`. Write | Read all. `reason` is hidden |
+
+**Two roles give two reaches.** A clinic with one doctor maps that doctor to `doctor`. A clinic where each doctor sees only their own patients maps each doctor to `doctor_own`. The grammar of C8a holds both (`studio_access.py`). `history`, `media_set` and `addendum` have no `doctor` field, so `doctor_own` reads all of them. A write has no row rule in v1, so the door refuses a write that the role does not hold, and nothing more.
+
+**A `clinical` object drops the owner pass (owner decision, 2026-11-30, task 4465).** C8a lets the owner of a package pass every row rule (`studio_access.py`, `scope_for`). That rule stays for every other object. For a `clinical` object, the owner reads a record only through a mapped role. The owner still edits the package. So an admin or a front desk member who installs the package reads no patient note.
+
+FO-63 adds the rule to `scope_for`, beside the `clinical` key. K9a still installs the sample package as the sample doctor.
+
+**The door holds the roles.** The one reader and the one writer apply the rules (C8a). The door resolves the roles of the member at each call (C8b). No role comes from a request body. `routes/studio/files.py` builds a `Viewer` with no roles today, so C8b (FO-9) also passes the roles there.
+
+#### 19.11.4 Restricted files
+
+A file of `media_set.files` is a restricted file (FO-G1, FO-10, task 4431).
+
+1. **Encrypted at rest.** The bytes are encrypted with the per-org key of C9 before they reach the store. This rule covers the original and each copy.
+2. **The original stays at full resolution** (D241.7). FO-67 (task 4481) removes GPS and the other location tags with no new encode. The display copy is the D24a capture, 2048 px on its long side. It is encrypted too.
+3. **Only the door serves a file.** The serve route of migration 523 (`GET /studio/packages/{id}/objects/{name}/records/{rid}/files/{fid}`, `routes/studio/files.py`) checks the role of the viewer. No file has a public link, and no thumbnail skips the door.
+4. **No file reaches a model,** an embed, a search index or a log.
+5. **Each serve writes a read audit row** (§19.11.5).
+6. **The upload.** `files_store.put_file` has no caller today. D13c is the first writer of a file row, so FO-10 and FO-67 depend on D13c.
+7. **The store today.** `studio_record_files` keeps the bytes in a BYTEA column (`infra/postgres/523_studio_record_files.sql`, `gateway/studio/files_store.py`). It takes PDF, PNG and JPEG only, with a cap of 10,000,000 bytes. A CHECK holds `size_bytes = octet_length(content)`.
+8. **FO-10 encrypts in that store.** It does not wait for task 701. Ciphertext is longer than the plain file, so the CHECK must change. In an expand step (R6), `size_bytes` keeps the plain size. A new nullable column keeps the stored size. The cap stays on the plain size.
+9. **The move.** Task 701 (MT-1g) moves files to the one object store (`acb_common/object_store.py`, D108). No slice of MT-1g names `studio_record_files` yet. FO-10 adds that row to MT-1g in `saas_multitenancy.md`. The move keeps the ciphertext. After the move, the largest file follows the plan of the seat (PLN-14).
+10. **The purge keeps the files.** A member purge keeps the clinic records and their files (FO-11, task 4432).
+
+#### 19.11.5 The read audit
+
+C9 writes one audit row for each read of a restricted field, with no value (FO-8, task 1417). The clinic needs four more facts. The C9 row holds the first three (`ai_studio_rows/C9.md`), and K9a builds the fourth.
+
+1. **The row names the path.** It is one of `card`, `file`, `export` or `copy`. A copy row also names the task of the request.
+2. **A file serve writes a row,** as a field read does.
+3. **The audit has no delete path.** Retention (C10b, C25) never deletes an audit row before its record.
+4. **A doctor sees the reads of a record.** The record page shows "Who opened this record" to the two doctor roles. Each line gives the member, the time and the path. Nobody else sees the list.
+
+C9 owns the table and its writer. This section adds no second audit store.
+
+#### 19.11.6 Sign, lock and addenda
+
+1. **A note starts as a draft.** A doctor edits it freely, and record history (C4a-1) keeps each change.
+2. **A doctor signs the note** (FO-14, task 4467). One dialog states the meaning of the signature, and the doctor confirms it. The sign-off fills the four sign-off fields. `content_sha256` is the SHA-256 hash of the note fields in a fixed order. The board audit dropped J8 under D206.4, so this dialog replaces the second sign-in of J8 for now.
+3. **A signed note locks** (C17, FO-13, task 4466). The store refuses an edit and names the lock. It refuses a delete of a signed note too.
+4. **A change after the sign is an addendum** (FO-15, task 4433). It links to the note. It has its own author, time, sign-off and hash. It never changes the note. A signed addendum locks too.
+5. **The outcome does not lock.** Record history keeps each change to it.
+6. **An AI draft stays a suggestion** (C21). It becomes the note only when a doctor accepts it and signs.
+
+#### 19.11.7 The patient copy and the FHIR export
+
+**The law.** IMC Regulations 2002, 1.3.2: a copy within 72 hours of a request (`front_office_apps.md` §7). FO-16 (task 4434) builds this.
+
+1. **A request makes a task.** A request by the patient makes a task in the one task store, for the holders of the `front_desk` role. It is due 72 hours after the request.
+2. **A named staff member approves the export.** The export is the one exception to "left out of exports" of C9. Only this path exports a restricted value, and each export writes a `copy` audit row.
+3. **The copy has three parts.** A PDF, a FHIR bundle for each consultation, and the original files.
+4. **The PDF.** The record layout of `render_pdf` (D13a) prints the fields of each record. That layout prints no photo.
+5. **The original files.** They go beside the PDF, at full resolution and with no GPS (FO-67).
+6. **The FHIR bundle.** `acb_common/studio_fhir.py` (I6) builds one bundle for each consultation, because `export_visit` builds one Encounter for each call. Today I6 maps four resources: Patient, Encounter, Observation and Condition. FO-16 binds the contact to Patient, and the intake with its outcome to Encounter. Each note field becomes an Observation with a fixed code. `consult_note.diagnosis` (coded) becomes a Condition. The text of `history` stays in the PDF only.
+7. **Consent.** `export_visit` exports nothing without a live consent row of the purpose `fhir_export`. The request of the patient writes that row in the one consent store (O16). With no request, nothing leaves.
+8. **The residency guard runs first.** Each outbound path calls `require_path` of `acb_common/studio_residency.py` (J10, FO-12).
+9. **Delivery.** In Rung 3, staff download the copy. A send to the patient goes through O4 or O9. The first live send to a real person is an owner act.
+
+#### 19.11.8 The hold-out (FO-63)
+
+Until a path binds the row rules, a `clinical` object gives no hit on that path (FO-63, task 4477). FO-63 also refuses a manifest that opens a `clinical` object to a path before its lift. It removes the owner pass on a `clinical` object too (§19.11.3).
+
+| Path | The code on `main` | Today | Lifted by |
+|---|---|---|---|
+| Studio search: `search_company` and chat retrieval | The `studio` source of `retrieval/sources.py`, through `gateway/studio/search.py` | It reads through `query_records` with a `Viewer`, so C8a binds. It reads only the objects of `shell.search`. The K9a manifest names no object there | FO-64 (C8c, task 4478) |
+| The command bar | `routes/shell/search.py` | `BAR_APPS` holds no `studio` key, so no Studio record shows | FO-64 (C8c, task 4478) |
+| The MCP edge | `search_company` and `get_entity` of the edge, through `agent_oauth.search_apps_open` and the retrieval registry. The app door (`agent_oauth.door_apps`) serves `app_manifests.APPS` only, and no Studio package | It reaches Studio records only through Studio search | FO-66 (C8e, task 4480) |
+| The chat runs an app action | D238.5 (task 3762) | Not built. The record package declares no `skill` | No lift planned. A later row decides it |
+| A workflow step | The action door in `routes/studio/invoke.py`, and the `studio_write` node (U9) | Open | FO-65 (C8d, task 4479) |
+| A record trigger | `RECORD_EVENT_TYPES` in `routes/studio/invoke.py` | Open | FO-65 (C8d, task 4479) |
+| A timer | `due_timer_records` in `gateway/studio/objects_store.py` | Open | FO-65 (C8d, task 4479) |
+
+`front_office_apps.md` §10 names `routes/workflows/scheduler.py` for the timer. The function is in `gateway/studio/objects_store.py`, and FO-63 reads it there.
+
+**After a lift,** C9 still binds. A model sees `[restricted]`, and the AI reads a field only after an admin opened it (D174.6).
+
+#### 19.11.9 Settings, not code
+
+The law sets values, and the code reads them as settings (`front_office_apps.md` §7).
+
+| Setting | Default | Owner of the mechanism |
+|---|---|---|
+| The people or groups of each role | None. The install asks | C8b |
+| The reach of a doctor | The role that the install maps: `doctor` or `doctor_own` | §19.11.3 |
+| The consent text versions | None. A lawyer writes them | O16, CRM-M11 |
+| The retention period | Keep. No sweep deletes a clinic record | C10b, C25 |
+| The minimum period | 3 years (IMC 1.3.1) | C25 |
+| The fields open to the AI | None (D174.6) | C9 |
+| Who answers a copy request | The `front_desk` role | §19.11.7 |
+
+#### 19.11.10 Shell manifest (R9)
+
+The "Patient records" app is an installed Studio package. It joins the one shell through its manifest keys (`studio_manifest.schema.json`) and the per-org entry of H1 (§4, `navigation_shell.md` §5, D89).
+
+| Field | Value |
+|---|---|
+| `purpose` (the blurb) | "Patient history, photos, notes and outcomes" |
+| `team` | Not set. The sidebar entry shows only to a member who holds a role |
+| `shell.jobs` | `{verb: "New intake", view: "intake_form"}` and `{verb: "New note", view: "note_form"}`. Each view is a form view of the package |
+| `shell.search` | Empty. The hold-out keeps each `clinical` object out until FO-64 |
+| `shell.needs` | `{object: "consult_note", where: {"state": "draft"}}`, for the doctor roles |
+| Copy requests | Tasks of the task store. They show in "Needs you" through the task store, not through this manifest |
+| `cards` | None in v1 |
+| `agent` and `skill` | None. The one assistant serves it, and it sees `[restricted]` |
+| Its own palette, bell, rail or ⌘K handler | None. `src/lib/shell/seams.test.ts` holds this |
+| The gate | An org that `STUDIO_ORGS` lists, and the feature of the install (H1) |
+
+#### 19.11.11 Slices, rungs and fences
+
+**New row K9a (Rung 2, task 4516).** It writes the "Patient records" package of §19.11.2 and §19.11.3, the "Who opened this record" view of §19.11.5, and a sample seed. The demo org comes from the first BK slice (FO-2).
+
+**The seed runs on the dev stack (`scripts/dev_up.sh`) and in tests only.** A seed in a production org is a production act. So are the flips of `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and `PACKAGE_HOST_ORGS` for the demo org. Each one needs the owner or a dated grant (`CLAUDE.md` §3a).
+
+K9 itself stays the full template, and FO-21 (task 4438) lists it on Rung 4.
+
+| Row | Rung | What | Task | Depends on |
+|---|---|---|---|---|
+| FO-8 | 2 | C9: sensitivity, encryption, the read audit with its path, `[restricted]` | 1417 | none |
+| FO-9 | 2 | C8b: the role map at install, also in `routes/studio/files.py` | 1416 | J2 (task 1200) |
+| FO-10 | 2 | Restricted files, and the CHECK change of migration 523 | 4431 | FO-8, D13c |
+| FO-11 | 2 | The purge keeps the records and their files | 4432 | FO-2, FO-10 |
+| FO-12 | 2 | J10: the residency guard on each outbound path | 2408 | FO-8 |
+| FO-63 | 2 | The hold-out, the `clinical` key, and no owner pass on a `clinical` object | 4477 | FO-7 |
+| **K9a** | 2 | The record package, the audit view and a sample seed | 4516 | FO-8, FO-9, FO-63, O5 (task 1510), FO-2 (the demo org) |
+| FO-13 | 3 | C17: the version lock | 4466 | C4a-1 |
+| FO-14 | 3 | The sign-off of a note | 4467 | FO-13 |
+| FO-15 | 3 | Addenda | 4433 | FO-14 |
+| FO-16 | 3 | The patient copy and the FHIR export | 4434 | FO-8, FO-9, FO-67, D13a, I6, O16 and CRM-M11 (task 1439), K9a |
+| FO-67 | 3 | Media originals | 4481 | Task 701, FO-10, D13c |
+| FO-64 | 4 | C8c: search binds the row rules | 4478 | C5, FO-9, FO-63 |
+| FO-66 | 4 | C8e: the MCP edge binds the row rules | 4480 | FO-9, MCP-P2, FO-63 |
+| FO-65 | 5 | C8d: workflows bind the row rules | 4479 | FO-57, FO-9, FO-63 |
+| FO-21 | 4 | The apps in the App Store | 4438 | FO-7 to FO-16, FO-18 |
+
+**The demos (R10).** Rung 2 (task 4457): the doctor and one named staff member open the history and photos of a sample patient. A third member cannot. The third member finds nothing in search or in chat, and each read shows in the audit.
+
+Rung 3 (task 4458): the doctor signs a note, and a change shows as an addendum. The copy downloads as a PDF, the FHIR bundles and the original photos.
+
+**Verification of K9a.** Start the R8 database first, or the R8 files skip and the run still shows green:
+
+```bash
+bash scripts/dev_db.sh
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 600 uv run pytest tests/unit/test_studio_clinic_record_r8.py tests/unit/test_studio_row_rules_r8.py -q
+```
+
+Each other row runs the command of its own row (`front_office_apps.md` §10a).
+
+**Fences (R7).**
+
+| Rule | Fence |
+|---|---|
+| The record package passes the manifest checks. Each object is `clinical`, and no hot field is restricted. Each role reads what §19.11.3 says | `tests/unit/test_studio_clinic_record_r8.py` (planned, K9a) |
+| No delegated write sets a prescription. A `studio_write` node, a run with no viewer (B6) and a chat action (D238.5) each get a refusal on a write to `consult_note.prescription`. A path that is not built yet adds its case when it lands | `test_no_delegated_write_reaches_a_prescription` in `tests/unit/test_studio_clinic_record_r8.py` (planned, K9a) |
+| A member in no mapped role reads no clinic record | `tests/unit/test_studio_row_rules_r8.py` with the C8b cases (FO-9) |
+| A restricted file is never stored in clear, and each serve writes an audit row | `tests/unit/test_restricted_record_files_r8.py` (planned, FO-10) |
+| A clinic object gives no hit on a path of §19.11.8 before its lift | `tests/unit/test_clinic_objects_held_out_r8.py` (planned, FO-63) |
+| The owner of a package reads no record of a `clinical` object through the owner pass. The owner reads it only through a mapped role | `test_the_owner_gets_no_pass_on_a_clinical_object` in `tests/unit/test_studio_row_rules_r8.py` (planned, FO-63) |
+| A signed note never changes, and an addendum links to it | `tests/unit/test_studio_signoff_r8.py`, `tests/unit/test_studio_addenda_r8.py` (planned, FO-14, FO-15) |
+| An export of a restricted value goes only through the copy path, with an audit row | `tests/unit/test_patient_copy_export_r8.py` (planned, FO-16) |
+| No app adds a byte store | Advisory. The reviewer of each slice checks it (`front_office_apps.md` §9) |
 
 ---
 
@@ -1954,13 +2222,14 @@ Each block reuses the seam that exists, and §14 Group O holds the rows.
 4. **Signed record links (O4).** A link to one record, or to the records of one contact, for "see your booking", "pay" or "cancel". It has one purpose and an expiry. The link holds no org name and no record id in plain text.
 5. **Outside people (O5).** `crm_contacts` is the one store for each person outside the org: a patient, a visitor, a customer. A Studio `relation` field can point at a CRM contact. Consent is the record of CRM-M11. A contact found by phone or email is reused, never copied.
 6. **Org channel numbers (O6).** An org owns a WhatsApp number that answers outside people. The member numbers of today stay. A package claims a number and an entry keyword through a new WS-PKG point, `channels`. Each pair has one owner. It reuses the webhook split and the SECURITY DEFINER lookup of migration 230.
+   - **Amended 2026-11-30 (`whatsapp_bots.md` §7.2).** A route claims the number and a purpose, and one route holds each keyword.
 7. **Channel events and conversation runs (O7).** An inbound message on an org number emits `channel.message`, with the contact found or created (O5). A conversation run on the workflow engine keeps its state for each contact and each flow. The state is the step, the values so far and a timeout. It needs H-328.
 8. **Conversation steps (O8).** These are workflow nodes:
    - **Ask:** a field type from `studio_fields`, with the same checks.
    - **Choose:** WhatsApp lists and buttons.
    - **Form:** a WhatsApp Flow.
    - **AI step:** Mira with only the flow's skill and actions. She reads free text such as "a skin doctor on Friday evening" and fills fields. She never acts outside the flow.
-   - **Call an action, wait, hand off and end.** A run can wait for a payment or a person, and a hand-off goes to a member's WhatsApp inbox.
+   - **Call an action, wait, hand off and end.** A run can wait for a payment or a person, and a hand-off becomes a task for the purpose team (amended 2026-11-30, `whatsapp_bots.md` §9.2).
    - Inside the 24-hour window a reply is free text. Outside it, a reply is an approved template.
 9. **Sends to outside people (O9).** The Action Broker gets three handlers: a WhatsApp template, a mail from an org sender, and an SMS. STU-Q13 and STU-Q20 decide the senders.
    - A send that the manifest declares is approved once, by an admin at publish (D131, STU-Q17). An example is the booking confirmation to that booking's contact.

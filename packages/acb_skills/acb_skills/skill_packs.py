@@ -49,12 +49,38 @@ other tool keeps the F3 rule: the run must hold it (``_skills_present``).
 :func:`build` serves a ``tool:`` action only with ``chat_tools`` True, the
 answer of ``STUDIO_CHAT_TOOLS_ORGS`` that the run reads. Else the skill
 fails to load with ``chat_tools_off``.
+
+**An approved MCP tool as an action (TOF-5a-1).** :func:`action_tool` stays
+None for an ``mcp:<server>.<tool>`` id, so the catalog and the door do not
+change. :func:`build` takes one more pure input, *mcp_tools*: a map from an
+``mcp:`` id that the org approved and that the member can reach to its local
+tool name ``<server>_<tool>`` (:func:`mcp_local_name`). The caller computes
+it (``_tool_injection._turn_with_skills``). None says that the MCP source is
+closed, and an ``mcp:`` id then gives ``chat_tools_off``. An id in
+*mcp_unapproved* gives ``mcp_not_approved``. Each other ``mcp:`` id that the
+map does not hold gives ``action_unserved``. :attr:`SkillPack.mcp_tools`
+names the server and the local name of each such tool. ``rules_text`` names
+the local name only, and never the description of the tool, because a server
+writes that text.
+
+**The skill of an app (WS-STU F10b-1).** The ``skill`` of the live manifest of
+a Studio app loads as a pack too, through the same :func:`build`.
+:func:`build_app` gives it the slug ``skill:app:<package_id>``
+(:func:`app_slug`), so it never equals the slug of a ``studio_skills`` skill.
+Only an ``object:<name>.<verb>`` action of a declared object serves, through
+:func:`action_tool`. Each other action gives ``action_unserved`` until F10b-2.
+The rules name the app, its package id, and its objects with their field
+keys. The strip, the refusal of a prompt variable and the caps bind that text
+too. :func:`pack_needs` gives the code pack :data:`RECORD_PACK`
+(``studio-more``) for a record tool of such a pack, and for a ``studio_skills``
+skill it gives no ``studio_`` pack.
 """
 from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterable, Mapping
+import uuid
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -62,22 +88,38 @@ from typing import Any
 from acb_skills.hidden_text import strip_hidden
 
 __all__ = [
+    "APP_INFIX",
+    "AppFacts",
     "CHAT_TOOL_LEFT_OUT",
     "CHAT_TOOL_OWNERS",
     "CHAT_TOOL_PREFIX",
+    "LOADER_TOOLS",
     "MAX_RULES_TOKENS",
+    "MCP_PREFIX",
+    "MCP_LOADER_TOOL_NAMES",
     "MIN_NAME_CHARS",
+    "RESERVED_LATE_NAMES",
+    "RESERVED_LOCAL_PREFIXES",
     "OBJECT_VERB_TOOLS",
+    "RECORD_PACK",
     "SKILL_PREFIX",
     "SkillPack",
     "action_tool",
+    "app_skill_id",
+    "app_slug",
     "build",
+    "build_app",
     "button_tools",
     "chat_tools",
     "estimate_tokens",
+    "family_tool_names",
+    "is_app_slug",
+    "is_reserved_local",
     "is_skill_slug",
     "matches",
+    "mcp_local_name",
     "pack_needs",
+    "reserved_names",
     "rules_text",
     "skill_slug",
 ]
@@ -112,6 +154,10 @@ class SkillPack:
     token_cost: int
     #: True: the rules go in the persona, so they change the prompt prefix.
     changes_prefix: bool = True
+    #: TOF-5a-1. ``(server, local tool name)`` of each MCP tool of the skill.
+    #: The tool attaches after the packs (``_inject_mcp_servers``), so the
+    #: run checks the server and the email pack, not the held names.
+    mcp_tools: tuple[tuple[str, str], ...] = ()
 
 
 def skill_slug(skill_id: object) -> str:
@@ -122,6 +168,39 @@ def skill_slug(skill_id: object) -> str:
 def is_skill_slug(slug: object) -> bool:
     """True when *slug* names a skill pack, not a code pack."""
     return isinstance(slug, str) and slug.startswith(SKILL_PREFIX)
+
+
+#: F10b-1. The infix of the id of the pack of an app skill: ``app:<package_id>``.
+#: A ``studio_skills`` id is a UUID with no colon, so the slug
+#: ``skill:app:<package_id>`` can never equal the slug of such a skill.
+APP_INFIX = "app:"
+
+
+def app_skill_id(package_id: object) -> str:
+    """The skill id of the pack of the app *package_id*: ``app:<uuid>``.
+    An id that is no UUID raises ``ValueError``."""
+    return f"{APP_INFIX}{uuid.UUID(str(package_id).strip())}"
+
+
+def app_slug(package_id: object) -> str:
+    """The pack slug of the skill of the app *package_id*:
+    ``skill:app:<uuid>``. :func:`is_skill_slug` holds for it."""
+    return skill_slug(app_skill_id(package_id))
+
+
+def is_app_slug(slug: object) -> bool:
+    """True when *slug* names the pack of the skill of an app (F10b-1)."""
+    return isinstance(slug, str) and slug.startswith(SKILL_PREFIX + APP_INFIX)
+
+
+@dataclass(frozen=True)
+class AppFacts:
+    """F10b-1. What the rules of an app pack name: the package id, and each
+    object of the live manifest with its field keys, in the order of the
+    manifest. Each name is in the name grammar of the manifest."""
+
+    package_id: str
+    objects: tuple[tuple[str, tuple[str, ...]], ...]
 
 
 def estimate_tokens(text: str) -> int:
@@ -136,6 +215,13 @@ OBJECT_VERB_TOOLS: Mapping[str, str] = {
     "update": "studio_record_update",
     "delete": "studio_record_delete",
 }
+
+#: F10b-1. The code pack that holds the record tools of :data:`OBJECT_VERB_TOOLS`:
+#: ``studio-more``, the follow pack of the Studio core (dispatcher decision of
+#: 2026-11-30, ``ai_studio_rows/F10.md``). A record tool of the pack of an app
+#: brings it (:func:`pack_needs`), and the core ``studio`` pack never comes with
+#: it. The fence ``test_skill_packs.py`` holds that it holds each record tool.
+RECORD_PACK = "studio-more"
 
 
 #: TOF-1a. The prefix of a chat tool action of the catalog: ``tool:<name>``.
@@ -154,6 +240,98 @@ CHAT_TOOL_OWNERS: frozenset[str] = frozenset(
 CHAT_TOOL_LEFT_OUT: frozenset[str] = frozenset({"email-setup"})
 #: TOF-1a. A tool name with this prefix never gives a ``tool`` row.
 _STUDIO_TOOL = "studio_"
+#: TOF-5a-1. The prefix of an MCP action of the catalog: ``mcp:<server>.<tool>``.
+MCP_PREFIX = "mcp:"
+
+
+#: TOF-5a-1 review P1. The loader tools of the platform: THE one list.
+#: ``_tool_injection._FIRST_PARTY_LOADERS`` (CSY-10) reads it. No MCP local
+#: name may take one of them.
+LOADER_TOOLS: frozenset[str] = frozenset({"load_skill_tools", "find_tools"})
+
+#: TOF-5a-1 re-review P1. The first-party names that the run adds AFTER the
+#: packs step, so a set of the names of the run at that step cannot hold
+#: them. The one owner of this decision. Each injection site of
+#: ``_tool_injection._inject_agent_tools`` that adds a tool has one entry
+#: here, or its names are in ``skill_families`` (:func:`family_tool_names`):
+#:
+#: * ``_collect_injectable_platform_tools``: each name is in a family
+#:   (fence ``test_skills_registry.py``).
+#: * ``orchestrator.app_tools.load_app_action_tools``: ``app_<slug>_<action>``,
+#:   so the prefix ``app_``.
+#: * ``orchestrator.workflow_tools.load_workflow_tools``: the trio, each in the
+#:   ``workflows`` family.
+#: * ``_tool_injection._whatsapp_ui_tools``: ``whatsapp_ui``.
+#: * The loaders of ``_offer_pack_loader``: :data:`LOADER_TOOLS`.
+#:
+#: The fence is ``test_skill_mcp_reach.py::test_each_late_injection_site_has_a_decision``.
+RESERVED_LOCAL_PREFIXES: tuple[str, ...] = ("app_",)
+RESERVED_LATE_NAMES: frozenset[str] = frozenset({"whatsapp_ui"})
+
+#: TOF-5a-1 final check P2. The tool names of the progressive-disclosure
+#: loaders of MAF (``agent_framework._mcp._MCP_PROGRESSIVE_*_TOOL_NAME``). MAF
+#: names them ``<server>_list_mcp_tools``, ``<server>_load_tool`` and
+#: ``<server>_unload_tool`` (``_progressive_loader_names``). An MCP tool of
+#: one of these names gives the local name of a loader, so a skill would
+#: steer the model to the loader. The parity fence is
+#: ``test_skill_packs.py::test_the_mcp_loader_names_are_the_names_of_maf``.
+MCP_LOADER_TOOL_NAMES: frozenset[str] = frozenset({"list_mcp_tools", "load_tool", "unload_tool"})
+
+
+def family_tool_names() -> frozenset[str]:
+    """THE union of the tools of each pack of ``skill_families``. The run's
+    CSY-10 set (``_tool_injection._reserved_tool_names``) reads it too."""
+    from acb_skills import skill_families
+
+    return frozenset(str(n) for fam in skill_families.SKILL_FAMILIES.values()
+                     for n in fam.get("tools", ()))
+
+
+def is_reserved_local(name: str, reserved: frozenset[str], server: str = "") -> bool:
+    """True when the MCP local name *name* is a first-party name: in
+    *reserved*, in :data:`RESERVED_LATE_NAMES`, or with a prefix of
+    :data:`RESERVED_LOCAL_PREFIXES`. With *server*, the local name of a MAF
+    loader of that server (:data:`MCP_LOADER_TOOL_NAMES`) is reserved too."""
+    if server and name in {f"{server}_{t}" for t in MCP_LOADER_TOOL_NAMES}:
+        return True
+    return (name in reserved or name in RESERVED_LATE_NAMES
+            or name.startswith(RESERVED_LOCAL_PREFIXES))
+
+
+def reserved_names() -> frozenset[str]:
+    """TOF-5a-1 review P1. The first-party tool names that this module knows:
+    each tool of a pack of ``skill_families``, each door op tool,
+    ``run_workflow``, the record tools and the loaders.
+
+    An MCP local name ``<server>_<tool>`` can equal one of them, for example
+    a server ``crm`` with a tool ``update_record``. Then MAF drops the whole
+    server for a name clash, and the rules of the skill would send the model
+    to the first-party tool. So :func:`build` refuses such an id with
+    ``mcp_name_reserved``. The run adds the names of its own surface
+    (``_tool_injection._reserved_tool_names``) through *mcp_reserved*."""
+    return frozenset(family_tool_names() | _door_tools() | set(OBJECT_VERB_TOOLS.values())
+                     | {"run_workflow"} | LOADER_TOOLS | RESERVED_LATE_NAMES)
+
+
+def mcp_local_name(action_id: object) -> tuple[str, str] | None:
+    """TOF-5a-1. ``(server, local name)`` of the MCP action *action_id*, or None.
+
+    MAF names a tool of a server ``<server>_<tool>``, with the server name as
+    ``tool_name_prefix`` (``orchestrator._maf_mcp``). The ``uses`` grammar
+    gives a server of ``[a-z0-9-]`` and a tool of letters, digits, ``_`` and
+    ``-``. MAF trims a ``_`` or a ``-`` at the start of a tool name, so such a
+    name gives None and the skill fails closed. The parity fence is
+    ``test_skill_packs.py::test_the_local_name_is_the_name_that_maf_builds``."""
+    from acb_common.studio_manifest import parse_uses
+
+    if not isinstance(action_id, str):
+        return None
+    ref = parse_uses(action_id.strip())
+    if ref is None or ref.source != "mcp" or not ref.server or not ref.tool:
+        return None
+    if not ref.tool[0].isalnum():
+        return None
+    return str(ref.server), f"{ref.server}_{ref.tool}"
 
 
 def _door_tools() -> frozenset[str]:
@@ -269,16 +447,27 @@ def pack_needs(skills: Iterable[Any], held: Iterable[str]) -> dict[str, tuple[st
     tool, ``run_workflow`` and a record tool are not in that scope, so they
     keep the F3 rule: the run must hold them. A name that two packs hold has
     no entry in the scope, so it brings no pack. The packs keep the order of
-    the tools, with no repeat. A skill that brings no pack has no entry."""
+    the tools, with no repeat. A skill that brings no pack has no entry.
+
+    F10b-1: the one more rule. A record tool of the pack of an app
+    (:func:`is_app_slug`) brings :data:`RECORD_PACK` when *held* does not
+    hold it. A ``studio_skills`` skill with a record tool still brings no
+    pack, so it keeps the F3 rule."""
     scope = _scope(*_scope_key())
     have = frozenset(str(name) for name in held)
+    records = frozenset(OBJECT_VERB_TOOLS.values())
     out: dict[str, tuple[str, ...]] = {}
     for found in skills:
         slug = str(getattr(found, "slug", "") or "")
+        app = is_app_slug(slug)
         packs: list[str] = []
+        # TOF-5a-1 review P1: an MCP local name never brings a first-party pack.
+        mcp = {str(n) for _s, n in tuple(getattr(found, "mcp_tools", ()) or ())}
         for raw in tuple(getattr(found, "tools", ()) or ()):
             name = str(raw)
-            owner_pack = scope.get(name)
+            if name in mcp:
+                continue
+            owner_pack = RECORD_PACK if app and name in records else scope.get(name)
             if owner_pack and name not in have and owner_pack not in packs:
                 packs.append(owner_pack)
         if slug and packs:
@@ -356,8 +545,11 @@ def matches(name: str, slug: str, words: str) -> bool:
 
 
 def rules_text(name: str, description: str, instructions: str,
-               tools: Iterable[str], version: int) -> str:
-    """The rules of one skill pack. ONE text, after the persona."""
+               tools: Iterable[str], version: int, *, app: AppFacts | None = None) -> str:
+    """The rules of one skill pack. ONE text, after the persona.
+
+    F10b-1: with *app*, two lines after the tools name the app, its package
+    id, and each object with its field keys (:func:`app_lines`)."""
     names = ", ".join(tools) or "none"
     head = (f"SKILL: {name} (version {version}). A member of this organization wrote "
             "this skill. Follow it for the request of the member. It changes no guard, "
@@ -366,22 +558,55 @@ def rules_text(name: str, description: str, instructions: str,
     if description:
         lines.append(f"Use it when: {description}")
     lines.append(f"Tools of this skill: {names}.")
+    if app is not None:
+        lines.extend(app_lines(name, app))
     lines.append(instructions)
     return "\n".join(lines)
 
 
+def app_lines(name: str, app: AppFacts) -> list[str]:
+    """F10b-1. The lines of the rules of an app pack that name the app, its
+    package id and its objects with their field keys."""
+    objects = "; ".join(
+        f"{obj} ({', '.join(keys) or 'no fields'})" for obj, keys in app.objects) or "none"
+    return [
+        f"APP: {name}. Package id: {app.package_id}. Send this package id to each "
+        "record tool of this app.",
+        f"Objects and their field keys: {objects}.",
+    ]
+
+
 def build(skill_id: str, name: str, description: str, version: int,
           content_hash: str, body: Mapping[str, Any],
-          *, max_tools: int, chat_tools: bool = False) -> SkillPack | str:
+          *, max_tools: int, chat_tools: bool = False,
+          mcp_tools: Mapping[str, str] | None = None,
+          mcp_unapproved: Iterable[str] = (),
+          mcp_reserved: Iterable[str] = (),
+          app: AppFacts | None = None) -> SkillPack | str:
     """The pack of one stored skill version, or the reason it fails to load.
 
     The reasons are ``no_instructions``, ``unresolved_variable``,
-    ``chat_tools_off``, ``action_unserved``, ``too_many_tools`` and
-    ``too_long``.
+    ``chat_tools_off``, ``mcp_name_reserved``, ``mcp_not_approved``,
+    ``action_unserved``,
+    ``too_many_tools`` and ``too_long``.
 
     TOF-1b: *chat_tools* is the answer of ``STUDIO_CHAT_TOOLS_ORGS`` for the
     org of the run. The caller reads it, so this module reads no flag. With
-    False, the default, a ``tool:`` action gives ``chat_tools_off``."""
+    False, the default, a ``tool:`` action gives ``chat_tools_off``.
+
+    TOF-5a-1: *mcp_tools* maps an approved and reachable ``mcp:`` id to its
+    local name. None, the default, says that ``STUDIO_CHAT_TOOLS_ORGS`` or
+    ``MAF_MCP_ORGS`` is off, and an ``mcp:`` id gives ``chat_tools_off``. An
+    id of *mcp_unapproved* gives ``mcp_not_approved``. An id that the map
+    does not hold gives ``action_unserved``. Review P1: an id of
+    *mcp_reserved*, or whose local name :func:`is_reserved_local` names
+    against :func:`reserved_names`, gives ``mcp_name_reserved``.
+
+    F10b-1: with *app*, the pack is the skill of an app (:func:`build_app`).
+    Only an ``object:<name>.<verb>`` action of an object of *app* serves, and
+    each other action gives ``action_unserved``. The rules name the app
+    (:func:`app_lines`), and the refusal of a prompt variable and the token
+    cap bind those lines too."""
     clean_name = strip_hidden(str(name or "")).strip()
     raw_desc = body.get("description") if isinstance(body, Mapping) else None
     desc = strip_hidden(str(raw_desc if isinstance(raw_desc, str) else description or "")).strip()
@@ -394,22 +619,129 @@ def build(skill_id: str, name: str, description: str, version: int,
     raw_actions = body.get("actions") if isinstance(body, Mapping) else None
     actions = raw_actions if isinstance(raw_actions, list) else []
     tools: list[str] = []
+    mcp: list[tuple[str, str]] = []
+    unapproved = frozenset(str(i).strip() for i in mcp_unapproved)
+    reserved = frozenset(str(i).strip() for i in mcp_reserved)
+    taken: frozenset[str] | None = None  # reserved_names(), once a build
+    declared = {obj for obj, _keys in app.objects} if app is not None else frozenset()
     for action in actions:
         raw = strip_hidden(str(action))
+        if app is not None and not _app_action(raw.strip(), declared):
+            return "action_unserved"
         if not chat_tools and raw.strip().startswith(CHAT_TOOL_PREFIX):
             return "chat_tools_off"
-        tool = action_tool(raw)
+        if raw.strip().startswith(MCP_PREFIX):
+            if taken is None:
+                taken = reserved_names()
+            reason = _mcp_reason(raw.strip(), chat_tools, mcp_tools, unapproved, reserved, taken)
+            found = mcp_local_name(raw)
+            if reason or found is None:
+                return reason or "action_unserved"
+            if found not in mcp:
+                mcp.append(found)
+            tool: str | None = found[1]
+        else:
+            tool = action_tool(raw)
         if tool is None:
             return "action_unserved"
         if tool not in tools:
             tools.append(tool)
     if len(tools) > max_tools:
         return "too_many_tools"
-    rules = rules_text(clean_name, desc, instructions, tools, int(version))
+    rules = rules_text(clean_name, desc, instructions, tools, int(version), app=app)
+    if app is not None and _VARIABLE.search(rules):
+        return "unresolved_variable"
     cost = estimate_tokens(rules)
     if cost > MAX_RULES_TOKENS:
         return "too_long"
     return SkillPack(
         slug=skill_slug(skill_id), skill_id=str(skill_id), name=clean_name,
         version=int(version), content_hash=str(content_hash), tools=tuple(tools),
-        rules=rules, token_cost=cost)
+        rules=rules, token_cost=cost, mcp_tools=tuple(mcp))
+
+
+def _app_action(action: str, declared: Iterable[str]) -> bool:
+    """F10b-1. True when *action* is ``object:<name>.<verb>`` of an object in
+    *declared* whose verb has a record tool (:data:`OBJECT_VERB_TOOLS`)."""
+    from acb_common.studio_manifest import parse_uses
+
+    if not action.startswith("object:"):
+        return False
+    ref = parse_uses(action)
+    return (ref is not None and ref.source == "object" and str(ref.object or "") in declared
+            and str(ref.op or "") in OBJECT_VERB_TOOLS)
+
+
+def _app_objects(objects: object) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """F10b-1. Each object of *objects* as ``(name, field keys)``. The reader
+    gives ``[[name, [key, ...]], ...]``. A name or a key outside the name
+    grammar raises ``ValueError``, so a bad manifest gives no pack. The one
+    grammar is ``acb_common.studio_fields.NAME_PATTERN``."""
+    from acb_common.studio_fields import NAME_PATTERN
+
+    if not isinstance(objects, Sequence) or isinstance(objects, str | bytes):
+        raise ValueError("objects")
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for item in objects:
+        if not isinstance(item, Sequence) or isinstance(item, str | bytes) or len(item) != 2:
+            raise ValueError("object")
+        name, keys = item[0], item[1]
+        if not isinstance(name, str) or not re.fullmatch(NAME_PATTERN, name):
+            raise ValueError("object name")
+        if not isinstance(keys, Sequence) or isinstance(keys, str | bytes):
+            raise ValueError("field keys")
+        clean = tuple(keys)
+        if not all(isinstance(k, str) and re.fullmatch(NAME_PATTERN, k) for k in clean):
+            raise ValueError("field key")
+        out.append((name, clean))
+    return tuple(out)
+
+
+def build_app(package_id: str, name: str, version: int, content_hash: str,
+              skill: Mapping[str, Any], objects: object, *,
+              max_tools: int) -> SkillPack | str:
+    """F10b-1. The pack of the skill of the live version of one app, or the
+    reason it fails to load (the reasons of :func:`build`).
+
+    *skill* is the ``skill`` of the live manifest, and *objects* is each
+    object of it with its field keys, as the reader of the store gives them.
+    The slug is :func:`app_slug`. Only an ``object:<name>.<verb>`` action of
+    a declared object serves. A manifest that is not in the shape of the
+    grammar raises ``ValueError``: a skill that is no object, a text that is
+    no string, a list of actions that is no list, or a name outside the name
+    grammar. The caller then gives no pack for that package."""
+    if not isinstance(skill, Mapping):
+        raise ValueError("skill")
+    description = skill.get("description", "")
+    instructions = skill.get("instructions", "")
+    actions = skill.get("actions", [])
+    if not isinstance(description, str) or not isinstance(instructions, str):
+        raise ValueError("skill text")
+    if not isinstance(actions, list) or not all(isinstance(a, str) for a in actions):
+        raise ValueError("skill actions")
+    facts = AppFacts(package_id=str(uuid.UUID(str(package_id).strip())),
+                     objects=_app_objects(objects))
+    body = {"description": description, "instructions": instructions, "actions": actions}
+    return build(app_skill_id(facts.package_id), name, description, int(version),
+                 str(content_hash), body, max_tools=max_tools, app=facts)
+
+
+def _mcp_reason(action: str, chat_tools: bool, served: Mapping[str, str] | None,
+                unapproved: frozenset[str], reserved: frozenset[str],
+                taken: frozenset[str]) -> str:
+    """TOF-5a-1. The reason that the ``mcp:`` id *action* fails, or ``""``.
+
+    The local name in *served* must be the name of :func:`mcp_local_name`,
+    so a caller cannot map an id to a tool of another name. A local name of
+    a first-party tool fails first (review P1)."""
+    if not chat_tools or served is None:
+        return "chat_tools_off"
+    found = mcp_local_name(action)
+    if action in reserved or (
+            found is not None and is_reserved_local(found[1], taken, found[0])):
+        return "mcp_name_reserved"
+    if action in unapproved:
+        return "mcp_not_approved"
+    if found is None or served.get(action) != found[1]:
+        return "action_unserved"
+    return ""

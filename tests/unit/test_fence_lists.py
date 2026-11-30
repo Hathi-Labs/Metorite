@@ -86,8 +86,11 @@ def test_the_shards_skip_the_process_fences_and_report_every_failure():
 def test_the_release_gate_skips_the_process_fences_too():
     # Advisory means advisory: a process fence must not hold the nightly
     # release of a main that pr-check let through.
+    # CIV-4d: deploy.yml's `test` calls unit-batch.yml, and its shards run pytest.
     deploy = yaml.safe_load((_ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
-    run = next(s["run"] for s in deploy["jobs"]["test"]["steps"] if s.get("name") == "Run unit tests")
+    assert deploy["jobs"]["test"]["uses"] == "./.github/workflows/unit-batch.yml"
+    batch = yaml.safe_load((_ROOT / ".github/workflows/unit-batch.yml").read_text(encoding="utf-8"))
+    run = next(s["run"] for s in batch["jobs"]["shard"]["steps"] if s.get("name") == "Run unit tests (this shard)")
     assert "fences.py pytest-ignore" in run
 
 

@@ -406,7 +406,11 @@ describe("the shortcuts sheet is generated, never written", () => {
 
   it("leaves the keys blank for a palette-only command rather than inventing one", () => {
     const panel = shortcutSections().find((s) => s.section === "Panel")!;
-    expect(panel.rows.every((r) => r.keys === "")).toBe(true);
+    // The width commands have no sequence. `W` (AP-9a) is the one Panel key.
+    const widths = panel.rows.filter((r) => r.label !== "Wait on someone");
+    expect(widths.length).toBeGreaterThan(0);
+    expect(widths.every((r) => r.keys === "")).toBe(true);
+    expect(panel.rows.find((r) => r.label === "Wait on someone")?.keys).toBe("w");
   });
 
   it("cannot drift from the registry, because it IS the registry", () => {
@@ -428,9 +432,10 @@ describe("the shortcuts sheet is generated, never written", () => {
 });
 
 describe("the Agents canvas (SW-112)", () => {
-  it("is the seventh and last canvas", () => {
-    expect(VIEW_MODES).toHaveLength(7);
+  it("is the last canvas, after the Backlog of WS-39 SP-3a", () => {
+    expect(VIEW_MODES).toHaveLength(8);
     expect(VIEW_MODES[VIEW_MODES.length - 1].id).toBe("agents");
+    expect(VIEW_MODES[VIEW_MODES.length - 2].id).toBe("backlog");
   });
 
   it("honours no grouping and no lanes", () => {

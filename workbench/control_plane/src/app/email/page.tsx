@@ -39,6 +39,9 @@ import { StorageNotice } from "./components/StorageNotice";
 import { StorageStep } from "./components/StorageStep";
 import { SyncBanner } from "./components/SyncBanner";
 import { EmailDeepLink } from "./components/EmailDeepLink";
+import { useMarkDone } from "./components/useMarkDone";
+import { useUndo } from "@/components/UndoProvider";
+import { MARK_DONE_KEY } from "./lib/markDone";
 import Modal from "@/components/ui/Modal";
 import {
   useEmailStore, isRealFolder, backfillKey, scopeBusy, ALL_INBOXES,
@@ -58,6 +61,7 @@ import {
   type ConnectProviderId,
 } from "./lib/connect";
 import { importPanelShows, importProgress, onboardingStage, syncBanners } from "./lib/onboarding";
+import { reconnectSentence } from "./lib/reconnectBanner";
 import { pickSettingsMailbox } from "./lib/mailboxSettings";
 import { folderLabel } from "./lib/utils";
 import {
@@ -716,6 +720,19 @@ export default function EmailPage() {
 
   const handleBack = () => setMobileView("inbox");
 
+  // Mark done (task 3995): the gateway says whether this organization has it.
+  const { enabled: canMarkDone, markDone } = useMarkDone();
+  // Ctrl+Z reaches the acts of this app only (`UndoProvider`). With Mark done
+  // off, Email puts nothing on the stack, so it claims no scope: a claim would
+  // clear the history of the surface the member came from.
+  const { setScope: setUndoScope } = useUndo();
+  useEffect(() => {
+    if (canMarkDone) setUndoScope("email");
+  }, [canMarkDone, setUndoScope]);
+  useEffect(() => {
+    void useEmailStore.getState().fetchMarkDone();
+  }, []);
+
   // ── Keyboard shortcuts (Gmail/Superhuman style) ──
   const navigateList = useCallback(
     (dir: 1 | -1) => {
@@ -773,6 +790,10 @@ export default function EmailPage() {
         case "u":
           if (em) { e.preventDefault(); updateEmail(em.id, { isRead: !em.isRead }); }
           break;
+        case MARK_DONE_KEY:
+          // A held key must not run down the list.
+          if (em && canMarkDone && !e.repeat) { e.preventDefault(); void markDone([em]); }
+          break;
         case "#":
         case "Delete":
           if (em) { e.preventDefault(); deleteEmail(em.id); }
@@ -785,6 +806,7 @@ export default function EmailPage() {
     selectedEmail, navigateList, openCompose, handleToolbarAction,
     updateEmail, deleteEmail, composeOpen, showAddModal, noAccounts,
     disconnecting, editingMailbox, removingAccount, automationFeature,
+    canMarkDone, markDone,
   ]);
 
   // ── Render ──
@@ -1130,22 +1152,33 @@ export default function EmailPage() {
         {/* ── Reconnect banner: account auth/sync is failing ──
             In All inboxes it names the first mailbox that needs it, so a
             second mailbox cannot fail out of sight (EM-T8d review). */}
-        {attentionAccount && (
+        {attentionAccount && (() => {
+          // EM-G8-f1: a Gmail mailbox gets no button while the capability
+          // read says Gmail is not live. Outlook keeps its button.
+          const action = reconnectAction(attentionAccount, liveConnect);
+          return (
           <div className="flex items-start gap-2 px-3 py-2 border-b border-warning/30 bg-warning/10 flex-shrink-0">
             <AppIcon name="AlertCircle" size={14} className="text-warning mt-0.5 flex-shrink-0" />
             <div className="flex-1 min-w-0">
-              <p className="text-xs text-foreground">
-                <span className="font-medium">{attentionAccount.emailAddress}</span>{" "}can&apos;t
-                reach the provider — message bodies, folders and statuses may be stale.
-              </p>
-              <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                {attentionAccount.syncError || authErrors[attentionAccount.id] || "The connection may have expired. Reconnect to restore full access."}
-              </p>
+              {attentionAccount.needsReconnect ? (
+                // Task 4211: a failed sign-in gets one plain sentence, with
+                // the cause and the day. The raw sync error stays out.
+                <p className="text-xs text-foreground break-words">
+                  {reconnectSentence(attentionAccount, { canReconnect: action.kind === "button" })}
+                </p>
+              ) : (
+                <>
+                  <p className="text-xs text-foreground">
+                    <span className="font-medium">{attentionAccount.emailAddress}</span>{" "}can&apos;t
+                    reach the provider — message bodies, folders and statuses may be stale.
+                  </p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                    {attentionAccount.syncError || authErrors[attentionAccount.id] || "The connection may have expired. Reconnect to restore full access."}
+                  </p>
+                </>
+              )}
             </div>
             {(() => {
-              // EM-G8-f1: a Gmail mailbox gets no button while the capability
-              // read says Gmail is not live. Outlook keeps its button.
-              const action = reconnectAction(attentionAccount, liveConnect);
               if (action.kind !== "button") {
                 return (
                   <span className="text-[11px] text-muted-foreground flex-shrink-0 max-w-[40%]">
@@ -1166,7 +1199,8 @@ export default function EmailPage() {
               );
             })()}
           </div>
-        )}
+          );
+        })()}
 
         {/* ── The sync banner (EM-S9, §14.4.6, D-EM-58) ──
             One row for each mailbox whose import runs, with its chip and a

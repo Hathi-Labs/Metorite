@@ -56,12 +56,12 @@ const LIVE_SET: ReadonlyArray<[string, string]> = [
   // taking the live set from TEN to ELEVEN. Email sits after `/people/me`
   // because `/dashboard` between them is still `preview`.
   ["personal", "/email"],
-  // Added 2026-10-08 by owner decision (WS-20 WA-C6), taking the live set from
-  // TEN to ELEVEN. "My WhatsApp" sits after "My Email", in nav order.
-  ["personal", "/whatsapp"],
+  // `["personal", "/whatsapp"]` was here from 2026-10-08 (WS-20 WA-C6) until
+  // 2026-11-30. The owner decided that no app connects the WhatsApp of a person
+  // (D241.14, QW-4). Fifteen live panes became FOURTEEN.
   // Added 2026-10-13 by owner direction (D99, NS-6 slice 6c: "do whatever it
   // takes to go live"), taking the live set from THIRTEEN to FOURTEEN. The
-  // files of each chat. It sits after My WhatsApp, in nav order.
+  // files of each chat. It sits after My Email, in nav order.
   ["personal", "/artifacts"],
   ["apps", "/projects"],
   // Added 2026-10-11 by owner decision in chat (WS-53 CRM-L2), taking the live
@@ -138,7 +138,7 @@ describe("chromeless onboarding routes (CP-2c onboarding UX)", () => {
 });
 
 describe("the launch allowlist (LS-1)", () => {
-  it("ships exactly the fifteen panes launch_surface.md §2 names", () => {
+  it("ships exactly the fourteen panes launch_surface.md §2 names", () => {
     const live = panesWithSection()
       .filter(([, p]) => p.launch === "live")
       .map(([section, p]): [string, string] => [section, p.href]);
@@ -157,6 +157,30 @@ describe("the launch allowlist (LS-1)", () => {
   it("calls the personal lens My Tasks — D73, the mirror of launch_surface.md §2", () => {
     const pane = panesWithSection().find(([, p]) => p.href === "/tasks");
     expect(pane?.[1].label).toBe("My Tasks");
+  });
+
+  it("keeps Waiting a preview pane, first in Personal Center (WS-AP AP-2a)", () => {
+    // `waiting_on_me.md` §5.1. The pane stays `preview` until AP-2c, which
+    // moves it into LIVE_SET with launch_surface.md §2. Team `personal`, so `byTeam` never puts it in "Across teams".
+    const personal = NAV_SECTIONS.find((s) => s.id === "personal")!;
+    const pane = personal.items[0];
+    expect(pane.href).toBe("/waiting");
+    expect(pane.launch).toBe("preview");
+    expect(pane.team).toBe("personal");
+    expect(pane.feature).toBeUndefined();
+    expect(pane.adminOnly).toBeUndefined();
+    expect((pane.blurb ?? "").length).toBeGreaterThan(0);
+    expect((pane.blurb ?? "").length).toBeLessThanOrEqual(60);
+    expect(LIVE_SET.some(([, href]) => href === "/waiting")).toBe(false);
+    expect(featureForPath("/waiting")).toBeNull();
+  });
+
+  it("keeps My WhatsApp a preview pane with its feature (D241.14, QW-4)", () => {
+    // `preview` is not a permission. The route stays behind the same grant.
+    const pane = PANES.find((p) => p.href === "/whatsapp");
+    expect(pane?.launch).toBe("preview");
+    expect(pane?.feature).toBe("whatsapp");
+    expect(featureForPath("/whatsapp")).toBe("whatsapp");
   });
 
   it("has no Centers section — D49 withdrew the surface", () => {

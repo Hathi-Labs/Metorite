@@ -117,8 +117,9 @@ jobs:
           # CIV-32 (D218). A repair round re-tests what failed and what the fix
           # reaches. NEW_SHA is the PR head, not the merge commit that checkout
           # builds. The step fails open: any doubt keeps the selection above.
-          # `gate-meta` keeps the base and the head of the merge that this run
-          # tests. The next push reads it to add the reach of main's move.
+          # `gate-meta` keeps the base, the head AND the tree of the merge that
+          # this run tests. The next push reads it to add the reach of main's
+          # move. Across a merge of main, it diffs the two tested trees (CIV-4e-5).
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
@@ -281,6 +282,17 @@ jobs:
       # failures are silent. R7 — the rule names its fence.
       - name: stop-children cleanup hook (blocking)
         run: node .claude/hooks/stop-children.test.mjs
+
+      # SW-61 (task 1903): the Stop hook blocks a background turn that holds a
+      # claim and no disposition. R7 — this step is the fence of that rule.
+      - name: stop-disposition hook (blocking)
+        run: node .claude/hooks/stop-disposition.test.mjs
+
+      # SW-114b (task 4136): the SubagentStart and SubagentStop hook shows each
+      # sub-agent on the Agents map, and it must never block a sub-agent.
+      # R7 — this step is the fence of that rule.
+      - name: subagent-report hook (blocking)
+        run: node --test .claude/hooks/subagent-report.test.mjs
 
       # ── The process fences (two-speed CI, 2026-10-19) ─────────────────────
       #
@@ -456,7 +468,12 @@ jobs:
       # nothing else in the tree reads. See customer_console.md §6(i)(2).
       TENANT_LADDER_DATABASE_URL: postgresql+psycopg://acb:acb@127.0.0.1:5434/acb_tenant
     steps:
+      # CIV-4e-1 (task 4495). Depth 2 keeps both parents of the merge commit.
+      # test_scanner_budget.py reads HEAD^1..HEAD, the PR's own change, as
+      # the `changes` job does. At depth 1 it would check no file.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       - name: Point the tests at the service containers
         env:

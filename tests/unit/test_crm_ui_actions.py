@@ -57,7 +57,21 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 
 #: The most planned rows the manifest may hold. A paid row lowers it in the
 #: same change. CRM-M2a set it from the count of the router (2026-11-08).
-PLANNED_CEILING = 90
+#: Task 3951 (CRM-M2e) paid five rows of the stages and lost reasons (90 to 85).
+#: Task 3954 (P-3) paid seven rows of the suggestions and the analysis (85 to 78).
+#: CRM-M3b (task 2041) raised it by one, for the dark route
+#: ``PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}``, a CRM-M2j row.
+#: The spec records why (crm_conversational.md "Built as (CRM-M3b)").
+#: Task 3953 (CRM-M2f, CRM-M2i) paid eight rows of the Field map and the plan (79 to 71).
+#: Task 3955 (CRM-M2h) paid six rows of the setup questions (71 to 65).
+#: Task 3994 (CRM-M2e) paid the two DELETE rows and the PUT of the order (65 to 62).
+#: P-3e (task 3955) paid the Undo of a dismissal, the clear of a pick and the PUT
+#: of the catalogue (62 to 59).
+#: Task 3952 (CRM-M2f, CRM-M2i) paid nine rows of the Field studio and the lead
+#: conversion map (59 to 50).
+#: P-3f (task 3956, CRM-M2g, CRM-M2h, CRM-M2l) paid nine rows of the business
+#: rules, the saved views and the digests (50 to 41).
+PLANNED_CEILING = 41
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

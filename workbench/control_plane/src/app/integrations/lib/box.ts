@@ -23,6 +23,7 @@
 import { OFFLINE_ACCESS, READ_SCOPE, scopeRows, type ScopeRow } from "@/app/connect/authorize/consent";
 
 import type { AgentConnection } from "./agents";
+import { productName } from "@/lib/brand";
 
 /** The default and the largest lifetime of a box token, in days (§10.9 q. 4). */
 export const BOX_DAYS_DEFAULT = 90;
@@ -204,7 +205,7 @@ const FAILED = "The token was not made. Try again.";
 /** Which act asked. A 404 means "flag off" for a mint only. */
 export type BoxOp = "mint" | "rotate" | "revoke";
 
-export const BOX_UNREACHABLE = "Metorite could not reach its server. Nothing changed. Try again in a minute.";
+export const BOX_UNREACHABLE = `${productName()} could not reach its server. Nothing changed. Try again in a minute.`;
 export const BOX_SIGNED_OUT = "Your session ended. Sign in again, then retry.";
 export const BOX_GONE = "This connection no longer exists. Refresh the list.";
 export const BOX_CROSS_SITE = "The request was refused as unsafe. Reload the page, then retry.";

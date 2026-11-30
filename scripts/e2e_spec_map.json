@@ -83,7 +83,7 @@
         "src/lib/savedViews/"
       ],
       "specs": [
-        "projects-*.spec.ts", "project-*.spec.ts", "agent-runs.spec.ts", "agent-questions*.spec.ts",
+        "projects-*.spec.ts", "project-*.spec.ts", "agent-runs.spec.ts", "agent-map-refresh.spec.ts", "agent-questions*.spec.ts",
         "chat-run-status.spec.ts", "rail-rows.spec.ts", "status-accent.spec.ts", "modal.spec.ts", "toast.spec.ts"
       ]
     },
@@ -155,7 +155,8 @@
       ],
       "specs": [
         "shell-presets.spec.ts", "rail-rows.spec.ts", "untrusted-html.spec.ts",
-        "agent-questions-doors.spec.ts", "app-title-bar.spec.ts", "studio-app-rail.spec.ts"
+        "agent-questions-doors.spec.ts", "app-title-bar.spec.ts", "studio-app-rail.spec.ts",
+        "workflow-card-height.spec.ts"
       ]
     }
   }

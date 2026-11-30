@@ -19,6 +19,7 @@ import {
   type QuestionRow,
   ageText,
   answerRoute,
+  agentName,
   askedLine,
   badgeCount,
   cappedLine,
@@ -37,6 +38,7 @@ import {
   readOnlyLine,
   runLine,
   tabLabel,
+  asksLine,
   whyTag,
 } from "./agentQuestions";
 
@@ -133,6 +135,14 @@ describe("the wire", () => {
     expect(row.can_answer).toBe(true);
   });
 
+  it("keeps the asked_you reason, and the card says Asks you only for it (AP-16)", () => {
+    const row = questionsPage({ rows: [wire({ why: "asked_you" })] }).rows[0];
+    expect(row.why).toBe("asked_you");
+    expect(asksLine(row.why)).toBe("Asks you");
+    expect(asksLine("created")).toBeNull();
+    expect(asksLine(null)).toBeNull();
+  });
+
   it("treats a missing can_answer as false", () => {
     const raw = wire();
     delete (raw as Record<string, unknown>).can_answer;
@@ -204,6 +214,7 @@ describe("the query", () => {
 
 describe("the row words", () => {
   it("tags why the reader sees a row", () => {
+    expect(whyTag("asked_you")).toBe("The agent asked you");
     expect(whyTag("created")).toBe("You created this task");
     expect(whyTag("assigned")).toBe("Assigned to you");
     expect(whyTag("my_agent")).toBe("Your agent asked");
@@ -331,5 +342,26 @@ describe("rows of an old query", () => {
   it("a failed read clears rows of another query and keeps rows of the same one", () => {
     expect(keepRowsAfterFailedRead(mine, everyone)).toBe(false);
     expect(keepRowsAfterFailedRead(mine, mine)).toBe(true);
+  });
+});
+
+
+describe("agentName (task 4071)", () => {
+  it("names the lane on its client when the run has a label", () => {
+    expect(agentName({ agent_name: "Box metorite-home", agent_label: "lane-devx" })).toBe(
+      "lane-devx on Box metorite-home",
+    );
+  });
+  it("falls back to the client, then to the label alone", () => {
+    expect(agentName({ agent_name: "Claude Code", agent_label: null })).toBe("Claude Code");
+    expect(agentName({ agent_name: "Claude Code" })).toBe("Claude Code");
+    expect(agentName({ agent_name: "Claude Code", agent_label: "   " })).toBe("Claude Code");
+    expect(agentName({ agent_name: null, agent_label: "lane-devx" })).toBe("lane-devx");
+    expect(agentName({ agent_name: null, agent_label: null })).toBeNull();
+  });
+  it("the asked line uses the lane", () => {
+    expect(askedLine({ agent_name: "Box metorite-home", agent_label: "lane-merge", asked_at: null }, NOW)).toBe(
+      "lane-merge on Box metorite-home asked",
+    );
   });
 });

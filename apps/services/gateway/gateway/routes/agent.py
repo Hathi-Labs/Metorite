@@ -26,6 +26,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -691,7 +692,7 @@ async def _apply_turn_decision(
             "text": text[:500],
             "appliedAt": "tool_boundary",
             "delivered": bool(signal.get("delivered")),
-        })
+        }, organization_id=current_tenant())
 
     _log.info(
         "agent.turn_steered",
@@ -1809,7 +1810,45 @@ async def _private_repo_refusal(slug: str) -> HTTPException | None:
     )
 
 
-@router.get("/config", summary="Fetch config.json from a GitHub agent repo or local path")
+def _registry_orgs() -> frozenset[str]:
+    # The one parse of AGENT_REGISTRY_ORGS. The chat push gate of the executor
+    # reads the same rule (``acb_auth.agent_operator``).
+    from acb_auth.agent_operator import registry_operator_orgs  # noqa: PLC0415
+
+    return registry_operator_orgs(str(get_settings().agent_registry_orgs or ""))
+
+
+async def _require_registry_operator(
+    user: UserContext = Depends(get_current_user),
+) -> None:
+    """Only the platform operator changes the agent registry.
+
+    ``agents:manage`` alone is not enough: every org's owner and admin hold
+    it. The registry is deployment-wide, a register clones a repo with the
+    operator's ``GITHUB_TOKEN`` (or reads a path on the server), and the code
+    runs inside the shared gateway. ``AGENT_REGISTRY_ORGS`` names the orgs
+    that may do it. Empty means none (fail closed). The org comes from the
+    server-side ``UserContext``, never from the request.
+    """
+    org = str(user.organization_id or "").strip().lower()
+    allowed = _registry_orgs()
+    if org and ("*" in allowed or org in allowed):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only the platform operator can change the agent registry.",
+    )
+
+
+@router.get(
+    "/config",
+    summary="Fetch config.json from a GitHub agent repo or local path",
+    # Task 4110: the same two checks as POST /agent. The read takes an
+    # absolute server path or a GitHub fetch with the org token, so a member
+    # who may not register an agent must not reach it. Fence:
+    # ``tests/unit/test_agent_observability_route_gate.py``.
+    dependencies=[require_permission("agents:manage"), Depends(_require_registry_operator)],
+)
 async def get_agent_config(
     repo: str,
     user: UserContext = Depends(get_current_user),
@@ -2041,38 +2080,22 @@ async def list_agents(
     # choice that would 403 on use.
     if not user.has_permission("agents:manage"):
         merged = [a for a in merged if user.can_run_agent(a["name"])]
+        # Task 4110: a server path and the install health of each agent are
+        # for an agent manager only. The trim makes a NEW dict for each
+        # entry, at the end, so it covers the static, dynamic and cached
+        # entries alike, and it never writes a shared registry dict.
+        merged = [
+            {k: v for k, v in a.items() if k not in MANAGER_ONLY_AGENT_KEYS}
+            for a in merged
+        ]
 
     return merged
 
 
-def _registry_orgs() -> frozenset[str]:
-    # The one parse of AGENT_REGISTRY_ORGS. The chat push gate of the executor
-    # reads the same rule (``acb_auth.agent_operator``).
-    from acb_auth.agent_operator import registry_operator_orgs  # noqa: PLC0415
-
-    return registry_operator_orgs(str(get_settings().agent_registry_orgs or ""))
-
-
-async def _require_registry_operator(
-    user: UserContext = Depends(get_current_user),
-) -> None:
-    """Only the platform operator changes the agent registry.
-
-    ``agents:manage`` alone is not enough: every org's owner and admin hold
-    it. The registry is deployment-wide, a register clones a repo with the
-    operator's ``GITHUB_TOKEN`` (or reads a path on the server), and the code
-    runs inside the shared gateway. ``AGENT_REGISTRY_ORGS`` names the orgs
-    that may do it. Empty means none (fail closed). The org comes from the
-    server-side ``UserContext``, never from the request.
-    """
-    org = str(user.organization_id or "").strip().lower()
-    allowed = _registry_orgs()
-    if org and ("*" in allowed or org in allowed):
-        return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Only the platform operator can change the agent registry.",
-    )
+#: The keys of a GET /agent item that only a holder of ``agents:manage``
+#: reads (task 4110). ``local_path`` is a path on the server, and
+#: ``dep_status`` is the install health of the agent workspace.
+MANAGER_ONLY_AGENT_KEYS: frozenset[str] = frozenset({"local_path", "dep_status"})
 
 
 #: The 403 detail of the self-mutation queue, for an org that may not review.
@@ -2281,7 +2304,13 @@ async def register_agent(
     # registered ``worker`` would share ``cache_root/worker`` with the spawn child.
     # STU-G1: the name of a pack-only owner is reserved too, so no registered
     # agent shows in a list under the name of an owner that never runs.
+    # SBX-4b1 (agent_sandbox.md §12.4 decision 11): the broker names
+    # `user-tool` and `compute` are reserved too, because a registered agent
+    # with either name would share the container key of a broker step.
+    from acb_skills.agent_paths import BROKER_AGENT_NAMES
+
     reserved = {a["name"] for a in (*_INTERNAL_AGENTS, *_PACK_OWNER_AGENTS)}
+    reserved |= BROKER_AGENT_NAMES
     if req.name.strip().lower() in reserved:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -2704,6 +2733,7 @@ def _mint_run_row(
     from gateway.routes.chat import (
         MessageRecord,
         _ensure_session,
+        _newest_stamp,
         _upsert_messages,
     )
 
@@ -2724,7 +2754,11 @@ def _mint_run_row(
             error=str(exc)[:200],
         )
         return
+    # Task 4146: the turn goes after every row of the chat. The read shares
+    # this call's time budget, and a failed read gives None.
+    newest = _newest_stamp(thread_id, organization_id=organization_id)
     if prompt is not None:
+        prompt = _prompt_after(prompt, newest)
         _write_prompt_row(
             thread_id, prompt, member=member, agent_name=agent_name,
             organization_id=organization_id,
@@ -2734,7 +2768,7 @@ def _mint_run_row(
             thread_id,
             [MessageRecord(
                 id=message_id, role="assistant", content="",
-                timestamp=int(time.time() * 1000),
+                timestamp=_mint_stamp(int(time.time() * 1000), prompt, newest),
                 author_email=agent_name, author_kind="agent",
             )],
             actor_email=run_member, agent_name=agent_name,
@@ -2814,6 +2848,38 @@ class PromptToSave(BaseModel):
     member_typed: bool = False
 
 
+def _mint_stamp(
+    now_ms: int, prompt: PromptToSave | None, newest: int | None = None,
+) -> int:
+    """The stamp of a run's agent row (task 4146).
+
+    It is the server's clock, and one millisecond after the run's prompt at
+    least. The prompt is stamped first, in the same worker call, so the two
+    can share one millisecond. The gateway then sorts by ``id``, and a random
+    id puts the reply above its prompt. *newest* is the newest stamp of the
+    chat (``chat._newest_stamp``), and the row goes after it too.
+    """
+    stamp = now_ms
+    if prompt is not None:
+        stamp = max(stamp, prompt.timestamp_ms + 1)
+    if newest is not None:
+        stamp = max(stamp, newest + 1)
+    return stamp
+
+
+def _prompt_after(prompt: PromptToSave, newest: int | None) -> PromptToSave:
+    """*prompt*, stamped after every row of its chat (task 4146).
+
+    *newest* is the newest stamp of the chat, read before the write
+    (``chat._newest_stamp``). A slow browser clock, or a row that code from
+    before task 4146 saved with a fast stamp, would otherwise sort the new
+    turn above the reply before it. With no read, the stamp stays.
+    """
+    if newest is None or prompt.timestamp_ms > newest:
+        return prompt
+    return prompt.model_copy(update={"timestamp_ms": newest + 1})
+
+
 def prompt_to_save(
     *, thread_id: str | None, message_id: str, text: str, timestamp: Any,
     actor: str, room: Any, supersedes: str = "", card_answer: Any = None,
@@ -2837,6 +2903,11 @@ def prompt_to_save(
     could sort this turn above the reply before it. With no stamp, the server
     clock is used.
 
+    Task 4146: the stamp is never after the server's clock. The reply carries
+    the server's clock (the mint, the chat proxy's checkpoint), so a fast
+    browser clock sorted the reply above its prompt for every later read. A
+    slow browser clock keeps its own stamp, as before.
+
     *typed* is the request's mark (WS-63 D-PZ-37): True only when the member
     typed the turn in the message box. A card answer is never typed, so the
     mark of a card answer is False.
@@ -2853,9 +2924,11 @@ def prompt_to_save(
         return None
     if not getattr(room, "can_send", False):
         return None
+    now = int(time.time() * 1000)
     ts = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else 0
     if not 0 < ts < 2**53:
-        ts = int(time.time() * 1000)
+        ts = now
+    ts = min(ts, now)
     # An edit keeps its "Edited" marker after a reload, as the browser's own
     # save writes it (lib/chatEdit.ts `editedMarker`).
     marker = [{"name": "edited", "value": {"supersedes": supersedes}}] if supersedes else []
@@ -2931,7 +3004,7 @@ def _save_steered_prompt(
     the answer to a steer. A steer starts no run, so no mint shares this
     call. The chat row is made first when it is missing.
     """
-    from gateway.routes.chat import _ensure_session
+    from gateway.routes.chat import _ensure_session, _newest_stamp
 
     try:
         _ensure_session(
@@ -2945,9 +3018,11 @@ def _save_steered_prompt(
             error=str(exc)[:200],
         )
         return False
+    # Task 4146: the steer goes after every row of the chat.
+    newest = _newest_stamp(thread_id, organization_id=organization_id)
     return _write_prompt_row(
-        thread_id, prompt, member=member, agent_name=agent_name,
-        organization_id=organization_id,
+        thread_id, _prompt_after(prompt, newest), member=member,
+        agent_name=agent_name, organization_id=organization_id,
     )
 
 
@@ -3071,6 +3146,80 @@ class _RunTiming:
 
     def fields(self) -> dict[str, Any]:
         return {**self._marks, "total_ms": self._ms(), "outcome": self.outcome}
+
+
+def _send_once_id(
+    *, org: str | None, thread_id: str | None, member: str, room: Any,
+    raw_id: str, supersedes: str, continuation: bool, followup: bool,
+) -> str:
+    """The id that keys this send (HRD-17a), or ``""`` for the old path.
+
+    The checks run in this order, and the flag read is the first, so with
+    the flag off nothing else runs and no Redis call is made (R10). A send
+    keys only with an org and a member of the session, a thread, a room
+    (the reader's right to the room is checked above), and a valid id
+    (R7). An edit, a RESUME-2a continuation and a steer follow-up never key
+    (R8): each one is no repeat of an earlier send.
+    """
+    from orchestrator.send_once import send_id, send_once_on
+
+    if not send_once_on(org):
+        return ""
+    if not (thread_id and (member or "").strip() and room is not None):
+        return ""
+    if supersedes or continuation or followup:
+        return ""
+    return send_id(raw_id)
+
+
+def _send_once_answer(
+    thread_id: str, run_id: str, *, replay: bool, room: Any = None,
+) -> StreamingResponse:
+    """The answer to a repeat of a send (HRD-17a, R1 and R2). It starts no
+    run. ``X-Run-Id`` names the stored run, because the BFF binds its reader
+    to it (``lib/runBinding.ts``).
+
+    *replay*: the stream holds the stored run, so the ONE replay sends it,
+    live or final. Else the run is final and its stream is gone or holds a
+    newer run, so the answer is one ``RUN_FINISHED`` of the stored run, and
+    the client reads the saved row.
+
+    *room* is the ``RoomAccess`` of the stream door. The replay then follows
+    the RESUME-2d rule of `/reconnect` (:func:`_replay_ok`). A member who
+    may not see the whole run gets only the end frame with ``withheld: true``.
+    """
+    async def _events() -> AsyncIterator[str]:
+        if replay:
+            async for line in _replay_run_events(
+                thread_id, "0-0", expect_run_id=run_id, room=room,
+            ):
+                yield line
+        else:
+            yield "data: " + json.dumps(
+                {"type": "RUN_FINISHED", "runId": run_id, "threadId": thread_id},
+            ) + "\n\n"
+
+    _log.info("agent.send_once_repeat", thread_id=thread_id[:12],
+              run_id=run_id[:12], replay=replay)
+    return StreamingResponse(
+        _events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+            "X-Run-Id": run_id,
+        },
+    )
+
+
+def _send_once_refused(error: str, message: str, thread_id: str) -> HTTPException:
+    """The 409 of a send that the key refuses (HRD-17a, R6 and BUSY)."""
+    _log.info("agent.send_once_refused", error=error, thread_id=thread_id[:12])
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"error": error, "message": message, "threadId": thread_id},
+    )
 
 
 @router.post("/run/stream", summary="Stream a named agent run as AG-UI SSE events")
@@ -3254,6 +3403,51 @@ async def run_agent_stream_endpoint(
     from orchestrator.steer import TurnDecision as _FuDecision  # noqa: PLC0415
 
     _followup = bool(req.payload.pop("steer_followup", None)) and not _supersedes
+
+    # ── One send runs once (HRD-17a, chat_failure_modes.md §6) ──────────────
+    # After the room check and the edit guard, and before the route decision
+    # and the run cap. So a repeat starts no run, takes no cap slot, fires no
+    # room event, mints no row and saves no second user row. The org and the
+    # member are the session's. `orchestrator/send_once.py` holds the rules.
+    _send_claim: Any = None
+    _send_id = _send_once_id(
+        org=_room_org, thread_id=req.thread_id, member=actor_email, room=room,
+        raw_id=_new_user_id, supersedes=_supersedes,
+        continuation=_resume_launch is not None, followup=_followup,
+    )
+    if _send_id:
+        from orchestrator import send_once
+
+        _once = await send_once.begin(
+            str(_room_org), req.thread_id or "", actor_email, _send_id, _sent_words,
+        )
+        if _once.kind == send_once.NEW:
+            _send_claim = _once.claim
+        elif _once.kind in (send_once.REPLAY, send_once.FINISHED):
+            return _send_once_answer(
+                req.thread_id or "", _once.run_id,
+                replay=_once.kind == send_once.REPLAY, room=room,
+            )
+        elif _once.kind == send_once.REUSED:
+            raise _send_once_refused(
+                "send_id_reused",
+                "This message id was sent before with other words. "
+                "Send the new words as a new message.",
+                req.thread_id or "",
+            )
+        elif _once.kind == send_once.BUSY:
+            raise _send_once_refused(
+                "send_in_progress",
+                "This message is still starting. Wait a moment, then try again.",
+                req.thread_id or "",
+            )
+        # OPEN: Redis did not answer, so the send takes the old path (R10).
+
+    async def _release_send_claim() -> None:
+        # The send started no run, so its claim goes (HRD-17a).
+        if _send_claim is not None:
+            await _send_claim.release()
+
     if _resume_launch is not None:
         # RESUME-2a: `_resume_from_row` found the thread at rest and claimed
         # the row, so this run ENGAGEs. Its message stays empty: the
@@ -3312,6 +3506,7 @@ async def run_agent_stream_endpoint(
             thread_id=_cap_thread,
         )
         if not _admission.admitted:
+            await _release_send_claim()
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={
@@ -3327,7 +3522,9 @@ async def run_agent_stream_endpoint(
         )
 
     if _room_event is not None:
-        await publish_room_event(req.thread_id or "", _room_event)
+        await publish_room_event(
+            req.thread_id or "", _room_event, organization_id=_room_org,
+        )
 
     _taken_steers: list[dict[str, Any]] = []
     _TAKEN_STEERS.set(_taken_steers)
@@ -3350,9 +3547,13 @@ async def run_agent_stream_endpoint(
     # reaches it. Any other route drops it.
     if _card_draft is not None and _decision.route.name == "STEER":
         await _keep_card_draft(user, req.thread_id or "", _card_draft)
-    _steered = await _apply_turn_decision(
-        _decision, req, agent_name, actor_email, room,
-    )
+    try:
+        _steered = await _apply_turn_decision(
+            _decision, req, agent_name, actor_email, room,
+        )
+    except Exception:
+        await _release_send_claim()
+        raise
 
     async def _give_back_taken() -> None:
         # A refusal after ENGAGE starts no run: the steers it took go back.
@@ -3383,6 +3584,9 @@ async def run_agent_stream_endpoint(
         # recovery that steered) starts no run, so its reservation goes.
         if _decision.route.name == "ENGAGE":
             await _release_cap_slot()
+        # HRD-17a: a steer, a stop and a dropped turn start no run, so the
+        # claim goes. A repeat of a steer then steers again (PROPOSED).
+        await _release_send_claim()
         return _steered
 
     # A second follow-up, or a new run, took the steers between the gate and
@@ -3633,6 +3837,7 @@ async def run_agent_stream_endpoint(
         # The run will not start, so its cap reservation goes too.
         await _release_cap_slot()
         await _give_back_taken()
+        await _release_send_claim()
         raise
 
     # Edit, step 3: every refusal is behind us, so the old turn and its
@@ -3767,6 +3972,21 @@ async def run_agent_stream_endpoint(
         # which the fold reads too (`_run_record` above).
         "record": _run_record,
     }
+    if _send_claim is not None:
+        # HRD-17a (R4): the run notes its RUN_ERROR, and its end deletes the
+        # key after an error, a Stop or no start. The lines pass unchanged.
+        agent_gen = _send_claim.watch(agent_gen)
+
+        async def _persist_then_settle() -> None:
+            # The Stop mark is read FIRST: a new send of the thread clears it
+            # while the fold below runs.
+            _stopped = await _send_claim.was_stopped()
+            try:
+                await _persist_on_complete()
+            finally:
+                await _send_claim.settle_end(stopped=_stopped)
+
+        _detached["on_complete"] = _persist_then_settle
 
     if _resume_launch is not None:
         # RESUME-2a: no request reads a continuation run, so it starts with
@@ -3849,6 +4069,21 @@ async def run_agent_stream_endpoint(
 
     async def _serve_run(timing: _RunTiming):
         try:
+            # HRD-17a: the claim of this send moves to its run BEFORE the run
+            # starts, in ONE compare and set, inside this `try`, so the
+            # `finally` below covers a cancel during the move. When another
+            # request took the key (it read this claim as stale), this one
+            # starts nothing. The cap reservation stays: it is keyed by the
+            # thread, so it is the other request's too, and it lapses.
+            if _send_claim is not None and not await _send_claim.start(run_id):
+                await _give_back_taken()
+                timing.outcome = "send_taken"
+                yield "data: " + json.dumps({
+                    "type": "RUN_ERROR",
+                    "message": "This message is running in another request.",
+                    "code": "send_in_progress",
+                }) + "\n\n"
+                return
             async for evt in run_detached(
                 thread_id, agent_gen,
                 organization_id=_organization_id, **_detached,
@@ -3868,6 +4103,7 @@ async def run_agent_stream_endpoint(
             )
             await _release_cap_slot()
             await _give_back_taken()
+            await _release_send_claim()  # HRD-17a: no run started
             timing.outcome = "superseded"
             yield "data: " + json.dumps({
                 "type": "RUN_ERROR",
@@ -3894,8 +4130,20 @@ async def run_agent_stream_endpoint(
             # These lines are SSE text, so the marks stay empty. The outcome
             # says why, not "disconnected".
             timing.outcome = "direct"
+            # HRD-17a (R11): no relay holds this run, so no repeat can replay
+            # it. The key goes.
+            await _release_send_claim()
             async for line in agent_gen:
                 yield line
+        finally:
+            # HRD-17a: a cancel while `start_detached` ran (the client left)
+            # starts no drain, so no run end settles the key. With no drain
+            # and no pulled line, the run never began, and the key goes.
+            if _send_claim is not None and not _send_claim.pulled:
+                from orchestrator.stream_relay import get_detached_task as _task_of
+
+                if _task_of(thread_id) is None:
+                    _send_claim.release_soon()
 
     return StreamingResponse(
         _serve(),
@@ -4012,6 +4260,58 @@ def _plain_409() -> HTTPException:
         detail="No pending question matches that request_id "
         "(the run may have already finished).",
     )
+
+
+#: HRD-16: the 409 detail of an answer that a run already took. The browser
+#: reads it (``respondInput.ts`` ``answeredOnceOf``), says that someone
+#: answered the card, and sends nothing again. Owner decision 2026-11-23.
+ANSWERED_ONCE = "answered_once"
+
+
+def _answered_once_409(by_you: bool | None = None) -> HTTPException:
+    """The 409 of a repeat answer or decline that a run already took.
+
+    Task 4036: ``by_you`` is True when the session's member gave the answer
+    that the run took, and False when another member did. The browser keeps
+    the words out of the composer unless it reads False, so a member whose
+    phone lost the first response never sends the same answer twice. With
+    no responder in the mark or the session, the detail has no ``by_you``.
+    """
+    detail: dict[str, Any] = {
+        "error": ANSWERED_ONCE,
+        "message": (
+            "You already answered this card." if by_you
+            else "Someone already answered this card."
+        ),
+    }
+    if by_you is not None:
+        detail["by_you"] = by_you
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+#: Task 4036: how long the route waits for a run on another event loop to say
+#: whether it took the answer. That callback runs in a few milliseconds. On a
+#: timeout the route counts the answer as taken, as it did before.
+_TAKE_WAIT_SECONDS = 2.0
+
+
+async def _cross_loop_take(delivered: bool, taken: Any) -> bool:
+    """*delivered*, read again for a run on another event loop.
+
+    ``executor.resolve_user_input`` sets *taken* running only for such a run.
+    A pending *taken* means the run is on this loop, so *delivered* is final.
+    A Future that ``pending_ask.park`` popped first takes nothing (False).
+    Then the route sets no mark, and the answer goes on to the late path.
+    """
+    import asyncio  # noqa: PLC0415
+
+    if not delivered or not (taken.running() or taken.done()):
+        return delivered
+    try:
+        return bool(await asyncio.wait_for(asyncio.wrap_future(taken), _TAKE_WAIT_SECONDS))
+    except Exception:  # noqa: BLE001 — a slow loop keeps the old answer
+        _log.warning("agent.user_input_take_unknown")
+        return True
 
 
 async def _resumable_row(
@@ -4574,6 +4874,7 @@ async def respond_user_input(
     queued as a separate chat message.
     """
     import asyncio  # noqa: PLC0415
+    import concurrent.futures  # noqa: PLC0415
 
     from orchestrator.executor import resolve_user_input  # noqa: PLC0415
 
@@ -4605,10 +4906,15 @@ async def respond_user_input(
     _responder = (getattr(user, "email", None) or "").strip().lower() or None
     # A decline ("Not now", owner request 2026-10-18) resolves it too, so
     # the run RESUMES and reads the decline as its tool result.
+    # Task 4036: a run on another event loop says later whether it took the
+    # answer. One that the park ended first took nothing, so the route sets
+    # no mark, and the answer goes on to the late path.
+    _taken: concurrent.futures.Future[bool] = concurrent.futures.Future()
     delivered = resolve_user_input(
         req.request_id, req.answer, req.was_freeform, thread_id=req.thread_id,
-        responder=_responder, declined=req.declined,
+        responder=_responder, declined=req.declined, taken=_taken,
     )
+    delivered = await _cross_loop_take(delivered, _taken)
     # Cross-worker (P1-2): the run may be parked on another worker.  Relay the
     # answer over the control bus so the owning worker resolves its own Future.
     _command: dict[str, Any] = {
@@ -4625,6 +4931,13 @@ async def respond_user_input(
         from orchestrator.stream_relay import dispatch_control  # noqa: PLC0415
 
         delivered = await dispatch_control(req.thread_id, _command)
+    _org_id = getattr(user, "organization_id", None)
+    if delivered:
+        # HRD-16: a run took this answer. A repeat of it acts on nothing.
+        # Task 4036: the mark names the session's member, never the body's.
+        from orchestrator.answer_once import mark_answered  # noqa: PLC0415
+
+        await mark_answered(_org_id, req.thread_id, req.request_id, responder=_responder)
     if delivered and not req.declined:
         # EM-CR (email_app_master_plan.md §18, review of #1191): the record of
         # a reply card's answer, only AFTER the thread that owns the card took
@@ -4638,6 +4951,24 @@ async def respond_user_input(
             getattr(user, "organization_id", None), req.request_id, _responder or "",
             req.answer, req.thread_id,
         )
+    if not delivered:
+        # HRD-16: a double tap or a retry of an answer or a decline that a run
+        # already took. It starts nothing (no resume, no resend), so it acts
+        # once. The check comes BEFORE the late-decline resume below.
+        from orchestrator.answer_once import answered_by, same_responder  # noqa: PLC0415
+
+        _marked = await answered_by(_org_id, req.thread_id, req.request_id)
+        if _marked is not None:
+            _by_you = same_responder(_marked, _responder)
+            _log.info(
+                "agent.user_input_repeat", request_id=req.request_id[:12], by_you=_by_you,
+            )
+            # A 409 that names the repeat, so the second device reads "someone
+            # answered it" and never a false success (chat_run_continuity.md
+            # scenario 6). The browser sends nothing again on it, and the route
+            # skips the restart path, so nothing acts twice. Task 4036: it says
+            # when the same member answered, so the words stay out of the box.
+            raise _answered_once_409(_by_you)
     if not delivered and req.declined:
         # RESUME-4a-2 (D-RES-9): a late decline of a parked plain card with a
         # stored call starts a short continuation that runs no tool, so the
@@ -4724,6 +5055,125 @@ async def respond_user_input(
     return {"ok": True, "declined": True} if req.declined else {"ok": True}
 
 
+def _another_run(evt: dict[str, Any], expect_run_id: str | None) -> bool:
+    """True when *evt* starts a run that is not *expect_run_id* (HRD-17a).
+
+    The idea of ``chat_fold``'s ``expect_run_id``: the stream is per thread,
+    so a newer run that reset it must never pass as the run asked for. With
+    no *expect_run_id* nothing is another run, so ``/reconnect`` is as
+    before.
+    """
+    if expect_run_id is None or evt.get("type") != "RUN_STARTED":
+        return False
+    return str(evt.get("runId") or "") != expect_run_id
+
+
+async def _replay_run_events(
+    thread_id: str, since: str = "0-0", *, expect_run_id: str | None = None,
+    room: Any = None,
+) -> AsyncIterator[str]:
+    """The SSE lines of the thread's run: the replay, then the live tail.
+
+    The ONE replay of a run (HRD-17a). ``GET /run/{thread_id}/reconnect``
+    calls it with no *expect_run_id*, and gets the lines of before, byte for
+    byte. A repeat of a send (``orchestrator.send_once``) calls it with the
+    stored run id. Then a ``RUN_STARTED`` of another run ends the replay with
+    a ``RUN_FINISHED`` of the stored run, so a newer run is never sent, and
+    the last ``RUN_FINISHED`` names the stored run. Each caller checks the
+    reader's right to the room first.
+
+    RESUME-2d (D-RES-10): `/reconnect` and a repeat of a send both pass the
+    ``RoomAccess`` of their guard as *room*, so both follow one rule. A
+    reader who may not see the whole run gets only the end frame with
+    ``withheld: true`` (:func:`_replay_ok`). With no *room* (no rooms layer)
+    the check passes, as ``_replay_ok`` does for ``None``.
+    """
+    import json as _json
+
+    from orchestrator.stream_relay import is_active  # noqa: PLC0415
+    from orchestrator.stream_relay import (replay_events, stream_exists,
+                                           subscribe_events)
+
+    _finished = _reconnect_end(thread_id, run_id=expect_run_id)
+
+    # Phase 1: Replay missed events.
+    # Local _stream_id values (e.g. "local-1718123456789-5#42") are minted
+    # by the executor for the initial SSE stream (before the Redis entry ID
+    # is known).  Redis XREAD doesn't understand them, so fall back to
+    # "0-0".  Streams are reset per run (mark_active(reset=True)), so a
+    # full replay covers exactly the current run, and the frontend clears
+    # its partial message before replay (deltas have no id-dedup, so
+    # re-appending would double text) — full replay is the SAFE default.
+    #
+    # P1-5 note: the trailing "#<n>" ordinal on a local cursor is a real
+    # per-thread emit count (stream is reset per run; events push in
+    # emission order), so a future client that PRESERVES its partial could
+    # resume by skipping the first <n> entries. That optimisation is gated
+    # on client-side delta de-duplication + a UI drive to prove no doubling
+    # (see core_loop_unification §D1 follow-ups); the plumbing is in place.
+    _since = since
+    if _since.startswith("local-"):
+        _since = "0-0"
+
+    # A dead run never holds a reconnect open (incident 2026-10-09). Its
+    # flag outlives its process, and Phase 2 below would then wait on it
+    # for up to an hour, with the chat showing "Reconnecting…". Close it
+    # first: the replay then carries its "interrupted" marker and ends.
+    try:
+        from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
+
+        if await is_active(thread_id) and await run_liveness(thread_id) == "dead":
+            from gateway.chat_recovery import recover_dead_run  # noqa: PLC0415
+
+            await recover_dead_run(thread_id, why="reconnect")
+    except Exception:  # noqa: BLE001 — never block a replay on this check
+        _log.warning("agent.reconnect_liveness_failed", thread_id=thread_id[:12])
+
+    # RESUME-2d (D-RES-10): the whole run or none of it. A reader who may
+    # not see the whole run gets no event of it, only the end frame with
+    # `withheld: true`, so the chat does not attach to the run again.
+    if not await _replay_ok(thread_id, room):
+        _log.info("agent.reconnect_replay_withheld", thread_id=thread_id[:12])
+        yield _reconnect_end(thread_id, withheld=True, run_id=expect_run_id)
+        return
+
+    # Track the replay cursor so Phase 2 subscribes from the exact spot —
+    # subscribing from "$" would silently drop any events pushed between
+    # replay end and subscribe start.
+    _cursor = _since
+    if await stream_exists(thread_id):
+        # Drain in batches until exhausted — a single 500-event read would
+        # silently truncate the tail of long, tool-heavy runs on reconnect.
+        while True:
+            missed = await replay_events(thread_id, since_id=_cursor, count=500)
+            if not missed:
+                break
+            for evt in missed:
+                if _another_run(evt, expect_run_id):
+                    yield _finished
+                    return
+                _eid = evt.get("_stream_id")
+                if _eid:
+                    _cursor = _eid
+                yield f"data: {_json.dumps(evt)}\n\n"
+            if len(missed) < 500:
+                break
+
+    # Phase 2: If agent is still active, subscribe to live events from
+    # the cursor (no gap with Phase 1).
+    if await is_active(thread_id):
+        async for evt in subscribe_events(thread_id, since_id=_cursor):
+            if _another_run(evt, expect_run_id):
+                yield _finished
+                return
+            yield f"data: {_json.dumps(evt)}\n\n"
+    else:
+        # Agent finished — emit RUN_FINISHED so the frontend translator
+        # (translateAndPersistStream) maps it to {"type":"done"} and the
+        # UI exits the reconnecting state.
+        yield _finished
+
+
 @router.get(
     "/run/{thread_id}/reconnect",
     summary="Reconnect to a running (or recently finished) agent stream",
@@ -4749,11 +5199,6 @@ async def reconnect_agent_stream(
     Falls back to an empty ``"done"`` event if the stream has expired.
     """
     import asyncio as _asyncio
-    import json as _json
-
-    from orchestrator.stream_relay import is_active  # noqa: PLC0415
-    from orchestrator.stream_relay import (replay_events, stream_exists,
-                                           subscribe_events)
 
     # Membership guard: the replayed stream contains the whole conversation —
     # text, tool args, reasoning — so it must never be readable by someone
@@ -4776,77 +5221,11 @@ async def reconnect_agent_stream(
         actor=actor[:20],
     )
 
-    async def _event_generator():
-        # Phase 1: Replay missed events.
-        # Local _stream_id values (e.g. "local-1718123456789-5#42") are minted
-        # by the executor for the initial SSE stream (before the Redis entry ID
-        # is known).  Redis XREAD doesn't understand them, so fall back to
-        # "0-0".  Streams are reset per run (mark_active(reset=True)), so a
-        # full replay covers exactly the current run, and the frontend clears
-        # its partial message before replay (deltas have no id-dedup, so
-        # re-appending would double text) — full replay is the SAFE default.
-        #
-        # P1-5 note: the trailing "#<n>" ordinal on a local cursor is a real
-        # per-thread emit count (stream is reset per run; events push in
-        # emission order), so a future client that PRESERVES its partial could
-        # resume by skipping the first <n> entries. That optimisation is gated
-        # on client-side delta de-duplication + a UI drive to prove no doubling
-        # (see core_loop_unification §D1 follow-ups); the plumbing is in place.
-        _since = since
-        if _since.startswith("local-"):
-            _since = "0-0"
-
-        # A dead run never holds a reconnect open (incident 2026-10-09). Its
-        # flag outlives its process, and Phase 2 below would then wait on it
-        # for up to an hour, with the chat showing "Reconnecting…". Close it
-        # first: the replay then carries its "interrupted" marker and ends.
-        try:
-            from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
-
-            if await is_active(thread_id) and await run_liveness(thread_id) == "dead":
-                from gateway.chat_recovery import recover_dead_run  # noqa: PLC0415
-
-                await recover_dead_run(thread_id, why="reconnect")
-        except Exception:  # noqa: BLE001 — never block a replay on this check
-            _log.warning("agent.reconnect_liveness_failed", thread_id=thread_id[:12])
-
-        # RESUME-2d (D-RES-10): the whole run or none of it. A reader who may
-        # not see the whole run gets no event of it, only the end frame with
-        # `withheld: true`, so the chat does not attach to the run again.
-        if not await _replay_ok(thread_id, room):
-            _log.info("agent.reconnect_replay_withheld", thread_id=thread_id[:12])
-            yield _reconnect_end(thread_id, withheld=True)
-            return
-
-        # Track the replay cursor so Phase 2 subscribes from the exact spot —
-        # subscribing from "$" would silently drop any events pushed between
-        # replay end and subscribe start.
-        _cursor = _since
-        if await stream_exists(thread_id):
-            # Drain in batches until exhausted — a single 500-event read would
-            # silently truncate the tail of long, tool-heavy runs on reconnect.
-            while True:
-                missed = await replay_events(thread_id, since_id=_cursor, count=500)
-                if not missed:
-                    break
-                for evt in missed:
-                    _eid = evt.get("_stream_id")
-                    if _eid:
-                        _cursor = _eid
-                    yield f"data: {_json.dumps(evt)}\n\n"
-                if len(missed) < 500:
-                    break
-
-        # Phase 2: If agent is still active, subscribe to live events from
-        # the cursor (no gap with Phase 1).
-        if await is_active(thread_id):
-            async for evt in subscribe_events(thread_id, since_id=_cursor):
-                yield f"data: {_json.dumps(evt)}\n\n"
-        else:
-            # Agent finished — emit RUN_FINISHED so the frontend translator
-            # (translateAndPersistStream) maps it to {"type":"done"} and the
-            # UI exits the reconnecting state.
-            yield _reconnect_end(thread_id)
+    async def _event_generator() -> AsyncIterator[str]:
+        # HRD-17a: the ONE replay, shared with the send-once repeat. The
+        # room carries the RESUME-2d rule into it.
+        async for line in _replay_run_events(thread_id, since, room=room):
+            yield line
 
     return StreamingResponse(
         _event_generator(),
@@ -4859,7 +5238,9 @@ async def reconnect_agent_stream(
     )
 
 
-def _reconnect_end(thread_id: str, *, withheld: bool = False) -> str:
+def _reconnect_end(
+    thread_id: str, *, withheld: bool = False, run_id: str | None = None,
+) -> str:
     """The end frame of a reconnect: the frame when nothing is left to replay.
 
     The frontend translator maps it to ``{"type": "done"}``, and the chat
@@ -4867,10 +5248,15 @@ def _reconnect_end(thread_id: str, *, withheld: bool = False) -> str:
     run gets the same frame with ``withheld: true``. The chat then does not
     attach to that run again while the server lists it
     (``runStatus.ts``, ``attach_withheld``). The frame with no marker keeps
-    its bytes."""
+    its bytes.
+
+    *run_id* (HRD-17a): a repeat of a send names its stored run in the frame.
+    With no *run_id* the frame names the thread, as before."""
     import json as _json
 
-    evt: dict[str, Any] = {"type": "RUN_FINISHED", "runId": thread_id, "threadId": thread_id}
+    evt: dict[str, Any] = {
+        "type": "RUN_FINISHED", "runId": run_id or thread_id, "threadId": thread_id,
+    }
     if withheld:
         evt["withheld"] = True
     return f"data: {_json.dumps(evt)}\n\n"

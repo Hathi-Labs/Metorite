@@ -43,7 +43,7 @@ import { DismissableCard } from "@/components/ToolCardShell";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import { useDismissedToolCards, dismissToolCard } from "@/lib/dismissedTools";
 import { curlyQuotes } from "@/lib/receiptText";
-import { LANGUAGES } from "@/app/settings/assistant/lib/profile";
+import { LANGUAGES, VOICE_LANGUAGE_LABELS, type VoiceLanguage } from "@/app/settings/assistant/lib/profile";
 import { G_SETTLED, G_TINTED } from "@/components/glassCard";
 
 /** Each profile write, by the label of its receipt. */
@@ -261,6 +261,10 @@ export function profileReceiptBody(name: string, args: Record<string, unknown> |
     if (str(value.name)) lines.push(`Call you ${str(value.name)}`);
     if (typeof value.formality === "string" && FORMALITY_WORDS[value.formality]) lines.push(FORMALITY_WORDS[value.formality]);
     if (typeof value.greeting === "string" && GREETING_WORDS[value.greeting]) lines.push(GREETING_WORDS[value.greeting]);
+  } else if (a.key === "voice_language") {
+    // VLANG-1: the plain label, never the code.
+    const label = typeof value.language === "string" ? VOICE_LANGUAGE_LABELS[value.language as VoiceLanguage] : "";
+    if (label) lines.push(`Voice input: ${label}`);
   }
   return lines.join("\n");
 }
@@ -311,7 +315,8 @@ export function ProfileResultCard({ event: e }: { event: ToolEvent }) {
   const tone = failed ? "text-destructive" : neutral ? "text-muted-foreground" : "text-success";
   // A replace (PZ-6b) is a PATCH of a fact: its Undo PATCHes the old text back.
   const replaced = e.name === "profile_remember" && undo?.op === "patch";
-  const label = replaced ? "Replaced in your profile" : meta.label;
+  const voice = e.name === "profile_set" && e.args?.key === "voice_language";
+  const label = replaced ? "Replaced in your profile" : voice ? "Changed your voice input language" : meta.label;
   const title = failed || declined ? "Not saved" : status === "duplicate" ? "Already saved" : label;
   const icon = failed || declined ? "X" : status === "duplicate" ? "Check" : replaced ? "Replace" : meta.icon;
 

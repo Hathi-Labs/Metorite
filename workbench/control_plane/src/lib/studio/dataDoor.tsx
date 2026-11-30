@@ -27,12 +27,18 @@ export interface RowsMeta {
   atLeast?: number;
   /** A tree read stopped at its cap. The rows are the first nodes only (D18-2b). */
   truncated?: boolean;
+  /**
+   * REL-R1. The title of each record that a relation cell of the answer names:
+   * `{<record id>: <title or null>}`. A null means the viewer may not read the record, or
+   * it is not there, and a block then shows "Restricted". A core target has no entry.
+   */
+  names?: Record<string, string | null>;
 }
 const META = Symbol.for("studio.rowsMeta");
 
 /** Attach the paging facts of an answer to its rows. Returns the same array. */
 export function withMeta(rows: Row[], meta: RowsMeta): Row[] {
-  if (meta.total === undefined && meta.atLeast === undefined && meta.truncated !== true) return rows;
+  if (meta.total === undefined && meta.atLeast === undefined && meta.names === undefined && meta.truncated !== true) return rows;
   Object.defineProperty(rows, META, { value: meta, enumerable: false, configurable: true });
   return rows;
 }
@@ -205,12 +211,20 @@ export function pressAction(
 }
 
 /**
+ * The words of a browser for a request that did not arrive: Chrome, Firefox and Safari
+ * (the iPhone says "Load failed"). Each one starts the message, so a rule text of an app
+ * that holds such a word in the middle gets no Retry.
+ */
+const NETWORK_FAULT = /^(?:failed to fetch|load failed|networkerror|network request failed|the network connection was lost|the internet connection appears to be offline|the request timed out|signal timed out)/i;
+
+/**
  * Can the member try the read again? The door words a wait or a network fault with
  * "Try again", and nothing else can change by a retry (a 404, a 403, a sign-in). A
- * generic fault with no sentence can be tried again.
+ * generic fault with no sentence can be tried again. A request that did not arrive
+ * keeps the words of the browser (`NETWORK_FAULT`), and a retry can pass.
  */
 export function canRetryRead(error: string | null | undefined): boolean {
-  return !error || /try again/i.test(error);
+  return !error || /try again/i.test(error) || NETWORK_FAULT.test(error);
 }
 
 /** What a bound block draws. */

@@ -197,6 +197,22 @@ export const NAV_SECTIONS: NavSection[] = [
     id: "personal",
     label: "Personal Center",
     items: [
+      // WS-AP AP-2a (`waiting_on_me.md` §5.1). The first item of Personal
+      // Center, so it sits under My Day. Team `personal`, never `across`.
+      // ⚠️ `preview` until AP-2c, which makes it `live`, with `LIVE_SET` and
+      // `launch_surface.md` §2 in the same PR.
+      // No `feature`: every member has a list of their own, as `/integrations`
+      // has no gate. The gateway answers 404 for an org that is off, and the
+      // page shows its off state. No nav filter hides the row on a 404.
+      {
+        href: "/waiting",
+        team: "personal",
+        blurb: "What waits on you: agents, approvals, decisions",
+        label: "Waiting",
+        icon: "Hourglass",
+        note: "Every agent question, approval and decision that waits on you",
+        launch: "preview",
+      },
       {
         href: "/tasks",
         team: "personal",
@@ -289,15 +305,15 @@ export const NAV_SECTIONS: NavSection[] = [
         href: "/whatsapp",
         team: "personal",
         blurb: "Your WhatsApp Business chats, with AI help",
-        // "My WhatsApp", and `live`, since 2026-10-08 by owner decision (WS-20
-        // WA-C6). A member connects a WhatsApp Business account through Meta's
-        // Embedded Signup, the one official way in. `launch_surface.md` §2
-        // moved in the same change.
+        // `preview` since 2026-11-30, by owner decision (D241.18, QW-4). By
+        // D241.14, no app connects the WhatsApp of a person, and the
+        // organization's numbers stay. The routes, the API, the tests and the `whatsapp` feature
+        // stay too. `launch_surface.md` §2 moved in the same change.
         label: "My WhatsApp",
         icon: "MessageSquare",
         note: "AI-powered WhatsApp inbox",
         feature: "whatsapp",
-        launch: "live",
+        launch: "preview",
       },
       {
         href: "/notes",

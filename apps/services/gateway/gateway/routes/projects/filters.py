@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -104,6 +105,26 @@ def task_number(raw: str) -> int | None:
     if not (stripped.isascii() and stripped.isdigit()) or len(stripped) > 18:
         return None
     return int(stripped)
+
+
+#: ``mt-`` and the first 8 hex digits of a task id: the ``short_id`` that
+#: ``get_task`` gives, and the form a branch name carries (IDLE-1b, task 4234).
+_SHORT_ID = re.compile(r"^mt-([0-9a-fA-F]{8})$")
+
+
+def task_short_id(raw: str) -> str | None:
+    """``mt-ca6db440`` → ``ca6db440`` (lower case), else ``None``.
+
+    A short id is a lookup, like a task number. The route matches it against
+    the start of the task id, inside the same visibility clause as every hit.
+    """
+    m = _SHORT_ID.match(clean_query(raw))
+    return m.group(1).lower() if m else None
+
+
+#: The parser of :func:`task_number`, by a second name. ``build_task_filters``
+#: has a ``task_number`` parameter that hides the function inside it.
+_parse_task_number = task_number
 
 
 def short_text_query(term: str) -> bool:
@@ -272,6 +293,9 @@ def build_task_filters(
     updated_after: str | None = None,
     created_after: str | None = None,
     title_prefix: str | None = None,
+    type_id: str | None = None,
+    type_name: str | None = None,
+    task_number: int | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """The WHERE fragments for one task query, and their bound parameters.
 
@@ -419,6 +443,28 @@ def build_task_filters(
     if title_prefix and title_prefix.strip():
         clauses.append("t.title ILIKE :title_prefix")
         params["title_prefix"] = like_escape(title_prefix.strip()) + "%"
+    # MCP-G19c. The type filters and the number of the agent door. They
+    # combine with every filter above. A type is the property of a project,
+    # so a type name can match a type in each project. The name form matches
+    # them all, not case sensitive. The number is unique only in one root
+    # project, so it can match one task in each root project.
+    if type_id:
+        try:
+            params["type_id"] = str(uuid.UUID(type_id))
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail="type_id is not a valid id.",
+            ) from None
+        clauses.append("t.type_id = CAST(:type_id AS uuid)")
+    if type_name and type_name.strip():
+        clauses.append(
+            "EXISTS (SELECT 1 FROM pm_task_types tn WHERE tn.id = t.type_id"
+            " AND lower(tn.name) = lower(:type_name))"
+        )
+        params["type_name"] = type_name.strip()
+    if task_number is not None:
+        clauses.append("t.task_number = :task_number")
+        params["task_number"] = task_number
 
     if importance_gte is not None:
         clauses.append("t.importance >= :importance_gte")
@@ -443,7 +489,9 @@ def build_task_filters(
     # an exact lookup on `task_number`, at any length, and never a text scan.
     # The search route answers it the same way, so the two endpoints agree.
     term = clean_query(q or "")
-    number = task_number(term) if term else None
+    # `task_number` is also a parameter of this function (MCP-G19c), so the
+    # parser is read through its module alias.
+    number = _parse_task_number(term) if term else None
     if number is not None:
         clauses.append("t.task_number = :q_number")
         params["q_number"] = number
@@ -1498,6 +1546,25 @@ def agent_questions_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def app_lead_runs_allowed(organization_id: str | None) -> bool:
+    """True when ``APP_LEAD_RUNS_ORGS`` holds the org, or holds ``*``.
+    Default OFF (WS-MCP SW-48, ``agent_coordination.md`` §3.10.2).
+
+    The one reader of the flag. ``agent_runs.may_end_run`` (Release and
+    Resume) and Needs attention (``can_act``) each bind its answer as
+    ``:lead_runs`` of ``agent_runs.person_may_end_sql``, so the route and the
+    button move together. The org comes from the session, never from request
+    input (R5). It reads ``get_settings()`` on each call, so a flag reload
+    applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "app_lead_runs_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 def held_by_of(hit: Any) -> dict[str, Any]:
     """The ``held_by`` of a task: who keeps it, through which client, since
     when, and whether the lease ended (EA-14a). ``stale`` here is the LEASE
@@ -1766,7 +1833,8 @@ def agent_focus_clause(focus: str) -> str:
       ``AGENT_QUESTIONS_ORGS`` on for the bound tenant, it reads
       ``agent_runs.person_may_answer_sql`` instead, so "Waiting on me" and the
       list "For me" name the same people (§12.8, D-EA-14). The creator of the
-      task then counts too. It also reads ``agent_runs.listed_question_sql``
+      task then counts too, and so does the person that the open question
+      names in ``for`` (AP-16, D239). It also reads ``agent_runs.listed_question_sql``
       over the task's one open run. So a closed task counts in neither, and a
       typed archive request counts for the run's member only, in both.
     * ``held`` and ``free`` (SW-5): the lease. ``free`` is :func:`unheld_clause`,
@@ -1801,11 +1869,13 @@ def agent_focus_clause(focus: str) -> str:
                 person_may_answer_sql,
             )
 
-            # The pill row has no run id. A task has one open run at most
-            # (`pm_agent_runs_one_open_per_task`), so the awaiting run of the
-            # task is the run of the pill.
+            # The pill row names its run `run_id`. A task has one open run at
+            # most (`pm_agent_runs_one_open_per_task`), so the awaiting run of
+            # the task is the run of the pill. AP-16 reads the run id for the
+            # person that the open question is for.
             return _state_exists(
-                f"s.state = 'awaiting' AND {person_may_answer_sql('s', me=AGENT_FOCUS_ME)}"
+                "s.state = 'awaiting' AND "
+                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id')}"
                 " AND EXISTS (SELECT 1 FROM pm_agent_runs qr"
                 " WHERE qr.task_id = s.task_id AND qr.task_id IS NOT NULL"
                 f" AND qr.status = 'awaiting'"

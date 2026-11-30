@@ -8,6 +8,12 @@ one parser of the profile. Repair round 1 (2026-10-24): only a private room
 of one is solo, and a detached run is never solo. A profile write ends the
 cached block.
 
+**PZ-52 and PZ-53 BUILT 2026-11-09 on branch `mt-0261187d-langs`** (task 2505,
+no flag, owner approved the preview). `style.languages` holds up to 6 tags
+(§5.3a). Settings → Assistant shows "Languages I speak" as a ranked list.
+VOX-8 stays deferred. Fences: `tests/unit/test_assistant_profile_languages.py`
+and `tests/unit/test_assistant_profile_languages_r8.py`.
+
 **PZ-51 BUILT 2026-11-09** (task 2500, no flag). Every chat turn carries one
 language rule (§5.3). The assistant answers in the member's language and
 saves every record in English. The style line names the language. Fence:
@@ -40,6 +46,11 @@ gets the briefing block. It holds the newest 3 summaries of the member's
 other private chats, and at most 3 of their due tasks. The block shows only
 with `ASSISTANT_BRIEFING_ORGS` on for the org. See §15.4 "As built, PZ-34",
 §15.9 and D-PZ-38 in §15.11.
+
+**§19 MM-1, MM-1b and MM-2 BUILT, dark** (2026-11-27). MM-1 (task 2878, PR
+2498) and MM-2 (task 2879, PR 2508) are merged. MM-1b (task 3614, PR 2513)
+records the chat card answer. The act record of §19.4 writes no row until
+`MEMBER_ACTIONS_ORGS` holds the org. No other slice of §19 is built.
 
 **§18 ACCEPTED 2026-11-08 (D196). No slice is built.** It adds the epic "Setup health" (Metorite task 940, slice SH-0 task 945). Each live app lists its setup items. The chat raises one missing item at a time, on the seam of the interview, inside the limits of D-PZ-13.
 
@@ -375,6 +386,19 @@ into `apps.<app>`. A bool key takes a bool, and a time takes `HH:MM` from
 00:00 to 23:59. The GET answers `apps`, each app over its defaults. The
 brief's keys are the first: `enabled`, `brief_time` and `closeout_time`.
 
+**The chat's keys.** `chat.summaries` is "Keep chat summaries" (PZ-35).
+
+`chat.follow_up_suggestions` was "Show follow-up suggestions" (task 4002). Task
+4419 (owner, 2026-11-30) removed the switch, the `useFollowUps` gate and the "Follow
+up" pills. The chat now asks `/api/chat/suggestions` for each member, once for each
+finished answer. The top follow-up shows as gray text in the empty box (see
+`chat_first_surface.md` §4.6).
+
+R6: the gateway still accepts a stored or sent
+`follow_up_suggestions` key and ignores it, so an old client gets no 400. A later
+release removes the key. Fences: `src/lib/chatGhost.test.ts` and
+`e2e/chat-starter-pills.spec.ts`.
+
 A member with no `user_settings` row gets one on the first write, with the
 calendar seed, as `prefs.py` does.
 
@@ -602,6 +626,171 @@ alias. The tool reads through the tenant session, so it sees one org only.
 
 The offer to save the alias needs the alias tool of PZ-6. PZ-5 adds no
 prompt line.
+
+### 5.3a Languages I speak (PZ-52, PZ-53, VOX-8)
+
+**Status: APPROVED by the owner 2026-11-09. PZ-52 and PZ-53 BUILT 2026-11-09 on branch `mt-0261187d-langs` (task 2505, no flag). The owner deferred VOX-8, and nobody built it.**
+This section sits after §5.4 so that it does not touch the text of PZ-51 (§5.3).
+
+The owner said on 2026-11-09: "it should still try and detect Indian languages
+even if the preference is set to auto in the settings. Say, for example, if
+it's set to English as a preference but is talking Hindi, it should still
+attempt to talk in Hindi. Have a cascading thing where it might be preferring
+English, but then Hindi, then Kannada, then Telugu, etc." The owner also said:
+"just because our preference is English doesn't mean that it should not
+understand Hindi as input."
+
+Today the member picks one language (Settings → Assistant → Language). This
+section makes it an ordered list. The list does two jobs. It tells the chat
+which language to use when the message does not decide. It tells the mic which
+languages to expect.
+
+**Preview.** `workbench/control_plane/ux-shots/lang-list/index.html` is a local
+mock of the control. It is not product code.
+
+#### The list (PZ-52)
+
+- `style.languages` is an ordered list of BCP 47 tags, for example
+  `["en", "hi", "kn"]`.
+- It holds at most **6** tags. A tag appears once. The parser lowercases each
+  tag and drops a repeat. A seventh tag is a 422.
+- `_clean_style` checks each tag with the same rules as `style.language`
+  today (shape, length, no digit run).
+- The default is empty. An empty list means "the language of my message". The
+  Settings control shows "English" as a grey hint, and it stores nothing.
+- **Expand and contract (R6).** `style.language` stays and always holds the
+  first tag. A write of `languages` sets `language` to its first tag. A write
+  of `language` alone sets `languages` to a list of one. If one write holds
+  both and they disagree, `languages` wins.
+- **A read of an old profile** that has only `style.language` returns
+  `languages` as a list of one. No migration runs. The data stays in the same
+  `user_settings.assistant_profile` column.
+- **A read after an old writer.** If `languages[0]` differs from `language`,
+  an old build wrote `language` last. Then `language` wins, and the reader
+  returns a list of one.
+- Release N writes both keys. A later release may drop `language`. That
+  release is a separate task.
+
+#### The chat (PZ-52)
+
+- The style line of the member block lists the languages in order. Example:
+  `Languages: English (en), then Hindi (hi), then Kannada (kn). Answer in the
+  language of their message. When that is unclear, use the first in the list.`
+- A list of one keeps the PZ-51 line (`Language: Kannada (kn). ...`).
+- The PZ-51 rule decides the reply language. It answers in the language of the
+  message. The list changes nothing there. It is only the fallback order when
+  the language of the message is unclear.
+- `block_language` still returns one tag, the first.
+- The setup coach (§12.5) still asks one question, "Which language should I
+  answer you in?". The answer becomes a list of one.
+
+#### The mic (VOX-8)
+
+The member's list must not narrow what the mic understands. A member who lists
+only English can still speak Hindi to the assistant.
+
+- **The gateway reads the list itself (R5).** `chat_transcribe.transcribe`
+  loads the profile of the proven member, in the tenant session, with the
+  reader that builds the block. The request carries no language field. The
+  route ignores any such field or header from the client.
+- **The new Console field.** `POST /v1/audio/transcriptions` takes an optional
+  form field `language_hints`.
+  - **Shape:** a comma-separated list of lowercase base language tags, for
+    example `en,hi,kn`. The gateway strips a region (`en-IN` becomes `en`).
+  - **Cap:** at most 6 tags and 64 characters in all.
+  - **Order:** the first tag is the most preferred.
+  - **An unknown tag:** the door drops a tag that is not well formed. The
+    handler drops a tag that its vendor does not support. The door never
+    refuses a clip because of this field. A field with more than 6 tags, or
+    one that is too long, is ignored as a whole. The hint is advice.
+  - **No hint:** an absent or empty field gives today's behaviour, exactly.
+- **Sarvam (`stt_sarvam.py`).** The handler sends **no `language_code`**,
+  with or without a hint, so Sarvam detects the language. The hint never
+  narrows detection. The reason is the owner's rule: Hindi must be understood
+  even when the list says English. The modes (`translit`, `codemix`,
+  `transcribe`, `translate`) do not change.
+- **AssemblyAI (`stt_assemblyai.py`).**
+  - A model id that names languages (`assemblyai/universal-3-5-pro/hi,en`)
+    wins. The operator chose it. The hint is not used.
+  - Otherwise the handler keeps the hint tags that are in its 32 `LANGUAGES`.
+    It sends them as `config.language_codes`, in list order, with `en` first
+    when `en` is in the list. `kn` is not in `LANGUAGES`, so the handler drops
+    it.
+  - **Fewer than two supported tags:** the handler sends no `config`. One tag
+    could steer the model away from Hindi for a member who lists only English.
+  - **No supported tag:** the handler sends no `config`, as today.
+- **Billing does not change.** The Console bills the seconds that it measures
+  from the WAV bytes (VOX-6). The hint adds no charge and no usage column.
+  The `transcribe` row for the same clip is equal with and without a hint.
+- **No provider key moves.** The gateway still calls only the Console door.
+
+#### What does not change
+
+- **Saved records stay in English (PZ-51).** Titles, descriptions, comments,
+  notes, CRM records, calendar events and drafts are in English. The list does
+  not change that. Only the chat reply comes back in the regional language.
+- The mic text is the transcript as the vendor returns it. Sarvam `translit`
+  still gives Roman script (§31.6 Q1).
+- The automatic reply drafts of the Email app keep their open question from
+  PZ-51.
+- The WhatsApp voice notes keep `acb_stt` (§31.8).
+
+#### Slices
+
+| Slice | What | Done when | Fence (R7) | Tier |
+|---|---|---|---|---|
+| **PZ-52** (BUILT 2026-11-09) | `style.languages` in `_clean_style`, the dual write with `style.language`, the old-profile read, the block line, the route in `admin/assistant_profile.py` | A profile with `languages=["en","hi","kn"]` gives the line `Languages: English (en), then Hindi (hi), then Kannada (kn).` An old profile with `language="kn"` reads as `["kn"]` | `tests/unit/test_assistant_profile_languages.py`: cap 6, repeat dropped, 7th tag 422, old read, mismatch rule, block line. R8: the PUT and GET round trip on a real database | AGENT-SAFE · STANDARD |
+| **PZ-53** (BUILT 2026-11-09) | The Settings control: ordered chips, rank 1 "Preferred", drag and button reorder, remove, add from the 9 languages | The control saves the order, and a reload shows it | `profile.test.ts` (the `LANGUAGES` map, the move helpers), a pane test for the keyboard moves, and the captures of the UI gate | AGENT-SAFE · STANDARD |
+| **VOX-8** (DEFERRED, owner 2026-11-09) | Console: `language_hints` on the door and in both handlers. Gateway: read the list server-side and send it. Details are in `projects_ai_chat.md` §31 | A WAV clip on a `tier-stt` chain with AssemblyAI sends `language_codes` from the list. A Sarvam clip sends none | See §31 VOX-8 | HIGH |
+
+**Owner, 2026-11-09 (task 2505):** "looks fine. You can continue", which approved the option "build the list for the chat now, mic hint later". VOX-8 stays closed until Sarvam has served real clips and shows a wrong-language guess. The reason: Sarvam detects every Indian language with no hint, and a hint can only narrow it. AssemblyAI steered with `hi` wrote English speech in Devanagari script (production Try, 2026-11-09). Since 2026-11-09 09:33 UTC, `tier-stt` on production is `[sarvam/saaras:v4/codemix, assemblyai/universal-3-5-pro/en]`.
+
+**As built (PZ-52, PZ-53).** `_clean_style` is the one write check. A repeat
+drops, and the cap counts the tags that are left. A lone `language` sets
+`languages` to a list of one and keeps its own case, while the list is lower
+case. `_stored_style` is the one reader: a lone `language` reads as a list of
+one, and a `language` that differs from `languages[0]` wins. The chat tool
+`profile_set` replaces the list when the member names one language and gives
+no answer order. The undo
+areas treat `language` and `languages` as one.
+
+The Settings control reorders by drag, by the arrow buttons and by Alt with
+the arrow keys. It saves the whole list on each change.
+
+**The answer order meets the list (merge with task 3131).** The mark
+`style.language_fixed` (§5.3) orders the first language of the list. With two
+languages or more, the line reads as follows. `Languages: Hindi (hi), then
+English (en). Answer in Hindi, even when the member writes in English or
+another language.` When the member orders an answer language in the chat,
+`profile_set` moves that language to the first place and keeps the others. A
+full list drops its last tag. The member's typed words must name the first
+language of the write. In Settings, a reorder keeps the mark, so the mark
+moves to the new first language. An empty list drops the mark. A
+`profile_set` write of `languages` with no mark keeps a stored mark in two
+cases only. The first language stays the same, or the member's typed words
+order the new one. In all other cases the tool drops the mark. A write of a
+lone `language` keeps the mark, as before. Fences:
+`tests/unit/test_assistant_profile_languages.py`,
+`tests/unit/test_profile_write_tools.py` and `profile.test.ts`.
+
+PZ-52 goes first. PZ-53 follows. VOX-8, when it opens, reads
+`style.languages` from the profile, so it needs PZ-52. No slice adds a flag,
+because an empty list changes nothing. The existing voice routing switch turns
+the mic path off.
+
+Numbers: `PZ-51` is taken (PR 2031). `VOX-7` is in `main` (PR 2718), so this
+section takes `VOX-8`. `PZ-52` and `PZ-53` are slice ids. The decision
+`D-PZ-52` of §19.12 is a separate id. Re-check all three at merge (R1).
+
+#### Owner calls
+
+**ANSWERED 2026-11-09:** the owner approved the preview and the recommendations. Q1 is 6 and Q3 is "not now". Q2 does not apply while VOX-8 stays closed.
+
+| # | Call | Recommendation |
+|---|---|---|
+| Q1 | How many languages may the list hold? | **6.** It covers the usual Indian mix. The cap keeps the block line and the hint short |
+| Q2 | When the list has only English (or one language), does AssemblyAI get a steer? | **No.** Send nothing, so the vendor detects the language. A steer of `en` alone may hurt Hindi. A manual test of 10 Hindi clips with the list `["en"]` should confirm it before the owner binds AssemblyAI above Sarvam |
+| Q3 | Offer more than the 9 languages (for example Odia and Punjabi)? | **Not now.** Keep the 9 of `LANGUAGES`. Sarvam already detects the rest. Add more when the chat tests show a need |
 
 ### 5.5 Learning from the chat
 
@@ -3619,6 +3808,8 @@ does not exist yet is advisory until its slice builds (R7).
 | **PZ-48** · task 1473 | The line on reminders and nudges, from the bank, with the 14-day rotation | Each message picks one line. No line repeats within 14 days. No model runs at send time. Over 3 lines a day, the member gets the plain message | Planned `tests/unit/test_persona_lines.py`, advisory until PZ-48 builds. It also fails when a send path imports a model client | AGENT-SAFE · STANDARD |
 | **PZ-49** · task 1474 | The guards of §17.7 and a flattery test | Each guard has a test. A failed check gives a plain message. The evaluation set of PZ-10 covers each guard | Planned `tests/unit/test_persona_guards.py`, advisory until PZ-49 builds | AGENT-SAFE · STANDARD |
 | **PZ-51** · task 2500 | The language rule on every turn, and the style line that names the language | A turn with no profile block carries the rule. The line reads `Language: Kannada (kn).` and `block_language` returns `kn` | `tests/unit/test_assistant_profile_language.py`. **BUILT 2026-11-09, no flag** | AGENT-SAFE · STANDARD |
+| **PZ-52** · task 2505 | `style.languages`, the dual write, the old-profile read and the block line | See §5.3a | `tests/unit/test_assistant_profile_languages.py` and `tests/unit/test_assistant_profile_languages_r8.py`. **BUILT 2026-11-09, no flag** | AGENT-SAFE · STANDARD |
+| **PZ-53** · task 2505 | The ordered "Languages I speak" control | See §5.3a | `profile.test.ts` and `AssistantPane.test.ts`. **BUILT 2026-11-09, no flag** | AGENT-SAFE · STANDARD |
 | **PZ-50** · task 1475 | None. D-PZ-43 decided it: one persona and one tick list | The rows of §17.4 hold | No build | Decided |
 
 Verification commands for the spec slice. Run from the repository root:
@@ -3764,7 +3955,7 @@ Paths in *Data today* are under `infra/postgres/` unless they start with
 | My Email | `email.signature` | member | A signature is set | **No data.** No signature column exists. Task 1959 designs signatures. This item waits for it | The signature design of task 1959 | waits |
 | My Email | `email.organized_share` | member | 80% or more of last week's mail got a rule | `email_executed_rules` at `19_email_automation.sql:70` and `email_messages` at `17_email_accounts.sql:39`. Counts only | `suggest_email_rules` | B |
 | My Email | `email.reply_rules` | member | An enabled rule with `system_type` `REPLY_ZERO` | `19_email_automation.sql:25` (column `system_type`) | The rule proposal card | B |
-| My WhatsApp | `wa.account` | member | A `wa_accounts` row with `sync_status` `live` and `initial_sync_done` true | `102_whatsapp.sql:22` | A link to the WhatsApp page. Meta sign-up is a browser flow | A |
+| My WhatsApp | `wa.account` | member | A `wa_accounts` row with `sync_status` `live` and `initial_sync_done` true | `102_whatsapp.sql:22` | **Do not build.** Withdrawn on 2026-11-30 (D241.14, QW-4): no app connects the WhatsApp of a person | none |
 | My WhatsApp | `wa.mira_link` | member | A `whatsapp_member_links` row with `status` `active` and `is_current` true | `235_whatsapp_member_links.sql:46` | The link flow in Settings. The code step needs the member's phone | A |
 | Shell | `push.allowed` | member | One `push_subscriptions` row for the member that has not ended | `306_push_subscriptions.sql:37`. **A denied prompt leaves no server row**, so "denied" and "never asked" look the same | The prompt of OB-8, from the browser | A |
 | Calendar | `calendar.connected` | member | An external calendar is connected | **No data.** `apps/services/gateway/gateway/routes/tasks/calendar.py:56` says the list is empty until a `calendar_accounts` table exists. No such table exists | None until the sync is built | waits |
@@ -4202,8 +4393,9 @@ merge confirms the number (R1).
 
 ## 19. How I work: the member model of how the member acts (ACCEPTED, 2026-11-11)
 
-**Status: ACCEPTED, 2026-11-11 (D212). Nothing is built.** Owner ask of
-2026-11-11, in chat. Epic task 2876. It extends §4, §12 and §15, and it
+**Status: ACCEPTED, 2026-11-11 (D212). MM-1 (task 2878, PR 2498) and MM-2
+(task 2879, PR 2508) are merged. MM-1b (task 3614, PR 2513) is built. All of
+them are dark behind `MEMBER_ACTIONS_ORGS`.** Owner ask of 2026-11-11, in chat. Epic task 2876. It extends §4, §12 and §15, and it
 changes no rule of them. The owner accepted the decisions D-PZ-47 to
 D-PZ-52 of §19.12 the same day.
 
@@ -4277,9 +4469,30 @@ like a sent mail. It is not a profile fact, so D-PZ-1 and D-PZ-2 stand.
 | `at` | The time of the act |
 
 **The writer.** One function in `acb_common` writes a row. Each act seam
-calls it: the send, reply and forward routes, the Reply Zero resolve route,
-archive, snooze, label, and the card answer in `ask_tools`. A fence fails on
-a second writer.
+of MM-1 calls it: `POST /email/send`, `POST /email/drafts/send`,
+`POST /email/forward`, the Reply Zero resolve route, and the archive, snooze
+and label of one mail. A fence fails on a second writer.
+
+- The in-app reply and compose paths (`EmailDetail.tsx`, `ComposePanel.tsx`
+  and `ConversationView.tsx`) send through `POST /email/drafts/send`.
+- That seam reads a reply from the thread id of the draft row. A synced new
+  draft that has a thread id then reads as a reply.
+- A send seam writes the row after the provider takes the mail. The row
+  holds only the recipients that the mail server did not refuse.
+- The send-later sweep sends as a job, inside `member_actions.job_acts`. The
+  writer records no row for it, because the member pressed nothing then.
+  Fence: `tests/unit/test_member_action_writer.py` (section f).
+- A bulk archive (`POST /email/messages/bulk`) records nothing.
+- MM-1b (task 3614) records the card answer in `ask_tools`, in
+  `orchestrator/card_act.py`. The outcome comes from `CARD_OUTCOMES`.
+  `approved` gives `card_approve`, and `declined` gives `card_reject`, with
+  `via` `card`. Only an answer of the run's own member records. A late
+  approve records too.
+- No other outcome records. A late decline, a WhatsApp reply code and a
+  `card_revise` record nothing yet.
+- **Open:** a yes on an email card also makes the send route write its own
+  row, with `via` `app`. This section does not say how to join the two rows.
+  The flag stays off until the owner decides.
 
 **The limits:**
 
@@ -4289,7 +4502,11 @@ a second writer.
 - With `learning` off (D-PZ-7), the writer records nothing.
 - An org switch can turn it off for each member (D-PZ-17).
 - A shared mailbox (WS-65) records no act until its spec says how.
-- It ships dark behind `MEMBER_ACTIONS_ORGS`.
+- It ships dark behind `MEMBER_ACTIONS_ORGS`. Before an org goes on, turn
+  on `JOB_QUEUE`, because the prune job deletes the old rows. The profile
+  must also be on for the org: `ASSISTANT_PROFILE_ENABLED` on, and
+  `ASSISTANT_PROFILE_ORGS` empty or with the org in it. Without the profile,
+  the member cannot see or turn off `learning`.
 
 ### 19.5 Habits (MM-2)
 
@@ -4376,7 +4593,9 @@ Only the member reads the page (D-PZ-3). An admin sees nothing of it.
 | Slice | Task | What | Gate · tier |
 |---|---|---|---|
 | **MM-0** | 2877 | This section and the INDEX row | AGENT-SAFE · LOW |
-| **MM-1** | 2878 | The act record of §19.4 | AGENT-SAFE, dark · HIGH |
+| **MM-1** | 2878 | The act record of §19.4: the table, the one writer, the purge, the prune, and the email seams (send, reply, forward, mark done, archive, snooze, label) | AGENT-SAFE, dark · HIGH |
+| **MM-1b** | 3614 | The chat card answer calls the writer | AGENT-SAFE, dark · HIGH |
+| **MM-1c** | 3615 | My Day acts, reach ratings, `draft_sent` and `delegate` call the writer | AGENT-SAFE, dark · STANDARD |
 | **MM-2** | 2879 | Habits, §19.5 | AGENT-SAFE · STANDARD |
 | **MM-3** | 2880 | Suggestions in the chat and in Email | AGENT-SAFE, dark · STANDARD |
 | **MM-4** | 2881 | Suggestions on My Day | AGENT-SAFE, dark · STANDARD |
@@ -4404,3 +4623,131 @@ The owner accepted each default in chat on 2026-11-11, recorded as **D212**.
 **Open question Q-MM-1.** May a habit from one mailbox make a suggestion in
 another mailbox of the same member? The default is no, because D-EM-18 makes
 the mailbox the boundary of the AI context.
+
+## 20. Concerns, and the history of a fact (company intelligence rung 4, D235)
+
+**Status: ACCEPTED, 2026-11-28 (D235.1, task 4150, answer `d8c22baa`).**
+Rung task 4167. `building_blocks.md` §10 places the member profile in the
+cohesion map. `memory_architecture.md` §11 owns org memory.
+
+### 20.1 The kind `concern`
+
+The member profile gains a sixth kind, `concern`: what the member worries
+about, or asks Metorite to watch, in the member's own words. Today
+`FACT_KINDS` holds five kinds, and an unknown kind becomes `about`
+(`acb_common/assistant_profile.py`).
+
+1. **Only the member sees it.** No manager, lead or admin route reads a
+   concern. The MCP gives it to the member's own agents only.
+2. **A row exists only after a yes.** The chat may offer one, on the card of
+   the offer of D-PZ-22: "You asked about overdue invoices three times. Watch
+   this?" Nothing saves without the tap.
+3. **It changes ranking and tone, never access.** A concern moves the order of
+   My Day and the lead of an answer. It never widens a read (D12). A concern
+   enters the per-turn context of the member's own chat only (owner,
+   2026-11-29: "Yes, in my own chats only"). No other prompt holds one.
+4. **The member controls it.** Assistant settings shows "What I watch", with
+   Edit and Delete. Forget all takes the concerns too. Export holds them.
+5. **It counts in the cap of 40 facts.**
+
+### 20.2 The history of a fact
+
+PZ-22 (task 317, §15.7) gives a fact `since` and `superseded_by`. Rung 4 adds
+`valid_to` and an append-only history table, so a member sees what changed
+and when. Forget is a hard delete. It leaves a tombstone with the id and the
+date, and no text.
+
+### 20.3 The slices
+
+| Slice | Task | What | Fence (R7) | Gate · tier |
+|---|---|---|---|---|
+| **PZ-54** | 4188 | The kind `concern` in `FACT_KINDS`, the offer card of D-PZ-22 for it, and the rules of §20.1 items 1, 2 and 5 | `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` (new: member B and an admin route read no concern of member A), `test_profile_concern.py` (new: the tool and the persona) | AGENT-SAFE, dark · HIGH (personal data). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
+| **PZ-55** | 4189 | "What I watch" in Assistant settings, with Edit and Delete | Vitest of the settings section (extended) | Owner preview (a new section) · STANDARD UI |
+| **PZ-56** | 4190 | `valid_to` and the append-only history of §20.2. A migration, number at build time. It builds on PZ-22 | `test_assistant_profile_history_r8.py` (new: a replace writes one history row, forget leaves a tombstone with no text, org B reads no row of org A) | AGENT-SAFE, dark, after PZ-22 · HIGH (migration) |
+| **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD. **BUILT DARK 2026-11-29 (My Day only), flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** PZ-57b builds the lead of an answer |
+| **PZ-57b** | 4288 | The lead of an answer. The member's own chat gets one block "Topics you watch", read through the one reader of PZ-57 | `test_chat_concern_block.py` (new: one test for each reach, flag off byte for byte, the cap, the frame, one reader), `test_memory_isolation_r8.py` (extended: org B and member B2 read no concern of another) | AGENT-SAFE, dark · HIGH (personal data in a prompt). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
+
+**The order:** PZ-54, then PZ-55 and PZ-57 side by side. PZ-56 after PZ-22.
+
+**As built (PZ-54, 2026-11-29, dark).** No migration: a concern is a fact
+in `user_settings.assistant_profile`, with the kind `concern`.
+
+- **The flag.** `ASSISTANT_PROFILE_CONCERNS_ORGS` is a comma list of
+  organization ids, or `*`. Empty means off, and that is the default.
+  `assistant_profile.concerns_for(org)` is its one reader. The offer needs
+  `ASSISTANT_PROFILE_CARD_WRITES_ORGS` too. A SIGHUP reload applies a flip.
+- **Flag off.** No path writes a concern. Each refusal, the tool schema and
+  the persona are the text from before PZ-54, byte for byte.
+- **The only write (item 2).** `profile_remember(kind="concern",
+  offer=true)` shows the offer card "Watch this for you?". Only the yes
+  writes. The POST then carries `X-Profile-Via: chat` and
+  `X-Profile-Offer: 1`. The gateway refuses a concern from Settings, from
+  WhatsApp and from a chat save with no card. A concern takes no `replaces`
+  and no `area`.
+- **No change after the yes.** A PATCH never changes a concern, and an undo
+  never brings one back. The guard of the PATCH sits in its one `UPDATE`.
+  A DELETE and Forget all remove a concern.
+- **Only the member reads it (item 1).** `assistant_profile.without_concerns`
+  is the one filter. `render_block` calls it, so the per-turn block, the
+  brief and "What the assistant sees" hold no concern. Only the member's own
+  GET and export show one. No staff route reads the profile column
+  (`test_assistant_profile_private.py`). The MCP allowlist holds no route of
+  the profile, so an outside agent reads no fact.
+- **The cap (item 5).** A concern counts in the 40 facts.
+- **Left for later.** The Settings list shows a concern with no label of its
+  own until PZ-55 adds "What I watch". PZ-57 decides how a concern reaches
+  My Day and an answer.
+
+**As built (PZ-57, 2026-11-29, dark).** No migration and no new flag.
+
+- **One reader.** `assistant_profile.member_concerns(db, org, member)` is
+  the one reader of the concerns for a ranking. It reads the member's own
+  row in the caller's session. It gives nothing when
+  `ASSISTANT_PROFILE_CONCERNS_ORGS` or the profile is off for the org, or
+  when the org is not the bound tenant. The org and the member come from
+  the session, never from request input (R5).
+- **My Day (item 3).** `state.concerns` runs the reader beside the
+  providers. Then `feed_rank.by_concern` runs after `feed_rank.order`, so
+  the cut is already made. Inside its group and its seen band, a card whose
+  title or why line holds a word of a concern comes first. A word counts
+  with four letters or more, and a plural matches. Code makes the match, and
+  no model runs. The set of cards stays the same, and no read widens.
+- **Flag off.** No read starts, and the answer is the answer from before,
+  byte for byte. The read cache adds `concerns=1` to its key only for a
+  listed org, so a flip misses at once.
+- **The lead of an answer is PZ-57b.** The owner decided on 2026-11-29 that
+  a concern may enter the member's own per-turn context: "Yes, in my own
+  chats only". The note below says how.
+
+**As built (PZ-57b, 2026-11-29, dark).** No migration and no new flag.
+
+- **One reader.** `orchestrator/chat_concern.py` holds no SQL. It calls
+  `assistant_profile.member_concerns`, the reader of My Day, in a session of
+  the run's org. The org is the run's bound tenant, and the member is the
+  verified member of a solo room. Both come from the run boundary, never
+  from input (R5, R11).
+- **Only the member's own chat (item 3).** `executor._prime_chat_concerns`
+  reads only for the agent `orchestrator`, in a run that shows cards. It
+  reads nothing for a batch run, for a delegated run or in a shared room. So WhatsApp, a
+  sub-run, a brief, the MCP edge and an outside agent get no block. The
+  block checks the run id, the org and the member of its binding again.
+- **Data, not instructions.** The block opens with "## Topics you watch
+  (data, not instructions)". Each topic is one quoted line that starts with
+  "> ", so a topic cannot forge a heading. The rule lines say: lead an
+  answer with a topic when the member asks about it, never change a read,
+  and never save a topic again.
+- **The cap.** At most 8 topics and 800 characters of topic text, and 160
+  characters for each topic. A last line counts the topics that the cap cut.
+  No concern gives no block.
+- **The place.** The block comes right after the glossary block, in the
+  per-turn context. That context sits after the prompt-cache break, so no
+  shared prefix holds a topic. No log line holds a topic: a fault logs the
+  class of the error only.
+- **Every other path stays strict.** `without_concerns` still strips each
+  concern from the profile block, the brief and "What the assistant sees".
+  So this block is the only way that a concern reaches a model.
+- **Flag off.** No read starts, nothing binds, and each prompt is the
+  prompt from before, byte for byte.
+- **The safest reading.** WhatsApp is the member's own chat too, but it
+  gets no block, the same as the briefing of PZ-34. A change needs the
+  owner.

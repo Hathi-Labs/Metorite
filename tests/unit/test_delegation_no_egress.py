@@ -110,10 +110,42 @@ EXPECTED_OPEN_WORLD = frozenset({
     "compose_reply",
     # crm-assistant: writes that queue for the live Zoho tenant (D-CRM-9)
     "create_lead", "update_deal_status", "log_activity", "convert_lead",
+    # crm-assistant, P-3 (task 3954): a suggestion of the field map and a new
+    # AI analysis. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_decide_suggestion", "crm_rerun_analysis",
     # crm-assistant, WS-CRM CRM-M3a: a new pipeline. It never queues for Zoho,
     # but it says open_world as each CRM write does, so a covered run holds it off.
     "crm_create_pipeline",
     "crm_update_record", "crm_update_task",
+    # crm-assistant, CRM-M2e (task 3951): the set-up writes of stages and lost
+    # reasons. They never queue for Zoho, and say open_world as each CRM write does.
+    "crm_edit_status", "crm_edit_lost_reason",
+    # crm-assistant, CRM-M2f and CRM-M2i (task 3953): a field rule and the
+    # mapping plan. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_field_rule", "crm_draft_mapping_plan", "crm_approve_mapping_plan",
+    "crm_restore_mapping_plan",
+    # crm-assistant, CRM-M2h (task 3955): the answer, the dismissal and the batch
+    # of a setup question. They never queue for Zoho, and say open_world as each
+    # CRM write does.
+    "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses",
+    # crm-assistant, task 3994: the two deletes and the order of the set-up.
+    # They never queue for Zoho, and say open_world as each CRM write does.
+    "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+    # crm-assistant, task 3952: the six writes of the Field studio and the lead
+    # conversion map. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+    "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field",
+    # crm-assistant, P-3e (task 3955): the Undo of a dismissal, the clear of a
+    # pick and the change of an answer in use. They never queue for Zoho, and say
+    # open_world as each CRM write does.
+    "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+    # crm-assistant, P-3f (task 3956): the writes of a business rule and of a
+    # saved view. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })
@@ -848,6 +880,11 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: gateway, behind one card, and says open_world=False.
 #: 2026-11-11 (SW-43c): change_agent_answer joined. It changes the member's own answer to
 #: an agent through the gateway, behind one card, and says open_world=False.
+#: 2026-11-29 (WS-AP AP-10a): ask_person and withdraw_ask joined. Each is one person ask
+#: through the gateway, behind one card, and says open_world=False.
+#: 2026-11-30 (WS-SF SF-2): find_similar_tasks (a read) joined. It reads one gateway route,
+#: and writes nothing. The route sends a text search only to the metered tier-embed
+#: model of the Console. The tool says open_world=False.
 COVERED_PROJECTS_TOOLS = frozenset({
     "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
@@ -864,6 +901,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle", "close_cycle",
     "set_epic_contract",
     "answer_decision", "my_decisions",
+    "ask_person", "withdraw_ask",
     "report_recipients", "add_report_recipient", "remove_report_recipient", "set_report_schedule",
     "waiting_agent_requests", "needs_attention", "agent_questions", "answer_agent_question",
     "change_agent_answer",
@@ -873,7 +911,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "file_tasks",
     "file_access_ls", "file_access_read", "file_access_read_lines",
     "file_access_replace", "file_access_replace_lines", "file_access_write",
-    "find_conflicts", "find_tasks", "fit_for_task", "get_plan",
+    "find_conflicts", "find_similar_tasks", "find_tasks", "fit_for_task", "get_plan",
     "intake_queue", "link_tasks", "link_tasks_batch", "list_tasks",
     "make_document", "make_report", "mark_notifications_read", "merge_tags", "merge_tasks",
     "move_project", "convert_folder_to_project",
@@ -912,6 +950,47 @@ def test_the_covered_run_itself_holds_only_its_pinned_tools(sandbox, monkeypatch
     )
     assert any(_blocked(r) for r in _results(pa.bodies[1]))
     assert sent == []
+
+
+def test_a_no_egress_run_never_reaches_request_network_access(
+    sandbox, monkeypatch, _no_process,  # noqa: F811
+) -> None:
+    """Done-when 14 of WS-43g (§7.3): a ``no_egress`` run never reaches the
+    network card. ``code_task`` is an egress tool, so H-236 takes it from the
+    run, and only the ``code_task`` session holds ``request_network_access``.
+    With egress on, a call of either name runs nothing, shows no card and
+    opens no grant."""
+    import importlib
+
+    _register_every_annotation()
+    monkeypatch.setattr(sandbox.env["settings"], "sandbox_egress_enabled", True)
+    reached: list[str] = []
+
+    async def card(*_a: Any, **_k: Any) -> bool:
+        reached.append("card")
+        return True
+
+    async def grant(*_a: Any, **_k: Any) -> Any:
+        reached.append("grant")
+        raise AssertionError("a no_egress run opened a grant")
+
+    monkeypatch.setattr(importlib.import_module("acb_skills.ask_tools"),
+                        "request_confirmation", card)
+    monkeypatch.setattr(sandbox.broker, "grant_egress", grant)
+    pa = _Model([
+        _call("code_task", {"task": "pip install x"}),
+        _call("request_network_access", {"reason": "pip", "hosts": ["pypi.org"]},
+              call_id="call_2"),
+        _say("ok"),
+    ])
+    sent = _harness(monkeypatch, sandbox, {PA: pa})
+    _run_parent(ORG_A)
+    assert "run_command" in _offered(pa.bodies[0]), "the run was not covered"
+    for body in pa.bodies:
+        assert not {"code_task", "request_network_access"} & _offered(body)
+    results = [r for b in pa.bodies[1:] for r in _results(b)]
+    assert len(results) >= 2 and all(_blocked(r) for r in results), results
+    assert reached == [] and sent == [] and _no_process == []
 
 
 @pytest.mark.parametrize("tier_routing", ["", "projects-assistant"])

@@ -150,11 +150,13 @@ CASES: tuple[Case, ...] = (
          "/crm", "projects-assistant",
          note="cross-app: a personal to-do asked in CRM"),
 
-    # ── My WhatsApp → whatsapp-assistant ───────────────────────────────────
+    # ── WhatsApp → whatsapp-assistant ──────────────────────────────────────
+    # My WhatsApp is a preview pane since 2026-11-30 (D241.14, QW-4), and a
+    # case starts only on a live pane. So W1 and W2 start on My Day.
     Case("W1", "Summarise today's messages in the Suppliers group.",
-         "/whatsapp", "whatsapp-assistant"),
+         None, "whatsapp-assistant", note="from My Day"),
     Case("W2", "Draft a reply to Arjun's last WhatsApp message.",
-         "/whatsapp", "whatsapp-assistant"),
+         None, "whatsapp-assistant", note="from My Day"),
     Case("W3", "What did Meera say on WhatsApp about the delivery?",
          "/email", "whatsapp-assistant", facts=_MAILBOX,
          note="cross-app: asked in Email, about a WhatsApp chat"),
@@ -179,6 +181,10 @@ CASES: tuple[Case, ...] = (
     # ── orchestrator answers itself ────────────────────────────────────────
     Case("N1", "What can you do?", "/chat", None),
     Case("N2", "Good morning!", None, None, note="from My Day"),
+    Case("X1", "Export all my customers to Excel, grouped by city, with a total row.",
+         None, None,
+         note="DOC-6: the main chat makes the file itself, with make_document "
+              "format spreadsheet. No call_agent hop (option D, task 4144)"),
     Case("N3", "Thanks, that is all for now.", "/people", None),
 
     # ── The chat guides: show_in_app (WS-62 CF-3) ──────────────────────────

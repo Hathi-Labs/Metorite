@@ -20,12 +20,20 @@ import {
   childToggleLabel,
   dispatchGraph,
   groupByMachine,
+  groupMachines,
+  machineKey,
+  NO_MACHINE_KEY,
+  sessionPlace,
   layoutAgentMap,
   parseAgentMap,
   quietLine,
   sessionStateChip,
   sessionStateWord,
 } from "./agentMap";
+import { layoutGraph } from "./agentGraph";
+import { buildLensModel } from "./agentLenses";
+import { NEW_VIEW } from "./agentScale";
+import { OPEN_TREE, machineChip, wholeTree } from "./agentTree";
 
 const NOW = Date.parse("2026-11-21T12:00:00Z");
 
@@ -709,6 +717,14 @@ describe("parseAgentMap: children", () => {
     );
     expect(map.children.map((c) => c.child_id)).toEqual(["c1"]);
   });
+  it("drops an external job (SW-116), so the sub-agent list never shows it", () => {
+    const map = withChildren(
+      [session()],
+      [run()],
+      [child(), child({ child_id: "j1", name: "pr-check", job_kind: "github_action" })],
+    );
+    expect(map.children.map((c) => c.child_id)).toEqual(["c1"]);
+  });
   it("reads an empty list when the answer has no children", () => {
     expect(parse([session()], [run()]).children).toEqual([]);
   });
@@ -997,3 +1013,97 @@ describe("childToggleLabel", () => {
 function childrenSorted(nodes: { runId?: string; y: number; id: string }[], runId: string) {
   return nodes.filter((n) => n.runId === runId).sort((a, b) => a.y - b.y);
 }
+
+describe("parseAgentMap: the tree read (AMR-7)", () => {
+  const body = (extra: Record<string, unknown> = {}) => ({
+    sessions: [
+      { id: "s1", person: "ana@x.test", name: "one", client: "C", state: "working" },
+      { id: "s2", person: "ana@x.test", name: "two", client: "C", state: "working" },
+    ],
+    runs: [{ run_id: "r1", session_id: "s1", task_id: "t1", title: "T", state: "working" }],
+    lines: [],
+    children: [
+      { child_id: "c1", run_id: "r1", session_id: "s1", name: "lead child", state: "working" },
+      { child_id: "c2", run_id: "r9", session_id: "s1", name: "other run", state: "completed" },
+      { child_id: "c3", run_id: "r1", session_id: "s2", name: "wrong session", state: "working" },
+      { child_id: "c4", run_id: "r8", session_id: "nope", name: "no session", state: "working" },
+      { child_id: "c5", run_id: "r9", session_id: "s1", name: "a job", state: "working", job_kind: "ci_local" },
+    ],
+    count: 1,
+    truncated: false,
+    viewer: "admin",
+    ...extra,
+  });
+  it("keeps a child of any run of a listed session, and reads the cut", () => {
+    const map = parseAgentMap(body({ truncated_counts: { sessions: 2, subagents: 7 } }))!;
+    expect(map.children.map((c) => c.child_id)).toEqual(["c1", "c2"]);
+    expect(map.cut).toEqual({ sessions: 2, subagents: 7, jobs: 0 });
+  });
+  it("keeps the rule of SW-110 on any other read: a child names a listed run", () => {
+    const map = parseAgentMap(body())!;
+    expect(map.children.map((c) => c.child_id)).toEqual(["c1"]);
+    expect(map.cut).toBeUndefined();
+  });
+});
+
+describe("groupMachines (AMR-7): the one machine grouping", () => {
+  it("gives the same groups as Group by machine", () => {
+    const sessions = parseAgentMap({
+      sessions: [
+        { id: "a", person: "p", name: "a", client: "C", state: "working", host: "Box", host_kind: "server", host_source: "reported" },
+        { id: "b", person: "p", name: "b", client: "C", state: "working" },
+        { id: "c", person: "p", name: "c", client: "C", state: "working", host: "box", host_kind: "server", host_source: "reported" },
+        { id: "d", person: "p", name: "d", client: "C", state: "working", host: "Lap", host_kind: "computer", host_source: "checked" },
+      ],
+      runs: [],
+      lines: [],
+      count: 0,
+      truncated: false,
+      viewer: "admin",
+    })!.sessions;
+    const viaGeneric = groupMachines(sessions, sessionPlace).map((g) => [g.key, g.items.map((s) => s.id).sort()]);
+    const viaMap = groupByMachine(sessions).map((g) => [g.key, g.sessions.map((s) => s.id).sort()]);
+    expect(viaGeneric).toEqual(viaMap);
+    expect(viaMap.map(([key]) => key)).toEqual(["computer|lap|checked", "server|box|reported", NO_MACHINE_KEY]);
+    expect(machineKey({ host: null, kind: null, source: null })).toBe(NO_MACHINE_KEY);
+  });
+});
+
+describe("AMR-20: the Agents map drops the machine level by default (task 4374)", () => {
+  const map = parseAgentMap({
+    sessions: [
+      { id: "o", person: "p", name: "orch", client: "C", state: "working", host: "Ingenuity", host_kind: "computer", host_source: "reported" },
+      { id: "l", person: "p", name: "lane", client: "C", state: "working", host: "metorite-home", host_kind: "server", host_source: "reported" },
+      { id: "n", person: "p", name: "lone", client: "C", state: "working" },
+    ],
+    runs: [],
+    lines: [{ from: "o", to: "l" }],
+    count: 0,
+    truncated: false,
+    viewer: "admin",
+  })!;
+  const model = buildLensModel(map, new Map(), { email: "p" });
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  it("draws no machine node on the whole map by default, and today's machine level with Group by machine", () => {
+    const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
+    expect(plain.nodes.some((n) => n.kind === "machine")).toBe(false);
+    expect(wholeTree(model, { person: "" }).byMachine).toBe(false);
+    const grouped = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
+    const machines = grouped.nodes.filter((n) => n.kind === "machine");
+    // The machine of the orchestrator and the unnamed group: the lane hangs from its orchestrator.
+    expect(machines.map((n) => (n.kind === "machine" ? n.label : ""))).toEqual(["Ingenuity", "Machine not named"]);
+  });
+  it("hangs the lane of Ingenuity's orchestrator under the orchestrator, with its own machine on its chip", () => {
+    const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
+    expect(plain.edges.filter((e) => e.to === "s:l").map((e) => e.from)).toEqual(["s:o"]);
+    expect(plain.edges.some((e) => e.from === "p:p" && e.to === "s:o")).toBe(true);
+    expect(machineChip(model.byId.get("l")!).label).toBe("metorite-home");
+    expect(machineChip(model.byId.get("o")!).label).toBe("Ingenuity");
+    expect(machineChip(model.byId.get("n")!).label).toBe("Machine not named");
+    // The chip key is THE machine grouping key.
+    expect(machineChip(model.byId.get("l")!).key).toBe(machineKey({ host: "metorite-home", kind: "server", source: "reported" }));
+  });
+  it("keeps Group by machine of the old map off by default", () => {
+    expect(layoutAgentMap(map, NOW).nodes.some((n) => n.kind === "machine")).toBe(false);
+  });
+});
