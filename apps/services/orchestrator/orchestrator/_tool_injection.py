@@ -4873,6 +4873,18 @@ def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
     return tool_packs.RETIRED_OWNERS
 
 
+def _log_retired(record: Any, pool: Sequence[Any]) -> None:
+    """The line ``executor.specialists_retired``, once for each run that
+    retires an owner: the owners, the specialist tools that leave *pool* and
+    the packs that an admin turned off. Names only, no text of the member."""
+    gone = frozenset(getattr(record, "retired", ()) or ())
+    if not gone:
+        return
+    _log.info("executor.specialists_retired", owners=sorted(gone),
+              tools=sorted(_tool_name(t) for t in pool if _delegates_to(t) in gone),
+              off=list(getattr(record, "retired_off", ()) or ()))
+
+
 def _retired_swaps() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     """The swaps of the persona and of the ``delegate_to_agent`` docstring
     that take out the name of a retired owner (``orchestrator.agents``). Only
@@ -5207,11 +5219,7 @@ async def _apply_tool_packs(
     # tool goes in, so the request never holds more than the cap.
     _BUILD_ROOM.set(bool(user_tools) and planned_tools <= cap)
     opts["instructions"] = persona
-    if record.retired:
-        _log.info("executor.specialists_retired", owners=sorted(record.retired),
-                  tools=sorted(_tool_name(t) for t in pool
-                               if _delegates_to(t) in record.retired),
-                  off=list(record.retired_off))
+    _log_retired(record, pool)
     pool[:] = [tool_swaps.get(id(t), t) for t in pool if _delegates_to(t) not in replaced]
     pool.extend(added)
     # Fix round 1: the "Delegatable agents" block of the injection leaves out
