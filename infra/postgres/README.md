@@ -39,6 +39,30 @@ there is no ORM-managed schema; everything is plain SQL migrations.
 3. Run `scripts/dump_schema.sh` and commit the refreshed `schema.generated.sql`
    alongside your migration.
 
+### The cross-tenant lookups belong to `acb_definer` (550, task 4416)
+
+Migration `550_acb_definer_lookups.sql` gives 9 SECURITY DEFINER lookups to the
+NOLOGIN role `acb_definer`. Each lookup must see every tenant. Cloud SQL gives
+no role `BYPASSRLS`, so the table owner cannot see through FORCE RLS there.
+`acb_definer` sees through one SELECT policy `USING (true)` on each table.
+
+- **Do not edit 222, 230, 236, 263, 282, 300, 425, 466 or 540.** The runner
+  re-applies an edited file. Its old `CREATE OR REPLACE` puts the old guard
+  back, so the lookup gives NULL on every box. Cloud SQL then refuses the file
+  ("must be owner").
+- **To change one of the 9, write a new migration.** It takes these steps:
+  1. Grant `CREATE ON SCHEMA public` to `acb_definer`.
+  2. Run `SET ROLE acb_definer`, `CREATE OR REPLACE` and `RESET ROLE`.
+  3. Revoke the CREATE.
+  4. Keep the `pg_policy` term in the guard.
+- **A new lookup that must see every tenant** takes the same steps. It also
+  gets a `<table>_definer_read` policy, and a row in
+  `tests/unit/_definer_lookups.py`.
+- **After a restore with `--no-owner --no-acl`,** apply 550 again by hand. It
+  is idempotent.
+- Fences: `tests/unit/test_definer_lookups.py` and
+  `tests/unit/test_definer_lookups_r8.py`.
+
 ## Conventions (two dialects exist — match the table's era)
 
 - **Naming:** `00–02` use **singular** names (`chat_session`, `chat_message`,
