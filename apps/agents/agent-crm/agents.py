@@ -6984,7 +6984,10 @@ def _view_scope(entity: str) -> tuple[str, str]:
 def _first_up(words: str) -> str:
     """*words* with a capital first letter. ``str.capitalize`` would put a
     module name in lower case."""
-    return words[:1].upper() + words[1:]
+    if not words:
+        return words
+    first, rest = words[0], words[1:]
+    return first.upper() + rest
 
 
 def _status_of_view(scope: str) -> str | None:
