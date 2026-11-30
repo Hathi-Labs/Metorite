@@ -37,6 +37,7 @@ Security note (ADR-020):
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -45,14 +46,18 @@ import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.settings import agent_env_gate_mode
 from acb_common import git_credentials as git_auth
 from acb_common.child_env import child_env
 
-from acb_skills import agent_site
+from acb_skills import agent_site, wrapper_env
+from acb_skills.wrapper_env import WRAPPER_REFUSED_TEXT as WRAPPER_REFUSED_TEXT
+from acb_skills.wrapper_env import Refusal
 
 _log = get_logger("acb_skills.loader")
 
@@ -1099,6 +1104,138 @@ def _sync_source_to_cache(source_dir: Path, cache_dir: Path) -> None:
                 shutil.copy2(src_file, dst_file)
 
 
+# ---------------------------------------------------------------------------
+# Old auto-sync wrappers (task 691, HANDOFF H-281)
+# ---------------------------------------------------------------------------
+# ``wrapper_env`` finds each process spawn in ``agents.py`` and puts it on the
+# env allowlist. This part is the import gate. It changes the text in memory
+# only. The clone on disk is never rewritten (owner decision, 2026-11-29), so
+# an old wrapper stays there until a person edits it. ``AGENT_ENV_GATE`` picks
+# the mode (``settings.agent_env_gate_mode``). Both modes upgrade the old
+# template shapes. ``shadow``, the default, leaves every other function as it
+# is and logs it. ``enforce`` turns the function off.
+
+
+def _log_wrappers(
+    agent: str, path: Path, upgraded: list[tuple[str, str]], refused: list[Refusal], *, mode: str
+) -> None:
+    """Write one line for each upgraded or refused function. No env value."""
+    for tool, skill in upgraded:
+        _log.info("loader.wrapper_env_upgraded", agent=agent, path=str(path), skill=skill,
+                  tool=tool, where="import")
+    for r in refused:
+        if mode == "enforce":
+            _log.warning(
+                "loader.wrapper_refused", agent=agent, path=str(path), skill=r.skill,
+                tool=r.tool, line=r.line, reason=r.reason,
+                hint="The function raises until a person puts its spawn on the env "
+                     "allowlist: env=child_env(...) at the spawn.",
+            )
+        else:
+            _log.warning(
+                "loader.wrapper_would_refuse", agent=agent, path=str(path), skill=r.skill,
+                tool=r.tool, line=r.line, reason=r.reason,
+                hint="AGENT_ENV_GATE=shadow: the function runs as it is. In enforce "
+                     "mode it would raise.",
+            )
+
+
+#: The text that the gate checked, by the SHA-256 of the bytes and the path
+#: (task 691). A load of the same bytes runs the same checked text again.
+_CHECKED_SOURCES: OrderedDict[tuple[str, str], str] = OrderedDict()
+#: The code of each checked text, by the SHA-256 of the text and the path.
+_CHECKED_CODE: OrderedDict[tuple[str, str], Any] = OrderedDict()
+_CHECKED_MAX = 64
+_CHECKED_LOCK = threading.Lock()
+
+
+def _cache_get(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str]) -> Any:
+    with _CHECKED_LOCK:
+        hit = cache.get(key)
+        if hit is not None:
+            cache.move_to_end(key)
+        return hit
+
+
+def _cache_put(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str], value: Any) -> None:
+    with _CHECKED_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _CHECKED_MAX:
+            cache.popitem(last=False)
+
+
+def _safe_agents_source(agent_name: str, agents_file: Path) -> str:
+    """The text that ``build_agents`` imports (task 691). It fails closed.
+
+    It reads the file once, with the importer's own decode, and the import
+    runs this text. So a change on disk after the check cannot reach the
+    import. ``wrapper_env`` upgrades each old template shape in memory. In
+    ``enforce`` mode it turns off each other function whose spawn is off the
+    env allowlist. In ``shadow`` mode (the default) it leaves that function
+    as it is and logs it. Nothing writes the clone, so this gate is the one
+    protection, on each load of each path. The checked text is kept by the
+    SHA-256 of the bytes and the mode, so a load of the same bytes in the
+    same mode does not check them again.
+
+    Raises :class:`AgentLoadError` when the file does not read, or, in
+    ``enforce`` mode only, when a spawn off the allowlist is still in the text.
+    """
+    import hashlib
+
+    try:
+        raw = agents_file.read_bytes()
+        # The importer's own decode: a BOM and a coding line give the same
+        # text here as in the import.
+        text = importlib.util.decode_source(raw)
+    except (OSError, SyntaxError, UnicodeDecodeError, LookupError) as exc:
+        raise AgentLoadError(f"Agent {agent_name!r}: agents.py does not read: {exc}") from exc
+    mode = agent_env_gate_mode()
+    key = (hashlib.sha256(raw).hexdigest(), f"{mode}:{agents_file}")
+    hit = _cache_get(_CHECKED_SOURCES, key)
+    if hit is not None:
+        return hit
+    # Enforce upgrades each known shape and turns off the rest. Shadow
+    # upgrades the auto-sync wrappers only, and leaves the rest as it is.
+    result = wrapper_env.check(text, refuse=mode == "enforce", auto_sync_only=mode != "enforce")
+    new_text = result.text
+    _log_wrappers(agent_name, agents_file, result.upgraded, result.refused, mode=mode)
+    if mode == "enforce" and (result.upgraded or result.refused):
+        unsafe = [tool for tool, _reason in wrapper_env.unsafe_spawns(new_text)]
+        if unsafe or (new_text != text and _parse_fails(new_text)):
+            raise AgentLoadError(
+                f"Agent {agent_name!r}: the functions {unsafe or ['agents.py']} pass the "
+                "whole env to a process, and Metorite could not turn them off. Edit "
+                "them to use child_env (WS-49 BH-1)."
+            )
+    _cache_put(_CHECKED_SOURCES, key, new_text)
+    return new_text
+
+
+def _compiled(source: str, filename: str) -> Any:
+    """The code of *source*, compiled once for each text and path.
+
+    The compile takes no future flag from this module (``dont_inherit``), as
+    the importer does.
+    """
+    import hashlib
+
+    key = (hashlib.sha256(source.encode("utf-8", "surrogatepass")).hexdigest(), filename)
+    code = _cache_get(_CHECKED_CODE, key)
+    if code is None:
+        code = compile(source, filename, "exec", dont_inherit=True)
+        _cache_put(_CHECKED_CODE, key, code)
+    return code
+
+
+def _parse_fails(text: str) -> bool:
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return True
+    return False
+
+
 def _sync_new_skills(agent_dir: Path, settings: Any) -> None:
     """Detect scripts in skills/*/scripts/ not yet referenced in agents.py and add wrappers.
 
@@ -1918,8 +2055,16 @@ def _install_agent_deps(agent_dir: Path, settings: Any) -> None:
 # Module import helpers
 # ---------------------------------------------------------------------------
 
-def _import_module_file(agent_dir: Path, filename: str, *, module_name: str) -> Any:
-    """Load *filename* from *agent_dir* as an isolated Python module named *module_name*."""
+def _import_module_file(
+    agent_dir: Path, filename: str, *, module_name: str, source: str | None = None
+) -> Any:
+    """Load *filename* from *agent_dir* as an isolated Python module named *module_name*.
+
+    With *source*, run that text in place of the file's bytes. ``__file__``
+    still names the file, so a wrapper finds its scripts beside it. The
+    compile takes no future flag from this module (``dont_inherit``), as the
+    importer does.
+    """
     module_file = agent_dir / filename
     if not module_file.exists():
         raise AgentLoadError(f"No {filename} found in {agent_dir}")
@@ -1931,7 +2076,10 @@ def _import_module_file(agent_dir: Path, filename: str, *, module_name: str) -> 
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module  # register so relative imports inside the file work
     try:
-        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        if source is None:
+            spec.loader.exec_module(module)  # type: ignore[union-attr]
+        else:
+            exec(_compiled(source, str(module_file)), module.__dict__)
     except Exception as exc:
         del sys.modules[module_name]
         raise AgentLoadError(
@@ -2015,7 +2163,8 @@ class LoadedAgent:
 
         module_name = f"_agent_{self.run_id.replace('-', '_')}_agents"
         agents_module = _import_module_file(
-            self.agent_dir, "agents.py", module_name=module_name
+            self.agent_dir, "agents.py", module_name=module_name,
+            source=_safe_agents_source(self.agent_name, agents_file),
         )
         if not hasattr(agents_module, "build_agents"):
             raise AgentLoadError(

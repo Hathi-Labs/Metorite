@@ -112,6 +112,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TENANT_SESSION_ABORT_MODE",
     # What a service does at start with an empty or public secret (task 574).
     "SECRET_STARTUP_CHECK",
+    # What the agent import gate does with a spawn off the env allowlist (task 691).
+    "AGENT_ENV_GATE",
     # Sign-in and access. EXECUTIVE_EMAILS grants the EXECUTIVE role, and
     # ALLOWED_EMAIL_DOMAIN decides who may sign in at all.
     "ALLOWED_EMAIL_DOMAIN", "EXECUTIVE_EMAILS", "ACCESS_LEGACY_FALLBACK",
@@ -712,6 +714,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # SF-2 (task 4308): SIMILAR_TASKS_ORGS opens the similar-tasks route for
     # an org, so a tenant that set it could open it for every org on the box.
     "SIMILAR_TASKS_",
+    # SF-3b (task 4384): TRIAGE_VERDICT_ORGS opens the stored triage verdict
+    # for an org, so a tenant that set it could spend credits for every org.
+    "TRIAGE_VERDICT_",
     # WS-OB GD-5a: GUIDE_ORGS opens the tour's entries for an org, so a
     # tenant that set it could open them for every org on the box.
     "GUIDE_",

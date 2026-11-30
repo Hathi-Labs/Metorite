@@ -9,13 +9,17 @@ SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
-half of SF-10 (task 4318) is BUILT (§5.3). Nothing else in §3 to §8 is built.
+half of SF-10 (task 4318) is BUILT (§5.3). Apart from SF-9 below, nothing else
+in §3 to §8 is built.
 
-**SF-3b (task 4384) is SPEC READY, not built (2026-11-30).** It stores the
-triage verdict in the shared findings store (§3.3b). Its build waits for PR
-3115 (SF-3) to merge.
+**SF-3b (task 4384) is BUILT, dark behind `TRIAGE_VERDICT_ORGS`
+(2026-11-30).** It stores the triage verdict in the shared findings store
+`pm_alignment_findings` (§3.3b).
 
 **SF-2b (task 4381) is BUILT, live with no flag (§3.2).**
+
+**SF-9 (task 4317) is BUILT, behind `AGENT_MAP_ORGS` (§5.2, 2026-11-30).** It
+derives the stage times at read time and adds no table.
 
 **SF-10b (task 4386) is BUILT, behind the map flags (§5.3, 2026-11-30).** It
 reads the review records: the rounds of a PR, and the share of PRs that passed
@@ -575,11 +579,11 @@ OWNER-GATE too.
 
 ### 3.3b The stored verdict in the shared findings store (SF-3b, task 4384)
 
-**Status: SPEC READY, not built (2026-11-30). HIGH: a migration, a new table
-(R5) and money.** The build waits for PR 3115 (SF-3, task 4309) to merge,
-because the job imports `gateway.align.verdict.triage_verdict`. The builder
-then cuts a branch from `main`. This section sits after §3.5, so the merge
-with PR 3115 stays clean.
+**Status: BUILT, dark (2026-11-30). HIGH: a migration, a new table (R5) and
+money.** The flag `TRIAGE_VERDICT_ORGS` ships empty. One migration creates
+the table. The job finds candidates through an injected finder in the R8
+test, because `Candidate.of` does not yet read a real SF-2 row. A separate
+fix of `verdict.py` closes that gap. This section sits after §3.5.
 
 **The decision.** metorite-78 took it on 2026-11-29 and approved this audit
 on 2026-11-30. The store is the shared ALN findings store
@@ -794,7 +798,7 @@ Each of the three kinds writes one row, and `new` too. That is what "always
 writes a row" means. The rung of the row comes from `Verdict.rung`. The job
 stores no flag and no task text.
 
-#### The read `read_triage_finding(db, vis, task_id)`
+#### The read `read_triage_finding(db, vis, task_id, include_shadow=False)`
 
 It lives in `gateway/align/triage.py`, and this slice builds it, because the
 R8 test needs it. It returns the open `triage_verdict` row of the task, or
@@ -802,6 +806,9 @@ R8 test needs it. It returns the open `triage_verdict` row of the task, or
 1. The subject passes `core.task_visibility_clause` for `vis`.
 2. A `target_task_id` passes the same clause. Else the read returns `None`.
 3. A suggested project or epic that `vis` cannot see comes back as `None`.
+   So does a rung from 1 to 9, because it comes from the `Rung N` tag of
+   that epic. Rung 0 comes only from the closed flags of the item, never
+   from an epic, so it stays.
 4. A row whose `content_hash` is not the hash of the task text now gives
    `None`. So the read never shows a stale verdict.
 5. A `shadow` row reaches no member (`project_alignment.md` §4.3). The read
@@ -1064,14 +1071,83 @@ proposal under WS-ORD.
 
 ### 5.2 Stage entry times (SF-9, task 4317)
 
-For each task, the time it entered each stage of the SW-119 order. The builder
-picks one of two ways, and names it in the PR:
-- **Record it.** The write half of SW-71 (`report_stage`, `pm_task_stages`).
-  This adds an expand-only migration, so the slice is HIGH.
-- **Derive it at read time** from the run, reference, status and release
-  timestamps that exist. An R8 test proves each stage.
+For each task, the time it entered and passed each stage of the SW-119 order.
 
-There is one stage order. It is the one in `routes/projects/work_stage.py`.
+**The one order** is the nine stages of `work_stage.STAGES`: audit, build,
+verify, review, preview, ci, merge, release and live. Intake, triage and watch
+are not stages. AMR-13 owns those stations.
+
+**Derive only.** No table and no migration. metorite-78 decided this on
+2026-11-29. A table would hold report times only, and `pm_task_stages` stays
+with SW-71 (task 1917). Gate: AGENT-SAFE, STANDARD.
+
+**The read.**
+`GET /projects/analytics/stage-times?project_id=&include_subtree=true`
+
+- With no `project_id`, the scope is the portfolio of the caller, as for each
+  read of `analytics.py`. The list is paged (`page`, `page_size`).
+- The scope is the one of Throughput (`analytics.history_where`): the subtree,
+  the visibility of the caller (D12), no triage, and archived tasks too. The
+  newest task comes first.
+- `AGENT_MAP_ORGS` guards it. Where the flag is off, the answer is 404. A
+  project that the caller cannot read gives 404. Production holds `*` (§1), so
+  the read is live at release.
+- The answer is `{project_id, include_subtree, total, page, page_size, rows}`.
+  Each row is `{task_id, stages}`, with the nine stages in order.
+- Each stage holds `entered_at`, `entered_basis`, `entered_reason`,
+  `passed_at`, `passed_basis` and `passed_reason`. For each time, exactly one
+  of the time and the reason is null. The basis is set with the time.
+
+**The basis.** `record` is a time that Metorite, GitHub or the release workflow
+wrote about the fact. `claim` is the time of a record that an agent reported.
+
+**The reasons** are fixed words: `not tracked yet`, `no release record`,
+`no record`, `claim only` and `no event time`.
+
+| Stage | Entry | Pass |
+|---|---|---|
+| audit, preview | `not tracked yet` | `not tracked yet` |
+| build | The first start of a run of the task (`record`) | The first link of a pull request that is not closed (`record`) |
+| verify | The first verifier sub-agent (`claim`) | `claim only` |
+| review | The first reviewer sub-agent or review job (`claim`) | `claim only` |
+| ci | The first `github_action` or `ci_local` job (`claim`) | `no event time` when GitHub says the checks pass, else `no record` |
+| merge | The first `merge_queue` job (`claim`) | The first `merged_at` (`record`). `no event time` when a merged reference holds none |
+| release | `no record` | `released_at` of the release record (`record`), else `no release record` |
+| live | `no record` | `live_at` of that record (`record`). With no record, `no release record`. With a null `live_at`, `no record` |
+
+The rules:
+
+- Only a GitHub record or the release record passes a stage, as in SW-119.
+- An entry that is later than the pass reads null, `no record`.
+- A `record` time that is later than the pass of a later stage reads null,
+  `no record`. So two `record` passes never run backwards.
+- The read never uses `updated_at`, `checks_fetched_at`, `landing_at` or the
+  `since` of SW-119. Each one can be written again later.
+- The earliest record counts, so the read has no newest-first cap.
+- The time of build pass is the time of the link in Metorite, not the time that
+  GitHub opened the pull request.
+- Only the GitHub App path writes `merged_at`. With no App, merge pass reads
+  `no event time`.
+- Release and live read the first release record that lists a merged pull
+  request, as SW-119 does. When an earlier release stored no record, the time is
+  the one of the later release.
+- A bad `project_id` gives 404. A page past the last one is empty.
+
+**AMR-14 and AMR-15 use `record` times only for a flow figure.** A `claim` time
+shows as a claim, never as a proved time.
+
+**Fences.** `test_stage_times_r8.py` (R8) and
+`test_no_arm_of_the_read_filters_on_display_data` in `test_work_stage.py`.
+
+**Verify.**
+
+```bash
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_stage_times_r8.py \
+  tests/unit/test_work_stage.py tests/unit/test_work_stage_r8.py \
+  tests/unit/test_agent_label_fence.py tests/unit/test_projects_chat_coverage.py \
+  tests/unit/test_projects_door_coverage.py
+```
 
 ### 5.3 The review-round record (SF-10, task 4318)
 
@@ -1552,7 +1628,7 @@ the gaps as "not found", not "does not exist".
 | SF-2 | F1 | `find_similar_tasks` (BUILT, dark) | HIGH | 4308 |
 | SF-2b | F1 | The email capture calls the one read of similar tasks, `similar.find_my_similar_tasks` (BUILT, live) | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
-| SF-3b | F1 | The ALN findings store, with the stored verdict | HIGH | 4384 |
+| SF-3b | F1 | The ALN findings store, with the stored verdict (BUILT, dark) | HIGH | 4384 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
@@ -1561,7 +1637,7 @@ the gaps as "not found", not "does not exist".
 | SF-8a | F2 | Write-back: the renderer, the ledger and the sender, dark (§4.3.3) | HIGH, AGENT-SAFE | 4315 |
 | SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
 | SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
-| SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
+| SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
 | SF-10c | F3 | A review record from a person | HIGH | 4387 |
@@ -1605,20 +1681,24 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | `find_similar_tasks` filters by visibility in SQL in each layer and in its answer, embeds nothing for an agent and nothing with a session open, and its route is dark | `tests/unit/test_similar_tasks.py`, `tests/unit/test_similar_tasks_r8.py` | Binds now |
 | The similar list of the email capture reads the member's own lens, has no flag, makes no embed call and keeps its rows, order, reasons, scores and caps. `similar.py` is its one owner | `tests/unit/test_capture_email_similar_parity.py`, `test_the_similar_list_has_one_owner_and_the_model_keys` in `tests/unit/test_my_tasks.py` | Binds now |
-| Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-8a, SF-9, SF-15 to SF-19, SF-21 |
+| Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-8a, SF-15 to SF-19, SF-21 |
 | The write-back sends only fixed words, through `installation_call` only, and one comment per step | `tests/unit/test_github_writeback.py`, `tests/unit/test_github_writeback_r8.py` | Binds at SF-8a |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | A review record keeps its rules, and it grants nothing | `tests/unit/test_agent_review_record_r8.py`, `TestTheReviewRecordGrantsNothing` in `tests/unit/test_agent_label_fence.py` | Binds now |
+| A stage time comes from a record or is a marked claim, and is never guessed | `tests/unit/test_stage_times_r8.py` | Binds now |
 | The first-review share counts only whole, visible round-1 records, and never shows that a hidden one exists in a count | `tests/unit/test_agent_review_read_r8.py` | Binds now |
 | The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
 | The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
-| SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds at SF-3b |
-| SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds at SF-3b |
-| SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds at SF-3b |
-| SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds at SF-3b |
-| SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds at SF-3b |
-| SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds at SF-3b |
-| SF-3b: the job declares its effect | `tests/unit/test_job_effects_fence.py` | Binds at SF-3b |
-| SF-3b: an import knows the table | `tests/unit/test_import_discard_tables.py` | Binds at SF-3b |
+| SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
+| SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
+| SF-3b: one shared daily cap, which counts only real model calls | `test_one_cap_helper_and_no_private_copy` and `test_the_cap_counts_only_real_model_calls` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds now |
+| SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
+| SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |
+| SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds now |
+| SF-3b: `TRIAGE_VERDICT_ORGS` spends credits, so `scripts/flag_flip.py` refuses an agent flip (`OWNER_ONLY_FLAGS`) | `tests/unit/test_flag_flip.py` | Binds now |
+| SF-3b: a failed enqueue never fails the capture or the edit (the savepoint) | `test_r8_a_failed_enqueue_leaves_the_capture_and_the_edit_intact` in `tests/unit/test_alignment_findings_r8.py` | Binds now |
+| SF-3b: the job declares its effect | `tests/unit/test_job_effects_fence.py` | Binds now |
+| SF-3b: an import knows the table | `tests/unit/test_import_discard_tables.py` | Binds now |

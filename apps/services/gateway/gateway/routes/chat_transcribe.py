@@ -42,6 +42,7 @@ Fence: ``tests/unit/test_chat_transcribe.py``.
 
 from __future__ import annotations
 
+import re
 import struct
 from typing import Any
 
@@ -317,6 +318,59 @@ async def _take_a_slot(org: str, member: str) -> None:
         )
 
 
+# ── The voice language (VLANG-2 and VLANG-3, tasks 4554 and 4555) ───────────
+
+
+async def _voice_language(org: str, member: str) -> str:
+    """The member's own ``apps.chat.voice_language``, or ``auto``.
+
+    🔴 **The value comes from the member's profile on the server, never from
+    the request** (R11). A client field named ``language`` changes nothing.
+    A read that fails gives ``auto``, so a profile fault never fails a clip.
+    """
+    from acb_common.assistant_profile import member_app_prefs
+
+    try:
+        from gateway.db import tenant_session
+
+        async with tenant_session() as db:
+            prefs = await member_app_prefs(db, org, member, "chat")
+    except Exception as exc:
+        _log.warning("chat.transcribe_language_unavailable", error=type(exc).__name__)
+        return "auto"
+    value = prefs.get("voice_language")
+    return value if isinstance(value, str) else "auto"
+
+
+#: What a detected language code may look like: a BCP 47 tag of letters and
+#: digits, such as ``hi-IN``. A body that fails this is logged as ``null``, so
+#: no vendor text can reach the log line.
+_LANG_SHAPE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+
+#: What a vendor id may look like in the log line (the credential prefix).
+_VENDOR_SHAPE = re.compile(r"^[a-z0-9_-]{1,32}$")
+
+
+def _shaped(value: Any, shape: re.Pattern[str]) -> str | None:
+    """*value* when it is a string of *shape*, else None."""
+    return value if isinstance(value, str) and shape.fullmatch(value) else None
+
+
+def clip_log_line(hint: str, body: Any, seconds: float) -> dict[str, Any]:
+    """The fields of the one ``chat.transcribe.clip`` line (VLANG-3).
+
+    It holds the hint, the detected language, the vendor and the length. It
+    holds no transcript and no member text: the two answers of the Console
+    pass a shape check, and nothing else of the body is read."""
+    answer = body if isinstance(body, dict) else {}
+    return {
+        "lang_hint": hint,
+        "lang_detected": _shaped(answer.get("language"), _LANG_SHAPE),
+        "vendor": _shaped(answer.get("vendor"), _VENDOR_SHAPE),
+        "seconds": round(seconds, 1),
+    }
+
+
 # ── The routes ───────────────────────────────────────────────────────────────
 
 
@@ -355,6 +409,7 @@ async def transcribe(
         raise _refuse(413, "too_long", TOO_LONG)
 
     await _take_a_slot(org, member)
+    hint = await _voice_language(org, member)
 
     from acb_auth.console_resolve import ConsoleRouterUnavailable, transcribe_on_console
 
@@ -368,6 +423,7 @@ async def transcribe(
             member_proven=_member_proven(member),
             agent="chat.voice",
             module_slug="chat",
+            language=hint,
         )
     except ConsoleRouterUnavailable as exc:
         _log.warning("chat.transcribe_unavailable", error=str(exc)[:120])
@@ -380,6 +436,8 @@ async def transcribe(
         clip_bytes=len(audio),
         clip_seconds=round(seconds, 1),
     )
+    # One line for each clip. The member's text never goes in (VLANG-3).
+    _log.info("chat.transcribe.clip", **clip_log_line(hint, body, seconds))
     if isinstance(answer, str):
         return {"text": answer}
     code_status, code, message = answer
