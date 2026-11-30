@@ -2684,13 +2684,51 @@ def swap_retired_text(
     order of the owner names. It raises ``RuntimeError`` when *text* does not
     hold an *old* exactly once, as :func:`persona_for` does, so a moved line
     never ships a text that still names a retired owner. With no retired
-    owner, *text* comes back as it was."""
+    owner, *text* comes back as it was.
+
+    A swap does not depend on the indent of a line (:func:`_swap_once`).
+    Python 3.13 strips the common indent of a docstring when it compiles it,
+    and 3.12 keeps it, so the description of a tool differs by version."""
     for owner in sorted(set(retired)):
         for old, new in swaps.get(owner, ()):
-            if text.count(old) != 1:
-                raise RuntimeError(f"no single retired text of {owner!r}: {old[:40]!r}")
-            text = text.replace(old, new, 1)
+            text = _swap_once(text, old, new, owner)
     return text
+
+
+def _swap_once(text: str, old: str, new: str, owner: str) -> str:
+    """*text* with *old* swapped for *new* once. An exact match comes first,
+    so a text that holds *old* as written changes as before. Else each line
+    of *old* matches with any run of spaces or tabs at its start, and each
+    line of *new* takes the indent of the match in place of the indent of
+    *old*. Raises ``RuntimeError`` unless exactly one match exists."""
+    exact = text.count(old)
+    if exact == 1:
+        return text.replace(old, new, 1)
+    lines = old.split("\n")
+    # A blank line matches any spaces, and the empty part after a last "\n"
+    # matches nothing, so the indent of the next line of *text* stays.
+    pattern = re.compile("\n".join(
+        "[ \t]*" + re.escape(line.lstrip(" \t")) if line.strip()
+        else ("" if i == len(lines) - 1 else "[ \t]*")
+        for i, line in enumerate(lines)))
+    found = list(pattern.finditer(text)) if not exact else []
+    if len(found) != 1:
+        raise RuntimeError(f"no single retired text of {owner!r}: {old[:40]!r}")
+    match = found[0]
+    was = _lead(old)
+    now = _lead(match.group(0))
+    fresh = "\n".join(now + line[len(was):] if line.startswith(was) and line.strip() else line
+                      for line in new.split("\n"))
+    return text[:match.start()] + fresh + text[match.end():]
+
+
+def _lead(text: str) -> str:
+    """The spaces and tabs at the start of the first line of *text* that is
+    not blank, or ""."""
+    for line in text.split("\n"):
+        if line.strip():
+            return line[:len(line) - len(line.lstrip(" \t"))]
+    return ""
 
 
 # ── G2: the read packs of a WhatsApp turn (chat_reach.md, task 3494) ────────

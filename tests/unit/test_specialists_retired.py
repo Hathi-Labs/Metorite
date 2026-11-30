@@ -9,11 +9,16 @@ surface stays byte for byte as on main. Each case names, in its docstring,
 the mutation that turns it red (R7).
 
 The golden file ``tests/unit/golden/specialists_retired_off.json`` came from
-the code of main BEFORE RSA-2 (base ``e44f58713c``). It holds, for the three
+the code of main with no RSA-2 change (its ``base``). It holds, for the three
 turns of ``test_tool_search_off.py``, the SHA-256 of the whole tool list of
 the first model request (each name, description and schema) and of its
 system text. The golden of ``test_tool_search_off.py`` holds the names only,
 so it cannot see a changed description of ``delegate_to_agent``.
+
+The hash reads each description through ``inspect.cleandoc``. Python 3.13
+strips the common indent of a docstring when it compiles it, and 3.12 keeps
+it, so a raw hash would hold for one minor version only. The clean text is
+the same on 3.12, 3.13 and 3.14.
 
 A change on main that changes a tool or the persona of the orchestrator
 changes the golden too. Then write it again on the code of main WITHOUT a
@@ -57,7 +62,7 @@ from tests.unit._egress_mark_store import install_memory_mark_store
 REPO = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).parent / "golden" / "specialists_retired_off.json"
 #: The commit of main that the golden came from.
-GOLDEN_BASE = "e44f58713c"
+GOLDEN_BASE = "b594938f9d"
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
                     .read_text(encoding="utf-8"))
 EA, PA, CRM = "email-assistant", "projects-assistant", "crm-assistant"
@@ -86,11 +91,22 @@ def _sha(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _clean(value: Any) -> Any:
+    """*value* with each ``description`` string through ``inspect.cleandoc``,
+    at any depth, so the hash does not depend on the Python version."""
+    if isinstance(value, dict):
+        return {k: (inspect.cleandoc(v) if k == "description" and isinstance(v, str)
+                    else _clean(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
+
+
 def request_view(body: dict[str, Any]) -> dict[str, Any]:
-    """What the golden keeps of one request: the whole tool list and the
-    system text, as hashes."""
+    """What the golden keeps of one request: the whole tool list, each
+    description clean (:func:`_clean`), and the system text, as hashes."""
     return {
-        "tools_sha256": _sha(body.get("tools") or []),
+        "tools_sha256": _sha(_clean(body.get("tools") or [])),
         "system_sha256": hashlib.sha256(ts.system_text(body).encode("utf-8")).hexdigest(),
     }
 
