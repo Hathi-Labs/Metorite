@@ -142,6 +142,10 @@ EXPECTED_OPEN_WORLD = frozenset({
     # pick and the change of an answer in use. They never queue for Zoho, and say
     # open_world as each CRM write does.
     "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+    # crm-assistant, P-3f (task 3956): the writes of a business rule and of a
+    # saved view. They never queue for Zoho, and say open_world as each CRM
+    # write does.
+    "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })

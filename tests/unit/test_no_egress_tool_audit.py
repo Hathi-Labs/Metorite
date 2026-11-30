@@ -104,6 +104,10 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # whole form or on the whole map. No owner decision keeps them.
         "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
         "crm_map_conversion_field",
+        # P-3f (task 3956): a business rule steers each later answer of the AI,
+        # a view can be shared with each member, and a delete is class C. No
+        # owner decision keeps them.
+        "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",
