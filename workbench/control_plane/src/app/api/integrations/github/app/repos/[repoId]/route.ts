@@ -13,6 +13,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sameOrigin } from "@/lib/accountsServer";
 import { requireIdentity } from "@/lib/gateway";
+import { refuseUnsafePath } from "@/lib/gatewayPath";
 import { refuseRepoCall, relayRepoCall } from "@/lib/githubReposBff";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,8 @@ export async function PUT(
   if (me instanceof NextResponse) return me;
   if (!sameOrigin(req)) return refuseRepoCall("cross_origin", 403);
   const { repoId } = await ctx.params;
+  const refused = refuseUnsafePath([repoId]);
+  if (refused) return refused;
   if (!REPO_ID.test(repoId)) return refuseRepoCall("Repository not found", 404);
 
   const sent = (await req.json().catch(() => null)) as

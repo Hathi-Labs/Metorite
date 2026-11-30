@@ -114,7 +114,8 @@ describe("the BFF repository write", () => {
   it("an id that is not digits goes nowhere", async () => {
     for (const id of ["..", "7/../x", "abc", "0", "1".repeat(20)]) {
       stubGateway({});
-      expect((await put(id, { issues_enabled: true })).status).toBe(404);
+      // The shared path guard answers 400, and the digit rule answers 404.
+      expect([400, 404]).toContain((await put(id, { issues_enabled: true })).status);
       expect(calls).toHaveLength(0);
     }
   });

@@ -1178,7 +1178,7 @@ place. The project gets an Issues filter.
 | The BFF list and opt-in. The Projects proxy serves the project link | `app/api/integrations/github/app/repos/` |
 | The words and the decisions of the repo list | `lib/githubRepos.ts` |
 | The repo list below the GitHub card of the API keys view | `components/GitHubRepoList.tsx` |
-| The menu item, the dialog and the Issues filter rules | `app/projects/lib/githubRepo.ts` |
+| The rules of the menu item, the dialog and the Issues filter, and their calls | `app/projects/lib/githubRepo.ts`, `githubRepoCalls.ts` |
 | The dialog | `app/projects/components/GitHubRepoDialog.tsx` |
 | The filter parameter, the chip and the toggle | `lib/paging.ts`, `lib/compactChrome.ts`, `FilterBar.tsx`, `FilterSheet.tsx` |
 | The parity rows | `manifest.UI_ACTIONS` and `chat_parity.COVERED` |

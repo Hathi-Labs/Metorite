@@ -14,14 +14,12 @@ import {
   GITHUB_REPO_LABEL,
   hasRepoLink,
   ISSUES_FILTER_LABEL,
-  linkRepo,
   type ProjectRepoRead,
-  readProjectRepo,
   repoDialogView,
   takesIssuesFilter,
   takesRepo,
-  unlinkRepo,
 } from "./githubRepo";
+import { linkRepo, readProjectRepo, unlinkRepo } from "./githubRepoCalls";
 import { EMPTY_FILTERS } from "./grouping";
 import { boardReadParams } from "./paging";
 import { projectMenuItems } from "./projectMenu";
@@ -233,6 +231,12 @@ describe("the Issues filter", () => {
       fromIssues: true,
     });
     expect(chips).toEqual([{ key: "issues", label: ISSUES_FILTER_LABEL, clear: { kind: "fromIssues" } }]);
+  });
+
+  it("keeps the module of the menu and the chips free of the API client", () => {
+    const pure = readFileSync(join(__dirname, "githubRepo.ts"), "utf-8");
+    expect(pure).not.toMatch(/^import \{[^}]*\} from "\.\/api"/m);
+    expect(pure).not.toContain("projectsApi");
   });
 
   it("is the list read of the page, and never a saved-view key", () => {

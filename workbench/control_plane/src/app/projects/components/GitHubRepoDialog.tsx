@@ -25,13 +25,11 @@ import { readRepoList, type RepoListRead } from "@/lib/githubRepos";
 import type { ProjectRow } from "../lib/api";
 import {
   GITHUB_REPO_LABEL,
-  linkRepo,
   type ProjectRepoRead,
-  readProjectRepo,
   type RepoDialogView,
   repoDialogView,
-  unlinkRepo,
 } from "../lib/githubRepo";
+import { linkRepo, readProjectRepo, unlinkRepo } from "../lib/githubRepoCalls";
 import { displayNodeName } from "../lib/tree";
 import ManagerFrame from "./ManagerFrame";
 

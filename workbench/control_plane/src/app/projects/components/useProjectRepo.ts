@@ -8,7 +8,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { type ProjectRepoRead, readProjectRepo } from "../lib/githubRepo";
+import type { ProjectRepoRead } from "../lib/githubRepo";
+import { readProjectRepo } from "../lib/githubRepoCalls";
 
 export interface ProjectRepoState {
   /** The answer for `targetId`. "loading" until its own answer lands. */
