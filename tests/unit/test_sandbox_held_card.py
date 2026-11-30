@@ -792,6 +792,51 @@ async def test_no_card_after_a_failed_act_of_the_run(door, monkeypatch) -> None:
         "approvals in this run.")
 
 
+# ── SBX-5c1: no new card after the stop ────────────────────────────────────
+
+
+async def test_no_card_from_an_ask_that_ends_after_the_stop(door, monkeypatch) -> None:
+    """SBX-5c1, third round G2 (``agent_sandbox.md`` §12.6 decision 9). The
+    run command ends while an ask for the next card is in flight. The ask
+    gives back a card after *stop* is set. The watcher shows no card: the
+    run step caps its wait on the cards that the watcher showed, and this
+    card is not one of them. The row ends with 403 at its deadline, and
+    nothing runs.
+
+    Mutation caught: drop the check of *stop* after ``_next_card``."""
+    monkeypatch.setattr(get_settings(), "sandbox_approval_timeout_seconds", 2)
+    real_next = sandbox_held._next_card
+    stop = asyncio.Event()
+    given: list[str] = []
+
+    async def next_card(run_id: str, member: str) -> Any:
+        card = await real_next(run_id, member)
+        if card is not None:
+            # The command ends while this ask is in flight.
+            stop.set()
+            given.append(str(card["card_id"]))
+        return card
+
+    monkeypatch.setattr(sandbox_held, "_next_card", next_card)
+    queue: asyncio.Queue = asyncio.Queue()
+    seen: list[dict[str, Any]] = []
+    with _run_binding(queue=queue):
+        member = asyncio.create_task(_member_answers(queue, kit.ORG_A, lambda c: ["row-0"],
+                                                     seen))
+        watcher = asyncio.create_task(sandbox_held.watch_held(RUN, THREAD, stop=stop,
+                                                              poll_s=0.05))
+        answer = await asyncio.wait_for(_start_batch(door.app, TWO_ROWS[:1]), timeout=20)
+        report = await asyncio.wait_for(watcher, timeout=30)
+        member.cancel()
+    assert len(given) == 1, "the ask did not give a card"
+    shown = [e for e in seen if e.get("name") == "confirmation_requested"]
+    assert shown == [] and report.shown == 0 and report.last_deadline == 0.0
+    rows = answer.json()["rows"]
+    assert [(r["status"], r["code"]) for r in rows] == [
+        (403, "sandbox_approval_timeout")], rows
+    assert door.ran == []
+
+
 # ── 22. A late answer runs nothing ──────────────────────────────────────────
 
 

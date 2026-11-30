@@ -1205,6 +1205,10 @@ class ToolBuild:
         try:
             await watcher
         except asyncio.CancelledError:
+            # A cancel of the run step goes on up. Accepted case: a SECOND
+            # cancel of the run step during this ``await`` raises before the
+            # watcher unwinds. No shield is needed, because the revoke after
+            # this is shielded, and the broker stops each stray process.
             task = asyncio.current_task()
             if task is not None and task.cancelling():
                 raise

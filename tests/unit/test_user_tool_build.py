@@ -4607,16 +4607,23 @@ async def test_a_cancel_during_the_watcher_wait_goes_on_up(
     assert w.broker.calls[-1] == ("release",)
 
 
-@pytest.mark.parametrize("deadline_s", [0.0, 0.6])
+@pytest.mark.parametrize(("deadline_s", "cancel"), [(0.0, False), (0.6, False), (0.0, True)])
 async def test_the_watcher_wait_has_a_hard_cap(
-        stored_tool: Any, monkeypatch: pytest.MonkeyPatch, deadline_s: float) -> None:
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch, deadline_s: float,
+        cancel: bool) -> None:
     """SBX-5c1, verify F3 (§12.6 decision 9). After the run command ends,
     the run step waits for the watcher until the latest deadline of its
     cards plus ``RESULTS_GRACE_S``, and no longer. A watcher that does not
     end by then is cancelled, and the run still answers. The cap counts the
     deadline that the watcher set in its report.
 
-    Mutation: wait for the watcher with no cap -> red (the test times out)."""
+    The ``cancel`` case (third round, G1): the cap cancels the watcher, and
+    the run step waits for its end in ``ToolBuild._drain``. A cancel of the
+    run step during that wait goes on up: ``run_tool`` raises
+    ``CancelledError``.
+
+    Mutations: wait for the watcher with no cap, or let ``_drain`` swallow
+    the cancel of the run step -> red."""
     import time as _time
 
     from acb_skills import sandbox_held
@@ -4624,7 +4631,8 @@ async def test_the_watcher_wait_has_a_hard_cap(
     w = stored_tool
     ute = w.ute
     monkeypatch.setattr(sandbox_held, "RESULTS_GRACE_S", 0.3)
-    seen = _fake_watcher(monkeypatch, w, ignore_stop=True, deadline_s=deadline_s)
+    hold = asyncio.Event() if cancel else None
+    seen = _fake_watcher(monkeypatch, w, ignore_stop=True, deadline_s=deadline_s, hold=hold)
     _store_fake(monkeypatch, w, files=_writer_files())
 
     def at_run(command: str, env: Any) -> Any:
@@ -4636,6 +4644,23 @@ async def test_the_watcher_wait_has_a_hard_cap(
 
     _on_run(w, at_run)
     started = _time.monotonic()
+    if cancel:
+        assert hold is not None
+        task = asyncio.ensure_future(ute.run_tool(f"pkg:{STORED_PKG}", INPUTS))
+        try:
+            await asyncio.wait_for(seen.closing.wait(), 20)
+            assert not task.done(), "the run step did not wait for the watcher"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(task), 10)
+        finally:
+            hold.set()
+            await asyncio.sleep(0)
+        assert task.cancelled()
+        assert len(seen.tasks) == 1 and seen.tasks[0].done(), "the watcher task leaked"
+        run_revokes = [r for r in w.engine.stores.revokes if r["phase"] == "run"]
+        assert len(run_revokes) == 2 and w.engine.stores.live == set()
+        return
     told = await asyncio.wait_for(ute.run_tool(f"pkg:{STORED_PKG}", INPUTS), 20)
     took = _time.monotonic() - started
     assert told.startswith("Version 1 of the package"), told

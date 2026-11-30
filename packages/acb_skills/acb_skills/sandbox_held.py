@@ -26,7 +26,8 @@ so a tool call runs :func:`watch_held` beside the run command:
    sends the result of each row to the receipt of its card
    (``ask_tools.publish_card_rows``).
 5. **The stop.** When the run command ends (*stop* is set), it finishes the
-   card that it shows and asks for no new card. It reads results until the
+   card that it shows and shows no new card, also one that an ask in flight
+   gives back after the stop. It reads results until the
    deadline of the last batch plus 30 seconds.
 
 **R5.** The org and the member come from the run binding. Each call carries
@@ -255,7 +256,11 @@ async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
             await _sleep_or_stop(stop, step)
             continue
         card = await _next_card(run_id, member)
-        if card is None:
+        # The run command can end while the ask is in flight. Then show no
+        # new card: the run step caps its wait on the deadlines of the cards
+        # that the watcher showed, and this card is not one of them. Its
+        # batch times out with nothing run.
+        if card is None or stop.is_set():
             await _sleep_or_stop(stop, step)
             continue
         report.last_deadline = max(report.last_deadline,

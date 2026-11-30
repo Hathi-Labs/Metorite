@@ -4773,7 +4773,10 @@ SBX-5c1 (task 4232), the run half:
   the watcher until the latest deadline of a card that it showed, plus
   `RESULTS_GRACE_S` (30 s). At the cap it cancels the watcher. A card
   waits at most the approval timeout (300 s by default), so the wait is
-  at most about 330 s after the command ends.
+  at most about 330 s after the command ends. After `stop`, the watcher
+  shows no new card. This includes a card that an ask in flight gives
+  back, because its deadline is not in the cap
+  (`test_sandbox_held_card.py::test_no_card_from_an_ask_that_ends_after_the_stop`).
 - **Accepted: the run stays open during that wait.** The run capability
   and the door grant stay live until the run step revokes them, after the
   watcher ends. So for up to
