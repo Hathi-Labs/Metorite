@@ -133,7 +133,7 @@ model (layer b). A test holds the words of each chat against the word lists.
 | Set | Chats | Turns | What it covers |
 |---|---|---|---|
 | `crm` | 9 | 12 | The pipeline, a deal's history, a find and a move, a logged call, a new lead, a converted lead, Mirror mode, a word of the pack with no surface, and a miss with no word and no surface. |
-| `projects` | 18 | 23 | My work, a project view, an overdue list, a find, a capacity question (`projects-plan`), a stuck-work report, a status change and a tag batch (`projects-structure`), an archive and three new tasks (`projects-bulk`), a reminders read (`projects-reminders`), an authority page read (`projects-authority`), a cycles read (`projects-cycles`), a saved-reports read (`projects-reports`, PJP-2), the Calendar and Tasks pages, a private task, and two misses. |
+| `projects` | 19 | 24 | My work, a project view, an overdue list, a find, a capacity question (`projects-plan`), a stuck-work report, a status change and a tag batch (`projects-structure`), an archive and three new tasks (`projects-bulk`), a reminders read (`projects-reminders`), an authority page read (`projects-authority`), a cycles read (`projects-cycles`), a saved-reports read (`projects-reports`, PJP-2), an ask of a person (`projects-waiting`, task 4383), the Calendar and Tasks pages, a private task, and two misses. |
 | `mixed` | 2 | 4 | "Make a task from it" after a mail read. "Log this call on Orbit", then "Make a task to send the new quote". |
 | `fanout` | 3 | 3 | Five companies, five tasks, ten invoices. Listed and skipped until OA-9b. |
 
@@ -145,9 +145,12 @@ its question. The `mode` of one CRM chat is `mirror`.
 
 `workgateway.py` answers the `/crm` and `/projects` routes from fixtures: 4
 deals, a lead, a contact, two organizations, 8 tasks in two projects, 4
-statuses. The email chats keep `mailbox.py`. The CRM and Projects tools
-reach the gateway through `httpx`, so the fake sits at the transport. A
-request to any other URL goes to the guard that the harness installed
+statuses. It also answers the three person-ask routes of `ask_person` and
+`withdraw_ask`, and refuses as those routes do. A `GET /projects/decisions`
+with no `task_id` answers an empty list. The email chats keep `mailbox.py`.
+The CRM and Projects tools reach the gateway through `httpx`, so the fake
+sits at the transport. A request to any other URL goes to the guard that the
+harness installed
 first. A route with no fixture answers 404 and shows in
 `unknown_routes`. The scripted run fails on it. No real CRM, no real
 mail and no member data are in the run.

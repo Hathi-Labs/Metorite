@@ -1,6 +1,6 @@
 # Front office apps: the App Store's first apps for a clinic and for growth, and workflow parity with n8n (WS-FO)
 
-**Status: PROPOSED, 2026-11-30 (D241, task 4414, epic task 4425).** This is a plan. It orders the work and points to the owning specs, and it copies no fact that another spec owns. The owner answered the questions of §8.1 (D241.5, D241.6, D241.8 to D241.13, D241.17). QW-4 (§8.2) is open. Nothing of WS-FO is built.
+**Status: PROPOSED, 2026-11-30 (D241, task 4414, epic task 4425).** This is a plan. It orders the work and points to the owning specs, and it copies no fact that another spec owns. The owner answered the questions of §8.1 (D241.5, D241.6, D241.8 to D241.13, D241.17). The owner decided QW-4 (D241.18, §8.2). Nothing of WS-FO is built.
 
 **What it is.** The umbrella plan of workstream WS-FO. It joins seven apps, the core blocks under them, the workflow engine that runs them, and one ladder of rungs (`orchestration_playbook.md` §6d, D211).
 
@@ -73,7 +73,7 @@ The two `...` marks of quote 6 are in the text as relayed. Quote 7 answers the q
 - **The doctor's own Calendar shows each booked patient.** A tap opens the patient card, and My Day lists the day (§3).
 - **The workflow engine runs every app.** §5 maps it against n8n and names the gaps.
 - **Team bots on WhatsApp, Slack and Teams.** An admin's channel policy decides what a bot posts in a group (quote 7, §2.7). The policy names only what the bound group can read, and a participant who is not a member pauses the posts.
-- **WhatsApp is the channel of the org (D241.14, D241.16).** An org sets up one number for several purposes, or one number for each purpose (§2.9). One internal trial of an unofficial client serves the team of Hathi Labs only (D241.15). It reuses nothing of the retired whatsmeow bridge on `main`. QW-4 asks what happens to the live "My WhatsApp" pane.
+- **WhatsApp is the channel of the org (D241.14, D241.16).** An org sets up one number for several purposes, or one number for each purpose (§2.9). One internal trial of an unofficial client serves the team of Hathi Labs only (D241.15). It reuses nothing of the retired whatsmeow bridge on `main`. D241.18 takes the "My WhatsApp" pane off the navigation.
 - **Media at full resolution, and storage packs (D241.7).** The original photo and video stay at full resolution, and an org can buy storage packs on top of its tier (§2.8).
 - **Nine rungs.** Each rung ends in a demo on production with sample data, in a Hathi Labs demo org (§6). Making that org on production is an owner act (`calendar_events_reminders.md` §13.9), and its org id goes in the flag lists. No rung 0 exists today.
 
@@ -92,7 +92,7 @@ The two `...` marks of quote 6 are in the text as relayed. Quote 7 answers the q
 9. The Studio Bookings block (O11) uses the booking API of the Calendar app. It builds no second one.
 10. An installed app is a versioned base plus a customer overlay. An upgrade is a three-way merge (D207.4).
 11. First-party apps are free inside the seat, and they spend AI credits (D207.2).
-12. WhatsApp in Metorite is the channel of the ORGANIZATION, on org numbers. It serves sales, marketing, customer support, internal chats and coordination. No "My WhatsApp" connects the WhatsApp of a person (D241.14). The WS-FO apps and team bots are that channel. The "My WhatsApp" pane of WA-C6 is still live (`nav.ts`, `launch_surface.md` §2), and QW-4 (§8.2) decides its future.
+12. WhatsApp in Metorite is the channel of the ORGANIZATION, on org numbers. It serves sales, marketing, customer support, internal chats and coordination. No "My WhatsApp" connects the WhatsApp of a person (D241.14). The WS-FO apps and team bots are that channel. The "My WhatsApp" pane of WA-C6 is `preview` (D241.18, `nav.ts`, `launch_surface.md` §2).
 
 **Two presets use these apps.**
 
@@ -467,7 +467,7 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | Campaigns, forms, thank-you mail | `crm_conversational.md` CRM-M8, CRM-M10, CRM-M12 | Tasks 4470 (CRM-M8, was 1436) and 1438 (CRM-M10, with the thank-you mail of CRM-M12 merged in, was 1440) | Specified | c, e |
 | Mail merge | `ai_studio.md` I3 | I3 | Specified | e |
 | Customer bots | `whatsapp_bots.md` (WB-0) | Epic 2650, tasks 2651 to 2656, 2658, 2663, 2667, 2693, 2700 | Specified in the epic text | a, g |
-| Coexistence on a member number | `whatsapp_message_manager.md` §12 | WA-C2, WA-C3 | Built for a member number (migration 232). Not for an org number. D205.3 holds the inbox ingest on hold (FO-G8). The "My WhatsApp" pane is live (WA-C6), and QW-4 decides its future | a |
+| Coexistence on a member number | `whatsapp_message_manager.md` §12 | WA-C2, WA-C3 | Built for a member number (migration 232). Not for an org number. D205.3 holds the inbox ingest on hold (FO-G8). The "My WhatsApp" pane is `preview` (D241.18) | a |
 | The personal-number bridge (whatsmeow) | `whatsapp_message_manager.md` §12, "One official way in" | none | Retired on 2026-10-08, switched off, still in the tree (§2.7). FO-70 deletes it, or rebuilds it in isolation (TR9) | g |
 | Team channels | `whatsapp_assistant_channel.md` §19 | CH-TEAM-1 to CH-TEAM-6, tasks 2442 to 2447. CH-TEAM-4 is now task 4468 (was 2445), and CH-TEAM-6 is task 4469 (was 2447) | Specified | g |
 | A run with no viewer | `ai_studio.md` B6 | B6a task 1413 | B6a reads built dark. Writes open | a, g |
@@ -668,13 +668,13 @@ The owner answered Q-group-1 and Q-group-2 with quote 7 (comment `7fba47a6-34a5-
 | **QW-2** (D241.17) | May a purpose see the history of another purpose with the same contact? | "all recommended" | A summary and the open items only. The full history needs a grant. A purpose binds to its team, and D12 binds who sees a row |
 | **QW-3** (D241.17) | Consent per purpose, with STOP across all numbers of the org? | "all recommended" | Yes. Consent is per purpose (O16). STOP stops marketing on all the numbers of the org, and service messages go on |
 
-### 8.2 Open
+### 8.2 Decided: QW-4
 
-The owner answers on task 4414 or in chat. metorite-78 asked QW-4 on 2026-11-30.
+No question of WS-FO is open. metorite-78 asked QW-4 on 2026-11-30, and the owner answered in chat the same day.
 
-| # | Question | Recommendation | Why |
+| # | Question | The owner's answer | What the plan does |
 |---|---|---|---|
-| **QW-4** | What happens to the live "My WhatsApp" pane? It is live since 2026-10-08 (WA-C6, `nav.ts` near lines 305 to 316, `launch_surface.md` §2), and D241.14 says that no "My WhatsApp" connects the WhatsApp of a person | Take it off the nav. It becomes `preview`: its routes, API and tests stay, by the preview rule. Stop the ingest of a person's connection after a notice. Keep the transport for org numbers | D241.14 and the live pane disagree. `preview` is not a permission, so the change revokes no feature. The transport is the base of WS-WB and of O6 |
+| **QW-4** (D241.18) | What happens to the "My WhatsApp" pane, live since 2026-10-08 (WA-C6)? | "Yes to the WhatsApp as well, to take it out of the integration navigation" (task 4535) | The pane is `preview`: its routes, API and tests stay. The stop of the ingest of a person's connection waits on a count and a notice (task 4535). The transport for org numbers stays |
 
 **Clinic decisions are settings, not owner questions.** UC §14 lists 15 open decisions of the clinic, such as screening, the video method, reminder times and languages. Each one is an install setting of §2.1 or §2.2. Metorite fixes one answer: each refund asks on a card, because money always asks (`building_blocks.md` §4.9).
 
@@ -935,7 +935,7 @@ This PR fixes item 1 with D241 and the board text of item 9. It keeps the ids of
 | 19 | D24a keeps 2048 px only, and D24d (task 3347) caps a video at 100 MiB | `ai_studio_rows/D24a.md`, `ai_studio_rows/D24d.md` | D241.7 amends both. The original stays at full resolution, and the re-encode is the display copy. The largest file follows the plan: 100 MB, 1 GB or 5 GB (`seat_plans.md` §3.1, PLN-14) |
 | 20 | The brief of 2026-11-02 on epic 477 asked for Apollo search, and CRX-10d restored enrichment | The board, 2026-11-30 | Under Q3 (D241.9), the enrichment of an INBOUND lead stays. A prospect SEARCH in Apollo for cold outreach is out. The owner confirmed this reading on 2026-11-30 at about 09:55 UTC |
 | 21 | A retired whatsmeow bridge is still in the tree. Its unit reads the env file of the Meta token, its ingest writes the `wa_*` tables through the Cloud API path, and `bridge_secret_ok` passes with no secret set | `apps/services/whatsapp_bridge/`, `deploy/hostinger/acb-whatsapp-bridge.service`, `routes/whatsapp/transport/bridge.py`, migration 112, `whatsapp_message_manager.md` §12 | FO-70 deletes it, or rebuilds it in isolation (§2.7 TR9). The trial reuses none of it |
-| 22 | The "My WhatsApp" pane is live since 2026-10-08 (WA-C6), and D241.14 says that no "My WhatsApp" connects the WhatsApp of a person | `workbench/control_plane/src/lib/nav.ts` near lines 305 to 316, `launch_surface.md` §2 | QW-4 (§8.2). This PR changes no nav entry |
+| 22 | The "My WhatsApp" pane was live from 2026-10-08 (WA-C6) to D241.18, and D241.14 says that no "My WhatsApp" connects the WhatsApp of a person | `workbench/control_plane/src/lib/nav.ts` near lines 305 to 316, `launch_surface.md` §2 | D241.18 (§8.2) decides it, and task 4535 changes the nav entry |
 
 ---
 

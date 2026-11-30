@@ -299,8 +299,15 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
         "needs_reconnect", "auth_failed", "/email")
     assert mail["label"] == a.mailbox and not mail["can_disconnect"]
     wa = by_id[f"whatsapp:{a.wa_id}"]
-    assert (wa["kind"], wa["status"], wa["label"], wa["setup_href"]) == (
-        "whatsapp", "connected", "Shop a", "/whatsapp")
+    # D241.18 (QW-4): the number is of another member, so the admin gets no
+    # link. No row sends a member into the WhatsApp app.
+    assert (wa["kind"], wa["status"], wa["label"], wa["owner"], wa["setup_href"]) == (
+        "whatsapp", "connected", "Shop a", a.member, None)
+    assert not wa["can_disconnect"]
+    # The owner of the number gets the API keys view, which disconnects it.
+    mine = await _call(ns, _user(a.member, ns.org_a), "GET", "/integrations/connections")
+    own = {r["id"]: r for r in mine.json()["connections"]}[f"whatsapp:{a.wa_id}"]
+    assert own["setup_href"] == "/integrations?view=keys"
     mcp = by_id[f"mcp:{a.mcp}"]
     # H-300: a server moved from mcp_servers keeps its behaviour, so the
     # switch reads "false". MCP-C2: so does the read-only key.
@@ -443,11 +450,18 @@ async def test_a_member_connection_is_409_and_nothing_changes(ns, app_engine, au
     _assert_non_priv(app_engine)
     a = await _seed(ns, ns.org_a, "a")
     user = _user(ADMIN_A, ns.org_a)
-    for conn_id, href in ((f"mailbox:{a.mailbox_id}", "/email"),
-                          (f"whatsapp:{a.wa_id}", "/whatsapp")):
-        res = await _call(ns, user, "POST", f"/integrations/connections/{conn_id}/disconnect")
+    owner = _user(a.member, ns.org_a)
+    # D241.18 (QW-4): only the owner of a number gets a link, to the API keys view.
+    for caller, conn_id, href in (
+        (user, f"mailbox:{a.mailbox_id}", "/email"),
+        (user, f"whatsapp:{a.wa_id}", None),
+        (owner, f"whatsapp:{a.wa_id}", "/integrations?view=keys"),
+    ):
+        res = await _call(ns, caller, "POST", f"/integrations/connections/{conn_id}/disconnect")
         assert res.status_code == 409, res.text
         assert res.json()["detail"] == {"code": "member_connection", "setup_href": href}
+    assert _count(ns, "SELECT count(*) FROM wa_accounts WHERE id = CAST(:i AS uuid)",
+                  i=a.wa_id) == 1
     assert _count(ns, "SELECT count(*) FROM email_accounts WHERE id = CAST(:i AS uuid)",
                   i=a.mailbox_id) == 1
     assert audit == []

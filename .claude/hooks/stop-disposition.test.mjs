@@ -225,3 +225,20 @@ test('LBB-4: fails open on an unparsable transcript, and prMessage lists each PR
   const m = prMessage([{ pr: '1', branch: 'a' }, { pr: '2', branch: null }])
   assert.match(m, /PR 1[\s\S]*PR 2/)
 })
+
+// Task 4401: a compaction replays old entries with the same ids.
+test('a replayed claim after finish_agent_run stays closed', () => {
+  const c = claim()
+  assert.equal(openClaims([...c, ...call('finish_agent_run', { run_id: R }), ...c]).length, 0)
+})
+test('a replayed claim after release_task stays closed', () => {
+  const c = claim()
+  assert.equal(openClaims([...c, ...call('release_task', { run_id: R }), ...c]).length, 0)
+})
+test('a replayed claim that was never finished stays open', () => {
+  const c = claim()
+  assert.deepEqual(openClaims([...c, ...c]), [{ task_id: T, run_id: R }])
+})
+test('a new claim of the same task after a finish has a new id and stays open', () => {
+  assert.equal(openClaims([...claim(), ...call('finish_agent_run', { run_id: R }), ...claim()]).length, 1)
+})
