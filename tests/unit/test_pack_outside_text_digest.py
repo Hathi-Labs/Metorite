@@ -85,6 +85,9 @@ OWNER_FILES: dict[str, str] = {
 #: Task 4053 (2026-11-27): computed by ``_source_digest.digest`` under CPython
 #: 3.12.16 and 3.13.18. Update an entry ONLY in the commit that classifies the
 #: tool again.
+#: P-2b (task 3918, 2026-11-29) classified ``update_account`` and
+#: ``sync_account`` again. The removal and the load answer with counts, the
+#: member's own mailbox and the server's words, so each stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -114,9 +117,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "6d3b067ec477141c904ca801d561e4c0592b46cefd0b58b4fba66cbc38454fac",
         (EA, "sync_account"):
-            "4614daaa83c4049ba8bd6e0928a17892537ceed6bab1848240ff7ff14834eea1",
+            "4794096b0ca9536078f4e40a3741370393ab8e1ef1c9c6da47bf097cc12b3b0d",
         (EA, "update_account"):
-            "c9e4888874cc048007e0f5df95d17da52bbe203fa8d58aec388dd81716f8a680",
+            "38753a54d69bb284f56794e02fddb4d0d6c46e76d424ab7c15a8220a654a357f",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -148,9 +151,9 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "034bbfb4d0dfcc468900d19ba44a4eb8234eaef8fa945bf4f9952d5ca48df5c4",
         (EA, "sync_account"):
-            "fa229072fc390a0bccd9b9bd63c129784c01c92f8aaa5069d3c4182b8491b743",
+            "7dfce8a220967a3600c40e6e2c520576c314c80dbc67fd27279329cc92c27e91",
         (EA, "update_account"):
-            "82355ab15f2cf0539a7afffd894689bacc7c49e9c200073627ef76b080139d5e",
+            "1e9703238c4d84137e6f5a9dc321717f21a1e3565b6cf9849f5c76b7c58c83bf",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },
