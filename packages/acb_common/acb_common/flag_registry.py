@@ -127,6 +127,9 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.projects.agent_summary.agent_map_allowed`. A SIGHUP
     # reload applies a change. A flip is OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_agent_map_r8.py.
+    # SF-10b: the flag guards `?shape=reviews` of the same route too, the
+    # review-round read (software_factory.md §5.3). Off, it answers the same
+    # 404. Fence: tests/unit/test_agent_review_read_r8.py.
     agent_map_orgs: str = ""
 
     # ── The policy store of agent work (WS-MCP SW-94, agent_coordination.md
