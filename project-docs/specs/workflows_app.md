@@ -67,6 +67,8 @@ The missing quadrant is **deterministic + self-serve**: the ops owner defines th
 - **Not an agent editor.** No editing of `agents.py`, instructions, or skills from the canvas — ADR-014's authoring rule stands for *code* artifacts.
 - **Not a second runtime.** No n8n, no LangGraph, no embedded workflow engine — the graph compiles to MAF Workflows (ADR-028). If MAF can't express something, the platform grows; the app never routes around it.
 - **Not a general-purpose code platform.** Modules are sandboxed, dependency-free, pure-transform Python; anything bigger belongs in a skill repo via PR (and Module Studio says so — the "builder refuses and redirects" rung of the platform contract ladder).
+**Re-scoped 2026-11-30 (D241, D207, D15).** Metorite is multi-tenant SaaS, and its App Store installs a first-party app into an org (D207). A workflow of a store app installs into that org and runs only there. The non-goal below now means one thing: no workflow is shared between orgs at run time. The "internal Fracktal tool" decision below is history. §16 holds the parity rows of WS-FO.
+
 - **Not multi-tenant marketplace tooling.** Workflows are org-internal; sharing/templates beyond this org are Phase 4+. *(Clarification 2026-08-01: the org-internal template gallery is Slice 3 — this non-goal refers to cross-org marketplace sharing, not in-org templates.)* *(unchanged for now; revisit at MT-2 — `saas_multitenancy.md` §2)*
 - **No autonomous outward writes.** Same rule as everywhere else: write-class integration actions require the approval node / Action Broker disposition until BO‑1 lands fully.
 
@@ -547,7 +549,7 @@ Not oversights — decisions, so a future reader does not "fix" them:
 | Paca feature | Refused because |
 |---|---|
 | A separate automation engine + its own tables | **ADR-028 / D6 (`work_plan.md` §3)** — `/workflows` is the only engine. Everything above is an uplift *to this app*, never a sibling |
-| `call_api` action node | We have integration `tool` nodes resolved through the Registry (§3.2). Paca's own `call_api` stores headers visible to any project reader — a gap its source comments acknowledge. **Do not reproduce it** |
+| `call_api` action node | We have integration `tool` nodes resolved through the Registry (§3.2). The tool `http.request` is built and calls a public host with no stored credential. D241.10 keeps it behind a host allow list for each org (§16.6). Paca's own `call_api` stores headers visible to any project reader — a gap its source comments acknowledge. **Do not reproduce it** |
 | A worker process consuming an activity stream | D6 (`workflows_app.md` §9): supervised asyncio loops in the gateway, not a worker daemon. BO‑20's durable consumer is the platform's answer, and it already exists in shape |
 | WASM plugin runtime contributing node types | ADR-028: no second runtime. App Workshop + the skills registry answer this concern differently and already |
 | Tags as a bare JSONB array | Research table row 13 — the weakest part of Paca's model; refused for Projects and equally here |
@@ -694,6 +696,113 @@ Slices: OTW-11 (task 3027, rung 1) and OTW-12 (task 3028, rung 3).
 | ERW-5 | 4356 | The two links in the UI: the rule shows its workflow, and the trigger shows its rule | STANDARD | A vitest and the visual review |
 
 The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. OTW-1 (task 3012) blocks ERW-1. ERW-1 and ERW-2 block ERW-4, and ERW-4 blocks the demo. The demo needs `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` for the pilot org. Each flip is the `enforcement-flip` act.
+
+## 16. Workflow parity with n8n (WS-FO, D241, 2026-11-30)
+
+**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** Nothing of this section is built. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
+
+**Anchor.** `origin/main` at `adddd7cfbb`, read on 2026-11-30. Each path below exists on that commit, unless the text says "planned".
+
+### 16.1 The rule stays
+
+1. **One engine.** The graph compiles to MAF (ADR-028, D6, §1.4). Parity means the same capabilities, not the same product. No n8n, no worker daemon and no second runtime.
+2. **One palette.** Each new node joins the one palette and the one catalog of the gateway. WF-CLEAN (task 3256) and the WFC rows of `ai_studio.md` §14 own that palette. A node of this section waits for task 3256, because that palette moves now.
+3. **One match grammar.** A one-time trigger (OTW-1, §14.1 item 3) and an event wait (FO-W1) use one match. Each key of `match` must hold the same value in the payload. One function holds that rule (§16.2).
+4. **No autonomous outward write** (§1.4). A retry, a test run and an MCP step keep the approval gates of §3.2.
+
+### 16.2 FO-W1: wait for one event, with a deadline (FO-58, task 4472, HIGH)
+
+**The need.** The clinic holds a slot while the patient pays. The run must wait for the payment event of that one booking, and take another branch when the hold ends (`front_office_apps.md` §2.1a).
+
+1. **The node.** A new node type `wait_event`. Its settings are `topic`, `match` and `deadline`. `topic` is a topic of `EVENT_TOPICS` (`routes/workflows/catalog.py`). `match` maps payload keys to values, and a value may be a `{{ref}}`. The run resolves each ref when it pauses. `deadline` is a duration or a `{{ref}}` to a time, at most `MAX_WAIT_SECONDS` (30 days, `engine/handlers.py`).
+2. **Two branches.** The node has two outputs: `event` and `timeout`. The `event` branch gets the payload as `{{<node>.event}}`.
+3. **The store.** The pause is a row of `workflow_run_pauses` with the reason `event`. An expand-only migration widens the reason check, as `427_workflow_pause_task.sql` did. It adds three nullable columns: `event_topic`, `match` (JSONB) and `expires_at`. It adds no table.
+4. **The match.** `dispatch_event` (`routes/workflows/triggers.py`) reads the pending event pauses of the bound org for its topic. It resumes a pause only when the payload holds each key of `match` with the same value. One function in `triggers.py` holds this test. FO-58 or OTW-1 writes it, whichever lands first, and the other one calls it.
+5. **The claim.** One conditional update moves the pause from `pending` to `resolved`. Only the winner resumes the run. So two matching events resume one run, and a replay resumes nothing.
+6. **The timeout.** The wait scan (§3.3a) claims each pending event pause past its `expires_at`, with the same update. The run resumes on the `timeout` branch. A late event finds no pending pause, and it does nothing.
+7. **The org.** The pause row has the org of its run. `dispatch_event` reads only the org that the event binds (H-328 part (c)). It never takes an org from the payload. The wait scan acts only for an org that `WORKFLOW_UNATTENDED_ORGS` lists. So the manual door refuses a `wait_event` node in an org off the flag. It refuses a long wait in the same way today (`routes/workflows/runs.py`).
+8. **The payload is untrusted data.** A payload value never picks a run. Only the stored `match` of the run decides.
+9. **OTW-1 does not block FO-58.** OTW-1 (task 3012) has no code on `main`. OTW-1 starts a run from a trigger. FO-W1 resumes a paused run. They share only the match function of item 4.
+
+**Done when.** The event takes the `event` branch once. At the deadline the run takes the `timeout` branch, and a late event does nothing. An event of org B resumes no pause of org A (R8).
+
+### 16.3 FO-W2: a retry policy for each node (FO-59, task 4473, HIGH)
+
+**The need.** A payment provider or a message API fails for a moment. Today a failed node fails the run (§13.3).
+
+1. **The setting.** A node may hold `retry`, with three values. `count` is 1 to 5. `backoff` is `fixed` or `exponential`. `base_seconds` is 1 to 60. With no `retry`, nothing changes.
+2. **Only a node that is safe to repeat.** The catalog marks each node type and each tool with `repeat_safe`. A read is safe. A write is safe only with an idempotency key. A write that first checks "already in the target state" is safe too, as U1 does. Publish refuses a `retry` on any other node with a 422 that names the node.
+3. **Never retried.** An approval, a human step, a wait and a `wait_event`.
+4. **The history.** Each try is a step of the run history, with its number and its error.
+5. **The limits.** The tries stay inside the node timeout and the run timeout (`RUN_TIMEOUT_SECS`, 15 minutes, `engine/runner.py`).
+6. **After task 4405.** A retry with backoff must survive a restart. So FO-59 waits for the durable runs of task 4405.
+
+**Done when.** A node that is safe to repeat retries with backoff, up to its count. A write with no idempotency key never retries, and publish refuses its `retry`.
+
+### 16.4 FO-W3: a timeout for one node (FO-60, task 4474, STANDARD)
+
+1. **The setting.** A node may hold `timeout_seconds`, from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`).
+2. **Publish refuses a value above the ceiling** with a 422 that names the ceiling.
+3. **At the timeout,** the node fails as a node fails today. When the error path of task 4404 lands, the node takes its error branch.
+4. **No migration.** The setting lives in the graph of the version.
+
+**Done when.** A node stops at its own timeout. A save with a value above the ceiling fails.
+
+### 16.5 FO-W4: pinned data and a run again from stored input (FO-61, task 4475, STANDARD)
+
+**The need.** The clinic tests the whole flow before it goes live, with no message and no charge to a real person.
+
+1. **A pin.** A builder pins the output of a node: from a past run, or as typed JSON. The pin lives on the draft graph, and a published version never holds a pin. A pin is at most 64 KiB.
+2. **A pin holds no restricted value.** A pin copies the stored output of a run, and C9 already holds `[restricted]` there (`ai_studio.md` §19.7).
+3. **The safe test mode.** A test run takes `mode: "safe"`. In this mode a pinned node does not run, and its pin flows on. Each node that reaches outside does not run either. That is a write-class tool, `http.request`, a send, an MCP tool and an agent node. It gives its pin, or an empty output marked `test_stub`. So a safe test run sends nothing outside.
+4. **The current test run stays.** "Test" of F5 still runs each node for real (`routes/workflows/runs.py`). The safe mode is a second button, and the run row records its mode. If `workflow_runs` cannot hold the mode, FO-61 adds one nullable column.
+5. **Run again.** On a past run, "Run again" starts a safe test run with the stored `trigger_payload` of that run. A run again from one node waits for the node inputs of U3 (§13.3).
+
+**Done when.** A builder pins data on a node and runs again from the stored input. A safe test run sends nothing outside.
+
+### 16.6 FO-62: the host allow list of `http.request` (task 4476, HIGH, Rung 9)
+
+**The decision.** D241.10 (Q4): keep `http.request`, and restrict it to an allow list of hosts for each org. An authenticated call goes through an API connection (D228).
+
+1. **Today.** `http.request` (`routes/workflows/tools.py`) calls any public host. `_assert_public_host` refuses a private, loopback, link-local or reserved address. It follows no redirect. The handler gets no org (`_http_request(args, actor)`).
+2. **The list.** A new table holds the hosts of each org, with FORCE RLS and the tenant DEFAULT (R5). Its columns are `organization_id`, `host`, `added_by` and `added_at`. A host is a lower-case name with no port and no wildcard.
+3. **Who edits it.** Only an org admin edits the list. FO-62 names the permission that it checks, from the admin vocabulary that exists, and it adds no new one.
+4. **The check.** The run passes its org to the handler through `build_node_services`. For an org on the flag, the handler refuses a host off the list after the public-host check. The error names the host and says that an admin can add it.
+5. **The flag.** `WORKFLOW_HTTP_ALLOWLIST_ORGS`, a per-org flag in `packages/acb_common/acb_common/flag_registry.py`, default empty. An org off the flag keeps the behaviour of today. A flip is the `enforcement-flip` act.
+6. **No stored credential.** The list holds hosts only. §13.4 still refuses a `call_api` node with stored headers.
+7. **The contract later.** When the flag is on for every org, a later release makes the list required.
+
+**Done when.** A call to a host off the list fails with a reason. A host on the list works, with no stored credential. Only an admin edits the list. An org of the list never reads the list of another org (R8).
+
+### 16.7 The scope of tasks 4403, 4404 and 4405
+
+| Task | What | Tier | Depends on | Done when |
+|---|---|---|---|---|
+| 4403 (WFC-GAP-1) | **An MCP tool step.** The builder picks a connected MCP server of the org and one of its tools. The inspector shows the input schema of the tool as typed fields (F3a, `engine/tool_args.py`). A `{{ref}}` works in each field. A tool that the server marks as a write, and each tool of a server that the org has not marked read-only, goes through the approval node. The credential stays in the connection of the org, and never in the graph | HIGH, because the step calls an outside server with the credential of the org | B1b-4 (task 3374, the MCP write gate), task 3256 (the one palette) | A read tool runs in a test run and shows its output. A write tool pauses for approval. Publish refuses a node whose server is gone. The list of servers is the org's only (R8) |
+| 4404 (WFC-GAP-2) | **Five logic nodes, one pull request each, in this order.** Switch (U2, §13.3). Loop over items, with a cap on items and on time (§8.3c). Merge, the fan-in of §8.3b. A sub-workflow step through the F13 entry point, so the approval gates bind the same. An error path: a failed node takes its error branch with `{{error}}`, or the run fails as today | STANDARD | Task 3256 (the one palette) | Each node compiles to MAF and has its own run-model tests. A loop stops at its cap |
+| 4405 (WFC-GAP-3) | **Durable runs.** First, read §8.4 again against the durable job queue of `gateway/jobs/` (`queue.py`, `worker.py`). If that queue answers the need with no second runtime, the audit rewrites §8.4 and §3.3a. Then a run is a durable job, and each completed node is recorded. A restarted gateway resumes a run from its last completed node, with no repeated side effect. The caps of each workflow stay (`service.py`, 8 runs at once, 2 for each workflow) | HIGH, because it changes the run model and may add a migration | BO-20b slice 2 and the owner flip of `INGESTION_CONSUMER` (§8.4), unless the audit shows that `gateway/jobs/` suffices. The audit writes that finding into §8.4 | A run killed in the middle resumes after a restart, and does not repeat the write of a completed node. The startup sweep no longer fails a run that can resume (R8) |
+
+### 16.8 Slices, rungs and verification
+
+| Row | Rung | Tier | Gate | Task | Verification |
+|---|---|---|---|---|---|
+| FO-25 (this section) | 5 | LOW | AGENT-SAFE | 4440 | `timeout 300 uv run pytest tests/unit/test_doc_names_resolve.py tests/unit/test_decision_ids.py -q` |
+| FO-58 (FO-W1) | 5 | HIGH | AGENT-SAFE. `WORKFLOW_UNATTENDED_ORGS` is owner-only | 4472 | `timeout 600 uv run pytest tests/unit/test_workflows_wait_event_r8.py -q` |
+| FO-59 (FO-W2) | 5 | HIGH | AGENT-SAFE | 4473 | `timeout 600 uv run pytest tests/unit/test_workflows_node_retry.py -q` |
+| FO-60 (FO-W3) | 5 | STANDARD | AGENT-SAFE | 4474 | `timeout 600 uv run pytest tests/unit/test_workflows_node_timeout.py -q` |
+| FO-61 (FO-W4) | 5 | STANDARD | AGENT-SAFE | 4475 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` |
+| FO-62 | 9 | HIGH | AGENT-SAFE. The flag flip is `enforcement-flip` | 4476 | `timeout 600 uv run pytest tests/unit/test_workflows_http_allow_list_r8.py -q` |
+| WFC-GAP-1 | 6 | HIGH | AGENT-SAFE | 4403 | Its own R8 file, named by its pull request |
+| WFC-GAP-2 | 6 | STANDARD | AGENT-SAFE | 4404 | The run-model tests of each node, named by each pull request |
+| WFC-GAP-3 | 5 | HIGH | AGENT-SAFE build. `INGESTION_CONSUMER` is OWNER-GATE (§8.4) | 4405 | Its own R8 file, named by its pull request |
+
+**The demos (R10).** Rung 5 (task 4460): a test patient holds a slot and pays in test mode. The hold uses FO-W1, and the clinic tests the flow first with the safe test mode of FO-W4. Rung 9 (task 4464): lead capture calls an outside host only from the allow list of the org.
+
+**Fences (R7).** Each planned file above fails when its rule breaks. The one-engine rule and the one-palette rule stay advisory. The reviewer of each slice checks them.
+
+**Migrations (R6, R1).** FO-58 widens a check and adds three nullable columns. FO-62 adds one table. FO-61 adds at most one nullable column. Each builder books its number at build time (`~/lanes/reserve_migration.sh`).
+
+**The shell.** This section adds no app and no nav entry. `/workflows` keeps its place.
 
 ## Board record (2026-08-09) — moved from work_plan.md §2
 
