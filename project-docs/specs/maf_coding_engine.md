@@ -5588,11 +5588,14 @@ runs with the cap, over two strategies in this order:
 `FramedToolResultCompactionStrategy`, a subclass of
 `ToolResultCompactionStrategy`. MAF cuts a fold at 4,096 characters. When that
 cut leaves an untrusted block open, `acb_skills.untrusted.close_cut_blocks`
-writes its END line inside the cap, or cuts back to before the block. It
+writes its END line inside the cap, or cuts back to the last point that fits
+(task 4423). It
 drops a split marker only when it is a part of a marker of a label of
 `untrusted.FRAME_LABELS`. Each other cut fold with no open block stays MAF's
-fold, byte for byte. A fold that it changes never ends in `<`. Fence:
-`test_fold_keeps_frames_whole.py`.
+fold, byte for byte. A fold that it changes never ends in `<`. Each load
+also sends each cut fold of the stored session through the same close
+(`repair_stored_folds`, task 4423). So a fold that a save before task 3849
+stored gives no open block. Fence: `test_fold_keeps_frames_whole.py`.
 
 **A byte backstop.** If `session_json` is still larger than
 `maf_session_max_bytes` (default 2 MiB) after the compaction, the store

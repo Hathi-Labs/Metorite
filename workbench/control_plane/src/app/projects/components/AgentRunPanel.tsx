@@ -98,6 +98,7 @@ import {
 } from "../lib/agentRuns";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
+import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
 import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
@@ -144,6 +145,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   /** `null` until the first read. `false` when the routes are off. */
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [run, setRun] = useState<AgentRun | null>(null);
+  /** SW-59b. The newest verifier run of the task, kept across a reopen that clears its role. */
+  const [verifiedBy, setVerifiedBy] = useState<VerifiedBy | null>(null);
   const [activities, setActivities] = useState<AgentActivity[]>([]);
   /** The state the panel shows between a write and the re-read. */
   const [optimistic, setOptimistic] = useState<AgentState | null>(null);
@@ -197,6 +200,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     // Reset FIRST, so the next task never shows the last task's run.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRun(null);
+    setVerifiedBy(null);
     setActivities([]);
     setOptimistic(null);
     setSent(null);
@@ -216,6 +220,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           return;
         }
         setEnabled(true);
+        const verifier = verifiedByOf(runs);
+        setVerifiedBy((held) => keepVerifiedBy(held, verifier));
         const shown = runToShow(runs);
         setOtherOpenMine(hasOpenRunOf(runs.filter((r) => r.id !== shown?.id), meRef.current));
         if (!shown) {
@@ -344,10 +350,24 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     <HandoffCard activity={noteActivity} labels={personLabels} />
   ) : null;
 
+  // SW-59b. The verifier run is another run than the one that shows.
+  const verifiedLine =
+    verifiedBy && verifiedBy.runId !== run?.id ? (
+      <p
+        className="mb-3 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+        data-agent-verified-by=""
+        title="The agent chose its own role. It is evidence for a reviewer and no gate."
+      >
+        <Icon name="ShieldCheck" size={12} className="shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">{verifiedByText(verifiedBy)}</span>
+      </p>
+    ) : null;
+
   if (!run) {
-    if (!canAsk && !noteCard) return null;
+    if (!canAsk && !noteCard && !verifiedLine) return null;
     return (
       <>
+        {verifiedLine}
         {noteCard}
         {canAsk ? (
           <div className="mb-3 flex items-center" data-ask-agent-row="">
@@ -648,6 +668,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           ) : null}
         </div>
       ) : null}
+
+      {verifiedLine}
 
       {/* SW-106: where the session runs, and on which model. It shows only when
           the session reported a machine, a kind or a model, so a run with none

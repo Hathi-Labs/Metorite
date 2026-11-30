@@ -65,6 +65,7 @@ move it here.
 """
 from __future__ import annotations
 
+import bisect
 import re
 import secrets
 import unicodedata
@@ -424,21 +425,21 @@ FRAME_LABELS: frozenset[str] = frozenset({
     "APP BUILD", "APP CARD", "APP CHECKPOINTS", "APP DATA", "APP FILE",
     "APP FILES", "APP GRANTS", "APP PROBLEMS", "APP REFUSAL", "APP REQUESTS",
     "APP VERSIONS", "APP WARNINGS", "ATTACHMENT TEXT", "BRIEF", "BRIEF CLAIMS",
-    "CALENDAR", "CALENDAR EVENTS", "CHAT FILE", "CHAT FILES", "CHAT LIST",
+    "CALENDAR", "CALENDAR EVENTS", "CANDIDATE", "CHAT FILE", "CHAT FILES", "CHAT LIST",
     "CHAT NAME", "CHAT ROOM", "CHAT TOPIC", "CHAT TOPICS", "CHECK",
     "COMPUTE STDERR", "COMPUTE STDOUT", "COPILOT INSTRUCTIONS", "CRM NOTE",
     "CUSTOM APP", "CUSTOM APPS", "DRAFT", "EARLIER THREAD", "EMAIL",
-    "EMAIL HEAD", "FILE HISTORY", "FILES", "FOLDERS", "FORWARDED EMAIL",
+    "EMAIL HEAD", "EPIC", "FILE HISTORY", "FILES", "FOLDERS", "FORWARDED EMAIL",
     "GATHERED CONTEXT", "GITHUB ACCOUNT", "GLOSSARY", "HOME CARD", "HOME FEED",
     "HOME SETTINGS", "IMAGE", "INCOMING", "INSIGHTS",
     "INTEGRATIONS CONNECTIONS", "INTEGRATIONS PLUGINS",
-    "INTEGRATIONS SERVICES", "KNOWLEDGE PAGE", "LABELS", "LATEST MESSAGE",
+    "INTEGRATIONS SERVICES", "ITEM", "KNOWLEDGE PAGE", "LABELS", "LATEST MESSAGE",
     "MAIL TASK", "MCP ERROR", "MCP RESULT", "MCP TOOL LIST", "MEETING",
     "MEETINGS", "MEMBER ACCESS", "MESSAGES", "MODULE TEST", "MUTATION QUEUE",
     "MY PEOPLE ROW", "NEEDS YOU", "NOTES SETTINGS", "OFFICE ACTIVITY",
     "OFFICE ROSTER", "OPEN WORK", "ORGANIZATION DIRECTORY",
     "ORGANIZATION GROUPS", "ORGANIZATION MEMBERS", "PAST REPLIES",
-    "PASTED TEXT", "PEOPLE DIRECTORY", "QUICK FIND", "REACH PREVIEW",
+    "PASTED MAIL", "PASTED TEXT", "PEOPLE DIRECTORY", "PROJECT", "QUICK FIND", "REACH PREVIEW",
     "REPLIED EMAIL", "ROLES AND RIGHTS", "RUN HISTORY", "SEARCH",
     "SEAT HOLDERS", "SENT", "SENT EXAMPLES", "SKILL DESCRIPTION",
     "SKILL FAMILIES", "SKILL INSTRUCTIONS", "SOURCE", "STUDIO APPROVALS",
@@ -478,17 +479,49 @@ def open_blocks(text: str) -> list[tuple[str, str]]:
     have another label (:func:`_label`). So it skips the label ``NAME`` of
     the note. An END marker pops the stack down to its own block. An END
     marker of no open block counts for nothing."""
+    return _frame_steps(str(text or ""))[1]
+
+
+def _end_chars(label: str) -> int:
+    """The length of the END line of a block of *label*:
+    ``<<<END <label> <token>>>``."""
+    return len("<<<END ") + len(label) + 1 + 2 * TOKEN_BYTES + len(">>>")
+
+
+def _frame_steps(text: str) -> tuple[list[tuple[int, int, int, int]], list[tuple[str, str]]]:
+    """Each marker of *text* that changes the stack of open blocks, and the
+    stack at the end (task 4423).
+
+    A step is ``(start, end, depth, ends)``: where the marker is, how many
+    blocks are open after it, and how many characters their END lines take.
+    :func:`open_blocks` returns the stack. :func:`close_cut_blocks` reads
+    the steps, so one scan serves each cut point of a text. A prefix of
+    *text* holds the same markers as *text* up to its end, because no marker
+    holds ``<``."""
+    steps: list[tuple[int, int, int, int]] = []
     stack: list[tuple[str, str]] = []
-    for match in _MARKER_ANYWHERE_RE.finditer(str(text or "")):
-        ends, label, token = match.groups()
+    held: Counter[tuple[str, str]] = Counter()
+    ends = 0
+    for match in _MARKER_ANYWHERE_RE.finditer(text):
+        closes, label, token = match.groups()
         if label not in FRAME_LABELS:
             continue
-        if not ends:
-            stack.append((label, token))
-        elif (label, token) in stack:
-            while stack and stack.pop() != (label, token):
-                pass
-    return stack
+        key = (label, token)
+        if not closes:
+            stack.append(key)
+            held[key] += 1
+            ends += _end_chars(label)
+        elif held[key]:
+            while True:
+                top = stack.pop()
+                held[top] -= 1
+                ends -= _end_chars(top[0])
+                if top == key:
+                    break
+        else:
+            continue
+        steps.append((match.start(), match.end(), len(stack), ends))
+    return steps, stack
 
 
 def _split_marker_at(text: str) -> int | None:
@@ -543,26 +576,49 @@ def close_cut_blocks(head: str, limit: int) -> str:
     3. Give each block that the rest opens and does not close its END line.
        Each END line has a line of its own, innermost first. One new line
        follows them.
-    4. When those END lines do not fit in *limit*, the cut moves back. A
-       head that cannot hold a whole block holds no block.
+    4. When those END lines do not fit in *limit*, the cut moves back to the
+       last point that fits (task 4423). Between two markers the open blocks
+       do not change, so the END lines do not change either. The cut goes to
+       the point where the head and its END lines fill *limit*. When that
+       point is before the last marker, the cut goes to the start of that
+       marker, and the END lines get shorter. A head that cannot hold a whole
+       block holds no block.
 
-    A head that opens no block and ends in no split marker comes back as it
-    is, byte for byte. Its tail can be ``<<<EOF``, ``<<<<<<< HEAD`` or a
-    bare ``<<<``, because none of them opens a block. The caller puts its
-    own text, such as a truncation mark, after the result."""
+    The result is a head of *head* and then END lines only. So it can close
+    a block. It never opens a block, and it never closes one before its
+    text ends. A head that opens no block and ends in no split marker comes
+    back as it is, byte for byte. Its tail can be ``<<<EOF``,
+    ``<<<<<<< HEAD`` or a bare ``<<<``, because none of them opens a block.
+    So a second call changes nothing. The caller puts its own text, such as
+    a truncation mark, after the result.
+
+    One scan of the markers serves the whole walk (:func:`_frame_steps`).
+    Each step back drops a marker or ends the walk, so the time grows with
+    the length of *head* and the count of its markers."""
     text = str(head or "")
-    cut = min(len(text), max(0, int(limit)))
+    limit = max(0, int(limit))
+    cut = min(len(text), limit)
+    steps, _stack = _frame_steps(text[:cut])
+    step_ends = [step[1] for step in steps]
     while cut > 0:
         part = _settled(text[:cut], text)
-        ends = [UntrustedFrame(token).close_line(label)
-                for label, token in reversed(open_blocks(part))]
-        tail = ""
-        if ends:
+        at = bisect.bisect_right(step_ends, len(part)) - 1
+        depth, ends = (steps[at][2], steps[at][3]) if at >= 0 else (0, 0)
+        need = 0
+        if depth:
+            need = (0 if part.endswith("\n") else 1) + ends + depth
+        if len(part) + need <= limit:
+            if not depth:
+                return part
+            lines = [UntrustedFrame(token).close_line(label)
+                     for label, token in reversed(open_blocks(part))]
             lead = "" if part.endswith("\n") else "\n"
-            tail = lead + "\n".join(ends) + "\n"
-        if len(part) + len(tail) <= limit:
-            return part + tail
-        cut = min(cut - 1, len(part) - 1, limit - len(tail))
+            return part + lead + "\n".join(lines) + "\n"
+        # The blocks are open, so a marker before the cut opened them (at >= 0).
+        # The point takes no lead line: a head that ends in a new line needs
+        # none. When the head there needs one, the next step takes one more
+        # character off.
+        cut = min(cut - 1, len(part) - 1, max(limit - ends - depth, steps[at][0]))
     return ""
 
 

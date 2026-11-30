@@ -387,12 +387,17 @@ into `apps.<app>`. A bool key takes a bool, and a time takes `HH:MM` from
 brief's keys are the first: `enabled`, `brief_time` and `closeout_time`.
 
 **The chat's keys.** `chat.summaries` is "Keep chat summaries" (PZ-35).
-`chat.follow_up_suggestions` is "Show follow-up suggestions" (task 4002), off by
-default (Ishaan, 2026-11-26). While it is off, the web chat draws no "Follow up"
-pill and sends no request to `/api/chat/suggestions`. The starter pills of an
-empty chat stay. Settings → Assistant holds the switch, and the PUT above writes
-it also while the profile flag is off. Fences:
-`src/lib/followUpPref.test.ts` and `e2e/chat-starter-pills.spec.ts`.
+
+`chat.follow_up_suggestions` was "Show follow-up suggestions" (task 4002). Task
+4419 (owner, 2026-11-30) removed the switch, the `useFollowUps` gate and the "Follow
+up" pills. The chat now asks `/api/chat/suggestions` for each member, once for each
+finished answer. The top follow-up shows as gray text in the empty box (see
+`chat_first_surface.md` §4.6).
+
+R6: the gateway still accepts a stored or sent
+`follow_up_suggestions` key and ignores it, so an old client gets no 400. A later
+release removes the key. Fences: `src/lib/chatGhost.test.ts` and
+`e2e/chat-starter-pills.spec.ts`.
 
 A member with no `user_settings` row gets one on the first write, with the
 calendar seed, as `prefs.py` does.
