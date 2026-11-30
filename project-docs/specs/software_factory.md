@@ -310,6 +310,121 @@ The rules:
 - The comment holds the stage words, the public release name and a link,
   never the task text or a private field (D237.2).
 
+**Status (2026-11-30).** Not built. The audit of 2026-11-30 (Opus) split the
+row into SF-8a and SF-8b (§12).
+
+SF-7 (task 4314) owns the table `pm_github_repos`. Its migration 546 adds the
+opt-in column `writeback_enabled` (nullable, default false). Read it as
+`coalesce(writeback_enabled, false)`. SF-8 writes no row of that table.
+
+#### 4.3.1 The decisions of the write-back
+
+1. **The words.** The renderer uses fixed words only. No model text and no
+   task text goes to GitHub.
+   - Triaged, duplicate: "Triaged in Metorite: a duplicate of #N." The
+     renderer names `#N` only when the original is an issue of the same repo.
+     Otherwise it writes "Triaged in Metorite: a duplicate of a known issue."
+   - Triaged, related or new: "Triaged in Metorite: planned."
+   - In progress: "In progress in Metorite."
+   - Live: "Fixed. Live in the HH:MM UTC release of YYYY-MM-DD."
+2. **When Triaged fires.** A person accepts the verdict (D237.3, SF-4). A
+   suggestion that nobody accepted posts nothing.
+3. **The release name.** It comes from `live_at` of the release record. The
+   renderer rounds it down to the D194 slot (05:30, 13:30 or 21:30 UTC). No
+   table stores a name.
+4. **The link.** Only the Live comment has one: the merged PR, when that PR is
+   in the same repo. Otherwise no comment has a link. A link never points to
+   a Metorite page, because an outsider cannot open it.
+5. **Live serves one org.** The release record serves the org of
+   `release_record_org` (`acb_common/settings.py`). An issue of another org
+   gets no Live comment, and its issue stays open. This holds until that org
+   has its own release record.
+6. **The crash window.** Each body ends with a hidden marker
+   `<!-- metorite:sf8:<step> -->`. The handler writes the ledger row after the
+   POST. A retry with no ledger row first reads the App's comments on the
+   issue. When one holds the marker, the handler edits it and
+   writes the ledger row. So a crash between the POST and the ledger write
+   never gives a second comment.
+7. **An issue that cannot take a comment.** GitHub answers 403 (locked), 404,
+   410 or 422. The job ends with no retry, and the ledger row reads
+   `skipped`. A 429 or a 5xx retries with the backoff of the queue.
+8. **The order.** Each step is independent. A Triaged or In progress step
+   that comes after Live posts nothing. A reopened issue does not reset the
+   steps.
+9. **The repo identity.** The ledger keys on `repo_id`. The sender reads
+   `full_name` from `pm_github_repos` at send time, so a rename does not break
+   it.
+
+#### 4.3.2 The seams
+
+The write-back extends these, and adds no second version of any:
+- **The door and the token:** `gateway/connections/github_app.py`
+  `installation_call`. It holds the fixed host, the 401 retry and the
+  in-memory token. ⚠️ Never call `github.token_or_none` or `token_for_org`.
+  On a row that is not `app`, they can give the legacy token that a member
+  holds. An org with no `app` row gets no write.
+- **The outbox:** `gateway/jobs/queue.py` (`enqueue`, `dedupe_key`) and
+  `gateway/jobs/worker.py` `register(kind, ..., effect="send", policy=...)`.
+  A hook enqueues the job in the same tenant transaction as its change. The
+  handler calls GitHub. `reach/outbox.py` is for members, not for GitHub.
+- **The org gate:** `github_app.github_app_org_allowed(org)`, then the new
+  flag `GITHUB_WRITEBACK_ORGS` (`github_writeback_orgs: str = ""`, off by
+  default, fails closed, reloads with no restart: `docs/flag_reload.md`),
+  then the repo opt-in.
+- **The hooks (SF-8b):** `routes/projects/tasks.py` `claim_task` (In
+  progress), the accept act of SF-4 (Triaged), and
+  `routes/releases.py` `receive_release_record` after its INSERT (Live). The
+  task link is `pm_intake.source='github'` with
+  `source_ref='<repo>#<number>'` (SF-7).
+
+#### 4.3.3 SF-8a: the renderer, the ledger and the sender (dark)
+
+**Scope.** A pure renderer of the three bodies, and a migration with the table
+`pm_github_writeback` (`organization_id`, `repo_id`, `issue_number`, `step`,
+`comment_id`, `state`, `posted_at`, FORCE RLS, unique
+`(organization_id, repo_id, issue_number, step)`). A sender module that calls
+GitHub only through `installation_call`. One job kind, registered with
+`effect="send"`, and the flag. SF-8a adds no hook.
+
+**Done when.** Tests with a fake GitHub cover:
+1. Each step: Triaged, In progress and Live.
+2. The edit on retry. A second send of one step calls PATCH on the stored
+   comment and makes no second POST.
+3. The crash window. A retry with no ledger row finds the marker and edits.
+4. No private text. A sentinel task title, description and private field
+   appear in no body.
+5. The close on Live.
+6. The installation token is the only credential.
+7. The flag is off by default. Nothing is enqueued, and nothing is sent.
+
+The tests use recorded payloads only. No test and no build step calls
+`api.github.com`.
+
+**Verify with.**
+
+```
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -p no:cacheprovider tests/unit/test_github_writeback.py \
+  tests/unit/test_github_writeback_r8.py tests/unit/test_job_effects_fence.py \
+  tests/unit/test_tenancy_boundary.py tests/unit/test_tenant_coverage.py \
+  tests/unit/test_github_app_auth.py
+uv run ruff check apps/services/gateway packages/acb_common
+```
+
+#### 4.3.4 SF-8b: the three hooks (dark)
+
+**Scope.** The three hooks of §4.3.2 enqueue the job of SF-8a. Blocked by
+SF-7 (the repo table and the issue link) and SF-3 and SF-4 (the accept act).
+
+**Done when.** An R8 test shows each hook enqueues one job in the tenant
+transaction of its change, for an opted-in repo of an allowed org only. A
+second claim of the task enqueues nothing new. With the flag off, no hook
+enqueues.
+
+**Owner gate.** Turning on `GITHUB_WRITEBACK_ORGS` for a live org is a send
+to a third party (CLAUDE.md §3a rule 3). The owner sees the captures first
+(D218).
+
 ## 5. Rung F3: the whole factory line on the map
 
 ### 5.1 The map slices
@@ -588,7 +703,8 @@ the gaps as "not found", not "does not exist".
 | SF-5 | F1 | "Is this a known bug?" in chat and over the MCP | STANDARD | 4311 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
-| SF-8 | F2 | Write-back to the issue | HIGH | 4315 |
+| SF-8a | F2 | Write-back: the renderer, the ledger and the sender, dark (§4.3.3) | HIGH, AGENT-SAFE | 4315 |
+| SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
 | SF-9 | F3 | Stage entry times | HIGH if a table | 4317 |
 | SF-10 | F3 | The review-round record | STANDARD | 4318 |
 | SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
@@ -629,6 +745,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | One door: no new route writes a task outside `capture_intake` | `tests/unit/test_mcp_edge_coverage.py`, `tests/unit/test_chat_parity.py` for the doors that SF-2, SF-5 and SF-14 add | Binds per slice |
 | No second vector store: tasks use `pm_task_vectors` only, and only `task_vectors.py` names it | `test_no_second_vector_store_for_tasks` in `tests/unit/test_task_vectors.py` | Binds now |
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
-| Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
+| Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-8a, SF-9, SF-15 to SF-19, SF-21 |
+| The write-back sends only fixed words, through `installation_call` only, and one comment per step | `tests/unit/test_github_writeback.py`, `tests/unit/test_github_writeback_r8.py` | Binds at SF-8a |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
