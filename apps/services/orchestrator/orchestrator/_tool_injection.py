@@ -2068,44 +2068,42 @@ def _compute_withheld() -> frozenset[str]:
     return frozenset({"compute_run"})
 
 
-#: SBX-4b2 (``agent_sandbox.md`` §12.4 decision 12, audit B2). Whether
-#: ``build_tool`` fits in the request of THIS turn. The pack step
-#: (:func:`_apply_tool_packs`) sets it after ``compute_run`` takes its place,
-#: so the tool never costs a pack or ``compute_run`` a place. Default False:
-#: only a pack turn ever sets it. Fence: ``tests/unit/test_user_tool_injection.py``.
+#: SBX-4b2 (``agent_sandbox.md`` §12.4 decision 12, audit B2), amended by
+#: SBX-5b4 (§12.6 decision 15, blocker 11). Whether ``build_tool`` and
+#: ``run_tool`` fit in the request of THIS turn. When the gate is open, the
+#: pack step (:func:`_apply_tool_packs`) counts the two in the base before
+#: the first choice, so each keeps its place under the cap of 110. At the
+#: cap the turn drops the lowest-ranked other tool: the last pack, then
+#: ``compute_run``. The room is False only when the base of always-on
+#: tools leaves no two places. Default False: only a pack turn ever sets it.
+#: Fence: ``tests/unit/test_user_tool_injection.py``.
 _BUILD_ROOM: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "build_room", default=False)
 
-#: The one agent that may hold ``build_tool`` (SBX-F7).
+#: The one agent that may hold ``build_tool`` and ``run_tool`` (SBX-F7).
 _BUILD_AGENT = "orchestrator"
+#: The two tools of a user tool, under one gate (SBX-5b4, decision 15).
+_BUILD_TOOLS = frozenset({"build_tool", "run_tool"})
 
 
-def _build_tool_withheld(
+def _build_gate_open(
     agent_name: str | None, run_ctx: Mapping[str, Any], *, pack_turn: bool,
-) -> frozenset[str]:
-    """``build_tool`` unless THIS run may hold it (SBX-4b2, SBX-F7).
+) -> bool:
+    """True when THIS run may hold ``build_tool`` and ``run_tool``, before
+    the room (SBX-4b2, SBX-5b4, SBX-F7).
 
     Each of these must hold. The agent is ``orchestrator``. *pack_turn* is
     True: :func:`_apply_tool_packs` passes it for a web pack turn of
     ``executor._start_pack_turn`` with the tool search on, so a delegated
     run, a WhatsApp turn, a chat turn with no pack and a run with no chat
-    never pass. The run is not ``no_egress`` (H-236), because the tool
-    reaches PyPI. The tool has its room (:data:`_BUILD_ROOM`). And the four
-    switches of decision 12 are on for the org of the binding:
-    ``MAF_CODING_SCOPE`` names ``tools:<org>``, ``user_tool_find_enabled``
-    is on, ``SANDBOX_DOOR_ORGS`` names the org, and
-    ``sandbox_egress_enabled`` is on.
-
-    An agent ``tool_scope`` is never the gate: the tool is not in
-    :func:`_collect_injectable_platform_tools`, so no scope entry reaches it.
-    The tool checks the switches and the turn again on each call. A fault
-    withholds the tool.
+    never pass. The run is not ``no_egress`` (H-236), because the tools
+    reach PyPI. And the four switches of decision 12 are on for the org of
+    the binding: ``MAF_CODING_SCOPE`` names ``tools:<org>``,
+    ``user_tool_find_enabled`` is on, ``SANDBOX_DOOR_ORGS`` names the org,
+    and ``sandbox_egress_enabled`` is on. A fault reads as closed.
     """
-    name = frozenset({"build_tool"})
     if agent_name != _BUILD_AGENT or not pack_turn or run_ctx.get("no_egress"):
-        return name
-    if not _BUILD_ROOM.get():
-        return name
+        return False
     try:
         from acb_auth.sandbox_capabilities import door_orgs
         from acb_common import get_settings
@@ -2115,30 +2113,48 @@ def _build_tool_withheld(
         org = str(_run_org_or_none() or "").strip().lower()
         settings = get_settings()
         doors = door_orgs()
-        open_ = bool(
+        return bool(
             org and bool(getattr(settings, "user_tool_find_enabled", False))
             and sb.maf_coding_scope_allows(sb.TOOLS_TARGET, org)
             and (org in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
-        return name
-    return frozenset() if open_ else name
+        return False
+
+
+def _build_tool_withheld(
+    agent_name: str | None, run_ctx: Mapping[str, Any], *, pack_turn: bool,
+) -> frozenset[str]:
+    """``build_tool`` and ``run_tool`` unless THIS run may hold them
+    (SBX-4b2, SBX-5b4, SBX-F7). One gate for both: :func:`_build_gate_open`
+    and the room (:data:`_BUILD_ROOM`). So ``run_tool`` is never offered
+    where ``build_tool`` is not.
+
+    An agent ``tool_scope`` is never the gate: neither tool is in
+    :func:`_collect_injectable_platform_tools`, so no scope entry reaches
+    one. Each tool checks the switches and the turn again on each call.
+    """
+    if not _BUILD_ROOM.get():
+        return _BUILD_TOOLS
+    if not _build_gate_open(agent_name, run_ctx, pack_turn=pack_turn):
+        return _BUILD_TOOLS
+    return frozenset()
 
 
 def _add_build_tool(
     pool: list[Any], agent_name: str | None, run_ctx: Mapping[str, Any], *, pack_turn: bool,
 ) -> None:
-    """SBX-4b2: put ``build_tool`` in *pool* when :func:`_build_tool_withheld`
-    names nothing. :func:`_apply_tool_packs` calls it at its end, for the
-    agent's own list of THIS run only. So the B6 gate of
-    :func:`_inject_agent_tools` wraps it (``_gate_own_maf_tools``), and no
-    other run holds it."""
+    """SBX-4b2 and SBX-5b4: put ``build_tool`` and ``run_tool`` in *pool*
+    when :func:`_build_tool_withheld` names nothing. :func:`_apply_tool_packs`
+    calls it at its end, for the agent's own list of THIS run only. So the
+    B6 gate of :func:`_inject_agent_tools` wraps them (``_gate_own_maf_tools``),
+    and no other run holds them."""
     if _build_tool_withheld(agent_name, run_ctx, pack_turn=pack_turn):
         return
     try:
-        from acb_skills.user_tool_build import build_tool
+        from acb_skills.user_tool_build import build_tool, run_tool
     except ImportError:
         return
-    pool.extend(_as_agent_tools([build_tool]))
+    pool.extend(_as_agent_tools([build_tool, run_tool]))
 
 
 def _whatsapp_withheld() -> frozenset[str]:
@@ -4941,7 +4957,7 @@ async def _apply_tool_packs(
     base = _pack_base_count(agent, agent_name=agent_name, tool_scope=tool_scope,
                             agent_config=agent_config, disabled=disabled)
     _COMPUTE_ROOM.set(base + 1 <= tool_packs.MAX_REQUEST_TOOLS)  # a no-pack exit keeps it
-    _BUILD_ROOM.set(False)  # only the end of this apply gives build_tool a place
+    _BUILD_ROOM.set(False)  # only the end of this apply gives the two tools a place
     # WS-67 TS-2a (D222 decision 13): ``find_tools`` rides in each request of
     # a run where the search is on, so the cap counts it before the first
     # choice. The org is the bound tenant, never a request field (R5). At the
@@ -4953,6 +4969,13 @@ async def _apply_tool_packs(
     search_on = offer_loader and tool_packs.tool_search_on(org)
     if search_on:
         base += 1
+    # SBX-5b4 (``agent_sandbox.md`` §12.6 decision 15, blocker 11): with the
+    # gate open, ``build_tool`` and ``run_tool`` each count one place in the
+    # base before the first choice, as ``find_tools`` does. At the cap,
+    # ``choose`` then drops the last pack, and never one of the two.
+    user_tools = len(_BUILD_TOOLS) if _build_gate_open(
+        agent_name, run_ctx, pack_turn=search_on and not read_only) else 0
+    base += user_tools
     # G2: in a read-only turn the specialist of each owner stays.
     specialists = {} if read_only else _specialist_counts(pool)
     # TOF-1b: the code packs that each skill of the turn brings. A turn with no
@@ -5082,9 +5105,11 @@ async def _apply_tool_packs(
                      if slug in SKILL_FAMILIES) if planned_tools + n <= cap),
         default=0)
     _COMPUTE_ROOM.set(planned_tools + reserve + 1 <= cap)
-    # SBX-4b2 (audit B2): ``build_tool`` takes the place after ``compute_run``,
-    # and no other. A turn at the cap keeps its packs and ``compute_run``.
-    _BUILD_ROOM.set(planned_tools + reserve + int(not _compute_withheld()) + 1 <= cap)
+    # SBX-5b4 (decision 15): the plan counts the two tools already, so they
+    # keep their places, and ``compute_run`` takes only a place that is left.
+    # A base of always-on tools at the cap leaves no room, and then neither
+    # tool goes in, so the request never holds more than the cap.
+    _BUILD_ROOM.set(bool(user_tools) and planned_tools <= cap)
     opts["instructions"] = persona
     pool[:] = [t for t in pool if _delegates_to(t) not in replaced]
     pool.extend(added)
