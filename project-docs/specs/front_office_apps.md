@@ -472,7 +472,7 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | Team channels | `whatsapp_assistant_channel.md` §19 | CH-TEAM-1 to CH-TEAM-6, tasks 2442 to 2447. CH-TEAM-4 is now task 4468 (was 2445), and CH-TEAM-6 is task 4469 (was 2447) | Specified | g |
 | A run with no viewer | `ai_studio.md` B6 | B6a task 1413 | B6a reads built dark. Writes open | a, g |
 | App setup items | `personalization.md` §18 (D196) | Task 1341 | Specified | all |
-| The marketplace | `app_marketplace.md` (planned, MKT-0) | Epic 2818, task 2820 | Decided (D207). The spec is not written | all |
+| The marketplace | `app_marketplace.md` (MKT-0) | Epic 2818, task 2820 | Specified (D207, MKT-0). Nothing is built | all |
 
 ### 4.2 Gaps that no spec covers yet
 

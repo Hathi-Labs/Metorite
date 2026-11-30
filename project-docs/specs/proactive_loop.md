@@ -1,6 +1,8 @@
 # The proactive loop: a member model, and nudges that learn from the member
 
-**Status: PROPOSED, 2026-11-16. This spec builds nothing.** Verified against
+**Status: PROPOSED, except LOOP-28 to LOOP-34: ACTIVE for the accepted parts
+(D235, D236, 2026-11-28).** Written 2026-11-16. This spec builds nothing.
+Verified against
 the code on 2026-11-16, at `origin/main` `320b04375`. Metorite task 3439, in the
 project "Personalization & Memory System".
 
