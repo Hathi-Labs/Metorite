@@ -163,6 +163,14 @@ def test_the_registry_ships_empty() -> None:
     assert logic.LOGIC_CLASS == "B"
 
 
+def test_each_key_of_the_registry_is_the_name_of_its_module() -> None:
+    """OPM-1a. The store matches an object ``writer`` to ``module.name``, and a
+    ``logic:<name>`` action finds the module by its key. The two must agree.
+    MODULES ships empty, so this guards its first entry."""
+    for key, module in logic.MODULES.items():
+        assert key == module.name, key
+
+
 def test_the_contract_types_are_frozen() -> None:
     module, write = _module(), _w()
     with pytest.raises(dataclasses.FrozenInstanceError):

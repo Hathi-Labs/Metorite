@@ -1801,6 +1801,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
             item.set_rules = _rules_json(item.rules) != _rules_json(item.row.constraints)
             item.set_access = _access_json(item.access) != _access_json(item.row.access)
             _plan_options(item, item.row, problems)
+        _plan_rollup_parent(item, problems)
         items.append(item)
     kept = {i.name for i in items}
     for row in rows:
@@ -1810,6 +1811,24 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
                 message=f"Object `{row.name}` is not in the manifest. A published object "
                 "cannot go yet."))
     return items, problems
+
+
+def _plan_rollup_parent(item: _Item, problems: list[SyncProblem]) -> None:
+    """OPM-1a repair round 1. A roll-up writes its parent record at each write
+    of a line (:func:`_derive_parent`). So a parent that is append-only, or
+    that names a writer, would refuse every write of its lines. The publish
+    refuses such a roll-up first, with a problem that names the rule."""
+    stored = item.row.append_only if item.row is not None else False
+    if not (item.append_only or stored or item.writer is not None):
+        return
+    why = ("is append-only" if item.append_only or stored
+           else f"is written only by the logic module `{item.writer}`")
+    for rule in item.rules:
+        if rule.kind == ROLLUP:
+            problems.append(SyncProblem(
+                RULES_REFUSED, item.name, rule=rule.name,
+                message=f"Roll-up `{rule.name}` changes records of `{item.name}`, which {why}. "
+                "Remove the roll-up, or move its field to another object."))
 
 
 def _plan_options(item: _Item, row: StudioObject, problems: list[SyncProblem]) -> None:
@@ -4042,12 +4061,6 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
         if row is None:
             raise RecordNotFound("This package holds no such object.")
         append_only, writer = bool(row[4]), None if row[5] is None else str(row[5])
-        if oid in stepped:
-            # OPM-1a: the options refuse before any record statement.
-            _check_writer(batch, str(row[0]), writer)
-            if append_only and oid in changing:
-                batch.index = changing[oid]
-                raise AppendOnly(_append_only_text(str(row[0])))
         fields = await _fields(db, oid)
         rules = stored_rules(_json(row[1]))
         # A delete computes nothing, so only a create or an update builds the plan.
@@ -4057,6 +4070,14 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
                           rules=rules)
         if oid in stepped and not scope.writes:
             raise AccessDenied(f"Your roles in this app cannot change records of `{row[0]}`.")
+        if oid in stepped:
+            # OPM-1a: the options refuse before any record statement. They come
+            # after the scope check, so a viewer with no write role gets the
+            # plain refusal and never learns the name of the writer module.
+            _check_writer(batch, str(row[0]), writer)
+            if append_only and oid in changing:
+                batch.index = changing[oid]
+                raise AppendOnly(_append_only_text(str(row[0])))
         tainted = await _tainted(db, batch.pid, rules, batch.viewer, batch.owner)
         # Fix round 1 (P1-4): the roll-ups of other objects that read this one.
         readers = [r for _, _, r in batch.rollups if r.source == str(row[0])]

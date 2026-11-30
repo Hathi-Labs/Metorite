@@ -68,6 +68,7 @@ pytestmark = _DB_GATE
 
 TAG = uuid.uuid4().hex[:8]
 ANA = f"ana.{TAG}@opm1a.test"
+BEN = f"ben.{TAG}@opm1a.test"
 _VIEWER = Viewer(ANA)
 _SLUG_LIKE = f"opm1a{TAG}-%"
 #: The SQLSTATE of the trigger ``studio_records_append_only``.
@@ -82,13 +83,16 @@ def _objects() -> list[dict[str, Any]]:
         {"name": "journal", "append_only": True, "fields": item},
         {"name": "entry", "writer": POSTER, "fields": item},
         {"name": "note", "fields": item},
+        # A writer and a role that only reads: the scope check comes first.
+        {"name": "slip", "writer": POSTER, "access": [{"role": "clerk", "read": "all"}],
+         "fields": item},
     ]
 
 
 def _manifest(mid: str, objects: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
         "studio": 1, "id": mid, "name": "Stock", "purpose": "Track stock moves.",
-        "objects": _objects() if objects is None else objects,
+        "objects": _objects() if objects is None else objects, "roles": ["clerk"],
         "actions": [{"id": "add_entry", "uses": "object:entry.create"},
                     {"id": "post", "uses": f"logic:{POSTER}"}],
     }
@@ -118,7 +122,7 @@ async def _package(org: str, mid: str) -> tuple[str, dict[str, str]]:
         made = await packages_store.create_package(db, ANA, manifest)
         result = await objects_store.sync_objects(db, ANA, package_id=made.id,
                                                   objects=manifest["objects"])
-        assert result is not None and set(result.options_set) == {"ledger", "journal", "entry"}
+        assert result is not None and set(result.options_set) == {"ledger", "journal", "entry", "slip"}
         ids = {o.name: o.id for o in await objects_store.list_objects(db, made.id)}
     return made.id, ids
 
@@ -531,3 +535,83 @@ def test_r8_company_b_reads_and_changes_no_row_of_company_a(world) -> None:
         _run(w, lambda: _batch(w.b, w.pkg, [Write("create", w.ids["ledger"], data={"item": "x"})]))
     assert isinstance(caught.value.cause, objects_store.RecordNotFound)
     assert _count(w, w.ids["ledger"]) == 2 and _data(w, w.led1) == {"item": "bolt", "qty": 2}
+
+
+# ── Repair round: search_path and the order of the checks ─────────────────
+
+
+def test_r8_a_temp_studio_objects_table_does_not_hide_the_real_one(world) -> None:
+    """The trigger reads ``public.studio_objects`` with a pinned search_path.
+    A TEMP table of the same name, made by the app role, changes nothing."""
+    w = world
+
+    async def go() -> None:
+        async with tenant_session(w.a) as db:
+            may = (await db.execute(text(
+                "SELECT has_database_privilege(current_user, current_database(), 'TEMP')"
+            ))).scalar_one()
+            assert may is True, "the app role has no TEMP right, so the hole cannot open"
+            await db.execute(text(
+                "CREATE TEMP TABLE studio_objects (organization_id uuid, id uuid, "
+                "append_only boolean) ON COMMIT DROP"))
+            await db.execute(text("UPDATE studio_records SET data = data "
+                                  "WHERE id = CAST(:r AS uuid)"), {"r": w.led1})
+
+    with pytest.raises(DBAPIError) as caught:
+        _run(w, go)
+    assert _state(caught.value) == RESTRICT, caught.value
+
+
+def test_r8_a_viewer_with_no_write_role_gets_the_plain_refusal(world) -> None:
+    """The scope check comes before the writer check, so a viewer with no
+    write role learns nothing of the writer module."""
+    w = world
+
+    async def go() -> None:
+        async with tenant_session(w.a) as db:
+            await objects_store.apply_writes(
+                db, BEN, package_id=w.pkg, viewer=Viewer(BEN, frozenset({"clerk"})),
+                writes=[Write("create", w.ids["slip"], data={"item": "x"})])
+
+    with pytest.raises(objects_store.BatchError) as caught:
+        _run(w, go)
+    cause = caught.value.cause
+    assert type(cause) is objects_store.AccessDenied, cause
+    assert POSTER not in str(cause)
+    assert _count(w, w.ids["slip"]) == 0
+
+
+def _rollup_manifest(mid: str, **options: Any) -> dict[str, Any]:
+    roll = {"name": "how_many", "kind": "rollup", "target": "entries", "source": "entry",
+            "via": "account", "agg": "count"}
+    return {
+        "studio": 1, "id": mid, "name": "Accounts", "purpose": "Count entries.",
+        "objects": [
+            {"name": "account", "fields": [{"key": "entries", "type": "number"}],
+             "rules": [roll], **options},
+            {"name": "entry", "fields": [
+                {"key": "account", "type": "relation", "to": "account", "hot": True}]}],
+        "actions": [{"id": "find", "uses": "object:account.list"},
+                    {"id": "post", "uses": f"logic:{POSTER}"}],
+    }
+
+
+@pytest.mark.parametrize("options", [{}, {"append_only": True}, {"writer": POSTER}],
+                         ids=["plain", "append_only", "writer"])
+def test_r8_a_publish_refuses_a_rollup_onto_an_append_only_or_written_parent(
+        world, options) -> None:
+    w = world
+    manifest = _rollup_manifest(f"{w.mid}-roll-{uuid.uuid4().hex[:4]}", **options)
+
+    async def go() -> tuple[int, Any]:
+        status, got = await _call("create_package", w.a, ANA, payload=manifest)
+        assert status in (200, 201), got
+        return await _call("publish", w.a, ANA, str(got["package"]["id"]), payload={})
+
+    status, got = _run(w, go)
+    if not options:
+        assert status == 200, got
+        return
+    assert status == 409, got
+    assert [(p["kind"], p["object"], p["rule"]) for p in got["problems"]] == [
+        ("rules_refused", "account", "how_many")]

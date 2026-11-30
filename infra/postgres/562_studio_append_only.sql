@@ -33,6 +33,8 @@
 -- hot or cold (`objects_store.set_field_hot`) rewrites the hot rows of every
 -- object, an append-only object too. The record row stays the truth.
 --
+-- The function pins its search_path and names `public.studio_objects`, so a
+-- TEMP table of the same name cannot hide the real one (repair round 1).
 -- The trigger is SECURITY INVOKER, so FORCE RLS binds its read as it binds
 -- the statement that fired it. A role that sees a record sees its object,
 -- because both rows carry the same `organization_id`. A delete that a cascade
@@ -86,7 +88,11 @@ END
 $writer$;
 
 CREATE OR REPLACE FUNCTION studio_records_append_only() RETURNS trigger
-LANGUAGE plpgsql AS $fn$
+LANGUAGE plpgsql
+-- A pinned search_path, with pg_temp last: else pg_temp comes first, and a
+-- TEMP table named studio_objects of the session could hide the real one.
+SET search_path = pg_catalog, public, pg_temp
+AS $fn$
 BEGIN
     IF TG_OP = 'DELETE' AND (pg_trigger_depth() > 1
                              OR current_setting('studio.purge', true) = 'on') THEN
@@ -94,7 +100,7 @@ BEGIN
         -- The setting is no privilege boundary: it only marks the purge.
         RETURN OLD;
     END IF;
-    IF EXISTS (SELECT 1 FROM studio_objects o
+    IF EXISTS (SELECT 1 FROM public.studio_objects o
                 WHERE o.organization_id = OLD.organization_id
                   AND o.id = OLD.object_id AND o.append_only) THEN
         RAISE EXCEPTION 'studio_records_append_only: a record of an append-only object cannot change or go'

@@ -1225,6 +1225,23 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
     _check_access(m, out)
 
 
+def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
+    """OPM-1a repair round 1. The ``writer`` of an object names a logic module
+    that an action of this manifest runs (``logic:<name>``). Else no path could
+    ever write a record of the object."""
+    runs: set[str] = set()
+    for a in m.actions:
+        ref = parse_uses(a.uses)
+        if ref is not None and ref.logic is not None:
+            runs.add(ref.logic)
+    for oi, o in enumerate(m.objects):
+        if o.writer is not None and o.writer not in runs:
+            out.append(_err(
+                f"$.objects[{oi}].writer",
+                "A writer names a logic module that an action of this app runs, as "
+                f"`logic:{o.writer}`." + _got(o.writer)))
+
+
 def _check_access(m: Manifest, out: list[ManifestError]) -> None:
     """C8a. The roles and the grants run through the one parser of the object
     store (`studio_access`). A grant names a declared role, a `where` names a
@@ -1551,6 +1568,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None) -> list[Man
     _dupes([v.id for v in m.views], "$.views", "view id", out)
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
     _check_objects(m, objects, out)
+    _check_writers(m, out)
     for ai, a in enumerate(m.actions):
         bad = _check_uses(a, f"$.actions[{ai}].uses", objects, catalog)
         if bad:

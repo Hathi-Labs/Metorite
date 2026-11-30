@@ -142,6 +142,9 @@ def test_the_trigger_refuses_update_and_delete_with_two_ways_through() -> None:
             in body)
     assert "o.append_only" in body and "restrict_violation" in body
     assert "SECURITY DEFINER" not in body
+    # Repair round 1: a TEMP table named studio_objects cannot hide the real one.
+    assert "SET search_path = pg_catalog, public, pg_temp" in body
+    assert "FROM public.studio_objects o" in body
 
 
 # ── the purge marks each chunk ─────────────────────────────────────────────
@@ -328,7 +331,8 @@ def _manifest(**options: Any) -> dict[str, Any]:
     return {"studio": 1, "id": "stock", "name": "Stock", "purpose": "Track stock.",
             "objects": [{"name": "ledger", "fields": [{"key": "item", "type": "text"}],
                          **options}],
-            "actions": [{"id": "find", "uses": "object:ledger.list"}]}
+            "actions": [{"id": "find", "uses": "object:ledger.list"},
+                        {"id": "post", "uses": "logic:ops_post_stock"}]}
 
 
 def test_the_manifest_takes_both_options() -> None:
@@ -353,3 +357,50 @@ def test_the_logic_name_is_the_name_of_a_logic_ref() -> None:
     assert ref is not None and ref.logic == "ops_post_stock"
     assert logic_apply.objects_store is store
     assert _module().name == "test_echo" and FakeStore().modules == []
+
+
+# ── Repair round 1 ─────────────────────────────────────────────────────────
+
+
+def test_a_writer_must_name_a_logic_action_of_the_manifest() -> None:
+    doc = _manifest(writer="ops_post_stock")
+    assert validate_manifest(doc) == []
+    doc["actions"] = [{"id": "find", "uses": "object:ledger.list"}]
+    [err] = validate_manifest(doc)
+    assert err.path == "$.objects[0].writer" and "logic:ops_post_stock" in err.message
+    other = _manifest(writer="another_module")
+    [err] = validate_manifest(other)
+    assert err.path == "$.objects[0].writer"
+
+
+_ROLL = {"name": "how_many", "kind": "rollup", "target": "entries", "source": "entry",
+         "via": "account", "agg": "count"}
+
+
+def _plan(**options: Any) -> list[store.SyncProblem]:
+    account = {"name": "account", "fields": [{"key": "entries", "type": "number"}],
+               "rules": [_ROLL], **options}
+    entry = {"name": "entry", "fields": [
+        {"key": "account", "type": "relation", "to": "account", "hot": True}]}
+    _, problems = asyncio.run(store._plan_sync(None, [], [account, entry]))
+    return problems
+
+
+@pytest.mark.parametrize("options", [{"append_only": True}, {"writer": "ops_post_stock"}])
+def test_a_rollup_onto_an_append_only_or_written_parent_is_a_problem(
+        options: dict[str, Any]) -> None:
+    [problem] = _plan(**options)
+    assert (problem.kind, problem.object, problem.rule) == (
+        store.RULES_REFUSED, "account", "how_many")
+
+
+def test_a_rollup_onto_a_plain_parent_plans_clean() -> None:
+    assert _plan() == []
+
+
+def test_a_stored_append_only_parent_refuses_a_rollup_too() -> None:
+    item = _item(append_only=True)
+    item.rules = store.parse_rules([_ROLL])
+    problems: list[store.SyncProblem] = []
+    store._plan_rollup_parent(item, problems)
+    assert [p.rule for p in problems] == ["how_many"]
