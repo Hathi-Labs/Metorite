@@ -13,7 +13,7 @@ who is no admin gets "Only an admin of your organization opens Organisation."
 The Organisation page reads `?tab=` once (`orgTab.ts`), so the chat lands on
 Members & roles. `acb_skills/chat_parity.py` gains `APP_PAGE`: the live page of
 each app, for an act that has no chat tool yet. `None` marks an app with no
-live pane (notes, memory, agents). PAR-1c (task 3677, Done) gave the chat and
+live pane (notes, memory, agents, and whatsapp since 2026-11-30, QW-4). PAR-1c (task 3677, Done) gave the chat and
 the sidebar one admin right for the page: `admin:members:read`.
 
 **PAR-12 (task 4129, the AI Studio rows of P-9) is BUILT, 2026-11-28, with no

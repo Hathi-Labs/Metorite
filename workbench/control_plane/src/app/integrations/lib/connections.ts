@@ -851,6 +851,15 @@ export function appOwnedTile(service: string): (typeof APP_OWNED_TILES)[string] 
     : undefined;
 }
 
+/**
+ * Whether the API keys view draws the tile of `service`. No app offers a person
+ * a new WhatsApp connection (D241.14, QW-4). So the WhatsApp tile draws only
+ * while the member holds a connected number, and its panel only disconnects.
+ */
+export function tileDrawn(service: string, configured: boolean): boolean {
+  return service !== "whatsapp" || configured;
+}
+
 const LIVE: ReadonlySet<ConnectionStatus> = new Set(["connected", "configured"]);
 
 /**

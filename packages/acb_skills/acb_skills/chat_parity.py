@@ -94,7 +94,7 @@ APP_PAGE: dict[str, str | None] = {
     "email": "/email",
     "crm": "/crm",
     "notes": None,  # preview in nav.ts
-    "whatsapp": "/whatsapp",
+    "whatsapp": None,  # preview in nav.ts (D241.14, QW-4)
     "people": "/people",
     "knowledge": "/knowledge",
     "memory": None,  # preview in nav.ts
