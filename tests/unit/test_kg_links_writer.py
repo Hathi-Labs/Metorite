@@ -839,6 +839,18 @@ def _swap_last(key: str) -> str:
     ("GSTIN27 AAPFU 0939 F1ZV", set()),
     ("GSTIN: 27 AAPFU 0939 F1ZW", set()),
     ("27 AAPFU 0939 F1ZV 29 AAPFU 0939 F1Z", set()),
+    # F3: a second id of another PAN anywhere refuses the whole value: in a
+    # note, with spaces, after a full stop, or with a wrong check character.
+    (f"{_G} (parent {_REAL[1]})", set()),
+    (f"GSTIN: {_G} (old: {_REAL[1]})", set()),
+    (f"{_G} 29 AAGCB 7383 J1Z4", set()),
+    (f"GSTIN: {_G}. Parent GSTIN: 29 AAGCB7383J1Z4", set()),
+    (f"{_G} (parent 29-AAGCB-7383-J1Z9)", set()),   # a wrong check character
+    (f"{_G} PAN AAGCB7383J", set()),                # a PAN alone
+    # The price of the loose check: a PAN shape that is no id refuses too.
+    (f"GSTIN {_G}, Suite 1201 B", set()),
+    # The same PAN in the note still links (one legal entity).
+    (f"{_G} (Karnataka {_G_KA})", {_G}),
     # Several ids of one legal entity (one PAN) give each key.
     (f"{_G}, {_G_KA}", {_G, _G_KA}),
     (f"{_G}; {_G_KA}", {_G, _G_KA}),
@@ -1059,3 +1071,76 @@ async def test_a_failed_tax_read_keeps_the_company_rows(keys, monkeypatch) -> No
     assert not any(company_form.select in s for s, _p in db.seen), "no delete of a company row"
     assert sum(contact_form.select in s for s, _p in db.seen) == 3
     assert "books_customer:company" not in result.written
+
+
+def _fuzz_id(rng: Any, pan: str) -> str:
+    state = rng.choice(["07", "27", "29", "33", "36"])
+    return _gstin(state, pan, rng.choice("123456789AB"))
+
+
+def _fuzz_render(rng: Any, key: str) -> str:
+    """One id as a member may type it: plain, spaced, hyphenated, dotted,
+    in lower case, or with a wrong check character."""
+    groups = [key[:2], key[2:7], key[7:11], key[11:]]
+    form = rng.randrange(6)
+    if form == 1:
+        out = " ".join(groups)
+    elif form == 2:
+        out = "-".join(groups)
+    elif form == 3:
+        out = ".".join(groups)
+    elif form == 4:
+        out = key[:14] + ("0" if key[14] != "0" else "1")
+    else:
+        out = key
+    return out.lower() if rng.random() < 0.3 else out
+
+
+_LABELS = ("", "GSTIN: ", "GSTIN ", "GST No.", "GST NO. ", "GSTN # ", "GST IN: ",
+           "Ref ", "Note: ", "gstin:")
+_MIDDLES = (" ", ", ", "; ", " / ", " | ", "\n", "\t", " and ", ". ", " (parent ",
+            " (old: ", ". Parent GSTIN: ", " - ", " ", "\u00a0")
+
+
+def _pan(rng: Any) -> str:
+    letters = "".join(rng.choice("ABCDEFGHJKLMNPRSTUVWXYZ") for _ in range(5))
+    return letters + f"{rng.randrange(1, 10000):04d}" + rng.choice("ABCDEFGHJKLMNPRSTUVWXYZ")
+
+
+def test_fuzz_two_pans_never_link() -> None:
+    """F3: values with ids of two different PANs, under random labels,
+    joiners, separators and notes. None links. Seeded and bounded."""
+    import random
+
+    rng = random.Random(4176)
+    for _ in range(5000):
+        p1, p2 = _pan(rng), _pan(rng)
+        if p1 == p2:
+            continue
+        one = _fuzz_render(rng, _fuzz_id(rng, p1))
+        two = _fuzz_render(rng, _fuzz_id(rng, p2))
+        if rng.random() < 0.5:
+            one, two = two, one
+        middle = rng.choice(_MIDDLES)
+        value = rng.choice(_LABELS) + one + middle + rng.choice(("", "GSTIN: ")) + two
+        if "(" in middle:
+            value += ")"
+        assert graph.tax_id_keys(value) == frozenset(), value
+
+
+def test_fuzz_one_pan_in_two_states_still_links() -> None:
+    """Two branches of one legal entity (one PAN): a list of plain or spaced
+    ids under a label of the closed list links both."""
+    import random
+
+    rng = random.Random(4177)
+    for _ in range(2000):
+        pan = _pan(rng)
+        a, b = _gstin("27", pan), _gstin("29", pan)
+        if not (graph.valid_gstin(a) and graph.valid_gstin(b)):
+            continue  # a placeholder PAN
+        render = (lambda k: " ".join([k[:2], k[2:7], k[7:11], k[11:]])) if (
+            rng.random() < 0.5) else (lambda k: k)
+        sep = rng.choice((", ", "; ", "\n", " / ", " | "))
+        value = rng.choice(("", "GSTIN: ", "GST No.")) + render(a) + sep + render(b)
+        assert graph.tax_id_keys(value) == frozenset({a, b}), value

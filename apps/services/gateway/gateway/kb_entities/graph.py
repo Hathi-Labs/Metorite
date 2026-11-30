@@ -816,9 +816,11 @@ def tax_id_keys(raw: Any) -> frozenset[str]:
     So an unknown label (``Ref 27 AAPFU 0939 F1ZV``), more text after the id,
     or an id cut by a comma links nothing.
 
-    Two GSTINs with different PANs name two legal entities. So a value whose
-    ids hold more than one PAN links nothing. A value longer than
-    :data:`TAX_ID_MAX_TEXT` links nothing.
+    Two GSTINs with different PANs name two legal entities. So the value
+    links nothing when :func:`pans_anywhere` finds any PAN shape in it other
+    than the PAN of the ids that the two steps found. That check sees every
+    id of the value, also one that the two steps do not take. A value longer
+    than :data:`TAX_ID_MAX_TEXT` links nothing.
     """
     if not isinstance(raw, str) or len(raw) > TAX_ID_MAX_TEXT:
         return frozenset()
@@ -833,9 +835,31 @@ def tax_id_keys(raw: Any) -> frozenset[str]:
             for run in _TAX_RUN.findall(_TAX_JOINER.sub("", word)):
                 if valid_gstin(run):
                     found.add(run)
-    if len({k[2:12] for k in found}) > 1:
+    pans = {k[2:12] for k in found}
+    if len(pans) != 1:
+        return frozenset()
+    # The refusal is loose on purpose: it can only cause a missed link.
+    if pans_anywhere(raw) - pans:
         return frozenset()
     return frozenset(found)
+
+
+#: Each character that is not an ASCII letter or digit, after upper case.
+_NOT_ALNUM = re.compile(r"[^0-9A-Z]+")
+#: A PAN shape that starts at any place, so the runs can overlap.
+_PAN_ANYWHERE = re.compile(r"(?=([A-Z]{5}[0-9]{4}[A-Z]))")
+
+
+def pans_anywhere(raw: str) -> set[str]:
+    """Each PAN shape (five letters, four digits, a letter) at any place of
+    *raw* after ASCII upper case and with EVERY other character removed.
+    Pure. It is the loose detector of :func:`tax_id_keys`: it joins all the
+    words, so it also sees an id with spaces, hyphens or full stops, an id in
+    a note, and an id with a wrong check character. It can find a shape that
+    is no id (``SUITE1201B`` from ``Suite 1201 B``). That only refuses a
+    value, so it can only cause a missed link."""
+    glued = _NOT_ALNUM.sub("", raw.translate(_ASCII_UPPER))
+    return {m.group(1) for m in _PAN_ANYWHERE.finditer(glued)}
 
 
 #: The text of the certified tax id field of each CRM company of the org. Only
@@ -2044,6 +2068,7 @@ __all__ = [
     "keys_allowed",
     "neighbour_edges",
     "org_default_code",
+    "pans_anywhere",
     "read_edges",
     "remove_edge",
     "restore_edge",
