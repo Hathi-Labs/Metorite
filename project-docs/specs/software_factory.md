@@ -11,9 +11,9 @@ of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). Nothing
 else in §3 to §8 is built.
 
-**SF-3b (task 4384) is SPEC READY, not built (2026-11-30).** It stores the
-triage verdict in the shared findings store (§3.3b). Its build waits for PR
-3115 (SF-3) to merge.
+**SF-3b (task 4384) is BUILT, dark behind `TRIAGE_VERDICT_ORGS`
+(2026-11-30).** It stores the triage verdict in the shared findings store
+`pm_alignment_findings`, migration 550 (§3.3b).
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -457,11 +457,11 @@ over the MCP.
 
 ### 3.3b The stored verdict in the shared findings store (SF-3b, task 4384)
 
-**Status: SPEC READY, not built (2026-11-30). HIGH: a migration, a new table
-(R5) and money.** The build waits for PR 3115 (SF-3, task 4309) to merge,
-because the job imports `gateway.align.verdict.triage_verdict`. The builder
-then cuts a branch from `main`. This section sits after §3.5, so the merge
-with PR 3115 stays clean.
+**Status: BUILT, dark (2026-11-30). HIGH: a migration, a new table (R5) and
+money.** The flag `TRIAGE_VERDICT_ORGS` ships empty. Migration 550 creates
+the table. The job finds candidates through an injected finder in the R8
+test, because `Candidate.of` does not yet read a real SF-2 row. A separate
+fix of `verdict.py` closes that gap. This section sits after §3.5.
 
 **The decision.** metorite-78 took it on 2026-11-29 and approved this audit
 on 2026-11-30. The store is the shared ALN findings store
@@ -676,7 +676,7 @@ Each of the three kinds writes one row, and `new` too. That is what "always
 writes a row" means. The rung of the row comes from `Verdict.rung`. The job
 stores no flag and no task text.
 
-#### The read `read_triage_finding(db, vis, task_id)`
+#### The read `read_triage_finding(db, vis, task_id, include_shadow=False)`
 
 It lives in `gateway/align/triage.py`, and this slice builds it, because the
 R8 test needs it. It returns the open `triage_verdict` row of the task, or
@@ -1178,7 +1178,7 @@ the gaps as "not found", not "does not exist".
 | SF-2 | F1 | `find_similar_tasks` (BUILT, dark) | HIGH | 4308 |
 | SF-2b | F1 | The email capture calls `find_similar_tasks` | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
-| SF-3b | F1 | The ALN findings store, with the stored verdict | HIGH | 4384 |
+| SF-3b | F1 | The ALN findings store, with the stored verdict (BUILT, dark) | HIGH | 4384 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
 | SF-5 | F1 | "Is this a known bug?" in chat and over the MCP | STANDARD | 4311 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
@@ -1231,11 +1231,12 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
 | The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
-| SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds at SF-3b |
-| SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds at SF-3b |
-| SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds at SF-3b |
-| SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds at SF-3b |
-| SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds at SF-3b |
-| SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds at SF-3b |
-| SF-3b: the job declares its effect | `tests/unit/test_job_effects_fence.py` | Binds at SF-3b |
-| SF-3b: an import knows the table | `tests/unit/test_import_discard_tables.py` | Binds at SF-3b |
+| SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
+| SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
+| SF-3b: one shared daily cap, which counts only real model calls | `test_one_cap_helper_and_no_private_copy` and `test_the_cap_counts_only_real_model_calls` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds now |
+| SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
+| SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |
+| SF-3b: `TRIAGE_VERDICT_ORGS` reloads | `tests/unit/test_flag_reload.py` | Binds now |
+| SF-3b: the job declares its effect | `tests/unit/test_job_effects_fence.py` | Binds now |
+| SF-3b: an import knows the table | `tests/unit/test_import_discard_tables.py` | Binds now |

@@ -33,7 +33,7 @@ from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.priority import importance_for
 from fastapi import Depends, Header, HTTPException, Query
-from gateway.align.trigger import enqueue_check
+from gateway.align.trigger import enqueue_check, enqueue_triage
 from gateway.db import current_tenant
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.authority import (
@@ -1755,6 +1755,10 @@ async def patch_task(
         # WS-SF SF-1. Given `before`, nothing happens unless the title, the
         # description, the status or the type changed. Fence: `test_task_vectors.py`.
         await enqueue_embed(db, task_id, current_tenant(), row=after, before=before)
+        # WS-SF SF-3b. Given `before`, nothing happens unless the checked text
+        # changed. The read of the pending intake row runs only after the gate.
+        # Fence: `test_alignment_findings.py`.
+        await enqueue_triage(db, task_id, current_tenant(), row=after, before=before)
 
         result = row_to_dict(after, TaskModel)
         # WS-55 EA-12c — the pill survives an edit. The client merges this

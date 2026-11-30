@@ -1070,3 +1070,7 @@ ALTER TABLE agent_box_health
 ALTER TABLE pm_task_vectors
     ADD COLUMN IF NOT EXISTS organization_id UUID
     DEFAULT current_setting('app.tenant_id', true)::uuid;
+
+ALTER TABLE pm_alignment_findings
+    ADD COLUMN IF NOT EXISTS organization_id UUID
+    DEFAULT current_setting('app.tenant_id', true)::uuid;
