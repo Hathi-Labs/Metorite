@@ -303,11 +303,11 @@ An org may BUY packs on top of it. The sale goes through the one billing seam (P
 
 | Pack, per org | A month | A year |
 |---|---|---|
-| 100 GB | $3 (₹249) | $30 (₹2,499) |
+| 100 GB | $3 (₹249) | $30 (₹2,490) |
 | 1 TB | $30 (₹2,499) | $300 (₹24,990) |
-| 10 TB | $300 (₹24,990) | $3,000 (₹2,49,990) |
+| 10 TB | $300 (₹24,999) | $3,000 (₹2,49,990) |
 
-- **One rupee value for each dollar amount.** The 1 TB row is the accepted pair: $30 is ₹2,499, and $300 is ₹24,990. The other rows use the same values.
+- **The owner accepted this table on 2026-11-30.** A year costs 10 times the month (two months free), so each rupee price follows its own row. The same dollar amount can map to two rupee prices, for example $30 is ₹2,490 a year for 100 GB and ₹2,499 a month for 1 TB.
 - **Tax.** GST comes on top of each price.
 - **The anchor.** Google Workspace sells more storage at $300 for 10 TB a month (https://support.google.com/a/answer/12284220?hl=en). metorite-78 gave the anchor on 2026-11-30. This spec did not read the page again.
 - **The cost check.** D108 storage costs $0.02 per GB, about $20 per TB a month. So a full pack keeps about a third of its price as margin.
@@ -945,4 +945,4 @@ This PR fixes item 1 with D241 and the board text of item 9. It keeps the ids of
 - 2026-11-30: the owner answered Q-group-1 and Q-group-2 (quote 7, D241.5, D241.6). Rung 8 adds Slack and Teams, and the growth pack moves to Rung 9. `whatsapp_assistant_channel.md` §19 gets a banner that points here.
 - 2026-11-30: fixes after the spec audit (verdict GO-NARROWED), on `origin/main` at `a14a2b5be2` after the merge of main. The team-bot policy gets limits (a) to (e). Teams gets its identity rules. The amount comes only from the catalog. Every §10 row gets a gate and a done-when. The rungs read "Rung n". The owner answered Q1, Q3, Q4 and Q-group-3 to Q-group-5 ("all recommended", D241.8 to D241.13). D241.7 adds media at full resolution and storage packs. Epic task 4425 and its tasks fill §6 and §10. D241.14 makes WhatsApp the channel of the org, and D241.15 adds the internal trial (FO-70, FO-71). D241.16 adds §2.9, the numbers and purposes of an org, as input to WB-0 (FO-72), with QW-1 to QW-3 open.
 - 2026-11-30: fixes after the delta audit, on `origin/main` at `a14a2b5be2`. The trial names the retired whatsmeow bridge, and it binds to one org id. It has its own transport kind, and its deploy acts stay OWNER-GATE (TR1 to TR10). QW-4 asks about the live "My WhatsApp" pane. The owner decided QW-1 to QW-3 (D241.17).
-- 2026-11-30: the delta audit, continued. The CH-TEAM done-whens carry D241.6 and D241.11. FO-72 extends O6 and WB-3. FO-36 comes before FO-35. Tasks 4472 to 4486 fill §10. One rupee value for each dollar amount: the 100 GB year is ₹2,499, and the 10 TB month is ₹24,990.
+- 2026-11-30: the delta audit, continued. The CH-TEAM done-whens carry D241.6 and D241.11. FO-72 extends O6 and WB-3. FO-36 comes before FO-35. Tasks 4472 to 4486 fill §10. The storage prices stay as the owner accepted them (metorite-78 restored the 100 GB year at ₹2,490 and the 10 TB month at ₹24,999).

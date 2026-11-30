@@ -6698,10 +6698,10 @@ The later points come from the comments of task 4414, which hold the owner's wor
    - The ORIGINAL photo and video stay at full resolution in the one object store (`acb_common/object_store.py`, `OBJECT_STORE_ENABLED`, D108). The D24a re-encode becomes the display copy. GPS comes out of the original with no loss. A video gets a copy that a browser plays and a poster frame, served by range requests. A restricted file is encrypted. Task 701 (MT-1g) comes first.
    - The largest upload follows the plan of the seat: 100 MB, 1 GB or 5 GB (`specs/seat_plans.md` §3.1, PLN-14). This amends the 2048 px of D24a and the video cap of 100 MiB of D24d (task 3347).
    - Each tier keeps its storage allowance (PLN-15). An org may buy packs on top, through PLN-1 and the entitlement intersect. The prices are per org, plus GST:
-     - 100 GB: $3 (₹249) a month, or $30 (₹2,499) a year.
+     - 100 GB: $3 (₹249) a month, or $30 (₹2,490) a year.
      - 1 TB: $30 (₹2,499) a month, or $300 (₹24,990) a year.
-     - 10 TB: $300 (₹24,990) a month, or $3,000 (₹2,49,990) a year.
-     - Each dollar amount has one rupee value. The 1 TB row is the accepted pair: $30 is ₹2,499, and $300 is ₹24,990.
+     - 10 TB: $300 (₹24,999) a month, or $3,000 (₹2,49,990) a year.
+     - A year costs 10 times the month. These are the prices the owner accepted.
    - At 100%, new uploads stop with a "buy more storage" step (413), and nothing is deleted. The first live charge is an owner act. `specs/seat_plans.md` PLN-51 holds the row.
 8. **D241.8: the order (Q1).** Write the owning-spec slices now. They are FO-1 (BK-0), FO-7 (the K9 record section), FO-17 (MKT-0), FO-25 (workflow parity) and FO-33 (WB-0). Build Rungs 1 to 3 on one lane after the software factory demo, task 4312.
 9. **D241.9: lead generation is inbound only (Q3).** The non-goal on outbound sequences for cold outreach stays. The owner confirmed the reading at about 09:55 UTC ("yes that's right"). The enrichment of an inbound lead stays (CRX-10d). A prospect search in Apollo for cold outreach is out.
