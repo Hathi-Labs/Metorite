@@ -341,23 +341,33 @@ async def test_a_rule_from_a_record_gets_no_card_and_no_row(rv, app_engine,
 async def test_the_view_read_gives_the_admin_fact_and_the_chat_refuses_a_403_act(
     rv, app_engine, monkeypatch,
 ) -> None:
-    """GET /crm/views says ``can_admin`` from the route's own check. A member
-    gets no card to delete a colleague's shared view, or to share one. An
-    admin gets the card, and the route deletes the view."""
+    """GET /crm/views says the admin fact once, in its header, from the
+    route's own check. A member gets no card to delete a colleague's shared
+    view, or to share one. An admin gets the card, and the route deletes the
+    view. An admin with an empty list still gets the share card."""
     p = rv
     _native(p)
     admin, m1 = _user(p.org_a), member(p.org_a, 1)
+    from gateway.routes.crm.views import ADMIN_HEADER
+
+    empty = await call(p, admin, "GET", "/crm/views?entity=organizations")
+    assert empty.json() == [] and empty.headers[ADMIN_HEADER] == "1"
+    assert (await call(p, m1, "GET", "/crm/views?entity=organizations")
+            ).headers[ADMIN_HEADER] == "0"
+    cards = approve(monkeypatch)
+    out = await _as_tool(p, m1, monkeypatch, lambda: _M.crm_edit_view(
+        "add", "organizations", "Key accounts", shared=True))
+    assert "Only a CRM admin shares a view" in out and cards == []
+    out = await _as_tool(p, admin, monkeypatch, lambda: _M.crm_edit_view(
+        "add", "organizations", "Key accounts", shared=True))
+    assert len(cards) == 1, out
+    [row] = [r for r in _views(p, p.org_a) if r.name == "Key accounts"]
+    assert row.shared is True
     made = await call(p, admin, "POST", "/crm/views",
                       {"entity": "deals", "name": "Team pumps", "shared": True})
     assert made.status_code == 201, made.text
-    assert made.json()["can_admin"] is True
     mine = await call(p, m1, "POST", "/crm/views", {"entity": "deals", "name": "My pumps"})
-    assert mine.json()["can_admin"] is False
-    seen = (await call(p, m1, "GET", "/crm/views?entity=deals")).json()
-    assert {v["name"]: v["can_admin"] for v in seen} == {"Team pumps": False,
-                                                        "My pumps": False}
-    assert {v["can_admin"] for v in
-            (await call(p, admin, "GET", "/crm/views?entity=deals")).json()} == {True}
+    assert mine.status_code == 201, mine.text
     # The route still refuses both acts with 403: the chat only says it first.
     assert (await call(p, m1, "DELETE", f"/crm/views/{made.json()['id']}")).status_code == 403
     assert (await call(p, m1, "PATCH", f"/crm/views/{mine.json()['id']}",
@@ -369,7 +379,8 @@ async def test_the_view_read_gives_the_admin_fact_and_the_chat_refuses_a_403_act
     out = await _as_tool(p, m1, monkeypatch, lambda: _M.crm_edit_view(
         "change", "deals", "My pumps", shared=True))
     assert "Only a CRM admin shares a view" in out and cards == []
-    assert sorted(r.name for r in _views(p, p.org_a)) == ["My pumps", "Team pumps"]
+    assert sorted(r.name for r in _views(p, p.org_a)) == [
+        "Key accounts", "My pumps", "Team pumps"]
 
     # Another admin deletes the shared view of the first admin.
     from acb_auth import UserContext, UserRole, build_access
@@ -380,4 +391,4 @@ async def test_the_view_read_gives_the_admin_fact_and_the_chat_refuses_a_403_act
     out = await _as_tool(p, admin2, monkeypatch,
                          lambda: _M.crm_delete_view("deals", "Team pumps"))
     assert len(cards) == 1 and "You delete it as a CRM admin." in cards[0]["context"], out
-    assert [r.name for r in _views(p, p.org_a)] == ["My pumps"]
+    assert sorted(r.name for r in _views(p, p.org_a)) == ["Key accounts", "My pumps"]

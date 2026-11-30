@@ -73,6 +73,9 @@ class _State:
         self.view_reads = 0
         self.rules_after: Any = None  # the rules from the second read on
         self.views_after: Any = None  # the views from the second read on
+        #: The admin fact of ``GET /crm/views``, in its header, or None for
+        #: an answer with no header.
+        self.admin: bool | None = False
 
 
 def _responder_for(state: _State) -> Any:
@@ -105,8 +108,20 @@ def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _gateway(monkeypatch: pytest.MonkeyPatch, state: _State | None = None) -> list[dict]:
-    return fake_gateway(_M, monkeypatch, _responder_for(state or _State()), user=_USER,
-                        client_class=FakeClient)
+    state = state or _State()
+
+    class _Client(FakeClient):
+        """The fake gateway, with the admin header of ``GET /crm/views``."""
+
+        async def request(self, method: str, url: str, **kwargs: Any) -> Any:
+            out = await super().request(method, url, **kwargs)
+            out.headers = {}
+            if method == "GET" and url.endswith("/crm/views") and state.admin is not None:
+                out.headers = {"X-CRM-Admin": "1" if state.admin else "0"}
+            return out
+
+    return fake_gateway(_M, monkeypatch, _responder_for(state), user=_USER,
+                        client_class=_Client)
 
 
 def _wire(calls: list[dict]) -> list[tuple[str, str]]:
@@ -348,8 +363,7 @@ async def test_a_new_view_names_the_status_and_sends_its_id(monkeypatch) -> None
 async def test_a_shared_view_says_who_sees_it(monkeypatch) -> None:
     cards = approve(monkeypatch)
     state = _State()
-    state.views.append({**fx.VIEWS[0], "id": fx.ORG_RULE, "entity": "leads", "name": "Old",
-                        "can_admin": True})
+    state.admin = True
     calls = _gateway(monkeypatch, state)
     await _M.crm_edit_view("add", "leads", "Everyone's leads", shared=True)
     assert writes(calls)[0]["json"]["shared"] is True
@@ -420,7 +434,8 @@ async def test_a_view_change_after_the_card_writes_nothing(monkeypatch) -> None:
 async def test_a_colleague_s_shared_view_says_who_can_change_it(monkeypatch) -> None:
     cards = approve(monkeypatch)
     state = _State()
-    state.views[0].update(mine=False, shared=True, can_admin=True)
+    state.views[0].update(mine=False, shared=True)
+    state.admin = True
     calls = _gateway(monkeypatch, state)
     await _M.crm_edit_view("change", "deals", "Big pumps", shared=False)
     assert writes(calls)[0]["json"] == {"shared": False}
@@ -580,13 +595,11 @@ async def test_the_guard_reads_the_words_that_the_executor_binds(monkeypatch) ->
      "Only its owner or a CRM admin deletes it"),
     ({}, lambda: _M.crm_edit_view("add", "deals", "Team view", shared=True),
      "Only a CRM admin shares a view"),
-    ({}, lambda: _M.crm_edit_view("add", "leads", "Team view", shared=True),
-     "cannot tell whether you are a CRM admin"),
 ])
 async def test_a_view_act_that_the_route_refuses_gets_no_card(
     change: dict, call: Any, words: str, monkeypatch,
 ) -> None:
-    """The read says ``can_admin`` false. Mutation: drop a check -> a card
+    """The read says that the caller is no admin. Mutation: drop a check -> a card
     that the route then refuses with 403 -> red."""
     cards = approve(monkeypatch)
     state = _State()
@@ -600,11 +613,41 @@ async def test_a_view_act_that_the_route_refuses_gets_no_card(
 async def test_an_admin_gets_a_card_for_a_colleague_s_view(monkeypatch) -> None:
     cards = approve(monkeypatch)
     state = _State()
-    state.views[0].update(mine=False, can_admin=True)
+    state.views[0].update(mine=False)
+    state.admin = True
     calls = _gateway(monkeypatch, state)
     await _M.crm_delete_view("deals", "Big pumps")
     assert len(cards) == 1 and "You delete it as a CRM admin." in cards[0]["context"]
     assert [c["method"] for c in writes(calls)] == ["DELETE"]
+
+
+@pytest.mark.parametrize(("admin", "cards_shown"), [(True, 1), (False, 0), (None, 0)])
+async def test_a_share_on_an_empty_list_follows_the_admin_fact(
+    admin: bool | None, cards_shown: int, monkeypatch,
+) -> None:
+    """The leads list has no saved view. The admin fact is one header of the
+    read, so an admin still gets the share card. A member who is no admin,
+    and an answer with no header, get none. Mutation: read the fact from a
+    row -> an admin is refused -> red."""
+    cards = approve(monkeypatch)
+    state = _State()
+    state.admin = admin
+    calls = _gateway(monkeypatch, state)
+    out = await _M.crm_edit_view("add", "leads", "Team view", shared=True)
+    assert len(cards) == cards_shown, out
+    if admin:
+        assert writes(calls)[0]["json"]["shared"] is True
+        assert "visible to: every member of your organization" in cards[0]["context"]
+    else:
+        assert writes(calls) == [] and "Only a CRM admin shares a view" in out
+
+
+def test_the_admin_header_is_the_header_of_the_route() -> None:
+    pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
+    from gateway.routes.crm import views
+
+    assert _M._VIEW_ADMIN_HEADER == views.ADMIN_HEADER
+    assert "can_admin" not in views.ViewOut.model_fields  # one source, not two
 
 
 def test_team_is_no_scope_of_the_whole_org() -> None:

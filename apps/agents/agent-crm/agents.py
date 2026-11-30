@@ -6699,20 +6699,17 @@ _VIEW_NOTE = (
 
 #: The refusals before a card of an act that the view routes refuse with 403
 #: (``views.create_view``, ``patch_view_in``, ``delete_view_in``). The read
-#: gives ``can_admin`` from the route's own admin check, and the 403 stays
-#: the guard.
+#: says the admin fact once, in :data:`_VIEW_ADMIN_HEADER`, from the route's
+#: own admin check. The 403 stays the guard.
 _NO_SHARE = ("Only a CRM admin shares a view with everyone. Nothing was changed. "
              "Save it for yourself instead.")
-_SHARE_LATER = ("This list has no saved view yet, so the chat cannot tell whether you "
-                "are a CRM admin. Nothing was changed. Save the view for yourself "
-                "first, then share it.")
 _NOT_YOURS = ("This view is a colleague's. Only its owner or a CRM admin {act} it. "
               "Nothing was changed.")
 
 
-def _view_admin(rows: list[dict[str, Any]]) -> bool:
-    """True when the view read says that the caller is a CRM admin."""
-    return any(r.get("can_admin") is True for r in rows)
+#: The header of ``GET /crm/views`` that holds the admin fact
+#: (``views.ADMIN_HEADER``). A test holds the two equal.
+_VIEW_ADMIN_HEADER = "X-CRM-Admin"
 
 
 #: The longest name of a view (``views.MAX_NAME``).
@@ -7018,9 +7015,18 @@ def _view_reach(row: dict[str, Any]) -> str:
     return "every member of your organization" if row.get("shared") else "only its owner"
 
 
+async def _read_views_admin(scope: str) -> tuple[list[dict[str, Any]], bool]:
+    """The views of one list, and True when the read says that the caller is
+    a CRM admin. An answer with no header reads as no admin (fail closed)."""
+    resp = await _request("GET", "/crm/views", params={"entity": scope})
+    rows = resp.json()
+    headers = getattr(resp, "headers", None) or {}
+    admin = str(headers.get(_VIEW_ADMIN_HEADER) or "") == "1"
+    return [r for r in rows or [] if isinstance(r, dict)], admin
+
+
 async def _read_views(scope: str) -> list[dict[str, Any]]:
-    rows = await _get("/crm/views", params={"entity": scope})
-    return [r for r in rows or [] if isinstance(r, dict)]
+    return (await _read_views_admin(scope))[0]
 
 
 def _one_view(rows: list[dict[str, Any]], wanted: str, noun: str,
@@ -7157,13 +7163,14 @@ async def crm_edit_view(
         return "layout is 'list' or 'board'. Nothing was changed."
     if lay == "board" and scope not in ("deals", "leads"):
         return f"{_first_up(noun)} has no board. Use the list layout. Nothing was changed."
-    rows = await _read_views(scope)
+    rows, admin = await _read_views_admin(scope)
     if act == "add":
-        plan, refusal = await _view_add_plan(scope, noun, wanted, rows, lay, search, status,
-                                             include_converted, shared)
+        plan, refusal = await _view_add_plan(scope, noun, wanted, rows, admin, lay, search,
+                                             status, include_converted, shared)
     else:
-        plan, refusal = await _view_change_plan(scope, noun, wanted, rows, new_name, lay,
-                                                search, status, include_converted, shared)
+        plan, refusal = await _view_change_plan(scope, noun, wanted, rows, admin, new_name,
+                                                lay, search, status, include_converted,
+                                                shared)
     if plan is None:
         return refusal
     from acb_skills.ask_tools import request_confirmation
@@ -7195,16 +7202,16 @@ async def crm_edit_view(
 
 
 async def _view_add_plan(
-    scope: str, noun: str, wanted: str, rows: list[dict[str, Any]], lay: str | None,
-    search: str | None, status: str | None, include_converted: bool | None,
-    shared: bool | None,
+    scope: str, noun: str, wanted: str, rows: list[dict[str, Any]], admin: bool,
+    lay: str | None, search: str | None, status: str | None,
+    include_converted: bool | None, shared: bool | None,
 ) -> tuple[dict[str, Any] | None, str]:
     """The card and the body of a new view, or the words of a refusal."""
     if _matches_by_name(rows, "name", wanted):
         return None, (f"{_first_up(noun)} has a view called {data(wanted)} already. "
                       "Nothing was changed. Use action='change' to change it.")
-    if shared and not _view_admin(rows):
-        return None, _NO_SHARE if rows else _SHARE_LATER
+    if shared and not admin:
+        return None, _NO_SHARE
     filters, refusal = await _new_filters(scope, {}, search, status, include_converted)
     if filters is None:
         return None, refusal
@@ -7225,8 +7232,8 @@ async def _view_add_plan(
 
 
 async def _view_change_plan(
-    scope: str, noun: str, wanted: str, rows: list[dict[str, Any]], new_name: str | None,
-    lay: str | None, search: str | None, status: str | None,
+    scope: str, noun: str, wanted: str, rows: list[dict[str, Any]], admin: bool,
+    new_name: str | None, lay: str | None, search: str | None, status: str | None,
     include_converted: bool | None, shared: bool | None,
 ) -> tuple[dict[str, Any] | None, str]:
     """The card and the body of a change of a view, or the words of a refusal.
@@ -7234,9 +7241,9 @@ async def _view_change_plan(
     row, refusal = _one_view(rows, wanted, noun)
     if row is None:
         return None, refusal
-    if not row.get("mine") and row.get("can_admin") is not True:
+    if not row.get("mine") and not admin:
         return None, _NOT_YOURS.format(act="changes")
-    if shared and not row.get("shared") and row.get("can_admin") is not True:
+    if shared and not row.get("shared") and not admin:
         return None, _NO_SHARE
     title = str(row.get("name") or wanted)
     payload: dict[str, Any] = {}
@@ -7301,10 +7308,11 @@ async def crm_delete_view(entity: str, name: str) -> str:
     its owner or a CRM admin deletes a view. Change history keeps the delete,
     with Undo."""
     scope, noun = _view_scope(entity)
-    row, refusal = _one_view(await _read_views(scope), _clean_view_name(name), noun)
+    rows, admin = await _read_views_admin(scope)
+    row, refusal = _one_view(rows, _clean_view_name(name), noun)
     if row is None:
         return refusal
-    if not row.get("mine") and row.get("can_admin") is not True:
+    if not row.get("mine") and not admin:
         return _NOT_YOURS.format(act="deletes")
     title = str(row.get("name") or name)
     from acb_skills.ask_tools import request_confirmation

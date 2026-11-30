@@ -37,7 +37,7 @@ VIEWS: list[dict[str, Any]] = [
     {"id": MY_VIEW, "entity": "deals", "name": "Big pumps", "owner_email": "sales@fracktal.in",
      "shared": False, "layout": "list", "filters": {"q": "pump"}, "sort": None,
      "columns": None, "pipeline_id": None, "position": 0, "mine": True,
-     "skipped_filters": [], "can_admin": False, "created_at": "2026-11-20T10:00:00+00:00",
+     "skipped_filters": [], "created_at": "2026-11-20T10:00:00+00:00",
      "updated_at": "2026-11-20T10:00:00+00:00"},
 ]
 

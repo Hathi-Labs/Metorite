@@ -45,7 +45,7 @@ import re
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request, Response
 from gateway.routes.crm import change_log
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
@@ -82,6 +82,11 @@ MAX_CUSTOM_FILTERS = 20
 MAX_CUSTOM_OPTIONS = 50
 
 CORE_ENTITIES = ("leads", "deals", "contacts", "organizations")
+
+#: The header of ``GET /crm/views`` that says whether the caller holds
+#: ``admin:access:manage`` (``1`` or ``0``), so may share a view and change or
+#: delete the view of another member (P-3f, task 3956).
+ADMIN_HEADER = "X-CRM-Admin"
 #: A generic Zoho module list is a view scope too: ``module:<api_name>``
 #: (CRM-U8). The name rule is the one of the URL grammar (``MODULE_NAME``).
 MODULE_ENTITY = re.compile(r"module:[A-Za-z][A-Za-z0-9_]{0,99}")
@@ -153,16 +158,11 @@ class ViewOut(BaseModel):
     #: their field is retired. The stored view keeps them, and they apply
     #: again after a restore. Without this, each load of the view gives 422.
     skipped_filters: list[str] = []
-    #: P-3f (task 3956): the caller holds ``admin:access:manage``, so the
-    #: routes let them share a view and change or delete a view of another
-    #: member. The same on each row. It is a fact for the chat card, and the
-    #: 403 of each write stays the guard.
-    can_admin: bool = False
     created_at: str | None = None
     updated_at: str | None = None
 
 
-def _wire(row: Any, me: str, admin: bool = False) -> ViewOut:
+def _wire(row: Any, me: str) -> ViewOut:
     def iso(value: Any) -> str | None:
         return value.isoformat() if value is not None else None
 
@@ -172,7 +172,7 @@ def _wire(row: Any, me: str, admin: bool = False) -> ViewOut:
         filters=row.filters or {}, sort=row.sort, columns=row.columns,
         pipeline_id=str(row.pipeline_id) if row.pipeline_id else None,
         position=int(row.position or 0),
-        mine=(row.owner_email or "").lower() == me, can_admin=admin,
+        mine=(row.owner_email or "").lower() == me,
         created_at=iso(row.created_at), updated_at=iso(row.updated_at),
     )
 
@@ -278,6 +278,7 @@ async def _load(db: Any, view_id: str, me: str) -> Any:
 
 @router.get("/views", response_model=list[ViewOut])
 async def list_views(
+    response: Response,
     entity: str = Depends(_entity_query),
     user: UserContext = Depends(get_current_user),
 ) -> list[ViewOut]:
@@ -293,8 +294,12 @@ async def list_views(
             {"entity": entity, "me": me},
         )).fetchall()
         retired = await _retired_keys(db, entity)
-    admin = _is_admin(user)
-    return [_without_retired(_wire(r, me, admin), retired) for r in rows]
+    # P-3f (task 3956): the admin fact, once for the whole answer. The body
+    # is a JSON array that the client and the sandbox door read, so the fact
+    # goes in a header, and the body keeps its shape. It is a fact for the
+    # chat card. The 403 of each write stays the guard.
+    response.headers[ADMIN_HEADER] = "1" if _is_admin(user) else "0"
+    return [_without_retired(_wire(r, me), retired) for r in rows]
 
 
 async def _retired_keys(db: Any, entity: str) -> frozenset[str]:
@@ -385,7 +390,7 @@ async def create_view(
             ladder=change_log.OWN, entity_id=str(row.id),
             after=_snapshot(row), private_to=_private_to(row),
         ), via=via)
-    return _wire(row, me, _is_admin(user))
+    return _wire(row, me)
 
 
 # ── Change history (CRM-M1) ─────────────────────────────────────────────────
@@ -441,7 +446,7 @@ async def patch_view(
     via = await _via(request)
     async with _tenant_session() as db:
         row = await patch_view_in(db, user, view_id, payload, via=via)
-    return _wire(row, me, _is_admin(user))
+    return _wire(row, me)
 
 
 async def patch_view_in(
