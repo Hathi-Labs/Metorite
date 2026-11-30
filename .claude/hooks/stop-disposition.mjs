@@ -32,7 +32,7 @@ const MAX_BYTES = 40_000_000
 export const DISPOSITIONS = [
   'review or Done (set_task_status, then finish_agent_run)',
   'a question with ask_on_task',
-  'a park on CI (post_agent_activity with waiting)',
+  'a park (post_agent_activity with waiting on ci, or with wake_on). A wait on review or agent is not a park',
   'release_task, with a handoff',
 ]
 
@@ -82,8 +82,12 @@ export function openClaims(entries) {
     if (!Array.isArray(c)) continue
     for (const b of c) {
       if (!b) continue
-      if (b.type === 'tool_use') uses.set(b.id, { name: b.name, input: b.input || {}, idx: idx++ })
-      else if (b.type === 'tool_result') results.set(b.tool_use_id, { isError: !!b.is_error, text: textOf(b.content), idx: idx++ })
+      // Keep the FIRST entry of an id. A compaction replays old messages with the same ids.
+      if (b.type === 'tool_use') {
+        if (!uses.has(b.id)) uses.set(b.id, { name: b.name, input: b.input || {}, idx: idx++ })
+      } else if (b.type === 'tool_result') {
+        if (!results.has(b.tool_use_id)) results.set(b.tool_use_id, { isError: !!b.is_error, text: textOf(b.content), idx: idx++ })
+      }
     }
   }
   const claims = []
