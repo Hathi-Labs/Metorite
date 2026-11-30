@@ -336,6 +336,7 @@ import dataclasses
 import hashlib
 import json
 import re
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -348,6 +349,7 @@ from acb_auth import app_requests as store
 from acb_auth import direct_proof as _direct_proof
 from acb_common import app_manifests, get_logger, studio_query
 from acb_common.app_manifests.base import OP_PATTERN, DoorOp
+from acb_common.brand import branded
 from acb_common.connector_list import connector
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
@@ -379,6 +381,8 @@ from gateway.studio import logic as _logic
 from gateway.studio import objects_store, packages_store
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_record_event, preview_scope
+from gateway.studio.search import _reads_declared, _stop_if_cancelled
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 __all__ = [
     "AGGREGATE_INPUT_KEYS",
@@ -544,8 +548,8 @@ REFUSALS: dict[str, str] = {
     APPROVAL_REQUIRED: (
         "This action writes data and needs an approval, which this door cannot ask for yet."),
     SOURCE_NOT_OPEN: (
-        "This door runs get, list, aggregate, tree, history, create, update and delete on an "
-        "object, and a read of another app that Metorite allows."),
+        branded("This door runs get, list, aggregate, tree, history, create, update and delete on an "
+        "object, and a read of another app that Metorite allows.")),
     NO_PERSON: "This run has no person present, so it cannot ask a member to approve a write.",
     READ_ONLY: "This app is shared with you to read, so you cannot change its records.",
     OUTSIDE_AGENT: (
@@ -771,6 +775,10 @@ class _Outcome:
     unmet: _Unmet | None = None
     record: objects_store.Record | None = None
     page: objects_store.RecordPage | None = None
+    #: REL-R1. The titles of the records that the relation cells of a get or a list
+    #: name: ``{id: title or None}``. None when the object has no relation to an
+    #: object of its own app.
+    names: dict[str, str | None] | None = None
     #: The result of an aggregate (D4b).
     aggregate: objects_store.AggregateResult | None = None
     #: One page of the history of a record (C4a-2).
@@ -1024,10 +1032,108 @@ def _installed_object(package: _App, name: str) -> bool:
     return not isinstance(package, _viewer.InstalledApp) or name in package.object_names
 
 
+#: REL-R1. The most seconds that the names read of one page takes, for each
+#: target together. A read past it gives None, and the page still draws.
+RELATION_NAMES_BUDGET_S = studio_query.TIMEOUT_MS / 1000
+
+
+def _relation_ids(fields: Any, records: Any) -> list[tuple[str, str]] | None:
+    """REL-R1. The cells of *records* that name a record, as ``(target object
+    name, id)`` pairs, for each relation field of *fields* whose ``to`` is a
+    bare name. The order is stable: record by record, then field by field. A
+    pair is there once. None when no field is one. A lines relation holds no
+    value, and a core target (``<app>.<object>``) is not in this slice."""
+    targets = [f for f in fields if f.type == "relation" and f.lines is None
+               and isinstance(f.to, str) and "." not in f.to]
+    if not targets:
+        return None
+    found: dict[tuple[str, str], None] = {}
+    for rec in records:
+        for f in targets:
+            raw = rec.data.get(f.key)
+            for one in (raw if isinstance(raw, list) else [raw]):
+                rid = one.get("id") if isinstance(one, dict) else None
+                if isinstance(rid, str):
+                    found.setdefault((str(f.to), rid), None)
+    return list(found)
+
+
+async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
+                          viewer: Viewer) -> dict[str, str | None] | None:
+    """REL-R1. The titles of the records that the relation cells of *records*
+    (of *obj*) name, as *viewer* may read them. Each id answers None when the
+    viewer may not read the record, when it is not there, or when it is no
+    UUID. Each id also answers None when the manifest in effect declares no
+    ``get`` or ``list`` of the target, the rule of the door (``_check``). The
+    cases look the same.
+
+    The manifest in effect is the installed version for a viewer (J2a), and
+    the package manifest for the owner. A target that it does not read runs no
+    statement. The first :data:`~objects_store.RELATION_NAMES_CAP` distinct
+    ids of the page, in the order of :func:`_relation_ids`, get a read. The
+    rest answer None."""
+    installed = isinstance(package, _viewer.InstalledApp)
+    fields = package.project(obj).fields if installed else obj.fields
+    cells = _relation_ids(fields, records)
+    if cells is None:
+        return None
+    names: dict[str, str | None] = dict.fromkeys(rid for _, rid in cells)
+    kept = set(list(names)[:objects_store.RELATION_NAMES_CAP])
+    wanted: dict[str, list[str]] = {}
+    for target_name, rid in cells:
+        if rid in kept:
+            wanted.setdefault(target_name, []).append(rid)
+    deadline = time.monotonic() + RELATION_NAMES_BUDGET_S
+    manifest = package.manifest  # the manifest in effect, read by ``_check`` too
+    for target_name, ids in wanted.items():
+        if not (_installed_object(package, target_name)
+                and _reads_declared(manifest, target_name)):
+            continue  # the door refuses a read of the target, so no name either
+        titles = await _target_titles(db, package, target_name, ids, viewer,
+                                      deadline - time.monotonic())
+        for rid, title in titles.items():
+            if names.get(rid) is None:
+                names[rid] = title
+    return names
+
+
+async def _target_titles(db: Any, package: _App, target_name: str, ids: list[str],
+                         viewer: Viewer, left: float) -> dict[str, str | None]:
+    """REL-R1. The titles of *ids* in the object *target_name*, in a SAVEPOINT,
+    with *left* seconds as the deadline of the store (``_time_limit``).
+
+    A refusal of the store, a timeout and a database error give None for each
+    id. The SAVEPOINT rolls back, so the session stays usable, and the page
+    and the invocation record are written as before. A cancel, a
+    ``ProgrammingError`` and each other error are not swallowed."""
+    if left <= 0:
+        return dict.fromkeys(ids)
+    try:
+        async with db.begin_nested():
+            target = await objects_store.get_object_by_name(
+                db, target_name, package_id=package.id)
+            if target is None:
+                return dict.fromkeys(ids)
+            return await objects_store.record_titles(
+                db, target.id, ids, package_id=package.id, viewer=viewer,
+                only_keys=(package.field_keys(target.name)
+                           if isinstance(package, _viewer.InstalledApp) else None),
+                budget_s=left)
+    except (objects_store.ObjectStoreError, studio_query.QueryError, DBAPIError) as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself, never a reason for None
+        _log.warning("studio.invoke.relation_names_failed", error=type(exc).__name__,
+                     timeout=getattr(exc, "code", None) == studio_query.TIMEOUT)
+        return dict.fromkeys(ids)
+
+
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,
-                          raw: bytes, out: _Outcome, viewer: Viewer) -> None:
+                          raw: bytes, out: _Outcome, viewer: Viewer, *,
+                          names: bool = True) -> None:
     """Read one record of the object *ref* of *package*. The id comes from
-    the body, checked by the id rule of C1. The row rules of *viewer* bind (C8a)."""
+    the body, checked by the id rule of C1. The row rules of *viewer* bind (C8a).
+    REL-R1: with *names* False (a run with no viewer), no names read runs."""
     rid = _record_id(raw)
     if rid is None:
         out.invalid = True
@@ -1052,13 +1158,16 @@ async def _run_object_get(db: Any, package: _App, ref: UsesRef,
         out.record = package.project_record(obj.name, rec)
     else:
         out.record = rec
+    if out.record is not None and names:
+        out.names = await _relation_names(db, package, obj, [out.record], viewer)
 
 
 async def _run_object_list(db: Any, package: _App, ref: UsesRef,
-                           raw: bytes, out: _Outcome, viewer: Viewer) -> None:
+                           raw: bytes, out: _Outcome, viewer: Viewer, *,
+                           names: bool = True) -> None:
     """Read one page of the records of the object *ref* of *package*. The body
     is checked first, so a refused body reads nothing. The row rules of
-    *viewer* bind (C8a)."""
+    *viewer* bind (C8a). REL-R1: with *names* False, no names read runs."""
     try:
         body = _list_input(raw)
         obj = await objects_store.get_object_by_name(
@@ -1094,6 +1203,8 @@ async def _run_object_list(db: Any, package: _App, ref: UsesRef,
         out.object_missing = True
     else:
         out.page = page
+        if names:
+            out.names = await _relation_names(db, package, obj, page.records, viewer)
 
 
 def _aggregate_input(raw: bytes) -> dict[str, Any]:
@@ -2298,7 +2409,8 @@ async def _run_as_session(db: Any, *, member: str, install_id: str, action: str,
         run = _run_object_list if ref.op == "list" else _run_object_get
         # C8a: the row rules and the hidden keys of the run_as member bind the
         # read. The viewer is that member, from the install row, never a caller.
-        await run(db, app, ref, raw, out, _row_viewer(member))
+        # REL-R1: the result of a run carries no names, so no names read runs.
+        await run(db, app, ref, raw, out, _row_viewer(member), names=False)
 
 
 def _run_as_detail(out: _Outcome, *, member: str | None, install_id: str,
@@ -2888,7 +3000,7 @@ def _read_answer(out: _Outcome) -> dict[str, Any]:
     history (C4a-2) or the record of a get or a write. A history is
     ``{history, next}``, oldest first."""
     if out.page is not None:
-        return dataclasses.asdict(out.page)
+        return {**dataclasses.asdict(out.page), **_names_of(out)}
     if out.aggregate is not None:
         return _aggregate_answer(out.aggregate)
     if out.tree is not None:
@@ -2928,8 +3040,14 @@ def _record_answer(out: _Outcome) -> dict[str, Any]:
     if out.missing or out.record is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if out.lines:
-        return {"record": dataclasses.asdict(out.record), "lines": out.lines, **mark}
-    return {"record": dataclasses.asdict(out.record), **mark}
+        return {"record": dataclasses.asdict(out.record), "lines": out.lines,
+                **mark, **_names_of(out)}
+    return {"record": dataclasses.asdict(out.record), **mark, **_names_of(out)}
+
+
+def _names_of(out: _Outcome) -> dict[str, Any]:
+    """REL-R1. The ``names`` key of a get or a list answer, or nothing."""
+    return {} if out.names is None else {"names": out.names}
 
 
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)

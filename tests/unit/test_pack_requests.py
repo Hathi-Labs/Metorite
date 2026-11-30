@@ -185,6 +185,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_view": ("delete my saved view Overdue",),
     "grant_access": ("give Ravi project access",),
     "intake_queue": ("show my intake queue",),
+    # WS-SF SF-2: a pasted report, with no word of intake.
+    "find_similar_tasks": ("is this a known bug? the pump at plant 7 leaks oil",
+                           "was this reported before? the login page shows a blank screen"),
     "mark_notifications_read": ("mark my notifications as read",),
     "merge_tags": ("merge the task tags urgent and asap",),
     "my_areas": ("list my areas",),
@@ -263,6 +266,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
         "the agent asked me which box to use. tell it the staging box.",
         "reply to the agent's question: use the staging box",
     ),
+    # -- projects-waiting (WS-AP AP-10a) --
+    "ask_person": ("ask her about this task",),
+    "withdraw_ask": ("withdraw my ask on this task",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -280,7 +286,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_save": ("save my studio app",),
     "studio_publish": ("publish my studio app",),
     # -- studio package delete (STU-A5c-2) --
-    "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left"),
+    "studio_delete_package": ("delete my studio app", "delete the studio package of Ravi, who left",
+                              "keep my studio app"),
     # -- studio ready apps (STU-K1d) --
     "studio_template_list": ("list my studio app templates",),
     "studio_create_from_template": ("create my studio app from a template",),
@@ -303,6 +310,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_list_approvals": ("list the pending approvals of studio apps",),
     "studio_approve": ("approve version 2 of the studio app for the org",),
     "studio_reject": ("reject version 2 of the studio app",),
+    # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
+    "studio_view_manage": ("save this view of my studio app",
+                           "share the studio view with my team",
+                           "delete the view of my studio app"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -450,6 +461,19 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "set_chat_history": ("in the chat about the offsite, new people read only from when they join",),
     "add_chat_agent": ("add the CRM agent to the chat about the offsite",),
     "remove_chat_agent": ("remove the CRM agent from the chat about the offsite",),
+    # -- chat-files: the Files panel of this chat (PAR-11c, task 4014) --
+    "list_chat_files": ("list the files of this chat", "show the file history of the report"),
+    "edit_chat_file": ("fix the typo in the chat files report",),
+    "promote_chat_file": ("move the upload into agent data",),
+    "delete_chat_file": ("delete the old draft from the files of this chat",),
+    # -- agent-registry: the Agent Registry and its office view (task 3970) --
+    "agent_registry_list": ("list the agents of the agent registry", "show the registered agents"),
+    "agent_registry_skills": ("show the agent skill switches of the sales agent",),
+    "agent_registry_config": ("read the agent config.json of acme/sales-agent",),
+    "agent_registry_mutations": ("show the mutation queue", "show the pending commit diff"),
+    "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
+    "agent_registry_runs": ("show the agent run history of the sales agent",),
+    "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
@@ -484,6 +508,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # -- calendar-day flows (CAL-4, task 1678) --
     "my_tasks_start_my_day": ("start my day", "good morning plan"),
     "my_tasks_close_my_day": ("close my day", "wrap up my day"),
+    # -- calendar-day state reads (CAL-6a, task 1680) --
+    "my_tasks_get_day_state": ("show my day state",),
+    "my_tasks_rollover_log": ("what did I roll over last week?", "show the rollover log"),
     # -- calendar-day events (CE-15, task 3463) --
     "my_tasks_list_events": ("what is on my calendar this week?",
                              "which meetings are on my calendar tomorrow?"),
@@ -543,6 +570,12 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("undo that send", ()),
     ("revert that draft", ()),
     ("revert that deal update", ()),
+    # AP-10a: a broad cue once loaded projects-waiting for these three turns.
+    # A named ask ("ask ravi about this task") loads only projects by words. Layer (b)
+    # offers projects-waiting, and projects-assistant holds both tools. No word list holds a name.
+    ("what's waiting on me?", ()),
+    ("which emails am I waiting on a reply for?", ("email",)),
+    ("plan my day, I wait for the courier", ("calendar-day",)),
     ("what senders email me most about the crm deals", ("email", "crm-records")),
     # CO-11b (task 3563): the pin of a chat is a core tool of the orchestrator,
     # so these turns load no pack. A bare "unpin" once loaded projects-authority.

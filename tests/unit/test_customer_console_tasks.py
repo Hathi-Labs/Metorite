@@ -1343,6 +1343,82 @@ class TestSarvamOnTheTranscribeDoor:
         assert row.billed_credits == WAV_3S_MINUTES * CREDITS_PER_MINUTE
         assert row.refusal_reason is None
 
+    def test_a_request_with_a_language_hint_sets_sarvam_and_gets_both_keys(
+            self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier):
+        """VLANG-2 and VLANG-3, on the real door. ``hi-IN`` on a ``translit`` id
+        gives ``language_code=hi-IN`` and ``mode=transcribe``. The answer holds
+        ``language`` (the code Sarvam detected) and ``vendor``.
+
+        Mutation: drop the ``language`` field of the route -> no hint -> red."""
+        crlf = bytes([13, 10])
+        tier = stt_tier(SARVAM_MODEL, WHISPER)
+        _, key = org_key
+        answer = _transcribe(client, key, model=tier, audio=WAV_3S, language="hi-IN")
+        assert answer.status_code == 200, answer.text
+        assert answer.json() == {"text": SARVAM_SAID, "language": "hi-IN", "vendor": "sarvam"}
+        [request] = sarvam_vendor.requests
+        body = request.read()
+        assert b'name="mode"' + crlf + crlf + b"transcribe" + crlf in body
+        assert b'name="language_code"' + crlf + crlf + b"hi-IN" + crlf in body
+
+    def test_an_unknown_language_is_ignored_and_never_reaches_the_vendor(
+            self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier):
+        tier = stt_tier(SARVAM_MODEL, WHISPER)
+        _, key = org_key
+        answer = _transcribe(client, key, model=tier, audio=WAV_3S, language="fr-FR")
+        assert answer.status_code == 200, answer.text
+        [request] = sarvam_vendor.requests
+        body = request.read()
+        assert b"language_code" not in body
+        assert b"fr-FR" not in body
+        assert b'name="mode"' + bytes([13, 10, 13, 10]) + b"translit" in body
+
+    def test_an_indic_hint_overrides_a_translit_id_with_transcribe(
+            self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier):
+        """VLANG-2 P1-3 at the door: ``ta-IN`` on a ``translit`` id sends
+        ``mode=transcribe`` (the id would give Roman letters).
+
+        Mutation: keep the id mode for an Indic code -> ``translit`` -> red."""
+        crlf = bytes([13, 10])
+        tier = stt_tier(SARVAM_MODEL, WHISPER)
+        _, key = org_key
+        answer = _transcribe(client, key, model=tier, audio=WAV_3S, language="ta-IN")
+        assert answer.status_code == 200, answer.text
+        body = sarvam_vendor.requests[0].read()
+        assert b'name="mode"' + crlf + crlf + b"transcribe" + crlf in body
+        assert b'name="language_code"' + crlf + crlf + b"ta-IN" + crlf in body
+
+    def test_the_log_holds_the_checked_hint_never_the_raw_field(
+            self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier, caplog):
+        """A CR, LF or ESC in the field logs ``invalid``. A good code logs as
+        sent, and ``auto`` logs ``auto``."""
+        import logging
+
+        tier = stt_tier(SARVAM_MODEL, WHISPER)
+        _, key = org_key
+        seen = {}
+        for sent in ("hi-IN", "auto", "", "x" + chr(13) + chr(10) + "y", "a" + chr(27) + "[0m"):
+            caplog.clear()
+            with caplog.at_level(logging.INFO):
+                _transcribe(client, key, model=tier, audio=WAV_3S, language=sent)
+            seen[sent] = [r.lang_hint for r in caplog.records
+                          if r.getMessage() == "console.transcribe.language"]
+        assert seen["hi-IN"] == ["hi-IN"]
+        assert seen["auto"] == ["auto"]
+        # FastAPI reads an empty form field as no field: no extra keys, no line.
+        assert seen[""] == []
+        assert seen["x" + chr(13) + chr(10) + "y"] == ["invalid"]
+        assert seen["a" + chr(27) + "[0m"] == ["invalid"]
+
+    def test_a_request_with_no_language_gets_the_text_only(
+            self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier):
+        """A caller that sends no ``language`` sees the old body, byte for byte."""
+        tier = stt_tier(SARVAM_MODEL, WHISPER)
+        _, key = org_key
+        answer = _transcribe(client, key, model=tier, audio=WAV_3S)
+        assert answer.json() == {"text": SARVAM_SAID}
+        assert b"language_code" not in sarvam_vendor.requests[0].read()
+
     def test_a_sarvam_5xx_fails_over_to_the_next_step(
             self, client, db, org_key, org_id, provider, sarvam_vendor, stt_tier):
         sarvam_vendor.status = 503

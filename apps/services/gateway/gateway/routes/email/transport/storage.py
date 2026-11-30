@@ -32,8 +32,10 @@ which reads this module and ``email_ingestion/storage.py`` for an import of
 ``email_ingestion.providers``, ``build_provider`` or ``provider_session``. It
 also walks the calls from each route, and no provider method is reachable.
 
-⚠️ An agent must not run the removal route on a production mailbox. That is a
-production one-off (§10.4.7, Gate).
+⚠️ An agent must not run the removal route on a production mailbox by itself.
+That is a production one-off (§10.4.7, Gate). The one exception is the chat
+tool ``update_account(remove_before=...)``: it sends the route only after the
+member approves its card (P-2b, task 3918, owner answer 6e45d0eb).
 """
 
 from __future__ import annotations

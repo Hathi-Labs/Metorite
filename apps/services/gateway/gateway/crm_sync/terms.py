@@ -46,6 +46,18 @@ these steps give each key and pick none. A near fit by the words of
 The caller passes only the fields that the member may use, and the caller
 applies :func:`close` to the totals of two money fields. The word never goes
 into the result.
+
+**An identifier term (SEM-22).** The term ``tax_id`` names the one text
+field of the companies that holds the tax id of a company. It is no money
+term, so :func:`candidates` never offers it. :func:`tax_id_candidates` gives
+the text fields whose label or key holds a word of :data:`TAX_ID_HINTS`.
+These words only rank a field. The admin decides, and can pick any text
+field of :func:`identifier_fields`. The answer lives in the same store as a
+money term: ``term_answers`` of ``zoho:questions``, under the one id
+:data:`TAX_ID_QUESTION`. So a second answer replaces the first, and one org
+holds at most one certified field. :func:`certified_tax_id` is the one rule
+of a certified key: the admin's answer, while it names a text field of the
+companies that is still there.
 """
 
 from __future__ import annotations
@@ -303,7 +315,8 @@ def _value_words(text: Any) -> str:
     word of its own, and a minus that leads a number, with no letter and no
     digit before it. So "A+", "C#" and "-5" are not "A", "C" and "5", while
     "North+South" is "North + South" and "Area-6" is "Area 6"."""
-    text = _CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))).lower()
+    text = _fold_case(_CAMEL.sub(" ", unicodedata.normalize("NFC", str(text or ""))))
+    # A lower-case letter can come apart, so the marks join it once more.
     text = unicodedata.normalize("NFC", text)
     kept: list[str] = []
     named = False  # a letter or a digit stands before
@@ -353,7 +366,33 @@ def _letters(text: str) -> int:
     return sum(1 for ch in text if ch.isalnum())
 
 
-def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
+@dataclass(frozen=True)
+class ValueIndex:
+    """The stored values of one field, folded once for each filter value of a
+    call. ``ordered`` holds the values, the most records first. ``norm`` maps
+    a value to its words, ``plain`` a word class to its words with no meaning
+    mark, and ``names`` holds each of those once. ``complete`` is False when
+    the read of the values was cut."""
+
+    ordered: tuple[str, ...]
+    norm: Mapping[str, str]
+    classes: tuple[str, ...]
+    plain: Mapping[str, str]
+    names: tuple[str, ...]
+    complete: bool = True
+
+
+def value_index(distinct: Sequence[tuple[str, int]], *, complete: bool = True) -> ValueIndex:
+    """The :class:`ValueIndex` of *distinct*, ``(value, records)`` pairs."""
+    ordered = tuple(v for v, _n in sorted(distinct, key=lambda d: (-d[1], d[0])))
+    norm = {v: _value_words(v) for v in ordered}
+    classes = tuple(sorted(set(norm.values())))
+    plain = {c: _plain(c) for c in classes}
+    return ValueIndex(ordered, norm, classes, plain, tuple(sorted(set(plain.values()))),
+                      complete)
+
+
+def value_matches(asked: str, distinct: Sequence[tuple[str, int]] | ValueIndex) -> list[str]:
     """The stored values that the filter value *asked* counts, the most
     records first: each value equal to it in another case, and each short
     form of it. A short form counts only when it is the short form of ONE
@@ -361,14 +400,18 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
     also holds the same meaning marks as that value (task 4282). With
     no stored value like it, or with no letter and no digit in *asked*, the
     list holds *asked* alone. A value of any script keeps its letters
-    (:func:`_value_words`)."""
-    norm = {v: _value_words(v) for v, _n in distinct}
-    classes = sorted(set(norm.values()))
+    (:func:`_value_words`).
+
+    The short forms need EVERY stored value: one value that is not read can
+    be a second owner. So a cut read (``ValueIndex.complete`` False) counts
+    only the values equal to *asked*, and no short form (task 4339)."""
+    index = distinct if isinstance(distinct, ValueIndex) else value_index(distinct)
+    norm, classes, plain, names = index.norm, index.classes, index.plain, index.names
     target = _value_words(asked)
     if not _letters(target):
         return [asked]
-    plain = {c: _plain(c) for c in classes}
-    names = sorted(set(plain.values()))
+    if not index.complete:
+        return [v for v in index.ordered if norm[v] == target] or [asked]
     word = _plain(target)
     longer = [n for n in names if _expands(word, n)]
     # SHORT_MAX counts every character, marks too: counted by letters, a short
@@ -386,8 +429,10 @@ def value_matches(asked: str, distinct: Sequence[tuple[str, int]]) -> list[str]:
         owners = [n for n in names if _expands(plain[c], n)]
         return owners == [word] and _meaning(c) == _meaning(target)
 
-    kept = {c for c in classes if c == target or short_of(c)}
-    found = [v for v, _n in sorted(distinct, key=lambda d: (-d[1], d[0])) if norm[v] in kept]
+    # `short_of` reads each name, so it runs only for a short form of `word`.
+    kept = {c for c in classes
+            if c == target or (_expands(plain[c], word) and short_of(c))}
+    found = [v for v in index.ordered if norm[v] in kept]
     return found or [asked]
 
 
@@ -800,10 +845,64 @@ def link_field(fields: Iterable[Any], word: str, *, module: str = "",
     return Link()
 
 
+# ── The identifier term tax_id (SEM-22) ─────────────────────────────────────
+
+#: The identifier term of a company's tax id, as the read names it.
+TAX_ID_TERM = "tax_id"
+#: The word of the term, as a question shows it.
+TAX_ID_WORD = "tax id"
+#: The one question id of the term in ``zoho:questions``. A Zoho API name
+#: never starts with ``@``, so no money term of a module has this id.
+TAX_ID_QUESTION = f"{TERM_PREFIX}@company:tax-id"
+#: The field types that can hold an identifier. A money field, a number and
+#: a pick list never can.
+IDENTIFIER_TYPES: tuple[str, ...] = ("text",)
+#: The words of a field name that hint at a tax id: a GST number, a GSTIN, a
+#: VAT number, a PAN or a TIN. They rank a field and never decide it.
+TAX_ID_HINTS = frozenset({"gst", "gstin", "tax", "vat", "pan", "tin"})
+
+
+def identifier_fields(fields: Iterable[Any]) -> list[Candidate]:
+    """Each field of *fields* that can hold an identifier, once for each key,
+    in the order of *fields*. *fields* have ``key``, ``label`` and ``type``.
+    The caller passes the custom fields of the companies only, so a field of
+    another object is never one. A key word and a sum of keys are left out."""
+    return [Candidate(key=key, label=label)
+            for key, label, kind in _stored(fields) if kind in IDENTIFIER_TYPES]
+
+
+def tax_id_hinted(candidate: Candidate) -> bool:
+    """True when a word of the label or of the key of *candidate* is a word
+    of :data:`TAX_ID_HINTS`. The whole word must match, so "company" is no
+    hit of "pan"."""
+    return bool(TAX_ID_HINTS & {*words(candidate.label), *words(candidate.key)})
+
+
+def tax_id_candidates(fields: Iterable[Any]) -> list[Candidate]:
+    """The text fields that look like a tax id, in the order of *fields*, at
+    most :data:`MAX_CANDIDATES`. They are the choices of the question. Each
+    other text field is an option of "Pick another", because the admin
+    decides."""
+    return [c for c in identifier_fields(fields) if tax_id_hinted(c)][:MAX_CANDIDATES]
+
+
+def certified_tax_id(answers: Mapping[str, str] | None, fields: Iterable[Any]) -> str | None:
+    """The key of the field that an admin certified as :data:`TAX_ID_TERM`,
+    or None. *answers* is ``term_state(...).answers``. With no answer, or an
+    answer that names no field of :func:`identifier_fields` (the field is
+    gone, retired, or no longer text), it is None. A new label on the same API key
+    keeps the answer: the answer stores the key and no label."""
+    key = (answers or {}).get(TAX_ID_QUESTION)
+    if not key:
+        return None
+    return key if key in {c.key for c in identifier_fields(fields)} else None
+
+
 __all__ = [
     "ALIASES_BUCKET",
     "CLOSE_SHARE",
     "GENERAL_WORDS",
+    "IDENTIFIER_TYPES",
     "KEY_WORD_MARK",
     "KIND_TERM",
     "LINK_STEPS",
@@ -812,6 +911,10 @@ __all__ = [
     "MONEY_TYPES",
     "NEAR_MIN",
     "PERCENT_WORD",
+    "TAX_ID_HINTS",
+    "TAX_ID_QUESTION",
+    "TAX_ID_TERM",
+    "TAX_ID_WORD",
     "TAX_PART_WORDS",
     "TAX_WORDS",
     "TERMS_BUCKET",
@@ -824,20 +927,26 @@ __all__ = [
     "NameBinding",
     "Pick",
     "TermState",
+    "ValueIndex",
     "alias_lines",
     "candidates",
+    "certified_tax_id",
     "close",
     "decide",
+    "identifier_fields",
     "link_field",
     "name_binding",
     "name_words",
     "rule_pick",
     "same_term",
     "slug",
+    "tax_id_candidates",
+    "tax_id_hinted",
     "term_answer",
     "term_id",
     "term_state",
     "term_words",
+    "value_index",
     "value_matches",
     "words",
 ]

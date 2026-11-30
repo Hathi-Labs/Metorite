@@ -129,8 +129,13 @@ def test_a_crm_read_is_evidence_and_a_crm_write_is_a_write() -> None:
     # the AI analysis. Task 3953 added the two reads and four writes of the
     # Field map and its plan (CRM-M2f, CRM-M2i). Task 3955 added the three reads
     # and three writes of the setup questions (CRM-M2h). Task 3994 added the two
-    # deletes and the order of the set-up. 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 = 33.
-    assert len(hints) == 33
+    # deletes and the order of the set-up. P-3e (task 3955) added the Undo of a
+    # dismissal, the clear of a pick and the change of an answer in use. Task
+    # 3952 added the two reads and six writes of the Field studio and the lead
+    # conversion map. P-3f (task 3956) added the three reads and four writes of
+    # the business rules, the saved views and the digests.
+    # 8 + 1 + 2 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 = 51.
+    assert len(hints) == 51
     wrong = []
     for name, hint in sorted(hints.items()):
         want = "evidence" if "read_only=True" in hint else "write"

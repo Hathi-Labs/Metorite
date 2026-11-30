@@ -46,6 +46,17 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the edge does not list `report_box_health`, and
+    # `POST /agent-box-health` answers 404, so no box writes its health. The
+    # one reader is `acb_auth.agent_oauth.box_health_allowed`. The gateway and
+    # the edge both read it, so both units need the same value. A SIGHUP
+    # reload applies a change in the gateway. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_box_health_r8.py.
+    agent_box_health_orgs: str = ""
+
     # ── Agents: release the runs of a session (WS-MCP SW-62 item 4, task 4137) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -897,6 +908,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
+    # organization ids whose CRM admin may certify one text field of the
+    # companies as the identifier term `tax_id` (`semantic_model.md` §10.2).
+    # The grammar is the one of `crm_orgs`. Default empty means NO
+    # organization (fail closed): the open questions offer no tax id
+    # question, and `routes/crm/questions.certified_tax_id_field` returns
+    # None with no SQL. An org also needs `crm_questions_orgs`. The one reader
+    # is `gateway.routes.crm.flags.tax_id_term_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_tax_id_term.py, tests/unit/test_crm_tax_id_term_r8.py.
+    crm_tax_id_term_orgs: str = ""
+
     # ── The per-feature `decide` modes (WS-17 EM-T5, CP-13e) ────────────────
     #
     # `decide_feature_modes` holds `feature=mode` pairs with a comma between
@@ -1014,6 +1037,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # ── The write-back to GitHub issues (WS-SF SF-8a, software_factory.md §4.3) ─
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default (fail closed). The org must also pass
+    # `github_app.github_app_org_allowed`, and the repo must opt in. Off for
+    # an org: `github_writeback.enqueue_step` queues no job, and the handler
+    # of `github.writeback` sends nothing. The one reader is
+    # `gateway.github_writeback.writeback_org_listed`. A SIGHUP reload applies
+    # a change. On, Metorite posts comments on issues of a third party, so a
+    # flip is owner-only (CLAUDE.md §3a rule 3, `enforcement-flip`).
+    # Fence: tests/unit/test_github_writeback.py.
+    github_writeback_orgs: str = ""
+
     # WS-KG KG-20 (knowledge_graph.md §9). The organization ids whose Zoho
     # Books customers become graph nodes. A nightly job reads the customers
     # through `api_org_read.org_read` and writes `books_customer` edges of ids
@@ -1035,6 +1071,16 @@ class FlagRegistry(BaseSettings):
     # a flip is gate `enforcement-flip`. Fences:
     # tests/unit/test_kg_links_writer.py, test_kg_resolve_r8.py.
     graph_keys_orgs: str = ""
+    # WS-KG KG-23a (knowledge_graph.md §8 and §9). The organization ids whose
+    # holders of `knowledge:manage` reach the graph review routes: the
+    # candidate sets of AMBIGUOUS rows, confirm and unconfirm, remove and
+    # restore. `*` is each org. Empty, the default, means no organization:
+    # each route answers 404. The one reader is
+    # `gateway.kb_entities.graph.review_allowed`. It calls no model and spends
+    # nothing. AGENT-SAFE: a flip is gate `enforcement-flip`, and the screen
+    # of KG-23b needs owner preview first. Fences:
+    # tests/unit/test_kg_link_confirm.py, test_kg_link_confirm_r8.py.
+    graph_review_orgs: str = ""
     # WS-KG CI-R1b (knowledge_graph.md §8 and §9.1). The organization ids
     # whose company search also reads the stored edges of `kb_links` in the
     # related step, each neighbour opened again as the member. `*` is each org.
@@ -1418,6 +1464,21 @@ class FlagRegistry(BaseSettings):
     # 🔴 A change on a box is gate `enforcement-flip`.
     sequence_marks_orgs: str = ""
 
+    # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
+    #
+    # SIMILAR_TASKS_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, `GET /projects/search/similar`
+    # answers the tasks most like a text or a task: the same capture source,
+    # the SF-1 vector and the plain-text search, inside the member's
+    # visibility. Off, the route answers 404 with no SQL and no embed call.
+    # The flag gates the route, not the read. The vector half also needs
+    # TASK_VECTORS_ORGS. The one reader is
+    # `gateway.routes.projects.flags.similar_tasks_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_similar_tasks.py and
+    # tests/unit/test_similar_tasks_r8.py.
+    similar_tasks_orgs: str = ""
+
     # ── Dynamic sub-agents of the one assistant (WS-67 OA-9b, D117) ─────────
     #
     # `spawn_subagents_orgs` lists the organization ids whose main assistant
@@ -1442,6 +1503,21 @@ class FlagRegistry(BaseSettings):
     # OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
+
+    # WS-STU F10b-1: STUDIO_APP_SKILLS_ORGS lists the org ids where the skill
+    # of a live Studio app loads in the chat of the member who owns the app.
+    # A turn that names the app gets the pack of its skill and the record
+    # tools that it needs. `*` opens every org. Empty opens none, and no turn
+    # reads an app skill. Reader:
+    # `gateway.routes.studio.flags.app_skills_allowed`. The read also needs
+    # STUDIO_ORGS and the tool pack switches. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. The flip also needs APP_REQUESTS_ORGS and
+    # AGENT_ACCESS_ENABLED. With either off, the Studio filter drops
+    # studio_record_create. Then each of the five create-only templates
+    # (expense_claims, hiring, purchase_requests, spares, support_desk) fails
+    # with tool_absent and gives no pack. Spec: ai_studio_rows/F10.md, F10b-1.
+    studio_app_skills_orgs: str = ""
 
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the
@@ -1556,6 +1632,20 @@ class FlagRegistry(BaseSettings):
     # spends credits. Spec: ai_studio_rows/F4.md.
     studio_skill_tests_orgs: str = ""
 
+    # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
+    #
+    # TASK_VECTORS_ORGS: a comma list of organization ids, or `*` for each one.
+    # Empty means off, the default. On, a create, an edit or a move of a task
+    # enqueues one `task.embed` job, and the job keeps one vector of the title
+    # and the description of each open Bug or Ticket task in `pm_task_vectors`.
+    # The daily prune removes a row 90 days after its task closed. Off, no job,
+    # no SQL and no embed call. The one reader is
+    # `gateway.routes.projects.flags.task_vectors_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_task_vectors.py and
+    # tests/unit/test_task_vectors_r8.py.
+    task_vectors_orgs: str = ""
+
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1613,6 +1703,21 @@ class FlagRegistry(BaseSettings):
     # reload applies a change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_tool_turn_budget.py.
     tool_turn_budget_orgs: str = ""
+
+    # ── The stored triage verdict (WS-SF SF-3b, task 4384) ─────────────────
+    #
+    # TRIAGE_VERDICT_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, a capture of an intake item and an
+    # edit of its text enqueue one `align.triage` job. The job stores one
+    # verdict row in `pm_alignment_findings` (software_factory.md §3.3b). Off,
+    # no SQL, no job and no model call. The model mode comes from
+    # `projects_decide_orgs`. The one reader is
+    # `gateway.routes.projects.flags.triage_verdict_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-ONLY,
+    # because the job spends credits. Fences:
+    # tests/unit/test_alignment_findings.py and
+    # tests/unit/test_alignment_findings_r8.py.
+    triage_verdict_orgs: str = ""
 
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
@@ -1690,6 +1795,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     github_app_orgs
+    github_writeback_orgs
     headless_turn_orgs
     held_class_c_orgs
     home_tools_orgs
@@ -1712,6 +1818,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     teams_orgs
     today_rule_orgs
     tool_search_orgs
+    triage_verdict_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     workflow_unattended_orgs

@@ -129,12 +129,42 @@ export type RunEvent = {
   ts?: number;
 };
 
+/**
+ * An agent that the catalog OFFERS. Since WFC-2 (D223) the gateway
+ * offers one: Ask Mira. A graph from before may still name another agent, and
+ * the gateway still runs it, but the palette never offers it again.
+ */
 export type CatalogAgent = {
+  /** The runtime name that a node stores in `config.agent` ("orchestrator"). */
   name: string;
+  /** The member's name of the step ("Ask Mira"). Show this, never `name`. */
+  label?: string;
   description: string;
   tags: string[];
   integrations: string[];
 };
+
+/**
+ * The names of the old agent registry that a workflow no longer offers
+ * (WFC-2c, D223). The inspector says "retired" only for one of these names.
+ * An agent of the org, a typo, or an Ask Mira node when the catalog does not
+ * load is not retired. Fence: `tests/unit/test_workflows_catalog_offer.py`
+ * holds this list equal to `_AGENT_REGISTRY` less `catalog.OFFERED_AGENTS`.
+ */
+export const RETIRED_AGENT_NAMES: readonly string[] = [
+  "apis-config",
+  "app-builder",
+  "crm-assistant",
+  "email-assistant",
+  "projects-assistant",
+  "task-manager",
+  "whatsapp-assistant",
+];
+
+/** The member's name of an offered agent. */
+export function agentLabel(agent: CatalogAgent): string {
+  return agent.label || agent.name;
+}
 
 /** One declared argument of a tool action, parsed server-side. */
 export type ToolArg = {

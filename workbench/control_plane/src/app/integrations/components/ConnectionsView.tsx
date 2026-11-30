@@ -41,7 +41,6 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import { ACCESS_KEY, clearAccessRule } from "../lib/accessSave";
 import * as api from "../lib/api";
 import {
-  APP_LABEL,
   appPills,
   connectDialogCopy,
   consentReturn,
@@ -59,6 +58,7 @@ import {
   type HeldSwitches,
   type McpSwitches,
   type StatusFilter,
+  openAppLabel,
 } from "../lib/connections";
 import {
   ACCESS_WAIT_MS,
@@ -79,6 +79,7 @@ import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
 import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./WhoCanUse";
 import { viewHref } from "../lib/views";
+import { productName } from "@/lib/brand";
 
 export const CONNECTIONS_KEY = "integrations:connections";
 
@@ -201,7 +202,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         variant: "error",
         title: fail.title,
         action: href
-          ? { label: `Open in ${APP_LABEL[open.owning_app]}`, onClick: () => router.push(href) }
+          ? { label: openAppLabel(open.owning_app), onClick: () => router.push(href) }
           : undefined,
       });
     } finally {
@@ -301,7 +302,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
       // The URL is the gateway's, checked by the BFF: https, no user info.
       window.location.assign(url);
     } catch (err) {
-      setConnectError(err instanceof Error ? err.message : "Metorite cannot start the sign-in.");
+      setConnectError(err instanceof Error ? err.message : `${productName()} cannot start the sign-in.`);
       setConnecting(false);
     }
   }

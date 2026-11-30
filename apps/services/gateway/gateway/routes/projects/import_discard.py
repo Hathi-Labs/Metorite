@@ -224,6 +224,10 @@ TASK_TABLES_IGNORED: dict[str, str] = {
     "pm_agent_run_activities": "each row hangs off a pm_agent_runs row of the same task, which rule 2 reads",
     # Task 2516. `agent_run_sweep._FIRST_MISS_SQL` is the one insert.
     "pm_agent_run_strands": "the sweep writes it, never a member, and it hangs off a pm_agent_runs row of the same task",
+    # SF-1 (task 4307). The task.embed job and the prune hook are the only writers.
+    "pm_task_vectors": "the task.embed job writes it, never a member, and it holds a vector with no text",
+    # SF-3b (task 4384). The align.triage job is the one writer of the triage rows.
+    "pm_alignment_findings": "the align.triage job writes it, never a member, and it holds keys and closed words with no text",
 }
 
 

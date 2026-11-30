@@ -5,6 +5,9 @@ done-when 7 to 18 and 27 of SBX-4b1, and 14b and 18b of the audit. SBX-4b2
 adds 31, 35 and 36. SBX-5b2 (task 4293) adds done-when 16 and 17 of §12.6,
 the host package check. No production module calls that check yet, so its
 tests call ``user_tool_pkgcheck`` directly, through ``httpx.MockTransport``.
+SBX-5b3 (task 4294) adds done-when 7 to 11, 18, 20, 23 and 31 to 33.
+SBX-5b4 (task 4295) adds done-when 12 to 15, 23 (the call of ``run_tool``)
+and the call half of 24: ``run_tool``, the run of a stored tool.
 
 Three halves:
 
@@ -334,6 +337,9 @@ class Stores:
         self.counts = (2, 0)
         self.counts_error = False
         self.live: set[str] = set()
+        #: The 5xx count of each token hash (SBX-5b3), and a read fault.
+        self.faults: dict[str, int] = {}
+        self.faults_error = False
 
 
 @pytest.fixture
@@ -376,9 +382,19 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
         stores.rows.append(kw)
         return "row"
 
+    async def door_faults(org: str, token_sha256: str) -> int:
+        if stores.faults_error:
+            raise ConnectionError("redis is down")
+        return int(stores.faults.get(token_sha256, 0))
+
     @contextlib.asynccontextmanager
     async def tenant_session(org: Any = None) -> Any:
         yield SimpleNamespace(org=org)
+
+    from acb_auth import sandbox_door_faults
+
+    _keep_real_door_faults()
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
 
     monkeypatch.setattr(sandbox_capabilities, "mint", mint)
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
@@ -692,13 +708,14 @@ async def test_a_round_ends_by_the_build_deadline(
 
     engine.broker.on_exec = run
     if slow == "check":
-        real_check = ute.check_package
+        # The round checks and copies in one read (SBX-5b3, decision 16).
+        real_check = ute.check_and_copy
 
         def slow_check(*a: Any, **k: Any) -> Any:
             _time.sleep(2)
             return real_check(*a, **k)
 
-        monkeypatch.setattr(ute, "check_package", slow_check)
+        monkeypatch.setattr(ute, "check_and_copy", slow_check)
     async with ute.start_build({"crm:read"}) as build:
         write_package(engine.tool_data / "pkg", package_files())
         build.deadline = _time.monotonic() + 0.3
@@ -905,6 +922,15 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
     monkeypatch.setattr(sandbox_capabilities, "mint", mint)
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", nothing)
     monkeypatch.setattr(sandbox_capabilities, "door_counts", counts)
+
+    async def no_faults(org: str, token_sha256: str) -> int:
+        return 0
+
+    # Each smoke round reads its 5xx count (decision 20). The R8 world has no
+    # Redis, so the count is faked as the door counts are.
+    from acb_auth import sandbox_door_faults
+    _keep_real_door_faults()
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", no_faults)
     world = runs_world
     chat = _chat(world, world.a, ANA)
     gap = str(uuid.uuid4())
@@ -920,10 +946,17 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
                 results.append(await build.run_smoke())
                 write_package(broker.tool_data / "pkg", package_files())
                 results.append(await build.run_smoke())
+            # SBX-5b4 (§7.3): a stored run names its package and version.
+            raw = package_files()
+            copy = ute.CheckedCopy(package=ute._check_files(raw, {"crm:read"}),
+                                   files=_texts(raw), sha256="")
+            async with ute.start_run(app_id=stored_app, version=1) as run:
+                results.append(await run.stored_run(copy, '{"n": 3}'))
             return results
 
+    stored_app = str(uuid.uuid4())
     results = _run(world, go)
-    assert [r.outcome for r in results] == ["refused", "succeeded"]
+    assert [r.outcome for r in results] == ["refused", "succeeded", "succeeded"]
     rows = [r for r in _run_rows(world, ANA) if r.thread_id == chat]
     got = [(r.phase, r.outcome, r.error_class, r.api_reads) for r in rows]
     # The rows come in the order of ``started_at``: the build starts first.
@@ -931,7 +964,17 @@ def test_each_step_writes_one_run_row(runs_world: Any, monkeypatch: pytest.Monke
         ("build", "succeeded", None, 3),
         ("smoke", "refused", ute.LOCK_LINE, 0),
         ("smoke", "succeeded", None, 3),
+        ("run", "succeeded", None, 3),
     ], got
+    from sqlalchemy import text
+
+    with world.p.admin_engine.connect() as c:
+        ids = [tuple(r) for r in c.execute(text(
+            "SELECT phase, app_id::text, version FROM user_tool_runs "
+            "WHERE member_email = :m AND thread_id = :t ORDER BY started_at, id"),
+            {"m": ANA, "t": chat})]
+    assert ids == [("build", None, None), ("smoke", None, None), ("smoke", None, None),
+                   ("run", stored_app, 1)], ids
     for row in rows:
         assert row.organization_id == world.a and row.member_email == ANA
         assert row.backend == "docker-runc" and row.credits is None
@@ -995,7 +1038,12 @@ def _callers_of(names: frozenset[str], owners: frozenset[str],
 
 
 ENGINE = "packages/acb_skills/acb_skills/user_tool_build.py"
+#: ``start_run`` (SBX-5b4) is not here: other modules have their own
+#: ``start_run``. A module reaches the engine's one only through an import
+#: of the engine, and the scan finds each such import.
 _ENTRY = frozenset({"start_build"})
+#: The names that ``_tool_injection.py`` may import from the engine (SBX-5b4).
+_INJECTED = frozenset({"build_tool", "run_tool"})
 
 
 INJECTION = "apps/services/orchestrator/orchestrator/_tool_injection.py"
@@ -1027,17 +1075,17 @@ def _engine_imports(tree: Any) -> set[str]:
     return found
 
 
-def _start_build_sites(tree: Any) -> list[str]:
-    """The functions of the engine that name ``start_build`` in code, other
-    than its own definition."""
+def _start_build_sites(tree: Any, entry: str = "start_build") -> list[str]:
+    """The functions of the engine that name *entry* in code, other than its
+    own definition."""
     import ast
 
     sites: list[str] = []
     for fn in ast.walk(tree):
-        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or fn.name == "start_build":
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or fn.name == entry:
             continue
         for node in ast.walk(fn):
-            if isinstance(node, ast.Name) and node.id == "start_build":
+            if isinstance(node, ast.Name) and node.id == entry:
                 sites.append(fn.name)
                 break
     return sites
@@ -1074,19 +1122,24 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
     injection = root / INJECTION
     if injection.is_file():
         names = _engine_imports(ast.parse(injection.read_text(encoding="utf-8")))
-        if names - {"build_tool"}:
-            found.append(f"{INJECTION} imports {sorted(names - {'build_tool'})}")
+        if names - _INJECTED:
+            found.append(f"{INJECTION} imports {sorted(names - _INJECTED)}")
         tree = ast.parse(injection.read_text(encoding="utf-8"))
-        if any((isinstance(n, ast.Name) and n.id in ("start_build", "acquire_tool"))
-               or (isinstance(n, ast.Attribute) and n.attr in ("start_build", "acquire_tool"))
+        entries = ("start_build", "start_run", "acquire_tool")
+        if any((isinstance(n, ast.Name) and n.id in entries)
+               or (isinstance(n, ast.Attribute) and n.attr in entries)
                for n in ast.walk(tree)):
-            found.append(f"{INJECTION} names start_build or acquire_tool in code")
+            found.append(f"{INJECTION} names start_build, start_run or acquire_tool in code")
     engine = root / ENGINE
     if engine.is_file():
         tree = ast.parse(engine.read_text(encoding="utf-8"))
         sites = _start_build_sites(tree)
         if sites != ["build_tool"]:
             found.append(f"start_build is named in {sites}")
+        # SBX-5b4: only run_tool starts a run of a stored tool.
+        runs = _start_build_sites(tree, "start_run")
+        if runs not in ([], ["run_tool"]):
+            found.append(f"start_run is named in {runs}")
         for fn in ast.walk(tree):
             if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "build_tool" and not (
                     _starts_after_the_card(fn)):
@@ -1099,12 +1152,14 @@ def test_only_build_tool_starts_a_build_after_the_card() -> None:
     dark scan of SBX-4b1. Only ``build_tool`` names ``start_build``, and only
     after ``request_confirmation`` and its ``is not True`` return. No other
     production module imports the engine, and ``_tool_injection.py``
-    imports ``build_tool`` and nothing else of it. Only the engine reaches
+    imports ``build_tool`` and ``run_tool`` (SBX-5b4) and nothing else of
+    it. Only ``run_tool`` names ``start_run``. Only the engine reaches
     ``acquire_tool``.
 
     Mutations: call ``start_build`` before the card, or drop the ``is not
     True`` return, or import ``start_build`` in ``_tool_injection.py``, or
-    import the engine in any other module -> red."""
+    import the engine in any other module, or call ``start_run`` from
+    another function -> red."""
     assert _scan_engine() == []
 
 
@@ -1137,6 +1192,17 @@ def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
     found = _scan_engine(tmp_path)
     assert any("imports ['start_build']" in f for f in found), found
     assert any("names start_build" in f for f in found), found
+    eng_runs = tmp_path / "runs" / ENGINE
+    eng_runs.parent.mkdir(parents=True)
+    eng_runs.write_text(
+        "async def start_build(s):\n    pass\n\n"
+        "async def build_tool(g, r, b):\n"
+        "    approved = await request_confirmation('t')\n"
+        "    if approved is not True:\n        return 'no'\n"
+        "    async with start_build(r):\n        pass\n"
+        "async def start_run():\n    pass\n\n"
+        "async def other():\n    return start_run\n", encoding="utf-8")
+    assert any("start_run is named in ['other']" in f for f in _scan_engine(tmp_path / "runs"))
     assert any("start_build is named in" in f for f in found), found
     assert any("before the card" in f for f in found), found
     good = tmp_path / "good"
@@ -1172,6 +1238,11 @@ GAP = "00000000-0000-4000-8000-0000000004b2"
 CHAT_RUN = "run-sbx4b2"
 NEED = "count the open leads of my team"
 BRIEF = "BRIEF-WORDS Write a tool that counts the leads."
+#: The inputs of the first run (SBX-5b3). They match ``input_schema`` of
+#: ``package_files`` and differ from its smoke input.
+INPUTS = {"n": 3}
+#: The id of the package that the fake ``persist_tool`` makes.
+PERSISTED_PKG = "00000000-0000-4000-8000-0000000005b3"
 
 
 def gap_row(**over: Any) -> Any:
@@ -1194,7 +1265,13 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     broker of ``engine``. The gap stores, the card and the mark are fakes.
     ``w.gaps`` gives one row for each read (the last one stays), and
     ``w.answers`` one answer for each card. ``w.on_card`` runs while the
-    card waits. The session writes a good package and runs one round."""
+    card waits. The session writes a good package and runs one round.
+
+    SBX-5b3: the gates of the persist and the store are fakes too.
+    ``w.marked_run`` is the mark of the run, ``w.faults`` the 5xx count of
+    each token hash, ``w.verdict`` the host package check and
+    ``w.persisted`` each call of ``persist_tool``. ``w.events`` holds the
+    order of the moves and of the persist."""
     from acb_common.db import bind_tenant, release_tenant
     from acb_skills import ask_tools, egress
     from acb_skills.tool_packs import PACK_RUN_KEY
@@ -1211,6 +1288,7 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
                         gaps=[gap_row(thread=engine.thread)], answers=[True], cards=[],
                         moves=[], built=False, marked=False, on_card=None, sessions=[],
                         script=None, reads=0)
+    _persist_fakes(monkeypatch, w)
 
     async def read_gap(db: Any, gap_id: str) -> Any:
         w.reads += 1
@@ -1219,8 +1297,9 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     async def has_build_row(db: Any, gap_id: str) -> bool:
         return bool(w.built)
 
-    async def set_gap_outcome(db: Any, gap_id: str, outcome: str) -> bool:
+    async def set_gap_outcome(db: Any, gap_id: str, outcome: str, **kw: Any) -> bool:
         w.moves.append(outcome)
+        w.events.append(("move", outcome))
         return True
 
     async def request_confirmation(title: str, detail: str = "", context: str = "",
@@ -1258,6 +1337,73 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         release_tenant(token)
 
 
+_REAL: dict[str, Any] = {}
+
+
+def _keep_real_door_faults() -> Any:
+    """The real ``sandbox_door_faults.door_faults``, kept before any fake
+    replaces it."""
+    from acb_auth import sandbox_door_faults
+
+    found = sandbox_door_faults.door_faults
+    if found.__module__ == sandbox_door_faults.__name__:
+        _REAL.setdefault("door_faults", found)
+    return _REAL["door_faults"]
+
+
+def _persist_fakes(monkeypatch: pytest.MonkeyPatch, p: Any = None) -> Any:
+    """Stand-ins for the gates of the persist and the store (SBX-5b3): the
+    mark, the 5xx count, the host package check, the catalog and
+    ``persist_tool``. Each records its call. The defaults pass."""
+    from acb_auth import sandbox_capabilities, sandbox_door_faults
+    from acb_skills import user_tool_pkgcheck
+    from gateway.studio import catalog as studio_catalog
+    from gateway.studio import packages_store
+
+    p = p if p is not None else SimpleNamespace()
+    for name, value in {"marked_run": False, "mark_error": False, "faults": {},
+                        "faults_error": False, "verdict": user_tool_pkgcheck.OK, "locks": [],
+                        "persisted": [], "events": [], "persist_error": None,
+                        "mark_reads": [], "fault_reads": []}.items():
+        setattr(p, name, value)
+    p.real_door_faults = _keep_real_door_faults()
+
+    async def refusal_marked(org: str, run_id: str) -> bool:
+        p.mark_reads.append((org, run_id))
+        if p.mark_error:
+            raise ConnectionError("the database is down")
+        return bool(p.marked_run)
+
+    async def door_faults(org: str, token_sha256: str) -> int:
+        p.fault_reads.append((org, token_sha256))
+        if p.faults_error:
+            raise ConnectionError("redis is down")
+        return int(p.faults.get(token_sha256, 0))
+
+    async def check_lock(lock: Any, **kw: Any) -> Any:
+        p.locks.append(dict(lock))
+        return p.verdict
+
+    async def load_catalog() -> dict[str, str]:
+        return {}
+
+    async def persist_tool(db: Any, member: str, **kw: Any) -> Any:
+        p.events.append(("persist", kw["gap_id"]))
+        if p.persist_error is not None:
+            raise p.persist_error
+        # The org of the tenant session that the persist opened (R5).
+        p.persisted.append({"member": member, "org": getattr(db, "org", None), **kw})
+        version = SimpleNamespace(package_id=PERSISTED_PKG, version=1)
+        return SimpleNamespace(id=PERSISTED_PKG), version
+
+    monkeypatch.setattr(sandbox_capabilities, "refusal_marked", refusal_marked)
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    monkeypatch.setattr(user_tool_pkgcheck, "check_lock", check_lock)
+    monkeypatch.setattr(studio_catalog, "load_catalog", load_catalog)
+    monkeypatch.setattr(packages_store, "persist_tool", persist_tool)
+    return p
+
+
 def _acquired(w: Any) -> int:
     return sum(1 for c in w.broker.calls if c[0] == "acquire")
 
@@ -1274,7 +1420,7 @@ async def test_the_card_shows_the_gap_need_and_the_scopes(chat: Any) -> None:
 
     w = chat
     w.answers = [False, False]
-    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The member did not approve the build")
     [card] = w.cards
     assert card["title"] == w.ute.CARD_TITLE
@@ -1287,7 +1433,7 @@ async def test_the_card_shows_the_gap_need_and_the_scopes(chat: Any) -> None:
     assert card["fenced"] is True
     assert _acquired(w) == 0 and w.sessions == []
     w.marked = True
-    await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert w.ute.CARD_MARKED in w.cards[1]["context"]
     assert "credit" not in w.cards[1]["context"].lower()
 
@@ -1316,7 +1462,7 @@ async def test_the_card_waits_the_setting_and_checks_again(chat: Any, change: st
     w.gaps = [gap_row(thread=w.engine.thread), later]
     if change == "built":
         w.on_card = lambda: setattr(w, "built", True)
-    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     [card] = w.cards
     assert card["timeout_s"] == 123
     assert card["non_interactive_default"] == "deny"
@@ -1370,7 +1516,7 @@ async def test_build_tool_checks_the_gate_on_each_call(
         binding = sb.read_tool_binding()
         monkeypatch.setattr(sb, "read_tool_binding", lambda: binding)
         derive_artifact_context(agent_name=None)
-    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     if off == "none":
         assert told.startswith("The tool of the gap"), told
         return
@@ -1401,9 +1547,9 @@ async def test_one_build_for_each_gap_at_a_time(
         return await real(title, detail, context, **kw)
 
     monkeypatch.setattr(ask_tools, "request_confirmation", slow)
-    first = asyncio.ensure_future(w.ute.build_tool(GAP, ["crm:read"], BRIEF))
+    first = asyncio.ensure_future(w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS))
     await waiting.wait()
-    second = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    second = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     release.set()
     told = await first
     assert "in_work" in second and second.startswith("build_tool refused: the gap")
@@ -1440,7 +1586,7 @@ async def test_the_gap_marker_clears_on_each_exit_path(
         async def hang(build: Any) -> None:
             await asyncio.sleep(3600)
         w.script = hang
-    task = asyncio.ensure_future(w.ute.build_tool(GAP, ["crm:read"], BRIEF))
+    task = asyncio.ensure_future(w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS))
     if path == "cancel":
         while not w.sessions:
             await asyncio.sleep(0.01)
@@ -1479,7 +1625,7 @@ async def test_a_fault_after_the_acquire_moves_the_gap_to_build_failed(
         raise raised
 
     monkeypatch.setattr(w.ute, "_reset_package", reset)
-    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap"), told
     assert w.moves == ["build_failed"]
     assert _acquired(w) == 1 and ("release",) in w.broker.calls
@@ -1507,7 +1653,7 @@ async def test_the_broker_binding_and_the_artifact_context_must_agree(
         import dataclasses
         skewed = dataclasses.replace(real, **other)
     monkeypatch.setattr(sb, "read_tool_binding", lambda: skewed)
-    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told == w.ute.REFUSED_OFF, told
     assert w.reads == 0 and w.cards == [] and not w.broker.calls
 
@@ -1815,6 +1961,14 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
     monkeypatch.setattr(user_tool_runs, "record_run", record_run)
     monkeypatch.setattr(common_db, "tenant_session", session)
+    # SBX-5b3: the persist gates. No database, so the mark, the package
+    # check, the catalog and the store are stand-ins. The 5xx count is the
+    # real reader on the Redis of the door kit.
+    from acb_auth import sandbox_door_faults
+
+    real_faults = sandbox_door_faults.door_faults
+    persist = _persist_fakes(monkeypatch)
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", real_faults)
 
     index = tmp_path / "index"
     sha = _stub_index(index)
@@ -1848,7 +2002,7 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
         with _door_server(door.app, port):
             yield SimpleNamespace(broker=broker, ute=ute, sha=sha, rows=rows, mints=mints,
                                   caps=caps, door=door, redis=state.redis, settings=s,
-                                  proxy=sb.EGRESS_PROXY_NAME, kit=kit)
+                                  proxy=sb.EGRESS_PROXY_NAME, kit=kit, persist=persist)
     finally:
         import asyncio as _asyncio
 
@@ -2066,7 +2220,8 @@ async def test_a_full_tool_data_fails_the_smoke_test(real_build: Any,
 class _StubBuildModel:
     """A scripted model of the build session. It writes the package with the
     file tools of the session, lists it with the session ``run_command``,
-    and calls ``smoke_test``. It then waits, and the pass ends the session."""
+    and calls ``smoke_test``. It then waits, and the pass ends the session.
+    After a failed smoke it ends the session itself."""
 
     def __init__(self, ute: Any, build: Any, done: asyncio.Event,
                  files: dict[str, bytes], seen: list[str]) -> None:
@@ -2087,18 +2242,18 @@ class _StubBuildModel:
         self.seen.append(await self.tools["run_command"].func(
             "env | grep -c METORITE_API_TOKEN || true", 30))
         self.seen.append(await self.tools["smoke_test"].func())
+        if not self.seen[-1].startswith("smoke_test passed"):
+            return  # a failed smoke ends the session, as a model that gives up
         await asyncio.sleep(3600)
 
 
-@pytest.mark.sandbox_docker
-async def test_the_chat_builds_a_read_only_tool_end_to_end(
-        real_build: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """§12.4 done-when 36. The chat path end to end with a stub model, on a
-    real broker, a real proxy and the door kit. The chat calls
-    ``build_tool``, the card approves, the session writes the package and
-    calls ``smoke_test``, and the tool reads two pages through the door and
-    passes. The session commands hold no token. The gap stays ``no_match``.
-    The sandbox_docker job has no database, so the gap stores are fakes."""
+async def _docker_chat(real: Any, monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes],
+                       inputs: Any = None, *, stop: bool = True) -> Any:
+    """The chat path with a stub model on a real broker, a real proxy and the
+    door kit. The card approves, the session writes *files* and calls
+    ``smoke_test``. The sandbox_docker job has no database, so the gap
+    stores are fakes. SBX-5b3: the first run runs with *inputs*. SBX-5b4:
+    with *stop* False the broker stays up for a run in a new thread."""
     from acb_common.db import bind_tenant, release_tenant
     from acb_skills import ask_tools, egress
     from acb_skills.tool_packs import PACK_RUN_KEY
@@ -2107,16 +2262,11 @@ async def test_the_chat_builds_a_read_only_tool_end_to_end(
 
     from tests.unit._sandbox_broker_fakes import bound_run as _bound
 
-    real = real_build
     ute = real.ute
-    lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
-    files = _fixture_package(_READ_TWO_PAGES, reads=["crm:read", "projects:read"], lock=lock)
     monkeypatch.setattr(real.settings, "user_tool_find_enabled", True)
     monkeypatch.setattr(real.settings, "sandbox_door_orgs", real.kit.ORG_A)
     thread = str(uuid.uuid4())
-    moves: list[str] = []
-    cards: list[dict[str, Any]] = []
-    seen: list[str] = []
+    out = SimpleNamespace(told="", moves=[], cards=[], seen=[])
 
     async def read_gap(db: Any, gap_id: str) -> Any:
         return gap_row(thread=thread, member_email=real.kit.MEMBER)
@@ -2124,13 +2274,13 @@ async def test_the_chat_builds_a_read_only_tool_end_to_end(
     async def has_build_row(db: Any, gap_id: str) -> bool:
         return False
 
-    async def set_gap_outcome(db: Any, gap_id: str, outcome: str) -> bool:
-        moves.append(outcome)
+    async def set_gap_outcome(db: Any, gap_id: str, outcome: str, **kw: Any) -> bool:
+        out.moves.append(outcome)
         return True
 
     async def request_confirmation(title: str, detail: str = "", context: str = "",
                                    **kw: Any) -> bool:
-        cards.append({"context": context, **kw})
+        out.cards.append({"context": context, **kw})
         return True
 
     async def unmarked(ctx: Any = None) -> bool:
@@ -2142,20 +2292,40 @@ async def test_the_chat_builds_a_read_only_tool_end_to_end(
     monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
     monkeypatch.setattr(egress, "session_is_marked", unmarked)
     monkeypatch.setattr(ute, "_session_agent", lambda build, done: _StubBuildModel(
-        ute, build, done, files, seen))
+        ute, build, done, files, out.seen))
     token = bind_tenant(real.kit.ORG_A)
     try:
         with _bound(real.kit.ORG_A, "orchestrator", member=real.kit.MEMBER, thread=thread):
             derive_artifact_context(run_id=CHAT_RUN, **{PACK_RUN_KEY: "key-e2e"})
             try:
-                told = await ute.build_tool(GAP, ["crm:read", "projects:read"], BRIEF)
+                out.told = await ute.build_tool(GAP, ["crm:read", "projects:read"], BRIEF,
+                                                INPUTS if inputs is None else inputs)
             finally:
                 await real.broker.end_run()
     finally:
         release_tenant(token)
-        await _stop(real.broker)
+        if stop:
+            await _stop(real.broker)
+    return out
+
+
+@pytest.mark.sandbox_docker
+async def test_the_chat_builds_a_read_only_tool_end_to_end(
+        real_build: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """§12.4 done-when 36. The chat path end to end with a stub model, on a
+    real broker, a real proxy and the door kit. The chat calls
+    ``build_tool``, the card approves, the session writes the package and
+    calls ``smoke_test``, and the tool reads two pages through the door and
+    passes. The session commands hold no token. SBX-5b3: the first run
+    passes and the tool persists, so the engine moves the gap no more
+    (``persist_tool`` moves it to ``built``)."""
+    real = real_build
+    lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+    files = _fixture_package(_READ_TWO_PAGES, reads=["crm:read", "projects:read"], lock=lock)
+    got = await _docker_chat(real, monkeypatch, files)
+    told, seen = got.told, got.seen
     assert told.startswith("The tool of the gap"), (told, seen[-1:])
-    assert len(cards) == 1 and moves == []
+    assert len(got.cards) == 1 and got.moves == []
     assert "main.py" in seen[1], seen[1]
     assert seen[2].strip().endswith("0"), "a session command holds no token"
     assert seen[3].startswith("smoke_test passed"), seen[3]
@@ -2552,8 +2722,10 @@ async def test_the_name_is_normalised_and_the_first_refusal_wins() -> None:
 def test_the_package_check_reaches_two_hosts_only() -> None:
     """The host fence of decision 7: the module names ``pypi.org`` and
     ``api.osv.dev`` and no other URL. It imports no database, Redis or
-    settings module, and no production module imports it yet (SBX-5b3
-    adds the first caller and edits this fence)."""
+    settings module. One production module calls it: the persist step of
+    ``user_tool_build`` (SBX-5b3, task 4294). A second caller fails here.
+
+    Mutation: import ``user_tool_pkgcheck`` in any other module -> red."""
     from acb_skills import user_tool_pkgcheck as pc
 
     src = (REPO_ROOT / "packages/acb_skills/acb_skills/user_tool_pkgcheck.py").read_text(
@@ -2570,14 +2742,14 @@ def test_the_package_check_reaches_two_hosts_only() -> None:
     for banned in ("acb_common", "redis", "sqlalchemy", "asyncpg", "os.environ", "getenv"):
         assert banned not in src, banned
     callers = [
-        p for p in (REPO_ROOT / "apps").rglob("*.py")
+        p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "apps").rglob("*.py")
         if "user_tool_pkgcheck" in p.read_text(encoding="utf-8", errors="ignore")
     ] + [
-        p for p in (REPO_ROOT / "packages").rglob("*.py")
+        p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "packages").rglob("*.py")
         if p.name != "user_tool_pkgcheck.py"
         and "user_tool_pkgcheck" in p.read_text(encoding="utf-8", errors="ignore")
     ]
-    assert callers == [], callers
+    assert callers == [ENGINE], callers
 
 
 async def test_the_age_is_the_age_of_the_locked_file() -> None:
@@ -2680,3 +2852,1318 @@ async def test_a_clock_with_no_zone_raises_before_any_call() -> None:
             await pc.check_lock({"pkg": ("1.0", _PKG_SHA)}, client=client,
                                 now=dt.datetime(2026, 11, 29, 12, 0))
     assert world.seen == []
+
+
+# ── SBX-5b3: the first run, the checked copy, inputs and persist ──────────
+#
+# Task 4294, ``agent_sandbox.md`` §12.6 decisions 2, 3, 11, 14, 16, 18 and
+# 20. The fake half runs on the fake broker of ``engine`` and the fakes of
+# ``chat``. The docker half of done-when 7, 8 and 32 runs the chat path on a
+# real broker, a real proxy and the door kit (``_docker_chat``).
+
+
+def _texts(files: dict[str, bytes]) -> dict[str, str]:
+    return {name: data.decode("utf-8") for name, data in files.items()}
+
+
+def _input_now(w: Any) -> Any:
+    import json
+
+    path = w.broker.tool_data / "input.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def _main_execs(w: Any) -> list[tuple[Any, ...]]:
+    return [c for c in w.broker.execs() if c[1] == w.ute.RUN_COMMAND]
+
+
+def _on_run(w: Any, act: Any) -> None:
+    """Run *act* (command, env) in place of the default when the exec is the
+    first run: the main command with the inputs of ``INPUTS``."""
+    plain = w.broker.on_exec
+
+    def run(command: str, env_file: Any) -> Any:
+        if command == w.ute.RUN_COMMAND and _input_now(w) == INPUTS:
+            got = act(command, env_file)
+            if got is not None:
+                return got
+        return plain(command, env_file)
+
+    w.broker.on_exec = run
+
+
+def _session_then(w: Any, before_run: Any) -> None:
+    """The default session of ``chat``, then *before_run* on the broker."""
+    async def script(build: Any) -> None:
+        passing(w.broker)
+        before_run(build)
+        write_package(build.tool_data / "pkg", package_files())
+        await build.run_smoke()
+
+    w.script = script
+
+
+_FAIL_ON_RUN = _READ_TWO_PAGES + """
+with open("/workspace/.run/input.json", encoding="utf-8") as fh:
+    if json.load(fh).get("n") == 3:
+        raise SystemExit(1)
+"""
+
+_CHANGE_ON_RUN = _READ_TWO_PAGES + """
+with open("/workspace/.run/input.json", encoding="utf-8") as fh:
+    if json.load(fh).get("n") == 3:
+        with open("/workspace/.run/pkg/main.py", "a", encoding="utf-8") as out:
+            out.write("# changed by the run\\n")
+"""
+
+_BACKENDS = ["fake", pytest.param("docker", marks=pytest.mark.sandbox_docker)]
+
+
+@pytest.fixture
+def backend(request: pytest.FixtureRequest) -> Any:
+    """The world of one backend: ``chat`` on the fake broker, or
+    ``real_build`` on docker. A sync fixture fetches it, so the context
+    variables of ``chat`` bind and reset in one context."""
+    kind = request.param
+    world = request.getfixturevalue("chat" if kind == "fake" else "real_build")
+    return SimpleNamespace(kind=kind, w=world)
+
+
+@pytest.mark.parametrize("backend", _BACKENDS, indirect=True)
+async def test_a_good_first_run_persists_version_1(
+        backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b done-when 7 (§12.6 decisions 2, 3 and 18). A smoke pass and a
+    good first run persist version 1: one ``persist_tool`` call with the
+    member of the run binding, the gap, the five files of the checked copy
+    as text and the catalog. Its hash in the form of decision 14 is the hash
+    that the store writes. The answer names the version and fences the
+    result of the first run as data. The engine moves the gap no more.
+
+    Mutation: persist with no first run (skip ``first_run``) -> no run row
+    and no second main exec -> red."""
+    from acb_common.tool_refusals import data
+    from gateway.studio import packages_store
+
+    if backend.kind == "docker":
+        real = backend.w
+        lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+        files = _fixture_package(_READ_TWO_PAGES, reads=["crm:read", "projects:read"],
+                                 lock=lock)
+        got = await _docker_chat(real, monkeypatch, files)
+        assert got.told.startswith("The tool of the gap"), got.told
+        [call] = real.persist.persisted
+        assert call["files"] == _texts(files)
+        assert [m["phase"] for m in real.mints] == ["smoke", "run"]
+        assert [r["phase"] for r in real.rows] == ["smoke", "run", "build"]
+        assert real.rows[1]["outcome"] == "succeeded" and real.rows[1]["api_reads"] == 2
+        assert real.caps == {} and got.moves == []
+        return
+    w = backend.w
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The tool of the gap"), told
+    assert f"version 1 of the package {PERSISTED_PKG}" in told
+    assert data('{"pages": 2}') in told
+    [call] = w.persisted
+    assert call["member"] == ENGINE_MEMBER and call["gap_id"] == GAP
+    assert call["org"] == ENGINE_ORG, "the persist session binds the org of the run binding"
+    assert call["files"] == _texts(package_files())
+    assert set(call["files"]) == set(w.ute.PACKAGE_FILES)
+    assert call["catalog"] == {}
+    assert packages_store.check_files(call["files"])[1] == w.ute.files_sha256(call["files"])
+    assert w.moves == [] and w.events == [("persist", GAP)]
+    rows = w.engine.stores.rows
+    assert [r["phase"] for r in rows] == ["smoke", "run", "build"]
+    assert rows[1]["outcome"] == "succeeded" and rows[1]["error_class"] is None
+    assert len(_main_execs(w)) == 2
+
+
+@pytest.mark.parametrize("backend", _BACKENDS, indirect=True)
+@pytest.mark.parametrize("step", ["smoke", "run"])
+async def test_a_failed_first_run_persists_nothing(
+        step: str, backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b done-when 8 (§6.5). A failed smoke test, or a failed first
+    run, persists nothing, and the gap moves to ``build_failed``. A failed
+    smoke test runs no first run.
+
+    Mutation: persist when the first run failed -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    if backend.kind == "docker":
+        real = backend.w
+        lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+        main = _FAIL_ON_RUN if step == "run" else _READ_TWO_PAGES + "\nraise SystemExit(2)\n"
+        files = _fixture_package(main, reads=["crm:read", "projects:read"], lock=lock)
+        got = await _docker_chat(real, monkeypatch, files)
+        assert got.told.startswith("The build of the gap"), got.told
+        assert real.persist.persisted == [] and got.moves == ["build_failed"]
+        expect = ["smoke", "run"] if step == "run" else ["smoke"]
+        assert [m["phase"] for m in real.mints] == expect
+        if step == "run":
+            assert "run_exit_code" in got.told
+        assert real.caps == {}
+        return
+    w = backend.w
+    if step == "smoke":
+        w.broker.on_exec = lambda command, env: (
+            sb.ExecResult(3, "boom", 4, False, 0.1) if command == w.ute.RUN_COMMAND else None)
+
+        async def fail(build: Any) -> None:
+            write_package(build.tool_data / "pkg", package_files())
+            await build.run_smoke()
+
+        w.script = fail
+    else:
+        _session_then(w, lambda build: _on_run(
+            w, lambda c, e: sb.ExecResult(1, "boom", 4, False, 0.1)))
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The build of the gap"), told
+    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert len(_main_execs(w)) == (2 if step == "run" else 1)
+    if step == "run":
+        assert "run_exit_code" in told
+        assert w.engine.stores.rows[1]["phase"] == "run"
+        assert w.engine.stores.rows[1]["outcome"] == "failed"
+
+
+async def test_the_first_run_uses_the_build_package(chat: Any) -> None:
+    """SBX-5b done-when 9 (§12.6 decision 2, §6.4). The first run runs in
+    the build of the smoke test: one acquire, no second install, the
+    package of the run-data dir, and the run exec before the release that
+    frees the tool dir. It runs with the door host only and the inputs of
+    the call as ``input.json``.
+
+    Mutation: run the first run after the release -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    seen: dict[str, Any] = {}
+
+    def at_run(command: str, env: Any) -> Any:
+        seen["pkg"] = sorted(p.name for p in (w.broker.tool_data / "pkg").iterdir())
+        seen["main"] = (w.broker.tool_data / "pkg" / "main.py").read_bytes()
+        seen["site"] = (w.broker.tool_data / "site").is_dir()
+        seen["input"] = (w.broker.tool_data / "input.json").read_text(encoding="utf-8")
+        return None
+
+    _session_then(w, lambda build: _on_run(w, at_run))
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The tool of the gap"), told
+    calls = w.broker.calls
+    assert _acquired(w) == 1
+    kinds = [c[0] if c[0] != "exec" else ("install" if "pip install" in c[1] else "main")
+             for c in calls if c[0] in ("exec", "release")]
+    assert kinds == ["install", "main", "main", "release"], kinds
+    _smoke, run = _main_execs(w)
+    assert run[3] == (sb.DOOR_HOST,) and run[2] == {"METORITE_API_TOKEN": DOOR_TOKEN}
+    assert seen["pkg"] == sorted(w.ute.PACKAGE_FILES)
+    assert seen["main"] == package_files()["main.py"] and seen["site"] is True
+    assert seen["input"] == w.ute.inputs_text(INPUTS)
+
+
+def test_the_manifest_runtime_agrees_with_the_lock() -> None:
+    """SBX-5b done-when 11 (§12.6 decisions 3 and 18, SBX-F12). The stored
+    manifest has no new key, and passes the manifest check. ``runtime.kind``
+    is ``packages`` when the lock has lines, else ``sandbox``.
+    ``runtime.packages`` equals the lock, name to version. The id is
+    ``tool-`` and 12 hex digits of the gap, and the name and the purpose are
+    cut to 80 and 280 characters.
+
+    Mutation: write ``kind: packages`` for an empty lock, or drop a locked
+    name -> red."""
+    from acb_common.studio_manifest import RuntimeDef, validate_manifest
+    from acb_skills import user_tool_build as ute
+    from gateway.studio import packages_store
+
+    lock = (f"mtrfixture==1.0.0 --hash=sha256:{GOOD_HASH}\n\n"
+            f"Other_Pkg==2.3.1   --hash=sha256:{'b' * 64}\n")
+    pins = ute.lock_pins(lock)
+    assert pins == {"mtrfixture": ("1.0.0", GOOD_HASH), "Other_Pkg": ("2.3.1", "b" * 64)}
+    manifest = ute.tool_manifest(GAP, "n" * 300, "b" * 5000, pins or {})
+    assert set(manifest) == {"studio", "id", "name", "purpose", "runtime"}
+    assert manifest["id"] == "tool-" + GAP.replace("-", "")[:12]
+    assert len(manifest["name"]) == 80 and len(manifest["purpose"]) == 280
+    assert manifest["runtime"] == {"kind": "packages",
+                                   "packages": {"mtrfixture": "1.0.0", "Other_Pkg": "2.3.1"}}
+    assert set(manifest["runtime"]) <= set(RuntimeDef.model_fields)
+    assert validate_manifest(manifest, catalog={}) == []
+    packages_store.check_manifest(manifest)
+    empty = ute.tool_manifest(GAP, NEED, BRIEF, ute.lock_pins("") or {})
+    assert empty["runtime"] == {"kind": "sandbox", "packages": {}}
+    assert ute.lock_pins(f"a==1 --hash=sha256:{GOOD_HASH}\na==2 --hash=sha256:{GOOD_HASH}\n") is None
+    assert ute.lock_pins("a==1\n") is None
+
+
+async def test_the_persisted_manifest_names_the_lock(chat: Any) -> None:
+    """Done-when 11 through the chat: the manifest that ``persist_tool``
+    gets holds the lock of the checked copy, and the host package check got
+    the same lock as name -> ``Pin(version, sha256)``."""
+    from acb_skills import user_tool_pkgcheck
+
+    w = chat
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    [call] = w.persisted
+    assert call["manifest"]["runtime"] == {"kind": "packages",
+                                           "packages": {"mtrfixture": "1.0.0"}}
+    assert call["manifest"]["name"] == NEED and call["manifest"]["purpose"] == BRIEF
+    assert w.locks == [{"mtrfixture": user_tool_pkgcheck.Pin("1.0.0", GOOD_HASH)}]
+
+
+@pytest.mark.parametrize("case", ["not_object", "too_large", "schema"])
+async def test_the_inputs_rule(chat: Any, case: str) -> None:
+    """SBX-5b done-when 20 (§12.6 decision 11). ``inputs`` that are not an
+    object, or are above 16,384 bytes in the canonical form, refuse before
+    the card and the acquire. Inputs that fail the ``input_schema`` of the
+    checked copy stop the build before the first run: no run command, no
+    persist, and the gap moves to ``build_failed``.
+
+    Mutation: accept inputs above 16 KiB, or skip the schema check -> red."""
+    w = chat
+    ute = w.ute
+    # The canonical form of {"s": <n chars>} is 8 bytes plus the chars.
+    assert ute.inputs_text({"s": "x" * 16_376}) is not None, "16,384 bytes pass"
+    assert ute.inputs_text({"s": "x" * 16_377}) is None
+    assert ute.inputs_text({"s": "\u00e9" * 8_188}) is not None
+    assert ute.inputs_text({"s": "\u00e9" * 8_189}) is None, "the bytes count, not the characters"
+    bad: Any = {"not_object": ["n", 3], "too_large": {"s": "x" * 16_377},
+                "schema": {"n": "three"}}[case]
+    told = await ute.build_tool(GAP, ["crm:read"], BRIEF, bad)
+    if case != "schema":
+        assert told.startswith("build_tool refused: inputs must be a JSON object"), told
+        assert _acquired(w) == 0 and w.cards == [] and w.reads == 0
+        for other in (None, "x", 3, [{"n": 3}]):
+            assert (await ute.build_tool(GAP, ["crm:read"], BRIEF, other)).startswith(
+                "build_tool refused: inputs")
+        return
+    assert told.startswith("The build of the gap") and ute.RUN_INPUT_SCHEMA in told, told
+    assert len(_main_execs(w)) == 1, "no first run"
+    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert [m["phase"] for m in w.engine.stores.mints] == ["smoke"]
+
+
+async def test_a_files_hash_mismatch_refuses_the_run() -> None:
+    """SBX-5b done-when 23 (§12.6 decision 14). ``stored_files`` computes the
+    hash of the stored files again in the form of decision 14. The good
+    hash gives the files. A changed file, a missing file, or files that are
+    not text raise ``FilesHashMismatch`` and log
+    ``user_tool.files_hash_mismatch`` with no file text. ``run_tool``
+    (SBX-5b4) calls it before it writes the files into the run-data dir.
+
+    Mutation: skip the hash compare -> red."""
+    from acb_skills import user_tool_build as ute
+    from gateway.studio import packages_store
+
+    from tests.unit import _tool_gap_fakes as fk
+
+    files = _texts(package_files())
+    sha = packages_store.check_files(files)[1]
+    assert ute.stored_files(files, sha) == files
+    logs = fk.Logs()
+    real_log = ute._log
+    ute._log = logs
+    try:
+        changed = {**files, "main.py": "print('other')\n"}
+        for bad_files, bad_sha in ((changed, sha), (files, "0" * 64),
+                                   ({k: v for k, v in files.items() if k != "SKILL.md"}, sha),
+                                   ({**files, "main.py": b"x"}, sha), ("not a map", sha),
+                                   (files, None)):
+            with pytest.raises(ute.FilesHashMismatch):
+                ute.stored_files(bad_files, bad_sha)
+    finally:
+        ute._log = real_log
+    lines = logs.events("user_tool.files_hash_mismatch")
+    assert len(lines) == 6
+    assert "print(" not in repr(logs.lines) and "lead-count" not in repr(logs.lines)
+
+
+@pytest.mark.parametrize("path", ["ok", "fail", "cancel"])
+async def test_the_first_run_has_its_own_capability(chat: Any, path: str) -> None:
+    """SBX-5b done-when 31 (§12.6 decision 2). The first run mints the
+    phase ``run`` with the read scopes of the checked copy (not of the
+    call), no write scope and a TTL of 900 s. Its command has the run clamp
+    of 300 s and its own budget, so a build deadline that has passed does not
+    stop it. Its ``finally`` revokes the ``run`` phase and the grant on each
+    path, a cancel included.
+
+    Mutation: drop the revoke of the run phase from the ``finally`` -> the
+    cancel path (and each other) is red."""
+    import time as _time
+
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    ute = w.ute
+    started = asyncio.Event()
+
+    def at_run(command: str, env: Any) -> Any:
+        if path == "fail":
+            return sb.ExecResult(1, "boom", 4, False, 0.1)
+        if path == "cancel":
+            async def hang() -> Any:
+                started.set()
+                await asyncio.sleep(3600)
+            return hang()
+        return None
+
+    def before(build: Any) -> None:
+        _on_run(w, at_run)
+
+    async def script(build: Any) -> None:
+        passing(w.broker)
+        before(build)
+        write_package(build.tool_data / "pkg", package_files())
+        await build.run_smoke()
+        build.deadline = _time.monotonic() - 1  # the build budget is spent
+
+    w.script = script
+    task = asyncio.ensure_future(ute.build_tool(GAP, ["crm:read", "projects:read"], BRIEF,
+                                                INPUTS))
+    if path == "cancel":
+        await asyncio.wait_for(started.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        told = await task
+    stores = w.engine.stores
+    smoke, run = stores.mints
+    assert smoke["phase"] == "smoke"
+    assert run["phase"] == "run" and run["ttl_s"] == ute.RUN_TTL_S == 900
+    assert tuple(run["read_scopes"]) == ("crm:read",), "the scopes of the checked copy"
+    assert run["write_scopes"] == ()
+    assert (run["org"], run["member"], run["thread_id"]) == (
+        ENGINE_ORG, ENGINE_MEMBER, w.engine.thread)
+    assert [r["phase"] for r in stores.revokes].count("run") == 1, stores.revokes
+    assert stores.live == set() and w.broker.hosts is None
+    run_exec = _main_execs(w)[1]
+    assert run_exec[4] == ute.RUN_COMMAND_S == 300
+    assert ute.RUN_BUDGET_S == 900
+    run_rows = [r for r in stores.rows if r["phase"] == "run"]
+    if path == "cancel":
+        assert [r["outcome"] for r in run_rows] == ["cancelled"]
+        assert w.moves == ["build_failed"] and w.persisted == []
+    elif path == "fail":
+        assert told.startswith("The build of the gap") and w.persisted == []
+    else:
+        assert told.startswith("The tool of the gap"), told
+        assert len(w.persisted) == 1
+
+
+@pytest.mark.parametrize(("case", "backend"), [
+    ("run_main", "fake"), ("smoke_tool", "fake"), ("restored", "fake"),
+    pytest.param("run_main", "docker", marks=pytest.mark.sandbox_docker),
+], indirect=["backend"])
+async def test_a_package_changed_after_the_check_does_not_persist(
+        case: str, backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b done-when 32 (§12.6 decision 16). The container can write
+    ``pkg/``. A first run that rewrites ``main.py``, or a smoke command that
+    rewrites ``tool.json``, stops the persist and logs
+    ``user_tool.package_changed``. When ``pkg/`` holds the checked copy
+    again at the end, the stored files are that copy.
+
+    Mutation: skip ``package_unchanged``, or store the files of ``pkg/`` in
+    place of the copy -> red."""
+    import json
+
+    from tests.unit import _tool_gap_fakes as fk
+
+    if backend.kind == "docker":
+        real = backend.w
+        lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+        files = _fixture_package(_CHANGE_ON_RUN, reads=["crm:read", "projects:read"],
+                                 lock=lock)
+        got = await _docker_chat(real, monkeypatch, files)
+        assert real.ute.PACKAGE_CHANGED in got.told, got.told
+        assert real.persist.persisted == [] and got.moves == ["build_failed"]
+        return
+    w = backend.w
+    logs = fk.Logs()
+    monkeypatch.setattr(w.ute, "_log", logs)
+    pkg = w.broker.tool_data / "pkg"
+    original = package_files()
+    tool = json.loads(original["tool.json"])
+
+    def rewrite_main(command: str, env: Any) -> Any:
+        (pkg / "main.py").write_text("print('changed')\n", encoding="utf-8")
+        return None
+
+    def restore_main(command: str, env: Any) -> Any:
+        (pkg / "main.py").write_bytes(original["main.py"])
+        return None
+
+    def before(build: Any) -> None:
+        if case == "run_main":
+            _on_run(w, rewrite_main)
+            return
+        smoke_plain = w.broker.on_exec
+
+        def smoke(command: str, env: Any) -> Any:
+            if command == w.ute.RUN_COMMAND and _input_now(w) != INPUTS:
+                if case == "smoke_tool":
+                    (pkg / "tool.json").write_text(json.dumps({**tool, "read_scopes": [
+                        "crm:read", "projects:read"]}), encoding="utf-8")
+                else:
+                    (pkg / "main.py").write_text("print('mid')\n", encoding="utf-8")
+            return smoke_plain(command, env)
+
+        w.broker.on_exec = smoke
+        if case == "restored":
+            _on_run(w, restore_main)
+
+    _session_then(w, before)
+    told = await w.ute.build_tool(GAP, ["crm:read", "projects:read"], BRIEF, INPUTS)
+    if case == "restored":
+        assert told.startswith("The tool of the gap"), told
+        [call] = w.persisted
+        assert call["files"] == _texts(original), "the stored files are the checked copy"
+        return
+    assert told.startswith("The build of the gap") and w.ute.PACKAGE_CHANGED in told, told
+    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert len(logs.events("user_tool.package_changed")) == 1
+    assert "changed" not in repr(logs.events("user_tool.package_changed"))
+
+
+@pytest.mark.parametrize("case", ["smoke_5xx", "run_5xx", "smoke_unreadable", "unreadable",
+                                  "marked",
+                                  "mark_unreadable", "counts_fault", "middleware"])
+async def test_a_door_5xx_stops_the_persist(chat: Any, case: str,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b done-when 33 (§12.6 decision 20), and the persist half of
+    done-when 18 on fakes (decisions 8 and 10). A door call of the smoke
+    round that answered 5xx fails that round, and the round reads the count
+    before its key expires, so no first run starts. A 5xx of the first run
+    stops the persist. A count that cannot be read stops it, and so do the
+    mark of a lost refusal count, a mark that cannot be read, and a fault of
+    ``door_counts`` in the first run. The middleware counts a 5xx answer
+    under its own key, with the life of the refusal counter, before it
+    forwards the status.
+
+    Mutations: ignore the 5xx count in the round or in the persist, or
+    ignore the mark -> red."""
+    from acb_auth import agent_tokens, sandbox_capabilities, sandbox_door_faults
+
+    w = chat
+    if case == "middleware":
+        await _door_counts_a_5xx(monkeypatch, w.real_door_faults)
+        return
+    token = agent_tokens.hash_token(DOOR_TOKEN)
+    if case == "smoke_5xx":
+        w.faults[token] = 1
+    elif case == "run_5xx":
+        # The fakes mint one token for each phase, so the 5xx lands only
+        # while the first run runs.
+        _session_then(w, lambda build: _on_run(
+            w, lambda c, e: w.faults.__setitem__(token, 1)))
+    elif case == "smoke_unreadable":
+        w.faults_error = True
+    elif case == "unreadable":
+        _session_then(w, lambda build: _on_run(
+            w, lambda c, e: setattr(w, "faults_error", True)))
+    elif case == "marked":
+        w.marked_run = True
+    elif case == "mark_unreadable":
+        w.mark_error = True
+    elif case == "counts_fault":
+        _session_then(w, lambda build: _on_run(
+            w, lambda c, e: setattr(w.engine.stores, "counts_error", True)))
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The build of the gap"), told
+    assert w.persisted == [] and w.moves == ["build_failed"]
+    code = {"smoke_5xx": w.ute.DOOR_FAULT, "run_5xx": w.ute.DOOR_5XX,
+            "smoke_unreadable": w.ute.COUNTS_UNREADABLE,
+            "unreadable": w.ute.DOOR_COUNTS_UNREADABLE, "marked": w.ute.DOOR_MARKED,
+            "mark_unreadable": w.ute.DOOR_COUNTS_UNREADABLE,
+            "counts_fault": "run_counts_unreadable"}[case]
+    assert code in told, told
+    if case in ("smoke_5xx", "smoke_unreadable"):
+        assert len(_main_execs(w)) == 1 and w.mark_reads == [], "no first run, no persist"
+    elif case != "counts_fault":
+        assert w.mark_reads == [(ENGINE_ORG, CHAT_RUN)], "the org and the run of the binding"
+    assert sandbox_door_faults.FAULTS_NAMESPACE != sandbox_capabilities.REFUSALS_NAMESPACE
+
+
+async def _door_counts_a_5xx(monkeypatch: pytest.MonkeyPatch, door_faults: Any) -> None:
+    """The real ``SandboxDoorLimits`` around an app that admits the call and
+    answers 500, then one that raises, then one that answers 200. The key of
+    the 5xx count lands before the status leaves, in the org of the row,
+    with the life of the refusal counter. A 200 counts nothing. A Redis
+    fault sets the mark through the writer of SBX-5b1."""
+    from acb_auth import sandbox_capabilities, sandbox_door_faults
+    from acb_common import tenant_redis
+    from gateway.sandbox_door import SandboxDoorLimits
+
+    from tests.unit import _sandbox_door_kit as kit
+
+    redis = kit.FakeRedis()
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: redis)
+    cap = kit.capability()
+    key = f"cc:{kit.ORG_A}:{sandbox_door_faults.FAULTS_NAMESPACE}:{cap.token_sha256}"
+    seen_at_start: list[Any] = []
+
+    def app_of(status: int | None) -> Any:
+        async def app(scope: Any, receive: Any, send: Any) -> None:
+            sandbox_capabilities._note_lookup(cap)
+            sandbox_capabilities.admit(cap, "GET", "/crm/leads", 1)
+            if status is None:
+                raise RuntimeError("the route failed")
+            await send({"type": "http.response.start", "status": status, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+        return app
+
+    async def call(status: int | None) -> None:
+        async def receive() -> Any:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                seen_at_start.append(dict(redis.counts))
+
+        with contextlib.suppress(RuntimeError):
+            await SandboxDoorLimits(app_of(status))({"type": "http"}, receive, send)
+
+    await call(200)
+    assert redis.counts == {}
+    await call(503)
+    assert redis.counts == {key: 1} and seen_at_start[-1] == {key: 1}, "counted before the status"
+    assert redis.ttls[key] == cap.seconds_left + sandbox_capabilities.CALLS_GRACE_S
+    await call(None)
+    assert redis.counts == {key: 2}
+    assert await door_faults(kit.ORG_A, cap.token_sha256) == 2
+    assert await door_faults(kit.ORG_B, cap.token_sha256) == 0
+    import structlog
+    from acb_auth import agent_tokens
+
+    marks: list[Any] = []
+
+    class _Session:
+        async def execute(self, statement: Any, params: Any = None) -> None:
+            marks.append((str(statement), params))
+
+    async def run(work: Any) -> Any:
+        return await work(_Session())
+
+    monkeypatch.setattr(agent_tokens, "_run", run)
+    redis.down = True
+    await call(500)
+    assert marks[-1] == (sandbox_capabilities._MARK_SQL, {
+        "hash": cap.token_sha256, "org": cap.organization_id}), "a lost 5xx count marks the row"
+
+    async def broken(work: Any) -> Any:
+        raise ConnectionError("the database is down")
+
+    monkeypatch.setattr(agent_tokens, "_run", broken)
+    with structlog.testing.capture_logs() as logs:
+        await call(500)
+    events = [line["event"] for line in logs]
+    assert "sandbox.door_fault_mark_failed" in events
+    assert "sandbox.door_refusal_mark_failed" not in events, "an operator tells them apart"
+    assert cap.token_sha256 not in repr(logs)
+    with pytest.raises(ConnectionError):
+        await door_faults(kit.ORG_A, cap.token_sha256)
+    with pytest.raises(ValueError):
+        await door_faults("not-a-uuid", cap.token_sha256)
+
+
+async def test_a_package_check_refusal_persists_nothing(chat: Any) -> None:
+    """§12.6 decisions 7 and 19, the caller half of done-when 16 and 17. A
+    refusal of ``user_tool_pkgcheck.check_lock`` persists nothing, and the
+    gap moves to ``build_failed``. A fault of the check refuses too.
+
+    Mutation: ignore the verdict of the check -> red."""
+    from acb_skills import user_tool_pkgcheck
+
+    w = chat
+    w.verdict = user_tool_pkgcheck.Verdict(ok=False, reason=user_tool_pkgcheck.YOUNG,
+                                           package="mtrfixture")
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The build of the gap") and "pkgcheck_young" in told, told
+    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.locks == [{"mtrfixture": user_tool_pkgcheck.Pin("1.0.0", GOOD_HASH)}]
+
+
+async def test_a_store_fault_persists_nothing_and_closes_the_gap(chat: Any) -> None:
+    """§12.6 decision 18. A fault of ``persist_tool`` (its transaction rolls
+    back) answers a failed build, and the gap moves to ``build_failed``.
+    The answer names a fixed code and no error text."""
+    w = chat
+    w.persist_error = RuntimeError("SECRET-SQL-TEXT")
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The build of the gap") and w.ute.PERSIST_FAILED in told
+    assert "SECRET-SQL-TEXT" not in told
+    assert w.events == [("persist", GAP), ("move", "build_failed")]
+
+
+async def test_the_smoke_5xx_count_is_read_before_its_key_expires(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """§12.6 decision 20, the life of the key. The 5xx key of a smoke token
+    lives 180 + 60 s from its mint, so it can expire before the persist.
+    This fake gives each mint its own token and lets the smoke key expire
+    when the first run mints. A 5xx of the smoke round must still stop the
+    build: the round reads its count at its end, and the first run never
+    starts.
+
+    Mutation: skip the 5xx read at the end of the smoke round -> the persist
+    reads 0 for the expired key and the tool persists -> red."""
+    from acb_auth import agent_tokens, sandbox_capabilities, sandbox_door_faults
+
+    w = chat
+    stores = w.engine.stores
+    tokens: list[str] = []
+    live: dict[str, int] = {}
+
+    async def mint(**kw: Any) -> Any:
+        stores.mints.append(kw)
+        raw = "msbx_" + str(len(tokens)) * 43
+        tokens.append(raw)
+        stores.live.add(raw)
+        if kw["phase"] == "smoke":
+            live[agent_tokens.hash_token(raw)] = 1  # one door call answered 503
+        else:
+            live.clear()  # 240 s passed: the smoke key expired
+        return sandbox_capabilities.Minted(token=raw, expires_at=None)  # type: ignore[arg-type]
+
+    async def door_faults(org: str, token_sha256: str) -> int:
+        return live.get(token_sha256, 0)
+
+    monkeypatch.setattr(sandbox_capabilities, "mint", mint)
+    monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The build of the gap") and w.ute.DOOR_FAULT in told, told
+    assert [m["phase"] for m in stores.mints] == ["smoke"], "no first run started"
+    assert w.persisted == [] and w.moves == ["build_failed"]
+
+
+async def test_two_smoke_calls_at_once_run_one_round_at_a_time(engine: Any) -> None:
+    """§12.6 decision 16, the race. MAF can run two tool calls at the same
+    time. A round keeps its checked copy and its token on the build, so the
+    rounds run one at a time under a lock. No two commands of two rounds
+    overlap, and the build keeps the copy and the token of a round that
+    passed.
+
+    A call that waited while a round passed runs no command, so its clean
+    cannot delete ``site/`` (review P3 of d45fabb01b).
+
+    Mutation: drop the lock of ``run_smoke`` -> the commands overlap -> red.
+    Mutation: drop the ``passed`` check -> a second round runs -> red."""
+    from acb_auth import agent_tokens
+
+    ute = engine.ute
+    passing(engine.broker)
+    plain = engine.broker.on_exec
+    state = {"now": 0, "most": 0}
+
+    async def slow(command: str, env_file: Any) -> Any:
+        state["now"] += 1
+        state["most"] = max(state["most"], state["now"])
+        await asyncio.sleep(0.05)
+        state["now"] -= 1
+        return plain(command, env_file)
+
+    engine.broker.on_exec = slow
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(engine.tool_data / "pkg", package_files())
+        first, second = await asyncio.gather(build.run_smoke(), build.run_smoke())
+    assert first.passed and second.passed
+    assert state["most"] == 1, "two rounds ran their commands at the same time"
+    assert build.rounds == 1, "a call after a pass ran a second round (and its clean)"
+    assert second is first
+    assert build.checked is not None and build.checked.files == _texts(package_files())
+    assert build.smoke_token == agent_tokens.hash_token(DOOR_TOKEN)
+
+
+async def test_a_member_mismatch_stops_before_the_card(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the broker binding names another member than the chat turn,
+    nothing starts: no card, no gap read and no acquire. The persist checks
+    the member again (``_persist_refusal``)."""
+    import dataclasses
+
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+    real = sb.read_tool_binding()
+    if hasattr(real, "__dataclass_fields__"):
+        other = dataclasses.replace(real, member="other@example.com")
+    else:
+        other = SimpleNamespace(**{**vars(real), "member": "other@example.com"})
+    monkeypatch.setattr(sb, "read_tool_binding", lambda: other)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("build_tool could not start the build"), told
+    assert w.ute.MEMBER_MISMATCH in told
+    assert w.cards == [] and w.reads == 0 and _acquired(w) == 0
+
+
+async def test_no_bound_run_answers_no_run_bound(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no run bound, the answer never says ``member_mismatch`` (review
+    P3 of d45fabb01b), and nothing starts. The gate of the chat refuses
+    first today. ``_member_refusal`` answers ``no_run_bound`` if a later
+    change lets the call reach it."""
+    from orchestrator import sandbox_broker as sb
+
+    w = chat
+
+    def unbound() -> Any:
+        raise sb.SandboxError("no run is bound")
+
+    monkeypatch.setattr(sb, "read_tool_binding", unbound)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert "Nothing started" in told or w.ute.NO_RUN_BOUND in told, told
+    assert w.ute.MEMBER_MISMATCH not in told
+    assert w.cards == [] and w.reads == 0 and _acquired(w) == 0
+
+
+def test_member_refusal_names_no_run_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_member_refusal`` answers ``no_run_bound`` when no run is bound, and
+    ``member_mismatch`` only when the binding names another member."""
+    from acb_skills import user_tool_build as ute
+
+    monkeypatch.setattr(ute, "_binding_member", lambda: None)
+    assert ute._member_refusal("a@example.com") == ute.NO_RUN_BOUND
+    monkeypatch.setattr(ute, "_binding_member", lambda: "b@example.com")
+    assert ute._member_refusal("a@example.com") == ute.MEMBER_MISMATCH
+    monkeypatch.setattr(ute, "_binding_member", lambda: "a@example.com")
+    assert ute._member_refusal("a@example.com") is None
+
+
+# ── SBX-5b4: run_tool, the run of a stored tool ────────────────────────────
+#
+# Task 4295, ``agent_sandbox.md`` §12.6 decisions 4, 5, 6, 14, 15 and 17.
+# The fake half runs ``run_tool`` on the fake broker of ``engine`` and the
+# fakes of ``chat``, with a fake ``packages_store.live_tool_files`` that
+# keeps the owner and org filter of the SQL. The R8 half of that SQL is
+# ``test_app_versions_files_r8.py::test_the_run_reads_only_the_live_files_of_the_member``.
+# The docker half of done-when 12 and 14 runs ``run_tool`` on a real broker,
+# a real proxy and the door kit (``_docker_run_tool``).
+
+#: The id of the stored tool of the fake store.
+STORED_PKG = "00000000-0000-4000-8000-0000000005b4"
+OTHER_ORG = "bbbbbbbb-0000-4000-8000-0000000005b4"
+
+
+def _store_fake(monkeypatch: pytest.MonkeyPatch, w: Any, files: dict[str, str] | None = None,
+                **over: Any) -> None:
+    """A fake ``live_tool_files`` with the filter of its SQL: a session of
+    another org, or another member, reads no row (R5). ``w.stored`` is the
+    row, ``w.owner`` and ``w.store_org`` the filter, and ``w.store_reads``
+    each read as (org of the session, member, package id)."""
+    from gateway.studio import packages_store
+
+    files = _texts(package_files()) if files is None else dict(files)
+    values: dict[str, Any] = {"package_id": STORED_PKG, "status": "live", "paused": False,
+                              "version": 1, "files": files,
+                              "files_sha256": packages_store.check_files(files)[1]}
+    values.update(over)
+    w.stored = packages_store.LiveToolFiles(**values)
+    w.owner, w.store_org, w.store_reads = ENGINE_MEMBER, ENGINE_ORG, []
+
+    async def live_tool_files(db: Any, member: str, package_id: str) -> Any:
+        org = getattr(db, "org", None)
+        w.store_reads.append((org, member, package_id))
+        if (org, member, package_id) != (w.store_org, w.owner, w.stored.package_id):
+            return None
+        return w.stored
+
+    monkeypatch.setattr(packages_store, "live_tool_files", live_tool_files)
+
+
+@pytest.fixture
+def stored_tool(chat: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``chat`` with a stored tool of the member in the fake store, and an
+    exec that passes (``passing``)."""
+    passing(chat.broker)
+    _store_fake(monkeypatch, chat)
+    return chat
+
+
+def _mints(w: Any) -> list[str]:
+    return [m["phase"] for m in w.engine.stores.mints]
+
+
+def _phases(w: Any) -> list[str]:
+    return [r["phase"] for r in w.engine.stores.rows]
+
+
+@pytest.mark.parametrize("path", ["ok", "fail", "cancel"])
+async def test_the_run_capability_comes_from_tool_json(stored_tool: Any, path: str) -> None:
+    """SBX-5b done-when 13 (§12.6 decision 5). ``run_tool`` mints one
+    capability of the phase ``run``, with the read scopes of the stored
+    ``tool.json`` (never of the call), no write scope and a TTL of 900 s.
+    The org, the member and the thread are of the run binding. The
+    ``finally`` of the run step and the end of ``start_run`` each revoke
+    the ``run`` phase and the grant, on each path, a cancel included. A
+    run writes one ``run`` row, no ``build`` row, no card and no persist.
+
+    Mutations: take the scopes from the inputs, or drop the revoke of the
+    run phase from either ``finally`` -> red."""
+    from acb_common.tool_refusals import data
+    from orchestrator import sandbox_broker as sb
+
+    w = stored_tool
+    ute = w.ute
+    started = asyncio.Event()
+    plain = w.broker.on_exec
+
+    def run(command: str, env: Any) -> Any:
+        if command == ute.RUN_COMMAND:
+            if path == "fail":
+                return sb.ExecResult(1, "boom", 4, False, 0.1)
+            if path == "cancel":
+                async def hang() -> Any:
+                    started.set()
+                    await asyncio.sleep(3600)
+                return hang()
+        return plain(command, env)
+
+    w.broker.on_exec = run
+    # The inputs name other scopes. The capability must not take them.
+    inputs = {**INPUTS, "read_scopes": ["projects:read"], "write_scopes": ["crm:write"]}
+    task = asyncio.ensure_future(ute.run_tool(f"pkg:{STORED_PKG}", inputs))
+    told = ""
+    if path == "cancel":
+        await asyncio.wait_for(started.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        told = await task
+    stores = w.engine.stores
+    (mint,) = stores.mints
+    assert mint["phase"] == "run" and mint["ttl_s"] == ute.RUN_TTL_S == 900
+    assert tuple(mint["read_scopes"]) == ("crm:read",), "the scopes of the stored tool.json"
+    assert mint["write_scopes"] == ()
+    assert (mint["org"], mint["member"], mint["thread_id"], mint["run_id"]) == (
+        ENGINE_ORG, ENGINE_MEMBER, w.engine.thread, CHAT_RUN)
+    run_revokes = [r for r in stores.revokes if r["phase"] == "run"]
+    assert len(run_revokes) == 2, stores.revokes
+    assert all(r["org"] == ENGINE_ORG and r["run_id"] == CHAT_RUN for r in run_revokes)
+    assert stores.live == set() and w.broker.hosts is None
+    assert w.broker.calls[-1] == ("release",)
+    rows = stores.rows
+    assert _phases(w) == ["run"] and rows[0]["gap_id"] is None
+    # §7.3: the row of a stored run names the package and the version that ran.
+    assert (rows[0]["app_id"], rows[0]["version"]) == (STORED_PKG, 1)
+    assert rows[0]["outcome"] == {"ok": "succeeded", "fail": "failed", "cancel": "cancelled"}[path]
+    assert w.cards == [] and w.sessions == [] and w.persisted == [] and w.moves == []
+    assert w.store_reads == [(ENGINE_ORG, ENGINE_MEMBER, STORED_PKG)]
+    if path == "ok":
+        assert told == ute.RAN.format(version=1, package=STORED_PKG,
+                                      result=data('{"pages": 2}'))
+    elif path == "fail":
+        assert told == ute.RUN_FAILED.format(version=1, package=STORED_PKG,
+                                             why="run_exit_code"), told
+
+
+@pytest.mark.parametrize("backend", _BACKENDS, indirect=True)
+async def test_the_run_opens_one_host_at_a_time(
+        backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b done-when 14 (§12.6 decision 5, SBX-Q2). The reinstall runs
+    with the package hosts only, and with no token. The run command runs
+    with the door host only, and the stored files and the inputs are in
+    place. On docker, pip reaches the stub index through the proxy, and the
+    run command reads two pages through the door and cannot reach the index.
+
+    Mutations: run the install with the door host too, or run the command
+    under the grant of the install -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    if backend.kind == "docker":
+        real = backend.w
+        lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+        files = _texts(_fixture_package(_READ_AND_TRY_INDEX,
+                                        reads=["crm:read", "projects:read"], lock=lock))
+        got = await _docker_run_tool(real, monkeypatch, files, STORED_PKG)
+        assert got.told.startswith("Version 1 of the package"), got.told
+        assert '"index": "no"' in got.told, "the run command reached the package index"
+        allowed = {(x["host"], x["decision"]) for x in got.lines}
+        assert (STUB_HOST, "allow") in allowed, "pip did not reach the index"
+        assert ("metorite-api.sandbox", "allow") in allowed
+        assert [m["phase"] for m in real.mints] == ["run"]
+        assert [r["phase"] for r in real.rows] == ["run"]
+        assert real.rows[0]["api_reads"] == 2 and real.caps == {}
+        return
+    w = backend.w
+    passing(w.broker)
+    _store_fake(monkeypatch, w)
+    seen: dict[str, Any] = {}
+
+    def at_run(command: str, env: Any) -> Any:
+        if command == w.ute.RUN_COMMAND:
+            seen["pkg"] = _texts({p.name: p.read_bytes()
+                                  for p in (w.broker.tool_data / "pkg").iterdir()})
+            seen["input"] = _input_now(w)
+            seen["site"] = (w.broker.tool_data / "site").is_dir()
+        return None
+
+    _on_run(w, at_run)
+    told = await w.ute.run_tool(STORED_PKG, INPUTS)
+    assert told.startswith("Version 1 of the package"), told
+    grants = [c[1] for c in w.broker.calls if c[0] == "grant"]
+    assert grants == [w.ute.INSTALL_HOSTS, (sb.DOOR_HOST,)]
+    install, main = w.broker.execs()
+    assert "pip install" in install[1] and install[3] == w.ute.INSTALL_HOSTS
+    assert install[2] == {}, "the install holds no token"
+    assert main[1] == w.ute.RUN_COMMAND and main[3] == (sb.DOOR_HOST,)
+    assert main[2] == {"METORITE_API_TOKEN": DOOR_TOKEN}
+    assert seen == {"pkg": _texts(package_files()), "input": INPUTS, "site": True}
+    assert w.broker.hosts is None
+
+
+async def test_the_run_command_has_its_own_limit(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b done-when 15 (§12.6 decision 6). The run command asks for the
+    shared clamp of 300 s, and ``broker.exec`` clamps a longer ask to that
+    value. The run step has 900 s for the install and the run, counted from
+    the start of the run. A step that passes its budget answers
+    ``run_timeout`` and still revokes.
+
+    Mutation: give the run command the step budget, or count the step
+    budget from somewhere other than the start of the run -> red."""
+    import time as _time
+
+    from orchestrator import sandbox_broker as sb
+
+    w = stored_tool
+    ute = w.ute
+    assert (ute.RUN_COMMAND_S, ute.RUN_BUDGET_S) == (300, 900)
+    settings = SimpleNamespace(sandbox_exec_max_timeout_seconds=300)
+    clamp = sb.SandboxBroker._clamp_timeout
+    assert clamp(SimpleNamespace(_settings=lambda: settings), 900) == 300
+    assert clamp(SimpleNamespace(_settings=lambda: settings), 120) == 120
+    deadlines: list[float] = []
+    real_start = ute.start_run
+
+    @contextlib.asynccontextmanager
+    async def start_run(**kw: Any) -> Any:
+        async with real_start(**kw) as run:
+            deadlines.append(run.deadline - _time.monotonic())
+            yield run
+
+    monkeypatch.setattr(ute, "start_run", start_run)
+    told = await ute.run_tool(STORED_PKG, INPUTS)
+    assert told.startswith("Version 1 of the package"), told
+    assert 890 < deadlines[0] <= 900
+    main = w.broker.execs()[-1]
+    assert main[1] == ute.RUN_COMMAND and main[4] == 300
+    # A step that runs past its budget stops with run_timeout.
+    monkeypatch.setattr(ute, "RUN_BUDGET_S", 1)
+    plain = w.broker.on_exec
+
+    def slow(command: str, env: Any) -> Any:
+        if command == ute.RUN_COMMAND:
+            return asyncio.sleep(30)
+        return plain(command, env)
+
+    w.broker.on_exec = slow
+    told = await ute.run_tool(STORED_PKG, INPUTS)
+    assert "run_timeout" in told, told
+    assert w.engine.stores.rows[-1]["outcome"] == "timeout"
+    assert w.engine.stores.live == set() and w.broker.hosts is None
+
+
+async def test_run_tool_checks_the_files_hash_before_each_run(stored_tool: Any) -> None:
+    """SBX-5b done-when 23, the call of ``run_tool`` (§12.6 decisions 13 and
+    14). ``run_tool`` checks the hash of the stored files before each run. A
+    stored ``files`` whose hash differs refuses before the acquire: no
+    file reaches the run-data dir, no grant, no mint and no exec. The good
+    hash runs, and a later change refuses again.
+
+    Mutation: skip ``stored_files`` in ``_stored_tool`` -> red."""
+    from gateway.studio import packages_store
+
+    w = stored_tool
+    ute = w.ute
+    good = w.stored
+    w.stored = packages_store.LiveToolFiles(**{
+        **vars(good), "files": {**good.files, "main.py": "print('changed')\n"}})
+    told = await ute.run_tool(STORED_PKG, INPUTS)
+    assert told == ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG,
+                                                  why=ute.PKG_FILES_HASH), told
+    assert _acquired(w) == 0 and w.engine.stores.mints == [] and w.broker.execs() == []
+    assert not (w.broker.tool_data / "pkg").exists() or not any(
+        (w.broker.tool_data / "pkg").iterdir())
+    w.stored = good
+    assert (await ute.run_tool(STORED_PKG, INPUTS)).startswith("Version 1 of the package")
+    w.stored = packages_store.LiveToolFiles(**{**vars(good), "files_sha256": "0" * 64})
+    told = await ute.run_tool(STORED_PKG, INPUTS)
+    assert ute.PKG_FILES_HASH in told and _acquired(w) == 1
+
+
+#: The cases of :func:`check_run_refusal`. ``test_user_tool_injection.py``
+#: runs the package cases of done-when 24 through it too.
+RUN_REFUSALS = ["other_org", "other_member", "paused", "archived", "no_files", "no_version",
+                "bad_id", "write_scope", "inputs_schema", "inputs_large", "gate_off",
+                "store_fault"]
+
+
+@pytest.mark.parametrize("case", RUN_REFUSALS)
+async def test_run_tool_refuses_a_package_it_may_not_run(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """SBX-5b done-when 24, the call (§12.6 decisions 11 and 15). See
+    :func:`check_run_refusal`.
+
+    Mutation: drop the paused or the archived check, or read the package
+    with an org or a member of the call -> red."""
+    await check_run_refusal(stored_tool, monkeypatch, case)
+
+
+async def check_run_refusal(w: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """One refusal of ``run_tool`` on the world of ``stored_tool``. The org
+    and the member of the read are of the run binding, never of the call.
+    A package of another org or member reads as ``not_found``. A paused or
+    archived package refuses. A live version with no files answers
+    ``REFUSED_INPUT``. A stored ``tool.json`` with a write scope refuses
+    (SBX-5c owns write scopes). Inputs that fail the ``input_schema`` or the
+    cap refuse. A gate that is off at the call refuses before any read.
+    Each refusal acquires nothing, mints nothing and runs nothing."""
+    import json
+
+    from gateway.studio import packages_store
+
+    ute = w.ute
+    good = w.stored
+    ref, inputs = f"pkg:{STORED_PKG}", dict(INPUTS)
+
+    def row(**over: Any) -> Any:
+        return packages_store.LiveToolFiles(**{**vars(good), **over})
+
+    async def broken(db: Any, member: str, package_id: str) -> Any:
+        raise ConnectionError("the database is down")
+
+    tool_files = _texts(package_files(tool_json=_tool(write_scopes=["crm:write"])))
+    setups: dict[str, Any] = {
+        "other_org": lambda: setattr(w, "store_org", OTHER_ORG),
+        "other_member": lambda: setattr(w, "owner", "other@example.com"),
+        "paused": lambda: setattr(w, "stored", row(paused=True)),
+        "archived": lambda: setattr(w, "stored", row(status="archived")),
+        "no_files": lambda: setattr(w, "stored", row(files=None, files_sha256=None)),
+        "no_version": lambda: setattr(w, "stored", row(version=None, files=None,
+                                                       files_sha256=None)),
+        "write_scope": lambda: setattr(w, "stored", row(
+            files=tool_files, files_sha256=packages_store.check_files(tool_files)[1])),
+        "gate_off": lambda: monkeypatch.setattr(w.engine.settings, "sandbox_door_orgs",
+                                                OTHER_ORG),
+        "store_fault": lambda: monkeypatch.setattr(packages_store, "live_tool_files", broken),
+    }
+    if case in setups:
+        setups[case]()
+    ref = "pkg:not-a-uuid" if case == "bad_id" else ref
+    inputs = {"inputs_schema": {"n": "three"},
+              "inputs_large": {"n": 3, "pad": "x" * ute.INPUTS_MAX_BYTES}}.get(case, inputs)
+    told = await ute.run_tool(ref, inputs)
+    expect = {
+        "other_org": ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG, why="not_found"),
+        "other_member": ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG, why="not_found"),
+        "paused": ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG, why="paused"),
+        "archived": ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG, why="archived"),
+        "no_files": ute.RUN_REFUSED_INPUT.format(
+            why=f"the package {STORED_PKG} is not a sandbox tool"),
+        "no_version": ute.RUN_REFUSED_INPUT.format(
+            why=f"the package {STORED_PKG} is not a sandbox tool"),
+        "bad_id": ute.RUN_REFUSED_INPUT.format(why="package_id must be a pkg: id from find_tools"),
+        "write_scope": ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG, why=ute.WRITE_SCOPE),
+        "inputs_schema": ute.RUN_REFUSED_SCHEMA.format(
+            schema=ute._schema_text(json.loads(package_files()["tool.json"])["input_schema"])),
+        "inputs_large": ute.RUN_REFUSED_INPUT.format(
+            why=f"inputs must be a JSON object of at most {ute.INPUTS_MAX_BYTES} bytes"),
+        "gate_off": ute.RUN_REFUSED_OFF,
+        "store_fault": ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG,
+                                                      why=ute.PKG_UNREADABLE),
+    }[case]
+    assert told == expect, told
+    assert _acquired(w) == 0 and w.engine.stores.mints == [] and w.broker.execs() == []
+    if case in ("other_org", "other_member", "paused", "archived", "no_files"):
+        assert w.store_reads == [(ENGINE_ORG, ENGINE_MEMBER, STORED_PKG)]
+    if case in ("bad_id", "inputs_large", "gate_off"):
+        assert w.store_reads == [], "no read before the input checks and the gate"
+    assert "boom" not in json.dumps(told)
+
+
+async def test_run_tool_takes_no_identity_argument() -> None:
+    """R5. ``run_tool`` takes the package id and the inputs, and nothing
+    else, so the model cannot name an org, a member, a thread or a scope."""
+    import inspect
+
+    from acb_skills import user_tool_build as ute
+
+    assert list(inspect.signature(ute.run_tool).parameters) == ["package_id", "inputs"]
+    assert ute.package_ref(f"pkg:{STORED_PKG.upper()}") == STORED_PKG
+    assert ute.package_ref(STORED_PKG) == STORED_PKG
+    for bad in (None, 5, "", "pkg:", "pkg:x", f"tool:{STORED_PKG}"):
+        assert ute.package_ref(bad) is None
+
+
+async def _find_in_new_thread(monkeypatch: pytest.MonkeyPatch, w: Any, package_id: str,
+                              thread: str) -> str:
+    """The no-match path of ``find_tools`` in a new thread of the member, with
+    the fakes of ``_tool_gap_fakes`` (the decide engine picks the ``pkg:``
+    choice of the stored package). The store row is the row of ``w``. The
+    seams of ``chat`` come back after the call."""
+    from acb_common import db as common_db
+    from acb_common import get_settings
+    from gateway.studio import packages_store
+    from orchestrator import executor as ex
+    from orchestrator import tool_gap_path as tgp
+
+    from tests.unit import _tool_gap_fakes as fk
+
+    keep_session = common_db.tenant_session
+    keep_read = packages_store.live_tool_files
+    world = fk.install(monkeypatch, hits=[fk.hit(package_id)],
+                       picks={"answer": (f"pkg:{package_id}", 0.95),
+                              "category": ("documents", 0.95)})
+    monkeypatch.setattr(ex, "_verified_run_member", lambda: ENGINE_MEMBER)
+    monkeypatch.setattr(get_settings(), "tool_search_orgs", ENGINE_ORG)
+    world.tool_files[(ENGINE_MEMBER, package_id)] = w.stored
+    with fk.in_run(org=ENGINE_ORG, member=ENGINE_MEMBER, session_id=thread,
+                   run_id="run-find-sbx5b4"):
+        # The request of the turn holds run_tool, as the injection puts it.
+        from orchestrator import _tool_injection as ti
+
+        live = ti._as_agent_tools([w.ute.run_tool])
+        told = await tgp.gap_hook("count the open leads of my team", live)
+    monkeypatch.setattr(common_db, "tenant_session", keep_session)
+    monkeypatch.setattr(packages_store, "live_tool_files", keep_read)
+    assert world.records and world.records[0]["outcome"] == "reuse"
+    return str(told or "")
+
+
+@pytest.mark.parametrize("backend", _BACKENDS, indirect=True)
+async def test_a_new_thread_reuses_version_1(
+        backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b done-when 12 (§12.6 decision 4). A build in one thread
+    persists version 1. In a new thread, ``find_tools`` picks the ``pkg:``
+    choice of that package, and its sentence names ``run_tool``. The model
+    calls ``run_tool`` with that id: version 1 runs from the stored files,
+    with no card, no build session, no smoke round and no second persist.
+
+    Mutations: give ``SAY_REUSE`` for a stored tool, or build again in
+    ``run_tool`` -> red."""
+    from acb_common.tool_refusals import data
+    from acb_skills.tool_packs import PACK_RUN_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+
+    if backend.kind == "docker":
+        real = backend.w
+        lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+        files = _fixture_package(_READ_TWO_PAGES, reads=["crm:read", "projects:read"],
+                                 lock=lock)
+        built = await _docker_chat(real, monkeypatch, files, stop=False)
+        assert built.told.startswith("The tool of the gap"), built.told
+        [call] = real.persist.persisted
+        got = await _docker_run_tool(real, monkeypatch, call["files"], PERSISTED_PKG)
+        assert got.told.startswith(f"Version 1 of the package {PERSISTED_PKG} ran"), got.told
+        assert len(built.cards) == 1 and len(real.persist.persisted) == 1
+        assert [m["phase"] for m in real.mints] == ["smoke", "run", "run"]
+        assert [r["phase"] for r in real.rows] == ["smoke", "run", "build", "run"]
+        assert real.rows[-1]["outcome"] == "succeeded" and real.rows[-1]["api_reads"] == 2
+        assert real.caps == {}
+        return
+    w = backend.w
+    passing(w.broker)
+    built = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert built.startswith("The tool of the gap"), built
+    [call] = w.persisted
+    _store_fake(monkeypatch, w, files=call["files"], package_id=PERSISTED_PKG)
+    thread = str(uuid.uuid4())
+    found = await _find_in_new_thread(monkeypatch, w, PERSISTED_PKG, thread)
+    assert "run_tool" in found and f"pkg:{PERSISTED_PKG}" in found, found
+    ref = re.search(r"pkg:[0-9a-f-]{36}", found)
+    assert ref is not None
+    with bound_run(ENGINE_ORG, "orchestrator", member=ENGINE_MEMBER, thread=thread):
+        derive_artifact_context(run_id="run-sbx5b4-reuse", **{PACK_RUN_KEY: "key-reuse"})
+        told = await w.ute.run_tool(ref.group(0), INPUTS)
+    assert told == w.ute.RAN.format(version=1, package=PERSISTED_PKG,
+                                    result=data('{"pages": 2}')), told
+    assert len(w.cards) == 1 and len(w.sessions) == 1 and len(w.persisted) == 1
+    assert _mints(w) == ["smoke", "run", "run"]
+    assert _phases(w) == ["smoke", "run", "build", "run"]
+    assert w.engine.stores.rows[-1]["thread_id"] == thread
+    last = w.engine.stores.rows[-1]
+    assert (last["app_id"], last["version"]) == (PERSISTED_PKG, 1), "§7.3"
+    assert _acquired(w) == 2
+    assert w.store_reads == [(ENGINE_ORG, ENGINE_MEMBER, PERSISTED_PKG)]
+
+
+_READ_AND_TRY_INDEX = _READ_TWO_PAGES + f"""
+import urllib.request
+try:
+    urllib.request.urlopen("http://{STUB_HOST}/simple/", timeout=10)
+    out["index"] = "yes"
+except Exception:
+    out["index"] = "no"
+with open("/workspace/outputs/result.json", "w", encoding="utf-8") as fh:
+    json.dump(out, fh)
+"""
+
+
+async def _docker_run_tool(real: Any, monkeypatch: pytest.MonkeyPatch, files: dict[str, str],
+                           package_id: str, inputs: Any = None) -> Any:
+    """``run_tool`` in a new thread of the member, on a real broker, a real
+    proxy and the door kit. The sandbox_docker job has no database, so the
+    store read is a fake that keeps the owner filter. It stops the broker at
+    its end. ``lines`` holds the decisions of the proxy."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.tool_packs import PACK_RUN_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+    from gateway.studio import packages_store
+
+    from tests.unit._sandbox_broker_fakes import bound_run as _bound
+
+    ute = real.ute
+    monkeypatch.setattr(real.settings, "user_tool_find_enabled", True)
+    monkeypatch.setattr(real.settings, "sandbox_door_orgs", real.kit.ORG_A)
+    live = packages_store.LiveToolFiles(
+        package_id=package_id, status="live", paused=False, version=1, files=dict(files),
+        files_sha256=packages_store.check_files(files)[1])
+
+    async def live_tool_files(db: Any, member: str, pid: str) -> Any:
+        return live if (member, pid) == (real.kit.MEMBER, package_id) else None
+
+    monkeypatch.setattr(packages_store, "live_tool_files", live_tool_files)
+    out = SimpleNamespace(told="", lines=[])
+    thread = str(uuid.uuid4())
+    token = bind_tenant(real.kit.ORG_A)
+    try:
+        with _bound(real.kit.ORG_A, "orchestrator", member=real.kit.MEMBER, thread=thread):
+            derive_artifact_context(run_id="run-sbx5b4", **{PACK_RUN_KEY: "key-run"})
+            try:
+                out.told = await ute.run_tool(f"pkg:{package_id}",
+                                              INPUTS if inputs is None else inputs)
+                out.lines = _proxy_lines(real.proxy)
+            finally:
+                await real.broker.end_run()
+    finally:
+        release_tenant(token)
+        await _stop(real.broker)
+    return out
+
+
+async def test_a_new_thread_learns_the_input_schema_from_the_refusal(
+        stored_tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5b4 fix round, P1 (§12.6 decisions 11 and 17). A new thread has
+    no word of the ``input_schema`` of a stored tool, and the reuse sentence
+    holds no text of the package (§12.1 decision 8). So a call with a wrong
+    key gets the schema back in the refusal, fenced as data and cut to 2000
+    characters, and nothing runs. A second call with the right keys runs.
+
+    Mutation: drop the schema from the refusal -> red."""
+    from acb_common.tool_refusals import data
+    from acb_skills.tool_packs import PACK_RUN_KEY
+    from acb_skills.write_artifact import derive_artifact_context
+
+    w = stored_tool
+    ute = w.ute
+    thread = str(uuid.uuid4())
+    with bound_run(ENGINE_ORG, "orchestrator", member=ENGINE_MEMBER, thread=thread):
+        derive_artifact_context(run_id="run-sbx5b4-schema", **{PACK_RUN_KEY: "key-schema"})
+        wrong = await ute.run_tool(f"pkg:{STORED_PKG}", {"count": 3})
+        assert wrong.startswith("run_tool refused: inputs do not match"), wrong
+        assert '"required": ["n"]' in wrong and '"n": {"type": "integer"}' in wrong, wrong
+        assert "«" in wrong and "»" in wrong, "the schema is fenced as data"
+        assert _acquired(w) == 0 and w.engine.stores.mints == []
+        right = await ute.run_tool(f"pkg:{STORED_PKG}", {"n": 3})
+    assert right == ute.RAN.format(version=1, package=STORED_PKG, result=data('{"pages": 2}'))
+    assert _acquired(w) == 1
+    big = {"type": "object", "description": "x" * 5000}
+    text = ute._schema_text(big)
+    assert len(text) == ute.SCHEMA_TEXT_MAX + 2 and text.startswith("«")

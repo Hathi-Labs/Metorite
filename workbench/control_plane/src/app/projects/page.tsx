@@ -51,6 +51,7 @@ import {
   type ViewRow,
   agentRunsApi,
   attentionApi,
+  decisionsApi,
   projectsApi,
   projectsKey,
   projectWatchersApi,
@@ -79,6 +80,7 @@ import { useAgentLensesOn } from "@/lib/shell/shellPrefs";
 import { AgentsAtWorkView, useAgentMap, useAgentsAtWork } from "./components/AgentsAtWork";
 import { AgentsCanvas } from "./components/AgentsCanvas";
 import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
+import { projectSummary } from "./lib/projectSummary";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
 import { AskAgentDialog } from "./components/AskAgentDialog";
@@ -101,6 +103,7 @@ import { useAccess } from "@/components/AccessProvider";
 import { TagManager } from "./components/TagManager";
 import { BulkBar } from "./components/BulkBar";
 import { FilterChrome } from "./components/CompactFilterBar";
+import { PhoneProjectTitle, ProjectHeaderTitle } from "./components/ProjectHeaderTitle";
 import { ViewTabs } from "./components/ViewTabs";
 import { BacklogCanvas } from "./components/BacklogCanvas";
 import { WorkStyleDialog } from "./components/WorkStyleDialog";
@@ -300,6 +303,7 @@ import {
   childCreationOptions,
   filterByCenter,
   flatten,
+  isTrueRoot,
   levelOf,
   pathTo,
   spansMultipleProjects,
@@ -1132,6 +1136,9 @@ function ProjectsWorkspace() {
    */
   const [archivedCount, setArchivedCount] = useState<number | null>(null);
   const [openTask, setOpenTask] = useState<TaskRow | null>(null);
+  // The key `W` reads the open task through a ref: the key handler is bound once.
+  const openTaskIdRef = useRef<string | null>(null);
+  openTaskIdRef.current = openTask?.id ?? null;
   // WS-27ab — peek · side · full, persisted per user (`lib/panelMode.ts`).
   // Read in an effect rather than a lazy initialiser: `localStorage` does not
   // exist while this renders on the server, and a first paint that disagreed
@@ -1499,6 +1506,15 @@ function ProjectsWorkspace() {
   const [epicId, setEpicId] = useState("");
   const [agentRunsOn, setAgentRunsOn] = useState(false);
   /**
+   * WS-AP AP-9a — "Wait on someone". `waitOn` is one probe of the task read:
+   * its key `asks` is there only while `DECISIONS_ORGS` and `WAITING_ORGS`
+   * both hold the org. `waitFor` asks the open task card to open the form.
+   * The key `W` and the card menu raise it.
+   */
+  const [waitOn, setWaitOn] = useState(false);
+  const [waitProbed, setWaitProbed] = useState(false);
+  const [waitFor, setWaitFor] = useState<{ taskId: string; n: number } | null>(null);
+  /**
    * WS-55 EA-13e (EA3-43, EA3-49) — "Agent work" and the count button of the
    * strip. Page state like "Waiting on me": both filter the loaded rows in
    * the browser. `agentSummary` is the strip's five counts, read from the
@@ -1546,6 +1562,30 @@ function ProjectsWorkspace() {
       live = false;
     };
   }, []);
+
+  // WS-AP AP-9a — one read of the first task tells whether the person ask is
+  // on. The routes answer 404 while a flag is off, and then nothing draws.
+  useEffect(() => {
+    // A request belongs to the task it named. Another task, or none, drops it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setWaitFor((cur) => (cur && cur.taskId !== (openTask?.id ?? null) ? null : cur));
+  }, [openTask?.id]);
+  const probeTaskId = tasks[0]?.id ?? null;
+  useEffect(() => {
+    if (waitProbed || !probeTaskId) return;
+    let live = true;
+    void decisionsApi
+      .forTask(probeTaskId)
+      .then((read) => {
+        if (!live) return;
+        setWaitOn(read?.asks != null);
+        setWaitProbed(true);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [probeTaskId, waitProbed]);
 
   // WS-27l — the selected node's custom field definitions. Root-scoped, so the
   // whole subtree shares one set; held here rather than in the panel because
@@ -3762,6 +3802,10 @@ function ProjectsWorkspace() {
         openSettings(section ?? null, selected ? spaceOf(allRoots, selected).id : null);
       },
       showShortcuts: () => setShowingShortcuts(true),
+      waitOnSomeone: () => {
+        const id = openTaskIdRef.current;
+        if (id) setWaitFor((cur) => ({ taskId: id, n: (cur?.n ?? 0) + 1 }));
+      },
     }),
     [router, setPanelMode, selected, openSettings, allRoots, app],
   );
@@ -3777,9 +3821,10 @@ function ProjectsWorkspace() {
         : undefined,
     agentsOn,
     hasProject: Boolean(selected),
-    isRoot: Boolean(selected && !selected.parent_project_id),
+    isRoot: Boolean(selected && isTrueRoot(selected)),
     filtered: isFiltered(filters),
     panelOpen: Boolean(openTask),
+    canWaitOnSomeone: waitOn,
     panelMode,
     // A phone reaches the tree through the shell drawer; there is no rail to
     // toggle, so the command is not offered rather than being a dead entry.
@@ -4987,7 +5032,7 @@ function ProjectsWorkspace() {
               <Icon name="Tag" className="h-3.5 w-3.5 text-muted-foreground" />
               Tags
             </button>
-            {!selected.parent_project_id ? (
+            {isTrueRoot(selected) ? (
               <button
                 type="button"
                 role="menuitem"
@@ -5050,19 +5095,26 @@ function ProjectsWorkspace() {
   // The views already include the subtree — this is the line that tells the
   // reader those numbers are not this project's alone, which is otherwise
   // an invisible difference between two identical-looking boards.
+  // HDR-1: the fact that ends the summary line. It reads "3 sub-projects".
   const aggregateNote =
     selectedLevel === "project" && (summary?.children?.length ?? 0) > 0
-      ? `Includes ${summary!.projects} subproject${
-          summary!.projects === 1 ? "" : "s"
-        }`
+      ? `${summary!.projects} sub-project${summary!.projects === 1 ? "" : "s"}`
       : null;
 
-  const subtitle = app
+  // HDR-1: an app and the private space give a fixed note. A project gives
+  // its description, which the header cuts to one plain line and offers in full.
+  const fixedNote = app
     ? PROJECT_APP_SECTIONS.flatMap((s) => s.items).find((i) => i.id === app)
         ?.note ?? null
     : selectedIsPersonalRoot
       ? PERSONAL_SPACE_NOTE
-      : [selected?.description, aggregateNote].filter(Boolean).join(" · ") || null;
+      : null;
+  const headerDescription = app || selectedIsPersonalRoot ? null : selected?.description ?? null;
+  const headerSummary = projectSummary(headerDescription);
+  // The place before the title: the space of a project, the project of a sub-project.
+  const headerPath = app || !selected ? [] : pathTo(visibleRoots, selected.id);
+  const headerParent =
+    headerPath.length > 1 ? (headerPath[headerPath.length - 2] as ProjectRow) : null;
 
   /**
    * WS-27am — which canvas is on screen, in the user's words. It labels the
@@ -5089,20 +5141,19 @@ function ProjectsWorkspace() {
   // sit at the right of the title line, and the tab row owns the line below.
   const headerTools = () => (
     <>
-        {selected ? (
+        {/* HDR-1 (§9e.3 rule 7) — ONE attention control, which reads
+            "36 need attention". It is pressed while the lens is open. It
+            hides when the count is 0, and stays while the lens is open, so
+            the way back never goes. */}
+        {selected && !noProjectChrome && (attentionBadge || attentionLens) ? (
           <Button
             className="shrink-0"
             variant="ghost"
             size="sm"
             icon="TriangleAlert"
             selected={attentionLens}
-            // OP-12: in a narrow row the word folds away, so the tabs
-            // keep their room. The name and the tooltip stay.
-            aria-label={
-              compactChrome
-                ? `${LENS_LABEL}${attentionHere && attentionHere.total > 0 ? ` ${attentionHere.total}` : ""}`
-                : undefined
-            }
+            // The full phrase is the name of the button, as the words say it.
+            aria-label={attentionBadge ?? LENS_LABEL}
             data-attention-toggle=""
             title={
               attentionLens
@@ -5114,17 +5165,22 @@ function ProjectsWorkspace() {
               setAttentionFor(attentionLens ? null : selected.id);
             }}
           >
-            {compactChrome ? (
-              <span className="hidden @[56rem]:inline">{LENS_LABEL}</span>
+            {attentionHere && attentionHere.total > 0 ? (
+              <>
+                <span>
+                  <span className="tabular-nums">{attentionHere.total}</span>
+                  {attentionHere.total === 1 ? " needs attention" : " need attention"}
+                </span>
+              </>
             ) : (
               LENS_LABEL
             )}
-            {attentionHere && attentionHere.total > 0 ? (
-              <span className="ml-1 tabular-nums opacity-70">{attentionHere.total}</span>
-            ) : null}
           </Button>
         ) : null}
-        {selected && (agentsRead.kind === "ready" || agentsRead.kind === "error") ? (
+        {/* HDR-1 (HDR-Q1, owner 2026-11-28) — one name opens one place. While
+            the Agents tab shows (`agentsOn`), this lens button leaves the
+            header. Where the tab is not offered, the button stays. */}
+        {selected && !agentsOn && (agentsRead.kind === "ready" || agentsRead.kind === "error") ? (
           <Button
             className="shrink-0"
             variant="ghost"
@@ -5807,6 +5863,17 @@ function ProjectsWorkspace() {
                 setMergingTasks([taskId]);
               }}
               onAskAgent={agentRunsOn ? (taskId) => setAskingTasks([taskId]) : undefined}
+              onWaitOnSomeone={
+                waitOn
+                  ? (taskId) => {
+                      const task = tasks.find((t) => t.id === taskId);
+                      if (!task) return;
+                      void openWithStatuses(task).then(() =>
+                        setWaitFor((cur) => ({ taskId, n: (cur?.n ?? 0) + 1 })),
+                      );
+                    }
+                  : undefined
+              }
               onExtendSelection={extendSelection}
               onSelect={(task) => void openWithStatuses(task)}
               onDrop={handleDrop}
@@ -5930,6 +5997,12 @@ function ProjectsWorkspace() {
        */
       onPeopleSeen={notePeopleSeen}
       task={openTask}
+      personalTask={flatten(personal).some((e) => e.node.id === openTask.project_id)}
+      onMoveToProject={() => {
+        setMoveTasksError(null);
+        setMovingTasks([openTask.id]);
+      }}
+      waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
       statuses={panelStatuses}
       fields={fields}
       tags={tags}
@@ -6408,7 +6481,10 @@ function ProjectsWorkspace() {
       <div className="flex h-full w-full flex-col overflow-hidden bg-background">
         <AppTopBar
           compact
-          title={title}
+          title={
+            // HDR-1: a tap on the title opens About, as a sheet.
+            app || !selected ? title : <PhoneProjectTitle title={title} description={headerDescription} />
+          }
           actions={projectActions(true)}
           tools={dockOn ? undefined : <NotificationBell onOpenTask={(id) => void openTaskById(id)} />}
         />
@@ -6547,36 +6623,28 @@ function ProjectsWorkspace() {
                   : " items-baseline"
               }`}
             >
-              <h2
-                className="flex min-w-0 items-center gap-1.5 truncate text-sm font-medium text-foreground glass:text-subhead glass:font-semibold"
+              {/* HDR-1 — the title has its own line, and the plain summary line
+                  sits under it. The title never shares its width with the
+                  description. */}
+              <ProjectHeaderTitle
                 title={title}
-              >
-                <span className="min-w-0 truncate">{title}</span>
-                {selectedIsPersonalRoot ? (
-                  <Icon name="Lock" className="h-3 w-3 shrink-0 text-muted-foreground" role="img" aria-label={PERSONAL_SECTION_HINT} />
-                ) : null}
-              </h2>
-              {subtitle ? (
-                <p className="min-w-0 truncate text-xs text-muted-foreground">
-                  {subtitle}
-                </p>
-              ) : null}
-              {/* WS-55 SW-11a — the count of the Needs attention lens. It
-                  shows only while something waits, and a click opens the
-                  lens. */}
-              {!noProjectChrome && selected && attentionBadge && !attentionLens ? (
-                <Button
-                  className="shrink-0 self-center"
-                  variant="ghost"
-                  size="sm"
-                  icon="TriangleAlert"
-                  data-attention-badge=""
-                  title="Open the work that stopped and waits for a person"
-                  onClick={() => setAttentionFor(selected.id)}
-                >
-                  {attentionBadge}
-                </Button>
-              ) : null}
+                parent={
+                  headerParent
+                    ? {
+                        name: displayNodeName(headerParent),
+                        onOpen: () => {
+                          setApp(null);
+                          setSelected(headerParent);
+                        },
+                      }
+                    : null
+                }
+                lockHint={selectedIsPersonalRoot ? PERSONAL_SECTION_HINT : null}
+                line={fixedNote ?? headerSummary?.line ?? null}
+                facts={fixedNote ? null : aggregateNote}
+                description={headerDescription}
+                more={Boolean(headerSummary?.more)}
+              />
               {compactChrome && !isMyTasksApp(app) && !noProjectChrome ? (
                 <div className="ml-auto flex shrink-0 items-center gap-1">{headerTools()}</div>
               ) : null}

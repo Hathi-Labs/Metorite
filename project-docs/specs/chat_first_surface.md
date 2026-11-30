@@ -4,6 +4,9 @@
 since 2026-10-21.** Owner directive of 2026-10-20, recorded in §1. Verified
 against code on 2026-10-20, at `origin/main` `f629b6bab`. Board row **WS-62**.
 
+**Task 4419 BUILT 2026-11-30:** the gray suggestion in the box (§4.6). The
+"Follow up" pills and their switch are gone.
+
 **CF-1, the peek strip, merged as #1198.** **CF-3, `show_in_app`, merged as
 #1197** after one review round (a dot segment walked past the pane check,
 and the tool was not dark). **CF-8, the phone chat chrome, merged as #1205.**
@@ -367,6 +370,33 @@ the member sent nothing. The brief row has the id `brief-<date>`
 (`isBriefRow`). A chat that a reminder opens is not a fresh chat. Any chat
 that starts with another assistant row is not a fresh chat. Such a chat
 shows no starter pill and keeps its follow-ups.
+
+**The gray suggestion in the box** (task 4419, owner, 2026-11-30). While the
+message box is empty, it shows ONE suggestion as gray text where the member types.
+After an answer, it is the top follow-up of `/api/chat/suggestions`. In an empty
+chat, or under the day's brief, it is the first starter pill. The box shows the
+usual placeholder only when no suggestion exists.
+
+A reopened chat asks for no suggestion for its old last answer. Only an answer that finishes while the box is open asks, once.
+
+The gray line is one line, it
+truncates, and the box keeps its height. `src/lib/chatGhost.ts` holds the rules.
+
+Tab puts the suggestion in the box, with the cursor at the end. It never sends.
+Enter in an empty box sends nothing. A typed key, a paste or Esc hides the
+suggestion for this answer. With no suggestion, Tab and Shift+Tab move the focus as
+usual.
+
+A phone has no Tab key, so a chip with the label "Tab" and an arrow icon
+sits at the end of the line. The chip also works with a mouse.
+
+The words are
+`filled` text (`typedMark.ts`), so they carry no typed mark.
+
+The box has an
+`aria-describedby` line: "Suggestion: <text>. Press Tab to use it." The "Follow up"
+pill segment and its Settings switch are gone. The starter pills and the card chips
+stay.
 
 **The brief as the first turn.** A fresh chat (`startsFresh`) on a phone,
 with the flag on, opens with the day's brief as the first assistant message.

@@ -547,9 +547,12 @@ def test_no_arm_of_the_read_filters_on_display_data() -> None:
     display = re.compile(r"\b(?:agent_label|agent_host|agent_host_kind|agent_model|"
                          r"dispatched_by_run_id|job_kind)\b")
     for sql in (ws._RUNS_SQL, ws._CHILDREN_SQL, ws._REFS_SQL, ws._CATEGORY_SQL,
-                ws._RELEASES_SQL):
+                ws._RELEASES_SQL, ws._BUILD_START_SQL, ws._CHILD_FIRSTS_SQL):
         for arm in re.split(r"\b(?:WHERE|JOIN|ON)\b", sql)[1:]:
-            assert not display.search(arm.split("SELECT")[0]), arm
+            # SF-9: a GROUP BY line groups on a column and filters nothing.
+            # Only that line leaves the arm, so a HAVING after it still counts.
+            filters = re.sub(r"GROUP BY[^\n]*", "", arm.split("SELECT")[0])
+            assert not display.search(filters), arm
     assert "c.parent_run_id = ANY(CAST(:runs AS uuid[]))" in ws._CHILDREN_SQL
     assert "r.task_id = ANY(CAST(:ids AS uuid[]))" in ws._RUNS_SQL
 

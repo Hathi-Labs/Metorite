@@ -94,7 +94,7 @@ def test_an_admin_only_pane_is_the_admin_flag_of_nav_ts() -> None:
 def test_no_preview_pane_is_in_the_allowlist() -> None:
     hrefs = {p.href for p in iap.PANES}
     for dark in ("/dashboard", "/notes", "/memory", "/workflows", "/build/apps", "/build/agents",
-                 "/agents", "/observability", "/tasks"):
+                 "/agents", "/observability", "/tasks", "/whatsapp"):
         assert dark not in hrefs, dark
 
 

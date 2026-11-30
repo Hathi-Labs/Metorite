@@ -22,7 +22,8 @@ The checks here:
    is ``archived_at`` plus 30 days for an archived install only. ``now`` is
    the server clock. The read writes no audit row.
 6. The SQL names the bound org and takes no lock.
-7. No chat tool and no MCP pair reaches the route.
+7. No MCP pair reaches the route. The chat tool of Keep and Restore reads it
+   (PAR-12, task 4129).
 8. The R8 twin is in the ``--must-run`` lists of both workflows.
 
 **R7.** M1: drop the ``package_host_allowed`` check. Check 2 goes red. M2:
@@ -372,16 +373,16 @@ def test_the_store_read_takes_no_org_lock() -> None:
     assert "_lock_org" not in calls and "_life" not in calls
 
 
-# ── 7. No chat tool and no MCP pair ────────────────────────────────────────
+# ── 7. No MCP pair, and the one chat tool ──────────────────────────────────
 
 
-def test_no_chat_tool_and_no_mcp_pair_reaches_the_route() -> None:
-    """The bar of PKG-10e-2 is the first reader. The chat parity of the bar
-    waits on the owner (task 2971)."""
+def test_no_mcp_pair_reaches_the_route_and_the_chat_tool_reads_it() -> None:
+    """The bar of PKG-10e-2 is the first reader. The chat tool of Keep and
+    Restore is the second (task 2971, PAR-12)."""
     pair = ("GET", PATH)
     assert pair not in MCP_ROUTES and pair not in MCP_WRITE_ROUTES
     tools = (ROOT / "packages/acb_skills/acb_skills/studio_tools.py").read_text(encoding="utf-8")
-    assert "/lifetime" not in tools
+    assert '"GET", f"/studio/packages/{pid}/lifetime"' in tools
 
 
 # ── 8. The R8 twin runs in CI ──────────────────────────────────────────────

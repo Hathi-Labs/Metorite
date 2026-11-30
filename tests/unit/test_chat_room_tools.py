@@ -403,6 +403,8 @@ async def test_the_room_read_keeps_each_name_in_one_frame(gw: Gateway) -> None:
     with _main_chat():
         out = await _pack("chat_room", chat_id=CID)
     assert out["ok"] is True and out["room"].count("<<<END ") == 1
+    # Task 3849: the block keeps its own label, not the generic label.
+    assert out["room"].startswith("<<<CHAT ROOM ") and "<<<END CHAT ROOM " in out["room"]
     assert PLANTED in out["room"]
     assert PLANTED not in json.dumps({k: v for k, v in out.items() if k != "room"})
     room = json.loads(_block_text(out["room"]))
@@ -433,6 +435,7 @@ async def test_the_directory_read_lists_people_only_in_one_frame(gw: Gateway) ->
     with _main_chat():
         out = await _pack("share_directory", query="")
     rows = json.loads(_block_text(out["people"]))
+    assert out["people"].startswith("<<<ORGANIZATION DIRECTORY ")  # task 3849
     assert [r["address"] for r in rows] == [MEMBER, BO, CARL, SAM1, SAM2, EVE]
     assert "group:" not in out["people"] and PLANTED not in json.dumps(
         {k: v for k, v in out.items() if k != "people"})
@@ -977,11 +980,12 @@ COVERED = {
 }
 
 
-def test_the_eight_rows_are_covered_and_the_chat_ceiling_is_eleven() -> None:
+def test_the_eight_rows_are_covered_and_the_chat_ceiling_is_three() -> None:
     for key, tool in COVERED.items():
         assert cp.COVERED[key] == tool, key
         assert key not in cp.DEBT and key not in cp.EXEMPT, key
-    assert cp.DEBT_CEILING["chat"] == 11
+    # PAR-11c (task 4014) decided the ten rows of the chat files (11 to 3).
+    assert cp.DEBT_CEILING["chat"] == 3
     assert 4013 in cp.WAVES["P-7"][2]
     assert "packages/acb_skills/acb_skills/chat_room_tools.py" in cp.TOOL_SOURCES
 

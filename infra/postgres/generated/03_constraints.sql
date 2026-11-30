@@ -1635,6 +1635,18 @@ ALTER TABLE pm_release_events ADD CONSTRAINT pm_release_events_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_release_events_org_idx ON pm_release_events (organization_id);
 
+-- pm_github_writeback
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_github_writeback WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_github_writeback still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_github_writeback ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_github_writeback ADD CONSTRAINT pm_github_writeback_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_github_writeback_org_idx ON pm_github_writeback (organization_id);
+
 -- pm_task_personal
 DO $$
 BEGIN
@@ -3157,3 +3169,39 @@ ALTER TABLE kb_source_includes ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE kb_source_includes ADD CONSTRAINT kb_source_includes_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS kb_source_includes_org_idx ON kb_source_includes (organization_id);
+
+-- agent_box_health
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM agent_box_health WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: agent_box_health still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE agent_box_health ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE agent_box_health ADD CONSTRAINT agent_box_health_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS agent_box_health_org_idx ON agent_box_health (organization_id);
+
+-- pm_task_vectors
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_task_vectors WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_task_vectors still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_task_vectors ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_task_vectors ADD CONSTRAINT pm_task_vectors_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_task_vectors_org_idx ON pm_task_vectors (organization_id);
+
+-- pm_alignment_findings
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_alignment_findings WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_alignment_findings still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_alignment_findings ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_alignment_findings ADD CONSTRAINT pm_alignment_findings_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_alignment_findings_org_idx ON pm_alignment_findings (organization_id);

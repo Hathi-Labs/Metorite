@@ -115,6 +115,11 @@ values are not read, and the answer is the map of SW-102.
   row (:data:`MAP_CONTEXT_KEYS`) for an orchestrator of a listed lane whose run
   is outside the project. The ONE ``seen`` text with no project filter decides
   it, so a dispatcher that the caller cannot see adds no row and no line.
+* SW-107c (§3.12.10, "Node lifetime"). The plain map, the summary and the
+  tree also list the session node of a run D in ``seen`` that an open run of
+  a listed node names as its dispatcher, when no other rule lists that node.
+  The node reads ``done`` or ``failed`` and counts no run. The keep read
+  (:data:`_MAP_KEEP_SQL`) takes those runs by id, in ONE more statement.
 
     GET /projects/agents/{agent_key}/runs
 
@@ -148,10 +153,12 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common import active_runs, get_settings
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
 from gateway.routes.projects.agent_runs import (
@@ -303,7 +310,7 @@ def agent_bulk_release_allowed(organization_id: str | None) -> bool:
 
 
 #: The label of an agent that Metorite ships to each organization (§4).
-SHARED_LABEL = "shared by Metorite"
+SHARED_LABEL = branded("shared by Metorite")
 
 #: The three sources of an agent (AGA-7).
 SOURCES: tuple[str, ...] = ("built_in", "org", "external")
@@ -864,8 +871,12 @@ _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
 #: last. The read names no address
 #: (``last_seen_addr``) and no chat table (§3.12.4 rules 4 and 5).
 #: ``total_runs`` counts every open run of every node, before the cap.
+#: SW-107c: ``refs`` holds the dispatcher runs of the open runs of the node.
+#: They stay in the server: only :data:`_MAP_KEEP_SQL` reads them.
 _MAP_SESSIONS_SQL = _MAP_CTE + """
 SELECT node_id,
+       array_agg(DISTINCT dispatched_by_run_id)
+         FILTER (WHERE dispatched_by_run_id IS NOT NULL) AS refs,
        (array_agg(person ORDER BY life_at DESC, id DESC))[1] AS person,
        (array_agg(agent_label ORDER BY life_at DESC, id DESC))[1] AS agent_label,
        (array_agg(client_via ORDER BY life_at DESC, id DESC))[1] AS client_via,
@@ -1046,8 +1057,12 @@ _TOPOLOGY_FIRST_SQL = "ORDER BY topology IS NULL, is_open DESC, life_at DESC, id
 #: ended run failed or completed: a stopped, released or superseded run adds
 #: nothing. The order is what needs a person, then the failed, the working, the
 #: quiet and the done ones. ``{node}`` keeps one node for ``session=``.
+#: SW-107c: ``refs`` holds the dispatcher runs of the OPEN runs of the node.
+#: They stay in the server: only :data:`_MAP_KEEP_SQL` reads them.
 _MAP_SUMMARY_SQL = _MAP_CUR_CTE + """
 SELECT node_id,
+       array_agg(DISTINCT dispatched_by_run_id)
+         FILTER (WHERE is_open AND dispatched_by_run_id IS NOT NULL) AS refs,
        (array_agg(person """ + _NEWEST_SQL + """))[1] AS person,
        (array_agg(agent_label """ + _NEWEST_SQL + """))[1] AS agent_label,
        (array_agg(client_via """ + _NEWEST_SQL + """))[1] AS client_via,
@@ -1185,9 +1200,11 @@ SELECT DISTINCT src.node_id AS to_id, src.dispatched_by_run_id AS ref,
 #: Step 2. The dispatcher runs of step 1, through the ONE ``seen`` text with NO
 #: project filter. ``{only}`` is :data:`_THESE_RUNS`, so the read takes only
 #: those runs. A run that the viewer cannot see gives no row, so it gives no
-#: node and no line.
+#: node and no line. SW-107c (P8): the name and the person of the run, for
+#: the context row of a dispatcher that step 3 does not list.
 _MAP_DISPATCHERS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
-SELECT seen.id, """ + _NODE_SQL + """ AS node_id
+SELECT seen.id, """ + _NODE_SQL + """ AS node_id, seen.agent_label,
+       lower(seen.member_email) AS person
   FROM seen
 """
 
@@ -1223,6 +1240,97 @@ _CONTEXT_NODES = "node_id = ANY(CAST(:ctx AS text[]))"
 #: The keys of a context row (AMR-5b). No machine, model, state, clock, client,
 #: task, wait or question of the orchestrator leaves.
 MAP_CONTEXT_KEYS: tuple[str, ...] = ("id", "name", "person", "context", "context_project")
+
+# ── WS-MCP SW-107c: a dispatcher node stays while its lanes run (§3.12.10) ──
+
+#: SW-107c, the keep read. The runs that the open runs of the listed nodes
+#: name in ``dispatched_by_run_id`` (``refs`` of the sessions read), through
+#: the ONE ``seen`` text in the scope of the read. ``{only}`` holds
+#: :data:`_THESE_RUNS` (:func:`_keep_only`), as :data:`_MAP_DISPATCHERS_SQL`
+#: does. So the read takes those runs by id, and it never scans or hashes the
+#: ended runs of the org. A run that the viewer cannot see gives no row, so
+#: it gives no node and no line. One row for each run, the newest end first
+#: (``COALESCE(ended_at, last_activity_at) DESC, id DESC``). The columns of a
+#: listed run (:data:`_CUR_RUN_COLUMNS`) come too, for ``session=``.
+_MAP_KEEP_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
+SELECT seen.id, """ + _NODE_SQL + """ AS node_id, seen.task_id, seen.state, seen.status,
+       seen.run_at, seen.ended_at, lower(seen.member_email) AS person, seen.agent_label,
+       seen.client_via, seen.agent_host, seen.agent_host_kind, seen.agent_model,
+       seen.box_checked, seen.role, seen.topology, seen.waiting_on, seen.waiting_until,
+       seen.waiting_ref_kind, seen.waiting_ref_target,
+       (seen.status IN ({open})) AS is_open,
+       (seen.status IN ({open})
+        AND seen.life_at < now() - interval '{quiet_s} seconds'
+        AND seen.state NOT IN ('awaiting', 'waiting')) AS quiet,
+       CASE WHEN seen.status IN ({open}) THEN seen.life_at ELSE seen.ended_at END AS life_at,
+       t.task_number, t.title AS task_title
+  FROM seen
+  JOIN pm_tasks t ON t.id = seen.task_id
+ ORDER BY seen.ended_at DESC NULLS LAST, seen.id DESC
+"""
+
+
+def _keep_only(scoped: bool) -> str:
+    """The ``{only}`` of :data:`_MAP_KEEP_SQL`: the runs of ``:refs``, in the
+    scope of the read. A ``project_id`` keeps :data:`_IN_SUBTREE` too."""
+    return (_IN_SUBTREE if scoped else "") + _THESE_RUNS
+
+
+def _open_refs(rows: list[Any]) -> list[str]:
+    """The ids in ``refs`` of the listed session rows, each once, sorted."""
+    return sorted({str(ref) for row in rows for ref in (getattr(row, "refs", None) or [])})
+
+
+def _time_rank(value: Any) -> float:
+    """A sort value for a time, newest first. No time sorts last."""
+    return -value.timestamp() if isinstance(value, datetime) else float("inf")
+
+
+def _kept_nodes(named: list[Any], shown: set[str]) -> list[SimpleNamespace]:
+    """SW-107c (``agent_coordination.md`` §3.12.10, "Node lifetime"). The kept
+    nodes of the rows of :data:`_MAP_KEEP_SQL`.
+
+    *named* holds the runs D that an open run of a listed node names, each in
+    ``seen``. *shown* holds each node that the sessions read gave, also past
+    the cap. A node of *shown*, or a node with an open run D, is not kept:
+    the existing rule lists it, or it has an open run. The rule takes one
+    step, so a kept node never keeps another node.
+
+    A kept node takes its facts from its newest run D (the first row of the
+    node). ``last_at`` is the end of that run. It counts no run, no quiet run
+    and no quiet time. ``has_open`` is False, so :func:`_summary_state` gives
+    ``failed`` or ``done``. The failed ones come first, then the newest end.
+    """
+    by_node: dict[str, list[Any]] = {}
+    for row in named:
+        by_node.setdefault(str(row.node_id), []).append(row)
+    out: list[SimpleNamespace] = []
+    for node, runs in by_node.items():
+        if node in shown or any(r.is_open for r in runs):
+            continue
+        d = runs[0]
+        out.append(SimpleNamespace(
+            node_id=node, person=d.person, agent_label=d.agent_label,
+            client_via=d.client_via, agent_host=d.agent_host,
+            agent_host_kind=d.agent_host_kind, agent_model=d.agent_model,
+            box_checked=d.box_checked, role=d.role, topology=d.topology,
+            last_at=d.ended_at, run_count=0, quiet_count=0, quiet_last_at=None,
+            has_open=False, awaiting=False, waiting=False, all_quiet=False,
+            end_status=d.status, total_runs=0, runs=runs,
+        ))
+    out.sort(key=lambda k: (k.end_status != "failed", _time_rank(k.last_at), k.node_id))
+    return out
+
+
+def _kept_row(row: Any, team: str | None) -> dict[str, Any]:
+    """One kept node of the summary: a session row with no task, no
+    sub-agent and no job (SW-107c P6)."""
+    return {
+        **_session_row(row, _summary_state(row), team),
+        "subagents": _subagent_counts(None),
+        "jobs": _job_counts(None),
+        "tasks": [],
+    }
 
 #: The count of the sub-agents under the current runs of each listed node, and
 #: their labels for the find box. The reach rule of :data:`_MAP_CHILDREN_SQL`:
@@ -1856,6 +1964,15 @@ async def _agent_map_summary(
     (:func:`_tree_child_state`). A job that ended more than
     :data:`MAP_TREE_JOB_FOLD_S` seconds ago has no row.
     ``truncated_counts.jobs`` counts the job rows that the caps left out.
+
+    SW-107c (§3.12.10, "Node lifetime"): ``sessions`` also holds the kept
+    nodes of :func:`_kept_nodes`, after the listed ones. Each has no run row,
+    no task, no sub-agent and no job, and it counts in ``people`` only. They
+    share the cap of :data:`MAP_SUMMARY_SESSIONS_MAX` and the room of the
+    tree, and a kept node that does not fit sets ``truncated``. They join
+    ``:nodes`` of the lines, so a lane keeps its line and its team. With a
+    ``project_id``, a node that step 3 of :func:`_outside_project` lists stays
+    a context row, and is not kept.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -1877,16 +1994,35 @@ async def _agent_map_summary(
         sessions = await read(_MAP_SUMMARY_SQL, cap=MAP_SUMMARY_SESSIONS_MAX + 1)
         kept = sessions[:MAP_SUMMARY_SESSIONS_MAX]
         nodes = sorted(str(s.node_id) for s in kept)
+        # SW-107c: the dispatcher runs of the open runs of the listed nodes.
+        refs = _open_refs(kept)
+        named = await read(_MAP_KEEP_SQL, only=_keep_only(scoped), refs=refs) if refs else []
+        held = _kept_nodes(named, {str(s.node_id) for s in sessions})
+        # AMR-5b P8: a ref of an open lane that the scope does not hold.
+        outside_open = set(refs) - {str(r.id) for r in named}
+        outside = await _outside_project(
+            db, vis, read, nodes, held={k.node_id for k in held}, outside_open=outside_open,
+        ) if scoped and nodes else None
+        if outside:
+            # A node that the map of everyone lists stays a context row (AMR-5b).
+            ctx_ids = {c["id"] for c in outside.contexts}
+            held = [k for k in held if k.node_id not in ctx_ids]
+        stays = held[:max(0, MAP_SUMMARY_SESSIONS_MAX - len(kept))]
+        cut = len(held) - len(stays)
+        if outside:
+            gone = {k.node_id for k in held[len(stays):]}
+            outside.lines = {p for p in outside.lines if p[0] not in gone}
+        line_nodes = sorted({*nodes, *(k.node_id for k in stays)})
         ranked = await read(
             _MAP_TASK_RUNS_SQL, nodes=nodes, cap=MAP_SUMMARY_TASKS_MAX,
         ) if nodes else []
         lines = await read(
-            _MAP_SUMMARY_LINES_SQL, nodes=nodes, cap=MAP_SUMMARY_SESSIONS_MAX + 1,
+            _MAP_SUMMARY_LINES_SQL, nodes=line_nodes, cap=MAP_SUMMARY_SESSIONS_MAX + 1,
         ) if nodes else []
         counted = await read(_MAP_CHILD_COUNTS_SQL, nodes=nodes) if nodes else []
-        outside = await _outside_project(db, vis, read, nodes) if scoped and nodes else None
         jobs_counted = await read(_MAP_JOB_COUNTS_SQL, nodes=nodes) if nodes else []
-        room = MAP_TREE_NODES_MAX - len(kept) - len(outside.contexts if outside else [])
+        room = (MAP_TREE_NODES_MAX - len(kept) - len(stays)
+                - len(outside.contexts if outside else []))
         kids = await read(
             _MAP_TREE_CHILDREN_SQL, nodes=[str(s.node_id) for s in kept],
             per=MAP_TREE_SUBAGENTS_MAX, cap=room,
@@ -1919,34 +2055,40 @@ async def _agent_map_summary(
     extra: dict[str, Any] = {}
     if tree:
         # The sub-agents that the counts hold and the rows left out, so the map says so.
-        held = sum(int(c.total or 0) for c in counted)
+        held_kids = sum(int(c.total or 0) for c in counted)
         job_rows = sum(1 for c in kids if c.job_kind is not None)
         # AMR-6: the job rows before the caps. With no row, the read did not run
         # or held none. With no room at all, the open jobs are the floor.
         jobs_held = (int(kids[0].jobs_held or 0) if kids
                      else sum(int(c.working or 0) for c in jobs_counted) if room <= 0 else 0)
         extra["truncated_counts"] = {
-            "sessions": max(0, int(sessions[0].total_nodes or 0) - len(kept)) if sessions else 0,
-            "subagents": max(0, held - (len(kids) - job_rows)),
+            # SW-107c: a kept node that does not fit counts as a session left out.
+            "sessions": (max(0, int(sessions[0].total_nodes or 0) - len(kept))
+                         if sessions else 0) + cut,
+            "subagents": max(0, held_kids - (len(kids) - job_rows)),
             "jobs": max(0, jobs_held - job_rows),
         }
     return {
-        "people": _people_of(kept),
+        "people": _people_of([*kept, *stays]),
         "sessions": [{
             **_session_row(s, _summary_state(s), teams.get(str(s.node_id))),
             "subagents": _subagent_counts(counts.get(str(s.node_id))),
             # SW-116: the jobs of the node, apart from its sub-agents.
             "jobs": _job_counts(job_counts.get(str(s.node_id))),
             "tasks": tasks.get(str(s.node_id), []),
-        } for s in kept] + (outside.contexts if outside else []),
+        } for s in kept]
+        # SW-107c: the kept nodes come after the listed ones, with no run row.
+        + [_kept_row(k, teams.get(k.node_id)) for k in stays]
+        + (outside.contexts if outside else []),
         "runs": [_run_row(r, view)
                  for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
         # SW-115: each line gives its kind, by the role of the node at ``to``.
-        "lines": _line_rows(shown_lines, {str(s.node_id): s.role for s in kept}),
+        "lines": _line_rows(shown_lines, {str(s.node_id): s.role for s in [*kept, *stays]}),
         "handoffs": _handoffs_out(handoffs, view),
         "children": [_child_row(c, _tree_child_state(c, bool(c.is_open))) for c in kids],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(sessions) > MAP_SUMMARY_SESSIONS_MAX
+                      or cut > 0
                       or len(lines) > MAP_SUMMARY_SESSIONS_MAX
                       or len(pairs) > MAP_SUMMARY_SESSIONS_MAX
                       or len(handoffs) > MAP_HANDOFFS_MAX
@@ -1994,7 +2136,10 @@ def _leaf_name(paths: dict[str, list[dict[str, str]]], project_id: str) -> str |
     return _line(path[-1].get("name")) or None
 
 
-async def _outside_project(db: Any, vis: Any, read: Any, nodes: list[str]) -> _Outside:
+async def _outside_project(
+    db: Any, vis: Any, read: Any, nodes: list[str], *,
+    held: set[str] | None = None, outside_open: set[str] | None = None,
+) -> _Outside:
     """AMR-5b (``agent_coordination.md`` §3.12.8, G8). The orchestrator of a
     listed lane whose run is outside the project.
 
@@ -2013,13 +2158,26 @@ async def _outside_project(db: Any, vis: Any, read: Any, nodes: list[str]) -> _O
     The project of a context node is that of its newest current run outside
     the scoped subtree whose project ``Visibility.project_clause`` keeps. With
     no such run, it is ``None``. A project of the scope is never named.
+
+    SW-107c. *held* holds the nodes that the keep rule may list in the scope
+    (:func:`_kept_nodes`). Step 3 still reads them: a node that it lists stays
+    a context row, and the caller does not keep it. Step 3 never makes a row
+    for a node of *held* that it does not list, and the line of such a node
+    stays, because the caller may keep the node. The caller drops that line
+    when the node does not fit. *outside_open* holds the dispatcher runs of
+    the OPEN runs of the listed nodes that the scoped ``seen`` does not hold
+    (P8). When step 3 does not list the node of such a run, the run of step
+    2 still gives its context row, with its name and its person.
     """
+    held = held or set()
+    outside_open = outside_open or set()
     refs = await read(_MAP_OUTSIDE_REFS_SQL, nodes=nodes)
     if not refs:
         return _Outside([], set(), False)
     found = await read(_MAP_DISPATCHERS_SQL, wide=True, only=_THESE_RUNS,
                        refs=sorted({str(r.ref) for r in refs}))
     by_run = {str(d.id): str(d.node_id) for d in found}
+    run_of = {str(d.id): d for d in found}
     resolved = sorted({(by_run[str(r.ref)], str(r.to_id)) for r in refs
                        if str(r.ref) in by_run and by_run[str(r.ref)] != str(r.to_id)})
     over = len(resolved) > MAP_SUMMARY_SESSIONS_MAX
@@ -2030,9 +2188,19 @@ async def _outside_project(db: Any, vis: Any, read: Any, nodes: list[str]) -> _O
     if wanted:
         rows = await read(_MAP_SUMMARY_SQL, wide=True, node=_CONTEXT_NODES,
                           ctx=wanted, cap=len(wanted))
-        names = await _context_projects(db, vis, read, [str(c.node_id) for c in rows])
-        contexts = [_context_row(c, names.get(str(c.node_id))) for c in rows]
-    shown = listed | {c["id"] for c in contexts}
+        got = {str(c.node_id) for c in rows}
+        # P8: the dispatcher of an open lane, outside the scope, that step 3
+        # does not list. One row for each node, from one of its runs.
+        late: dict[str, Any] = {}
+        for ref in sorted(outside_open & set(by_run)):
+            node = by_run[ref]
+            if node in wanted and node not in got and node not in held:
+                late.setdefault(node, run_of[ref])
+        names = await _context_projects(
+            db, vis, read, [str(c.node_id) for c in rows] + sorted(late))
+        contexts = [_context_row(c, names.get(str(c.node_id))) for c in rows] + [
+            _context_row(late[n], names.get(n)) for n in sorted(late)]
+    shown = listed | {c["id"] for c in contexts} | held
     kept = {p for p in pairs if p[0] in shown}
     times: dict[tuple[str, str], Any] = {}
     for r in refs:
@@ -2061,6 +2229,32 @@ async def _context_projects(db: Any, vis: Any, read: Any, ctx: list[str]) -> dic
     return names
 
 
+async def _kept_node_of(read: Any, node_id: str, scoped: bool) -> SimpleNamespace | None:
+    """SW-107c P7. The kept node *node_id* of the summary in the scope of the
+    read, or ``None``. It runs the keep rule of :func:`_agent_map_summary`:
+    the summary sessions with their cap, then the keep read of their refs.
+    So the node id stays the same opaque id, and a node that the viewer
+    cannot see gives ``None``. It reads only when the summary does not list
+    the node. The cap of the room does not apply: the rule decides alone."""
+    every = await read(_MAP_SUMMARY_SQL, MAP_SUMMARY_SESSIONS_MAX + 1)
+    refs = _open_refs(every[:MAP_SUMMARY_SESSIONS_MAX])
+    if not refs:
+        return None
+    named = await read(_MAP_KEEP_SQL, 0, only=_keep_only(scoped), refs=refs)
+    held = _kept_nodes(named, {str(s.node_id) for s in every})
+    return next((k for k in held if k.node_id == node_id), None)
+
+
+def _merge_runs(runs: list[Any], named: list[Any]) -> list[Any]:
+    """SW-107c P7. The runs of a kept node in ``cur`` and its named runs D,
+    each run once, in the order of :data:`_CUR_RUN_ORDER`. A kept node has no
+    open run, so that order is the end, newest first, then the id. The caller
+    applies the cap of :data:`MAP_RUNS_MAX`."""
+    by_id = {str(r.id): r for r in [*runs, *named]}
+    rows = sorted(by_id.values(), key=lambda r: str(r.id), reverse=True)
+    return sorted(rows, key=lambda r: _time_rank(r.life_at))
+
+
 async def _agent_map_session(
     user: UserContext, *, project_id: str | None, node_id: str,
 ) -> dict[str, Any]:
@@ -2070,6 +2264,11 @@ async def _agent_map_session(
     is a name for a node, never a grant: the rows come through the ONE ``seen``
     text, so a node that the caller may not see gives the empty map, as an id
     that no node has. ``lines`` is empty.
+
+    SW-107c P7: a node that the summary does not list may be a kept node
+    (:func:`_kept_node_of`), by the same keep rule in the same scope. Its
+    ``runs`` are its runs in ``cur`` and its named runs D, each once.
+    ``count`` is 0, and ``can_release`` is False, because no run is open.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -2082,15 +2281,21 @@ async def _agent_map_session(
             params["pid"] = project_id
 
         async def read(template: str, cap: int, node: str = "true",
-                       hand_task: str = "") -> list[Any]:
+                       hand_task: str = "", only: str | None = None,
+                       **more: Any) -> list[Any]:
             sql = _map_sql(template, vis=vis, admin=admin, scoped=scoped, node=node,
-                           hand_task=hand_task)
-            return list((await db.execute(text(sql), {**params, "cap": cap})).fetchall())
+                           hand_task=hand_task, only=only)
+            return list((await db.execute(
+                text(sql), {**params, **more, "cap": cap})).fetchall())
 
-        sessions = await read(_MAP_SUMMARY_SQL, 1, node="node_id = :node_id")
-        if not sessions:
+        sessions: list[Any] = await read(_MAP_SUMMARY_SQL, 1, node="node_id = :node_id")
+        held = None if sessions else await _kept_node_of(read, node_id, scoped)
+        if not sessions and held is None:
             return _empty_map(viewer)
         runs = await read(_MAP_NODE_RUNS_SQL, MAP_RUNS_MAX + 1)
+        if held is not None:
+            sessions = [held]
+            runs = _merge_runs(runs, held.runs)
         children = await read(_MAP_NODE_CHILDREN_SQL, MAP_CHILDREN_MAX + 1)
         # SW-62 item 4: offer the release of the session only when the flag
         # is on and the end rule lets the caller end one open run of it.
@@ -2115,6 +2320,7 @@ async def _agent_map_session(
             _child_row(c, _child_state(c, bool(c.is_open)))
             for c in children[:MAP_CHILDREN_MAX]
         ],
+        # SW-107c: a kept node counts no run (``total_runs`` is 0).
         "count": int(sessions[0].total_runs or 0),
         "truncated": (len(runs) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
                       or len(handoffs) > MAP_HANDOFFS_MAX),
@@ -2197,6 +2403,13 @@ async def _agent_map(
     children pass their cap. For the runs it counts the LISTED runs only. When more than
     :data:`MAP_RUNS_MAX` runs are quiet and ``show_quiet`` is off,
     ``truncated`` is False while ``count`` is over the cap.
+
+    SW-107c (§3.12.10, "Node lifetime"): ``sessions`` also holds the kept
+    nodes of :func:`_kept_nodes`, after every node with an open run. Each
+    reads ``done`` or ``failed`` (:func:`_summary_state`), counts no run and
+    counts in ``people`` only. They share :data:`MAP_SESSIONS_MAX`, and a kept
+    node that does not fit sets ``truncated``. They join ``:nodes`` of
+    :data:`_MAP_LINES_SQL`, so a lane keeps its line and its team.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -2228,10 +2441,20 @@ async def _agent_map(
         )).fetchall())
         kept = sessions[:MAP_SESSIONS_MAX]
         nodes = {str(s.node_id) for s in kept}
+        # SW-107c: the node of a dispatcher stays while one of its lanes is open.
+        refs = _open_refs(kept)
+        named = list((await db.execute(
+            text(_map_sql(_MAP_KEEP_SQL, vis=vis, admin=admin, scoped=scoped,
+                          only=_keep_only(scoped))),
+            {**params, "refs": refs},
+        )).fetchall()) if refs else []
+        held = _kept_nodes(named, {str(s.node_id) for s in sessions})
+        stays = held[:max(0, MAP_SESSIONS_MAX - len(kept))]
         # SW-107: one step from each listed node, and both ends listed.
         lines = list((await db.execute(
             text(_map_sql(_MAP_LINES_SQL, vis=vis, admin=admin, scoped=scoped)),
-            {**params, "nodes": sorted(nodes), "cap": MAP_RUNS_MAX + 1},
+            {**params, "nodes": sorted(nodes | {k.node_id for k in stays}),
+             "cap": MAP_RUNS_MAX + 1},
         )).fetchall()) if nodes else []
         listed = [r for r in runs[:MAP_RUNS_MAX] if str(r.node_id) in nodes]
         # SW-110: the children of the LISTED runs only, through ``live``.
@@ -2254,12 +2477,14 @@ async def _agent_map(
     pairs = [(str(x.from_id), str(x.to_id)) for x in lines[:MAP_RUNS_MAX]]
     teams = _teams(pairs, {(str(x.from_id), str(x.to_id)): x.last_at for x in lines})
     return {
-        "people": _people_of(kept),
+        "people": _people_of([*kept, *stays]),
         "sessions": [_session_row(s, _session_state(s), teams.get(str(s.node_id)))
-                     for s in kept],
+                     for s in kept]
+        # SW-107c: the kept nodes come after every node with an open run.
+        + [_session_row(k, _summary_state(k), teams.get(k.node_id)) for k in stays],
         "runs": [_run_row(r, view) for r in listed],
         # SW-107: who dispatched whom, from session node to session node.
-        "lines": _line_rows(pairs, {str(s.node_id): s.role for s in kept}),
+        "lines": _line_rows(pairs, {str(s.node_id): s.role for s in [*kept, *stays]}),
         # SW-118: who handed work to whom, in the last 24 hours.
         "handoffs": _handoffs_out(handoffs, view),
         # SW-110: the sub-agents of the listed runs. ``count`` counts parent
@@ -2267,6 +2492,7 @@ async def _agent_map(
         "children": [_child_row(c, MAP_CHILD_STATE) for c in children[:MAP_CHILDREN_MAX]],
         "count": int(sessions[0].total_runs or 0) if sessions else 0,
         "truncated": (len(runs) > MAP_RUNS_MAX or len(sessions) > MAP_SESSIONS_MAX
+                      or len(held) > len(stays)
                       or len(lines) > MAP_RUNS_MAX or len(children) > MAP_CHILDREN_MAX
                       or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,

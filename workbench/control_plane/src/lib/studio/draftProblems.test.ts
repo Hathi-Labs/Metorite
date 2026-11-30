@@ -5,6 +5,8 @@
  * Mutation 2: drop the unknown-object check of a view. "errors on a view of an unknown object" turns red.
  * Mutation 3: count a warning as an error in `countProblems`. "counts errors and warnings apart" turns red.
  * Mutation 4: change the header words in `problemsLine`. "writes the header" turns red.
+ * Mutation 7: drop the `checkHeaderCounts` call. "warns on a header count with no list action" turns red.
+ * Mutation 8: test `uses` with no `verbMap`. "warns when the only list action sets a value" turns red.
  */
 import { describe, expect, it } from "vitest";
 
@@ -63,6 +65,31 @@ describe("checkDraft", () => {
     const m = { ...ok, objects: [{ name: "m", fields: [{ key: "s", type: "select" }] }], actions: [] };
     expect(only(m, "warning")).toEqual(["$.objects[0].fields[0].options", "$.actions"]);
     expect(only(m, "error")).toEqual([]);
+  });
+
+  const counted = (actions: unknown[], count: unknown = { object: "m" }) => ({
+    ...ok, actions, pages: [{ id: "home", cells: [{ view: "v" }], header: { text: "Hi.", count } }],
+  });
+  const AT = "$.pages[0].header.count.object";
+
+  it("warns on a header count with no list action, and names the fix", () => {
+    const p = checkDraft(counted([{ id: "g", uses: "object:m.get" }])).filter((x) => x.path === AT);
+    expect(p).toEqual([{
+      severity: "warning", path: AT,
+      message: "The header count of the home page does not show. Add an action that uses object:m.list.",
+    }]);
+  });
+
+  it("warns when the only list action sets a value, because the door leaves it out", () => {
+    const m = counted([{ id: "l", uses: "object:m.list", set: {} }]);
+    expect(only(m, "warning")).toContain(AT);
+  });
+
+  it("does not warn with a list action, with no count, or for an object that the app does not have", () => {
+    expect(checkDraft(counted(ok.actions))).toEqual([]);
+    expect(only(counted([], null), "warning")).not.toContain(AT);
+    expect(only(counted([], { object: "zz" }), "warning")).not.toContain(AT);
+    expect(() => checkDraft({ ...ok, pages: [null, 3, { header: 4 }, { header: { count: "x" } }] })).not.toThrow();
   });
 
   it("warns on a draft over what a chat holds", () => {
