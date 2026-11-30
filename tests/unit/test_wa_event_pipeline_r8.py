@@ -17,6 +17,9 @@ R7 fences named here:
 * ``wa-org-number-dark``: with ``WHATSAPP_BOTS_ORGS`` off for the org, an
   org-number batch writes no row and answers 200.
 * ``wa-org-number-no-hook``: an org number runs no post-sync hook.
+* ``wa-org-number-one-transaction``: a failed message write leaves no ledger
+  row, so the resend writes both.
+* ``wa-org-number-replay``: a known event id never reaches the message write.
 * ``wa-org-number-readers``: the enrichment sweep, the group job and the
   graph forms skip an org account. The connection list shows it at org
   scope. No member route lists it. A member connect cannot claim it.
