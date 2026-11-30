@@ -4066,6 +4066,12 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
 > stand.
 
+> **Amended for CRM, Email and Projects (owner, 2026-11-30, RSA).** The
+> specialist assistants of these three apps retire, so item 2 no longer
+> holds for them. The one assistant holds their tools as packs.
+> `specs/one_assistant_context.md` §10 holds the audit, the slices and the
+> flag. A decision record that names D117 is still owed.
+
 **The question:** does the member talk to one assistant with specialists
 behind it, or to each specialist directly?
 
