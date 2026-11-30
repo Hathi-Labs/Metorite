@@ -24,29 +24,45 @@ reviewer and the time (``pm_tasks.agent_reviewer``,
 ``pm_tasks.agent_review_requested_at``). A person's move is never redirected.
 Two doors call :func:`redirect_for`: the PATCH of a task (``tasks.py``, which
 serves ``set_task_status``, ``update_task`` and ``update_tasks``) and the report
-of a Check (``checks.py``). Every other door that moves a status is off the MCP
-edge, so a signed agent cannot reach it (``agent_oauth.MCP_WRITE_ROUTES``).
+of a Check (``checks.py``). Two more doors on the MCP edge move a status, and
+neither gives done. ``move_tasks`` refuses a signed agent's landing in done
+and a move out of a reviewed project (:func:`refuse_agent_move`,
+:func:`refuse_agent_move_out`). ``release_task`` moves the task only to a
+review lane, a To Do lane or the lane that its claim left, and never to a
+closing lane (``core.lane_like``). Such a move ends a wait (below), so the
+next done of the agent is redirected again.
 
 **The review lane.** The first status of category ``in_progress`` in the
-task's own status set whose name holds ``review`` in any case, in lane order
-(``core.status_order_sql``). This is the convention that the MCP routine
-already teaches (``agent_edge/prompts.py``). With no such lane the setting does
-nothing: the agent's done goes to done as before, and the answer says so.
+task's own status set with a word of its name that starts with ``review`` in
+any case, in lane order (``core.status_order_sql``). "In review" and "Code
+review" match, and "Preview" does not. It is the one word-start rule of RA-3
+(``analytics_waiting.review_lane_sql``), and ``core.pick_lane`` of
+``release_task`` holds the same rule. This is the convention that the MCP
+routine already teaches (``agent_edge/prompts.py``). With no such lane the
+setting does nothing: the agent's done goes to done as before, and the answer
+says so.
 
-**The approve.** The named reviewer, or a lead of the project or of an
-ancestor, approves (``authority.assert_may_approve_agent_work``). Everybody
-else gets 403. A signed agent and a run with no person present get 403 before
-any read. The approve clears the wait in ONE conditional UPDATE, so a second
-approve finds nothing to approve (409). Then it moves the task to the first
-``done`` lane of its set and closes the open agent run of the task
-(``agent_runs.close_reviewed_run``), in the same transaction.
+**The approve.** On the approve route, the named reviewer, or a lead of the
+project or of an ancestor, approves (``authority.assert_may_approve_agent_work``).
+Every other caller of THIS ROUTE gets 403. A signed agent and a run with no
+person present get 403 before any read. The approve clears the wait in ONE
+conditional UPDATE, so a second approve finds nothing to approve (409). Then
+it moves the task to the first ``done`` lane of its set and closes the open
+agent run of the task (``agent_runs.close_reviewed_run``), in the same
+transaction. The 403 guards this route only: a person who can write the task
+can also end the wait by a status move (the next paragraph).
 
 **A wait ends on any other move.** A status move through
 ``core.apply_status_transition`` that is not the redirect clears the wait: the
-PATCH, Mark done, the bulk edit and workflows. So a person who moves the task
-by hand, to done or back to work, decides the review too. A move across
-projects with two status sets writes ``status_id`` directly and does not clear
-the wait. The next status move does (a known gap, with the flag off).
+PATCH, Mark done, the bulk edit and workflows. So a person who can write the
+task and moves it by hand, to done or back to work, decides the review too,
+also when that person is not the reviewer or a lead. An agent ends a wait
+only by a move to another open lane or by ``release_task``, and neither gives
+done. Whether the PATCH refuses the done of such a person on a waiting task
+is an open choice of the owner, before ``AGENT_POLICY_ORGS`` names an org
+(spec SW-18a, "Who decides"). A move across projects with two status sets
+writes ``status_id`` directly and does not clear the wait. The next status
+move does (a known gap, with the flag off).
 
 Dark twice: while ``agent_review_enabled`` is off (``agent_oauth.agent_review_enabled``,
 the one reader), the approve answers 404 and :func:`redirect_for` returns None.
@@ -91,9 +107,6 @@ from gateway.routes.projects.core import (
 )
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
-
-#: The word that names a review lane, matched in any case.
-REVIEW_WORD = "review"
 
 #: The outcome of an agent's done while the setting is on: the move landed in
 #: the review lane, or the set has no review lane and the move went to done.
@@ -235,18 +248,30 @@ async def _reviewer_sees(db: Any, reviewer: str, project_id: str) -> bool:
 
 # ── The review lane ─────────────────────────────────────────────────────────
 
-_REVIEW_LANE_SQL = (
-    "SELECT * FROM pm_task_statuses"
-    " WHERE project_id = CAST(:owner AS uuid) AND category = :started"
-    "   AND strpos(lower(name), :word) > 0"
-    f" ORDER BY {status_order_sql()} LIMIT 1"
-)
+def _review_lane_sql() -> str:
+    """The first review lane of one status set, in lane order.
+
+    The lane rule is the one word-start rule of RA-3
+    (``analytics_waiting.review_lane_sql``): "In review" and "Code review"
+    match, and "Preview" does not. ``core.pick_lane`` is its Python twin for
+    ``release_task``. The SQL binds ``:owner`` and ``:started_cat``.
+    """
+    # Imported here: `analytics_waiting` imports `agent_runs`, which imports
+    # `tasks`, and `tasks` imports this module. A module import makes a cycle.
+    from gateway.routes.projects.analytics_waiting import review_lane_sql
+
+    return (
+        "SELECT s.* FROM pm_task_statuses s"
+        " WHERE s.project_id = CAST(:owner AS uuid)"
+        f" AND {review_lane_sql('s')}"
+        f" ORDER BY {status_order_sql('s')} LIMIT 1"
+    )
 
 
 async def review_lane_of_set(db: Any, owner_id: str) -> Any | None:
     """The review lane of the status set that *owner_id* owns, or ``None``."""
-    return (await db.execute(text(_REVIEW_LANE_SQL), {
-        "owner": owner_id, "started": STARTED_CATEGORY, "word": REVIEW_WORD,
+    return (await db.execute(text(_review_lane_sql()), {
+        "owner": owner_id, "started_cat": STARTED_CATEGORY,
     })).fetchone()
 
 
@@ -336,27 +361,49 @@ async def review_target(db: Any, user: UserContext, task: Any, new_status: Any
 
 
 def attach_review_outcome(row: dict[str, Any], redirect: Redirect | None) -> None:
-    """Put ``agent_review`` on the answer of a PATCH, only when the rule ran."""
-    if redirect is not None:
-        row["agent_review"] = redirect.wire()
+    """Put ``agent_review`` on the answer of a PATCH or a Check report, only
+    when the rule ran.
+
+    *row* is the answer, read after :func:`record_request`. When the redirect
+    has a review lane but the task is not in it, no wait holds: a person
+    approved or moved the task while this request ran. Then the answer holds
+    no ``agent_review``, so it never says that the task waits for review.
+    """
+    if redirect is None:
+        return
+    if redirect.lane is not None and str(row.get("status_id")) != str(redirect.lane.id):
+        return
+    row["agent_review"] = redirect.wire()
 
 
+#: The wait starts only on a task that is still in the review lane and has no
+#: wait. The lane guard stops a race: an approve that commits after the PATCH
+#: read the task leaves it done with no wait, and READ COMMITTED would let a
+#: guard on the wait alone match that done task.
 _REQUEST_SQL = (
     "UPDATE pm_tasks SET agent_reviewer = :reviewer, agent_review_requested_at = now(),"
     " updated_at = now()"
     " WHERE id = CAST(:tid AS uuid) AND agent_review_requested_at IS NULL"
+    "   AND status_id = CAST(:lane AS uuid)"
     " RETURNING id"
 )
 
 
 async def record_request(db: Any, user: UserContext, task_id: str, redirect: Redirect
                          ) -> bool:
-    """Start the wait on *task_id*, once, with one system line. A wait that
-    already holds keeps its reviewer and its time. True when it wrote."""
+    """Start the wait on *task_id*, once, with one system line. True when it
+    wrote.
+
+    False, with no write and no system line, when the redirect has no lane,
+    when a wait already holds (it keeps its reviewer and its time), or when
+    the task is no longer in the review lane (a person approved or moved it
+    first). The caller reads the row again, and :func:`attach_review_outcome`
+    then claims no wait for a task that left the lane.
+    """
     if redirect.lane is None:
         return False
     started = (await db.execute(text(_REQUEST_SQL), {
-        "tid": task_id, "reviewer": redirect.reviewer,
+        "tid": task_id, "reviewer": redirect.reviewer, "lane": str(redirect.lane.id),
     })).fetchone()
     if started is None:
         return False
@@ -453,10 +500,15 @@ async def refuse_agent_move(db: Any, user: UserContext, task: Any, dest_project_
 
 async def settle_review(db: Any, user: UserContext, task_id: str, before: Any,
                         redirect: Redirect | None, moved: Any, row: Any) -> Any:
-    """:func:`settle_after_move`, then the task row for the answer: read again
-    when the wait changed, so the answer carries the version that counts,
-    else *row* as it came."""
-    if await settle_after_move(db, user, task_id, before, redirect, moved):
+    """:func:`settle_after_move`, then the task row for the answer.
+
+    The row is read again whenever the redirect has a review lane: after a
+    write, for the version that counts, and after no write, for the status
+    that holds now. A person's approve can commit while this PATCH runs, and
+    the answer must then show the task done with no wait. Else *row* as it
+    came."""
+    await settle_after_move(db, user, task_id, before, redirect, moved)
+    if redirect is not None and redirect.lane is not None:
         return await require_row(db, "pm_tasks", task_id, "Task")
     return row
 

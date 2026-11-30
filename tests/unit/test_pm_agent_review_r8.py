@@ -8,7 +8,8 @@ of the SW-94 store (default false), and the default reviewer is the key
 and ``agent_policies.policy_for`` reads them: the project, each parent, the
 org, then the default. With the setting on, a SIGNED agent's move to done
 lands in the review lane of the task's own status set: the first
-``in_progress`` status whose name holds "review". With no such lane the move
+``in_progress`` status with a word of its name that starts with "review"
+(the RA-3 rule: "Preview" does not count). With no such lane the move
 goes to done, with a note. A person's move is never redirected. The named
 reviewer, or a lead of the project or of an ancestor, approves: the task
 moves to done and the open agent run closes. Everybody else gets 403. Dark
@@ -54,6 +55,13 @@ Run::
   ``test_a_reviewer_who_cannot_open_the_project_is_dropped``.
 * R19. ``G/agent_review.py``: ``needs_review`` ignores *project_id*.
   ``test_an_agent_move_does_not_skip_the_review`` (the landing in done).
+* R20. ``G/agent_review.py``: ``_review_lane_sql`` matches "review" as a
+  substring (``strpos``). ``test_a_preview_lane_is_not_the_review_lane`` and
+  ``test_a_board_with_only_a_preview_lane_has_no_review_lane``.
+* R21. ``G/agent_review.py``: ``_REQUEST_SQL`` drops the lane guard.
+  ``test_an_approve_first_leaves_no_wait_on_a_done_task``.
+* R22. ``G/agent_review.py``: ``attach_review_outcome`` ignores the status of
+  the answer. ``test_the_answer_claims_no_wait_for_a_task_out_of_the_lane``.
 """
 from __future__ import annotations
 
@@ -191,9 +199,16 @@ class TestTheRecords:
                 ap.check_value(spec, bad)
 
     def test_the_review_word_and_codes(self):
+        import inspect
+
         from gateway.routes.projects import agent_review, checks
 
-        assert agent_review.REVIEW_WORD == "review"
+        # The review lane takes the one word-start rule of RA-3, not a word
+        # of its own (SW-18a fix round 2).
+        assert not hasattr(agent_review, "REVIEW_WORD")
+        src = inspect.getsource(agent_review)
+        assert "from gateway.routes.projects.analytics_waiting import review_lane_sql" in src
+        assert "strpos(" not in src
         assert checks.WAITING_REVIEW in tools.CHECK_NOT_CLOSED
         assert agent_review.OUTCOME_REVIEW_REQUESTED == "review_requested"
         assert agent_review.OUTCOME_NO_REVIEW_LANE == "no_review_lane"
@@ -222,6 +237,30 @@ class TestTheRecords:
         for name in ("pr-check.yml", "deploy.yml"):
             workflow = (_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
             assert re.search(r"--lists-from-fences\b", workflow), name
+
+
+class TestTheAnswer:
+    def test_the_answer_claims_no_wait_for_a_task_out_of_the_lane(self):
+        """A person's approve can commit while an agent's PATCH runs. The
+        answer then shows the task out of the review lane, and it must not
+        say that the task waits."""
+        from gateway.routes.projects import agent_review
+
+        lane = SimpleNamespace(id="11111111-1111-1111-1111-111111111111")
+        redirect = agent_review.Redirect(lane=lane, reviewer=REVIEWER)
+        waits = {"status_id": lane.id}
+        agent_review.attach_review_outcome(waits, redirect)
+        assert waits["agent_review"]["outcome"] == "review_requested"
+        left = {"status_id": "22222222-2222-2222-2222-222222222222"}
+        agent_review.attach_review_outcome(left, redirect)
+        assert "agent_review" not in left
+        # With no review lane the note says so, whatever the status.
+        none = {"status_id": left["status_id"]}
+        agent_review.attach_review_outcome(none, agent_review.Redirect(lane=None, reviewer=None))
+        assert none["agent_review"]["outcome"] == "no_review_lane"
+        quiet: dict[str, Any] = {"status_id": lane.id}
+        agent_review.attach_review_outcome(quiet, None)
+        assert "agent_review" not in quiet
 
 
 class TestTheEdgeTexts:
@@ -280,7 +319,8 @@ async def seeded(live, review_on):
     "Off" gets no row, so it reads the default, false."""
     if not getattr(live, "policies_saved", False):
         for project, reviewer in ((live.team, REVIEWER), (live.plain, REVIEWER),
-                                  (live.open, None)):
+                                  (live.open, None), (live.preview, None),
+                                  (live.preview_only, None)):
             await _save(live, LEAD, _policy("review_required", "project", project, True))
             if reviewer is not None:
                 await _save(live, LEAD, _policy("review_reviewer", "project", project, reviewer))
@@ -322,7 +362,7 @@ def world():
     for who in (MEMBER, REVIEWER, LEAD, OTHER):
         a.member(who, ["feature:projects"])
     a.member(ADMIN, ["feature:projects", "admin:settings:manage"])
-    names = ("Team", "Plain", "Off", "Open")
+    names = ("Team", "Plain", "Off", "Open", "Preview", "Preview only")
     projects = {name: a.project(name, in_space=True) for name in names}
     for project in projects.values():
         space = a.root(project)
@@ -330,7 +370,7 @@ def world():
             _grant(a, space, who)
         a.one("UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid) RETURNING id",
               l=LEAD, p=space)
-    team, plain, off, open_ = (projects[n] for n in names)
+    team, plain, off, open_, preview, preview_only = (projects[n] for n in names)
     s = SimpleNamespace(
         todo=a.status(team, "To do", "todo", 0),
         doing=a.status(team, "Doing", "in_progress", 1),
@@ -346,6 +386,15 @@ def world():
         n_doing=a.status(open_, "Doing", "in_progress", 1),
         n_review=a.status(open_, "Needs review", "in_progress", 2),
         n_done=a.status(open_, "Done", "done", 3),
+        # RA-3: "Preview" and "In preview" come first and are not review lanes.
+        v_doing=a.status(preview, "Doing", "in_progress", 1),
+        v_preview=a.status(preview, "Preview", "in_progress", 2),
+        v_in_preview=a.status(preview, "In preview", "in_progress", 3),
+        v_review=a.status(preview, "In review", "in_progress", 4),
+        v_done=a.status(preview, "Done", "done", 5),
+        q_doing=a.status(preview_only, "Doing", "in_progress", 1),
+        q_preview=a.status(preview_only, "Preview", "in_progress", 2),
+        q_done=a.status(preview_only, "Done", "done", 3),
     )
     b = w._Seeder(eng, other_org)
     b.number = 200_000
@@ -356,7 +405,8 @@ def world():
     b.one("UPDATE pm_tasks SET agent_review_requested_at = now(), agent_reviewer = :r"
           " WHERE id = CAST(:t AS uuid) RETURNING id", r=REVIEWER, t=b_task)
     world_ = SimpleNamespace(admin=eng, org=org, seeder=a, team=team, plain=plain, off=off,
-                             open=open_, s=s, c={}, tok={}, task=a.task, b_task=b_task)
+                             open=open_, preview=preview, preview_only=preview_only,
+                             s=s, c={}, tok={}, task=a.task, b_task=b_task)
     for name, scopes in (("write", w.WRITE_SCOPES), ("read", ("projects:read",))):
         world_.c[name], world_.tok[name] = a.connection(scopes=scopes)
     world_.app_dsn = admin_url.set(
@@ -517,6 +567,69 @@ class TestTheRedirectOnARealDatabase:
         assert "no in progress status whose name says review" in body["agent_review"]["note"]
         row = _row(live, task)
         assert row.completed_at is not None and row.agent_review_requested_at is None
+
+    async def test_a_preview_lane_is_not_the_review_lane(self, live):
+        """RA-3: the review lane is a word that starts with "review", not a
+        substring. "Preview" and "In preview" come first in lane order, and
+        the done still lands in "In review"."""
+        task = live.task(live.preview, live.s.v_doing, "sw18a preview first")
+        got = await _agent_done(live, task, live.s.v_done)
+        assert got["status"]["id"] == live.s.v_review
+        assert got["review"]["outcome"] == "review_requested"
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.v_review and row.completed_at is None
+        assert row.agent_review_requested_at is not None
+
+    async def test_a_board_with_only_a_preview_lane_has_no_review_lane(self, live):
+        task = live.task(live.preview_only, live.s.q_doing, "sw18a preview only")
+        got = await _agent_done(live, task, live.s.q_done)
+        assert got["status"]["id"] == live.s.q_done
+        assert got["review"]["outcome"] == "no_review_lane"
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.q_done and row.completed_at is not None
+        assert row.agent_review_requested_at is None
+
+    async def test_an_approve_first_leaves_no_wait_on_a_done_task(self, live):
+        """P2-3 of the review, the race made exact. An agent's second done
+        read the task in the review lane with a wait. A person's approve then
+        committed: no wait, and the task is done. The late wait write must
+        match nothing, write no system line, and the answer must claim no
+        wait. Without the lane guard, READ COMMITTED lets the write match."""
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.db import tenant_session
+        from gateway.routes.projects import agent_review
+
+        task = live.task(live.team, live.s.done, "sw18a approve first")
+        # The row as the PATCH read it, before the approve.
+        stale = SimpleNamespace(id=task, status_id=live.s.review)
+        redirect = agent_review.Redirect(lane=SimpleNamespace(id=live.s.review),
+                                         reviewer=REVIEWER)
+        agent = SimpleNamespace(email=MEMBER, agent=object())
+
+        async def go() -> tuple[bool, Any]:
+            token = bind_tenant(live.org)
+            try:
+                async with tenant_session() as db:
+                    wrote = await agent_review.record_request(db, agent, task, redirect)
+                    row = await agent_review.settle_review(
+                        db, agent, task, stale, redirect, None, stale)
+                    return wrote, row
+            finally:
+                release_tenant(token)
+        wrote, row = await t._in_scope(live, go)
+        assert wrote is False
+        assert str(row.status_id) == live.s.done
+        answer: dict[str, Any] = {"status_id": str(row.status_id)}
+        agent_review.attach_review_outcome(answer, redirect)
+        assert "agent_review" not in answer
+        after = _row(live, task)
+        assert str(after.status_id) == live.s.done
+        assert after.agent_reviewer is None and after.agent_review_requested_at is None
+        with live.admin.begin() as c:
+            lines = c.execute(text(
+                "SELECT count(*) FROM pm_activities WHERE task_id = CAST(:t AS uuid)"
+                " AND type = 'system'"), {"t": task}).scalar()
+        assert lines == 0
 
     async def test_a_person_done_is_never_redirected(self, live):
         task = live.task(live.team, live.s.doing, "sw18a person done")
