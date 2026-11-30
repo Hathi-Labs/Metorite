@@ -42,12 +42,14 @@ vi.mock("@/components/ControlLink", () => ({
   },
 }));
 
+import ChatEntityPill from "@/components/ChatEntityPill";
 import ConfirmationCard from "@/components/ConfirmationCard";
 import FencedText from "@/components/FencedText";
 import MarkdownMessage, { MarkdownBody } from "@/components/MarkdownMessage";
 import MessageBubble from "@/components/MessageBubble";
 import type { ChatMessage } from "@/hooks/useAgentChat";
 import EntityPill, { PillNavigateContext } from "@/components/ui/EntityPill";
+import { buildEntityIndex, EMPTY_INDEX } from "@/lib/entityIndex";
 import { agentAuthor, askedTaskAgent, taskRefModeForTurn } from "@/lib/projectsAgent";
 import { onChatLink } from "@/lib/shell/assistant";
 import {
@@ -229,8 +231,8 @@ describe("cause 1: the main chat's answer links its task numbers", () => {
 const uid = (n: number, k = 0) => `${String(k).padStart(8, "0")}-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 /** A task row, as a Projects read prints it. */
-const printed = (number: number, title: string, id = uid(number)) =>
-  [`- #${number} «${title}» · status «Backlog» · backlog`, `  full_id: ${id}`].join("\n");
+const printed = (number: number, title: string, id = uid(number), status = "Backlog") =>
+  [`- #${number} «${title}» · status «${status}» · backlog`, `  full_id: ${id}`].join("\n");
 
 /** One finished Projects read of the turn. */
 const read = (rows: string[], name = "list_tasks") =>
@@ -321,6 +323,36 @@ describe("task 1595: the word task names a task the reply used", () => {
     expect(main.match(new RegExp(`>${WORDS_235}<`, "g"))).toHaveLength(1);
   });
 
+  it("links a used task past a colon, in the main chat too, with one pill", () => {
+    const events = [read([printed(12, "Fix the login", uid(12))])];
+    for (const html of [
+      mainChat("Created task 12: «Fix the login».", "orchestrator", events),
+      projectsChat("Created task 12: «Fix the login».", events),
+    ]) {
+      expect(hrefs(html)).toEqual([uid(12)]);
+      expect(html.match(/>Fix the login</g)).toHaveLength(1);
+    }
+  });
+
+  it("keeps the person and the status pill after a used task's number", () => {
+    const events = [read([printed(12, "Fix the login", uid(12), "To do")])];
+    const index = buildEntityIndex(events as never);
+    for (const name of ["asha@example.com", "To do"]) {
+      const html = projectsChat(`Moved task 12 «${name}» now.`, events);
+      expect(hrefs(html)).toEqual([uid(12)]);
+      // The very pill the answer draws for that name anywhere else.
+      const pill = renderToStaticMarkup(createElement(ChatEntityPill, { text: name, index }));
+      expect(html).toContain(pill);
+      expect(hrefs(mainChat(`Moved task 12 «${name}» now.`, "orchestrator", events))).toEqual([uid(12)]);
+    }
+  });
+
+  it("keeps the `#7 «X»` pill after a `task N`", () => {
+    const events = [read([printed(12, "Fix the login"), printed(7, "Fix the extruder", uid(7))])];
+    const html = projectsChat("See task 12 #7 «Fix the extruder».", events);
+    expect(hrefs(html)).toEqual([uid(12), uid(7)]);
+  });
+
   it("a written title that disagrees leaves plain words, also for a used task", () => {
     const events = [read([printed(235, WORDS_235, idOf(235)), printed(900, "Buy milk")])];
     for (const html of [
@@ -397,7 +429,9 @@ describe("task 1595: the word task names a task the reply used", () => {
       );
       expect(hrefs(off)).toEqual([]);
       const on = renderToStaticMarkup(
-        createElement(component, { content, fences: true, taskRefs: true, sessionId: SESSION, wordForm: [] }),
+        createElement(component, {
+          content, fences: true, taskRefs: true, sessionId: SESSION, wordForm: EMPTY_INDEX,
+        }),
       );
       expect(hrefs(on)).toEqual([idOf(235)]);
     }
@@ -412,7 +446,7 @@ describe("task 1595: the word task names a task the reply used", () => {
 });
 
 describe("task 1595: the turn cases of the word-form case file", () => {
-  type Row = { number: number; title: string };
+  type Row = { number: number; title: string; status?: string };
   type TurnCase = { name: string; text: string; used: Row[]; links: number[]; asks: number[] };
   const CASES: TurnCase[] = JSON.parse(
     readFileSync(fileURLToPath(new URL("../lib/taskRefWordForm.cases.json", import.meta.url)), "utf-8"),
@@ -447,24 +481,42 @@ describe("task 1595: the turn cases of the word-form case file", () => {
   });
 
   for (const c of CASES) {
-    it(c.name, () => {
-      // Two rows with one number are two tasks, so each gets its own id.
-      const rows = c.used.map((r, k) =>
-        printed(r.number, r.title, uid(r.number, c.used.findIndex((o) => o.number === r.number) === k ? 0 : k)));
-      const { html, numbers } = asked(() =>
-        renderToStaticMarkup(
-          createElement(MessageBubble, {
-            message: turn(c.text, "projects-assistant", rows.length ? [read(rows)] : []),
-            sessionId: SCOPE,
-            entityPills: true,
-            taskRefAgent: "projects-assistant",
-          }),
-        ),
-      );
-      expect(hrefs(html).map((id) => Number(id.slice(-12)))).toEqual(c.links);
-      expect(numbers).toEqual(c.asks);
-    });
+    for (const agent of ["projects-assistant", "orchestrator"]) {
+      it(`${c.name} (${agent})`, () => {
+        // Two rows with one number are two tasks, so each gets its own id.
+        const rows = c.used.map((r, k) => printed(
+          r.number, r.title,
+          uid(r.number, c.used.findIndex((o) => o.number === r.number) === k ? 0 : k),
+          r.status,
+        ));
+        const { html, numbers } = asked(() =>
+          renderToStaticMarkup(
+            createElement(MessageBubble, {
+              message: turn(c.text, agent, rows.length ? [read(rows)] : []),
+              sessionId: SCOPE,
+              entityPills: agent === "projects-assistant",
+              taskRefAgent: agent,
+            }),
+          ),
+        );
+        expect(hrefs(html).map((id) => Number(id.slice(-12)))).toEqual(c.links);
+        expect(numbers).toEqual(c.asks);
+      });
+    }
   }
+
+  it("holds every example of the review, used and not used", () => {
+    for (const text of [
+      "Created task 12: Fix the login.", "Task 12: done.", "Raised task 12 priority to High.",
+      "Tasks 12 and 235 are done.", "I closed task number 12.", "I closed task no. 12.",
+      "Created task 12: «Fix the login».", "Gave task 12 «asha@example.com» today.",
+      "Moved task 12 «To do» now.",
+    ]) {
+      const rows = CASES.filter((c) => c.text === text);
+      expect(rows.some((c) => c.links.includes(12)), text).toBe(true);
+      expect(rows.some((c) => c.links.length === 0), text).toBe(true);
+    }
+  });
 });
 
 describe("cause 2: a card's task names open the task", () => {

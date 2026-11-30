@@ -20,13 +20,14 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 import { MarkdownBody } from "@/components/MarkdownMessage";
 import { forView, keepLineBreaks } from "@/app/projects/lib/inlineUploads";
 import { projectPillLabel } from "@/components/ProjectLinkPill";
-import { projectIdOfHref, type TaskEntity } from "@/lib/entityIndex";
+import { EMPTY_INDEX, projectIdOfHref, type TaskEntity } from "@/lib/entityIndex";
 import {
   TaskPill,
   TaskRefPill,
   TaskRefText,
   createTaskRefResolver,
   findTaskRefs,
+  findUsedWordRefs,
   refsUrl,
   splitTaskRefs,
   taskRefResolver,
@@ -164,6 +165,8 @@ const usedTask = (n: number, title = `T${n}`): TaskEntity => ({
   id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, number: `#${n}`, title,
 });
 
+const indexOf = (tasks: TaskEntity[]) => ({ ...EMPTY_INDEX, tasks });
+
 /** The task links in one rendered answer, by the number they carry. With
  *  `wordForm`, the answer is the chat reply's (`MessageBubble`, task 1595):
  *  the tasks the reply used. Without it the prop is absent, so the
@@ -171,7 +174,7 @@ const usedTask = (n: number, title = `T${n}`): TaskEntity => ({
 function linked(content: string, wordForm?: TaskEntity[]): string[] {
   const html = renderToStaticMarkup(
     createElement(MarkdownBody, {
-      content, entityPills: true, fences: true, sessionId: SCOPE, ...(wordForm ? { wordForm } : {}),
+      content, entityPills: true, fences: true, sessionId: SCOPE, ...(wordForm ? { wordForm: indexOf(wordForm) } : {}),
     }),
   );
   return [...html.matchAll(/href="\/projects\?task=0+-0+-4000-8000-0*(\d+)"/g)].map((m) => `#${m[1]}`);
@@ -300,7 +303,11 @@ type WordFormMarkdownCase = SharedCase & { default_numbers: number[] };
 
 // The gateway has no copy of rule 8 (owner answer 7dbf65d9, 2026-11-22), so
 // these rows live beside this test and pytest never reads them.
-const WORD_FORM: { cases: SharedCase[]; markdown_cases: WordFormMarkdownCase[] } = JSON.parse(
+const WORD_FORM: {
+  cases: SharedCase[];
+  used_cases: SharedCase[];
+  markdown_cases: WordFormMarkdownCase[];
+} = JSON.parse(
   readFileSync(fileURLToPath(new URL("./taskRefWordForm.cases.json", import.meta.url)), "utf-8"),
 );
 
@@ -322,6 +329,19 @@ describe("the word-form case file (src/lib/taskRefWordForm.cases.json)", () => {
     });
   }
 
+  for (const c of WORD_FORM.used_cases) {
+    it(`for a used task only: ${c.name}`, () => {
+      expect(findUsedWordRefs(c.text).map((r) => r.number)).toEqual(c.numbers);
+    });
+  }
+
+  it("never gives one number to both finders, and rule 9 is not in rules 1 to 8", () => {
+    for (const c of [...WORD_FORM.cases, ...WORD_FORM.used_cases]) {
+      const rule8 = new Set(findTaskRefs(c.text, { wordForm: true }).map((r) => r.start));
+      expect(findUsedWordRefs(c.text).filter((r) => rule8.has(r.start)), c.name).toEqual([]);
+    }
+  });
+
   // The chat reply's own pipeline: `MarkdownBody` with `fences` and
   // `taskRefs`, as `MessageBubble` draws it. Every number from 1 to 100 is
   // one task, so each pill is a number the Markdown layer let through.
@@ -338,7 +358,7 @@ describe("the word-form case file (src/lib/taskRefWordForm.cases.json)", () => {
     const html = renderToStaticMarkup(
       createElement(MarkdownBody, {
         content: text, fences: true, taskRefs: true, taskRefResolver: every,
-        ...(wordForm ? { wordForm: all } : {}),
+        ...(wordForm ? { wordForm: indexOf(all) } : {}),
       }),
     );
     return [...html.matchAll(/href="\/projects\?task=0+-0+-4000-8000-0*(\d+)"/g)].map((m) => Number(m[1]));
@@ -357,7 +377,7 @@ describe("the word-form case file (src/lib/taskRefWordForm.cases.json)", () => {
       const html = renderToStaticMarkup(
         createElement(MarkdownBody, {
           content: keepLineBreaks(forView(c.text)), plainEmails: true, taskRefs: true,
-          wordForm: Array.from({ length: 100 }, (_, k) => usedTask(k + 1)),
+          wordForm: indexOf(Array.from({ length: 100 }, (_, k) => usedTask(k + 1))),
           taskRefResolver: every, projectPills: true,
         }),
       );
@@ -400,6 +420,11 @@ describe("the source fence: only the chat reply passes `wordForm`", () => {
       "components/MessageBubble.tsx: wordForm={usedTasks}",
       "components/MessageBubble.tsx: wordForm={usedTasks}",
     ]);
+  });
+
+  it("reads rule 9 only in the chat reply's plugin", () => {
+    const naming = sources.filter((s) => /\bfindUsedWordRefs\b/.test(s.text)).map((s) => s.path).sort();
+    expect(naming).toEqual(["lib/remarkEntityPills.ts", "lib/taskRefs.ts"]);
   });
 
   it("the card's callers pass no option to the finder", () => {

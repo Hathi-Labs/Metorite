@@ -123,7 +123,8 @@ function usedTask(t: TaskEntity, number: number): TaskRef {
  *    with no request.
  * 3. **Two tasks of the turn fit: words.** No lookup.
  * 4. **No «title» after the number: words.** No lookup, ever. A count, an
- *    amount and a heading end here.
+ *    amount and a heading end here. So does a «name» of a person, a status,
+ *    a tag or a project: the plugin gives it its own pill.
  * 5. **A «title» follows:** the lookup, which links only when one visible task
  *    has that number AND that title (the rule of `#5 «Title»`).
  *
@@ -133,6 +134,7 @@ export function TaskWordRef({
   number,
   title,
   after = "",
+  colon = false,
   used,
   scope = "",
   live = true,
@@ -144,6 +146,8 @@ export function TaskWordRef({
   title?: string;
   /** The words right after the number, when no «title» follows. */
   after?: string;
+  /** A colon stood between the number and the «title». */
+  colon?: boolean;
   /** The tasks the turn's own tool results hold (`turnTasks`). */
   used: readonly TaskEntity[];
   scope?: string;
@@ -154,7 +158,7 @@ export function TaskWordRef({
   // (`PILL_GROUP_CLASS`), so its plain words must be free to wrap.
   const words = title === undefined
     ? <>{number}</>
-    : <span className="whitespace-normal">{`${number} ${title}`}</span>;
+    : <span className="whitespace-normal">{`${number}${colon ? ":" : ""} ${title}`}</span>;
   if (!live) return words;
   const n = Number(number);
   const hits = indexTasksByNumber({ ...EMPTY_INDEX, tasks: [...used] }, `#${n}`)

@@ -49,7 +49,6 @@ import {
   buildEntityIndex,
   projectIdOfHref,
   type EntityIndex,
-  type TaskEntity,
 } from "@/lib/entityIndex";
 import ProjectLinkPill from "@/components/ProjectLinkPill";
 import type { TaskRefMode } from "@/lib/projectsAgent";
@@ -62,6 +61,7 @@ import remarkEntityPills, {
   TASK_REF_AFTER_ATTR,
   TASK_REF_ATTR,
   TASK_WORD_ATTR,
+  TASK_WORD_COLON_ATTR,
   TASK_WORD_TITLE_ATTR,
   spaceBeforeBold,
   typedBulletsToList,
@@ -145,7 +145,7 @@ interface MarkdownMessageProps {
   taskRefs?: TaskRefMode;
   /** The chat reply only: the word form `task 171` (task 1595). See
    *  `MarkdownBody`. Absent: off. */
-  wordForm?: readonly TaskEntity[];
+  wordForm?: EntityIndex;
   /** A read's receipt for its step in the trail (`ThinkingContainer`,
    *  spec `projects_ai_chat.md` §24 rule 2). `MessageBubble` supplies it. */
   evidenceFor?: (event: ToolEvent) => React.ReactNode | null;
@@ -431,7 +431,7 @@ function LocalFileChip({ path }: { path: string }) {
 // pills read: the card passes its task's root store (`taskRefResolverFor`).
 //
 // `wordForm` (task 1595) reads the word form `task 171` as well (`taskRefs.ts`
-// rule 8). Its value is the tasks the reply used (`lib/turnTasks.ts`). A
+// rule 8). Its value is the index of what the reply used (`lib/turnTasks.ts`). A
 // `task 171` links only to one of those, or when a «title» after it fits
 // (`TaskWordRef`, owner choice 2026-11-30). It is the chat reply's own mode:
 // only `MessageBubble` passes it, and it needs `taskRefs` with `entityPills`
@@ -485,9 +485,9 @@ export function MarkdownBody({
   /** Absent: the same as `entityPills`. `"echo"`: a bare `#171` links only
    *  when the words after it are the task's title (`taskRefModeForTurn`). */
   taskRefs?: TaskRefMode;
-  /** The chat reply only: the tasks it used, which turns on the word form
-   *  `task 171` (task 1595). Absent for every other caller. */
-  wordForm?: readonly TaskEntity[];
+  /** The chat reply only: what it used (`turnIndex`), which turns on the word
+   *  form `task 171` (task 1595). Absent for every other caller. */
+  wordForm?: EntityIndex;
   inline?: boolean;
   /** Draw the streaming caret at the end of the last line of words
    *  (`lib/streamCaret.ts`). Never after the body: that is a line of its own. */
@@ -518,7 +518,7 @@ export function MarkdownBody({
   const mustEcho = taskRefs === "echo";
   // While the answer streams, a number may be half typed: no lookup yet.
   const live = !caret;
-  const words = wordForm !== undefined;
+  const words = wordForm ? { used: wordForm, names: entityIndex } : undefined;
   return (
     <ReactMarkdown
       remarkPlugins={[
@@ -556,7 +556,8 @@ export function MarkdownBody({
             return (
               <TaskWordRef number={attrs[TASK_WORD_ATTR] as string}
                 title={typeof title === "string" ? title : undefined}
-                after={String(attrs[TASK_REF_AFTER_ATTR] ?? "")} used={wordForm}
+                colon={attrs[TASK_WORD_COLON_ATTR] !== undefined}
+                after={String(attrs[TASK_REF_AFTER_ATTR] ?? "")} used={wordForm.tasks}
                 scope={sessionId} live={live} resolver={taskRefResolver} />
             );
           }

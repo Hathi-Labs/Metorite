@@ -42,7 +42,7 @@ import { AgentAvatar, useAgentAvatars } from "@/components/AgentAvatar";
 import { capabilityLabel, type RoomParticipant } from "@/lib/rooms";
 import { EntityIndexContext } from "@/components/ChatEntityPill";
 import { buildEntityIndex } from "@/lib/entityIndex";
-import { turnTasks } from "@/lib/turnTasks";
+import { turnIndex } from "@/lib/turnTasks";
 import { buildLinkChipIndex } from "@/lib/linkChips";
 import { pillsForTurn, taskRefModeForTurn } from "@/lib/projectsAgent";
 import { useRevalidateOnTools } from "@/lib/taskRefs";
@@ -294,11 +294,11 @@ function MessageBubble({
   // An orchestrator turn links every bare #N only when it asked a task agent
   // (review of PR #1156). Otherwise only a number followed by its title.
   const refs = taskRefModeForTurn(taskRefAgent, message, dedupedToolEvents);
-  // The tasks this turn's Projects tool results hold. A `task 171` in the
-  // reply links to one of these, or by the title after it (task 1595).
-  // Absent for a turn that links no task number.
+  // What this turn's Projects tool results hold. A `task 171` in the reply
+  // links to one of its tasks, or by the title after it (task 1595). Absent
+  // for a turn that links no task number.
   const usedTasks = useMemo(
-    () => (refs ? turnTasks(dedupedToolEvents, PROJECT_CARD_TOOLS) : undefined),
+    () => (refs ? turnIndex(dedupedToolEvents, PROJECT_CARD_TOOLS) : undefined),
     [refs, dedupedToolEvents],
   );
   // A tool of this turn may have created the #234 that its answer, or a card,

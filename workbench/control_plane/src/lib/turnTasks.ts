@@ -1,6 +1,6 @@
 /**
- * The tasks that one chat reply really used: the tasks its own Projects tool
- * results print.
+ * What one chat reply really used: the tasks its own Projects tool results
+ * print, with the statuses, tags, projects and people beside them.
  *
  * Spec: `project-docs/specs/task_references.md` §6 TR-5b (task 1595). Owner
  * choice, 2026-11-30: "Link only a task that the reply really used". The word
@@ -25,7 +25,7 @@
  */
 
 import type { HandOffLike } from "@/lib/delegatedSteps";
-import { buildEntityIndex, type TaskEntity } from "@/lib/entityIndex";
+import { buildEntityIndex, type EntityIndex } from "@/lib/entityIndex";
 
 /** The Projects tools that the card file's list (`PROJECT_CARD_TOOLS`) does
  *  not name. */
@@ -43,16 +43,17 @@ export const OTHER_PROJECT_TOOLS: readonly string[] = [
 type TurnEvent = HandOffLike & { mcp?: unknown };
 
 /**
- * The tasks the turn's Projects tool results hold. `cardTools` is the card
- * file's list of Projects tools (`PROJECT_CARD_TOOLS`).
+ * The index of the turn's Projects tool results. Its `tasks` are the used
+ * tasks. `cardTools` is the card file's list of Projects tools
+ * (`PROJECT_CARD_TOOLS`).
  */
-export function turnTasks(
+export function turnIndex(
   events: readonly TurnEvent[] | undefined,
   cardTools: readonly string[],
-): TaskEntity[] {
+): EntityIndex {
   const projects = new Set([...cardTools, ...OTHER_PROJECT_TOOLS]);
   const steps = (events ?? []).flatMap((e) => [e, ...(e.subAgentTools ?? [])]);
   return buildEntityIndex(
     steps.filter((s) => !("mcp" in s && s.mcp) && projects.has(s.name)),
-  ).tasks;
+  );
 }

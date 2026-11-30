@@ -95,6 +95,16 @@ import { statusAccent } from "@/lib/statusAccent";
 //      task 3 times`) cannot be told apart from a task number here. They are
 //      candidates, and they link only when the reply used that task.
 //
+// 9. The forms that count for a USED task only (`findUsedWordRefs`, owner
+//    choice, 2026-11-30). The reply read or made the task, so these name it:
+//    - `task 12: done`, a colon after the number. A time (`task 10:30`) and
+//      the card line `task 1: #7` stay what they are.
+//    - `task 12 priority`, the one rank word that rule 7 gives up here.
+//    - `task number 12` and `task no. 12`.
+//    - `tasks 12 and 235`, `tasks 12, 34 and 235`: two numbers or more.
+//    A percent, `of N`, a range, a decimal, a time, a URL and another kind of
+//    number still make none. A `%` or `of N` after a list refuses all of it.
+//
 // Code, inline code and a heading's own `#` marker are the CALLER's to skip:
 // a Markdown caller hands this function text nodes only (`remarkEntityPills`).
 
@@ -122,6 +132,34 @@ const WORD_SOURCE = String.raw`(?<![\p{L}\p{N}_/\\#&=?@-])[Tt][Aa][Ss][Kk][ \t\u
 /** `CANDIDATE` or rule 8, in one scan. Group 1 is the number after `#`, as
  *  in `CANDIDATE`. Group 2 is the number after `task`. */
 const WORD_CANDIDATE = new RegExp(`${CANDIDATE.source}|${WORD_SOURCE}`, "gu");
+
+/** Rule 9: before the word, as in rule 8. */
+const WORD_BEFORE = String.raw`(?<![\p{L}\p{N}_/\\#&=?@-])`;
+
+/** Rule 9: `task`, and `number` or `no.`, up to the first digit. */
+const ONE_HEAD = new RegExp(
+  `${WORD_BEFORE}${String.raw`[Tt][Aa][Ss][Kk][ \t\u00a0]+(?:[Nn][Uu][Mm][Bb][Ee][Rr][ \t\u00a0]+|[Nn][Oo]\.[ \t\u00a0]*)?(?=[1-9])`}`,
+  "gu",
+);
+
+/** Rule 9: `tasks`, up to the first digit of a list. */
+const LIST_HEAD = new RegExp(
+  `${WORD_BEFORE}${String.raw`[Tt][Aa][Ss][Kk][Ss][ \t\u00a0]+(?=[1-9])`}`,
+  "gu",
+);
+
+const LIST_NUMBER = /[1-9][0-9]{0,8}/y;
+
+/** Rule 9: `, `, ` and ` or `, and `, before the next number of a list. */
+const LIST_SEPARATOR = /(?:,[ \t\u00a0]+(?:[Aa][Nn][Dd][ \t\u00a0]+)?|[ \t\u00a0]+[Aa][Nn][Dd][ \t\u00a0]+)(?=[1-9])/y;
+
+/** Rule 9: what still makes a number no task: more digits or letters, a
+ *  decimal, a fraction or a range, a percent, `of N`, a time, `: #7`. */
+const USED_TAIL =
+  /^(?:[\p{L}\p{N}_]|[.,/\u2010-\u2015\u2212-][0-9]|[ \t\u00a0]*%|[ \t\u00a0]+[Oo][Ff][ \t\u00a0]*[0-9]|[ \t\u00a0]*:(?:[0-9]|[ \t\u00a0]*#[0-9]))/u;
+
+/** Rule 9: a unit after the last number of a list is the whole list's. */
+const LIST_UNIT = /^(?:[ \t\u00a0]*%|[ \t\u00a0]+[Oo][Ff][ \t\u00a0]*[0-9])/;
 
 /** Rule 5: the hex run that starts at `#`. */
 const HEX_RUN = /^#[0-9a-fA-F]+/;
@@ -154,14 +192,18 @@ const OTHER_KINDS = new Set([
 /** Rule 7: the word after the number that makes it a rank. */
 const RANKS = /^\s+(?:priority|priorities|place|spot|rank|choice|pick|seed|position|most|best|top)\b/i;
 
+/** Rule 9: rule 7's ranks, with no `priority`: `task 12 priority` is a task. */
+const USED_RANKS = /^\s+(?:place|spot|rank|choice|pick|seed|position|most|best|top)\b/i;
+
 /** Rule 7: a pull request, a merge request or a GitHub URL just before the `#`. */
 const PULL_BEFORE = /(?:\b(?:prs?|mrs?|pull[\s-]*requests?)|github\.com\/\S*)\s*:?\s*$/i;
 
-function isOtherKind(text: string, start: number, end: number): boolean {
+/** `ranks`: the words after the number that make it a rank (rule 7). */
+function isOtherKind(text: string, start: number, end: number, ranks: RegExp = RANKS): boolean {
   if (PULL_BEFORE.test(text.slice(Math.max(0, start - 200), start))) return true;
   const before = text.slice(Math.max(0, start - 24), start).match(/([\p{L}]+)\.?\s*$/u);
   if (before && OTHER_KINDS.has(before[1].toLowerCase())) return true;
-  return RANKS.test(text.slice(end, end + 24));
+  return ranks.test(text.slice(end, end + 24));
 }
 
 /** Every task reference in one run of plain text, in order. Pure. With no
@@ -195,6 +237,47 @@ function findWithWordForm(text: string): TaskRefMatch[] {
     out.push({ start, end, number: Number(m[1] ?? m[2]) });
   }
   return out;
+}
+
+/**
+ * Rule 9: the word-form numbers that count only when the reply used the task.
+ * None of them is a candidate of rule 8, and none is ever looked up. The chat
+ * reply's plugin keeps one only for a used number. Pure.
+ */
+export function findUsedWordRefs(text: string): TaskRefMatch[] {
+  const rule8 = new Set(findWithWordForm(text).map((r) => r.start));
+  const out: TaskRefMatch[] = [];
+  const numberAt = (start: number): TaskRefMatch | null => {
+    LIST_NUMBER.lastIndex = start;
+    const digits = LIST_NUMBER.exec(text)?.[0];
+    return digits ? { start, end: start + digits.length, number: Number(digits) } : null;
+  };
+  const keep = (r: TaskRefMatch, head: number) => {
+    if (rule8.has(r.start) || USED_TAIL.test(text.slice(r.end))) return;
+    if (isInsideUrl(text, r.start) || isInsideUrl(text, head)) return;
+    if (isOtherKind(text, r.start, r.end, USED_RANKS)) return;
+    out.push(r);
+  };
+  for (const m of text.matchAll(ONE_HEAD)) {
+    const head = m.index ?? 0;
+    const ref = numberAt(head + m[0].length);
+    if (ref) keep(ref, head);
+  }
+  for (const m of text.matchAll(LIST_HEAD)) {
+    const head = m.index ?? 0;
+    const list: TaskRefMatch[] = [];
+    let ref = numberAt(head + m[0].length);
+    while (ref) {
+      list.push(ref);
+      LIST_SEPARATOR.lastIndex = ref.end;
+      const gap = LIST_SEPARATOR.exec(text)?.[0];
+      ref = gap ? numberAt(ref.end + gap.length) : null;
+    }
+    // One number after `tasks` is a count, not a list.
+    if (list.length < 2 || LIST_UNIT.test(text.slice(list[list.length - 1].end))) continue;
+    for (const r of list) keep(r, head);
+  }
+  return out.sort((a, b) => a.start - b.start);
 }
 
 /** One part of a text run: plain words, or a reference. */

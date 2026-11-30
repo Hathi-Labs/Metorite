@@ -7,16 +7,16 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { PROJECT_CARD_TOOLS } from "@/components/projects/ProjectToolCards";
-import { OTHER_PROJECT_TOOLS, turnTasks } from "@/lib/turnTasks";
+import { OTHER_PROJECT_TOOLS, turnIndex } from "@/lib/turnTasks";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const ROW = [`- #7 «Fix the extruder» · status «To do»`, `  full_id: ${ID}`].join("\n");
 const event = (name: string, result = ROW) =>
   ({ id: name, name, args: {}, status: "done" as const, result });
-const numbers = (events: Parameters<typeof turnTasks>[0]) =>
-  turnTasks(events, PROJECT_CARD_TOOLS).map((t) => t.number);
+const numbers = (events: Parameters<typeof turnIndex>[0]) =>
+  turnIndex(events, PROJECT_CARD_TOOLS).tasks.map((t) => t.number);
 
-describe("turnTasks", () => {
+describe("turnIndex", () => {
   it("reads a list row and a write receipt of a Projects tool", () => {
     expect(numbers([event("list_tasks")])).toEqual(["#7"]);
     expect(numbers([event("comment", `Commented on #8 «Eight» (comment id 1).\n  full_id: ${ID}`)])).toEqual(["#8"]);
@@ -28,6 +28,12 @@ describe("turnTasks", () => {
       expect(numbers([event(name)])).toEqual([]);
     }
     expect(numbers(undefined)).toEqual([]);
+  });
+
+  it("holds the statuses of the used rows, and none of another tool", () => {
+    const names = (name: string) => [...turnIndex([event(name)], PROJECT_CARD_TOOLS).statuses.keys()];
+    expect(names("list_tasks")).toEqual(["to do"]);
+    expect(names("read_email")).toEqual([]);
   });
 
   it("names every Projects tool the skill exports", () => {
