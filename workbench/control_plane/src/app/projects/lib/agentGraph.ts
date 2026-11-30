@@ -100,12 +100,12 @@ import {
   type TreeFolds,
   type WholeTree,
   cardRows,
+  drawnUnder,
   findPath,
   branchesOf,
   foldedOnMap,
   machineCount,
   machineLabel,
-  machineUnnamed,
   subsNodeId,
   unitFramed,
   unitTeam,
@@ -159,6 +159,11 @@ export type GraphNode = {
       subsOpen?: boolean;
       /** AMR-8: the team that it leads. Folded, the card stands for the whole team and says its rollup. */
       team?: Team;
+      /**
+       * AMR-20d: the lanes of its group that stand under other machine nodes.
+       * Its team then draws no frame, so the card shows the topology chip and says the count.
+       */
+      apart?: number;
     }
   | { kind: "session"; session: LensSession; subsOpen?: boolean }
   /** AMR-7. One machine of one person on the whole map. */
@@ -359,9 +364,8 @@ export const GRAPH_H = {
   card: 130,
   orch: 96,
   context: 72,
-  machine: 62,
-  /** AMR-20d: "Machine not named" wraps to two lines at Fit, so it reads whole with its rollup. */
-  machineUnnamed: 84,
+  /** AMR-20d: a machine name wraps to two lines at Fit, so it reads whole with its rollup. */
+  machine: 84,
   session: 82,
   row: 40,
   sub: 30,
@@ -475,8 +479,13 @@ export function drawnContextIds(
     // AMR-7: on the whole map a context draws while a lane of it is in the tree.
     // The one fold rule of `placeWhole`: a fold, unless a find opens the way.
     const tree = wholeTree(model, treeOptions(options));
-    if (foldedOnMap(options.whole.folds, findPath(tree, options.find, options.nameOf), ROOT_ID)) return new Set();
-    const inTree = new Set(tree.sessions.map((s) => s.id));
+    const path = findPath(tree, options.find, options.nameOf);
+    if (foldedOnMap(options.whole.folds, path, ROOT_ID)) return new Set();
+    // AMR-20d: with the machine level, a context draws only while a lane of it draws a card.
+    // A lane under a folded orchestrator counts: the orchestrator card stands for it.
+    const inTree: ReadonlySet<string> = tree.byMachine
+      ? new Set(tree.sessions.filter((s) => drawnUnder(tree, options.whole!.folds, path, s.id)).map((s) => s.id))
+      : new Set(tree.sessions.map((s) => s.id));
     return new Set(model.contexts.filter((c) => c.lanes.some((id) => inTree.has(id))).map((c) => c.id));
   }
   plans ??= planMap(model, options);
@@ -951,7 +960,14 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
    * team sets the places (`Team.layout`). Returns the centre of the orchestrator.
    */
   /** `holder`: the node that holds the orchestrator, its machine or (AMR-20) its person. */
-  const placeGroup = (orch: LensSession, lanes: readonly LensSession[], holder: string, team: Team | null, inFrame: boolean): number => {
+  const placeGroup = (
+    orch: LensSession,
+    lanes: readonly LensSession[],
+    holder: string,
+    team: Team | null,
+    inFrame: boolean,
+    apart = 0,
+  ): number => {
     const oid = sessionNodeId(orch.id);
     const oFolded = folded(oid);
     const tall = GRAPH_H.orch * u;
@@ -969,6 +985,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
           canFold: lanes.length > 0 && !inFrame,
           subsOpen: hasDown(orch) && !folded(subsNodeId(orch.id)),
           ...(team ? { team } : {}),
+          ...(apart > 0 ? { apart } : {}),
           ...(fade ? { fade } : {}),
         },
         x,
@@ -1102,7 +1119,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
             const oid = sessionNodeId(unit.orch.id);
             // AMR-20d: a team that spans machines draws no frame (`unitFramed`). Its lines and chips stay.
             if (!team || folded(oid) || !unitFramed(unit)) {
-              mKids.push(placeGroup(unit.orch, unit.lanes, holder, team, false));
+              mKids.push(placeGroup(unit.orch, unit.lanes, holder, team, false, unit.apart?.length ?? 0));
               continue;
             }
             const lead = unit.lanes.length > 0 ? oid : null;
@@ -1114,8 +1131,8 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
           kids.push(...mKids);
           continue;
         }
-        // AMR-20d: the node of "Machine not named" is taller, so its name wraps and reads whole.
-        const mH = machineUnnamed(m.place) ? GRAPH_H.machineUnnamed : GRAPH_H.machine;
+        // AMR-20d: a machine node is tall enough for a name on two lines, so it reads whole at Fit.
+        const mH = GRAPH_H.machine;
         const tall = mH * u;
         const top = centred(mKids, mTop, tall);
         const fade = miss(m.id, false);
@@ -1169,7 +1186,11 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   }
 
   // AMR-5b: a context card draws after the people, while a lane of it is in the tree.
-  const contexts = rootFolded ? [] : model.contexts.filter((c) => c.lanes.some((id) => rep.has(id)));
+  // AMR-20d: with the machine level, only while a lane of it draws its own card, as its line needs one.
+  const cardIds = new Set(nodes.filter((n) => n.kind === "session" || n.kind === "orch").map((n) => n.id));
+  const contexts = rootFolded
+    ? []
+    : model.contexts.filter((c) => c.lanes.some((id) => rep.has(id) && (!tree.byMachine || cardIds.has(rep.get(id)!))));
   const placed = new Set<string>();
   for (const c of contexts) {
     const id = contextNodeId(c.id);
@@ -1199,11 +1220,18 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
 
   // The dispatch lines, between whatever stands for each end. Two ends that one
   // folded node stands for say nothing.
+  // AMR-20d: with the machine level, a dispatch line joins two DRAWN agent cards
+  // only. A folded machine, person or root draws no line for the agents it hides,
+  // so no line reads as a machine that dispatches a machine, and none passes a card.
+  const kindOf = new Map(nodes.map((n) => [n.id, n.kind]));
+  const agentEnd = (id: string | undefined): id is string =>
+    id !== undefined && (!tree.byMachine || kindOf.get(id) === "session" || kindOf.get(id) === "orch");
   for (const s of tree.sessions) {
     const to = rep.get(s.id);
-    if (!to) continue;
+    if (!agentEnd(to)) continue;
     for (const d of s.dispatchers) {
       const from = rep.get(d);
+      if (!agentEnd(from)) continue;
       // AMR-8: a line between two cards says its SW-115 kind.
       if (from && from !== to) link(from, to, "dispatch", own.has(s.id) && own.has(d) ? { line: lineOf(d, s.id) } : {});
     }
@@ -1211,7 +1239,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   for (const c of contexts) {
     for (const lane of c.lanes) {
       const to = rep.get(lane);
-      if (to) link(contextNodeId(c.id), to, "dispatch");
+      if (agentEnd(to)) link(contextNodeId(c.id), to, "dispatch");
     }
   }
 

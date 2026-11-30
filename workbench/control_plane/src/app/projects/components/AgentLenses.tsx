@@ -940,6 +940,7 @@ export function AgentLenses({
         projectId={projectId}
         onReleased={onRefresh}
         mapSessions={shape?.sessions}
+        tree={shape}
       />
     ) : null;
   const sheet = (

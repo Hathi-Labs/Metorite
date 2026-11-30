@@ -74,7 +74,11 @@ import {
   noMachineHint,
   namedMachines,
   sessionsOfMachine,
+  type TeamSpread,
+  type WholeTree,
+  teamSpread,
 } from "../lib/agentTree";
+import { elsewhereWords, teamCountWords, topologyChip } from "../lib/agentTeams";
 import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE, sessionNodeId } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
@@ -171,7 +175,14 @@ export function selectionNodeIds(
   panelShows: boolean,
   picked?: MachineRef | null,
 ): ReadonlySet<string> {
-  if (selection?.kind === "machine" && (panelShows || !selection.person)) {
+  // AMR-20d: the machine card of a machine node lights the node and the agent cards of that person on it.
+  // Every other node dims (`isDimmed`), as for a pick of the Machines panel.
+  if (selection?.kind === "machine" && selection.person && !panelShows) {
+    const person = selection.person;
+    const on = machineSessions(model.sessions.filter((s) => s.person === person), selection.key);
+    return new Set([machineNodeId(person, selection.key), ...on.map((s) => sessionNodeId(s.id))]);
+  }
+  if (selection?.kind === "machine") {
     if (!panelShows) return new Set();
     // `picked`: the row of the panel. It lights the agents of that member on that label (B6),
     // so a padded or upper-case host still lights. Without it, `machineSessions` finds them by key.
@@ -221,6 +232,16 @@ export interface DetailsProps {
    * of the root then reads the set of their rollup. Absent under Active.
    */
   mapSessions?: readonly LensSession[] | null;
+  /** AMR-20d: the tree that the whole map draws. The head of a team with no frame then names its team. */
+  tree?: WholeTree | null;
+}
+
+/** AMR-20d: the term of the team of a head whose team spans machines. */
+export const TEAM_TERM = "Team";
+
+/** AMR-20d: "Pipeline · 4 agents · 1 here · 2 on other machines", the team fact of the dock. */
+export function spreadTeamWords(spread: TeamSpread): string {
+  return [topologyChip(spread.team), teamCountWords(spread.team), `${spread.here} here`, elsewhereWords(spread.elsewhere)].join(" · ");
 }
 
 /** The height of one session row and of one task row, in rem. A long list sums it. */
@@ -397,6 +418,7 @@ export function firstRun(session: Pick<LensSession, "runs">): LensSession["runs"
 
 function SessionDetails({ session, ...props }: DetailsProps & { session: LensSession }) {
   const { model, nameOf, nowMs, onSelect, onOpenTask, personLabels } = props;
+  const spread = props.tree ? teamSpread(props.tree, session.id) : null;
   // The panel opens on the run that asks. The first choice stays, so a re-read
   // never swaps the panel (and a typed reply) under the member.
   const [picked, setPicked] = useState<string | null>(() => firstRun(session)?.run_id ?? null);
@@ -449,6 +471,10 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
         </span>
       </div>
       <dl className="flex flex-col gap-1.5">
+        {spread ? (
+          // AMR-20d: its team draws no frame on the map, so the dock names it.
+          <Fact term={TEAM_TERM}>{spreadTeamWords(spread)}</Fact>
+        ) : null}
         <Fact term="Machine">
           {place.host ?? NOT_REPORTED}
           {place.kind ? ` (${hostKindWord(place.kind)})` : ""}

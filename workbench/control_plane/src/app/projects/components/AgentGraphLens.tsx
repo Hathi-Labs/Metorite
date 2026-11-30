@@ -113,7 +113,7 @@ import {
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
 import { agentRollupParts, isNeedsYou, machineUnnamed, machinesTip, noMachineHint, rollupParts, rollupText } from "../lib/agentTree";
-import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
+import { elsewhereWords, teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
 import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
@@ -499,9 +499,10 @@ export function GraphCard({ data }: { data: NodeData }) {
         >
           <span className="flex min-w-0 items-center gap-1.5 pr-6">
             <Icon name={hostKindIcon(node.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-            {/* AMR-20d: "Machine not named" wraps to two lines on its taller node, so it reads whole at Fit. */}
+            {/* AMR-20d: a machine name wraps to two lines on its node, so "Machine not named" and a long host read whole at Fit. */}
             <span
-              className={`min-w-0 ${unnamed ? "line-clamp-2 leading-tight" : "truncate"} font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}
+              title={unnamed ? undefined : node.label}
+              className={`line-clamp-2 min-w-0 leading-tight [overflow-wrap:anywhere] font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}
               data-agent-machine-name=""
             >
               {node.label}
@@ -556,13 +557,21 @@ export function GraphCard({ data }: { data: NodeData }) {
   const fact = cardFact(s, nowMs, data.reach);
   // AMR-7: a folded orchestrator of the whole map says what it holds, as a rollup.
   // AMR-8: a rolled-up team says its topology, its agents and its most urgent state.
-  const teamParts = node.team ? teamRollupParts(node.team) : null;
+  // AMR-20d: a team across machines speaks for the whole team. It says its lanes
+  // here (the ones its chevron folds) and its lanes on other machines.
+  const apart = node.apart ?? 0;
+  const elsewhere = apart > 0 ? elsewhereWords(apart) : "";
+  const here = node.folded ? `${node.hidden} folded here` : `${node.members.length - 1} here`;
+  const teamParts = node.team ? teamRollupParts(node.team, apart > 0 ? [here, elsewhere] : undefined) : null;
   const folded =
     node.subsOpen !== undefined
       ? teamParts
         ? teamParts.join(" · ")
-        : rollupText(node.members.slice(1))
+        : [rollupText(node.members.slice(1)), elsewhere].filter(Boolean).join(" · ")
       : `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
+  // AMR-20d: a team with no frame shows its topology chip on its head card, with the words of a frame.
+  const spreadChip = node.team && apart > 0 ? topologyChip(node.team) : null;
+  const spreadTip = node.team && spreadChip ? `Team ${spreadChip}: ${teamCountWords(node.team)}, ${elsewhere}` : "";
   const age = relativeTime(s.lastAt, nowMs);
   // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
   const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
@@ -573,7 +582,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}`}
+          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           className={CARD_FACE}
@@ -587,10 +596,16 @@ export function GraphCard({ data }: { data: NodeData }) {
           {namesOnly && node.folded && node.subsOpen !== undefined ? (
             teamParts && node.team ? (
               // AMR-8: the large rollup of a team leaves "(inferred)" to its title, so its parts fit two lines.
-              <Rollup parts={teamRollupParts({ ...node.team, inferred: false })} large lines={ROLLUP_FIT.team} />
+              <Rollup parts={teamRollupParts({ ...node.team, inferred: false }, apart > 0 ? [here, elsewhere] : undefined)} large lines={ROLLUP_FIT.team} />
             ) : (
-              <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
+              <Rollup parts={[...rollupParts(node.members.slice(1)), ...(elsewhere ? [elsewhere] : [])]} large lines={ROLLUP_FIT.orch} />
             )
+          ) : null}
+          {namesOnly && spreadChip && !(node.folded && node.subsOpen !== undefined) ? (
+            // AMR-20d: at Fit, the head of a team with no frame keeps its chip, as a frame does.
+            <span data-agent-team-chip="" title={spreadTip} className={`${STATE_PILL} min-w-0 self-start truncate bg-secondary text-sm text-secondary-foreground`}>
+              {spreadChip}
+            </span>
           ) : null}
           {namesOnly ? null : (
             <>
@@ -606,12 +621,23 @@ export function GraphCard({ data }: { data: NodeData }) {
                   <>
                     {node.folded ? <span className="shrink-0">{folded}</span> : null}
                     <CountLine counts={countStates(node.members)} />
+                    {/* AMR-20d: the lanes of its group under other machine nodes. */}
+                    {!node.folded && elsewhere ? (
+                      <span className="min-w-0 truncate" data-agent-orch-elsewhere="">
+                        {elsewhere}
+                      </span>
+                    ) : null}
                   </>
                 )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
                 <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
                 <RoleChip role={s.role} />
+                {spreadChip ? (
+                  <span data-agent-team-chip="" title={spreadTip} className={`${STATE_PILL} min-w-0 truncate bg-secondary text-secondary-foreground`}>
+                    {spreadChip}
+                  </span>
+                ) : null}
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
@@ -623,7 +649,10 @@ export function GraphCard({ data }: { data: NodeData }) {
           )}
         </div>
       </div>
-      {node.canFold ? <Chevron folded={node.folded} name={s.name} onClick={fold} foldId={node.id} /> : null}
+      {node.canFold ? (
+        // AMR-20d: with lanes on other machines, the chevron folds its lanes here only, and says so.
+        <Chevron folded={node.folded} name={apart > 0 ? `${s.name}, its lanes on this machine only` : s.name} onClick={fold} foldId={node.id} />
+      ) : null}
       {unfolds && !namesOnly ? (
         <Button
           variant="ghost"

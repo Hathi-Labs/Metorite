@@ -1453,6 +1453,37 @@ describe("AMR-20d: every agent stands under the machine of its own host (task 45
     expect(node4.sessions).toHaveLength(4);
   });
 
+  /**
+   * D2 and D6 of the verify round: a dispatch line joins two drawn agent cards
+   * only. A folded machine, person or root draws no line for what it hides.
+   */
+  const foldCases = (m: ReturnType<typeof buildLensModel>): [string, TreeFolds][] => {
+    const t = wholeTree(m, { person: "", byMachine: true });
+    const ids = t.people.flatMap((p) => p.machines.map((x) => x.id));
+    return [
+      ...ids.map((id): [string, TreeFolds] => [`fold ${id}`, toggleFold(OPEN_TREE, t, id, false)]),
+      ...ids.map((id): [string, TreeFolds] => [`Shift-fold ${id}`, toggleFold(OPEN_TREE, t, id, true)]),
+      ["open to machines", foldsToLevel(t, "machines")],
+      ["Collapse all", FOLDED_TREE],
+    ];
+  };
+  for (const name of ["crosshost", "teams", "baton", "shared", "big"]) {
+    it(`the ${name} fleet: every machine fold, "open to machines" and Collapse draw no line through a card, and none from a machine`, () => {
+      const m = RIG[name]();
+      for (const [label, folds] of foldCases(m)) {
+        const g = layoutGraph(m, options({ whole: { folds, subs: new Map(), byMachine: true } }));
+        expect(lineCrossings(g), label).toEqual([]);
+        const kindOf = new Map(g.nodes.map((n) => [n.id, n.kind]));
+        const card = (id: string) => kindOf.get(id) === "session" || kindOf.get(id) === "orch";
+        for (const e of g.edges.filter((x) => x.kind === "dispatch")) {
+          expect([label, e.id, card(e.from) || kindOf.get(e.from) === "context", card(e.to)]).toEqual([label, e.id, true, true]);
+        }
+        expectNoOverlap(g);
+        expectWholeLines(g);
+      }
+    });
+  }
+
   it("teams: a team across machines draws no frame, keeps its lines and its chip, and a team on one machine keeps its frame", () => {
     const g = open(RIG.teams());
     const heads = new Set((g.frames ?? []).filter((f) => !f.nested).map((f) => f.team.head.id));
@@ -1482,12 +1513,10 @@ describe("AMR-20d: every agent stands under the machine of its own host (task 45
     for (const lane of ["h1", "aroh", "silent", "loc"]) expect(g.edges.filter((e) => e.to === `s:${lane}`).map((e) => e.from)).toEqual(["s:o78"]);
   });
 
-  it("sizes the 'Machine not named' node so its name wraps to two lines, and says the hint for one agent", () => {
+  it("sizes each machine node so its name wraps to two lines, and says the hint for one agent", () => {
     const g = open(RIG.crosshost());
-    const none = kind(g, "machine").find((n) => n.machineKey === "none")!;
-    const named = kind(g, "machine").find((n) => n.machineKey !== "none")!;
-    expect(none.h).toBe(GRAPH_H.machineUnnamed);
-    expect(named.h).toBe(GRAPH_H.machine);
+    expect(GRAPH_H.machine).toBe(84);
+    for (const n of kind(g, "machine")) expect(n.h, n.label).toBe(GRAPH_H.machine);
     expect(noMachineHint(1)).toMatch(/^This agent sent no machine name\./);
     expect(noMachineHint(3)).toMatch(/^These agents sent no machine name\./);
   });

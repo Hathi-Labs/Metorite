@@ -174,6 +174,30 @@ export function unitFramed(unit: TreeUnit): boolean {
   return unit.kind === "group" ? !unit.apart?.length : !unit.of;
 }
 
+/** AMR-20d. A team whose lanes stand under more than one machine node, and so draws no frame. */
+export interface TeamSpread {
+  team: Team;
+  /** The lanes under the machine node of its orchestrator. */
+  here: number;
+  /** The lanes under other machine nodes. */
+  elsewhere: number;
+}
+
+/** AMR-20d. The spread of the team that `orchId` leads, with "Group by machine". `null` when it draws its frame or is no team. */
+export function teamSpread(tree: WholeTree, orchId: string): TeamSpread | null {
+  if (!tree.byMachine) return null;
+  for (const p of tree.people) {
+    for (const m of p.machines) {
+      for (const u of m.units) {
+        if (u.kind !== "group" || u.orch.id !== orchId || !u.apart?.length) continue;
+        const team = unitTeam(u);
+        return team ? { team, here: u.lanes.length, elsewhere: u.apart.length } : null;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * AMR-20d (task 4597, owner, 2026-11-30). The units of one person with "Group
  * by machine": each session stands under the machine of its OWN host. An
@@ -626,6 +650,15 @@ export function pathTo(tree: WholeTree, sessionId: string): string[] {
     }
   }
   return [];
+}
+
+/**
+ * AMR-20d. True when a session draws an agent card, or its folded orchestrator
+ * card stands for it: the root, its person and its machine are open on the map.
+ */
+export function drawnUnder(tree: WholeTree, folds: TreeFolds, path: FindPath | null, sessionId: string): boolean {
+  const way = pathTo(tree, sessionId);
+  return way.length > 0 && way.filter((id) => !id.startsWith("s:")).every((id) => !foldedOnMap(folds, path, id));
 }
 
 /** Opens each node of `ids`, and keeps every other fold. */
