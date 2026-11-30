@@ -140,6 +140,8 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/agent/artifacts", "chat"),
     ("/api/agent", "agents"),
     ("/api/observability", "agents"),
+    # MCAP-3 (task 4490): the Machines panel of the Agents map reads the machine record.
+    ("/api/agent-machines", "agents"),
     ("/api/chat", "chat"),
     ("/api/models", "chat"),
     ("/api/feedback", "chat"),
@@ -1309,6 +1311,9 @@ DEBT: dict[str, str] = {
     "POST /api/agent/register": "P-6",
     "POST /api/agent/{}/pull": "P-6",
     "PUT /api/agent/{}/skills": "P-6",
+    # MCAP-3 (task 4490): the machine list of the Agents map. MCAP-4 (task 4491) gives the
+    # chat a read of the machines and their room.
+    "GET /api/agent-machines": "P-6",
     # ── Chat ──
     # PAR-11 part c (task 4014): a file upload from the device of the member
     # stays debt, as the avatar and resume uploads of P-5b-2 do. No kind of
@@ -1453,7 +1458,7 @@ DEBT_CEILING: dict[str, int] = {
     "memory": 4,  # P-5b-1 (task 3114, owner answer OD5 A) made the unmount save of the chat (POST /api/chat/memories) a chat exemption (5 to 4). The four Mem0 rows stay debt until KG-11 (OD2 A).
     "workflows": 0,  # STB-6a (task 3117) paid the list and the read of one workflow (24 to 22). STB-6b (task 3118) paid publish, rollback, disable and enable (22 to 18). PAR-8a (task 3903) paid the other 18 with seven tools of studio-workflows (18 to 0).
     "apps": 2,  # PAR-9: 26 rows paid by task 3950 with the six tools of studio-apps (28 to 2). The model call and the tool call of the cc bridge wait for an owner ruling on their kind.
-    "agents": 10,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret.
+    "agents": 11,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read.
     "chat": 3,  # CO-11 (task 3510) added Pin and Unpin of a chat (25 to 27). CO-2b (task 3588) added the topic read, the topic create and the move of a chat (27 to 30). CO-11b (task 3563) paid both pin routes with pin_chat (30 to 28). PAR-11 part a, paid by task 4012: list_chats, edit_chat and delete_chat pay the list, the rename and archive, the delete and the three topic rows, and the pending asks, the suggestions and the model list are chat exemptions (28 to 19). PAR-11 part b, paid by task 4013: chat_room, share_directory, share_chat, change_chat_role, remove_from_chat, set_chat_history, add_chat_agent and remove_chat_agent pay the room read and write, the participant add, change and remove, the agent add and remove, and the directory (19 to 11). The vote of POST /api/feedback waits for an owner ruling. PAR-11 part c (task 4014) decided the ten rows of the chat files: five paid with the four tools of chat-files, and three exemptions. The two file uploads stay debt (11 to 3).
     "shell": 9,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row and the four push rows wait for an owner ruling on their kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860.
     "settings": 30,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. Paid by task 3108.
