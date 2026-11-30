@@ -5,8 +5,8 @@
 is task 4306. SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS`
 (§3.1).
 
-SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). Nothing
-else in §3 to §8 is built.
+SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
+first caller, built and dark. Nothing else in §3 to §8 is built.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -379,8 +379,8 @@ adds no second team rule.
 ### 6.2 The capacity advisor (SF-12, task 4321)
 
 **Built 2026-11-29: `packages/acb_common/acb_common/capacity_advice.py`.**
-No route, tool or screen calls it yet. SF-14 and the map slices add the
-callers.
+The map read of AMR-18 is the first caller. SF-14 and the other map slices
+add more callers.
 
 **Callers: AMR-18 is the first** (task 4301, `agent_coordination.md` §5.12).
 The map read passes the person waits of an admin only, so only rule 3 can

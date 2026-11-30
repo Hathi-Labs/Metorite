@@ -25,6 +25,8 @@
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
+**AMR-18 (task 4301, one suggestion chip) is built, 2026-11-30, dark behind `AGENT_LENSES_ORGS`, on branch `mt-71929bb6-amr18`. It needs SF-12 (PR 3104) first. The map read gives `advice` to an admin, and the strip draws one chip. The visual review and the owner preview are open.**
+
 **AMR-7 (task 4208, the whole Agents map, §3.12.13) is built, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds, the scale group and the phone outline are in. The visual review and the owner preview are open.**
 
 **AMR-6 (task 4205, the downstream work, §3.12.14) is built, 2026-11-29, dark behind `AGENT_LENSES_ORGS`, on branch `amr6-mt-d6cabb83-downstream`. The tree read gives the job rows, and the map, the dock, the foot and the phone outline draw them. The fixes of metorite-78 and P2 are in: plain kind names, the release stages, queued apart from running, and a foot that does not clip. The verifier fixes F1 to F3 are in: a job that only `session=` holds reads "Open", never "Running". The owner preview is open.**
@@ -2794,6 +2796,7 @@ They keep their own gates.
 - **Done when.** R8: five waits on one member give one advice to an admin, on the summary read and on the tree read. A member or a lead gets `advice: null`. Under the floor, `advice` is null. With no `project_id`, the answer has no `advice` key. The plain map keys do not change. Another tenant sees no advice. Vitest: one chip draws in the map line and on the phone, the reason is the title, the popover holds no start, assign or dispatch control, and only `warn` draws `text-warning`. A dismiss holds after a reload, a new kind or subject draws again, and a blocked store does not throw.
 - **Fence.** `tests/unit/test_capacity_advice_map_r8.py`, `components/AgentProgramStrip.test.ts`, `lib/agentMapPrefs.test.ts` and `lib/agentMap.test.ts`. These stay green: `src/lib/theme/conformance.test.ts`, `src/lib/nav.test.ts`, `src/lib/typeScale.test.ts`, `lib/agentProgram.test.ts`, the AMR-10 block of `components/AgentLenses.test.ts`, `components/agentMapRead.test.ts`, `tests/unit/test_agent_map_r8.py`, `tests/unit/test_agent_box_health_r8.py` and `tests/unit/test_capacity_advice.py`.
 - **Risk.** STANDARD (UI), with HIGH care on the shared map read. **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** SF-12 and AMR-10.
+- **Built, 2026-11-30.** Decisions (a) to (e) are built. Only rule 3 can fire, because the other sources are `None`.
 
 #### AMR-7 · The whole map
 

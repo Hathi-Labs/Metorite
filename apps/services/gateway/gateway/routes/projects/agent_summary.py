@@ -610,8 +610,11 @@ async def _map_shape(
             raise _not_found()
         wanted, node_id = extra
         if wanted is not None:
-            return await _agent_map_summary(
-                user, project_id=pid, tree=wanted == MAP_DETAIL_TREE)
+            # AMR-18: one suggestion of the capacity advisor, from this answer only.
+            from gateway.routes.projects.capacity_advice_map import attach_capacity_advice
+
+            return await attach_capacity_advice(await _agent_map_summary(
+                user, project_id=pid, tree=wanted == MAP_DETAIL_TREE), pid, user)
         if node_id is not None:
             return await _agent_map_session(user, project_id=pid, node_id=node_id)
     return await _agent_map(user, project_id=pid, show_quiet=quiet)
