@@ -46,6 +46,8 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    a decision, a D145 preview or a flag flip, you MUST call `ask_on_task`. A
    thought or a comment that says "waits on the owner" does NOT reach the
    owner. Then take your next task.
+   - When a decision belongs to another person, set `for` on `ask_on_task` to
+     that person's email (AP-16, D239).
    - A preview question names the pull request, what changed, where to click,
      and the visual-review result in words. The owner cannot open a localhost
      address on this box, so do not send one.

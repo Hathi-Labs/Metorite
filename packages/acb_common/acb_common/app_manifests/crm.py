@@ -230,19 +230,22 @@ CRM = App(
               sandbox=True),
         Route("GET", "/crm/fields/{entity}", "crm_list_fields", "A", off_door=_DOOR_READ,
               sandbox=True),
-        Route("POST", "/crm/fields/{entity}", "", "B", planned="CRM-M2f", off_door=_SETUP),
-        Route("PATCH", "/crm/fields/{entity}/{key}", "", "B", planned="CRM-M2f", off_door=_SETUP),
-        Route("DELETE", "/crm/fields/{entity}/{key}", "", "C", planned="CRM-M2f", off_door=_SETUP),
+        # Task 3952 (CRM-M2f): the Field studio, each write on one card. The
+        # DELETE retires a field, on a path of `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("POST", "/crm/fields/{entity}", "crm_edit_field", "B", off_door=_SETUP),
+        Route("PATCH", "/crm/fields/{entity}/{key}", "crm_edit_field", "B", off_door=_SETUP),
+        Route("DELETE", "/crm/fields/{entity}/{key}", "crm_retire_field", "C", off_door=_SETUP),
         Route("POST", "/crm/fields/{entity}/{key}/restore", "", "B",
               planned="CRM-M2f", off_door=_SETUP),
         # ── field-sections ──
-        Route("POST", "/crm/field-sections/{entity}", "", "B", planned="CRM-M2f", off_door=_SETUP),
-        Route("PATCH", "/crm/field-sections/{entity}/{section_id}", "", "B",
-              planned="CRM-M2f", off_door=_SETUP),
-        Route("DELETE", "/crm/field-sections/{entity}/{section_id}", "", "C",
-              planned="CRM-M2f", off_door=_SETUP),
+        Route("POST", "/crm/field-sections/{entity}", "crm_edit_field_section", "B",
+              off_door=_SETUP),
+        Route("PATCH", "/crm/field-sections/{entity}/{section_id}", "crm_edit_field_section", "B",
+              off_door=_SETUP),
+        Route("DELETE", "/crm/field-sections/{entity}/{section_id}", "crm_delete_field_section",
+              "C", off_door=_SETUP),
         # ── field-layout ──
-        Route("PUT", "/crm/field-layout/{entity}", "", "B", planned="CRM-M2f", off_door=_SETUP),
+        Route("PUT", "/crm/field-layout/{entity}", "crm_order_fields", "B", off_door=_SETUP),
         # ── field-rules ──
         # CRM-M2f (task 3953): the Field map, and a rule made, approved or
         # rejected on one card.
@@ -256,8 +259,12 @@ CRM = App(
         # path of `_LISTED_WRITES` (apps/AGENTS.md).
         Route("PUT", "/crm/catalogue/{module}", "crm_change_setup_answer", "B", off_door=_SETUP),
         # ── conversion-mapping ──
-        Route("GET", "/crm/conversion-mapping", "", "A", planned="CRM-M2i", off_door=_DOOR_READ),
-        Route("PUT", "/crm/conversion-mapping", "", "B", planned="CRM-M2i", off_door=_SETUP),
+        # Task 3952 (CRM-M2i): the read, and one cell on one card. The PUT is
+        # on `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("GET", "/crm/conversion-mapping", "crm_conversion_mapping", "A",
+              off_door=_DOOR_READ),
+        Route("PUT", "/crm/conversion-mapping", "crm_map_conversion_field", "B",
+              off_door=_SETUP),
         # ── reports ──
         Route("GET", "/crm/reports/pipeline", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/reports/funnel", "crm_report", "A", off_door=_DOOR_READ, sandbox=True),

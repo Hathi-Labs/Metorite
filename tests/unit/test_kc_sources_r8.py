@@ -45,6 +45,7 @@ pytest.importorskip("sqlalchemy")
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_purge_wiring import recorder  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -708,6 +709,9 @@ def test_the_migration_replays(kc) -> None:
         _exec_file(c, str(_sources_migration()))
     with kc.admin_engine.begin() as c:
         _exec_file(c, str(_sources_migration()))
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(kc.admin_engine)
     with kc.admin_engine.connect() as c:
         policies = c.execute(text(
             "SELECT count(*) FROM pg_policies WHERE tablename IN "
@@ -724,6 +728,9 @@ def test_a_live_calendar_connection_holds_the_google_grant_too(kc, app_engine) -
         sql = migration.read_text(encoding="utf-8").replace("%", "%%")
         c.exec_driver_sql(sql)
         c.exec_driver_sql(sql)  # it replays
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(kc.admin_engine)
     _grant_both_to_app_role(kc.admin_engine)
     address = f"cal-{uuid.uuid4().hex[:6]}@kc1a-g.test"
     gmail_a = _seed_gmail(kc.admin_engine, kc.org_a, address)
