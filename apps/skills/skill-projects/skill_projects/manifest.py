@@ -436,6 +436,9 @@ MANIFEST: tuple[Route, ...] = (
     # ── calendar.py · search.py · export.py · delta.py ───────────────────
     Route("GET", "/projects/calendar", "calendar", "A"),
     Route("GET", "/projects/search", "find_tasks", "A"),
+    # WS-SF SF-2: the tasks most like a report. The MCP tool of the same name
+    # reads the same route.
+    Route("GET", "/projects/search/similar", "find_similar_tasks", "A"),
     Route(
         "GET",
         "/projects/search/refs",
@@ -1126,6 +1129,13 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "q": "find_tasks.query", "limit": "find_tasks.limit",
         # reads.py sends it with every search, so it is not an argument.
         "most_words": "find_tasks",
+    },
+    # WS-SF SF-2: the tasks most like a report, by text or by a capture.
+    ("GET", "/projects/search/similar"): {
+        "q": "find_similar_tasks.text", "task_id": "find_similar_tasks.task_id",
+        "source": "find_similar_tasks.source",
+        "source_ref": "find_similar_tasks.source_ref",
+        "limit": "find_similar_tasks.limit",
     },
     # ── activity ─────────────────────────────────────────────────────────
     ("GET", "/projects/tasks/{task_id}/timeline"): {

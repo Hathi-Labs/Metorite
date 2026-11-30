@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from email_ingestion import import_window
 from email_ingestion import storage as ingest_storage
 from email_ingestion.providers.base import FolderCheckIncomplete
@@ -185,8 +186,8 @@ async def create_folder(
                 raise HTTPException(
                     status_code=502,
                     detail=(
-                        "Outlook did not answer when Metorite checked your "
-                        "folders, so no folder was made. Try again in a minute."
+                        branded("Outlook did not answer when Metorite checked your "
+                        "folders, so no folder was made. Try again in a minute.")
                     ),
                 ) from exc
 

@@ -15,6 +15,7 @@ import httpx
 import yaml
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from acb_common.env_guard import EnvWriteRefused, check_env_write
 from acb_llm.key_store import PROVIDER_ENV_VARS as _STORE_PROVIDERS
 from acb_llm.model_limits import FALLBACK_CONTEXT_WINDOWS, MODEL_CAPABILITIES
@@ -881,9 +882,9 @@ async def test_tier(
 # 2026-10-05), but a direct gateway call still can, so the guard stays.
 
 _BYOK_REFUSAL = (
-    "Provider API keys are managed by Metorite on this deployment. "
+    branded("Provider API keys are managed by Metorite on this deployment. "
     "Model and provider configuration is not part of the customer product "
-    "(customer_console.md 5.1)."
+    "(customer_console.md 5.1).")
 )
 
 

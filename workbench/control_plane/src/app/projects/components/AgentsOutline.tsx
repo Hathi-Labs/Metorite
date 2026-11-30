@@ -23,6 +23,7 @@
  * `outlineRows`, and the folds are the one `TreeFolds` of the whole map, so a
  * fold made on the canvas holds here too. Every name is untrusted text.
  */
+import { OverflowTip } from "@/components/ui/OverflowTip";
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
@@ -35,7 +36,7 @@ import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, outl
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
-import { STATE_PILL, pressKeys } from "./AgentSessionCard";
+import { pressKeys } from "./AgentSessionCard";
 import { Square } from "./AgentSquares";
 
 export const OUTLINE_LABEL = "Outline of the whole map";
@@ -47,6 +48,27 @@ export const OUTLINE_SUBS_FAILED = "The subagents did not load. Open the session
 
 /** The indent of each level, in the spacing scale. */
 const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
+
+/**
+ * AMR-7b (task 4341). The count of a row stays inside the row: it wraps in a
+ * column that holds at most 60 % of the row and at least 5 rem, so a long name or
+ * a team chip gives way first, and a long word breaks anywhere.
+ * It never pushes the row past the edge of a 390 px screen.
+ */
+export const COUNT_CLASS = "ml-auto min-w-[5rem] max-w-[60%] text-right text-[11px] text-muted-foreground [overflow-wrap:anywhere]";
+/**
+ * The topology chip of a row is the part that gives way: it may shrink (no
+ * `shrink-0`, so it is not `STATE_PILL`), it cuts with an ellipsis, and its
+ * title holds the whole name.
+ */
+export const TEAM_CHIP_CLASS =
+  "inline-block min-w-0 max-w-[40%] shrink truncate rounded-full bg-secondary px-1.5 py-px text-[11px] font-medium text-secondary-foreground";
+
+/**
+ * A cell that holds only a status ("Working", "Open") never wraps and never
+ * shrinks. A topology chip, a name or a count gives way first (task 4341).
+ */
+export const STATUS_CLASS = "ml-auto shrink-0 whitespace-nowrap text-right text-[11px] text-muted-foreground";
 
 export interface AgentsOutlineProps {
   tree: WholeTree;
@@ -83,7 +105,11 @@ function Chevron({ folded, name, onFold }: { folded: boolean; name: string; onFo
 /** AMR-8. The topology chip of the row of a team. */
 function TeamChip({ team }: { team: Team }) {
   return (
-    <span data-agent-outline-team={team.topology} className={`${STATE_PILL} max-w-[45%] truncate bg-secondary text-secondary-foreground`}>
+    <span
+      data-agent-outline-team={team.topology}
+      title={topologyChip(team)}
+      className={TEAM_CHIP_CLASS}
+    >
       {topologyChip(team)}
     </span>
   );
@@ -96,8 +122,8 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
     return (
       <>
         <PersonAvatar email={row.person} displayName={name} size={20} />
-        <span className="min-w-0 truncate font-semibold text-foreground">{name}</span>
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{rollupText(row.sessions, { machines: row.machines })}</span>
+        <OverflowTip text={name} className="min-w-0 font-semibold text-foreground" />
+        <span className={COUNT_CLASS}>{rollupText(row.sessions, { machines: row.machines })}</span>
       </>
     );
   }
@@ -105,8 +131,8 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
     return (
       <>
         <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 truncate font-medium text-foreground">{row.label}</span>
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{rollupText(row.sessions)}</span>
+        <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+        <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>
       </>
     );
   }
@@ -116,9 +142,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
         <Square state={s.state} />
-        <span className="min-w-0 truncate font-medium text-foreground">{s.name}</span>
+        <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
           {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
         </span>
       </>
@@ -131,7 +157,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <span className="min-w-0 truncate text-foreground">{s.name}</span>
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
           {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
         </span>
       </>
@@ -141,7 +167,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
     return (
       <>
         <JobLine row={row.row} compact />
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground" data-agent-job-state={row.row.jobState}>
+        <span className={STATUS_CLASS} data-agent-job-state={row.row.jobState}>
           {JOB_STATE_WORDS[row.row.jobState]}
         </span>
       </>
@@ -152,7 +178,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <Square state={row.row.state} />
         <span className="min-w-0 truncate text-foreground">{row.row.name}</span>
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{lensWord(row.row.state)}</span>
+        <span className={STATUS_CLASS}>{lensWord(row.row.state)}</span>
       </>
     );
   }

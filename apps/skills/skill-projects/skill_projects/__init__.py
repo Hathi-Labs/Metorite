@@ -95,6 +95,7 @@ from skill_projects.reads import (
     analytics_stuck,
     analytics_throughput,
     find_conflicts,
+    find_similar_tasks,
     find_tasks,
     fit_for_task,
     get_plan,
@@ -174,6 +175,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "analytics_stuck",
     "analytics_throughput",
     "find_tasks",
+    # WS-SF SF-2: the tasks most like a report
+    "find_similar_tasks",
     "list_tasks",
     "my_work",
     "people_for",

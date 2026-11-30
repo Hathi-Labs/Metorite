@@ -79,6 +79,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from gateway.brief import flags as brief_flags
 from gateway.brief import gather as brief_gather
@@ -431,9 +432,9 @@ HELLO_TITLE = "Welcome"
 #: member's time of day, with the first name when there is one: "Good morning,
 #: Vijay." or "Good morning." (PZ-39). It names no model and no inner service.
 HELLO_COPY = (
-    "{opener} Welcome to Metorite. It can look like a lot at first, and "
+    branded("{opener} Welcome to Metorite. It can look like a lot at first, and "
     "that's okay. You don't have to learn it all today. I'm here whenever "
-    "you need me. Ask me anything, and I'll show you where it is."
+    "you need me. Ask me anything, and I'll show you where it is.")
 )
 #: The chips, as ids the client maps to an action (``buddyHello`` in
 #: ``genUITemplates.tsx``). The ids are the contract with the client.
