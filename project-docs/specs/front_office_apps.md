@@ -129,8 +129,8 @@ These facts come from the use case of task 4414. They are the journey (UC §5), 
 | A change less than 24 hours before the slot | No refund. One free reschedule |
 | A no-show | One free reschedule |
 | The clinic cancels, or the call fails | A refund, or a new slot |
-| A held consultation | No refund. The plan reads "held" as "the consultation took place" (not verified) |
-| An in-person visit | The plan reads it as the same booking flow with no video link, and the place from the settings (not verified) |
+| The consultation took place | No refund (use case §8) |
+| The doctor asks for an in-person visit | The patient pays only the difference between the in-person fee and the online fee. The online fee is not refunded (use case §8). In-person visits themselves stay out of scope for the pilot (use case §4) |
 
 The refund rows are the default values of the refund setting (FO-G7, D206.2). Each refund still asks on a card (O10).
 
