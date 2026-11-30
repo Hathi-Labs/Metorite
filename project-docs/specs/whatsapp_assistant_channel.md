@@ -2187,6 +2187,8 @@ with no text does not park.
 
 ## 19. Amendment of 2026-11-09: Mira in team channels (CH-TEAM)
 
+> **Amended 2026-11-30 by D241.5 and D241.6 (owner).** Teams is planned beside Slack, and that supersedes the answer to Q-CHT-6. The admin's channel policy alone decides what Mira posts in a group, and that replaces the participant test of CH-TEAM-1 for posts. A write still runs with the asker's own rights, and a restricted field never posts. `front_office_apps.md` §2.7 holds the rules. FO-43 rewrites this section.
+
 **Status: SPEC, nothing built.** The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
 
 **Stories.** 1761 is a daily standup that Metorite posts to the team channel. 1749 is Metorite as a contributor in WhatsApp, email and Slack.

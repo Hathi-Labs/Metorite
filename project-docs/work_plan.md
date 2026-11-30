@@ -6650,14 +6650,20 @@ Owner directive, 2026-11-30, in chat, on task 4414. Owner spec: `specs/front_off
 "Plan this all out. the n8n parity part that enables these apps and workflows as well"
 ```
 
-The owner also asked on the same day for internal team bots on the same bot seam. `specs/front_office_apps.md` §0 quotes that ask in full.
+The owner also asked on the same day for internal team bots on the same bot seam. `specs/front_office_apps.md` §0 quotes that ask in full. The owner then answered two questions of the plan:
+
+```text
+"1 plan Slack and Teams too, 2 admin policy decides"
+```
 
 1. **D241.1: a clinic stores its medical records in Metorite.** The record is the patient record of K9 (D202.8). It uses C9, C8b and restricted files. This amends the Clinic row of `specs/building_blocks.md` §4.2: "Not an EMR" goes.
 2. **D241.2: the legal clearances come after the build.** This orders the work. It lifts nothing. D174.6 holds, and real patient data waits on WS-37 and a lawyer (STU-Q11).
 3. **D241.3: WS-FO is the plan.** `specs/front_office_apps.md` orders the work and points to the owning specs. Its apps install from the App Store, which is the marketplace of D207.
 4. **D241.4: the doctor sees each booked patient on the doctor's own Calendar.** A booking is an event there, and a tap opens the patient card.
+5. **D241.5: team bots also come to Slack and Microsoft Teams** (Q-group-1). They use the same bot seam and the same channel policy as the WhatsApp team bot. This supersedes the answer to Q-CHT-6 ("no Teams until a pilot asks"). Google Chat is not planned.
+6. **D241.6: the admin's channel policy alone decides what a bot posts in a group** (Q-group-2). It replaces the participant test of CH-TEAM-1 for posts (`specs/whatsapp_assistant_channel.md` §19). Two guards stay, and the owner may correct either one. A write runs with the asker's own rights, inside the actions that the policy allows. A restricted field (C9) never posts, whatever the policy says (D174.6).
 
-**Proposed, not decided.** The rungs and the questions of `specs/front_office_apps.md` §6 and §8 wait on the owner.
+**Proposed, not decided.** The rungs of `specs/front_office_apps.md` §6 and its open questions (§8, other than §8.1) wait on the owner.
 
 This decision flips no flag, and it reopens no decision. D202, D205, D207, D211, D237 and D238 hold.
 
