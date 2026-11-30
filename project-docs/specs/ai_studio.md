@@ -1361,7 +1361,8 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K6.md) |
 | **K7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K7.md) |
 | **K8** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K8.md) |
-| **K9** | open | STD | OWNER-GATE | [row](ai_studio_rows/K9.md) |
+| **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
+| **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
 | **L1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
@@ -1860,7 +1861,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 8 | Code reads and writes with the rights of the viewer, never of the author | §9 item 2, D187.2 | `tests/unit/test_studio_action_door_r8.py` for the door. New with L1: `test_a_screen_call_runs_as_the_viewer` |
 | 9 | A restricted field never enters a sandbox, unless the logic names it and a reviewer approves that name | §19.3, C9 | New with C9 and B5: `test_a_restricted_field_never_enters_a_sandbox` |
 | 10 | A run with no viewer runs as one named member, cut down to the `uses` of the package | B6, §19.2 | `tests/unit/test_studio_run_as_r8.py` for the reads (B6a). The writes stay advisory until a later slice of B6 |
-| 11 | **AI output on a restricted field is always a suggestion that a person accepts (C21).** It never writes to a record by itself, and it never prescribes. The AI reads such a field only after an admin opened it to the AI (D174.6) | C21, C9, task 2327 | New with C21: `test_ai_output_on_a_restricted_field_is_a_suggestion`. New with K9: `test_no_delegated_write_reaches_a_prescription` |
+| 11 | **AI output on a restricted field is always a suggestion that a person accepts (C21).** It never writes to a record by itself, and it never prescribes. The AI reads such a field only after an admin opened it to the AI (D174.6) | C21, C9, task 2327 | New with C21: `test_ai_output_on_a_restricted_field_is_a_suggestion`. New with K9a: `test_no_delegated_write_reaches_a_prescription` |
 | | **Each version** (Dynamic Apps, §11.2) | | |
 | 12 | Build once in a throwaway sandbox. Serve the version from warm runtimes with limits, kept for each org and each version. A call never starts a build | L7 | New with L7: `test_a_second_call_of_one_version_starts_no_build` |
 | 13 | **An atomic switch.** The live pointer moves only after a complete build and a smoke test that passes. A failed build never replaces the live version | A4, L7 | `test_r8_a_failure_after_a_write_rolls_back_the_version_and_the_audit` (A4). New with L7: `test_a_failed_build_never_moves_the_live_version` |
@@ -1904,6 +1905,226 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | `contract_unsupported` | A folder pins a version of the Studio API contract that the server does not serve (G20) |
 
 **Health data (task 2327).** D174.6 (STU-Q21) binds each clinical field. C9 restricts it by default, and real patient data waits on WS-37 and a lawyer (STU-Q11). Rule 11 applies to each clinical field. This section does not reopen D174.6.
+
+### 19.11 The clinic record (K9, D241)
+
+**Status: SPECIFIED, 2026-11-30 (FO-7, task 4465).** Nothing of this section is built. WS-STU owns it. The plan that orders it is `front_office_apps.md` §2.2 and its Rungs 2 to 4 (WS-FO, epic task 4425). The source is the pilot clinic use case (task 4414).
+
+**What changed.** D241.1 removes "Not an EMR". The Clinic preset now includes the patient record, and K9 holds it. D241.2 lifts nothing: D174.6 holds, and real patient data waits on WS-37 and a lawyer (STU-Q11). Every demo uses sample data in a Hathi Labs demo org.
+
+**Anchor.** `origin/main` at `adddd7cfbb`, read on 2026-11-30. Each path below exists on that commit, unless the text says "planned".
+
+#### 19.11.1 Scope and non-goals
+
+**In scope.**
+
+- The record objects, their fields and the sensitivity of each field (C9).
+- The roles of the doctor and named staff (C8b).
+- Restricted files (FO-G1) and the read audit.
+- Sign, lock and addenda.
+- The patient copy and the FHIR export.
+- The hold-out of clinic objects from each AI and automation path.
+- The shell manifest of each app.
+
+**Non-goals.**
+
+1. **No booking engine, inbox, calendar or payment system** (§20.1). The booking is the store of BK-0 (FO-1). The channel is the org number (O6). The payment is O10.
+2. **No patient object.** The patient is the CRM contact (O5, D174.7). Contacts read "Patients" through the label seam (D238.6, PRN-1 to PRN-3).
+3. **No new table for a record kind.** Each record kind is a Studio object (D238.3). Clinical data never goes in `package_field_value`, because an uninstall cascades it away (`front_office_apps.md` §2.2).
+4. **No AI write.** An AI value on a clinical field is a suggestion that a person accepts (C21, §19.10 rule 11). The AI never prescribes. The consultation scribe (B17) comes later, outside the rungs.
+5. **No drug interaction check.** The drug list is a lookup table of the clinic (C19).
+6. **No ABDM link, no DICOM viewer and no in-person visit flow.** The ABDM link is an owner gate of I6. In-person visits stay out of the pilot (use case §4).
+7. **No real patient data** before WS-37 and a lawyer clear it (D174.6).
+
+#### 19.11.2 The record objects
+
+Each object below is a Studio object of the "Patient records" package. Each one has the field `patient`, a required `relation` to `crm.contact` (O5). That relation is the link of D238.3. Today a `relation` points only at a Studio object (`studio_query.py`, `studio_manifest.py`), so O5 (task 1510) adds the target `crm.contact`.
+
+| Object | What one record holds | Its fields, with the sensitivity of C9 | Who writes it |
+|---|---|---|---|
+| `history` | The medical history of one patient. One record for each patient | `patient` (normal, hot). `conditions`, `medicines`, `allergies`, `surgeries`, `family_history` (restricted, `longText`). `updated_by` (person, normal) | The doctor. Record history (C4a-1) keeps each change |
+| `intake` | The answers of one intake form, for one booking | `patient` (normal, hot). `booking` (normal, hot, the id of the BK booking). `complaint`, `since`, `answers` (restricted). `consent_ref` (normal, the id of the O16 consent row). `source` (normal, `select`: `whatsapp_form`, `signed_link` or `staff`). `doctor` (person, normal, hot) | The form door of FO-G9, or the front desk. No model reads an answer |
+| `media_set` | The photos and the earlier reports of one booking | `patient` (normal, hot). `booking` (normal, hot). `kind` (normal, `select`: `photo`, `report` or `video`). `files` (restricted `file`, many, §19.11.4). `caption`, `body_site` (restricted). `taken_at` (normal) | The patient through the form door, or the front desk |
+| `consult_note` | The doctor's note of one consultation | `patient` (normal, hot). `booking` (normal, hot). `doctor` (person, normal, hot). `findings`, `assessment`, `plan`, `prescription` (restricted, `longText`). `state` (normal, `select`: `draft` or `signed`). The sign-off fields of FO-14 | The doctor only |
+| `addendum` | A later change to a signed note (FO-G2) | `note` (normal, a `relation` to `consult_note`). `text` (restricted). The sign-off fields of FO-14 | The doctor only |
+| `outcome` | The result of one consultation | `patient` (normal, hot). `booking` (normal, hot). `result` (personal, `select`: `completed`, `no_show`, `in_person` or `follow_up`). `follow_up_on` (normal, `date`). `reason` (restricted) | The doctor |
+
+**Rules of the objects.**
+
+1. **Each object declares `clinical: true`.** FO-63 adds the key to the manifest grammar (`studio_manifest.py`) and reads it on each path of §19.11.8. A package with a `clinical` object must declare `access` (C9) and `roles` (C8b).
+2. **Hot fields carry no clinical value.** C9 refuses a hot restricted field. A list view filters by patient, booking, doctor and date only.
+3. **The outcome `result` is personal, not restricted.** A front desk card reads it for the refund rules of `front_office_apps.md` §2.1a. A person still decides each refund on a card (O10).
+4. **The prescription is text that the doctor writes.** A drug name may come from the lookup table of the clinic (C19). `test_no_delegated_write_reaches_a_prescription` (planned with K9a) holds that no delegated write sets it.
+5. **Consent is not an object here.** The consent rows live in the one consent store (O16, CRM-M11). An intake keeps only the id of its row.
+6. **A copy request is not an object here.** It is a task in the one task store (§19.11.7).
+7. **The settings fill the clinic.** The template ships no consent text, no retention period and no named person (§19.11.9).
+
+#### 19.11.3 Who opens a record
+
+The package names two roles: `doctor` and `front_desk`. The install maps each role to named people or to a `group:<slug>` (C8b, D12). A member in no mapped role reads nothing, and an org admin gets no clinic role by default.
+
+| Object | `doctor` | `front_desk` |
+|---|---|---|
+| `history` | Read and write all | No access |
+| `intake` | Read all | Read and write all |
+| `media_set` | Read all | Read and write all |
+| `consult_note` | Read all. Write a draft. Sign | No access |
+| `addendum` | Read all. Write and sign | No access |
+| `outcome` | Read and write all | Read all. `reason` is hidden |
+
+**One setting changes the reach of a doctor.** "Doctors see all patients" is the default, for a clinic with one doctor. "Doctors see their own patients" makes the read of the `doctor` role `{"where": "doctor = $me"}` on `intake`, `consult_note` and `outcome`. The C8a grammar holds this rule today. `history` and `media_set` have no `doctor` field, so they stay readable by every doctor.
+
+**The door holds the roles.** The one reader and the one writer apply the rules (C8a). The door resolves the roles of the member at each call (C8b). No role comes from a request body.
+
+#### 19.11.4 Restricted files
+
+A file of `media_set.files` is a restricted file (FO-G1, FO-10, task 4431).
+
+1. **Encrypted at rest.** The bytes are encrypted with the per-org key of C9 before they reach the store. This rule covers the original and each copy.
+2. **The original stays at full resolution** (D241.7). FO-67 (task 4481) removes GPS and the other location tags with no new encode. The display copy is the D24a capture, 2048 px on its long side. It is encrypted too.
+3. **Only the door serves a file.** The serve route of migration 523 (`GET /studio/packages/{id}/objects/{name}/records/{rid}/files/{fid}`) checks the role of the viewer. No file has a public link, and no thumbnail skips the door.
+4. **No file reaches a model,** an embed, a search index or a log.
+5. **Each serve writes a read audit row** (§19.11.5).
+6. **The store moves once.** Today `studio_record_files` keeps the bytes in a BYTEA column. It takes PDF, PNG and JPEG only, with a 10 MB cap (`infra/postgres/523_studio_record_files.sql`, `gateway/studio/files_store.py`). FO-10 encrypts in that store, and it does not wait for task 701. Task 701 (MT-1g) moves the bytes to the one object store (`acb_common/object_store.py`, D108) and keeps the ciphertext. After the move, the largest file follows the plan of the seat (PLN-14).
+7. **Video waits.** A video copy and its poster come with FO-68 on Rung 6.
+8. **The purge keeps the files.** A member purge keeps the clinic records and their files (FO-11, task 4432).
+
+#### 19.11.5 The read audit
+
+C9 writes one audit row for each read of a restricted field, with no value (FO-8, task 1417). The clinic needs four more facts from it:
+
+1. **The row names the path.** It is one of `card`, `file`, `export` or `copy`. A copy row also names the task of the request.
+2. **A file serve writes a row,** as a field read does.
+3. **The doctor sees the reads of a record.** The record page of the doctor role shows "Who opened this record": the member, the time and the path. Nobody else sees the list.
+4. **The audit has no delete path.** Retention (C10b, C25) never deletes an audit row before its record.
+
+C9 owns the table and its writer. This section adds no second audit store.
+
+#### 19.11.6 Sign, lock and addenda
+
+1. **A note starts as a draft.** The doctor edits it freely, and record history (C4a-1) keeps each change.
+2. **The doctor signs the note** (FO-14, task 4467). The sign-off binds the signer, the time and the SHA-256 hash of the note fields. FO-14 decides how the doctor confirms the act, because the board audit dropped J8 under D206.4.
+3. **A signed note locks** (C17, FO-13, task 4466). The store refuses an edit and names the lock. A delete of a signed note is refused too.
+4. **A change after the sign is an addendum** (FO-15, task 4433). It links to the note. It has its own author, time, sign-off and hash. It never changes the note.
+5. **The outcome does not lock.** Record history keeps each change to it.
+6. **An AI draft stays a suggestion** (C21). It becomes the note only when the doctor accepts it and signs.
+
+The sign-off and the addendum are Studio data (D238.3). FO-14 and FO-15 decide between fields on the note and their own objects, and §19.11.2 then names the result.
+
+#### 19.11.7 The patient copy and the FHIR export
+
+**The law.** IMC Regulations 2002, 1.3.2: a copy within 72 hours of a request (`front_office_apps.md` §7). FO-16 (task 4434) builds this.
+
+1. **A request makes a task.** A request by the patient makes a task in the one task store, for the holders of the `front_desk` role. It is due 72 hours after the request.
+2. **A named staff member approves the export.** The export is the one exception to "left out of exports" of C9. Only this path exports a restricted value, and each export writes a `copy` audit row.
+3. **The PDF.** The record layout of `render_pdf` (D13a) prints each object of the patient. A photo in the copy is the original with no GPS (FO-67).
+4. **The FHIR bundle.** `acb_common/studio_fhir.py` (I6) builds it. Today I6 maps four resources: Patient, Encounter, Observation and Condition. FO-16 binds the contact to Patient, and an intake with its outcome to Encounter. It binds `history.conditions` to Condition. Each note field becomes an Observation with a fixed code. A file stays in the PDF only, until a row adds a resource to I6.
+5. **Consent.** `export_visit` exports nothing without a live consent row of the purpose `fhir_export`. The request of the patient writes that row in the one consent store (O16). With no request, nothing leaves.
+6. **The residency guard runs first.** Each outbound path calls `require_path` of `acb_common/studio_residency.py` (J10, FO-12).
+7. **Delivery.** In Rung 3, staff download the copy. A send to the patient goes through O4 or O9. The first live send to a real person is an owner act.
+
+#### 19.11.8 The hold-out (FO-63)
+
+The row rules do not yet bind search, workflows or the MCP door (C8c, C8d, C8e). So until each one binds, a `clinical` object gives no hit on that path (FO-63, task 4477).
+
+| Path | The code on `main` | Lifted by |
+|---|---|---|
+| The command bar search | `routes/shell/search.py` | FO-64 (C8c, task 4478) |
+| `search_company` and chat retrieval | The `studio` source of `retrieval/sources.py`, through `gateway/studio/search.py` | FO-64 (C8c, task 4478) |
+| The MCP door | `gateway/studio/mcp_actions.py` | FO-66 (C8e, task 4480) |
+| A workflow step | The action door in `routes/studio/invoke.py` | FO-65 (C8d, task 4479) |
+| A record trigger | `RECORD_EVENT_TYPES` in `routes/studio/invoke.py` | FO-65 (C8d, task 4479) |
+| A timer | `due_timer_records` in `gateway/studio/objects_store.py` | FO-65 (C8d, task 4479) |
+
+`front_office_apps.md` §10 names `routes/workflows/scheduler.py` for the timer. The function is in `gateway/studio/objects_store.py`, and FO-63 reads it there.
+
+**After a lift,** C9 still binds. A model sees `[restricted]`, and the AI reads a field only after an admin opened it (D174.6).
+
+#### 19.11.9 Settings, not code
+
+The law sets values, and the code reads them as settings (`front_office_apps.md` §7).
+
+| Setting | Default | Owner of the mechanism |
+|---|---|---|
+| The people or groups of each role | None. The install asks | C8b |
+| The reach of a doctor | All patients | §19.11.3 |
+| The consent text versions | None. A lawyer writes them | O16, CRM-M11 |
+| The retention period | Keep. No sweep deletes a clinic record | C10b, C25 |
+| The minimum period | 3 years (IMC 1.3.1) | C25 |
+| The fields open to the AI | None (D174.6) | C9 |
+| Who answers a copy request | The `front_desk` role | §19.11.7 |
+
+#### 19.11.10 Shell manifest (R9)
+
+K9 adds two apps. Each one is an installed Studio package, and it joins the one shell through the per-org entry of H1 (§4, `navigation_shell.md` §5, D89).
+
+**Patient records**
+
+| Field | Value |
+|---|---|
+| `team` | The `group:<slug>` that the install maps to the `doctor` role. With no group, `across` |
+| `blurb` | "Patient history, photos, notes and outcomes" |
+| `jobs` | `new-intake` (the intake form, for the front desk). `new-note` (a draft note, for the doctor). `copy-requests` (a link to the open copy tasks) |
+| `search` | None while the hold-out stands. After FO-64, the `studio` source with the row rules |
+| `needs` | A copy request near its 72 hours, and a draft note older than 24 hours, for the doctor. Both through the one feed |
+| `cards` | None in v1 |
+| `agent` | None. The one assistant serves it, and it sees `[restricted]` |
+| Its own palette, bell, rail or ⌘K handler | None. `src/lib/shell/seams.test.ts` holds this |
+| `feature` | The feature of the install (H1), in an org that `STUDIO_ORGS` lists |
+
+**Online consultations**
+
+| Field | Value |
+|---|---|
+| `team` | The same group as Patient records |
+| `blurb` | "Book, pay and remind for video consults" |
+| `jobs` | `book-patient` (the staff booking form of FO-2). `todays-patients` (a link to the Calendar day) |
+| `search` | None. The booking store of BK-0 owns booking search |
+| `needs` | A hand-over and a refund card, through the task store and "Needs you" |
+| `cards` | None in v1 |
+| `agent` | None. The one assistant serves it |
+| Its own palette, bell, rail or ⌘K handler | None. `src/lib/shell/seams.test.ts` holds this |
+| `feature` | The feature of the install (H1), in an org that `STUDIO_ORGS` lists |
+
+#### 19.11.11 Slices, rungs and fences
+
+**New row K9a (Rung 2, task 4516).** It installs the "Patient records" package of §19.11.2 and §19.11.3 in the demo org, with a sample seed. It is the Rung 2 demo data. K9 itself stays the full template of both apps, and FO-21 (task 4438) lists them on Rung 4.
+
+| Row | Rung | What | Task | Depends on |
+|---|---|---|---|---|
+| FO-8 | 2 | C9: sensitivity, encryption, the read audit, `[restricted]` | 1417 | none |
+| FO-9 | 2 | C8b: the role map at install | 1416 | J2 (task 1200) |
+| FO-10 | 2 | Restricted files | 4431 | FO-8 |
+| FO-11 | 2 | The purge keeps the records and their files | 4432 | FO-2, FO-10 |
+| FO-12 | 2 | J10: the residency guard on each outbound path | 2408 | FO-8 |
+| FO-63 | 2 | The hold-out, and the `clinical` key | 4477 | FO-7 |
+| **K9a** | 2 | The record package, its roles and a sample seed | 4516 | FO-8, FO-9, FO-63, O5 (task 1510) |
+| FO-13 | 3 | C17: the version lock | 4466 | C4a-1 |
+| FO-14 | 3 | The sign-off of a note | 4467 | FO-13 |
+| FO-15 | 3 | Addenda | 4433 | FO-14 |
+| FO-16 | 3 | The patient copy and the FHIR export | 4434 | FO-8, D13a, I6, K9a |
+| FO-67 | 3 | Media originals | 4481 | Task 701, FO-10 |
+| FO-64, FO-65, FO-66 | 4, 5, 4 | The lift of the hold-out, path by path | 4478, 4479, 4480 | FO-9, FO-63 |
+| FO-21 | 4 | Both apps in the App Store | 4438 | FO-7 to FO-16, FO-18 |
+
+**The demos (R10).** Rung 2 (task 4457): the doctor and one named staff member open the history and photos of a sample patient. A third member cannot. The third member finds nothing in search or in chat, and each read shows in the audit.
+
+Rung 3 (task 4458): the doctor signs a note, and a change shows as an addendum. The copy downloads as a PDF and a FHIR bundle.
+
+**Verification.** K9a: `timeout 600 uv run pytest tests/unit/test_studio_clinic_record_r8.py tests/unit/test_studio_row_rules_r8.py -q` (the first file is planned). Each other row runs the command of its own row (`front_office_apps.md` §10a).
+
+**Fences (R7).**
+
+| Rule | Fence |
+|---|---|
+| The record package passes the manifest checks, each object is `clinical`, no hot field is restricted, and each role reads what §19.11.3 says | `tests/unit/test_studio_clinic_record_r8.py` (planned, K9a) |
+| A member in no mapped role reads no clinic record | `tests/unit/test_studio_row_rules_r8.py` with the C8b cases (FO-9) |
+| No delegated write sets a prescription | `test_no_delegated_write_reaches_a_prescription` (planned, K9a) |
+| A restricted file is never stored in clear, and each serve writes an audit row | `tests/unit/test_restricted_record_files_r8.py` (planned, FO-10) |
+| A clinic object gives no hit on a path of §19.11.8 before its lift | `tests/unit/test_clinic_objects_held_out_r8.py` (planned, FO-63) |
+| A signed note never changes, and an addendum links to it | `tests/unit/test_studio_signoff_r8.py`, `tests/unit/test_studio_addenda_r8.py` (planned, FO-14, FO-15) |
+| An export of a restricted value goes only through the copy path, with an audit row | `tests/unit/test_patient_copy_export_r8.py` (planned, FO-16) |
+| No app adds a byte store | Advisory. The reviewer of each slice checks it (`front_office_apps.md` §9) |
 
 ---
 
