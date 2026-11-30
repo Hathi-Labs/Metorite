@@ -11,7 +11,8 @@ import type { AgentEntry } from "@/app/api/agent/list/route";
 import GitHubAccountBadge from "@/components/GitHubAccountBadge";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
-import { appConnection, orgKeyConfigured, rowsForTile, type Connection } from "../lib/connections";
+import { appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "../lib/connections";
+import { productName } from "@/lib/brand";
 import ZohoInCrm, { ZOHO_SERVICE } from "@/components/ZohoInCrm";
 import OperatorEnvVars from "../OperatorEnvVars";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -253,9 +254,9 @@ function CredentialForm({ api, onSaved }: {
 
 // ---------------------------------------------------------------------------
 // WhatsApp — multi-account connector (wa_accounts, per-number encrypted tokens).
-// Special-cased away from the env-var CredentialForm: connecting is a guided
-// WIZARD in the app (Embedded Signup / live credential test), so this panel
-// just LISTS the connected numbers, disconnects them, and links out to it.
+// Special-cased away from the env-var CredentialForm. This panel LISTS the
+// connected numbers and disconnects them. It offers no new connection
+// (D241.14, QW-4: no app connects the WhatsApp of a person).
 // ---------------------------------------------------------------------------
 
 interface WaAccountLite {
@@ -290,10 +291,11 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
   }, [load]);
 
   const disconnect = async (id: string) => {
+    // The route deletes the account row, and every `wa_*` row goes with it.
     if (
       !confirm(
-        "Disconnect this WhatsApp number? Its chats stay stored, but no new " +
-          "messages will sync until you reconnect.",
+        `Disconnect this WhatsApp number? This deletes every chat, message, contact and ` +
+          `attachment ${productName()} stored from this number. It can't be undone.`,
       )
     )
       return;
@@ -323,7 +325,7 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
           </div>
         ) : accounts.length === 0 ? (
           <div className="rounded-lg border border-border p-3 text-xs text-muted-foreground">
-            No WhatsApp numbers connected yet.
+            No WhatsApp numbers connected.
           </div>
         ) : (
           <div className="space-y-2">
@@ -366,18 +368,6 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
         )}
         {err && <div className="mt-2 text-[11px] text-red-500">{err}</div>}
       </div>
-
-      <a
-        href="/whatsapp/connect"
-        className="flex items-center justify-center gap-1.5 rounded-lg bg-primary py-2 text-xs font-medium text-primary-foreground hover:opacity-90"
-      >
-        <Icon name="Plus" className="w-3.5 h-3.5" /> Connect a number
-      </a>
-      <p className="text-[10.5px] text-muted-foreground/70">
-        Connecting opens the guided flow in the WhatsApp app — link a personal
-        number by QR scan, or connect a business number via the official Cloud
-        API. Numbers are stored per-account, encrypted at rest.
-      </p>
     </div>
   );
 }
@@ -839,7 +829,7 @@ export default function ApiKeysView() {
         unavailable = Array.isArray(body?.unavailable) ? body.unavailable : [];
       }
       setApis(
-        (Array.isArray(sData) ? sData : []).map((a: ApiEntry) => {
+        (Array.isArray(sData) ? sData : []).map((a: ApiEntry): ApiEntry => {
           const base = { ...a, category: a.category ?? "custom" };
           if (a.service === "whatsapp")
             return { ...base, configured: whatsappCount > 0 };
@@ -851,7 +841,7 @@ export default function ApiKeysView() {
             configured: orgKeyConfigured(rows, a.service, a.configured),
             appConnection: appConnection(rows, a.service),
           };
-        }),
+        }).filter((a) => tileDrawn(a.service, a.configured)),
       );
       setAgents(Array.isArray(aData) ? aData : []);
     } catch { /* non-fatal */ }

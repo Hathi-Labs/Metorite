@@ -50,7 +50,9 @@ at the ``team`` level of the ladder. A member's own rule is at the ``own``
 level, and its row is private to that member. The confirm of a held rule
 logs ``via`` ``chat`` or ``whatsapp``. The Undo of a new rule removes it, and
 the Undo of a change writes the old words, each through the helper of the
-route and its owner checks. ``DELETE /crm/rules/{id}`` logs in PR 2.
+route and its owner checks. ``DELETE /crm/rules/{id}`` logs in PR 2. A write
+of the settings routes that the CRM assistant sent logs ``via`` ``chat``
+(``change_log.via_of``, P-3f, task 3956), and each other one logs ``ui``.
 
 Fences: ``tests/unit/test_crm_answer_first.py``,
 ``tests/unit/test_crm_answer_first_r8.py`` and
@@ -69,7 +71,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from gateway.routes.crm import change_log
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
@@ -345,10 +347,13 @@ async def org_rule_texts(db: Any, org: str) -> list[str]:
 # ── The writer ──────────────────────────────────────────────────────────────
 
 
-async def add_rule(db: Any, org: str, user: Any, body: str, scope: str, origin: str) -> Any:
+async def add_rule(db: Any, org: str, user: Any, body: str, scope: str, origin: str,
+                   *, via: str | None = None) -> Any:
     """THE writer of a new rule, in the caller's transaction: the settings
     route and the confirm of a held rule both call it. The caller checked
-    the words (:func:`clean_body`) and the scope (:func:`_check_scope`)."""
+    the words (:func:`clean_body`) and the scope (:func:`_check_scope`).
+    *via* is the server's own reading (``change_log.via_of``). With none, the
+    origin decides it, as before."""
     member = member_of(user)
     table_scope = _TABLE_SCOPE[scope]
     owner = "" if scope == SCOPE_ORG else member
@@ -370,7 +375,7 @@ async def add_rule(db: Any, org: str, user: Any, body: str, scope: str, origin: 
         ladder=_ladder(scope), entity_id=str(row.id),
         after={"scope": scope, "slug": str(row.slug), "body": body},
         private_to=None if scope == SCOPE_ORG else member,
-    ), via=_VIA_OF_ORIGIN.get(origin, change_log.VIA_UI))
+    ), via=via or _VIA_OF_ORIGIN.get(origin, change_log.VIA_UI))
     return row
 
 
@@ -390,7 +395,7 @@ def _ladder(scope: str) -> str:
 
 async def change_rule_in(
     db: Any, org: str, user: Any, rule_id: str, body: str,
-    *, undoes: str | None = None,
+    *, undoes: str | None = None, via: str = change_log.VIA_UI,
 ) -> Any:
     """The write of ``PATCH /crm/rules/{id}``, in the caller's transaction.
     Returns the row. The route and the Undo of a change both call it, with
@@ -407,7 +412,7 @@ async def change_rule_in(
             ladder=_ladder(scope), entity_id=str(old.id),
             before={"body": str(old.body)}, after={"body": body},
             private_to=None if scope == SCOPE_ORG else str(old.member_email or ""),
-        ), undoes=undoes)
+        ), via=via, undoes=undoes)
     return row
 
 
@@ -442,6 +447,13 @@ def _org_or_off(user: Any) -> str:
     return org
 
 
+async def _via(request: Request | None) -> str:
+    """``chat`` when the CRM assistant sent this write, else ``ui``
+    (``change_log.via_of``, P-3f, task 3956). FastAPI always passes the
+    request. A direct call of the route function has none and logs ``ui``."""
+    return await change_log.via_of(request) if request is not None else change_log.VIA_UI
+
+
 def _body_or_422(raw: Any) -> str:
     body = clean_body(raw)
     if body is None:
@@ -467,29 +479,36 @@ async def list_rules(user: UserContext = Depends(get_current_user)) -> RulesOut:
 
 
 @router.post("/rules", response_model=RuleModel, dependencies=_GUARDS)
-async def create_rule(payload: RuleIn, user: UserContext = Depends(get_current_user)) -> RuleModel:
+async def create_rule(
+    payload: RuleIn, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
+) -> RuleModel:
     """Add a rule from the CRM settings. An org rule needs a CRM admin."""
     org = _org_or_off(user)
     body = _body_or_422(payload.body)
     _check_scope(user, payload.scope)
+    via = await _via(request)
     async with _tenant_session() as db:
         await _require_mirror(db, org)
-        row = await add_rule(db, org, user, body, payload.scope, ORIGIN_SETTINGS)
+        row = await add_rule(db, org, user, body, payload.scope, ORIGIN_SETTINGS, via=via)
         names = await _names(db, [row])
     _log.info("crm.rules.added", organization_id=org, scope=payload.scope, origin="settings")
     return _model(row, user, names)
 
 
 @router.patch("/rules/{rule_id}", response_model=RuleModel, dependencies=_GUARDS)
-async def change_rule(rule_id: str, payload: RulePatch,
-                      user: UserContext = Depends(get_current_user)) -> RuleModel:
+async def change_rule(
+    rule_id: str, payload: RulePatch, user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
+) -> RuleModel:
     """Change the words of a rule. The slug stays, so its fact keeps its
     subject."""
     org = _org_or_off(user)
     body = _body_or_422(payload.body)
+    via = await _via(request)
     async with _tenant_session() as db:
         await _require_mirror(db, org)
-        row = await change_rule_in(db, org, user, rule_id, body)
+        row = await change_rule_in(db, org, user, rule_id, body, via=via)
         names = await _names(db, [row])
     return _model(row, user, names)
 

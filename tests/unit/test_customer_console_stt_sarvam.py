@@ -351,7 +351,7 @@ class TestTheRequestShape:
         assert filename == "meeting.wav"
         # The vendor gets a WAV of the same length as the clip.
         assert wav_seconds(sent) == Decimal(3)
-        assert result == TranscriptResult(text="mera phone", duration=Decimal(3))
+        assert result == TranscriptResult(text="mera phone", duration=Decimal(3), language="hi-IN")
 
     def test_the_mode_suffix_reaches_the_vendor(self):
         vendor = _Sarvam()
