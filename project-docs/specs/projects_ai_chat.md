@@ -7481,6 +7481,10 @@ first live run (task 2265).
 **VOX-7 status.** BUILT 2026-11-09 on branch `mt-ae7b5305-wave`. It waits for
 its pull request.
 
+**VLANG status.** VLANG-1 to VLANG-3 (tasks 4553 to 4555, epic 4548) BUILT
+2026-11-30 on branch `vlang-mt-ecbb1321`, dark. They wait for their pull request
+(see "VLANG, the voice input language" below).
+
 Epic: Metorite task 2240. The owner decided the four calls of §31.6 on
 2026-11-08. No migration.
 VOX-3 takes over IMG-4 (§30.4, task 1598).
@@ -7983,6 +7987,41 @@ only when Sarvam, now first on `tier-stt`, shows a wrong-language guess.
   (R8) pins both request bodies, the drop of `kn` and of a bad tag, the model
   id that wins, and equal usage rows. `tests/unit/test_chat_transcribe_hints.py`
   pins that the gateway reads the profile and ignores the client.
+
+**VLANG (tasks 4553 to 4555, epic 4548). The voice input language.** STANDARD.
+The owner said on 2026-11-30 that one account spoke Hindi, and the mic did not
+detect it. No hint went to the speech service, and nothing logged the language.
+This is not VOX-8: VOX-8 reads the answer languages of the profile, and it
+stays deferred. VLANG adds its own member preference.
+
+- **VLANG-1, the preference.** `apps.chat.voice_language` in
+  `APP_PREFERENCES`. A closed list: `auto` (default), `en-IN`, `hi-IN`,
+  `hinglish`, `ta-IN`, `te-IN`, `bn-IN`, `mr-IN`, `kn-IN`, `ml-IN`, `gu-IN`
+  and `pa-IN`. The PUT answers 422 for any other value. Settings, Assistant,
+  "How the assistant answers", has the row "Voice input language". The chat
+  sets it with `profile_set` (key `voice_language`, value
+  `{"language": "hi-IN"}`). A chat write may set this one key of `apps`. It
+  may not set `summaries` or `brief`. The key is additive, so an old client
+  works (R6).
+- **VLANG-2, the hint.** `chat_transcribe.py` reads the preference from the
+  member's own profile, and sends it as the form field `language`. A client
+  field changes nothing (R11). The Console door ignores a value off the list.
+  Sarvam: `auto` keeps the model id mode with no `language_code`, `hi-IN`
+  sends `language_code=hi-IN` with `mode=transcribe`, `hinglish` sends
+  `language_code=hi-IN` with `mode=translit`, and any other code sends
+  `language_code=<code>`. AssemblyAI: `config.language_codes` for `en`, `hi`,
+  `mr` and `hi,en`, and no change for the other codes. litellm: `language`
+  (`hi`). No binding row changes.
+- **VLANG-3, the log.** The gateway logs one line for each clip:
+  `chat.transcribe.clip lang_hint lang_detected vendor seconds`. It holds no
+  transcript. A request that carries `language` gets the extra answer keys
+  `language` (the detected code) and `vendor` (the credential prefix). A
+  request with no `language` field gets `{"text": ...}` as before. The Console
+  also logs `console.transcribe.language`. No migration.
+- **Fence (R7):** `tests/unit/test_voice_language.py`,
+  `tests/unit/test_chat_transcribe.py` (the VLANG cases),
+  `tests/unit/test_profile_write_tools.py` (`TestVoiceLanguage`) and
+  `tests/unit/test_assistant_profile_r8.py`.
 
 ### 31.6 Owner calls
 

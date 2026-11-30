@@ -556,6 +556,44 @@ def _stored_learning(db, email: str) -> object:
     return stored.get("learning")
 
 
+async def test_a_chat_write_sets_the_voice_language_and_no_other_app_key(db) -> None:
+    """VLANG-1 (task 4553). With the chat header, ``apps.chat.voice_language``
+    merges into the row beside the other keys. Every other key of ``apps``
+    stays a Settings act (a 422), and the wrong value is a 422. The chat write
+    leaves ``last_change`` alone, so an undo cannot touch ``apps``.
+
+    Mutation: let the gate pass ``summaries`` -> the 422 below is a 200 -> red.
+    Mutation: rebuild ``apps`` from the chat value alone -> the kept
+    ``summaries`` key drops -> red."""
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, user, "apps", {"chat": {"summaries": False}})
+        ap = _ap()
+        with _tenant(db.org_a):
+            answer = await ap.put_assistant_profile(
+                body={"key": "apps", "value": {"chat": {"voice_language": "hi-IN"}}},
+                user=user, x_profile_via="chat")
+        assert answer["apps"]["chat"]["voice_language"] == "hi-IN"
+        assert answer["apps"]["chat"]["summaries"] is False
+        for body in (
+            {"key": "apps", "value": {"chat": {"summaries": True}}},
+            {"key": "apps", "value": {"brief": {"enabled": False}}},
+            {"key": "apps", "value": {"chat": {"voice_language": "fr-FR"}}},
+            {"key": "apps", "value": {"chat": {"voice_language": "hi-IN", "summaries": True}}},
+        ):
+            with _tenant(db.org_a), pytest.raises(HTTPException) as exc:
+                await ap.put_assistant_profile(body=body, user=user, x_profile_via="chat")
+            assert exc.value.status_code == 422
+        # Settings sets it too, with no header.
+        await _put(db.org_a, user, "apps", {"chat": {"voice_language": "hinglish"}})
+        assert (await _get_apps(db.org_a, user))["chat"]["voice_language"] == "hinglish"
+    ((_org, stored),) = _stored(db, email)
+    assert stored["apps"] == {"chat": {"summaries": False, "voice_language": "hinglish"}}
+    assert "last_change" not in stored
+
+
 async def test_a_chat_fact_takes_its_channel_as_source(db) -> None:
     email = _address()
     db.made.append(email)
