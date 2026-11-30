@@ -42,6 +42,12 @@ is the only engine).
 caller's grants is a 404, never a 403, and the queue can never show a capture
 its reader could not open.
 
+**One capture core** (WS-SF SF-7, ``software_factory.md`` §4.2).
+:func:`capture_task_in` writes the task, the wrapper and the timeline line in
+the caller's session. ``POST /projects/intake`` calls it as the member, and
+``gateway/github_issues.py`` calls it as ``system:github`` with the wrapper
+source ``github``. The route refuses that source with 422.
+
 **Not in scope** (per the ticket): routing rules — auto-accept, agent
 screening. Those are ``/workflows`` nodes (D6), added when email capture
 (§6.5) lands.
@@ -54,6 +60,7 @@ from datetime import datetime
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import product_name
 from fastapi import Depends, HTTPException
 from gateway.align.trigger import enqueue_check, enqueue_triage
 from gateway.db import current_tenant
@@ -116,6 +123,12 @@ class IntakeIn(BaseModel):
     #: email-created task everywhere else.
     source: str | None = None
     source_ref: str | None = None
+
+
+#: The wrapper sources that only the server writes. ``github`` marks an issue
+#: that ``gateway/github_issues.py`` captured (§4.2), so a request cannot
+#: claim it.
+SERVER_INTAKE_SOURCES: frozenset[str] = frozenset({"github"})
 
 
 class AcceptIn(BaseModel):
@@ -368,6 +381,75 @@ _LINK_BY_ID_SQL = "SELECT id FROM pm_task_links WHERE id = CAST(:lid AS uuid)"
 
 # ── Capture ─────────────────────────────────────────────────────────────────
 
+async def capture_task_in(
+    db: Any, *, target: Any, org: str | None, title: str, description: str | None,
+    created_by: str, source: str | None, source_ref: str | None,
+    importance: int | None = None, leveraged: bool | None = None,
+    due_at: Any = None, type_id: str | None = None,
+) -> tuple[Any, Any]:
+    """THE capture: a task in triage, its wrapper and its timeline line.
+
+    It writes in the caller's session *db*, which is bound to *org*, and it
+    commits nothing. So one transaction holds all of it. The caller has proved
+    that *target* may take a task: the route through the visibility load and the
+    two guards, and ``github_issues`` through ``intake_refusal``. The caller
+    emits ``pm.intake.captured`` after its commit. Returns ``(task, wrapper)``.
+    """
+    project_id = str(target.id)
+    root = await root_project_id(db, project_id)
+    # The triage lane belongs to the set this project USES, which is
+    # the nearest owner and not necessarily the root (migration 196).
+    # `root` still stamps `root_project_id`, which is a different job.
+    status = await load_triage_status(db, await status_owner_id(db, project_id))
+
+    task = await insert_row(db, "pm_tasks", {
+        "project_id": project_id,
+        "root_project_id": root,
+        "status_id": str(status.id),
+        "title": title,
+        "description": description,
+        "importance": importance,
+        # The create rule (`clean_payload`): a stated value is written,
+        # and an unstated one leaves the column default.
+        **({"leveraged": leveraged} if leveraged is not None else {}),
+        **({"type_id": type_id} if type_id is not None else {}),
+        "due_at": due_at,
+        "task_number": await next_task_number(db, root),
+        "created_by": created_by,
+        # The task's own source speaks the CHECK'd vocabulary; the
+        # wrapper's is free text. When they coincide, both say it. Only a
+        # source that a request may name (EA-6d): `mcp` is the server's.
+        **({"source": source} if source in CLIENT_TASK_SOURCES else {}),
+    })
+    # WS-ALN ALN-1 (`project_alignment.md` §5). A capture is a create, so it
+    # enqueues in THIS transaction, as `create_task` does. A personal
+    # project (§1.2) gets no job. Fence: `test_align_trigger.py`.
+    if not getattr(target, "personal_owner", None):
+        await enqueue_check(db, str(task.id), org, row=task, known_team=True)
+    # WS-SF SF-1 (`software_factory.md` §3.1). The vector job of a Bug or
+    # Ticket task, in THIS transaction, beside ALN-1. Off, no SQL. Fence:
+    # `test_task_vectors.py`.
+    await enqueue_embed(db, str(task.id), org, row=task)
+    wrapper = await insert_row(db, "pm_intake", {
+        "task_id": str(task.id),
+        "status": "pending",
+        "source": source,
+        "source_ref": source_ref,
+        "created_by": created_by,
+    })
+    # WS-SF SF-3b (`software_factory.md` §3.3b). The triage job of the item,
+    # in THIS transaction, after the wrapper exists. A savepoint holds it, so
+    # it never fails the capture. Off, no SQL. Fence: `test_alignment_findings.py`.
+    await enqueue_triage(db, str(task.id), org, row=task, known_intake=True)
+    await record_activity(
+        db, activity_type="system", created_by=created_by,
+        task_id=str(task.id), body="Captured to intake",
+        meta={"intake": "captured", "source": source,
+              "source_ref": getattr(wrapper, "source_ref", None)},
+    )
+    return task, wrapper
+
+
 @router.post("/intake", status_code=201)
 async def capture_intake(
     payload: IntakeIn, user: UserContext = Depends(get_current_user),
@@ -378,6 +460,7 @@ async def capture_intake(
     wrapper is a capture with no provenance, and a wrapper without a task
     points at nothing — neither half may ever exist alone, so there is exactly
     one commit and it covers both writes plus the timeline entry.
+    :func:`capture_task_in` makes the writes.
     """
     title = (payload.title or "").strip()
     if not title:
@@ -386,6 +469,11 @@ async def capture_intake(
         raise HTTPException(status_code=422, detail="A capture needs a project_id.")
 
     source = (payload.source or "").strip() or None
+    if source and source.lower() in SERVER_INTAKE_SOURCES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The source '{source}' is set by {product_name()}. Use another source.",
+        )
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         # R5 — capturing INTO a project requires seeing it; an unreadable id
@@ -395,61 +483,13 @@ async def capture_intake(
         # never on a space or a folder (`core.assert_holds_tasks`).
         assert_holds_tasks(target, then="Capture into")
         assert_project_open_for_writes(target)
-        root = await root_project_id(db, str(payload.project_id))
-        # The triage lane belongs to the set this project USES, which is
-        # the nearest owner and not necessarily the root (migration 196).
-        # `root` still stamps `root_project_id`, which is a different job.
-        status = await load_triage_status(
-            db, await status_owner_id(db, str(payload.project_id)),
-        )
-
-        task = await insert_row(db, "pm_tasks", {
-            "project_id": str(payload.project_id),
-            "root_project_id": root,
-            "status_id": str(status.id),
-            "title": title,
-            "description": payload.description,
-            "importance": payload.importance,
-            # The create rule (`clean_payload`): a stated value is written,
-            # and an unstated one leaves the column default.
-            **(
-                {"leveraged": payload.leveraged}
-                if payload.leveraged is not None else {}
-            ),
+        task, wrapper = await capture_task_in(
+            db, target=target, org=current_tenant(), title=title,
+            description=payload.description, created_by=actor(user),
+            source=source, source_ref=(payload.source_ref or "").strip() or None,
+            importance=payload.importance, leveraged=payload.leveraged,
             # A chat date has no time, so it takes the one date seam (RX-5).
-            "due_at": await stored_due(db, actor(user).lower(), payload.due_at),
-            "task_number": await next_task_number(db, root),
-            "created_by": actor(user),
-            # The task's own source speaks the CHECK'd vocabulary; the
-            # wrapper's is free text. When they coincide, both say it. Only a
-            # source that a request may name (EA-6d): `mcp` is the server's.
-            **({"source": source} if source in CLIENT_TASK_SOURCES else {}),
-        })
-        # WS-ALN ALN-1 (`project_alignment.md` §5). A capture is a create, so it
-        # enqueues in THIS transaction, as `create_task` does. A personal
-        # project (§1.2) gets no job. Fence: `test_align_trigger.py`.
-        if not getattr(target, "personal_owner", None):
-            await enqueue_check(db, str(task.id), current_tenant(), row=task, known_team=True)
-        # WS-SF SF-1 (`software_factory.md` §3.1). The vector job of a Bug or
-        # Ticket task, in THIS transaction, beside ALN-1. Off, no SQL. Fence:
-        # `test_task_vectors.py`.
-        await enqueue_embed(db, str(task.id), current_tenant(), row=task)
-        wrapper = await insert_row(db, "pm_intake", {
-            "task_id": str(task.id),
-            "status": "pending",
-            "source": source,
-            "source_ref": (payload.source_ref or "").strip() or None,
-            "created_by": actor(user),
-        })
-        # WS-SF SF-3b (`software_factory.md` §3.3b). The triage job of the item,
-        # in THIS transaction, after the wrapper exists. A savepoint holds it, so
-        # it never fails the capture. Off, no SQL. Fence: `test_alignment_findings.py`.
-        await enqueue_triage(db, str(task.id), current_tenant(), row=task, known_intake=True)
-        await record_activity(
-            db, activity_type="system", created_by=actor(user),
-            task_id=str(task.id), body="Captured to intake",
-            meta={"intake": "captured", "source": source,
-                  "source_ref": getattr(wrapper, "source_ref", None)},
+            due_at=await stored_due(db, actor(user).lower(), payload.due_at),
         )
         result = _shape(task, wrapper)
 
