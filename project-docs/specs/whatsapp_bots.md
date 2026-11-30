@@ -568,7 +568,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-26 | 3 | The policy outside the model, the output scan and the red-team gate | WB-2 | AGENT-SAFE build. OWNER-GATE: its security review and an eval above USD 0.50 | 2693 |
 | O18 | 3 | The auto-reply rules | WB-46, WB-47, O9 | AGENT-SAFE | 2422 |
 | WB-4 | 3 | The customer bot: grounded answers with sources, and the hand-over | WB-2, WB-26, O18, WB-5 | AGENT-SAFE build. OWNER-GATE: an eval above USD 0.50 | 2655 |
-| WB-3 | 4 | Number setup: Embedded Signup, the wizard, number health, template sync | WB-2, task 664 | AGENT-SAFE build on fixtures. OWNER-GATE: task 666 and each live number | 2654 |
+| WB-3 | 4 | Number setup: Embedded Signup, the wizard, number health, template sync | WB-1b, WB-2, task 664 | AGENT-SAFE build on fixtures. OWNER-GATE: task 666 and each live number | 2654 |
 | FO-72 | 4 | Numbers, purposes and routes (§7) | WB-4, WB-3, WB-5, task 1439 (O16) | AGENT-SAFE build on test numbers. OWNER-GATE: live numbers | 4486 |
 | FO-37 | 4 | Coexistence on an org number, and the bot pause | WB-3 | AGENT-SAFE build. OWNER-GATE: task 666 | 4446 |
 | FO-38 | 4 | The form intake that no model reads | WB-47, FO-8 | AGENT-SAFE | 4447 |
@@ -614,14 +614,43 @@ The decisions of the WB-1a build:
 1. **No consumer yet.** A message row of the ledger stays `received`, and WB-5 takes it. A status row and an echo row end `done`, because they apply at once. WB-1a adds no O7 emitter and no router.
 2. **No import on an org number.** A `history` or `smb_app_state_sync` change of an org number writes no message, no contact and no ledger row. It logs one line with no message text. FO-37 owns coexistence.
 3. **A sender with no phone.** A message that names only a business-scoped user id (`from_user_id` or `user_id`) keys its chat on that id. It writes no contact row, so a second message makes no second contact. A message that names no sender gets an `ignored` ledger row with `error_code` `no_sender`, and no message. The batch goes on. WB-1b adds `provider_user_id`.
-4. **Retention.** An hourly sweep lists every org from the `organization` table, binds each one in turn and deletes the rows older than 14 days. So a `*` value, or an org that left the flag, keeps no row for ever. It needs no SECURITY DEFINER function.
+4. **Retention.** An hourly sweep lists every org in the `organization` table. It binds each one in turn and deletes its rows older than 14 days. WB-1b repeats the delete of one org until a batch deletes fewer rows than its size. So a `*` value, or an org that left the flag, keeps no row for ever. It needs no SECURITY DEFINER function.
 5. **An org row is a Cloud API row.** The CHECK `wa_accounts_owner_shape` also holds `provider = 'cloud_api'` for an org row. So the whatsmeow routes (the bridge and the calls) cannot reach an org row.
 
-**WB-1b. Account events.** Task 4634.
+**WB-1b. Account events.** Task 4634. Files: a migration (expand), `routes/whatsapp/org_numbers.py` (new), `org_events.py`, `transport/webhook.py`, `transport/accounts.py`, `providers/webhook.py`, `routes/integrations_connections.py` and `tests/unit/_definer_lookups.py`.
 
 - An account event reaches the right org by its account id. R8 tests prove that a second org cannot claim that account, also when two connects run at once.
 - An unverified account id never resolves. An event that comes late changes no newer state.
 - `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` land (§6.3).
+- With the flag off for an org, the connect route refuses, and an account event writes nothing. A member number and the bot number work as before.
+- Fence: `tests/unit/test_wa_account_events_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing.
+
+**The org connect.** `POST /whatsapp/org/numbers` in `routes/whatsapp/org_numbers.py`. The caller needs `feature:whatsapp`, as each route of the package does. The caller also needs `integrations:manage`, the one right of an org connection (`integrations_console.md` §3.5). The org comes from the session, never from the body. The route runs these steps in order:
+
+1. Refuse with 403 when `WHATSAPP_BOTS_ORGS` does not hold the org.
+2. Check that the number id and the account id are digits. Then Meta confirms the token for the number (`verify_cloud_number`).
+3. Ask Meta for the numbers of the account id (`GET /<waba_id>/phone_numbers`). The list must hold the number id.
+4. In one bound transaction, take `pg_advisory_xact_lock(hashtextextended('wa_waba_verify:' || waba_id, 0))`. The key holds no org, so the lock is global.
+5. Read the resolver. A verified row of another org gives 409 `waba_claimed`.
+6. Save the row through `persist_account` with `owner_kind` `org`, no `user_id` and `waba_verified_at` set.
+
+The connect never starts the history sync of a coexistence number, and it never calls `smb_app_data`. It does not subscribe the app to the account, so the owner subscribes the test number in the Meta dashboard. WB-3 adds Embedded Signup and the subscribe step.
+
+**The resolver.** `wa_org_accounts_for_waba_id(text)` returns `(account_id, organization_id)`. It reads only rows with `owner_kind` `org`, `provider` `cloud_api` and `waba_verified_at` set. It is a lookup of `acb_definer`, in the steps of migration 550. The webhook applies an account event only when the rows name exactly one org.
+
+**The state columns.** Each state keeps the time of its event, from `entry.time` of Meta's body. An update changes a state only when its event is newer than the stored time.
+
+| Column | Meaning |
+|---|---|
+| `wa_accounts.account_state` | `active`, `restricted`, `scheduled_for_disable`, `disabled`, `deleted`, `offboarded` or `disconnected`, from `account_update`. NULL means that no event came |
+| `wa_accounts.account_state_at` | The time of the event that set `account_state` |
+| `wa_accounts.quality_event` | The last `event` of `phone_number_quality_update`, as Meta wrote it, such as `THROUGHPUT_UPGRADE` |
+| `wa_accounts.quality_event_at` | The time of the event that set `quality_event` |
+| `wa_templates.meta_status_at` | The time of the event that last set `meta_status` |
+
+WB-1c reads a number as dead when `account_state` is `disabled`, `deleted`, `offboarded` or `disconnected`. WB-1c decides what `restricted` stops. WB-3 adds `messaging_limit` from the same quality event.
+
+**The Meta field names.** The builder reads each name of §9.7 in Meta's webhook reference, and marks it [V] in §17 with its source. A name that Meta's pages do not confirm stays [GAP]. The parser reads such a name defensively and writes no state from an unknown shape.
 
 **WB-1c. The send function.** Task 4635.
 
@@ -815,7 +844,11 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | Coexistence: no groups, 20 messages a second, a drop after about 14 days with no phone activity | [V] and [R] 2026-11-30 | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users |
 | A webhook is signed with HMAC-SHA256 and repeats for up to 7 days. Media URLs live 5 minutes | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
 | Users arrive as business-scoped user ids, and a phone number may be missing | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/group |
-| Names of the account webhook fields of §9.7 | [GAP] read at build time | none |
+| `message_template_status_update`: `entry.id` is the account id, `entry.time` is a Unix time. The value holds `event`, `message_template_id`, `message_template_name`, `message_template_language` and `reason` | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update |
+| `phone_number_quality_update`: `entry.id`, `entry.time`, and a value with `display_phone_number`, `event`, `current_limit` and `max_daily_conversations_per_business`. The events named are `ONBOARDING` and `THROUGHPUT_UPGRADE`. The page names no quality rating | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/phone_number_quality_update |
+| `account_update`: `entry.id`, `entry.time`, and a value with `event`, an optional `phone_number`, and `ban_info.waba_ban_state` (`DISABLE`, `REINSTATE`, `SCHEDULE_FOR_DISABLE`) for `DISABLED_UPDATE` | [V] 2026-11-30, page updated 2026-11-19 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update |
+| `messages`: `contacts[].user_id` and `messages[].from_user_id` carry the business-scoped user id. `from` and `wa_id` can be absent | [V] 2026-11-30 | https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids |
+| The `messages` statuses, `smb_message_echoes` and `group_participants_update` of §9.7 | [GAP] not read again in WB-1b. WB-1a and CH-TEAM-1 own them | none |
 | Meta's local storage of data in India | [GAP] read at registration | none |
 | Unofficial libraries break the WhatsApp terms | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
 
