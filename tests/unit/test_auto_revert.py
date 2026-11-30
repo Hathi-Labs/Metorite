@@ -346,9 +346,13 @@ BAD = "def add(a, b):\n    return a - b\n"
 CALC_TEST = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 #: CIV-31f: the default probe (probe_present_tests.sh) with the pytest of this
 #: interpreter, in place of the fake probe of Box.env.
+#: CIV-31g: PROBE_NETNS_CMD=env runs pytest on the shared network, because a
+#: GitHub runner refuses an unprivileged namespace. The private network has its
+#: own fences in tests/unit/test_probe_present_tests.py.
 DEFAULT_PROBE: dict[str, str | None] = {
     "BISECT_TEST_CMD": None,
     "PROBE_PYTEST_CMD": '"$PY" -m pytest',
+    "PROBE_NETNS_CMD": "env",
 }
 
 
@@ -2610,6 +2614,7 @@ def _default_cfg(mod, repo: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("BISECT_TEST_CMD", raising=False)
     monkeypatch.setenv("PY", PY)
     monkeypatch.setenv("PROBE_PYTEST_CMD", '"$PY" -m pytest')
+    monkeypatch.setenv("PROBE_NETNS_CMD", "env")  # CIV-31g: see DEFAULT_PROBE
     return dataclasses.replace(_cfg(mod, repo), test_cmd=mod.DEFAULT_TEST_CMD, timeout_s=120)
 
 
@@ -2663,7 +2668,8 @@ def _helper(tmp_path: Path, root: Path, *ids: str) -> subprocess.CompletedProces
     return subprocess.run(
         [BASH, (ROOT / "scripts" / "probe_present_tests.sh").as_posix(), *ids],
         cwd=root,
-        env={**env, "PY": PY, "PROBE_PYTEST_CMD": '"$PY" -m pytest'},
+        # CIV-31g: see DEFAULT_PROBE for PROBE_NETNS_CMD.
+        env={**env, "PY": PY, "PROBE_PYTEST_CMD": '"$PY" -m pytest', "PROBE_NETNS_CMD": "env"},
         capture_output=True,
         text=True,
         encoding="utf-8",
