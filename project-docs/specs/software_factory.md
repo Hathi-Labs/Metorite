@@ -6,7 +6,9 @@ is task 4306.
 
 SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
-of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
+of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3). SF-3d (task 4583)
+is BUILT, dark behind `TRIAGE_VERDICT_ORGS`: an exact key costs no embed, and
+the daily cap holds the embed (§3.3, §3.3b).
 
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
 half of SF-10 (task 4318) is BUILT (§5.3). Apart from SF-9 below, nothing else
@@ -500,8 +502,17 @@ no job.
 - A payer that is not an address gets no embed call.
 - A failed embed gives no vector. The verdict then runs on the exact and the
   lexical layers.
-- An exact-key hit still costs one embed call, because the vector comes before
-  the session. An embed draws no credit (D19.2).
+- The probe (SF-3d, task 4583). With the feature not `off`, and an item with a
+  source and a reference, one short session reads the exact layer only
+  (`find_similar_tasks(..., exact_only=True)`). It asks for one row more,
+  because the item's own intake row holds the same reference.
+- An exact-key hit on the probe returns at once. It makes no embed call, no
+  reservation and no model call. An item with no reference gets no probe.
+- After a probe miss, the verdict calls its hook `reserve`, with no session
+  open. False ends the run: no embed call and no model call. The caller knows
+  the reason from its own hook. Then the embed runs. An embed draws no credit
+  (D19.2).
+- With the mode `off`, the verdict runs no probe and calls no `reserve`.
 - No caller of the verdict serves an outside agent (AD-11).
 
 **Done when:** a pure test covers the skip on an exact key and the rung-0
@@ -750,9 +761,21 @@ SF-15 name the payer of an item that has no member.
 `crm_sync/note_labels.py` into ONE shared helper,
 `gateway/jobs/daily_cap.py`. It does not add a third private copy.
 
-The job wraps the `ask` argument of `triage_verdict` with one reservation. So an
-exact hit, which makes no model call, spends no part of the cap. Over the
-cap, the job re-queues for the next UTC day, and the item is never lost.
+One check is the embed and the model call of one item (SF-3d, task 4583).
+The job passes the hook `reserve` to `triage_verdict`. The hook takes ONE
+unit of the cap, after the exact probe misses and before the embed. The
+`ask` of the job only counts the call. It takes no second unit. So an exact
+hit spends no part of the cap, and the mode `shadow` spends a unit as `on`
+does.
+
+Over the cap, the job makes no embed and no model call, and it
+re-queues for the next UTC day. The item is never lost. Each day that the
+cap stays full, the item spends nothing.
+
+**No give-back.** The job never gives a unit back after a reservation. A
+verdict of `None`, a failed embed or a failed model call keeps its unit. So
+the counter can count high, and never low. The cap is a ceiling on spend,
+and a low count can let spend pass it.
 
 **The order of the run.** Each step stops before any model call:
 1. The gate, as above.
@@ -819,8 +842,9 @@ takes them. None of them changes who may see a row.
   a row follows from it.
 - The read hides a row whose hash is stale, and no change to who may see a
   row follows from it.
-- The daily cap counts only real model calls, and no change to who may see a
-  row follows from it.
+- The daily cap counts one unit for each check that misses the exact key: the
+  embed and the model call (SF-3d). No change to who may see a row follows
+  from it.
 - An exact hit with the mode off writes a `shadow` row, and no change to who
   may see a row follows from it.
 
@@ -1548,6 +1572,7 @@ the gaps as "not found", not "does not exist".
 | SF-2b | F1 | The email capture calls the one read of similar tasks, `similar.find_my_similar_tasks` (BUILT, live) | HIGH | 4381 |
 | SF-3 | F1 | The triage verdict in ALN | STANDARD | 4309 |
 | SF-3b | F1 | The ALN findings store, with the stored verdict (BUILT, dark) | HIGH | 4384 |
+| SF-3d | F1 | The exact probe and the daily cap before the embed (BUILT, dark) | HIGH | 4583 |
 | SF-4 | F1 | Accept on the Triage rail | STANDARD | 4310 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
 | SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
@@ -1611,7 +1636,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds now |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
-| SF-3b: one shared daily cap, which counts only real model calls | `test_one_cap_helper_and_no_private_copy` and `test_the_cap_counts_only_real_model_calls` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3b and SF-3d: one shared daily cap, with one unit for each check that misses the exact key, taken before the embed. Over the cap, no embed and no model call, on each day | `test_one_cap_helper_and_no_private_copy`, `test_the_cap_counts_one_unit_for_each_check`, `test_over_the_cap_the_job_queues_for_tomorrow` and `test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day` in `tests/unit/test_alignment_findings.py` | Binds now |
+| SF-3d: an exact key makes no embed call and no reservation. A full cap makes no embed and no model call. An item with no reference gets no probe | `tests/unit/test_triage_verdict.py`, `test_r8_real_sf2_rows_reach_the_model` in `tests/unit/test_triage_verdict_r8.py`, `test_exact_only_runs_only_the_exact_layer` in `tests/unit/test_similar_tasks.py` | Binds now |
 | SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds now |
 | SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
 | SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |
