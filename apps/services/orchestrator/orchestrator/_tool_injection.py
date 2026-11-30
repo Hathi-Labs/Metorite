@@ -4034,25 +4034,35 @@ async def _drop_pack_unless_studio(
 #: not only the packs that were built before it.
 _TURN_PACKS_KEY = "f10b_turn_packs"
 
-#: WS-STU F10b-1. The key that marks a run whose turn holds an app skill that
-#: brings ``studio-more`` (:func:`_app_skill_brings_more`). Layer (a) puts it
-#: in its build context, and ``PackApply.context`` puts it in the run binding,
-#: so a load and a search in the middle of the turn read it too.
+#: WS-STU F10b-1. The key that marks an app turn: a run whose turn holds an
+#: app skill (:func:`_turn_holds_an_app_skill`). Layer (a) puts it in its build
+#: context, and ``PackApply.context`` puts it in the run binding, so a load and
+#: a search in the middle of the turn read it too. A delegated or spawned run
+#: drops it (``executor._without_pack_keys``).
 _APP_RECORDS_KEY = "f10b_app_records"
 
+#: WS-STU F10b-1. The package ids of the apps that the words of this turn
+#: named. :func:`_apply_tool_packs` binds a fresh list around
+#: ``_turn_with_skills``, and the read adds each named app BEFORE its build.
+#: So an app that ``skill_packs.build_app`` refuses still marks the turn. None
+#: outside an apply, and then the read notes nothing.
+_APPS_NAMED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "acb_app_skills_named", default=None)
 
-def _app_skill_brings_more(skill_map: Mapping[str, Sequence[str]]) -> bool:
-    """True when an app skill of this turn (``skill_packs.is_app_slug``) names
-    ``studio-more`` among its needs (``skill_packs.pack_needs``), WS-STU F10b-1.
 
-    The map holds each skill that the turn built, before ``choose``. So the
-    answer is True also when the cap refused the app skill, when
-    ``studio-more`` was sticky already, and when ``_skills_present`` refused
-    the skill later with ``tool_absent``."""
+def _turn_holds_an_app_skill(skills: Iterable[Any], named: Sequence[str]) -> bool:
+    """True when this turn holds an app skill, WS-STU F10b-1.
+
+    That is a skill of the turn with an app slug (``skill_packs.is_app_slug``),
+    or an app that the words named (*named*, :data:`_APPS_NAMED`). The test
+    needs no action and no need of ``studio-more``. So the answer is True also
+    for an app skill with no action, for one that the cap refused, and for one
+    that ``_skills_present`` refused with ``tool_absent``. It is True for an
+    app that ``build_app`` refused (``action_unserved``) or that raised too."""
     from acb_skills import skill_packs
 
-    return any(skill_packs.is_app_slug(slug) and skill_packs.RECORD_PACK in packs
-               for slug, packs in skill_map.items())
+    return bool(named) or any(
+        skill_packs.is_app_slug(str(getattr(s, "slug", "") or "")) for s in skills)
 
 
 def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[str, Any]:
@@ -4096,9 +4106,9 @@ def _drop_studio_more_unless_core(
 
     It fires only when all three hold: the org is on
     ``STUDIO_APP_SKILLS_ORGS``, the turn holds no ``studio`` core (*core*),
-    and an app skill of this turn brings ``studio-more`` (*app*,
-    :func:`_app_skill_brings_more`). Then the other nine tools go to the
-    dropped list, in the build of the choice, of a load and of a search.
+    and the turn holds an app skill (*app*, :func:`_turn_holds_an_app_skill`).
+    Then the other nine tools go to the dropped list, in the build of the
+    choice, of a load and of a search.
 
     The reason: an app turn reaches a clear chat. ``studio_record_list`` does
     not hold the chat when it gives records, and ``studio_skill_save`` and a
@@ -4543,16 +4553,17 @@ class PackApply:
     #: (:class:`SkillRunNotes`), or None. Only an org on
     #: ``STUDIO_SKILL_REPAIR_ORGS`` with a loaded skill gets notes.
     skill_notes: Any = None
-    #: WS-STU F10b-1: an app skill of this turn brings ``studio-more``
-    #: (:func:`_app_skill_brings_more`).
+    #: WS-STU F10b-1: this turn holds an app skill
+    #: (:func:`_turn_holds_an_app_skill`).
     app_records: bool = False
 
     def context(self) -> dict[str, Any]:
         """The keys that the executor derives into the run binding, after
-        ``bind_artifact_context``. A delegated run drops each of them. The
-        notes key is there only when the run has notes. F10b-1: the mark of an
-        app turn (:data:`_APP_RECORDS_KEY`) is there only for an app turn, so a
-        load and a search of that turn narrow ``studio-more`` too."""
+        ``bind_artifact_context``. A delegated or spawned run drops each of
+        them (``executor._without_pack_keys``). The notes key is there only
+        when the run has notes. F10b-1: the mark of an app turn
+        (:data:`_APP_RECORDS_KEY`) is there only for an app turn, so a load and
+        a search of that turn narrow ``studio-more`` too."""
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
         out = {PACK_RUN_KEY: self.run_key, PACKS_KEY: self.record}
@@ -4800,7 +4811,11 @@ async def _apply_tool_packs(
     # of its run. ``_turn_with_skills`` fills them only for an org on the flag.
     # TOF-5a-1: *reach* holds the facts of the MCP lookahead of this run, for
     # an ``mcp:`` action of a skill. The member's grant is the run's own check.
+    # WS-STU F10b-1: the read adds each app that the words name, also one that
+    # its build refuses (:data:`_APPS_NAMED`).
     facts_token = _SKILL_FACTS.set({})
+    apps_named: list[str] = []
+    named_token = _APPS_NAMED.set(apps_named)
     try:
         turn = turn if read_only else await _turn_with_skills(turn, reach=McpReach(
             agent=agent, agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
@@ -4808,6 +4823,7 @@ async def _apply_tool_packs(
         facts = _SKILL_FACTS.get() or {}
     finally:
         _SKILL_FACTS.reset(facts_token)
+        _APPS_NAMED.reset(named_token)
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
     # attach, and the mail mark, read once before ``choose``. Dark behind
     # MCP_MAIL_PRECEDENCE_ORGS. G2: a WhatsApp turn keeps the choice of main.
@@ -4861,7 +4877,7 @@ async def _apply_tool_packs(
         if not offer_loader and not choice.skills:
             return None
     run_key = secrets.token_urlsafe(24)
-    app_records = _app_skill_brings_more(skill_map)
+    app_records = _turn_holds_an_app_skill(getattr(turn, "skills", ()) or (), apps_named)
     build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key,
                  _TURN_PACKS_KEY: tuple(choice.slugs), _APP_RECORDS_KEY: app_records}
     holds = {_tool_name(t) for t in pool}
@@ -5146,6 +5162,11 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         packs.append(built)
         bodies.append((built, version.body))
     _note_skill_facts(bodies)  # TOF-3a F12b
+    # F10b-1: each named app marks the turn before its build, so a refused
+    # build marks it too (``_turn_holds_an_app_skill``).
+    named_holder = _APPS_NAMED.get()
+    if named_holder is not None:
+        named_holder.extend(str(getattr(a, "package_id", "")) for a in named_apps)
     # F10b-1: an app pack keeps no fact of F12b, so it is not in ``bodies``.
     for app in named_apps[:tool_packs.MAX_PACKS]:
         app_pack = _build_app_skill(app)

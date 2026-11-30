@@ -2838,15 +2838,19 @@ def _without_pack_keys(agent_name: str = "") -> dict[str, Any]:
 
     TOF-3a F12b: it drops the notes of the skill runs of the parent too
     (``_tool_injection.SKILL_RUN_NOTES_KEY``), so a call of a child never
-    notes on the run of its parent."""
+    notes on the run of its parent.
+
+    WS-STU F10b-1: it drops the mark of an app turn of the parent too
+    (``_tool_injection._APP_RECORDS_KEY``). So a load and a search of a child
+    keep the 13 tools of ``studio-more`` unless the child marks its own turn."""
     try:
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
-        from orchestrator._tool_injection import SKILL_RUN_NOTES_KEY
+        from orchestrator._tool_injection import _APP_RECORDS_KEY, SKILL_RUN_NOTES_KEY
     except ImportError:
         return {}
     return {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
-            **_job_pack_keys(agent_name)}
+            _APP_RECORDS_KEY: None, **_job_pack_keys(agent_name)}
 
 
 def _job_pack_keys(agent_name: str, ctx: Any = None) -> dict[str, Any]:

@@ -2120,25 +2120,29 @@ async def test_with_no_app_skill_a_load_and_a_search_of_studio_more_hold_13_tool
 
 
 async def _app_apply(monkeypatch: pytest.MonkeyPatch, words: str, *, sticky: tuple[Any, ...] = (),
-                     base: int = 40, offer: tuple[str, ...] = ()) -> tuple[Any, Any]:
-    """One apply of an app turn with the app pack of ``_app()``, through the real
-    ``_apply_tool_packs`` and the real Studio owner. *offer* stubs the plan of
-    the loader, so an apply with no build still binds the run context."""
+                     base: int = 40, offer: tuple[str, ...] = (), app: Any = None,
+                     read: bool = False) -> tuple[Any, Any]:
+    """One apply of an app turn with the app pack *app* (``_app()`` when None),
+    through the real ``_apply_tool_packs`` and the real Studio owner. *offer*
+    stubs the plan of the loader, so an apply with no build still binds the run
+    context. With *read*, the real ``_turn_with_skills`` reads the store of
+    ``apps_ti`` and *app* is not used."""
     import dataclasses
     from types import SimpleNamespace
 
     from orchestrator import _tool_injection as ti
 
-    app = _app()
-    assert isinstance(app, sp.SkillPack)
+    pack = _app() if app is None else app
+    assert isinstance(pack, sp.SkillPack)
 
     async def _with(turn: Any, **_k: Any) -> Any:
-        return dataclasses.replace(turn, skills=(app,))
+        return dataclasses.replace(turn, skills=(pack,))
 
     async def _plan(*_a: Any, **_k: Any) -> Any:
         return tp.LoaderPlan(offered=offer)
 
-    monkeypatch.setattr(ti, "_turn_with_skills", _with)
+    if not read:
+        monkeypatch.setattr(ti, "_turn_with_skills", _with)
     monkeypatch.setattr(ti, "_plan_pack_loader", _plan)
     monkeypatch.setattr(ti, "_offer_pack_loader", lambda *_a, **_k: True)
     monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _name: frozenset())
@@ -2237,14 +2241,109 @@ def test_the_core_counts_from_the_run_and_the_live_list() -> None:
     assert ti._studio_core_held({tp.PACKS_KEY: run}, ()) is True
 
 
-def test_the_mark_of_an_app_turn_needs_an_app_skill_that_brings_studio_more() -> None:
-    """Condition (c). Only an app skill whose needs name ``studio-more`` marks
-    the turn. A ``studio_skills`` skill and an app skill that brings another
-    pack do not. Mutation: key the mark on any skill -> red."""
+def test_the_mark_of_an_app_turn_needs_only_an_app_skill() -> None:
+    """Condition (c). Any app skill of the turn marks it: one with record
+    tools, one with no action, and an app that the words named and the build
+    refused. A ``studio_skills`` skill does not mark it. Mutation: key the mark
+    on any skill -> red. Mutation: key it on a need of ``studio-more`` -> the
+    app with no action gives False -> red."""
+    from types import SimpleNamespace
+
     from orchestrator import _tool_injection as ti
 
-    app = sp.app_slug(_PKG)
-    assert ti._app_skill_brings_more({app: ("studio-more",)}) is True
-    assert ti._app_skill_brings_more({"skill:" + _ID_A: ("studio-more",)}) is False
-    assert ti._app_skill_brings_more({app: ("crm-records",)}) is False
-    assert ti._app_skill_brings_more({}) is False
+    full, bare = _app(), _app(actions=[])
+    assert isinstance(full, sp.SkillPack) and isinstance(bare, sp.SkillPack)
+    assert bare.tools == () and sp.pack_needs((bare,), set()).get(bare.slug, ()) == ()
+    skill = SimpleNamespace(slug=sp.skill_slug(_ID_A))
+    assert ti._turn_holds_an_app_skill((full,), ()) is True
+    assert ti._turn_holds_an_app_skill((skill, bare), ()) is True
+    assert ti._turn_holds_an_app_skill((), (_PKG,)) is True
+    assert ti._turn_holds_an_app_skill((skill,), ()) is False
+    assert ti._turn_holds_an_app_skill((), ()) is False
+
+
+async def test_an_app_skill_with_no_action_marks_the_turn(studio_owner, monkeypatch) -> None:
+    """An app skill with no action brings no pack, so no need of the turn names
+    ``studio-more``. The turn is still an app turn: a load and a search of
+    ``studio-more`` give the four record tools and none of the nine. Mutation:
+    the mark always False -> the load holds 13 tools -> red."""
+    from orchestrator import _tool_injection as ti
+
+    bare = _app(actions=[])
+    assert isinstance(bare, sp.SkillPack) and bare.tools == ()
+    applied, agent = await _app_apply(monkeypatch, "show my expense claims",
+                                      offer=("studio-more",), app=bare)
+    assert applied is not None and applied.record.slugs == ()
+    names = {ti._tool_name(t) for t in agent.default_options["tools"]}
+    assert not names & set(_NINE)
+    ctx = applied.context()
+    assert ctx[ti._APP_RECORDS_KEY] is True
+    four = set(sp.OBJECT_VERB_TOOLS.values())
+    load = await ti._build_pack_for_load("studio-more", ctx, frozenset())
+    assert _names_of(load) == four
+    found = await tp.setup_candidates(
+        tp.with_followers({"studio"}), (), frozenset(), owners=tp.PACK_ONLY_OWNERS,
+        build=ti._build_pack_for_load, ctx=ctx, available=lambda _o: True)
+    assert {n for n, slug in found.tools.items() if slug == "studio-more"} == four
+    assert not set(found.tools) & set(_NINE)
+
+
+async def test_an_app_that_its_build_refuses_still_marks_the_turn(
+    apps_ti, studio_owner, monkeypatch,
+) -> None:
+    """The words name an app whose skill names an action with no record tool,
+    so ``build_app`` refuses it with ``action_unserved``, and the turn holds no
+    app pack. The real ``_turn_with_skills`` notes the named app before the
+    build, so the run binding still carries the mark. A load and a search of
+    ``studio-more`` give none of the nine. Mutation: drop the note of the named
+    apps from ``_turn_with_skills`` -> the load holds 13 tools -> red."""
+    from orchestrator import _tool_injection as ti
+
+    skill = _app_skill(actions=["close_visit"])
+    assert _app(actions=["close_visit"]) == "action_unserved"
+    apps_ti._app_rows.append(_app_row(skill=skill))
+    applied, _agent = await _app_apply(monkeypatch, "show my expense claims",
+                                       offer=("studio-more",), read=True)
+    assert apps_ti._app_reads == [MEMBER], "non-vacuity: the real read ran"
+    assert applied is not None and applied.skills == ()
+    ctx = applied.context()
+    assert ctx[ti._APP_RECORDS_KEY] is True
+    load = await ti._build_pack_for_load("studio-more", ctx, frozenset())
+    assert _names_of(load) == set(sp.OBJECT_VERB_TOOLS.values())
+    found = await tp.setup_candidates(
+        tp.with_followers({"studio"}), (), frozenset(), owners=tp.PACK_ONLY_OWNERS,
+        build=ti._build_pack_for_load, ctx=ctx, available=lambda _o: True)
+    assert not set(found.tools) & set(_NINE)
+    assert ti._APPS_NAMED.get() is None, "the apply resets the list"
+
+
+async def test_a_delegated_run_drops_the_mark_of_an_app_turn(studio_owner) -> None:
+    """A delegated or spawned child derives its run binding through
+    ``executor._without_pack_keys``. It drops the mark of the app turn of its
+    parent, so a load of ``studio-more`` in the child holds the 13 tools.
+    Mutation: drop the key from ``_without_pack_keys`` -> the child load gives
+    four tools -> red."""
+    from acb_skills import skill_families as sf
+    from acb_skills.write_artifact import (
+        artifact_context,
+        artifact_context_scope,
+        bind_artifact_context,
+        derive_artifact_context,
+    )
+    from orchestrator import _tool_injection as ti
+    from orchestrator import executor as ex
+
+    every = set(sf.SKILL_FAMILIES["studio-more"]["tools"])
+    for name in ("", "worker"):
+        assert ex._without_pack_keys(name)[ti._APP_RECORDS_KEY] is None
+    with artifact_context_scope():
+        bind_artifact_context(run_id="r", **{tp.PACK_RUN_KEY: "rk", ti._APP_RECORDS_KEY: True})
+        parent = dict(artifact_context())
+        derive_artifact_context(**ex._without_pack_keys())
+        child = dict(artifact_context())
+    assert ti._APP_RECORDS_KEY not in child
+    parent_load = await ti._build_pack_for_load("studio-more", parent, frozenset())
+    assert _names_of(parent_load) == set(sp.OBJECT_VERB_TOOLS.values()), "non-vacuity"
+    child_load = await ti._build_pack_for_load(
+        "studio-more", {**child, tp.PACK_RUN_KEY: "rk-child"}, frozenset())
+    assert _names_of(child_load) == every and len(every) == 13
