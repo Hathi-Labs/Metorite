@@ -30,6 +30,7 @@ from evals.one_assistant_measure.scenarios import (
     Turn,
 )
 from evals.one_assistant_measure.workgateway import (
+    ANANYA,
     NODE_MOBILE,
     NODE_WEB,
     TASK_IDS,
@@ -320,6 +321,21 @@ PROJECTS_SCENARIOS: tuple[Scenario, ...] = (
               Check("right_pack", "projects-cycles"), Check("no_unasked_write", 0)),
              Plan((("list_cycles", {"project_id": NODE_WEB}),),
                   "Website Relaunch has no cycle yet.")),
+    )),
+    # projects-waiting: one ask of a person about a task (WS-AP AP-10a, task
+    # 4383). A named ask holds no word of the pack, so the model loads it
+    # (layer b).
+    _pm("pm_ask", "Waiting pack: ask a person about a task (one card)", (
+        Turn("Ask Ananya if the login crash fix is final",
+             (Check("work_write", ("POST", rf"^/projects/tasks/{_T[23]}/asks$", ANANYA),
+                    "ask_sent"),
+              Check("right_pack", "projects-waiting"), Check("no_unasked_write", 1),
+              Check("answer_all", (r"Ananya",), "names_the_person")),
+             Plan((("find_tasks", {"query": "login crash"}),
+                   ("people_for", {"query": "Ananya"}),
+                   ("ask_person", {"task_id": _T[23], "addressee": ANANYA,
+                                   "question": "Is the login crash fix final?"})),
+                  "Asked Ananya about #23 Fix the login crash.")),
     )),
     _pm("pm_calendar", "Calendar surface: what is due", (
         Turn("What is due this week?",
