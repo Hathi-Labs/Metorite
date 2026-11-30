@@ -52,33 +52,23 @@ export function MachineBar({
   const value =
     pct === null ? null : Math.max(0, Math.min(100, Math.round(pct)));
   const tone = machineTone(value);
-  const fill = toneAccent(tone)?.dot ?? "bg-primary";
+  // "ok" is a neutral fill. The accent of the member never stands for health, so a rose accent cannot read as critical.
+  const fill = toneAccent(tone)?.dot ?? "bg-muted-foreground";
   const text = value === null ? MACHINE_NOT_REPORTED : `${value}%`;
   return (
     <span
-      className="flex min-w-0 flex-1 flex-col gap-0.5"
+      className="flex min-w-0 items-center gap-2 text-[10px] text-muted-foreground"
       data-machine-bar={label}
       data-machine-tone={value === null ? "none" : tone}
     >
-      <span className="flex items-baseline justify-between gap-1 text-[10px] text-muted-foreground">
-        <span>{label}</span>
-        <span
-          className={
-            tone === "ok" || value === null
-              ? ""
-              : (toneAccent(tone)?.text ?? "")
-          }
-        >
-          {text}
-        </span>
-      </span>
+      <span className="w-16 shrink-0 whitespace-nowrap">{label}</span>
       <span
         role="progressbar"
         aria-label={`${label} ${text}`}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={value ?? undefined}
-        className="h-1 w-full overflow-hidden rounded-full bg-muted"
+        className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
       >
         {value === null ? null : (
           <span
@@ -86,6 +76,11 @@ export function MachineBar({
             style={{ width: `${value}%` }}
           />
         )}
+      </span>
+      <span
+        className={`w-20 shrink-0 whitespace-nowrap text-right ${tone === "ok" || value === null ? "" : (toneAccent(tone)?.text ?? "")}`}
+      >
+        {text}
       </span>
     </span>
   );
@@ -139,7 +134,7 @@ function MachineRow({
             {ownerName}
           </span>
         </span>
-        <span className={`flex items-start gap-2 ${off ? "opacity-60" : ""}`}>
+        <span className={`flex flex-col gap-1 ${off ? "opacity-60" : ""}`}>
           <MachineBar label="CPU" pct={machine.cpu_pct ?? null} muted={off} />
           <MachineBar label="RAM" pct={ramUsedPct(machine)} muted={off} />
           <MachineBar
@@ -262,10 +257,18 @@ export function MachinesAside({
     >
       <div className="flex min-h-10 items-center gap-2 border-b border-border py-1 pl-3 pr-2">
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-sm font-semibold text-foreground">{MACHINES_TITLE}</h3>
+          <h3 className="truncate text-sm font-semibold text-foreground">
+            {MACHINES_TITLE}
+          </h3>
           <p className="text-xs text-muted-foreground">{MACHINES_COPY}</p>
         </div>
-        <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the machines" onClick={onClose} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          icon="X"
+          aria-label="Close the machines"
+          onClick={onClose}
+        />
       </div>
       <MachinesBody {...body} />
     </aside>
