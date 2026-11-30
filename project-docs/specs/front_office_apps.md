@@ -1,12 +1,12 @@
 # Front office apps: the App Store's first apps for a clinic and for growth, and workflow parity with n8n (WS-FO)
 
-**Status: PROPOSED, 2026-11-30 (D241, task 4414, epic task 4425).** This is a plan. It orders the work and points to the owning specs, and it copies no fact that another spec owns. The owner answered the questions of §8.1 (D241.5, D241.6, D241.8 to D241.13). QW-1 to QW-3 (§8.2) are open. Nothing of WS-FO is built.
+**Status: PROPOSED, 2026-11-30 (D241, task 4414, epic task 4425).** This is a plan. It orders the work and points to the owning specs, and it copies no fact that another spec owns. The owner answered the questions of §8.1 (D241.5, D241.6, D241.8 to D241.13, D241.17). QW-4 (§8.2) is open. Nothing of WS-FO is built.
 
 **What it is.** The umbrella plan of workstream WS-FO. It joins seven apps, the core blocks under them, the workflow engine that runs them, and one ladder of rungs (`orchestration_playbook.md` §6d, D211).
 
 **Board.** Epic task 4425 in the AI Studio project holds the WS-FO slice tasks and the rung demo tasks (§6, §10). A task of another ladder (WS-BK, WS-MKT, WS-WB, CH-TEAM, CRM or STU) stays with that ladder. Its row here reads "hand-off (D204.10)", and WS-FO does not own it.
 
-**Anchor.** `origin/main` at `76d209444f`, read on 2026-11-30. **V** = verified on `main`, with a path. **P** = planned, with a row or a task. A row state in this spec is a pointer. The owning spec holds the state of record.
+**Anchor.** `origin/main` at `a14a2b5be2`, read on 2026-11-30. **V** = verified on `main`, with a path. **P** = planned, with a row or a task. A row state in this spec is a pointer. The owning spec holds the state of record.
 
 **D-number.** `main` holds D239 (merged on 2026-11-30), and the branch `ppl-spec-mt-8fb5c672` holds D240. This spec takes D241. Re-check the number at merge, because the first merge wins.
 
@@ -44,9 +44,11 @@
 12. "done" (the answer to "Say 'add the whatsmeow trial'")
 
 13. "If you're setting up WhatsApp numbers, we should be able to use, say, the same WhatsApp number across different use cases (like sales, marketing, or customer support), or also have the option to have different phone numbers for those different actions. We need to be allowed to set those up accordingly."
+
+14. "all recommended" (the answer to QW-1 to QW-3)
 ```
 
-Quotes 6 to 13 came through metorite-78 on the same day. The comments of task 4414 hold them:
+Quotes 6 to 14 came through metorite-78 on the same day. The comments of task 4414 hold them:
 
 | Quote | Comment on task 4414 |
 |---|---|
@@ -56,8 +58,10 @@ Quotes 6 to 13 came through metorite-78 on the same day. The comments of task 44
 | 9, the storage prices (D241.7) | `d2f9a2b0-b9dd-45bd-a805-b2f03911443f` |
 | 10, the prices accepted (D241.7) | `3174ed1f-61b4-4111-b101-99c65ddb90cf` |
 | "all recommended", the answers to §8 (D241.8 to D241.13) | `e1ad21db-b705-411a-8782-a74c2565b56f` |
+| "yes that's right", the Q3 reading confirmed at about 09:55 UTC (D241.9) | `c9b2a87a-d0af-40c4-9c9c-00721640c044` |
 | 11 and 12, WhatsApp as the org's channel and the internal trial (D241.14, D241.15) | `e6d3cb92-1f8e-422a-a926-6ed370646ba8` |
-| 13, the numbers and purposes of an org (D241.16) | Chat at about 09:40 UTC, relayed by metorite-78. No comment yet on 2026-11-30 |
+| 13, the numbers and purposes of an org (D241.16) | `045bdeb5-148e-4f29-ad6d-f35ebbf87c51` |
+| 14, the answer to QW-1 to QW-3 at about 10:25 UTC (D241.17) | `610fe17a-2f24-4acb-8402-7160014a1527` |
 
 The two `...` marks of quote 6 are in the text as relayed. Quote 7 answers the questions Q-group-1 and Q-group-2 of this plan (§8.1). Quote 10 accepts the prices of §2.8.
 
@@ -69,9 +73,9 @@ The two `...` marks of quote 6 are in the text as relayed. Quote 7 answers the q
 - **The doctor's own Calendar shows each booked patient.** A tap opens the patient card, and My Day lists the day (§3).
 - **The workflow engine runs every app.** §5 maps it against n8n and names the gaps.
 - **Team bots on WhatsApp, Slack and Teams.** An admin's channel policy decides what a bot posts in a group (quote 7, §2.7). The policy names only what the bound group can read, and a participant who is not a member pauses the posts.
-- **WhatsApp is the channel of the org (D241.14, D241.16).** An org sets up one number for several purposes, or one number for each purpose (§2.9). One internal trial of an unofficial client serves the team of Hathi Labs only (D241.15).
+- **WhatsApp is the channel of the org (D241.14, D241.16).** An org sets up one number for several purposes, or one number for each purpose (§2.9). One internal trial of an unofficial client serves the team of Hathi Labs only (D241.15). It reuses nothing of the retired whatsmeow bridge on `main`. QW-4 asks what happens to the live "My WhatsApp" pane.
 - **Media at full resolution, and storage packs (D241.7).** The original photo and video stay at full resolution, and an org can buy storage packs on top of its tier (§2.8).
-- **Nine rungs.** Each rung ends in a demo on production with sample data, in a Hathi Labs demo org (§6). No rung 0 exists today.
+- **Nine rungs.** Each rung ends in a demo on production with sample data, in a Hathi Labs demo org (§6). The first slice of BK-0 creates that org, and its org id goes in the flag lists. No rung 0 exists today.
 
 ---
 
@@ -88,7 +92,7 @@ The two `...` marks of quote 6 are in the text as relayed. Quote 7 answers the q
 9. The Studio Bookings block (O11) uses the booking API of the Calendar app. It builds no second one.
 10. An installed app is a versioned base plus a customer overlay. An upgrade is a three-way merge (D207.4).
 11. First-party apps are free inside the seat, and they spend AI credits (D207.2).
-12. WhatsApp in Metorite is the channel of the ORGANIZATION, on org numbers. It serves sales, marketing, customer support, internal chats and coordination. No "My WhatsApp" connects the WhatsApp of a person (D241.14). The WS-FO apps and team bots are that channel.
+12. WhatsApp in Metorite is the channel of the ORGANIZATION, on org numbers. It serves sales, marketing, customer support, internal chats and coordination. No "My WhatsApp" connects the WhatsApp of a person (D241.14). The WS-FO apps and team bots are that channel. The "My WhatsApp" pane of WA-C6 is still live (`nav.ts`, `launch_surface.md` §2), and QW-4 (§8.2) decides its future.
 
 **Two presets use these apps.**
 
@@ -154,7 +158,11 @@ The refund rows are the default values of the refund setting (FO-G7, D206.2). Ea
 | **Install settings** | The forms, the source tag of each link, the owner rule, the consent text version, the pipeline |
 | **Use-case sections** | UC §2 ("How patients arrive from the website"), §6.1 (read the typed message), §7 (the "fee shown" line), §15 (the typed message carries through) |
 
-**The amount never comes from a message.** A "fee shown" line in a typed WhatsApp message is a hint for staff only. The amount of a payment always comes from the catalog product (CRX-3a, D205.7) and the signed link (O4) that carries it. When the hint and the catalog differ, staff see both on the conversation, and the patient pays the catalog amount. Fences: `tests/unit/test_payment_amount_source.py` (planned, FO-26, Rung 5) and `tests/unit/test_typed_message_parser.py` (planned, FO-49). Each holds a case where an edited fee line changes no amount.
+**The amount never comes from a message.** A "fee shown" line in a typed WhatsApp message is a hint for staff only. The amount of a payment always comes from the catalog product (CRX-3a, D205.7) and the signed link (O4) that carries it. When the hint and the catalog differ, staff see both on the conversation, and the patient pays the catalog amount.
+
+- **The Rung 5 fence.** `tests/unit/test_payment_amount_source.py` (planned, FO-26) holds a case where a message with an edited fee line changes no amount. It needs no parser, so Rung 5 does not wait on Rung 9.
+- **The Rung 9 fence.** `tests/unit/test_typed_message_parser.py` (planned, FO-49) adds the parser case later.
+- **The owner of the rule.** FO-26 is a hand-off to task 1515, so the O10 row carries the rule and its fence (`ai_studio_rows/O10.md`, amended by D241).
 
 ### 2.4 (d) Meeting booking
 
@@ -216,13 +224,13 @@ The refund rows are the default values of the refund setting (FO-G7, D206.2). Ea
 |---|---|---|---|
 | 1 | An admin binds each team channel (a WhatsApp group, a Slack channel or a Teams channel) to one Metorite group (`group:<slug>`) | FO-G13 | `tests/unit/test_team_channel_policy_r8.py` (planned, FO-43) |
 | 2 | The admin sets the policy of the channel: the projects, apps, record kinds and fields that the bot may post there, and the actions that its members may ask for. **Limit (a): the policy may name only what the bound `group:<slug>` can read** (D12). A save that names more is refused. At post time, a part that the group can no longer read comes out | FO-G13 | `tests/unit/test_team_channel_policy_r8.py` (planned, FO-43) |
-| 3 | The policy decides what the bot posts (quote 7). Proposed for FO-43: the bot reads as its `run_as` member (D205.6), cut down to the policy and to the read of the bound group | FO-G13, quote 7 | `tests/unit/test_team_channel_policy_r8.py` (planned, FO-43) |
+| 3 | Decided (D241.6). The policy decides what the bot posts (quote 7). The bot reads as its `run_as` member (D205.6), cut down to the policy and to the read of the bound group | FO-G13, D241.6 | `tests/unit/test_team_channel_policy_r8.py` (planned, FO-43) |
 | 3a | **Guard kept: a write runs with the asker's own rights**, inside the actions that the policy allows. So a member cannot do through the bot what the member cannot do alone. The owner may correct this line | FO-G13, CH-TEAM-4 item 8 | `tests/unit/test_team_channel_write_as_asker_r8.py` (planned, FO-43) |
-| 3b | **Limit (b): a private part passes the asker's own read.** A part outside the policy goes to the asker in the 1:1 chat only when the asker may open it alone. Else the bot says that it cannot share it | FO-G13 | `tests/unit/test_team_channel_private_part_r8.py` (planned, FO-43) |
+| 3b | **Limit (b): a private part passes the asker's own read.** A part outside the policy goes to the asker in the 1:1 chat only when the asker may open it alone. The asker's own 1:1 run reads that part, with the asker's rights. The channel run never reads it, so the channel model never sees it. Else the bot says that it cannot share it | FO-G13 | `tests/unit/test_team_channel_private_part_r8.py` (planned, FO-43) |
 | 3c | **The effect, so that the owner can correct it.** Every participant is a mapped member, or the bot posts nothing (rule 7). So a member in the channel but outside the bound group sees what the policy allows. That is never more than the bound group can read | FO-G13 | Rules 2 and 7 |
 | 4 | **Guard kept: a restricted field (C9) never posts, whatever the policy says (D174.6).** Pay, health, bank and ID numbers are off by default. The owner may correct this line | C9, FO-G13 | `tests/unit/test_team_channel_restricted_field.py` (planned, FO-43) |
 | 4a | **Limit (c): the tool rule of CH-TEAM-1 stays.** A channel run calls only the named list (`CHANNEL_RUN_TOOLS`). No tool that gives an aggregate or a count, a snippet or a retrieval passage, or a search joins it (`whatsapp_assistant_channel.md` §19.3, CH-TEAM-1). The policy narrows the list, and it never adds a tool | CH-TEAM-1 | `tests/unit/test_team_channel_audience.py` (planned, CH-TEAM-1, done-when 7 and 8) |
-| 5 | Decided (D241.11). The bot keeps the messages of a bound channel as channel events with the visibility of that channel, never of the whole org, for a retention period that the admin sets. A task or a decision from them is a suggestion that a member accepts (C21). This amends CH-TEAM-4 item 5 | FO-G14, D241.11 | `tests/unit/test_team_channel_events_r8.py` (planned, FO-46) |
+| 5 | Decided (D241.11). The bot keeps the messages of a bound channel as channel events with the visibility of that channel, never of the whole org, for a retention period that the admin sets. That visibility is the bound `group:<slug>` (D12). A task or a decision from them is a suggestion that a member accepts (C21). **The store:** O7 owns channel events, and the audit of CH-TEAM-4 item 4 checks `whatsapp_bot_messages` (migration 238) first. FO-46 reuses them and adds no table. This amends CH-TEAM-4 items 4 and 5 and its done-whens 5, 7 and 8 | FO-G14, D241.11 | `tests/unit/test_team_channel_events_r8.py` (planned, FO-46) |
 | 6 | Group text is untrusted data. It never widens the rights of the bot (`building_blocks.md` §6.4) | CH-TEAM-4 | `tests/unit/test_wac_group_tag.py` (planned, CH-TEAM-4) |
 | 7 | Only a participant who maps to an active member may ask the bot. A tag from anyone else gets no answer (CH-TEAM-4 item 2). **Limit (d): a participant who maps to no member PAUSES the bot's posts in that channel.** Any participant can forward a WhatsApp invite link, so the list of people who got the link proves nothing. The same holds for a Slack Connect user of another workspace and for a Teams guest or external user. The bot posts nothing there until an admin maps the participant to a member, approves the participant as a guest, or removes the participant. While a guest is in the channel, a post holds no record (D241.13: the policy never shows a record to a participant who maps to no member). The bot tells the admin in the app, never in the group | CH-TEAM-4, FO-G13 | `tests/unit/test_team_channel_outsider_pause.py` (planned, FO-43) |
 | 8 | The bot posts a notice when the group starts. It tells the participants that a bot reads the group | CH-TEAM-4 item 6 | `tests/unit/test_wac_group_tag.py` (planned, CH-TEAM-4) |
@@ -234,20 +242,42 @@ The refund rows are the default values of the refund setting (FO-G7, D206.2). Ea
 
 **What quote 7 changes in CH-TEAM.** Among mapped members, the participant test of CH-TEAM-1 and CH-TEAM-4 item 7 no longer bounds a post. The policy bounds it, inside the read of the bound group (limit (a)). The rest of CH-TEAM-1 stays. That is the named tool list and its rule for the tools that never join it (limit (c)). It is also the check on send of each record in a message, now against the policy, and done-when 2.
 
-FO-43 writes the change into `whatsapp_assistant_channel.md` §19.
+**The done-whens that D241.6 and D241.11 amend.** Each one keeps its test. It reads "the policy" where it read "one participant cannot open". `whatsapp_assistant_channel.md` §19 holds an "Amended by D241" line under each block:
 
-**The internal trial of an unofficial client (D241.15).** The owner allows one bounded trial, so that a team bot can sit in the existing WhatsApp groups of Hathi Labs, of any size. These rules bind it:
+| Slice | What changes | Decision |
+|---|---|---|
+| CH-TEAM-1 | Done-whens 1, 4 and 9 | D241.6 |
+| CH-TEAM-2 | Done-when 2 | D241.6 |
+| CH-TEAM-4 | Done-when 4, and the group notice of item 6 ("It shares only what everyone here can open") | D241.6 |
+| CH-TEAM-4 | Item 4 (the window), item 5 (what Mira keeps), done-whens 5, 7 and 8 | D241.11 |
+| CH-TEAM-6 | Done-when 3 | D241.6 |
+
+FO-43 writes the change into the body of `whatsapp_assistant_channel.md` §19.
+
+**The internal trial of an unofficial client (D241.15).** The owner allows one bounded trial, so that a team bot can sit in the existing WhatsApp groups of Hathi Labs, of any size.
+
+**A retired bridge is already on `main`.** The owner retired it on 2026-10-08 ("One official way in", `whatsapp_message_manager.md` §12). Its parts are still in the tree, switched off:
+
+- `apps/services/whatsapp_bridge/`, a whatsmeow service in Go.
+- The unit `deploy/hostinger/acb-whatsapp-bridge.service`. Its `EnvironmentFile` is `/opt/acb/app/.env`, the same file that holds the Meta System User token.
+- The ingest `apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py`. It calls `persist_sync_result`, the path of the Cloud API, into the `wa_*` tables.
+- `infra/postgres/112_whatsapp_provider.sql`, which adds `provider = 'whatsmeow'` to `wa_accounts`.
+- `bridge_secret_ok` passes when `WHATSAPP_BRIDGE_SECRET` is not set (`whatsapp_message_manager.md` §12, "The bridge routes are out of §12").
+
+So the trial is NOT a switch-on of that bridge. These rules bind it:
 
 | # | Rule | Fence |
 |---|---|---|
-| TR1 | **Hathi Labs only.** The trial serves the own team of Hathi Labs. No customer gets it without a further owner decision | Advisory. The flag of TR5 holds no org list for customers |
+| TR1 | **Hathi Labs only.** The trial binds to ONE configured org id, and it refuses every other org. So a customer can never get it. A customer needs a further owner decision | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70): the service refuses a message or a post for any other org id |
 | TR2 | **A dedicated company SIM.** The trial runs on a company number, never on the number of a person | Advisory. The owner provides the SIM (§7) |
-| TR3 | **A separate small service.** It shares no code path, token or secret with the Meta app (1026010120498250) or with its Tech Provider standing | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70): the service holds no Meta credential, and imports no module of the Meta transport |
-| TR4 | **A transport only.** Its messages enter the same channel seam, the same policy (§2.7), the same audit and the same approvals as Rung 7. So a ban or a stop changes nothing else | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) |
+| TR3 | **A separate small service.** It shares no code path, token or secret with the Meta app (1026010120498250) or with its Tech Provider standing | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70). It asserts four things. The service never names `/opt/acb/app/.env`. It imports nothing of `routes/whatsapp/transport`. It writes no `wa_*` table. Its secret check fails closed when the secret is not set |
+| TR4 | **A transport only, with its own kind.** Its messages enter the same channel seam, the same policy (§2.7), the same audit and the same approvals as Rung 7. So a ban or a stop changes nothing else. A trial group has its own transport kind, so `channel.post` never routes it through Meta | `tests/unit/test_wa_trial_transport.py` (planned, FO-71): a post to a trial group never reaches the Meta adapter |
 | TR5 | **One flag stops it.** `WA_GROUP_TRIAL_ENABLED` (a working name), default off. With the flag off, the service sends nothing | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70) |
-| TR6 | **Keys at rest.** The session keys of the linked device are encrypted at rest | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70) |
+| TR6 | **Keys at rest, in its own store.** The service encrypts the session keys of the linked device at rest. The session store lives in the trial service. This is an R5 exception: the store holds the keys of one company device, and no tenant row | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70) |
 | TR7 | **A pinned notice** in each group says that a bot reads the group | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) |
 | TR8 | **Limits against a ban.** Age the number for 1 to 2 weeks first. Join only by the invite of a member. Answer only when a member tags or asks the bot. Send no broadcast. Keep a rate cap. Send plain text and images only, with no buttons and no lists | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) for the tag rule, the rate cap and the message kinds. The age of the number is advisory |
+| TR9 | **The old bridge goes first.** FO-70 decides one of two: retire and delete the old bridge, or rebuild it in isolation. The trial never reuses the shared env file, the shared secret, the `routes/whatsapp/transport` ingest or the `wa_*` tables | The four assertions of TR3 |
+| TR10 | **The deploy acts are OWNER-GATE.** The unit of the service under `deploy/` is the `deploy-write` act. Its start on a box is the `deploy` act. The dev-phase grants end on 2026-11-30, so the owner does both | Advisory. `plan-guard.mjs` refuses both acts after the grants end |
 
 The trial amends the founder decision of July 2026 in `whatsapp_message_manager.md` ("official WhatsApp Business Platform only", "unofficial linked-device routes dropped"), for this trial only. It also amends D122.2 and D206.1 for this trial only. D206.1 reads "No unofficial driver for existing office groups. Group bots only for an organization with an Official Business Account." The OBA rule of D241.12 binds the Groups API, and the trial does not use that API.
 
@@ -259,7 +289,7 @@ The trial amends the founder decision of July 2026 in `whatsapp_message_manager.
 
 | Part | Content |
 |---|---|
-| **The original** | The ORIGINAL photo or video stays at full resolution in the one object store (`acb_common/object_store.py`, `OBJECT_STORE_ENABLED`, D108). It goes through the one Files seam (`artifacts` and its one writer, `building_blocks.md` §2). No app adds a byte store |
+| **The original** | The ORIGINAL photo or video stays at full resolution in the one object store (`acb_common/object_store.py`, `OBJECT_STORE_ENABLED`, D108). It goes through the one Files seam (`artifacts` and its one writer, `building_blocks.md` §2). No app adds a byte store. This rule is advisory (R7): the Files row of `building_blocks.md` §2 names no fence, so the reviewer of each slice checks it |
 | **The display copy** | The D24a re-encode (`gateway/signature_image.py`, `encode_capture`, `MAX_CAPTURE_SIDE = 2048`) becomes the display copy. It is no longer the only copy |
 | **Location** | GPS and the other location tags come out of the original with no loss of image data. This is a change of the metadata only, not a new encode |
 | **Video** | A video gets a copy that a browser plays, and a poster frame. The gateway serves both with HTTP range requests |
@@ -273,10 +303,11 @@ An org may BUY packs on top of it. The sale goes through the one billing seam (P
 
 | Pack, per org | A month | A year |
 |---|---|---|
-| 100 GB | $3 (₹249) | $30 (₹2,490) |
+| 100 GB | $3 (₹249) | $30 (₹2,499) |
 | 1 TB | $30 (₹2,499) | $300 (₹24,990) |
-| 10 TB | $300 (₹24,999) | $3,000 (₹2,49,990) |
+| 10 TB | $300 (₹24,990) | $3,000 (₹2,49,990) |
 
+- **One rupee value for each dollar amount.** The 1 TB row is the accepted pair: $30 is ₹2,499, and $300 is ₹24,990. The other rows use the same values.
 - **Tax.** GST comes on top of each price.
 - **The anchor.** Google Workspace sells more storage at $300 for 10 TB a month (https://support.google.com/a/answer/12284220?hl=en). metorite-78 gave the anchor on 2026-11-30. This spec did not read the page again.
 - **The cost check.** D108 storage costs $0.02 per GB, about $20 per TB a month. So a full pack keeps about a third of its price as margin.
@@ -287,6 +318,8 @@ An org may BUY packs on top of it. The sale goes through the one billing seam (P
 ### 2.9 Org WhatsApp numbers, routes and purposes (D241.16, input to WB-0)
 
 **INPUT TO WB-0 (task 2651).** `whatsapp_bots.md` (WB-0) owns the design. This section is the input that the owner gave on 2026-11-30 (quote 13). FO-72 builds it on Rung 6.
+
+**An extension of O6 and WB-3, not a second store.** O6 owns the org number: a package claims a number and a keyword through the WS-PKG point `channels`, over the lookup of migration 230. WB-3 is the number setup. The purposes and routes of this section sit on the O6 claim. They add no second number store and no second router beside O6.
 
 **The model: Number, then Route, then Destination.**
 
@@ -323,7 +356,7 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 
 - One CRM contact covers all the numbers of the org.
 - A conversation has one owning purpose at a time. It moves only by a hand-off.
-- Consent is per PURPOSE, not per number. STOP stops marketing on every number of the org, and service messages go on.
+- Consent is per PURPOSE, not per number. STOP stops marketing on every number of the org, and service messages go on (D241.17). O16 is the one consent store, and it extends the one consent record of CRM-M11.
 - The 24-hour window and the templates are per number.
 - The quality rating and the send limits are watched per number. Marketing pauses when the rating drops.
 - The cost is booked to each purpose.
@@ -364,12 +397,12 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | T9 | A token warning goes out 7 days before the expiry |
 | T10 | Each purpose has its own reply after hours |
 | T11 | A support queue assigns by round robin and escalates on its SLA |
-| T12 | A restricted field never shows to a purpose that has no grant for it |
+| T12 | A restricted field never shows to the team (`group:<slug>`) of a purpose that has no grant for it |
 | T13 | The spend of each purpose matches the billing of Meta |
 | T14 | A disconnected number keeps its history and refuses a send, with a clear reason |
 | T15 | Two brands reply from the right number with the right display name |
 
-**Open owner questions.** §8.2 holds QW-1 to QW-3.
+**The owner's defaults.** The owner decided QW-1 to QW-3 (D241.17, §8.1). One number is the default. A purpose sees a summary and the open items of the history of another purpose, and the full history needs a grant. Consent is per purpose.
 
 ---
 
@@ -434,7 +467,8 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | Campaigns, forms, thank-you mail | `crm_conversational.md` CRM-M8, CRM-M10, CRM-M12 | Tasks 4470 (CRM-M8, was 1436) and 1438 (CRM-M10, with the thank-you mail of CRM-M12 merged in, was 1440) | Specified | c, e |
 | Mail merge | `ai_studio.md` I3 | I3 | Specified | e |
 | Customer bots | `whatsapp_bots.md` (planned, WB-0) | Epic 2650, tasks 2651 to 2656, 2658, 2663, 2667, 2693, 2700 | Specified in the epic text | a, g |
-| Coexistence on a member number | `whatsapp_message_manager.md` §12 | WA-C2, WA-C3 | Built for a member number (migration 232). Not for an org number. D205.3 holds the inbox ingest on hold (FO-G8) | a |
+| Coexistence on a member number | `whatsapp_message_manager.md` §12 | WA-C2, WA-C3 | Built for a member number (migration 232). Not for an org number. D205.3 holds the inbox ingest on hold (FO-G8). The "My WhatsApp" pane is live (WA-C6), and QW-4 decides its future | a |
+| The personal-number bridge (whatsmeow) | `whatsapp_message_manager.md` §12, "One official way in" | none | Retired on 2026-10-08, switched off, still in the tree (§2.7). FO-70 deletes it, or rebuilds it in isolation (TR9) | g |
 | Team channels | `whatsapp_assistant_channel.md` §19 | CH-TEAM-1 to CH-TEAM-6, tasks 2442 to 2447. CH-TEAM-4 is now task 4468 (was 2445), and CH-TEAM-6 is task 4469 (was 2447) | Specified | g |
 | A run with no viewer | `ai_studio.md` B6 | B6a task 1413 | B6a reads built dark. Writes open | a, g |
 | App setup items | `personalization.md` §18 (D196) | Task 1341 | Specified | all |
@@ -489,7 +523,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 | Loop over items | Loop Over Items | Approved and specified (§8.3c). E8b loops inside one node | Task 4404 | e |
 | Merge | The Merge node | Specified. Fan-in (§8.3b). Fan-out is built | Task 4404 | a |
 | Sub-workflow | Execute Workflow | Absent as a node. F13 lets an agent run a workflow | Task 4404 | a, d |
-| Error path | The Error Trigger, an error output | Absent. A failed node skips the rest, and 5 failed unattended runs disable the workflow (R2) | Task 4404 | all |
+| Error path | The Error Trigger, an error output | Absent. A failed node skips the rest, and 5 failed unattended runs disable the workflow (the risk R2 of `workflows_app.md`, not the rule R2 of `work_plan.md` §1) | Task 4404 | all |
 | Retries with backoff | Retry on fail for each node | Absent. The event dispatch retry waits on BO-20b slice 2 (`workflows_app.md` §8.4) | FO-W2 (new), after task 4405 | a |
 | Timeout for each step | A timeout for each node | Built for each node type (`engine/handlers.py` `NODE_TIMEOUTS`, 60 s default) and 15 min for a run (`runner.py`). No setting for one node | FO-W3 (new) | a |
 | Idempotency and exactly-once webhooks | Manual dedupe | Built for the hook: a replayed delivery starts no run (`workflow_runs.delivery_key`, migration 420). O13: "A replay starts none". E8a keys each batch item | O13 | a |
@@ -520,7 +554,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 
 **Rung 0: none.** The read found no leak, no data loss and no broken live feature in this area. Each block is dark or specified. A slice that finds a leak puts it first.
 
-**Each demo runs on production with sample data, in a Hathi Labs demo org** with its flags on. The live org of the pilot clinic stays off every WS-FO flag until the gates of §7 clear. Real patient data waits on §7.
+**Each demo runs on production with sample data, in a Hathi Labs demo org** with its flags on. The first slice of BK-0 creates that org, and its org id goes in the flag lists. The live org of the pilot clinic stays off every WS-FO flag until the gates of §7 clear. Real patient data waits on §7.
 
 **The rule numbers** in the column "Why this order" are the rules of `orchestration_playbook.md` §6d.
 
@@ -580,11 +614,13 @@ WS-FO pulls the spec slices forward by the owner's answer to Q1 (D241.8, 2026-11
 
 **The owner acts.** Each one binds Metorite to a third party or reaches a real person (`CLAUDE.md` §3a rule 3):
 
+- The Razorpay TEST account, and test keys in the env of any deployment, for Rung 5 (`work_plan.md` §6 (b)). An agent builds against a fake provider with a real HMAC signer.
 - A live Razorpay account of an org, with international cards on (STU-Q18, D202.8).
 - A live WhatsApp number of an org. The owner also approves the first live send to a real person.
 - Task 666, the Meta Tech Provider steps (below), for Rung 6.
 - An OBA for the groups of Rung 7. The shared bot number needs the OBA of Hathi Labs (D241.12).
 - The dedicated company SIM of the internal trial, its pairing, and the first flip of its flag on a box (D241.15).
+- The `deploy-write` act (the unit of the trial service) and the `deploy` act (its start on a box), §2.7 TR10.
 - The registration of the Slack app and of the Teams app, with their secrets, for Rung 8 (CH-TEAM-6).
 - The first live charge of a storage pack (FO-69, PLN-51).
 - The DPDP lawyer (D174).
@@ -624,17 +660,21 @@ The owner answered Q-group-1 and Q-group-2 with quote 7 (comment `7fba47a6-34a5-
 | **Q-group-4** (D241.12) | Which number runs the team bot? | "all recommended" | Metorite's shared bot number, for now (Q-CHT-3 stands). D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs, which owns it. An org's own API number, with the org's own OBA, can come later. The clinic keeps its customer number on coexistence, apart |
 | **Q-group-5** (D241.13) | May the policy of a bound group show records to a participant who maps to no member? | "all recommended" | No. Such a join pauses the posts until an admin maps, approves or removes the participant, and a post holds no record while a guest is in the channel (§2.7 rule 7) |
 
-**Decided later on 2026-11-30.** At about 09:35 UTC, the owner decided two more points in chat (D241.14, D241.15). §1 item 12 and §2.7 hold them. At about 09:40 UTC, the owner gave the direction of D241.16 (§2.9).
+**Decided later on 2026-11-30.** At about 09:35 UTC, the owner decided two more points in chat (D241.14, D241.15). §1 item 12 and §2.7 hold them. At about 09:40 UTC, the owner gave the direction of D241.16 (§2.9). At about 10:25 UTC, the owner answered QW-1 to QW-3 in chat: "all recommended" (comment `610fe17a-2f24-4acb-8402-7160014a1527` on task 4414, D241.17). WB-0 (FO-33) takes these defaults.
+
+| # | Question | The owner's answer | What the plan does |
+|---|---|---|---|
+| **QW-1** (D241.17) | The default setup of the numbers of an org | "all recommended" | One number. The setup wizard suggests a marketing number when the org turns broadcasts on. Spam reports on broadcasts lower the quality of a number (§2.9) |
+| **QW-2** (D241.17) | May a purpose see the history of another purpose with the same contact? | "all recommended" | A summary and the open items only. The full history needs a grant. A purpose binds to its team, and D12 binds who sees a row |
+| **QW-3** (D241.17) | Consent per purpose, with STOP across all numbers of the org? | "all recommended" | Yes. Consent is per purpose (O16). STOP stops marketing on all the numbers of the org, and service messages go on |
 
 ### 8.2 Open
 
-The owner answers on task 4414 or in chat. WB-0 (FO-33) waits on these answers for its defaults.
+The owner answers on task 4414 or in chat. metorite-78 asked QW-4 on 2026-11-30.
 
 | # | Question | Recommendation | Why |
 |---|---|---|---|
-| **QW-1** | The default setup of the numbers of an org | One number. The setup wizard suggests a marketing number when the org turns broadcasts on | One number is the simplest start. Spam reports on broadcasts lower the quality of a number (§2.9) |
-| **QW-2** | May a purpose see the history of another purpose with the same contact? | A summary and the open items only. The full history needs a grant | A purpose binds to its team, and D12 binds who sees a row |
-| **QW-3** | Consent per purpose, with STOP across all numbers of the org? | Yes | The contact said STOP to the org, not to one number |
+| **QW-4** | What happens to the live "My WhatsApp" pane? It is live since 2026-10-08 (WA-C6, `nav.ts` near lines 305 to 316, `launch_surface.md` §2), and D241.14 says that no "My WhatsApp" connects the WhatsApp of a person | Take it off the nav. It becomes `preview`: its routes, API and tests stay, by the preview rule. Stop the ingest of a person's connection after a notice. Keep the transport for org numbers | D241.14 and the live pane disagree. `preview` is not a permission, so the change revokes no feature. The transport is the base of WS-WB and of O6 |
 
 **Clinic decisions are settings, not owner questions.** UC §14 lists 15 open decisions of the clinic, such as screening, the video method, reminder times and languages. Each one is an install setting of §2.1 or §2.2. Metorite fixes one answer: each refund asks on a card, because money always asks (`building_blocks.md` §4.9).
 
@@ -657,7 +697,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | Rung 2 | A restricted file is never stored in clear | `tests/unit/test_restricted_record_files_r8.py` (planned, FO-10) |
 | Rung 2 | The purge keeps clinical records and their files | `tests/unit/test_admin_member_purge.py` (V), widened by FO-11 |
 | Rung 2 | An outbound path of the record app calls the residency guard | `tests/unit/test_studio_residency.py` (V), widened by FO-12 |
-| Rung 2 | A clinic object gives no hit in search, chat retrieval, the MCP door or a workflow step, until C8c, C8d and C8e bind that path | `tests/unit/test_clinic_objects_held_out_r8.py` (planned, FO-63) |
+| Rung 2 | A clinic object gives no hit in search, chat retrieval, the MCP door, a workflow step, a record trigger or a timer, until C8c, C8d and C8e bind that path | `tests/unit/test_clinic_objects_held_out_r8.py` (planned, FO-63) |
 | Rung 3 | A locked record refuses an edit | `tests/unit/test_studio_version_lock_r8.py` (planned, FO-13) |
 | Rung 3 | A sign-off binds the signer, the time and the hash of the note | `tests/unit/test_studio_signoff_r8.py` (planned, FO-14) |
 | Rung 3 | A signed note never changes, and an addendum links to it | `tests/unit/test_studio_addenda_r8.py` (planned, FO-15) |
@@ -668,7 +708,7 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | Rung 4 | Search and the MCP door bind the row rules | `tests/unit/test_studio_row_rules_r8.py` (V) with the C8c cases (FO-64). `tests/unit/test_mcp_edge_app_door_r8.py` (V) with the C8e case (FO-66) |
 | Rung 5 | Two guests on one slot give one booking, and a slot shows the right local time across a daylight-saving change | `tests/unit/test_booking_slots_r8.py` (planned, FO-24) |
 | Rung 5 | A replayed or unsigned payment event confirms nothing | `tests/unit/test_payment_events_r8.py` (planned, FO-27) |
-| Rung 5 | The amount comes from the catalog product and the signed link only | `tests/unit/test_payment_amount_source.py` (planned, FO-26). `tests/unit/test_typed_message_parser.py` (planned, FO-49): an edited fee line changes no amount |
+| Rung 5 | The amount comes from the catalog product and the signed link only, and a message with an edited fee line changes no amount | `tests/unit/test_payment_amount_source.py` (planned, FO-26, on the O10 row). It needs no parser |
 | Rung 5 | A hold expires with its link, and a late payment confirms only a free slot | `tests/unit/test_booking_hold_payment_r8.py` (planned, FO-28) |
 | Rung 5 | Each row of the refund table gives its outcome, and each refund asks | `tests/unit/test_booking_refund_rules.py` (planned, FO-29) |
 | Rung 5 | A price for each currency, and the link keeps the price of its moment | `tests/unit/test_catalog_prices_currency_r8.py` (planned, FO-30) |
@@ -679,17 +719,19 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | Rung 6 | A staff echo pauses the bot for that contact, and no echo writes an inbox row | `tests/unit/test_bot_pause_on_echo.py` (planned, FO-37) |
 | Rung 6 | No model reads an intake answer | `tests/unit/test_form_intake_restricted.py` (planned, FO-38) |
 | Rung 6 | A video gets a copy that a browser plays and a poster, served by range | `tests/unit/test_media_video_copy.py` (planned, FO-68) |
+| Rung 6 | One contact across numbers, STOP across numbers, and the route of a shared number, on the O6 claim (§2.9, T1 to T15) | `tests/unit/test_wa_number_routes_r8.py` (planned, FO-72) |
 | Rung 7 | The rules and limits of §2.7 | The files in the last column of the §2.7 table |
-| Rung 6 | One contact across numbers, STOP across numbers, and the route of a shared number (§2.9, T1 to T15) | `tests/unit/test_wa_number_routes_r8.py` (planned, FO-72) |
-| Rung 7 | The trial service holds no Meta credential, and the flag off stops all sends | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70) |
-| Rung 7 | The trial answers only a tag, inside the policy, under the rate cap, with plain text and images only | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) |
+| Rung 7 | The trial serves one configured org id only. It never names `/opt/acb/app/.env`, imports nothing of `routes/whatsapp/transport` and writes no `wa_*` table. Its secret check fails closed, and the flag off stops all sends | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70) |
+| Rung 7 | The trial answers only a tag, inside the policy, under the rate cap, with plain text and images only. A trial group has its own transport kind, so `channel.post` never sends it through Meta | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) |
 | Rung 8 | A Slack mention from a mapped member gets an answer inside the policy, and any other mention gets none | `tests/unit/test_slack_connector.py` (planned with CH-TEAM-6) |
 | Rung 8 | A Teams activity of another tenant is dropped, and a guest gets no answer | `tests/unit/test_teams_connector.py` (planned, FO-56) |
 | Rung 9 | A campaign send honours the suppression list, and a form makes one lead | `tests/unit/test_crm_campaigns.py`, `tests/unit/test_crm_public_form.py` (planned) |
+| Rung 9 | The parser keeps the fee line as a hint, and an edited fee line changes no amount | `tests/unit/test_typed_message_parser.py` (planned, FO-49) |
 | Rung 9 | Each point of a score has a reason, and a member gets no score | `tests/unit/test_inbound_lead_score.py` (planned, FO-52) |
 | Rung 9 | `http.request` calls only a host on the org's list | `tests/unit/test_workflows_http_allow_list_r8.py` (planned, FO-62) |
 | WS-PLN | A full org gets a 413 with the buy step, and a pack raises the limit of that org only | `tests/unit/test_storage_packs_r8.py` (planned, FO-69), beside `tests/unit/test_storage_quota_r8.py` (planned, PLN-15) |
 | All | One booking engine, one inbox, one calendar | Advisory. The reviewer of each slice checks it against §1 |
+| All | No app adds a byte store (§2.8) | Advisory. The reviewer of each slice checks it |
 
 ---
 
