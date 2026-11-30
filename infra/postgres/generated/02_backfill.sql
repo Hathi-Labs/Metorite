@@ -821,3 +821,6 @@ UPDATE pm_task_vectors SET organization_id = (SELECT id FROM organization WHERE 
 
 UPDATE pm_alignment_findings SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
+
+UPDATE pm_agent_dispatches SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
