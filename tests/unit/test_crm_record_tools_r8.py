@@ -66,6 +66,9 @@ def rec(q_env):
             c.execute(text("INSERT INTO crm_deal_statuses (organization_id, name, position, "
                            "type, is_default) VALUES (CAST(:o AS uuid), 'P3g New', 1, 'open', "
                            "true)"), {"o": org})
+            c.execute(text("INSERT INTO crm_lead_statuses (organization_id, name, position, "
+                           "type, is_default) VALUES (CAST(:o AS uuid), 'P3g Open', 1, 'open', "
+                           "true)"), {"o": org})
     yield p
     with p.admin_engine.begin() as c:
         for org in (p.org_a, p.org_b):
@@ -126,11 +129,11 @@ async def test_a_record_delete_takes_its_activities_and_links_and_keeps_a_tombst
     assert len(cards) == 1, out
     context = cards[0]["context"]
     assert cards[0]["title"] == "Delete the deal «P3g Pumps AMC» for good?"
-    assert "notes: 2 notes, calls, meetings and tasks logged on it go too." in context
+    assert "notes: 2 activities logged on it go too" in context
     assert "links: 2 contact links of the deal go. Each contact stays." in context
     assert "This record has a twin in Zoho." in context
     assert "So the record stays in Zoho." in context
-    assert "2 notes, calls, meetings and tasks and 2 deal contact links" in out
+    assert "2 activities and 2 deal contact links" in out
     assert "The record stays in Zoho: no sync sends a delete to Zoho now." in out
     assert _q(p, "SELECT id FROM crm_deals WHERE id = CAST(:d AS uuid)", d=deal) == []
     assert _q(p, "SELECT id FROM crm_activities WHERE deal_id = CAST(:d AS uuid)", d=deal) == []
@@ -198,3 +201,34 @@ async def test_a_deal_contact_add_and_removal(rec, app_engine, monkeypatch) -> N
                   "deal_id = CAST(:d AS uuid)", d=deal)
     assert [r.c for r in links] == [ravi]
     assert _q(p, "SELECT id FROM crm_contacts WHERE id = CAST(:c AS uuid)", c=asha) != []
+
+
+async def test_a_lead_delete_takes_the_lead_history_from_its_deal(
+    rec, app_engine, monkeypatch,
+) -> None:
+    """The deal timeline shows the notes of its lead (``crm_deals.lead_id``).
+    A lead delete takes them, and the deal stays with no lead link."""
+    p = rec
+    m1 = member(p.org_a, 1)
+    lead = await _made(p, m1, "/crm/leads", {"lead_name": "P3g Veena"})
+    got = await call(p, m1, "POST", f"/crm/leads/{lead}/activities",
+                     {"type": "note", "subject": "P3g first call"})
+    assert got.status_code in (200, 201), got.text
+    deal = await _made(p, m1, "/crm/deals", {"name": "P3g Veena AMC", "lead_id": lead})
+
+    async def deal_subjects() -> list[str]:
+        got = await call(p, m1, "GET", f"/crm/deals/{deal}/timeline")
+        assert got.status_code == 200, got.text
+        return [(e.get("activity") or {}).get("subject") for e in got.json()["entries"]
+                if e.get("origin") == "lead"]
+
+    assert await deal_subjects() == ["P3g first call"]
+    cards = approve(monkeypatch)
+
+    out = await _as_tool(p, m1, monkeypatch, lambda: _M.crm_delete_record("leads", lead))
+
+    assert len(cards) == 1, out
+    assert "Its timeline no longer shows the activities of this lead." in cards[0]["context"]
+    assert await deal_subjects() == []
+    [row] = _q(p, "SELECT lead_id FROM crm_deals WHERE id = CAST(:d AS uuid)", d=deal)
+    assert row.lead_id is None

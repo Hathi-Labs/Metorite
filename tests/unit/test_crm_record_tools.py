@@ -201,7 +201,8 @@ async def test_the_delete_card_names_what_goes_and_the_zoho_twin(monkeypatch) ->
     context = card["context"]
     # The two own activities of the deal go. The note of its lead, the stage
     # change and the mail are not counted.
-    assert "notes: 2 notes, calls, meetings and tasks logged on it go too." in context
+    assert ("notes: 2 activities logged on it go too: its notes, calls, meetings, tasks "
+            "and stage entries.") in context
     # The site visit also names Priya, so it leaves her timeline too.
     assert ("1 of them also show on another lead, deal, contact or organization, and "
             "leave its timeline too.") in context
@@ -213,8 +214,8 @@ async def test_the_delete_card_names_what_goes_and_the_zoho_twin(monkeypatch) ->
     assert "There is no Undo." in context
     assert _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")]
     assert writes(calls)[0]["json"] is None
-    assert out == ("Deleted the deal «Acme pumps AMC», and with it 2 notes, calls, meetings "
-                   "and tasks and 2 deal contact links. The record stays in Zoho: no sync "
+    assert out == ("Deleted the deal «Acme pumps AMC», and with it 2 activities "
+                   "and 2 deal contact links. The record stays in Zoho: no sync "
                    "sends a delete to Zoho now. There is no Undo.")
 
 
@@ -240,7 +241,7 @@ async def test_a_record_with_no_zoho_twin_says_nothing_goes_to_zoho(monkeypatch)
     await _M.crm_delete_record("deals", fx.DEAL)
     context = cards[0]["context"]
     assert "field Zoho: This record has no twin in Zoho. Nothing goes to Zoho." in context
-    assert "notes: at least 2 notes" in context
+    assert "notes: at least 2 activities" in context
 
 
 async def test_a_mirrored_record_gets_no_card_and_no_write(monkeypatch) -> None:
@@ -265,6 +266,38 @@ async def test_a_zoho_record_after_the_cutover_gets_its_card(monkeypatch) -> Non
     out = await _M.crm_delete_record("deals", fx.DEAL)
     assert len(cards) == 1 and _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")], out
     assert "So the record stays in Zoho." in cards[0]["context"]
+
+
+@pytest.mark.parametrize(("converted", "line"), [
+    (True, "links: The deal that came from this lead stays, and loses the link to it. "
+           "Its timeline no longer shows the activities of this lead."),
+    (False, "links: If a deal came from this lead, that deal stays, and loses the link "
+            "to it. Its timeline no longer shows the activities of this lead."),
+], ids=["converted", "not-converted"])
+async def test_a_lead_card_says_that_a_deal_loses_the_lead_history(
+    monkeypatch, converted: bool, line: str,
+) -> None:
+    """A deal names its lead by ``lead_id`` (SET NULL), and its timeline shows
+    the activities of that lead, which cascade. A lead with no
+    ``converted_deal_id`` can still be the lead of a deal, so the line is
+    conditional then. Mutation: show no link line for such a lead -> red."""
+    lead = "1e000000-0000-4000-8000-000000000001"
+    row = {"id": lead, "lead_name": "Veena Rao",
+           "converted_deal_id": fx.DEAL if converted else None}
+
+    def responder(call: dict) -> Any:
+        if call["path"] == "/crm/mode":
+            return {"mode": "native"}
+        if call["path"] == f"/crm/leads/{lead}":
+            return dict(row)
+        if call["path"].endswith("/timeline"):
+            return {"entries": []}
+        raise AssertionError(call["path"])
+
+    cards = deny(monkeypatch)
+    fake_gateway(_M, monkeypatch, responder, user=_USER)
+    await _M.crm_delete_record("leads", lead)
+    assert line in cards[0]["context"]
 
 
 async def test_an_organization_card_names_each_link_that_goes(monkeypatch) -> None:
@@ -313,7 +346,7 @@ async def test_a_contact_card_names_the_lead_link_and_the_shared_activity(monkey
     calls = fake_gateway(_M, monkeypatch, responder, user=_USER)
     out = await _M.crm_delete_record("contacts", fx.PRIYA)
     context = cards[0]["context"]
-    assert "notes: 2 notes, calls, meetings and tasks logged on it go too. 1 of them" in context
+    assert "notes: 2 activities logged on it go too: its notes, calls, meetings, tasks and stage entries. 1 of them" in context
     assert ("links: Its links to deals go. Each deal stays. A lead that was converted "
             "into this contact stays, and loses the link to it.") in context
     assert "This record has no twin in Zoho." in context

@@ -7471,7 +7471,8 @@ async def _logged_on(slug: str, record: str) -> str:
         (e.get("activity") or {}).get(column) for column in _ACTIVITY_COLUMN.values()
         if column != mine)]
     more = "at least " if page.get("has_more") else ""
-    words = f"{more}{len(own)} notes, calls, meetings and tasks logged on it go too."
+    words = (f"{more}{len(own)} activities logged on it go too: its notes, calls, "
+             "meetings, tasks and stage entries.")
     if shared:
         words += (f" {more}{len(shared)} of them also show on another lead, deal, "
                   "contact or organization, and leave its timeline too.")
@@ -7501,8 +7502,14 @@ async def _delete_card(slug: str, record: str) -> tuple[dict[str, Any], dict[str
         card["links"] = ("Each lead, deal and contact that names it stays, and "
                          "loses the link to it. So does a lead that was converted "
                          "into this organization.")
-    elif row.get("converted_deal_id"):
-        card["links"] = "The deal that came from this lead stays, and loses the link to it."
+    else:
+        # A deal names its lead by ``crm_deals.lead_id`` (SET NULL), and its
+        # timeline shows the activities of that lead (``activities._timeline``).
+        # They cascade with the lead, so that deal loses that history.
+        came = ("The deal that came from this lead" if row.get("converted_deal_id")
+                else "If a deal came from this lead, that deal")
+        card["links"] = (f"{came} stays, and loses the link to it. Its timeline no "
+                         "longer shows the activities of this lead.")
     if str(row.get("zoho_id") or "").strip():
         card["field Zoho"] = _ZOHO_TWIN
     else:
@@ -7556,7 +7563,7 @@ async def crm_delete_record(entity: str, record_id: str) -> str:
         return _mirror_message(blocked)
     done = done if isinstance(done, dict) else {}
     went = done.get("cascaded") if isinstance(done.get("cascaded"), dict) else {}
-    parts = [f"{int(went.get('crm_activities') or 0)} notes, calls, meetings and tasks"]
+    parts = [f"{int(went.get('crm_activities') or 0)} activities"]
     if "crm_deal_contacts" in went:
         parts.append(f"{int(went.get('crm_deal_contacts') or 0)} deal contact links")
     out = f"Deleted the {label} {data(title)}, and with it {' and '.join(parts)}."
