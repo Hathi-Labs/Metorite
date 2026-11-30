@@ -806,12 +806,9 @@ async def triage_intake(
 ) -> str:
     """Decide one intake task. action is accept (onto the board, in status
     by NAME or the default lane), decline (archives it; unarchive_task
-    restores), duplicate (of duplicate_of, another task id; this archives
-    it too), snooze (until YYYY-MM-DD), or undo_duplicate. undo_duplicate
-    puts a duplicate back in the queue. It removes only a link that an
-    attach on the Triage rail wrote. The chat lists no archived duplicate,
-    so take its task_id from the receipt of the ruling or from the member.
-    The card names the task and the decision."""
+    restores), duplicate (of duplicate_of; archives it), undo_duplicate
+    (task_id from its receipt or the member), or snooze (until
+    YYYY-MM-DD)."""
     verb = str(action or "").strip().lower()
     if verb not in INTAKE_ACTIONS:
         return f"action is one of {', '.join(INTAKE_ACTIONS)}."
