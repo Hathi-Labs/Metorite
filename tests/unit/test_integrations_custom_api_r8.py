@@ -1,7 +1,7 @@
 """INT-FIX-1 — the custom API store binds the caller's tenant (R5, R8).
 
 Spec: ``project-docs/specs/integrations_console.md`` IN-D13. Metorite task
-4623. Migration 562 (found by content, never by number).
+4623. Migration 563 (found by content, never by number).
 
 ``custom_api_definitions`` has FORCE RLS. The routes of ``/integrations/custom``
 and the two readers (the layer-C configure check and the status view) used to

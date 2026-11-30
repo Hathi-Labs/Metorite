@@ -1,5 +1,5 @@
 -- ============================================================================
--- 562_custom_api_definitions_unique_per_tenant.sql — two organizations may
+-- 563_custom_api_definitions_unique_per_tenant.sql — two organizations may
 -- each save a custom API with one service id.
 --
 -- What: `custom_api_definitions.organization_id` on the NUMBERED ladder, the
