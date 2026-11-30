@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/software_factory.md`` §4.2.
 
 **This module is the one writer of ``pm_github_repos`` and
-``pm_github_issues``** (migration 555). The webhook
+``pm_github_issues``** (migration 560). The webhook
 (``routes/github/webhook.py``), the reconcile poll
 (``github_reconcile_loop.run_org``), the opt-in routes
 (``routes/github/connect.py``) and the project link routes
@@ -942,7 +942,7 @@ async def with_ticket_type(db: Any, vis: Any, projects: Iterable[Any]) -> list[s
 
 # ── A project and its repository (§4.2.1) ───────────────────────────────────
 
-#: The unique index of migration 555: one project links to one repo at most.
+#: The unique index of migration 560: one project links to one repo at most.
 LINK_INDEX = "pm_github_repos_linked_project_idx"
 
 _PROJECT_LINK_SQL = (

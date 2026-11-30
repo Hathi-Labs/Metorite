@@ -632,14 +632,67 @@ export async function fetchProfileAndGate(): Promise<{
   profile: Profile;
   gate: SummaryGate;
   celebrations: CelebrationsGate;
+  voiceLanguage: VoiceLanguage;
 }> {
   const raw = await call<Partial<Profile>>("", "GET");
   return {
     profile: normalize(raw),
     gate: summaryGate(raw),
     celebrations: celebrationsGate(raw),
+    voiceLanguage: voiceLanguage(raw),
   };
 }
+
+/**
+ * The language the member speaks to the chat microphone (VLANG-1,
+ * `apps.chat.voice_language`). A closed list, as the gateway holds it
+ * (`acb_common.assistant_profile.VOICE_LANGUAGES`). `auto` lets the speech
+ * service detect it. `hinglish` is Hindi in Roman letters.
+ */
+export const VOICE_LANGUAGES = [
+  "auto",
+  "en-IN",
+  "hi-IN",
+  "hinglish",
+  "ta-IN",
+  "te-IN",
+  "bn-IN",
+  "mr-IN",
+  "kn-IN",
+  "ml-IN",
+  "gu-IN",
+  "pa-IN",
+] as const;
+export type VoiceLanguage = (typeof VOICE_LANGUAGES)[number];
+
+/** The plain label of each value, as the member reads it. */
+export const VOICE_LANGUAGE_LABELS: Record<VoiceLanguage, string> = {
+  auto: "Auto: detect it for me",
+  "en-IN": "English (India)",
+  "hi-IN": "Hindi (हिंदी)",
+  hinglish: "Hinglish (Hindi in English letters)",
+  "ta-IN": "Tamil (தமிழ்)",
+  "te-IN": "Telugu (తెలుగు)",
+  "bn-IN": "Bengali (বাংলা)",
+  "mr-IN": "Marathi (मराठी)",
+  "kn-IN": "Kannada (ಕನ್ನಡ)",
+  "ml-IN": "Malayalam (മലയാളം)",
+  "gu-IN": "Gujarati (ગુજરાતી)",
+  "pa-IN": "Punjabi (ਪੰਜਾਬੀ)",
+};
+
+/** The voice language of a profile read. A missing or unknown value is `auto`. */
+export function voiceLanguage(raw: unknown): VoiceLanguage {
+  const v = (raw as { apps?: { chat?: { voice_language?: unknown } } } | null)?.apps?.chat
+    ?.voice_language;
+  return typeof v === "string" && (VOICE_LANGUAGES as readonly string[]).includes(v)
+    ? (v as VoiceLanguage)
+    : "auto";
+}
+
+/** The row "Voice input language". Forget keeps it, as it keeps the other app settings. */
+export const saveVoiceLanguage = (value: VoiceLanguage) =>
+  call("", "PUT", { key: "apps", value: { chat: { voice_language: value } } });
 
 /** The switch "Keep chat summaries". Forget keeps it. */
 export const saveKeepSummaries = (value: boolean) =>

@@ -9,7 +9,7 @@
 > **Research first:** the comment "Research notes, 2026-11-02 (project alignment)" on epic 1368, copied into §9.
 > **Gate summary:** every slice is AGENT-SAFE. The flag that spends credits stays the owner's flip. An eval over USD 0.50 needs the owner's OK. Each slice that changes what a member sees follows the D145 loop.
 
-**Findings store, 2026-11-30:** SF-3b creates `pm_alignment_findings` (§4.3). SF-3b is task 4384, in `software_factory.md` §3.3b. It is SPEC READY and not built. Its first check kind is `triage_verdict`, and ALN-7 adds the `rule` rows.
+**Findings store, 2026-11-30:** SF-3b creates `pm_alignment_findings` (§4.3). SF-3b is task 4384, in `software_factory.md` §3.3b. It is BUILT, dark behind `TRIAGE_VERDICT_ORGS` (its own migration). Its first check kind is `triage_verdict`, and ALN-7 adds the `rule` rows.
 
 ---
 

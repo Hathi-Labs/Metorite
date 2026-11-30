@@ -4063,8 +4063,8 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > **Amended by D117 (2026-10-26) for conversational work.** Item 2 changes.
 > The one assistant loads each app's tools as a tool pack and does the work
 > itself. A dynamic sub-agent does the parallel work. A specialist agent stays
-> for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
-> stand.
+> for a scheduled job and an external agent (D223 removed "a workflow").
+> Items 1, 3 and 4 stand.
 
 > **Amended for CRM, Email and Projects (owner, 2026-11-30, RSA).** The
 > specialist assistants of these three apps retire, so item 2 no longer
@@ -4663,8 +4663,9 @@ even though we wanto to do majority of the work in a main agent
    spec §6. Their writes ask the member once, on one batch card.
 6. **The guards move with the tools.** The held-chat guard, the cards and
    the egress floor hold in the one assistant as they did in the specialist.
-7. **A specialist agent stays** for a scheduled job, a workflow and an
-   external agent.
+7. **A specialist agent stays** for a scheduled job and an external
+   agent. (D223 removed "a workflow" on 2026-11-14. A workflow offers one AI
+   step, Ask Mira.)
 8. **Measure before retirement.** OA-10 retires conversational delegation
    only after a measure of turns for other apps with the packs loaded, and
    of a fan-out to sub-agents.
@@ -6375,7 +6376,7 @@ The owner asked in chat on 2026-11-14 whether the workflow elements match the mo
 3. **A new node type, `ask_mira`,** takes a message and a list of packs. It is read only by default, it has a credit ceiling for each node, and it runs with no egress when nobody watches. It ships dark behind `WORKFLOW_ASK_MIRA_ORGS`.
    Item 3 is the plan for WFC-3, not a decision to build it. WFC-3 is HIGH, and it asks the owner on its own task before it builds.
 4. **The retirement of a legacy step at run time** is a separate step, and it needs the owner's OK (WFC-5).
-5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". `one_assistant_context.md` OA-10 item 4 and the catalog line of `ai_studio.md` follow when the owner confirms.
+5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". The owner confirmed D223 on 2026-11-14. So D117 item 7, `one_assistant_context.md` OA-10 and the catalog line of `ai_studio.md` §3 now say it (task 4373, 2026-11-30).
 
 **Answered by the owner on task 3256 (2026-11-14).** Q1 is this decision: yes. Q2 (a read only default), Q3 (which packs a node may use), Q4 (the credit ceiling) and Q7 (hide the integrations that have no action) take the recommendations that the task states.
 
@@ -6719,7 +6720,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
 11. **D241.11: a bot keeps the messages of a bound group (Q-group-3),** as channel events with the visibility of that channel. That visibility is the bound `group:<slug>` (D12). It keeps them for a retention period that the admin sets. Each task or decision that it finds is a suggestion that a member accepts (C21). This amends CH-TEAM-4 items 4 and 5 and its done-whens 5, 7 and 8.
 12. **D241.12: team groups run on the shared bot number of Metorite, for now (Q-group-4).** Q-CHT-3 stands. D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs. An org's own API number, with its own OBA, can come later.
 13. **D241.13: no record for a participant who maps to no member (Q-group-5).** The policy of a bound group never shows a record to such a participant. A join of that kind pauses the posts until an admin acts (D241.6 (d)).
-14. **D241.14: WhatsApp is the channel of the organization.** No "My WhatsApp" connects the WhatsApp of any person. D205.3 holds for a person, and the Message Manager inbox of a person stays on hold. WhatsApp in Metorite runs on org numbers, for sales, marketing, customer support, internal chats and coordination. The WS-FO apps and team bots are that channel. The "My WhatsApp" pane is live since 2026-10-08 (WA-C6, `workbench/control_plane/src/lib/nav.ts`, `specs/launch_surface.md` §2). This point does not change it. QW-4 of `specs/front_office_apps.md` §8.2 asks the owner what happens to it.
+14. **D241.14: WhatsApp is the channel of the organization.** No "My WhatsApp" connects the WhatsApp of any person. D205.3 holds for a person, and the Message Manager inbox of a person stays on hold. WhatsApp in Metorite runs on org numbers, for sales, marketing, customer support, internal chats and coordination. The WS-FO apps and team bots are that channel. The "My WhatsApp" pane (WA-C6, `workbench/control_plane/src/lib/nav.ts`, `specs/launch_surface.md` §2) was live from 2026-10-08 until D241.18. This point did not change it. D241.18 took it off the navigation on 2026-11-30.
 15. **D241.15: one bounded internal trial of an unofficial WhatsApp client (whatsmeow).** A team bot can then sit in existing WhatsApp groups of any size. The rules (`specs/front_office_apps.md` §2.7, TR1 to TR10):
     - It serves the team of Hathi Labs only. It binds to ONE configured org id and refuses every other org, so no customer can get it. A customer needs a further owner decision.
     - It runs on a dedicated company SIM, never on the number of a person.
@@ -6738,10 +6739,11 @@ The later points come from the comments of task 4414, which hold the owner's wor
     - QW-1: one number is the default. The setup wizard suggests a marketing number when the org turns broadcasts on.
     - QW-2: a purpose sees a summary and the open items of the history of another purpose with the same contact. The full history needs a grant.
     - QW-3: consent is per purpose. STOP stops marketing on all the numbers of the org, and service messages go on.
+18. **D241.18: the "My WhatsApp" pane leaves the navigation (QW-4).** On 2026-11-30 at about 13:25 UTC, the owner answered in chat: "Yes to the WhatsApp as well, to take it out of the integration navigation." Task 4535 holds the quote. The pane is `preview`, and its routes, API and tests stay. To stop the ingest of a person's connection, someone must first count those connections and send a notice.
 
 **Proposed, not decided.** The designs of the record blocks (C9, C8b, restricted files) and of the tap that opens the patient card stay proposed. Each one waits until its owning spec lands.
 
-This decision flips no flag, and it does not change the live "My WhatsApp" pane (QW-4 is open). It amends Q-CHT-6, CH-TEAM-4 items 4 and 5, the D24a and D24d rows, D122.2 and D206.1. Each amendment applies only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
+This decision flips no flag. D241.18 takes the "My WhatsApp" pane off the navigation. It amends Q-CHT-6, CH-TEAM-4 items 4 and 5, the D24a and D24d rows, D122.2 and D206.1. Each amendment applies only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
 
 **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D239 (AP-16, task 4346), and the branch `ppl-spec-mt-8fb5c672` held D240.
 

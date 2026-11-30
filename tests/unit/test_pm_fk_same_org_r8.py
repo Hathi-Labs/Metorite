@@ -273,6 +273,13 @@ NAMED_GUARDS: dict[tuple[str, str], str] = {
     ("pm_github_repos", "intake_project_id"): "pm_github_repos_same_org",
     ("pm_github_repos", "linked_project_id"): "pm_github_repos_same_org",
     ("pm_github_issues", "task_id"): "pm_github_issues_same_org",
+    # SF-3b (task 4384). One named trigger guards each key of the findings store.
+    ("pm_alignment_findings", "project_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "rule_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "subject_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "suggested_epic_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "suggested_project_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "target_task_id"): "pm_alignment_findings_same_org",
 }
 
 

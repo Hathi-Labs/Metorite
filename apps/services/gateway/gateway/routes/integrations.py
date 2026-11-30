@@ -202,22 +202,18 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
     # (`RETIRED_SERVICE_IDS`). Fence: `tests/unit/test_gmail_one_scope_set.py`.
     "whatsapp": {
         "label": "WhatsApp Business",
-        "description": "Manage WhatsApp Business numbers via Meta's official "
-        "Cloud API. Connect one or more numbers — each stored as its own "
-        "per-account encrypted token, so several numbers coexist.",
-        "setup_url": "https://business.facebook.com/wa/manage/",
+        "description": "The WhatsApp Business numbers that are connected "
+        "through Meta's official Cloud API. Each one is stored with its own "
+        "encrypted token.",
+        # No setup link and no steps: no app offers a person a new WhatsApp
+        # connection (D241.14, QW-4, 2026-11-30).
+        "setup_url": "",
         "docs_url": "https://developers.facebook.com/docs/whatsapp/cloud-api",
-        "instructions": (
-            "WhatsApp connects per-number (multi-account) via a guided wizard:\n"
-            "1. Open the WhatsApp app → Connect a number (one-click Embedded "
-            "Signup, or paste your phone-number id + token).\n"
-            "2. The wizard live-tests the credentials against Meta before "
-            "saving. Repeat to add more numbers."
-        ),
+        "instructions": "",
         # NO env_vars: WhatsApp is multi-account (wa_accounts,
         # per-account encrypted tokens) via /whatsapp/accounts — not a
         # process-wide credential. The APIs tab renders a dedicated connector
-        # (list numbers + disconnect + a link to the connect wizard).
+        # (list numbers + disconnect).
         "env_vars": [],
     },
     "smtp": {
