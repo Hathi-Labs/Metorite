@@ -863,6 +863,68 @@ async def list_package_actions(db: Any, member: str, *,
     return out
 
 
+# --- the app skill of a chat turn (WS-STU F10b-1) ---------------------------
+
+#: The most app skills that one read gives: the most packages that one member
+#: holds (``routes/studio/packages.MAX_PACKAGES_PER_MEMBER``).
+MAX_APP_SKILLS = 100
+
+#: The skill of the LIVE version of each package of the member (F10b-1). The
+#: version row is the one at ``apps.live_version``, so the draft never gives a
+#: skill. A paused package, an archived package and a package with no live
+#: version give no row, and so does a live manifest with no ``skill`` object.
+#: It reads the name of the app, the skill, and each object with its field
+#: keys from that version, with jsonb reads, so no whole manifest leaves the
+#: database. RLS and the org filter bind both tables (R5).
+_APP_SKILLS_SQL = (
+    "SELECT a.id::text, v.version, v.bundle_sha256, v.manifest->>'name', v.manifest->'skill', "
+    "(SELECT coalesce(jsonb_agg(jsonb_build_array(o.value->'name', ("
+    "SELECT coalesce(jsonb_agg(f.value->'key' ORDER BY f.n), '[]'::jsonb) "
+    "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(o.value->'fields') = 'array' "
+    "THEN o.value->'fields' ELSE '[]'::jsonb END) WITH ORDINALITY AS f(value, n))) "
+    "ORDER BY o.n), '[]'::jsonb) "
+    "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest->'objects') = 'array' "
+    "THEN v.manifest->'objects' ELSE '[]'::jsonb END) WITH ORDINALITY AS o(value, n)) "
+    "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.status <> 'archived' "
+    "AND a.paused_at IS NULL AND a.live_version IS NOT NULL "
+    "AND jsonb_typeof(v.manifest->'skill') = 'object' "
+    "ORDER BY a.id LIMIT :lim"
+)
+
+
+@dataclass(frozen=True)
+class AppSkill:
+    """The skill of the live version of one package (F10b-1), as the chat
+    turn reads it. ``objects`` is ``[[name, [key, ...]], ...]`` of the live
+    manifest. ``acb_skills.skill_packs.build_app`` checks each shape."""
+
+    package_id: str
+    name: str
+    version: int
+    content_hash: str
+    skill: Any
+    objects: Any
+
+
+async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
+    """The skill of the live version of each package that *member* owns in the
+    bound org, in the order of the package id (WS-STU F10b-1). At most
+    :data:`MAX_APP_SKILLS`. ONE statement.
+
+    The chat turn calls it in its own tenant session, beside
+    ``skills_store.list_loadable`` (``orchestrator._tool_injection``). A
+    package of another member and of another org gives no row. So does a
+    paused package, an archived package, a package with no live version, and
+    a live manifest with no skill. The draft never gives a skill."""
+    rows = (await db.execute(text(_APP_SKILLS_SQL), {
+        "m": _member(member), "lim": MAX_APP_SKILLS})).all()
+    return [AppSkill(package_id=str(r[0]), name=str(r[3] or ""), version=int(r[1]),
+                     content_hash=str(r[2] or ""), skill=_jsonb(r[4]), objects=_jsonb(r[5]))
+            for r in rows]
+
+
 async def update_manifest(db: Any, member: str, package_id: str,
                           manifest: dict[str, Any], *,
                           expected_hash: str | None = None) -> Package | None:
