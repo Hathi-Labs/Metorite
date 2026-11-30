@@ -129,7 +129,7 @@ _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 #: Token rule 2. The SIDs, other than the user's own, that the ACL may name.
 #: Empty: the ACL names only the user (§3.12.19).
-WINDOWS_ACL_ALSO_ALLOWED: frozenset = frozenset()
+WINDOWS_ACL_ALSO_ALLOWED: frozenset[str] = frozenset()
 
 _MIB = 1024 * 1024
 _LOG = logging.getLogger("machine_health_report")
