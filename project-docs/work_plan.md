@@ -6660,6 +6660,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
 | D241.7, the prices | "use industry standard prices for such storage products", then "this is fine" | `d2f9a2b0-b9dd-45bd-a805-b2f03911443f` |
 | D241.8 to D241.13 | "all recommended" (chat, about 09:20 UTC) | Relayed by metorite-78 on task 4414 |
 | D241.14, D241.15 | `specs/front_office_apps.md` §0, quotes 11 and 12 (chat, about 09:35 UTC) | Relayed by metorite-78 on task 4414 |
+| D241.16 | `specs/front_office_apps.md` §0, quote 13 (chat, about 09:40 UTC) | Relayed by metorite-78 on task 4414 |
 
 1. **D241.1: a clinic stores its medical records in Metorite.** The record is the patient record of K9 (D202.8). This amends the Clinic row of `specs/building_blocks.md` §4.2: "Not an EMR" goes.
 2. **D241.2: the legal clearances come after the build.** This orders the work. It lifts nothing. D174.6 holds, and real patient data waits on WS-37 and a lawyer (STU-Q11).
@@ -6688,7 +6689,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
 12. **D241.12: team groups run on the shared bot number of Metorite, for now (Q-group-4).** Q-CHT-3 stands. D206.1 holds: a group bot runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs. An org's own API number, with its own OBA, can come later.
 13. **D241.13: no record for a participant who maps to no member (Q-group-5).** The policy of a bound group never shows a record to such a participant. A join of that kind pauses the posts until an admin acts (D241.6 (d)).
 14. **D241.14: WhatsApp is the channel of the organization.** No "My WhatsApp" connects the WhatsApp of any person. D205.3 holds for a person, and the Message Manager inbox of a person stays on hold. WhatsApp in Metorite runs on org numbers, for sales, marketing, customer support, internal chats and coordination. The WS-FO apps and team bots are that channel.
-15. **D241.15: one bounded internal trial of an unofficial WhatsApp client (whatsmeow).** A team bot can then sit in existing WhatsApp groups of any size. The rules (`specs/front_office_apps.md` §2.7, T1 to T8):
+15. **D241.15: one bounded internal trial of an unofficial WhatsApp client (whatsmeow).** A team bot can then sit in existing WhatsApp groups of any size. The rules (`specs/front_office_apps.md` §2.7, TR1 to TR8):
     - It serves the team of Hathi Labs only. No customer gets it without a further owner decision.
     - It runs on a dedicated company SIM, never on the number of a person.
     - It is a separate small service. It shares no code path, token or secret with the Meta app (1026010120498250) or its Tech Provider standing.
@@ -6696,6 +6697,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
     - One flag, default off, stops it. Its session keys are encrypted at rest. A pinned notice in each group says that a bot reads the group.
     - Limits against a ban. Age the number for 1 to 2 weeks first. Join only by a member's invite. Answer only a tag or a question. Send no broadcast. Keep a rate cap. Send plain text and images only.
     - For the trial only, this amends the founder decision of July 2026 in `specs/whatsapp_message_manager.md`. That decision reads "official WhatsApp Business Platform only". It also amends D122.2 and the first sentence of D206.1 for the trial only.
+16. **D241.16: an org sets up its own WhatsApp numbers.** It may use one number for several purposes (sales, marketing, support and others), or a separate number for each. `specs/front_office_apps.md` §2.9 is the input to WB-0 (task 2651), which owns the design. QW-1 to QW-3 are open (§8.2 of that spec).
 
 **Proposed, not decided.** The designs of the record blocks (C9, C8b, restricted files) and of the tap that opens the patient card stay proposed until each owning spec lands.
 
