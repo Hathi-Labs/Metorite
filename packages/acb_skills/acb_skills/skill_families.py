@@ -874,6 +874,33 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # CAL-6a (task 1680): the saved day and the roll-over log, for the main chat.
+    # Two My Tasks reads, built by the Projects assistant in `_agent_tools()` only.
+    # A pack of their own, so `calendar-day` keeps its size and no turn changes
+    # (owner, 2026-11-28). The pack follows `projects` (tool_packs.FOLLOWS).
+    "calendar-day-state": {
+        "label": "Calendar day state",
+        "summary": (
+            "Read the saved day (the One Thing and the seeded tasks) and the "
+            "roll-over log."
+        ),
+        "description": (
+            "A tool pack: two reads of the member's day, for the main assistant "
+            "to load when a turn says \"my day state\" or \"what did I roll "
+            "over\". One tool reads the One Thing and the seeded tasks that the "
+            "member saved for one day. One tool reads what the roll-over moved "
+            "and when. Both change nothing. A run loads a pack only where tool "
+            "packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "my_tasks_get_day_state",
+            "my_tasks_rollover_log",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-39 SP-5a (task 964): the cycles (sprints) of a project. Own pack, because
     # the other Projects packs are full in their measured turns.
     "projects-cycles": {
