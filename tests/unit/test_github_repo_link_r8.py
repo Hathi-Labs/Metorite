@@ -21,6 +21,39 @@ The eight "Done when" facts of §4.2.1, and the tests that prove each:
 7. ``test_c7_*``: the default read.
 8. ``test_c8_*``: with the flag off, each new route and the filter answer 404.
 
+R7, the mutations. Each one was run by hand on 2026-11-30, turned the named
+test red, and was undone with git.
+
+* M1 the writes lose ``integrations:manage`` ->
+  ``test_c3_a_write_needs_manage_and_a_read_does_not``.
+* M2 ``open_project`` loads with no visibility ->
+  ``test_c4_a_member_who_cannot_open_the_project_gets_404[hidden]``.
+* M3 ``require_repo_link_on`` loses the flag ->
+  ``test_c8_with_the_flag_off_each_route_is_404`` (the master off).
+* M4 ``_LINK_SQL`` loses its ``WHERE`` ->
+  ``test_c1_a_second_link_is_409_and_names_nothing[same_repo]``.
+* M5 the unique violation is not mapped to 409 ->
+  ``test_c1_a_second_link_is_409_and_names_nothing[same_project]``.
+* M6 ``ProjectRepoIn.pick`` accepts an unlisted repo ->
+  ``test_c1_the_repo_must_be_listed_and_no_session_waits_on_github``.
+* M7 the list names each linked project ->
+  ``test_c4_no_answer_names_a_hidden_linked_project``.
+* M8 ``ISSUE_FILTER_SQL`` loses the link predicate ->
+  ``test_c6_a_project_with_no_link_gives_an_empty_list``.
+* M9 ``ISSUE_FILTER_SQL`` loses the installation predicate -> the same test.
+* M10 the default read skips ``intake_refusal`` ->
+  ``test_c7_no_default_when_the_project_cannot_take_a_task[archived]``.
+* M11 ``check_issue_filter`` loses the flag ->
+  ``test_c8_with_the_flag_off_each_route_is_404`` (the master off).
+* M12 a row of another installation keeps its opt-in ->
+  ``test_c1_a_row_of_an_old_installation_never_blocks``.
+* M13 ``link_project`` keeps the old link of the project -> the same test.
+* M14 a link does not set an empty intake ->
+  ``test_c1_a_link_fills_an_empty_intake_of_a_stored_repo``.
+
+The lock of the repo row (``stored_repo_for_write``) has no mutation of its
+own. The upsert and the unique index hold the two races without it.
+
 Run (real Postgres)::
 
     eval "$(bash scripts/dev_db.sh --export)"

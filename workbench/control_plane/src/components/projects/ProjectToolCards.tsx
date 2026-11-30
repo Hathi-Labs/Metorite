@@ -171,8 +171,6 @@ const ACTION_META: Record<string, { icon: string; label: string }> = {
   update_tasks: { icon: "PenLine", label: "Tasks updated" },
   // SP-8a: the contract of an epic, one card.
   set_epic_contract: { icon: "ClipboardCheck", label: "Epic contract saved" },
-  // WS-SF SF-7a: one label for the link and the unlink.
-  set_project_github_repo: { icon: "Link2", label: "GitHub repository set" },
   watch: { icon: "Eye", label: "Watching changed" },
   complete: { icon: "CheckCircle2", label: "Task done" },
   defer: { icon: "CalendarClock", label: "Deferred" },

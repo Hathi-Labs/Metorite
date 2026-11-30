@@ -614,6 +614,29 @@ def _page_out(label: str, rows: list[dict[str, Any]], offset: Any, limit: Any,
             "page": page.line, "note": said, **extra}
 
 
+async def _read_repos(offset: Any, limit: Any) -> dict[str, Any]:
+    """The repositories of the GitHub App installation (SF-7a)."""
+    reply = await _get(GITHUB_REPOS_PATH)
+    if not reply.ok:
+        return _fail(reply)
+    rows = _list_of(reply, "repositories")
+    if rows is None:
+        return _refusal(_SHAPE)
+    return _page_out("GITHUB REPOSITORIES", [_repo_row(r) for r in rows], offset, limit,
+                     "repositories", connected=reply.data.get("connected") is True)
+
+
+async def _read_account() -> dict[str, Any]:
+    """The GitHub account of the organization."""
+    reply = await _get(GITHUB_ACCOUNT_PATH)
+    if not reply.ok:
+        return _fail(reply)
+    if not isinstance(reply.data, dict):
+        return _refusal(_SHAPE)
+    block, said = _frame("GITHUB ACCOUNT", _github_row(reply.data), _LIST_NOTE)
+    return {"ok": True, "rows": block, "note": said}
+
+
 async def _read_kind(kind: str, offset: Any, limit: Any) -> dict[str, Any]:
     if kind == "connections":
         reply = await _get(CONNECTIONS_PATH)
@@ -645,23 +668,9 @@ async def _read_kind(kind: str, offset: Any, limit: Any) -> dict[str, Any]:
         return _page_out("INTEGRATIONS PLUGINS", [_plugin_row(r) for r in rows],
                          offset, limit, "plugins")
     if kind == "github":
-        reply = await _get(GITHUB_ACCOUNT_PATH)
-        if not reply.ok:
-            return _fail(reply)
-        if not isinstance(reply.data, dict):
-            return _refusal(_SHAPE)
-        block, said = _frame("GITHUB ACCOUNT", _github_row(reply.data), _LIST_NOTE)
-        return {"ok": True, "rows": block, "note": said}
+        return await _read_account()
     if kind == "github_repos":
-        reply = await _get(GITHUB_REPOS_PATH)
-        rows = _list_of(reply, "repositories") if reply.ok else None
-        if not reply.ok:
-            return _fail(reply)
-        if rows is None:
-            return _refusal(_SHAPE)
-        return _page_out("GITHUB REPOSITORIES", [_repo_row(r) for r in rows], offset,
-                         limit, "repositories",
-                         connected=reply.data.get("connected") is True)
+        return await _read_repos(offset, limit)
     reply = await _get(SKILLS_PATH)
     if not reply.ok:
         return _fail(reply)

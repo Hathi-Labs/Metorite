@@ -1098,6 +1098,11 @@ place. The project gets an Issues filter.
 7. The link tool is in `projects-bulk`, not in `projects-structure`. With one
    more tool, `projects-structure` and `projects-plan` pass the 110 tools of one
    request. So one of them steps aside.
+8. The link tool is a class B card write. So a held chat keeps it (D169). A
+   held chat holds off `set_github_repo_issues`, as each write of
+   `org-admin`.
+9. Pull request 2 adds the receipt label of the link tool in
+   `ProjectToolCards.tsx`, with the screens.
 
 ### 4.3 Write-back (SF-8, task 4315)
 
