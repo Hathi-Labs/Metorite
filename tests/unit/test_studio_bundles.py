@@ -9,15 +9,20 @@ templates themselves.
 Fence (R7). Each rule has a red case here, built in memory through the pure
 ``check_registry``. The test of the files on disk holds ``registry_errors()`` empty.
 
-``RELEASED`` pins each released listing, version and hash. The lock must hold
-exactly these entries, so a deleted or renamed old entry fails, and so does an
-old hash that a person writes over. A new version needs one new pin line and
-nothing else. What a review must still hold: a pull request that edits both the
-lock and a pin of an old version. Only a reviewer sees that case.
+``RELEASED`` pins each released listing and version to a digest of its WHOLE lock
+entry: the manifest hash, the component keys and the deprecated keys. The digest
+is ``manifest_hash(entry)``. The lock must hold exactly these entries. So a
+deleted or renamed old entry fails, and so does an edit of any part of an old
+entry, such as a key added to its ``deprecated`` list. A new version needs one
+new pin line and nothing else. What a review must still hold: a pull request
+that edits both an old lock entry and its pin. Only a reviewer sees that case.
 
 The store files are ``store/versions.lock.json``, ``store/presets.json`` and
 ``store/field_visits.json``. ``scripts/affected_tests.py`` reads these names here,
-so a change of a store file alone selects this test.
+so a change of a store file alone selects this test. The selector uses a file
+name only when it has 12 characters or more. So a new listing file with a short
+name, such as ``hiring.json``, must be named here by its path
+(``studio_templates/store/hiring.json``), or no test runs for it locally.
 """
 
 from __future__ import annotations
@@ -37,10 +42,11 @@ LISTINGS = [x["id"] for x in reg.list_listings()]
 #: The names of the store files, for the test selector (see the docstring).
 STORE_FILES = ("versions.lock.json", "presets.json", "field_visits.json")
 
-#: Each released (listing, version) and its manifest_hash. These are the only fixed
-#: values of the test. A released line never changes and never goes (section 5.3 rule 1).
+#: Each released (listing, version) and the digest of its whole lock entry,
+#: ``manifest_hash(entry)``. These are the only fixed values of the test. A released
+#: line never changes and never goes (section 5.3 rule 1).
 RELEASED: dict[tuple[str, str], str] = {
-    ("field-visits", "1.0.0"): "cdc04e2376c0d18668fc7cc1fd2f38ea4695db56cb9aa89f058be26d22bf9511",
+    ("field-visits", "1.0.0"): "eaf191952188e6c854e08b994f3beaac1a3d7f63895afb2d1b5a86183fe099d0",
 }
 
 
@@ -83,10 +89,29 @@ def test_the_store_files_hold_no_registry_error() -> None:
     assert bundles.registry_errors() == []
 
 
+def _pin_errors(lock: dict, released: dict) -> list[str]:
+    """Each released (listing, version) whose lock entry the pins do not hold."""
+    held = {(lid, ver): manifest_hash(e) for lid, vers in lock.items() for ver, e in vers.items()}
+    return sorted(f"{k}" for k in set(held) | set(released) if held.get(k) != released.get(k))
+
+
 def test_the_lock_holds_exactly_the_pinned_releases() -> None:
-    lock = bundles.load_lock()
-    held = {(lid, ver): e.get("manifest_hash") for lid, vers in lock.items() for ver, e in vers.items()}
-    assert held == RELEASED
+    assert _pin_errors(bundles.load_lock(), RELEASED) == []
+
+
+@pytest.mark.parametrize("edit", ["deprecated", "components"])
+def test_an_edit_of_an_old_lock_list_breaks_its_pin(edit: str) -> None:
+    # Rule 3 reads `deprecated` and `components` of the old entry. So a person who
+    # adds a key to the old `deprecated`, or drops one from `components`, could
+    # hide a removal. The pin covers the whole entry, so each edit fails.
+    lock = copy.deepcopy(bundles.load_lock())
+    lid, ver = next(iter(RELEASED))
+    entry = lock[lid][ver]
+    if edit == "deprecated":
+        entry["deprecated"] = sorted([*entry["deprecated"], "top:team"])
+    else:
+        entry["components"] = [k for k in entry["components"] if k != "top:team"]
+    assert _pin_errors(lock, RELEASED) == [str((lid, ver))]
 
 
 def test_each_listing_serves_its_highest_pinned_version() -> None:

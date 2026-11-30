@@ -152,7 +152,9 @@ A listing shows no price.
 
 **Fence:** `tests/unit/test_studio_bundles.py` (MKT-1, built) holds rules 1, 2, 3 and 5, and the dependency cycle of §6.6. `acb_common/studio_templates/bundles.py` holds the checks (`check_registry`, `registry_errors`), the component keys of §9.2 (`component_keys`) and `list_listings`.
 
-The test pins each released listing, version and hash in `RELEASED`, and the lock must hold exactly those entries. So a deleted, renamed or changed old entry fails. A new version adds one pin line. A review must still hold one case: a pull request that edits both an old lock entry and its pin. A store file with a duplicate key is refused.
+The test pins each released listing and version in `RELEASED`, to a digest of its whole lock entry (`manifest_hash(entry)`). The digest covers the manifest hash, the component keys and the deprecated keys. The lock must hold exactly those entries. So a deleted, renamed or changed old entry fails, and so does a key added to an old `deprecated` list. A new version adds one pin line.
+
+A review must still hold one case: a pull request that edits both an old lock entry and its pin. A store file with a duplicate key is refused.
 
 ---
 
