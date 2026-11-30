@@ -37,12 +37,29 @@ def test_dockerfile_copies_nothing_from_disk() -> None:
     assert not bad, f"the lane image must take no file from disk: {bad}"
 
 
+def _instructions(text: str) -> list[str]:
+    """The Dockerfile instructions, with each backslash continuation joined."""
+    out: list[str] = []
+    cur = ""
+    for ln in _code_lines(text):
+        cur += ln.rstrip()
+        if cur.endswith("\\"):
+            cur = cur[:-1] + " "
+            continue
+        if cur.strip():
+            out.append(cur)
+        cur = ""
+    if cur.strip():
+        out.append(cur)
+    return out
+
+
 def test_dockerfile_names_no_secret() -> None:
     secret = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|_KEY\b|CREDENTIAL)", re.I)
     bad = [
-        ln
-        for ln in _code_lines(_read(DOCKERFILE))
-        if re.match(r"\s*(ENV|ARG)\b", ln, re.I) and secret.search(ln)
+        ins
+        for ins in _instructions(_read(DOCKERFILE))
+        if re.match(r"\s*(ENV|ARG)\b", ins, re.I) and secret.search(ins)
     ]
     assert not bad, f"no ENV or ARG of the lane image may carry a secret: {bad}"
 
@@ -55,6 +72,9 @@ def test_build_sends_no_context() -> None:
     assert re.search(r'^\s*-\s*<\s*"\$HERE/Dockerfile"\s*$', text, re.M), (
         "lane.sh must build with `- < Dockerfile`, so no file reaches the build context"
     )
+    code = "\n".join(_code_lines(text))
+    for flag in ("--build-context", "--secret", "--ssh"):
+        assert flag not in code, f"the lane build must not take {flag}: it can bring a host file in"
 
 
 def test_every_container_has_caps() -> None:
@@ -68,13 +88,42 @@ def test_every_container_has_caps() -> None:
         assert '"${ARGS[@]}"' in ln, f"a docker run without the capped ARGS: {ln.strip()}"
 
 
-def test_no_mount_gives_production_reach() -> None:
+# The only mounts a lane container may have. A new mount is a review of what
+# it exposes: add it here and in docs/lane_containers.md 3 in the same PR.
+ALLOWED_MOUNTS = {
+    "$wt:$wt",
+    "$common:$common",
+    "$HOME/.claude:$HOME/.claude",
+    "$STATE/claude.json:$HOME/.claude.json",
+    "$HOME/.config/gh:$HOME/.config/gh:ro",
+    "$HOME/.gitconfig:$HOME/.gitconfig:ro",
+    "$LANES_DIR:$LANES_DIR",
+    "$HOME/.cache/uv:$HOME/.cache/uv",
+    "$HOME/.npm:$HOME/.npm",
+    "/var/run/docker.sock:/var/run/docker.sock",
+}
+
+
+def test_mounts_are_the_fixed_list() -> None:
     code = "\n".join(_code_lines(_read(LANE_SH)))
-    mounts = re.findall(r'-v\s+"([^"]+)"', code)
-    assert mounts, "lane.sh must mount the worktree"
+    assert not re.search(r"--mount\b|--volume\b|--volumes-from\b|--privileged\b|--device\b", code), (
+        "lane.sh may mount only with -v and the fixed list"
+    )
+    every_v = re.findall(r"(?<![\w-])-v\s+(\S+)", code)
+    quoted = re.findall(r'(?<![\w-])-v\s+"([^"]+)"', code)
+    assert len(every_v) == len(quoted), f"write each -v mount quoted: {every_v}"
+    assert set(quoted) == ALLOWED_MOUNTS, (
+        f"the mounts changed: added {set(quoted) - ALLOWED_MOUNTS}, removed {ALLOWED_MOUNTS - set(quoted)}"
+    )
     forbidden = re.compile(r"(\.ssh|\.env\b|gcloud|secrets|\.metorite|\.aws|\.kube|box\.env)", re.I)
-    bad = [m for m in mounts if forbidden.search(m)]
-    assert not bad, f"a lane container must not mount these: {bad}"
+    assert not [m for m in quoted if forbidden.search(m)]
+
+
+def test_worktree_is_checked() -> None:
+    # A plain folder, or HOME itself, would mount every key of the user.
+    code = "\n".join(_code_lines(_read(LANE_SH)))
+    assert "--is-inside-work-tree" in code
+    assert '"$wt" != "$HOME"' in code
 
 
 def test_claude_json_is_a_per_lane_copy() -> None:
@@ -91,5 +140,7 @@ def test_stop_by_id_never_by_pattern() -> None:
     for ln in code.splitlines():
         if re.search(r"\bdocker (stop|rm|kill)\b", ln):
             assert '"$id"' in ln, f"stop a lane container by its id only: {ln.strip()}"
-    # The id comes from the exact lane label.
-    assert 'label=metorite.lane=$1' in code
+    # The id comes from the exact lane label AND the user label: one daemon
+    # serves several users on a box.
+    assert '--filter "label=metorite.lane=$1" --filter "label=metorite.lane.user=$ME"' in code
+    assert '--label "metorite.lane.user=$ME"' in code

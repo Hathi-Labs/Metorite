@@ -15,13 +15,18 @@
 #   token that refreshes spends the shared refresh token (docs/home_box.md 5.3).
 # - Every container gets a memory cap, a swap cap equal to it, a CPU cap and
 #   a pids cap.
-# - No mount gives production reach: no ssh keys, no dotenv files, no cloud
-#   SDK login, no secrets drop folder.
-# - `stop` stops ONE container, by the id that the exact lane label gives.
+# - The mounts are a fixed list. None is a folder of keys: no ssh keys, no
+#   dotenv files, no cloud SDK login, no secrets drop folder.
+# - A container is a RESOURCE cap, not a security boundary. The Docker socket
+#   mount lets the lane do what the host user can do (docs/lane_containers.md 3).
+# - The box has one Docker daemon for several users. The image tag, the
+#   container name and the labels all hold the host user, and `stop` stops
+#   ONE container, by the id that the exact lane and user labels give.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-IMAGE="${LANE_IMAGE:-metorite-lane:local}"
+ME="$(id -un)"
+IMAGE="${LANE_IMAGE:-metorite-lane-$ME:local}"
 MEMORY="${LANE_MEMORY:-6g}"
 CPUS="${LANE_CPUS:-4}"
 PIDS="${LANE_PIDS:-4096}"
@@ -34,13 +39,13 @@ die() { say "$*"; exit 2; }
 valid_lane() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || die "a lane name is 1 to 40 of a-z, 0-9 and -, not '$1'"; }
 
 # The id of the one container of a lane, by its exact label. Empty when none.
-lane_id() { docker ps -aq --filter "label=metorite.lane=$1"; }
+lane_id() { docker ps -aq --filter "label=metorite.lane=$1" --filter "label=metorite.lane.user=$ME"; }
 
 cmd_build() {
     local claude_version docker_gid
-    claude_version="$(claude --version 2>/dev/null | awk '{print $1}')"
-    [ -n "$claude_version" ] || claude_version=2.1.333
-    docker_gid="$(getent group docker | cut -d: -f3)"
+    claude_version="$( (claude --version 2>/dev/null || true) | awk '{print $1}')"
+    [ -n "$claude_version" ] || die "no claude CLI on PATH: install it, so the image pins the same version"
+    docker_gid="$( (getent group docker || true) | cut -d: -f3)"
     [ -n "$docker_gid" ] || die "the host has no docker group"
     # `-` with stdin = the Dockerfile and NO build context.
     docker build -t "$IMAGE" \
@@ -65,12 +70,31 @@ parse_opts() {
     done
 }
 
+# The image must be this user's build: its uid and HOME go into the layers.
+check_image() {
+    local user
+    user="$(docker image inspect -f '{{.Config.User}}' "$IMAGE" 2>/dev/null)" \
+        || die "no image $IMAGE: run 'lane.sh build' first"
+    [ "$user" = "$ME" ] || die "image $IMAGE runs as '$user', not '$ME': run 'lane.sh build'"
+}
+
 # The docker run arguments that every lane container shares.
 run_args() {
     local lane="$1" wt="$2" common
+    [[ "$MEMORY" =~ ^[1-9][0-9]*[mg]$ ]] || die "--memory must be like 6g or 4096m, not '$MEMORY'"
+    [[ "$CPUS" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "$CPUS" != 0 ] || die "--cpus must be a number above 0, not '$CPUS'"
     [ -d "$wt" ] || die "no worktree at $wt"
     wt="$(cd "$wt" && pwd)"
-    common="$(cd "$wt" && cd "$(git rev-parse --git-common-dir)" && pwd)"
+    [ "$wt" != "$HOME" ] && [ "$wt" != / ] || die "the worktree must not be $wt"
+    git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$wt is not a git worktree"
+    [ "$(git -C "$wt" rev-parse --show-toplevel)" = "$wt" ] || die "give the top folder of the worktree, not $wt"
+    common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" || die "no git dir for $wt"
+    [ -d "$common" ] || die "no git dir at $common"
+    for need in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.config/gh" "$HOME/.gitconfig" "$LANES_DIR"; do
+        # A missing source would make docker create a root-owned folder there.
+        [ -e "$need" ] || die "missing $need on the host"
+    done
+    check_image
     mkdir -p "$HOME/.cache/uv" "$HOME/.npm"
     # ~/.claude.json is config with no token (the OAuth tokens are in
     # ~/.claude/.credentials.json, inside the mounted folder). Host sessions
@@ -80,7 +104,7 @@ run_args() {
     mkdir -p "$STATE"
     [ -f "$STATE/claude.json" ] || install -m 600 "$HOME/.claude.json" "$STATE/claude.json"
     ARGS=(
-        --name "mlane-$lane" --label "metorite.lane=$lane"
+        --name "mlane-$ME-$lane" --label "metorite.lane=$lane" --label "metorite.lane.user=$ME"
         --memory "$MEMORY" --memory-swap "$MEMORY" --cpus "$CPUS" --pids-limit "$PIDS"
         --network host
         -v "$wt:$wt"
@@ -92,7 +116,7 @@ run_args() {
         -v "$LANES_DIR:$LANES_DIR"
         -v "$HOME/.cache/uv:$HOME/.cache/uv"
         -v "$HOME/.npm:$HOME/.npm"
-        -v /var/run/docker.sock:/var/run/docker.sock
+        -v "/var/run/docker.sock:/var/run/docker.sock"
         -e "METORITE_LANE=$lane"
         -w "$wt"
     )
@@ -123,11 +147,15 @@ cmd_run() {
 }
 
 cmd_stats() {
+    local ids
     if [ $# -gt 0 ]; then
         valid_lane "$1"
-        docker stats --no-stream $(lane_id "$1")
+        ids="$(lane_id "$1")"
+        [ -n "$ids" ] || { say "lane $1 has no container"; return 0; }
+        # shellcheck disable=SC2086
+        docker stats --no-stream $ids
     else
-        local ids; ids="$(docker ps -q --filter label=metorite.lane)"
+        ids="$(docker ps -q --filter label=metorite.lane --filter "label=metorite.lane.user=$ME")"
         [ -n "$ids" ] || { say "no lane container runs"; return 0; }
         # shellcheck disable=SC2086
         docker stats --no-stream $ids
