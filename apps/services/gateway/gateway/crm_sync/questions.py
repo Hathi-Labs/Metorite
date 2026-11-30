@@ -48,7 +48,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from acb_common.brand import branded
+from acb_common.brand import branded, product_name
 
 from gateway.crm_sync import catalogue as cat
 
@@ -804,7 +804,7 @@ def tax_id_question(inputs: Inputs, *, answered: bool = False) -> Question | Non
         id=terms.TAX_ID_QUESTION, kind=KIND_TERM, label=label,
         reason=REASON_ANSWERED if answered else REASON_OPEN,
         records=int(getattr(src, "records", 0) or 0), money=False,
-        why=(f"Metorite links a company of {label} to the same company in another "
+        why=(f"{product_name()} links a company of {label} to the same company in another "
              "system by its tax id. Choose the field that holds the tax id."),
         choices=tuple(Choice(value=c.key, label=c.label, best=i == 0)
                       for i, c in enumerate(cands)),
