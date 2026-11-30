@@ -1,6 +1,6 @@
 # Calendar — events, meetings and reminders
 
-> **Booking (D205.2, D206.2).** §13 is the booking section, written by BK-0 (task 2676) on 2026-11-30. The rows BK-1 to BK-8 of §13.10 are dispatchable.
+> **Booking (D205.2, D206.2).** §13 is the booking section, written by BK-0 (task 2676) on 2026-11-30. §13.10 holds the rows BK-1 to BK-8 and BK-1a, each with its gate.
 
 <!-- ste-tier: strict -->
 
@@ -1686,9 +1686,9 @@ app (D-WAC-4). A confirm for an event with guests shows the guest list.
 |---|---|
 | `team` | `personal` |
 | `blurb` | "Your time: tasks, events and reminders" |
-| `jobs` | `plan-day` (exists), `new-event`, `set-reminder` |
+| `jobs` | `plan-day` (exists), `new-event`, `set-reminder`, `book-appointment` (§13) |
 | `search` | None in v1. Later: event titles, as a `calendar` provider |
-| `needs` | The calendar kinds of §5.2, through the one feed |
+| `needs` | The calendar kinds of §5.2, and `appointments_today` of §13.8, through the one feed. A refund card and a booking task of §13.5 use the waiting seam and the task store |
 | `cards` | None new. Home keeps what it shows |
 | `agent` | None. The one assistant serves it (D99) |
 | Its own palette, bell, rail or ⌘K handler | None. `src/lib/shell/seams.test.ts` holds this |
@@ -2232,9 +2232,10 @@ directly.
 - Any mail that Metorite sends itself.
 - Auto-join of the meeting bot (Note Taker D10).
 
+
 ## 13. Booking (WS-BK, D205.2, D206.2)
 
-> **Status: SPEC, 2026-11-30 (BK-0, task 2676, epic task 2675).** Written for WS-FO as FO-1 (`front_office_apps.md` §10, D241.8). Nothing of §13 is built. The rows of §13.10 are dispatchable after this section merges. Each one ships dark (§13.9).
+> **Status: SPEC, 2026-11-30 (BK-0, task 2676, epic task 2675).** Written for WS-FO as FO-1 (`front_office_apps.md` §10, D241.8). Nothing of §13 is built. §13.10 gives the gate of each row. BK-1, BK-1a, BK-2 to BK-5 and BK-7 build AGENT-SAFE and dark. BK-6 and BK-8 build AGENT-SAFE, and an owner flip opens each one.
 
 **What it is.** A guest books the free time of one member, the host. The guest is a patient of a clinic or a lead of a company. Staff can book for a host. A booking can take a payment first. The booking shows on the host's own Calendar and in My Day. One booking engine serves the clinic and the sales meeting (D205.2, `front_office_apps.md` §1 item 8).
 
@@ -2269,24 +2270,37 @@ The owner settled the four conflicts of the epic and BK-Q1 to BK-Q4 on 2026-11-1
 
 **The projection rules.**
 
-- **P1.** A booking in the state `held`, `pending_payment` or `confirmed` has one projection entry, with `owner_email` = the host, kind `event`, `busy` true, `crm_contact_id` = the contact, and `conference_url` = the video link. The new column `calendar_entries.booking_id` names the booking.
-- **P2.** A cancel, an expiry or a reschedule deletes the old projection. A reschedule writes a new projection for the new booking.
-- **P3.** The entries API refuses a PATCH or a DELETE of an entry with a `booking_id` (409, "change the booking"). The host changes it through the booking API.
-- **P4.** The purge of a host deletes the projections, and the bookings stay. FO-11 fences it (§13.10).
+- **P1.** A booking in the state `held`, `pending_payment` or `confirmed` has one projection entry, with `owner_email` = the host, kind `event`, `busy` true, `crm_contact_id` = the contact, and `conference_url` = the video link. The new column `calendar_entries.booking_id` names the booking. It is the ONE pointer between the two tables.
+- **P2.** A cancel, an expiry or a reschedule deletes the old projection. When the projection has `push_to_provider` set, the delete goes through the CE-11 write-out first, so the copy at Google or Outlook goes too (BK-8). A reschedule writes a new projection for the new booking.
+- **P3.** The entries API refuses a PATCH or a DELETE of an entry with a `booking_id` (409, "change the booking"). The host changes it through the booking API. The CE-10 sync never changes a booking: a move at the provider of a projection changes no booking, and the next write-out puts the time back (BK-8).
+- **P4.** The purge of a host deletes the projections, and the bookings stay. BK-1 makes the purge plan count the leaver's future `confirmed` bookings, so the admin sees them before the purge. FO-11 fences that the bookings stay.
 - **P5.** The projection title is "<type name> · <guest name>". A copy at Google or Outlook (CE-11) carries the type name only, by default. The setting `provider_title_has_guest` turns the guest name on.
 
-Fences: P1 to P3 in `tests/unit/test_booking_store_r8.py` (planned, BK-1). P4 in `tests/unit/test_admin_member_purge.py` (V, widened by FO-11). P5 is advisory until BK-8.
+Fences: P1 and P3 in `tests/unit/test_booking_store_r8.py` (planned, BK-1). P2 and P3 at the provider, and P5, in `tests/unit/test_calendar_sync_write.py` (planned, CE-11, widened by BK-8). P4 in `tests/unit/test_admin_member_purge.py` (V, widened by BK-1 and FO-11).
 
 ### 13.3 The data model
 
-Each table is tenant-scoped, with `organization_id` defaulted from `app.tenant_id` and FORCE ROW LEVEL SECURITY at the `get_db()` seam (R5). Each foreign key holds the org, as `(organization_id, id)`, the pattern of §3.3. BK-1 builds all four tables in ONE migration, with every column that §13 names, so the later rows add no column. The exception is `booking_policies` (BK-7). The builder takes the migration number at build time (R1).
+Each table is tenant-scoped, with `organization_id` defaulted from `app.tenant_id` and FORCE ROW LEVEL SECURITY at the `get_db()` seam (R5). Each foreign key holds the org, as `(organization_id, id)`, the pattern of §3.3. BK-1 builds the four tables below and `calendar_entries.booking_id` in ONE migration, with every column that §13 names. BK-7 adds `booking_policies` and the key of `booking_types.policy_id`. The builder takes each migration number at build time (R1).
+
+**The keys and their actions.**
+
+| Key | Action | Why |
+|---|---|---|
+| `calendar_entries (organization_id, booking_id)` to `bookings` | ON DELETE CASCADE. The column is nullable (R6) | A purge deletes the entry and leaves the booking. A booking goes only with its org, and then its projection goes too |
+| `bookings (organization_id, contact_id)` to `crm_contacts` | NO ACTION | A contact delete with a booking fails with an error. It never deletes a booking without notice. The CRM erase path (CRM-M11) deals with the bookings first |
+| `bookings (organization_id, type_id)` to `booking_types` | NO ACTION | A type with bookings goes inactive. It is never deleted |
+| `booking_slot_claims (organization_id, booking_id)` and `booking_events (organization_id, booking_id)` to `bookings` | ON DELETE CASCADE | For an org delete only. A cancel deletes no booking |
+| `booking_types.policy_id` | A plain UUID in BK-1. BK-7 adds the key to `booking_policies` (expand) | `booking_policies` does not exist before BK-7 |
+
+**The 5-minute grain.** A CHECK makes `duration_min`, `step_min`, `buffer_before_min` and `buffer_after_min` multiples of 5. The write refuses a weekly or override time that is not on a 5-minute mark. The claim cells use the same grain.
 
 **`booking_types`.** What a guest can book.
 
 | Column | Meaning |
 |---|---|
 | `id`, `organization_id` | The row and the tenant |
-| `name`, `slug` | The name that a guest sees, and the slug of the public page. `slug` is UNIQUE in the org |
+| `name`, `slug` | The name that a guest sees, and a readable part of the page address. `slug` is UNIQUE in the org. It never selects the org (§13.6) |
+| `public_token` | The O1 opaque token of the public page. UNIQUE across all orgs. NULL when the type has no public page |
 | `duration_min` | The length of a slot, 5 to 480 |
 | `step_min` | The distance between two slot starts. Default = `duration_min` |
 | `buffer_before_min`, `buffer_after_min` | Time kept free before and after a booking. Default 0 |
@@ -2306,6 +2320,7 @@ Each table is tenant-scoped, with `organization_id` defaulted from `app.tenant_i
 - **The schedule.** `tz` (IANA), `weekly` (JSON: a list of `{weekday, start, end}` in local time) and `overrides` (JSON: a list of dates, each with its own hours or "off").
 - **The seat rule.** A host must be an active member with a seat (D206.2). The write checks it, and a host who loses the seat offers no slot.
 - **Blocked time.** The host blocks time with any busy entry on the Calendar: an event made in Metorite, or a synced Google or Outlook event (CE-10). No third blocked-time store exists.
+- **The purge.** BK-1 puts `booking_type_hosts` on `_PURGE_DELETES`. A leaver hosts no more, and the bookings stay (P4).
 
 **`bookings`.** The record.
 
@@ -2323,21 +2338,21 @@ Each table is tenant-scoped, with `organization_id` defaulted from `app.tenant_i
 | `rescheduled_from_id` | The booking that this one replaces |
 | `free_reschedules_used` | A count, default 0 |
 | `amount_minor`, `currency` | The price of the signed link at the moment of the hold (FO-G6). Never from a message (`front_office_apps.md` §2.3) |
-| `payment_link_id`, `payment_id`, `payment_state` | The O10 link and payment. `payment_state` is `none`, `open`, `paid`, `paid_unplaced` or `refunded` |
+| `payment_link_id`, `payment_id`, `payment_state` | The O10 link and payment. `payment_state` is `none`, `open`, `paid`, `paid_unplaced` or `refunded`. `payment_id` is UNIQUE in the org where set |
 | `answers` | The answers to the questions of the type. A restricted answer goes to a restricted field (FO-G9), never here |
 | `cancel_reason`, `cancelled_by` | Text, and `guest`, `host`, `staff` or `system` |
-| `calendar_entry_id` | The projection (§13.2). NULL after a cancel |
 | `version`, `created_at`, `updated_at` | The version for an optimistic write, and the times |
 
 **`booking_slot_claims`.** No double booking, by a UNIQUE key.
 
-- Each live booking claims each 5-minute cell from `starts_at - buffer_before` to `ends_at + buffer_after`.
+- A live booking (`held`, `pending_payment` or `confirmed`) claims each 5-minute cell from `starts_at - buffer_before` to `ends_at + buffer_after`. The cells round outward in UTC.
 - `UNIQUE (organization_id, host_email, cell_start)`. Two guests on one slot give one booking, because the second insert fails.
 - The key also covers types of different lengths and buffers, because a cell is the same for each type.
-- A cancel, an expiry or a reschedule deletes the claims in the same transaction as the state change. The key `(organization_id, booking_id)` cascades.
+- **The buffer meaning, on purpose.** Each booking claims its own buffers. So two bookings side by side have a gap of `buffer_after` of the first plus `buffer_before` of the second. A doctor who wants 10 minutes between calls sets one buffer of 10 and the other of 0.
+- The state change that ends a booking (`expired`, `cancelled`, `rescheduled`) deletes its claims in the same transaction. A `completed` or `no_show` booking keeps them.
 - **The rejected option.** An EXCLUDE constraint on a time range needs the `btree_gist` extension. No migration on `main` uses it, so the claim table keeps to plain btree keys.
 
-**`booking_events`.** Append-only. One row for each change of state: `booking_id`, `from_status`, `to_status`, the actor, the reason and the time. It is the history on the contact timeline (O19), and the evidence for a chargeback (UC §12).
+**`booking_events`.** Append-only. One row for each change of state: `booking_id`, `from_status`, `to_status`, the actor, the reason, the provider event id when there is one, and the time. It is the history on the contact timeline (O19), and the evidence for a chargeback (UC §12).
 
 ### 13.4 The rules of a slot
 
@@ -2345,12 +2360,19 @@ The slot engine computes slots on read. It stores no slot.
 
 1. **Local time first.** The engine expands `weekly` and `overrides` for each local date in the host's `tz`, with `zoneinfo`, from `now + min_notice_min` to `now + horizon_days`. Each slot starts on a `step_min` boundary of the local hours.
 2. **Daylight saving.** A local start that does not exist (the clock jumps forward) gives no slot. A local start that exists twice (the clock goes back) gives one slot, at the first time (`fold=0`). The engine computes in UTC after the expansion. IST has no daylight saving, and the guest's zone often has it.
-3. **Free means free.** A slot is free when its cells hold no claim, the host's busy entries do not overlap it with its buffers, and the daily cap is not reached. A held claim with `hold_expires_at` in the past counts as free, so a missed expiry never blocks a slot.
+3. **Free means free.** A slot is free when it overlaps no live claim, no busy entry of the host with its buffers, and the daily cap is not reached. A claim of a booking with `hold_expires_at` in the past is not live. The read counts it as free, and the hold of rule 6 clears it.
 4. **The guest sees two times.** Each slot shows in the guest's zone, with the host's zone beside it. For the clinic, that is "IST". The page names both zones, and it shows the date when the two dates differ.
 5. **The guest sees nothing else.** The answer holds start times only. It holds no title, no busy reason and no host event (D205.2).
-6. **A pool** (later, §13.11) offers a slot when one host of the type is free, and the hold picks that host.
+6. **The hold, in one transaction.**
+   1. Take `pg_advisory_xact_lock` on (org, host, local date), so two holds on one day go one after the other. The daily cap is then exact.
+   2. Move each overlapping booking in `held` or `pending_payment` with `hold_expires_at < now()` to `expired`, and delete its claims and its projection.
+   3. Count the bookings of the day against `daily_cap`.
+   4. Insert the new booking and its claims. A failed insert rolls back all of it, and the guest sees "This time was just taken".
+   5. Write the projection.
+7. **A reschedule, in one transaction.** The read for a reschedule leaves out the claims and the projection of the booking that moves. The write deletes the old claims, inserts the new booking and its claims, and then changes the old state to `rescheduled`. A failure rolls back all of it. So a move of 15 minutes inside the old time works.
+8. **A pool** (later, §13.11) offers a slot when one host of the type is free, and the hold picks that host.
 
-Fence: `tests/unit/test_booking_slots_r8.py` (planned, BK-5) with `Europe/London` and `America/New_York` across a clock change.
+Fences: `tests/unit/test_booking_slots_r8.py` (planned, BK-5) with `Europe/London` and `America/New_York` across a clock change, two holds at once on the last place under the cap, and a hold over an expired hold. The reschedule case of rule 7 is in `tests/unit/test_booking_refund_rules.py` (planned, BK-7).
 
 ### 13.5 The life cycle and the refund rules
 
@@ -2358,9 +2380,9 @@ Fence: `tests/unit/test_booking_slots_r8.py` (planned, BK-5) with `Europe/London
 |---|---|---|
 | (none) | A hold on a paid type | `held`, then `pending_payment` when the link exists |
 | (none) | A hold on a free type, or a staff booking | `confirmed` |
-| `pending_payment` | The signed `payment.paid` event | `confirmed` |
-| `held` or `pending_payment` | `hold_expires_at` passes | `expired` |
-| `expired` | A late `payment.paid`, and the cells are still free | `confirmed` |
+| `pending_payment` | The signed `payment.paid` event that matches the booking, before `hold_expires_at` | `confirmed` |
+| `held` or `pending_payment` | `hold_expires_at` passes, or another hold clears it (§13.4 rule 6) | `expired` |
+| `expired` | A late matching `payment.paid`, and the cells are still free | `confirmed` |
 | `confirmed` | A cancel by the guest, the host, staff or the system | `cancelled` |
 | `confirmed` | A reschedule | `rescheduled`, and a new booking in `confirmed` |
 | `confirmed` | After the start, a mark by the host or staff | `completed` or `no_show` |
@@ -2369,16 +2391,25 @@ Fence: `tests/unit/test_booking_slots_r8.py` (planned, BK-5) with `Europe/London
 
 | Flow | What happens | The rules |
 |---|---|---|
-| **Guest books** | The guest opens the public page (O1), picks a slot and gives a name, a phone number and the answers. The engine finds or makes the contact (O5, O15), records consent (O16), and holds the slot | One claim insert. A free type confirms at once. A paid type goes to `pending_payment` |
-| **Guest pays** | The engine makes a payment link (O10) with the catalog amount and `expire_by` = `hold_expires_at`. The signed `payment.paid` event (O13) confirms the booking | Only the provider event confirms. A message from the guest never confirms. A replay changes nothing, because the change runs only `WHERE status = 'pending_payment'` |
-| **Guest reschedules** | The guest opens a signed link (O4) of purpose `reschedule`. The page shows what the policy gives for this booking, then offers free slots | The new booking claims its cells first. Then the old one goes to `rescheduled`. One transaction. A reschedule never takes a new payment unless the price differs |
-| **Host cancels** | The host or a manager cancels in the Calendar or the chat. The guest gets an O9 message with a link to a new slot | A paid booking makes a refund card (O10 `payments.refund`, class C). Nothing refunds with no yes |
-| **WhatsApp books** | A bot of WS-WB calls the same actions: `booking.list_slots`, `booking.hold`, then the payment link | The bot is an install that acts as its `run_as` member (D205.6, B6). It never writes a table of its own |
-| **No-show** | After the start, the host or staff marks `no_show`. The policy gives the outcome | The default gives one free reschedule (§2.1a of `front_office_apps.md`) |
+| **Guest books** | The guest opens the public page (O1), picks a slot and gives a name, a phone number and the answers. The engine makes a contact, records consent (O16), and holds the slot | The guest matches an existing contact only after a proof of the phone. The WhatsApp door proves the sender number, and the page can send a one-time code. Else the engine makes a new contact, and O15 suggests a merge to staff. A free type confirms at once. A paid type goes to `pending_payment` |
+| **Guest pays** | The engine makes a payment link (O10) with the catalog amount and `expire_by` = `hold_expires_at`. The signed `payment.paid` event (O13) confirms the booking | See "The confirm" below. A message from the guest never confirms |
+| **Guest reschedules** | The guest opens a signed link (O4) of purpose `reschedule`. The page shows what the policy gives for this booking, then offers free slots | §13.4 rule 7. A reschedule takes no new payment unless the price differs. A link of a booking in `rescheduled` opens nothing, and the new booking gets its own link |
+| **Host cancels** | The host or a manager cancels in the Calendar or the chat. The guest gets an O9 message with a link to a new slot | A paid booking makes a refund card (below). Nothing refunds with no yes |
+| **WhatsApp books** | A bot of WS-WB calls the same actions: `booking.list_slots`, `booking.hold`, then the payment link | The bot is an install that acts as its `run_as` member (D205.6, B6). The `run_as` member must be a manager of each type that the bot books (§13.6). It writes no table of its own |
+| **No-show** | After the start, the host or staff marks `no_show`. The policy gives the outcome | The default gives one free reschedule |
 
-**A payment after the hold.** The link expires with the hold. When a `payment.paid` event still comes for an `expired` booking, the engine tries to claim the cells again. When it can, the booking confirms. When it cannot, `payment_state` becomes `paid_unplaced`, and staff get a card: offer another slot, or refund (FO-G5).
+**The confirm.** BK-6 builds it on the `payment.paid` event of O13.
 
-**The hold expiry** runs on the wait node of FO-W1 (`front_office_apps.md` §5, FO-58). It adds no second scheduler. Rule 3 of §13.4 keeps the slot free when the wait runs late.
+- The event confirms a booking only when its payment link id equals `bookings.payment_link_id`, and its amount and currency equal `amount_minor` and `currency`. Any other event confirms nothing, and it makes a staff task (below).
+- The change runs only `WHERE status = 'pending_payment' AND hold_expires_at > now()`. A replay finds no row, and the UNIQUE `payment_id` stops a second use of one payment.
+- **A payment after the hold.** When the booking is `expired`, the engine runs the hold of §13.4 rule 6 for the same cells. When it can claim them, the booking confirms. When it cannot, `payment_state` becomes `paid_unplaced`, and staff get a task. The change runs only `WHERE payment_state <> 'paid_unplaced'`, so a replay makes no second task.
+
+**The hold expiry** runs on the wait node of FO-W1 (`front_office_apps.md` §5, FO-58). It adds no second scheduler. Rule 6 of §13.4 clears a stale hold when the wait runs late, and the confirm refuses a payment after `hold_expires_at`.
+
+**Where staff see the work.** Two seams, no third.
+
+- **A refund** is the O10 action `payments.refund`, class C. It waits as a card in "Needs you" (`routes/shell/waiting.py`) of each member that the type's `managers` names. Nothing refunds with no yes.
+- **A payment with no slot, or a payment that matches no booking,** is a task in the task store for the type's managers. It says "offer another slot, or refund". The refund on it is the same class C card.
 
 **Refund rules as data (FO-G7, D206.2).** `booking_policies` holds a list of windows. Each window has `min_hours_before`, an outcome (`full_refund`, `no_refund` or `difference_only`) and `free_reschedules`. One policy is the org default.
 
@@ -2387,14 +2418,16 @@ The safe default when the org sets nothing:
 | When | The outcome |
 |---|---|
 | 24 hours or more before the start | A full refund, or a free move to another slot |
-| Less than 24 hours before the start | No refund, and one free reschedule |
+| Less than 24 hours before the start | No refund, and one free reschedule. After the free reschedule is used, a change gives no refund and no free move |
 | A no-show | One free reschedule |
-| The host cancels, or the call fails | A full refund, or a new slot |
+| The host cancels, or the call fails | A full refund, or a new slot. The host or staff mark that the call failed |
 | The meeting took place | No refund |
 
-These are the values of `front_office_apps.md` §2.1a. The Clinic preset writes the same rows. Before a guest confirms a change, the page shows the outcome for this booking. Each refund is a class C card, and each card names the window that gave it.
+These rows are the values of `front_office_apps.md` §2.1a for an online consultation. The Clinic preset writes the same rows. The §2.1a row for an in-person visit ("the patient pays only the difference") is out of the pilot (UC §4). The outcome `difference_only` is in the data model for it, and no default row uses it.
 
-Fence: `tests/unit/test_booking_refund_rules.py` (planned, BK-7), one case for each row.
+Before a guest confirms a change, the page shows the outcome for this booking. Each refund card names the window that gave it.
+
+Fence: `tests/unit/test_booking_refund_rules.py` (planned, BK-7), one case for each row of the default table above.
 
 ### 13.6 The booking API
 
@@ -2403,16 +2436,20 @@ The API lives in the Calendar app. The logic lives in one module, `gateway/booki
 | Door | Path | Who | Gate |
 |---|---|---|---|
 | Staff and host | `/tasks/calendar/bookings` and `/tasks/calendar/booking-types` (planned, `routes/tasks/bookings.py`) | The host for their own bookings. A member that a type's `managers` names, for the hosts of that type. An admin | `feature:tasks`, and the flag of §13.9 |
-| Public page | Through the O1 door: a slug, a SECURITY DEFINER lookup to the org, then `tenant_session(org)` | Anybody, with the rate limit of O1 | `BOOKING_PUBLIC_ORGS` |
+| Public page | Through the O1 door: the `public_token` of the type, a SECURITY DEFINER lookup to the org, then `tenant_session(org)` | Anybody, with the rate limit of O1 | `BOOKING_PUBLIC_ORGS` |
 | Signed link | Through O4: one booking, one purpose (`view`, `reschedule`, `cancel`, `pay`), an expiry | The holder of the link | O4 |
-| Chat and MCP | Studio actions: `booking.list_slots` (A), `booking.hold` and `booking.book_for` (B), `booking.cancel` and `booking.reschedule` (B), and the refund through `payments.refund` (C) | The member, with the member's own rights | The action catalog |
-| WhatsApp | The same actions, run by a bot install as its `run_as` member | The bot (D205.6) | WS-WB |
+| Chat and MCP | Studio actions: `booking.list_slots` (A), `booking.hold` and `booking.book_for` (B), `booking.cancel` and `booking.reschedule` (B), and the refund through `payments.refund` (C) | The member, with the member's own rights, and the manager check below | The action catalog |
+| WhatsApp | The same actions, run by a bot install as its `run_as` member | The bot (D205.6), and the manager check below | WS-WB |
 
-**Identity.** No door takes a tenant or a member from the request. The public door binds the org from the slug lookup. A staff write names the host in the body, and the engine checks that the actor may book for that host (`managers` or admin). Fence: `tests/unit/test_booking_store_r8.py` (planned, BK-1), with a second org and a member who is not a manager.
+**Identity.** No door takes a tenant or a member from the request.
+
+- The public door binds the org from the `public_token` lookup only. A slug never selects an org, because two orgs can own the same slug.
+- The engine runs one check on each write that names a host. The actor is that host, a member that the type's `managers` names, or an admin. This binds the staff route, every Studio action and the bot's `run_as` member.
+- Fence: `tests/unit/test_booking_store_r8.py` (planned, BK-1), with a second org, a member who is not a manager, and a `run_as` member who is not a manager.
 
 **Who sees a booking.** The host, the members that `managers` names, and an admin. Another member sees no booking (D12). A booking grants no read of the CRM contact. The tap of BK-3 opens the contact card only when the member can read the contact (§13.10).
 
-**O11 (task 1516) is a block over this API.** It adds the `slots` view, the Studio template of the clinic and the bindings for a Studio app. It drops "resources" and its own slot engine (`front_office_apps.md` §11 item 4). `ai_studio_rows/O11.md` carries the note. Fence: advisory until O11 builds. Then `tests/unit/test_no_second_booking_store.py` (planned, O11) fails on a second table with a slot or a hold.
+**O11 (task 1516) is a block over this API.** It adds the `slots` view, the Studio template of the clinic and the bindings for a Studio app. It drops "resources" and its own slot engine and hold (`front_office_apps.md` §11 item 4). `ai_studio_rows/O11.md` carries the rewrite. Fence: advisory until O11 builds. Then `tests/unit/test_no_second_booking_store.py` (planned, O11) fails on a second table with a slot or a hold.
 
 ### 13.7 Messages and reminders
 
@@ -2428,51 +2465,53 @@ The API lives in the Calendar app. The logic lives in one module, `gateway/booki
 
 ### 13.9 Flags
 
-Each flag is a per-org list in `packages/acb_common/acb_common/flag_registry.py` (`docs/flag_reload.md`). Off gives today's behaviour. The client has no flag of its own: it draws booking parts only when the routes answer.
-
 | Flag | Rows | Off means |
 |---|---|---|
 | `BOOKING_ORGS` | BK-1 to BK-4, BK-7 | Each booking route answers 404. No card, no tool output, no projection |
 | `BOOKING_PUBLIC_ORGS` | BK-5, BK-6 | The public page and the public slot read answer a flat 404 |
 
-`CALENDAR_EVENTS` must also be on for the projection to show (§9). Each flip is the `enforcement-flip` act, first for the Hathi Labs demo org (`front_office_apps.md` §6). A flip for the live org of the pilot clinic waits on `front_office_apps.md` §7.
+Both are per-org lists in `packages/acb_common/acb_common/flag_registry.py` (`docs/flag_reload.md`). Off gives today's behaviour. The client draws booking parts only when the booking routes answer.
+
+**`CALENDAR_EVENTS` is a box switch today.** It is one bool (`calendar_events` in `settings.py`), and `events_enabled()` in `routes/tasks/entries.py` takes no org. `NEXT_PUBLIC_CALENDAR_EVENTS` is a client build flag. A flip for the Rung 1 demo would open events for every org on the box. So BK-1a (task 4529) adds a per-org list beside the switch, and the projection shows for the demo org only.
+
+**Who flips.** The `enforcement-flip` grant of `.claude/OWNER_GRANTS.md` ends on 2026-11-30. After that date, each flip of this table and of BK-1a is the owner's. A flip goes first to the Hathi Labs demo org. Making that org on production is an owner act (`front_office_apps.md` §6), and no BK row makes it. A flip for the live org of the pilot clinic waits on `front_office_apps.md` §7.
 
 ### 13.10 The rows
 
-The rows replace the list "BK-1 to BK-14" of the epic text. Tasks 2677 to 2690 do not exist (`front_office_apps.md` §11 item 7). Each row has a board task already, so this section makes none. Each row ships dark behind its flag. Each row with a migration books its number with `~/lanes/reserve_migration.sh` at build time (R1).
+The rows replace the list "BK-1 to BK-14" of the epic text. Tasks 2677 to 2690 do not exist (`front_office_apps.md` §11 item 7). Each row has a board task. BK-0 made the task of BK-1a (task 4529). Each row ships dark behind its flag. Each row with a migration books its number with `~/lanes/reserve_migration.sh` at build time (R1).
 
 | Row | Task | Rung | Tier and gate | Scope | Done when | Fence (R7) |
 |---|---|---|---|---|---|---|
-| **BK-1** The booking store and the staff form | FO-2, task 4426 | FO Rung 1 | HIGH. AGENT-SAFE. After BK-0 and task 2616. One migration | The four tables of §13.3 and `calendar_entries.booking_id` (nullable, R6). `gateway/booking/store.py`. `routes/tasks/bookings.py` with the type and host writes, and a staff booking for a host and a contact. The projection rules P1 to P3. A "Book" form in the Calendar | Staff book a sample contact for a host. The event shows on the host's calendar only. Two bookings on one slot give one. A member who is not a manager cannot book for the host. A second org reads no row. A PATCH of the projection answers 409 | `tests/unit/test_booking_store_r8.py` (new, R8, two orgs), `test_calendar_entries_r8.py`, `test_tenant_coverage.py`, `test_db_engine_seam.py` |
-| **BK-2** My Day: today's appointments | FO-3, task 4427 | FO Rung 1 | STANDARD. AGENT-SAFE. After BK-1 | The card kind `appointments_today` of §13.8 in the one feed registry. The row goes into `my_day_feed.md` | The host's My Day lists today's bookings in time order. Another member sees none. The flag off gives today's feed | `tests/unit/test_shell_feed.py` (V, widened) |
+| **BK-1** The booking store and the staff form | FO-2, task 4426 | FO Rung 1 | HIGH. AGENT-SAFE. After BK-0 and task 2616. One migration | The four tables of §13.3, their keys, and `calendar_entries.booking_id` (nullable, R6). `gateway/booking/store.py`. `routes/tasks/bookings.py` with the type and host writes, and a staff booking for a host and a contact. The projection rules P1, P3 and P4. `booking_type_hosts` on `_PURGE_DELETES`, and the count of future bookings in the purge plan. A "Book" form in the Calendar | Staff book a sample contact for a host. The event shows on the host's calendar only. Two bookings on one slot give one. A member who is not a manager cannot book for the host. A second org reads no row. A PATCH of the projection answers 409. A purge of the host deletes the projection and the host row, and the booking stays | `tests/unit/test_booking_store_r8.py` (new, R8, two orgs), `test_calendar_entries_r8.py`, `test_admin_member_purge.py`, `test_tenant_coverage.py`, `test_tenancy_boundary.py`, `test_db_engine_seam.py` |
+| **BK-1a** Calendar events for one org | Task 4529 | FO Rung 1 | STANDARD. AGENT-SAFE build. The flip is the owner's (§13.9) | `calendar_events_orgs` in `flag_registry.py`. `events_enabled(org)` is true when the box switch is on or the org is on the list. The client draws events when the read has an `entries` key | An org on the list sees its entries. An org off the list gets today's read. The box switch on keeps today's behaviour | `test_calendar_entries_r8.py` (widened), `test_flag_registry.py`, `test_flag_reload.py` |
+| **BK-2** My Day: today's appointments | FO-3, task 4427 | FO Rung 1 | STANDARD. AGENT-SAFE. After BK-1 | The card kind `appointments_today` of §13.8 in the one feed registry. The row goes into `my_day_feed.md` | The host's My Day lists today's bookings in time order. Another member sees none. The flag off gives today's feed | `tests/unit/test_shell_feed.py` and `test_shell_feed_r8.py` (V, widened). The pins of `test_feed_rank.py` and `test_feed_fold_fingerprint.py` move for the new kind, as for RM-2b |
 | **BK-3** A tap opens the contact card | FO-4, task 4428 | FO Rung 1 | STANDARD. AGENT-SAFE. After BK-1 and FO-5. D145 preview | A tap on a projection opens the one record card of its contact (`one_record_card.md`, which gets the row). With no read of the contact, the sheet shows the booking only: the name, the time and the answers | A tap on a booking opens the card of its contact, with four captures. A member with no CRM read sees the booking sheet and no contact field | `BookingEvent.test.tsx` (new, vitest in `workbench/control_plane`) |
 | **BK-4** "Who is coming today?" in chat | FO-6, task 4429 | FO Rung 1 | STANDARD. AGENT-SAFE. After BK-1 | §13.8 "The chat". The booking card in the CE-15 tool. No new query | The question gives one card for each of today's bookings of the host, and none of another host | `tests/unit/test_my_tasks_list_events_bookings.py` (new), `test_calendar_events_tool.py` |
-| **BK-5** The slot engine and the public page | FO-24, task 4439 | FO Rung 5 | HIGH. AGENT-SAFE. After BK-1 and O1 (FO-22) | `gateway/booking/slots.py` with the rules of §13.4. The public page on the O1 door, with the guest's zone and the host's zone. A hold for a free type | A guest sees only free slots, in local time with IST beside it, right across a clock change. Two guests on one slot give one booking. A forged slug gives a flat 404 | `tests/unit/test_booking_slots_r8.py` (new, R8) |
-| **BK-6** A hold across a payment | FO-28, task 4442 | FO Rung 5 | HIGH. AGENT-SAFE. After BK-5, O10 (FO-26) and FO-W1 (FO-58) | `pending_payment`, the link with `expire_by`, the confirm on the signed event, the expiry on the wait node, and the late payment of §13.5 | A hold expires with its link. A signed event confirms once, and a replay does nothing. A late payment confirms only a free slot. Else staff get a card | `tests/unit/test_booking_hold_payment_r8.py` (new, R8) |
-| **BK-7** Refund rules, reschedule and cancel | FO-29, task 4443 | FO Rung 5 | HIGH. AGENT-SAFE. After BK-6 and O4 (FO-23). One migration (`booking_policies`) | `gateway/booking/policy.py`, the org setting, the safe default, the outcome shown before a change, reschedule and cancel by a signed link, and the refund card | Each row of the table of §13.5 gives its outcome. Each refund is a card, and nothing refunds with no yes | `tests/unit/test_booking_refund_rules.py` (new) |
-| **BK-8** A sales meeting on the same engine | FO-51, task 4453 | FO Rung 9 | STANDARD. AGENT-SAFE. After BK-5. The CE-11 write flag on a box is `enforcement-flip` | A meeting type for sales hosts, the invite from the host's calendar (CE-11) with rule P5, and the CRM stage that a booked meeting sets | A lead books a sales meeting from a link. The invite goes from the host's own calendar. The provider copy holds no guest name by default | `tests/unit/test_calendar_sync_write.py` (planned, CE-11), widened |
+| **BK-5** The slot engine and the public page | FO-24, task 4439 | FO Rung 5 | HIGH. AGENT-SAFE. After BK-1 and O1 (FO-22) | `gateway/booking/slots.py` with the rules of §13.4. The public page on the O1 door by `public_token`, with the guest's zone and the host's zone. A hold for a free type. The contact match of §13.5 "Guest books" | A guest sees only free slots, in local time with IST beside it, right across a clock change. Two guests on one slot give one booking. Two holds at once on the last place under the cap give one. A forged token, and the token of another org, give a flat 404. A guest with an unproven phone makes a new contact | `tests/unit/test_booking_slots_r8.py` (new, R8) |
+| **BK-6** A hold across a payment | FO-28, task 4442 | FO Rung 5 | HIGH. AGENT-SAFE build, against the fake provider of O10. OWNER-GATE: the flip of `WORKFLOW_UNATTENDED_ORGS`. After BK-5, O10 (FO-26), O13 (FO-27) and FO-W1 (FO-58) | `pending_payment`, the link with `expire_by`, "The confirm" of §13.5, the expiry on the wait node, the late payment, and the staff task | A hold expires with its link. A matching signed event confirms once, and a replay does nothing. An event with another link, amount or currency confirms nothing. With the wait node not yet run, a second guest takes the slot, and the first payment then gives `paid_unplaced` and one staff task | `tests/unit/test_booking_hold_payment_r8.py` (new, R8) |
+| **BK-7** Refund rules, reschedule and cancel | FO-29, task 4443 | FO Rung 5 | HIGH. AGENT-SAFE. After BK-6 and O4 (FO-23). One migration (`booking_policies`, and the key of `policy_id`) | `gateway/booking/policy.py`, the org setting, the safe default, the outcome shown before a change, reschedule (§13.4 rule 7) and cancel by a signed link, and the refund card | Each row of the default table of §13.5 gives its outcome. A move of 15 minutes inside the old time works. Each refund is a card, and nothing refunds with no yes. A link of a rescheduled booking opens nothing | `tests/unit/test_booking_refund_rules.py` (new) |
+| **BK-8** A sales meeting on the same engine | FO-51, task 4453 | FO Rung 9 | STANDARD. AGENT-SAFE build. After BK-5 and CE-11. OWNER-GATE: the flip of `CALENDAR_SYNC_WRITE` (§8.3) | A meeting type for sales hosts. The invite from the host's calendar (CE-11) with rule P5. P2 at the provider, and P3 for a move at the provider. The CRM stage that a booked meeting sets | A lead books a sales meeting from a link. The invite goes from the host's own calendar. The provider copy holds no guest name by default. A cancel deletes the provider copy. A move at the provider changes no booking. The booked meeting moves the deal to its stage | `tests/unit/test_calendar_sync_write.py` (planned, CE-11), widened |
 
-**The purge (FO-11, task 4432)** is not a BK row. `ai_studio.md` and `package_host.md` own it. It adds `bookings` to the tables that the purge keeps, and it checks rule P4. Its fence is `tests/unit/test_admin_member_purge.py`.
+**The purge (FO-11, task 4432)** is not a BK row. `ai_studio.md` and `package_host.md` own it. It adds `bookings` to the tables that the purge keeps, and its fence is `tests/unit/test_admin_member_purge.py`.
 
-**Verification commands.**
+**Verification commands.** Each R8 suite needs the database: `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Each R8 suite needs `pytestmark = _DB_GATE`, as §10.1 says.
 
 | Row | Command |
 |---|---|
-| BK-0 | `timeout 300 uv run pytest tests/unit/test_doc_names_resolve.py tests/unit/test_decision_ids.py tests/unit/test_board_index.py tests/unit/test_index_completeness.py -q`, then `node .claude/hooks/ste-lint.mjs <the changed .md files>` |
-| BK-1 | `bash scripts/dev_db.sh`, `eval "$(bash scripts/dev_db.sh --export)"`, then `timeout 600 uv run pytest tests/unit/test_booking_store_r8.py tests/unit/test_calendar_entries_r8.py tests/unit/test_tenant_coverage.py -q` |
-| BK-2 | `timeout 600 uv run pytest tests/unit/test_shell_feed.py -q` |
+| BK-0 | `timeout 300 uv run pytest tests/unit/test_doc_names_resolve.py tests/unit/test_decision_ids.py tests/unit/test_board_index.py tests/unit/test_index_completeness.py -q`, then `node .claude/hooks/ste-lint.mjs --staged` |
+| BK-1 | `timeout 900 uv run pytest tests/unit/test_booking_store_r8.py tests/unit/test_calendar_entries_r8.py tests/unit/test_admin_member_purge.py tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_db_engine_seam.py -q` |
+| BK-1a | `timeout 600 uv run pytest tests/unit/test_calendar_entries_r8.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py -q` |
+| BK-2 | `timeout 600 uv run pytest tests/unit/test_shell_feed.py tests/unit/test_shell_feed_r8.py tests/unit/test_feed_rank.py tests/unit/test_feed_fold_fingerprint.py -q` |
 | BK-3 | `cd workbench/control_plane && npx tsc --noEmit && npx vitest run BookingEvent` |
 | BK-4 | `timeout 600 uv run pytest tests/unit/test_my_tasks_list_events_bookings.py tests/unit/test_calendar_events_tool.py -q` |
-| BK-5 | With the R8 database up: `timeout 600 uv run pytest tests/unit/test_booking_slots_r8.py -q` |
-| BK-6 | With the R8 database up: `timeout 600 uv run pytest tests/unit/test_booking_hold_payment_r8.py -q` |
+| BK-5 | `timeout 600 uv run pytest tests/unit/test_booking_slots_r8.py -q` |
+| BK-6 | `timeout 600 uv run pytest tests/unit/test_booking_hold_payment_r8.py -q` |
 | BK-7 | `timeout 600 uv run pytest tests/unit/test_booking_refund_rules.py -q` |
 | BK-8 | `timeout 600 uv run pytest tests/unit/test_calendar_sync_write.py -q` |
 
-Each R8 suite needs `pytestmark = _DB_GATE`, as §10.1 says.
+**The demos (R10).** BK-1 to BK-4 end in the FO Rung 1 demo, "The doctor's day" (task 4456). BK-5 to BK-7 end in the FO Rung 5 demo, "Book and pay from a public link" (task 4460). BK-8 ends in the FO Rung 9 demo (task 4464). Each demo runs on production with sample data, in the Hathi Labs demo org.
 
-**The demos (R10).** BK-1 to BK-4 end in the FO Rung 1 demo, "The doctor's day" (task 4456). BK-5 to BK-7 end in the FO Rung 5 demo, "Book and pay from a public link" (task 4460). Each demo runs on production with sample data, in the Hathi Labs demo org.
-
-**Shell manifest delta (R9).** Booking adds no pane. The Calendar manifest of §7 gains the job `book-appointment`. The booking types live in a "Booking" tab of the Calendar settings. The public page is not a pane. It is a surface of the O1 door.
+**Shell manifest (R9).** Booking adds no pane. §7 holds the job `book-appointment` and the needs item of a booking. The booking types live in a "Booking" tab of the Calendar settings. The public page is not a pane. It is a surface of the O1 door.
 
 ### 13.11 Later, with no row yet
 
@@ -2482,8 +2521,9 @@ Each item gets a row and a task when the rung before it ends its demo (`orchestr
 - The questions of a type, with restricted answers through FO-G9.
 - The share link, the QR code and the embed.
 - The automatic `completed` state after the end.
-- A reassign card for the future bookings of a host who leaves.
+- A reassign card for the future bookings of a host who leaves. Until it exists, the purge plan shows their count (P4).
 - A seat cap for a group booking (one slot, many guests).
+- The in-person visit and its `difference_only` row.
 
 ### 13.12 Non-goals
 

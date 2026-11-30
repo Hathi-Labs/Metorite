@@ -68,7 +68,7 @@ Each block has one seam and one owner spec. A second implementation of a block i
 | **Import and mapping** | Records that come from a file or an old system | The CRM source seam (V `crm_sources/base.py`) and mapping plans (V `277_crm_mapping_plans.sql`). `crm_platform.md` §5 (D95.4) | CRM (P 2735, 2792 to 2807), Studio objects (P 1419) | One path: Shape, plan, dry run, approve, Undo |
 | **AI calls and credits** | Every model call and its cost | The Router and `acb_llm.decide` (V `acb_llm/decide.py`). `customer_console.md` CP-11, `ai_tier_routing.md` (D90) | Every AI feature | No direct vendor call. One budget key for each usage name |
 | **Payments** | Money from a company's customer to the company | STU-O10 (P 1515), D174.3 | Booking (P 4442), CRM invoices (P 2738), Studio apps | The org's own account. Metorite holds no money |
-| **The public door** | A page or form that a guest uses with no sign-in | STU-O1 (P 1506), D174.1. Signed record links STU-O4 (P 1509) | Booking (P 2679), CRM forms (P 1438), Studio surfaces (P 1507) | No app builds its own public seam |
+| **The public door** | A page or form that a guest uses with no sign-in | STU-O1 (P 1506), D174.1. Signed record links STU-O4 (P 1509) | Booking (P 4439), CRM forms (P 1438), Studio surfaces (P 1507) | No app builds its own public seam |
 | **Change record** | Who changed what, through what, and how to undo it | CRM change history (V `routes/crm/change_log.py`, D164.5). `crm_conversational.md` §4 | CRM, Knowledge provenance (P 2720), bots (P 2695), imports | One shape for every app. Each app may keep its own table |
 | **Number checks** | Whether a figure of an answer matches its source, and whether it makes sense | The one number check (V `acb_common/number_check.py`, CRM-Q29). The plausibility checks (P 3134 `acb_common/number_sense.py`, `number_sense.md`). The answer check that holds each answer (V `acb_skills/answer_check.py`) | Chat, CRM digests, every totals tool, outside apps through MCP (P 3141) | One check of each kind. A tool gives evidence, and the harness makes sure the answer says it |
 | **Setup items** | What "set up well" means for each app | `setup_status` and the manifest `setup` field (P 1341, D196). `personalization.md` §18 | Every live app, wizards, the setup coach | One registry and one budget (D-PZ-13) |
@@ -118,7 +118,7 @@ The CRM rules run on the workflow engine (P 2744). Its nudges are My Day card ki
 
 **A clinic front-desk bot.** It is a Studio package. It claims the clinic's number (P 1511). A message starts a conversation run (P 1512). The run acts as the bot's `run_as` member, cut down to its allow list (P 1413).
 
-The run answers from Knowledge pages with the `customer-safe` audience (P 2725). It books through the booking API (P 2687) on the public door (P 1506). It takes payment through STU-O10 (P 1515). A hand-over makes a task (P 2656).
+The run answers from Knowledge pages with the `customer-safe` audience (P 2725). It books through the booking API (P 4439) on the public door (P 1506). It takes payment through STU-O10 (P 1515). A hand-over makes a task (P 2656).
 
 ---
 
@@ -277,7 +277,7 @@ These need no owner call. The task text must change before a build starts.
 
 | Conflict | The rule that settles it | Tasks to change |
 |---|---|---|
-| A booking page builds its own public seam | D174.1, one public door | 2679 uses 1506 |
+| A booking page builds its own public seam | D174.1, one public door | 4439 uses 1506 |
 | Typed MCP tools for Knowledge and CRM | D136.2, four tools | 2719, 2720, 2782, 2787 become door ops |
 | A CRM "Needs your attention" lane, and an Approvals chip | AP-Q11, one "Needs you" | 2779, 2622 close into 2303 |
 | A nudge engine with its own states, cap and quiet hours | D100, D103, D161 | 2763, 2764 |
@@ -343,7 +343,7 @@ Each epic writes its owning spec in its first slice. Until then this table and t
 | Agent kit (2547) | KIT-n | `orchestration_playbook.md` §6a (written) | Actions and the door |
 | Rich email composer (2640) | RC-n | `email_app_master_plan.md`, new section (RC-0, task 2641) | Files, channels |
 | WS-WB WhatsApp bots (2650) | WB-n | `whatsapp_bots.md` (WB-0, task 2651) | Channels, principals, actions, the public door (D205.6, D205.8) |
-| WS-BK booking (2675) | BK-n | the booking section of `calendar_events_reminders.md` (BK-0, task 2676) | Time, the public door, payments |
+| WS-BK booking (2675) | BK-1 to BK-8 | `calendar_events_reminders.md` §13 (BK-0, task 2676) | Time, the public door, payments |
 | WS-KS knowledge everywhere (2713) | KS-n | `knowledge_shared.md` (KS-0, task 2714) | Knowledge and retrieval, files, audience (D205.10) |
 | WS-CX CRM complete (2732) | CRX-n | `crm_complete.md` (CRX-0, task 2733) | Records and objects, products and prices, the task store, workflows (D205.5, D205.7) |
 | WS-HX app harness (2757) | HX-n | a contribution point section of `package_host.md` (HX-0, task 2762) | Signals and delivery, setup items, the manifest |
