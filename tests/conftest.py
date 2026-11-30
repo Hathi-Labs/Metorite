@@ -234,7 +234,8 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 # 2026-09-20, when a full `tests/unit/` run in another checkout was writing to
 # the same database. Two runs already share `tier_catalog` and
 # `provider_credential`, so they were never isolated -- give a second run its
-# own database with `METORITE_SCRATCH_CONSOLE_PORT`.
+# own databases with `METORITE_SCRATCH_SLOT` (task 4105). A port variable alone
+# does not: `dev_db.sh` reuses a running container by its name.
 #
 # Set `METORITE_KEEP_SCRATCH=1` to inspect a run's rows afterwards.
 
@@ -448,3 +449,24 @@ def _reset_agent_repo_refresh_clock():
     if loader is not None:
         loader._REFRESHED_AT.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_job_worker_stop_flag():
+    """Leave ``gateway.jobs.worker._stopping`` clear after each test.
+
+    ``stop_job_worker`` sets the module-level flag, and ``run_org`` reads it
+    before each claim. A test that stops the worker and does not clear the
+    flag would make every later job-draining test, in the same process, claim
+    nothing. The pr-check shard runs about 700 files in one process, so that
+    shows as an order-dependent failure far from its cause. The module is not
+    imported here: a test that never imported it left no flag to clear.
+    Fence: ``tests/unit/test_job_worker_stop_flag_reset.py``.
+    """
+    yield
+    import sys
+
+    worker = sys.modules.get("gateway.jobs.worker")
+    flag = getattr(worker, "_stopping", None)
+    if flag is not None:
+        flag.clear()

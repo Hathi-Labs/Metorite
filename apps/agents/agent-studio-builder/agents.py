@@ -20,6 +20,11 @@ third small pack of this owner, ``studio-share``. The repair of a skill and
 its undo (WS-TOF TOF-3a F12c) are two tools, in the pack ``studio-repair``.
 The acts of the Custom Apps of the App Workshop (PAR-9) are six tools of
 ``acb_skills.custom_app_tools``, in the pack ``studio-apps``.
+The four approval tools for the organization (WS-STU J2b-3a) ask for, list,
+approve and reject the approval of an app version. They are in the pack
+``studio-approvals``.
+The view tool (WS-STU AF-10b-3) lists, saves, changes, shares and deletes the
+saved views of an app. It is the one tool of the pack ``studio-views``.
 
 It never runs as an agent. The name "studio-builder" is in no agent list: not
 the registry, the picker, a specialist tool or the registry block. Only the
@@ -38,12 +43,14 @@ from typing import Any
 from acb_common import get_settings
 from acb_skills.custom_app_tools import CUSTOM_APP_TOOLS
 from acb_skills.studio_tools import (
+    STUDIO_APPROVAL_TOOLS,
     STUDIO_PACKAGE_TOOLS,
     STUDIO_RECORD_TOOLS,
     STUDIO_REPAIR_TOOLS,
     STUDIO_SHARE_TOOLS,
     STUDIO_SKILL_TOOLS,
     STUDIO_TOOLS,
+    STUDIO_VIEW_TOOLS,
     STUDIO_WORKFLOW_ACT_TOOLS,
     STUDIO_WORKFLOW_TOOLS,
     STUDIO_WORKFLOW_WRITE_TOOLS,
@@ -59,7 +66,7 @@ INSTRUCTIONS = (
 _TOOLS = [*STUDIO_TOOLS, *STUDIO_SKILL_TOOLS, *STUDIO_PACKAGE_TOOLS, *STUDIO_RECORD_TOOLS,
           *STUDIO_WORKFLOW_TOOLS, *STUDIO_WORKFLOW_WRITE_TOOLS, *STUDIO_WORKFLOW_ACT_TOOLS,
           *STUDIO_SHARE_TOOLS,
-          *STUDIO_REPAIR_TOOLS, *CUSTOM_APP_TOOLS]
+          *STUDIO_REPAIR_TOOLS, *CUSTOM_APP_TOOLS, *STUDIO_APPROVAL_TOOLS, *STUDIO_VIEW_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:
@@ -115,7 +122,10 @@ def build_agents() -> list[Any]:
                 "and read the records of a package. Three write tools add, change and "
                 "delete a record, and each asks the member first. One read tool lists "
                 "the workflows of the organization or reads one. Two write tools "
-                "publish, roll back, pause and turn on a workflow."
+                "publish, roll back, pause and turn on a workflow. Four approval tools "
+                "ask for, list, approve and reject the approval of an app version "
+                "for the organization. One view tool lists, saves, changes, shares and "
+                "deletes the saved views of an app."
             ),
             tools=_agent_tools(),
         )

@@ -546,8 +546,9 @@ class TestTheWriteToolsAtTheEdge:
         # The seven reads of EA-3, the two reads of EA-15 (§12.4) and
         # `get_attachment` of IMG-3, `board_stats` of MCP-G19a, the two of MCP-G21,
         # `get_plan` of SP-12, `list_project_updates` of WS-39 LP-1a,
-        # `list_templates` of WS-39 TPL-1a and `get_agent_map` of SW-113.
-        assert len(off) == 17
+        # `list_templates` of WS-39 TPL-1a, `get_agent_map` of SW-113, and
+        # `search_company` and `get_entity` of WS-KG KG-8, and `find_similar_tasks` of SF-2.
+        assert len(off) == 20
 
     @pytest.mark.parametrize("scope,scopes", [
         ("projects:read projects:write", WRITE_SCOPES),
@@ -1096,7 +1097,8 @@ class TestTheGatewayHalf:
         result = await _result(live, "write", "set_task_status", task_id=task,
                                status_id=live.s.todo,
                                expected_version=await _version(live, task))
-        assert result["content"][0]["text"] == "Too many changes. Wait a few minutes."
+        # MCP-G28a: the text names the counter that refused, the calls.
+        assert result["content"][0]["text"] == tools.TEXT_CALL_CAP
 
     async def test_the_counter_starts_its_window_on_the_first_write(self, live):
         task = live.task(live.team, live.s.todo, "window")

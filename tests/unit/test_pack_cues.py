@@ -51,7 +51,7 @@ WHEN = {
         "Also my areas, task inbox and notifications."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
     # SP-8a and WS-39 LP-1a share the authority pack.
-    "projects-authority": "Load for questions that agents ask the member (list or answer), a project's authority page, a project update or an epic contract.",
+    "projects-authority": "Load for agents' questions to the member (list or answer), a project's authority page or update, an epic contract or a known bug.",  # SF-2: a known bug
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
     # CAL-1a: the day planner pack.
@@ -68,10 +68,15 @@ WHEN = {
     "studio-more": (
         "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
         "or read and change the records of a package."),
+    # STU-J2b-3a: the dark approval pack of the studio owner. It loads by its own words.
+    "studio-approvals": "Load to ask for, list, approve or reject the approval of an AI Studio app version for the organization.",
     # STB-6b: the small pack of the workflow writes, of the studio owner.
     # PAR-8a: the pack holds each act of the Workflows app.
     "studio-workflows": (
         "Load to run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it."),
+    # STU-AF10b-3 (task 3292): the one-tool pack of the saved views, of the studio owner.
+    "studio-views": (
+        "Load to list, save, rename, share or delete the saved views of a Studio app."),
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
@@ -89,17 +94,32 @@ WHEN = {
         "Load for org members, seats, sign-in requests, groups, roles, overrides or name, or "
         "integrations, MCP servers, plugins, GitHub."),
     # P-5b-1 (task 3114): the dark people pack of the same owner. P-5b-2 (task
-    # 3943) added the changes of your own row and your absences.
+    # 3943) added the changes of your own row and your absences. P-5b-5 (task
+    # 3946) added the send of my brief.
     "people": (
-        "Load for the people directory, your own row or its changes, your absences, the open "
-        "work of a colleague, or the Reach preview."),
+        "Load for the people directory, your row or its changes, your absences, a "
+        "colleague's work, the Reach preview, or to send my brief."),
     # P-1c (task 3923): the dark calendar-connections pack of the same owner.
     "calendar-connections": (
         "Load to sync a connected Google or Outlook calendar now, or to show or hide "
         "your tasks in it."),
     # Task 3963: the notes pack of the same owner.
     "notes": (
-        "Load for your meetings, a meeting transcript or the Note Taker settings."),
+        "Load for your meetings or a transcript, or to read or change Note Taker "
+        "settings, copilot instructions or glossary."),
+    # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
+    # PAR-11 part b (task 4013): and who is in a chat.
+    "chat-threads": (
+        "Load to list, rename, archive, restore, delete or move a chat, make a topic, "
+        "or see or change who is in a chat."),
+    # PAR-11c (task 4014): the dark chat-files pack of the same owner.
+    "chat-files": (
+        "Load to list the files of this chat, see the history of a file, or save, delete or "
+        "move a file."),
+    # Task 3970: the agent-registry pack of the same owner.
+    "agent-registry": (
+        "Load for the agents of the Agent Registry, the mutation queue, the office roster, "
+        "the AI cost, the run history or an agent avatar."),
 }
 
 

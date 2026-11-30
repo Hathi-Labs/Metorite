@@ -36,6 +36,7 @@ import {
   tickFormSwitch,
   type McpForm,
 } from "../lib/connections";
+import { productName } from "@/lib/brand";
 
 interface SwitchFieldProps {
   checked: boolean;
@@ -218,7 +219,7 @@ export default function AddMcpModal({
         <McpFormFields form={form} onChange={setForm} />
         {backToStudio ? (
           <p role="note" className="text-xs text-muted-foreground">
-            After you add the server, Metorite takes you back to your app in Studio.
+            After you add the server, {productName()} takes you back to your app in Studio.
           </p>
         ) : null}
         {error ? (

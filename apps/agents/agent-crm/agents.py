@@ -21,8 +21,8 @@ it does not raise one. So: annotate *and* confirm.
 Three structural guards carry the rest, and all three live in the request path
 rather than in the system prompt, because every argument here is LLM-filled from
 a context full of counterparty-authored CRM text: ``_ALLOWED_METHODS`` bounds
-the VERB (``GET``/``POST``/``PATCH`` — never ``DELETE``, never ``PUT``, because
-no tool here removes or replaces a record), ``_entity_slug`` + ``_record_uuid``
+the VERB (``GET``/``POST``/``PATCH``, and a ``DELETE`` or a ``PUT`` only on a
+path of the fixed ``_LISTED_WRITES``, task 3994), ``_entity_slug`` + ``_record_uuid``
 bound the PATH, and the tools take NAMES where a person speaks names — a stage,
 a lost reason — resolving them to ids against the CRM's own vocabulary instead
 of asking the model to hold a UUID. Neither is a tidiness check: an unvalidated
@@ -176,12 +176,103 @@ ACTOR_VIA = "chat:crm-assistant"
 #:
 #: WS-26d-write widened this from ``{"GET"}`` — deliberately, and by exactly
 #: two entries, together with the confirmation gate the read half said had to
-#: come with them. ``DELETE`` and ``PUT`` are still absent and that absence is
-#: load-bearing, not an oversight: **no tool here removes or replaces a CRM
-#: record**, so a tool added later that reaches for one raises instead of
-#: destroying data — which is the whole reason this check survived the
-#: widening instead of being deleted along with the doctrine it used to carry.
+#: come with them. ``DELETE`` and ``PUT`` are still absent from this set, and
+#: that absence is load-bearing: a tool added later that reaches for one
+#: raises instead of destroying data. The one exception is task 3994: a
+#: ``DELETE`` or a ``PUT`` passes on the fixed paths of :data:`_LISTED_WRITES`
+#: (three rows of the set-up, and three of the setup questions of task 3955),
+#: and on no other path.
 _ALLOWED_METHODS: frozenset[str] = frozenset({"GET", "POST", "PATCH"})
+
+
+#: The canonical UUID that :func:`_record_uuid` returns: lower case, with
+#: hyphens, 36 characters. No other spelling passes the list below. Each
+#: pattern spells it out, because the path fence of ``test_crm_agent.py``
+#: refuses a ``/crm`` string that interpolates a name. A test holds each
+#: pattern to this value.
+_UUID_SEGMENT = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+#: The ONLY ``DELETE`` and ``PUT`` requests this agent may send (task 3994).
+#: Owner answer 47891971 on task 3994, 2026-11-26: "Allow DELETE and PUT on
+#: listed paths only". Each entry is a verb and a pattern that must match the
+#: WHOLE path: a kind of ``deal`` or ``lead``, a canonical UUID, no query, no
+#: dot segment, no encoded slash and no extra segment. A later slice adds its
+#: own entry here, with its line in ``apps/AGENTS.md`` and its tests. Fence:
+#: ``test_crm_agent.py::test_the_listed_writes_are_exactly_the_six_pairs``.
+_LISTED_WRITES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    # crm_delete_status: a deal stage or a lead status.
+    ("DELETE", re.compile(r"/crm/statuses/(?:deal|lead)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")),
+    # crm_delete_lost_reason: a lost reason.
+    ("DELETE", re.compile(r"/crm/lost-reasons/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")),
+    # crm_order_statuses: the order of every stage or lead status of a kind.
+    ("PUT", re.compile(r"/crm/statuses/(?:deal|lead)/order")),
+    # Task 3955 (P-3e): the three last rows of the setup questions. A question
+    # id is no UUID, so each pattern spells the id shapes of
+    # ``gateway/crm_sync/questions.py`` (``purpose_id``, ``key_id``,
+    # ``slot_id``, ``stage_id``, ``REVENUE_ID``) and ``terms.term_id``. A
+    # module is a Zoho API name (``crm_sources/zoho/client._GENERIC_NAME``).
+    # No alphabet here holds "/", "?", "#", "%" or ".", so no segment is a dot
+    # segment and no slash is encoded. ``_QUESTION_DISMISSED`` and
+    # ``_QUESTION_PICKED`` and ``_CATALOGUE_MODULE`` hold the same text, and a
+    # test holds each pattern to them.
+    #
+    # crm_undo_dismissal: the Undo of "Not relevant". Revenue takes no
+    # dismissal, so its id is not here.
+    ("DELETE", re.compile(
+        r"/crm/questions/(?:purpose:[A-Za-z][A-Za-z0-9_]{0,99}"
+        r"|key:[A-Za-z][A-Za-z0-9_]{0,99}:(?:amount|date|status|parent)"
+        r"|slot:(?:company|contact|lead|deal)"
+        r"|stage:(?:deal|lead):[0-9a-f]{12}"
+        r"|term:[A-Za-z][A-Za-z0-9_]{0,99}:[a-z0-9]{1,40}(?:-[a-z0-9]{1,40}){0,39})/dismiss")),
+    # crm_clear_my_question_pick: the member's own pick. A member picks in the
+    # chat for a purpose, a key field, a word and revenue only
+    # (``questions._chat_kind``).
+    ("DELETE", re.compile(
+        r"/crm/questions/(?:revenue|purpose:[A-Za-z][A-Za-z0-9_]{0,99}"
+        r"|key:[A-Za-z][A-Za-z0-9_]{0,99}:(?:amount|date|status|parent)"
+        r"|term:[A-Za-z][A-Za-z0-9_]{0,99}:[a-z0-9]{1,40}(?:-[a-z0-9]{1,40}){0,39})/mine")),
+    # crm_change_setup_answer: one part of one module, or revenue of "@org".
+    ("PUT", re.compile(r"/crm/catalogue/(?:@org|[A-Za-z][A-Za-z0-9_]{0,99})")),
+)
+
+#: The id shapes of a dismissal that :data:`_LISTED_WRITES` takes (task 3955).
+_QUESTION_DISMISSED = (
+    r"(?:purpose:[A-Za-z][A-Za-z0-9_]{0,99}"
+    r"|key:[A-Za-z][A-Za-z0-9_]{0,99}:(?:amount|date|status|parent)"
+    r"|slot:(?:company|contact|lead|deal)"
+    r"|stage:(?:deal|lead):[0-9a-f]{12}"
+    r"|term:[A-Za-z][A-Za-z0-9_]{0,99}:[a-z0-9]{1,40}(?:-[a-z0-9]{1,40}){0,39})"
+)
+
+#: The id shapes of a member's pick that :data:`_LISTED_WRITES` takes.
+_QUESTION_PICKED = (
+    r"(?:revenue|purpose:[A-Za-z][A-Za-z0-9_]{0,99}"
+    r"|key:[A-Za-z][A-Za-z0-9_]{0,99}:(?:amount|date|status|parent)"
+    r"|term:[A-Za-z][A-Za-z0-9_]{0,99}:[a-z0-9]{1,40}(?:-[a-z0-9]{1,40}){0,39})"
+)
+
+#: A module of the catalogue: the org-level item, or a Zoho API name.
+_CATALOGUE_MODULE = r"(?:@org|[A-Za-z][A-Za-z0-9_]{0,99})"
+
+#: The verbs that only :data:`_LISTED_WRITES` lets through.
+_LISTED_METHODS: frozenset[str] = frozenset({"DELETE", "PUT"})
+
+
+def _is_listed_write(method: str, path: Any, kwargs: dict[str, Any]) -> bool:
+    """True only when ``(method, path)`` is an entry of :data:`_LISTED_WRITES`.
+
+    It fails closed: a path that is no ``str``, a query in ``params``, or any
+    error gives False. ``fullmatch`` anchors both ends, so a tail, a ``?`` or
+    a ``#`` cannot pass."""
+    try:
+        if not isinstance(path, str) or kwargs.get("params"):
+            return False
+        return any(
+            verb == method and pattern.fullmatch(path) is not None
+            for verb, pattern in _LISTED_WRITES
+        )
+    except Exception:  # the guard fails closed
+        return False
 
 
 #: The `detail.code` values the gateway answers with (409) when a write meets a
@@ -288,25 +379,31 @@ async def _request(
 
     Refuses any verb outside :data:`_ALLOWED_METHODS` before the request is
     built, so the verb doctrine cannot be broken by a caller passing a
-    different method — including one this module grows later.
+    different method — including one this module grows later. A ``DELETE`` or
+    a ``PUT`` passes only when its whole path is an entry of
+    :data:`_LISTED_WRITES` (task 3994). Every other one raises here, before
+    any header or client exists.
 
     *if_match* (HRD-10c) adds the ``If-Match`` header. Empty adds nothing, so
     the headers are the headers of before.
     """
-    if method.upper() not in _ALLOWED_METHODS:
+    verb = str(method or "").upper()
+    if verb not in _ALLOWED_METHODS and not (
+        verb in _LISTED_METHODS and _is_listed_write(verb, path, kwargs)
+    ):
         raise RuntimeError(
-            f"crm-assistant does not issue {method.upper()} {path}: its verbs "
-            f"are {sorted(_ALLOWED_METHODS)}. Deleting or replacing a CRM "
-            "record is not something this agent can do."
+            f"crm-assistant does not issue {verb} {path}: its verbs are "
+            f"{sorted(_ALLOWED_METHODS)}, and a DELETE or a PUT only on the "
+            "paths of _LISTED_WRITES. It deletes or replaces no other CRM row."
         )
     headers = _headers()
     if if_match:
         headers["If-Match"] = if_match
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.request(
-            method, f"{_gateway_url()}{path}", headers=headers, **kwargs
+            verb, f"{_gateway_url()}{path}", headers=headers, **kwargs
         )
-        _raise_if_error(resp, method, path)
+        _raise_if_error(resp, verb, path)
         return resp
 
 
@@ -314,11 +411,11 @@ async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
     return (await _request("GET", path, params=params or {})).json()
 
 
-# The two write verbs, and only the two. Each goes through ``_request``, so
-# widening :data:`_ALLOWED_METHODS` is still the only way a verb reaches the
-# wire — a helper that built its own client would be a second transport with a
-# second set of rules. There is deliberately no ``_delete``/``_put``: a helper
-# nobody needs is a helper somebody will find.
+# The write verbs. Each goes through ``_request``, so :data:`_ALLOWED_METHODS`
+# and :data:`_LISTED_WRITES` are still the only way a verb reaches the wire — a
+# helper that built its own client would be a second transport with a second
+# set of rules. ``_delete`` and ``_put`` exist because six tools use them
+# (tasks 3994 and 3955), and ``_request`` still refuses each path off the list.
 
 async def _post(path: str, payload: dict[str, Any] | None = None) -> Any:
     return (await _request("POST", path, json=payload or {})).json()
@@ -326,6 +423,14 @@ async def _post(path: str, payload: dict[str, Any] | None = None) -> Any:
 
 async def _patch(path: str, payload: dict[str, Any], *, if_match: str = "") -> Any:
     return (await _request("PATCH", path, json=payload, if_match=if_match)).json()
+
+
+async def _delete(path: str) -> Any:
+    return (await _request("DELETE", path)).json()
+
+
+async def _put(path: str, payload: dict[str, Any]) -> Any:
+    return (await _request("PUT", path, json=payload)).json()
 
 
 # ── The four record types ────────────────────────────────────────────────────
@@ -2418,9 +2523,9 @@ async def crm_update_task(
 # gets the route's 403 as text. Each write asks on one card first, as each
 # write of this agent does. The tools take NAMES and resolve them here.
 #
-# Not here: the DELETE of a stage and of a lost reason, and the PUT of the
-# stage order. `_ALLOWED_METHODS` has no DELETE and no PUT (apps/AGENTS.md),
-# so those three rows of the manifest stay planned in CRM-M2e.
+# Task 3994 adds the DELETE of a stage and of a lost reason, and the PUT of the
+# stage order, as three separate tools below. Each path is an entry of
+# `_LISTED_WRITES`, and a held chat drops all three (D169).
 
 #: The words for a status kind, as a person says them, to the route segment.
 _STATUS_KIND_ALIASES: dict[str, str] = {
@@ -2450,23 +2555,24 @@ _REASON_NOTE = (
     "a change, with Undo."
 )
 
-#: The answer when the member asks to delete. The chat cannot (apps/AGENTS.md).
+#: The answer when the member asks this tool to delete. The delete is its own
+#: tool, with its own card (task 3994).
 _NO_DELETE = (
-    "The chat cannot delete a {noun}. Hide it with hidden=true, so that no "
-    "picker offers it, or delete it in CRM settings. Nothing was changed."
+    "This tool does not delete. Use {tool} to delete a {noun}, and it shows its "
+    "own card first. Nothing was changed."
 )
 
 #: The answer of a reset outside Mirror mode. Only a Zoho mirror has an order
 #: to reset to, and the route answers 422.
 _NO_ZOHO_ORDER = (
     "This CRM does not mirror Zoho, so the {nouns} have no Zoho order to go "
-    "back to. Nothing was changed. Change the order in CRM settings."
+    "back to. Nothing was changed. Use crm_order_statuses to set the order."
 )
 
 #: The advice after a 409 of Mirror mode on the set-up (CRM-C3).
 _SETUP_MIRROR = (
-    "In Mirror mode Zoho owns the set-up. Here you can hide a row, or reset "
-    "the stage order to Zoho."
+    "In Mirror mode Zoho owns the set-up. Here you can hide a row, set the "
+    "stage order, or reset the stage order to Zoho."
 )
 
 
@@ -2587,7 +2693,7 @@ def _status_args(
     """The type of a status as the route spells it, the win chance as a
     number, and the words of a refusal before any request, or ``""``."""
     if act in ("delete", "remove"):
-        return None, None, _NO_DELETE.format(noun=noun)
+        return None, None, _NO_DELETE.format(tool="crm_delete_status", noun=noun)
     if act not in ("add", "change", "reset_order"):
         return None, None, (
             f"'{action}' is not an action of this tool. Use action='add', "
@@ -2726,8 +2832,8 @@ async def crm_edit_status(
       Zoho. It needs no name.
 
     Give the stage by NAME, as it reads on the board. get_pipeline lists the
-    deal stages. The chat cannot delete a stage or set the whole order. For
-    those, send the member to CRM settings."""
+    deal stages. To delete a stage, use crm_delete_status. To set the whole
+    order, use crm_order_statuses."""
     slug = _status_kind(kind)
     noun = "deal stage" if slug == "deal" else "lead status"
     act = "_".join(str(action or "").lower().split())
@@ -2842,11 +2948,11 @@ async def crm_edit_lost_reason(
     reason called ``label``). For a change, send ``new_label`` to rename it,
     or ``hidden`` (true takes it out of the picker, false shows it again).
 
-    Give the reason by its label. The chat cannot delete a lost reason. For
-    that, send the member to CRM settings."""
+    Give the reason by its label. To delete a lost reason, use
+    crm_delete_lost_reason."""
     act = " ".join(str(action or "").lower().split())
     if act in ("delete", "remove"):
-        return _NO_DELETE.format(noun="lost reason")
+        return _NO_DELETE.format(tool="crm_delete_lost_reason", noun="lost reason")
     if act not in ("add", "change"):
         return (
             f"'{action}' is not an action of this tool. Use action='add' or "
@@ -2886,6 +2992,276 @@ async def crm_edit_lost_reason(
     return (
         f"Changed the lost reason {plan['name']}: {_changed_words(plan['lines'])}. "
         "Change history keeps it, with Undo."
+    )
+
+
+# ── Delete a stage or a lost reason, and set the stage order (task 3994) ─────
+#
+# Owner answer 47891971 on task 3994 (2026-11-26): "Allow DELETE and PUT on
+# listed paths only". Each tool is its own tool, so the pins of the two edit
+# tools on `egress.HELD_CARD_WRITE_TOOLS` stay as they are. None of the three
+# is on that list: a delete is class C (D169), and the order acts on every row
+# of a kind. So a held chat drops all three (`is_held_off_write`).
+#
+# None of the three routes writes a Change history row. The cards and the
+# answers say so, and nothing here adds an audit write.
+
+#: The list route of the records of each status kind. The status of each
+#: record points at a row of that kind.
+_RECORDS_OF_KIND: dict[str, str] = {"deal": "/crm/deals", "lead": "/crm/leads"}
+
+#: The first line of the card of the delete of a stage or a lead status.
+_DELETE_STATUS_NOTE = (
+    "This deletes a row of the set-up of the whole CRM. Change history keeps "
+    "no row of a delete, so it has no Undo."
+)
+
+#: The first line of the card of the delete of a lost reason.
+_DELETE_REASON_NOTE = (
+    "This deletes a lost reason of the whole CRM. Change history keeps no row "
+    "of a delete, so it has no Undo."
+)
+
+#: The first line of the card of a new order.
+_ORDER_NOTE = (
+    "This sets the order of every row of this kind in the whole CRM. No record "
+    "changes. Change history keeps no row of an order, so it has no Undo."
+)
+
+#: The answer when Mirror mode refuses a delete before any card. The route
+#: answers 409 ``mirror_mode_settings`` for each delete in Mirror mode.
+_NO_MIRROR_DELETE = (
+    "In Mirror mode Zoho owns the {nouns}, so the CRM refuses to delete one "
+    "here. Nothing was changed. Hide it with {tool} and hidden=true, so that "
+    "no picker offers it, or delete it in Zoho."
+)
+
+
+async def _is_mirror() -> bool:
+    """True when the CRM of this org mirrors Zoho (``GET /crm/mode``)."""
+    mode = await _get("/crm/mode")
+    return isinstance(mode, dict) and mode.get("mode") == "mirror"
+
+
+async def _records_in(slug: str, status_id: str) -> int:
+    """The records that sit in one status, as the list route counts them.
+
+    The list of the kind, with ``include_converted`` for a lead, counts each
+    row whose ``status_id`` is this status. That is the count with which the
+    delete route refuses (``admin.status_in_use``)."""
+    record = _record_uuid(status_id)
+    params: dict[str, Any] = {"status_id": record, "page_size": 1}
+    if slug == "lead":
+        params["include_converted"] = "true"
+    answer = await _get(_RECORDS_OF_KIND[slug], params=params)
+    total = answer.get("total") if isinstance(answer, dict) else None
+    return int(total) if isinstance(total, int) and not isinstance(total, bool) else 0
+
+
+def _record_words(slug: str, count: int) -> str:
+    """"1 deal", "3 leads"."""
+    word = "deal" if slug == "deal" else "lead"
+    return f"{count} {word}" + ("" if count == 1 else "s")
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_delete_status(kind: str, name: str) -> str:
+    """Delete a deal stage or a lead status of the CRM. Only a CRM admin can,
+    and the person you act for approves it on a card first. A held chat does
+    not offer this tool.
+
+    ``kind`` is "deal" for a deal stage or "lead" for a lead status. ``name``
+    is the stage as it reads on the board. The CRM refuses the delete while a
+    deal or a lead sits in it. Move those records first. The stage leaves
+    each pipeline that lists it, but the CRM refuses the delete while an open
+    change of a pipeline still needs it. A stage can also be hidden with crm_edit_status
+    (hidden=true), so that no picker offers it. There is no Undo."""
+    slug = _status_kind(kind)
+    noun = "deal stage" if slug == "deal" else "lead status"
+    wanted = " ".join(str(name or "").split())
+    if not wanted:
+        return f"Which {noun} is meant? Give its name. Nothing was changed."
+    if await _is_mirror():
+        return _NO_MIRROR_DELETE.format(nouns=_plural(noun), tool="crm_edit_status")
+    rows = await _get(f"/crm/statuses/{slug}")
+    target, refusal = _one_name(rows, "name", wanted, noun)
+    if target is None:
+        return refusal
+    title = str(target.get("name") or wanted)
+    held = await _records_in(slug, str(target.get("id") or ""))
+    if held:
+        return (
+            f"The {noun} {title} still holds {_record_words(slug, held)}, so the "
+            f"CRM cannot delete it. Nothing was changed. Move them to another "
+            f"{noun} first, or hide it with crm_edit_status and hidden=true."
+        )
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card, nothing is
+        # written, and the model reads the message as a user turn.
+        close_on_steer=True,
+        title=f"Delete the {noun} {title}?",
+        detail=f"{title} · delete",
+        context=await _held_fields_block({
+            "kind": noun, "name": title,
+            "field Records": f"no {'deal' if slug == 'deal' else 'lead'} sits in it now",
+            "field Pipelines": (
+                "it leaves each pipeline that lists it. If an open change of a "
+                "pipeline still needs it, the CRM refuses the delete, and "
+                "nothing changes"
+            ),
+        }, note=_DELETE_STATUS_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The {noun} {title} was not deleted.")
+    record = _record_uuid(str(target.get("id") or ""))
+    try:
+        await _delete(f"/crm/statuses/{slug}/{record}")
+    except _MirrorBlocked as blocked:
+        return _setup_blocked(blocked)
+    return (
+        f"Deleted the {noun} {title}. Change history keeps no row of a delete, "
+        "so it has no Undo."
+    )
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_delete_lost_reason(label: str) -> str:
+    """Delete a lost reason of the CRM. Only a CRM admin can, and the person
+    you act for approves it on a card first. A held chat does not offer this
+    tool.
+
+    ``label`` is the reason as a member picks it. A deal or a lead that gives
+    this reason keeps its lost note, and shows no lost reason after the
+    delete. A reason can also be hidden with crm_edit_lost_reason
+    (hidden=true), so that no picker offers it. There is no Undo."""
+    wanted = " ".join(str(label or "").split())
+    if not wanted:
+        return "Which lost reason is meant? Give its label. Nothing was changed."
+    if await _is_mirror():
+        return _NO_MIRROR_DELETE.format(
+            nouns="lost reasons", tool="crm_edit_lost_reason")
+    rows = await _get("/crm/lost-reasons")
+    target, refusal = _one_name(rows, "label", wanted, "lost reason")
+    if target is None:
+        return refusal
+    title = str(target.get("label") or wanted)
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card.
+        close_on_steer=True,
+        title=f"Delete the lost reason {title}?",
+        detail=f"{title} · delete",
+        context=await _held_fields_block({
+            "name": title,
+            "field Records": (
+                "each deal or lead that gives this reason keeps its lost note, "
+                "and shows no lost reason"
+            ),
+        }, note=_DELETE_REASON_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The lost reason {title} was not deleted.")
+    record = _record_uuid(str(target.get("id") or ""))
+    try:
+        await _delete(f"/crm/lost-reasons/{record}")
+    except _MirrorBlocked as blocked:
+        return _setup_blocked(blocked)
+    return (
+        f"Deleted the lost reason {title}. Each deal or lead that gave it keeps "
+        "its lost note. Change history keeps no row of a delete, so it has no Undo."
+    )
+
+
+def _order_plan(
+    rows: Any, names: Any, noun: str,
+) -> tuple[list[dict[str, Any]] | None, str]:
+    """The rows in the new order, or the words of a refusal before any card.
+
+    *names* must name every row of the kind once, because the route sets the
+    order of all of them in one write and refuses a list with a row too few or
+    too many."""
+    every = [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)]
+    if isinstance(names, str) or not isinstance(names, (list, tuple)):
+        return None, (
+            f"Give names as a list of every {noun}, in the new order. "
+            "Nothing was changed."
+        )
+    ordered: list[dict[str, Any]] = []
+    for raw in names:
+        wanted = " ".join(str(raw or "").split())
+        if not wanted:
+            return None, "A name in the list is empty. Nothing was changed."
+        target, refusal = _one_name(every, "name", wanted, noun)
+        if target is None:
+            return None, refusal
+        if any(r.get("id") == target.get("id") for r in ordered):
+            return None, (
+                f"The list names the {noun} {target.get('name')} two times. "
+                f"Name each {noun} once. Nothing was changed."
+            )
+        ordered.append(target)
+    missing = [r for r in every if not any(o.get("id") == r.get("id") for o in ordered)]
+    if missing:
+        return None, (
+            f"The list leaves out {_quoted_names(missing, 'name')}. Name every "
+            f"{noun} once, in the new order. Nothing was changed."
+        )
+    if [r.get("id") for r in ordered] == [r.get("id") for r in every]:
+        return None, f"The {_plural(noun)} are in that order already, so nothing was changed."
+    return ordered, ""
+
+
+def _order_line(rows: list[dict[str, Any]]) -> str:
+    return " → ".join(str(r.get("name") or "") for r in rows)
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_order_statuses(kind: str, names: list[str]) -> str:
+    """Set the order of every deal stage or lead status of the CRM. Only a
+    CRM admin can, and the person you act for approves it on a card first. A
+    held chat does not offer this tool.
+
+    ``kind`` is "deal" for the deal stages or "lead" for the lead statuses.
+    ``names`` is every stage of that kind, each once, in the new order, by
+    the name that reads on the board. Hidden stages count too. In a CRM that
+    mirrors Zoho, this sets the order of Metorite only, and Zoho keeps its
+    own order. To go back to the Zoho order, use crm_edit_status with
+    action="reset_order"."""
+    slug = _status_kind(kind)
+    noun = "deal stage" if slug == "deal" else "lead status"
+    rows = await _get(f"/crm/statuses/{slug}")
+    ordered, refusal = _order_plan(rows, names, noun)
+    if ordered is None:
+        return refusal
+    mirror = await _is_mirror()
+    card: dict[str, Any] = {
+        "kind": _plural(noun),
+        "field Order now": _order_line(
+            [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)]),
+        "field New order": _order_line(ordered),
+    }
+    if mirror:
+        card["field Zoho"] = "Zoho keeps its own order"
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card.
+        close_on_steer=True,
+        title=f"Set the order of the {_plural(noun)}?",
+        detail=f"{len(ordered)} {_plural(noun)} · new order",
+        context=await _held_fields_block(card, note=_ORDER_NOTE),
+    )
+    if not answer:
+        return _not_written(
+            answer, unchanged=f"The order of the {_plural(noun)} did not change.")
+    ids = [_record_uuid(str(r.get("id") or "")) for r in ordered]
+    try:
+        await _put(f"/crm/statuses/{slug}/order", {"ids": ids})
+    except _MirrorBlocked as blocked:
+        return _setup_blocked(blocked)
+    return (
+        f"The {_plural(noun)} are in the new order: {_order_line(ordered)}. "
+        "Change history keeps no row of an order, so it has no Undo."
     )
 
 
@@ -3614,6 +3990,1241 @@ async def crm_restore_mapping_plan(version: int) -> str:
     )
 
 
+# ── CRM-M2h (task 3955): the open questions of the CRM set-up ────────────────
+#
+# A CRM that mirrors Zoho asks a CRM admin each question that the AI cannot
+# answer with confidence (`gateway/routes/crm/questions.py`): the purpose of a
+# module, a key field of a total, the module of a list, a stage value, the
+# meaning of revenue and the field of a word. Three reads and three writes.
+# Each write reads the open questions first, and shows one card that names the
+# question and the answer. Each label, sample, id and name of a member reaches
+# the model and the card inside a « » fence (`tool_refusals.data`).
+#
+# The Undo of a dismissal (DELETE .../dismiss), the clear of a member's own
+# pick (DELETE .../mine) and PUT /crm/catalogue/{module} come after the batch,
+# on the paths of `_LISTED_WRITES` (P-3e, the last three rows).
+
+#: The most questions that one read of the route returns (``questions.MAX_LIMIT``).
+_QUESTION_READ_MAX = 200
+
+#: The questions of one page of :func:`crm_list_questions` (``acb_common.paging``).
+_QUESTION_PAGE = 10
+
+#: The words of each kind of question.
+_QUESTION_KINDS: dict[str, str] = {
+    "purpose": "the purpose of a module",
+    "key_field": "a key field of a module",
+    "slot": "the module of a list",
+    "stage_value": "a stage value",
+    "revenue": "the meaning of revenue",
+    "term": "the field of a word",
+}
+
+#: The words of each key part of a module (``catalogue.KEY_PARTS``).
+_KEY_PART_WORDS: dict[str, str] = {
+    "amount": "the amount", "date": "the date", "status": "the status",
+    "parent": "the customer",
+}
+
+#: The words that mean "None of these" in an answer.
+_NONE_WORDS = frozenset({"none", "none of these", "no field", "nothing"})
+
+#: The grammar of a question id (``crm_sync/questions.py``, ``terms.term_id``).
+#: The id goes into the path, so only these characters reach it.
+_QUESTION_ID = re.compile(
+    r"^(?:revenue|(?:purpose|key|slot|stage|term):[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*)$")
+
+#: The first line of the card of an answer and of a batch.
+_ANSWER_NOTE = (
+    "This answer is for the whole organization. Each total, count and list of "
+    "the CRM that uses this part reads it from the next read on."
+)
+
+#: The first line of the card of an answer of a ``slot`` question: the route
+#: writes the module into the open draft of the field map, and nothing else.
+_DRAFT_ANSWER_NOTE = (
+    "This answer goes into the open draft of the field map. Nothing changes in "
+    "the CRM until an admin approves the draft."
+)
+
+#: The first line of the card of a dismissal. The UI undoes a dismissal only
+#: from the toast of its own click (``OpenQuestions.tsx``). The chat undoes it
+#: with :func:`crm_undo_dismissal`, which a held chat does not have, so the
+#: card names no tool. The question also opens again when its hash changes
+#: (``crm_sync/questions.py``).
+_DISMISS_NOTE = (
+    "The CRM stops asking this question. It asks again when the Zoho data "
+    "behind it changes, or when an admin undoes the dismissal."
+)
+
+#: Where a member changes or undoes an answer in use, for a held chat. The
+#: answer tools take only open questions. A held chat does not have
+#: :func:`crm_change_setup_answer`, so this text names no tool.
+_CHANGE_PLACE = (
+    "To change or undo an answer, use the tab Your answers of the Open "
+    "questions section of the CRM settings."
+)
+
+#: The same place, for a chat that has :func:`crm_change_setup_answer`.
+_CHANGE_PLACE_TOOL = (
+    "To change or undo an answer, use crm_change_setup_answer, or the tab Your "
+    "answers of the Open questions section of the CRM settings."
+)
+
+
+async def _chat_held() -> bool:
+    """True in a held chat (``egress.chat_is_held``), which drops the three
+    tools of P-3e. A text of a kept tool then names none of them. With no
+    platform package, no run can be checked, so it reads as held."""
+    try:
+        from acb_skills.egress import chat_is_held
+    except ImportError:
+        return True
+    try:
+        return bool(await chat_is_held())
+    except Exception:  # the reader fails closed
+        return True
+
+
+async def _change_place() -> str:
+    return _CHANGE_PLACE if await _chat_held() else _CHANGE_PLACE_TOOL
+
+
+def _picks_line(qs_: list[dict[str, Any]]) -> str:
+    """The card line of the members' picks that a write removes, or "".
+
+    An admin answer, a dismissal, a batch and a change of an answer in use
+    (``after_admin_write``) each clear the picks that wait
+    on their questions (``questions.clear_proposals``). The question wire
+    names each pick by its member's display name, never an email."""
+    parts: list[str] = []
+    count = 0
+    for q in qs_:
+        picks = [p for p in q.get("proposals") or [] if isinstance(p, dict)]
+        if not picks:
+            continue
+        count += len(picks)
+        who = ", ".join(f"{data(p.get('name'))} ({data(p.get('label'))})" for p in picks)
+        parts.append(f"{who} for {_question_label(q)}" if len(qs_) > 1 else who)
+    if not count:
+        return ""
+    noun = "pick" if count == 1 else "picks"
+    return f"{count} {noun} of members that wait for an admin go: {'; '.join(parts)}"
+
+
+def _question_segment(question_id: Any) -> str:
+    """A question id as the path takes it, or refuse. The model can send the
+    id with its fence, so the marks are cut first."""
+    qid = str(question_id or "").replace("«", "").replace("»", "").strip()
+    if not _QUESTION_ID.match(qid):
+        raise GatewayRefusal(
+            f"Invalid CRM question id {question_id!r}. Use an id that "
+            "crm_list_questions shows, such as key:Invoices:amount."
+        )
+    return qid
+
+
+def _question_label(q: dict[str, Any]) -> str:
+    """The thing that a question is about, fenced: a module, a list or revenue."""
+    return data(q.get("label") or q.get("module") or q.get("id"))
+
+
+def _part_words(q: dict[str, Any]) -> str:
+    part = str(q.get("part") or "")
+    return _KEY_PART_WORDS.get(part) or data(part)
+
+
+def _choice_words(choice: dict[str, Any]) -> str:
+    """One choice of a question, for the read: the label, the key and the facts."""
+    label, value = choice.get("label"), choice.get("value")
+    out = data(label)
+    if value is not None and str(value) != str(label):
+        out += f" (key {data(value)})"
+    facts: list[str] = []
+    if choice.get("best"):
+        facts.append("the best guess")
+    if isinstance(choice.get("fill"), (int, float)):
+        facts.append(f"filled on {round(float(choice['fill']) * 100)}% of records")
+    if isinstance(choice.get("records"), int):
+        facts.append(f"{choice['records']} records")
+    samples = [data(s) for s in choice.get("samples") or []]
+    if samples:
+        facts.append("samples " + ", ".join(samples))
+    modules = [data(m) for m in choice.get("modules") or []]
+    if modules:
+        facts.append("modules " + ", ".join(modules))
+    evidence = [data(e) for e in choice.get("evidence") or []]
+    if evidence:
+        facts.append(", ".join(evidence))
+    return out + (f" · {' · '.join(facts)}" if facts else "")
+
+
+def _question_text(q: dict[str, Any]) -> str:
+    """One question for the read, on a few lines, each value fenced."""
+    kind = str(q.get("kind") or "")
+    head = f"• id {data(q.get('id'))} · {_QUESTION_KINDS.get(kind, data(kind))} · {_question_label(q)}"
+    if kind == "key_field":
+        head += f" · {_part_words(q)}"
+    if kind == "stage_value":
+        head += f" · the value {data(q.get('value'))} of {data(q.get('field'))}"
+    if kind == "term":
+        head += f" · the word {data(q.get('value'))}"
+    head += f" · {q.get('reason')}"
+    if q.get("records"):
+        head += f" · {q.get('records')} records"
+    lines = [head, f"  why: {data(q.get('why'))}"]
+    if q.get("current") is not None:
+        current = q.get("current")
+        shown = ", ".join(data(c) for c in current) if isinstance(current, list) else data(current)
+        lines.append(f"  in use: {shown}" + (f", set by {data(q.get('set_by'))}"
+                                             if q.get("set_by") else f", set by {q.get('by')}"))
+    choices = [c for c in q.get("choices") or [] if isinstance(c, dict)]
+    lines += [f"  choice: {_choice_words(c)}" for c in choices]
+    others = [c for c in q.get("options") or [] if isinstance(c, dict)
+              and c.get("value") not in {x.get("value") for x in choices}]
+    if others:
+        lines.append("  also: " + ", ".join(
+            f"{data(c.get('label'))} (key {data(c.get('value'))})" for c in others))
+    if q.get("sums"):
+        lines.append("  a sum of 2 to 5 of: " + ", ".join(
+            f"{data(c.get('label'))} (key {data(c.get('value'))})"
+            for c in q.get("sums") or [] if isinstance(c, dict)))
+    if q.get("none"):
+        lines.append('  "None of these" is an answer.')
+    if not q.get("dismissible", True):
+        lines.append("  It takes no dismissal.")
+    for p in q.get("proposals") or []:
+        if isinstance(p, dict):
+            lines.append(f"  a member's pick: {data(p.get('name'))} chose {data(p.get('label'))}")
+    return "\n".join(lines)
+
+
+async def _read_questions(everything: bool = False) -> dict[str, Any]:
+    """The open questions of the org, by impact, and the approved plan version."""
+    params: dict[str, Any] = {"limit": _QUESTION_READ_MAX}
+    if everything:
+        params["all"] = "true"
+    body = await _get("/crm/questions", params)
+    return body if isinstance(body, dict) else {}
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_list_questions(
+    include_answered: bool = False, offset: int = 0, limit: int = _QUESTION_PAGE,
+) -> str:
+    """Read the open questions of a CRM that mirrors Zoho, by impact. The AI
+    asks each one because it cannot answer it with confidence: the purpose of
+    a module, a key field of a total, the module of a list, a stage value,
+    the meaning of revenue or the field of a word. Only a CRM admin can read
+    them.
+
+    Each question shows its id, its choices, the best guess and the picks of
+    members. With ``include_answered``, the answers in use follow. The answer
+    tools take open questions only. crm_change_setup_answer changes an answer
+    in use, where the chat has it. Else an admin uses the tab Your answers of
+    the Open questions section of the CRM settings. Where the chat asks
+    questions first, crm_answer_question can show the card of an answered
+    question again. The answer is one page. ``offset`` reads the next page, as
+    its last line says. Use it before crm_answer_setup_question,
+    crm_dismiss_question and crm_accept_best_guesses."""
+    body = await _read_questions(bool(include_answered))
+    shown = [q for q in body.get("shown") or [] if isinstance(q, dict)]
+    answered = [q for q in body.get("answered") or [] if isinstance(q, dict)]
+    rows = [_question_text(q) for q in shown]
+    rows += [_question_text(q).replace("• id", "• answered · id", 1) for q in answered]
+    page = paged(rows, offset, limit, default=_QUESTION_PAGE, noun="questions")
+    total = int(body.get("open") or 0)
+    head = f"The CRM has {total} open setup questions."
+    if not total:
+        head = "The CRM has no open setup question."
+    out = [head, _MAP_DATA_NOTE, *page.items]
+    if page.line:
+        out.append(page.line)
+    more = int(body.get("more") or 0)
+    if more:
+        out.append(f"{more} more open questions come after the first {len(shown)}. "
+                   "Answer some, then read again.")
+    return "\n".join(out)
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_my_question_picks(offset: int = 0, limit: int = _QUESTION_PAGE) -> str:
+    """Read the answers that the person you act for picked in the chat for an
+    open CRM question, and that wait for a CRM admin. It shows only the
+    member's own picks, never the pick of another member. Each member with
+    CRM access can read their own. crm_clear_my_question_pick clears one,
+    where the chat has it. Else a member clears a pick in the section
+    Business rules of the CRM settings, under "Your choices in the chat"."""
+    body = await _get("/crm/questions/mine")
+    choices = [c for c in (body or {}).get("choices") or [] if isinstance(c, dict)] \
+        if isinstance(body, dict) else []
+    rows = [
+        f"• id {data(c.get('id'))} · {data(c.get('question'))} · your pick "
+        f"{data(c.get('label'))} · {c.get('at')}"
+        for c in choices
+    ]
+    page = paged(rows, offset, limit, default=_QUESTION_PAGE, noun="picks")
+    if not page.total:
+        return "You have no pick that waits for a CRM admin."
+    out = [f"You have {page.total} picks that wait for a CRM admin.", _MAP_DATA_NOTE,
+           *page.items]
+    if page.line:
+        out.append(page.line)
+    return "\n".join(out)
+
+
+def _sum_keys(fields: Any) -> list[str]:
+    """The keys of a sum, as a list of distinct texts."""
+    raw = fields if isinstance(fields, list) else str(fields or "").split(",")
+    out: list[str] = []
+    for f in raw:
+        key = " ".join(str(f or "").replace("«", "").replace("»", "").split())
+        if key and key not in out:
+            out.append(key)
+    return out
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def crm_check_question_sum(question_id: str, fields: list[str]) -> str:
+    """Check a sum of fields for the amount question of a module, before an
+    answer: how many records set any of the fields, and each pair of fields
+    that hold the same value on half or more of the records. Only a CRM admin
+    can. It changes nothing.
+
+    ``question_id`` is the id of an amount question, such as
+    key:Invoices:amount. ``fields`` is 2 to 5 keys of currency fields, as
+    crm_list_questions lists them after "a sum of"."""
+    record = _question_segment(question_id)
+    if not record.startswith("key:") or not record.endswith(":amount"):
+        return ("Only the amount question of a module takes a sum. Its id ends in "
+                ":amount. Nothing was checked.")
+    keys = _sum_keys(fields)
+    if not 2 <= len(keys) <= 5:
+        return (f"A sum takes 2 to 5 different fields, and this one has {len(keys)}. "
+                "Nothing was checked.")
+    body = await _get(f"/crm/questions/{record}/sum-check", {"fields": ",".join(keys)})
+    row = body if isinstance(body, dict) else {}
+    out = [
+        f"The check of the sum of {', '.join(data(k) for k in row.get('fields') or keys)} "
+        f"in {data(row.get('module'))}:",
+        _MAP_DATA_NOTE,
+        f"• {data(row.get('line'))}",
+        f"• It read {row.get('records')} records"
+        + (", and the module may hold more." if row.get("capped") else "."),
+    ]
+    for p in row.get("pairs") or []:
+        if isinstance(p, dict):
+            labels = " and ".join(data(x) for x in p.get("labels") or [])
+            out.append(f"• {labels}: both set on {p.get('both')} records, the same value "
+                       f"on {p.get('equal')}")
+    out += [f"• warning: {data(w)}" for w in row.get("warnings") or []]
+    return "\n".join(out)
+
+
+def _open_question(body: dict[str, Any], qid: str) -> tuple[dict[str, Any] | None, str]:
+    """The open question *qid* of the read, or the words of a refusal."""
+    shown = [q for q in body.get("shown") or [] if isinstance(q, dict)]
+    found = next((q for q in shown if q.get("id") == qid), None)
+    if found is not None:
+        return found, ""
+    if int(body.get("more") or 0):
+        return None, (
+            f"The question {data(qid)} is not in the first {len(shown)} open questions. "
+            "Nothing was changed. Answer or dismiss others first, then read again."
+        )
+    return None, (
+        f"The question {data(qid)} is not open now. Nothing was changed. Read the "
+        "open questions again with crm_list_questions."
+    )
+
+
+def _norm(word: Any) -> str:
+    return " ".join(str(word or "").replace("«", "").replace("»", "").lower().split())
+
+
+def _pick_choice(q: dict[str, Any], choice: str) -> tuple[dict[str, Any] | None, str]:
+    """The choice of *q* that *choice* names by its key or its label, or the
+    words of a refusal. A key that starts with "@" is never an answer."""
+    pool = [c for c in [*(q.get("choices") or []), *(q.get("options") or [])]
+            if isinstance(c, dict) and not str(c.get("value") or "").startswith("@")]
+    want = _norm(choice)
+    by_key = [c for c in pool if _norm(c.get("value")) == want]
+    found = by_key or [c for c in pool if _norm(c.get("label")) == want]
+    unique = {str(c.get("value")): c for c in found}
+    if len(unique) == 1:
+        return next(iter(unique.values())), ""
+    names = ", ".join(f"{data(c.get('label'))} (key {data(c.get('value'))})"
+                      for c in {str(c.get("value")): c for c in pool}.values()) or "(none)"
+    if len(unique) > 1:
+        return None, (f"{data(choice)} names more than one answer. Nothing was changed. "
+                      f"Give its key. The answers are: {names}.")
+    return None, (f"{data(choice)} is not an answer of this question. Nothing was "
+                  f"changed. The answers are: {names}.")
+
+
+def _sum_pick(q: dict[str, Any], fields: Any) -> tuple[list[dict[str, Any]], str]:
+    """The fields of a sum answer, or the words of a refusal."""
+    if q.get("kind") != "key_field" or q.get("part") != "amount" or not q.get("sums"):
+        return [], ("Only the amount question of a module with 2 or more currency "
+                    "fields takes a sum. Nothing was changed.")
+    pool = [c for c in q.get("sums") or [] if isinstance(c, dict)]
+    picked: list[dict[str, Any]] = []
+    for key in _sum_keys(fields):
+        want = _norm(key)
+        found = [c for c in pool if _norm(c.get("value")) == want] or [
+            c for c in pool if _norm(c.get("label")) == want]
+        if len(found) != 1:
+            names = ", ".join(f"{data(c.get('label'))} (key {data(c.get('value'))})"
+                              for c in pool)
+            return [], (f"{data(key)} is not one currency field of the sum. Nothing was "
+                        f"changed. The fields are: {names}.")
+        if found[0] not in picked:
+            picked.append(found[0])
+    if not 2 <= len(picked) <= 5:
+        return [], (f"A sum takes 2 to 5 different fields, and this one has {len(picked)}. "
+                    "Nothing was changed.")
+    return picked, ""
+
+
+def _and_list(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _answer_effect(q: dict[str, Any], label: str | None) -> str:
+    """What the answer changes, in words. *label* is the fenced answer, or
+    None for "None of these"."""
+    kind, what = str(q.get("kind") or ""), _question_label(q)
+    if kind == "purpose":
+        return (f"{what} is now a module of the purpose {label}." if label
+                else f"{what} gets the purpose Other.")
+    if kind == "key_field":
+        part = str(q.get("part") or "")
+        if label is None:
+            return f"{what} uses no field for {_part_words(q)}."
+        if part == "amount":
+            return f"Totals of {what} now use {label}."
+        if part == "date":
+            return f"Totals of {what} by month now use {label}."
+        if part == "status":
+            return f"Counts of {what} by status now use {label}."
+        return f"Totals of {what} by customer now use {label}."
+    if kind == "revenue":
+        return f"Each answer about revenue now reads {label}."
+    if kind == "slot":
+        if label is None:
+            return f"The CRM stops asking which module stands in for {what}."
+        return (f"The open draft of the field map gets {label} for the list {what}. "
+                "Nothing changes in the CRM until an admin approves the draft.")
+    if kind == "stage_value":
+        return (f"The value {data(q.get('value'))} of {data(q.get('field'))} in {what} "
+                f"now counts as {label}. {q.get('count') or q.get('records') or 0} records "
+                "leave Unsorted.")
+    return f"The word {data(q.get('value'))} in {what} now reads the field {label}, for everyone."
+
+
+def _answer_plan(
+    q: dict[str, Any], choice: str, fields: Any,
+) -> tuple[dict[str, Any] | None, str]:
+    """The card lines and the value of an answer, or the words of a refusal."""
+    kind = str(q.get("kind") or "")
+    if kind not in _QUESTION_KINDS:
+        return None, f"The CRM question kind {data(kind)} is new to the chat. Nothing was changed."
+    if fields:
+        picked, refusal = _sum_pick(q, fields)
+        if refusal:
+            return None, refusal
+        label = "the sum of " + _and_list([data(c.get("label")) for c in picked])
+        return {"value": [str(c.get("value")) for c in picked], "label": label}, ""
+    if _norm(choice) in _NONE_WORDS:
+        if not q.get("none"):
+            return None, ('This question takes no "None of these". Nothing was changed. '
+                          "Pick one of its answers.")
+        return {"value": None, "label": None}, ""
+    if not _norm(choice):
+        return None, "Which answer is meant? Give its key or its label. Nothing was changed."
+    picked_one, refusal = _pick_choice(q, choice)
+    if picked_one is None:
+        return None, refusal
+    label = data(picked_one.get("label") or picked_one.get("value"))
+    return {"value": str(picked_one.get("value")), "label": label}, ""
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True, card_write=True)
+async def crm_answer_setup_question(
+    question_id: str, choice: str = "", fields: list[str] | None = None,
+) -> str:
+    """Answer one open setup question of a CRM that mirrors Zoho, as a CRM
+    admin. The answer is for the whole organization: the purpose of a
+    module, the field of a total, the module of a list (into the open draft
+    of the field map), a stage value, the meaning of revenue or the field of
+    a word. Only a CRM admin can, and the person you act for approves it on
+    a card first.
+
+    ``question_id`` is the id that crm_list_questions shows. ``choice`` is
+    the key or the label of one answer, or "none" for "None of these". For
+    the amount question of a module, ``fields`` gives a sum of 2 to 5
+    currency fields in place of ``choice``. For a member who is not an
+    admin, use crm_answer_question."""
+    qid = _question_segment(question_id)
+    # Read first: the card names an open question, and an answer it takes.
+    body = await _read_questions()
+    q, refusal = _open_question(body, qid)
+    if q is None:
+        return refusal
+    plan, refusal = _answer_plan(q, choice, fields)
+    if plan is None:
+        return refusal
+    shown = plan["label"] if plan["label"] is not None else "None of these"
+    kind = str(q.get("kind"))
+    card = {
+        "question": f"{_QUESTION_KINDS[kind]} · {_question_label(q)}"
+                    + (f" · {_part_words(q)}" if kind == "key_field" else ""),
+        "answer": shown,
+        "what changes": _answer_effect(q, plan["label"]),
+    }
+    picks = _picks_line([q])
+    if picks:
+        card["picks that go"] = picks
+    # A slot answer writes only the open draft, and "None of these" on a slot
+    # records a dismissal. Neither changes what a read gives now.
+    note = _ANSWER_NOTE
+    if kind == "slot":
+        note = _DRAFT_ANSWER_NOTE if plan["value"] is not None else _DISMISS_NOTE
+
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card.
+        close_on_steer=True,
+        title=f"Answer the CRM question about {_question_label(q)}?",
+        detail=f"{_question_label(q)} · {shown}",
+        context=await _held_fields_block(card, note=note),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The question about {_question_label(q)} "
+                                              "stays open.")
+    record = _question_segment(q.get("id"))
+    payload: dict[str, Any] = {"value": plan["value"]}
+    if body.get("plan") is not None:
+        payload["version"] = body.get("plan")
+    made = await _post(f"/crm/questions/{record}/answer", payload)
+    row = made if isinstance(made, dict) else {}
+    return _answered_text(q, shown, card["what changes"], plan["value"], row,
+                          await _change_place())
+
+
+def _answered_text(q: dict[str, Any], shown: str, change: str, value: Any,
+                   row: dict[str, Any], place: str = _CHANGE_PLACE) -> str:
+    """The result of an answer, with the place that changes or undoes it."""
+    out = f"Answered the question about {_question_label(q)}: {shown}. {change}"
+    kind = str(q.get("kind"))
+    version = row.get("version")
+    if kind == "slot":
+        if value is None:
+            return out
+        # The version of a slot answer is the open DRAFT, not the field map.
+        draft = f" version {version}" if version is not None else ""
+        return (out + f" It went into the open draft{draft} of the field map. An admin "
+                "approves the draft in the Field mapping section of the CRM settings.")
+    if version is not None:
+        out += f" The field map is at version {version} now."
+    if kind == "stage_value":
+        return out + (" To undo it, restore the earlier version of the field map in the "
+                      "Field mapping section of the CRM settings.")
+    if kind == "term":
+        # A term has no part, so the tab Your answers shows it with no change
+        # (``correctionTarget`` of ``questions.ts`` is null for it).
+        return out + (" The tab Your answers of the Open questions section of the CRM "
+                      "settings shows this answer and cannot change it. Where the "
+                      "chat asks questions first, crm_answer_question can show the "
+                      "question card again.")
+    return f"{out} {place}"
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True, card_write=True)
+async def crm_dismiss_question(question_id: str) -> str:
+    """Mark one open setup question of a CRM that mirrors Zoho as "Not
+    relevant", so the CRM stops asking it. crm_undo_dismissal undoes it, where
+    the chat has it. The settings do not. The CRM also asks again when the Zoho data behind it changes: for
+    a module, a new field, a changed type or a fill that moves by a step of
+    10%. Only a CRM admin can, and the person you act for
+    approves it on a card first. The meaning of revenue takes no dismissal,
+    because it has a default.
+
+    ``question_id`` is the id that crm_list_questions shows."""
+    qid = _question_segment(question_id)
+    body = await _read_questions()
+    q, refusal = _open_question(body, qid)
+    if q is None:
+        return refusal
+    if not q.get("dismissible", True):
+        return ("The meaning of revenue takes no dismissal, because it has a default. "
+                "Nothing was changed. Answer it with crm_answer_setup_question.")
+    card = {
+        "question": f"{_QUESTION_KINDS.get(str(q.get('kind')), 'a question')} · "
+                    f"{_question_label(q)}"
+                    + (f" · {_part_words(q)}" if q.get("kind") == "key_field" else ""),
+        "what changes": "Not relevant: the CRM keeps what it uses now, and stops asking.",
+    }
+    picks = _picks_line([q])
+    if picks:
+        card["picks that go"] = picks
+
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card.
+        close_on_steer=True,
+        title=f"Dismiss the CRM question about {_question_label(q)}?",
+        detail=f"{_question_label(q)} · Not relevant",
+        context=await _held_fields_block(card, note=_DISMISS_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The question about {_question_label(q)} "
+                                              "stays open.")
+    record = _question_segment(q.get("id"))
+    await _post(f"/crm/questions/{record}/dismiss", {})
+    undo = ("" if await _chat_held() else " To undo it, use crm_undo_dismissal.")
+    return (f"Dismissed the question about {_question_label(q)}.{undo} The CRM also "
+            "asks again when the Zoho data behind it changes.")
+
+
+#: The kind of a question from its id, for a line of the dry run.
+_ID_KINDS: dict[str, str] = {"purpose": "purpose", "key": "key_field"}
+
+#: The most questions that a batch with no ids tries one at a time, when the
+#: route refuses the batch of all of them.
+_BATCH_PROBE_MAX = 40
+
+
+def _batch_kind(q: dict[str, Any]) -> bool:
+    """True for a question of a kind that can join a batch. The route decides
+    if it has a best guess (``questions._best_guesses``)."""
+    return q.get("kind") in ("purpose", "key_field")
+
+
+async def _dry_run(ids: list[str]) -> list[dict[str, Any]]:
+    """What the route applies for *ids*: its own dry run, which writes nothing
+    (``accept_best`` with ``dry_run``). The list of the open questions can
+    show a best guess that the business rules steered, and the batch applies
+    the guess before the steer. So a card follows this answer, never the
+    list. A 409 or a 422 of the route raises as a refusal."""
+    made = await _post("/crm/questions/accept-best", {"ids": ids, "dry_run": True})
+    items = (made or {}).get("items") if isinstance(made, dict) else None
+    return [i for i in items or [] if isinstance(i, dict)]
+
+
+async def _batch_items(ids: list[str]) -> tuple[list[dict[str, Any]], list[str], str]:
+    """The dry run of *ids*, the ids that the route does not take, and the
+    words of a refusal. With a 422 for the whole batch, each id is tried
+    alone, so one question with no best guess does not stop the others. Past
+    :data:`_BATCH_PROBE_MAX` ids the tool refuses and asks for ids."""
+    try:
+        return await _dry_run(ids), [], ""
+    except GatewayRefusal as refused:
+        if refused.status != 422:
+            raise
+        if len(ids) > _BATCH_PROBE_MAX:
+            return [], [], (
+                f"The CRM takes no batch of these {len(ids)} questions, because one of "
+                "them has no best guess that the CRM applies. Nothing was changed. Give "
+                f"at most {_BATCH_PROBE_MAX} ids in question_ids, from crm_list_questions.")
+    items: list[dict[str, Any]] = []
+    left: list[str] = []
+    for qid in ids:
+        try:
+            items += await _dry_run([qid])
+        except GatewayRefusal as refused:
+            if refused.status != 422:
+                raise
+            left.append(qid)
+    return items, left, ""
+
+
+def _item_line(item: dict[str, Any]) -> str:
+    """One line of a batch card, from the route's own dry run."""
+    head = str(item.get("id") or "").split(":", 1)[0]
+    q = {"kind": _ID_KINDS.get(head, ""), "label": item.get("label"),
+         "part": item.get("part")}
+    value = data(item.get("value_label") or item.get("value"))
+    if q["kind"] not in _ID_KINDS.values():
+        return f"{data(item.get('label'))} now uses {value}."
+    return _answer_effect(q, value)
+
+
+def _listed_best(q: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The best guess that the list shows for *q*, or None."""
+    return next((c for c in (q or {}).get("choices") or []
+                 if isinstance(c, dict) and c.get("best")), None)
+
+
+async def _batch_of(
+    body: dict[str, Any], shown: dict[str, dict[str, Any]], wanted: list[str],
+) -> tuple[list[dict[str, Any]], list[str], str]:
+    """The dry-run items of a batch, the ids that the route leaves out, and the
+    words of a refusal before the card. *wanted* are the ids the model gave."""
+    none = "No open question has a best guess that joins a batch. Nothing was changed."
+    if not wanted:
+        # The steer of the list only adds a best guess and never removes one
+        # (``questions.steered``). So a question with no listed best guess has
+        # none in the batch either, and it never joins.
+        ids = [qid for qid, q in shown.items() if _batch_kind(q) and _listed_best(q)]
+        if not ids:
+            return [], [], none
+        items, left, refusal = await _batch_items(ids)
+        return items, left, refusal or ("" if items else none)
+    for qid in wanted:
+        q, refusal = _open_question(body, qid)
+        if q is None:
+            return [], [], refusal
+        if not _batch_kind(q):
+            return [], [], (
+                f"The question {data(qid)} cannot join a batch. Only the purpose of a "
+                "module and a key field with a best guess join. Nothing was changed. "
+                "Answer it with crm_answer_setup_question.")
+    try:
+        items = await _dry_run(list(dict.fromkeys(wanted)))
+    except GatewayRefusal as refused:
+        if refused.status != 422:
+            raise
+        return [], [], (
+            f"The CRM takes no batch of these questions: "
+            f"{str(refused.detail or 'the route refused it').rstrip('. ')}. One of them "
+            "has no best guess "
+            "that joins a batch. Nothing was changed. Answer it with "
+            "crm_answer_setup_question, or give other ids.")
+    return items, [], "" if items else none
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True, card_write=True)
+async def crm_accept_best_guesses(question_ids: list[str] | None = None) -> str:
+    """Accept the best guess of the AI for open setup questions of a CRM that
+    mirrors Zoho, in one batch. Only the purpose of a module and a key field
+    with a best guess join a batch. Only a CRM admin can, and the person you
+    act for approves the batch on one card that names each answer.
+
+    The card shows what the CRM applies, which can differ from the best guess
+    that crm_list_questions shows. ``question_ids`` are ids that
+    crm_list_questions shows. With none, the batch takes each open question
+    that joins. A batch that one card cannot show is refused: give fewer ids.
+    A chat that read outside mail does not have this tool, because a batch
+    changes many answers at once. Then the member answers each question with
+    crm_answer_setup_question, or uses the Open questions section of the CRM
+    settings."""
+    wanted = [_question_segment(raw) for raw in question_ids or []]
+    body = await _read_questions()
+    shown = {str(q.get("id")): q for q in body.get("shown") or [] if isinstance(q, dict)}
+    items, left, refusal = await _batch_of(body, shown, wanted)
+    if refusal:
+        return refusal
+    card = {f"best guess {n}": _item_line(i) for n, i in enumerate(items, start=1)}
+    picks = _picks_line([shown[str(i.get("id"))] for i in items if str(i.get("id")) in shown])
+    if picks:
+        card["picks that go"] = picks
+    held = _card_room(card, _ANSWER_NOTE)
+    if held < len(card):
+        return (
+            f"This batch has {len(card)} lines, and one card holds {held} of them, so "
+            f"nothing was changed. Give fewer ids in question_ids."
+        )
+
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card.
+        close_on_steer=True,
+        title=f"Accept {len(items)} best guesses of the AI for the CRM?",
+        detail=f"{len(items)} answers",
+        context=await _held_fields_block(card, note=_ANSWER_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged="No best guess was accepted.")
+    batch = [str(i.get("id")) for i in items]
+    # The card is consent for these values only. The route reads again, so a
+    # change after the card (a sync, a new rule) refuses before any write.
+    again = await _dry_run(batch)
+    if [(str(i.get("id")), i.get("value")) for i in again] != [
+            (str(i.get("id")), i.get("value")) for i in items]:
+        return ("The best guesses changed after the card, so nothing was changed. Read the "
+                "questions again with crm_list_questions, and call this tool again.")
+    payload: dict[str, Any] = {"ids": [_question_segment(i) for i in batch], "dry_run": False}
+    if body.get("plan") is not None:
+        payload["version"] = body.get("plan")
+    made = await _post("/crm/questions/accept-best", payload)
+    row = made if isinstance(made, dict) else {}
+    out = f"Accepted {len(items)} best guesses."
+    if row.get("version") is not None:
+        out += f" The field map is at version {row.get('version')} now."
+    differ = [
+        f"{data(i.get('label'))} got {data(i.get('value_label'))}, not the listed "
+        f"{data(best.get('label'))}"
+        for i in items
+        for best in [_listed_best(shown.get(str(i.get("id"))))]
+        if best is not None and str(best.get("value")) != str(i.get("value"))
+    ]
+    if differ:
+        out += (" The batch applies the guess before the business rules, so: "
+                + "; ".join(differ) + ".")
+    if left:
+        out += (f" {len(left)} questions had no best guess that joins a batch, and stay "
+                f"open: {', '.join(data(q) for q in left)}.")
+    return f"{out} {await _change_place()}"
+
+
+# ── P-3e (task 3955): the Undo of a dismissal, the clear of a pick, and the ──
+# ── change of an answer in use ────────────────────────────────────────────────
+#
+# The owner allowed a DELETE and a PUT on listed paths only (answer 47891971 on
+# task 3994, 2026-11-26). Each path below is an entry of `_LISTED_WRITES`, and
+# each tool checks its path against that list before its card, so a path that
+# the transport refuses never reaches a card. A question id reaches a path only
+# through `_question_segment`, and a module only through `_catalogue_segment`.
+#
+# A held chat drops all three. A delete is class C (D169), as for the deletes
+# of task 3994. The PUT changes what each total of the whole org reads, and it
+# is the second door of the plan writer (`catalogue.write_answer`), as the
+# approve of a plan is a door that a held chat drops.
+
+#: The words of each part of the catalogue (``catalogue.parts_of``).
+_CATALOGUE_PART_WORDS: dict[str, str] = {
+    "purpose": "the purpose", **_KEY_PART_WORDS, "revenue": "the meaning of revenue",
+}
+
+#: The org-level item of the catalogue (``crm_sync/catalogue.ORG_MODULE``).
+_ORG_MODULE = "@org"
+
+#: The words that ask to give a part back to Metorite (the UI's "Let Metorite
+#: choose", ``"@auto"``). The chat refuses them: no read shows what Metorite
+#: then picks, so no card can show what the route writes. This agent never
+#: sends ``"@auto"``.
+_AUTO_WORDS = frozenset({"auto", "reset", "let metorite choose",
+                         "the choice of metorite"})
+
+#: The refusal of those words, before any card. Each refusal is short and
+#: claims only what this tool does. The tab Your answers of the CRM settings
+#: has "Let Metorite choose" for an answer with a module and a part, and for
+#: revenue (``correctionTarget`` of ``questions.ts``), so only those ids name it.
+_NO_AUTO = "This tool does not give an answer back to Metorite. Nothing was changed."
+_LET_METORITE = (
+    " The tab Your answers of the Open questions section of the CRM settings has "
+    "\"Let Metorite choose\"."
+)
+
+
+def _no_auto(qid: str) -> str:
+    if qid == "revenue" or qid.startswith(("purpose:", "key:")):
+        return _NO_AUTO + _LET_METORITE
+    return _NO_AUTO
+
+
+#: The refusal of a word (a ``term`` question).
+_NO_TERM = "This tool does not change the answer of a word. Nothing was changed."
+
+#: The refusal of a part of a core record (``kind`` "entity" in the catalogue:
+#: Accounts, Contacts, Leads, Deals). The tab Your answers of the CRM settings
+#: changes such an answer (``correctionTarget``).
+_NO_CORE = (
+    "This tool does not change an answer of a core CRM record. Nothing was changed. "
+    "An admin can change it on the tab Your answers of the Open questions section "
+    "of the CRM settings."
+)
+
+#: The refusal while the catalogue is off (404 ``catalogue_off``).
+_NO_CATALOGUE = (
+    "This tool does not change an answer while the CRM catalogue is off. Nothing "
+    "was changed."
+)
+
+#: The module part of the PUT path, as :data:`_LISTED_WRITES` spells it.
+_MODULE_NAME = re.compile(_CATALOGUE_MODULE)
+
+#: The first line of the card of the Undo of a dismissal.
+_UNDISMISS_NOTE = (
+    "The CRM asks this question again, when it still applies. If the CRM holds "
+    "no dismissal of it, nothing changes."
+)
+
+#: The first line of the card of the clear of a member's own pick. The route
+#: also drops the member's hold of "keep this for now" (``questions.unhold``)
+#: and the member's late answer of a question card (``forget_late_answers``).
+#: No read shows the hold, so the card says it as a condition.
+_CLEAR_PICK_NOTE = (
+    "This clears only your own pick. The answer of the organization does not "
+    "change."
+)
+
+#: What else the clear of a pick removes.
+_CLEAR_PICK_ALSO = (
+    "if you kept the default for now, that hold goes, and the CRM can ask you "
+    "again. A card of this question in your chat takes no answer after this"
+)
+
+#: The first line of the card of a change of an answer in use. The route
+#: clears each waiting pick of a member on this question
+#: (``questions.after_admin_write``), a pick that equals the answer in use
+#: too, which the read does not show. It also closes each question card of
+#: the question that waits in a chat (``forget_late_answers``).
+_CATALOGUE_NOTE = (
+    "This changes an answer for the whole organization. Each total, count and "
+    "list of the CRM that uses this part reads it from the next read on. Each "
+    "pick of a member that waits on this question goes, and a card of this "
+    "question in the chat of a member takes no answer after this."
+)
+
+
+def _catalogue_segment(module: Any) -> str:
+    """A module of the catalogue as the path takes it, or refuse. The module
+    comes from the server's question, never from the model."""
+    name = str(module or "")
+    if _MODULE_NAME.fullmatch(name) is None:
+        raise GatewayRefusal(
+            f"The CRM module {data(name)} is no module name that the chat can change. "
+            "Nothing was changed."
+        )
+    return name
+
+
+def _id_words(qid: str, labels: dict[str, str]) -> str:
+    """The question of an id, in words, with the label of its module from the
+    server (*labels*: API name to label). Each value is fenced."""
+    if qid == "revenue":
+        return _QUESTION_KINDS["revenue"]
+    head, _sep, rest = qid.partition(":")
+    module, _sep, tail = rest.partition(":")
+    label = data(labels.get(module) or module)
+    if head == "purpose":
+        return f"{_QUESTION_KINDS['purpose']} · {label}"
+    if head == "key":
+        return f"{_QUESTION_KINDS['key_field']} · {label} · {_KEY_PART_WORDS.get(tail, data(tail))}"
+    if head == "slot":
+        return f"{_QUESTION_KINDS['slot']} · {data(rest)}"
+    if head == "stage":
+        return f"{_QUESTION_KINDS['stage_value']} · {data(module)}"
+    return f"{_QUESTION_KINDS['term']} · {label} · the word {data(tail)}"
+
+
+async def _module_labels() -> dict[str, str] | None:
+    """Each module of the catalogue to its label, or None when the catalogue
+    is off for the org (404 ``catalogue_off``)."""
+    try:
+        body = await _get("/crm/catalogue")
+    except GatewayRefusal as refused:
+        if refused.status != 404:
+            raise
+        return None
+    entries = (body or {}).get("entries") if isinstance(body, dict) else None
+    return {str(e.get("module")): str(e.get("label") or e.get("module"))
+            for e in entries or [] if isinstance(e, dict) and e.get("module")}
+
+
+def _in_shown(body: dict[str, Any], qid: str) -> bool:
+    return any(isinstance(q, dict) and q.get("id") == qid for q in body.get("shown") or [])
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_undo_dismissal(question_id: str) -> str:
+    """Undo "Not relevant" on one setup question of a CRM that mirrors Zoho,
+    so the CRM asks it again when it still applies. It also undoes "None of
+    these" on the module of a list. Only a CRM admin can, and the person you
+    act for approves it on a card first. A held chat does not offer this tool.
+
+    ``question_id`` is the id of the dismissed question, such as
+    purpose:Collection. crm_dismiss_question names it, and so does
+    crm_list_questions before the dismissal."""
+    record = _question_segment(question_id)
+    if not _is_listed_write("DELETE", f"/crm/questions/{record}/dismiss", {}):
+        return (f"The question {data(record)} takes no Undo of a dismissal. The meaning of "
+                "revenue takes no dismissal. Nothing was changed.")
+    if _in_shown(await _read_questions(), record):
+        return (f"The question {data(record)} is open now, so it has no dismissal to undo. "
+                "Nothing was changed.")
+    labels = await _module_labels()
+    module = record.split(":")[1] if record.startswith(("purpose:", "key:", "term:")) else ""
+    if module and labels is not None and module not in labels:
+        return (f"The CRM has no module {data(module)}, so the question {data(record)} has "
+                "no dismissal to undo. Nothing was changed.")
+    # A slot answered "None of these" is a dismissal too (``_answer_slot``).
+    undone = ('"None of these" or "Not relevant"' if record.startswith("slot:")
+              else '"Not relevant"')
+    named = (data((labels or {}).get(module) or module) if module
+             else data(record.split(":")[1]))
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card. The title has
+        # no "this ...?" form, so ``cardSummary`` joins nothing to it.
+        close_on_steer=True,
+        title="Ask a CRM setup question again?",
+        detail=f"{named} · ask again",
+        context=await _held_fields_block({
+            # No read gives a dismissed question, so the card of a stage
+            # names the list and not the stage value (the id holds a hash).
+            "question": _id_words(record, labels or {}),
+            "what changes": (f"The answer {undone} goes, and the CRM asks the question "
+                             "again. The open count of Sync health counts it again."),
+        }, note=_UNDISMISS_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The question {data(record)} stays dismissed.")
+    try:
+        await _delete(f"/crm/questions/{record}/dismiss")
+    except GatewayRefusal as refused:
+        if refused.status == 404 and "not_dismissed" in str(refused):
+            return (f"The CRM holds no dismissal of the question {data(record)}, so nothing "
+                    "was changed.")
+        raise
+    now = ("It is open again. Read it with crm_list_questions."
+           if _in_shown(await _read_questions(), record) else
+           "It is not in the open questions now: it no longer applies, or it comes after "
+           "the first questions of the list.")
+    return f"Undid the dismissal of the question {data(record)}. {now}"
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_clear_my_question_pick(question_id: str) -> str:
+    """Clear the pick that the person you act for made in the chat for an open
+    CRM question, which waits for a CRM admin. The answer of the organization
+    does not change. Each member with CRM access clears only their own pick,
+    and approves it on a card first. A held chat does not offer this tool.
+
+    ``question_id`` is the id that crm_my_question_picks shows."""
+    record = _question_segment(question_id)
+    if not _is_listed_write("DELETE", f"/crm/questions/{record}/mine", {}):
+        return (f"The question {data(record)} takes no pick of a member, so there is nothing "
+                "to clear. Nothing was changed.")
+    body = await _get("/crm/questions/mine")
+    choices = [c for c in (body or {}).get("choices") or [] if isinstance(c, dict)] \
+        if isinstance(body, dict) else []
+    mine = next((c for c in choices if c.get("id") == record), None)
+    if mine is None:
+        return (f"You have no pick for the question {data(record)}. Nothing was changed. "
+                "Read your picks with crm_my_question_picks.")
+    pick = data(mine.get("label"))
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card.
+        close_on_steer=True,
+        # The title has no "this ...?" form: ``cardSummary`` would join the
+        # first fenced name of the detail to it, and that reads as the question.
+        title="Clear your own pick of a CRM answer?",
+        detail=f"{data(mine.get('question'))} · your pick {pick}",
+        context=await _held_fields_block({
+            "question": data(mine.get("question")),
+            "your pick": pick,
+            "what changes": ("Your pick goes, and a CRM admin does not see it any "
+                             f"more. Also: {_CLEAR_PICK_ALSO}."),
+        }, note=_CLEAR_PICK_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"Your pick {pick} stays.")
+    # The card is consent for the pick that it showed. Read again, and refuse
+    # when the pick went or changed in the meantime.
+    again = await _get("/crm/questions/mine")
+    now = next((c for c in ((again or {}).get("choices") or [] if isinstance(again, dict)
+                            else []) if isinstance(c, dict) and c.get("id") == record), None)
+    if now is None or [now.get(k) for k in ("value", "label", "at")] != [
+            mine.get(k) for k in ("value", "label", "at")]:
+        return ("Your pick changed after the card, so nothing was changed. Read your picks "
+                "again with crm_my_question_picks.")
+    made = await _delete(f"/crm/questions/{record}/mine")
+    if isinstance(made, dict) and made.get("cleared") is False:
+        return "The CRM held no pick of yours for this question now, so nothing was changed."
+    return (f"Cleared your pick {pick} for the question {data(mine.get('question'))}. "
+            "The answer of the organization did not change.")
+
+
+def _value_words(q: dict[str, Any], value: Any) -> str:
+    """An answer value of *q* in words, from the server's own choices. A list
+    is a sum of fields, and ``None`` is "None of these"."""
+    if value is None:
+        return "None of these"
+    pool = [c for c in [*(q.get("choices") or []), *(q.get("options") or []),
+                        *(q.get("sums") or [])] if isinstance(c, dict)]
+
+    def one(key: Any) -> str:
+        found = next((c for c in pool if str(c.get("value")) == str(key)), None)
+        return data((found or {}).get("label") or key)
+
+    if isinstance(value, list):
+        return "the sum of " + _and_list([one(k) for k in value])
+    return one(value)
+
+
+def _set_by(q: dict[str, Any]) -> str:
+    """Who chose the answer in use, in words."""
+    if q.get("set_by"):
+        return f"set by {data(q.get('set_by'))}"
+    return {"admin": "set by a CRM admin", "ai": "chosen by the AI",
+            "code": "chosen by Metorite"}.get(str(q.get("by") or ""), "in use")
+
+
+def _catalogue_target(q: dict[str, Any]) -> tuple[str, str] | None:
+    """The module and the part that a change of *q* writes, from the server's
+    question (``correctionTarget`` of ``questions.ts``), or None."""
+    kind = q.get("kind")
+    if kind == "revenue":
+        return _ORG_MODULE, "revenue"
+    if kind == "purpose" and q.get("module"):
+        return str(q.get("module")), "purpose"
+    if kind == "key_field" and q.get("module") and q.get("part") in _KEY_PART_WORDS:
+        return str(q.get("module")), str(q.get("part"))
+    return None
+
+
+async def _module_refusal(q: dict[str, Any], module: str) -> str:
+    """The words of a refusal for a module whose totals a change would not
+    move, or "". Only the entry of a mirrored module reaches a total
+    (``field_sql.module_scope``), and the catalogue says which is which.
+    Revenue (``@org``) needs no entry."""
+    if module == _ORG_MODULE:
+        return ""
+    try:
+        catalogue = await _get("/crm/catalogue")
+    except GatewayRefusal as refused:
+        if refused.status != 404:
+            raise
+        return _NO_CATALOGUE
+    entries = (catalogue or {}).get("entries") if isinstance(catalogue, dict) else None
+    entry = next((e for e in entries or [] if isinstance(e, dict)
+                  and e.get("module") == module), None)
+    if entry is None:
+        return f"The CRM catalogue has no module {data(module)}. Nothing was changed."
+    if entry.get("kind") != "module":
+        return _NO_CORE
+    return ""
+
+
+def _proposals(q: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """The waiting picks of members on *q*, as the read shows them."""
+    return [(p.get("name"), p.get("value"), p.get("label"), p.get("at"))
+            for p in q.get("proposals") or [] if isinstance(p, dict)]
+
+
+def _answered(body: dict[str, Any], qid: str) -> dict[str, Any] | None:
+    """The answered question *qid* of a read with ``all``, or None."""
+    return next((q for q in body.get("answered") or []
+                 if isinstance(q, dict) and q.get("id") == qid), None)
+
+
+def _picks_that_go(q: dict[str, Any]) -> str:
+    """The card line of the picks that a change clears. The read hides a pick
+    that equals the answer in use (``questions.live_proposals``), and the
+    route clears it too (``clear_proposals``), so the line gives no count."""
+    shown = [f"{data(p.get('name'))} ({data(p.get('label'))})"
+             for p in q.get("proposals") or [] if isinstance(p, dict)]
+    tail = ("goes, also a pick that equals the answer in use, which the card cannot "
+            "show")
+    if not shown:
+        return f"Each pick of a member on this question {tail}"
+    return f"{', '.join(shown)}. Each other pick on this question {tail}"
+
+
+def _change_plan(
+    q: dict[str, Any], part: str, choice: str, fields: Any,
+) -> tuple[dict[str, Any] | None, str]:
+    """The value, its words and what changes, or the words of a refusal."""
+    if _norm(choice) in _AUTO_WORDS or _norm(choice).startswith("@"):
+        return None, _no_auto(str(q.get("id") or ""))
+    found, refusal = _answer_plan(q, choice, fields)
+    if found is None:
+        return None, refusal
+    if part == "purpose" and found["value"] is None:
+        # "None of these" on a purpose is the purpose Other, as the answer
+        # route stores it (``questions.answer_item``). A PUT of null would
+        # leave the module with no purpose at all.
+        if q.get("current") == "other":
+            return None, "That is the answer in use already, so nothing was changed."
+        return {"value": "other", "label": "None of these (the purpose Other)",
+                "effect": _answer_effect(q, None)}, ""
+    if found["value"] == q.get("current"):
+        return None, "That is the answer in use already, so nothing was changed."
+    label = found["label"] if found["label"] is not None else "None of these"
+    return {"value": found["value"], "label": label,
+            "effect": _answer_effect(q, found["label"])}, ""
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_change_setup_answer(
+    question_id: str, choice: str = "", fields: list[str] | None = None,
+) -> str:
+    """Change one answer in use of a CRM that mirrors Zoho: the purpose of a
+    module of Zoho, a key field of a total of such a module, or the meaning
+    of revenue. It does not change an answer of a core record (Accounts,
+    Contacts, Leads, Deals), nor the answer of a word. The change is
+    for the whole organization. Only a CRM admin can, and the person you act
+    for approves it on a card that shows the answer now and the new answer. A
+    held chat does not offer this tool.
+
+    ``question_id`` is the id of an answered question, as crm_list_questions
+    with include_answered=true shows it. ``choice`` is the key or the label of
+    one answer, or "none" for "None of these": a key field then uses no
+    field, and a module gets the purpose Other. The chat never gives an
+    answer back to Metorite, and refuses "auto". For the amount of a
+    module, ``fields`` gives a sum of 2 to 5 currency fields in place of ``choice``. An open question
+    takes crm_answer_setup_question."""
+    qid = _question_segment(question_id)
+    if _norm(choice) in _AUTO_WORDS or _norm(choice).startswith("@"):
+        return _no_auto(qid)
+    body = await _read_questions(everything=True)
+    q = _answered(body, qid)
+    if q is None:
+        if _in_shown(body, qid):
+            return (f"The question {data(qid)} is open, so it has no answer in use. Nothing "
+                    "was changed. Answer it with crm_answer_setup_question.")
+        return (f"The question {data(qid)} has no answer in use. Nothing was changed. Read "
+                "the answers with crm_list_questions and include_answered=true.")
+    target = _catalogue_target(q)
+    if target is None:
+        return _NO_TERM
+    module, part = target
+    refusal = await _module_refusal(q, module)
+    if refusal:
+        return refusal
+    slug = _catalogue_segment(module)
+    if not _is_listed_write("PUT", f"/crm/catalogue/{slug}", {}):
+        return f"The CRM module {data(module)} takes no change here. Nothing was changed."
+    plan, refusal = _change_plan(q, part, choice, fields)
+    if plan is None:
+        return refusal
+    current = q.get("current")
+    card = {
+        "question": f"{_QUESTION_KINDS[str(q.get('kind'))]} · {_question_label(q)}"
+                    + (f" · {_part_words(q)}" if q.get("kind") == "key_field" else ""),
+        "in use now": f"{_value_words(q, current)}, {_set_by(q)}",
+        "new answer": plan["label"],
+        "what changes": plan["effect"],
+    }
+    # The route clears each waiting pick on this question, for revenue and a
+    # key field as for a purpose (``catalogue.part_question_ids``).
+    card["picks that go"] = _picks_that_go(q)
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        # Task 2494: the member's chat message closes the card.
+        close_on_steer=True,
+        title=f"Change the CRM answer about {_question_label(q)}?",
+        detail=f"{_question_label(q)} · {plan['label']}",
+        context=await _held_fields_block(card, note=_CATALOGUE_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The answer about {_question_label(q)} "
+                                              "did not change.")
+    # The card is consent for the answer in use that it showed. A sync or
+    # another admin can change it in the meantime, so the tool reads again.
+    # A pick of a member that arrived or changed after the card is not on it,
+    # so the tool refuses then too.
+    again = _answered(await _read_questions(everything=True), qid)
+    if again is None or (again.get("current"), again.get("by")) != (current, q.get("by")):
+        return ("The answer in use changed after the card, so nothing was changed. Read "
+                "the answers again with crm_list_questions, and call this tool again.")
+    if _proposals(again) != _proposals(q):
+        return ("The picks of members on this question changed after the card, so nothing "
+                "was changed. Read the answers again with crm_list_questions, and call "
+                "this tool again.")
+    # Only the one part that the card shows.
+    made = await _put(f"/crm/catalogue/{slug}", {part: plan["value"]})
+    row = made if isinstance(made, dict) else {}
+    out = f"Changed the answer about {_question_label(q)}: {plan['label']}. {plan['effect']}"
+    if row.get("version") is not None:
+        out += f" The field map is at version {row.get('version')} now."
+    return out + " To undo it, call this tool again with the answer of before."
+
+
 # ── MAF agent factory (Dynamic Agent Loader entry point) ─────────────────────
 
 _TOOLS = [
@@ -3633,6 +5244,11 @@ _TOOLS = [
     # reason, and reset the Zoho order of the stages, each on one card.
     crm_edit_status,
     crm_edit_lost_reason,
+    # Task 3994 (CRM-M2e): delete a stage or a lost reason, and set the stage
+    # order, each on one card. A held chat drops all three.
+    crm_delete_status,
+    crm_delete_lost_reason,
+    crm_order_statuses,
     # CRM-M2f and CRM-M2i (task 3953): the Field map and its plan. The two
     # reads, and four writes that each show one card.
     crm_field_map,
@@ -3641,6 +5257,20 @@ _TOOLS = [
     crm_draft_mapping_plan,
     crm_approve_mapping_plan,
     crm_restore_mapping_plan,
+    # CRM-M2h (task 3955): the open setup questions. Three reads, and three
+    # writes that each show one card.
+    crm_list_questions,
+    crm_my_question_picks,
+    crm_check_question_sum,
+    crm_answer_setup_question,
+    crm_dismiss_question,
+    crm_accept_best_guesses,
+    # P-3e (task 3955): the Undo of a dismissal, the clear of a member's own
+    # pick and the change of an answer in use, each on one card, on a path of
+    # `_LISTED_WRITES`. A held chat drops all three.
+    crm_undo_dismissal,
+    crm_clear_my_question_pick,
+    crm_change_setup_answer,
     # CRM-C7: the shared read tools (records, fields, pipelines, contacts,
     # owners, reports, totals, stage dwell and the mirrored modules).
     *CRM_TOOLS,
@@ -3698,9 +5328,9 @@ def build_agents() -> list[Any]:
     targets OpenAI's *Responses* API, which the gateway's ``v1_compat`` shim
     does not implement. Imported lazily so the module still loads where the
     optional deps differ."""
+    from acb_llm.attribution import attributed_openai
     from agent_framework import Agent
     from agent_framework.openai import OpenAIChatCompletionClient
-    from acb_llm.attribution import attributed_openai
 
     prov = _llm_provider()
     client = OpenAIChatCompletionClient(

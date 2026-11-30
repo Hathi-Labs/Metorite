@@ -56,6 +56,7 @@ from acb_auth import (
     require_permission,
 )
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException
 from gateway import outbound_guard
 from gateway.connections import store
@@ -613,7 +614,7 @@ async def _disconnect_keys(org: str, service: str, user: UserContext) -> dict[st
             raise
         raise HTTPException(status_code=409, detail={
             "code": "key_locked",
-            "message": "Metorite locks this key, so an admin cannot remove it here.",
+            "message": branded("Metorite locks this key, so an admin cannot remove it here."),
         }) from None
     for suffix in suffixes:
         await integrations.delete_integration_key(

@@ -77,6 +77,7 @@ import {
   scopeRows,
   toggleScope,
 } from "./consent";
+import { productName } from "@/lib/brand";
 
 type Phase =
   | { kind: "checking" }
@@ -429,7 +430,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
             {/* The headline names the VERIFIED host. The document's own name is
                 only a claim, so it shows second and in quotes (fix round 1). */}
             <h1 className="text-base font-semibold text-foreground">
-              Connect <span className="break-all">{view.client.host}</span> to Metorite?
+              Connect <span className="break-all">{view.client.host}</span> to {productName()}?
             </h1>
             {view.client.name && (
               <p className="mt-0.5 text-xs text-muted-foreground" data-testid="consent-claim">
@@ -461,7 +462,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
               ) : accessLoading ? (
                 <Skeleton className="inline-block h-3 w-24 align-middle" />
               ) : (
-                <span className="text-warning">Metorite cannot name your organization. Reload the page.</span>
+                <span className="text-warning">{productName()} cannot name your organization. Reload the page.</span>
               )}
             </span>
           </Badge>
@@ -529,7 +530,7 @@ function ConsentForm({ request, view, onLeave, onRefused }: {
             )}
             {projectsFailed && (
               <p className="rounded-md border border-border p-3 text-xs text-muted-foreground">
-                Metorite cannot list your projects now. Choose All my projects, or reload the page.
+                {productName()} cannot list your projects now. Choose All my projects, or reload the page.
               </p>
             )}
             {tree !== null && <AccessTree tree={tree} selection={selection} onChange={setSelection} />}

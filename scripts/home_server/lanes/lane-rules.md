@@ -22,9 +22,11 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    - Refuse OWNER-GATE work (`work_plan.md` §6).
    - Send your place with each `claim_task`: `agent_label` is your lane name,
      `host` is the machine, `host_kind` is `computer`, `server` or `cloud`, and
-     `model` is your model. Send a value only when you know it. While Remote
-     Control is on, build `external_link` from `CLAUDE_CODE_BRIDGE_SESSION_ID`
-     as `https://claude.ai/code/<id>`. The map of agents shows these values.
+     `model` is your model. `role` is your role: `orchestrator`, `builder`,
+     `verifier`, `reviewer` or `merger`. Send a value only when you know it.
+     While Remote Control is on, build `external_link` from
+     `CLAUDE_CODE_BRIDGE_SESSION_ID` as `https://claude.ai/code/<id>`. The map
+     of agents shows these values.
 2. **Read the whole task.** After `claim_task`, call `get_task_context`. Read
    the description and EVERY comment. When the task has more than 20
    comments, read the older ones with `get_task_timeline` (kind comments).
@@ -61,6 +63,14 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
 8. **Post progress on your task at least once a minute**
    (`post_agent_activity`), as CLAUDE.md requires. Metorite is the source of
    truth for progress.
+   Before each wait, send `waiting` with `ref` when you know who holds the
+   work. Send one key: `run_id`, `job` (from `report_job`), `member` or
+   `question`. The map then names the holder (SW-117).
+   When you claim a task, keep the run id that the claim gives. Put
+   `METORITE_RUN_ID=<run id>` before each run of `scripts/ci_local.sh`,
+   `scripts/gh_checks.sh <PR>` and `scripts/hand_over.sh`. The Bash tool keeps
+   no export from one call to the next. Each script then shows its job under
+   your run on the map (SW-116b). With no run id, a script reports nothing.
 9. **Keep going.** After each slice that you merge or hand to lane-merge, take
    the next free task in your lane. Stop only when your lane has no free
    AGENT-SAFE task, or at an account usage limit. Before you stop, release or
@@ -96,6 +106,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       in your terminal. Nobody reads a background session's terminal.
     - `release_task`, with a comment of what is done, what is left and the
       next step.
+
+    Each handoff of `release_task` or `finish_agent_run` names who takes the
+    work. Send `handoff.to` with one key: `run_id`, `lane` (a session label of
+    your member, such as `lane-merge`) or `member`. The map then draws the
+    handoff (SW-118). When nobody takes the work yet, send `lane` with the
+    lane that owns the next step.
 13. **Each slice follows CLAUDE.md §4.** Preview the change to the owner with
     `ask_on_task`. Then run the gate: `ci_local` or GitHub pr-check on the
     same SHA, then `premerge.sh`. Then merge. Production takes `main` at the
@@ -114,8 +130,8 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       to a queue or a log by hand.
     - Comment on the task: "Handed to lane-merge: <pull request URL>. Verify:
       <result>. Review: <result>. Only GitHub checks remain." Then call
-      `release_task`. Lane-merge claims the task, merges it, and moves it to
-      Done.
+      `release_task` with `handoff.to` set to `{"lane": "lane-merge"}`.
+      Lane-merge claims the task, merges it, and moves it to Done.
     - Keep the worktree. Lane-merge runs `premerge.sh` in it and removes it
       after the merge.
     - Then take your next task. Do not wait for the merge.
@@ -152,3 +168,15 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
     Take main's side of the file and add your entry anywhere in its list. Then run
     `python scripts/sort_fence_lists.py`. It sorts both files in place. Do not sort by
     hand. `--check` only reports.
+19. **Run each heavy job through `heavy.sh` (BOX-RES, task 4235).** The owner
+    keeps CPU, RAM and disk in reserve for tests on this box (2026-11-28).
+    - A heavy job is an R8 suite, `affected_tests.py --run`, a full vitest or
+      `tsc`, a `next build`, a `dev_up.sh` start, or a `ci_local.sh` run. Run it
+      as `bash scripts/home_server/heavy.sh -- <command>`. It waits for one of
+      3 slots and for 4 GB of free memory, and then runs the job in the test
+      pool. Each run is one line in `~/lanes/heavy.tsv`.
+    - Take your dev stack down (`bash scripts/dev_up.sh --down`) when your
+      captures are done. On the box its database lives in RAM, and `--stop`
+      leaves it running. At most 2 dev stacks and 3 scratch sets run at once.
+    - Do not run a full `affected_tests.py --run` while more than 4 lanes are
+      live. `~/lanes/box-health.tsv` shows the live lanes each minute.

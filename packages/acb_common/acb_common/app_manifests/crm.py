@@ -65,10 +65,27 @@ _CONNECTION = (
     "agent. The door stays off."
 )
 
-#: A CSV file is a download of the app. The door gives the records.
+#: An export file is a download of the app. The door gives the records. The
+#: chat may export records as a file (DOC-6, owner 2026-11-28), and an outside
+#: agent may not.
 _EXPORT = (
-    "A CSV file is a download of the app. The door reads the records through "
+    "An export file is a download of the app. The door reads the records through "
     "its own ops."
+)
+
+#: DOC-6: the Excel file of a CRM query. No UI action sends it. The platform
+#: tool make_document (format spreadsheet) calls it, and the door does not.
+_SPREADSHEET = (
+    "The Excel file of a CRM query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6), which calls it as the member. An outside agent "
+    "reads the records through the door's own ops."
+)
+
+#: Task 4139: the Excel file of a list is a download of the Export menu. The
+#: chat makes the same file with make_document (format spreadsheet).
+_EXCEL = (
+    "The Excel file of a list is a download of the app's Export menu. The chat "
+    "makes Excel with make_document (format spreadsheet, chat_parity.md DOC-6)."
 )
 
 #: The exempt kind ``download`` of the chat parity table.
@@ -110,6 +127,7 @@ CRM = App(
         Route("DELETE", "/crm/leads/{record_id}", "", "C", planned="CRM-M2c", off_door=_DOOR_WRITE),
         Route("POST", "/crm/leads", "create_lead", "B", off_door=_DOOR_WRITE, sandbox_write=True),
         Route("GET", "/crm/export/leads.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/leads.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/deals", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/deals/{record_id}", "get_record", "A",
@@ -123,6 +141,7 @@ CRM = App(
         Route("POST", "/crm/deals", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
         Route("GET", "/crm/export/deals.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/deals.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/contacts", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/contacts/{record_id}", "get_record", "A",
@@ -138,6 +157,7 @@ CRM = App(
         Route("POST", "/crm/contacts", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
         Route("GET", "/crm/export/contacts.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/contacts.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/organizations", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/organizations/{record_id}", "get_record", "A",
@@ -153,7 +173,9 @@ CRM = App(
         Route("POST", "/crm/organizations", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
         Route("GET", "/crm/export/organizations.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/organizations.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/export/all.zip", "", "X", reason=_DOWNLOAD),
+        Route("GET", "/crm/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         # ── package_fields.py (WS-PKG PKG-14a, dark behind PACKAGE_HOST_ORGS) ──
         Route("GET", "/crm/leads/{record_id}/package-fields", "", "X", reason=_PACKAGE_FIELDS),
         Route("PUT", "/crm/leads/{record_id}/package-fields/{install_id}/{field_key}", "",
@@ -185,24 +207,24 @@ CRM = App(
         Route("GET", "/crm/statuses/{kind}", "crm_aggregate", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
         # CRM-M2e (task 3951): add, change and reset the order on one card.
-        # The PUT of the order and the DELETE stay planned: the agent sends no
-        # PUT and no DELETE (apps/AGENTS.md, `_ALLOWED_METHODS`).
+        # Task 3994: the PUT of the order and the DELETE, each its own tool on
+        # one card, on a path of `_LISTED_WRITES` (apps/AGENTS.md).
         Route("POST", "/crm/statuses/{kind}", "crm_edit_status", "B", off_door=_SETUP),
-        Route("PUT", "/crm/statuses/{kind}/order", "", "B", planned="CRM-M2e", off_door=_SETUP),
+        Route("PUT", "/crm/statuses/{kind}/order", "crm_order_statuses", "B", off_door=_SETUP),
         Route("POST", "/crm/statuses/{kind}/order/reset", "crm_edit_status", "B",
               off_door=_SETUP),
         Route("PATCH", "/crm/statuses/{kind}/{status_id}", "crm_edit_status", "B",
               off_door=_SETUP),
-        Route("DELETE", "/crm/statuses/{kind}/{status_id}", "", "C",
-              planned="CRM-M2e", off_door=_SETUP),
+        Route("DELETE", "/crm/statuses/{kind}/{status_id}", "crm_delete_status", "C",
+              off_door=_SETUP),
         # ── lost-reasons ──
         Route("GET", "/crm/lost-reasons", "update_deal_status", "A", off_door=_DOOR_READ,
               sandbox=True),
         Route("POST", "/crm/lost-reasons", "crm_edit_lost_reason", "B", off_door=_SETUP),
         Route("PATCH", "/crm/lost-reasons/{reason_id}", "crm_edit_lost_reason", "B",
               off_door=_SETUP),
-        Route("DELETE", "/crm/lost-reasons/{reason_id}", "", "C",
-              planned="CRM-M2e", off_door=_SETUP),
+        Route("DELETE", "/crm/lost-reasons/{reason_id}", "crm_delete_lost_reason", "C",
+              off_door=_SETUP),
         # ── fields ──
         Route("GET", "/crm/fields-search", "crm_list_fields", "A", off_door=_DOOR_READ,
               sandbox=True),
@@ -230,7 +252,9 @@ CRM = App(
               off_door=_DECISION),
         # ── catalogue ──
         Route("GET", "/crm/catalogue", "crm_list_modules", "A", off_door=_DOOR_READ, sandbox=True),
-        Route("PUT", "/crm/catalogue/{module}", "", "B", planned="CRM-M2f", off_door=_SETUP),
+        # P-3e (task 3955): the change of an answer in use, on one card, on a
+        # path of `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("PUT", "/crm/catalogue/{module}", "crm_change_setup_answer", "B", off_door=_SETUP),
         # ── conversion-mapping ──
         Route("GET", "/crm/conversion-mapping", "", "A", planned="CRM-M2i", off_door=_DOOR_READ),
         Route("PUT", "/crm/conversion-mapping", "", "B", planned="CRM-M2i", off_door=_SETUP),
@@ -319,23 +343,27 @@ CRM = App(
         # ── source-profile ──
         Route("GET", "/crm/source-profile", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         # ── questions ──
-        Route("GET", "/crm/questions", "", "A", planned="CRM-M2h", off_door=_DOOR_READ),
-        Route("POST", "/crm/questions/{question_id}/answer", "", "B",
-              planned="CRM-M2h", off_door=_DECISION),
-        Route("POST", "/crm/questions/{question_id}/dismiss", "", "B",
-              planned="CRM-M2h", off_door=_DECISION),
-        Route("DELETE", "/crm/questions/{question_id}/dismiss", "", "B",
-              planned="CRM-M2h", off_door=_DECISION),
-        Route("POST", "/crm/questions/accept-best", "", "B", planned="CRM-M2h", off_door=_DECISION),
+        # CRM-M2h (task 3955): the chat reads, answers and dismisses a question.
+        Route("GET", "/crm/questions", "crm_list_questions", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/questions/{question_id}/answer", "crm_answer_setup_question", "B",
+              off_door=_DECISION),
+        Route("POST", "/crm/questions/{question_id}/dismiss", "crm_dismiss_question", "B",
+              off_door=_DECISION),
+        # P-3e (task 3955): the Undo of a dismissal, on a path of `_LISTED_WRITES`.
+        Route("DELETE", "/crm/questions/{question_id}/dismiss", "crm_undo_dismissal", "B",
+              off_door=_DECISION),
+        Route("POST", "/crm/questions/accept-best", "crm_accept_best_guesses", "B",
+              off_door=_DECISION),
         Route("GET", "/crm/questions/ask", "crm_aggregate", "A",
               also=("crm_answer_question",), off_door=_DOOR_READ),
         Route("POST", "/crm/questions/{question_id}/reply", "crm_answer_question", "B",
               off_door=_DECISION),
-        Route("GET", "/crm/questions/mine", "", "A", planned="CRM-M2h", off_door=_DOOR_READ),
-        Route("DELETE", "/crm/questions/{question_id}/mine", "", "B",
-              planned="CRM-M2h", off_door=_DECISION),
-        Route("GET", "/crm/questions/{question_id}/sum-check", "", "A",
-              planned="CRM-M2h", off_door=_DOOR_READ),
+        Route("GET", "/crm/questions/mine", "crm_my_question_picks", "A", off_door=_DOOR_READ),
+        # P-3e (task 3955): the clear of a member's own pick.
+        Route("DELETE", "/crm/questions/{question_id}/mine", "crm_clear_my_question_pick", "B",
+              off_door=_DECISION),
+        Route("GET", "/crm/questions/{question_id}/sum-check", "crm_check_question_sum", "A",
+              off_door=_DOOR_READ),
         # ── rules ──
         Route("GET", "/crm/rules", "", "A", planned="CRM-M2h", off_door=_DOOR_READ),
         Route("POST", "/crm/rules", "", "B", planned="CRM-M2h", off_door=_SETUP),

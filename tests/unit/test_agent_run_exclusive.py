@@ -1616,3 +1616,191 @@ class TestOneAiForEachTask:
         [index] = _rows(w.p, "SELECT indexdef FROM pg_indexes"
                              " WHERE indexname = 'pm_agent_runs_one_open_per_task'")
         assert "kind" in index.indexdef and "child" in index.indexdef, index.indexdef
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-5 (task 4159, spec §12.5a): two 2026-07-28 sessions of ONE connection,
+# through the REAL edge and the REAL /projects router (R8)
+#
+# The edge reads each carrier, signs its key into X-Agent-Session, and the
+# router below runs the gate on a real database. The stand-in of branch 0
+# checks the signature of the edge and reads the key ONLY from the signed
+# header, as branch 0 does (``test_mcp_edge_signing.py`` holds the real
+# branch 0 for each carrier).
+#
+# Mutations (R7), each red here. M is ``agent_edge/mcp.py``.
+#
+# * R1. M ``_carried_session``: drop the header (``header = None``).
+#   ``test_r1_two_2026_keys_of_one_connection_keep_their_own_runs``.
+# * R2. M ``_carried_session``: never read the handle.
+#   ``test_r1_two_2026_keys_of_one_connection_keep_their_own_runs``.
+# ═══════════════════════════════════════════════════════════════════════════
+
+import contextlib  # noqa: E402
+
+from acb_auth import agent_signing  # noqa: E402
+from fastapi import Request  # noqa: E402
+
+EDGE_KEY = "ea3c5-r8-signing-key-" + "r" * 24
+EDGE_TOKEN = "ea3c5-r8-token"
+EDGE_ISSUER = "https://mcp.metorite.com"
+EDGE_RESOURCE = EDGE_ISSUER + "/mcp"
+
+
+def _signed_projects_app(user: Any) -> Any:
+    """The real ``/projects`` router behind a stand-in of branch 0. It checks
+    the signature of the edge over the canonical string, and it takes the
+    session key only from the signed ``X-Agent-Session``. The connection and
+    the stamp must be those of *user*. A request that fails gets 401."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant
+    from fastapi import FastAPI
+    from gateway.routes import projects as projects_package
+
+    async def _caller(request: Request) -> Any:
+        h = request.headers
+        org, _, conn = h.get(agent_signing.HEADER_CONNECTION, "").partition(".")
+        session = h.get(agent_signing.HEADER_SESSION)
+        canonical = agent_signing.canonical_string(
+            timestamp=h.get(agent_signing.HEADER_TIMESTAMP, ""), organization_id=org,
+            connection_id=conn, actor_via=h.get(agent_signing.HEADER_ACTOR_VIA, ""),
+            method=request.method, path=request.url.path, query=request.url.query,
+            body=await request.body(), nonce=h.get(agent_signing.HEADER_NONCE),
+            session=session)
+        signed = agent_signing.verify(h.get(agent_signing.HEADER_SIGNATURE), canonical,
+                                      {agent_signing.key_id(EDGE_KEY): EDGE_KEY})
+        if (not signed or (org, conn) != (user.organization_id, user.agent.connection_id)
+                or h.get(agent_signing.HEADER_ACTOR_VIA) != user.agent.actor_via):
+            raise HTTPException(status_code=401, detail="not signed")
+        found = _in_session(user, session) if session is not None else user
+        bind_tenant(found.organization_id)
+        return found
+
+    app = FastAPI()
+    app.include_router(projects_package.router)
+    app.dependency_overrides[get_current_user] = _caller
+    return app
+
+
+def _arm_edge_2026(monkeypatch: Any, user: Any) -> None:
+    """The edge, both flags on, and one token of the connection of *user*."""
+    from datetime import UTC, datetime, timedelta
+
+    from acb_auth import agent_tokens
+    from acb_auth.agent_tokens import TokenLookup
+    from acb_common import get_settings
+
+    from tests.unit.test_agent_runs_r8 import CLIENT_ID as R8_CLIENT_ID
+
+    found = TokenLookup(
+        connection_id=user.agent.connection_id, organization_id=user.organization_id,
+        kind="access", client_id=R8_CLIENT_ID, resource=EDGE_RESOURCE,
+        scope="projects:read projects:write",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        scopes=("projects:read", "projects:write"), client_origin=ORIGIN,
+        connection_client_id=R8_CLIENT_ID)
+
+    async def lookup(raw: str, *, kind: str = "access") -> Any:
+        return found if raw == EDGE_TOKEN else None
+
+    monkeypatch.setattr(agent_tokens, "lookup_token", lookup)
+    settings = get_settings()
+    for name, value in (("agent_access_enabled", True), ("agent_access_writes_enabled", True),
+                        ("agent_access_orgs", "*"), ("agent_edge_signing_key", EDGE_KEY),
+                        ("agent_edge_signing_key_previous", ""), ("agent_issuer", EDGE_ISSUER),
+                        ("agent_resource", EDGE_RESOURCE),
+                        ("agent_edge_gateway_url", "http://gateway.test"),
+                        ("agent_mcp_2026_enabled", True),
+                        ("agent_mcp_sessions_enabled", True)):
+        monkeypatch.setattr(settings, name, value)
+
+
+@contextlib.asynccontextmanager
+async def edge_2026(w: Any, monkeypatch: Any, user: Any):
+    """One engine scope, the edge of :func:`_arm_edge_2026` and the signed
+    router. It yields ``call(tool, arguments, header=None)``, which sends one
+    2026-07-28 ``tools/call`` and returns its result."""
+    from acb_common.db import clear_tenant, release_tenant
+    from agent_edge import app as edge_app_module
+    from agent_edge import gateway_client, mcp
+
+    from tests.unit._tenant_ladder import tenant_engine_scope
+
+    _arm_edge_2026(monkeypatch, user)
+
+    async def call(tool: str, arguments: dict[str, Any],
+                   header: str | None = None) -> dict[str, Any]:
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool, "arguments": arguments,
+            "_meta": {mcp.META_VERSION_KEY: mcp.STATELESS_VERSION}}}
+        headers = {"authorization": f"Bearer {EDGE_TOKEN}",
+                   "content-type": "application/json",
+                   "mcp-protocol-version": mcp.STATELESS_VERSION,
+                   "mcp-method": "tools/call", "mcp-name": tool}
+        if header is not None:
+            headers[mcp.CLIENT_SESSION_HEADER] = header
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+                base_url=EDGE_ISSUER) as client:
+            r = await client.post("/mcp", content=json.dumps(message), headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()["result"]
+
+    scope = clear_tenant()
+    try:
+        async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+            with gateway_client.use_transport(
+                    httpx.ASGITransport(app=_signed_projects_app(user))):
+                yield call
+    finally:
+        release_tenant(scope)
+
+
+async def edge_claim(call: Any, task: str, **carrier: Any) -> dict[str, Any]:
+    """A 2026-07-28 ``get_task`` and ``claim_task`` with one carrier: the
+    keyword ``header`` or ``session``."""
+    header = carrier.get("header")
+    extra = {"session": carrier["session"]} if "session" in carrier else {}
+    read = await call("get_task", {"task_id": task, **extra}, header=header)
+    assert read["isError"] is False, read
+    version = read["structuredContent"]["task"]["version"]
+    return await call("claim_task", {"task_id": task, "expected_version": version, **extra},
+                      header=header)
+
+
+@_DB_GATE
+class TestThe2026SessionsOfOneConnection:
+
+    async def test_r1_two_2026_keys_of_one_connection_keep_their_own_runs(
+            self, w, monkeypatch):
+        """Terminal A sends the header ``Metorite-Session``. Terminal B has no
+        helper and sends an ``open_session`` handle. Both use ONE connection
+        and ONE stamp. B's claim of A's task is the 409 ``same_client`` with
+        A's run, A gets its own run back, and B's own task holds B's key."""
+        first, second = _fresh(w), _fresh(w)
+        key_a = "TerminalA_2026-22chars"
+        async with edge_2026(w, monkeypatch, w.alice) as call:
+            opened = await call("open_session", {})
+            handle = opened["structuredContent"]["session"]
+            key_b = agent_signing.read_mcp_session(
+                handle, w.alice.agent.connection_id, [EDGE_KEY])
+            assert key_b is not None and key_b != key_a
+            claimed = await edge_claim(call, first, header=key_a)
+            assert claimed["isError"] is False, claimed
+            run_a = claimed["structuredContent"]["agent_run_id"]
+            refused = await edge_claim(call, first, session=handle)
+            again = await edge_claim(call, first, header=key_a)
+            own = await edge_claim(call, second, session=handle)
+        assert refused["isError"] is True, refused
+        assert refused["content"][0]["text"] == tools.task_held_text(
+            {"error": "task_held", "same_client": True, "run_id": run_a})
+        assert again["isError"] is False, again
+        assert again["structuredContent"]["agent_run_id"] == run_a
+        assert own["isError"] is False, own
+        run_b = own["structuredContent"]["agent_run_id"]
+        assert run_b != run_a
+        keys = {str(r.id): r.session_key for r in _rows(
+            w.p, "SELECT id, session_key FROM pm_agent_runs WHERE id = ANY(CAST(:i AS uuid[]))",
+            i=[run_a, run_b])}
+        assert keys == {run_a: key_a, run_b: key_b}
+        assert [str(r.id) for r in _open_runs(w, first)] == [run_a]

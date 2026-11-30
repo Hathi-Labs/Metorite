@@ -24,6 +24,13 @@ WS-43t2 (the session store, migration 228) is built and dark
 (2026-10-08). D86 paused it and D92 restarted it. Every other slice is
 spec only.**
 
+**Task 3850 gates the load-time install of declared deps (built 2026-11-29,
+§7.9).** Only an agent in the platform `apps/agents` tree installs them. Any
+other agent repo that declares deps does not load, and that includes each
+GitHub repo. A skill repo that declares deps is skipped, and its agent loads
+without it. The loader still imports the `agents.py` of a tenant repo in the
+gateway. The self-heal install of task 3848 has no gate yet (task 4375).
+
 **WS-43h (app-builder on the MAF harness, task 2280) is built and dark
 (2026-11-08).** With `app_builder:<org>` in `MAF_CODING_SCOPE`, the factory
 builds a MAF harness agent on the one factory of `code_task`. Every other
@@ -1434,6 +1441,16 @@ owner kept delegation (§16.3).
   when a tool import fails (`executor.py`, `executor.tool_dep_selfheal`). The
   model does not choose that package. Its error text no longer tells an
   agent without the tool to call it.
+- The loader installs the declared deps of a first-party source only (task
+  3850). The owner decided on 2026-11-22: "Count only the platform
+  apps/agents tree as first party. Refuse GitHub repos with deps until SBX."
+  `loader.first_party_source` is the one test. A `local_path` is first party
+  when its resolved path is a directory strictly inside the platform
+  `apps/agents`. A GitHub repo is never first party, also one of
+  `github_org`. Any other source that declares deps raises
+  `AgentDepsRefused`, and startup logs and skips it. A first-party copy whose
+  dep files changed installs nothing and still loads. Fence:
+  `tests/unit/test_agent_deps_first_party.py`.
 - The risk block of the addendum names every annotated tool, so it still
   names `code_task` and `run_script`. That list classifies risk, and it does
   not describe the coding skill.
@@ -3051,7 +3068,9 @@ network.** Not built.
 
 - The firewall script applied in CI (done-when 8).
 - The pip half of 5: pip installs a package through the proxy. It is a
-  `sandbox_docker` test with outbound network.
+  `sandbox_docker` test with outbound network. SBX-4b1 proves pip through
+  the proxy against a stub index (`agent_sandbox.md` §12.4 done-when 9).
+  WS-43g3 keeps the path to the real PyPI.
 
 **Verification.**
 

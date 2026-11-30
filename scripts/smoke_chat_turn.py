@@ -221,6 +221,26 @@ def count_lock(path: str):
         fh.close()
 
 
+def give_back_turn(path: str, month: str) -> str:
+    """Take back the count of a turn that never reached the model (task 4104).
+
+    T1 counts a turn BEFORE it runs, so a crash still counts. But a turn whose
+    stream open is refused (a 403 of the Console, a 5xx of the BFF) spends
+    nothing. Left in the count, it makes the cap guard read the month's
+    all-zero rollup as "unknown" (verifier F1), and every later turn of the
+    month skips. Under the same lock. Never below zero. Returns a line for
+    the log."""
+    with count_lock(path) as held:
+        if held:
+            return f"the count was not given back: {held}"
+        turns = read_count(path, month)
+        if not turns:
+            return "the count was not given back: it reads 0 or does not parse"
+        if not write_count(path, month, turns - 1):
+            return f"the count file {path} cannot be written"
+    return f"the count is given back: {turns - 1} turns this month (no model call ran)"
+
+
 # ── T1: the spend of this month ─────────────────────────────────────────────
 
 
@@ -475,7 +495,8 @@ def run(base: str, cookie: str, sid: str, cfg: Config, call: Call, *,
     if not cfg.on:
         print("skip T0 turn: SMOKE_CHAT_TURN is off. No model turn ran.")
         return 0
-    skip = _claim_turn(base, cookie, cfg, call, now())
+    at = now()
+    skip = _claim_turn(base, cookie, cfg, call, at)
     if skip:
         print(f"WARNING T1 turn skipped: {skip}. No model turn ran.")
         return 0
@@ -496,6 +517,12 @@ def run(base: str, cookie: str, sid: str, cfg: Config, call: Call, *,
     if bad:
         print(f"FAIL T2 stream: {bad}")
         failed = True
+        if status >= 400:
+            # The open was refused, so no model call ran. A 200 stream that
+            # fails later may have spent, and keeps its count. A status of 0
+            # (a timeout or a lost connection) may hide a model call that
+            # started, so it keeps its count too.
+            print(f"note T2 {give_back_turn(cfg.state_path, at.strftime('%Y-%m'))}")
     else:
         bad = _saved_answer(base, cookie, sid, aid, call, nap)
         if bad:

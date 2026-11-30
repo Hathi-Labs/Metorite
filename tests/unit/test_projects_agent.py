@@ -218,6 +218,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "my_areas": [{}, {"include_archived": True}],
     "watchers": [{"target_id": UUID, "kind": "task"}, {"target_id": UUID, "kind": "project"}],
     "intake_queue": [{"project_id": UUID}],
+    # WS-SF SF-2: the tasks most like a report, by text and by a capture.
+    "find_similar_tasks": [{"text": "Pump leaks at plant 7"}, {"task_id": UUID}],
     "notifications": [{}],
     # S7a — team intelligence
     "team_capacity": [{"project_id": UUID, "horizon_days": 21}, {}],

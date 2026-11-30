@@ -100,6 +100,7 @@ import type {
   StatusKind,
   StatusType,
 } from "../lib/types";
+import { productName } from "@/lib/brand";
 
 /**
  * The draft of one row, kept in the CRM store under `key` (CRM-C1 review).
@@ -514,7 +515,7 @@ const LIST_WORDS: Record<
   deal: {
     title: "Deal stages",
     line: "These are the columns of your Deals board, left to right. Drag a stage, or use its arrows, to move its column.",
-    zoho: "Zoho owns the stage names. Your order, colours and win chances stay in Metorite. Nothing here changes Zoho.",
+    zoho: `Zoho owns the stage names. Your order, colours and win chances stay in ${productName()}. Nothing here changes Zoho.`,
     add: "Add stage",
     empty: {
       mirror: "No stages from Zoho yet. The next sync brings them.",
@@ -524,7 +525,7 @@ const LIST_WORDS: Record<
   lead: {
     title: "Lead statuses",
     line: "These are the columns of your Leads board, left to right. Drag a status, or use its arrows, to move its column.",
-    zoho: "Zoho owns the status names. Your order, colours and win chances stay in Metorite. Nothing here changes Zoho.",
+    zoho: `Zoho owns the status names. Your order, colours and win chances stay in ${productName()}. Nothing here changes Zoho.`,
     add: "Add status",
     empty: {
       mirror: "No statuses from Zoho yet. The next sync brings them.",

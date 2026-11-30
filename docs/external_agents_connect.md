@@ -132,6 +132,7 @@ Twelve tools read:
 | `get_task` | One task, with its references. For an epic, `epic_contract` holds its contract: the outcome, 3 to 7 acceptance checks, what is out of scope, the risk tier, the appetite, the workstream and the spec link. For any other task it is `null`, and so it is while the organization has not turned epic contracts on |
 | `get_task_timeline` | The history of one task |
 | `search_tasks` | A search of the tasks you see, at most 50 hits |
+| `find_similar_tasks` | Is this report a known task? Give `text` (the report) or `task_id` (an id from `list_tasks` or `search_tasks`), not both. With `text`, `source` and `source_ref` find a task made from the same message. It shows no task in triage, and a `task_id` in triage gives the not-found text. It returns the tasks you see that are most like it, best first, each with its `match` (exact, similar or lexical), its `score` from 0 to 1 and `reporters`, the count of reports. It changes nothing. It is off until the organization turns similar tasks on |
 | `get_task_context` | One task, with its parent tasks, its project, the tasks that block it and the newest 20 comments. A parent task that you cannot see shows as hidden, with no title. For an epic, `epic_contract` holds its contract, as `get_task` gives it |
 | `my_work` | The next work of this agent, at most 25 rows. "How the agent finds its next work" above tells the order |
 
@@ -162,7 +163,9 @@ While project updates are off for your organization, both tools say so and chang
 
 Each change shows in the task history, with the agent as `mcp:<host>`. A status change of the agent can start a workflow of your organization that runs on a status change, as your own change does. A move to done is a status change too.
 
-A connection makes at most 120 changes in 10 minutes, counted from its first change. When a change is refused for that reason, the answer holds `retry_after`, the seconds to wait, and the reply carries a `Retry-After` header. A "Metorite is busy" answer holds `retry_after` in the same way when Metorite names a wait. Every write tool states the limit in its description.
+A connection makes at most 120 write calls and 5000 changed rows in 10 minutes, counted from its first change. A single change counts as 1 call and 1 row. One call of `update_tasks` counts as 1 call, and each task in it counts as 1 row. Every write tool states the limit in its description.
+
+When Metorite refuses a change for one of these limits, the answer names the limit and holds `retry_after`, the seconds to wait. The reply also carries a `Retry-After` header. A "Metorite is busy" answer holds `retry_after` in the same way when Metorite names a wait.
 
 **An assignment notifies people.** Each person that the agent adds gets one notification in the bell. It shows your name, and on a second line the name of the agent, such as `via Claude Code`. The agent can assign only a person who can already open the task, so an assignment never shows a task to somebody new. To assign anybody else, do it in Metorite.
 

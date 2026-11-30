@@ -17,8 +17,9 @@ by its id with no owner check, or they refresh a bot and write rows. The route
 of the bot identity starts a browser on the bot profile. They stay in ``DEBT``
 and wait for task 3966.
 
-**Reads only.** No tool writes, joins a meeting, starts a bot or reaches a
-person. The module has no ``POST``, ``PUT``, ``PATCH`` or ``DELETE``. Each of
+**Reads only.** No tool of this module writes, joins a meeting, starts a bot or
+reaches a person. The four writes of the pack are in ``notes_write_tools``
+(task 4117). The module has no ``POST``, ``PUT``, ``PATCH`` or ``DELETE``. Each of
 the six routes is a plain read with no side effect.
 
 **The server decides each right.** Each tool calls the gateway over HTTP as the
@@ -61,6 +62,7 @@ from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.hidden_text import strip_hidden
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import annotate
 
 __all__ = [
@@ -148,7 +150,7 @@ def _headers() -> dict[str, str]:
     user = _current_user_email()
     if not user:
         raise _Refused(_NO_MEMBER)
-    if "@" not in user:
+    if run_member_address(user) is None:
         raise _Refused(_SHARED_ROOM)
     return {**internal_auth_headers(), "X-User-Email": user}
 
