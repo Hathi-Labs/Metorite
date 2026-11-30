@@ -696,6 +696,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "rules_set": list(result.rules_set),
         # C8a: the objects whose grants changed.
         "access_set": list(result.access_set),
+        # OPM-1a: the objects whose options (append_only, writer) changed.
+        "options_set": list(result.options_set),
     }
 
 
@@ -731,6 +733,8 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         "rules": list(result.rules_set)[:MAX_AUDIT_NAMES],
         # C8a: a change of who reads what is a change that the audit names.
         "access": list(result.access_set)[:MAX_AUDIT_NAMES],
+        # OPM-1a: a change of who writes what, and of append_only, too.
+        "options": list(result.options_set)[:MAX_AUDIT_NAMES],
     }
 
 

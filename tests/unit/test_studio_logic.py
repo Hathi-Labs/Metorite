@@ -90,14 +90,18 @@ class FakeStore:
         self.calls: list[tuple[Any, ...]] = []
         self.objects = objects
         self.viewers: list[Viewer] = []
+        #: OPM-1a. The ``logic_module`` of each ``apply_writes`` call.
+        self.modules: list[str | None] = []
 
     async def get_object_by_name(self, db: Any, name: str, *, package_id: str) -> Any:
         self.calls.append(("get_object", name, package_id))
         return SimpleNamespace(id=f"oid-{name}", name=name) if name in self.objects else None
 
     async def apply_writes(self, db: Any, actor: str, *, package_id: str, writes: list[Any],
-                           viewer: Viewer, via: Any = None) -> list[Any]:
+                           viewer: Viewer, via: Any = None,
+                           logic_module: str | None = None) -> list[Any]:
         self.calls.append(("apply_writes", len(writes), via))
+        self.modules.append(logic_module)
         self.viewers.append(viewer)
         return [SimpleNamespace(id=f"rid-{i}") if w.op != "delete" else True
                 for i, w in enumerate(writes)]

@@ -179,6 +179,11 @@ RESERVED_BLOCKS: dict[str, str] = {"code": "L1", "custom": "L1", "customUi": "L1
 _DATA_KEYS = frozenset({"set", "where", "when", "args"})
 
 _NAME = NAME_PATTERN
+#: OPM-1a. The name of one logic module, as ``logic:<name>`` and the object
+#: option ``writer`` name it. ``gateway.studio.logic.MODULES`` holds modules by
+#: this name. The CHECK ``studio_objects_writer_name`` (migration 562) holds
+#: the same shape.
+LOGIC_NAME = _NAME
 _DASHED = r"[a-z][a-z0-9_-]{0,47}"
 _OPS = "|".join(OBJECT_OPS)
 
@@ -198,7 +203,7 @@ _USES_RE = re.compile(
     rf"(?:object:(?P<obj>{_NAME})\.(?P<op>{_OPS})"
     rf"|integration:(?P<integ>{_NAME}(?:\.{_NAME})?)"
     rf"|workflow:(?P<wf>{UUID_PATTERN})"
-    rf"|logic:(?P<logic>{_NAME})"
+    rf"|logic:(?P<logic>{LOGIC_NAME})"
     rf"|mcp:(?P<mcp_server>{MCP_SERVER_NAME})\.(?P<mcp_tool>{MCP_TOOL_NAME})"
     rf"|(?P<app>{APP_ID_PATTERN})\.(?P<appop>{OP_PATTERN}))"
 )
@@ -372,6 +377,14 @@ class ObjectDef(_Strict):
     access: list[dict[str, Any]] | None = None
     #: The tabs of the record page of this object (STU-AF5b). None means the defaults.
     record: RecordDef | None = None
+    #: OPM-1a. A record of the object never changes and never goes. The store
+    #: and a database trigger refuse an update and a delete. A publish cannot
+    #: turn it off again.
+    append_only: bool = False
+    #: OPM-1a. The one logic module that may create, change and delete records
+    #: of the object. None means any path. The store checks it, and the
+    #: database does not.
+    writer: str | None = Field(default=None, pattern=rf"^{LOGIC_NAME}$")
 
 
 class ActionDef(_Strict):
