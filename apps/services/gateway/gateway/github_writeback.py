@@ -11,7 +11,7 @@ claim, the accept act and the release record.
   from ``live_at``, rounded down to the D194 slot (:func:`release_slot`). The
   only link is the merged pull request of the same repo, on ``live``. Each
   body ends with the hidden marker ``<!-- metorite:sf8:<step> -->``.
-* **The ledger** is ``pm_github_writeback`` (migration 547): one row for each
+* **The ledger** is ``pm_github_writeback`` (migration 557): one row for each
   step of one issue, ``posted`` or ``skipped``. This module is its ONE writer.
 * **The sender** is the detached, idempotent job kind :data:`KIND`. It calls
   GitHub ONLY through ``github_app.installation_call``, with the installation

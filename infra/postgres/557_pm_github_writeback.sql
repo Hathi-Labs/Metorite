@@ -31,7 +31,8 @@
 -- the roles of 130 hold the default privileges.
 -- The number is taken at build time (R1). It is booked for this lane in
 -- ~/lanes/migration-numbers.tsv (547, task 4315). Main held 541 on
--- 2026-11-30. Check it again at merge. The tests find this file by CONTENT,
+-- 2026-11-30. The merge gate renumbered it to 557 above main's 554 (CIV-RN,
+-- 2026-11-30). Check it again at merge. The tests find this file by CONTENT,
 -- never by number.
 --
 -- Fences: tests/unit/test_github_writeback_r8.py (FORCE RLS as a role that is

@@ -419,7 +419,7 @@ def test_the_release_events_table_is_tenant_scoped() -> None:
 
 
 def test_the_github_writeback_ledger_is_tenant_scoped() -> None:
-    """WS-SF SF-8a (``software_factory.md`` §4.3.3, migration 547).
+    """WS-SF SF-8a (``software_factory.md`` §4.3.3, migration 557).
     ``pm_github_writeback`` holds the write-back steps of one organization's
     GitHub issues. It must never be exempt, and the committed policy phase
     must carry it (R5)."""

@@ -1,7 +1,7 @@
 """WS-SF SF-8a — the write-back ledger and the sender against a real Postgres (R8).
 
 Spec: ``project-docs/specs/software_factory.md`` §4.3.3 (task 4315).
-Table: ``pm_github_writeback`` (migration 547). Code: ``gateway/github_writeback.py``.
+Table: ``pm_github_writeback`` (migration 557). Code: ``gateway/github_writeback.py``.
 
 **R8**, a real Postgres: the promoted phase-4 catalog, as the NON-privileged
 role (FORCE RLS). The sender runs through the real job queue: the real

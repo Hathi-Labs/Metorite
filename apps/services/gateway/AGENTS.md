@@ -255,7 +255,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - 🔴 The org comes only from the box setting `RELEASE_RECORD_ORG`, in the pattern of GH-1. With no `RELEASE_RECORD_SECRET` or no org, the route answers 404. Do not add a second HMAC verifier.
    - The route only stores. `projects/work_stage.release_records` derives `release` and `live` when a task is read, and only for a merged GitHub reference. No stage store exists.
    - Fences: `test_release_events_r8.py` (R8), `test_deploy_release_record.py`, `test_work_stage.py`.
-5e. github_writeback.py -- **The write-back to GitHub issues** (SF-8a, `software_factory.md` §4.3, migration 547). Dark behind `GITHUB_WRITEBACK_ORGS`.
+5e. github_writeback.py -- **The write-back to GitHub issues** (SF-8a, `software_factory.md` §4.3, migration 557). Dark behind `GITHUB_WRITEBACK_ORGS`.
    - The detached, idempotent kind `github.writeback` (`effect="send"`) posts one comment for each step: `triaged`, `in_progress` and `live`. At `live` the issue closes. `enqueue_step` is the one producer, and SF-8b calls it from its hooks.
    - 🔴 It calls GitHub ONLY through `github_app.installation_call`, with the installation of `github_sync.installation_of_org`. Never call `github.token_or_none` or `token_for_org` here. An org with no `app` row gets no write.
    - The renderer takes no task text. The words are fixed, and the only link is the merged pull request of the same repo. Do not add model text or a Metorite link.
