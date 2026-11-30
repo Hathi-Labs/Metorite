@@ -1,5 +1,5 @@
 -- ============================================================================
--- 558_agent_box_health_capacity.sql — the capacity fields of the machine
+-- 561_agent_box_health_capacity.sql — the capacity fields of the machine
 -- record (MCAP-1, Metorite task 4489, epic 4487, agent_coordination.md
 -- §3.12.19).
 --
@@ -36,7 +36,8 @@
 --
 -- The number (R1): the branch took 551 when main's top was 541. Main then
 -- took 550 to 554, and open branches held 555 and 557, so the fix round
--- renumbered it to 558 (scripts/renumber_migration.sh). Re-check it at
+-- renumbered it to 558. Main then took 558 and PR 3171 held 560, so it
+-- moved to 561 (scripts/renumber_migration.sh). Re-check it at
 -- merge. Pinned by
 -- tests/unit/test_agent_box_health_r8.py, which finds this file by CONTENT,
 -- never by number.
