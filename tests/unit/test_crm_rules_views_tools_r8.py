@@ -16,6 +16,8 @@ transport, as the member, on the app role, with two organizations:
    view of org B stays.
 5. ``crm_list_rules``, ``crm_list_views`` and ``crm_list_digests`` read the
    rows of the caller's org only.
+6. A chat write of a rule and of a view logs ``via`` ``chat`` in the Change
+   history (``change_log.via_of``), and a web write of each logs ``ui``.
 
 Mutation: build a card from the arguments of the model, or send another id,
 words or filter -> the card and the row differ -> red.
@@ -57,6 +59,10 @@ pytestmark = _DB_GATE
 
 _M = load_agent_module("crm_assistant_rules_views_tools_r8")
 
+#: The internal token of the tool transport. ``change_log.via_of`` reads
+#: ``chat`` only with the agent stamp and this bearer.
+TOKEN = "t3956-test-internal-token-0123456789abcdef"
+
 
 @pytest.fixture
 def rv(af):
@@ -73,7 +79,7 @@ async def _as_tool(p: Any, user: Any, monkeypatch: Any, fn: Any) -> Any:
     """*fn()* through the tool transport, as *user*, on the real router."""
     async def run() -> Any:
         monkeypatch.setattr(_M, "_current_user_email", lambda: user.email)
-        monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "x")
+        monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", TOKEN)
         return await fn()
 
     return await _through_the_crm(p, user, monkeypatch, run)
@@ -264,3 +270,47 @@ async def test_the_digest_read_gives_the_texts_of_the_caller_s_org(rv, app_engin
     out = await _as_tool(p, _user(p.org_a), monkeypatch, lambda: _M.crm_list_digests(12))
     assert out.splitlines()[1:] == [
         f"- The week 2026-11-16 to 2026-11-22: «text of {p.org_a}»"], out
+
+
+# ── Change history: chat or ui ──────────────────────────────────────────────
+
+
+def _vias(p: Any, org: str, area: str) -> list[tuple[str, str]]:
+    return [(r.action, r.via) for r in _q(
+        p, "SELECT action, via FROM crm_change_log WHERE organization_id = "
+           "CAST(:o AS uuid) AND area = :a ORDER BY at, id", o=org, a=area)]
+
+
+async def test_a_chat_write_logs_chat_and_a_web_write_logs_ui(rv, app_engine,
+                                                              monkeypatch) -> None:
+    """Mutation: drop ``via_of`` from a rule or a view route -> a chat row
+    says ``ui`` -> red. The web request carries no stamp and no bearer."""
+    p = rv
+    seed_dewin(p, p.org_a)
+    m1 = member(p.org_a, 1)
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", TOKEN)
+    approve(monkeypatch)
+    # The web: a rule and a view, each added and changed, and the view deleted.
+    rule = (await call(p, m1, "POST", "/crm/rules", {"body": "Web rule", "scope": "me"})).json()
+    assert (await call(p, m1, "PATCH", f"/crm/rules/{rule['id']}",
+                       {"body": "Web rule two"})).status_code == 200
+    view = await call(p, m1, "POST", "/crm/views", {"entity": "leads", "name": "Web view"})
+    assert view.status_code == 201, view.text
+    vid = view.json()["id"]
+    assert (await call(p, m1, "PATCH", f"/crm/views/{vid}", {"name": "Web view two"})
+            ).status_code == 200
+    assert (await call(p, m1, "DELETE", f"/crm/views/{vid}")).status_code == 200
+    # The chat: the same acts through the tools.
+    for fn in (lambda: _M.crm_edit_rule("add", "Chat rule"),
+               lambda: _M.crm_edit_rule("change", "Chat rule two", rule="Chat rule"),
+               lambda: _M.crm_edit_view("add", "leads", "Chat view"),
+               lambda: _M.crm_edit_view("change", "leads", "Chat view",
+                                        new_name="Chat view two"),
+               lambda: _M.crm_delete_view("leads", "Chat view two")):
+        out = await _as_tool(p, m1, monkeypatch, fn)
+        assert "Nothing was changed" not in out, out
+    assert _vias(p, p.org_a, "rule") == [
+        ("create", "ui"), ("change", "ui"), ("create", "chat"), ("change", "chat")]
+    assert _vias(p, p.org_a, "view") == [
+        ("create", "ui"), ("change", "ui"), ("delete", "ui"),
+        ("create", "chat"), ("change", "chat"), ("delete", "chat")]
