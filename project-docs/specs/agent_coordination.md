@@ -2090,7 +2090,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 
 - **Status.** Open, 2026-11-30. An Opus audit said NO-GO on the first row, and this row closes its gaps G1 to G8. The wake rule (G1) is PROPOSED and asked on task 349. The slice ships dark, so a builder may build option A now. If the owner selects option B, the wake rules below change before the merge.
 - **Metorite task.** 349, the task of SW-18.
-- **Rung and demo (G8, §6d of `orchestration_playbook.md`).** Agent review has one rung, Rung 1. Its slices are SW-18a (merged) and SW-18b. The demo task does not exist yet. Its title is `Agent review · Rung 1 demo · an agent's done waits for a person, who approves it or sends it back`, with the tag `Demo`. The demo script:
+- **Rung and demo (G8, §6d of `orchestration_playbook.md`).** Agent review has one rung, Rung 1. Its slices are SW-18a (merged) and SW-18b. The demo is task 4582, `Agent review · Rung 1 demo · an agent's done waits for a person, who approves it or sends it back`, with the tag `Demo`. The demo script:
   1. On the pilot org, `AGENT_REVIEW_ENABLED` is on and `AGENT_POLICY_ORGS` names the org. A lead sets `review_required` on one project.
   2. An agent sets a task to done. The task lands in "In review".
   3. The reviewer sends `request_changes` with a comment. No screen and no chat tool exist, so the reviewer calls the route. Rule 2 of §6d allows this manual step.
@@ -2173,7 +2173,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 
 #### SW-18c · The reviewer in the chat
 
-- **Status.** Open, 2026-11-30. No task yet.
+- **Status.** Open, 2026-11-30. Task 4581.
 - **Scope.** A chat tool `approve_agent_work` with one card for approve and for request changes, on the route of SW-18a and SW-18b. One bell to the reviewer when a wait starts.
 - **Rung.** Rung 2 of Agent review.
 - **Risk.** HIGH (a write authority rule). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18b.
