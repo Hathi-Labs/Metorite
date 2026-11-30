@@ -49,6 +49,8 @@ screening. Those are ``/workflows`` nodes (D6), added when email capture
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -236,15 +238,22 @@ async def load_triage_status(db: Any, root_id: str) -> Any:
     })
 
 
-async def _load_wrapper(db: Any, task_id: str) -> Any:
+async def _load_wrapper(db: Any, task_id: str, *, lock: bool = False) -> Any:
     """The task's wrapper, or 404.
 
     Reached only AFTER `load_visible_task` has said yes, so this 404 means
     "that task never came through the front door" — R5 already collapsed
     "not yours" into the task load above it.
+
+    SF-4 review (P2-4): each ruling passes ``lock=True``. The row lock holds
+    to the end of the transaction, so two rulings on one item run one after
+    the other. The second one then reads the state that the first one wrote.
     """
     row = (await db.execute(
-        text("SELECT * FROM pm_intake WHERE task_id = CAST(:tid AS uuid)"),
+        text(
+            "SELECT * FROM pm_intake WHERE task_id = CAST(:tid AS uuid)"
+            + (" FOR UPDATE" if lock else "")
+        ),
         {"tid": task_id},
     )).fetchone()
     if row is None:
@@ -294,8 +303,12 @@ _ATTACH_LINK_SQL = (
 )
 
 #: The timeline line on the known bug. It names no task text: a member who
-#: sees the bug may not see the intake item. The meta holds ids and labels.
+#: sees the bug may not see the intake item. Its meta holds the count and a
+#: short label only (`reporter_label`), never an id or a `source_ref`.
 REPORTED_AGAIN_BODY = "Reported again"
+
+#: The longest reporter label that the bug's timeline keeps.
+MAX_REPORTER_LABEL = 80
 
 
 async def report_count(db: Any, bug_id: str) -> int:
@@ -308,23 +321,58 @@ async def report_count(db: Any, bug_id: str) -> int:
     return 1 + len(rows)
 
 
-def reporter_of(wrapper: Any) -> dict[str, Any]:
-    """Who reported the intake item, as ids and short labels only.
+def reporter_label(wrapper: Any) -> str | None:
+    """The one short label of who reported the intake item.
 
-    The member who captured it is `created_by`. An outside capture names its
-    channel in `source` and `source_ref`. The label follows `describeSource`
-    of `lib/intake.ts`: "source · ref", or the one that is set, or the member.
+    SF-4 review (P2-1). The label goes on the timeline of the known bug, and a
+    reader of the bug may not see the intake item. So an outside capture
+    gives its `source` word alone, such as "email", and never its
+    `source_ref`. A capture with no source gives the member who captured it.
+    The label is cut to :data:`MAX_REPORTER_LABEL` characters.
     """
-    who = getattr(wrapper, "created_by", None)
-    source = (getattr(wrapper, "source", None) or "").strip() or None
-    ref = (getattr(wrapper, "source_ref", None) or "").strip() or None
-    channel = " · ".join(part for part in (source, ref) if part) or None
-    return {
-        "reporter": who,
-        "reporter_source": source,
-        "reporter_ref": ref,
-        "reporter_label": channel or who,
-    }
+    source = (getattr(wrapper, "source", None) or "").strip()
+    who = (getattr(wrapper, "created_by", None) or "").strip()
+    label = source or who
+    return label[:MAX_REPORTER_LABEL] or None
+
+
+def _meta_of(row: Any) -> dict[str, Any]:
+    """An activity's meta as a dict. A driver may hand back the JSON text."""
+    meta = getattr(row, "meta", None)
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _newest_duplicate_ruling(rows: list[Any]) -> dict[str, Any]:
+    """The meta of the newest 'duplicate' ruling of an item, or {}."""
+    rulings = [r for r in rows if _meta_of(r).get("intake") == "duplicate"]
+    if not rulings:
+        return {}
+    return _meta_of(max(rulings, key=lambda r: (str(r.created_at), str(r.id))))
+
+
+def _as_instant(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+#: The system activities of one item. The undo picks the newest ruling in
+#: Python: the meta is JSON, and the item has few such rows.
+_ITEM_RULINGS_SQL = (
+    "SELECT id, meta, created_at FROM pm_activities "
+    "WHERE task_id = CAST(:tid AS uuid) AND type = 'system'"
+)
+
+#: Does the link that the ruling names still exist?
+_LINK_BY_ID_SQL = "SELECT id FROM pm_task_links WHERE id = CAST(:lid AS uuid)"
 
 
 # ── Capture ─────────────────────────────────────────────────────────────────
@@ -491,7 +539,7 @@ async def accept_intake(
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
         await assert_task_project_open(db, task)
-        wrapper = await _load_wrapper(db, task_id)
+        wrapper = await _load_wrapper(db, task_id, lock=True)
         _require_queue_state(wrapper)
 
         # The lane it is accepted INTO comes from the set the task's own
@@ -540,7 +588,7 @@ async def decline_intake(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
-        wrapper = await _load_wrapper(db, task_id)
+        wrapper = await _load_wrapper(db, task_id, lock=True)
         _require_queue_state(wrapper)
 
         task = await update_row(db, "pm_tasks", task_id, {"archived_at": now()})
@@ -571,8 +619,9 @@ async def duplicate_intake(
 
     WS-SF SF-4: ``attach: true`` does more in the SAME transaction. It writes
     the `duplicates` link (intake item to known bug) through the one link
-    writer, and one `system` activity on the known bug that names the
-    reporter. It answers the report count. It writes no watcher, no assignee
+    writer, and one `system` activity on the known bug with the count and a
+    short reporter label (no id, no `source_ref`). The ruling on the item
+    records the link for the undo. It answers the report count. It writes no watcher, no assignee
     and no mail: the verdict suggests, a member acts (D-PC-13, D237.3).
     """
     original = str(payload.duplicate_of_task_id)
@@ -584,7 +633,7 @@ async def duplicate_intake(
         vis = await resolve_visibility(db, user)
         await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
         known = await load_visible_task(db, vis, original)
-        wrapper = await _load_wrapper(db, task_id)
+        wrapper = await _load_wrapper(db, task_id, lock=True)
         _require_queue_state(wrapper)
         if payload.attach:
             # The attach writes on the known bug too, so its project must
@@ -596,26 +645,42 @@ async def duplicate_intake(
             "status": "duplicate", "duplicate_of_task_id": original,
             "snoozed_until": None,
         })
-        await record_activity(
-            db, activity_type="system", created_by=actor(user),
-            task_id=task_id, body="Marked duplicate at intake",
-            meta={"intake": "duplicate", "duplicate_of_task_id": original},
-        )
-        result = _shape(task, wrapper)
+        # The ruling's own record. `archived_at` lets the undo see an
+        # archive that came later for another reason (SF-4 review, P3).
+        ruling: dict[str, Any] = {
+            "intake": "duplicate", "duplicate_of_task_id": original,
+            "archived_at": wire(getattr(task, "archived_at", None)),
+        }
+        link_id: str | None = None
         if payload.attach:
+            # SF-4 review (P2-3). A member may have made this link by hand.
+            # The attach then reuses it, and the undo must keep it.
+            preexisting = (await db.execute(
+                text(_ATTACH_LINK_SQL), {"src": task_id, "tgt": original},
+            )).fetchone() is not None
             # The direction of the section comment above: source = the
             # intake item, target = the known bug.
             link_id = await insert_task_link(
                 db, task_id, original, "duplicates", by=actor(user),
             )
+            # Only readers of the ITEM see this row, so the link id is safe here.
+            ruling.update({
+                "attached": True, "link_id": link_id,
+                "attached_link_preexisting": preexisting,
+            })
+        await record_activity(
+            db, activity_type="system", created_by=actor(user),
+            task_id=task_id, body="Marked duplicate at intake", meta=ruling,
+        )
+        result = _shape(task, wrapper)
+        if payload.attach:
             count = await report_count(db, original)
+            # SF-4 review (P2-1). The bug's row holds the count and a short
+            # label only: no id and no `source_ref` of the intake item.
             await record_activity(
                 db, activity_type="system", created_by=actor(user),
                 task_id=original, body=REPORTED_AGAIN_BODY,
-                meta={
-                    "intake": "attached", "duplicate_task_id": str(task_id),
-                    "report_count": count, **reporter_of(wrapper),
-                },
+                meta={"report_count": count, "reporter_label": reporter_label(wrapper)},
             )
             result["link_id"] = link_id
             result["report_count"] = count
@@ -636,15 +701,20 @@ async def undo_duplicate_intake(
     WS-SF SF-4 (`software_factory.md` §3.4). No other route restores a
     duplicate-archived item: `unarchive_task` clears `archived_at` and leaves
     the wrapper at `duplicate`, so the queue never shows it again. Legal only
-    from `duplicate`. The `duplicates` link of the attach goes through the one
-    link remover, which writes a `link` activity on each end. A signed agent
-    must see the far end of that link, as `delete_link` asks.
+    from `duplicate`.
+
+    SF-4 review. Only the `link_id` that the newest ruling recorded goes,
+    through the one link remover (a `link` activity on each end). A plain
+    ruling names no link, and a link that existed before the attach stays
+    (`link_kept`). A found link that the caller cannot remove is a 404 before
+    any write: a signed agent must see the far end, as `delete_link` asks. An
+    archive after the ruling is a 422, so the undo never takes it away.
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
         await assert_task_project_open(db, task)
-        wrapper = await _load_wrapper(db, task_id)
+        wrapper = await _load_wrapper(db, task_id, lock=True)
         state = getattr(wrapper, "status", None)
         if state != "duplicate":
             raise HTTPException(
@@ -660,16 +730,38 @@ async def undo_duplicate_intake(
             )
         before = getattr(wrapper, "duplicate_of_task_id", None)
         original = str(before) if before is not None else None
+        meta = _newest_duplicate_ruling(list((await db.execute(
+            text(_ITEM_RULINGS_SQL), {"tid": task_id},
+        )).fetchall()))
+        # SF-4 review (P3). An archive after the ruling has another reason,
+        # and the undo must not take it away.
+        ruled_at = _as_instant(meta.get("archived_at"))
+        archived_at = _as_instant(getattr(task, "archived_at", None))
+        if ruled_at is not None and archived_at is not None and archived_at != ruled_at:
+            raise HTTPException(
+                status_code=422,
+                detail="This item was archived again after the duplicate ruling. "
+                       "Restore it from the archive first.",
+            )
+        # SF-4 review (P2-3). Only the link that the attach wrote goes. A
+        # plain ruling names no link, and a reused hand-made link stays.
+        link_id = meta.get("link_id") if meta.get("attached") else None
+        kept = bool(link_id) and bool(meta.get("attached_link_preexisting"))
         removed = False
-        if original is not None:
-            link = (await db.execute(
-                text(_ATTACH_LINK_SQL), {"src": task_id, "tgt": original},
+        if link_id and not kept:
+            found = (await db.execute(
+                text(_LINK_BY_ID_SQL), {"lid": str(link_id)},
             )).fetchone()
-            if link is not None:
+            if found is not None:
                 removed = await delete_task_link(
-                    db, task_id, str(link.id), by=actor(user),
+                    db, task_id, str(link_id), by=actor(user),
                     far_end_vis=vis if getattr(user, "agent", None) is not None else None,
                 )
+                if not removed:
+                    # SF-4 review (P2-2). A signed agent whose pin hides the
+                    # far end. The DELETE matched nothing, so nothing is
+                    # written yet. Answer as `delete_link` does.
+                    raise HTTPException(status_code=404, detail="Link not found")
 
         restored = await update_row(db, "pm_tasks", task_id, {"archived_at": None})
         # WS-SF SF-1. An unarchive opens the vector row again, as in
@@ -683,10 +775,11 @@ async def undo_duplicate_intake(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id, body="Returned to intake",
             meta={"intake": "restored", "duplicate_of_task_id": original,
-                  "link_removed": removed},
+                  "link_removed": removed, "link_kept": kept},
         )
         result = _shape(restored, wrapper)
         result["link_removed"] = removed
+        result["link_kept"] = kept
 
     await emit("pm.intake.restored", {
         "task_id": task_id, "duplicate_of_task_id": original,
@@ -715,7 +808,7 @@ async def snooze_intake(
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
         await assert_task_project_open(db, task)
-        wrapper = await _load_wrapper(db, task_id)
+        wrapper = await _load_wrapper(db, task_id, lock=True)
         _require_queue_state(wrapper)
 
         wrapper = await update_row(db, "pm_intake", str(wrapper.id), {

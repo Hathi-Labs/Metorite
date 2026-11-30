@@ -282,23 +282,37 @@ With no rows, the rail looks and acts as it did before.
    bug. No column and no table holds it.
 3. The attach writes the link through `relations.insert_task_link`, in the
    transaction of the ruling.
-4. The activity on the bug holds ids and a short label of the reporter. It
-   holds no text of the intake item.
-5. The attach writes no watcher, no assignee and no mail (D-PC-13).
-6. The undo is legal only from the status `duplicate`. It removes the link
-   through `relations.delete_task_link` and puts the item back in the queue.
-   No route did this before. `unarchive_task` leaves the wrapper at
-   `duplicate`.
-7. The rail remembers an undone pair in the browser, under the key
-   `cc-triage-undone:<project id>`.
-8. Dismiss changes nothing on the server.
-9. Accept on a new bug uses the accept route, into the default lane. No
-   route takes a project, an epic and a rung in one call. So the suggestion
-   shows as words, and the member moves the task.
-10. A candidate that the member cannot open hides the verdict line (D12).
+4. The activity on the bug holds the report count and one short label. The
+   label is the `source` word of an outside capture, such as "email". For a
+   member capture, it is the member. It holds at most 80 characters.
+5. The activity on the bug holds no id, no `source_ref` and no text of the
+   intake item. A reader of the bug may not see the item.
+6. The attach writes no watcher, no assignee and no mail (D-PC-13).
+7. The ruling activity on the intake item records `link_id` and
+   `attached`. It also records `attached_link_preexisting` when a member made
+   the link by hand before. Only readers of the item see this row.
+8. The undo is legal only from the status `duplicate`. It puts the item back
+   in the queue. No route did this before. `unarchive_task` leaves the
+   wrapper at `duplicate`.
+9. The undo reads the newest ruling activity of the item. It removes only
+   that `link_id`, through `relations.delete_task_link`.
+10. The undo removes no link after a plain ruling. It keeps a link that
+    existed before the attach, and it answers `link_kept: true`.
+11. The undo answers 404 when it finds the link and cannot remove it. This
+    happens to a signed agent whose pin hides the bug. Nothing is written.
+12. The undo answers 422 when the item was archived again after the ruling.
+13. Each of the five rulings locks the `pm_intake` row (`FOR UPDATE`). So
+    two rulings on one item run one after the other.
+14. The rail remembers an undone pair in the browser, under the key
+    `cc-triage-undone:<project id>`.
+15. Dismiss changes nothing on the server.
+16. Accept on a new bug uses the accept route, into the default lane. No
+    route takes a project, an epic and a rung in one call. So the suggestion
+    shows as words, and the member moves the task.
+17. A candidate that the member cannot open hides the verdict line (D12).
 
-**Gap, recorded and not fixed:** a member can make a `duplicates` link by
-hand. An attach onto that link reuses it, and the undo then removes it.
+**Gap, recorded and not fixed:** after an undo, the "Reported again" row on
+the bug keeps its old count. The live count is correct.
 
 **Verify:**
 

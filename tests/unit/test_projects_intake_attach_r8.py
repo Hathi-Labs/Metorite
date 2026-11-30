@@ -14,6 +14,12 @@ the member, through the internal bearer. It proves on Postgres:
 * a known bug that the member cannot see is a 404, and nothing is written
 * the undo removes the one link, un-archives the item, and puts it back in
   the queue, and a second report link stays
+* a member of a second organization cannot attach to the bug (404, RLS)
+* a second attach of the same item is 422, and the count stays
+* a private intake item leaves no title and no ``source_ref`` on the bug
+* the undo of a merged item is 422
+* the undo keeps a hand-made link after a plain ruling, and after an attach
+  that reused it (SF-4 review, P2-3)
 
 Run, on a PRIVATE database::
 
@@ -40,6 +46,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("sqlalchemy")
@@ -56,6 +63,34 @@ live = t.live
 redis_fake = t.redis_fake
 
 SECRET = "Payroll export shows the salary of each board member"
+
+
+EVE = "eve@mcpwrites.test"  # an active member of the second organization
+
+
+async def _send_as(live, who: str, method: str, path: str,
+                   body: dict[str, Any] | None = None) -> httpx.Response:
+    """One request as member *who*, through the internal bearer."""
+    import json
+
+    from gateway.main import app as gateway_app
+
+    raw = json.dumps(body).encode() if body is not None else b""
+    headers = {"Authorization": f"Bearer {t.INTERNAL}", "X-User-Email": who,
+               "Content-Type": "application/json"}
+
+    async def go() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.request(method, path, headers=headers, content=raw)
+    return await t._in_scope(live, go)
+
+
+def _hand_link(live, item: str, bug: str) -> None:
+    live.seeder.one(
+        "INSERT INTO pm_task_links (source_task_id, target_task_id, link_type, created_by)"
+        " VALUES (CAST(:s AS uuid), CAST(:t AS uuid), 'duplicates', :a) RETURNING id",
+        s=item, t=bug, a=w.OWNER)
 
 
 def _q(live, sql: str, **params: Any) -> list[Any]:
@@ -129,11 +164,12 @@ class TestTheAttachOnARealDatabase:
 
         rows = _q(live, "SELECT body, meta::text AS meta FROM pm_activities"
                         " WHERE task_id = CAST(:b AS uuid)", b=bug)
-        attached = [r for r in rows if '"attached"' in r.meta]
+        attached = [r for r in rows if r.body == "Reported again"]
         assert len(attached) == 1
-        assert attached[0].body == "Reported again"
-        assert '"reporter_label": "email · ann@client.test"' in attached[0].meta
-        assert item in attached[0].meta
+        # P2-1: the source word only. No id and no source_ref of the item.
+        assert '"reporter_label": "email"' in attached[0].meta
+        assert item not in attached[0].meta
+        assert "ann@client.test" not in attached[0].meta
         for r in rows:
             assert SECRET not in (r.body or "") and SECRET not in r.meta
 
@@ -181,3 +217,101 @@ class TestTheAttachOnARealDatabase:
         item = await _capture(live, "sf4 undo pending")
         sent = await _post(live, f"/projects/intake/{item}/undo-duplicate", {})
         assert sent.status_code == 422, sent.text
+
+    async def test_a_second_organization_cannot_attach_to_the_bug(self, live):
+        bug = _bug(live, "sf4 org one bug")
+        (org2,) = [r.organization_id for r in _q(
+            live, "SELECT organization_id::text AS organization_id FROM app_user"
+                  " WHERE email = :e", e=EVE)]
+        other = w._Seeder(live.admin, org2)
+        other.number = 900_000
+        project = other.project(f"SF4 org two {uuid.uuid4().hex[:6]}", in_space=True)
+        other.one("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                  " organization_id) VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid))"
+                  " RETURNING project_id", p=project, s=EVE, a=w.OWNER, o=org2)
+        made = await _send_as(live, EVE, "POST", "/projects/intake",
+                              {"project_id": project, "title": "sf4 org two item"})
+        assert made.status_code == 201, made.text
+        item = made.json()["task"]["id"]
+
+        sent = await _send_as(live, EVE, "POST", f"/projects/intake/{item}/duplicate",
+                              {"duplicate_of_task_id": bug, "attach": True})
+
+        assert sent.status_code == 404, sent.text
+        assert _links_to(live, bug) == []
+        seen = await _send_as(live, EVE, "GET", f"/projects/tasks/{bug}")
+        assert seen.status_code == 404
+
+    async def test_a_replay_is_422_and_the_count_stays(self, live):
+        bug = _bug(live, "sf4 replay")
+        item = await _capture(live, "sf4 replay item")
+        assert (await _attach(live, item, bug)).json()["report_count"] == 2
+
+        again = await _attach(live, item, bug)
+
+        assert again.status_code == 422, again.text
+        assert len(_links_to(live, bug)) == 1
+        reported = _q(live, "SELECT id FROM pm_activities WHERE task_id = CAST(:b AS uuid)"
+                            " AND body = 'Reported again'", b=bug)
+        assert len(reported) == 1
+
+    async def test_a_private_item_leaves_no_title_and_no_ref_on_the_bug(self, live):
+        s = live.seeder
+        private = s.project(f"SF4 private {uuid.uuid4().hex[:6]}", in_space=True)
+        title = f"sf4 private {SECRET}"
+        made = await _post(live, "/projects/intake", {
+            "project_id": private, "title": title, "description": SECRET,
+            "source": "email", "source_ref": "secret-thread-ref-77",
+        })
+        assert made.status_code == 201, made.text
+        item = made.json()["task"]["id"]
+        bug = _bug(live, "sf4 private bug")
+
+        assert (await _attach(live, item, bug)).status_code == 200
+
+        for r in _q(live, "SELECT body, meta::text AS meta FROM pm_activities"
+                          " WHERE task_id = CAST(:b AS uuid)", b=bug):
+            dumped = f"{r.body} {r.meta}"
+            assert SECRET not in dumped
+            assert "secret-thread-ref-77" not in dumped
+            if r.body == "Reported again":
+                assert item not in dumped
+
+    async def test_the_undo_of_a_merged_item_is_422(self, live):
+        bug = _bug(live, "sf4 merged")
+        item = await _capture(live, "sf4 merged item")
+        assert (await _attach(live, item, bug)).status_code == 200
+        live.seeder.one("UPDATE pm_tasks SET merged_into_task_id = CAST(:b AS uuid)"
+                        " WHERE id = CAST(:t AS uuid) RETURNING id", b=bug, t=item)
+
+        sent = await _post(live, f"/projects/intake/{item}/undo-duplicate", {})
+
+        assert sent.status_code == 422, sent.text
+        assert len(_links_to(live, bug)) == 1
+
+    async def test_the_undo_after_a_plain_ruling_keeps_a_hand_made_link(self, live):
+        bug = _bug(live, "sf4 hand plain")
+        item = await _capture(live, "sf4 hand plain item")
+        _hand_link(live, item, bug)
+        assert (await _attach(live, item, bug, attach=False)).status_code == 200
+
+        sent = await _post(live, f"/projects/intake/{item}/undo-duplicate", {})
+
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["link_removed"] is False
+        assert len(_links_to(live, bug)) == 1
+
+    async def test_the_undo_after_an_attach_that_reused_a_hand_made_link_keeps_it(self, live):
+        bug = _bug(live, "sf4 hand reuse")
+        item = await _capture(live, "sf4 hand reuse item")
+        _hand_link(live, item, bug)
+        assert (await _attach(live, item, bug)).status_code == 200
+
+        sent = await _post(live, f"/projects/intake/{item}/undo-duplicate", {})
+
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["link_kept"] is True
+        assert len(_links_to(live, bug)) == 1
+        (row,) = _q(live, "SELECT i.status FROM pm_intake i"
+                          " WHERE i.task_id = CAST(:t AS uuid)", t=item)
+        assert row.status == "pending"

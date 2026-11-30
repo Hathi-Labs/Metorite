@@ -55,6 +55,11 @@ def _bug_activities(db, bug) -> list[dict]:
     return [a for a in db.activities("system") if str(a.get("task_id")) == str(bug.id)]
 
 
+def _reported(db, bug) -> list[dict]:
+    return [a for a in _bug_activities(db, bug)
+            if a.get("body") == pm_intake.REPORTED_AGAIN_BODY]
+
+
 def _world(db):
     project, todo = _workspace(db)
     triage = _triage(db, project)
@@ -103,13 +108,16 @@ async def test_attach_writes_the_link_the_activity_and_the_count(db, events) -> 
     assert result["link_id"] == str(link["id"])
     assert result["intake"]["status"] == "duplicate"
     assert result["task"]["archived_at"] is not None
-    (reported,) = [
-        a for a in _bug_activities(db, bug) if a["meta"].get("intake") == "attached"
-    ]
-    assert reported["body"] == pm_intake.REPORTED_AGAIN_BODY
-    assert reported["meta"]["duplicate_task_id"] == str(item.id)
-    assert reported["meta"]["reporter"] == "owner@fracktal.in"
+    (reported,) = _reported(db, bug)
+    assert reported["meta"]["reporter_label"] == "owner@fracktal.in"
     assert reported["meta"]["report_count"] == 2
+    # The ruling on the ITEM records the link, for the undo.
+    (ruling,) = [a for a in db.activities("system")
+                 if str(a["task_id"]) == str(item.id)
+                 and a["meta"].get("intake") == "duplicate"]
+    assert ruling["meta"]["attached"] is True
+    assert ruling["meta"]["link_id"] == str(link["id"])
+    assert ruling["meta"]["attached_link_preexisting"] is False
     assert ("pm.intake.duplicate", {
         "task_id": str(item.id), "duplicate_of_task_id": str(bug.id), "attached": True,
     }) in events
@@ -139,20 +147,38 @@ async def test_the_count_reads_only_links_that_point_at_the_bug(db, events) -> N
     assert await pm_intake.report_count(db, str(other.id)) == 2
 
 
-async def test_an_outside_capture_names_its_channel(db, events) -> None:
+SECRET_REF = "board-only-thread-" + "x" * 200 + "-salaries"
+
+
+async def test_the_bug_row_holds_no_item_id_and_no_source_ref(db, events) -> None:
+    """P2-1. A reader of the bug may not see the item, and no read filters a
+    `system` row. So the row holds the count and the source word only."""
     project, _, triage, bug = _world(db)
     item = db.seed_task(project.id, triage.id, title="From mail")
     db.seed("pm_intake", task_id=item.id, status="pending",
-            created_by="owner@fracktal.in", source="email", source_ref="ann@client.test")
+            created_by="owner@fracktal.in", source="email", source_ref=SECRET_REF)
 
     await _attach(item, bug)
 
-    (reported,) = [
-        a for a in _bug_activities(db, bug) if a["meta"].get("intake") == "attached"
-    ]
-    assert reported["meta"]["reporter_source"] == "email"
-    assert reported["meta"]["reporter_ref"] == "ann@client.test"
-    assert reported["meta"]["reporter_label"] == "email · ann@client.test"
+    (reported,) = _reported(db, bug)
+    meta = {k: v for k, v in reported["meta"].items() if k != "via"}
+    assert set(meta) == {"report_count", "reporter_label"}
+    assert meta["reporter_label"] == "email"
+    dumped = repr(reported)
+    assert str(item.id) not in dumped
+    assert "board-only-thread" not in dumped
+
+
+async def test_a_long_source_word_is_cut_to_80(db, events) -> None:
+    project, _, triage, bug = _world(db)
+    item = db.seed_task(project.id, triage.id, title="From a long source")
+    db.seed("pm_intake", task_id=item.id, status="pending",
+            created_by="owner@fracktal.in", source="s" * 300, source_ref="r")
+
+    await _attach(item, bug)
+
+    (reported,) = _reported(db, bug)
+    assert reported["meta"]["reporter_label"] == "s" * pm_intake.MAX_REPORTER_LABEL
 
 
 async def test_the_bug_activity_carries_no_intake_text(db, events) -> None:
@@ -258,3 +284,128 @@ async def test_undo_on_an_unseen_item_is_404(db, events) -> None:
         await pm_intake.undo_duplicate_intake(str(item.id), user=member)
     assert exc.value.status_code == 404
     assert len(_links(db)) == 1
+
+
+def _hand_link(db, item, bug) -> None:
+    db.seed("pm_task_links", source_task_id=item.id, target_task_id=bug.id,
+                   link_type="duplicates")
+
+
+async def test_undo_after_a_plain_ruling_keeps_a_hand_made_link(db, events) -> None:
+    """P2-3. An old ruling names no link, so the undo removes none."""
+    project, _, triage, bug = _world(db)
+    item = _captured(db, project, triage)
+    _hand_link(db, item, bug)
+    await _attach(item, bug, attach=False)
+
+    result = await pm_intake.undo_duplicate_intake(str(item.id), user=USER)
+
+    assert len(_links(db)) == 1
+    assert result["link_removed"] is False and result["link_kept"] is False
+    assert result["intake"]["status"] == "pending"
+
+
+async def test_undo_after_an_attach_that_reused_a_hand_made_link_keeps_it(db, events) -> None:
+    project, _, triage, bug = _world(db)
+    item = _captured(db, project, triage)
+    _hand_link(db, item, bug)
+    await _attach(item, bug)
+    (ruling,) = [a for a in db.activities("system")
+                 if a["meta"].get("intake") == "duplicate"]
+    assert ruling["meta"]["attached_link_preexisting"] is True
+
+    result = await pm_intake.undo_duplicate_intake(str(item.id), user=USER)
+
+    assert len(_links(db)) == 1
+    assert result["link_kept"] is True and result["link_removed"] is False
+    assert result["intake"]["status"] == "pending"
+    assert result["task"]["archived_at"] is None
+
+
+async def test_undo_removes_only_the_link_id_of_the_ruling(db, events) -> None:
+    project, _, triage, bug = _world(db)
+    item = _captured(db, project, triage)
+    result = await _attach(item, bug)
+    # Another link of the item that the attach did not write.
+    other = db.seed_task(project.id, triage.id, title="Other bug")
+    db.seed("pm_task_links", source_task_id=item.id, target_task_id=other.id,
+            link_type="duplicates")
+
+    await pm_intake.undo_duplicate_intake(str(item.id), user=USER)
+
+    left = _links(db)
+    assert [str(r["target_task_id"]) for r in left] == [str(other.id)]
+    assert result["link_id"] not in {str(r["id"]) for r in left}
+
+
+async def test_a_link_that_cannot_be_removed_is_404_before_any_write(
+    db, events, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-2. A signed agent whose pin hides the far end: the DELETE matches
+    nothing. The undo answers 404 and restores nothing."""
+    project, _, triage, bug = _world(db)
+    item = _captured(db, project, triage)
+    await _attach(item, bug)
+
+    async def hidden_far_end(*_args, **_kwargs) -> bool:
+        return False
+
+    monkeypatch.setattr(pm_intake, "delete_task_link", hidden_far_end)
+    with pytest.raises(HTTPException) as exc:
+        await pm_intake.undo_duplicate_intake(str(item.id), user=USER)
+    assert exc.value.status_code == 404
+    assert len(_links(db)) == 1
+    assert db.rows("pm_intake")[0]["status"] == "duplicate"
+    row = next(r for r in db.rows("pm_tasks") if str(r["id"]) == str(item.id))
+    assert row["archived_at"] is not None
+
+
+async def test_undo_refuses_an_archive_after_the_ruling(db, events) -> None:
+    """P3. An archive after the ruling has its own reason. The undo keeps it."""
+    from datetime import timedelta
+
+    project, _, triage, bug = _world(db)
+    item = _captured(db, project, triage)
+    await _attach(item, bug)
+    row = next(r for r in db.rows("pm_tasks") if str(r["id"]) == str(item.id))
+    row["archived_at"] = row["archived_at"] + timedelta(hours=1)
+
+    with pytest.raises(HTTPException) as exc:
+        await pm_intake.undo_duplicate_intake(str(item.id), user=USER)
+    assert exc.value.status_code == 422
+    assert "archived again" in str(exc.value.detail)
+    assert len(_links(db)) == 1
+
+
+_LOCKED = "SELECT * FROM pm_intake WHERE task_id = CAST(:tid AS uuid) FOR UPDATE"
+
+
+async def test_each_ruling_locks_the_wrapper_and_the_reads_do_not(db, events) -> None:
+    """P2-4. Two rulings on one item run one after the other."""
+    project, todo, triage, bug = _world(db)
+    accepted = _captured(db, project, triage)
+    declined = _captured(db, project, triage)
+    doubled = _captured(db, project, triage)
+    snoozed = _captured(db, project, triage)
+
+    def locked_since(mark: int) -> int:
+        return sum(1 for st in db.statements[mark:] if _LOCKED in st)
+
+    for act in (
+        lambda: pm_intake.accept_intake(
+            str(accepted.id), pm_intake.AcceptIn(status_id=str(todo.id)), user=USER),
+        lambda: pm_intake.decline_intake(str(declined.id), user=USER),
+        lambda: _attach(doubled, bug),
+        lambda: pm_intake.snooze_intake(
+            str(snoozed.id), pm_intake.SnoozeIn(until="2099-01-01T09:00:00Z"), user=USER),
+        lambda: pm_intake.undo_duplicate_intake(str(doubled.id), user=USER),
+    ):
+        mark = len(db.statements)
+        await act()
+        assert locked_since(mark) == 1
+
+    mark = len(db.statements)
+    await pm_intake.list_intake(user=USER, page=page())
+    await pm_intake.capture_intake(
+        pm_intake.IntakeIn(project_id=str(project.id), title="Fresh"), user=USER)
+    assert not any("FOR UPDATE" in st and "pm_intake" in st for st in db.statements[mark:])
