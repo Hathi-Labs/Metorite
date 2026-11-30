@@ -1833,7 +1833,8 @@ def agent_focus_clause(focus: str) -> str:
       ``AGENT_QUESTIONS_ORGS`` on for the bound tenant, it reads
       ``agent_runs.person_may_answer_sql`` instead, so "Waiting on me" and the
       list "For me" name the same people (§12.8, D-EA-14). The creator of the
-      task then counts too. It also reads ``agent_runs.listed_question_sql``
+      task then counts too, and so does the person that the open question
+      names in ``for`` (AP-16, D239). It also reads ``agent_runs.listed_question_sql``
       over the task's one open run. So a closed task counts in neither, and a
       typed archive request counts for the run's member only, in both.
     * ``held`` and ``free`` (SW-5): the lease. ``free`` is :func:`unheld_clause`,
@@ -1868,11 +1869,13 @@ def agent_focus_clause(focus: str) -> str:
                 person_may_answer_sql,
             )
 
-            # The pill row has no run id. A task has one open run at most
-            # (`pm_agent_runs_one_open_per_task`), so the awaiting run of the
-            # task is the run of the pill.
+            # The pill row names its run `run_id`. A task has one open run at
+            # most (`pm_agent_runs_one_open_per_task`), so the awaiting run of
+            # the task is the run of the pill. AP-16 reads the run id for the
+            # person that the open question is for.
             return _state_exists(
-                f"s.state = 'awaiting' AND {person_may_answer_sql('s', me=AGENT_FOCUS_ME)}"
+                "s.state = 'awaiting' AND "
+                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id')}"
                 " AND EXISTS (SELECT 1 FROM pm_agent_runs qr"
                 " WHERE qr.task_id = s.task_id AND qr.task_id IS NOT NULL"
                 f" AND qr.status = 'awaiting'"
