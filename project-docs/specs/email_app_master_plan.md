@@ -1,5 +1,15 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-11-28, a dead mailbox waits (task 4211, §5 row 2.10).** Built on branch `mail-reconnect`, not merged. No flag and no migration. A mailbox whose sign-in failed waits 1 hour, then 6 hours, then 24 hours, and a restart keeps the wait. The banner says who stopped the access and since when.
+
+> **Dated 2026-11-27, the IMAP trash moves the right mail (task 4025, §18.13.3).** Merged in #2923. Task 4095 adds a check of the Message-ID, so a stale UID moves no mail. It is built on branch `imap4095`, not merged. No flag, because it fixes a data loss.
+>
+> **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
+>
+> **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
+>
+> **Dated 2026-11-26, Discard asks about the earlier draft (task 3978, §18.13.1).** Merged in #2893, dark behind the same flag. The card of `edit_draft` and the new-mail card ask "Keep the earlier draft, or delete it?".
+
 > **Dated 2026-11-17, a chat mail is Markdown (task 3605, §18.12).** Built, not merged. The send of a chat mail carries a text part and an HTML part. A draft keeps the text only.
 
 > **Dated 2026-11-11, `email_knowledge` (D105, WS-KS).** KS-12 (task 2726) moves email reading to the one read seam. It stops new writes to `email_knowledge`.
@@ -260,6 +270,29 @@ confirm — see memory note on verifying-after-a-cycle).
 | 2.11 ✅ | `provider_session()` context helper (instantiate → authenticate → persist rotated creds on exit) replacing the boilerplate copies. **DONE (#139 + #144 + #150):** `core.provider_session` async CM (persists rotated creds in a `finally` only on clean exit; `user_email=None` = unscoped background mode via `_provider_for_account_any`). Converged: hydrate, both draft-create handlers, digest test-send + scheduled-send, mailto-unsubscribe, `/send`, drafts upsert/send, cleaner sweep, senders background jobs, and (#150, found in review) `download_attachment` — which had been the one site with NO persist *and* no `authenticate()` at all. **Scope honesty:** ~20 hand-rolled instantiate+persist PAIRS remain (`messages.py` ×5, `folders.py`, `cleanup.py` ×4, `replyzero.py` ×5, `runner.py` ×8, `sync.py::_ensure_subscription`, `followups.py` ×2) — each spot-checked to pair its persist correctly, so no dropped-token defect today; converge them opportunistically when touching those files, not as a dedicated pass. | Credential-rotation safety by construction | S | review §3.1 |
 | ~~2.12~~ | ~~Promote the repair script's damaged-threads SQL to a maintained health metric~~ ✅ **`analytics.py::count_damaged_conversation_threads` (shared w/ the repair script) → `data_health.damaged_threads`** | The #110 invariant gets a permanent regression alarm instead of a one-off script | S | review §3.1 |
 
+**Row 2.10 addendum: the wait after a sign-in failure (task 4211, 2026-11-28).**
+In production, five mailboxes showed "Provider authentication failed" for 1 to 3 weeks. The loop
+tried each one once an hour, and each gateway restart started the backoff again. These rules now
+apply:
+
+1. `email_ingestion/auth_failure.py` holds the one classifier of a sign-in failure
+   (`is_auth_failure`, `needs_reconnect`). The Email app and the scheduler both read it.
+2. Before each sync of the loop, the scheduler reads the account and the newest sync-log rows in one
+   query. It counts the sign-in failures since the last success. It waits 1 hour after the first
+   failure, 6 hours after the second, and 24 hours after each later one.
+3. A tick in the wait calls no sync and no hook. It writes no log row, keeps `sync_error`, and logs
+   `sync.auth_wait`. A reconnect or a success clears `sync_error`, so the wait ends at the next tick.
+4. A sync that the member starts never waits. A rate limit and the other failures keep the exponential backoff.
+5. The banner says who stopped the access, the mailbox and the day of the last sync
+   (`app/email/lib/reconnectBanner.ts`). It does not show the raw error.
+6. Only a refusal of the provider makes `authenticate` give False. The token endpoint refuses
+   with a 400 or a 401 status. The probe refuses with a 401 or a 403 status, and an IMAP server
+   with a NO answer. A timeout, a network error, a 5xx or a 429 raises `ProviderSignInUnchecked`
+   with its own text. The ladder does not count that text, and the gateway answers with a 503 status.
+
+Fences: `tests/unit/test_email_auth_wait.py` (R8 cases), `tests/unit/test_email_sign_in_check.py`
+and `workbench/control_plane/src/app/email/lib/reconnectBanner.test.ts`.
+
 **Exit criterion:** no behavior-bearing logic exists in two places; every invariant has exactly
 one enforcement point.
 
@@ -379,6 +412,235 @@ Rules the writer already enforces (do not weaken these when building on it):
 recent mail in a post-sync hook, so the directory fills without waiting for someone to click
 every sender. Deliberately deferred — it is a body-text scan over the whole mailbox, and the
 click-driven path already covers everyone the user cares about.
+
+### 6.6 Mark done: a Done that sticks (task 3995)
+
+**Owner ask:** "Some emails in my Follow-up list are actually done. I need a fast way."
+**Status:** 🔨 BUILT and merged dark (PR 2917, 2026-11-27). Fix round 5 (task 4057) is on
+branch `mt-d106ee54-mark-done-flip`, not merged.
+No migration. Dark behind `EMAIL_MARK_DONE_ORGS`, which is empty (off) by default.
+
+Fix round 2 closes the ten findings of the verifier (D1 to D10) and the two visual ones.
+Fix round 3 closes F1 to F6 and V1: the lock order, a reopen, a reply before a move back,
+the reminder, and the bar on a phone. Fix round 4 closes N1, N4 and N5. These are a
+click during a learner correction, one provider for the sweep, and the row lock of
+the click. Fix round 5 closes F1 and F2. These are the sweep when the provider fails,
+and a write of the member during a learner correction.
+
+**One act, one route.** `POST /email/reply-zero/resolve` stays the only write of Done.
+A bulk act sends one call for each conversation, as a pair of `account_id` and
+`thread_id`. The chat tool `mark_thread_done` uses the same route. With the flag on,
+Done does these steps in the request:
+
+1. It reads the state before the act. The answer returns it as `previous`:
+   `{status, follow_up}`, or null when the thread was Done and had no open label.
+2. It writes status `DONE`, reason `Marked done by you`, and the newest stored
+   message. `last_message_at` becomes the **anchor**. The anchor is the newest
+   `received_at` of the mail that the automation has seen (D8, below).
+3. It tries to take the message rows of the thread with `NOWAIT`. When it gets
+   them, it removes "Needs Reply", "Awaiting Reply" and "Follow-up" from the local
+   rows, and it adds "Done" to the latest inbound message. A draft is no inbound
+   message, so no label goes on a draft (D3). When a writer holds a row, the
+   request does not wait, and the label job of step 5 does this step.
+4. It closes each open task that came from the thread, as before.
+5. A background job of the request sets the local labels when step 3 could not.
+   Then it makes the provider show them.
+
+**The hold.** A thread is held while its status is `DONE`, its reason is the mark,
+and no message from another person is newer than the anchor. The sender decides,
+not the folder, so a copy of the member's own mail in any folder keeps the hold
+(D7). The self set comes from `identity.py` (D-EM-27). `mark_done.held_sql` is the
+one definition. While a thread is held:
+
+- An automated status write keeps the status, the reason, the anchor and the time of
+  the classification. It still moves `last_message_id`, so the backfill does not
+  select the thread again. This covers the runner, the backfill and each write after
+  a reply of the member.
+- The label reconcile keeps only "Done".
+- The runner suppresses each rule match, and History says why. It asks no model for a
+  status.
+- The sync removes again a label that comes back. That label sets no status. This
+  also covers a label that the member adds in the mail program of the provider.
+  The learner asks the hold once before its corrections, and each correction keeps
+  a held row in its own write too (N1). So a click during an earlier correction
+  stays Done. The Fix of the member still ends the hold.
+- The same ask reads `classified_at` of each row (`mark_done.owned_and_seen`). Then
+  a member can write the row: a Mark done, a move back, a reopen, a dismiss or the
+  Fix. A correction does not replace such a write (F2). The guard is in the write
+  (`mark_done.member_wrote_since_sql`), and the thread then gets the labels of the
+  member. An automated write, such as the status of new inbound mail, stores
+  another reason. So the learner still works on that row.
+- The follow-up scan, an approval of a proposal and the repair of a failed run each
+  ask the hold for each thread (D1, D5). A held proposal or repair becomes
+  `SKIPPED`, and History says why.
+
+**The locks (fix round 3, F1 and F2).** The member's request must not wait for
+provider or model I/O, and it must not deadlock. Fix round 2 failed both. Mark done
+locked the status row and then the message rows. The follow-up scan and the rules
+runner locked a message row, held it across their I/O, and then wrote the status row.
+On a real database the two orders made a deadlock. A writer that held a row also
+made the click wait for its whole block, so its second ask of the hold could not
+see the click.
+
+We weighed three designs:
+
+- **No row across I/O.** No writer holds a row of a thread across its I/O. This
+  needs a rewrite of the actions of the runner, because each action writes its
+  local label in the same block as its provider call.
+- **One lock order, the status row first.** This stops the deadlock. The click
+  still waits for the I/O of each writer that holds the status row.
+- **A lock of the thread for each block.** A transaction lock lasts until the
+  commit, so it is held across the I/O too. A session lock does not end the row
+  locks of the block.
+
+We chose a mix, because no single design meets both rules at a small cost:
+
+1. **The request waits only for the status row.** It takes the message rows with
+   `FOR NO KEY UPDATE NOWAIT` (`mark_done._take_thread_rows`). A lock that never
+   waits is in no cycle, so the request cannot deadlock. The block writes no key
+   column, so the `FOR KEY SHARE` of a child-row insert does not stop it (N5).
+2. **A writer takes the status row last.** With the flag on, the rules runner,
+   Process past and the status backfill run the label reconcile first. Then they
+   write the status row, and the block commits
+   (`replyzero.project_and_reconcile`). The runner stamps its mail before the
+   status row too. The follow-up scan writes each row of a thread in a short
+   block of its own, and no short block is open across I/O. So the request waits
+   at most for one statement and a commit.
+3. **A label job never waits.** It takes the message rows with `NOWAIT`, and it
+   tries again after 0.2, 0.5, 1, 2, 4 and 8 seconds (`SETTLE_DELAYS`). The
+   writer that holds the rows asks the hold after its I/O, so the job then
+   leaves them to that writer and to the sweep.
+
+The approval of a proposal and the repair of a failed run write no status row, so
+they keep their blocks. A click during their I/O does not wait for them now. Their
+second ask then sees it (F5).
+
+A commit ends the `SET LOCAL` tenant of a block. So each short block is a new
+`_tenant_session()` with the tenant of the context, and no block calls `commit()`.
+
+**The races.** One mechanism closes each race, in three parts:
+
+1. **Ask again after the I/O.** After a provider call or a model call, an
+   automated writer asks the hold again. When the thread is held now, the writer
+   puts "Done" back at once, and it sends the whole state of the thread to the
+   provider (`mark_done.recheck_after_io`). The runner, its reconcile, the
+   follow-up scan, an approval and a repair do this (D1, D5, D6). So does a
+   correction of the label learner (N1). The scan drafts no nudge for a thread
+   that is held now.
+2. **A sweep each sync cycle.** After the follow-up scan, `mark_done.heal_held`
+   finds each held thread with an open local label. It puts "Done" back here and
+   at the provider, with one provider for the sweep (N4). An import or a folder
+   load gives the learner no delta, so only the sweep heals its label (D9). The
+   sweep tries the provider once. When the provider refuses or fails, the sweep
+   still repairs the local labels of each thread (F1).
+3. **The provider shows the committed rows.** A label job reads the committed
+   local labels, sends each message that is not a draft its whole set, and reads
+   them again. While the read differs from what it sent, it sends again
+   (`mark_done.converge`). A writer commits before it sends, so the last read
+   sees each later write. So an older Done job cannot undo a move back (D2a), a
+   reopen or a dismiss (F3).
+
+A new inbound message ends the hold. The Fix in the app, a reopen, a dismiss and a
+move back end it too. A reply that the member sends does not end it.
+
+A reopen with the flag on writes the reason `Reopened by you` (F3). So it is a write
+of the member, as a move back is, and its label job pushes its labels. The chat tool
+`mark_thread_done` with `done=false` sends the same body.
+
+Only the act of the member stores the mark. An automated write that gives those words
+as its reason stores `Auto-classified`, because a model writes that reason over the
+mail text.
+
+**Move back.** The same route with `done=false` and `restore` writes the status of
+`restore` (`NEEDS_REPLY`, `AWAITING` or `FYI`). The reason is `Moved back by you`,
+or `Moved back to Follow-up by you` with `follow_up`. It puts that label on the
+latest inbound message. With `follow_up` it puts "Follow-up" on the latest message
+that is not a draft. It opens no task that Done closed, and no cleanup label.
+
+The write asks the hold in its own `WHERE`. When new mail or another write changed
+the thread after Done, the answer is 409 and nothing changes (D4). A message of the
+member that is newer than the anchor gives 409 too, because the state of before is
+no longer true (F4). A new draft does not count. The app then drops the undo step
+and reads the rows again.
+
+An automated write on a held row keeps `follow_up_reminded_at` too (F6). It still
+moves `last_message_id`, and before this round that move set a new nudge.
+
+For 10 minutes after a move back, the label job may not have run yet (D2b). In
+that time the sync reads a conversation label that disagrees with the status as
+stale. It puts the labels of the move back again, and the learner ignores the label.
+
+**D8, the choice of the anchor.** Mail that the member may not have seen must not
+fall under the hold. The anchor leaves out inbound mail with no
+`rules_processed_at` that arrived and was stored after the last write of the
+status. Such mail ends the hold at once, so its own classification sets the status.
+We chose this over an anchor from the app, because the chat tool and a bulk act
+know no newest message. The cost: when the rules of that mail already ran with no
+status write, the thread stays Done with no hold.
+
+**The app.** `GET /email/reply-zero/mark-done` answers `{enabled}`. When it is on,
+the app shows these surfaces:
+
+- "Mark done" as the first item of the row menu, for one row and for a selection.
+- A "Done" button beside Reply all, Reply and Forward, on desktop and on a phone.
+- "Mark done" in the bar of a selection.
+- The key `d` for the open mail. `e` stays Archive.
+- A toast with "Move back to Follow-up". It reads "Undo" when no conversation of the
+  act had "Follow-up". Ctrl+Z runs the same step, on the one undo stack of the app.
+  The toast closes when the step ran, from either control.
+
+On a phone the "Done" button is an icon with the name "Mark done", as Reply and
+Forward are. With the flag on, Print moves from the bar of the pane into its "..."
+menu, so the bar has one row at 390 px (V1). The flag off keeps Print in the bar.
+Email claims the undo scope only with the flag on. The flag off leaves the history
+of another surface alone (D10).
+
+**Accepted limits.**
+
+- A message that arrives with a date before the anchor does not end the hold.
+- When the flag goes off, a held row is a plain `DONE` row again.
+- The label jobs of the hold write at the provider with Auto-run off too, because
+  the member asked for Done.
+- A reply of the member in a held conversation still pays one status call. The
+  result changes nothing.
+- The self set holds the address of each mailbox of the member. Mail from an alias
+  that no mailbox names ends the hold, as mail of another person does.
+- A label that lands between the last ask and the commit of a writer stays until the
+  next sync cycle, when the sweep removes it. The sweep reads the local labels only.
+- The request still waits for a writer that has written the status row and has not
+  committed. That writer does no I/O before its commit.
+- Two automated writers on one thread at once can still wait for the I/O of each
+  other, as before this feature. The member's request is not one of them.
+- The follow-up scan asks the hold just before its draft call. A Mark done that
+  lands during that one provider call still gets the nudge draft.
+- A label job sends each message of the thread that is not a draft its whole set of
+  conversation labels. That is one provider call for each message, and Outlook
+  reads the message first.
+- When a writer holds the rows at each try of a label job, the provider shows the
+  old labels until that writer asks again, or until the sweep.
+- A reopen with `done=false` and no `restore` reads the folder of the latest dated
+  message, as before. A nudge draft there makes it Needs Reply.
+- Known limits: the task-close path (`tasks/email_link.py`) still holds the status
+  row across provider I/O, as before this feature. Mark done on a long thread makes
+  one provider call for each message.
+- With the flag on, the follow-up scan uses two database connections for each job.
+- The learner guard compares with the rows of its one ask. A reopen or a Fix of the
+  member between the read of the sync and that ask can still lose to the learner.
+
+**Fences.** `tests/unit/test_email_mark_done.py` holds the flag, and the statement with
+the flag off. `tests/unit/test_email_mark_done_r8.py` holds the hold and each race of
+D1 to D9, F1 to F6, N1, N4 and N5 on a real database. Its F1 and F2 tests run the real scan and
+the real rules job in one task and the click in another, at three points each. They
+assert that the click answers while the writer waits in its I/O, and that the
+database counted no deadlock. The others are
+`src/app/email/lib/markDone.test.ts` (the key, the patch and the undo step) and
+`src/app/email/components/markDoneMenu.test.ts` (the menu order).
+
+The N1 tests run the real learner. The click lands during a correction of another
+thread, and during a correction of the same thread. In the F2 tests, a move back, a
+reopen or a Fix lands during a correction of another thread. New inbound mail lands
+there in one more test. The F1 test runs the sweep with a refused and with a raising
+authenticate.
 
 ### Build-or-kill decisions (each needs a one-line owner call)
 
@@ -2956,6 +3218,8 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email s
 
 **Gate.** AGENT-SAFE: all five parts. No part flips a flag. The limit is the setting `EMAIL_MAILBOX_STORAGE_LIMIT_MB`, with a default of 2048 since 2026-11-04 (500 before). A change of it on a box is gate `env-write`. The owner answered the three checks of EM-T6c on 2026-10-02 (§10.2). An agent must not run the removal route of EM-T6c on a production mailbox, because that is a production one-off.
 
+**Narrowed by the owner, 2026-11-28 (task 3918, answer 6e45d0eb).** The chat tool `update_account(remove_before=...)` may send the route after the member approves its card. No agent runs it by itself. A chat that read mail, a no-egress run and a shared mailbox get no removal (`chat_parity.md` §6.4 P-2b and §7 item 16).
+
 **Order.**
 
 1. EM-T6a waits for EM-T4c to merge, because both change `_sync_account` and `providers/outlook.py`.
@@ -3519,7 +3783,9 @@ node ../../.claude/hooks/ste-lint.mjs --staged
 - At mobile width, the action of the notice squeezed the words into a narrow column. The row now wraps, and the action drops below the words.
 - Review round 1 changes no drawn state, so the captures stay current.
 
-**Narrowed (orchestrator, 2026-10-04).** The spec-auditor cleared this slice as GO-NARROWED at `3d11922c2`. The orchestrator accepts the design decisions D1 to D7 below. EM-T6e changes the UI and the BFF proxy only, and the gateway does not change. The gate stays AGENT-SAFE (Gate, above). An agent must not run the removal route on a production mailbox, and the visual review uses the local stack only.
+**Narrowed (orchestrator, 2026-10-04).** The spec-auditor cleared this slice as GO-NARROWED at `3d11922c2`. The orchestrator accepts the design decisions D1 to D7 below. EM-T6e changes the UI and the BFF proxy only, and the gateway does not change. The gate stays AGENT-SAFE (Gate, above). An agent must not run the removal route on a production mailbox by itself, and the visual review uses the local stack only.
+
+The owner narrowed the removal rule on 2026-11-28 for the chat card of P-2b (Gate, above).
 
 **The two routes (EM-T6c, `transport/storage.py`).**
 
@@ -4689,6 +4955,10 @@ waits for one sync, opens it again, and checks that To still holds everyone.
 The text was verified against code on 2026-10-06. The spec-auditor gave GO-NARROWED on 2026-10-06, and this text
 holds its corrections. The "As built" notes below record the build. The owner reported the gap: a
 chat answered that it could not read the files of a mail.
+
+**EM-T11 slot gap closed (2026-11-22, H-253).** The hold of a member (`_ReadHold`) now ends when the parse worker gives its slot back. `parse_bounded` takes `on_worker_done`, and the route passes `hold.release`. A parse past its deadline still answers "took too long", and its member cannot start a second read until the worker ends.
+
+**The release runs on the loop (2026-11-22, task 3888).** The thread of the parse worker calls `hold.release`. The release now goes to the event loop of the hold with `call_soon_threadsafe`, so a read that waits wakes at once. A release after that loop closed drops the hold and logs the error class. Fence: `test_email_attachment_text.py::TestTheReleaseFromTheWorkerThread`.
 
 **Gate.** 🟢 AGENT-SAFE. No migration and no flag. It adds one read route and one agent tool. The
 route reads mail of the member, so it takes the full review loop and a security review.
@@ -6241,7 +6511,10 @@ The line numbers are those of PR-B3 (`64e9f9bb0`).
   accepts it.
 - **The webhook overlap.** A `process_new_mail` that the webhook starts can
   classify at the same time as the classify of the scheduler. PR-A does not
-  change that. `HANDOFF.md` H-285 holds the follow-up.
+  change that. H-285 (task 731) builds the fix: the flag
+  `EMAIL_CLASSIFY_ONE_AT_A_TIME` (default off) makes a second classify of one
+  mailbox skip while the first runs. Fence:
+  `tests/unit/test_email_classify_one_at_a_time.py`.
 - **The reclassify count.** In `on`, `_count_reply_zero_backlog` also counts
   marked threads. So `TestNoReAskStorm::test_the_count_agrees_with_the_selection`
   cannot hold in `on`. The test stays true outside `on`. In `on`, the drain of
@@ -21693,6 +21966,374 @@ text part and the HTML part of the mail.
 
 **Verify with.** `uv run pytest tests/unit/test_email_markdown_mail.py -q`
 
+### 18.13 The chat asks which draft (2026-11-26, task 3977)
+
+**Status:** MERGED in #2878 (task 3977). Task 4026 closes the gaps before the flag flip
+(§18.13.2), built on branch `cd4026`, not merged. No migration.
+
+**Dark.** `CHAT_DRAFT_CHOICE_ORGS` lists the organization ids, or `*`. Empty is off, the
+default. Off, the card and the answer of a trash are the ones of before. The one reader is
+`acb_skills.draft_choice.draft_choice_on`. A value on a box is an `enforcement-flip`.
+
+**The defect (rung 0).** Production, 2026-11-26. A thread held two drafts. The chat saved one,
+and the member made a second one with two files. The member asked to delete the draft in
+Drafts. The chat trashed its own draft only, and answered "The draft is deleted".
+
+**The rules.** They apply to `manage_inbox(action="trash")` with 20 ids or fewer.
+
+1. The tool reads the named ids in ONE call of `POST /email/messages/summaries`. That read
+   fetches no body. It drops an id that is no UUID or no message of the member. So a bad id
+   never stops a good one. A repeated id, in any form of the same UUID, is one message.
+2. An anchor is a named draft, or a named message in Trash that its own mailbox sent. A mail
+   from another sender is never an anchor. With no anchor, the trash of before runs.
+3. The tool reads the Drafts folder of each mailbox of the anchors. A draft matches when it
+   shares the thread, the To set or the subject of an anchor (`draft_choice.matching`). A
+   "Re:" head and the case do not count. The named drafts come first, before the cut of
+   20 rows.
+4. One matching draft that the call names keeps one Approve card, with the words of a draft.
+5. Any other case draws one row for each matching draft. Each draft row starts **unticked**,
+   and the member picks. A named message that is no draft stays ticked.
+6. A run with no rows card (WhatsApp, or no channel) keeps one card. It acts on the named
+   drafts and the other named mail, and it names the other matching drafts.
+7. Each card names each other message by its sender and subject. It names the mailbox of
+   each message, and each id that names no message. No two rows or lines read the same, also
+   after a cut. A named message already in Trash is listed, and nothing happens to it. The
+   plain card with no staying draft, or with a full Drafts page, ends with a line that says
+   so (§18.13.2). So the chat never draws it as a grid of rows.
+8. Each message moves through `DELETE /email/messages/{id}?report=true`, one call each. That
+   route discards a Gmail draft and keeps the new id of an Outlook draft. The card says which
+   of the two happens.
+9. The tool reads Drafts again after the act, with the first anchors only. The answer counts
+   a message only when the provider confirmed the trash. A draft counts only when it also
+   left Drafts. The answer names each message that it counts, and each matching draft that
+   stays. It says "none left" only for a whole page.
+10. The answer names each message that the provider did not confirm, that did not move, or
+    whose answer did not come back. A failed read after the act keeps the report of the act.
+11. The chat receipt takes its count from the head of the answer, and not from the call. A
+    head of "Trashed 0 message(s)" draws no trash receipt.
+
+**The report of the trash route.** `DELETE /email/messages/{id}` answers 204, as before.
+With `?report=true` it answers 200 and `{id, provider, reason, discarded}`. `provider` is
+`confirmed` only when the provider accepted the trash. It is `not_confirmed` when no provider
+loads, when it does not authenticate, or when its trash raises. `reason` is one fixed word.
+
+A failure after the provider accepted (the new id, or the saved tokens) keeps `confirmed`.
+The IMAP trash raises for an id that is no UID, such as `draft-Drafts`, and for a trash that
+the server did not confirm (§18.13.3). So an IMAP draft reads `not_confirmed`.
+
+**Known limits.**
+
+- The check reads the Metorite mirror. A draft that the sync did not bring yet does not show.
+- A trash that the provider did not confirm still reads as Trash in the mirror until the next
+  sync. The answer says so, and it does not count it.
+- A call with more than 20 ids is a clean-up of mail, and it keeps the card of before.
+- `bulk_manage_inbox` does not run this check.
+- The IMAP trash copied to Trash with the Trash folder open, so the copy took the wrong
+  message. Task 4025 fixes it (§18.13.3).
+
+**Fences.** `tests/unit/test_email_draft_choice.py` and
+`src/components/email/draftTrashReceipt.test.ts`.
+
+**Verify with.** `uv run pytest tests/unit/test_email_draft_choice.py -q`
+
+#### 18.13.1 Discard asks about the earlier draft (2026-11-26, task 3978)
+
+**Status:** MERGED in #2893 (task 3978). Task 3977 (§18.13) merged in #2878 before it. No
+migration. Dark behind
+`CHAT_DRAFT_CHOICE_ORGS`, the flag of §18.13.
+
+**The defect (rung 0).** Production, 2026-11-26. `draft_reply` saved a draft in Drafts. The
+member then declined the card "Save these changes to the draft?" of `edit_draft`. The member
+believed that the draft was rejected, and it stayed in Drafts.
+
+**The choice.** The task offered option (b): "when the member declines an edit card for a
+draft the chat made, ask in the same card 'Keep the earlier draft, or delete it?'. In both
+cases the answer must say plainly where the draft is." This build takes that option. No rule
+of §18.9, §18.10 or §18.11 forbids it. The act of the card still writes nothing. §18.9 item 7
+says that only the member's click trashes a draft, and that rule still applies.
+
+**The rules.**
+
+1. Two cards ask the ONE question, with one answer text and one component:
+   - the plain card of `edit_draft` ("Save these changes to the draft?") asks at Reject. It
+     needs `CHAT_DRAFT_CHOICE_ORGS` and `CHAT_CARD_REVISE_ORGS`.
+   - the new-mail form card asks at Discard. It also needs `EMAIL_EDIT_CARD_ORGS`, because only
+     that flag draws the form card.
+2. Only the one-draft record of task 3814 knows which draft the chat saved. `draft_reply` now
+   writes its reply draft into that record (`_note_reply_draft`), with the digest of the stored
+   draft and the mark `reply`. A reply draft is never the target of a save of a new mail
+   (`card_revise.plan_save`, `_known` and the redraft marker skip it). An approved edit keeps
+   the mark.
+3. The card of `edit_draft` asks only about a draft that the record holds and that is still
+   the chat's own text, with no file (`card_revise.target_state` is `ok`). The new-mail card
+   asks only about the draft that the one-draft rule names (`plan.replaces`). A draft that the
+   member made or changed is never asked about, and neither is a draft with a send in the
+   queue, or a draft whose queue the chat could not read. A failed read asks nothing.
+4. The tool puts two keys on the card: `earlier`, one line that names the draft, and
+   `earlier_effect`, what "Delete it" does at the provider of the mailbox
+   (`draft_choice.delete_effect`). Gmail: "Delete removes it from Gmail for good." Outlook:
+   "Delete moves it to Deleted Items in Outlook." Each other provider, and a mailbox list that
+   could not be read, has no effect, and the card then promises nothing about the delete.
+   `ask_tools.clean_earlier` is the one cleaner, and it drops any other effect text. The
+   effect is a field of its own, so no clip of the line or of the card body can cut it.
+5. Discard or Reject shows the question on the same card, in place of its buttons and of its
+   hint line, with "Keep it", "Delete it" and "Back". The focus moves to "Keep it". Keep sends
+   `REJECT`, the decline of before. Back sends nothing.
+6. Delete sends `REJECT {"earlier":"delete"}` (`ask_tools.DELETE_EARLIER_ANSWER`). The card
+   reads it as a decline, so the card sends and saves nothing. It holds the same Undo of five
+   seconds as a Reject.
+7. `ask_tools.earlier_draft_choice` says "delete" only for that exact answer, on a card that
+   carries `earlier`, from the run's own member. The member is the gateway's session member.
+8. Before the trash, the tool reads the state of the draft again (`card_revise.target_state`).
+   A draft that changed stays, and the answer says so, with its id. A state that the chat could
+   not check claims no folder: the record or the draft could not be read, the state read
+   failed, the draft left Drafts, or the flag went off while the card waited. The answer then
+   says that the chat deleted nothing, and asks the member to look in Drafts.
+9. The trash goes through `DELETE /email/chat-drafts/{id}`, a route of the gateway. The member
+   comes from the session, and the SQL of the route takes the draft only from a mailbox of
+   that member. The route reads the live draft at the provider first, with the full read of
+   the sync (`get_message`). It holds no database session across that read: one short session
+   reads the row and loads the provider, and a later one saves a rotated token. The live
+   draft must match the stored copy: the text (the fold of the reply card's Discard check), the
+   subject, the To, Cc and Bcc, and no file on either side. A mismatch, a failed read, a slow
+   read or a refused sign-in answers 409, and the route trashes nothing. The answer then says
+   that the draft was not deleted. A passed check runs the trash of
+   `DELETE /email/messages/{id}?report=true`. An older gateway has no such route, so the chat
+   never trashes with no check.
+9a. The answer comes from `draft_choice.report` (§18.13 rules 9 and 10). It counts a trash only
+    when the provider confirmed it and, in a second read of Drafts, the draft left Drafts. It
+    names each matching draft that stays, such as a draft that the member made. When that
+    second read fails, `settle` counts a draft on the provider's confirmation alone. The answer
+    then says that Metorite could not read Drafts after the act, and it does not say that no
+    draft is left.
+9b. After "Delete it", the answer starts with `ask_tools.card_declined_draft_text`. The lead
+    stays "Declined", so each chat card reads the act of the card as declined. What happened
+    says "nothing was sent or saved", and never "did not change". One act sentence then says
+    what became of the draft: "deleted from Gmail for good", "moved to Deleted Items in
+    Outlook", "left Drafts" for any other provider, "not deleted" with the reason, or "could
+    not confirm". The chat draws the member line "You said no, so nothing was sent or saved."
+    with that sentence (`memberLineOf`, `DECLINED_DRAFT`). The receipt adds "You asked to
+    delete the draft. The reply says what became of it." It claims no delete.
+10. Each other end of a card that carries the question keeps the draft. The answer says plainly
+    that it is still in Drafts, with its draft_id: Keep, a timeout, an answer of another member,
+    a WhatsApp park and a run with no card. The answer gives no reason, because the card binds
+    no responder, and a decline can be another member's. Each decline of the `edit_draft` card says where the draft is, also a
+    close by a chat message, and also for a draft that the chat did not make. That card never
+    offers to delete a draft that the chat did not make.
+10a. The record keeps the reply drafts of `draft_reply` under a cap of their own
+     (`card_revise.MAX_REPLY_DRAFTS`), apart from the 20 drafts of a new mail. So replies never
+     push the draft of a new mail out of the record.
+11. A late "Delete it" deletes nothing. When no run takes the answer (a restart, or a parked
+    card), the chat sends it as a new message. No tool waits for it, so nothing is trashed. The
+    chat draws it as "Rejected" (`cardAnswer.ts` `isRejectAnswer`), and the gateway agrees
+    (`chat_recovery.card_answer_agrees`). The drawn text never says that a draft was deleted.
+
+**Each surface.**
+
+- The web chat draws the question on both cards. A web client of before sends `REJECT`, so the
+  draft stays.
+- A held chat draws the held form card (`_held_card`, then `_held_form_card`), and it asks the
+  same question. The plain card of `edit_draft` asks there too.
+- A WhatsApp run and a run with no card channel draw no question. The draft stays, and the
+  answer says where it is.
+- A chat message that closes the card is a redraft (§18.11), not a decline. The draft stays,
+  and the answer of `edit_draft` says where it is.
+- Back, and Escape on the question, show the buttons again. The focus goes back to Reject or
+  Discard.
+
+**Flag off.** The card and its answer are the ones of before, byte for byte. `draft_reply`
+writes nothing into the record.
+
+**Known limits.**
+
+- The state check and the trash are two steps. An edit in the seconds between them is not
+  seen.
+- The `_new_draft` card ("Save this new email in Drafts?") and the reply card do not ask. The
+  reply card trashes its own draft at Discard already (§18.9 item 7).
+- A reply draft that `draft_reply` saved before the flag went on is not in the record, so its
+  card does not ask. The answer still says where the draft is.
+- The question before the card reads the stored copy only. A draft that the member edited at
+  the mailbox can still get the question. "Delete it" then reads the live draft, trashes
+  nothing, and says so (rule 9).
+- The live check compares the fields that the provider's full read gives. A provider that
+  does not return the Bcc of a draft makes the check refuse a draft with a Bcc, so that draft
+  is never deleted from the chat. The check and the trash are two calls, so an edit at the
+  mailbox in the moment between them is not seen.
+- An Outlook reply-all draft of `draft_reply` can hold fewer recipients at the mailbox than
+  the stored copy until the next sync. In that time "Delete it" deletes nothing and says so.
+- The new-mail card and the held form card say nothing about the earlier draft in these
+  cases: a close by a chat message (the answer is the redraft text of §18.11), and a card that
+  asks no question (a draft with a queued send, a queue that could not be read, or a draft
+  that the member changed). The card itself names those drafts (`_replace_lines`).
+
+**Fences.** `tests/unit/test_email_draft_decline.py` and
+`src/components/newMailCardEarlier.test.ts`.
+
+**Verify with.** `uv run pytest tests/unit/test_email_draft_decline.py -q`
+
+#### 18.13.2 The gaps before the flag flip (2026-11-27, task 4026)
+
+**Status:** BUILT on branch `cd4026`, not merged. No migration. Each item stays dark behind
+`CHAT_DRAFT_CHOICE_ORGS`, except item 7, which is on the card of before.
+
+1. **The plain card of one draft is a list.** The line "To people: subject" is a `key: value`
+   line. So the chat drew a card of one draft as a grid (`parseCardBody` in
+   `ConfirmationCard.tsx`). The plain card now ends with one line that holds no ": ". The line
+   says that no other matching draft is in Drafts, or that the Drafts page was full
+   (`_plain_card_end`). When matching drafts stay and the page was not full, the card adds no
+   line. The header of the staying drafts then keeps the card a list.
+2. **A trash that counts 0 says "Not confirmed".** A head of "Trashed 0 message(s):" drew
+   "Inbox updated" with a check mark. The tool writes that head only for a trash that the
+   mailbox did not confirm, or for a lost answer. So the chat draws "Not confirmed", with no
+   check mark, and asks the member to check the mailbox (`noActionOf`, `UNCONFIRMED_NOTE`).
+   It never says that nothing changed.
+3. **Fences for the summaries fields and for the rule of Drafts.** A test reads
+   `POST /email/messages/summaries` through a session that answers only the columns that the
+   SQL names. So a column that leaves the SELECT fails it. A second test holds each case of
+   `draft_choice.settle`: a draft that is still in Drafts never counts.
+4. **No two lines read the same after a cut.** The tool cuts each line of a message in Trash,
+   and each row of the rows card. Then `draft_choice.unique` runs on the cut text.
+5. **The visual review.** A rig drew the plain card, the rows card, both receipts, the question
+   card and the held card, in dark, light, compact, comfortable, a changed accent and at
+   390 px. A later run drew the "Not confirmed" receipt in dark, light, compact, a changed
+   accent and at 390 px. Two findings stay open. At 390 px, a long line of the plain card wraps
+   under its "-" mark. At 390 px, the status line of the held card cuts "Waiting for your answer".
+6. **A sender name that holds ": " keeps the subject.** `draft_choice.draft_parts` and
+   `message_parts` give the sender and the subject apart. `_short_label` cuts each part by
+   itself, before it joins them.
+7. **The bulk card counts each message that it cuts.** `request_confirmation` clips the
+   context of a card at 4000 characters, with no count. `_inbox_card_parts` now lists fewer
+   messages and counts the rest, so each message has a line or a count. A card that fits is
+   the card of before, byte for byte. This item has no flag.
+8. **No session across the provider.** `trash_chat_draft_live` reads the stored copy in one
+   short session. It reads the live draft with no session open, and it saves a rotated token
+   in a later session. No work was needed.
+9. **A real Gmail and Outlook mailbox.** This item is outside task 4026.
+10. **The R8 suite.** `tests/unit/test_email_draft_decline_r8.py` ran against the scratch
+    database of `scripts/dev_db.sh` on 2026-11-27, and 3 tests passed. The build of its template
+    database took 703 seconds on a shared box. So run it with `--timeout 2400`, because the
+    default limit of 600 seconds stops the build.
+
+**Fences.** `tests/unit/test_email_draft_choice.py` (the tests under "Task 4026") and
+`src/components/email/draftTrashReceipt.test.ts`.
+
+**Verify with.** `uv run pytest tests/unit/test_email_draft_choice.py -q`
+
+#### 18.13.3 The IMAP trash moves the right mail (2026-11-27, task 4025)
+
+**Status:** MERGED in #2923 (task 4025). Task 4095, the check of the Message-ID below, is BUILT on
+branch `imap4095`, not merged. No migration and no flag, because each is a fix of a data loss
+(rung 0).
+
+**The defect.** `IMAPProvider.trash_message` ran UID COPY with the Trash folder selected. A UID
+names a mail in one folder only, so the copy read a Trash mail, not the INBOX mail. Then it
+flagged the INBOX UID `\Deleted` and sent a plain EXPUNGE. So the INBOX mail was lost, and a
+Trash mail could get a second copy.
+
+The plain EXPUNGE also removed each mail that another client had flagged `\Deleted`. The old
+code also deleted when no Trash folder existed or the copy failed.
+
+**The rule now** (`_trash_inbox_uid` in `providers/imap.py`):
+
+1. LIST finds the Trash folder. A folder with the SPECIAL-USE flag `\Trash` wins. Else the first
+   name of `TRASH_FOLDER_NAMES` that LIST shows wins. LIST selects no folder.
+2. The provider selects INBOX for each later command. A UID SEARCH confirms that the UID is in
+   INBOX.
+3. With MOVE, one UID MOVE runs. Without MOVE, UID COPY runs, then a STORE of `\Deleted` on that
+   UID. With UIDPLUS, a UID EXPUNGE of that UID follows.
+4. With neither MOVE nor UIDPLUS, the copy is in Trash and the original stays flagged
+   `\Deleted`. The next expunge of any client removes it. A plain EXPUNGE never runs, because
+   it removes mail that another client flagged.
+5. The name of the Trash folder goes in quotes, so `Deleted Items` works.
+6. The provider raises, and removes and flags nothing, in three cases. No Trash folder exists.
+   The UID is not in INBOX. The copy or the move is not OK.
+7. The trash route reads a raise as `not_confirmed` (§18.13). `bulk_apply` puts the UID in
+   `failed_out`. A rule action keeps its row as it was.
+8. It answers None. The copy in Trash has a new UID, but each IMAP id names a mail of INBOX.
+
+**Known limits.** These are not fixed here.
+
+- A STORE that fails after a good copy raises, and the copy stays in Trash. A retry of the bulk
+  path then puts a second copy in Trash. No mail is lost.
+- A mail that another client expunges between the SEARCH and the MOVE reads as trashed.
+- `modify_message` does not check the answer of its STORE, and the base `move_to_folder` is a
+  no-op for IMAP. Each says success with no change on the server. No mail is lost.
+- Each IMAP draft has the id `draft-<folder>`, so two drafts share one id. The draft clean-up of
+  `drafting.py` deletes its mirror row when the trash raises. The draft stays on the server.
+- A call that `asyncio.wait_for` stops leaves its thread on the shared connection. The next
+  call can then run on the same connection at the same time.
+
+**Fence.** `tests/unit/test_email_imap_trash.py`. Its fake server keeps a UID set for each folder
+and a selected folder. The test failed on the code of before (17 of 18 cases).
+
+**Verify with.** `uv run pytest tests/unit/test_email_imap_trash.py -q`
+
+**Task 4095: a stale UID after a change of UIDVALIDITY.** A server can rebuild INBOX. Then its
+UIDVALIDITY changes, and each mail gets a new UID. The sync then reads only the newest 100 UIDs,
+and the upsert keys on `(account_id, provider_message_id)`. So an older row keeps its old UID,
+and that UID can name another mail. The trash of before moved that other mail to Trash.
+
+The rule now:
+
+1. `IMAPProvider.trash_message` takes the stored Message-ID of the row as `message_id=`. It is
+   an optional keyword, so the base signature and Gmail and Outlook stay as they are.
+2. After the UID SEARCH, the provider reads the Message-ID at the UID with
+   `UID FETCH <uid> (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])`. The PEEK sets no flag. The read
+   keeps only the parts of the answer for that UID.
+3. The two values must match, or the trash raises, and nothing moves or gets a flag.
+4. Each caller calls the trash through `base.trash_checked`. It passes `message_id=` only to a
+   provider with `TRASH_CHECKS_MESSAGE_ID`, and only IMAP sets it. `bulk_apply` takes a
+   keyword `message_ids`, a map of provider id to the stored Message-ID.
+5. The gateway reads the stored value with `core._trash_message_id` (one row) or
+   `core._trash_message_ids` (one mailbox). It reads `internet_message_id`, and else
+   `thread_id`, because the IMAP sync keeps the Message-ID as the thread id. It reads only for
+   IMAP, so a Gmail or an Outlook trash makes no extra read.
+
+The decided cases:
+
+| Case | What the trash does | Why |
+|---|---|---|
+| The stored row has no Message-ID | It raises before any command | It cannot know which mail the UID names. It fails closed. |
+| A caller passes no `message_id` | It raises before any command | A caller that forgets fails closed. |
+| The mail at the UID has no Message-ID | It raises, and nothing moves | It cannot prove that the mail is the same. |
+| Header folding, white space, a comment after the id | They match | The compare key removes white space and keeps the first `<...>` id. |
+| Angle brackets on one side only | They match | The key drops the brackets. |
+| Another case of letters | No match, so it raises | Both values come from the same header bytes on one server. |
+| Two mails with one Message-ID | The mail at the UID moves | It is a copy of the same mail, and it goes to Trash. No mail is lost. |
+
+**The stored UIDVALIDITY is not a second check.** A row stores no UIDVALIDITY. The account cursor
+(`history_id`) holds only the current value, and the first sync after the change moves it. So a
+row cannot say under which UIDVALIDITY it was read. A value for each row needs a migration and a
+second mechanism. The check of the Message-ID covers each case without it.
+
+**The callers.**
+
+| Caller | What it passes |
+|---|---|
+| `messages.delete_message` | The stored value of the row, from `core._trash_message_id` |
+| `senders._bulk_reconcile_provider` | `message_ids` from `core._trash_message_ids`, for a trash only |
+| `actions._apply_rule_actions`, TRASH | The stored value of the row, from `core._trash_message_id` |
+| `drafting._cleanup_thread_drafts`, `_resolve_existing_thread_draft`, `trash_chat_draft` | The `thread_id` that selected the row |
+| `drafting.send_draft_endpoint`, the fallback send | `drow.thread_id` |
+| `drafting._update_provider_draft`, the fallback | Nothing, so an IMAP trash fails closed and the old draft stays |
+
+**Known limits of task 4095.** These are not fixed here.
+
+- A row of a mail with no Message-ID stores its In-Reply-To as the thread id. If its stale UID
+  names exactly that parent mail, the parent goes to Trash. This needs a mail with no
+  Message-ID, a rebuild of INBOX, and that one UID. The member can get the mail back from Trash.
+- `modify_message` writes flags on a UID with the same stale shape. No caller reaches it for
+  IMAP, because `apply_flags` is a no-op for IMAP.
+- `get_message`, `get_attachment` and `get_reply_to` read by UID too. `get_reply_to` checks the
+  Message-ID already. The other two read the mail of the same mailbox and change nothing.
+
+**Fence.** `tests/unit/test_email_imap_trash_uidvalidity.py`. The test failed on the code of
+before: the route moved the mail at the stale UID. `tests/unit/test_email_imap_trash_uidvalidity_r8.py`
+runs the two reads under FORCE RLS on a real Postgres.
+
+**Verify with.** `uv run pytest tests/unit/test_email_imap_trash_uidvalidity.py -q`, and with a
+database, `uv run pytest tests/unit/test_email_imap_trash_uidvalidity_r8.py -q -rs`
+
 ## 19. Send later (2026-10-21)
 
 **Status:** built, dark. The switch `email_send_later` is off by default.
@@ -22770,11 +23411,16 @@ changes the egress pin in `acb_skills/egress.py`, and each change adds a fence.
 
 ## 23. Email signatures: a good signature in one minute (2026-11-07)
 
-**Status: SPECIFIED. SG-1 MERGED as `6a4b08bc9` (task 2177, migration 378). SG-2 is BUILT on
-the branch `mt-a19ff63c-signature-renderer` (task 2178, migration 393), in review, dark behind
-`EMAIL_SIGNATURE_TEMPLATES_ORGS`. SG-3 to SG-9 are not built.** Task 1959. Owner request in chat,
-2026-11-07: "design and
-create good signatures for our email." The orchestrator checked the anchors at `origin/main`
+**Status: SPECIFIED. SG-1 MERGED as `6a4b08bc9` (task 2177, migration 378), live since
+2026-11-09 07:00 UTC. SG-2 MERGED as `623948e7f` (task 2178, migration 393), dark behind
+`EMAIL_SIGNATURE_TEMPLATES_ORGS`. A spec-auditor split SG-3 into SG-3a to SG-3d on 2026-11-09
+(23.3.10, tasks 2495 to 2498). SG-3a, the writer, is BUILT (task 2495, fix round 1 on
+2026-11-22), dark behind the same flag, with no migration. SG-5a, the quote rule and one form
+for the three seals, is BUILT (task 2512), dark behind the same flag, with no migration.
+SG-3b to SG-3d, SG-4, SG-5b, SG-5c and SG-6 to SG-9 are not built.**
+
+Task 1959. Owner request in chat, 2026-11-07: "design and create good signatures for our
+email." The orchestrator checked the anchors at `origin/main`
 `f7904d365` on 2026-11-07. A spec-auditor checked them again on the same day, and round 2 of
 this section applies its corrections. Re-check each anchor at dispatch.
 
@@ -22927,7 +23573,7 @@ holds no kind field, so each draft path passes `new` until SG-5 adds the kind of
 the `new` form into the body. A send of a `reply` then finds that form, keeps it, and adds no
 second one. So a reply carries one signature for each `reply_mode`, before and after SG-5.
 
-**The readers.** Each one calls the resolver (anchors on the SG-2 branch, 2026-11-09):
+**The readers.** Each one calls the resolver (anchors at `623948e7f`, 2026-11-09):
 
 | Reader | Anchor | Call | `kind` |
 |---|---|---|---|
@@ -22940,6 +23586,9 @@ second one. So a reply carries one signature for each `reply_mode`, before and a
 | `_load_assistant_about`, which feeds `step.signature`, `actions.py:748`, `:816` and `followups.py:248` | `automation/assistant.py:78` | `resolve_signature` | `new` |
 | `GET /email/assistant/settings` and the PUT answer, read by `lib/signature.ts:35` | `automation/assistant.py:326`, `:549` | `signature_forms` | `new` |
 | The reply card | `automation/reply_card.py:481` | `resolve_signature` | `reply` |
+
+SG-5a changed the rows of the send, the forward, `_account_signature` and `/drafts/send`.
+"SG-5a as built" in 23.6 gives the calls of these readers now.
 
 The SG-1 save (`signature_images.signature_for_save`) also calls `stored_signature`. It compares
 the new HTML with the stored HTML, and it sends nothing.
@@ -23051,6 +23700,149 @@ image in your signature may not show in Gmail" with a one-click "Fix it".
 reply seeds the short signature. The send upgrades the text it finds to HTML, as today. The
 draft write and the send pass the same `kind` (23.3.3), so the send finds the text it seeded.
 
+**The SG-5 audit (2026-11-09).** The spec-auditor found two defects on main. Both need the flag
+on and a `template` row, so production mail does not change today.
+
+- A reply draft holds the full form, and its quote holds an earlier compact reply. `for_body`
+  finds the compact form in the quote. The send then puts the table inside the quote.
+- A body that holds the compact form goes out through `/email/drafts/send` with kind `new`. The
+  text then carries the name two times.
+
+So SG-5 has three slices (23.6). SG-5a fixes the two defects with no migration. SG-5b records
+the kind of each draft. SG-5c makes the composers ask by kind.
+
+**The SG-5 decisions.**
+
+1. **The count.** A reply carries one signature in `full` and `short` mode. It carries no
+   signature in `none` mode.
+2. **The quote rule.** A form counts as held when its first match starts above the boundary of
+   `split_quoted_text`. The rule binds `for_body`, the dedupe and the HTML swap in
+   `build_signed_bodies`. `sign_html` already searches only the text above the quote. Review
+   round 2 of SG-5a narrowed the boundary to the trailing quote block (the SG-5a limits below).
+3. **Rule 7 and the quote rule.** The quote rule applies only to a rendered form: `template`,
+   and `company` after SG-4. SG-5a adds a `rendered` flag to `SignatureForms` to mark it. A `custom` form keeps the
+   search of main, so its bytes do not change.
+4. **The kind of a draft is a column.** `email_messages.draft_kind` holds `new`, `reply` or
+   `forward`. It is nullable, and NULL reads as `new`. No stored header records the kind. Two
+   subject rules already disagree: `LIKE 'fw%'` in `drafting.py` and the pattern in
+   `draftAutosave.ts`.
+5. **The column rules (R6).** The column has no default and no backfill. The migration sets
+   `lock_timeout`, as 390 does. It adds the CHECK as NOT VALID, then validates it. The column
+   stays out of `_SYNCED_COLUMNS`, so the sync never writes it. The upsert keeps a stored value
+   with `COALESCE(EXCLUDED.draft_kind, email_messages.draft_kind)`.
+6. **A kind that the request must name.** `PUT /email/drafts` and `POST /email/send` take an
+   optional `kind`. With no `kind`, a request with `reply_to_message_id` is a reply. Any other
+   request is `new`.
+7. **A draft with NULL.** A draft from Gmail web, from Outlook or from `followups.py` has NULL,
+   so it reads as `new`. After SG-5a it still carries one signature, because the send keeps the
+   form that the text holds. In `none` mode, such a reply gets the full form. This is a known
+   limit of v1.
+8. **A From change makes a reply new mail** (`ComposePanel.tsx`). The composer and
+   compose-assist then ask for `new`.
+9. **One form for the three seals.** `/drafts/send`, `GET /drafts/seal` and the held card get
+   their form from one helper. Otherwise a chat-card send of a compact reply answers 409.
+10. **The rule actions.** `_load_assistant_about` gives the forms, not one string. DRAFT_REPLY
+    takes the reply form, and FORWARD takes the forward form.
+11. **The client.** `GET /email/assistant/settings` adds `signature_text_reply` and
+    `signature_text_forward`. With the flag off, each one equals `signature_text`. The client
+    caches by account and kind. ConversationView strips each of the three forms from a draft
+    that it opens.
+
+**SG-5a done when.**
+
+- a. The flag is on, the row is `template`, and `reply_mode` is `full` or `short`. The text
+  above the quote holds the short, full or stored form. A send through `/email/send`,
+  `/email/drafts/send` or `/email/forward` carries one signature in the text and one in the
+  HTML. The table sits above the quote marker.
+- b. The flag is on, and the row is `template`. The quote holds a form, and the new text holds
+  none. The send adds `of(kind)` above the quote.
+- c. A signature with a line of five underscores (`quoting.py`) is found once. The send does
+  not add it again.
+- d. A draft that holds the short form gets one seal digest from `seal_of`, from
+  `GET /drafts/seal` and from `/drafts/send`. The send answers 200, not 409.
+- e. The flag is off, or the flag is on with no row or a `custom` row. Each send, seal and
+  backstop gives the bytes of main. That includes a reply whose quote holds the stored
+  signature and whose new text does not. Only `STORED_SIGNATURE_SQL` runs.
+
+**SG-5a, the trailing quote block (review round 2, 2026-11-29).** The first SG-5a cut at the
+first quote mark of `split_quoted_text`. A quote mark above the seeded form then hid the form,
+and the send added a second one. `quoting.trailing_quote_start` now gives the boundary:
+
+- A `>` block quotes only its own lines. The new text of an inline answer under it is new text.
+  The `>` block at the end of the text takes the "On ... wrote:" line above it.
+- These header lines quote each line under them, to the end: a Forwarded line, an Original
+  Message line, five underscores, and a bare "On ... wrote:".
+- A From and Sent block quotes to the end only when no `>` block ends the text.
+- A quote at line 0 is a quote. A form in its text never counts. The send adds the form under
+  that quote, where main signs a quote at line 0.
+- Review round 3 (2026-11-29). A form that closes a quote from line 0, on lines of its own,
+  counts. A rule FORWARD with no note, the backstop of a draft and the send all put the form
+  there. While the body holds no new text, the next save or send adds no second form. A note
+  typed above the quote ends that (the first known limit below).
+- To add a form, a From and Sent block always starts the quote. So the form goes under the new
+  text, above an Outlook quote that holds a `>` block, where main signs it. Before round 3 the
+  form went under the text of the quoted mail. The held rule above does not change.
+
+**SG-5a known limits.** The text alone cannot tell these cases from a real quote:
+
+- **A note over a body that was signed at its end (owner decision, 2026-11-29).** A writer
+  signs a body that holds no new text at its end. The writers are a rule FORWARD with no note,
+  the backstop of `PUT /email/drafts` and `/drafts/save`, and an autosave of an Outlook reply
+  before any typing. Then the member types a note above the quote. The form at the end is now
+  inside the quote, so the next save and the send add a second form above the quote.
+  - The shapes: a Forwarded line, an Outlook From and Sent block, a line of underscores over a
+    From and Sent block, and a bare "On ... wrote:". A `>` quote keeps one form.
+  - The flag off, no row and a `custom` row are not affected. They keep the bytes of main.
+  - A task must fix this limit before `EMAIL_SIGNATURE_TEMPLATES_ORGS` holds any org.
+  - Fence:
+    `test_sg5a_known_limit_a_note_over_a_bare_signed_quote_gives_two_forms` asserts the two
+    forms of today. Flip it when the fix lands.
+
+- **A pasted forward.** A member pastes a forwarded mail, then the form, above the quote. The
+  Forwarded line quotes to the end, so the form reads as part of the forward. The send then adds
+  a second form above the Forwarded line. The same rule keeps done-when b for a forward of a
+  mail that holds the form and ends in a `>` quote. A pasted From and Sent block with no `>`
+  block under it acts the same.
+- **A bare From and Sent quote that ends in a `>` block.** The From and Sent block is then new
+  text. When the new text holds no form and that block holds one, the send adds no form.
+- **A forward with no note of a mail that ends in the form.** That form closes a quote from
+  line 0, so it counts. The send adds no form, and the mail carries one form, at its end.
+- **Smaller cases (P3 of the verifier, 2026-11-29).**
+  - A member types a line of underscores as a divider above the form. That line starts a quote,
+    so the send adds a second form above it.
+  - A member writes the reply under an Outlook quote or a bare "On ... wrote:" quote. The reply
+    reads as part of the quote, so the send adds a form above the quote.
+  - A writer that keeps the call of main (the rule actions, the follow-ups) signs a body that
+    starts with a quote mark at its end. That form then takes part in the first limit above.
+- Fences: `test_sg5a_a_pasted_forward_above_the_form_is_the_known_limit`,
+  `test_sg5a_the_quote_is_the_trailing_quote_block`,
+  `test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once` and
+  `test_sg5a_an_outlook_quote_over_a_quote_block_is_signed_under_the_new_text` in
+  `test_email_signature_resolver.py`.
+
+**SG-5b done when.**
+
+- a. The flag is on, the row is `template`, and `reply_mode` is `short`. Each server writer
+  writes the compact form once, above the quote. The writers are `/draft-reply`,
+  `/drafts/save`, the reply card, a rule DRAFT_REPLY or FORWARD, a follow-up, and "Draft with
+  AI" in reply or forward mode. In `none` mode they write no signature. In `full` mode they
+  write the full form.
+- b. A reply from each server writer, sent by `/drafts/send`, obeys decision 1.
+- c. R8: the migration runs two times with no error. The CHECK refuses any other value. The
+  upsert writes the kind, and a save with no kind keeps it. `_move_local_draft` and a sync
+  upsert keep it.
+- d. Rule 7 holds, as in SG-5a item e.
+- e. The GET answers the two new fields of decision 11.
+
+**SG-5c done when.**
+
+- a. The flag is on, and the mode is `short`. A reply, a reply-all and a forward open with the
+  compact form. New mail opens with the full form. In `none` mode, a reply opens with no
+  signature.
+- b. A From change swaps the text to the `new` form of the new mailbox.
+- c. The flag is off. Each composer seeds the text of main.
+- d. The owner preview has the four captures and the `Visual review:` line.
+
 #### 23.3.7 The chat
 
 | Ask | Tool | Card |
@@ -23092,6 +23884,79 @@ draft write and the send pass the same `kind` (23.3.3), so the send finds the te
 | Upload refused | What failed, and the next step. For example: "That file is not a picture. Upload a PNG or a JPEG." |
 | No public base URL | The upload button is off, with "Image upload is not set up on this server" |
 | Phone width | The same steps, one column. The layouts show as a list |
+| No `people` row for the member | The form starts the name from the session name, else the mailbox address. Each other profile field starts empty |
+
+#### 23.3.10 The SG-3 slices and routes (spec-auditor, 2026-11-09)
+
+The auditor found SG-3 too large for one builder: a writer, a form, an image fix route, a
+dark-logo check and a send-path fix. It split SG-3 into four slices (23.6). SG-2 added no
+writer, so SG-3a adds one.
+
+**SG-3a, the writer.** Two routes, behind `templates_on()`. No UI and no migration. Migration 393
+already holds each column and CHECK.
+
+| Route | Body | Answer | Errors |
+|---|---|---|---|
+| `GET /email/signature/settings?account_id=` | — | `{mode, layout, fields, reply_mode, layouts, image_upload}`. A mailbox with no row answers `custom`, `null`, `{}` and `full` | 404 with the flag off, or with no send access |
+| `PUT /email/signature/settings` | `{account_id, mode, layout, fields, reply_mode}`, with `extra="forbid"` | The saved row, and the `html` and `text` that `signature_render.render` gives | 404 with the flag off, or with no manage access. 422 for `company` (until SG-4), a `fields` object over 16384 bytes, or an image address that breaks the rule below |
+
+- Both routes read the account with `resolve_account_filter(..., required=True)`. The GET calls
+  `_assert_account_owner(db, account_id, member, level="send")` inside `_tenant_session()`.
+  The PUT calls it with the default level `manage` (fix round 1, 2026-11-22). A `send` member
+  may not change the signature (`shared_mailbox.md` §4.3).
+- The writer stores an image (`logo` or `photo`) only when its address starts with
+  `public_base_url()`, then `/email/signature-image/`, then the bound tenant id. The address must
+  also have the hosted shape of the renderer. Each refusal names the next step. With no
+  `public_base_url()`, the writer refuses an image field and says why.
+- The upsert is `INSERT ... ON CONFLICT (account_id) DO UPDATE`, with `updated_at = now()`. The
+  tenant comes from the bound default. The writer never reads a tenant from the request.
+- With the flag off, nothing writes the table, and the send gives the bytes of main.
+- The fences:
+  - `test_email_signature_writer.py`, a new file.
+  - `test_email_signature_settings_r8.py`, with two new cases: organization A cannot write or
+    read a row of B, and the writer refuses an image address of B.
+  - `test_email_owner_scope_fence.py`, `test_email_account_ref.py` and `test_tenant_coverage.py`.
+
+**SG-3b, the form.** These points narrow 23.3.1:
+
+- The form reads the profile through `GET /people/me` (`routes/people/selfservice.py`), and the
+  company name through `GET /me` (`routes/admin/me.py`). It needs no new profile route.
+- `people.links` is a JSON object, such as `{"linkedin": "..."}`. The renderer wants a list of
+  `{label, url}`. The form maps the first four keys, and the key becomes the label.
+- `people.phone` is one column in the private tier. It starts the Phone field only. Mobile
+  starts empty. SG-Q3 (answered): the form leaves Phone empty, with a "Use my profile phone"
+  button.
+- "Edit as HTML" saves the HTML through `PUT /email/assistant/settings` first. Only then does it
+  set `custom`. A cancel then loses no layout signature.
+- For a `custom` row, the `html` of the SG-3a PUT answer is the render of the kept layout. The
+  send uses the stored HTML. So the form must not show that `html` as the live signature of a
+  `custom` row.
+- The preview draws in a sandboxed iframe with no script. The form calls three routes, so
+  `chat_parity.py` gets three rows in DEBT, paid by SG-6.
+
+**SG-3c, the image fixes.**
+
+- "Fix it" needs its own route, `POST /email/signature/fix-images`. A re-save through
+  `PUT /email/assistant/settings` hosts nothing: `signature_for_save` returns an unchanged
+  signature as it is (`signature_images.py:392-393`). The route calls `host_data_images` and
+  `clean_signature_report`, then writes the stored signature in one transaction.
+- The dark-logo check reads `dark_share` and `clear_share` from the upload answer, so the SG-1
+  child does not change. The warning shows at upload time only. After a reload it is gone.
+- The proposed rule warns on a logo when `clear_share` is 0.10 or more and `dark_share` is 0.50
+  or more. The owner accepted this rule (SG-Q5). A unit test pins the numbers.
+- "Add a white background" draws the member's own file over white on a canvas, then uploads it
+  through `POST /signature/images`. A canvas cannot read the hosted image, because the public
+  route sends no CORS header. Do not add one, because it widens a public route.
+
+**SG-3d, the field-change fix.** `SignatureForms.for_body` looks for `full` and `stored` in a
+draft. After a field edit, the draft holds the old render, so the send adds the new one under
+it. Only stored history can fix this.
+
+One expand-only migration adds a nullable JSONB column of earlier renders: at most three
+`{layout, fields}` entries, with a CHECK on the type and the size. The writer pushes the old
+entry when the rendered text changes. `for_body` then also tests each earlier render. This also
+covers a change from `template` to `custom`. SG-Q4 (answered): SG-3d builds it, and it merges
+before any flip of the flag.
 
 ### 23.4 Tenancy (R5) and safety
 
@@ -23099,9 +23964,11 @@ draft write and the send pass the same `kind` (23.3.3), so the send finds the te
   `organization_id`, with ENABLE and FORCE RLS and one policy, and use `_tenant_session`.
 - The public route binds the tenant from the URL, and returns a row only when the 256-bit token
   matches under that tenant's RLS (D-EM-68). The id of the organization opens nothing by itself.
-- The key of `email_signature_settings` is `account_id`, and each route that writes it (SG-3)
-  calls `_assert_account_owner(..., level="send")`, as `PUT /email/assistant/settings` does.
-  SG-2 adds no writer. The preview route reads no table, so it needs no owner check.
+- The key of `email_signature_settings` is `account_id`. Each route that writes it (SG-3)
+  calls `_assert_account_owner(...)` with the default level `manage`, as
+  `PUT /email/assistant/settings` does. A `send` member may not change the signature
+  (`shared_mailbox.md` §4.3). The read route needs `send`. SG-2 adds no writer. The preview
+  route reads no table, so it needs no owner check.
 - The company signature is per organization in `org_settings`. A member reads it, and only
   `admin:settings:manage` writes it.
 - The re-encode runs on bytes that a member sent. The sniff and the 2 MB cap run first, in the
@@ -23125,16 +23992,28 @@ SG-2 adds the flag to `settings.py`, `env_guard.py` and `.env.example`. Its one 
 `signature.templates_on`, which fails closed. The name ends in `_ORGS`, so a SIGHUP applies a
 change with no restart.
 
+### 23.5a Shell manifest (R9)
+
+The Email app joins the shell through its row in `navigation_shell.md` §5.3. The signature
+slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
+
 ### 23.6 Slices
 
 | Slice | What | Tier | Gate | Depends on | Task |
 |---|---|---|---|---|---|
 | **SG-0** | This section, and the slice tasks | LOW | AGENT-SAFE | — | 1959 |
 | **SG-1** | Hosted images: the table, the confined upload child, the upload and retire routes, the public route in its three lists, the server allowlist (D-EM-70), the editor uploads in place of `data:` | HIGH (migration, public route) | AGENT-SAFE, dark | — | 2177, merged (`6a4b08bc9`) |
-| **SG-2** | The renderer, the five layouts, the signature table (mode, layout, fields, `reply_mode`), the resolver at each reader of 23.3.3, the grep fence, the preview route | HIGH (migration, the send path) | AGENT-SAFE, dark | SG-1 | 2178, built, in review |
-| **SG-3** | The member form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice. An owner preview | STANDARD | AGENT-SAFE, dark | SG-2 | 2179 |
+| **SG-2** | The renderer, the five layouts, the signature table (mode, layout, fields, `reply_mode`), the resolver at each reader of 23.3.3, the grep fence, the preview route | HIGH (migration, the send path) | AGENT-SAFE, dark | SG-1 | 2178, merged (`623948e7f`) |
+| **SG-3** | The member form. Four slices (23.3.10) | — | — | SG-2 | 2179 (parent) |
+| **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
+| **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496 |
+| **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
+| **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498 |
 | **SG-4** | The company signature: the `org_settings` key, the admin section, "Use the company signature" | STANDARD | AGENT-SAFE, dark | SG-2 | 2180 |
-| **SG-5** | Replies and forwards: the composers ask for `kind`, and the short signature seeds a reply | STANDARD | AGENT-SAFE, dark | SG-2 | 2181 |
+| **SG-5** | Replies and forwards. The parent of SG-5a to SG-5c (23.3.6) | — | — | SG-2 | 2181 |
+| **SG-5a** | One signature for every kind: the quote rule, one form for the three seals, the backstops and the strips. No migration | HIGH (the send path) | AGENT-SAFE, dark. Merge after SG-3a and before SG-3d | SG-2 | 2512, built |
+| **SG-5b** | The draft records its kind: `email_messages.draft_kind`, each draft writer, the rule actions, the two GET fields | HIGH (migration, the send path) | AGENT-SAFE, dark | SG-5a | 2513 |
+| **SG-5c** | The composers ask by kind: reply, reply-all, forward and a From change. An owner preview | STANDARD | AGENT-SAFE, dark | SG-5b | 2514 |
 | **SG-6** | The chat: `get_signature`, `set_signature`, the preview card, the fence set | STANDARD | AGENT-SAFE, dark | SG-2 | 2182 |
 | **SG-7** | Import: Gmail `sendAs`, the Outlook paste | STANDARD | AGENT-SAFE, dark | SG-1 | 2183 |
 | **SG-8** | The live check: the owner sends a signature with a logo to own addresses, and reads it in Gmail web, Outlook web, Outlook desktop and a phone app | OWNER | OWNER-GATE (outbound mail) | SG-3 | 2184 |
@@ -23192,6 +24071,99 @@ change with no restart.
 - The preview route sends no request from the UI yet, so it needs no row in `chat_parity.py`.
   SG-3 adds the UI call, and with it the parity row.
 
+**SG-3a as built (2026-11-09).** These points narrow or correct 23.3.10:
+
+- A route dependency calls `templates_on` before FastAPI validates the query and the body. So
+  with the flag off, each request gets 404, a body that breaks the model too. FastAPI parses
+  a body with a JSON content type before any dependency runs (fix round 1). So a body that
+  does not parse gets 422, and a body too deep for the parser can get 400 (the limit depends on the runtime). No dark request opens
+  a session. The handler calls `templates_on` again.
+- `signature.py` holds the one read (`stored_settings`, through `SETTINGS_SQL`) and the one
+  write (`save_settings`). `signature_settings.py` holds the routes and no SQL.
+- The PUT needs `account_id`, `mode` and `reply_mode`. `layout` starts as `null`, and `fields`
+  starts as `{}`. A `custom` row keeps its layout and its fields, for "Edit as HTML" (SG-3b).
+- The PUT refuses a `template` with no layout, and a `template` whose render is empty. The
+  send then gives the stored signature, so the answer would not match the send.
+- The answer holds the render of the saved layout, for a `custom` row too. A row with no
+  layout answers `""` for `html` and `text`. The GET also answers `account_id`.
+- For a `custom` row, the send uses the stored HTML, not that render. So only for a
+  `template` row is the `html` of the answer the signature of the send. SG-3b must not show
+  the `html` of a `custom` row as the live signature.
+- An image address must be `public_base_url()`, then `/email/signature-image/`, the bound
+  tenant in canonical form and `/`. The rest holds no other `/`.
+- The image must also pass `signature_render.hosted_image_src`, the shape check of the
+  renderer, with a `width` and a `height` from 1 to 480.
+- With no base URL, an image gives 422, not the 503 of the upload. The writer does not check
+  that the token is a row of `email_signature_images`. A wrong token shows a broken image.
+- `fields` go through `pg_text.storable`, and a number that is not finite gives 422. The size
+  rule is `signature_preview.fields_within_bound`, the rule of the preview.
+- Postgres writes `1e300` with all its digits, so the CHECK on `octet_length(fields::text)`
+  can refuse a map that passes the size rule. The writer maps 23514 to 422.
+- The writer maps 40P01, 40001 and 55P03 to 409, a class 22 error to 422, and 23503 to 404.
+  23503 means that a disconnect removed the mailbox during the save.
+- The UI sends no request to the two routes yet, so `chat_parity.py` needs no row. SG-3b adds
+  the UI calls and the rows.
+- Fences: `test_email_signature_writer.py`, `test_email_signature_settings_r8.py`
+  (`TestTheWriterOnRealSql`), and a case each in `test_email_owner_scope_fence.py` and
+  `test_email_account_ref.py`. 14 mutations went red (first build).
+
+**SG-3a fix round 1 (2026-11-22).** The verifier and the diff review found these points:
+
+- The PUT needed `send`. Now it calls `_assert_account_owner` with the default `manage`, and the
+  GET keeps `send` (`shared_mailbox.md` §4.3). Fence:
+  `test_email_signature_settings_r8.py::test_a_send_grantee_of_a_shared_mailbox_reads_but_cannot_write`.
+- A `fields` value about 99 levels deep stored the row. Then the answer serializer failed, so
+  the PUT and each later GET answered 500. About 970 levels deep, `pg_text.storable` raised
+  `RecursionError`. Now a value deeper than `MAX_FIELDS_DEPTH` (8) gets 422 with `NOT_JSON`,
+  before `storable` runs. The deepest layout field is level 3 (`links`, then one link), so 8
+  leaves room for the form. Fence:
+  `test_email_signature_writer.py::test_a_deep_fields_value_is_a_422_and_the_row_stays_readable`.
+- The model refuses that value, for a direct call too. But the 422 of the model echoes the
+  value, and FastAPI encodes the echo with recursion, so 1000 levels still answered 500. So
+  the PUT dependency `_shallow_fields` refuses it first, with a sentence and no echo. A body
+  of about 5000 levels gets 400 from the JSON parser where the parser refuses it, and 422 where it does not. No case writes the row.
+- Only `signature.py` writes `email_signature_settings`. A source scan of string literals holds
+  this rule:
+  `test_email_signature_writer.py::test_no_code_outside_signature_py_writes_the_settings_table`.
+  `admin/members.py` names the table in its purge map only, because the foreign key cascade
+  deletes the row. A scratch file with a `DELETE FROM email_signature_settings` made the scan
+  go red.
+- Follow-up: the preview route (`signature_preview.py`) has no depth bound. It stores nothing,
+  and a probe at 1000 levels answered 200.
+
+**SG-5a as built (2026-11-23).** These points narrow 23.3.3 and 23.3.6:
+
+- `signature.held_above_quote` is the one quote rule. A form counts when its first match starts
+  above the boundary of `quoting.trailing_quote_start`, or at the first character of the quote.
+  A signature that starts with a line of five underscores starts at the boundary, so it counts
+  (done-when c). With `above_quote`, `build_signed_bodies` also cuts at that boundary to add a
+  form. Review round 2 replaced the `split_quoted_text` boundary (23.3.6, the SG-5a limits).
+  Review round 3 counts a form that closes a quote from line 0 (`signature._held_at`).
+- `SignatureForms.rendered` is True for a `template` row only. SG-4 sets it for `company`. With
+  `rendered`, `for_body` searches `of(kind)`, then the full, the short and the stored form, above
+  the quote. With `rendered` False, `for_body` runs the code of main.
+- `build_signed_bodies` and `append_signature_text` take `above_quote`, default False. The send,
+  the forward, `/drafts/send` and the two backstops of a draft pass `forms.rendered`. The other
+  writers (rule actions, follow-ups, compose, meeting notes) keep main's call until SG-5b.
+- `resolve_signature_for_send` is gone. `send.py` and `forward.py` call `signature_forms`, then
+  `for_body`. A Markdown send passes `quoted_thread` False to both, so its whole body is new text.
+- `drafting._account_forms` replaced `_account_signature`. A failed read still gives no
+  signature. `drafting.draft_form(forms, text)` is `for_body("new", text)`. It is the one form of
+  a stored draft, for `/drafts/send`, `GET /drafts/seal`, `held_card.seal_of`, the backstops of
+  `PUT /drafts` and `/drafts/save`, and the strips of `_cleanup_thread_drafts`,
+  `_learn_from_sent`, `_upsert_reply_draft` and `trash_chat_draft`. Each strip takes the form of
+  its own text. The live check of `trash_chat_draft_live` (task 3978) does the same.
+- `/drafts/send` calls `signature_forms` with no `try`, as main called `resolve_signature`. So a
+  failed read there still answers 500, as on main.
+- The compose strips (`_compose_assist_run`, `_compose_draft`) still take `step.signature`, the
+  `new` form. SG-5b changes `_load_assistant_about` (decision 10).
+- Fences: sections 6 to 8 of `test_email_signature_resolver.py`, with literal goldens of main
+  for rule 7. Also `test_held_text_seal.py::test_the_three_seals_agree_on_a_compact_draft_and_its_send_goes`
+  and three cases in `test_email_forward.py`. Section 9 of `test_email_signature_resolver.py`
+  holds the P1 and P3 inputs of review round 2 and the frozen code of main. Section 10 holds
+  the line-0 inputs of review round 3. Rule 7 runs over a
+  corpus of more than 4000 cases there.
+
 The flag flip of `EMAIL_SIGNATURE_TEMPLATES_ORGS` needs the `enforcement-flip` grant. The
 person who flips it names the flag and the box in the same message.
 
@@ -23203,9 +24175,14 @@ person who flips it names the flag and the box in the same message.
 | A mailbox with no row resolves to the stored `custom` bytes unchanged | `tests/unit/test_email_signature_resolver.py` (SG-2) |
 | No code outside `signature.py` selects `signature` from `email_assistant_settings` (a source scan). Each reader of 23.3.3 calls the resolver with its kind. Each caller of `strip_signature_text` takes the resolved signature | `tests/unit/test_email_signature_resolver.py` (SG-2) |
 | The draft write and the send resolve with the same `kind`, and a reply carries one signature | `tests/unit/test_email_signature_resolver.py` (SG-2, SG-5) |
+| A form in the quote never counts as held. A held form above the quote is kept once. A `custom` form keeps the search of main | `tests/unit/test_email_signature_resolver.py` (SG-5a) |
+| The three seals use one form, so a chat-card send of a compact reply answers 200 | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_held_text_seal.py` (SG-5a) |
+| Each `_upsert_local_draft(` call passes `kind=`. The sync never names `draft_kind`. A save, a move and a sync keep the stored kind | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_upsert_guard.py`, `tests/unit/test_email_draft_kind_r8.py` (SG-5b, R8) |
+| The composers ask by kind, and a From change asks for `new` | `src/app/email/lib/signature.test.ts` (SG-5c, vitest) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
 | The preview route answers 404 with the flag off, renders with the renderer of the send, and writes nothing | `tests/unit/test_email_signature_resolver.py` (SG-2) |
+| The writer answers 404 with the flag off. The GET answers 404 to a member with no `send` access, and the PUT to a member with no `manage` access. It stores an image of the bound tenant only. For a `template` row, its answer is the signature of the send. A `fields` value deeper than 8 levels is a 422 that writes nothing. Only `signature.py` writes the table (a source scan) | `tests/unit/test_email_signature_writer.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3a) |
 | An admin change reaches a `company` mailbox at the next resolve, and a member cannot write the brand key | `tests/unit/test_email_signature_resolver.py` (SG-4) |
 | Organization B cannot read an image of organization A. A token of A under the id of B gives 404. A bad token gives 404. The route serves a retired image | `tests/unit/test_email_signature_images_r8.py` (SG-1, R8) |
 | The public route is in `PUBLIC_ROUTES`, in the email `exempt` list and in `GATED_ROUTERS` | `tests/unit/test_org_access_enforcement.py`, `tests/unit/test_default_deny_auth.py` (SG-1) |
@@ -23224,6 +24201,11 @@ uv run pytest tests/unit/test_email_signature_sanitize.py tests/unit/test_email_
   tests/unit/test_org_access_enforcement.py tests/unit/test_default_deny_auth.py
 uv run pytest tests/unit/test_email_signature_render.py tests/unit/test_email_signature_resolver.py \
   tests/unit/test_email_signature_settings_r8.py tests/unit/test_tenant_coverage.py
+uv run pytest tests/unit/test_held_text_seal.py tests/unit/test_email_reply_draft_upsert.py \
+  tests/unit/test_email_reply_draft_save.py tests/unit/test_email_send_later.py \
+  tests/unit/test_email_forward.py tests/unit/test_email_drafts_keep_html.py          # SG-5a, SG-5b
+uv run pytest tests/unit/test_email_draft_kind_r8.py tests/unit/test_email_reply_draft_upsert_r8.py \
+  tests/unit/test_email_upsert_guard.py tests/unit/test_migration_prefixes.py        # SG-5b, R8
 uv run ruff check apps/services/gateway
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email
 uv run python scripts/affected_tests.py --run
@@ -23238,6 +24220,8 @@ bash scripts/ci_local.sh && bash scripts/premerge.sh
   app (SG-8).
 - The chat makes and changes a signature through one card (SG-6).
 - A mailbox with a signature today sends the same bytes after each slice merges (SG-2 fence).
+- A reply carries one signature in `full` and `short` mode, and none in `none` mode. This holds
+  for each composer and each server writer (SG-5a to SG-5c, 23.3.6).
 
 ### 23.9 Recorded risks and board findings
 
@@ -23272,3 +24256,14 @@ recommendation below is now the decision.
 |---|---|---|
 | **SG-Q1** | May an admin require the company signature, so a member cannot switch to an own layout? | No, in v1. The company signature is the first choice for each mailbox, one click away. A "required" switch can come later |
 | **SG-Q2** | For a new signature, should replies and forwards get the full or the short signature? | Short (name, title, company, phone), as most companies use. Each existing mailbox keeps full |
+
+The SG-3 audit (2026-11-09) adds four questions. The owner answered them on task 2179 on
+2026-11-09 at 08:14 UTC, with "Accept all four recommendations". Each answer below is now the
+decision.
+
+| Id | Question | Answer | Binds |
+|---|---|---|---|
+| **SG-Q3** | `people.phone` is private. A signature goes to people outside the company. Should the form fill Phone from the profile? | No. Leave Phone empty, with a "Use my profile phone" button | SG-3b |
+| **SG-Q4** | A draft written before a signature edit gets two signatures at the send. Fix it now in SG-3d (one migration), or in SG-5? | SG-3d, before any flip of the flag | SG-3d |
+| **SG-Q5** | Warn on a dark logo when 10% or more of it is clear and 50% or more of it is dark? | Yes. The owner may tune the numbers later | SG-3c |
+| **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update" | SG-3b |

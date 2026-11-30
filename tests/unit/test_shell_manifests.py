@@ -152,8 +152,9 @@ def test_ts_jobs_equal_the_pre_slice_values():
     got = []
     for chunk in re.split(r"\n  \{\n", text)[1:]:
         def one(key: str, chunk=chunk):
-            m = re.search(rf'^    {key}: "([^"]*)",$', chunk, re.M)
-            return m.group(1) if m else None
+            m = re.search(rf'^    {key}: (["`])([^"`]*)\1,$', chunk, re.M)
+            # AROH-3b: a branded word is a template. The pins read the default brand.
+            return m.group(2).replace("${productName()}", "Metorite") if m else None
         words = re.search(r"^    words: \[(.*)\],$", chunk, re.M).group(1)
         fb = re.search(r'fallback: \{ feature: "([^"]+)", href: "([^"]+)" \}', chunk)
         got.append((one("id"), one("label"), tuple(json.loads("[" + words + "]")), one("app"),
@@ -213,7 +214,7 @@ def test_vocabulary_ts_is_current():
 
 def test_vocabulary_counts():
     vocab = load_vocabulary()
-    assert len(vocab.panes) == 21
+    assert len(vocab.panes) == 22  # WS-AP AP-2a added /waiting
     assert len(vocab.presets) == 8
     assert len(vocab.cards) == 5
     assert vocab.cards == ("needs", "today", "next", "team-pulse", "out-today")

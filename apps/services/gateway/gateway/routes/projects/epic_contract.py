@@ -79,12 +79,14 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
+from acb_common.brand import branded, product_name
 from fastapi import Depends, Header, HTTPException
 from gateway.routes.projects.core import (
     TaskModel,
     _tenant_session,
     actor,
     assert_task_is_epic,
+    assert_task_project_open,
     emit,
     from_jsonb,
     load_visible_task,
@@ -224,7 +226,7 @@ def _text(value: str | None, name: str, cap: int) -> str | None:
     if value is None:
         return None
     if "\x00" in value:
-        raise _refuse(f"The {name} holds a character that Metorite cannot store.")
+        raise _refuse(f"The {name} holds a character that {product_name()} cannot store.")
     out = value.strip()
     if len(out) > cap:
         raise _refuse(f"The {name} is longer than {cap} characters. Nothing changed.")
@@ -262,8 +264,8 @@ def clean_contract(payload: EpicContractIn) -> dict[str, Any]:
         given = (item.id or "").strip()
         if given and not _CHECK_ID_RE.fullmatch(given):
             raise _refuse(
-                "A check id holds letters, digits, '-' and '_', at most 40. "
-                "Nothing changed. Leave the id out and Metorite makes one.")
+                branded("A check id holds letters, digits, '-' and '_', at most 40. "
+                "Nothing changed. Leave the id out and Metorite makes one."))
         checks.append({
             "id": given or check_id(body),
             "text": body,
@@ -497,7 +499,9 @@ async def put_epic_contract(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         # 404 first, so a caller who cannot see the task learns nothing more.
-        await load_visible_task(db, vis, task_id)
+        visible = await load_visible_task(db, vis, task_id)
+        # ARC-2b: a contract save writes the task, so an archived project refuses it.
+        await assert_task_project_open(db, visible)
         # The lock holds the version check and the save together.
         task = await lock_task(db, task_id)
         await _require_version(db, task, if_match, user)

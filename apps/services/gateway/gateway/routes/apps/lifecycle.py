@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_auth import UserContext
+from acb_common.brand import product_name
 from acb_skills import safe_open
 from fastapi import Depends, HTTPException
 from gateway.routes.apps._common import (
@@ -157,10 +158,10 @@ def starter_index_html(name: str) -> str:
 <body>
   <!-- .cc-card is one of the platform's pre-styled, on-brand blocks (see
        the Design section of your instructions) — no colors/borders/radius
-       to hand-write, it already matches Metorite. -->
+       to hand-write, it already matches {product_name()}. -->
   <main class="cc-card">
     <h1>{safe}</h1>
-    <p>Built in the Metorite Workshop — describe changes in the build chat.</p>
+    <p>Built in the {product_name()} Workshop — describe changes in the build chat.</p>
   </main>
   <script>
     // The platform injects `window.cc` into this frame (identity, storage, AI).
@@ -794,6 +795,18 @@ async def patch_app(
         # The folder BEFORE the UPDATE: a row with no folder answers 409 and
         # the session rolls back, so no write commits (WS-STU A3).
         workspace = app_workspace(row) if manifest_fields else None
+        if fields.get("visibility") == "org":
+            # Task 3975: the org may not see a live version with write tools
+            # that no admin approved. The check runs before any write, on the
+            # values under the row lock. A late import keeps the order in
+            # which the routes register.
+            from gateway.routes.apps import publish as _publish
+
+            locked = await _publish.lock_app_row(db, str(row.id))
+            if locked.visibility != "org":
+                await _publish.require_org_review(
+                    db, str(row.id), locked.live_version, "org",
+                )
         if fields:
             sets = ", ".join(f"{k} = :{k}" for k in fields)
             await db.execute(

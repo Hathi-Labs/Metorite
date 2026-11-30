@@ -208,7 +208,7 @@ async def projects_tree(include_archived: bool = False) -> str:
                 continue
             is_folder = (node.get("kind") or "project") == "folder"
             mine = above
-            if depth == 0 and node.get("parent_project_id"):
+            if depth == 0 and not is_root(node):
                 # A top row whose parent the member cannot see. It is not a
                 # root, so it is not a space: count one hidden project above.
                 mine = 1
@@ -235,6 +235,17 @@ def _tree_counts(node: dict[str, Any]) -> str:
     done = node.get("done") if isinstance(node.get("done"), int) else 0
     cancelled = node.get("cancelled") if isinstance(node.get("cancelled"), int) else 0
     return f" · tasks {total} (done {done}, cancelled {cancelled}), with everything under it"
+
+
+def is_root(node: dict[str, Any]) -> bool:
+    """True for a true root: no parent at all (task 3852).
+
+    A node whose parent the member cannot see draws at the top, but it is not
+    a root. The gateway marks it ``parent_hidden``, and slice 2 (task 3885)
+    sends no ``parent_project_id`` for it. So both facts decide. An old
+    gateway sends no flag, and the id alone decides, as before.
+    """
+    return not node.get("parent_project_id") and node.get("parent_hidden") is not True
 
 
 def tree_level(is_folder: bool, generation: int) -> str:
@@ -405,6 +416,86 @@ async def find_tasks(query: str, limit: int = 10) -> str:
         # runs the same word rule and pages, so every match stays in reach.
         out.append("(more matches exist. list_tasks with the same query pages "
                    "through all of them)")
+    return "\n".join(out)
+
+
+# ── Similar tasks (WS-SF SF-2, software_factory.md §3.2) ───────────────────
+
+#: The most characters of the text that ``/projects/search/similar`` reads. A
+#: copy of the gateway's ``similar.QUERY_CHARS``, which the skill may not
+#: import. ``tests/unit/test_similar_tasks.py`` holds the two equal.
+SIMILAR_TEXT_CHARS = 2000
+#: The most rows of one answer. A copy of ``similar.MAX_LIMIT``, pinned equal.
+SIMILAR_LIMIT_MAX = 20
+#: The ``detail`` of the route's 404 while ``SIMILAR_TASKS_ORGS`` leaves the org
+#: out. A copy of ``acb_auth.agent_oauth.SIMILAR_TASKS_OFF``, pinned equal.
+SIMILAR_OFF_DETAIL = "Similar tasks are off for this organization."
+#: What the member reads while the flag is off.
+SIMILAR_OFF = (
+    "Similar tasks are not on for this organization yet. find_tasks searches "
+    "the tasks by their words."
+)
+#: The words of each match, for the model.
+_MATCH_WORDS = {
+    "exact": "the same source and reference",
+    "similar": "near in meaning",
+    "lexical": "shares the words",
+}
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def find_similar_tasks(
+    text: str = "",
+    task_id: str = "",
+    source: str = "",
+    source_ref: str = "",
+    limit: int = 5,
+) -> str:
+    """The tasks most like a report: "Is this a known bug?", "Was this
+    reported before?". Give text (a pasted report, or the subject and the
+    first lines of an email) or task_id (a full_id from an earlier tool
+    result, such as a task of the intake queue), not both. With text,
+    source and source_ref (for example "email" and the message id) find a
+    capture of the same message exactly. Each row gives the match (exact,
+    similar or lexical), a score from 0 to 1, and the number of reports of
+    that task. A closed task shows its status. It changes nothing, and it
+    rules no capture a duplicate."""
+    words = str(text or "").strip()[:SIMILAR_TEXT_CHARS]
+    params: dict[str, Any] = {"limit": max(1, min(int(limit or 5), SIMILAR_LIMIT_MAX))}
+    if str(task_id or "").strip():
+        params["task_id"] = uuid_of(task_id, "task_id")
+    if words:
+        params["q"] = words
+    if str(source or "").strip():
+        params["source"] = str(source).strip()
+    if str(source_ref or "").strip():
+        params["source_ref"] = str(source_ref).strip()
+    if "q" not in params and "task_id" not in params:
+        return "Give the text of the report, or the task_id of a capture."
+    try:
+        payload = await get("/projects/search/similar", params) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404 and getattr(exc, "detail", "") == SIMILAR_OFF_DETAIL:
+            return SIMILAR_OFF
+        raise
+    rows = [r for r in payload.get("rows") or [] if isinstance(r, dict)]
+    if not rows:
+        return "No task is like this report. It may be new."
+    out = [legend(), f"Tasks like this report, best first ({len(rows)}):"]
+    for row in rows:
+        project = row.get("project") or {}
+        status = row.get("status") or {}
+        number = row.get("number")
+        reporters = int(row.get("reporters") or 1)
+        out.append(
+            f"- #{number if number is not None else '?'} {data(row.get('title'))}"
+            f" · {row.get('match')} ({_MATCH_WORDS.get(str(row.get('match')), '')})"
+            f" · score {row.get('score')}"
+            f" · status {data(status.get('name'))} · {status.get('category')}"
+            f" · in {data(project.get('name'))}"
+            f" · {reporters} report{'s' if reporters != 1 else ''}"
+        )
+        out.append(f"  full_id: {row.get('task_id')}")
     return "\n".join(out)
 
 
@@ -1055,18 +1146,55 @@ async def people_for(query: str = "", due: str = "", emails: str = "") -> str:
     return "\n".join(out)
 
 
+async def _task_lanes(task_id: str, refused: GatewayRefusal) -> list[dict[str, Any]]:
+    """The lanes of one task of mine (``GET /projects/my/tasks/{id}/lanes``).
+
+    The route checks that the task is the caller's, and it names nothing of
+    the project. A refusal of the route is the project refusal that sent the
+    caller here, so the member reads one answer: not found, or not visible.
+    """
+    tid = uuid_of(task_id, "task_id")
+    try:
+        return ((await get(f"/projects/my/tasks/{tid}/lanes")) or {}).get("rows") or []
+    except GatewayRefusal:
+        raise refused from None
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
-async def vocabulary(project_id: str) -> str:
+async def vocabulary(project_id: str, task_id: str = "") -> str:
     """The words a project uses: its statuses (with category), task types,
     tags (with counts) and custom fields. Read this before you put a tag on
     a task, because a tag name the project lacks becomes a new tag. A write
     finds a status, a type or a field by name itself, and refuses an unknown
     name with the real ones. Relay these names to the member instead of
     inventing one. project_id is any node in the tree; the root project's
-    vocabulary answers."""
+    vocabulary answers. task_id (optional) is a task of this project. Pass it
+    when the member reached the project through that task alone and the read
+    answers "not found". Then the answer lists the statuses of the task only."""
     pid = uuid_of(project_id, "project_id")
     out = [legend()]
-    status_set = (await get(f"/projects/nodes/{pid}/status-set")) or {}
+    try:
+        status_set = (await get(f"/projects/nodes/{pid}/status-set")) or {}
+    except GatewayRefusal as exc:
+        # Task 3865: a member who holds a task by assignment alone cannot see
+        # its project, so every project read 404s. The lanes of the task are
+        # the one read that this member's task allows. No tags, types, fields
+        # or counts come with it, because those belong to the project.
+        if exc.status != 404 or not task_id.strip():
+            raise
+        lanes = await _task_lanes(task_id, exc)
+        out.append(
+            "You can open this task but not its project. So only the statuses "
+            "of this task show here. The types, tags and fields of the project "
+            "are not shown."
+        )
+        out.append(f"Statuses ({len(lanes)}):")
+        for s in lanes:
+            default = " · default" if s.get("is_default") else ""
+            out.append(
+                f"- {data(s.get('name'))} [{s.get('category')}]{default} · id {s.get('id')}"
+            )
+        return "\n".join(out)
     if status_set.get("owner_name"):
         owner = "this project" if status_set.get("owns") else data(status_set.get("owner_name"))
         # `may_edit` is the server's answer (`core.can_manage_settings`, the
@@ -1686,6 +1814,28 @@ def _plan_rows(labels: dict[str, Any], ids: list[Any], slack: dict[str, Any]) ->
     return out
 
 
+def _plan_finish_lines(finish: Any) -> list[str]:
+    """The finish of a plan in words (task 2473). With no estimate on any slice it
+    says the finish is unknown, and names the count. With some, it keeps the date
+    and says how many slices it guessed."""
+    if not finish:
+        return []
+    if finish.get("unknown"):
+        return [
+            f"{finish.get('words') or 'The finish is unknown.'} Give each slice an"
+            " estimate, then ask again."
+        ]
+    lines: list[str] = []
+    if finish.get("guessed"):
+        lines.append(f"Note: {finish.get('words') or 'Some slices have no estimate.'}")
+    lines.append(
+        f"Finish: {finish.get('date')} ({finish.get('working_days')} working days,"
+        f" {finish.get('mins')} minutes of work and review wait). One date from the"
+        " length of the path. It is not a forecast with a range."
+    )
+    return lines
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def get_plan(root_task_id: str) -> str:
     """The order of work under one goal, epic or project task, computed by the
@@ -1725,13 +1875,7 @@ async def get_plan(root_task_id: str) -> str:
     if path:
         out.append(f"Critical path ({len(path)} slices, in order):")
         out.extend(_plan_rows(labels, path, slack))
-    finish = plan.get("finish")
-    if finish:
-        out.append(
-            f"Finish: {finish.get('date')} ({finish.get('working_days')} working days,"
-            f" {finish.get('mins')} minutes of work and review wait). One date from the"
-            " length of the path. It is not a forecast with a range."
-        )
+    out.extend(_plan_finish_lines(plan.get("finish")))
     waves = plan.get("waves") or []
     if waves:
         out.append(
@@ -2191,6 +2335,8 @@ ATTENTION_KINDS = {
     "stalled": "stalled: an agent run stopped, and a recovery record waits for a person",
     "dangling": "an agent run is still open on a closed task",
     "blocked": "blocked by parked work: the blocker is in the backlog, and nobody holds it",
+    # WS-MCP SW-44. The row names a project, not a task.
+    "no_lead": "an app project has open tasks and no lead",
 }
 
 #: The next action of each row, for the model to say. No chat tool takes
@@ -2202,6 +2348,7 @@ ATTENTION_ACTIONS = {
     ),
     "close_run": "Close the run (frees the task for anyone, and the task moves to its lane)",
     "open_blocker": "open the blocker and give it an owner or move it on",
+    "open_project": "open the project, and a lead or a Projects admin names its lead",
 }
 
 #: The server's own answer, quoted: `can_act` is false for this caller. The
@@ -2231,6 +2378,15 @@ def _hours_ago(hours: Any) -> str:
 def _attention_lines(row: dict[str, Any]) -> list[str]:
     """One row: the task line, then its ids. Titles and names are fenced."""
     kind = str(row.get("kind") or "")
+    if kind == "no_lead":
+        # SW-44. A project row: the name, the open count and the project id.
+        count = row.get("open_tasks")
+        return [
+            f"- project {data(row.get('project_name'))} · {ATTENTION_KINDS[kind]}"
+            f" · {count if isinstance(count, int) else '?'} open tasks",
+            f"  next: {ATTENTION_ACTIONS['open_project']}",
+            f"  project_id: {row.get('project_id')}",
+        ]
     facts = [ATTENTION_KINDS.get(kind, kind)]
     if kind == "stalled":
         why = "did not read the answer" if row.get("reason") == "answer_unread" else "sent nothing"
@@ -2289,7 +2445,8 @@ async def needs_attention(project_id: str = "", mine: bool = False, offset: int 
         legend(),
         f"Needs attention in {scope}: {payload.get('total', 0)} {whose}"
         f" (stalled {counts.get('stalled', 0)}, open runs of closed tasks"
-        f" {counts.get('dangling', 0)}, blocked by parked work {counts.get('blocked', 0)}).",
+        f" {counts.get('dangling', 0)}, blocked by parked work {counts.get('blocked', 0)},"
+        f" app projects with no lead {counts.get('no_lead', 0)}).",
     ]
     for row in rows:
         out.extend(_attention_lines(row))

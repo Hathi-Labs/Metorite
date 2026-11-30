@@ -33,6 +33,7 @@
 
 import type { SeatActionResult } from "@/app/settings/billing/lib/manage";
 import { buyMoreMessage } from "@/app/settings/billing/lib/manage";
+import { signInPlace } from "@/lib/brand";
 
 /**
  * What the invite hop reported about the NOTIFICATION email (WS-30 SC-2c, D50).
@@ -152,7 +153,7 @@ function emailSentence(email: EmailChannel): string {
     case "sent":
       return " A notification email is on its way to them.";
     case "failed":
-      return " The notification email did NOT go out — tell them to sign in with this address at app.metorite.com.";
+      return ` The notification email did NOT go out — tell them to sign in with this address at ${signInPlace()}.`;
     case "disabled":
       return "";
   }

@@ -1,4 +1,5 @@
 import type { MetadataRoute } from "next";
+import { brand } from "@/lib/brand";
 
 /**
  * The web manifest, served at `/manifest.webmanifest`. It names the app and
@@ -12,9 +13,10 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     // A stable identity: the install survives a later change of `start_url`.
     id: "/",
-    name: "Metorite",
-    short_name: "Metorite",
-    description: "Metorite, the AI company operating system.",
+    // AROH-3: the names come from the brand (`lib/brand.ts`).
+    name: brand().product_name,
+    short_name: brand().product_name,
+    description: brand().description,
     start_url: "/",
     scope: "/",
     display: "standalone",

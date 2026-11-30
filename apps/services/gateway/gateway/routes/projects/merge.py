@@ -56,12 +56,14 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.db import current_tenant
 from gateway.routes.projects.bulk import MAX_BULK
 from gateway.routes.projects.core import (
     MAX_DEPTH,
     TaskModel,
     _tenant_session,
     actor,
+    assert_task_project_open,
     emit,
     load_visible_task,
     now,
@@ -75,6 +77,7 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import attach_agent_state
 from gateway.routes.projects.relations import assert_no_block_cycle, lock_block_graph
+from gateway.routes.projects.task_vectors import enqueue_embed
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -135,6 +138,7 @@ async def _load_mergeable(db: Any, vis: Any, task_id: str, target: Any) -> Any:
     downstream knows how to draw.
     """
     source = await load_visible_task(db, vis, task_id)
+    await assert_task_project_open(db, source)
     if str(source.id) == str(target.id):
         raise HTTPException(
             status_code=422, detail="A task cannot be merged into itself.",
@@ -462,6 +466,7 @@ async def merge_tasks(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         target = await load_visible_task(db, vis, task_id)
+        await assert_task_project_open(db, target)
         # ⚠️ Merging INTO a stub would chain two redirects, and every reader
         # would have to walk the chain. Refused with the end of it named, so
         # the answer is one click away rather than a puzzle.
@@ -513,12 +518,15 @@ async def merge_tasks(
             # ⚠️ Archived in the SAME statement as the pointer. Migration
             # 210's CHECK refuses one without the other, which is what keeps
             # a merged task reachable from the Archived shelf.
-            await update_row(db, "pm_tasks", str(source.id), {
+            merged = await update_row(db, "pm_tasks", str(source.id), {
                 "merged_into_task_id": task_id,
                 "merged_at": stamp,
                 "merged_by": actor(user),
                 "archived_at": getattr(source, "archived_at", None) or stamp,
             })
+            # WS-SF SF-1. The merged stub is archived, so its vector row
+            # closes. Fence: `test_task_vectors.py`.
+            await enqueue_embed(db, str(source.id), current_tenant(), row=merged)
             # On the stub. Its own history has moved, so without this its
             # timeline would be empty and say nothing about where it went.
             await record_activity(

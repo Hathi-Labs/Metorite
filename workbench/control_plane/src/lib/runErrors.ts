@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * What a failed chat turn says to the member: one stable code, and our words.
  *
@@ -43,6 +45,8 @@ export type RunErrorCode =
   | "answer_in_other_account"
   | "too_many_runs"
   | "ai_unavailable"
+  | "answered_once"
+  | "answered_by_you"
   | "unknown";
 
 export interface RunErrorWords {
@@ -62,7 +66,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   connection: {
     title: "Connection lost",
     body:
-      "Metorite lost its connection while answering. This usually happens when the app updates. " +
+      `${productName()} lost its connection while answering. This usually happens when the app updates. ` +
       "Your message is saved. Press Retry.",
     retry: true,
   },
@@ -95,7 +99,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   permission: {
     title: "Not allowed",
     body:
-      "Metorite refused this request. You may not have access to it, or your organization " +
+      `${productName()} refused this request. You may not have access to it, or your organization ` +
       "reached a spending limit. Ask an admin of your organization.",
     retry: false,
   },
@@ -119,7 +123,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   // A restart (incident 2026-10-09, `lib/chatRecovery.ts`). Three notices,
   // not errors: nothing is lost, and each one says what happens next.
   updating: {
-    title: "Metorite is updating",
+    title: `${productName()} is updating`,
     body: "Your message will send when it is back. You can also press Retry.",
     retry: true,
     tone: "notice",
@@ -186,9 +190,28 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
     tone: "notice",
     action: "Try again",
   },
+  // HRD-16: a run already took an answer for this card, from another device
+  // or a double tap. The gateway refused the repeat with 409
+  // `answered_once`, and the chat sent nothing again. Nothing is lost, so the
+  // notice only informs (owner decision, 2026-11-23).
+  answered_once: {
+    title: "Someone already answered this",
+    body: "Your answer was not sent, because the question was already answered.",
+    retry: false,
+    tone: "notice",
+  },
+  // Task 4036: the run already took THIS member's answer, and the response
+  // to the first tap was lost. The words stay out of the composer, because a
+  // send of them would act twice. Nothing is lost, so the notice only informs.
+  answered_by_you: {
+    title: "You already answered this",
+    body: "Your answer was not sent again, because the assistant already has it.",
+    retry: false,
+    tone: "notice",
+  },
   unknown: {
     title: "Something went wrong",
-    body: "Metorite could not finish this answer. Press Retry. If it happens again, tell your admin.",
+    body: `${productName()} could not finish this answer. Press Retry. If it happens again, tell your admin.`,
     retry: true,
   },
 };

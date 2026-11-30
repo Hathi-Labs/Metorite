@@ -61,6 +61,20 @@ never a fix. On the parent and the revert tree, it makes the case vacuous, and
 a vacuous revert PR gets no `VERIFY: PASS` and no hand-over. The helper judges
 each file, so a module-level skip is no longer absent. CIV-5 and §8.8 hold it.
 
+**CIV-RN is BUILT on 2026-11-26** (task 4055, branch `devx-migration-at-merge`).
+HIGH tier. lane-merge sets the migration number at merge with
+`merge_bot.sh --renumber <pr> <sha>`. §8.10 holds the rule and the fence.
+
+**CIV-ORCH is BUILT on 2026-11-27** (task 4058, branch `devx-orch-off-pc`).
+HIGH tier (the box path). The orchestrator watch runs on the box, and the lane
+keeper wakes `lane-orch` for each new batch of events. The timer ships
+disabled. §5 CIV-ORCH holds it.
+
+**CIV-LIVE is BUILT on 2026-11-27** (task 4060, branch `devx-lane-liveness`,
+stacked on CIV-ORCH). HIGH tier (the box path). The lane keeper names why a
+lane stopped, and it wakes a lane after a network error or a usage reset. The
+weekly review shows the time lost. §5 CIV-LIVE holds it.
+
 **Shell manifest:** none. This is CI, not an app, so R9 does not apply.
 
 **Owning spec** for how much CI runs, and where. `engineering_practice.md` §7a
@@ -272,7 +286,8 @@ The live evidence comes after the merge. Two review rounds added the three
 - **A rerun is not batched.** The group is
   `${{ github.event_name == 'push' && github.run_attempt == 1 && 'main-full-suite' || format('release-{0}', github.run_id) }}`.
   A person's rerun of an old push run gets its own group, so it cannot cancel
-  a newer batch. `test` has `timeout-minutes: 90`.
+  a newer batch. `test` has `timeout-minutes: 120` (90 until 2026-11-27,
+  task 4065: the batches took 55 to 83 min that day).
 - **A batch tests the tip of `main`.** GitHub does not keep pending jobs in
   order ("ordering is not guaranteed"), so the job that survives can belong to
   an OLDER merge. On a first-attempt push, the step "Test the tip of main"
@@ -284,7 +299,7 @@ The live evidence comes after the merge. Two review rounds added the three
   `checks: read`) to the tested tip. CIV-5's bisect reads that notice, not
   `head_sha`.
 - **A timeout also shows as `cancelled`.** A fold is "cancelled and never
-  started". A hung batch ran 90 minutes and carries the annotation "The job
+  started". A hung batch ran 120 minutes and carries the annotation "The job
   has exceeded the maximum execution time". Treat a hung batch as red.
   next-ticket.md and AGENTS.md say so, and they tell a session to find the
   push run whose `test` job started after its merge and whose summary names
@@ -340,7 +355,8 @@ nowhere before production.
 - With both databases set, the full suite needs 127.7 and 131.7 min of test
   time. These are the JUnit sums of two green pr-check runs. The R8 files
   take 102.5 to 104.4 min of that.
-- The `test` job of deploy.yml stops at 90 minutes. With two services on
+- The `test` job of deploy.yml stopped at 90 minutes then (120 since
+  2026-11-27). With two services on
   `test`, each batch and each release would end as `cancelled`. Then
   `publish-release` would skip.
 - A higher `timeout-minutes` also fails. The schedule run starts 1.9 to 3.6
@@ -379,7 +395,7 @@ nowhere before production.
 - `r8_gate_files()` leaves out the process fences. pytest's `--ignore` does
   not drop a file that the command line names.
 - The `test` job, its group, its tip step and its timeout do not change. It
-  keeps `-x`.
+  keeps `-x`. CIV-4d (2026-11-29) amends this line: `test` runs in 8 shards.
 
 **The files that check for their own name** read the `r8` key of
 `tests/fences.json` through `tests/unit/_r8_lists.py` (CIV-33c-2). Both
@@ -397,6 +413,93 @@ covers the R8 rule.
 After the merge, the live evidence is the first 21:30 UTC run: six green R8
 shards, a green `r8-gate`, and a moved `release` ref.
 AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review.
+
+### CIV-4d · The push batch runs in 8 shards (task 4065, HIGH: deploy path)
+
+**Status: BUILT (2026-11-29).** Branch `civ4d-build-mt-f93f43b2`. Task 4065.
+The live test on a test branch passed on 2026-11-29 (runs 46322013183,
+46322063059, 46322116580 and 46322416007). The merge waits for review.
+
+Run 46322013183 tested a small set of files. Run 46326773442 ran all of
+`tests/unit` in 8 green shards. The longest shard took 17 min 19 s, and the
+whole batch took 18 min.
+
+**Rung 0.** The batch unit job took 64 and 78 min on 2026-11-29, against a
+limit of 120 min. It grew from 37 min in 3 weeks. At the limit, `main` reads
+red and the release slot ships an older commit.
+
+**The measure.** The spec audit of 2026-11-29 read the `unit-junit` reports of
+two green push batches (runs 46304517617 and 46297974069). The test time was
+59 and 73 min, over 2,325 files. No test took more than 87 s, and no hang
+explains the growth. A simulated pytest-split over `.test_durations` gives a
+longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
+
+**The design.**
+
+- The job `test` keeps its id and its group expression. It becomes a caller
+  job that runs a reusable workflow (`uses: ./.github/workflows/<file>.yml`).
+- Inside that workflow, one tip job runs the tip and range steps once, and
+  gives `tested`. Then 8 shard jobs run pytest-split with the flags of
+  pr-check (`--splits 8 --group N --splitting-algorithm
+  duration_based_chunks`) and `.test_durations`. Then one aggregate job runs
+  `always()`. It fails unless each shard is `success`, runs the `r8-covered`
+  guard over each report, and uploads them all as `unit-junit`.
+- The shard count is `ci_unit_guard.ALL_SHARDS`, so one constant drives both
+  workflows. Each shard has `timeout-minutes: 45`.
+- The batch shards take the name "Unit batch (shard N/8)". The repair rounds
+  of `ci_unit_guard.py` match only "Unit tests (shard N)".
+- `needs.test.result` and `needs.test.outputs.tested` keep their meaning for
+  `mark-green`, `release-window` and `publish-release`.
+
+**As built (2026-11-29).**
+
+- The file is `.github/workflows/unit-batch.yml`. Its jobs are `tip`,
+  `shard` and `aggregate`. `test` passes one input, `release_sha`.
+- Two more inputs keep their defaults in deploy.yml: `tip_branch` (`main`)
+  and `paths` (`tests/unit/`). The live test set them on its test branch.
+- The tip job and the aggregate each stop at 15 min. The aggregate also
+  fails when a shard report is missing.
+- The aggregate writes the "Tested commit" notice. The range step finds the
+  last green batch by the aggregate's name. It also takes the name of the
+  single job, for the runs from before CIV-4d.
+
+**Why not a matrix on `test`.** The group is on the job. Eight shards in one
+group cancel each other, and GitHub keeps one running and one pending.
+Groups for each shard let two runs fold out of step, so one run can lose some
+of its shards. That turns `main` red with no failure.
+
+**Readers to update.** The job names in the jobs API become "<caller> /
+<inner>". The range step (`SUITE_JOB`), `scripts/home_server/bisect_poll.sh`,
+`AGENTS.md` and `.claude/commands/next-ticket.md` name the job. bisect_poll
+reads the artifact `unit-junit` by name, and that name stays.
+
+**Done when:**
+
+- A push batch, a release and a dispatch each run `tests/unit` in 8 shards.
+- `needs.test.result` is `success` only when all 8 shards pass.
+- `needs.test.outputs.tested` is the one tip commit.
+- `unit-junit` holds each shard report, and `r8-covered` reads them all.
+- A live run on a test branch or a dispatch shows these points:
+  - The longest shard takes under 30 min.
+  - Two pushes during one batch give one green batch and one folded batch,
+    with no partial set of shards.
+  - `mark-green` moves `green/main`.
+  - `bisect_poll` downloads `unit-junit`.
+
+**Fences.** Change the pins in `test_deploy_pipeline.py`,
+`test_fence_lists.py`, `test_green_pointer.py`, `test_daily_release.py` and
+`test_green_slot.py`. Add these new fences:
+
+- The shard count equals `ALL_SHARDS`.
+- The shard step uses the split flags of pr-check.
+- The group is on the caller only.
+- The aggregate runs `always()` and needs each shard green.
+- Each shard has a timeout of 45 min or less.
+
+**Verify:** `uv run pytest tests/unit/test_deploy_pipeline.py tests/unit/test_daily_release.py tests/unit/test_fence_lists.py tests/unit/test_green_pointer.py tests/unit/test_green_slot.py tests/unit/test_ci_unit_guard.py -q`,
+then one `workflow_dispatch` of deploy.yml outside the release windows.
+AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review. A live
+test of the group must pass before the merge.
 
 ### CIV-4c · Every R8 skip of a release runs in the R8 gate (HIGH: deploy path)
 
@@ -580,7 +683,7 @@ AGENT-SAFE. STANDARD tier.
 - `.test_durations` is refreshed.
 - The full suite's wall time is under 15 minutes.
 - **R8 moves into the push batch** (the follow-up of CIV-4b). The R8 files
-  must fit in the 90 minutes of `test` on one runner, with a margin. Then
+  must fit in the 120 minutes of `test` on one runner, with a margin. Then
   `test` gets pr-check's two services, the two variables and the guard. The
   push batch then finds an R8 break within one run, not at the release.
 
@@ -797,6 +900,70 @@ supplies it.
 `scripts/home_server/metorite-lane-keeper.timer`.
 **Fence:** `tests/unit/test_lane_keeper.py`.
 
+### CIV-ORCH: the orchestrator watch on the box (task 4058)
+
+**Status: BUILT 2026-11-27** (task 4058). HIGH tier, because it changes the
+box path. The timer ships disabled.
+
+The orchestrator and its watch loop ran on the owner's PC. When the PC shut
+down, nothing watched the lanes. Now the box does it, in two parts.
+
+`metorite-orch-watch.timer` runs `orch_watch.py` every 5 minutes. One pass
+checks three rules. (a) A listed lane is idle for more than 30 minutes, or
+active for more than 60, and it is not on `~/lanes/orch_resting.txt`. (b) A
+new `BACK`, `HOLD` or `RED` line is in `~/lanes/merge-queue.log`, or a new
+`BACK` or `RED` line is in `~/lanes/merge-bot.log`. (c) Lane-merge
+wrote no NOTE line and no transcript record for 90 minutes.
+
+Each new event is one line in `~/lanes/orch-events.log`. A state file stops a
+repeat while the condition stays the same.
+
+The lane keeper wakes `lane-orch` when that log has lines after the cursor of
+lane-orch. It wakes it one time for each new batch, and never while it is
+busy. Only events wake lane-orch. The plain keeper wake leaves it out. `lanes/lane-orch.md` is its role. It never merges, deploys or flips a flag.
+
+To start it, the owner or lane-devx installs and enables the timer, and adds
+`lane-orch` to `keeper-lanes.txt` (`docs/home_box.md` §3.10).
+
+**Files:** `scripts/home_server/orch_watch.py`, `orch_watch.sh`,
+`metorite-orch-watch.service`, `metorite-orch-watch.timer`, `lane_keeper.py`,
+`lanes/lane-orch.md`.
+**Fence:** `tests/unit/test_orch_watch.py` and the `test_civ_orch_*` tests of
+`tests/unit/test_lane_keeper.py`. The first file tests each rule, the repeat,
+the resting list and the timer. The keeper tests check one wake for each batch.
+
+### CIV-LIVE: the lane keeper brings a lane back by itself (task 4060)
+
+**Status: BUILT 2026-11-27** (task 4060). HIGH tier, because it changes the
+box path. Stacked on CIV-ORCH.
+
+Owner, 2026-11-26: lanes stopped on usage limits, network drops, memory kills
+and sign-outs, and each one waited for a person. Now the keeper reads why the
+last turn of a lane ended. `stop_cause()` reads the transcript tail. The
+causes are `network`, `usage`, `signout`, `memory` and `normal`.
+
+- `network`: a wake at the first keeper pass after 2, 5, 15 and 30 minutes,
+  for each lane. The timer runs every 10 minutes. A good turn resets the wait.
+- `usage`: no wake before the reset time plus 2 minutes, or 60 minutes with no
+  reset time.
+- `signout`: no wake, and one NOTE line in `~/lanes/merge-queue.log`. The
+  NOTE names §5.1 of `docs/home_box.md` for a Claude account, and §5.2 and
+  §5.3 for the Metorite MCP. Only an error result of a `mcp__metorite__*`
+  tool counts.
+- `memory` and `normal`: the CIV-19 rules.
+
+- `lane-orch` keeps its event wake, but not on a sign-out or before a usage
+  reset.
+
+The keeper writes `~/lanes/lane-stops.tsv`, one row for each stop of a fault
+cause. It removes a closed row after 30 days. The weekly review (CIV-10) puts
+a table of the hours lost by lane and cause into the prompt of its session. `docs/home_box.md` §3.7 holds the operator view.
+
+**Files:** `scripts/home_server/lane_keeper.py`,
+`scripts/home_server/delivery_review.sh`, `.claude/commands/delivery-review.md`.
+**Fence:** the `test_civ_live_*` tests of `tests/unit/test_lane_keeper.py`, and
+`tests/unit/test_delivery_review.py`.
+
 ### CIV-10: the weekly delivery review (task 1643)
 
 **Status: BUILT 2026-11-07** (task 1643, branch `civ10-review`). STANDARD tier.
@@ -882,6 +1049,8 @@ AGENT-SAFE. STANDARD tier, with an Opus diff review.
 | CIV-20 | 2207 | | |
 | CIV-22 | 2288 | | |
 | CIV-19 | 2206 | | |
+| CIV-ORCH | 4058 | | |
+| CIV-LIVE | 4060 | | |
 
 The slices of §8 have their own table in §8.5.
 
@@ -892,6 +1061,8 @@ The slices of §8 have their own table in §8.5.
 **Owner request, 2026-11-12:** "push code as fast as we develop it". The three
 release slots stay (D194). Testing and the merge to `main` go as fast as the
 quality allows. Task 3051 (CIV-26) holds this plan.
+
+**Land before build (2026-11-26).** The owner directive that built work must reach production before new work starts is `engineering_practice.md` §7b. It holds the claim gate, the landing sweeper, zero orphans at a stop, done means live and the "built, not live" view (tasks 4040 to 4046).
 
 ### 8.1 The rule
 
@@ -996,6 +1167,7 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 | CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
 | CIV-34 | 3059 | 2 | STANDARD | Conflict rules in the merge bot, tested on the merged tree. CIV-34a BUILT 2026-11-14 (§8.9): the rules, the checks on the merged tree, and the trailer. The fix round of the PR 2266 review (same day) removed `rerere`, `rebuild` and the markdown `union`, and added the ref checks and the `ls-remote` check. CIV-34b (a model proposal) is open |
 | CIV-35 | 3060 | 2 | LOW | A proposal: review depth by file class. It needs an owner decision |
+| CIV-SMOKE-TURN | 4061 | 0 | HIGH | **BUILT 2026-11-27, dark.** The release smoke runs one real model turn with tools on, in the smoke org. It checks the `done` event and a saved answer with text. A Traceback of the turn's own thread id is red with `LOG_FORMAT=json` only. Today T4 warns, and another Traceback is a warning. Two guards hold a monthly cap: the smoke's own count of turns, and the metered spend. `SMOKE_CHAT_TURN` is off, and the owner sets `SMOKE_CHAT_TURN_CAP_USD` before it goes on. `projects_ai_chat.md` §21.10 holds the design |
 
 The demo tasks: rung 0 is task 3064, rung 1 is task 3065, and rung 2 is task
 3066. Each slice task holds its full done-when and its fence.
@@ -1472,3 +1644,88 @@ on the new head. A conflicted PR never gets checks. So the bot looks for a
 conflict while a PR waits on checks. A lane that reads a `RESOLVED` line pulls
 its branch before its next commit. CIV-34b (a model-written proposal for a
 conflict that no rule fits) is open.
+
+### 8.10 CIV-RN as built: the merge gate sets the migration number (2026-11-26)
+
+A builder books a number with `reserve_migration.sh`. When `main` takes that
+number while the PR waits, premerge step 1 refuses the PR (R1). Before this
+slice, the PR went back to its lane for a renumber by hand.
+
+**The rule.** The builder keeps the number that it booked. lane-merge runs
+the bot's own copy, `~/lanes/merge-bot-src/scripts/home_server/merge_bot.sh
+--renumber <pr> <sha>`, right before premerge (`lane-merge.md` step d). The
+copy in a PR branch can be old or changed, so lane-merge never runs it. The
+sub-command does these steps:
+
+1. It refuses a PR that is not open, a fork, or a base that is not `main`.
+   It also refuses a protected head branch, and a head that is not `<sha>`.
+2. It checks out `<sha>` on the bot branch `merge-bot/pr-<n>`, in the bot
+   workdir, under the lock of the bot.
+3. It reads the `.sql` files that the PR adds at the top level of
+   `infra/postgres/`. Main's highest number comes from the same files. A
+   subfolder such as `infra/postgres/generated/` never counts.
+4. When one added file has a number at or below main's highest, every added
+   file from that number up moves. So the PR keeps its own order (R6). An
+   `ALTER` never lands before its `CREATE`.
+5. It runs main's `scripts/renumber_migration.py`, from `git show
+   origin/main:...` into the bot state folder. A PR cannot change the tool
+   that runs with the push reach of the bot.
+6. Each file first moves to a work number (900000 and up). Then, lowest first,
+   it moves to the next number of `~/lanes/reserve_migration.sh <lane> <task>
+   <pr>`, at the width of its old name. So no booked number meets a file of
+   the PR. Each move rewrites each reference to the file name.
+7. One commit holds all the moves:
+   `merge gate: renumber migration <old> to <new> above main's <top> (R1)`.
+8. `push_head` pushes it with no force. It is the one push of the bot
+   (CIV-34a). It pushes only when the head branch on GitHub is still `<sha>`.
+9. The log gets `RENUMBERED <pr> <old>-><new>[, ...]`. When a prose line still
+   says `migration <old>`, the line ends with `check by hand: <file>:<line>`.
+   The sub-command prints the new head SHA, and nothing else, on stdout.
+
+The ledger books the number, so premerge step 0b names no other pull request.
+A PR with no low number prints `nothing to renumber`, and nothing changes.
+Each failure exits 1, resets the workdir to `<sha>` and pushes nothing. A
+refused push, a moved head, a failed booking, a taken number and a dirty tree
+are failures. A number that the ledger booked before the failure stays
+booked, because only `reserve_migration.sh` writes the ledger.
+
+When a pass of
+the bot holds the lock, the sub-command waits up to `MERGE_BOT_RENUMBER_WAIT`
+seconds (600). Then it exits 75. The flock lock and the mkdir lock both wait.
+
+The sub-command never merges. The new head needs its own pr-check. lane-merge
+waits for it, and then starts again at the first step of `lane-merge.md`. The
+bot pass is the same as before, because a migration PR is HIGH tier (D218,
+CIV-28b).
+
+**Fence:** `tests/unit/test_merge_bot_renumber.py`. It covers a low number that
+moves to the ledger's next number, with a rewritten reference. Then the real
+premerge passes.
+
+The fence also covers the order of a low and a high file, and a subfolder.
+It covers main's copy of the tool, and two PRs with the same number. It covers a PR
+with no migration, and each refusal that leaves the PR as it was. Exit 75
+has a test for each lock. A second `git push` in the bot fails the test of the
+push seam. `tests/unit/test_renumber_migration.py` covers `--file` and
+`--width`.
+
+### 8.11 SW-72 as built: the release record job (2026-11-29)
+
+`deploy.yml` has the job `release-record`. `agent_coordination.md` row SW-72
+owns it. This section is only a pointer.
+
+- The job runs after `deploy`, `pull-delivery` and `release-commit`. It has
+  `continue-on-error: true` and `timeout-minutes: 5`, and no job needs it. A
+  failure of the job never turns a release red.
+- The output `stale` of the `deploy` job tells the job to skip a stale run.
+  The pull request window starts at the newest stored record, which the
+  script reads through the signed `POST /releases/last`. It never starts at
+  what the box served before the apply.
+- The job runs `scripts/post_release_record.sh`. The script posts a signed
+  record to `POST /releases` only when `/version` `sha` and `applied_sha`
+  both contain the release commit. Each fault prints a warning and exits 0.
+- The key is the secret `METORITE_RELEASE_KEY`, and the organization is the
+  variable `METORITE_RELEASE_ORG`. With either one empty, the script prints a
+  notice and posts nothing. The owner sets both.
+
+**Fence:** `tests/unit/test_deploy_release_record.py`.

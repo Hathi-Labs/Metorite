@@ -17,6 +17,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { apiDisconnectCopy } from "./apiConnect";
+import { productName } from "@/lib/brand";
 
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
 /** WS-STU I8a: a calendar row and a Drive row name their own app (`_SETUP_HREF` of the gateway). */
@@ -85,6 +86,7 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_grant: "The sign-in was revoked. Connect again.",
   auth_failed: "The account refused the sign-in.",
   unauthorized: "The account refused the sign-in.",
+  needs_signin: "This server asks for a sign-in. Connect it to start.",
   rate_limited: "The provider is slowing requests. It will retry.",
   unreachable: "The server did not answer.",
   timeout: "The server took too long to answer.",
@@ -286,6 +288,10 @@ export function mcpConnect(row: Connection, canManage: boolean): "connect" | "re
   if (!canManage || row.kind !== "mcp" || row.can_connect !== true || mcpName(row) === null) {
     return null;
   }
+  // A row that the server asked to sign in has no consent yet: it offers Connect.
+  if (row.status === "needs_reconnect" && row.last_error === "needs_signin" && !row.acts_as) {
+    return "connect";
+  }
   return row.acts_as || row.status === "needs_reconnect" ? "reconnect" : "connect";
 }
 
@@ -326,7 +332,7 @@ export function connectDialogCopy(
     body:
       // The provider's sign-in can sit on another host (GitHub, Slack), so
       // the words do not name a host for it.
-      `Metorite opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
+      `${productName()} opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
       `Then this connection acts as ${who} at ${host}. ` +
       `The agents of every member in your organization use it as ${who}.${change}`,
     note: alwaysConfirm
@@ -340,19 +346,19 @@ export function connectDialogCopy(
 }
 
 const START_ERROR_TEXT: Record<string, string> = {
-  no_registration: "This server does not let Metorite register as a client.",
+  no_registration: `This server does not let ${productName()} register as a client.`,
   pkce_unsupported: "This server does not support a safe sign-in (PKCE S256).",
-  discovery_failed: "Metorite cannot find the sign-in of this server.",
+  discovery_failed: `${productName()} cannot find the sign-in of this server.`,
   no_auth_server: "This server names no sign-in server.",
   issuer_mismatch: "The sign-in server of this server does not give its own name.",
   resource_mismatch: "The sign-in data of this server names another server.",
-  registration_failed: "This server refused the registration of Metorite.",
-  refused: "Metorite cannot reach this address. Use a public https URL.",
+  registration_failed: `This server refused the registration of ${productName()}.`,
+  refused: `${productName()} cannot reach this address. Use a public https URL.`,
   insecure_endpoint: "The sign-in of this server is not on https.",
   unreachable: "The server did not answer.",
   no_server: "This server is gone. Refresh the list.",
-  signing_unavailable: "Metorite cannot start a sign-in now. Try again later.",
-  pending_unavailable: "Metorite cannot start a sign-in now. Try again later.",
+  signing_unavailable: `${productName()} cannot start a sign-in now. Try again later.`,
+  pending_unavailable: `${productName()} cannot start a sign-in now. Try again later.`,
   not_available: "MCP sign-in is not on for your organization.",
 };
 
@@ -371,13 +377,13 @@ function ownText(table: Record<string, string>, code: string | null | undefined)
 
 /** A line for a refused start. An unknown code still gets a sentence. */
 export function startErrorMessage(code: string | null | undefined): string {
-  return ownText(START_ERROR_TEXT, code) ?? "Metorite cannot start the sign-in.";
+  return ownText(START_ERROR_TEXT, code) ?? `${productName()} cannot start the sign-in.`;
 }
 
 const RETURN_ERROR_TEXT: Record<string, string> = {
   access_denied: "The sign-in was cancelled at the provider.",
   invalid_state: "The sign-in expired or came from another session. Try again.",
-  invalid_issuer: "The sign-in came back from the wrong server, so Metorite refused it.",
+  invalid_issuer: `The sign-in came back from the wrong server, so ${productName()} refused it.`,
   server_gone: "The server changed during the sign-in. Nothing was saved.",
   exchange_failed: "The provider refused the sign-in code.",
 };
@@ -475,8 +481,8 @@ export function disconnectCopy(row: Connection): ConfirmCopy {
     return {
       title: "Disconnect GitHub?",
       body:
-        "Metorite stops reading pull requests and checks. The links on tasks stay. " +
-        "If the Metorite App is installed, it stays installed at GitHub until you uninstall it there.",
+        `${productName()} stops reading pull requests and checks. The links on tasks stay. ` +
+        `If the ${productName()} App is installed, it stays installed at GitHub until you uninstall it there.`,
       confirmLabel: "Disconnect",
     };
   }
@@ -522,7 +528,7 @@ export function mcpDescription(row: Connection): string {
 }
 
 export const ALWAYS_CONFIRM_HELP =
-  "With this off, the Metorite chat runs each tool of this server without asking. " +
+  `With this off, the ${productName()} chat runs each tool of this server without asking. ` +
   "With this on, each tool waits for a member to approve it.";
 
 /** The switch of an MCP row. `null` on a row that is not an MCP server. */
@@ -599,7 +605,7 @@ export function switchesSavedText(s: McpSwitches): string {
   // MCP-NC1: with the switch off, a member's chat in Metorite asks before no
   // tool, and WhatsApp runs only the tools that the server marks as read-only.
   if (s.read_only_key) return "New chats, WhatsApp too, will run every tool of this server without asking.";
-  return "New chats in Metorite will run every tool of this server without asking. WhatsApp will run only its read-only tools.";
+  return `New chats in ${productName()} will run every tool of this server without asking. WhatsApp will run only its read-only tools.`;
 }
 
 /**
@@ -804,13 +810,13 @@ export function rowLabel(row: Pick<Connection, "id" | "kind" | "provider" | "lab
 }
 
 const TEST_TEXT: Record<string, string> = {
-  url_refused: "Metorite cannot reach this address. Use a public https URL.",
+  url_refused: `${productName()} cannot reach this address. Use a public https URL.`,
   timeout: "The server did not answer in time.",
-  connect_failed: "Metorite cannot connect to the server.",
+  connect_failed: `${productName()} cannot connect to the server.`,
   unauthorized: "The server refused the stored header.",
   server_error: "The server returned an error.",
   no_url: "This server has no URL.",
-  stdio_unsupported: "Metorite cannot test a stdio server.",
+  stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
   token_expired: "The sign-in to this server has expired. Connect it again.",
 };

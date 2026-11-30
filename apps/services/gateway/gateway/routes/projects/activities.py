@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.core import (
     ActivityModel,
@@ -32,6 +33,7 @@ from gateway.routes.projects.core import (
     emit,
     from_jsonb,
     is_transient,
+    assert_task_id_project_open,
     load_visible_task,
     lock_task,
     now,
@@ -111,7 +113,7 @@ AGENT_MAX_COMMENT_CHARS = 20_000
 #: sends its own copy (``agent_edge.tools.COMMENT_NOT_OWN_DETAIL``), and
 #: ``test_mcp_edge_comment_edit_r8.py`` pins the two equal. Rules 1 to 3 of
 #: ``_load_agent_comment`` (fix rounds 1 to 3) send the same detail.
-AGENT_COMMENT_NOT_OWN = "Only its author can change this comment in Metorite."
+AGENT_COMMENT_NOT_OWN = branded("Only its author can change this comment in Metorite.")
 
 #: MCP-G9 fix round 4. The ``detail`` of the 409 when a signed agent's edit or
 #: delete of a comment meets a transient SQLSTATE (``_agent_comment_race_as_409``).
@@ -289,6 +291,7 @@ async def add_comment(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_task(db, vis, task_id)
+        await assert_task_id_project_open(db, task_id)
         # ⚠️ AFTER the visibility check, never before. Asked first, the parent
         # lookup would answer 404 or 422 for a task the caller may not see,
         # and the difference between those two says whether a comment exists.
@@ -586,12 +589,14 @@ async def edit_comment(
             # keeps authorship of what they wrote but not access to it.
             vis = await resolve_visibility(db, user)
             await load_visible_task(db, vis, str(comment.task_id))
+            await assert_task_id_project_open(db, str(comment.task_id))
             # MCP-G9 fix round 1, rule 1: the words are now the person's, so
             # no agent may change this comment after this edit.
             await _mark_person_edit(db, activity_id)
         else:
             comment = await _load_agent_comment(
                 db, activity_id, user, agent.actor_via)
+            await assert_task_id_project_open(db, str(comment.task_id))
         row = await update_row(db, "pm_activities", activity_id, {"body": body})
         task_id = str(comment.task_id)
         # WS-27ae / P-27 — an edit UPDATEs an existing activity row rather than
@@ -649,15 +654,22 @@ async def delete_comment(
 
     WS-55 MCP-G9: a signed agent deletes only a comment of its own client on a
     task in its reach (``_load_agent_comment``), and the delete writes one
-    timeline row with no text. A person's delete is as it was.
+    timeline row with no text.
+
+    ARC-2b: a person's delete needs sight of the task, as the edit does. So
+    an author who lost sight of the task gets 404, and never learns from the
+    archived-project 409 that the project is filed (R5).
     """
     agent = getattr(user, "agent", None)
     async with _tenant_session() as db:
         if agent is None:
             comment = await _load_own_comment(db, activity_id, user)
+            vis = await resolve_visibility(db, user)
+            await load_visible_task(db, vis, str(comment.task_id))
         else:
             comment = await _load_agent_comment(
                 db, activity_id, user, agent.actor_via)
+        await assert_task_id_project_open(db, str(comment.task_id))
         await update_row(
             db, "pm_activities", activity_id,
             {"deleted_at": now(), "body": None},
@@ -724,6 +736,7 @@ async def revert_change(
             raise HTTPException(status_code=404, detail="Change not found")
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, str(row.task_id))
+        await assert_task_id_project_open(db, str(row.task_id))
 
         meta = from_jsonb(getattr(row, "meta", None)) or {}
         changes = [c for c in (meta.get("changes") or []) if isinstance(c, dict)]

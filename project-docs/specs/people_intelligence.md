@@ -1,6 +1,6 @@
 # People intelligence: goals with measures, evidence of work, scores, and decisions about people
 
-**Status: 🆕 PROPOSED (2026-11-22, owner ask in chat). Nothing is built. No slice dispatches until the owner answers §11.**
+**Status: ✅ ACTIVE (D240, 2026-11-30). The owner answered all 16 questions of §11 and chose the recommendation each time. Tiers A, B and C are accepted, and tier S is accepted as a pilot. Nothing is built. No slice dispatches before its own board task exists, and tier B, S and C reach a customer only after the legal review of PPL-Q11.**
 
 **Task:** PPL-0, Metorite task 3867 (project Organisation). **Id prefix:** PPL-n, and PPL-Qn for the owner questions (unused on `main` at 2026-11-22, R2).
 
@@ -47,6 +47,8 @@ marketing, and software development are all very different kinds of roles
 | C3 | Judge a person by the emails they write | Only the mailbox owner and the members with a grant on a shared mailbox read a mailbox | `mailbox_predicate` (`routes/email/mailbox_access.py:103`), D12 | The R8 suites of the mailbox seam |
 | C4 | Read a person's personal GitHub | The GitHub connection is one App that an admin installs on the company's organization | `github_integration.md` (G-1 to G-9) | None for personal accounts |
 
+**Amended by D240 (2026-11-30).** The owner answered PPL-Q1 to PPL-Q16 on 2026-11-30. D240 amends D199.2, D192.5 and the answer to UX-Q1 where §11 says so. Each place below that says a recorded rule blocks a tier reads as amended by D240.
+
 **The four tiers.**
 
 | Tier | What it gives | Which conflict it needs the owner to settle |
@@ -56,7 +58,7 @@ marketing, and software development are all very different kinds of roles
 | **S. Scores that people can see and improve** | A scorecard for each person, fair inside their role. Each person sees how to raise their score. Teams compete on boards, and people of one role may opt into a role board | C2, in its strongest form. It is a separate choice (§5a, PPL-Q12) |
 | **C. Decisions about people** | A team move, a role change, a hire and an exit become decision records with a named person who decides. An outside agent reads the evidence and proposes. It never applies | C2, plus the legal rows of §7 |
 
-**Recommendation in one line.** Accept tier A now. Accept tier B with the bounded change of §5.1 (option B-2). Accept tier S as a pilot with one team, behind a wall that keeps the score out of reviews, pay and exits. Accept tier C after a lawyer reads §7.
+**Recommendation in one line.** Accept tier A now. Accept tier B with the bounded change of §5.1 (option B-2). Accept tier S as a pilot with one team, behind a wall that keeps the score out of reviews, pay and exits. Accept tier C after a lawyer reads §7. **The owner accepted this on 2026-11-30 (D240).**
 
 ---
 
@@ -167,7 +169,7 @@ A measure has these fields:
 
 **A Goal may support one parent Goal.** A company goal for the year can have company goals for the quarter under it. A quarter goal can have team goals for the month under it. The tree is at most 3 levels deep. A goal of a shorter period may support a goal of a longer period, never the reverse. This amends "a Goal sits at the top" (`project_management_app.md` §13.3, D195, D199).
 
-**A Goal may belong to a team.** Its owner is a member, and it may name one `org_group` as its team. D199.2 refused team goals, so PPL-Q3 asks the owner.
+**A Goal may belong to a team.** Its owner is a member, and it may name one `org_group` as its team. D199.2 refused team goals. The owner answered yes in PPL-Q3, and D240 amends D199.2.
 
 ### 4.3 Where a measure gets its value
 
@@ -182,7 +184,7 @@ Rules:
 
 1. A sourced value passes the one number check (`number_check.py`) before it is saved.
 2. A refresh runs on the workflow engine (`building_blocks.md` §2). It adds no scheduler.
-3. A manual measure asks its owner for one number per period, with one My Day card. The card holds one field. There is no check-in form. PPL-Q4 asks the owner.
+3. A manual measure asks its owner for one number per period, with one My Day card. The card holds one field. There is no check-in form. The owner chose this in PPL-Q4 (D240).
 4. Each value keeps its history, so the goal shows a trend line.
 
 ### 4.4 Alignment: the work under each goal, and the work under none
@@ -306,7 +308,7 @@ It answers UC-5 and most of UC-8. "Team B lacks X" becomes "find people with X o
 
 ### 5.6 Reviews (appraisals)
 
-**A review cycle** has a name, a period, the people in scope, the reviewers, a rating scale or no scale, and a release date. The org picks its scale. PPL-Q8 asks the owner for the default.
+**A review cycle** has a name, a period, the people in scope, the reviewers, a rating scale or no scale, and a release date. The org picks its scale. The owner chose written reviews only as the default in PPL-Q8 (D240).
 
 **The steps of a cycle:**
 
@@ -358,7 +360,7 @@ Mail still counts as evidence in two ways:
 
 ### 5.10 Tier B rungs
 
-Tier B gets slice rows when the owner answers PPL-Q5. Until then each rung is a plan.
+The owner chose B-2 in PPL-Q5 (D240), so tier B may get slice rows. Each row needs its own board task before it dispatches.
 
 | Rung | What it gives | Owner answer needed | Demo |
 |---|---|---|---|
@@ -471,7 +473,7 @@ One willing team plays one season before any other team. The pilot measures four
 3. The engagement of the bottom third: do they stay on the board, and do their measures rise?
 4. Gaming: does any quality pair fall while its volume measure rises?
 
-The owner reads the four numbers and decides the next step. PPL-Q14 asks which team.
+The owner reads the four numbers and decides the next step. The pilot team is a sales team, and the owner names it before the pilot season starts (PPL-Q14).
 
 ### 5a.8 The data shape
 
@@ -615,30 +617,30 @@ Each goal may name the skills it needs. Metorite compares them with the confirme
 
 **Tasks.** Epic 3872 holds the tier A slices (tasks 3873 to 3879) and the demos of rungs 1 and 2 (tasks 3880 and 3881), in Backlog.
 
-Tiers B, S and C get rows and tasks when the owner answers their questions. So no task waits on an open reversal.
+The owner answered every question on 2026-11-30 (D240), so tiers B, S and C may get rows and tasks. A slice dispatches only after its own task exists. PPL-Q11 holds rungs 4 and later until the legal review is done. The review is a plan only. The spend stays the owner's act when it comes.
 
 ---
 
 ## 11. Questions for the owner
 
-| Id | Question | Options | Recommendation | Why |
-|---|---|---|---|---|
-| **PPL-Q1** | May a Goal hold numbers with a target? (amends D199.2 and §13.6a) | (a) Yes, 1 to 5 "measures". (b) Yes, and a member sees the words "Objective" and "Key result". (c) No | **(a)** | It meets the ask and keeps three words for a member. "Measure" also covers a KPI |
-| **PPL-Q2** | May a Goal have a period and support a parent Goal? (amends "a Goal sits at the top", §13.3, D199) | (a) Yes: month, quarter and year, 3 levels, and a weekly goal is the cycle goal of a weekly Cycle linked to a Goal. (b) As (a), and a Goal also takes a week period. (c) No | **(a)** | A company goal of a quarter needs team goals of a month under it. The Cycle already holds a weekly goal, so (a) adds no second weekly record |
-| **PPL-Q3** | May a Goal belong to a team? (amends D199.2) | (a) Yes, one `org_group`. (b) No, a member owns each goal | **(a)** | A team is a group (D204.8). It adds no new word |
-| **PPL-Q4** | How does a manual measure get its number? | (a) One My Day card per period, one field. (b) A weekly check-in form. (c) Only by hand | **(a)** | It keeps D199.2's "no check-in record", and a number still arrives |
-| **PPL-Q5** | The score line for reviews and decisions (§5.1) | B-1, B-2, B-3 | **B-2** | Facts about work and human ratings meet UC-6 to UC-8. A machine score adds legal weight and invites gaming |
-| **PPL-Q6** | May anybody read another member's mailbox for evidence? | (a) No. Mail on a record, and the subject's own mail in a self-review. (b) Yes, for HR | **(a)** | Monitoring notice laws, DPDP's least data, and trust (§5.9) |
-| **PPL-Q7** | Personal GitHub on the terms of §5.8? | (a) Yes. (b) No personal sources | **(a)** | It shows skill that company work hides, and the terms keep consent free |
-| **PPL-Q8** | The default review scale | (a) No scale, written reviews only. (b) A 5-point scale. (c) The org picks, with (a) as the default | **(c)** | A company keeps its own scale, and a new company starts with words |
-| **PPL-Q9** | Outside agents on the terms of §6.2? | (a) Yes, scope off by default. (b) Read only, no proposals. (c) No | **(a)** | It meets UC-11, and a person still decides each case |
-| **PPL-Q10** | Which staff regions at launch? | (a) India first. EU, California and New York staff wait for a legal review. (b) All regions | **(a)** | The first customers are Indian, and EU high-risk rules start 2 Dec 2027 |
-| **PPL-Q11** | Does Metorite pay for a legal review before tier B, S or C reaches a customer? | (a) Yes, before rung 4. (b) Later | **(a)** | The research is secondary sources only. This is a money call, so the owner decides |
-| **PPL-Q12** | Scores and boards (§5a). Each option amends D192.5 for tier S only | (a) My scorecard, team boards and opt-in role boards (top 3 and "your band"), with seasons. The wall keeps the total, band, board place and badges out of decisions. Committed targets are review facts, and stretch targets are not. (b) As (a), with the strict wall: no personal target enters a review. (c) My scorecard and team boards only, with no board of people. (d) Full role leaderboards that everybody sees, and the score feeds reviews | **(a), as a pilot** | It gives the game the owner asked for, and keeps quota-style facts in reviews. It narrows the ask: there is no full public list of people. (b) follows Google most closely. (d) is the form that failed at Wells Fargo and Microsoft |
-| **PPL-Q13** | May a measure belong to one person, as a personal target? | (a) Yes, inside a scorecard that the person and the lead agree. (b) No, measures belong to goals only | **(a)** | A fair score needs a target of one's own. The agreement keeps it fair |
-| **PPL-Q14** | Which team plays the pilot season? | The owner names a team | **A sales team** | Sales already works to targets, and its measures come from the CRM |
-| **PPL-Q15** | One store of targets for every role? (CRM-I2 plans `crm_targets`, not built) | (a) Yes: a person's target is a `pm_goal_measures` row with `subject_email`, and CRM-I2 uses it. (b) CRM-I2 builds `crm_targets`, and tier S reads it for sales | **(a)**, or (b) if CRM-I2 is built first | One seam for one thing (`building_blocks.md` §6.1) |
-| **PPL-Q16** | CRM-X7 plans a private streak of days with a logged call (UX-Q1). Keep it? | (a) Keep it, as UX-Q1 decided. (b) Drop the streak and keep the win moment | **(b)** | GitHub removed streaks in 2016 because they rewarded empty days. `crm_platform.md` F11 found no CRM with a streak. UX-Q1 is the owner's answer, so the owner decides |
+| Id | Question | Options | Recommendation | Why | Answer (owner, 2026-11-30) |
+|---|---|---|---|---|---|
+| **PPL-Q1** | May a Goal hold numbers with a target? (amends D199.2 and §13.6a) | (a) Yes, 1 to 5 "measures". (b) Yes, and a member sees the words "Objective" and "Key result". (c) No | **(a)** | It meets the ask and keeps three words for a member. "Measure" also covers a KPI | (a) A Goal holds 1 to 5 measures |
+| **PPL-Q2** | May a Goal have a period and support a parent Goal? (amends "a Goal sits at the top", §13.3, D199) | (a) Yes: month, quarter and year, 3 levels, and a weekly goal is the cycle goal of a weekly Cycle linked to a Goal. (b) As (a), and a Goal also takes a week period. (c) No | **(a)** | A company goal of a quarter needs team goals of a month under it. The Cycle already holds a weekly goal, so (a) adds no second weekly record | (a) Month, quarter and year, 3 levels. A weekly goal is the cycle goal of a weekly Cycle |
+| **PPL-Q3** | May a Goal belong to a team? (amends D199.2) | (a) Yes, one `org_group`. (b) No, a member owns each goal | **(a)** | A team is a group (D204.8). It adds no new word | (a) A Goal may belong to one team (`org_group`) |
+| **PPL-Q4** | How does a manual measure get its number? | (a) One My Day card per period, one field. (b) A weekly check-in form. (c) Only by hand | **(a)** | It keeps D199.2's "no check-in record", and a number still arrives | (a) One My Day card per period, one field |
+| **PPL-Q5** | The score line for reviews and decisions (§5.1) | B-1, B-2, B-3 | **B-2** | Facts about work and human ratings meet UC-6 to UC-8. A machine score adds legal weight and invites gaming | B-2: facts about work and human ratings. No machine score |
+| **PPL-Q6** | May anybody read another member's mailbox for evidence? | (a) No. Mail on a record, and the subject's own mail in a self-review. (b) Yes, for HR | **(a)** | Monitoring notice laws, DPDP's least data, and trust (§5.9) | (a) No read of another member's mailbox |
+| **PPL-Q7** | Personal GitHub on the terms of §5.8? | (a) Yes. (b) No personal sources | **(a)** | It shows skill that company work hides, and the terms keep consent free | (a) Personal GitHub on the terms of §5.8 |
+| **PPL-Q8** | The default review scale | (a) No scale, written reviews only. (b) A 5-point scale. (c) The org picks, with (a) as the default | **(c)** | A company keeps its own scale, and a new company starts with words | (c) The org picks the scale. Written reviews only is the default |
+| **PPL-Q9** | Outside agents on the terms of §6.2? | (a) Yes, scope off by default. (b) Read only, no proposals. (c) No | **(a)** | It meets UC-11, and a person still decides each case | (a) Outside agents, scope off by default |
+| **PPL-Q10** | Which staff regions at launch? | (a) India first. EU, California and New York staff wait for a legal review. (b) All regions | **(a)** | The first customers are Indian, and EU high-risk rules start 2 Dec 2027 | (a) India first. EU, California and New York wait for a legal review |
+| **PPL-Q11** | Does Metorite pay for a legal review before tier B, S or C reaches a customer? | (a) Yes, before rung 4. (b) Later | **(a)** | The research is secondary sources only. This is a money call, so the owner decides | (a) A legal review before tier B, S or C reaches a customer (before rung 4). A plan only: the spend stays the owner's act when it comes |
+| **PPL-Q12** | Scores and boards (§5a). Each option amends D192.5 for tier S only | (a) My scorecard, team boards and opt-in role boards (top 3 and "your band"), with seasons. The wall keeps the total, band, board place and badges out of decisions. Committed targets are review facts, and stretch targets are not. (b) As (a), with the strict wall: no personal target enters a review. (c) My scorecard and team boards only, with no board of people. (d) Full role leaderboards that everybody sees, and the score feeds reviews | **(a), as a pilot** | It gives the game the owner asked for, and keeps quota-style facts in reviews. It narrows the ask: there is no full public list of people. (b) follows Google most closely. (d) is the form that failed at Wells Fargo and Microsoft | (a) as a pilot |
+| **PPL-Q13** | May a measure belong to one person, as a personal target? | (a) Yes, inside a scorecard that the person and the lead agree. (b) No, measures belong to goals only | **(a)** | A fair score needs a target of one's own. The agreement keeps it fair | (a) |
+| **PPL-Q14** | Which team plays the pilot season? | The owner names a team | **A sales team** | Sales already works to targets, and its measures come from the CRM | A sales team. The owner names the team before the pilot season starts |
+| **PPL-Q15** | One store of targets for every role? (CRM-I2 plans `crm_targets`, not built) | (a) Yes: a person's target is a `pm_goal_measures` row with `subject_email`, and CRM-I2 uses it. (b) CRM-I2 builds `crm_targets`, and tier S reads it for sales | **(a)**, or (b) if CRM-I2 is built first | One seam for one thing (`building_blocks.md` §6.1) | (a), unless CRM-I2 is built first |
+| **PPL-Q16** | CRM-X7 plans a private streak of days with a logged call (UX-Q1). Keep it? | (a) Keep it, as UX-Q1 decided. (b) Drop the streak and keep the win moment | **(b)** | GitHub removed streaks in 2016 because they rewarded empty days. `crm_platform.md` F11 found no CRM with a streak. UX-Q1 is the owner's answer, so the owner decides | (b) Drop the streak and keep the win moment. This amends UX-Q1 |
 
 ---
 

@@ -61,6 +61,7 @@ import { SWITCH_LABEL, finishClosing } from "../lib/cutoverSwitch";
 import { ACTIONS, KEEP_RECORDS_SWITCH } from "../lib/setup";
 import { useCutoverDone } from "../lib/useCrmMode";
 import CutoverDialog from "./CutoverDialog";
+import { productName } from "@/lib/brand";
 
 /** The switch of the hub that removes the records (CRM-X0). */
 const START_EMPTY = ACTIONS["switch-to-metorite"];
@@ -100,10 +101,10 @@ export function CutoverCardView({
     <section
       id="crm-cutover"
       className="rounded-xl border border-border bg-card/40"
-      aria-label="Move to Metorite"
+      aria-label={`Move to ${productName()}`}
     >
       <header className="border-b border-border px-4 py-3">
-        <h2 className="text-sm font-semibold text-foreground">Move to Metorite</h2>
+        <h2 className="text-sm font-semibold text-foreground">Move to {productName()}</h2>
         <p className="mt-0.5 text-xs text-foreground">{leadSentence(preview)}</p>
         {asOf && <p className="mt-0.5 text-[11px] text-muted-foreground">{asOf}</p>}
       </header>
@@ -127,8 +128,8 @@ export function CutoverCardView({
                 <tr className="text-[10px] uppercase tracking-wide text-muted-foreground">
                   <th className="px-4 py-1 text-left font-medium">What</th>
                   <th className={`${CELL} font-medium`}>In Zoho</th>
-                  <th className={`${CELL} font-medium`}>From Zoho, in Metorite</th>
-                  <th className={`${CELL} font-medium`}>Made in Metorite</th>
+                  <th className={`${CELL} font-medium`}>From Zoho, in {productName()}</th>
+                  <th className={`${CELL} font-medium`}>Made in {productName()}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -166,7 +167,7 @@ export function CutoverCardView({
             </table>
           </div>
           <p className="px-4 pt-1 text-[11px] text-muted-foreground">
-            Activities in Metorite:{" "}
+            Activities in {productName()}:{" "}
             {preview.records
               .filter((row) => row.parts.length > 0)
               .flatMap((row) => row.parts)
@@ -192,7 +193,7 @@ export function CutoverCardView({
 
         {preview.unmatched_owners.length > 0 && (
           <div>
-            <Heading>Zoho owners with no Metorite member</Heading>
+            <Heading>Zoho owners with no {productName()} member</Heading>
             <ul className="mt-1 text-xs text-foreground">
               {preview.unmatched_owners.map((owner) => (
                 <li key={owner.name} className="flex justify-between gap-3 py-0.5">
@@ -259,7 +260,7 @@ export function FinishClosingView({
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-foreground">Zoho is still connected</h2>
           <p className="mt-0.5 text-xs text-foreground">
-            Metorite is your CRM now. Finish closing Zoho, so that Metorite holds no Zoho access.
+            {productName()} is your CRM now. Finish closing Zoho, so that {productName()} holds no Zoho access.
           </p>
         </div>
         {!done && (
@@ -311,7 +312,7 @@ export function StartEmptyFallback({ onStartEmpty }: { onStartEmpty: () => void 
     <section
       id="crm-cutover"
       className="rounded-xl border border-border bg-card/40"
-      aria-label="Move to Metorite"
+      aria-label={`Move to ${productName()}`}
     >
       <div className="flex flex-wrap items-center gap-3 px-4 py-2">
         <p className="min-w-0 flex-1 basis-60 text-[11px] text-muted-foreground">

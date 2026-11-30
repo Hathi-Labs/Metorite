@@ -116,9 +116,19 @@ Undo, so its machine line is ``profile: {"status":"saved"}``.
 :func:`profile_remember` takes the area of the question, and after a save it
 marks that area ``answered`` itself.
 
+**A concern (PZ-54, ``personalization.md`` §20.1).** ``profile_remember``
+with ``kind="concern"`` keeps what the member worries about, or asks
+Metorite to watch. It needs ``offer=True``: only the yes on the offer card
+writes one, with no ``replaces`` and no ``area``. It needs
+``ASSISTANT_PROFILE_CONCERNS_ORGS`` for the org of the run
+(``assistant_profile.concerns_for``) and the card writes. Off, the kind
+refuses with the same text as before PZ-54. The POST carries
+``X-Profile-Offer: 1`` only after the yes, and the gateway refuses a concern
+without it. A save lists no other concern for the model.
+
 Fences: ``tests/unit/test_resolve_person.py``,
-``tests/unit/test_profile_write_tools.py`` and
-``tests/unit/test_profile_pz32.py``.
+``tests/unit/test_profile_write_tools.py``,
+``tests/unit/test_profile_pz32.py`` and ``tests/unit/test_profile_concern.py``.
 """
 
 from __future__ import annotations
@@ -138,21 +148,25 @@ from typing import Any, Literal
 import httpx
 from acb_common.assistant_profile import (
     ALIAS_MAX,
-    AREAS,
     AREA_INTENTS,
+    AREAS,
+    CONCERN,
     FACT_KINDS,
     FACT_MAX,
     INTERVIEW_STATES,
     LANGUAGE_NAMES,
+    LANGUAGES_MAX,
     NO_ANSWER,
     NO_ANSWER_TEXT,
     NOT_YOUR_WORDS,
+    PLAIN_FACT_KINDS,
     SET_AREAS,
     SITTING_AREAS,
     bind_writes,
     card_writes_for,
     channel,
     channel_writes,
+    concerns_for,
     due_area,
     grounded,
     interview_stopped,
@@ -171,6 +185,7 @@ from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.company_search_tools import _gateway_url
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
 
 #: The first line of every answer (the ``company_search_tools`` convention).
@@ -246,7 +261,7 @@ def _headers() -> dict[str, str]:
             "No acting user for this run, so there is nobody to act as — "
             "refusing to call the gateway as the platform itself."
         )
-    if "@" not in user:
+    if run_member_address(user) is None:
         raise _Refused(SHARED_ROOM)
     return {
         **internal_auth_headers(),
@@ -708,7 +723,7 @@ async def _write_gate() -> dict[str, str]:
     chat (``WRITES_OPEN``), a WhatsApp run with writes off, then a marked
     session."""
     user = _current_user_email()
-    if user and "@" not in user:
+    if user and run_member_address(user) is None:
         raise _Refused(SHARED_ROOM_WRITE, "not_your_turn")
     if user and not writes_open() and writes_closed_by_read():
         raise _Refused(CLOSED_BY_READ, "closed_by_read")
@@ -848,6 +863,21 @@ NO_FACT_TO_REPLACE = "No saved fact has that id. Nothing saved."
 #: the member says yes or no on it, and the chat asks nothing in words.
 OFFER_TITLE = "Remember this about you?"
 OFFER_DETAIL = "You said it in this chat. I keep it only if you say yes."
+#: The title and the first line of the offer card of a concern (PZ-54).
+CONCERN_TITLE = "Watch this for you?"
+CONCERN_DETAIL = ("You said it in this chat. Only you can see it. I keep it only if you "
+                  "say yes.")
+#: The header and its value that the POST of a concern carries, only after
+#: the yes (``gateway.routes.admin.assistant_profile.OFFER_HEADER``).
+OFFER_HEADER = "X-Profile-Offer"
+OFFER_YES = "1"
+#: A concern that is not an offer, or that replaces a fact or answers an
+#: area (PZ-54). Only the model reads it.
+CONCERN_OFFER_ONLY = (f"{FOR_ASSISTANT} a concern is kept only through an offer: call "
+                      "profile_remember with offer=true, with no replaces and no area. "
+                      "Nothing saved.")
+#: The end of the result of a forgotten concern: no undo (PZ-54 review).
+CONCERN_FORGOT = "It does not come back with an undo. Offer it again only if the member asks."
 #: The machine reason of an offer that may not run here or now.
 NO_OFFER = "no_offer"
 #: A second offer in one chat. Only the model reads it: the receipt shows no
@@ -897,7 +927,7 @@ async def _claim_offer() -> bool:
     except Exception:
         return False
     member = _current_user_email().strip().lower()
-    if not (org and session and "@" in member):
+    if not (org and session and run_member_address(member)):
         return False
     # 24 hex characters, from a digest of that size: no cut of a value.
     part = hashlib.blake2b(member.encode("utf-8"), digest_size=12).hexdigest()
@@ -954,7 +984,8 @@ async def _offer(shown: str, reasons: list[str], title: str) -> None:
     second card (:func:`_cards`)."""
     if not await _claim_offer():
         raise _Refused(OFFER_USED, NO_OFFER)
-    await _cards(shown, [OFFER_DETAIL, *reasons], title, second=True)
+    detail = CONCERN_DETAIL if title == CONCERN_TITLE else OFFER_DETAIL
+    await _cards(shown, [detail, *reasons], title, second=True)
 
 
 #: The member's line of a refused area. The rest is for the model only.
@@ -987,6 +1018,8 @@ def _fact_card(kind: str, said: str, old: dict[str, Any] | None,
     if old is not None:
         before = _own_text(old.get("text"))
         return f"Replace “{before}” with “{said}”? ({kind})", REPLACE_TITLE
+    if kind == CONCERN:
+        return f"{kind}: {said}", CONCERN_TITLE
     return f"{kind}: {said}", OFFER_TITLE if offering else CONFIRM_TITLE
 
 
@@ -1029,8 +1062,14 @@ async def _plan_fact(text: Any, kind: Any, replaces: Any, sensitive: Any, area: 
     """Every check of a fact before its card, or a refusal. An offer asks
     :func:`_offer_ground` first, before the area and the write gate."""
     kind = str(kind or "").strip().lower()
-    if kind not in FACT_KINDS:
-        raise _Refused(f"The kind is one of {', '.join(FACT_KINDS)}. Nothing saved.")
+    concern = kind == CONCERN and concerns_for(_run_org())
+    if kind not in PLAIN_FACT_KINDS and not concern:
+        # A concern of an org with the concerns off reads as before PZ-54.
+        raise _Refused(f"The kind is one of {', '.join(PLAIN_FACT_KINDS)}. Nothing saved.")
+    if concern and (not offering or str(replaces or "").strip() or str(area or "").strip()):
+        # The reason `no_offer` hides the receipt, as for an offer that may
+        # not run: the member never sees an empty "Not saved" (review P2).
+        raise _Refused(CONCERN_OFFER_ONLY, NO_OFFER)
     said = _own_text(text)
     if not 1 <= len(said) <= FACT_MAX:
         raise _Refused(f"Give a fact of 1 to {FACT_MAX} characters. Nothing saved.")
@@ -1121,13 +1160,18 @@ async def profile_remember(text: str, kind: str, replaces: str = "",
         raise (_silent_offer(refused) if offering else refused) from None
     headers, said, kind, rid, old, area_id = (plan.headers, plan.said, plan.kind,
                                               plan.rid, plan.old, plan.area_id)
-    same = [f for f in plan.facts if f.get("kind") == kind]
+    # PZ-54: a save lists no other concern for the model (§20.1 item 1).
+    same = [] if kind == CONCERN else [f for f in plan.facts if f.get("kind") == kind]
     await _ask_fact(_fact_card(kind, said, old, offering), plan.reasons, offering)
     if old is not None:
         done = await _replace(headers, rid, old, said, kind, area_id)
         if area_id:
             await _mark_answered(headers, area_id)
         return done
+    if kind == CONCERN:
+        # Only after the yes on the offer card (PZ-54). The gateway refuses a
+        # concern without it.
+        headers = {**headers, OFFER_HEADER: OFFER_YES}
     body: dict[str, Any] = {"text": said, "kind": kind}
     if area_id:
         body["area"] = area_id
@@ -1213,6 +1257,11 @@ async def profile_forget(id: str) -> str:
     if status >= 400:
         raise _Refused("The profile refused to forget that fact. Nothing changed.")
     text, kind = str(prior.get("text") or ""), str(prior.get("kind") or "about")
+    if kind == CONCERN:
+        # A concern comes back only through a new offer, so its forget has no
+        # Undo, on the card or spoken (PZ-54 review P2).
+        return "\n".join([_status("saved"),
+                          f"Forgot: «{clean(text, FACT_MAX)}». {CONCERN_FORGOT}"])
     return _changed({"op": "post", "path": "facts", "body": {"text": text, "kind": kind}},
                     f"Forgot: «{clean(text, FACT_MAX)}». {TO_UNDO}")
 
@@ -1225,6 +1274,34 @@ def _merge(prior: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
             merged.pop(field, None)
         else:
             merged[field] = one
+    return merged
+
+
+def _merge_style(prior: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]:
+    """:func:`_merge` for ``style``, with the language pair kept in step
+    (PZ-52). The member says ONE language to the chat, so a ``language`` that
+    differs from the first saved tag replaces the list with a list of one. An
+    ORDER about the answer language (``language_fixed``, task 3131) is not a
+    new list: the ordered language moves to the first place and the others
+    stay. A ``language`` set to null clears the list too. The gateway lets
+    ``languages`` win when a write holds both, so a stale list must go."""
+    merged = _merge(prior, value)
+    if "languages" not in value and "language" in value:
+        held, one = prior.get("languages"), value["language"]
+        if not (isinstance(one, str) and isinstance(held, list) and held):
+            merged.pop("languages", None)
+        elif str(held[0]).lower() == one.lower():
+            merged["language"] = prior.get("language", one)
+        elif value.get("language_fixed") is True:
+            rest = [t for t in held if str(t).lower() != one.lower()]
+            ordered = [one.lower(), *rest]
+            while len(ordered) > LANGUAGES_MAX:
+                ordered.pop()  # a full list drops its last tag
+            merged["languages"] = ordered
+        else:
+            merged.pop("languages", None)
+    elif "languages" in value and value["languages"] is None:
+        merged.pop("language", None)
     return merged
 
 
@@ -1278,6 +1355,25 @@ def _language_order_typed(language: str) -> bool:
     return named and any(w.casefold() in words for w in _ORDER_WORDS)
 
 
+def _drop_unordered_mark(prior: dict[str, Any], merged: dict[str, Any]) -> None:
+    """Drop ``language_fixed`` from *merged* when a write of ``languages``
+    puts a new language first that the member did not order (PZ-52). The old
+    first language keeps the mark. So does a first language that the typed
+    words name in an order (:func:`_language_order_typed`). An empty or a
+    null list has no first language. At a WhatsApp Confirm there are no
+    typed words, and the card still binds the exact value."""
+    def first(style: dict[str, Any]) -> str:
+        listed = style.get("languages")
+        if isinstance(listed, list):
+            return str(listed[0]) if listed else ""
+        return str(style.get("language") or "")
+
+    new = first(merged)
+    if new and (new.lower() == first(prior).lower() or _language_order_typed(new)):
+        return
+    merged.pop("language_fixed", None)
+
+
 @_write_tool
 async def profile_set(key: Literal["address", "style", "celebrations"], value: dict[str, Any],
                       sensitive: bool = False) -> str:
@@ -1317,14 +1413,23 @@ async def profile_set(key: Literal["address", "style", "celebrations"], value: d
     if key == "style" and value.get("language_fixed") is True and not _confirming():
         # Task 3131: the mark is an order of the member, so their own typed
         # words of this turn must hold it. A mail or a page cannot set it.
-        language = value.get("language") or prior.get("language") or ""
+        # PZ-52: a list in the same write wins at the gateway, so the words
+        # must name its first language.
+        listed = value.get("languages")
+        if isinstance(listed, list) and listed:
+            language = listed[0]
+        else:
+            language = value.get("language") or prior.get("language") or ""
         if not language or not _language_order_typed(str(language)):
             raise _Refused(LANGUAGE_FIXED_REFUSED, "not_your_words")
     free = _free_text(key, value, prior)
     # A style note goes into every later block, so only the typed words
     # ground it, never a card (PZ-32 repair, P2-6b). A name may ask a card.
     typed = _ground(*free, card=key == "address")
-    merged = _merge(prior, value)
+    merged = _merge_style(prior, value) if key == "style" else _merge(prior, value)
+    if (key == "style" and "languages" in value and "language_fixed" not in value
+            and prior.get("language_fixed") is True):
+        _drop_unordered_mark(prior, merged)
     if merged == prior:
         raise _Refused("Already set.", "duplicate")
     reasons = [*typed, *_reasons(free, sensitive)]
@@ -1433,6 +1538,8 @@ async def profile_alias(alias: str, email: str = "") -> str:
 _UNDO_REFUSALS = {
     "too_old": "Your last change is more than 15 minutes old. Change it in Settings.",
     "changed_since": "Your profile changed after that. Change it in Settings.",
+    # PZ-54: an undo never brings a concern back.
+    "concern_offer_only": "A watched worry comes back only when you say yes to it again.",
 }
 
 

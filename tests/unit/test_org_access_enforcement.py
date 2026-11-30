@@ -139,9 +139,10 @@ GATED_ROUTERS: dict[str, set[str]] = {
     "gateway.routes.notes": {
         "/notes/meetings/{meeting_id}/live/segment",
         "/notes/stt/bot-live-token",
-        # The meeting-bot worker polls this to decide whether to keep paying for
-        # streaming ASR. Same bot-token auth as the two above — it runs in its
-        # own container and has no user session.
+        # Task 4126: the meeting-bot worker polls this to decide whether to
+        # keep paying for streaming ASR. Same bot-token auth as the two above.
+        # The route binds the tenant of the meeting through the SECURITY
+        # DEFINER `notes_meeting_org`, and the router exempts it too.
         "/notes/meetings/{meeting_id}/live/wanted",
     },
     "gateway.routes.tasks": set(),
@@ -390,6 +391,15 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "and no member from the request "
             "(`test_feed_measure_r8.py::TestTheTenancyBoundary`)."
         ),
+        "/shell/setup": (
+            "OB-1a. It needs no feature, as `/shell/feed/prefs` needs none. Each "
+            "step of `setup_status.REGISTRY` carries its own permission and "
+            "feature, and the route passes the session's own checks, so a "
+            "member never sees a step of an app they lack. It reads rows of the "
+            "caller only, in the bound tenant, and a signed agent gets 404. The "
+            "route takes no member and no org from the request "
+            "(`test_setup_status_r8.py`, `test_setup_status_source.py`)."
+        ),
         "/shell/waiting": (
             "WS-AP AP-1a. `WAITING_ORGS` answers 404 first, and a signed agent "
             "gets 404. Each provider in `waiting.PROVIDERS` checks the features "
@@ -424,7 +434,10 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "app's switch. The CRM source also applies the access rule, and a "
             "refusal gives no row (`test_resolve_name_tool.py`). The route takes "
             "no member and no org from the request "
-            "(`test_resolve_name_tool.py::TestTheRouteTakesNoTenant`)."
+            "(`test_resolve_name_tool.py::TestTheRouteTakesNoTenant`). FIND-6b: "
+            "a member row comes through People, so it needs `feature:people`. The "
+            "saved names are the session member's own, read only with the "
+            "assistant profile on for the org (`sources.aliases_reach`)."
         ),
     },
 }
@@ -542,11 +555,11 @@ def _wired_exemptions(module: str) -> set[str]:
     return set(next(iter(found)))
 
 
-#: Routers this fence covers. Only email so far: run over every router on
-#: 2026-10-02, it also found ``gateway.routes.notes`` declaring
-#: ``/notes/meetings/{meeting_id}/live/wanted`` exempt while its router does
-#: not exempt it. That is a notes finding for the board, not fixed here.
-_WIRED_CHECKED = ("gateway.routes.email",)
+#: Routers this fence covers. A run over every router on 2026-10-02 found
+#: ``gateway.routes.notes`` declaring ``/notes/meetings/{meeting_id}/live/wanted``
+#: exempt while its router did not exempt it. Task 4126 wired the exemption,
+#: so notes is checked too.
+_WIRED_CHECKED = ("gateway.routes.email", "gateway.routes.notes")
 
 
 @pytest.mark.parametrize("module", _WIRED_CHECKED)
