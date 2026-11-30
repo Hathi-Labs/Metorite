@@ -536,17 +536,15 @@ def test_r8_a_viewer_past_the_reader_cap_gets_503_and_the_owner_is_not_counted(
 
 
 def _put_field(world: Any, obj_name: str, rid: str, key: str, fid: str) -> None:
-    """Write *fid* into the file field *key* as the owner. The ``file`` field
-    accepts any UUID today (D13b-2 is open)."""
-    async def go() -> None:
-        async with tenant_session(world.a) as db:
-            obj = await objects_store.get_object_by_name(db, obj_name, package_id=world.pid)
-            assert obj is not None
-            assert await objects_store.update_record(
-                db, OWEN, obj.id, rid, {key: {"id": fid}}, package_id=world.pid,
-                viewer=Viewer(OWEN)) is not None
-
-    _run(world, go)
+    """Write *fid* into the file field *key* as the admin, with no store. Since
+    D13b-2 the store refuses a file id of another record or field
+    (``test_studio_file_field_check_r8.py``). A value from before that check
+    can still name one, so the serve route must still bind the ids."""
+    assert obj_name in ("invoice", "ticket")
+    rows = _admin(world, "UPDATE studio_records SET data = data || CAST(:d AS jsonb) "
+                         "WHERE id = CAST(:r AS uuid) RETURNING id",
+                  d=json.dumps({key: {"id": fid}}), r=rid)
+    assert len(rows) == 1
 
 
 def test_r8_a_file_id_written_into_another_record_is_404(world) -> None:
