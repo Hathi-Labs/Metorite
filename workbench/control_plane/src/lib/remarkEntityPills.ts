@@ -17,8 +17,8 @@
  * - A pill never shows the guillemets. A stray mark left in the text is
  *   dropped too.
  * - With `{ taskRefs: true }`, a bare `#171` becomes a `taskRef` node
- *   (owner report, 2026-10-13). `taskRefs.ts` holds the rules of what counts
- *   as one. `ChatTaskRef.tsx` draws it as the same task pill, or as the plain
+ *   (owner report, 2026-10-13), and so does the `171` of `task 171` (task
+ *   1595). `taskRefs.ts` holds the rules of what counts as one. `ChatTaskRef.tsx` draws it as the same task pill, or as the plain
  *   text when no visible task has that number.
  * - With `{ names: false, taskRefs: true }`, ONLY the bare `#171`s change
  *   (WS-57 TR-5). The task card's description and comments use it: a «mark»
@@ -57,7 +57,8 @@ export interface MdNode {
 export const PILL_ATTR = "data-entity-pill";
 export const PILL_TEXT_ATTR = "data-entity-text";
 export const PILL_NUMBER_ATTR = "data-entity-number";
-/** The attribute of a bare task reference (`#171`). It carries the `#n`. */
+/** The attribute of a bare task reference. It carries the reference as
+ *  written: `#171`, or the `171` of `task 171` (`taskRefs.ts` rule 8). */
 export const TASK_REF_ATTR = "data-task-ref";
 /** The words right after a bare reference, so the pill can see that the
  *  answer already wrote the title there (review round 1). */
@@ -192,6 +193,7 @@ export function splitText(value: string, emails = true, refs = false): MdNode[] 
       text(m[1], true);
     } else if (m[3] !== undefined) {
       const name = m[3].trim();
+      if (name && !m[2]) echoInto(out, name);
       if (name) out.push(pillNode(name, m[2]));
       else if (m[2]) text(`${m[2]} `);
     } else {
@@ -207,6 +209,23 @@ export function splitText(value: string, emails = true, refs = false): MdNode[] 
     else merged.push(n);
   }
   return glueTrailingPunctuation(merged);
+}
+
+/**
+ * `task 235 «Title»` (task 1595): the fence takes a number only with its
+ * `#`, so the `235` before the name is a bare reference. Give it the name as
+ * the words after it, so the pill sees that the answer wrote the title there
+ * and does not draw the title twice. Only the word form: the fence takes a
+ * `#235 «Title»` whole, and a `#235«Title»` with no gap keeps the rule it
+ * had before task 1595.
+ */
+function echoInto(out: MdNode[], name: string): void {
+  const last = out[out.length - 1];
+  const gap = last?.type === "text" && /^\s*$/.test(last.value ?? "") ? (last.value ?? "") : null;
+  const ref = gap === null ? last : out[out.length - 2];
+  const props = ref?.type === "taskRef" ? ref.data?.hProperties : undefined;
+  if (!props || String(props[TASK_REF_ATTR] ?? "").startsWith("#")) return;
+  props[TASK_REF_AFTER_ATTR] = `${gap ?? ""}${name}`.slice(0, 200);
 }
 
 /** The class of the span that keeps a pill and its punctuation together. */
