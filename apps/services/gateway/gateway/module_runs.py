@@ -34,14 +34,15 @@ from __future__ import annotations
 import functools
 
 from acb_common import get_settings
+from acb_common.brand import branded
 
 #: The code of a refusal, in the 403 body and in the log.
 MODULE_RUNS_OFF = "module_runs_off"
 
 #: What the member reads. It says what happened, why, and who can change it.
 MODULE_RUNS_OFF_MESSAGE = (
-    "Code modules do not run in this organization yet, because they will run "
-    "in a sandbox first. An admin of Metorite can turn them on."
+    branded("Code modules do not run in this organization yet, because they will run "
+    "in a sandbox first. An admin of Metorite can turn them on.")
 )
 
 
