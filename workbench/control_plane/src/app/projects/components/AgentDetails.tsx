@@ -62,9 +62,18 @@ import {
 import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
 import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { isActive } from "../lib/agentScale";
-import { NO_MACHINE_WORD, UNNAMED_TIP_WORDS, machineChip, machinePlace, machineSessions, namedMachines } from "../lib/agentTree";
+import {
+  type MachineRef,
+  NO_MACHINE_WORD,
+  UNNAMED_TIP_WORDS,
+  machineChip,
+  machinePlace,
+  machineSessions,
+  namedMachines,
+  sessionsOfMachine,
+} from "../lib/agentTree";
 import { waitingText } from "../lib/agentRuns";
-import { WINDOW_ABOVE } from "../lib/agentScale";
+import { WINDOW_ABOVE, sessionNodeId } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
 import { useWindowedList } from "../lib/windowedList";
 import { workPath } from "../lib/agentWorkPath";
@@ -111,11 +120,35 @@ export function selectedSessionId(selection: LensSelection | null): string | nul
 export function selectionNodeId(selection: LensSelection | null): string | null {
   if (!selection) return null;
   if (selection.kind === "session") return `s:${selection.id}`;
-  // AMR-20 review P3: a machine has no node by default, so no node lights. The dock names the machine.
+  // AMR-20 review P3: a machine has no node of its own, so this ring lights none.
+  // MCAP-3: `selectionNodeIds` lights the nodes of its agents, while the Machines panel shows it.
   if (selection.kind === "machine") return null;
   if (selection.kind === "context") return `c:${selection.id}`;
   if (selection.kind === "root") return ROOT_ID;
   return `p:${selection.person}`;
+}
+
+/**
+ * MCAP-3 (task 4490). The nodes that a selection lights as a set. A machine
+ * selection lights the cards of its agents (`machineSessions`), and only while
+ * the Machines panel shows that machine (`panelShows`). Any other selection
+ * lights the one node of `selectionNodeId`, or none.
+ */
+export function selectionNodeIds(
+  model: LensModel,
+  selection: LensSelection | null,
+  panelShows: boolean,
+  picked?: MachineRef | null,
+): ReadonlySet<string> {
+  if (selection?.kind === "machine") {
+    if (!panelShows) return new Set();
+    // `picked`: the row of the panel. It lights the agents of that member on that label (B6),
+    // so a padded or upper-case host still lights. Without it, `machineSessions` finds them by key.
+    const on = picked ? sessionsOfMachine(model.sessions, picked) : machineSessions(model.sessions, selection.key);
+    return new Set(on.map((s) => sessionNodeId(s.id)));
+  }
+  const id = selectionNodeId(selection);
+  return id ? new Set([id]) : new Set();
 }
 
 /** The title of a selection, or `null` when it left the map. */

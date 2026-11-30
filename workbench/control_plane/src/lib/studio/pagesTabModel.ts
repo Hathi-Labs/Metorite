@@ -7,7 +7,7 @@
  */
 import { colsFloor } from "./frameEdit";
 import { LAYOUTS, MAX_NAV_ROWS, MAX_NAV_SECTIONS, PRESET_REGIONS, type LayoutName, type StudioManifest } from "./manifest";
-import { PRESET_LABELS, regionChoices } from "./layoutEdit";
+import { hasSections, PRESET_LABELS, regionChoices } from "./layoutEdit";
 import { cellCapRoom, type Loc } from "./pageLayout";
 import { defaultPages, PAGE_CAPS, readPage, type PageModel } from "./pageModel";
 import { removeCellWhy, removeTabWhy } from "./tabEdit";
@@ -153,6 +153,8 @@ export function colsOptions(floor: number): { value: string; label: string; disa
 export const CELL_CAP_NOTE = `A list holds at most ${PAGE_CAPS.cellsPerList} cells.`;
 export const TAB_CAP_NOTE = `A page holds at most ${PAGE_CAPS.tabsPerPage} tabs.`;
 export const BROKEN_NOTE = "This page has tabs and cells together. Fix it in the code.";
+/** STU-AF7b: the editor has no control for sections, and a preset holds none. */
+export const SECTIONS_NOTE = "This page uses sections, so you cannot change its layout here. Change it in the Code tab.";
 export const USE_TABS_HINT = "All current cells go into the first tab. A blank title gets a default name.";
 export const TAB_NAME_HINT = "A blank title gets a default name.";
 
@@ -222,8 +224,10 @@ export interface LayoutView {
   lists: LayoutList[];
   tabCount: number;
   tabFull: boolean;
-  /** The page has tabs and cells together, or neither. */
+  /** The editor draws no control: the page has tabs and cells together, or neither, or it has sections. */
   broken: boolean;
+  /** The sentence of a broken page, when it is not `BROKEN_NOTE`. */
+  brokenWhy?: string;
 }
 
 const EMPTY_LAYOUT: LayoutView = { flat: true, cols: 2, lists: [], tabCount: 0, tabFull: false, broken: false };
@@ -250,6 +254,10 @@ export function layoutView(
     const flatCells = Array.isArray(page.cells) ? page.cells : [];
     const hasTabs = tabs.length > 0;
     const hasCells = flatCells.length > 0;
+    // Before the preset test: a switch of layout keeps no section, so a page with sections takes none.
+    if (hasSections(page)) {
+      return { ...EMPTY_LAYOUT, flat: !hasTabs, cols, broken: true, brokenWhy: SECTIONS_NOTE };
+    }
     const presetName = str(page.layout);
     if ((LAYOUTS as readonly string[]).includes(presetName) && !hasTabs && !hasCells) {
       const layout = presetName as LayoutName;

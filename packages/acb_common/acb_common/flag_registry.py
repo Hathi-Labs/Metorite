@@ -1037,6 +1037,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # ── The write-back to GitHub issues (WS-SF SF-8a, software_factory.md §4.3) ─
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default (fail closed). The org must also pass
+    # `github_app.github_app_org_allowed`, and the repo must opt in. Off for
+    # an org: `github_writeback.enqueue_step` queues no job, and the handler
+    # of `github.writeback` sends nothing. The one reader is
+    # `gateway.github_writeback.writeback_org_listed`. A SIGHUP reload applies
+    # a change. On, Metorite posts comments on issues of a third party, so a
+    # flip is owner-only (CLAUDE.md §3a rule 3, `enforcement-flip`).
+    # Fence: tests/unit/test_github_writeback.py.
+    github_writeback_orgs: str = ""
+
     # WS-KG KG-20 (knowledge_graph.md §9). The organization ids whose Zoho
     # Books customers become graph nodes. A nightly job reads the customers
     # through `api_org_read.org_read` and writes `books_customer` edges of ids
@@ -1491,6 +1504,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # WS-STU F10b-1: STUDIO_APP_SKILLS_ORGS lists the org ids where the skill
+    # of a live Studio app loads in the chat of the member who owns the app.
+    # A turn that names the app gets the pack of its skill and the record
+    # tools that it needs. `*` opens every org. Empty opens none, and no turn
+    # reads an app skill. Reader:
+    # `gateway.routes.studio.flags.app_skills_allowed`. The read also needs
+    # STUDIO_ORGS and the tool pack switches. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. The flip also needs APP_REQUESTS_ORGS and
+    # AGENT_ACCESS_ENABLED. With either off, the Studio filter drops
+    # studio_record_create. Then each of the five create-only templates
+    # (expense_claims, hiring, purchase_requests, spares, support_desk) fails
+    # with tool_absent and gives no pack. Spec: ai_studio_rows/F10.md, F10b-1.
+    studio_app_skills_orgs: str = ""
+
     # TOF-1a: STUDIO_CHAT_TOOLS_ORGS lists the org ids where the Studio
     # action catalog serves one `tool:<name>` row for each chat tool of the
     # CRM, Email, Projects and Calendar packs. `*` opens every org. Empty
@@ -1676,6 +1704,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_tool_turn_budget.py.
     tool_turn_budget_orgs: str = ""
 
+    # ── The stored triage verdict (WS-SF SF-3b, task 4384) ─────────────────
+    #
+    # TRIAGE_VERDICT_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, a capture of an intake item and an
+    # edit of its text enqueue one `align.triage` job. The job stores one
+    # verdict row in `pm_alignment_findings` (software_factory.md §3.3b). Off,
+    # no SQL, no job and no model call. The model mode comes from
+    # `projects_decide_orgs`. The one reader is
+    # `gateway.routes.projects.flags.triage_verdict_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-ONLY,
+    # because the job spends credits. Fences:
+    # tests/unit/test_alignment_findings.py and
+    # tests/unit/test_alignment_findings_r8.py.
+    triage_verdict_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1752,6 +1795,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     github_app_orgs
+    github_writeback_orgs
     headless_turn_orgs
     held_class_c_orgs
     home_tools_orgs
@@ -1774,6 +1818,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     teams_orgs
     today_rule_orgs
     tool_search_orgs
+    triage_verdict_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     workflow_unattended_orgs

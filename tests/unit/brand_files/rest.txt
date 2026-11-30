@@ -15,6 +15,7 @@ src/app/people/components/WhatsAppLinkSection.tsx
 src/app/people/lib/reach.ts
 src/app/projects/components/ImportDialog.tsx
 src/app/projects/lib/agentRunsReport.ts
+src/app/projects/lib/askPerson.ts
 src/app/projects/lib/decisions.ts
 src/app/projects/lib/importFlow.ts
 src/app/projects/lib/myTasks.ts

@@ -10,20 +10,42 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 INDEX = ROOT / "project-docs" / "INDEX.md"
-ROW = re.compile(r"^\|\s*\*{0,2}`?([\w./-]+\.md)`?\*{0,2}\s*\|")
+# The first cell of a table row is its key. A row can name more than one spec,
+# so the key is the whole cell and not one file name (task 4539).
+ROW = re.compile(r"^\|([^|]*)\|")
+
+
+def _key(line: str) -> str | None:
+    m = ROW.match(line)
+    if not m:
+        return None
+    cell = m.group(1).replace("*", "").replace("`", "").strip()
+    if not cell or cell == "Spec" or set(cell) <= {"-", ":"}:
+        return None
+    return cell
+
+
+def _repeats(text: str) -> dict[str, list[int]]:
+    seen: dict[str, list[int]] = {}
+    section = ""
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith("## "):
+            section = line
+        key = _key(line)
+        if key:
+            seen.setdefault(f"{section}|{key}", []).append(n)
+    return {k: v for k, v in seen.items() if len(v) > 1}
 
 
 def test_no_spec_is_listed_twice_in_a_table_section():
-    seen: dict[str, list[int]] = {}
-    section = ""
-    for n, line in enumerate(INDEX.read_text(encoding="utf-8").splitlines(), 1):
-        if line.startswith("## "):
-            section = line
-        m = ROW.match(line)
-        if m:
-            seen.setdefault(f"{section}|{m.group(1)}", []).append(n)
-    dups = {k: v for k, v in seen.items() if len(v) > 1}
+    dups = _repeats(INDEX.read_text(encoding="utf-8"))
     assert not dups, f"a spec row repeats in one section (union merge?): {dups}"
+
+
+def test_a_repeated_row_with_two_specs_is_found():
+    row = "| `specs/a.md` · `specs/b.md` | WS-1 |"
+    assert _repeats(f"## ACTIVE\n{row}\n{row}\n")
+    assert not _repeats(f"## ACTIVE\n{row}\n## DEFERRED\n{row}\n")
 
 
 def test_the_attribute_names_the_index():

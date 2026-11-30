@@ -662,3 +662,12 @@ describe("AMR-20c: 'N machines' agrees with the Health line of the drawn view (t
     expect(source).toContain("mapSessions={shape?.sessions}");
   });
 });
+
+describe("the Machines button (MCAP-3)", () => {
+  it("shows with a count when the read is ready, and not when it answers 404", () => {
+    const row = { connection_id: "c1", member_email: "ana@x.test", reported_at: "2026-11-26T11:59:00Z", offline: false };
+    const ready = { kind: "ready" as const, data: { machines: [row as never], offline_after_s: 180, truncated: false } };
+    expect(lenses({ machinesRead: ready })).toContain("Machines (1)");
+    expect(lenses({ machinesRead: { kind: "off" } })).not.toContain("data-agent-machines-button");
+  });
+});

@@ -17,6 +17,8 @@ hermetic fake agrees with any SQL, so only this suite proves:
    reaches the model request.
 6. ``triage_verdict`` runs end to end with a scripted ``ask``. It runs SF-2
    as the member of the item. A payer who sees more does not widen it.
+7. The same run on the REAL SF-2, with no fake finder: real rows reach the
+   request. Only ``embed_door.embed`` is a stub.
 
 Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
 ``<db>_h3rls``)::
@@ -35,6 +37,15 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
 * M3. ``verdict.visible_candidates``: keep ``c`` in place of
   ``replace(c, project="")``.
   ``test_r8_an_assignee_only_candidate_keeps_no_project_name`` goes red.
+* M4. ``verdict.Candidate.of``: read ``project`` with ``str()`` and loop over
+  ``reporters``. ``test_r8_real_sf2_rows_reach_the_model`` goes red.
+* M5. ``verdict.triage_verdict``: pass ``vector=None`` to the finder. The same
+  test goes red.
+* M6. ``verdict.triage_verdict``: ask the finder for ``limit`` rows for an item
+  with a task. The same test goes red.
+
+On 2026-11-30, M4 to M6 turned tests of ``test_triage_verdict.py`` red. Nobody
+had run this suite with them on a database, because no scratch set was free.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -51,10 +62,12 @@ import pytest
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
-from acb_common.db import tenant_session
+from acb_common import get_settings
+from acb_common._log import get_run_context
+from acb_common.db import bind_tenant, tenant_session
 from acb_llm import BooleanAnswer, ChoiceAnswer, Decision
 from gateway.align import verdict as v
-from gateway.routes.projects import core
+from gateway.routes.projects import core, similar
 from sqlalchemy import text
 
 from tests.unit import _agent_board_r8
@@ -65,6 +78,8 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     app_engine,
     promoted,
 )
+from tests.unit.test_similar_tasks_r8 import _exec, _intake, _vector
+from tests.unit.test_task_vectors_r8 import Door, _type
 
 pytestmark = _DB_GATE
 
@@ -312,3 +327,94 @@ def test_r8_a_new_verdict_takes_the_epic_rung_zero_and_a_visible_default(w: Any)
         "new", w.epic_rung, w.team_a["id"], 0)
     hidden = _run(w, member=C, payer=A, found=[], pick="new", default=w.own["id"]).verdict
     assert hidden.project_id is None
+
+
+# ── The real SF-2 ───────────────────────────────────────────────────────────
+
+REPORT = "Gantry belt slips under load"
+BOARD = "SF3 Gantry Board"
+
+
+def test_r8_real_sf2_rows_reach_the_model(w: Any, monkeypatch) -> None:
+    """No fake finder and no fake session. C is the member of the item, and A
+    pays. A sees the private task, and C does not."""
+    p = w.p
+    monkeypatch.setattr(get_settings(), "task_vectors_orgs", p.org_a, raising=False)
+    door = Door()
+    embeds: list[tuple[str | None, str | None]] = []
+
+    async def embed(texts: list[str], *, org: str | None = None, **kw: Any) -> Any:
+        embeds.append((org, get_run_context().get("user")))
+        return await door(texts, org=org, **kw)
+
+    monkeypatch.setattr(similar.embed_door, "embed", embed)
+    bug = _type(p, p.org_a, w.space_a["id"], "Bug")
+    bug_own = _type(p, p.org_a, w.own["id"], "bug")
+    made: list[str] = []
+
+    def seed(title: str, proj: dict[str, Any], type_id: str | None = None,
+             vector: bool = False) -> str:
+        tid = task(p, p.org_a, A, proj, title=title)
+        made.append(tid)
+        if type_id:
+            _exec(p, "UPDATE pm_tasks SET type_id = CAST(:y AS uuid) "
+                     "WHERE id = CAST(:t AS uuid)", y=type_id, t=tid)
+        if vector:
+            _vector(w, tid, REPORT)
+        return tid
+
+    def run(item: v.Item) -> tuple[Any, list[dict[str, Any]]]:
+        requests: list[dict[str, Any]] = []
+
+        async def ask(feature: str, *, build: Any, read: Any, **kw: Any) -> Any:
+            requests.append(state := build()[0])
+            # Pick the vector hit, so its key maps back to its real id.
+            key = next(k for k, line in state["candidates"].items()
+                       if "Compressor fault" in line)
+            pick = f"dup_{key}"
+            return read(Decision(answers={
+                "verdict": ChoiceAnswer(pick, {pick: 0.9}, 0.9)}))[0]
+
+        async def go() -> Any:
+            async with _session(p):
+                bind_tenant(p.org_a)
+                return await v.triage_verdict(
+                    item, member=C, payer=A, ask=ask, mode=lambda _f: "on", limit=2)
+
+        return asyncio.run(go()), requests
+
+    try:
+        _exec(p, "UPDATE pm_projects SET name = :n WHERE id = CAST(:i AS uuid)",
+              n=BOARD, i=w.team_a["id"])
+        near = seed("Compressor fault", w.team_a, bug, vector=True)  # no shared word
+        seed("Gantry belt slips again", w.team_a, bug)  # no vector
+        seed("SECRET gantry belt slips under load", w.own, bug_own, vector=True)
+        item = seed(REPORT, w.team_a, vector=True)
+        _intake(w, item, ref="<sf3-item>")
+
+        got, requests = run(v.Item(text=REPORT, task_id=item, source="email",
+                                   source_ref="<sf3-item>"))
+        assert got is not None, "the verdict could not read the SF-2 rows"
+        (state,) = requests
+        assert got.kind == "duplicate_of" and got.origin == "model"
+        assert got.task_id == near
+        lines = list(state["candidates"].values())
+        assert len(lines) == 2  # the item's own task takes no place
+        shown = "\n".join(lines)
+        assert "Compressor fault" in shown and "Gantry belt slips again" in shown
+        assert shown.count(f"(status To do, project {BOARD})") == 2
+        assert REPORT not in shown and "SECRET" not in json.dumps(state)
+        assert door.calls == [[REPORT]] and embeds == [(p.org_a, A)]
+
+        twin = seed("Belt report from mail", w.team_a)
+        _intake(w, twin, ref="<sf3-twin>")
+        exact, requests = run(v.Item(text=REPORT, task_id=item, source="Email",
+                                     source_ref="<sf3-twin>"))
+        assert requests == []
+        assert (exact.origin, exact.task_id) == ("exact", twin)
+    finally:
+        _exec(p, "DELETE FROM pm_tasks WHERE id = ANY(CAST(:ids AS uuid[]))", ids=made)
+        _exec(p, "DELETE FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))",
+              ids=[bug, bug_own])
+        _exec(p, "UPDATE pm_projects SET name = 'sub' WHERE id = CAST(:i AS uuid)",
+              i=w.team_a["id"])

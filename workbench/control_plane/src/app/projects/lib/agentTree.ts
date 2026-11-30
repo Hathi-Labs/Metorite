@@ -760,3 +760,53 @@ export function machineChip(s: OnMachine): MachineChip {
 export function machineSessions(sessions: readonly LensSession[], key: string): LensSession[] {
   return sessions.filter((s) => machineChip(s).key === key);
 }
+
+/* ── The Machines panel (MCAP-3) ─────────────────────────────────────────── */
+
+/**
+ * MCAP-3 (task 4490, rule B6). THE match of a run's `agent_host` to the
+ * `host_label` of a machine record: equal after a trim and a case fold, on both
+ * sides. It is display data. It grants no access and it changes no visibility.
+ * A missing or empty side never matches.
+ */
+export function hostLabelMatches(host: string | null | undefined, label: string | null | undefined): boolean {
+  const a = (host ?? "").trim().toLowerCase();
+  const b = (label ?? "").trim().toLowerCase();
+  return a !== "" && a === b;
+}
+
+/** MCAP-3. The machine of a record: the member and the label that the sessions match. */
+export interface MachineRef {
+  member_email: string;
+  host_label?: string | null;
+}
+
+/**
+ * MCAP-3. The sessions of one machine record: the same member and the same
+ * label (`hostLabelMatches`). The match reads the host of the session, so a
+ * machine with no `host_label` has none.
+ */
+export function sessionsOfMachine(sessions: readonly LensSession[], machine: MachineRef): LensSession[] {
+  const member = machine.member_email.trim().toLowerCase();
+  return sessions.filter((s) => s.person.trim().toLowerCase() === member && hostLabelMatches(s.host, machine.host_label));
+}
+
+/** The tone of one load figure. */
+export type MachineTone = "ok" | "warning" | "critical";
+
+/** B5 and B10. The warning starts here, in percent. */
+export const MACHINE_WARN_PCT = 70;
+/** B5 and B10. The critical tone starts here, in percent. */
+export const MACHINE_CRITICAL_PCT = 90;
+
+/**
+ * MCAP-3 (rules B5 and B10). THE threshold rule of the machine tones: warning
+ * at 70 percent or more, critical at 90 percent or more. A figure that the box
+ * does not report has the tone "ok", because the bar draws no fill for it.
+ * MCAP-2 builds the chip tone on this function and adds no second threshold.
+ */
+export function machineTone(pct: number | null | undefined): MachineTone {
+  if (pct === null || pct === undefined || Number.isNaN(pct)) return "ok";
+  if (pct >= MACHINE_CRITICAL_PCT) return "critical";
+  return pct >= MACHINE_WARN_PCT ? "warning" : "ok";
+}

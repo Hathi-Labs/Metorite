@@ -105,11 +105,11 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
     assert sf.pack_slugs() == (
         "email", "email-setup", "crm-records",
         "projects", "projects-plan", "projects-structure", "projects-bulk",
-        "projects-reminders", "projects-reports", "projects-authority", "calendar-day",
-        "mail-tasks", "calendar-day-state", "projects-cycles", "studio", "studio-more",
-        "studio-approvals", "studio-workflows", "studio-repair", "studio-apps", "studio-views",
-        "studio-share", "org-admin", "people", "calendar-connections", "notes", "chat-threads",
-        "chat-files", "agent-registry",
+        "projects-reminders", "projects-reports", "projects-authority", "projects-waiting",
+        "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "studio",
+        "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
+        "studio-views", "studio-share", "org-admin", "people", "calendar-connections", "notes",
+        "chat-threads", "chat-files", "agent-registry",
     )
     for slug in ("email", "email-setup"):
         assert sf.SKILL_FAMILIES[slug]["owner"] == EA
@@ -280,7 +280,7 @@ PRODUCTION_TOOL_PACKS = (
     "projects-bulk,projects-reminders")
 #: The packs of ``tool_packs.FOLLOWS``: each is on wherever its parent is on.
 FOLLOWERS = frozenset({"projects-reports", "projects-authority", "projects-cycles",
-                       "calendar-day", "mail-tasks", "calendar-day-state"})
+                       "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state"})
 
 
 def test_a_following_pack_is_on_wherever_its_parent_is_on(_flag) -> None:
@@ -325,6 +325,7 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
     assert tp.FOLLOWS == {"projects-reports": "projects-plan",
                           "projects-authority": "projects",
                           "projects-cycles": "projects",  # WS-39 SP-5a
+                          "projects-waiting": "projects",  # WS-AP AP-10a
                           "calendar-day": "projects",
                           "mail-tasks": "projects",  # P-1b (task 3922)
                           "calendar-day-state": "projects",  # CAL-6a (task 1680)
@@ -345,8 +346,8 @@ def test_with_followers_adds_each_following_pack_of_a_parent_and_nothing_else() 
     -> red."""
     assert tp.with_followers({"projects-plan"}) == {"projects-plan", "projects-reports"}
     assert tp.with_followers({"projects"}) == {
-        "projects", "projects-authority", "projects-cycles", "calendar-day", "mail-tasks",
-        "calendar-day-state"}
+        "projects", "projects-authority", "projects-cycles", "projects-waiting", "calendar-day",
+        "mail-tasks", "calendar-day-state"}
     assert tp.with_followers({"projects-reports"}) == {"projects-reports"}
     assert tp.with_followers({"email", "memory"}) == {"email", "memory"}
     assert tp.with_followers(()) == frozenset()
@@ -606,18 +607,20 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     orchestrator does not hold it. Mutation: add a tool the owner lacks, or
     drop one of the 10 -> red."""
     scope = _crm_own_tool_scope()
-    # 55: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
+    # 65: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
     # crm_create_pipeline of CRM-M3a, the two set-up writes of CRM-M2e (task
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
     # task 3953), the six tools of the setup questions (CRM-M2h, task 3955),
     # the two deletes and the order of the set-up (task 3994), the Undo of a
     # dismissal, the clear of a pick and the change of an answer (P-3e, task
-    # 3955), and the eight tools of the Field studio and the lead conversion map
-    # (task 3952). 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 = 58. The owner chooses
-    # the pack of a tool, so those thirty-three are in no pack yet: with the 12
-    # shared reads, 45 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 = 45).
-    assert len(scope) == 58, "non-vacuity: the owner declares 58 tools"
+    # 3955), the eight tools of the Field studio and the lead conversion map
+    # (task 3952), and the seven tools of the business rules, the saved views
+    # and the digests (P-3f, task 3956).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 = 65. The owner chooses the pack
+    # of a tool, so those forty are in no pack yet: with the 12 shared reads, 52
+    # tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 = 52).
+    assert len(scope) == 65, "non-vacuity: the owner declares 65 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -635,7 +638,10 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
         "crm_field_layout", "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
         "crm_delete_field_section", "crm_order_fields", "crm_conversion_mapping",
         "crm_map_conversion_field"}
-    assert len(scope - set(family["tools"])) == 45
+    assert scope - set(family["tools"]) >= {
+        "crm_list_rules", "crm_edit_rule", "crm_delete_rule", "crm_list_views",
+        "crm_edit_view", "crm_delete_view", "crm_list_digests"}
+    assert len(scope - set(family["tools"])) == 52
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 

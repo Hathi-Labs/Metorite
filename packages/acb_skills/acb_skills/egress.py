@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import re
 import sys
 import threading
 import weakref
@@ -565,6 +566,15 @@ def read_untrusted_answer(ctx: Mapping[str, Any] | None = None) -> bool:
 # an attacker. The ONE builder below puts what the member must see first and
 # in full, whatever the order of the arguments. Code decides the order.
 # Fence: ``tests/unit/test_wac_untrusted_confirm.py``.
+#
+# Task 2126 (owner decision, 2026-11-30: "Refuse a step that does not fit
+# on the card"). The view never cuts. Until then it cut the other arguments
+# at 600 characters with "…", and the yes ran the whole call. So a long
+# search query or a large workflow input could carry text that the member
+# never saw, and a long payload hid the name of the workflow. Now the view
+# shows the whole call, or there is no view, and so no yes. A call that does
+# not fit answers :data:`EGRESS_CALL_TOO_LONG_TEXT`, and the model must make
+# it shorter. Fence: ``tests/unit/test_egress_card_fit.py``.
 
 #: The fields that a member always sees in full: the recipients and the
 #: subject, in this order, at any depth of the arguments.
@@ -577,18 +587,72 @@ CALL_KEY_FIELDS: tuple[str, ...] = (
 )
 #: The fields that hold attachments. Each one shows by its name.
 CALL_ATTACHMENT_FIELDS: tuple[str, ...] = ("attachments", "attachment", "files")
-#: The most characters of the other arguments (the body) that the view shows.
-CALL_OTHER_CHARS = 600
+#: The answer of an egress call that the member cannot see whole on the card
+#: of the channel (task 2126). It names the tool only, and never the text of
+#: an argument, so a refusal cannot carry the hidden part back to the model.
+EGRESS_CALL_TOO_LONG_TEXT = (
+    "{tool} did not run. This chat read an answer from the email assistant, so "
+    "the member must approve each call that reaches outside Metorite, and the "
+    "member must see the whole call before the approval. This call cannot show "
+    "whole on the approval: it is too long, or a part of it cannot show. So "
+    "Metorite asked for no approval. Make the call again with shorter "
+    "arguments, for example a shorter query, a smaller input or fewer "
+    "recipients, and pass each argument by its name. If you cannot make it "
+    "shorter, tell the member in one sentence what you could not do. Do not "
+    "ask again for the same call."
+)
+#: The last line of each view. It is not a ``key: value`` line, so the web
+#: card draws the view as one whole text and applies none of its row rules
+#: (``ConfirmationCard.tsx`` ``parseCardBody``). A row rule can hide a row:
+#: ``isHiddenField`` hides an ``*_id`` row with a UUID, and ``withoutRepeats``
+#: hides a row that repeats the title (task 2126, F3).
+CALL_VIEW_END = "End of the call."
 #: How deep the builder looks for a key field.
 _CALL_DEPTH = 6
 
 
-def _shown(value: Any) -> str:
-    if isinstance(value, str):
-        return value
+class _Unshowable(ValueError):
+    """A part of the call that the view cannot show exactly (task 2126)."""
+
+
+def _json(value: Any) -> str:
+    """*value* as JSON, exactly. A value that JSON cannot hold, or a key that
+    is not a string, raises :class:`_Unshowable`: its text is not what runs."""
     import json
 
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise _Unshowable("not json") from exc
+
+
+#: The characters of the view that a channel can take away (task 2126, F4).
+#: WhatsApp's summary drops « and » (``whatsapp_acts._plain``), and a backtick
+#: could close the monospace block that keeps ``*``, ``_`` and ``~`` as text.
+_CHANNEL_MARKS = {"«": "\\u00ab", "»": "\\u00bb", "`": "\\u0060"}
+
+
+def _seen(text: str, *, raw: bool = True) -> str:
+    """*text* as the view writes it: each unseen character escaped
+    (``card_body.unseen_escaped``), and each mark of :data:`_CHANNEL_MARKS`.
+    A *raw* text escapes its backslash too, and a space at either end, which
+    a card trims. JSON text keeps both: JSON quotes and escapes them."""
+    from acb_common.card_body import unseen_escaped
+
+    out = unseen_escaped(text, backslash=raw)
+    for mark, escape in _CHANNEL_MARKS.items():
+        out = out.replace(mark, escape)
+    if raw:
+        body = out.strip(" ")
+        lead = len(out) - len(out.lstrip(" "))
+        tail = len(out) - len(out.rstrip(" "))
+        out = "\\u0020" * lead + body + "\\u0020" * tail if body else "\\u0020" * len(out)
+    return out
+
+
+def _shown(value: Any) -> str:
+    """One key value as raw text: a string as it is, any other value as JSON."""
+    return value if isinstance(value, str) else _json(value)
 
 
 def _with_host(text: str) -> str:
@@ -606,10 +670,13 @@ def _with_host(text: str) -> str:
 
 
 def _destination(value: Any) -> str:
-    """The text of one key field, with the host of each URL in it first."""
+    """The text of one key field, with the host of each URL in it first. A
+    list of strings that holds a comma shows as JSON, so two addresses never
+    read as one, and one never reads as two."""
     if isinstance(value, str):
         return _with_host(value)
-    if isinstance(value, list | tuple) and all(isinstance(v, str) for v in value):
+    if (isinstance(value, list | tuple) and all(isinstance(v, str) for v in value)
+            and not any("," in v for v in value)):
         return ", ".join(_with_host(v) for v in value)
     return _shown(value)
 
@@ -627,47 +694,66 @@ def _attachment_names(value: Any) -> list[str]:
     return names
 
 
-def _split_call(value: Any, path: str, depth: int,
-                keys: list[tuple[str, str]], rest: dict[str, Any]) -> None:
-    """Move each key field and attachment field of *value* into *keys*, as
-    ``(path, text)``, and the rest into *rest*. A call nested past
-    :data:`_CALL_DEPTH` stays whole in *rest*, and its key fields count as
+#: A name that the view writes as it is. Any other name shows as a JSON
+#: string, so a dot, a colon or a new line in a name cannot fake a path.
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _segment(name: str) -> str:
+    return name if _PLAIN_NAME.match(name) else _seen(_json(name), raw=False)
+
+
+def _split_call(value: Mapping[str, Any], path: str, depth: int,
+                keys: list[tuple[str, str, str]]) -> dict[str, Any]:
+    """Move each key field of *value* into *keys*, as ``(leaf, path, text)``,
+    and give back the rest, nested as the call holds it.
+
+    Task 2126, F1: the rest keeps its nesting, so two arguments never write
+    one name (``{"a": {"b": 1}, "a.b": 2}`` used to show only one). An
+    attachment field shows its names in *keys* and stays whole in the rest,
+    so no part of an attachment hides behind its name. A mapping nested
+    past :data:`_CALL_DEPTH` stays whole, and a key field in it counts as
     unseen (:func:`egress_call_view` refuses it)."""
-    if not isinstance(value, Mapping) or depth > _CALL_DEPTH:
-        rest[path or "(value)"] = value
-        return
-    for name in sorted(value, key=str):
+    out: dict[str, Any] = {}
+    for name in sorted(value):
         inner = value[name]
-        where = f"{path}.{name}" if path else str(name)
-        low = str(name).lower()
+        where = f"{path}.{_segment(name)}" if path else _segment(name)
+        low = name.lower()
         if low in CALL_KEY_FIELDS:
-            keys.append((where, _destination(inner)))
+            keys.append((low, where, _destination(inner)))
         elif low in CALL_ATTACHMENT_FIELDS:
-            keys.append((where, ", ".join(_attachment_names(inner))))
-        elif isinstance(inner, Mapping):
-            _split_call(inner, where, depth + 1, keys, rest)
+            keys.append((low, where, ", ".join(_attachment_names(inner))))
+            out[name] = inner
+        elif isinstance(inner, Mapping) and inner and depth + 1 <= _CALL_DEPTH:
+            kept = _split_call(inner, where, depth + 1, keys)
+            if kept:
+                out[name] = kept
         else:
-            rest[where] = inner
+            out[name] = inner
+    return out
 
 
-def _key_rank(path: str) -> tuple[int, str]:
-    leaf = path.rsplit(".", 1)[-1].lower()
+def _key_rank(key: tuple[str, str, str]) -> tuple[int, str]:
     order = (*CALL_KEY_FIELDS, *CALL_ATTACHMENT_FIELDS)
-    return (order.index(leaf) if leaf in order else len(order), path)
+    return (order.index(key[0]) if key[0] in order else len(order), key[1])
 
 
 def _hides_a_key_field(value: Any, depth: int = 0, hidden: bool = False) -> bool:
     """True when a key field sits where the builder does not look: deeper
-    than :data:`_CALL_DEPTH`, or inside a list. The walk stops at 32 levels,
-    and a value deeper than that counts as hidden."""
+    than :data:`_CALL_DEPTH`, or inside a list. A key that is not a string
+    counts too (task 2126, F1), because JSON writes ``1`` and ``"1"`` as one
+    name. The walk stops at 32 levels, and a value deeper than that counts
+    as hidden."""
     if depth > 32:
         return True
     if isinstance(value, list | tuple):
         return any(_hides_a_key_field(v, depth + 1, True) for v in value)
     if not isinstance(value, Mapping):
         return False
+    if any(not isinstance(k, str) for k in value):
+        return True
     hidden = hidden or depth > _CALL_DEPTH
-    if hidden and any(str(k).lower() in (*CALL_KEY_FIELDS, *CALL_ATTACHMENT_FIELDS)
+    if hidden and any(k.lower() in (*CALL_KEY_FIELDS, *CALL_ATTACHMENT_FIELDS)
                       for k in value):
         return True
     return any(_hides_a_key_field(v, depth + 1, hidden) for v in value.values())
@@ -679,34 +765,38 @@ def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
 
     The tool name first. Then each recipient field, the subject and each
     attachment name, in full and in a fixed order (:data:`CALL_KEY_FIELDS`,
-    :data:`CALL_ATTACHMENT_FIELDS`). Then the other arguments as JSON in key
-    order, cut with "…" to :data:`CALL_OTHER_CHARS` and to *limit*.
+    :data:`CALL_ATTACHMENT_FIELDS`). Then ALL the other arguments as JSON in
+    key order, nested as the call holds them. Then :data:`CALL_VIEW_END`.
 
-    None when the tool name and the key fields alone do not fit in *limit*,
-    or when a key field sits too deep to show. The caller then asks no yes:
-    the member could not see what the yes approves."""
-    import json
+    Task 2126: the view is lossless, or it is None. It never cuts and never
+    elides, because a yes runs the whole call.
 
-    keys: list[tuple[str, str]] = []
-    rest: dict[str, Any] = {}
+    * Each character that a person cannot see is written as an escape, in
+      the names, in the key values and in the JSON. So is a new line, so a
+      value cannot draw a line of its own (F2, F3).
+    * A name that is not plain shows as a JSON string, so two arguments
+      never show as one name (F1).
+    * None when the whole view does not fit in *limit*, when a key field
+      sits too deep to show, or when a value or a key is not JSON.
+
+    With None the caller asks no yes, parks nothing and runs nothing, and
+    the call answers :data:`EGRESS_CALL_TOO_LONG_TEXT`."""
     args = dict(arguments or {})
     if _hides_a_key_field(args):
         return None
-    _split_call(args, "", 0, keys, rest)
-    lines = [f"Tool: {tool}"]
-    lines.extend(f"{path}: {text}" for path, text in sorted(keys, key=lambda k: _key_rank(k[0])))
-    head = "\n".join(lines)
-    if len(head) > limit:
+    keys: list[tuple[str, str, str]] = []
+    try:
+        rest = _split_call(args, "", 0, keys)
+        lines = [f"Tool: {_seen(str(tool))}"]
+        lines.extend(f"{where}: {_seen(text)}"
+                     for _leaf, where, text in sorted(keys, key=_key_rank))
+        if rest:
+            lines.append("Other: " + _seen(_json(rest), raw=False))
+    except _Unshowable:
         return None
-    if not rest:
-        return head
-    other = json.dumps(rest, ensure_ascii=False, sort_keys=True, default=str)
-    room = min(CALL_OTHER_CHARS, limit - len(head) - len("\nOther: "))
-    if room < 2:
-        return None  # the member could not see that the call holds more
-    if len(other) > room:
-        other = other[: room - 1] + "…"
-    return f"{head}\nOther: {other}"
+    lines.append(CALL_VIEW_END)
+    view = "\n".join(lines)
+    return view if len(view) <= limit else None
 
 
 #: The answer to a call that the control refuses, when the run works with
@@ -1451,7 +1541,12 @@ CARD_WRITE_KEY = "card_write"
 #: all three. Task 3952: ``crm_retire_field`` and
 #: ``crm_delete_field_section`` are class C, and ``crm_order_fields`` and
 #: ``crm_map_conversion_field`` act on a whole form or on the whole map of the
-#: org, so a held chat drops all four. ``nudge_task`` tells another
+#: org, so a held chat drops all four. Task 3956 (P-3f): ``crm_edit_rule`` and
+#: ``crm_delete_rule`` change a business rule, which the AI follows in each
+#: later answer, and an org rule reaches each member. Words that a held chat
+#: read must not plant a lasting instruction. ``crm_edit_view`` can share a
+#: view with each member, and ``crm_delete_view`` is class C. So a held chat
+#: drops all four. ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write
