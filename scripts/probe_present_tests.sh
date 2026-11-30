@@ -41,26 +41,35 @@
 #     collection applies that filter, so the id is not in the list.
 #
 # CIV-31h: the helper reads the run result, not only the exit code.
-#   - The run writes a JUnit file (--junitxml) in the temp dir of the helper.
-#   - When pytest exits 0, the helper reads that file. A present id passes only
-#     when it has at least one test case and each test case of it passed. A
-#     skip, an xfail or no test case is no pass. An xpass is a pass, because
-#     the body of the test ran and held.
+#   - The run loads a small pytest plugin (-p _probe_present_outcome). The
+#     helper writes the plugin file in its temp dir, and puts that dir on
+#     PYTHONPATH. The temp dir belongs to the real user, so the plugin loads
+#     in the private network as the real uid.
+#   - The plugin records three things by the exact node id of pytest: each
+#     node id that the collection found (before each other hook), each node
+#     id that a deselection named (-m, -k), and the outcome of each phase
+#     (setup, call, teardown). It writes them as JSON in the temp dir.
+#   - A node id is due when the collection found it and no deselection named
+#     it. A test that a conftest drops with no deselection stays due, and it
+#     has no report.
+#   - With --reruns, a new setup report starts the record of that node id
+#     again, so the last run wins.
+#   - When pytest exits 0, the helper reads that JSON. A present id passes
+#     only when all three of these are true:
+#       a. At least one node id that is due to run is the id, or starts with
+#          the id and "::", or starts with the id and "/".
+#       b. Each such node id has the call outcome "passed". An xpass is a
+#          pass, because the body of the test ran and held.
+#       c. No phase of such a node id failed, made an error, or skipped.
+#     A skip, an xfail, a node id with no report, or no node id is no pass.
+#   - The match uses the exact node id strings of pytest. A test that a class
+#     takes from a base class in another file has the node id of the class
+#     (test_sub.py::TestSub::test_inh), so the id of its file owns it.
 #   - The helper writes NOT_PASSED_NOTE for such ids. auto_revert.py reads it
 #     as it reads the absent notes: the answer is "absent", never "pass".
-#   - Fail closed. When the file is not there or does not parse, the helper
-#     exits 3. A green run with no result is not a pass.
-#   - The match. The run sets junit_family=xunit1, so each test case has the
-#     file attribute. An id with no "::" names a file or a directory. It owns
-#     each test case whose file is that path or is under it.
-#   - An id with "::" owns the test case whose classname and name are the ones
-#     that the junitxml plugin of pytest makes from the id. A class id also
-#     owns each test case of that class, but only from the file of the id. A
-#     classname alone cannot tell test_c.py::test_x from the file
-#     test_c/test_x.py (verify of PR 3194).
-#   - A test that a class takes from a base class in another file has that
-#     other file. A class id or a path id then does not own it. When no test
-#     case is left, the id reads as no pass, so this limit fails closed.
+#   - Fail closed. When the JSON is not there or does not parse, the helper
+#     exits 3. A green run with no result is not a pass. The plugin writes
+#     the JSON only when it loaded, so a plugin that did not load exits 3.
 #
 # CIV-31g: the probe runs as CI does. The box is not a GitHub runner. On the
 # box, a connect to a CLOSED loopback port hangs, and it is not refused. A test
@@ -91,8 +100,8 @@
 #   1  pytest failed a present id
 #   2  no test id is given
 #   3  CIV-31g: the private network, the sync or a wrapper call failed
-#      before pytest started. CIV-31h: or pytest exited 0, and its JUnit file
-#      is not there or does not parse.
+#      before pytest started. CIV-31h: or pytest exited 0, and the JSON of
+#      the plugin is not there or does not parse.
 #   *  any other code of pytest: the caller cannot judge the commit
 #
 # Exit 0 does not always mean that a test ran. CIV-31f: auto_revert.py reads
@@ -114,8 +123,8 @@
 #   PROBE_SYNC_CMD    CIV-31g: the sync on the host, before the first pytest
 #                     call. Default: uv sync when PROBE_PYTEST_CMD is not set,
 #                     else ":" (no sync).
-#   PROBE_PYTHON      CIV-31h: the Python on the host that reads the JUnit
-#                     file. Default: python3.
+#   PROBE_PYTHON      CIV-31h: the Python on the host that reads the JSON
+#                     of the plugin. Default: python3.
 #
 # Stdout: the output of pytest. Stderr: the absent ids and the notes.
 # Fence: tests/unit/test_probe_present_tests.py.
@@ -145,7 +154,7 @@ ABSENT_NOTE="these ids are absent from this tree, so they do not run:"
 ALL_ABSENT_NOTE="ALL_ABSENT: every test id is absent from this tree. A test that is not in the tree cannot fail, so the probe passes."
 # CIV-31h: the third note, in the same form as ABSENT_NOTE. auto_revert.py
 # (PROBE_NOT_PASSED_NOTE there) reads it as absent. Same fence.
-NOT_PASSED_NOTE="NOT_PASSED: these ids ran with no pass (a skip, an xfail, or no test case), so they are no proof:"
+NOT_PASSED_NOTE="NOT_PASSED: these ids ran with no pass (a skip, an xfail, or no run), so they are no proof:"
 PARSE_PY="${PROBE_PYTHON:-python3}"
 
 note() { echo "probe_present_tests: $*" >&2; }
@@ -197,53 +206,111 @@ prepare() {
   fi
 }
 
-# CIV-31h: not_passed <junit file> <id>...: print each id that did not pass,
+# CIV-31h: the plugin of the run. It records the node ids that are due to
+# run, and the outcome of each phase of each node id. It writes JSON to
+# $PROBE_OUTCOME_FILE at the end of the session.
+PLUGIN_NAME="_probe_present_outcome"
+# shellcheck disable=SC2016  # the Python text is literal.
+PLUGIN_PY='"""CIV-31h: written by probe_present_tests.sh. It records each outcome."""
+import json
+import os
+
+import pytest
+
+_collected = None
+_deselected = []
+_items = None
+_reports = {}
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_collection_modifyitems(session, config, items):
+    # Before each other hook: the node ids that the collection found.
+    global _collected
+    _collected = [item.nodeid for item in items]
+    yield
+
+
+def pytest_deselected(items):
+    # A deselection that says so (-m, -k): the batch does not run these.
+    _deselected.extend(item.nodeid for item in items)
+
+
+def pytest_collection_finish(session):
+    global _items
+    _items = [item.nodeid for item in session.items]
+
+
+def pytest_runtest_logreport(report):
+    if report.when == "setup":
+        # A new run of the node id (--reruns): the last run wins.
+        _reports[report.nodeid] = {}
+    if hasattr(report, "wasxfail"):
+        outcome = "xfailed" if report.skipped else report.outcome
+    else:
+        outcome = report.outcome
+    _reports.setdefault(report.nodeid, {})[report.when] = outcome
+
+
+def pytest_sessionfinish(session, exitstatus):
+    path = os.environ.get("PROBE_OUTCOME_FILE")
+    if not path:
+        return
+    data = {
+        "plugin": "probe_present_outcome/1",
+        "collected": _collected,
+        "deselected": _deselected,
+        "items": _items,
+        "reports": _reports,
+    }
+    with open(path + ".tmp", "w", encoding="utf-8") as out:
+        json.dump(data, out)
+    os.replace(path + ".tmp", path)
+'
+
+# CIV-31h: not_passed <json file> <id>...: print each id that did not pass,
 # one on each line. Exit 3 when the file is not there or does not parse.
-# mangle() follows mangle_test_address() of the junitxml plugin of pytest.
 # shellcheck disable=SC2016  # the Python text is literal.
 NOT_PASSED_PY='
-import re
+import json
 import sys
-import xml.etree.ElementTree as ET
 
 try:
-    root = ET.parse(sys.argv[1]).getroot()
-except (OSError, ET.ParseError) as exc:
-    print(f"probe_present_tests: the JUnit file does not parse: {exc}", file=sys.stderr)
+    with open(sys.argv[1], encoding="utf-8") as src:
+        data = json.load(src)
+    if data.get("plugin") != "probe_present_outcome/1":
+        raise ValueError("not the JSON of the probe plugin")
+    items = data["items"]
+    collected = data["collected"]
+    deselected = set(data["deselected"])
+    reports = data["reports"]
+    if not isinstance(items, list) or not isinstance(collected, list):
+        raise ValueError("the plugin saw no collection")
+except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    print(f"probe_present_tests: the run result does not parse: {exc}", file=sys.stderr)
     sys.exit(3)
-cases = []
-for case in root.iter("testcase"):
-    bad = any(child.tag in ("skipped", "failure", "error") for child in case)
-    where = case.get("file", "").replace("\\", "/")
-    cases.append((where, case.get("classname", ""), case.get("name", ""), not bad))
+# Due to run: each collected node id that no deselection named, and each item
+# of the session. A node id that a conftest drops with no deselection stays
+# due, and it has no report.
+due = [n for n in collected if n not in deselected]
+seen = set(due)
+due += [n for n in items if n not in seen]
 
 
-def mangle(node_id):
-    path, bracket, params = node_id.partition("[")
-    names = path.split("::")
-    names[0] = re.sub(r"\.py$", "", names[0].replace("/", "."))
-    names[-1] += bracket + params
-    return names
+def passed(node_id):
+    phases = reports.get(node_id) or {}
+    return phases.get("call") == "passed" and all(v == "passed" for v in phases.values())
 
 
-def owns(node_id, where, cls, got):
-    if "::" not in node_id:
-        # A file or a directory: the file attribute decides.
-        path = node_id.rstrip("/")
-        return where == path or where.startswith(path + "/")
-    names = mangle(node_id)
-    owner, name, whole = ".".join(names[:-1]), names[-1], ".".join(names)
-    if cls == owner and (got == name or ("[" not in name and got.startswith(name + "["))):
-        return True
-    # A class id: only a test case of the same file. The classname of a
-    # function id can be the classname of a file in a directory of that name.
-    return where == node_id.split("::", 1)[0] and (cls == whole or cls.startswith(whole + "."))
-
-
-for node_id in sys.argv[2:]:
-    oks = [ok for where, cls, got, ok in cases if owns(node_id, where, cls, got)]
-    if not oks or not all(oks):
-        print(node_id)
+for test_id in sys.argv[2:]:
+    folder = test_id.rstrip("/")
+    mine = [
+        n
+        for n in due
+        if n == test_id or n.startswith(test_id + "::") or n.startswith(folder + "/")
+    ]
+    if not mine or not all(passed(n) for n in mine):
+        print(test_id)
 '
 
 if [ "$#" -eq 0 ]; then
@@ -333,16 +400,23 @@ fi
 
 prepare
 rc=0
-junit="$mark_dir/junit.xml"
-in_ns "$mark_dir/run" "$PYTEST_CMD" "--junitxml=$junit" -o junit_family=xunit1 -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
+# CIV-31h: the plugin and its JSON live in the temp dir of the helper.
+outcome="$mark_dir/outcome.json"
+printf '%s' "$PLUGIN_PY" >"$mark_dir/${PLUGIN_NAME}.py" || {
+  note "CANNOT_JUDGE: the helper cannot write its pytest plugin."
+  exit 3
+}
+export PROBE_OUTCOME_FILE="$outcome"
+export PYTHONPATH="${mark_dir}${PYTHONPATH:+:${PYTHONPATH}}"
+in_ns "$mark_dir/run" "$PYTEST_CMD" -p "$PLUGIN_NAME" -x -q -p no:cacheprovider -- "${present[@]}" || rc=$?
 check_mark "$mark_dir/run" "$rc"
 [ "$rc" -eq 0 ] || exit "$rc"
 
 # CIV-31h: exit 0 is not a pass of each id. Read the result of each one.
 prc=0
-not_passed="$("$PARSE_PY" -I -c "$NOT_PASSED_PY" "$junit" "${present[@]}")" || prc=$?
+not_passed="$("$PARSE_PY" -I -c "$NOT_PASSED_PY" "$outcome" "${present[@]}")" || prc=$?
 if [ "$prc" -ne 0 ]; then
-  note "CANNOT_JUDGE: pytest exited 0, and the helper cannot read its JUnit file (exit ${prc}). The probe cannot judge this commit."
+  note "CANNOT_JUDGE: pytest exited 0, and the helper cannot read the run result (exit ${prc}). The probe cannot judge this commit."
   exit 3
 fi
 if [ -n "$not_passed" ]; then

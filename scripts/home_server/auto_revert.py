@@ -135,10 +135,10 @@ Commands, for a test or another setup:
       gets no VERIFY: PASS line and no hand-over: a person acts. The parent
       of a culprit that ADDED the test, or that moved or renamed it, is such
       a case. PROBE_PYTEST_CMD sets the pytest command of the helper.
-      CIV-31h: the helper reads the JUnit file of its run. A failed test that
-      ran with no pass (a skip, an xfail, or no test case) gives absent too,
-      through its NOT_PASSED note. When pytest exits 0 and that file is not
-      there, the helper exits 3: "cannot judge".
+      CIV-31h: the helper reads the outcome of each node id of its run, from
+      a pytest plugin. A failed test that ran with no pass (a skip, an xfail,
+      or no run) gives absent too, through its NOT_PASSED note. When pytest
+      exits 0 and that record is not there, the helper exits 3: "cannot judge".
       CIV-31g: the helper runs pytest in a private network namespace with
       lo up, and with Python 3.12, as CI does. When the namespace does not
       start, it exits 3: "cannot judge", and no test runs on the box network.
@@ -190,9 +190,9 @@ DEFAULT_TEST_CMD = f'bash {shlex.quote(PROBE_HELPER.as_posix())} "$@"'
 PROBE_ABSENT_NOTE = "probe_present_tests: these ids are absent from this tree, so they do not run:"
 PROBE_ALL_ABSENT = "probe_present_tests: ALL_ABSENT:"
 #: CIV-31h: the third note of PROBE_HELPER (NOT_PASSED_NOTE there). pytest
-#: exited 0, and the JUnit file shows no pass for each id after it: a skip, an
-#: xfail, or no test case. The ids follow it as they follow PROBE_ABSENT_NOTE.
-PROBE_NOT_PASSED_NOTE = "probe_present_tests: NOT_PASSED: these ids ran with no pass (a skip, an xfail, or no test case), so they are no proof:"
+#: exited 0, and the run record shows no pass for each id after it: a skip, an
+#: xfail, or no run. The ids follow it as they follow PROBE_ABSENT_NOTE.
+PROBE_NOT_PASSED_NOTE = "probe_present_tests: NOT_PASSED: these ids ran with no pass (a skip, an xfail, or no run), so they are no proof:"
 #: CIV-31f: the answer of a probe that exits 0 and left out at least one failed
 #: test, because it is not in the probed tree. No test ran for that id, so the
 #: answer is never a pass. A check that wants a fail calls it unknown. A check

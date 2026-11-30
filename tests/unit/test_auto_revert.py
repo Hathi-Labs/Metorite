@@ -2932,7 +2932,7 @@ def test_civ31h_a_skipped_test_on_the_parent_is_no_proof(tmp_path: Path, mode: s
     and breaks calc. The parent and the revert tree both skip the test, and
     pytest exits 0 there. Before CIV-31h that read as a pass, and the revert
     PR got VERIFY: PASS while it hid the bug again. Now the helper reads the
-    JUnit file: the skip is absent, the case is vacuous, and a person acts."""
+    run record: the skip is absent, the case is vacuous, and a person acts."""
     box = Box(tmp_path, variant="skip", extra104={"test_a.py": CALC_TEST})
     ids = ["test_a.py::test_add"]
     box.result(ids=ids)

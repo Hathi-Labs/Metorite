@@ -18,13 +18,15 @@ CIV-31g: the helper runs each pytest call in a private network namespace
 pass-through, because a GitHub runner refuses an unprivileged namespace. The
 CIV-31g cases at the end fence the wrapper itself.
 
-CIV-31h: exit 0 is not a pass of each id. The helper reads the JUnit file of
-its run. A present id with a skip, an xfail or no test case goes in the
-NOT_PASSED note. With no JUnit file that it can read, the helper exits 3.
+CIV-31h: exit 0 is not a pass of each id. A pytest plugin of the helper
+records the outcome of each node id of the run, by its exact node id. A
+present id with a skip, an xfail or no run goes in the NOT_PASSED note. With
+no run record that it can read, the helper exits 3.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import socket
@@ -343,10 +345,10 @@ DROP_AT_RUN = (
 
 
 def test_civ31h_a_function_id_does_not_own_a_file_of_its_name(tmp_path: Path) -> None:
-    """The verify of PR 3194 (F1). The classname of test_c.py::test_x is the
-    classname of each test in test_c/test_x.py. The run drops test_x, and
-    test_y passes. Before the fix the id took test_y as its own: rc 0 and no
-    note, a false pass. Now the id has no test case, so it is no pass."""
+    """The verify of PR 3194 (F1). The JUnit classname of test_c.py::test_x is
+    the classname of each test in test_c/test_x.py. The run drops test_x, and
+    test_y passes. The JUnit match took test_y as the result of test_x: rc 0
+    and no note, a false pass. Now the id has no run, so it is no pass."""
     root = tree(
         tmp_path,
         {
@@ -371,9 +373,8 @@ def test_civ31h_a_function_id_does_not_own_a_file_of_its_name(tmp_path: Path) ->
 
 
 def test_civ31h_an_id_in_a_subdirectory_gets_its_own_result(tmp_path: Path) -> None:
-    """F2: each real id is tests/unit/... The JUnit classname of
-    sub/deep/test_d.py is sub.deep.test_d. A pass in a subdirectory is a pass,
-    and a skip there is not. A directory id owns each test case under it."""
+    """F2: each real id is tests/unit/... A pass in a subdirectory is a pass,
+    and a skip there is not. A directory id owns each node id under it."""
     root = tree(
         tmp_path,
         {
@@ -394,35 +395,146 @@ def test_civ31h_an_id_in_a_subdirectory_gets_its_own_result(tmp_path: Path) -> N
     assert file_id.returncode == 0 and NOT_PASSED not in file_id.stderr, file_id.stderr
 
 
-#: A pytest command that drops --junitxml, or writes text that is not XML there.
-JUNIT_STUB = (
-    "args=(); out=''\n"
+def test_civ31h_a_file_id_owns_the_tests_that_a_class_inherits(tmp_path: Path) -> None:
+    """N1, the verify of round 1. TestSub takes test_inh from BaseMix in
+    base_mix.py. JUnit gives that test the file base_mix.py, so the file match
+    of round 1 left it out: a skip of it read as a pass. Its node id is
+    test_sub.py::TestSub::test_inh, so the file id owns it now."""
+    base = "import pytest\n\n\nclass BaseMix:\n    {mark}def test_inh(self):\n        pass\n"
+    root = tree(
+        tmp_path,
+        {
+            "conftest.py": DROP_AT_RUN,
+            "base_mix.py": base.format(mark='@pytest.mark.skip(reason="x")\n    '),
+            "test_sub.py": "from base_mix import BaseMix\n\n\n"
+            "class TestSub(BaseMix):\n    def test_own(self):\n        pass\n",
+        },
+    )
+    skipped = probe(tmp_path, root, "test_sub.py", DROP_ID="none")
+    assert skipped.returncode == 0, skipped.stdout + skipped.stderr
+    assert "1 passed, 1 skipped" in skipped.stdout
+    assert _unproven(skipped.stderr) == ["test_sub.py"]
+    # The inherited test passes: the file id is a pass.
+    (root / "base_mix.py").write_text(base.format(mark=""), encoding="utf-8")
+    clean = probe(tmp_path, root, "test_sub.py", DROP_ID="none")
+    assert clean.returncode == 0 and NOT_PASSED not in clean.stderr, clean.stderr
+    # The run drops the inherited test: the file id and the test id are no pass.
+    inh = "test_sub.py::TestSub::test_inh"
+    dropped = probe(tmp_path, root, "test_sub.py", inh, DROP_ID=inh)
+    assert dropped.returncode == 0, dropped.stdout + dropped.stderr
+    assert "1 passed" in dropped.stdout
+    assert _unproven(dropped.stderr) == ["test_sub.py", inh]
+
+
+def test_civ31h_ids_with_the_same_junit_names_get_their_own_result(tmp_path: Path) -> None:
+    """N2, the verify of round 1. test_c.py::Test_x_test::test_y and
+    test_c/Test_x_test.py::test_y have the same JUnit classname and name. The
+    run drops each one in turn. The other one passes, and it never stands in
+    for the one that the run dropped."""
+    in_class = "test_c.py::Test_x_test::test_y"
+    in_dir = "test_c/Test_x_test.py::test_y"
+    root = tree(
+        tmp_path,
+        {
+            "conftest.py": DROP_AT_RUN,
+            "test_c.py": "class Test_x_test:\n    def test_y(self):\n        pass\n",
+            "test_c/Test_x_test.py": "def test_y():\n    pass\n",
+        },
+    )
+    for dropped, kept in ((in_class, in_dir), (in_dir, in_class)):
+        got = probe(tmp_path, root, in_class, in_dir, DROP_ID=dropped)
+        assert got.returncode == 0, (dropped, got.stdout + got.stderr)
+        assert "1 passed" in got.stdout, dropped
+        assert _unproven(got.stderr) == [dropped], (dropped, got.stderr)
+        assert f"  {kept}" not in got.stderr
+    both = probe(tmp_path, root, in_class, in_dir, DROP_ID="none")
+    assert both.returncode == 0 and NOT_PASSED not in both.stderr, both.stderr
+
+
+def test_civ31h_a_deselection_by_m_is_not_a_drop(tmp_path: Path) -> None:
+    """The -m filter of the tree deselects test_slow, and pytest says so. The
+    batch does not run it either, so the file id is a pass. A drop with no
+    deselection stays due (N1)."""
+    root = tree(
+        tmp_path,
+        {
+            "pytest.ini": '[pytest]\naddopts = -m "not slow"\nmarkers =\n    slow: slow\n',
+            "test_m.py": "import pytest\n\n\ndef test_a():\n    pass\n\n\n"
+            "@pytest.mark.slow\ndef test_slow():\n    pass\n",
+        },
+    )
+    got = probe(tmp_path, root, "test_m.py")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert "1 passed, 1 deselected" in got.stdout
+    assert NOT_PASSED not in got.stderr
+
+
+FLAKY_TEST = (
+    "import os\n\n\ndef test_flaky():\n"
+    "    path = os.environ['FLAKY_COUNT']\n"
+    "    n = int(open(path).read()) if os.path.exists(path) else 0\n"
+    "    open(path, 'w').write(str(n + 1))\n"
+    "    assert n >= 1\n"
+)
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("pytest_rerunfailures") is None,
+    reason="needs pytest-rerunfailures (a dev dependency)",
+)
+def test_civ31h_with_reruns_the_last_run_wins(tmp_path: Path) -> None:
+    """The first run fails, and the rerun passes. The record of the first run
+    goes when the rerun starts, so the id is a pass."""
+    root = tree(tmp_path, {"test_r.py": FLAKY_TEST})
+    got = probe(
+        tmp_path,
+        root,
+        "test_r.py::test_flaky",
+        PROBE_PYTEST_CMD=RUNNER + " --reruns 1",
+        FLAKY_COUNT=(tmp_path / "count.txt").as_posix(),
+    )
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert "1 passed, 1 rerun" in got.stdout
+    assert NOT_PASSED not in got.stderr
+
+
+#: A pytest command that drops the plugin of the helper (missing), or writes
+#: text that is not JSON as its record (garbage).
+OUTCOME_STUB = (
+    "args=(); skip=0\n"
     'for a in "$@"; do\n'
-    '  case "$a" in --junitxml=*) out="${a#--junitxml=}" ;; *) args+=("$a") ;; esac\n'
+    '  if [ "$skip" -eq 1 ]; then skip=0; continue; fi\n'
+    '  if [ "$a" = "-p" ] && [ "$OUTCOME_MODE" = missing ]; then skip=2; fi\n'
+    '  if [ "$skip" -eq 2 ]; then skip=1; continue; fi\n'
+    '  args+=("$a")\n'
     "done\n"
     'rc=0; "$PY" -m pytest "${args[@]}" || rc=$?\n'
-    '[ "$JUNIT_MODE" = garbage ] && [ -n "$out" ] && echo "not xml" > "$out"\n'
+    'if [ "$OUTCOME_MODE" = garbage ] && [ -n "${PROBE_OUTCOME_FILE:-}" ]; then\n'
+    '  echo "not json" > "$PROBE_OUTCOME_FILE"\n'
+    "fi\n"
     'exit "$rc"\n'
 )
 
 
-@pytest.mark.parametrize("junit_mode", ["missing", "garbage"])
-def test_civ31h_a_green_run_with_no_result_is_cannot_judge(tmp_path: Path, junit_mode: str) -> None:
-    """Fail closed. pytest exits 0, and the helper cannot read its JUnit file.
-    The helper exits 3, never 0."""
-    stub = tmp_path / "junit_stub.sh"
-    stub.write_text(JUNIT_STUB, encoding="utf-8", newline="\n")
+@pytest.mark.parametrize("outcome_mode", ["missing", "garbage"])
+def test_civ31h_a_green_run_with_no_result_is_cannot_judge(
+    tmp_path: Path, outcome_mode: str
+) -> None:
+    """Fail closed. pytest exits 0, and the helper cannot read the run record:
+    the plugin did not load, or the record is not JSON. The helper exits 3."""
+    stub = tmp_path / "outcome_stub.sh"
+    stub.write_text(OUTCOME_STUB, encoding="utf-8", newline="\n")
     root = tree(tmp_path, {"test_a.py": PASSING})
     got = probe(
         tmp_path,
         root,
         "test_a.py::test_ok",
         PROBE_PYTEST_CMD=f'bash "{stub.as_posix()}"',
-        JUNIT_MODE=junit_mode,
+        OUTCOME_MODE=outcome_mode,
     )
     assert "1 passed" in got.stdout, got.stdout + got.stderr
     assert got.returncode == 3, got.stdout + got.stderr
-    assert "cannot read its JUnit file" in got.stderr
+    assert "cannot read the run result" in got.stderr
 
 
 def test_civ31h_no_python_to_read_the_result_is_cannot_judge(tmp_path: Path) -> None:
@@ -430,7 +542,7 @@ def test_civ31h_no_python_to_read_the_result_is_cannot_judge(tmp_path: Path) -> 
     root = tree(tmp_path, {"test_a.py": PASSING})
     got = probe(tmp_path, root, "test_a.py::test_ok", PROBE_PYTHON="false")
     assert got.returncode == 3, got.stdout + got.stderr
-    assert "cannot read its JUnit file" in got.stderr
+    assert "cannot read the run result" in got.stderr
 
 
 # ── bisect_main.sh with its default probe ─────────────────────────────────
@@ -564,9 +676,8 @@ def test_civ31g_both_pytest_calls_go_through_the_wrapper_with_python_312(
         assert all(" probe-mark " in a for a in args), calls
         assert "--collect-only" in args[1] and args[1].endswith(" -- test_a.py"), calls
         assert args[2].endswith(f"-x -q -p no:cacheprovider -- {test_id}"), calls
-        # CIV-31h: the run writes its JUnit file in the temp dir of the helper.
-        assert " --junitxml=" in args[2] and "/probe-mark." in args[2], calls
-        assert " -o junit_family=xunit1 " in args[2], calls
+        # CIV-31h: the run loads the plugin of the helper.
+        assert " -p _probe_present_outcome " in args[2], calls
         assert "pytest" in args[1] and "pytest" in args[2], calls
 
 
@@ -690,6 +801,8 @@ def test_civ31g_the_probe_cannot_reach_a_port_of_the_host(tmp_path: Path) -> Non
         )
         assert got.returncode == 0, got.stdout + got.stderr
         assert "2 passed" in got.stdout
+        # CIV-31h: the plugin loaded and wrote its record as the real uid.
+        assert "NOT_PASSED" not in got.stderr
         # The control: on the shared network the same test reaches the port.
         shared = probe(
             tmp_path, root, "test_net.py::test_the_host_port_is_refused", HOST_PORT=port
