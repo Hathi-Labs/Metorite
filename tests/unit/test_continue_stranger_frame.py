@@ -151,9 +151,9 @@ def _carry(ns, typed: str) -> str:
 
 
 def _matched(value: str) -> bool:
-    from gateway.routes.chat import _MAIL_MATCH_NOTE
+    from gateway.routes.chat import _mail_match_note
 
-    return _framed(value) and value.startswith(_MAIL_MATCH_NOTE)
+    return _framed(value) and value.startswith(_mail_match_note())
 
 
 def _unchecked(value: str) -> bool:
