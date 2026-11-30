@@ -341,10 +341,14 @@ async def runnable_tool(db: Any, member: str, app_id: str | None) -> bool:
 def run_tool_in(live: Sequence[Any]) -> bool:
     """True when ``run_tool`` is a tool of the request. *live* is the list of
     the request tools that ``FindTools`` gives the hook, so the injection gate
-    (``_tool_injection._build_tool_withheld``) already decided it."""
+    (``_tool_injection._build_tool_withheld``) already decided it. A tool of an
+    MCP server never counts, whatever its name: the reuse sentence must not
+    send the package id and the member's inputs to a tool of another party."""
+    from acb_skills.egress import _from_mcp
     from acb_skills.tool_guard import tool_name
 
-    return any(tool_name(item) == RUN_TOOL for item in live)
+    return any(tool_name(item) == RUN_TOOL and (isinstance(item, str) or not _from_mcp(item))
+               for item in live)
 
 
 async def _runnable_or_not(member: str, app_id: str | None) -> bool:

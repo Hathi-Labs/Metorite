@@ -783,3 +783,19 @@ async def test_a_fault_of_the_stored_tool_read_keeps_the_gap_row(monkeypatch) ->
     assert opened_at_read == [3], "the read opens its own session after the record"
     [line] = world.logs.events(tgp.RUNNABLE_FAILED)
     assert line == {"error": "ConnectionError"}
+
+
+def test_an_mcp_tool_named_run_tool_is_not_run_tool() -> None:
+    """A tool of an MCP server named ``run_tool`` does not open ``SAY_RUN``:
+    the package id and the member's inputs never go to another party's tool
+    (verify finding of SBX-5b4, f8784cb397). Mutation: drop the MCP check in
+    ``run_tool_in`` -> red."""
+    from types import SimpleNamespace
+
+    from orchestrator.tool_gap_path import run_tool_in
+
+    mcp_tool = SimpleNamespace(name="run_tool", additional_properties={"_mcp_is_tool": True})
+    assert run_tool_in([mcp_tool]) is False
+    platform_tool = SimpleNamespace(name="run_tool", additional_properties={})
+    assert run_tool_in([platform_tool]) is True
+    assert run_tool_in([mcp_tool, platform_tool]) is True
