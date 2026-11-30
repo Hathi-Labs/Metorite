@@ -781,6 +781,9 @@ export default function AgentChat({
   const [loadingHistory, setLoadingHistory] = useState(
     () => (expectedMessageCount ?? 0) > 0,
   );
+  // Task 4419: true once the history load of this chat is over. An answer that is
+  // already there then is an old answer, and it asks for no suggestion.
+  const [historyDone, setHistoryDone] = useState(false);
   // The loader appears only if the load takes longer than HISTORY_LOADER_DELAY_MS.
   // A fast load used to flash a spinner and three skeleton bubbles for a
   // fraction of a second, then swap in the thread.
@@ -843,6 +846,8 @@ export default function AgentChat({
   // accurate.  Rendering stays windowed regardless of how many we hold.
   useEffect(() => {
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a new chat starts a new load
+    setHistoryDone(false);
     fetchMessagesFromDb(sessionId).then((remoteRaw) => {
       if (cancelled || remoteRaw.length === 0) return;
       // Drop stale __ERROR__ system messages persisted by older builds —
@@ -889,7 +894,14 @@ export default function AgentChat({
         setMessages(hydrated());
       }
     }).catch(() => {}).finally(() => {
-      if (!cancelled) setLoadingHistory(false);
+      if (cancelled) return;
+      // Task 4419: the answer that the load left last is an old one. Only an
+      // answer that finishes while this box is open asks for a suggestion.
+      const cur = getSessionState(sessionId);
+      const old = lastNonSteer(cur.messages);
+      if (old?.role === "assistant" && !isLivePhase(cur.run.phase)) lastSuggestedForRef.current = old.id;
+      setHistoryDone(true);
+      setLoadingHistory(false);
     });
     return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1934,7 +1946,7 @@ export default function AgentChat({
   // cut it, because the answer is already marked as asked.
   useEffect(() => () => followUpCtrlRef.current?.abort(), []);
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || !historyDone) return;
     const last = lastNonSteer(messages);
     if (last?.role !== "assistant" || !last.content.trim() || last.streaming) return;
     // The hello and the day's brief have their own chips and starter pills.
@@ -1957,7 +1969,7 @@ export default function AgentChat({
         if (items.length > 0) setFollowUpFor({ id: answerId, items });
       })
       .catch(() => {});
-  }, [messages, isLoading, currentAgentName, briefOnly, starterFeedWanted]);
+  }, [messages, isLoading, historyDone, currentAgentName, briefOnly, starterFeedWanted]);
 
   // The gray text in the empty box (task 4419). `ghostHidden` holds the key of
   // the suggestion that the member hid (a key, a paste, Esc or Tab), so it stays

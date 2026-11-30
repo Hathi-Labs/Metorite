@@ -250,12 +250,21 @@ test.describe("the starter pills are action prompts from the member's feed (WS-6
     await expect(panel(page).getByText("Try asking", { exact: true })).toHaveCount(0);
   });
 
-  test("a phone chat that a reminder opened shows no starter pill, and its follow-up is gray in the box", async ({ page }) => {
+  test("a reloaded chat asks for no suggestion, and the next new answer asks once", async ({ page }) => {
     await openHome(page, 390, 844, { chatFirst: true, cards: THREE, first: "reminder", suggestions: ["Call the vendor back"] });
     await openSheet(page);
     await expect(panel(page).getByText("Reminder: call the printer vendor.")).toBeVisible({ timeout: 30_000 });
-    await expect(ghost(page)).toContainText("Call the vendor back", { timeout: 30_000 });
+    // The old answer from the history load: no request, no gray text, the placeholder, no starter pill.
+    await page.waitForTimeout(1_500);
+    expect(await suggestionPosts(page)).toBe(0);
+    await expect(ghost(page)).toHaveCount(0);
+    await expect(composer(page)).toHaveAttribute("placeholder", /^Message /);
     for (const label of LABELS) await expect(panel(page).getByRole("button", { name: label, exact: true })).toHaveCount(0);
+    // A new answer in this box asks once, and its top follow-up is gray.
+    await composer(page).fill("What next?");
+    await composer(page).press("Enter");
+    await expect(ghost(page)).toContainText("Call the vendor back", { timeout: 30_000 });
+    expect(await suggestionPosts(page)).toBe(1);
   });
 
   test("an empty feed shows the fixed list, with the flag on", async ({ page }) => {
@@ -313,8 +322,8 @@ test.describe("the starter pills are action prompts from the member's feed (WS-6
     await page.keyboard.press("Tab");
     await expect(composer(page)).toHaveValue("Draft the reply");
     expect(await chatPosts(page)).toHaveLength(1);
-    // The reminder row, then the reply to the one typed message: two asks at most.
-    expect(await suggestionPosts(page)).toBeLessThanOrEqual(2);
+    // The old reminder row asked for nothing. The one new answer asked once.
+    expect(await suggestionPosts(page)).toBe(1);
   });
 
   test("Esc and a typed key hide the gray text, and Tab then moves the focus", async ({ page }) => {
@@ -339,6 +348,37 @@ test.describe("the starter pills are action prompts from the member's feed (WS-6
     await chip(page).click();
     await expect(composer(page)).toHaveValue("Draft the reply");
     expect(await chatPosts(page)).toHaveLength(1);
+  });
+
+  /** The body of each message that the chat posted: the `typed` field is the member's own mark. */
+  const typedOf = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __chatPosts: Array<{ typed?: unknown }> }).__chatPosts.map((p) => p.typed));
+
+  test("an accepted suggestion sends with no typed mark, an edit of it too, and typed words carry it", async ({ page }) => {
+    await openHome(page, 1440, 900, { chatFirst: true, cards: THREE, first: "reminder", suggestions: ["Draft the reply"] });
+    await openPanel(page);
+    // 1. Typed by hand: the body carries `typed: true`.
+    await askAndRead(page);
+    await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    // 2. Tab, then send: no `typed` field.
+    await composer(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(composer(page)).toHaveValue("Draft the reply");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => chatPosts(page), { timeout: 15_000 }).toEqual(["What next?", "Draft the reply"]);
+    // 3. Tab, edit, then send: the edit keeps the box untyped (`edited` rule).
+    await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    await composer(page).focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(" today");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => chatPosts(page), { timeout: 15_000 }).toEqual(["What next?", "Draft the reply", "Draft the reply today"]);
+    // 4. Clear the box, type fresh words: typed again.
+    await expect(composer(page)).toHaveValue("");
+    await composer(page).fill("A fresh thought");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => chatPosts(page), { timeout: 15_000 }).toHaveLength(4);
+    expect(await typedOf(page)).toEqual([true, undefined, undefined, true]);
   });
 
   test("with no suggestion, the placeholder shows and Settings has no follow-up switch", async ({ page }) => {

@@ -377,6 +377,8 @@ After an answer, it is the top follow-up of `/api/chat/suggestions`. In an empty
 chat, or under the day's brief, it is the first starter pill. The box shows the
 usual placeholder only when no suggestion exists.
 
+A reopened chat asks for no suggestion for its old last answer. Only an answer that finishes while the box is open asks, once.
+
 The gray line is one line, it
 truncates, and the box keeps its height. `src/lib/chatGhost.ts` holds the rules.
 

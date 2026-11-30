@@ -119,6 +119,10 @@ describe("AgentChat wiring", () => {
     expect(src).toMatch(/last\.streaming\) return/);
     expect(src.match(/requestFollowUps\(/g)).toHaveLength(1);
   });
+  it("asks for no suggestion for an answer that the history load left last", () => {
+    expect(src).toMatch(/if \(isLoading \|\| !historyDone\) return;/);
+    expect(src).toMatch(/lastSuggestedForRef\.current = old\.id;\s*setHistoryDone\(true\)/);
+  });
   it("intercepts Tab through the one rule, and accepts through the composer's filled mark", () => {
     expect(src).toMatch(/ghostKey\(/);
     expect(src).toMatch(/ghostAct === "accept"[\s\S]{0,80}e\.preventDefault\(\);[\s\S]{0,40}acceptGhost\(\)/);
