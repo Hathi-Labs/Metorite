@@ -41,14 +41,18 @@
 #     collection applies that filter, so the id is not in the list.
 #
 # CIV-31h: the helper reads the run result, not only the exit code.
-#   - The run loads a small pytest plugin (-p _probe_present_outcome). The
-#     helper writes the plugin file in its temp dir, and puts that dir on
-#     PYTHONPATH. The temp dir belongs to the real user, so the plugin loads
-#     in the private network as the real uid.
-#   - The plugin records three things by the exact node id of pytest: each
-#     node id that the collection found (before each other hook), each node
-#     id that a deselection named (-m, -k), and the outcome of each phase
-#     (setup, call, teardown). It writes them as JSON in the temp dir.
+#   - The run loads a small pytest plugin (-p _probe_present_outcome_<x>).
+#     The helper writes the plugin file in its temp dir, and puts that dir on
+#     PYTHONPATH. <x> is the random suffix of the temp dir, so a file of the
+#     probed tree cannot hide the plugin (the cwd comes before PYTHONPATH).
+#     The temp dir belongs to the real user, so the plugin loads in the
+#     private network as the real uid.
+#   - The plugin records three things by the exact node id of pytest:
+#       - each node id that the collection found. pytest_itemcollected reads
+#         it before any modifyitems hook can drop it.
+#       - each node id that a deselection named (-m, -k).
+#       - the outcome of each phase (setup, call, teardown).
+#     It writes them as JSON in the temp dir.
 #   - A node id is due when the collection found it and no deselection named
 #     it. A test that a conftest drops with no deselection stays due, and it
 #     has no report.
@@ -209,26 +213,27 @@ prepare() {
 # CIV-31h: the plugin of the run. It records the node ids that are due to
 # run, and the outcome of each phase of each node id. It writes JSON to
 # $PROBE_OUTCOME_FILE at the end of the session.
-PLUGIN_NAME="_probe_present_outcome"
+# The random suffix of the temp dir: a module of the probed tree cannot have
+# the same name.
+PLUGIN_NAME="_probe_present_outcome_${mark_dir##*.}"
 # shellcheck disable=SC2016  # the Python text is literal.
 PLUGIN_PY='"""CIV-31h: written by probe_present_tests.sh. It records each outcome."""
 import json
 import os
 
-import pytest
-
-_collected = None
+_collected = []
+_seen = set()
 _deselected = []
 _items = None
 _reports = {}
 
 
-@pytest.hookimpl(hookwrapper=True, tryfirst=True)
-def pytest_collection_modifyitems(session, config, items):
-    # Before each other hook: the node ids that the collection found.
-    global _collected
-    _collected = [item.nodeid for item in items]
-    yield
+def pytest_itemcollected(item):
+    # Each node id that the collection found, before any hook can change the
+    # list of items. A hookwrapper of a conftest cannot drop an item first.
+    if item.nodeid not in _seen:
+        _seen.add(item.nodeid)
+        _collected.append(item.nodeid)
 
 
 def pytest_deselected(items):

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -469,6 +470,65 @@ def test_civ31h_a_deselection_by_m_is_not_a_drop(tmp_path: Path) -> None:
     assert NOT_PASSED not in got.stderr
 
 
+def test_civ31h_a_test_with_no_call_report_is_no_pass(tmp_path: Path) -> None:
+    """The verify of round 2 (P3-a). pytest.exit in the call phase ends the
+    run with exit 0. The test has a setup report and no call report, so it
+    is no pass. A rule that reads only "no phase failed" calls it a pass."""
+    root = tree(
+        tmp_path,
+        {"test_e.py": 'import pytest\n\n\ndef test_exit():\n    pytest.exit("stop", returncode=0)\n'},
+    )
+    got = probe(tmp_path, root, "test_e.py::test_exit")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert _unproven(got.stderr) == ["test_e.py::test_exit"]
+
+
+#: A conftest hookwrapper (tryfirst) that drops test_dropped from the run
+#: before each other hook of the modifyitems call sees the items.
+WRAPPER_DROP = (
+    "import pytest\n\n\n"
+    "@pytest.hookimpl(hookwrapper=True, tryfirst=True)\n"
+    "def pytest_collection_modifyitems(session, config, items):\n"
+    "    if not config.option.collectonly:\n"
+    "        items[:] = [i for i in items if i.name != 'test_dropped']\n"
+    "    yield\n"
+)
+
+
+def test_civ31h_a_drop_by_a_conftest_wrapper_stays_due(tmp_path: Path) -> None:
+    """The verify of round 2 (P3-b). The conftest wrapper registers after the
+    plugin, so it runs outside the plugin's modifyitems hook. The plugin now
+    reads each item in pytest_itemcollected, before any modifyitems hook. So
+    test_dropped stays due with no report, and the file id is no pass."""
+    root = tree(
+        tmp_path,
+        {
+            "conftest.py": WRAPPER_DROP,
+            "test_w.py": PASSING + "\n\ndef test_dropped():\n    pass\n",
+        },
+    )
+    got = probe(tmp_path, root, "test_w.py")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert "1 passed" in got.stdout
+    assert _unproven(got.stderr) == ["test_w.py"]
+
+
+def test_civ31h_a_tree_file_cannot_hide_the_plugin(tmp_path: Path) -> None:
+    """The verify of round 2 (P3-c). The cwd comes before PYTHONPATH, so a
+    file _probe_present_outcome.py in the tree hid a plugin of that name.
+    The plugin name now has the random suffix of the temp dir."""
+    root = tree(
+        tmp_path,
+        {
+            "_probe_present_outcome.py": 'raise RuntimeError("a file of the tree")\n',
+            "test_a.py": PASSING,
+        },
+    )
+    got = probe(tmp_path, root, "test_a.py::test_ok")
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert "1 passed" in got.stdout and NOT_PASSED not in got.stderr
+
+
 FLAKY_TEST = (
     "import os\n\n\ndef test_flaky():\n"
     "    path = os.environ['FLAKY_COUNT']\n"
@@ -677,7 +737,7 @@ def test_civ31g_both_pytest_calls_go_through_the_wrapper_with_python_312(
         assert "--collect-only" in args[1] and args[1].endswith(" -- test_a.py"), calls
         assert args[2].endswith(f"-x -q -p no:cacheprovider -- {test_id}"), calls
         # CIV-31h: the run loads the plugin of the helper.
-        assert " -p _probe_present_outcome " in args[2], calls
+        assert re.search(r" -p _probe_present_outcome_\w+ ", args[2]), calls
         assert "pytest" in args[1] and "pytest" in args[2], calls
 
 

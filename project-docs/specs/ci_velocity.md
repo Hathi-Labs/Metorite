@@ -765,7 +765,7 @@ owner has not installed the timer.
 - `scripts/home_server/systemd/metorite-bisect-poll.{service,timer}` are unit
   files. Nobody installed them.
 - Fence: `tests/unit/test_bisect_main.py` (22 tests, a fixture repo and a
-  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (35 tests).
+  shimmed `gh_cmd`) and `tests/unit/test_probe_present_tests.py` (38 tests).
   The second file holds the absent rule, the rule for each file, the CR and
   the exact match. It also holds one bisect with the default probe, the
   private network, and the run result of CIV-31h.
@@ -1518,9 +1518,11 @@ That unit takes the place of `metorite-bisect-poll`, so install only one.
     line starts with `VERIFY: PASS`. Else it says that `on` posts no comment.
   - **The run record** (CIV-31h). The helper writes a small pytest plugin in
     its temp dir, and the run loads it with `-p`. The temp dir belongs to the
-    real user, so the plugin loads in the private network. The plugin
-    records these by the exact node id of pytest:
-    - Each node id that the collection found, before each other hook.
+    real user, so the plugin loads in the private network. The module name
+    has the random suffix of the temp dir, so a file of the probed tree
+    cannot hide the plugin. The plugin records these by the exact node id:
+    - Each node id that the collection found. `pytest_itemcollected` reads
+      it before any `pytest_collection_modifyitems` hook can drop it.
     - Each node id that a deselection named (`-m`, `-k`).
     - The outcome of each phase (setup, call, teardown) of each node id.
       With `--reruns`, a new setup starts the record again, so the last run
