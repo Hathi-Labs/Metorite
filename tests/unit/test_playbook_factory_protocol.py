@@ -28,12 +28,12 @@ Mutations (R7), each turns the named test red:
 
 from __future__ import annotations
 
+import inspect
 import re
 
 import pytest
 from acb_playbook import load_topic
 from agent_edge import playbook_prompts, tools
-from gateway.routes.projects import agent_runs
 
 PAGE = "kit/factory-protocol"
 
@@ -156,6 +156,13 @@ def _names(named: tuple[str, ...], found: set[str]) -> str:
     return " and ".join(f"`{name}`" for name in named)
 
 
+def _job_cap() -> str:
+    """The cap of open jobs, from the fixed refusal text of the edge."""
+    found = re.search(r"already has ([0-9]+) open jobs", tools.TEXT_JOB_CAP)
+    assert found is not None, tools.TEXT_JOB_CAP
+    return found.group(1)
+
+
 def pins() -> list[str]:
     """Each sentence of the page that states a value or a tool, from its source."""
     state = tools.REVIEW_STATE_DETAIL
@@ -173,7 +180,7 @@ def pins() -> list[str]:
         "A refused taker gets 422. Then there is no release and no finish.",
         "for 24 hours. It reads only the newest handoff note of each task.",
         "A report under a run of another connection gets 403.",
-        f"at most {agent_runs.MAX_OPEN_JOBS} open jobs. One more gets 429.",
+        f"at most {_job_cap()} open jobs. One more gets 429.",
         f"`{passed}` and `{failed}` are final.",
         "`verdict`, `round` and `pr` come together, only with kind `review` and a state of"
         f" `{passed}` or `{failed}`.",
@@ -259,21 +266,23 @@ def test_the_schemas_hold_each_tuple_of_the_five_facts():
 
 def test_the_rules_with_no_schema_home_hold_in_the_code():
     """The rules of the page that only the server or a tool text states."""
+    from gateway.routes.projects import agent_runs, agent_summary
+
     assert agent_runs._wait_ref_refused("run").status_code == 422
     assert agent_runs._handoff_to_refused("run").status_code == 422
     assert (403, tools.CHILD_OTHER_CONNECTION_DETAIL) in tools._JOB_DETAILS
     assert (429, tools.JOB_CAP_DETAIL) in tools._JOB_DETAILS
-    assert f"{agent_runs.MAX_OPEN_JOBS} open jobs" in tools.JOB_CAP_DETAIL
+    assert int(_job_cap()) == agent_runs.MAX_OPEN_JOBS
     waiting = _props("post_agent_activity")["waiting"]["description"]
     assert "wait of more than 2 minutes" in waiting and "your next activity" in waiting
     assert "ends a wait" in tools.TOOLS["set_run_plan"].description
     assert "Send a shorter wait" in tools.WAITING_TEXTS["waiting_too_long"]
     to = _props("release_task")["handoff"]["properties"]["to"]["description"]
     assert "for 24 hours" in to
-    assert "DISTINCT ON (a.task_id)" in _handoff_sql()
+    assert "DISTINCT ON (a.task_id)" in agent_summary._MAP_HANDOFFS_SQL
     assert "role = COALESCE(CAST(:role AS text), role)" in agent_runs._SET_PLACE_SQL
     assert "role = NULL" in agent_runs._CLEAR_LABEL_SQL
-    assert "topology = COALESCE(" in _source(agent_runs.set_run_plan)
+    assert "topology = COALESCE(" in inspect.getsource(agent_runs.set_run_plan)
     assert agent_runs.JOB_PERSON_REFUSED.startswith("Only an agent reports a job")
     assert agent_runs.clean_job_link("https://ci.example/run/1?t=x#y") == (
         "https://ci.example/run/1"
@@ -291,18 +300,6 @@ def test_the_rules_with_no_schema_home_hold_in_the_code():
     )
     assert record is not None and record["review_pr"] == "acme/app#12"
     assert "off for this organization" in tools.TEXT_JOB_RUN_NOT_FOUND
-
-
-def _handoff_sql() -> str:
-    from gateway.routes.projects import agent_summary
-
-    return agent_summary._MAP_HANDOFFS_SQL
-
-
-def _source(function: object) -> str:
-    import inspect
-
-    return inspect.getsource(function)
 
 
 def test_the_page_names_no_flag_and_no_rule_of_one_repository():
