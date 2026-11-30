@@ -44,9 +44,10 @@ LINKS: list[dict[str, Any]] = [
 #: Two notes of the deal, a note of its lead, a stage change and a mail.
 TIMELINE: dict[str, Any] = {"has_more": False, "entries": [
     {"kind": "activity", "origin": "own", "at": "2026-11-28T10:00:00+00:00",
-     "activity": {"id": "a1", "type": "note", "subject": "Site visit"}},
+     "activity": {"id": "a1", "type": "note", "subject": "Site visit",
+                  "deal_id": DEAL, "contact_id": PRIYA}},
     {"kind": "activity", "origin": "own", "at": "2026-11-27T10:00:00+00:00",
-     "activity": {"id": "a2", "type": "task", "subject": "Send quote"}},
+     "activity": {"id": "a2", "type": "task", "subject": "Send quote", "deal_id": DEAL}},
     {"kind": "activity", "origin": "lead", "at": "2026-11-20T10:00:00+00:00",
      "activity": {"id": "a3", "type": "call", "subject": "First call"}},
     {"kind": "status_change", "origin": "own", "at": "2026-11-26T10:00:00+00:00",

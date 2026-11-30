@@ -1457,7 +1457,7 @@ CARD_WRITE_KEY = "card_write"
 #: read must not plant a lasting instruction. ``crm_edit_view`` can share a
 #: view with each member, and ``crm_delete_view`` is class C. So a held chat
 #: drops all four. Task 3957 (P-3g): ``crm_delete_record`` deletes a record
-#: with its activities, and a Zoho twin goes in Zoho too.
+#: with its activities, and it can queue a Zoho delete for a later engine.
 #: ``crm_remove_deal_contact`` is a DELETE. No owner decision keeps
 #: ``crm_update_module_record`` or ``crm_add_deal_contact``. So a held chat
 #: drops all four. ``nudge_task`` tells another

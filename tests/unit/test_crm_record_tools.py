@@ -202,15 +202,31 @@ async def test_the_delete_card_names_what_goes_and_the_zoho_delete(monkeypatch) 
     # The two own activities of the deal go. The note of its lead, the stage
     # change and the mail are not counted.
     assert "notes: 2 notes, calls, meetings and tasks logged on it go too." in context
+    # The site visit also names Priya, so it leaves her timeline too.
+    assert ("1 of them also show on another lead, deal, contact or organization, and "
+            "leave its timeline too.") in context
     assert "links: 2 contact links of the deal go. Each contact stays." in context
-    assert "field Zoho: This record has a twin in Zoho." in context
-    assert "deletes the record in Zoho too" in context
+    assert f"field Zoho: {_M._ZOHO_TWIN}" in context
+    assert "So the record stays in Zoho." in context
     assert "There is no Undo." in context
     assert _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")]
     assert writes(calls)[0]["json"] is None
     assert out == ("Deleted the deal «Acme pumps AMC», and with it 2 notes, calls, meetings "
-                   "and tasks and 2 deal contact links. The Zoho sync deletes it in Zoho "
-                   "too when it runs. There is no Undo.")
+                   "and tasks and 2 deal contact links. The record stays in Zoho: no sync "
+                   "sends a delete to Zoho now. There is no Undo.")
+
+
+def test_the_zoho_line_holds_while_no_engine_sends_a_tombstone() -> None:
+    """The card says that no sync sends a delete to Zoho. That holds while
+    the old two-way engine starts no loop and no route runs it (CRM-Z5).
+    Mutation: CRM-Z5 removes the stop -> red, so the card changes with it."""
+    pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
+    from gateway.routes.crm import sync_zoho
+
+    assert sync_zoho.SYNC_OFF_UNTIL_CRM_Z5
+    assert "push_tombstones" in sync_zoho.__dict__
+    source = sync_zoho.start_crm_zoho_sync.__code__
+    assert "_start_sync_task" not in source.co_names, "a loop starts: change the card"
 
 
 async def test_a_record_with_no_zoho_twin_says_nothing_goes_to_zoho(monkeypatch) -> None:
@@ -228,11 +244,56 @@ async def test_a_record_with_no_zoho_twin_says_nothing_goes_to_zoho(monkeypatch)
 async def test_a_mirrored_record_gets_no_card_and_no_write(monkeypatch) -> None:
     state = _State()
     state.deal["ext_source"] = "zoho"
+    state.mode = "mirror"
     cards = approve(monkeypatch)
     calls = _gateway(monkeypatch, state)
     out = await _M.crm_delete_record("deals", fx.DEAL)
     assert cards == [] and writes(calls) == []
     assert out.startswith("This deal comes from Zoho") and "Nothing was deleted." in out
+
+
+async def test_a_zoho_record_after_the_cutover_gets_its_card(monkeypatch) -> None:
+    """After a cutover to Native mode a record keeps its ``ext_source``, and
+    the route deletes it (``core.assert_writable`` checks the mode). Mutation:
+    refuse on ``ext_source`` alone -> red."""
+    state = _State()
+    state.deal["ext_source"] = "zoho"
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, state)
+    out = await _M.crm_delete_record("deals", fx.DEAL)
+    assert len(cards) == 1 and _wire(calls) == [("DELETE", f"/crm/deals/{fx.DEAL}")], out
+    assert "So the record stays in Zoho." in cards[0]["context"]
+
+
+async def test_a_contact_card_names_the_lead_link_and_the_shared_activity(monkeypatch) -> None:
+    """A contact delete takes each activity that names the contact, also one
+    that a deal shows, and a converted lead loses its link to the contact."""
+    priya = f"/crm/contacts/{fx.PRIYA}"
+    timeline = {"has_more": False, "entries": [
+        {"kind": "activity", "origin": "own",
+         "activity": {"type": "call", "contact_id": fx.PRIYA, "deal_id": fx.DEAL}},
+        {"kind": "activity", "origin": "own", "activity": {"type": "note",
+                                                          "contact_id": fx.PRIYA}}]}
+
+    def responder(call: dict) -> Any:
+        if call["path"] == "/crm/mode":
+            return {"mode": "native"}
+        if call["path"] == f"{priya}/timeline":
+            return copy.deepcopy(timeline)
+        if call["path"] == priya and call["method"] == "DELETE":
+            return {"deleted": fx.PRIYA, "entity": "contacts",
+                    "cascaded": {"crm_activities": 2, "crm_deal_contacts": 1}}
+        return fx.record_answer(call)
+
+    cards = approve(monkeypatch)
+    calls = fake_gateway(_M, monkeypatch, responder, user=_USER)
+    out = await _M.crm_delete_record("contacts", fx.PRIYA)
+    context = cards[0]["context"]
+    assert "notes: 2 notes, calls, meetings and tasks logged on it go too. 1 of them" in context
+    assert ("links: Its links to deals go. Each deal stays. A lead that was converted "
+            "into this contact stays, and loses the link to it.") in context
+    assert "This record has no twin in Zoho." in context
+    assert _wire(calls) == [("DELETE", priya)], out
 
 
 async def test_a_record_that_changed_after_the_card_is_not_deleted(monkeypatch) -> None:

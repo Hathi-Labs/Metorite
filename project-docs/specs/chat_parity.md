@@ -108,9 +108,9 @@ closed word of the four record types and a canonical UUID. A test proves on
 the real CRM router that it matches the four record routes only.
 
 The delete card names the notes, calls, meetings and tasks that go, and the
-links that go. A record with a Zoho twin leaves a tombstone, and the Zoho sync
-then deletes it in Zoho too. The card says so, because that data leaves
-Metorite. A delete, a module edit and each deal contact write read again after
+links that go. A record with a Zoho twin leaves a tombstone. No engine sends a
+tombstone now (`sync_zoho.SYNC_OFF_UNTIL_CRM_Z5`), so the card says that the
+record stays in Zoho. A fence fails when that engine starts. A delete, a module edit and each deal contact write read again after
 the click, and write nothing when the read differs from the card.
 
 The four CSV export rows are now class X, of the kind `download`. The chat

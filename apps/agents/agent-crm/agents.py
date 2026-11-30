@@ -7398,8 +7398,11 @@ async def crm_list_digests(limit: int = 4) -> str:
 #   of the record with it (notes, calls, meetings, tasks), and the deal
 #   contact links of a deal or a contact. A deal, a contact or a lead that
 #   names a deleted organization or lead stays, and loses the link. A record
-#   with a ``zoho_id`` leaves a Zoho tombstone, so the Zoho sync deletes the
-#   record in Zoho too. That is a path out of Metorite, and the card says so.
+#   with a ``zoho_id`` leaves a Zoho tombstone. Only the old two-way engine
+#   (``sync_zoho.push_tombstones``) sends one, and it starts no loop and no
+#   route runs it until CRM-Z5 (``SYNC_OFF_UNTIL_CRM_Z5``). The mirror engine
+#   reads only, and a cutover closes the connection. So no delete reaches Zoho
+#   now, and the card says that the Zoho record stays.
 # - ``modules.patch_module_record`` changes the name or the fields of a module
 #   record in Native mode. It sets no Zoho mark, so nothing goes to Zoho.
 # - ``deal_contacts`` adds and removes a link. The contact record stays, and
@@ -7425,6 +7428,20 @@ _DEAL_CONTACT_NOTE = (
     "goes to Zoho. Change history keeps no row of it."
 )
 
+#: The column of an activity that names a record of each type.
+_ACTIVITY_COLUMN: dict[str, str] = {
+    "leads": "lead_id", "deals": "deal_id", "contacts": "contact_id",
+    "organizations": "company_id", "modules": "module_record_id",
+}
+
+#: The Zoho line of the delete card for a record with a Zoho twin. The route
+#: keeps a tombstone, and no engine sends it now (``sync_zoho``,
+#: ``SYNC_OFF_UNTIL_CRM_Z5``). ``test_crm_record_tools.py`` holds the card to
+#: that fact.
+_ZOHO_TWIN = ("This record has a twin in Zoho. Metorite keeps a note of the "
+              "delete for Zoho, but no sync sends a delete to Zoho now. So the "
+              "record stays in Zoho.")
+
 #: The most timeline entries that the delete card reads to count what goes
 #: (the route's ``limit`` maximum).
 _DELETE_COUNT_READ = 500
@@ -7438,14 +7455,27 @@ _CHANGED_AFTER_CARD = (
 
 async def _logged_on(slug: str, record: str) -> str:
     """How many activities of the record go with it, as words. The timeline
-    read counts the record's own activities. Mail and stage changes stay."""
+    read counts the record's own activities. Mail and stage changes stay.
+
+    Postgres deletes an activity when ANY record that it names goes. So an
+    activity that also names another record (a Zoho import often names a
+    contact and a deal) leaves the timeline of that record too, and the card
+    says how many the read shows."""
     page = await _get(f"/crm/{slug}/{record}/timeline",
                       {"limit": _DELETE_COUNT_READ, "offset": 0})
     page = page if isinstance(page, dict) else {}
     own = [e for e in page.get("entries") or [] if isinstance(e, dict)
            and e.get("kind") == "activity" and e.get("origin", "own") == "own"]
-    count = f"at least {len(own)}" if page.get("has_more") else str(len(own))
-    return f"{count} notes, calls, meetings and tasks logged on it"
+    mine = _ACTIVITY_COLUMN[slug]
+    shared = [e for e in own if any(
+        (e.get("activity") or {}).get(column) for column in _ACTIVITY_COLUMN.values()
+        if column != mine)]
+    more = "at least " if page.get("has_more") else ""
+    words = f"{more}{len(own)} notes, calls, meetings and tasks logged on it go too."
+    if shared:
+        words += (f" {more}{len(shared)} of them also show on another lead, deal, "
+                  "contact or organization, and leave its timeline too.")
+    return words
 
 
 async def _delete_card(slug: str, record: str) -> tuple[dict[str, Any], dict[str, str]]:
@@ -7457,22 +7487,22 @@ async def _delete_card(slug: str, record: str) -> tuple[dict[str, Any], dict[str
     card: dict[str, str] = {label: data(_row_title(slug, row))}
     if row.get("owner_email"):
         card["field Owner"] = data(row["owner_email"])
-    card["notes"] = f"{await _logged_on(slug, record)} go too."
+    card["notes"] = await _logged_on(slug, record)
     if slug == "deals":
         people = await _get(f"/crm/deals/{record}/contacts")
         rows = (people or {}).get("rows") if isinstance(people, dict) else None
         card["links"] = (f"{len(rows or [])} contact links of the deal go. "
                          "Each contact stays.")
     elif slug == "contacts":
-        card["links"] = "Its links to deals go. Each deal stays."
+        card["links"] = ("Its links to deals go. Each deal stays. A lead that was "
+                         "converted into this contact stays, and loses the link to it.")
     elif slug == "organizations":
         card["links"] = ("Each lead, deal and contact that names it stays, and "
                          "loses the link to it.")
     elif row.get("converted_deal_id"):
         card["links"] = "The deal that came from this lead stays, and loses the link to it."
     if str(row.get("zoho_id") or "").strip():
-        card["field Zoho"] = ("This record has a twin in Zoho. When the Zoho sync "
-                              "runs, it deletes the record in Zoho too.")
+        card["field Zoho"] = _ZOHO_TWIN
     else:
         card["field Zoho"] = "This record has no twin in Zoho. Nothing goes to Zoho."
     card["what changes"] = f"The {label} goes for good. There is no Undo."
@@ -7493,7 +7523,10 @@ async def crm_delete_record(entity: str, record_id: str) -> str:
     label = ENTITY_LABELS[slug].lower()
     title = _row_title(slug, row)
     source = str(row.get("ext_source") or "").strip()
-    if source:
+    # The route refuses a record of a provider in Mirror mode only
+    # (``core.assert_writable``). After the cutover to Native mode a record
+    # keeps its ``ext_source``, and the route deletes it.
+    if source and await _is_mirror():
         home = "Zoho" if source.lower() == "zoho" else data(source)
         return (f"This {label} comes from {home}, so the CRM refuses to delete it "
                 f"here. Nothing was deleted. Delete it in {home}, and the next sync "
@@ -7526,7 +7559,7 @@ async def crm_delete_record(entity: str, record_id: str) -> str:
         parts.append(f"{int(went.get('crm_deal_contacts') or 0)} deal contact links")
     out = f"Deleted the {label} {data(title)}, and with it {' and '.join(parts)}."
     if done.get("zoho_delete_queued"):
-        out += " The Zoho sync deletes it in Zoho too when it runs."
+        out += " The record stays in Zoho: no sync sends a delete to Zoho now."
     return out + " There is no Undo."
 
 
@@ -7705,13 +7738,12 @@ async def crm_add_deal_contact(deal_id: str, contact_id: str, primary: bool = Fa
 
     ``deal_id`` and ``contact_id`` are ids from search_crm. Pass primary true
     to make the contact the primary one."""
-    record = _record_uuid(contact_id)
-    contact = record
-    person = await _get(f"/crm/contacts/{record}")
+    contact_record = _record_uuid(contact_id)
+    person = await _get(f"/crm/contacts/{contact_record}")
     who = _row_title("contacts", person if isinstance(person, dict) else {})
     record = _record_uuid(deal_id)
     title, links = await _deal_people(record)
-    mine = next((r for r in links if str(r["contact"].get("id")) == contact), None)
+    mine = next((r for r in links if str(r["contact"].get("id")) == contact_record), None)
     star = bool(primary) or not links
     if mine is not None and (not star or mine.get("is_primary")):
         return f"{data(who)} is on the deal {data(title)} already. Nothing was changed."
@@ -7734,7 +7766,8 @@ async def crm_add_deal_contact(deal_id: str, contact_id: str, primary: bool = Fa
     if _link_state((await _deal_people(record))[1]) != _link_state(links):
         return _CHANGED_AFTER_CARD.format(noun="deal")
     try:
-        await _post(f"/crm/deals/{record}/contacts", {"contact_id": contact, "is_primary": star})
+        await _post(f"/crm/deals/{record}/contacts", {"contact_id": contact_record,
+                                                       "is_primary": star})
     except _MirrorBlocked as blocked:
         return _mirror_message(blocked)
     return (f"{data(who)} is on the deal {data(title)}"
@@ -7747,10 +7780,10 @@ async def crm_remove_deal_contact(deal_id: str, contact_id: str) -> str:
     for approves it on a card first. A held chat does not offer this tool.
 
     ``deal_id`` and ``contact_id`` are ids from search_crm."""
-    contact = _record_uuid(contact_id)
+    contact_record = _record_uuid(contact_id)
     record = _record_uuid(deal_id)
     title, links = await _deal_people(record)
-    mine = next((r for r in links if str(r["contact"].get("id")) == contact), None)
+    mine = next((r for r in links if str(r["contact"].get("id")) == contact_record), None)
     if mine is None:
         return f"That contact is not on the deal {data(title)}. Nothing was changed."
     who = _row_title("contacts", mine["contact"])
@@ -7770,8 +7803,9 @@ async def crm_remove_deal_contact(deal_id: str, contact_id: str) -> str:
         return _CHANGED_AFTER_CARD.format(noun="deal")
     try:
         # Both ids passed `_record_uuid`, and `_LISTED_WRITES` matches the
-        # whole path, two canonical UUIDs and nothing else.
-        await _delete(f"/crm/deals/{record}/contacts/" + contact)
+        # whole path, two canonical UUIDs and nothing else. The path fence
+        # checks each name (`contact_record` binds only `_record_uuid`).
+        await _delete(f"/crm/deals/{record}/contacts/{contact_record}")
     except _MirrorBlocked as blocked:
         return _mirror_message(blocked)
     return (f"Took {data(who)} off the deal {data(title)}. The contact record stays."

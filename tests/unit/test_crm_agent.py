@@ -1583,8 +1583,11 @@ def test_unhyphenated_and_uppercase_ids_normalise_too() -> None:
 
 #: The only names a ``/crm`` path may interpolate: ``slug`` comes from
 #: ``_entity_slug`` and ``record`` from ``_record_uuid``, so binding to one of
-#: these two IS the claim that a validator produced the value.
-_VALIDATED_PATH_NAMES = frozenset({"slug", "record"})
+#: these two IS the claim that a validator produced the value. P-3g (task
+#: 3957): ``contact_record`` is the second id of a deal contact link. Each of
+#: its bindings is a call of ``_record_uuid``, and
+#: ``test_a_contact_record_binds_only_a_validated_id`` holds that.
+_VALIDATED_PATH_NAMES = frozenset({"slug", "record", "contact_record"})
 
 
 def _is_crm_literal(node: ast.AST) -> bool:
@@ -1626,15 +1629,26 @@ def _format_parts(node: ast.Call) -> list[ast.AST]:
     return [*node.args, *(kw.value for kw in node.keywords)]
 
 
+def _is_crm_fstring(node: ast.AST) -> bool:
+    """``f"/crm/{record}/x"``: an f-string that starts with a /crm literal."""
+    return (isinstance(node, ast.JoinedStr) and bool(node.values)
+            and _is_crm_literal(node.values[0]))
+
+
 def _binop_parts(node: ast.BinOp) -> list[ast.AST]:
-    """``"/crm/%s" % record_id``, and ``"/crm/" + entity + "/" + record_id``."""
+    """``"/crm/%s" % record_id``, and ``"/crm/" + entity + "/" + record_id``.
+
+    P-3g (task 3957): a /crm f-string joined by ``+`` is a /crm path too, as
+    in ``f"/crm/deals/{record}/contacts/" + contact_id``. The walk checks the
+    names inside the f-string, and this checks the operands that it joins."""
     if isinstance(node.op, ast.Mod) and _is_crm_literal(node.left):
         right = node.right
         return list(right.elts) if isinstance(right, ast.Tuple) else [right]
     if isinstance(node.op, ast.Add):
         leaves = _add_leaves(node)
-        if any(_is_crm_literal(leaf) for leaf in leaves):
-            return [leaf for leaf in leaves if not isinstance(leaf, ast.Constant)]
+        if any(_is_crm_literal(leaf) or _is_crm_fstring(leaf) for leaf in leaves):
+            return [leaf for leaf in leaves
+                    if not isinstance(leaf, (ast.Constant, ast.JoinedStr))]
     return []
 
 
@@ -1704,13 +1718,34 @@ _UNVALIDATED_PATHS: dict[str, str] = {
     "format": 'x = "/crm/{}/{}/activities".format(entity, record_id)\n',
     "percent": 'x = "/crm/%s/%s/activities" % (entity, record_id)\n',
     "concat": 'x = "/crm/" + entity + "/" + record_id + "/activities"\n',
+    # P-3g (task 3957): an f-string and a raw id joined by ``+``.
+    "hybrid": 'x = f"/crm/deals/{record}/contacts/" + contact_id\n',
 }
 _VALIDATED_PATHS: dict[str, str] = {
     "fstring": 'x = f"/crm/{slug}/{record}/activities"\n',
     "format": 'x = "/crm/{}/{}/activities".format(slug, record)\n',
     "percent": 'x = "/crm/%s/%s/activities" % (slug, record)\n',
     "concat": 'x = "/crm/" + slug + "/" + record + "/activities"\n',
+    "hybrid": 'x = f"/crm/deals/{record}/contacts/" + contact_record\n',
 }
+
+
+def test_a_contact_record_binds_only_a_validated_id() -> None:
+    """P-3g (task 3957): each binding of ``contact_record`` in the agent is a
+    call of ``_record_uuid``, so the fence may trust the name. Mutation: bind
+    it to a raw argument -> red."""
+    tree = ast.parse(agent_source())
+    bound = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+             and any(getattr(target, "id", None) == "contact_record"
+                     for target in getattr(node, "targets", [getattr(node, "target", None)]))]
+    assert bound, "non-vacuity: the deal contact tools bind contact_record"
+    for node in bound:
+        value = node.value
+        assert (isinstance(value, ast.Call)
+                and getattr(value.func, "id", None) == "_record_uuid"), node.lineno
+    args = {a.arg for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
+            for a in fn.args.args}
+    assert "contact_record" not in args, "a tool argument may not carry the name"
 
 
 @pytest.mark.parametrize("idiom", sorted(_UNVALIDATED_PATHS))

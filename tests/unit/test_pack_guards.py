@@ -1096,7 +1096,10 @@ async def test_mirror_mode_takes_the_three_record_writes_from_every_layer(
     names = {t.__name__ for t in build.tools}
     assert names == CRM_PACK - ti.MIRROR_RECORD_WRITES
     assert "log_activity" in names and not names & ti.MIRROR_RECORD_WRITES
-    assert set(build.dropped) == ti.MIRROR_RECORD_WRITES
+    # P-3g (task 3957): the set also holds writes of the CRM agent that the
+    # pack does not hold. The pack drops the four that it holds.
+    assert set(build.dropped) == ti.MIRROR_RECORD_WRITES & CRM_PACK
+    assert len(build.dropped) == 4
 
 
 async def test_an_org_off_the_pipelines_flag_builds_no_pipeline_tool(monkeypatch) -> None:
@@ -1135,7 +1138,7 @@ async def test_a_live_org_or_a_failed_mode_read_keeps_the_writes(monkeypatch, mo
 
 
 @pytest.mark.parametrize(("mode", "gone"), [
-    ("live", frozenset()), ("mirror", ti.MIRROR_RECORD_WRITES),
+    ("live", frozenset()), ("mirror", ti.MIRROR_RECORD_WRITES & CRM_PACK),
 ], ids=["native", "mirror"])
 async def test_a_held_crm_pack_keeps_the_writes_and_mirror_still_takes_three(
     monkeypatch, mode: str, gone: frozenset[str],

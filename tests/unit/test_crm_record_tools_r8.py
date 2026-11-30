@@ -129,8 +129,9 @@ async def test_a_record_delete_takes_its_activities_and_links_and_queues_zoho(
     assert "notes: 2 notes, calls, meetings and tasks logged on it go too." in context
     assert "links: 2 contact links of the deal go. Each contact stays." in context
     assert "This record has a twin in Zoho." in context
+    assert "So the record stays in Zoho." in context
     assert "2 notes, calls, meetings and tasks and 2 deal contact links" in out
-    assert "The Zoho sync deletes it in Zoho too" in out
+    assert "The record stays in Zoho: no sync sends a delete to Zoho now." in out
     assert _q(p, "SELECT id FROM crm_deals WHERE id = CAST(:d AS uuid)", d=deal) == []
     assert _q(p, "SELECT id FROM crm_activities WHERE deal_id = CAST(:d AS uuid)", d=deal) == []
     assert _q(p, "SELECT 1 FROM crm_deal_contacts WHERE deal_id = CAST(:d AS uuid)", d=deal) == []
