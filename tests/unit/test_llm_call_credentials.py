@@ -60,8 +60,9 @@ Mutations this file catches (each one red):
 * m9. Restore the first-boot seed in ``client._ensure_keys_loaded`` (task 4382).
 * m10. Key the miss cache by provider alone, or keep a miss after ``put``.
 * m11. Call a litellm verb through ``fn = getattr(litellm, "acompletion")``
-  and ``await fn(model=m)``, with no key. The verb set comes from the
-  installed litellm, so a verb outside the old hand list is seen too.
+  and ``await fn(model=m)``, with no key. A walrus and a tuple unpack are
+  seen too. The verb set comes from the installed litellm, so a verb outside
+  the old hand list is seen too.
 """
 from __future__ import annotations
 
@@ -1053,13 +1054,24 @@ _VERB_FLOOR = frozenset({
     "batch_completion_models_all_responses",
     "image_edit", "aimage_edit", "image_variation", "aimage_variation",
     "ocr", "aocr",
+    # Review round 2: these take bare ``**kwargs``, so no signature shows a
+    # key. Each one forwards to a verb that sends one.
+    # Forward to completion / acompletion:
+    "completion_with_fallbacks", "async_completion_with_fallbacks",
+    "config_completion", "adapter_completion", "aadapter_completion",
+    "aadapter_generate_content",
+    # Forward to responses / aresponses:
+    "responses_with_retries", "aresponses_with_retries",
+    # Forward to run_thread (assistants, streamed):
+    "run_thread_stream", "arun_thread_stream",
+    # Forward to the RAG ingest path (an embedding and a vector-store write):
+    "ingest", "aingest",
 })
 
 #: Public litellm functions that the derivation matches but that send no
 #: request. Each one only reads config, maps a provider or builds params.
 _NOT_A_VERB = frozenset({
     "get_llm_provider",          # maps a model name to its provider
-    "get_model_info",            # reads the local model cost map
     "get_openai_credentials",    # reads credentials, sends nothing
     "get_azure_credentials",     # reads credentials, sends nothing
     "get_litellm_params",        # builds a params dict
@@ -1152,26 +1164,41 @@ class _Aliases:
                     if node.module == "litellm" and a.name in _LITELLM_VERBS:
                         self.verbs[local] = a.name
 
+    def value_verb(self, v: ast.AST) -> str | None:
+        """The verb that *v* evaluates to: ``getattr(litellm, 'x')`` or ``litellm.x``."""
+        verb = _getattr_verb(v, self)
+        if verb is None and isinstance(v, ast.Attribute) and self.is_litellm(v.value) \
+                and v.attr in _LITELLM_VERBS:
+            verb = v.attr
+        return verb
+
     def bind_verb_names(self, tree: ast.AST) -> None:
         """Local names bound to a verb: ``fn = getattr(litellm, 'x')`` or ``fn = litellm.x``.
 
-        Task 4382 (H-43b), review round 1. ``fn = getattr(litellm, v)`` with a
-        name that is not a constant binds ``<dynamic>``.
+        Task 4382 (H-43b), review rounds 1 and 2. ``fn = getattr(litellm, v)``
+        with a name that is not a constant binds ``<dynamic>``. A walrus
+        (``fn := ...``) and a tuple unpack (``fn, g = getattr(...), None``)
+        bind too.
         """
         for node in ast.walk(tree):
-            if not (isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None):
-                continue
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            verb = _getattr_verb(node.value, self)
-            v = node.value
-            if verb is None and isinstance(v, ast.Attribute) and self.is_litellm(v.value) \
-                    and v.attr in _LITELLM_VERBS:
-                verb = v.attr
-            if verb is None:
-                continue
-            for t in targets:
-                if isinstance(t, ast.Name):
-                    self.verbs[t.id] = verb
+            pairs: list[tuple[ast.AST, ast.AST]] = []
+            if isinstance(node, ast.Assign):
+                pairs = [(t, node.value) for t in node.targets]
+            elif isinstance(node, ast.NamedExpr) or (
+                isinstance(node, ast.AnnAssign) and node.value is not None
+            ):
+                pairs = [(node.target, node.value)]
+            for target, value in pairs:
+                if (isinstance(target, ast.Tuple | ast.List)
+                        and isinstance(value, ast.Tuple | ast.List)
+                        and len(target.elts) == len(value.elts)):
+                    pairs_in = list(zip(target.elts, value.elts, strict=True))
+                else:
+                    pairs_in = [(target, value)]
+                for t, v in pairs_in:
+                    verb = self.value_verb(v)
+                    if verb is not None and isinstance(t, ast.Name):
+                        self.verbs[t.id] = verb
 
     def is_environ(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
@@ -1403,6 +1430,8 @@ def _getattr_verb(f: ast.AST, al: _Aliases) -> str | None:
 
 def _verb_name(call: ast.Call, al: _Aliases) -> str | None:
     f = call.func
+    if isinstance(f, ast.NamedExpr):  # `(fn := getattr(litellm, "x"))(...)`
+        f = f.value
     got = _getattr_verb(f, al)
     if got is not None:
         return got
@@ -1528,6 +1557,18 @@ class TestEveryLitellmCallNamesItsKey:
             "    return await fn(model=m)",
             id="attribute-into-a-local-name"),
         pytest.param(
+            "import litellm\nasync def f(m):\n"
+            "    return await (fn := getattr(litellm, 'acompletion'))(model=m)",
+            id="walrus-called-at-once"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n"
+            "    if (fn := getattr(litellm, 'acompletion')):\n        return await fn(model=m)",
+            id="walrus-then-a-local-name"),
+        pytest.param(
+            "import litellm\nasync def f(m):\n    fn, g = getattr(litellm, 'acompletion'), None\n"
+            "    return await fn(model=m)",
+            id="tuple-unpack"),
+        pytest.param(
             "import litellm\nasync def f(m):\n    return await getattr(litellm, 'arerank')(model=m, api_key=None)",
             id="getattr-api-key-none"),
     ])
@@ -1543,7 +1584,7 @@ class TestEveryLitellmCallNamesItsKey:
             "    return await fn(model=m, api_key=k)",
             id="getattr-local-name-keyed"),
         pytest.param(
-            "import litellm\nasync def f(m):\n    return getattr(litellm, 'get_model_info')(m)",
+            "import litellm\nasync def f(m):\n    return getattr(litellm, 'get_llm_provider')(m)",
             id="getattr-not-a-verb"),
         pytest.param(
             "import litellm\ncost = getattr(litellm, 'model_cost', None)",
@@ -1574,6 +1615,43 @@ class TestEveryLitellmCallNamesItsKey:
         assert {"ocr", "aocr"} <= _VERB_FLOOR
         assert _VERB_FLOOR <= _LITELLM_VERBS
         assert not (_NOT_A_VERB & _LITELLM_VERBS)
+
+    def test_every_litellm_function_that_hides_its_parameters_is_classified(self) -> None:
+        """The second net (review round 2): a signature of ``*args, **kwargs`` only.
+
+        The derivation cannot see whether such a function sends a key. So
+        each one must be a verb (in the floor) or a named non-verb in
+        ``_NOT_A_VERB``. A new one in a litellm upgrade fails here, and a
+        reviewer must decide which it is. On 2026-11-30 there were 18, and
+        each one is a verb in the floor.
+        """
+        import inspect
+
+        import litellm
+
+        hidden: set[str] = set()
+        for name in dir(litellm):
+            if name.startswith("_"):
+                continue
+            obj = getattr(litellm, name, None)
+            if not (inspect.isfunction(obj) or inspect.iscoroutinefunction(obj)):
+                continue
+            try:
+                params = inspect.signature(obj).parameters
+            except (TypeError, ValueError):
+                continue
+            kinds = {p.kind for p in params.values()}
+            if inspect.Parameter.VAR_KEYWORD in kinds and kinds <= {
+                inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD,
+            }:
+                hidden.add(name)
+        assert hidden, "the scan found no litellm function, so it checks nothing"
+        unclassified = sorted(hidden - _LITELLM_VERBS - _NOT_A_VERB)
+        assert unclassified == [], (
+            f"litellm functions with only *args/**kwargs: {unclassified}. Read "
+            "each one. Add a verb to _VERB_FLOOR, or a function that sends no "
+            "request to _NOT_A_VERB with its reason."
+        )
 
     @pytest.mark.parametrize("verb", sorted(_LITELLM_VERBS))
     def test_each_verb_is_a_real_litellm_name(self, verb: str) -> None:
