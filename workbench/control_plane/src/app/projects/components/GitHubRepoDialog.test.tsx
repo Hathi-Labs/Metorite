@@ -34,8 +34,8 @@ const draw = (view: RepoDialogView, picked = "", error: string | null = null) =>
 const PICKER: RepoDialogView = {
   kind: "picker",
   choices: [
-    { value: 1, label: "acme/r1", disabled: false },
-    { value: 2, label: "acme/r2 (linked to a project)", disabled: true },
+    { value: "1", label: "acme/r1", disabled: false },
+    { value: "2", label: "acme/r2", hint: "Linked to a project", disabled: true },
   ],
 };
 
@@ -43,7 +43,7 @@ describe("the dialog", () => {
   it("draws the Connect GitHub card with no installation, and no picker", () => {
     const html = draw({ kind: "connect" });
     expect(html).toContain(CONNECT);
-    expect(html).not.toContain("<select");
+    expect(html).not.toContain('aria-haspopup="listbox"');
     expect(html).not.toMatch(/sign[ -]?in/i);
   });
 
@@ -51,8 +51,10 @@ describe("the dialog", () => {
     const html = draw(PICKER);
     expect(html).toContain("Link repository");
     expect(html).toMatch(/<button[^>]* disabled=""[^>]*>(?:(?!<\/button>).)*Link repository/);
-    expect(html).toContain("acme/r2 (linked to a project)");
+    expect(html).toContain('aria-haspopup="listbox"');
+    expect(html).toContain("Pick a repository");
     expect(html).toContain("read the issue text");
+    expect(draw(PICKER, "1")).toContain("acme/r1");
     expect(draw(PICKER, "1")).not.toMatch(
       /<button[^>]* disabled=""[^>]*>(?:(?!<\/button>).)*Link repository/,
     );
@@ -68,7 +70,7 @@ describe("the dialog", () => {
     const html = draw({ kind: "linked", fullName: "acme/api", issuesOn: true, canUnlink: false });
     expect(html).toContain("acme/api");
     expect(html).not.toContain("Unlink repository");
-    expect(html).not.toContain("<select");
+    expect(html).not.toContain('aria-haspopup="listbox"');
     expect(html).not.toContain("Integrations");
   });
 
@@ -82,10 +84,16 @@ describe("the dialog", () => {
     expect(draw({ kind: "error", text: "Could not read." })).toContain("Try again");
   });
 
-  it("reuses the Connect GitHub card, with no token field", () => {
+  it("reuses the Connect GitHub card, with no token field and no disconnect", () => {
     const src = readFileSync(join(__dirname, "GitHubRepoDialog.tsx"), "utf-8");
-    expect(src).toContain("<GitHubAppConnect tokenFold={false}");
+    expect(src).toContain("<GitHubAppConnect connectOnly />");
     expect(src).not.toContain("/api/integrations/github/app/start");
+    const card = readFileSync(
+      join(__dirname, "../../../components/GitHubAppConnect.tsx"),
+      "utf-8",
+    );
+    expect(card).toContain("canManage && !connectOnly");
+    expect(card).toContain("view.canDisconnect && !connectOnly");
   });
 });
 
@@ -102,7 +110,7 @@ describe("the Issues control of the filter sheet", () => {
         activeCount: 0,
         onClearAll: noop,
         ...props,
-      } as Parameters<typeof FilterSheetBody>[0]),
+      } as unknown as Parameters<typeof FilterSheetBody>[0]),
     );
 
   it("is absent with no link, and pressed when on", () => {

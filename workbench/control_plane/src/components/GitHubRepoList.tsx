@@ -22,7 +22,7 @@ import { useCallback, useEffect, useState } from "react";
 import { projectsApi, projectsKey } from "@/app/projects/lib/api";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
-import { Select } from "@/components/ui/Input";
+import { SelectButton } from "@/components/ui/SelectButton";
 import { Switch } from "@/components/ui/Switch";
 import {
   type GitHubRepoRow,
@@ -87,26 +87,19 @@ function RepoRow({
         </label>
       </div>
       {view.options.length > 0 ? (
-        <label className="block space-y-1 text-xs text-muted-foreground">
-          <span>Intake project</span>
-          <Select
-            inputSize="sm"
-            className="w-full"
-            aria-label={`Intake project of ${repo.full_name}`}
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">Intake project</p>
+          <SelectButton
+            label={`Intake project of ${repo.full_name}`}
+            prompt="Pick a project"
+            widthClass="w-full"
+            filterAbove={8}
             value={view.chosen}
+            options={view.options}
             disabled={state.busy}
-            onChange={(e) => onIntake(repo, e.target.value)}
-          >
-            <option value="" disabled>
-              Pick a project
-            </option>
-            {view.options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        </label>
+            onChange={(next) => onIntake(repo, next)}
+          />
+        </div>
       ) : null}
       {view.linkLine ? <p className="text-xs text-foreground">{view.linkLine}</p> : null}
       {view.intakeNote ? <p className="text-xs text-muted-foreground">{view.intakeNote}</p> : null}

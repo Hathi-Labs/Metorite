@@ -101,17 +101,22 @@ export function takesIssuesFilter(mode: string): boolean {
   return mode === "board" || mode === "list";
 }
 
+/** One option of the picker (`SelectButton`). */
 export interface RepoChoice {
-  value: number;
+  /** The repository id, as the control holds it. */
+  value: string;
   label: string;
+  /** Why a repository cannot be picked. */
+  hint?: string;
   /** A repository links to one project at most. */
   disabled: boolean;
 }
 
 export function repoChoices(list: GitHubRepoList): RepoChoice[] {
   return list.repositories.map((repo) => ({
-    value: repo.repo_id,
-    label: repo.linked ? `${repo.full_name} (linked to a project)` : repo.full_name,
+    value: String(repo.repo_id),
+    label: repo.full_name,
+    ...(repo.linked ? { hint: "Linked to a project" } : {}),
     disabled: repo.linked,
   }));
 }

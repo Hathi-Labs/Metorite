@@ -166,8 +166,8 @@ describe("what the dialog shows", () => {
     expect(view({})).toEqual({
       kind: "picker",
       choices: [
-        { value: 1, label: "acme/r1", disabled: false },
-        { value: 2, label: "acme/r2 (linked to a project)", disabled: true },
+        { value: "1", label: "acme/r1", disabled: false },
+        { value: "2", label: "acme/r2", hint: "Linked to a project", disabled: true },
       ],
     });
   });

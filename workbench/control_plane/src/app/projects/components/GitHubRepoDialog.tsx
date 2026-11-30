@@ -18,7 +18,7 @@ import { useAccess } from "@/components/AccessProvider";
 import GitHubAppConnect from "@/components/GitHubAppConnect";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
-import { Select } from "@/components/ui/Input";
+import { SelectButton } from "@/components/ui/SelectButton";
 import { hasCapability } from "@/lib/access";
 import { readRepoList, type RepoListRead } from "@/lib/githubRepos";
 
@@ -113,26 +113,19 @@ export function RepoDialogBody({
           </>
         ) : (
           <>
-            <label className="block space-y-1 text-xs text-muted-foreground">
-              <span>Repository</span>
-              <Select
-                inputSize="sm"
-                className="w-full"
-                aria-label="Repository"
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground">Repository</p>
+              <SelectButton
+                label="Repository"
+                prompt="Pick a repository"
+                widthClass="w-full"
+                filterAbove={8}
                 value={picked}
+                options={view.choices}
                 disabled={busy}
-                onChange={(e) => onPick(e.target.value)}
-              >
-                <option value="" disabled>
-                  Pick a repository
-                </option>
-                {view.choices.map((choice) => (
-                  <option key={choice.value} value={String(choice.value)} disabled={choice.disabled}>
-                    {choice.label}
-                  </option>
-                ))}
-              </Select>
-            </label>
+                onChange={onPick}
+              />
+            </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
               A link turns no issues on. While the issues are off, a repository with no intake project
               takes this one. Each person who can open the intake project can read the issue text.
@@ -246,7 +239,7 @@ export function GitHubRepoDialog({ project, onClose, onChanged }: Props) {
           readAgain();
         }}
         onClose={onClose}
-        connect={<GitHubAppConnect tokenFold={false} onChange={readAgain} />}
+        connect={<GitHubAppConnect connectOnly />}
       />
     </ManagerFrame>
   );

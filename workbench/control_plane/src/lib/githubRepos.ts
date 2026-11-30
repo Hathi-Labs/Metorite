@@ -80,8 +80,21 @@ export type RepoListRead =
 
 const READ_FAILED = "Could not read the repositories from GitHub. Try again.";
 
-/** Read the list once. */
-export async function readRepoList(): Promise<RepoListRead> {
+let reading: Promise<RepoListRead> | null = null;
+
+/**
+ * Read the list. Two callers at one time share one read, because the API keys
+ * view draws its side panel twice (phone and desktop) and each read asks
+ * GitHub.
+ */
+export function readRepoList(): Promise<RepoListRead> {
+  reading ??= fetchRepoList().finally(() => {
+    reading = null;
+  });
+  return reading;
+}
+
+async function fetchRepoList(): Promise<RepoListRead> {
   let res: Response;
   try {
     res = await fetch("/api/integrations/github/app/repos", { cache: "no-store" });

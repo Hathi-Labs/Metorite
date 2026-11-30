@@ -82,16 +82,16 @@ export interface GitHubAppConnectProps {
   onConfigured?: () => void;
   /** Open the Advanced fold at once (the agent wizards need a token). */
   advancedOpen?: boolean;
-  /** False hides the token fold, where only the App works (the project
-   *  repository dialog, SF-7a). */
-  tokenFold?: boolean;
+  /** Draw the connection and the Connect button alone: no token fold and no
+   *  Disconnect (the project repository dialog, SF-7a). */
+  connectOnly?: boolean;
 }
 
 export default function GitHubAppConnect({
   onChange,
   onConfigured,
   advancedOpen,
-  tokenFold = true,
+  connectOnly = false,
 }: GitHubAppConnectProps) {
   const { access } = useAccess();
   const canManage = consoleAccess(access).canManage;
@@ -232,7 +232,7 @@ export default function GitHubAppConnect({
         />
       </div>
 
-      {canManage && (view.connectLabel || view.canDisconnect) ? (
+      {canManage && (view.connectLabel || (view.canDisconnect && !connectOnly)) ? (
         <div className="flex flex-wrap gap-2">
           {view.connectLabel && view.mode === "app" && installation ? (
             // A link that leaves for GitHub, in a new tab: a link, not a control.
@@ -255,7 +255,7 @@ export default function GitHubAppConnect({
               {view.connectLabel}
             </Button>
           ) : null}
-          {view.canDisconnect ? (
+          {view.canDisconnect && !connectOnly ? (
             <Button variant="destructive" size="sm" onClick={() => setConfirmingDisconnect(true)}>
               Disconnect
             </Button>
@@ -279,7 +279,7 @@ export default function GitHubAppConnect({
         </p>
       ) : null}
 
-      {canManage && tokenFold ? (
+      {canManage && !connectOnly ? (
         <CollapsibleSection label={TOKEN_FOLD_LABEL} icon="KeyRound" defaultOpen={advancedOpen ?? false}>
           <div className="space-y-2 pt-1">
             <p className="text-xs text-muted-foreground">{TOKEN_FOLD_HELP}</p>

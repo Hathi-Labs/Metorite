@@ -49,6 +49,14 @@ describe("the list read", () => {
     }
   });
 
+  it("shares one read between two callers at one time", async () => {
+    const spy = stub({ connected: true, repositories: [] });
+    await Promise.all([readRepoList(), readRepoList()]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    await readRepoList();
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
   it("reads the list", async () => {
     stub({ connected: false, repositories: [] });
     expect(await readRepoList()).toEqual({

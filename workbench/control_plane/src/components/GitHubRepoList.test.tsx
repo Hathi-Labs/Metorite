@@ -58,7 +58,7 @@ describe("the repository section", () => {
     const html = draw(ready([repo()]));
     expect(html).toContain("Pick an intake project first");
     expect(html).toMatch(/role="switch"[^>]* disabled=""/);
-    expect(html).toContain("Eng / Support");
+    expect(html).toContain("Pick a project");
     expect(html).toContain(">Private<");
   });
 
@@ -66,6 +66,7 @@ describe("the repository section", () => {
     const html = draw(ready([repo()]), { rows: { 7: { draft: "p1" } } });
     expect(html).not.toContain("Pick an intake project first");
     expect(html).not.toMatch(/role="switch"[^>]* disabled=""/);
+    expect(html).toContain("Eng / Support");
   });
 
   it("shows an on row and its link", () => {
