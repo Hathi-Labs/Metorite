@@ -1066,22 +1066,69 @@ _VERB_FLOOR = frozenset({
     "run_thread_stream", "arun_thread_stream",
     # Forward to the RAG ingest path (an embedding and a vector-store write):
     "ingest", "aingest",
+    # Review round 3: the derivation cannot see how these get a key.
+    "ahealth_check",           # sends a probe call with the key in model_params
+    "file_content_streaming",  # resolves the provider env key and fetches the file
+    "compress",                # calls embedding() when embedding_model is set
+    "maybe_run_chat_completion_agentic_loop",  # a follow-up acompletion with the first call's kwargs
 })
 
-#: Public litellm functions that the derivation matches but that send no
-#: request. Each one only reads config, maps a provider or builds params.
+#: Public litellm functions that send no request to a model provider. The
+#: complete-class net (``test_every_public_litellm_function_is_classified``)
+#: needs each public litellm function in this set or in the verb set. Read a
+#: new one before you add it here. Classified 2026-11-30 (task 4382, review
+#: round 3) on the installed litellm.
 _NOT_A_VERB = frozenset({
-    "get_llm_provider",          # maps a model name to its provider
-    "get_openai_credentials",    # reads credentials, sends nothing
-    "get_azure_credentials",     # reads credentials, sends nothing
-    "get_litellm_params",        # builds a params dict
-    "get_optional_params",       # builds a params dict
-    "get_optional_params_add_message",
-    "get_optional_params_embeddings",
-    "get_optional_params_image_gen",
-    "get_optional_params_transcription",
-    "prompt_factory",            # formats a prompt
-    "mock_completion",           # answers a fixed mock, sends nothing
+    # Build or filter request params. They return a dict and send nothing.
+    "get_litellm_params", "get_optional_params", "get_optional_params_add_message",
+    "get_optional_params_embeddings", "get_optional_params_image_gen",
+    "get_optional_params_transcription", "get_optional_rerank_params",
+    "add_provider_specific_params_to_optional_params",
+    "add_trusted_model_credentials_to_litellm_params", "filter_out_litellm_params",
+    "get_non_default_completion_params", "get_non_default_transcription_params",
+    "get_standard_openai_params", "get_requester_metadata",
+    "pre_process_non_default_params", "peek_reasoning_summary_aliases",
+    "strip_reasoning_summary_aliases_from_optional_params",
+    "validate_openai_optional_params", "validate_and_fix_openai_messages",
+    "validate_and_fix_openai_tools", "validate_and_fix_thinking_param",
+    "validate_chat_completion_tool_choice", "normalize_drop_params",
+    "drop_params_env_flag", "flatten_form_field_values", "safe_deep_copy",
+    # Map a model or a provider, or read the local model map. No request.
+    "get_llm_provider", "declared_authenticating_provider", "get_vertex_ai_model_route",
+    "responses_api_bridge_check", "supports_httpx_timeout", "is_bedrock_pricing_only_model",
+    "is_openai_finetune_model", "add_known_models", "decode_video_id_with_provider",
+    "http2_enabled", "get_configured_request_timeout",
+    # Read a credential or a secret. They return it and send it nowhere.
+    "get_openai_credentials", "get_azure_credentials", "get_api_key_from_env",
+    "get_secret", "get_secret_bool", "get_secret_str", "get_litellm_gateway_api_key",
+    # Count tokens or build a tokenizer. create_pretrained_tokenizer can fetch
+    # a tokenizer from Hugging Face with an HF token, not a provider key.
+    "token_counter", "admission_input_tokens", "admitted_prompt_token_counter",
+    "create_tokenizer", "create_pretrained_tokenizer",
+    # Format prompts and messages, or read a response.
+    "prompt_factory", "custom_prompt", "function_call_prompt", "map_system_message_pt",
+    "ollama_pt", "stringify_json_tool_call_content", "add_system_prompt_to_messages",
+    "get_completion_messages", "get_content_from_model_response",
+    "update_messages_with_model_file_ids", "convert_file_document_to_url_document",
+    "get_mime_type", "calculate_request_duration", "get_audio_file_for_health_check",
+    # Build or convert a response object, or join stream chunks.
+    "convert_to_model_response_object", "convert_model_response_to_streaming",
+    "stream_chunk_builder", "stream_chunk_builder_text_completion", "exception_type",
+    # Mock answers. They return a fixed value and send nothing.
+    "mock_completion", "mock_embedding", "mock_image_generation",
+    "mock_responses_api_response", "mock_completion_streaming_obj",
+    "async_mock_completion_streaming_obj", "should_run_mock_completion",
+    # Process setup: cache, clients, config, logging and the decorator.
+    # get_model_cost_map fetches the public cost map URL, with no key.
+    "enable_cache", "disable_cache", "update_cache", "close_litellm_async_clients",
+    "set_global_bitbucket_config", "set_global_gitlab_config", "rust", "identify",
+    "read_config_args", "print_verbose", "mark_litellm_import_complete",
+    "get_model_cost_map", "client",
+    # Run a function that the caller passes in. The callee is the verb, and a
+    # verb passed as a value is not a call this scan sees.
+    "asyncify", "run_async_function",
+    # Wraps a CustomLLM's own methods. The custom handler is the caller's code.
+    "custom_chat_llm_router",
 })
 
 
@@ -1616,42 +1663,40 @@ class TestEveryLitellmCallNamesItsKey:
         assert _VERB_FLOOR <= _LITELLM_VERBS
         assert not (_NOT_A_VERB & _LITELLM_VERBS)
 
-    def test_every_litellm_function_that_hides_its_parameters_is_classified(self) -> None:
-        """The second net (review round 2): a signature of ``*args, **kwargs`` only.
+    def test_every_public_litellm_function_is_classified(self) -> None:
+        """The complete-class net (review round 3).
 
-        The derivation cannot see whether such a function sends a key. So
-        each one must be a verb (in the floor) or a named non-verb in
-        ``_NOT_A_VERB``. A new one in a litellm upgrade fails here, and a
-        reviewer must decide which it is. On 2026-11-30 there were 18, and
-        each one is a verb in the floor.
+        Each public function that a litellm module defines must be a verb
+        (derived or in the floor) or a named non-verb. A shape of a key that
+        the derivation cannot see then needs no second guess: a new litellm
+        function fails here until a reviewer reads it and classifies it. A
+        function re-exported from another package is not litellm's own.
         """
         import inspect
+        import warnings
 
         import litellm
 
-        hidden: set[str] = set()
+        own: set[str] = set()
         for name in dir(litellm):
             if name.startswith("_"):
                 continue
             obj = getattr(litellm, name, None)
             if not (inspect.isfunction(obj) or inspect.iscoroutinefunction(obj)):
                 continue
-            try:
-                params = inspect.signature(obj).parameters
-            except (TypeError, ValueError):
-                continue
-            kinds = {p.kind for p in params.values()}
-            if inspect.Parameter.VAR_KEYWORD in kinds and kinds <= {
-                inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD,
-            }:
-                hidden.add(name)
-        assert hidden, "the scan found no litellm function, so it checks nothing"
-        unclassified = sorted(hidden - _LITELLM_VERBS - _NOT_A_VERB)
+            module = getattr(obj, "__module__", "") or ""
+            if module == "litellm" or module.startswith("litellm."):
+                own.add(name)
+        assert len(own) > 100, f"the scan found {len(own)} litellm functions, so it checks little"
+        unclassified = sorted(own - _LITELLM_VERBS - _NOT_A_VERB)
         assert unclassified == [], (
-            f"litellm functions with only *args/**kwargs: {unclassified}. Read "
-            "each one. Add a verb to _VERB_FLOOR, or a function that sends no "
-            "request to _NOT_A_VERB with its reason."
+            f"public litellm functions in no set: {unclassified}. Read each one. "
+            "Add one that can send a provider key to _VERB_FLOOR, and one that "
+            "sends no request to _NOT_A_VERB, in its group."
         )
+        gone = sorted(n for n in _NOT_A_VERB if not hasattr(litellm, n))
+        if gone:  # a removed helper is harmless. Drop it from the set.
+            warnings.warn(f"_NOT_A_VERB names a function litellm no longer has: {gone}", stacklevel=1)
 
     @pytest.mark.parametrize("verb", sorted(_LITELLM_VERBS))
     def test_each_verb_is_a_real_litellm_name(self, verb: str) -> None:
