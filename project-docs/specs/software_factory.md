@@ -270,7 +270,7 @@ no job.
 |---|---|
 | The verdict: `Candidate`, `SimilarFinder`, `decide_skip`, `parse_verdict`, `rung_zero`, `settle`, `build_request`, `read_decision`, `triage_verdict` | `apps/services/gateway/gateway/align/verdict.py` |
 | The feature | `apps/services/gateway/gateway/decide_features.py` |
-| The tests | `tests/unit/test_triage_verdict.py`, `tests/unit/test_decide_seam.py` |
+| The tests | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` (R8), `tests/unit/test_decide_seam.py` |
 | The eval | `evals/triage_verdict/` |
 
 **The rules:**
@@ -307,7 +307,8 @@ in 80% of the cases or more. Without a model, the live eval prints SKIP.
 
 **Verify:**
 
-    uv run pytest tests/unit/test_triage_verdict.py tests/unit/test_decide_seam.py
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_triage_verdict.py tests/unit/test_triage_verdict_r8.py tests/unit/test_decide_seam.py -rs
     uv run python -m evals.triage_verdict.run --scripted
 
 **DEFERRED.** SF-3b (task 4384, HIGH: migration, R5) builds the shared ALN
@@ -696,6 +697,6 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The task vector read filters by visibility in SQL, and two orgs never meet | `tests/unit/test_task_vectors.py`, `tests/unit/test_task_vectors_r8.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-9, SF-15 to SF-19, SF-21 |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
-| The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py` | Binds now |
+| The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
 | The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
