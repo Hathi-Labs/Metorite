@@ -18,6 +18,8 @@ import OperatorEnvVars from "../OperatorEnvVars";
 import { useCachedResource } from "@/lib/useCachedResource";
 import * as integrationsApi from "../lib/api";
 import { addApiLabel } from "../lib/apiConnect";
+import { SERVICE_PARAM } from "../lib/views";
+import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
 
 /**
@@ -789,6 +791,10 @@ export default function ApiKeysView() {
   const [search, setSearch]   = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [showDiscover, setShowDiscover] = useState(false);
+  // The tile that the address names (`?view=keys&service=whatsapp`). The view
+  // opens it once, so a panel that the member closes does not open again.
+  const asked = useSearchParams().get(SERVICE_PARAM);
+  const takenAsk = useRef<string | null>(null);
   // API-5: "Add API" becomes "Connect an API" when the gateway serves Zoho
   // Books to this admin. A 404 (the org is dark) or a 403 reads as null, and
   // then the old custom path stays as it was.
@@ -853,10 +859,19 @@ export default function ApiKeysView() {
   }, [fetchAll]);
 
   useEffect(() => {
+    if (loading || apis.length === 0) return;
+    // A named tile opens at each width, as `?add=mcp` opens its form on a phone.
+    if (asked !== takenAsk.current) {
+      takenAsk.current = asked;
+      if (apis.some((a) => a.service === asked)) {
+        setSelected(asked);
+        return;
+      }
+    }
+    // With no named tile, only a wide screen opens a panel by itself.
     const isDesktop = typeof window !== "undefined" && window.innerWidth >= 640;
-    if (!loading && apis.length > 0 && !selected && isDesktop)
-      setSelected((apis.find((a) => !a.configured) ?? apis[0]).service);
-  }, [loading, apis, selected]);
+    if (!selected && isDesktop) setSelected((apis.find((a) => !a.configured) ?? apis[0]).service);
+  }, [loading, apis, selected, asked]);
 
   const filtered = apis.filter((a) => {
     if (cat !== "all" && a.category !== cat) return false;

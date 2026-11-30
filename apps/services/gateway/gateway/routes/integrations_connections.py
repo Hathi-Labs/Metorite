@@ -35,8 +35,8 @@ is the boundary.
 needs ``integrations:manage``. A mailbox and a WhatsApp number belong to a
 member, so the console disconnects neither. It answers 409 and links to the
 place that does (D96.1). For a mailbox that is the Email app. For a number it
-is the API keys view of the console, and only the owner of the number gets the
-link (D241.18, QW-4).
+is the API keys view of the console, with the WhatsApp tile named in the link,
+and only the owner of the number gets the link (D241.18, QW-4).
 
 **Audit (§4.4).** A disconnect writes one audit event through ``acb_audit``:
 who, what, when, which organization. Fence:
@@ -81,11 +81,13 @@ router = APIRouter(
 #: Calendar (its settings sheet, CE-10c) and Knowledge (the Sources view,
 #: KC-1b), so a calendar row and a Drive row link to their own app.
 #: ``whatsapp`` is the one exception (D241.18, QW-4): no page sends a member into
-#: the WhatsApp app. Its owner disconnects a number in the API keys view.
+#: the WhatsApp app. Its owner disconnects a number in the API keys view, and
+#: ``service`` names the tile that the view opens (``SERVICE_PARAM`` in
+#: ``app/integrations/lib/views.ts``).
 _SETUP_HREF = {
     "crm": "/crm",
     "email": "/email",
-    "whatsapp": "/integrations?view=keys",
+    "whatsapp": "/integrations?view=keys&service=whatsapp",
     "calendar": "/calendar?settings=1",
     "knowledge": "/knowledge/sources",
     "integrations": "/integrations",
