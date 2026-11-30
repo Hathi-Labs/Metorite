@@ -196,6 +196,12 @@ from customer_console.router import (
     usage_from_response,
 )
 from customer_console.seats import CORE_PLAN_SLUG, decide_assignment, seat_counts
+from customer_console.voice_language import (
+    clean_hint,
+    detected_code,
+    whisper_language,
+    whisper_name_code,
+)
 from customer_console.wav import wav_seconds
 
 _log = logging.getLogger("platform.router")
@@ -10879,6 +10885,7 @@ def _transcribe_kwargs(
     filename: str,
     org_id: str | None,
     request_id: str,
+    language: str | None = None,
 ) -> dict[str, Any]:
     """The outgoing call for one transcribe step. ALLOWLIST.
 
@@ -10904,6 +10911,7 @@ def _transcribe_kwargs(
                 # Log context for the handler's alarms. Never sent.
                 organization_id=org_id,
                 request_id=request_id,
+                language=language,
             ),
         }
     out: dict[str, Any] = {
@@ -10924,6 +10932,11 @@ def _transcribe_kwargs(
     }
     if cred.api_base:
         out["api_base"] = cred.api_base
+    # VLANG-2: a litellm or Whisper step takes ``language`` (``hi``). The hint
+    # was checked against the closed list, so the vendor never sees free text.
+    whisper = whisper_language(language)
+    if whisper:
+        out["language"] = whisper
     return out
 
 
@@ -10967,6 +10980,7 @@ def audio_transcriptions(
     model: Annotated[str, Form()],
     stream: Annotated[str | None, Form()] = None,
     client_ref: Annotated[str | None, Form()] = None,
+    language: Annotated[str | None, Form()] = None,
 ) -> dict[str, Any]:
     """Transcribe one audio file, gate it, and charge it per minute.
 
@@ -11005,11 +11019,20 @@ def audio_transcriptions(
     step gets a typed payload and calls Sarvam. A clip that is not WAV skips
     that step, and with no step left the door answers 415 with no usage row.
 
+    🔴 **VLANG-2 and VLANG-3 (task 4554, 4555).** The optional form field
+    ``language`` holds the member's voice language (``voice_language``). A
+    value off the closed list is ignored. Each vendor maps it to its own
+    parameters (``voice_language.py``). A request that carries the field gets
+    the extra answer keys ``language`` (the code that the vendor detected) and
+    ``vendor`` (the credential prefix of the step that served), each only when
+    known. A request with no field gets ``{"text": ...}`` and nothing else.
+
     Declared ``def`` for the reason the module docstring gives — the engine is
     synchronous, and the provider coroutine is driven with ``asyncio.run``
     inside the threadpool worker.
     """
     org_id = caller.organization_id
+    hint = clean_hint(language)
 
     # Read once. Every failover step re-sends the same bytes, and a file
     # object is consumed by the first attempt that reads it.
@@ -11118,6 +11141,7 @@ def audio_transcriptions(
             filename=filename,
             org_id=org_id,
             request_id=request_id,
+            language=hint,
         )
 
     def _byok_served(step: ResolvedTier) -> bool:
@@ -11171,7 +11195,32 @@ def audio_transcriptions(
     # 📌 The caller reads a transcript, never the verbose body the meter
     # asked for. One field, so the meter's choice of `response_format` stays
     # invisible from outside (clause 3).
-    return {"text": _transcript_of(response)}
+    answer: dict[str, Any] = {"text": _transcript_of(response)}
+    if language is None:
+        return answer
+    # VLANG-3: the caller that sent the hint also gets the detected code and
+    # the vendor. No transcript text goes in the log line.
+    said = (response.get("language") if isinstance(response, dict)
+            else getattr(response, "language", None))
+    # A native handler gives a code. Whisper's verbose_json gives a name
+    # ("hindi"), so a closed table maps it, and any other name is dropped.
+    detected = detected_code(said) or whisper_name_code(said)
+    vendor = resolved.model.split("/", 1)[0]
+    _log.info(
+        "console.transcribe.language",
+        extra={
+            # The checked value only: never the raw field (log injection).
+            "lang_hint": hint or ("auto" if language.strip() in ("", "auto") else "invalid"),
+            "lang_detected": detected,
+            "vendor": vendor,
+            "router_org": org_id,
+            "router_request": request_id,
+        },
+    )
+    if detected:
+        answer["language"] = detected
+    answer["vendor"] = vendor
+    return answer
 
 
 # ── H-46: the image endpoint and the speak endpoint (§6A.10c) ───────────────
@@ -12336,31 +12385,96 @@ def _try_provider_text(
     """
     cause = failed.__cause__
     raw = str(cause) if cause is not None else ""
+    secrets = [c.secret for c in credentials.values() if c is not None and c.secret]
     # A vendor can echo the key, the base URL (a token can sit in its query),
-    # or the key URL-encoded or JSON-escaped. Remove each form.
+    # or the key URL-encoded, form-encoded or JSON-escaped. Remove each form.
     needles: list[str] = []
-    for cred in credentials.values():
-        if cred is None:
-            continue
-        if cred.secret:
-            needles += [
-                cred.secret,
-                urllib.parse.quote(cred.secret, safe=""),
-                json.dumps(cred.secret)[1:-1],
-            ]
-        if cred.api_base:
-            needles.append(cred.api_base)
-    # Longest first, so a base URL that holds the key goes whole.
+    for secret in secrets:
+        needles += [
+            secret,
+            urllib.parse.quote(secret, safe=""),
+            urllib.parse.quote(secret),
+            urllib.parse.quote_plus(secret),
+            json.dumps(secret)[1:-1],
+            json.dumps(secret, ensure_ascii=False)[1:-1],
+        ]
+    needles += [c.api_base for c in credentials.values() if c is not None and c.api_base]
+    # Longest first, so a base URL that holds the key goes whole. A NUL marks
+    # each removal until the loop ends, so a short needle cannot eat a marker.
     for needle in sorted({n for n in needles if n}, key=len, reverse=True):
-        raw = raw.replace(needle, "[key]")
+        raw = _remove_needle(raw, needle)
+    raw = raw.replace("\0", "[key]")
+    # Task 2428: the key in base64, as in a Basic header with any user name.
+    raw = _scrub_base64(raw, secrets)
     # MS-2: a PARTIAL echo. A vendor can mask the middle of the key
     # ("sk-proj-****abcd") or quote a part of it. Both forms go.
     raw = _MASKED_KEY.sub("[key]", raw)
-    raw = _scrub_fragments(
-        raw, [c.secret for c in credentials.values() if c is not None and c.secret]
-    )
+    raw = _scrub_fragments(raw, secrets)
     raw = _KEY_SHAPE.sub("[key]", raw)
     return " ".join(raw.split())[:_TRY_ERROR_MAX]
+
+
+def _remove_needle(raw: str, needle: str) -> str:
+    """Replace each echo of one needle with the NUL marker (task 2428).
+
+    ⚠️ A short needle of letters only can sit inside an ordinary word
+    ("abcde" in "tabcdef"). Such a match stays when a letter touches BOTH of
+    its ends. Every other match goes, as before task 2428, so an echo glued
+    to a digit, a "_" or a "=" on one side still goes. Since CP-10 slice 1,
+    ``provider_keys.check_secret`` refuses a key shorter than 16 characters,
+    so only an older row or a hand-made row reaches this branch.
+    """
+    if len(needle) >= _FRAGMENT_MIN or not needle.isalpha():
+        return raw.replace(needle, "\0")
+    # ``str.isalpha`` and not a regex class: "\w" without digits also holds
+    # number signs such as "²" and "½", and those are no letters.
+    out: list[str] = []
+    done = 0
+    start = raw.find(needle)
+    while start != -1:
+        end = start + len(needle)
+        if raw[start - 1 : start].isalpha() and raw[end : end + 1].isalpha():
+            start = raw.find(needle, start + 1)
+            continue
+        out += [raw[done:start], "\0"]
+        done = end
+        start = raw.find(needle, end)
+    return "".join(out) + raw[done:]
+
+
+#: A run of base64 text, standard or URL-safe, with its padding.
+_B64_RUN = re.compile(r"[A-Za-z0-9+/_\-]{8,}=*")
+
+
+def _base64_cores(secret: str) -> list[str]:
+    """The base64 characters that only the key decides, at each of 3 offsets.
+
+    Base64 takes 3 bytes at a time, so text before the key ("user:" in a
+    Basic header) moves the key to one of 3 offsets. The first and last
+    characters of the key's part mix in the bytes around it. The core leaves
+    them out, so it matches whatever sits before or after the key.
+    """
+    data = secret.encode("utf-8")
+    cores: list[str] = []
+    for offset in range(3):
+        encoded = base64.b64encode(b"\0" * offset + data + b"\0\0").decode("ascii")
+        core = encoded[-(-8 * offset // 6) : (8 * (offset + len(data))) // 6]
+        if len(core) >= _FRAGMENT_MIN:
+            cores += [core, core.translate(_URLSAFE)]
+    return cores
+
+
+_URLSAFE = str.maketrans("+/", "-_")
+
+
+def _scrub_base64(raw: str, secrets: list[str]) -> str:
+    """Replace each base64 run that holds a key core, with the text around it."""
+    cores = [core for secret in secrets for core in _base64_cores(secret)]
+    if not cores:
+        return raw
+    return _B64_RUN.sub(
+        lambda m: "[key]" if any(c in m.group(0) for c in cores) else m.group(0), raw
+    )
 
 
 #: A key with its middle masked, as vendors echo it: "sk-proj-****abcd".

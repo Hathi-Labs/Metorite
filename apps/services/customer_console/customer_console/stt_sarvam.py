@@ -45,6 +45,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from customer_console.vendor_body import VendorBodyRefused, post_capped
+from customer_console.voice_language import detected_code, sarvam_params
 from customer_console.wav import read_wav, split_wav
 
 if TYPE_CHECKING:
@@ -181,7 +183,10 @@ class SarvamHandler:
                 extra={"router_model": payload.model, "router_org": payload.organization_id},
             )
             raise NativeProviderError(None, "model id is not a Sarvam id")
-        vendor_model, mode = parsed
+        vendor_model, id_mode = parsed
+        # VLANG-2: the member's language hint sets ``language_code`` and may
+        # change the mode for this clip. ``auto`` keeps the id's own mode.
+        language_code, mode = sarvam_params(payload.language, id_mode)
 
         clip = read_wav(payload.audio)
         if clip is None:
@@ -191,15 +196,21 @@ class SarvamHandler:
 
         parts = split_wav(clip, PART_SECONDS)
         texts: list[str] = []
+        detected: str | None = None
         url = (payload.api_base or SARVAM_API_BASE).rstrip("/") + SARVAM_PATH
         async with httpx.AsyncClient(transport=self._transport, timeout=payload.timeout) as client:
             for index, part in enumerate(parts):
-                text = await self._post_part(
-                    client, url, part, payload, vendor_model, mode, index, len(parts)
+                text, code = await self._post_part(
+                    client, url, part, payload, vendor_model, mode, index, len(parts),
+                    language_code,
                 )
                 if text:
                     texts.append(text)
-        return TranscriptResult(text=" ".join(texts), duration=clip.seconds)
+                # VLANG-3: the FIRST code that a part reports stands for the clip.
+                detected = detected or code
+        return TranscriptResult(
+            text=" ".join(texts), duration=clip.seconds, language=detected
+        )
 
     async def _post_part(
         self,
@@ -211,8 +222,10 @@ class SarvamHandler:
         mode: str,
         index: int,
         total: int,
-    ) -> str:
-        """Send one part and return its transcript, stripped.
+        language_code: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Send one part and return ``(transcript, detected code)``. The
+        transcript is stripped. The code is None unless the vendor sent one.
 
         A failure carries the vendor's status, and never its body. A part
         that fails after an earlier part served is logged with both counts,
@@ -220,13 +233,30 @@ class SarvamHandler:
         """
         from customer_console.handlers import NativeProviderError
 
+        form = {"model": vendor_model, "mode": mode}
+        if language_code:
+            form["language_code"] = language_code
         try:
-            response = await client.post(
+            response = await post_capped(
+                client,
                 url,
                 headers={KEY_HEADER: payload.api_key},
-                data={"model": vendor_model, "mode": mode},
+                data=form,
                 files={"file": (_part_name(payload.filename), part, "audio/wav")},
             )
+        except VendorBodyRefused as exc:
+            # No status, so the chain moves on. Task 2452.
+            _log.warning(
+                "stt_sarvam.body_refused",
+                extra={
+                    "vendor": SARVAM_PROVIDER,
+                    "reason": str(exc),
+                    "router_org": payload.organization_id,
+                    "router_request": payload.request_id,
+                },
+            )
+            self._note_partial(payload, index, total, None)
+            raise NativeProviderError(None, str(exc)) from exc
         except httpx.HTTPError as exc:
             # No status: a timeout or a dropped connection. Retryable.
             self._note_partial(payload, index, total, None)
@@ -244,9 +274,10 @@ class SarvamHandler:
         # handler. The vendor has charged for it, so another step would pay
         # a second vendor for the same clip.
         try:
-            text = _transcript(response.json())
+            body = response.json()
+            text = _transcript(body)
         except ValueError:
-            text = None
+            body, text = None, None
         if text is None:
             _log.error(
                 "handlers.vendor_unreadable",
@@ -258,7 +289,9 @@ class SarvamHandler:
                 },
             )
             raise NativeProviderError(None, "no transcript in the body", terminal=True)
-        return text.strip()
+        return text.strip(), detected_code(
+            body.get("language_code") if isinstance(body, dict) else None
+        )
 
     @staticmethod
     def _note_partial(

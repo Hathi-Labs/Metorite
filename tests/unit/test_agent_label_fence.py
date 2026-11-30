@@ -1048,6 +1048,66 @@ class TestTheJobGrantsNothing:
         assert not re.search(r"projects:|scope|admin|permission", got["description"])
 
 
+_REVIEW = re.compile(r"\breview_(?:verdict|round|pr)\b")
+
+
+class TestTheReviewRecordGrantsNothing:
+    """WS-SF SF-10 (software_factory.md §5.3). The review record of a review
+    job is display data. No visibility seam, run slot, claim gate or merge
+    gate reads it. The intended readers are the job code of ``agent_runs.py``
+    and the wire row of the edge."""
+
+    def test_no_visibility_seam_reads_the_record(self) -> None:
+        whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
+                 _ACB_COMMON / "tenant_redis.py", *sorted(_ACB_AUTH.rglob("*.py"))]
+        bad = [p.relative_to(_REPO).as_posix() for p in whole if _REVIEW.search(_read(p))]
+        for name in ("core.py", "filters.py", "claim_gate.py", "claim_scope.py",
+                     "refs.py", "tasks.py"):
+            if _REVIEW.search(_read(_GATEWAY / name)):
+                bad.append(name)
+        assert not bad, f"SF-10: a review record grants nothing. Remove it from: {bad}"
+
+    def test_no_run_slot_rule_reads_the_record(self) -> None:
+        names = (
+            "_OPEN_RUN_SQL", "_HOLDER_SQL", "_ADOPT_SQL", "_RESUME_KEY_SQL",
+            "_LOAD_TASK_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_RUN_SELECT",
+            "_open_run_args", "_gate_task", "_same_client", "_task_held", "_free",
+            "_take_over", "_agent_session", "_agent_connection", "_move_run",
+            "may_end_run", "person_may_end_sql", "may_answer_run",
+            "person_may_answer_sql", "holds_answer_role", "_reads_for_member",
+            "release_agent_run", "_release_locked", "start_agent_run",
+            "_parent_for_child", "_check_open_parent", "_child_writes_on")
+        bad = [name for name, body in
+               _named_sources(_GATEWAY / "agent_runs.py", names).items()
+               if _REVIEW.search(body)]
+        assert not bad, bad
+        # The intended readers do name it.
+        for sql in (agent_runs._MOVE_JOB_SQL, agent_runs._INSERT_CHILD_SQL,
+                    agent_runs.CHILD_COLUMNS):
+            assert _REVIEW.search(sql), sql
+
+    def test_only_the_job_code_names_the_record(self) -> None:
+        found = []
+        for top in ("apps", "packages"):
+            for path in sorted((_REPO / top).rglob("*.py")):
+                if "tests" in path.parts or ".venv" in path.parts:
+                    continue
+                if _REVIEW.search(_read(path)):
+                    found.append(path.relative_to(_REPO).as_posix())
+        assert found == [
+            "apps/services/agent_edge/agent_edge/tools.py",
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
+
+    def test_only_its_own_migration_names_the_record(self) -> None:
+        """No later file indexes or reads a column of the record."""
+        found = [p.name for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+                 if _REVIEW.search(_read(p))]
+        assert len(found) == 1, found
+        assert "ADD COLUMN IF NOT EXISTS review_verdict" in _read(_MIGRATIONS / found[0])
+        for index in _RUNS_INDEX.finditer(_read(_MIGRATIONS / found[0])):
+            assert not _REVIEW.search(index.group(0)), index.group(0)
+
+
 class TestTheJobMigration:
     """SW-116. Found by CONTENT, never by number (R1)."""
 

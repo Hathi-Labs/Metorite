@@ -592,6 +592,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.task_vector_jobs_skipped", error=type(exc).__name__)
     try:
+        # The stored triage verdict kind registers at import (WS-SF SF-3b,
+        # gateway/align/triage.py). Dark: the enqueue needs TRIAGE_VERDICT_ORGS.
+        # Its own try, for the reason above.
+        from gateway.align import triage as _align_triage  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.align_triage_jobs_skipped", error=type(exc).__name__)
+    try:
         # The headless turn (WS-AUTO AUTO-8a, gateway/jobs/headless_turn.py)
         # registers `auto.turn` at import, only with JOB_QUEUE on. Dark: no
         # code enqueues it, and HEADLESS_TURN_ORGS ships empty.
@@ -627,6 +634,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import provider_alerts as _provider_alerts  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The write-back kind of GitHub issues registers at import (WS-SF
+        # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
+        # (SF-8b), and GITHUB_WRITEBACK_ORGS ships empty. Its own try, as above.
+        from gateway import github_writeback as _github_writeback  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.github_writeback_jobs_skipped", error=type(exc).__name__)
     try:
         from gateway.jobs.worker import start_job_worker
         _log.info("gateway.job_worker", started=await start_job_worker())

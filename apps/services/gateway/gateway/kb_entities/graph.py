@@ -42,7 +42,11 @@ mail that the mail exists. The ``domain_company`` edge holds the match.
 form reads each phone in E.164 form (:data:`KEY_FORMS`). A national number
 takes the calling code of the org's own WhatsApp numbers, and a key that
 :data:`SHARED_KEY_MIN` records or more hold links nothing. With the org off
-the list, the sweep runs :data:`SWEEP_FORMS` as it did before KG-21.
+the list, the sweep runs :data:`SWEEP_FORMS` as it did before KG-21. On the
+same list, a GSTIN of a Books customer meets the GSTIN of the certified tax
+id field of a CRM company (:func:`tax_id_keys`, :func:`company_tax_keys`).
+That match runs in the pass of KG-20, because only that pass holds the keys
+of a Books customer.
 
 **Identifier rows follow the data.** An identifier row carries ``created_by``
 :data:`RESOLVER`. Each sweep sets its provenance and confidence to the match
@@ -721,9 +725,176 @@ def website_key(raw: Any) -> str:
     return host
 
 
+# ── The KG-21 tax id: an Indian GSTIN, behind GRAPH_KEYS_ORGS ───────────────
+#
+# A tax id joins a Books customer to a CRM company (``books_customer``). The
+# CRM side is the one text field of ``crm_companies.custom`` that an admin
+# certified as ``tax_id`` (SEM-22, ``routes/crm/questions.certified_tax_id_field``).
+# Only Python normalises a tax id, on both sides, so no SQL twin can disagree:
+# the statement compares the keys that :func:`tax_id_keys` made.
+#
+# The rule is strict on purpose. A wrong link joins two companies, and a
+# missed link costs only a review. So a value links only when it is a GSTIN
+# of the standard form with a correct check character.
+
+#: The 36 characters of the GSTIN check sum, in their order of value.
+_GSTIN_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+#: The standard GSTIN: a state code, a PAN, an entity number, ``Z`` and the
+#: check character. The forms of a TDS deductor, a non-resident and a UN body
+#: do not fit, so they link nothing.
+_GSTIN_SHAPE = re.compile(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
+#: The state codes of a GSTIN: 01 to 38, and 97 for the other territory.
+_GSTIN_STATES: frozenset[str] = frozenset(
+    {f"{n:02d}" for n in range(1, 39)} | {"97"})
+#: A value longer than this is free text, not a tax id field. It links nothing.
+TAX_ID_MAX_TEXT = 1000
+#: The characters that end one id in a list of ids.
+_TAX_SEGMENT = re.compile(r"[,;/|\r\n\t]+")
+#: The space that ends one word: a space, a form feed, a vertical tab or a
+#: no-break space. A tab and a new line end a part already.
+_TAX_WORD = re.compile(r"[ \f\v\u00a0]+")
+#: The characters that a member writes inside one id: a space, a no-break
+#: space, a hyphen and a full stop.
+_TAX_JOINER = re.compile(r"[ \u00a0.-]")
+#: A run of 15 ASCII letters and digits, with no letter or digit next to it.
+_TAX_RUN = re.compile(r"(?<![0-9A-Z])[0-9A-Z]{15}(?![0-9A-Z])")
+#: A label from a closed list at the start of a part, then a separator: one
+#: or more of ``.``, ``:``, ``#`` or ``-``, or a space. The label is
+#: ``GSTIN``, ``GSTN``, ``GST`` or ``GST IN``, with an optional ``NO``,
+#: ``NUMBER``, ``NUM`` or ``ID``. A label glued to the id (``GSTIN27...``)
+#: has no separator, so it does not match.
+_TAX_LABEL = re.compile(
+    r"^[ \f\v\u00a0]*(?:GSTIN|GSTN|GST(?:[ \u00a0]*IN)?)"
+    r"(?:[ \u00a0]*(?:NUMBER|NUM|NO|ID))?"
+    r"(?:[ \f\v\u00a0]*[.:#-]+[ \f\v\u00a0]*|[ \f\v\u00a0]+)")
+#: One note in brackets at the end of a part, such as ``(Maharashtra)``.
+_TAX_NOTE = re.compile(r"[ \f\v\u00a0]*\([^()]*\)[ \f\v\u00a0]*$")
+#: ASCII ``a`` to ``z`` to upper case, and nothing else. ``str.upper`` maps
+#: some letters outside ASCII to ASCII (U+0131 to ``I``), so it is not used.
+_ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def gstin_check(first14: str) -> str:
+    """The check character of the first 14 characters of a GSTIN (the
+    modulus 36 rule of the GST network)."""
+    total = 0
+    for i, ch in enumerate(first14):
+        product = _GSTIN_ALPHABET.index(ch) * (1 if i % 2 == 0 else 2)
+        total += product // 36 + product % 36
+    return _GSTIN_ALPHABET[(36 - total % 36) % 36]
+
+
+def valid_gstin(key: str) -> bool:
+    """True when *key* is a GSTIN of the standard form: the shape, a known
+    state code, the check character, and no placeholder PAN (five equal
+    letters, or the digits ``0000``)."""
+    if not isinstance(key, str) or not _GSTIN_SHAPE.fullmatch(key):
+        return False
+    if key[:2] not in _GSTIN_STATES:
+        return False
+    letters, digits = key[2:7], key[7:11]
+    if len(set(letters)) == 1 or digits == "0000":
+        return False
+    return gstin_check(key[:14]) == key[14]
+
+
+def tax_id_keys(raw: Any) -> frozenset[str]:
+    """The GSTIN keys of one stored value, in upper case with no space,
+    hyphen or full stop. Pure. Empty when the value holds no valid GSTIN.
+
+    A comma, a semicolon, a slash, a bar, a tab or a new line ends one part.
+    Each part is tried in two steps, and no step joins characters of two
+    words unless the whole rest of the part is one id:
+
+    1. The part less one label of :data:`_TAX_LABEL` at its start and one
+       note of :data:`_TAX_NOTE` at its end. With each joiner removed, that
+       rest must be exactly one valid GSTIN
+       (``GSTIN: 27 AAPFU 0939 F1ZV (Maharashtra)``, ``GST No.27AAPFU0939F1ZV``).
+    2. Else each word alone, with its joiners removed. A run of 15 letters
+       and digits with no letter or digit next to it must be a valid GSTIN.
+
+    So an unknown label (``Ref 27 AAPFU 0939 F1ZV``), more text after the id,
+    or an id cut by a comma links nothing.
+
+    Two GSTINs with different PANs name two legal entities. So the value
+    links nothing when :func:`pans_anywhere` finds any PAN shape in it other
+    than the PAN of the ids that the two steps found. That check sees every
+    id of the value, also one that the two steps do not take. A value longer
+    than :data:`TAX_ID_MAX_TEXT` links nothing.
+    """
+    if not isinstance(raw, str) or len(raw) > TAX_ID_MAX_TEXT:
+        return frozenset()
+    found: set[str] = set()
+    for part in _TAX_SEGMENT.split(raw.translate(_ASCII_UPPER)):
+        rest = _TAX_NOTE.sub("", _TAX_LABEL.sub("", part, count=1), count=1)
+        whole = _TAX_JOINER.sub("", rest)
+        if valid_gstin(whole):
+            found.add(whole)
+            continue
+        for word in _TAX_WORD.split(part):
+            for run in _TAX_RUN.findall(_TAX_JOINER.sub("", word)):
+                if valid_gstin(run):
+                    found.add(run)
+    pans = {k[2:12] for k in found}
+    if len(pans) != 1:
+        return frozenset()
+    # The refusal is loose on purpose: it can only cause a missed link.
+    if pans_anywhere(raw) - pans:
+        return frozenset()
+    return frozenset(found)
+
+
+#: Each character that is not an ASCII letter or digit, after upper case.
+_NOT_ALNUM = re.compile(r"[^0-9A-Z]+")
+#: A PAN shape that starts at any place, so the runs can overlap.
+_PAN_ANYWHERE = re.compile(r"(?=([A-Z]{5}[0-9]{4}[A-Z]))")
+
+
+def pans_anywhere(raw: str) -> set[str]:
+    """Each PAN shape (five letters, four digits, a letter) at any place of
+    *raw* after ASCII upper case and with EVERY other character removed.
+    Pure. It is the loose detector of :func:`tax_id_keys`: it joins all the
+    words, so it also sees an id with spaces, hyphens or full stops, an id in
+    a note, and an id with a wrong check character. It can find a shape that
+    is no id (``SUITE1201B`` from ``Suite 1201 B``). That only refuses a
+    value, so it can only cause a missed link."""
+    glued = _NOT_ALNUM.sub("", raw.translate(_ASCII_UPPER))
+    return {m.group(1) for m in _PAN_ANYWHERE.finditer(glued)}
+
+
+#: The text of the certified tax id field of each CRM company of the org. Only
+#: a JSON string counts. :func:`company_tax_keys` normalises it in Python.
+_COMPANY_TAX_SQL = (
+    "SELECT co.id::text AS t, co.custom ->> CAST(:field AS text) AS v "
+    "FROM crm_companies co WHERE co.organization_id = CAST(:org AS uuid) "
+    "AND jsonb_typeof(co.custom -> CAST(:field AS text)) = 'string'"
+)
+
+
+async def company_tax_keys(db: Any, org: str) -> list[tuple[str, str]]:
+    """The ``(company id, GSTIN key)`` pairs of *org*, or ``[]``.
+
+    *db* is the tenant session of the job, and *org* is the org of the job.
+    It is ``[]`` with the org off ``GRAPH_KEYS_ORGS``, and when
+    ``certified_tax_id_field`` gives None: no answer, a removed answer, a gone
+    field, or the SEM-22 switches off. Then no tax id links, and the next full
+    pass deletes each tax id row of before (an identifier row follows the
+    data). A removed row stays removed (§4.4)."""
+    if not keys_allowed(org):
+        return []
+    from gateway.routes.crm.questions import certified_tax_id_field
+
+    field_key = await certified_tax_id_field(db, org)
+    if not field_key:
+        return []
+    rows = (await db.execute(text(_COMPANY_TAX_SQL), {"org": org, "field": field_key})).fetchall()
+    return sorted({(str(r[0]), key) for r in rows for key in tax_id_keys(r[1])})
+
+
 #: The kinds of key of a Books customer, and the prefix of each in the
-#: contact form. The prefix keeps an address and a phone apart.
-CONNECTION_KEY_KINDS: tuple[str, ...] = ("address", "phone", "domain")
+#: contact form. The prefix keeps an address and a phone apart. A ``tax_id``
+#: key joins a company only (KG-21).
+CONNECTION_KEY_KINDS: tuple[str, ...] = ("address", "phone", "domain", "tax_id")
 
 #: The source end and its keys of the contact form: two bound arrays.
 _CONNECTION_IDS = (
@@ -759,14 +930,33 @@ _CONNECTION_CONTACTS = (
     "SELECT p.s AS s, p.t AS t, p.n AS n FROM per p WHERE p.tk = 'contact'"
 )
 
-#: Each company that a domain of a customer names, by the one KG-5 host rule.
-#: ``n`` counts the companies of one customer, so two give AMBIGUOUS rows.
+#: The GSTIN keys of the CRM companies of the org (:func:`company_tax_keys`),
+#: each with ``n``: the companies that hold the key. A row names a company of
+#: the org only, so a bound id of another org gives no row.
+_TAX_COMPANIES = (
+    "SELECT c.t, c.k, count(*) OVER (PARTITION BY c.k) AS n FROM ("
+    "SELECT DISTINCT x.t, x.k FROM unnest(CAST(:tax_ct AS text[]), "
+    "CAST(:tax_ck AS text[])) AS x(t, k) "
+    "JOIN crm_companies co ON co.id = CAST(x.t AS uuid) "
+    "AND co.organization_id = CAST(:org AS uuid)) AS c"
+)
+
+#: Each company that a domain or a tax id of a customer names. The domain
+#: takes the one KG-5 host rule. A GSTIN that :data:`SHARED_KEY_MIN`
+#: companies or more hold names no company (KG-21). ``n`` counts the DISTINCT
+#: companies of one customer over BOTH kinds of key, so a domain that names
+#: one company and a tax id that names another give AMBIGUOUS rows for both,
+#: never two rows at 1.0 (as the contact form, review of KG-20, P1).
 _CONNECTION_COMPANIES = (
     "SELECT m.s AS s, m.t AS t, count(*) OVER (PARTITION BY m.s) AS n FROM ("
-    "SELECT DISTINCT i.s, o.t FROM unnest(CAST(:conn_ds AS text[]), "
+    "SELECT i.s, o.t FROM unnest(CAST(:conn_ds AS text[]), "
     "CAST(:conn_dk AS text[])) AS i(s, k) "
     f"JOIN ({_ONE_COMPANY_HOSTS}) AS o ON o.k = i.k "
-    "WHERE CAST(:org AS uuid) IS NOT NULL) AS m"
+    "WHERE CAST(:org AS uuid) IS NOT NULL "
+    "UNION SELECT j.s, c.t FROM unnest(CAST(:conn_ts AS text[]), "
+    "CAST(:conn_tk AS text[])) AS j(s, k) "
+    f"JOIN ({_TAX_COMPANIES}) AS c ON c.k = j.k WHERE c.n < {int(SHARED_KEY_MIN)}"
+    ") AS m"
 )
 
 #: The two forms of ``books_customer`` (§4.1). One form for each target kind,
@@ -793,11 +983,20 @@ async def write_connection_edges(db: Any, org: str,
     reconciles its own rows: a row whose record or match is gone is deleted,
     and each other row takes the count of today. A removed row keeps its key,
     so no pass writes it again (§4.4).
+
+    KG-21: a ``tax_id`` key meets the GSTIN keys of the certified CRM field
+    (:func:`company_tax_keys`). With the org off ``GRAPH_KEYS_ORGS``, or no
+    certified field, the tax ids meet nothing, so the company form gives
+    what KG-20 gave. The row of a tax id match is a ``books_customer`` row
+    like each other: the relation, the provenance and the confidence are its
+    reason (§13.5). No row holds the tax id.
     """
     contact_s: list[str] = []
     contact_k: list[str] = []
     domain_s: list[str] = []
     domain_k: list[str] = []
+    tax_s: list[str] = []
+    tax_k: list[str] = []
     for source_id, kind, key in keys:
         if not source_id or not key:
             continue
@@ -810,15 +1009,37 @@ async def write_connection_edges(db: Any, org: str,
         elif kind == "domain":
             domain_s.append(source_id)
             domain_k.append(key)
+        elif kind == "tax_id":
+            if valid_gstin(key):  # a caller key of another shape links nothing
+                tax_s.append(source_id)
+                tax_k.append(key)
         else:
             raise ValueError(f"not a key kind: {kind!r}")
+    # KG-21: the tax ids of the CRM side. With no Books tax id there is
+    # nothing to meet, so the certified field is not read. A failed read
+    # skips the company form, so its rows of before stay as they are.
+    companies: list[tuple[str, str]] = []
+    skip_company = False
+    if tax_s:
+        try:
+            async with db.begin_nested():
+                companies = await company_tax_keys(db, org)
+        except Exception as exc:
+            _log.warning("graph.connections.tax_read_failed", error=type(exc).__name__)
+            skip_company = True
+    if not companies:
+        tax_s, tax_k = [], []
     extra = await _calling_params(db, org) | {
         "conn_s": contact_s, "conn_k": contact_k,
-        "conn_ds": domain_s, "conn_dk": domain_k}
+        "conn_ds": domain_s, "conn_dk": domain_k,
+        "conn_ts": tax_s, "conn_tk": tax_k,
+        "tax_ct": [t for t, _ in companies], "tax_ck": [k for _, k in companies]}
     result = SweepResult()
     for form in CONNECTION_FORMS:
         check_form(form)  # a bad form is a code defect: it raises, never logs
         name = f"{form.relation}:{form.target_kind}"
+        if skip_company and form.target_kind == "company":
+            continue
         try:
             async with db.begin_nested():
                 updated, deleted = await _reconcile(db, org, form, extra)
@@ -1822,6 +2043,7 @@ __all__ = [
     "STRUCTURAL_FORMS",
     "SWEEP_FORMS",
     "SWEEP_KIND",
+    "TAX_ID_MAX_TEXT",
     "DefaultCode",
     "Edge",
     "EdgeForm",
@@ -1835,15 +2057,18 @@ __all__ = [
     "address_key",
     "calling_code",
     "check_form",
+    "company_tax_keys",
     "confirm_edge",
     "default_code",
     "domain_key",
     "e164_keys",
     "edge_set",
     "group_rows",
+    "gstin_check",
     "keys_allowed",
     "neighbour_edges",
     "org_default_code",
+    "pans_anywhere",
     "read_edges",
     "remove_edge",
     "restore_edge",
@@ -1857,7 +2082,9 @@ __all__ = [
     "sweep_forms",
     "sweep_job",
     "sweep_org",
+    "tax_id_keys",
     "unconfirm_edge",
+    "valid_gstin",
     "website_key",
     "write_connection_edges",
 ]

@@ -756,3 +756,391 @@ async def test_with_the_keys_off_the_sweep_runs_the_kg5_statements(keys) -> None
             if "wa_accounts" not in s and graph.KEY_FORMS[0].select not in s]
     phone = graph._PHONE_FORM.select
     assert rest == [(s, p) for s, p in off.seen if phone not in s]
+
+
+# ── KG-21: the tax id half (a GSTIN), behind GRAPH_KEYS_ORGS ────────────────
+#
+# Fence `kg21-tax-id-strict`: only a GSTIN of the standard form with a correct
+# check character links. Python makes every tax id key, on the Books side and
+# on the CRM side, so no SQL twin can disagree with it. The R8 half is in
+# `test_kg_resolve_r8.py`.
+
+_A36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _check(first14: str) -> str:
+    """The check character, written again here so the test does not read
+    the code that it tests."""
+    total = 0
+    for i, ch in enumerate(first14):
+        p = _A36.index(ch) * (2 if i % 2 else 1)
+        total += p // 36 + p % 36
+    return _A36[(36 - total % 36) % 36]
+
+
+def _gstin(state: str, pan: str, entity: str = "1") -> str:
+    head = f"{state}{pan}{entity}Z"
+    return head + _check(head)
+
+
+#: Three GSTINs from public records. Their check characters prove the rule.
+_REAL = ("27AAPFU0939F1ZV", "29AAGCB7383J1Z4", "07AAGFF2194N1Z1")
+_G = _REAL[0]
+#: The same PAN in another state: the same legal entity.
+_G_KA = _gstin("29", "AAPFU0939F")
+
+
+def test_the_gstin_check_character_matches_public_records() -> None:
+    for real in _REAL:
+        assert graph.gstin_check(real[:14]) == real[14] == _check(real[:14]), real
+        assert graph.valid_gstin(real)
+    assert _G_KA != _G and graph.valid_gstin(_G_KA)
+
+
+def _swap_last(key: str) -> str:
+    return key[:14] + ("0" if key[14] != "0" else "1")
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    # The forms that link: case, spaces, hyphens, full stops, a label, a note.
+    (_G, {_G}),
+    (_G.lower(), {_G}),
+    (" 27 AAPFU 0939 F1ZV ", {_G}),
+    ("27-AAPFU-0939-F1Z-V", {_G}),
+    ("27.AAPFU.0939.F1ZV.", {_G}),
+    ("27\u00a0AAPFU\u00a00939\u00a0F1ZV", {_G}),
+    ("GSTIN: " + _G, {_G}),
+    ("GSTIN:" + _G, {_G}),
+    ("GSTIN No. " + _G + " (Maharashtra)", {_G}),
+    # A label of the closed list before a spaced or a hyphenated id, and a
+    # full stop that ends the label (F1 and P3 of the KG-21 review).
+    ("GSTIN: 27 AAPFU 0939 F1ZV", {_G}),
+    ("gstin: 27 aapfu 0939 f1zv", {_G}),
+    ("GSTIN 27-AAPFU-0939-F1ZV", {_G}),
+    ("GST No.27AAPFU0939F1ZV", {_G}),
+    ("GST NO. 27-AAPFU-0939-F1ZV", {_G}),
+    ("GST IN: 27AAPFU0939F1ZV", {_G}),
+    ("GSTN # 27 AAPFU 0939 F1ZV", {_G}),
+    ("GST Number - 27 AAPFU 0939 F1ZV", {_G}),
+    ("GSTIN: 27 AAPFU 0939 F1ZV (Maharashtra)", {_G}),
+    ("27 AAPFU 0939 F1ZV (Maharashtra)", {_G}),
+    ("Note 27AAPFU0939F1ZV", {_G}),         # one whole word is an id
+    # No join across a boundary: an unknown label before a spaced id, more
+    # text after it, an id cut by a comma, a label not at the start, a digit
+    # more, a glued label, and a wrong check character all link nothing.
+    ("Ref 27 AAPFU 0939 F1ZV", set()),
+    ("Note: 27 AAPFU 0939 F1ZV", set()),
+    ("GSTIN: 27 AAPFU 0939 F1ZV and more", set()),
+    ("GSTIN: 27 AAPFU 0939 F1ZV 5", set()),
+    ("GSTIN: 27AAPFU, 0939F1ZV", set()),
+    ("GSTIN: 27 AAPFU / 0939 F1ZV", set()),
+    ("XGSTIN: 27 AAPFU 0939 F1ZV", set()),
+    ("Old GSTIN: 27 AAPFU 0939 F1ZV", set()),
+    ("GSTIN27 AAPFU 0939 F1ZV", set()),
+    ("GSTIN: 27 AAPFU 0939 F1ZW", set()),
+    ("27 AAPFU 0939 F1ZV 29 AAPFU 0939 F1Z", set()),
+    # F3: a second id of another PAN anywhere refuses the whole value: in a
+    # note, with spaces, after a full stop, or with a wrong check character.
+    (f"{_G} (parent {_REAL[1]})", set()),
+    (f"GSTIN: {_G} (old: {_REAL[1]})", set()),
+    (f"{_G} 29 AAGCB 7383 J1Z4", set()),
+    (f"GSTIN: {_G}. Parent GSTIN: 29 AAGCB7383J1Z4", set()),
+    (f"{_G} (parent 29-AAGCB-7383-J1Z9)", set()),   # a wrong check character
+    (f"{_G} PAN AAGCB7383J", set()),                # a PAN alone
+    # The price of the loose check: a PAN shape that is no id refuses too.
+    (f"GSTIN {_G}, Suite 1201 B", set()),
+    # The same PAN in the note still links (one legal entity).
+    (f"{_G} (Karnataka {_G_KA})", {_G}),
+    # Several ids of one legal entity (one PAN) give each key.
+    (f"{_G}, {_G_KA}", {_G, _G_KA}),
+    (f"{_G}; {_G_KA}", {_G, _G_KA}),
+    (f"{_G}\n{_G_KA}", {_G, _G_KA}),
+    (f"{_G} / {_G_KA}", {_G, _G_KA}),
+    (f"{_G} {_G_KA}", {_G, _G_KA}),
+    # Two PANs are two legal entities: the value links nothing.
+    (f"{_G}, {_REAL[1]}", set()),
+    (f"{_G} and {_REAL[1]}", set()),
+    # Placeholders and junk link nothing.
+    ("NA", set()), ("N/A", set()), ("0000", set()), ("URD", set()),
+    ("Unregistered", set()), ("unregistered business", set()), ("-", set()),
+    ("000000000000000", set()), ("AAAAAAAAAAAAAAA", set()),
+    ("22AAAAA0000A1Z5", set()),             # the sample of the GST portal
+    (_gstin("22", "AAAAA0000A"), set()),    # the same, with a true check
+    (_gstin("27", "AAAAA1234F"), set()),    # five equal letters
+    (_gstin("27", "ABCDE0000F"), set()),    # the digits 0000
+    # A malformed id links nothing.
+    (_swap_last(_G), set()),                # a wrong check character
+    (_G[:-1], set()),                       # 14 characters
+    (_G + "1", set()),                      # 16 characters
+    ("GSTIN" + _G, set()),                  # a label glued to the id
+    (_gstin("00", "AAPFU0939F"), set()),    # no state 00
+    (_gstin("39", "AAPFU0939F"), set()),    # no state 39
+    (_gstin("99", "AAPFU0939F"), set()),    # a centre id: not the standard form
+    (_gstin("27", "AAPFU0939F", "0"), set()),  # entity number 0
+    ("27AAPFU0939F1AV", set()),             # no Z
+    ("AAPFU0939F", set()),                  # a PAN alone is no GSTIN
+    # Letters outside ASCII never fold to ASCII.
+    (_gstin("27", "AAIFU0939F").replace("I", "\u0131"), set()),
+    (_gstin("27", "AASFU0939F").replace("S", "\u017f"), set()),
+    # No text, or too much text.
+    (None, set()), ("", set()), (27, set()), (["x"], set()),
+    ("x" * graph.TAX_ID_MAX_TEXT + " " + _G, set()),
+])
+def test_the_tax_id_normaliser(raw: Any, want: set[str]) -> None:
+    assert graph.tax_id_keys(raw) == frozenset(want)
+
+
+def test_the_values_of_the_r8_fixtures_give_the_keys_that_r8_expects() -> None:
+    """Each CRM value that ``test_kg_resolve_r8.py`` seeds, against the pure
+    rule. So a hermetic run finds what the R8 run would find."""
+    from tests.unit import test_kg_resolve_r8 as r8
+
+    g1, g2 = r8.G1, r8.G2
+    assert graph.valid_gstin(g1) and graph.valid_gstin(g2) and g1[2:12] != g2[2:12]
+    g1_ka = r8._restate(g1, "29")
+    assert graph.valid_gstin(g1_ka) and g1_ka[2:12] == g1[2:12]
+    links = {
+        r8.G1_TYPED: {g1},                  # the fixture company of each org
+        g1: {g1}, g2: {g2},                 # the Books keys and the new field
+        g1.lower(): {g1},                   # the shared case
+        f"{g1}, {g1_ka}": {g1, g1_ka},      # the twin: one PAN, two states
+    }
+    for value, want in links.items():
+        assert graph.tax_id_keys(value) == frozenset(want), value
+    # The junk case: no value is a candidate.
+    for value in ("NA", "URD", "Unregistered", "0" * 15, g1[:14] + "?", g1 + "1",
+                  f"{g1}, {g2}"):
+        assert graph.tax_id_keys(value) == frozenset(), value
+
+
+def test_a_tax_id_key_is_its_own_normal_form() -> None:
+    """A key that the normaliser made gives itself again, so a second pass
+    of the Books side and the CRM side meet."""
+    for key in (*_REAL, _G_KA):
+        assert graph.tax_id_keys(key) == frozenset({key})
+
+
+def test_the_company_form_meets_the_tax_ids_with_one_count_for_each_customer() -> None:
+    (form,) = [f for f in graph.CONNECTION_FORMS if f.target_kind == "company"]
+    sel = form.select
+    # The domain and the tax id are one set of candidates for each customer.
+    assert "UNION SELECT j.s, c.t FROM unnest(CAST(:conn_ts AS text[])" in sel
+    assert sel.startswith("SELECT m.s AS s, m.t AS t, count(*) OVER (PARTITION BY m.s) AS n")
+    # A GSTIN that five companies hold names none. Two to four: AMBIGUOUS.
+    assert f"WHERE c.n < {graph.SHARED_KEY_MIN}" in sel
+    assert "count(*) OVER (PARTITION BY c.k) AS n" in graph._TAX_COMPANIES
+    # A bound company id names a company of the org only.
+    assert ("JOIN crm_companies co ON co.id = CAST(x.t AS uuid) "
+            "AND co.organization_id = CAST(:org AS uuid)") in sel
+    # No SQL normalises a tax id: the statement compares bound keys only.
+    assert "upper(" not in sel.lower() and "regexp" not in graph._TAX_COMPANIES
+    assert "tax_id" in graph.CONNECTION_KEY_KINDS
+
+
+def test_the_company_tax_read_names_the_org_and_reads_a_string_only() -> None:
+    sql = graph._COMPANY_TAX_SQL
+    assert "co.organization_id = CAST(:org AS uuid)" in sql
+    assert "jsonb_typeof(co.custom -> CAST(:field AS text)) = 'string'" in sql
+    assert "FROM crm_companies co" in sql
+
+
+class _TaxDb(_SweepDb):
+    """A session whose company read answers *rows*."""
+
+    def __init__(self, rows: list[tuple[str, Any]]) -> None:
+        super().__init__()
+        self.rows = rows
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+        self.seen.append((str(stmt), dict(params)))
+        rows = self.rows if "FROM crm_companies co WHERE" in str(stmt) else []
+
+        class _R:
+            rowcount = 0
+
+            def fetchall(self) -> list[Any]:
+                return rows
+
+        return _R()
+
+
+def _certified(monkeypatch: Any, value: Any) -> list[str]:
+    from gateway.routes.crm import questions
+
+    asked: list[str] = []
+
+    async def fake(db: Any, org: str) -> Any:
+        asked.append(org)
+        return value
+
+    monkeypatch.setattr(questions, "certified_tax_id_field", fake)
+    return asked
+
+
+_ORG = "11111111-1111-4111-8111-111111111111"
+_CO1, _CO2 = "aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002"
+
+
+async def test_the_company_tax_keys_need_the_keys_switch_and_a_certified_field(
+        keys, monkeypatch) -> None:
+    rows = [(_CO1, f"GSTIN: {_G} / {_G_KA}"), (_CO2, "NA"),
+            ("aaaaaaaa-0000-4000-8000-000000000003", f"{_G}, {_REAL[1]}")]
+    # The keys switch off: no read of the certified field, and no SQL.
+    keys("")
+    asked = _certified(monkeypatch, "GSTIN_No")
+    db = _TaxDb(rows)
+    assert await graph.company_tax_keys(db, _ORG) == []
+    assert asked == [] and db.seen == []
+    # On, with no certified field: no SQL of the companies.
+    keys(_ORG)
+    asked = _certified(monkeypatch, None)
+    db = _TaxDb(rows)
+    assert await graph.company_tax_keys(db, _ORG) == []
+    assert asked == [_ORG] and db.seen == []
+    # On, with a certified field: the org and the key are bound, and Python
+    # normalises each value. NA and a value with two PANs give nothing.
+    asked = _certified(monkeypatch, "GSTIN_No")
+    db = _TaxDb(rows)
+    assert await graph.company_tax_keys(db, _ORG) == sorted({(_CO1, _G), (_CO1, _G_KA)})
+    ((sql, params),) = db.seen
+    assert sql == graph._COMPANY_TAX_SQL and params == {"org": _ORG, "field": "GSTIN_No"}
+
+
+async def test_the_writer_reads_the_certified_field_only_for_a_books_tax_id(
+        keys, monkeypatch) -> None:
+    keys(_ORG)
+    called: list[str] = []
+
+    async def companies(db: Any, org: str) -> list[tuple[str, str]]:
+        called.append(org)
+        return [(_CO1, _G)]
+
+    monkeypatch.setattr(graph, "company_tax_keys", companies)
+    src = "0b0e8c1e-5c7a-4f6e-9a35-c3d0c0de3a01:1"
+    (company_form,) = [f for f in graph.CONNECTION_FORMS if f.target_kind == "company"]
+
+    # No tax id from Books (or only a malformed one): no read, empty arrays.
+    for triples in ([(src, "domain", "acme.example")], [(src, "tax_id", "NA")]):
+        db = _SweepDb()
+        await graph.write_connection_edges(db, _ORG, triples)
+        assert called == []
+        company = [p for s, p in db.seen if company_form.select in s]
+        assert len(company) == 3  # the delete, the update and the insert
+        assert all(p["conn_ts"] == [] and p["tax_ct"] == [] for p in company)
+
+    # A Books GSTIN: the CRM keys are read once and bound.
+    db = _SweepDb()
+    await graph.write_connection_edges(db, _ORG, [(src, "tax_id", _G)])
+    assert called == [_ORG]
+    company = [p for s, p in db.seen if company_form.select in s]
+    assert len(company) == 3
+    assert all(p["conn_ts"] == [src] and p["conn_tk"] == [_G] and p["tax_ct"] == [_CO1]
+               and p["tax_ck"] == [_G] for p in company)
+
+
+async def test_a_certified_field_that_goes_away_meets_nothing(keys, monkeypatch) -> None:
+    """With no certified field the tax ids meet nothing. The company form
+    still runs, so its reconcile deletes each tax id row of before (an
+    identifier row follows the data). A removed row is never touched."""
+    keys(_ORG)
+    _certified(monkeypatch, None)
+    src = "0b0e8c1e-5c7a-4f6e-9a35-c3d0c0de3a01:1"
+    db = _SweepDb()
+    await graph.write_connection_edges(db, _ORG, [(src, "tax_id", _G)])
+    (company_form,) = [f for f in graph.CONNECTION_FORMS if f.target_kind == "company"]
+    company = [(s, p) for s, p in db.seen if company_form.select in s]
+    assert len(company) == 3
+    assert all(p["conn_ts"] == [] and p["tax_ct"] == [] for _s, p in company)
+    deletes = [s for s, _p in company if s.startswith("DELETE FROM kb_links")]
+    assert len(deletes) == 1 and "l.removed_at IS NULL" in deletes[0]
+
+
+async def test_a_failed_tax_read_keeps_the_company_rows(keys, monkeypatch) -> None:
+    keys(_ORG)
+
+    async def broken(db: Any, org: str) -> list[tuple[str, str]]:
+        raise RuntimeError("the read failed")
+
+    monkeypatch.setattr(graph, "company_tax_keys", broken)
+    src = "0b0e8c1e-5c7a-4f6e-9a35-c3d0c0de3a01:1"
+    db = _SweepDb()
+    result = await graph.write_connection_edges(
+        db, _ORG, [(src, "tax_id", _G), (src, "address", "a@acme.example")])
+    (company_form,) = [f for f in graph.CONNECTION_FORMS if f.target_kind == "company"]
+    (contact_form,) = [f for f in graph.CONNECTION_FORMS if f.target_kind == "contact"]
+    assert not any(company_form.select in s for s, _p in db.seen), "no delete of a company row"
+    assert sum(contact_form.select in s for s, _p in db.seen) == 3
+    assert "books_customer:company" not in result.written
+
+
+def _fuzz_id(rng: Any, pan: str) -> str:
+    state = rng.choice(["07", "27", "29", "33", "36"])
+    return _gstin(state, pan, rng.choice("123456789AB"))
+
+
+def _fuzz_render(rng: Any, key: str) -> str:
+    """One id as a member may type it: plain, spaced, hyphenated, dotted,
+    in lower case, or with a wrong check character."""
+    groups = [key[:2], key[2:7], key[7:11], key[11:]]
+    form = rng.randrange(6)
+    if form == 1:
+        out = " ".join(groups)
+    elif form == 2:
+        out = "-".join(groups)
+    elif form == 3:
+        out = ".".join(groups)
+    elif form == 4:
+        out = key[:14] + ("0" if key[14] != "0" else "1")
+    else:
+        out = key
+    return out.lower() if rng.random() < 0.3 else out
+
+
+_LABELS = ("", "GSTIN: ", "GSTIN ", "GST No.", "GST NO. ", "GSTN # ", "GST IN: ",
+           "Ref ", "Note: ", "gstin:")
+_MIDDLES = (" ", ", ", "; ", " / ", " | ", "\n", "\t", " and ", ". ", " (parent ",
+            " (old: ", ". Parent GSTIN: ", " - ", " ", "\u00a0")
+
+
+def _pan(rng: Any) -> str:
+    letters = "".join(rng.choice("ABCDEFGHJKLMNPRSTUVWXYZ") for _ in range(5))
+    return letters + f"{rng.randrange(1, 10000):04d}" + rng.choice("ABCDEFGHJKLMNPRSTUVWXYZ")
+
+
+def test_fuzz_two_pans_never_link() -> None:
+    """F3: values with ids of two different PANs, under random labels,
+    joiners, separators and notes. None links. Seeded and bounded."""
+    import random
+
+    rng = random.Random(4176)
+    for _ in range(5000):
+        p1, p2 = _pan(rng), _pan(rng)
+        if p1 == p2:
+            continue
+        one = _fuzz_render(rng, _fuzz_id(rng, p1))
+        two = _fuzz_render(rng, _fuzz_id(rng, p2))
+        if rng.random() < 0.5:
+            one, two = two, one
+        middle = rng.choice(_MIDDLES)
+        value = rng.choice(_LABELS) + one + middle + rng.choice(("", "GSTIN: ")) + two
+        if "(" in middle:
+            value += ")"
+        assert graph.tax_id_keys(value) == frozenset(), value
+
+
+def test_fuzz_one_pan_in_two_states_still_links() -> None:
+    """Two branches of one legal entity (one PAN): a list of plain or spaced
+    ids under a label of the closed list links both."""
+    import random
+
+    rng = random.Random(4177)
+    for _ in range(2000):
+        pan = _pan(rng)
+        a, b = _gstin("27", pan), _gstin("29", pan)
+        if not (graph.valid_gstin(a) and graph.valid_gstin(b)):
+            continue  # a placeholder PAN
+        render = (lambda k: " ".join([k[:2], k[2:7], k[7:11], k[11:]])) if (
+            rng.random() < 0.5) else (lambda k: k)
+        sep = rng.choice((", ", "; ", "\n", " / ", " | "))
+        value = rng.choice(("", "GSTIN: ", "GST No.")) + render(a) + sep + render(b)
+        assert graph.tax_id_keys(value) == frozenset({a, b}), value

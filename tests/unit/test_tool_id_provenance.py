@@ -76,6 +76,10 @@ PRINTED: dict[str, tuple[str, list[str]]] = {
     # Agent questions: the run and the option ids that answer_agent_question takes.
     "run_id": ("run_id:", ["skill_projects.reads:_question_lines"]),
     "option_ids": ("option['id']", ["skill_projects.reads:_option_text"]),
+    # AP-10a (task 4371): withdraw_ask with no ask_id reads the asks of the
+    # member on the task. With several open asks it prints each ask_id and
+    # takes no action, so the model reads the id before it gives one.
+    "ask_id": ("ask_id: {a.get('id')}", ["skill_projects.guarded:withdraw_ask"]),
 }
 
 #: Ids that have their own resolver or a second reader. Each entry has a reason.
@@ -92,6 +96,8 @@ CRM_PRINTED: dict[str, tuple[str, list[str]]] = {
     "record_id": ("(id=", ["_row_line"]),
     "deal_id": ("(id=", ["_row_line"]),
     "lead_id": ("(id=", ["_row_line"]),
+    # P-3g (task 3957): search_crm prints each contact id.
+    "contact_id": ("(id=", ["_row_line"]),
     "activity_id": ("activity id", ["get_timeline"]),
     "pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
     # CRM-M2h (task 3955): crm_list_questions prints each question id.

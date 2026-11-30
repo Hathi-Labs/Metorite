@@ -150,6 +150,7 @@ class World:
             "LANDING_SWEEPER_LANES": str(self.lanes),
             "LANDING_SWEEPER_SRC": str(self.tmp / "clone"),
             "LANDING_SWEEPER_REPO_URL": str(self.origin),
+            "LANDING_SWEEPER_UNKNOWN_WAIT_S": "0",
             "FAKE_GH_DIR": str(self.gh_dir),
         }
 
@@ -304,6 +305,52 @@ def test_skip_name_rules(w, over, reason):
     w.sweep()
     would, why = w.verdict(1)
     assert would == "SKIP" and reason in why
+
+
+def _view_with(w: World, n: int, **fields) -> None:
+    """Add *fields* to the view file of PR *n*, beside its commits."""
+    p = w.gh_dir / f"view-{n}.json"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data.update(fields)
+    p.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _mergeable_reads(w: World, n: int) -> list[list[str]]:
+    return [c for c in w.calls() if c[:3] == ["pr", "view", str(n)] and c[-1] == "mergeable"]
+
+
+def test_lazy_unknown_reads_the_view_and_gets_a_rule_verdict(w):
+    """LBB-3a2 (task 4408): a list UNKNOWN, then a view MERGEABLE, gives a verdict of rules 2 to 7."""
+    w.add_pr(1, w.main, mergeable="UNKNOWN")
+    _view_with(w, 1, mergeable="MERGEABLE")
+    w.sweep()
+    would, why = w.verdict(1)
+    assert "UNKNOWN" not in why
+    assert would != "SKIP" or why == "nothing to do"
+    assert len(_mergeable_reads(w, 1)) == 1
+
+
+def test_two_unknown_views_give_the_skip(w):
+    w.add_pr(1, w.main, mergeable="UNKNOWN")
+    _view_with(w, 1, mergeable="UNKNOWN")
+    w.sweep()
+    assert w.verdict(1) == ("SKIP", "mergeable is UNKNOWN")
+    assert len(_mergeable_reads(w, 1)) == 2
+
+
+def test_a_known_list_state_makes_no_extra_read(w):
+    w.add_pr(1, w.main)
+    w.sweep()
+    assert _mergeable_reads(w, 1) == []
+
+
+def test_the_mergeable_reads_are_reads_only(w):
+    w.add_pr(1, w.main, mergeable="UNKNOWN")
+    _view_with(w, 1, mergeable="UNKNOWN")
+    w.sweep()
+    writes = [c for c in w.calls() if c[:2] in (["pr", "merge"], ["pr", "edit"], ["pr", "comment"], ["pr", "close"])
+              or (c[:1] == ["api"] and "-X" in c)]
+    assert writes == []
 
 
 def test_skip_head_is_base_of_another_pr(w):
@@ -692,3 +739,118 @@ def test_script_has_no_github_write():
     for bad in ('"-X"', '"merge"', '"edit"', '"comment"', '"ready"'):
         assert bad not in code
     assert "hand_over.sh" not in code.replace('(line 76)', "").split('"""')[2]
+
+
+# ── LBB-3c (task 4409): ASK and CLOSE ───────────────────────────────────────
+
+TASK_ID = "6dde6b6c-0000-4000-8000-000000000001"
+TASK_LINE = f"Task: https://app.metorite.com/projects?task={TASK_ID}\n"
+
+
+def _ready(w, n, sha=None, **over):
+    """A PR that rules 1 to 6 leave to rule 7."""
+    sha = sha or w.main
+    over.setdefault("created_age", 40)
+    w.add_pr(n, sha, **over)
+
+
+def _questions(w, data):
+    p = w.tmp / "questions.json"
+    p.write_text(json.dumps(data), encoding="utf-8")
+    return str(p)
+
+
+def _sweep_q(w, data=None, extra=None):
+    add = dict(extra or {})
+    if data is not None:
+        add["LANDING_SWEEPER_QUESTIONS"] = _questions(w, data)
+    base = w.env
+    w.env = lambda mode="dry": {**base(mode), **add}
+    return w.sweep()
+
+
+def test_ask_owner_wait_with_no_open_question(w):
+    _ready(w, 1, body="Owner preview first.\n" + TASK_LINE)
+    _sweep_q(w, {TASK_ID: False})
+    would, why = w.verdict(1)
+    assert would == "ASK" and TASK_ID in why
+
+
+def test_ask_not_given_when_task_has_open_question(w):
+    _ready(w, 1, body="the OWNER MUST APPROVE\n" + TASK_LINE)
+    _sweep_q(w, {TASK_ID: True})
+    assert w.verdict(1) == ("SKIP", "nothing to do")
+
+
+def test_ask_no_task_line_still_asks(w):
+    _ready(w, 1, body="Hold the merge until the owner says so.\n")
+    _sweep_q(w, {})
+    assert w.verdict(1) == ("ASK", "owner wait, no Task line")
+
+
+def test_ask_question_unknown_is_skip(w):
+    _ready(w, 1, body="owner answers\n" + TASK_LINE)
+    _sweep_q(w, None, {"LANDING_SWEEPER_MCP_DISABLE": "1"})
+    assert w.verdict(1) == ("SKIP", "owner wait, question unknown")
+
+
+def test_ask_body_without_owner_line_gives_no_ask(w):
+    _ready(w, 1, body="Plain body.\n" + TASK_LINE)
+    _sweep_q(w, {TASK_ID: False})
+    assert w.verdict(1) == ("SKIP", "nothing to do")
+
+
+def test_ask_keeps_the_verdict_of_rules_2_to_6(w):
+    _ready(w, 1, body="Owner preview first\n" + TASK_LINE, created_age=100, checks="red")
+    _sweep_q(w, {TASK_ID: False})
+    assert w.verdict(1)[0] == "LAND"
+
+
+def test_close_older_refresh_with_newer_twin(w):
+    _ready(w, 1, headRefName="durations-refresh-2026-11-20")
+    _ready(w, 2, headRefName="durations-refresh-2026-11-27")
+    w.sweep()
+    assert w.verdict(1) == ("CLOSE", "replaced by PR 2")
+    assert w.verdict(2) == ("SKIP", "nothing to do")
+
+
+def test_close_refresh_without_newer_twin_gives_no_close(w):
+    _ready(w, 1, headRefName="durations-refresh-2026-11-27")
+    _ready(w, 2, headRefName="durations-refresh-2026-11-20")
+    _ready(w, 3, headRefName="other-2026-12-01")
+    w.sweep()
+    assert w.verdict(1) == ("SKIP", "nothing to do")
+    assert w.verdict(3) == ("SKIP", "nothing to do")
+
+
+def test_ask_close_dry_makes_no_write(w, monkeypatch):
+    calls = []
+
+    class FakeAW:
+        @staticmethod
+        def token_from_helper():
+            return "secret-token"
+
+        @staticmethod
+        def open_session(token):
+            return "sid"
+
+        @staticmethod
+        def _rpc(token, session, rid, name, args):
+            calls.append(name)
+            return {"name": name}
+
+        @staticmethod
+        def _payload(msg):
+            return {"task": {}, "agent_runs": [{"open_question": None}], "work_stage": {"waiting_on_person": False}}
+
+    monkeypatch.setitem(sys.modules, "answer_watcher", FakeAW)
+    _ready(w, 1, headRefName="durations-refresh-2026-11-20", body="Owner preview first\n" + TASK_LINE)
+    _ready(w, 2, headRefName="durations-refresh-2026-11-27")
+    w.sweep()
+    assert w.verdict(1)[0] == "ASK"
+    assert calls == ["get_task"]
+    for c in w.calls():
+        assert c[:2] in (["pr", "list"], ["pr", "view"], ["pr", "checks"]) or c[:1] == ["api"]
+        assert "close" not in c and "comment" not in c
+    assert not (w.lanes / "merge-queue.tsv").exists()

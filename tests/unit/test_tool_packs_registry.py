@@ -105,11 +105,11 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
     assert sf.pack_slugs() == (
         "email", "email-setup", "crm-records",
         "projects", "projects-plan", "projects-structure", "projects-bulk",
-        "projects-reminders", "projects-reports", "projects-authority", "calendar-day",
-        "mail-tasks", "calendar-day-state", "projects-cycles", "studio", "studio-more",
-        "studio-approvals", "studio-workflows", "studio-repair", "studio-apps", "studio-views",
-        "studio-share", "org-admin", "people", "calendar-connections", "notes", "chat-threads",
-        "chat-files", "agent-registry",
+        "projects-reminders", "projects-reports", "projects-authority", "projects-waiting",
+        "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "studio",
+        "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
+        "studio-views", "studio-share", "org-admin", "people", "calendar-connections", "notes",
+        "chat-threads", "chat-files", "agent-registry",
     )
     for slug in ("email", "email-setup"):
         assert sf.SKILL_FAMILIES[slug]["owner"] == EA
@@ -280,7 +280,7 @@ PRODUCTION_TOOL_PACKS = (
     "projects-bulk,projects-reminders")
 #: The packs of ``tool_packs.FOLLOWS``: each is on wherever its parent is on.
 FOLLOWERS = frozenset({"projects-reports", "projects-authority", "projects-cycles",
-                       "calendar-day", "mail-tasks", "calendar-day-state"})
+                       "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state"})
 
 
 def test_a_following_pack_is_on_wherever_its_parent_is_on(_flag) -> None:
@@ -325,6 +325,7 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
     assert tp.FOLLOWS == {"projects-reports": "projects-plan",
                           "projects-authority": "projects",
                           "projects-cycles": "projects",  # WS-39 SP-5a
+                          "projects-waiting": "projects",  # WS-AP AP-10a
                           "calendar-day": "projects",
                           "mail-tasks": "projects",  # P-1b (task 3922)
                           "calendar-day-state": "projects",  # CAL-6a (task 1680)
@@ -345,8 +346,8 @@ def test_with_followers_adds_each_following_pack_of_a_parent_and_nothing_else() 
     -> red."""
     assert tp.with_followers({"projects-plan"}) == {"projects-plan", "projects-reports"}
     assert tp.with_followers({"projects"}) == {
-        "projects", "projects-authority", "projects-cycles", "calendar-day", "mail-tasks",
-        "calendar-day-state"}
+        "projects", "projects-authority", "projects-cycles", "projects-waiting", "calendar-day",
+        "mail-tasks", "calendar-day-state"}
     assert tp.with_followers({"projects-reports"}) == {"projects-reports"}
     assert tp.with_followers({"email", "memory"}) == {"email", "memory"}
     assert tp.with_followers(()) == frozenset()

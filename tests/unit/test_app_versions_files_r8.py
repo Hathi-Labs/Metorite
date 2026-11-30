@@ -462,6 +462,76 @@ def test_another_org_reads_no_files(world) -> None:
     assert after == own
 
 
+# ── SBX-5b4: the read of a stored tool for run_tool ────────────────────────
+
+
+BEA = f"bea.{TAG}@sbx5a.test"
+
+
+def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
+    """SBX-5b4 (§12.6 decisions 14 and 15, done-when 24, R8). The SQL of
+    ``live_tool_files`` on a real database, as the app role. The owner
+    reads the files, the hash, the version, the status and the pause of the
+    live version. Another member of the org and a session of another org
+    read no row. A pause and an archive show in the row. A draft with no
+    version and a live version with no files read NULL files. After a new
+    version with other files, the read gives the files of the live version.
+
+    Mutations: drop the ``owner_email`` filter, or read ``files`` of version
+    1 and not of ``live_version`` -> red. The filter on the bound org in the
+    SQL is defence in depth: RLS already hides the rows of another org, so
+    no mutation of that filter alone turns this test red."""
+    a, b = world.p.org_a, world.p.org_b
+
+    async def read(org: str, member: str, pid: str) -> Any:
+        async with tenant_session(org) as db:
+            return await store.live_tool_files(db, member, pid)
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        tool = await _create(a)
+        await _publish(a, tool.id, FILES_ONE)
+        out["own"] = await read(a, ANA, tool.id)
+        out["upper"] = await read(a, ANA.upper(), tool.id)
+        out["other_member"] = await read(a, BEA, tool.id)
+        out["other_org"] = await read(b, ANA, tool.id)
+        async with tenant_session(a) as db:
+            await store.pause_package(db, ANA, tool.id)
+        out["paused"] = await read(a, ANA, tool.id)
+        async with tenant_session(a) as db:
+            await store.resume_package(db, ANA, tool.id)
+        await _edit(a, tool.id, _manifest(name="Tool two"))
+        await _publish(a, tool.id, FILES_TWO)
+        out["second"] = await read(a, ANA, tool.id)
+        await _run_sql(a, "UPDATE apps SET status = 'archived' WHERE id = CAST(:i AS uuid)",
+                       {"i": tool.id})
+        out["archived"] = await read(a, ANA, tool.id)
+        draft = await _create(a)
+        out["draft"] = await read(a, ANA, draft.id)
+        plain = await _create(a)
+        await _publish(a, plain.id)
+        out["plain"] = await read(a, ANA, plain.id)
+        out["tool"] = tool.id
+        return out
+
+    out = _go(world, go)
+    own = out["own"]
+    assert own == store.LiveToolFiles(package_id=out["tool"], status="live", paused=False,
+                                      version=1, files=FILES_ONE,
+                                      files_sha256=_sha(FILES_ONE))
+    assert out["upper"] == own, "the store reads the member in lower case"
+    assert out["other_member"] is None and out["other_org"] is None
+    assert out["paused"].paused is True and out["paused"].files == FILES_ONE
+    second = out["second"]
+    assert (second.version, second.files, second.files_sha256) == (2, FILES_TWO,
+                                                                   _sha(FILES_TWO))
+    assert second.paused is False
+    assert out["archived"].status == "archived"
+    assert (out["draft"].version, out["draft"].files, out["draft"].files_sha256) == (
+        None, None, None)
+    assert out["plain"].version == 1 and out["plain"].files is None
+
+
 # ── The migration ──────────────────────────────────────────────────────────
 
 
