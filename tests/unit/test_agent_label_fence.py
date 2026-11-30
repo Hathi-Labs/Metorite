@@ -446,9 +446,14 @@ _LABEL_WRITES = frozenset({
 #: (``lower(n.agent_label) = lower(hand.to_target)``). It picks the end of a drawn
 #: line only: it chooses no run, holder, claim or session, and the answer is a
 #: node id. ``test_the_lane_exemption_is_the_one_display_match`` pins the text.
+#: SW-108b-2 (§3.12.10, Q9): the claim's pick of a dispatch record takes the row
+#: for the label of the session (``d.agent_label IS NOT DISTINCT FROM ...``). It
+#: picks the dispatcher of a map line only, after the gate chose the run.
+#: ``test_the_pick_is_the_one_label_read_of_the_table`` pins the predicate.
 _LABEL_DISPLAY = frozenset({
     ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_CHILD_COUNTS_SQL"),
     ("apps/services/gateway/gateway/routes/projects/agent_summary.py", "_MAP_HANDOFFS_SQL"),
+    ("apps/services/gateway/gateway/routes/projects/agent_runs.py", "_DISPATCH_PICK_SQL"),
 })
 
 
@@ -1065,10 +1070,11 @@ _DISPATCH_IGNORER = "apps/services/gateway/gateway/routes/projects/import_discar
 class TestTheDispatchRecordGrantsNothing:
     """SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch record").
     A dispatch record is display data. Only ``agent_runs.py`` names the
-    table, and its one statement is the INSERT of the route. No visibility,
-    authorization or run-slot seam names it. No index of the table names the
-    label, and in this slice no statement reads the label after a
-    ``WHERE``. SW-108b-2 adds the pick of a claim, with its own exemption."""
+    table. Its statements are the INSERT of the route, and the pick and the
+    mark of a claim (SW-108b-2). No visibility, authorization or run-slot seam
+    names it. No index of the table names the label. The pick is the one
+    statement that reads the label after a ``WHERE``, and the fence pins its
+    predicate word for word."""
 
     def test_only_agent_runs_names_the_table(self) -> None:
         found = []
@@ -1134,7 +1140,13 @@ class TestTheDispatchRecordGrantsNothing:
             if re.search(r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM|JOIN)\s+"
                          r"pm_agent_dispatches\b", joined):
                 namers.append(name)
-        assert namers == ["_INSERT_DISPATCH_SQL"], namers
+        assert sorted(namers) == ["_DISPATCH_MARK_SQL", "_DISPATCH_PICK_SQL",
+                                  "_INSERT_DISPATCH_SQL"], namers
+        # SW-108b-2 (Q6): the mark writes one column of one unused row.
+        assert _squash(agent_runs._DISPATCH_MARK_SQL) == (
+            "UPDATE pm_agent_dispatches SET used_by_run_id = CAST(:rid AS uuid)"
+            " WHERE id = CAST(:id AS uuid) AND used_by_run_id IS NULL")
+        assert "_DISPATCH_MARK_SQL" in inspect.getsource(agent_runs._take_dispatch)
         sql = _squash(agent_runs._INSERT_DISPATCH_SQL)
         assert sql.startswith("INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id,"
                               " agent_label, created_by) VALUES"), sql
@@ -1143,10 +1155,27 @@ class TestTheDispatchRecordGrantsNothing:
         assert "WHERE" not in sql
         assert "_INSERT_DISPATCH_SQL" in inspect.getsource(agent_runs.dispatch_task)
 
-    def test_no_statement_reads_the_label_after_a_where_in_this_slice(self) -> None:
+    def test_the_pick_is_the_one_label_read_of_the_table(self) -> None:
+        """SW-108b-2 (Q4, Q9). The pick of a claim is a named display
+        exemption, word for word. Only the claim helper runs it, and only the
+        two claim routes call the helper."""
         readers = _label_where_readers(_read(_REPO / _DISPATCH_WRITER))
+        assert "_DISPATCH_PICK_SQL" in readers
         assert "_INSERT_DISPATCH_SQL" not in readers and "dispatch_task" not in readers
-        assert ((_DISPATCH_WRITER, "_DISPATCH_PICK_SQL") not in _LABEL_DISPLAY)
+        assert (_DISPATCH_WRITER, "_DISPATCH_PICK_SQL") in _LABEL_DISPLAY
+        assert _squash(agent_runs._DISPATCH_PICK_SQL) == (
+            "SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d"
+            " WHERE d.organization_id = CAST(:org AS uuid)"
+            " AND d.task_id = CAST(:tid AS uuid) AND d.used_by_run_id IS NULL"
+            " AND d.created_at > now() - make_interval(secs => :window)"
+            " AND d.agent_label IS NOT DISTINCT FROM CAST(:label AS text)"
+            " ORDER BY d.created_at DESC, d.id DESC LIMIT 1 FOR UPDATE")
+        assert "_DISPATCH_PICK_SQL" in inspect.getsource(agent_runs._take_dispatch)
+        assert "MAP_ENDED_WINDOW_S" in inspect.getsource(agent_runs._take_dispatch)
+        callers = [p.relative_to(_REPO).as_posix() for p in sorted(_GATEWAY.rglob("*.py"))
+                   if "resolve_run_dispatcher(" in _read(p)]
+        assert callers == [_DISPATCH_WRITER, f"{_GATEWAY.relative_to(_REPO).as_posix()}/tasks.py"]
+        assert "set_run_dispatcher(" not in _read(_GATEWAY / "tasks.py")
 
     def test_the_activity_holds_no_task_and_no_label(self) -> None:
         """§3.12.12 rule 8. The heartbeat of a dispatch has fixed words only."""

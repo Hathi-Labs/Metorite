@@ -1233,6 +1233,31 @@ SELECT node_id, project_id
 #: The ``{only}`` of step 2: the runs of ``:refs``.
 _THESE_RUNS = "\n       AND r.id = ANY(CAST(:refs AS uuid[]))"
 
+#: SW-108b-2 (``agent_coordination.md`` §3.12.10, Q7). Does the caller see
+#: one run? The ONE ``seen`` text with no project filter, narrowed to
+#: ``:refs`` by :data:`_THESE_RUNS`, as :data:`_MAP_DISPATCHERS_SQL` reads it.
+_RUN_SEEN_SQL = "WITH seen AS (" + _SEEN_RUNS_SQL + """)
+SELECT EXISTS (SELECT 1 FROM seen) AS seen
+"""
+
+
+async def run_seen_by(db: Any, user: UserContext, vis: Any, run_id: str) -> bool:
+    """SW-108b-2 (Q7). True when *user* sees the task run *run_id* through
+    the ONE sight rule of the map (:data:`_SEEN_RUNS_SQL`, the D12 arm of
+    :func:`_reach_sql` and ``task_visibility_clause``). The claim's pick of a
+    dispatch record calls it, so a record links only a dispatcher that the
+    map would draw for the lane. It adds no second rule of sight."""
+    admin = bool(vis.unrestricted)
+    led = sorted(await led_projects(db, user)) if not admin else []
+    sql = _RUN_SEEN_SQL.format(
+        state=AGENT_RUN_STATE_SQL, gone=connection_gone_sql("r"),
+        visible=task_visibility_clause(vis), reach=_reach_sql(admin), only=_THESE_RUNS,
+    )
+    seen = (await db.execute(text(sql), {
+        **vis.params, "me": actor(user).strip().lower(), "led": led, "refs": [run_id],
+    })).scalar()
+    return bool(seen)
+
 #: The ``{node}`` of step 3: the unscoped summary keeps the nodes of ``:ctx``.
 #: So a context node shows only when the map of everyone lists it.
 _CONTEXT_NODES = "node_id = ANY(CAST(:ctx AS text[]))"

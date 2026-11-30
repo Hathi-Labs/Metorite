@@ -59,6 +59,7 @@ fixture hashes the ladder files, so the next run builds a new template.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import uuid
@@ -726,3 +727,357 @@ class TestTheDispatchRecord:
         assert answer.json()["dispatch"]["agent_label"] == stored
         [row] = _records(m, boss)
         assert row.agent_label == stored
+
+
+# ── SW-108b-2: the claim reads the dispatch record (§3.12.10) ──────────────
+
+_REPLACED = ("Metorite kept the dispatcher of the dispatch record for your session,"
+             " and not the run that you sent.")
+_TASK_RECORDS_SQL = ("SELECT id, dispatcher_run_id, used_by_run_id FROM pm_agent_dispatches"
+                     " WHERE task_id = CAST(:t AS uuid) ORDER BY created_at")
+#: A statement that fails when it runs. A claim that reads the table with a
+#: flag off then answers 500, so the test sees the read.
+_BROKEN_PICK = "SELECT no_such_column FROM pm_agent_dispatches"
+
+
+def _task_records(w: Any, task: str) -> list[tuple[str, str | None]]:
+    """``(dispatcher, used_by)`` of each record of *task*, oldest first."""
+    return [(str(r.dispatcher_run_id), None if r.used_by_run_id is None else str(r.used_by_run_id))
+            for r in _rows(w.p, _TASK_RECORDS_SQL, t=task)]
+
+
+@_DB_GATE
+class TestTheClaimTakesTheRecord:
+    """SW-108b-2 (task 4579, §3.12.10 "The dispatch record", Q1 to Q10).
+    ``claim_task`` and ``start_agent_run`` take the dispatcher from an open
+    dispatch record of the task, through ``agent_runs.resolve_run_dispatcher``.
+    A real database, the real router, the non-privileged role.
+
+    Mutations (R7). ``G`` is ``agent_runs.py`` and ``S`` is ``agent_summary.py``.
+
+    * T1. ``G`` ``_take_dispatch``: skip ``run_seen_by``.
+      ``test_a_record_whose_dispatcher_the_lane_cannot_see_is_skipped_silently``.
+    * T2. ``G`` ``_DISPATCH_MARK_SQL``: drop ``AND used_by_run_id IS NULL``.
+      ``test_a_record_that_another_run_used_stays_with_that_run``.
+    * T3. ``G`` ``resolve_run_dispatcher``: drop ``_dispatch_record_on``.
+      ``test_with_either_flag_off_no_claim_reads_or_marks_a_record``.
+    * T4. ``G`` ``_DISPATCH_PICK_SQL``: drop ``AND d.used_by_run_id IS NULL``.
+      ``test_a_claim_takes_the_record_and_a_later_claim_does_not``.
+    * T5. ``G`` ``resolve_run_dispatcher``: try *sent* before the labelled
+      record. ``test_a_labelled_record_wins_over_dispatched_by_with_a_warning``.
+    """
+
+    @pytest.fixture
+    def m(self, w, monkeypatch):
+        """Both flags of the record on for every org, and the map read too."""
+        for name in ("agent_map_orgs", "agent_dispatch_record_orgs", "agents_view_orgs"):
+            monkeypatch.setattr(get_settings(), name, "*")
+        return w
+
+    async def _boss(self, call: Any, m: Any) -> tuple[str, Any]:
+        """An open run of Alice on a task of its own, and its session."""
+        session = _in_session(m.alice, _key())
+        out = await _claim(call, session, _fresh(m))
+        assert out["agent_run_id"], out
+        return str(out["agent_run_id"]), session
+
+    async def _record(self, call: Any, session: Any, boss: str, task: str,
+                      label: str | None = None) -> None:
+        answer = await _dispatch(call, session, boss, task, label)
+        assert answer.status_code == 201, answer.text
+
+    async def test_a_claim_takes_the_record_and_a_later_claim_does_not(self, m):
+        """Done when 1 and 2. A claim with no ``dispatched_by`` links the run
+        and marks the record. After that run ends, the next claim of the task
+        does not take the used record."""
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            lane = _in_session(m.alice, _key())
+            out = await _claim(call, lane, task)
+            first = out["agent_run_id"]
+            assert "warning" not in out and "dispatched_by_dropped" not in out, out
+            assert _dispatcher(m, first) == boss
+            assert _task_records(m, task) == [(boss, first)]
+            ended = await call(lane, "POST", f"/projects/agent-runs/{first}/finish", {})
+            assert ended.status_code == 200, ended.text
+            again = await _claim(call, _in_session(m.alice, _key()), task)
+        second = again["agent_run_id"]
+        assert second and second != first, again
+        assert "warning" not in again, again
+        assert _dispatcher(m, second) is None
+        assert _task_records(m, task) == [(boss, first)]
+
+    async def test_a_labelled_record_wins_over_dispatched_by_with_a_warning(self, m):
+        """Done when 4. The record of the label wins, and the warning names
+        no run. The same id sent gives no warning."""
+        task, same = _fresh(m), _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            other = await _run_of(call, m)
+            await self._record(call, chief, boss, task, "lane-1")
+            await self._record(call, chief, boss, same, "lane-1")
+            out = await _claim(call, _in_session(m.alice, _key()), task,
+                               {"agent_label": "lane-1", "dispatched_by": other})
+            quiet = await _claim(call, _in_session(m.alice, _key()), same,
+                                 {"agent_label": "lane-1", "dispatched_by": boss.upper()})
+        lane = out["agent_run_id"]
+        assert (out["warning"], out["dispatched_by_dropped"]) == (_REPLACED, "replaced")
+        assert boss not in out["warning"] and other not in out["warning"]
+        assert _dispatcher(m, lane) == boss
+        assert _task_records(m, task) == [(boss, lane)]
+        assert "warning" not in quiet and "dispatched_by_dropped" not in quiet, quiet
+        assert _task_records(m, same) == [(boss, quiet["agent_run_id"])]
+
+    async def test_a_record_with_a_label_skips_a_session_with_another_label(self, m):
+        """Done when 3. A session with another label, or with no label, does
+        not take a labelled record."""
+        task, bare = _fresh(m), _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task, "lane-1")
+            await self._record(call, chief, boss, bare, "lane-1")
+            out = await _claim(call, _in_session(m.alice, _key()), task,
+                               {"agent_label": "lane-2"})
+            plain = await _claim(call, _in_session(m.alice, _key()), bare)
+        for answer, t in ((out, task), (plain, bare)):
+            assert "warning" not in answer, answer
+            assert _dispatcher(m, answer["agent_run_id"]) is None
+            assert _task_records(m, t) == [(boss, None)]
+
+    async def test_an_unlabelled_record_applies_only_when_the_worker_sends_nothing(self, m):
+        """Done when 5. A record with no label does not replace a sent
+        ``dispatched_by``. With nothing sent, a labelled session takes it."""
+        task, open_ = _fresh(m), _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            other = await _run_of(call, m)
+            await self._record(call, chief, boss, task)
+            await self._record(call, chief, boss, open_)
+            sent = await _claim(call, _in_session(m.alice, _key()), task,
+                                {"agent_label": "lane-3", "dispatched_by": other})
+            took = await _claim(call, _in_session(m.alice, _key()), open_,
+                                {"agent_label": "lane-3"})
+        assert "warning" not in sent, sent
+        assert _dispatcher(m, sent["agent_run_id"]) == other
+        assert _task_records(m, task) == [(boss, None)]
+        assert "warning" not in took, took
+        assert _dispatcher(m, took["agent_run_id"]) == boss
+        assert _task_records(m, open_) == [(boss, took["agent_run_id"])]
+
+    async def test_a_record_older_than_the_window_is_not_taken(self, m):
+        """Q4. ``MAP_ENDED_WINDOW_S`` is 24 hours. A record of 23 hours is
+        taken, and a record of 25 hours is not."""
+        old, young = _fresh(m), _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, old)
+            await self._record(call, chief, boss, young)
+            with m.p.admin_engine.begin() as c:
+                for t, age in ((old, "25 hours"), (young, "23 hours")):
+                    c.execute(text("UPDATE pm_agent_dispatches SET created_at = now()"
+                                   f" - interval '{age}' WHERE task_id = CAST(:t AS uuid)"),
+                              {"t": t})
+            stale = await _claim(call, _in_session(m.alice, _key()), old)
+            fresh = await _claim(call, _in_session(m.alice, _key()), young)
+        assert _dispatcher(m, stale["agent_run_id"]) is None
+        assert _task_records(m, old) == [(boss, None)]
+        assert _dispatcher(m, fresh["agent_run_id"]) == boss
+        assert _task_records(m, young) == [(boss, fresh["agent_run_id"])]
+
+    async def test_a_self_record_or_a_loop_record_is_skipped_and_the_claim_passes(self, m):
+        """Q5. A record of the run itself, or of a run whose dispatcher is
+        the claimant, stays unused. The claim passes with no warning."""
+        task_self, task_boss, task_lane = _fresh(m), _fresh(m), _fresh(m)
+        async with _session(m.p) as call:
+            own = _in_session(m.alice, _key())
+            run = (await _claim(call, own, task_self))["agent_run_id"]
+            await self._record(call, own, run, task_self)
+            again = await _claim(call, own, task_self)
+            # The loop: the boss names the lane as its dispatcher, then gives
+            # the lane's task out from its own run.
+            chief, lane = _in_session(m.alice, _key()), _in_session(m.alice, _key())
+            boss = (await _claim(call, chief, task_boss))["agent_run_id"]
+            mine = (await _claim(call, lane, task_lane))["agent_run_id"]
+            await _claim(call, chief, task_boss, {"dispatched_by": mine})
+            assert _dispatcher(m, boss) == mine
+            await self._record(call, chief, boss, task_lane)
+            loop = await _claim(call, lane, task_lane)
+        assert again["agent_run_id"] == run and "warning" not in again, again
+        assert _dispatcher(m, run) is None
+        assert _task_records(m, task_self) == [(run, None)]
+        assert loop["agent_run_id"] == mine and "warning" not in loop, loop
+        assert _dispatcher(m, mine) is None
+        assert _task_records(m, task_lane) == [(boss, None)]
+
+    async def test_a_record_whose_dispatcher_the_lane_cannot_see_is_skipped_silently(self, m):
+        """Done when 6, Q7. The lane sees only its own task. The boss runs on
+        a task that the lane cannot see. The record links no run, leaks no
+        id and stays unused."""
+        hidden, mine = _fresh(m), _fresh(m, grant=LANE)
+        async with _session(m.p) as call:
+            chief = _in_session(m.alice, _key())
+            boss = (await _claim(call, chief, hidden))["agent_run_id"]
+            await self._record(call, chief, boss, mine)
+            answer = await call(_in_session(m.lane, _key()), "POST",
+                                f"/projects/tasks/{mine}/claim", None)
+        assert answer.status_code == 200, answer.text
+        out = answer.json()
+        assert "warning" not in out and "dispatched_by_dropped" not in out, out
+        assert boss not in answer.text
+        assert _dispatcher(m, out["agent_run_id"]) is None
+        assert _task_records(m, mine) == [(boss, None)]
+
+    async def test_the_start_takes_the_record_as_the_claim_does(self, m):
+        """Q1. ``start_agent_run`` reads the record on a new run and on the
+        open run of the session."""
+        new_task, open_task = _fresh(m), _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            other = await _run_of(call, m)
+            await self._record(call, chief, boss, new_task)
+            made = await call(_in_session(m.alice, _key()), "POST",
+                              f"/projects/tasks/{new_task}/agent-runs",
+                              {"idempotency_key": _key()})
+            lane = _in_session(m.alice, _key())
+            run = (await _claim(call, lane, open_task, {"agent_label": "lane-s"}))[
+                "agent_run_id"]
+            await self._record(call, chief, boss, open_task, "lane-s")
+            found = await call(lane, "POST", f"/projects/tasks/{open_task}/agent-runs",
+                               {"idempotency_key": _key(), "dispatched_by": other})
+        assert made.status_code == 201, made.text
+        body = made.json()
+        assert "warning" not in body, body
+        assert body["run"]["dispatched_by_run_id"] == boss
+        assert _task_records(m, new_task) == [(boss, body["run"]["id"])]
+        assert found.status_code == 200, found.text
+        assert found.json()["run"]["id"] == run
+        assert found.json()["warning"] == _REPLACED
+        assert _dispatcher(m, run) == boss
+        assert _task_records(m, open_task) == [(boss, run)]
+
+    async def test_two_claims_at_once_give_one_winner_who_uses_the_record(self, m):
+        """Q4. Two sessions claim one task on two connections at the same
+        time. One wins, the other gets 409 ``task_held``, and the record
+        goes to the winner once."""
+        for _ in range(4):
+            task = _fresh(m)
+            async with _session(m.p) as call:
+                boss, chief = await self._boss(call, m)
+                await self._record(call, chief, boss, task)
+                answers = await asyncio.gather(
+                    call(_in_session(m.alice, _key()), "POST", f"/projects/tasks/{task}/claim",
+                         None),
+                    call(_in_session(m.alice, _key()), "POST", f"/projects/tasks/{task}/claim",
+                         None))
+            codes = sorted(a.status_code for a in answers)
+            assert codes == [200, 409], [a.text for a in answers]
+            [winner] = [a.json() for a in answers if a.status_code == 200]
+            [loser] = [a for a in answers if a.status_code == 409]
+            assert _code(loser) == "task_held", loser.text
+            assert _task_records(m, task) == [(boss, winner["agent_run_id"])]
+            assert _dispatcher(m, winner["agent_run_id"]) == boss
+
+    async def test_a_record_that_another_run_used_stays_with_that_run(self, m, monkeypatch):
+        """Q6. The pick is forced to return a record that a first claim used,
+        which is the state a lost race leaves. The mark tests the record
+        again, so it stays with the first run."""
+        from gateway.routes.projects import agent_runs
+
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            lane = _in_session(m.alice, _key())
+            first = (await _claim(call, lane, task))["agent_run_id"]
+            ended = await call(lane, "POST", f"/projects/agent-runs/{first}/finish", {})
+            assert ended.status_code == 200, ended.text
+            monkeypatch.setattr(agent_runs, "_DISPATCH_PICK_SQL",
+                                agent_runs._DISPATCH_PICK_SQL.replace(
+                                    "AND d.used_by_run_id IS NULL", ""))
+            second = (await _claim(call, _in_session(m.alice, _key()), task))["agent_run_id"]
+        assert second and second != first
+        assert _task_records(m, task) == [(boss, first)]
+
+    @pytest.mark.parametrize("flag", ["agent_dispatch_record_orgs", "agent_map_orgs"])
+    async def test_with_either_flag_off_no_claim_reads_or_marks_a_record(
+            self, m, monkeypatch, flag):
+        """Q2. With a flag off, the claim and the start are SW-107 exactly.
+        The pick is a broken statement, so a read would answer 500."""
+        from gateway.routes.projects import agent_runs
+
+        task, started = _fresh(m), _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            await self._record(call, chief, boss, started)
+            monkeypatch.setattr(get_settings(), flag, "")
+            monkeypatch.setattr(agent_runs, "_DISPATCH_PICK_SQL", _BROKEN_PICK)
+            out = await _claim(call, _in_session(m.alice, _key()), task)
+            made = await call(_in_session(m.alice, _key()), "POST",
+                              f"/projects/tasks/{started}/agent-runs",
+                              {"idempotency_key": _key()})
+        assert "warning" not in out, out
+        assert _dispatcher(m, out["agent_run_id"]) is None
+        assert made.status_code == 201, made.text
+        assert made.json()["run"]["dispatched_by_run_id"] is None
+        assert _task_records(m, task) == [(boss, None)]
+        assert _task_records(m, started) == [(boss, None)]
+
+    async def test_a_member_start_reads_no_record(self, m, monkeypatch):
+        """Q1. A member's start keeps its path, and reads no record."""
+        from gateway.routes.projects import agent_runs
+
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            monkeypatch.setattr(agent_runs, "_DISPATCH_PICK_SQL", _BROKEN_PICK)
+            made = await call(m.alice_person, "POST", f"/projects/tasks/{task}/agent-runs",
+                              {"connection_id": m.conn_alice, "body": "Please take it"})
+        assert made.status_code == 201, made.text
+        assert made.json()["run"]["dispatched_by_run_id"] is None
+        assert _task_records(m, task) == [(boss, None)]
+
+    async def test_org_b_never_takes_a_record_of_org_a(self, m, app_engine):  # noqa: F811
+        """R5. Under the tenant of org B, the pick finds no record of org A,
+        even when it names org A. A claim in org B takes no record."""
+        from gateway.routes.projects import agent_runs
+        from gateway.routes.projects.agent_summary import MAP_ENDED_WINDOW_S
+
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task)
+            theirs = await _claim(call, _in_session(m.other, _key()),
+                                  _fresh(m, m.org_b, OTHER))
+        found = {}
+        for org in (m.org, m.org_b):
+            with app_engine.connect() as c:
+                tx = c.begin()
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+                found[org] = len(c.execute(text(agent_runs._DISPATCH_PICK_SQL), {
+                    "org": m.org, "tid": task, "window": MAP_ENDED_WINDOW_S,
+                    "label": None}).fetchall())
+                tx.rollback()
+        assert found == {m.org: 1, m.org_b: 0}
+        assert _dispatcher(m, theirs["agent_run_id"]) is None
+        assert _task_records(m, task) == [(boss, None)]
+
+    async def test_after_the_claim_takes_a_record_the_map_draws_the_line(self, m):
+        """The rung of the slice. The map shows the line from the node of the
+        dispatcher to the node of the lane."""
+        task = _fresh(m)
+        async with _session(m.p) as call:
+            boss, chief = await self._boss(call, m)
+            await self._record(call, chief, boss, task, "lane-7")
+            lane = (await _claim(call, _in_session(m.alice, _key()), task,
+                                 {"agent_label": "lane-7"}))["agent_run_id"]
+            got = await call(m.alice_person, "GET",
+                             "/projects/agents/overview?shape=map&show_quiet=true", None)
+        assert got.status_code == 200, got.text
+        body = got.json()
+        node = {r["run_id"]: r["session_id"] for r in body["runs"]}
+        assert node[boss] != node[lane]
+        assert (node[boss], node[lane]) in {(x["from"], x["to"]) for x in body["lines"]}

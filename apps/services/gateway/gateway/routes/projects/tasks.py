@@ -3271,7 +3271,10 @@ async def claim_task(
         # delete and on a run write that holds the dispatcher row FOR UPDATE
         # (`_lock_run`). Such a write locks only its own run and its task, so
         # it never waits on the claim, and no cycle forms.
-        dropped = await agent_runs.set_run_dispatcher(db, run_id, dispatched_by)
+        # SW-108b-2: a dispatch record of the task may give the dispatcher.
+        # Its pick locks the record after the own run and before the task row.
+        dropped = await agent_runs.resolve_run_dispatcher(db, user, vis, task_id, run_id,
+                                                          dispatched_by)
 
         # 3. The row lock, and the row as the lock read it (fix round 1).
         # Two claims serialise here, and the second one sees the new
