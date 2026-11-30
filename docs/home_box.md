@@ -755,9 +755,9 @@ When a lane becomes `dead`, the keeper does these steps once:
 1. When a session of the lane still has a process, ask for the gated stop of
    §3.11.4. When the gate refuses the stop, stop here. Write the NOTE of step 4
    with the reason, and keep the tasks out of the queue. Its runs stay held,
-   so no other lane takes the task and gets a 409. When the gate refuses on
-   rule 2 only (a record within the last hour), the keeper asks again at each
-   pass. Recovery goes on when the hour ends.
+   so no other lane takes the task and gets a 409. Rule 2 refuses a stop
+   within one hour of the last record. When only rule 2 refuses, the keeper
+   asks again at each pass. Recovery goes on when the hour ends.
 2. Run `lane_release.sh <lane>`. Step 7 releases each held run with a
    handoff. The handoff says why the lane is dead and where its work is.
 3. Check each open PR of the lane. A PR with a hand-over and no result in
