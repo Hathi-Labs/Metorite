@@ -45,7 +45,8 @@ import io
 import json
 import logging
 import warnings
-from contextlib import redirect_stdout
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,7 @@ import acb_llm
 import pytest
 from acb_common import get_logger, get_settings
 from gateway.connections import mcp_tools, profiler
+from structlog.testing import capture_logs
 
 from evals.one_assistant_measure import compare, splits
 from evals.semantic.profiler import checks, run, world
@@ -601,34 +603,66 @@ def _words_of(position: int) -> list[str]:
     return _held_words() + [t.name for t in HOLDOUT[position].tools]
 
 
+@contextmanager
+def _caged(capfd: Any) -> Iterator[list[str]]:
+    """Keep each print, log and warning of the block in the list that it yields.
+    So a broken seal cannot put a word into the report of this test."""
+    heard: list[str] = []
+
+    class _Heard(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            heard.append(record.getMessage())
+
+    log = logging.getLogger("sem13c.leak")
+    handler, propagate = _Heard(), log.propagate
+    log.addHandler(handler)
+    log.propagate = False
+    capfd.readouterr()
+    try:
+        with warnings.catch_warnings(record=True) as warned, capture_logs() as events:
+            warnings.simplefilter("always")
+            yield heard
+        heard.extend(str(w.message) for w in warned)
+        heard.extend(str(e) for e in events)
+        heard.extend(capfd.readouterr())
+    finally:
+        log.removeHandler(handler)
+        log.propagate = propagate
+
+
 @pytest.mark.parametrize("position", range(len(HOLDOUT)))
 def test_a_fault_on_a_held_out_run_gives_the_type_and_the_position(
-        position, monkeypatch, capfd, caplog, recwarn) -> None:
+        position, monkeypatch, capfd) -> None:
     monkeypatch.setattr(profiler._Shape, "add", _leaky_add)
     caught: BaseException | None = None
-    try:
-        run.observe(HOLDOUT[position])
-    except BaseException as exc:  # a report of the raw error would show a value
-        caught = exc
-    kind = type(caught).__name__
+    with _caged(capfd) as heard:
+        try:
+            run.observe(HOLDOUT[position])
+        except BaseException as exc:  # a report of the raw error would show a value
+            caught = exc
     if not isinstance(caught, run.HeldOutFailure):
-        pytest.fail(f"a held-out run raised {kind}", pytrace=False)
+        pytest.fail(f"a held-out run raised {type(caught).__name__}", pytrace=False)
+    report = pytest.ExceptionInfo.from_exception(caught).getrepr(style="long", funcargs=True)
+    leaked = len(checks.leaks(_words_of(position), "\n".join([str(report), *heard])))
+    assert leaked == 0
     assert str(caught) == f"{run.HELD} #{position + 1} raised RuntimeError"
     assert caught.__context__ is None and caught.__cause__ is None
-    with pytest.raises(run.HeldOutFailure) as info:
-        run.observe(HOLDOUT[position])
-    shown = [str(info.getrepr(style="long", funcargs=True)), *capfd.readouterr(), caplog.text,
-             *(str(w.message) for w in recwarn.list)]
-    leaked = len(checks.leaks(_words_of(position), "\n".join(shown)))
-    assert leaked == 0
 
 
 def test_a_fault_on_a_held_out_run_fails_the_scripted_mode(tmp_path, monkeypatch, capfd) -> None:
     monkeypatch.setattr(profiler._Shape, "add", _leaky_add)
     monkeypatch.setattr(run, "SERVERS", ())
     out = tmp_path / "run.json"
-    code = run.scripted(out)
-    printed = "".join(capfd.readouterr())
+    code: int | None = None
+    raised = ""
+    with _caged(capfd) as heard:
+        try:
+            code = run.scripted(out)
+        except BaseException as exc:  # a report of the raw error would show a value
+            raised = type(exc).__name__
+    if raised:
+        pytest.fail(f"the scripted mode raised {raised}", pytrace=False)
+    printed = "\n".join(heard)
     leaked = len(checks.leaks(_words_of(0), printed))
     assert leaked == 0
     assert code == run.EXIT_NO_GO != 0 and not out.exists()
