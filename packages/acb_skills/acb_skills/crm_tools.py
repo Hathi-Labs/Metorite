@@ -2188,8 +2188,8 @@ NO_MATCH_LINE = "No record matches these filters."
 #: CRM-Q34-3: the line after it when a field filter matched one value. The
 #: answer of the route names no filter type, so the line claims none.
 EXACT_FILTER_LINE = (
-    "A text or lookup filter matches the exact stored value or name, or the record id. "
-    "Part of a name matches nothing."
+    "A text filter matches a stored value in any case. A lookup filter matches the "
+    "exact stored name, or the record id. Part of a lookup name matches nothing."
 )
 #: SEM-3: the line in its place when the route reads a name in part.
 NAME_FILTER_LINE = (

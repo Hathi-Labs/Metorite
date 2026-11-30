@@ -78,4 +78,10 @@ regexes = [
     # `.test_durations` lists every test id. The entry matches this exact value
     # and no other: never widen it.
     '''ghp_0123456789abcdefghijklmnopqrstuvwxyz''',
+    # Task 3852: a test file name in apps/services/gateway/AGENTS.md (commit
+    # 10b938223d). The generic-api-key rule reads the name as a key, because
+    # it follows the word "Fences:". It is a file name, never a key. A PR scan
+    # still reads the old commit, and history is not rewritten. The entry
+    # matches this exact value and no other: never widen it.
+    '''test_hidden_parent_flag_r8\.py''',
 ]

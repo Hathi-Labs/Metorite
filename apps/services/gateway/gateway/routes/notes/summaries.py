@@ -445,8 +445,10 @@ async def enqueue_summary(
             row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
     else:
         # H4: shared entry point also called from the background
-        # transcription pipeline (`pipeline.run_transcription`) — no ambient
-        # tenant there; derive it from the meeting row.
+        # transcription pipeline (`pipeline.run_transcription`). A browser
+        # upload's task sees the member's bound tenant (`create_task` copies
+        # the context). The meeting-bot ingest's task has none. Derive it
+        # from the meeting row.
         async with await _get_db() as db:
             row = (await db.execute(text(_ENQUEUE_SQL), {"id": meeting_id})).fetchone()
             await db.commit()

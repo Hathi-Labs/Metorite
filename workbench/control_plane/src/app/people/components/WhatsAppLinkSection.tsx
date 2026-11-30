@@ -31,6 +31,7 @@ import {
   qrDataUrl,
   sectionView,
 } from "../lib/whatsappLink";
+import { productName } from "@/lib/brand";
 
 export function WhatsAppLinkSection() {
   const [view, setView] = useState<SectionView>({ kind: "hidden" });
@@ -87,7 +88,7 @@ export function WhatsAppLinkSection() {
         Chat on WhatsApp
       </div>
       <p className="mt-1 text-[11px] text-muted-foreground">
-        Ask Metorite about your tasks, projects and calendar from your own
+        Ask {productName()} about your tasks, projects and calendar from your own
         WhatsApp. Get a link, open it on your phone, and send the message it
         fills in.
       </p>
