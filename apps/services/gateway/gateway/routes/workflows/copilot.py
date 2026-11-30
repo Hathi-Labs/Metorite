@@ -19,11 +19,14 @@ the router gate too, and that gate is the gate of the module write in
 has a decision. So J1-3 opens no module write to a person who lacks
 ``feature:workflows``.
 
-**One AI step (WFC-2, D223 proposed).** The prompt names one agent, Ask Mira
+**One AI step (WFC-2, D223).** The prompt names one agent, Ask Mira
 (``orchestrator``), and no specialist or dynamic agent. A NEW agent node that
 names another agent gets ``retired_agent``. A node that the stored graph
 already holds keeps its agent, so an old graph still loads and a turn on it
-does not fail. Fence: ``tests/unit/test_workflows_catalog_offer.py``.
+does not fail. The chat tool ``studio_workflow_build`` refuses such a NEW
+node before its card, because ``PUT /workflows/{id}`` accepts it (WFC-2c).
+Fences: ``tests/unit/test_workflows_catalog_offer.py`` and
+``tests/unit/test_studio_workflow_acts.py``.
 """
 
 from __future__ import annotations

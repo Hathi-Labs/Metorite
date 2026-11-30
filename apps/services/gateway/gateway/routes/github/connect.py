@@ -6,12 +6,14 @@ Spec: ``project-docs/specs/github_integration.md`` §7.1 to §7.5 and §13.
     GET   /integrations/github/app/callback   → 302 /integrations?view=connections&github=<code>
     POST  /integrations/github/app/confirm    → {status, account_login}
     PUT   /integrations/github/token          → {status, login}   (GH-7, §7.6)
+    GET   /integrations/github/app/repos      → {connected, repositories}   (SF-7)
+    PUT   /integrations/github/app/repos/{id} → one repository              (SF-7)
 
 ⚠️ **Dark.** With ``github_app_enabled`` off each route answers 404, before
 any other check (:func:`require_github_app`, the first dependency). With the
 master on, an org that ``GITHUB_APP_ORGS`` does not name gets the same 404 at
-start, callback and confirm (SW-53, :func:`_require_org_on`). The token route
-is not gated by either.
+start, callback and confirm (SW-53, :func:`_require_org_on`). The two
+repository routes ask the same way. The token route is not gated by either.
 
 **Who.** Each route needs ``feature:integrations`` and ``integrations:manage``,
 as every writer of IN-0. The org is the bound tenant and the member is the
@@ -61,6 +63,16 @@ token, refuses a token that GitHub refuses with 422, and stores it through
 ``connections/github.save_token``. It does not call the BYOK gate: a GitHub
 token is not an LLM key.
 
+**The repositories (WS-SF SF-7, ``software_factory.md`` §4.2).** The list is
+GitHub's list of the installation, read with no database session open, merged
+with the stored settings. A project id shows only when the caller can open the
+project. The PUT is the opt-in of the issues of one repository. It refuses a
+repository that the installation does not list (404), and a project that the
+caller cannot open (404). A personal, archived or sealed project, and a node
+that holds no tasks, is 422. ``gateway/github_issues.py`` writes the row. One
+``acb_audit`` row records ``github.repo.issues_set``. Fence:
+``tests/unit/test_github_issues_r8.py``.
+
 **No secret out.** The user token, the client secret and the App JWT never
 reach a log line, a redirect URL, the database or Redis. Fence:
 ``tests/unit/test_github_connect_r8.py``.
@@ -71,12 +83,14 @@ from __future__ import annotations
 import hmac
 import json
 import re
+import uuid
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
 from acb_common import get_logger, tenant_redis
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import RedirectResponse
+from gateway import github_issues, github_sync
 from gateway.connections import github as github_connection
 from gateway.connections import github_app
 from gateway.db import current_tenant, tenant_session
@@ -85,7 +99,7 @@ from gateway.routes.email.transport.signing import (
     sign_state,
     verify_state,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
 _log = get_logger("gateway.github.connect")
@@ -470,6 +484,197 @@ async def confirm_github_app(user: UserContext = Depends(get_current_user)) -> C
     _log.info("github.connect.connected", actor=member, installation_id=iid)
     return ConfirmOut(status="connected", account_login=login,
                       account_type=account_type, repository_selection=selection)
+
+
+# ── The opt-in of each repository (WS-SF SF-7, software_factory.md §4.2) ───
+
+#: The detail of a repository that the installation of the org does not list.
+REPO_NOT_FOUND = "Repository not found"
+#: The detail of a turn-on with no project that the caller can open.
+PICK_PROJECT = "Pick an intake project."
+
+#: Why a project cannot take an issue, in the words of the 422.
+_REFUSAL_WORDS: dict[str, str] = {
+    "personal": "A personal project cannot take GitHub issues.",
+    "archived": "That project is archived. Pick an active project.",
+    "sealed": "That project is sealed. Pick another project.",
+    "no_tasks": "That node holds no tasks. Pick a project inside it.",
+}
+
+
+class RepoOut(BaseModel):
+    repo_id: int
+    full_name: str
+    private: bool
+    issues_enabled: bool
+    enabled_at: str | None
+    enabled_by: str | None
+    #: Each project id shows only when the caller can open the project.
+    intake_project_id: str | None
+    linked_project_id: str | None
+    suggested_intake_project_ids: list[str]
+
+
+class ReposOut(BaseModel):
+    connected: bool
+    repositories: list[RepoOut]
+
+
+class RepoSettingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    issues_enabled: bool
+    intake_project_id: str | None = Field(default=None, max_length=64)
+
+
+async def _installation_repositories(installation_id: int) -> dict[int, dict[str, Any]]:
+    """The repositories from GitHub. No database session is open here."""
+    try:
+        return await github_issues.list_installation_repositories(installation_id)
+    except github_app.GitHubAppNotConfigured:
+        raise HTTPException(status_code=503, detail="not_configured") from None
+    except github_sync.RateLimited:
+        raise HTTPException(status_code=503, detail="rate_limited") from None
+    except github_app.GitHubCallFailed as exc:
+        _log.info("github.repos.read_failed", code=exc.code)
+        raise HTTPException(status_code=503, detail="GitHub did not answer.") from None
+
+
+def _repo_out(
+    live: dict[str, Any], stored: Any, installation_id: int,
+    visible: set[str], suggested: list[str],
+) -> RepoOut:
+    """One repository: GitHub's facts, then the stored settings. A setting of
+    an older installation reads as off, because it takes no issue."""
+    def _seen(value: Any) -> str | None:
+        return str(value) if value is not None and str(value) in visible else None
+
+    on = bool(stored is not None and stored.issues_enabled
+              and int(stored.installation_id) == installation_id)
+    linked = _seen(stored.linked_project_id) if stored is not None else None
+    # §4.2: the linked project first, then each project with a Ticket type.
+    order = ([linked] if linked else []) + [i for i in suggested if i != linked]
+    return RepoOut(
+        repo_id=live["repo_id"], full_name=live["full_name"], private=live["private"],
+        issues_enabled=on,
+        enabled_at=stored.enabled_at.isoformat() if on else None,
+        enabled_by=stored.enabled_by if on else None,
+        intake_project_id=_seen(stored.intake_project_id) if stored is not None else None,
+        linked_project_id=linked,
+        suggested_intake_project_ids=order,
+    )
+
+
+async def _views(db: Any, user: UserContext) -> tuple[Any, set[str], list[str]]:
+    """The caller's visibility, the projects that can take an issue, and the
+    suggested ones."""
+    from gateway.routes.projects.core import resolve_visibility
+
+    vis = await resolve_visibility(db, user)
+    projects = await github_issues.intake_projects(db, vis)
+    return (vis, {str(p.id) for p in projects},
+            await github_issues.with_ticket_type(db, vis, projects))
+
+
+@router.get("/app/repos", response_model=ReposOut, dependencies=[_REQUIRE_MANAGE])
+async def list_github_repos(user: UserContext = Depends(get_current_user)) -> ReposOut:
+    """The repositories of the installation, with the stored settings (§4.2)."""
+    org = _organization(user)
+    _require_org_on(org)
+    installation = await github_sync.installation_of_org(org)
+    if installation is None:
+        return ReposOut(connected=False, repositories=[])
+    listed = await _installation_repositories(installation)
+    async with tenant_session(org) as db:
+        stored = await github_issues.stored_repos(db, org)
+        _vis, visible, suggested = await _views(db, user)
+    return ReposOut(connected=True, repositories=[
+        _repo_out(live, stored.get(repo_id), installation, visible, suggested)
+        for repo_id, live in sorted(listed.items(),
+                                    key=lambda item: item[1]["full_name"].lower())
+    ])
+
+
+async def _open_project(db: Any, vis: Any, project_id: str) -> Any:
+    """The project that the caller named, or 404. Never 403 (R5)."""
+    from gateway.routes.projects.core import load_visible_project
+
+    try:
+        uuid.UUID(project_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Project not found") from None
+    return await load_visible_project(db, vis, project_id, lock_share=True)
+
+
+async def _intake_for(
+    db: Any, vis: Any, payload: RepoSettingIn, stored: Any,
+) -> str | None:
+    """The intake project that the write stores.
+
+    A named project must be one that the caller can open (404) and that can
+    take an issue (422). With no name, the stored intake stays, and a repo with
+    none takes the linked project (§4.2.1). A turn-on checks that one too, and
+    a project that the caller cannot open reads as none, so nothing tells the
+    caller that a link exists."""
+    named = (payload.intake_project_id or "").strip()
+    if named:
+        project = await _open_project(db, vis, named)
+        refusal = github_issues.intake_refusal(project)
+        if refusal is not None:
+            raise HTTPException(status_code=422,
+                                detail=_REFUSAL_WORDS.get(refusal, PICK_PROJECT))
+        return str(project.id)
+    kept = None
+    if stored is not None:
+        kept = stored.intake_project_id or stored.linked_project_id
+    if not payload.issues_enabled:
+        return str(stored.intake_project_id) if stored is not None \
+            and stored.intake_project_id is not None else None
+    if kept is None:
+        raise HTTPException(status_code=422, detail=PICK_PROJECT)
+    try:
+        project = await _open_project(db, vis, str(kept))
+    except HTTPException:
+        raise HTTPException(status_code=422, detail=PICK_PROJECT) from None
+    if github_issues.intake_refusal(project) is not None:
+        raise HTTPException(status_code=422, detail=PICK_PROJECT)
+    return str(project.id)
+
+
+@router.put("/app/repos/{repo_id}", response_model=RepoOut, dependencies=[_REQUIRE_MANAGE])
+async def set_github_repo(
+    payload: RepoSettingIn,
+    repo_id: int = Path(ge=1, le=2**63 - 1),
+    user: UserContext = Depends(get_current_user),
+) -> RepoOut:
+    """Turn the issues of one repository on or off (§4.2 "The opt-in")."""
+    org = _organization(user)
+    _require_org_on(org)
+    member = _member(user)
+    installation = await github_sync.installation_of_org(org)
+    if installation is None:
+        raise HTTPException(status_code=404, detail=REPO_NOT_FOUND)
+    # The installation must list the repository. The name is GitHub's.
+    live = (await _installation_repositories(installation)).get(repo_id)
+    if live is None:
+        raise HTTPException(status_code=404, detail=REPO_NOT_FOUND)
+    async with tenant_session(org) as db:
+        stored = await github_issues.stored_repo_for_write(db, org, repo_id)
+        vis, visible, suggested = await _views(db, user)
+        intake = await _intake_for(db, vis, payload, stored)
+        row = await github_issues.save_repo(
+            db, org, repo_id=repo_id, installation_id=installation,
+            full_name=live["full_name"], issues_enabled=payload.issues_enabled,
+            intake_project_id=intake, member=member,
+        )
+        answer = _repo_out(live, row, installation, visible, suggested)
+    from gateway.routes.integrations import audit_integration
+
+    audit_integration(user, org, "github", action="github.repo.issues_set",
+                      member=member, repo_id=repo_id, repo=live["full_name"],
+                      issues_enabled=payload.issues_enabled, intake_project_id=intake)
+    _log.info("github.repos.set", actor=member, repo_id=repo_id,
+              issues_enabled=payload.issues_enabled)
+    return answer
 
 
 # ── The Advanced token (GH-7, §7.6) ────────────────────────────────────────

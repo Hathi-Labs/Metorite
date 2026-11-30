@@ -9,6 +9,7 @@
  * A bad or missing manifest gives one error and never a throw.
  */
 import { FIELD_TYPE_LIST } from "./blocks";
+import { type DeclaredAction, verbMap } from "./realDoor";
 
 export type Severity = "error" | "warning";
 
@@ -120,9 +121,33 @@ export function checkDraft(manifest: unknown): Problem[] {
     }
   }
 
+  checkHeaderCounts(manifest, names, actions, warn);
+
   const size = JSON.stringify(manifest).length;
   if (size > CHAT_CAP) warn("$", `The draft is ${size} characters. Mira can edit ${CHAT_CAP}. Start a new, smaller app, and add the parts to it one at a time.`);
   return out;
+}
+
+/**
+ * STU-AF7b. A header count reads `object:<name>.list` through the door. With no action that the door
+ * takes for that verb (`verbMap`), the page draws no count and says nothing. A2 does not refuse it,
+ * so this warning tells the author. An object that the app does not have is the refusal of A2.
+ */
+function checkHeaderCounts(
+  manifest: Record<string, unknown>,
+  names: ReadonlySet<string>,
+  actions: Record<string, unknown>[],
+  warn: (path: string, message: string) => void,
+): void {
+  const verbs = verbMap(actions as unknown as DeclaredAction[]);
+  const pages = Array.isArray(manifest.pages) ? manifest.pages : [];
+  pages.forEach((p, i) => {
+    if (!isObject(p) || !isObject(p.header) || !isObject(p.header.count)) return;
+    const name = text(p.header.count.object);
+    if (!names.has(name) || verbs[`object:${name}.list`]) return;
+    warn(`$.pages[${i}].header.count.object`,
+      `The header count of the ${text(p.id) || "unnamed"} page does not show. Add an action that uses object:${name}.list.`);
+  });
 }
 
 /** `<field> = $me`, the one row rule of C8a (`studio_access._WHERE_RE`). */

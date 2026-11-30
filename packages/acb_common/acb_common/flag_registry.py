@@ -1704,6 +1704,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_tool_turn_budget.py.
     tool_turn_budget_orgs: str = ""
 
+    # ── The stored triage verdict (WS-SF SF-3b, task 4384) ─────────────────
+    #
+    # TRIAGE_VERDICT_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, a capture of an intake item and an
+    # edit of its text enqueue one `align.triage` job. The job stores one
+    # verdict row in `pm_alignment_findings` (software_factory.md §3.3b). Off,
+    # no SQL, no job and no model call. The model mode comes from
+    # `projects_decide_orgs`. The one reader is
+    # `gateway.routes.projects.flags.triage_verdict_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-ONLY,
+    # because the job spends credits. Fences:
+    # tests/unit/test_alignment_findings.py and
+    # tests/unit/test_alignment_findings_r8.py.
+    triage_verdict_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1803,6 +1818,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     teams_orgs
     today_rule_orgs
     tool_search_orgs
+    triage_verdict_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     workflow_unattended_orgs

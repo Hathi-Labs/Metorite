@@ -38,7 +38,7 @@ import { openAssistant } from "./assistant";
 import { shellChatOn } from "./chatFlag";
 import { fillPageFilter, pageFilterName } from "./pageFilter";
 import { installJobs, usePackageManifest } from "./packageManifest";
-import { addInstallJobs, buildItems, rank, readRecent, rememberRecent, type BarItem } from "./registry";
+import { addInstallJobs, buildItems, offersJob, rank, readRecent, rememberRecent, type BarItem } from "./registry";
 
 interface FindItem {
   kind: string;
@@ -298,7 +298,7 @@ export function useBarResults({
       });
     }
     const coordinator = intent?.query === words ? intent.answer : null;
-    if (coordinator?.kind === "job") {
+    if (coordinator?.kind === "job" && offersJob(items, coordinator.job)) {
       out.push({
         key: `intent:${coordinator.job}`,
         group: "Ask",
