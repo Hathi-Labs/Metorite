@@ -208,6 +208,7 @@ def _vocabulary() -> set[str]:
     # The id that a claim gives back: the page says where `run_id` comes from.
     words.update(tools.TOOLS["claim_task"].output_schema["properties"])
     words.update(tools.TOOLS["claim_task"].input_schema["properties"])
+    words.update(tools.TOOLS["start_agent_run"].input_schema["properties"])
     return words
 
 
@@ -291,12 +292,15 @@ def test_the_example_sends_the_five_facts_in_a_working_order():
         "report_job",
         "post_agent_activity",
         "report_job",
+        "post_agent_activity",
         "report_job",
         "report_job",
         "report_job",
         "finish_agent_run",
     ]
-    claim, plan, start, wait, end, review, queued, merged, finish = [a for _, a in calls]
+    claim, plan, start, wait, end, back, review, queued, merged, finish = [a for _, a in calls]
+    # The wait ends after its job: the next line is a plain thought.
+    assert back["type"] == "thought" and "waiting" not in back
     assert claim["role"] in tools.RUN_ROLES
     assert plan["topology"] in tools.RUN_TOPOLOGIES
     # The wait names a job that is open at that moment, and it ends after.

@@ -30,7 +30,7 @@ The sections below give each field and its values.
 
 ## One task, end to end
 
-Each line is one call: the tool name, then its input. Send your own ids.
+Each line is one call: the tool name, then its input. Send your own ids. A real session also posts a thought each minute.
 
 ```text
 claim_task {"task_id": "0a1b2c3d-1111-4222-8333-444455556666", "expected_version": "2026-01-02T10:00:00+00:00", "agent_label": "builder-1", "role": "builder"}
@@ -38,6 +38,7 @@ set_run_plan {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "topology": "pip
 report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "ci-42", "kind": "github_action", "name": "checks", "state": "running"}
 post_agent_activity {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "type": "thought", "body": "Waiting for the checks.", "idempotency_key": "wait-ci-42", "waiting": {"on": "ci", "until_minutes": 30, "ref": {"job": "ci-42"}}}
 report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "ci-42", "kind": "github_action", "name": "checks", "state": "passed"}
+post_agent_activity {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "type": "thought", "body": "The checks passed.", "idempotency_key": "ci-42-done"}
 report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "review-12-r1", "kind": "review", "name": "reviewer", "state": "passed", "verdict": "approve", "round": 1, "pr": "acme/app#12"}
 report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "queue-12", "kind": "merge_queue", "name": "merge queue", "state": "queued"}
 report_job {"run_id": "9f8e7d6c-1111-4222-8333-444455556666", "job_id": "queue-12", "kind": "merge_queue", "name": "merge queue", "state": "passed"}
@@ -67,7 +68,7 @@ Send `waiting` with `post_agent_activity` before a wait of more than 2 minutes. 
 - `run_id` is another run of your organization. `get_agent_map` gives its id, where the agent map is on.
 - `job` is an open job of this run, so call `report_job` first.
 - `member` is the email address of a person who can see the task.
-- `question` is the id of an open question that another run asked.
+- `question` is the id of an open question on the same task, from another run. `get_agent_run` gives that id with the open question of the run.
 
 `agent` means another agent. While your own sub-agents work, send no `waiting`. Post a `thought` each minute.
 
@@ -113,7 +114,7 @@ A refused taker gets 422. Then there is no release and no finish. The map draws 
 |---|---|---|
 | `role` | optional | `orchestrator`, `builder`, `verifier`, `reviewer`, `merger` |
 
-Only an agent sends a role. A new value replaces the old one, and a call with no `role` keeps it. A resume or a reopen of the run clears it, so call `claim_task` again to set it.
+Only an agent sends a role. A new value replaces the old one, and a call with no `role` keeps it. A resume or a reopen of the run clears the role. To set it again, call `start_agent_run` with your `role` and a new `idempotency_key`. A reopen also clears `agent_label`, so send it in the same call.
 
 ## The job
 
