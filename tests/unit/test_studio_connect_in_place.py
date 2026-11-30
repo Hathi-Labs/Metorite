@@ -11,7 +11,8 @@ The checks here:
 
 1. ``setup_href_for``. Each provider of the connector list (IN-11) links to
    the connect flow of its owning app. Calendar opens its settings sheet and
-   Drive opens the Sources view of Knowledge (the fix of I8a). The IN-11 name
+   Drive opens the Sources view of Knowledge (the fix of I8a). WhatsApp opens
+   the API keys view of the console (D241.18). The IN-11 name
    ``console`` is the registry's ``integrations``. ``mcp:<server>`` opens the
    Add form of the console with the name. A bad server name and an unknown id
    open the console.
@@ -91,7 +92,8 @@ def _user(email: str = OWEN, grants: list[str] | None = None) -> UserContext:
 @pytest.mark.parametrize("provider,href", [
     ("zoho", "/crm"),
     ("mailbox", "/email"),
-    ("whatsapp", "/whatsapp"),
+    # D241.18 (QW-4): no link goes into the WhatsApp app.
+    ("whatsapp", "/integrations?view=keys"),
     ("google_calendar", "/calendar?settings=1"),
     ("outlook_calendar", "/calendar?settings=1"),
     ("google_drive", "/knowledge/sources"),

@@ -1248,11 +1248,12 @@ class TestTheOpenSessionRule:
 # PB-2 (D186): the playbook prompts
 # ═══════════════════════════════════════════════════════════════════════════
 
-PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro", "choose_topology"]
+PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro",
+                  "choose_topology", "factory_protocol"]
 
 
 class TestThePlaybookPrompts:
-    """The six playbook prompts. Dark behind ``playbook_orgs``, read scope only.
+    """The seven playbook prompts. Dark behind ``playbook_orgs``, read scope only.
 
     Mutations (R7), each turned the named test red:
 
@@ -1285,11 +1286,11 @@ class TestThePlaybookPrompts:
         monkeypatch.setattr(get_settings(), "playbook_orgs", "00000000-0000-4000-8000-000000000001")
         assert await _listed(READ_ONLY) == []
 
-    async def test_a_read_only_token_lists_the_six_in_order(self, on):
+    async def test_a_read_only_token_lists_the_seven_in_order(self, on):
         listed = await _listed(READ_ONLY)
         assert [p["name"] for p in listed] == PLAYBOOK_NAMES
 
-    async def test_a_writer_lists_work_on_task_and_the_six(self, on):
+    async def test_a_writer_lists_work_on_task_and_the_seven(self, on):
         assert [p["name"] for p in await _listed()] == ["work_on_task", *PLAYBOOK_NAMES]
 
     async def test_the_writes_flag_does_not_hide_a_read_prompt(self, on, monkeypatch):

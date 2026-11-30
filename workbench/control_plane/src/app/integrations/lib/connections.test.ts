@@ -18,6 +18,7 @@ import {
   mcpBody,
   mcpName,
   needsAttention,
+  openAppLabel,
   panelPlan,
   refusalText,
   scopeLabel,
@@ -111,6 +112,35 @@ describe("the panel", () => {
   it("tells who manages a member row, and where", () => {
     expect(panelPlan(ROWS[1], true).memberNote).toBe("dana@x.test manages this connection in Email.");
     expect(panelPlan(row(), true).memberNote).toBeNull();
+  });
+
+  // QW-4 (D241.18): no page sends a member into the WhatsApp app. The gateway
+  // sends the owner of a number the API keys address, and another member none.
+  it("sends the owner of a WhatsApp number to API keys, never into the app", () => {
+    const base = { ...ROWS[2], scope: "member" as const, owner: "dana@x.test", can_disconnect: false };
+    const mine = panelPlan({ ...base, setup_href: "/integrations?view=keys" }, true);
+    expect(mine.openLabel).toBe("Disconnect in API keys");
+    expect(mine.href).toBe("/integrations?view=keys");
+    expect(mine.memberNote).toBe("dana@x.test manages this connection.");
+    expect(mine.disconnect).toBe(false);
+    for (const status of ["error", "needs_reconnect"] as const) {
+      expect(panelPlan({ ...base, status, setup_href: "/integrations?view=keys" }, true).reconnect).toBe(false);
+    }
+    const other = panelPlan({ ...base, setup_href: null }, true);
+    expect(other.openLabel).toBeNull();
+    expect(other.href).toBeNull();
+    expect(other.reconnect).toBe(false);
+    expect(other.memberNote).toBe("dana@x.test manages this connection.");
+  });
+
+  it("explains a refused disconnect of a number with no WhatsApp words", () => {
+    const row = { ...ROWS[2], owner: "dana@x.test", setup_href: null };
+    expect(disconnectFailure({ code: "member_connection" }, row)).toEqual({
+      title: "dana@x.test manages this connection.",
+      href: null,
+    });
+    expect(openAppLabel("whatsapp")).toBe("Disconnect in API keys");
+    expect(openAppLabel("email")).toBe("Open in Email");
   });
 
   it("tests an MCP server by detail.name, then by the id, and never by the label", () => {

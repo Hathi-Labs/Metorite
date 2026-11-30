@@ -1143,6 +1143,30 @@ ALTER TABLE calendar_rollover_log ADD CONSTRAINT gtd_rollover_log_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS gtd_rollover_log_org_idx ON calendar_rollover_log (organization_id);
 
+-- pm_github_issues
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_github_issues WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_github_issues still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_github_issues ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_github_issues ADD CONSTRAINT pm_github_issues_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_github_issues_org_idx ON pm_github_issues (organization_id);
+
+-- pm_github_repos
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_github_repos WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_github_repos still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_github_repos ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_github_repos ADD CONSTRAINT pm_github_repos_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_github_repos_org_idx ON pm_github_repos (organization_id);
+
 -- pm_import_runs
 DO $$
 BEGIN
@@ -3193,3 +3217,15 @@ ALTER TABLE pm_task_vectors ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE pm_task_vectors ADD CONSTRAINT pm_task_vectors_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_task_vectors_org_idx ON pm_task_vectors (organization_id);
+
+-- pm_alignment_findings
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_alignment_findings WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_alignment_findings still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_alignment_findings ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_alignment_findings ADD CONSTRAINT pm_alignment_findings_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_alignment_findings_org_idx ON pm_alignment_findings (organization_id);

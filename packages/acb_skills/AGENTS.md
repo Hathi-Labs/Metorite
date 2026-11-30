@@ -15,6 +15,21 @@ not write a second copy of that seam. A bare test file name is under
 `tests/unit/`, and a bare spec name is under `project-docs/specs/`.
 
 1. loader.py -- `load_agent()` is the main entry point. It supports a GitHub `repo_url` and a `local_path`.
+   - Task 691 (H-281): the import gate puts each process spawn in `agents.py` on an env allowlist, in memory only. `wrapper_env.py` is the ONE check, with no I/O. Fence: `test_old_wrapper_upgrade.py`.
+   - Nothing rewrites a clone. An old wrapper stays on disk until a person edits it, and the gate protects each load. `_sync_new_skills` stays as it is on main.
+   - `AGENT_ENV_GATE` sets the mode, and `settings.agent_env_gate_mode` is its one reader. `shadow` is the default, and an unknown value reads as `shadow` with a warning.
+   - `shadow` rewrites only an auto-sync wrapper: a function with the template docstring, or with both `import asyncio as _a` and `_d = _P(__file__).parent.resolve()`.
+   - In `shadow` each other function with a spawn off the allowlist stays byte for byte. That includes a spawn with no `env=`, `env=None` or a copy of `os.environ`. The gate logs `loader.wrapper_would_refuse` with the path, the function, the line and the reason, and it never fails the load.
+   - `enforce` upgrades each known shape in any function: a spawn with no `env=`, `env=None` or a known form of `os.environ`. It turns off each other function, and a module-level spawn that no edit fits fails the load.
+   - The gate upgrades a name only when no load of it can add a key. Each load must be `env=` of a spawn, or an operand that a whole-env form copies. A later key, an update, an alias or another use puts the name off the allowlist.
+   - The owner turns `enforce` on in the env file of the gateway, then restarts it (grant `enforcement-flip`).
+   - The receiver of a call decides if it is a spawn. The receivers are `subprocess`, `os`, `pty`, `asyncio`, `anyio` and `pexpect`, under any alias, and a partial of a spawn. A method of another object is never a spawn.
+   - A function that starts no process, and hands no spawn or spawn module on as a value, never changes. A spawn module passed as a value is off the allowlist.
+   - A spawn passes only on the allowlist. Its `env=` is a `child_env(...)` call at the spawn, or a name that the same function sets once from such a call. That name has no use but `env=`.
+   - Each `extra=` value is a string constant, `None`, or one read of a constant name from `os.environ` (a subscript, `get` or `os.getenv`). Any other env is off the allowlist.
+   - The cost: a hand-written helper that builds or changes an env is off the allowlist. `exec` and `eval` put a function off it only when the text of that function reaches a spawn, a spawn module or `os.environ`.
+   - The import runs the text that the gate read. It keeps that text by the SHA-256 of the bytes and by the mode.
+   - A test that runs a refused shape that can exec or spawn a shell uses `spawn_trap`. A broken gate then fails the test, and it never replaces the test process.
 2. integrations.py -- `build_integrations()` resolves credentials from the Integration Registry.
 3. agent_tools.py -- `call_agent`, `call_agents_parallel` and `call_agent_background` for cross-agent delegation.
 4. web_tools.py -- `web_search` and `fetch_page` (spec `web_research.md` §3.1). They need no credential.
@@ -148,6 +163,9 @@ not write a second copy of that seam. A bare test file name is under
 5g. egress.py -- the network control on a covered run and every run under it (spec `maf_coding_engine.md` §16.3). It FAILS CLOSED.
    - `is_egress_tool()` is the one test. A tool with no `open_world` annotation is an egress tool, and so is an MCP tool and a `STORE_WRITES` member.
    - A held run keeps a card-bound send only through `is_card_bound_send`, which pins the exact parameters.
+   - `egress_call_view` is the ONE view of an egress call on the untrusted-answer card, on the web and on WhatsApp. It shows the whole call or gives None, and it never cuts (task 2126, owner decision 2026-11-30). With None, no card asks, nothing parks and nothing runs, and the model reads `EGRESS_CALL_TOO_LONG_TEXT`.
+     - The view is lossless. It keeps the nesting of the call, and it quotes a name that is not plain. It escapes each unseen character with `acb_common.card_body.unseen_escaped`, the one rule that the MCP card uses too. It escapes each new line, and it ends with `CALL_VIEW_END`, so the web card applies no row rule.
+     - Do not add a cut, a sub-limit or a row shape to it. Fence: `test_egress_card_fit.py`.
    - RX-1 (D169): `is_held_card_write` is the same test for a first-party write of `HELD_CARD_WRITE_TOOLS`. `is_held_off_write` takes each other write of `HELD_WRITE_OWNERS` out of a held chat. It is a second test because a covered run keeps its pinned tools. `covered_chain` is the ONE reader of `COVERED_CHAIN_KEY`: under a covered run a listed write with `open_world=True` stays off. A write that a rule lets act at once reads `write_must_show_card` first, the ONE reader. A new Projects or CRM write gets a row in `test_held_card_writes.py`. Fences: that file, `test_held_send_guidance.py`.
    - P-4b (task 3961): `HELD_OFF_OWN_WRITES` names the card writes of an agent that is no member of `HELD_WRITE_OWNERS`, now the WhatsApp agent. `is_held_off_write` takes them out of a held chat, only for that agent's own tool. Fence: `test_whatsapp_write_tools.py`.
      - A WhatsApp read marks no chat, so for injected WhatsApp text the approval card is the only guard. The hold acts after another read marked the chat, such as an email read, or in a delegated `no_egress` run. A run under a covered run keeps the writes until a read marks the chat. Task 4010 is the follow-up.
