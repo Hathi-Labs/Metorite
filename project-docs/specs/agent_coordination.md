@@ -1388,25 +1388,28 @@ The record and the read:
 - The migration is 558. The branch took 551, and the fix round moved it above the top of main (R1).
 - The three percent columns are `NUMERIC(5, 2)`, not `REAL`. A `REAL` column reads 12.3 back as 12.300000190734863. `load_1m` is `NUMERIC` too.
 - `host_label` and `reporter_version` hold 1 or more characters. An empty label cannot match a run, because `agent_host` holds 1 to 60 characters.
-- The label and the version refuse a format character (Unicode Cf) and a control character (Cc). A bidi override such as U+202E, or a zero-width character, could make one label look like another on the map. `agent_oauth.box_text_refused` holds the rule for the route and the edge run. The edge schema pattern holds the part of the rule in the Basic Multilingual Plane. The CHECK of the table holds the control characters only, and the one writer checks the format characters first.
+- The label and the version refuse a format character (Unicode Cf) and a control character (Cc). A bidi override such as U+202E, or a zero-width character, could make one label look like another on the map. `agent_oauth.box_text_refused` holds the rule for the route and the edge run. The edge schema pattern holds the part of the rule in the Basic Multilingual Plane. The CHECK `agent_box_health_labels` holds the whole rule too, NUL aside, which a text value cannot hold. Each source file writes these characters as escapes, never raw, so no bidi character hides in the code (Trojan Source).
 - MCAP-1 adds no `room_for` and no `room_limit`. MCAP-4 adds them to the gateway read and to the edge schema.
 - `capacity_advice.py` does not change. MCAP-4 owns it.
 
 The reporter:
 
 - It tries at most once in each minute of the clock, also after a failure. A gap of 60 seconds would skip a report when the timer starts a little early.
-- `sessions` counts the processes named `claude` or `claude.exe`. The Claude desktop app does not count: a process under its install folder, a macOS process named `Claude` and an Electron child (`--type=`) stay out. The names, paths and command lines stay on the machine. With no process list, `sessions` is null, never zero (rule 3).
-- It adds `--dry-run`, which prints the report and sends nothing. It adds `--log-file`, for the Windows task, because `pyw.exe` has no console.
+- `sessions` counts the processes named `claude` or `claude.exe`. The Claude desktop app does not count: a process under its install folder, a macOS process named `Claude` and an Electron child stay out. An Electron child has an argument that starts with `--type=`. The same text inside a prompt does not make a session a child. The names, paths and command lines stay on the machine. With no process list, `sessions` is null, never zero (rule 3).
+- Without `psutil`, Windows and macOS send no memory, no CPU use and no sessions. One WARNING line then names the install command. Linux reads `/proc` and needs no `psutil`.
+- It adds `--dry-run` (`-n`), which prints the report and sends nothing. It adds `--log-file`, for the Windows task, because `pyw.exe` has no console.
 - The URL must be `https`, or `http` to `localhost`, `127.0.0.1` or `::1`. A local URL uses no proxy, so an `http_proxy` never reads the bearer. An `https` URL keeps the proxy of the system, which sees only a TLS tunnel.
 - It refuses each redirect, and it keeps the TLS checks of the default context.
+- The reporter redacts an error answer of the server first, and then cuts it to 200 characters. So a token that crosses the cut leaves no piece.
 - A watchdog ends the whole run after 45 seconds, DNS included.
 - It reads the env file as UTF-8, with or without a BOM. A UTF-16 file gets the line "Save machine-health.env as UTF-8."
 - The state file has mode 600 in a folder of mode 700. It goes in with a unique temp name and an atomic replace.
-- The Windows ACL check refuses an ACL that names SYSTEM or the administrators. MCAP-5 runs `icacls "%APPDATA%\Metorite" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"` before it writes the env file.
+- The Windows ACL check refuses an ACL that names SYSTEM or the administrators. MCAP-5 runs `icacls "%APPDATA%\Metorite" /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:(OI)(CI)F"` before it writes the env file.
 
 The install helpers:
 
 - They are static files, so they cannot prompt. Each header holds the step that sets `MACHINE_LABEL`, and MCAP-5 does the step.
+- The headers of the Windows task and the launchd plist install `psutil`. They then run the dry run once and check that `mem_total_mb`, `cpu_pct` and `sessions` show. An XML comment cannot hold two hyphens in a row, so those steps use `PIP_USER=1` and `-n`.
 - The Windows task has a time trigger that repeats each minute, and it is not hidden. Its principal holds the placeholder `METORITE_CURRENT_USER`, and the register step replaces it with the domain and the name of the user. The task passes `--log-file`.
 - The systemd unit sets `UMask=0077`. Its header makes the env file under `umask 077`, never with a write and then a chmod.
 - The launchd plist sends its lines to `~/Library/Logs/Metorite/machine-health.log`. launchd reads no tilde, so the install step replaces the placeholder `METORITE_HOME`.
