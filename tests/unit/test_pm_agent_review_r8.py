@@ -66,7 +66,6 @@ Run::
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -86,6 +85,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
+from tests.unit import _r8_lists as r8_lists
 from tests.unit import test_mcp_edge_task_writes as t
 from tests.unit import test_mcp_edge_writes as w
 
@@ -231,12 +231,10 @@ class TestTheRecords:
 
     def test_this_suite_is_named_in_the_ci_skip_guard(self):
         """An R8 suite that CI does not list skips in silence when the database
-        gate is disarmed. Both workflows read the list of ``tests/fences.json``."""
-        fences = json.loads((_ROOT / "tests" / "fences.json").read_text(encoding="utf-8"))
-        assert "tests/unit/test_pm_agent_review_r8.py" in fences["r8"]["must_run"]
-        for name in ("pr-check.yml", "deploy.yml"):
-            workflow = (_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-            assert re.search(r"--lists-from-fences\b", workflow), name
+        gate is disarmed. Both workflows read the ``r8`` lists of
+        ``tests/fences.json``, and the suite asks the shared reader
+        (``tests/unit/_r8_lists.py``) and never reads a workflow."""
+        assert "tests/unit/test_pm_agent_review_r8.py" in r8_lists.must_run()
 
 
 class TestTheAnswer:
