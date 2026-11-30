@@ -1880,6 +1880,7 @@ DROP POLICY IF EXISTS pm_task_vectors_tenant_isolation ON pm_task_vectors;
 CREATE POLICY pm_task_vectors_tenant_isolation ON pm_task_vectors
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
 ALTER TABLE pm_agent_dispatches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_agent_dispatches FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_agent_dispatches_tenant_isolation ON pm_agent_dispatches;

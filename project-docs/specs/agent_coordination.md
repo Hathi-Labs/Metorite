@@ -10,7 +10,7 @@
 
 **SW-115 (kinds of lines and the topology record, task 4154) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-29 (PR 3039). Migration 531. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology.**
 
-**SW-108b-1 (the dispatch record, task 4152) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-30, not merged. Migration 559 adds `pm_agent_dispatches`. The route `POST /projects/agent-runs/{run_id}/dispatches` and the edge tool `dispatch_task` write a row. The claim does not read it yet. SW-108b-2 (task 4579) is open.**
+**SW-108b-1 (the dispatch record, task 4152) is built and dark behind `AGENT_DISPATCH_RECORD_ORGS` (and `AGENT_MAP_ORGS`), 2026-11-30, not merged. `AGENT_MAP_ORGS` is `*` on production, so a flag of its own keeps the slice dark. Migration 559 adds `pm_agent_dispatches`. The route `POST /projects/agent-runs/{run_id}/dispatches` and the edge tool `dispatch_task` write a row. The claim does not read it yet. SW-108b-2 (task 4579) is open.**
 
 **SW-119 (the read of the SW-71 system stages, task 4226) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-28 (PR 2997, `12b4ebe259`). It adds no migration and no store.** **SW-72 (the release record, task 4251): the first half is built and dark, 2026-11-29, not merged. migration 538. The route `POST /releases` stores the record, `POST /releases/last` gives the base of the next one, and `work_stage.release_records` reads it. The owner half (the key on GitHub and on the box) is open. `done_on = live` and the 36 h row wait for a later slice.**
 
@@ -3197,16 +3197,16 @@ The owner decided Q23 on 2026-11-30: build the table. The audit of 2026-11-30 sp
   - A COMMENT ON TABLE, and no GRANT. The generated phases 01 to 04 carry the table.
 - **P3, the tenant fences.** `test_tenancy_boundary.py` names the table. `test_tenant_coverage.py` adds `test_the_dispatch_record_is_tenant_scoped`. `test_pm_fk_same_org_r8.py` adds three probes, the three keys in `LATER_ATTACHMENTS` and `used_by_run_id` in `NULLABLE`.
 - **P4, the route** `POST /projects/agent-runs/{run_id}/dispatches`, 201, in `agent_runs.py`. The body `DispatchIn` forbids other keys. It takes `task_id` (a uuid) and an optional `agent_label` (at most `AGENT_LABEL_INPUT_MAX`). The checks, in this order:
-  1. The map flag is off: 404 before any read.
+  1. `AGENT_DISPATCH_RECORD_ORGS` or `AGENT_MAP_ORGS` is off for the org: 404 before any read.
   2. A person: 403 "Only the agent of a run records a dispatch."
   3. The write scope and the client stamp.
   4. `clean_agent_label` cleans the label.
   5. A run that the caller cannot see: 404.
   6. The lock. A run that is not a task run: 404.
   7. A run of another member, client, connection or session: 403 `dispatch_run_not_own`.
-  8. A run that ended: 409 `dispatch_run_not_open`.
+  8. A run that ended or that is `stopping`: 409 `dispatch_run_not_open`.
   9. A hidden task, an unknown task or a task of another org: 404.
-  10. The INSERT. The DEFAULT sets the org, and `created_by` is the actor.
+  10. The INSERT. The DEFAULT sets the org, and `created_by` is the actor in lower case.
   11. One `action` activity `dispatch_task` with no parameters. It holds no task id and no label (§3.12.12 rule 8). It ends a wait, as the plan write does.
 
   The answer is `{"dispatch": {id, task_id, run_id, agent_label, created_at}}`.
@@ -3214,16 +3214,16 @@ The owner decided Q23 on 2026-11-30: build the table. The audit of 2026-11-30 sp
 - **P6, the allowlist and the manifests.** The pair is in `MCP_WRITE_ROUTES`. It is class X in both manifests, `"mcp-door"` in `test_projects_chat_x_pin.py`, and in `CLASS_X_WRITES` of `test_mcp_edge_coverage.py`.
 - **P7, the label fence.** `test_agent_label_fence.py` `TestTheDispatchRecordGrantsNothing`: only `agent_runs.py` names the table, no visibility, auth or run-slot seam names it, no index names the label, and the INSERT is the one write. This slice has no WHERE on the label.
 - **P8, the brand.** A refusal text that names the product goes through `branded(...)`.
-- **Done when (R8, `TestTheDispatchRecord` of `test_agent_run_dispatch_r8.py`).** A1: the columns, FORCE RLS and the policy, under the role that is not privileged. A2: an agent dispatches from its own open run, and one row and one action activity exist. A3: a run of another session is 403. A4: a run of another member is 403, and a hidden run is 404. A5: a run that ended is 409. A6: a hidden task or a task of org B is 404. A7: a person is 403. A8: with the flag off, 404. A9: org B counts no row of org A. A10: a raw insert that names a row of org B is 23503. A11: a delete of a named row deletes the row. A12: the gateway cleans the label, and a blank label stores NULL. No case writes a row on a refusal.
+- **Done when (R8, `TestTheDispatchRecord` of `test_agent_run_dispatch_r8.py`).** A1: the columns, FORCE RLS and the policy, under the role that is not privileged. A2: an agent dispatches from its own open run, and one row and one action activity exist. A3: a run of another session is 403. A4: a run of another member is 403, and a hidden run is 404. A5: a run that ended is 409. A6: a hidden task or a task of org B is 404. A7: a person is 403. A8: with either flag off, 404. A5b: a `stopping` run is 409. A9: org B counts no row of org A. A10: a raw insert that names a row of org B is 23503. A11: a delete of a named row deletes the row. A12: the gateway cleans the label, and a blank label stores NULL. No case writes a row on a refusal.
 - **Fence.** `test_agent_run_dispatch_r8.py`, `test_pm_fk_same_org_r8.py`, `test_tenant_coverage.py`, `test_tenancy_boundary.py`, `test_mcp_edge_coverage.py`, `test_mcp_edge_dispatch_task.py`, `test_projects_chat_x_pin.py`, `test_agent_label_fence.py`.
-- **Risk.** HIGH (a migration, a new tenant table). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-107, Q23 (decided).
-- **As built (task 4152), 2026-11-30.** Migration 559, the route, the edge tool and the fences, as P1 to P8 say. The two codes are `agent_oauth.RUN_DISPATCH_NOT_OWN` and `RUN_DISPATCH_NOT_OPEN`. No refusal text names the product. Not merged.
+- **Risk.** HIGH (a migration, a new tenant table). **Gate.** AGENT-SAFE, dark behind `AGENT_DISPATCH_RECORD_ORGS` (and `AGENT_MAP_ORGS`). **Depends on.** SW-107, Q23 (decided).
+- **As built (task 4152), 2026-11-30.** Migration 559, the route, the edge tool and the fences, as P1 to P8 say. The two codes are `agent_oauth.RUN_DISPATCH_NOT_OWN` and `RUN_DISPATCH_NOT_OPEN`. No refusal text names the product. Review fix: the new org flag `AGENT_DISPATCH_RECORD_ORGS` (default off, one reader `agent_oauth.dispatch_record_allowed`) gates the route and the edge tool, because `AGENT_MAP_ORGS` is `*` on production. The tool description promises no map line until SW-108b-2. A `stopping` run is 409. `import_discard.TASK_TABLES_IGNORED` names the table. Not merged.
 
 #### SW-108b-2 · The claim reads the dispatch record
 
 - **Metorite task.** 4579. **Rung.** The owner demo: "every lane has its orchestrator on the map".
 - **Q1.** One helper, `resolve_run_dispatcher(db, user, vis, task_id, run_id, sent)`, in `agent_runs.py`. It replaces the three calls of `set_run_dispatcher` (`tasks.py` and two in `agent_runs.py`). Each call keeps its place: after the run opens, and before `lock_task`. Only an agent caller uses it, and a member start does not change.
-- **Q2.** When the flag is off or `run_id` is None, the helper returns `await set_run_dispatcher(db, run_id, sent)`.
+- **Q2.** The claim pick reads the same flags as the write: `AGENT_DISPATCH_RECORD_ORGS` through `agent_oauth.dispatch_record_allowed`, and `AGENT_MAP_ORGS`. When a flag is off or `run_id` is None, the helper returns `await set_run_dispatcher(db, run_id, sent)`.
 - **Q3.** The caller's label is the run's `agent_label` after the claim writes its own label.
 - **Q4.** `_DISPATCH_PICK_SQL`: `SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d WHERE d.organization_id = CAST(:org AS uuid) AND d.task_id = CAST(:tid AS uuid) AND d.used_by_run_id IS NULL AND d.created_at > now() - make_interval(secs => :window) AND d.agent_label IS NOT DISTINCT FROM CAST(:label AS text) ORDER BY d.created_at DESC, d.id DESC LIMIT 1 FOR UPDATE`. `:window` is `MAP_ENDED_WINDOW_S`.
 - **Q5.** The order of the sources:
@@ -3239,7 +3239,7 @@ The owner decided Q23 on 2026-11-30: build the table. The audit of 2026-11-30 sp
 - **Q10.** Add no claim or start input. Add one sentence to the edge `dispatched_by` description. The prompt text of SW-108c point 3 is a LOW row after this slice.
 - **Done when.** R8: a dispatch, then a claim with no `dispatched_by`, links the run and marks the row used. A second claim of the task does not take the used row. A row with a label skips a session with another label. A claim with a `dispatched_by` that differs from a labelled row gets the row's run and a `warning` with no run id. A row with no label does not replace a `dispatched_by` that the worker sent. A row whose dispatcher run the caller cannot see links no run and leaks no id.
 - **Fence.** `tests/unit/test_agent_run_dispatch_r8.py`, `tests/unit/test_agent_label_fence.py`, `tests/unit/test_mcp_edge_claim.py`.
-- **Risk.** HIGH (a read of a tenant table on the claim path). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-108b-1.
+- **Risk.** HIGH (a read of a tenant table on the claim path). **Gate.** AGENT-SAFE, dark behind `AGENT_DISPATCH_RECORD_ORGS` (and `AGENT_MAP_ORGS`). **Depends on.** SW-108b-1.
 
 #### SW-108c · The orchestrator rule in the kit and the lane rules
 
@@ -3805,3 +3805,4 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-30.** SW-107c for task 4151. It rewrites the row SW-107c with the pins P1 to P9 and eleven R8 cases. It adds the row SW-107d (task 4511) and its verify row. It amends AMR-5b by P8, and it repairs the status lines of AMR-5b and ORCH-0. It adds the keep read in `agent_summary.py` and no migration.
 - **2026-11-30.** SW-108c for task 4153. It puts points 1, 2, 4 and 5 of the orchestrator rule in the kit, `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Point 3 waits for SW-108b.
 - **2026-11-30.** SW-108b-1 for task 4152. The owner decided Q23: build the table. The audit split SW-108b into SW-108b-1 (task 4152) and SW-108b-2 (task 4579). SW-108b-1 adds migration 559 (`pm_agent_dispatches`), the route `POST /projects/agent-runs/{run_id}/dispatches`, the edge tool `dispatch_task` and their fences. It repairs the status lines of SW-115, SW-107c, SW-107d and SW-108c, which merged.
+- **2026-11-30.** SW-108b-1 review fix for task 4152. A new org flag `AGENT_DISPATCH_RECORD_ORGS` (default off) gates the route and `dispatch_task`, because `AGENT_MAP_ORGS` is `*` on production. A `stopping` run is 409. SW-108b-2 reads the same flag.

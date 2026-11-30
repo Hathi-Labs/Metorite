@@ -1057,6 +1057,9 @@ _DISPATCHES_INDEX = re.compile(
     re.IGNORECASE | re.DOTALL)
 #: The module of the one writer of the table.
 _DISPATCH_WRITER = "apps/services/gateway/gateway/routes/projects/agent_runs.py"
+#: The import discard names the table once, as a key of its ignore list of
+#: the tables that cascade with a task. It runs no SQL on the table.
+_DISPATCH_IGNORER = "apps/services/gateway/gateway/routes/projects/import_discard.py"
 
 
 class TestTheDispatchRecordGrantsNothing:
@@ -1075,7 +1078,11 @@ class TestTheDispatchRecordGrantsNothing:
                     continue
                 if _DISPATCHES.search(_read(path)):
                     found.append(path.relative_to(_REPO).as_posix())
-        assert found == [_DISPATCH_WRITER], found
+        assert found == [_DISPATCH_WRITER, _DISPATCH_IGNORER], found
+        from gateway.routes.projects import import_discard
+
+        assert "pm_agent_dispatches" in import_discard.TASK_TABLES_IGNORED
+        assert len(_DISPATCHES.findall(_read(_REPO / _DISPATCH_IGNORER))) == 1
 
     def test_no_visibility_auth_or_run_slot_seam_names_it(self) -> None:
         whole = [_GATEWAY / "authority.py", _GATEWAY / "claim_gate.py",

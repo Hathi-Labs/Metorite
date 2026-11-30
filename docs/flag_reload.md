@@ -45,6 +45,15 @@ default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
 The policy store does not read it until SW-46 (`agent_policies.FLAGS_NOT_YET`).
 A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_DISPATCH_RECORD_ORGS` turns on the dispatch record of SW-108b-1 for
+each org: the MCP tool `dispatch_task` and its route
+`POST /projects/agent-runs/{run_id}/dispatches`. `*` lists every org, and the
+default is empty. Empty means the edge does not list the tool and the route
+answers 404. The route also needs `AGENT_MAP_ORGS`. Its one reader is
+`acb_auth.agent_oauth.dispatch_record_allowed`. A reload applies a change on
+the gateway, and the edge restarts through `scripts/flag_flip.py`
+(`EDGE_FLAGS`). The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_ENV_GATE` sets what the import gate of an agent's `agents.py` does
 with a process spawn whose `env=` is off the allowlist (task 691,
 `box_hardening.md` §5 BH-1). `shadow` is the default. It rewrites only the

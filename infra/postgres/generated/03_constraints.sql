@@ -3193,6 +3193,7 @@ ALTER TABLE pm_task_vectors ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE pm_task_vectors ADD CONSTRAINT pm_task_vectors_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_task_vectors_org_idx ON pm_task_vectors (organization_id);
+
 -- pm_agent_dispatches
 DO $$
 BEGIN

@@ -1416,6 +1416,10 @@ class Tool:
     #: :attr:`box`, its scope is a plain read scope, and a runner token never
     #: covers it (:func:`_covered`).
     box_read: bool = False
+    #: SW-108b-1. True for ``dispatch_task``. It shows only for an
+    #: organization of ``agent_oauth.dispatch_record_allowed``
+    #: (:func:`offered`), and the gateway route reads the same flag.
+    dispatch_record: bool = False
 
     def describe(self, organization_id: object = None) -> dict[str, Any]:
         """The ``tools/list`` entry of this tool. SW-23: while the Check flag
@@ -13293,7 +13297,11 @@ TEXT_DISPATCH_NOT_OWN = (
     "That run is not your own run. Record a dispatch only from the open run"
     " of this session.")
 TEXT_DISPATCH_NOT_OPEN = (
-    "That run ended. Record a dispatch only from an open run of this session.")
+    "That run ended or stops. Record a dispatch only from an open run of this"
+    " session.")
+#: The text of a call while ``agent_dispatch_record_orgs`` leaves out the
+#: organization. The edge sends no request then.
+TEXT_DISPATCH_RECORD_OFF = "Dispatch records are turned off in this organization."
 DISPATCH_RECORD_TEXTS: Mapping[str, str] = {
     agent_oauth.RUN_DISPATCH_NOT_OWN: TEXT_DISPATCH_NOT_OWN,
     agent_oauth.RUN_DISPATCH_NOT_OPEN: TEXT_DISPATCH_NOT_OPEN,
@@ -13363,10 +13371,9 @@ DISPATCH_TASK = Tool(
     title="Record a dispatch",
     description=(
         "Record that you give a task out to a lane, from your own open run."
-        " Call it before each hand-off. People then see the lane under your"
-        " run on the agent map, also when the lane does not send"
-        " dispatched_by. Send the session name of the lane as agent_label when"
-        " you know it. The run must be your own open run of this session, and"
+        " Call it before each hand-off. The record lets a later release link"
+        " the lane to your run when the lane does not send dispatched_by. Send"
+        " the session name of the lane as agent_label when you know it. The run must be your own open run of this session, and"
         " you must see the task. A record is display data: it holds no task,"
         " no claim and no access. It works only where the agent map is on for"
         " the organization, and elsewhere it answers not found." + _UNTRUSTED_NOTE
@@ -13381,6 +13388,7 @@ DISPATCH_TASK = Tool(
     method="POST",
     annotations=dict(WRITE_ANNOTATIONS),
     runs=True,
+    dispatch_record=True,
 )
 
 
@@ -14847,7 +14855,7 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
     # WS-MCP SW-116: a lane hook reports an external job. On the runs flag too.
     REPORT_JOB,
     # WS-MCP SW-108b-1: an orchestrator records a task that it gives out.
-    # On the runs flag too.
+    # On the runs flag, and only for an org of AGENT_DISPATCH_RECORD_ORGS.
     DISPATCH_TASK,
     DELETE_TASK,
     # WS-MCP SW-77a: the heartbeat of a box. It shows only to a box token with
@@ -14863,6 +14871,30 @@ TOOLS: Mapping[str, Tool] = {t.name: t for t in (
 )}
 
 
+def _off_text(tool: Tool, organization_id: object) -> str:
+    """The fixed text of a call of a tool that :func:`offered` refuses, in
+    the order of its flags. The writes flag is the last reason."""
+    if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
+        return TEXT_PLAYBOOK_OFF
+    if tool.resources and not agent_oauth.resources_allowed(organization_id):
+        return TEXT_CONTEXT_OFF
+    if tool.images and not agent_oauth.image_upload_allowed(organization_id):
+        return TEXT_IMAGES_OFF
+    if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
+        return TEXT_MARKS_OFF
+    if tool.door and not agent_oauth.door_apps():
+        return TEXT_APPS_OFF
+    if tool.runs and not agent_oauth.runs_enabled():
+        return TEXT_RUNS_OFF
+    if tool.checks and not agent_oauth.task_checks_enabled():
+        return TEXT_CHECKS_OFF
+    if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
+        return TEXT_BOX_HEALTH_OFF
+    if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
+        return TEXT_DISPATCH_RECORD_OFF
+    return TEXT_WRITES_OFF
+
+
 def offered(tool: Tool, organization_id: object = None) -> bool:
     """A read always. A write only while the writes flag is on (fix round 1),
     read through the ONE reader, ``agent_oauth.writes_enabled``. An
@@ -14876,7 +14908,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     only for an organization that ``agent_resources_orgs`` names (EA-5).
     ``report_box_health`` only for an organization that
     ``agent_box_health_orgs`` names (SW-77a), and ``list_agent_machines``
-    too (SW-77b)."""
+    too (SW-77b). ``dispatch_task`` only for an organization that
+    ``agent_dispatch_record_orgs`` names (SW-108b-1)."""
     if tool.door and not agent_oauth.door_apps():
         return False
     if tool.playbook and not agent_oauth.playbook_allowed(organization_id):
@@ -14888,6 +14921,8 @@ def offered(tool: Tool, organization_id: object = None) -> bool:
     if tool.marks and not agent_oauth.sequence_marks_allowed(organization_id):
         return False
     if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(organization_id):
+        return False
+    if tool.dispatch_record and not agent_oauth.dispatch_record_allowed(organization_id):
         return False
     if tool.runs and not agent_oauth.runs_enabled():
         return False
@@ -14990,27 +15025,7 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
     if tool.session_handle and not ctx.handles:
         return error_result(TEXT_SESSIONS_OFF)
     if not offered(tool, ctx.caller.lookup.organization_id):
-        if tool.playbook and not agent_oauth.playbook_allowed(ctx.caller.lookup.organization_id):
-            return error_result(TEXT_PLAYBOOK_OFF)
-        if tool.resources and not agent_oauth.resources_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_CONTEXT_OFF)
-        if tool.images and not agent_oauth.image_upload_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_IMAGES_OFF)
-        if tool.marks and not agent_oauth.sequence_marks_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_MARKS_OFF)
-        if tool.door and not agent_oauth.door_apps():
-            return error_result(TEXT_APPS_OFF)
-        if tool.runs and not agent_oauth.runs_enabled():
-            return error_result(TEXT_RUNS_OFF)
-        if tool.checks and not agent_oauth.task_checks_enabled():
-            return error_result(TEXT_CHECKS_OFF)
-        if (tool.box or tool.box_read) and not agent_oauth.box_health_allowed(
-                ctx.caller.lookup.organization_id):
-            return error_result(TEXT_BOX_HEALTH_OFF)
-        return error_result(TEXT_WRITES_OFF)
+        return error_result(_off_text(tool, ctx.caller.lookup.organization_id))
     if not tool.box and agent_oauth.box_scopes_in(ctx.caller.scopes):
         # SW-77a: a runner token reaches the box tools only. No request.
         return error_result(TEXT_BOX_RUNNER_ONLY)

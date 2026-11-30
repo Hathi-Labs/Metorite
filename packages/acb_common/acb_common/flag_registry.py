@@ -93,6 +93,20 @@ class FlagRegistry(BaseSettings):
     # test_agent_policies_r8.py::test_the_claim_scope_flag_is_not_read_by_the_store.
     agent_claim_scope_modes: str = ""
 
+    # ── Agents: the dispatch record (WS-MCP SW-108b-1, agent_coordination.md
+    #    §3.12.10, task 4152) ────────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the edge does not list `dispatch_task`, and
+    # `POST /projects/agent-runs/{run_id}/dispatches` answers 404 before any
+    # read. The route also needs AGENT_MAP_ORGS. SW-108b-2 makes the claim
+    # read the record under the same flag. The one reader is
+    # `acb_auth.agent_oauth.dispatch_record_allowed`. The gateway and the edge
+    # both read it, so both units need the same value. A SIGHUP reload applies
+    # a change in the gateway. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_agent_run_dispatch_r8.py.
+    agent_dispatch_record_orgs: str = ""
+
     # ── Guidance for agents (WS-MCP SW-31a, agent_coordination.md SW-31) ────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

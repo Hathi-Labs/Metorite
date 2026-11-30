@@ -46,6 +46,8 @@ EA-19b adds the box stamp ``mcp:box:<slug>-<8 hex>`` (spec §10.9), and
 SW-77a adds the box scope :data:`BOX_RUNNER`, its pairs
 :data:`BOX_WRITE_ROUTES`, the rules of the heartbeat body, and
 :func:`box_health_allowed`, the one reader of ``agent_box_health_orgs``.
+SW-108b-1 adds :func:`dispatch_record_allowed`, the one reader of
+``agent_dispatch_record_orgs``.
 
 **The app door (MCP-P1a, spec §19).** The app scopes come from
 ``acb_common.app_manifests`` (:data:`APP_SCOPES`), and :func:`covered_scopes`
@@ -815,6 +817,24 @@ def box_health_allowed(organization_id: object) -> bool:
     if org is None:
         return False
     orgs = _parse_orgs(str(get_settings().agent_box_health_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def dispatch_record_allowed(organization_id: object) -> bool:
+    """True when ``agent_dispatch_record_orgs`` allows *organization_id*
+    (SW-108b-1).
+
+    The ONE reader of ``AGENT_DISPATCH_RECORD_ORGS``, for both units. It keeps
+    the dispatch record dark: the edge hides ``dispatch_task`` for an
+    organization that it refuses, and the gateway route answers 404 before
+    any read. The shape and the parser are those of ``agent_box_health_orgs``,
+    and the default is empty. The caller passes the organization of the
+    session or of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_dispatch_record_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
 
 

@@ -4224,8 +4224,10 @@ DISPATCH_PERSON_REFUSED = "Only the agent of a run records a dispatch."
 #: The coded 403 of a run that is not the caller's own run.
 DISPATCH_RUN_NOT_OWN_TEXT = (
     "That run belongs to another member, another agent client or another session.")
-#: The coded 409 of an own run that ended.
+#: The coded 409 of an own run that ended or that stops.
 DISPATCH_RUN_NOT_OPEN_TEXT = "That run ended. Record a dispatch from an open run."
+#: The open status that takes no dispatch: the member asked the run to stop.
+DISPATCH_STOPPING_STATUS = "stopping"
 
 _INSERT_DISPATCH_SQL = (
     "INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id, agent_label, created_by)"
@@ -4261,13 +4263,15 @@ def _own_open_run(run: Any, user: UserContext, *, own: bool) -> None:
     """SW-108b-1. The run of a dispatch is the caller's own open task run.
     *own* is the answer of :func:`may_end_run`. The run must also carry the
     caller's connection, and its session key when it has one. A miss is the
-    coded 403. An own run that ended is the coded 409."""
+    coded 403. An own run that ended is the coded 409. So is a run that is
+    ``stopping``: the member asked it to stop, and the activity of a
+    dispatch would move it to ``stopped``."""
     connection = str(run.connection_id) if run.connection_id is not None else None
     session = getattr(run, "session_key", None)
     if (not own or connection != _agent_connection(user)
             or (session is not None and session != _agent_session(user))):
         raise _refusal(403, agent_oauth.RUN_DISPATCH_NOT_OWN, DISPATCH_RUN_NOT_OWN_TEXT)
-    if run.status not in OPEN_STATUSES:
+    if run.status not in OPEN_STATUSES or run.status == DISPATCH_STOPPING_STATUS:
         raise _refusal(409, agent_oauth.RUN_DISPATCH_NOT_OPEN, DISPATCH_RUN_NOT_OPEN_TEXT)
 
 
@@ -4281,8 +4285,9 @@ async def dispatch_task(
 
     The checks, in this order:
 
-    1. Dark: while ``AGENT_MAP_ORGS`` leaves out the caller's organization,
-       the route answers 404 before any read.
+    1. Dark: while ``AGENT_DISPATCH_RECORD_ORGS``
+       (``agent_oauth.dispatch_record_allowed``) or ``AGENT_MAP_ORGS`` leaves
+       out the caller's organization, the route answers 404 before any read.
     2. A person gets 403 :data:`DISPATCH_PERSON_REFUSED`.
     3. The write scope and the client stamp.
     4. The label goes through :func:`clean_agent_label`. A blank label
@@ -4291,12 +4296,13 @@ async def dispatch_task(
     6. The lock. A run that is not a task run is 404.
     7. A run of another member, client, connection or session is 403
        ``dispatch_run_not_own`` (:func:`_own_open_run`).
-    8. An own run that ended is 409 ``dispatch_run_not_open``.
+    8. An own run that ended or that is ``stopping`` is 409
+       ``dispatch_run_not_open``.
     9. A task that the caller cannot see, an unknown task and a task of
        another organization are one 404 (``load_visible_task``).
 
     Then one row of ``pm_agent_dispatches``, with the org of the bound
-    tenant (the DEFAULT) and the actor as ``created_by``. Then one ``action``
+    tenant (the DEFAULT) and the actor, in lower case, as ``created_by``. Then one ``action``
     activity on the run, with no parameters, so the activity holds no task
     id and no label (§3.12.12 rule 8). As a plan write, it ends a wait.
 
@@ -4305,7 +4311,8 @@ async def dispatch_task(
     lets a claim take an open row. Fences: ``test_agent_run_dispatch_r8.py``
     (``TestTheDispatchRecord``) and ``test_agent_label_fence.py``
     (``TestTheDispatchRecordGrantsNothing``)."""
-    if not _child_writes_on(user):
+    if not (agent_oauth.dispatch_record_allowed(getattr(user, "organization_id", None))
+            and _child_writes_on(user)):
         raise HTTPException(status_code=404, detail="Agent run not found")
     if getattr(user, "agent", None) is None:
         raise HTTPException(status_code=403, detail=DISPATCH_PERSON_REFUSED)
@@ -4322,7 +4329,7 @@ async def dispatch_task(
         _own_open_run(run, user, own=await may_end_run(db, run, user))
         task = await load_visible_task(db, await resolve_visibility(db, user), task_id)
         row = (await db.execute(text(_INSERT_DISPATCH_SQL), {
-            "tid": str(task.id), "rid": run_id, "label": label, "by": actor(user),
+            "tid": str(task.id), "rid": run_id, "label": label, "by": _member(user),
         })).one()
         await _write_activity(
             db, run, user, kind="action", key=None, body=None,

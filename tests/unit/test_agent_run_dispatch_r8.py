@@ -51,6 +51,10 @@ fixture hashes the ladder files, so the next run builds a new template.
   ``test_a_raw_insert_that_names_a_row_of_org_b_is_23503``.
 * R3. ``G`` ``_own_open_run``: skip the session test.
   ``test_a_run_of_another_session_is_403_and_writes_nothing``.
+* R4. ``G`` ``dispatch_task``: drop the ``dispatch_record_allowed`` test.
+  ``test_with_the_dispatch_flag_off_it_is_404_and_writes_nothing``.
+* R5. ``G`` ``_own_open_run``: drop the ``stopping`` test.
+  ``test_a_stopping_run_is_409_and_stays_stopping``.
 """
 
 from __future__ import annotations
@@ -486,9 +490,10 @@ class TestTheDispatchRecord:
 
     @pytest.fixture
     def m(self, w, monkeypatch):
-        """The route is dark behind ``AGENT_MAP_ORGS``, as the child writes
-        of SW-114, so each test runs with the map on for every org."""
+        """The route is dark behind ``AGENT_DISPATCH_RECORD_ORGS`` and
+        ``AGENT_MAP_ORGS``, so each test runs with both on for every org."""
         monkeypatch.setattr(get_settings(), "agent_map_orgs", "*")
+        monkeypatch.setattr(get_settings(), "agent_dispatch_record_orgs", "*")
         return w
 
     async def _boss(self, call: Any, m: Any) -> tuple[str, Any]:
@@ -587,6 +592,22 @@ class TestTheDispatchRecord:
         assert _code(answer) == "dispatch_run_not_open"
         assert _records(m, boss) == []
 
+    async def test_a_stopping_run_is_409_and_stays_stopping(self, m):
+        """A5b (review P2). The member asked the run to stop. A dispatch would
+        write a row, and its activity would move the run to ``stopped``."""
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            with m.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = 'stopping'"
+                               " WHERE id = CAST(:r AS uuid)"), {"r": boss})
+            answer = await _dispatch(call, session, boss, _fresh(m))
+        assert answer.status_code == 409, answer.text
+        assert _code(answer) == "dispatch_run_not_open"
+        assert _records(m, boss) == [] and _rows(m.p, _ACTIONS_SQL, r=boss) == []
+        [run] = _rows(m.p, "SELECT status FROM pm_agent_runs WHERE id = CAST(:r AS uuid)",
+                      r=boss)
+        assert run.status == "stopping"
+
     async def test_a_hidden_task_or_a_task_of_org_b_is_404_and_writes_nothing(self, m):
         """A6. The lane sees only its own task."""
         mine, hidden = _fresh(m, grant=LANE), _fresh(m)
@@ -616,6 +637,18 @@ class TestTheDispatchRecord:
             answer = await _dispatch(call, session, boss, _fresh(m))
         assert answer.status_code == 404, answer.text
         assert _records(m, boss) == []
+
+    @pytest.mark.parametrize("value", ["", "some-other-org"])
+    async def test_with_the_dispatch_flag_off_it_is_404_and_writes_nothing(
+            self, m, monkeypatch, value):
+        """A8b (review P1-b). ``AGENT_MAP_ORGS`` is on, and
+        ``AGENT_DISPATCH_RECORD_ORGS`` leaves out the org."""
+        async with _session(m.p) as call:
+            boss, session = await self._boss(call, m)
+            monkeypatch.setattr(get_settings(), "agent_dispatch_record_orgs", value)
+            answer = await _dispatch(call, session, boss, _fresh(m))
+        assert answer.status_code == 404, answer.text
+        assert _records(m, boss) == [] and _rows(m.p, _ACTIONS_SQL, r=boss) == []
 
     async def test_a_session_of_org_b_counts_no_row_of_org_a(self, m, app_engine):  # noqa: F811
         """A9."""
