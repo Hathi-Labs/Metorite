@@ -1250,6 +1250,26 @@ CHECK_TEXTS: Mapping[str, tuple[str, str]] = {
 }
 
 
+#: WS-MCP SW-18a. The sentences of a tool description that follow
+#: ``agent_review_enabled``: each marker, and its text with the flag on and
+#: with it off. While the flag is off, no description names a review.
+REVIEW_TEXTS: Mapping[str, tuple[str, str]] = {
+    "[[REVIEW_DONE]]": (
+        " When the project needs a person to accept agent work, a move to done"
+        " lands in its in progress status whose name says review, and the result"
+        " shows that status. The reviewer or a project lead then approves it in"
+        " Metorite. Do not move the task again. When the project has no such"
+        " status, the move goes to done. In both cases the result holds review,"
+        " with the outcome and a note.",
+        ""),
+    "[[REVIEW_CHECK]]": (
+        ", or waiting_review when the project needs a person to accept agent"
+        " work: the task then moves to its review status. When the project needs"
+        " that review, the result also holds review, with the outcome and a note",
+        ""),
+}
+
+
 #: CIV-14b fix round 1. The input of a question or a line that names images.
 IMAGES_INPUT = "attachment_ids"
 
@@ -1281,13 +1301,17 @@ def image_text(text: str, organization_id: object) -> str:
 def session_text(text: str) -> str:
     """*text* with each marker of :data:`SESSION_TEXTS` filled by the
     session flag (SW-7), then each marker of :data:`CHECK_TEXTS` filled by
-    the Check flag (SW-23)."""
+    the Check flag (SW-23), then each marker of :data:`REVIEW_TEXTS` filled
+    by the review flag (SW-18a)."""
     on = agent_oauth.mcp_sessions_enabled()
     for mark, (yes, no) in SESSION_TEXTS.items():
         text = text.replace(mark, yes if on else no)
     checks = agent_oauth.task_checks_enabled()
     for mark, (yes, no) in CHECK_TEXTS.items():
         text = text.replace(mark, yes if checks else no)
+    review = agent_oauth.agent_review_enabled()
+    for mark, (yes, no) in REVIEW_TEXTS.items():
+        text = text.replace(mark, yes if review else no)
     return text
 
 
@@ -6720,9 +6744,49 @@ _SET_STATUS_INPUT: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_SET_STATUS_OUTPUT: dict[str, Any] = _object({
-    "id": {"type": "string"}, "status": _STATUS_SCHEMA, "version": _NULLABLE_STRING,
+#: WS-MCP SW-18a. The key of the review note on the result of
+#: ``set_task_status`` and ``report_check``. The gateway puts ``agent_review``
+#: on the PATCH answer and on the Check answer only when the review rule ran
+#: (the flag is on, the caller is an agent, the move is to done and the policy
+#: ``review_required`` holds). The key is absent otherwise.
+REVIEW_KEY = "review"
+
+#: The outcome codes of ``agent_review.py`` and the fixed text of each. The
+#: edge sends its own text, never the gateway's, and drops a code it does not
+#: know. The codes are pinned to the gateway by ``test_pm_agent_review_r8.py``.
+REVIEW_OUTCOME_TEXTS: Mapping[str, str] = {
+    "review_requested": (
+        "A person must accept agent work in this project, so the task moved to"
+        " its review status and not to done. The reviewer or a project lead"
+        " approves it in Metorite. Do not move the task again."),
+    "no_review_lane": (
+        "A person must accept agent work in this project, but its statuses have"
+        " no in progress status whose name says review. So the task moved to"
+        " done. Tell the member, so that a lead adds a review status."),
+}
+
+#: The ``review`` key of the result of ``set_task_status`` and ``report_check``.
+_REVIEW_OUTPUT: dict[str, Any] = _object({
+    "outcome": {"type": "string", "enum": list(REVIEW_OUTCOME_TEXTS)},
+    "note": {"type": "string"},
 })
+
+_SET_STATUS_OUTPUT: dict[str, Any] = _optional(_object({
+    "id": {"type": "string"}, "status": _STATUS_SCHEMA, "version": _NULLABLE_STRING,
+}), REVIEW_KEY, _REVIEW_OUTPUT)
+
+
+def review_note(after: Any) -> dict[str, str] | None:
+    """The ``review`` key of the result of ``set_task_status``, from the
+    ``agent_review`` key of the PATCH answer, or ``None`` (SW-18a).
+
+    Only the outcome code crosses from the gateway. The note is a fixed text
+    of the edge, so no text of the gateway reaches the agent."""
+    raw = after.get("agent_review") if isinstance(after, dict) else None
+    outcome = raw.get("outcome") if isinstance(raw, dict) else None
+    if not isinstance(outcome, str) or outcome not in REVIEW_OUTCOME_TEXTS:
+        return None
+    return {"outcome": outcome, "note": REVIEW_OUTCOME_TEXTS[outcome]}
 
 
 async def _set_task_status(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -6759,7 +6823,7 @@ async def _set_task_status(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
     status_id = after.get("status_id")
     named = statuses.get(str(status_id).lower()) if status_id is not None else None
     name = named.get("name") if named is not None else None
-    return {
+    result: dict[str, Any] = {
         "id": str(after.get("id")),
         "status": {
             "id": str(status_id) if status_id is not None else "",
@@ -6767,6 +6831,11 @@ async def _set_task_status(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
         },
         "version": _str_or_none(after.get("updated_at")),
     }
+    # SW-18a: say why a done landed in review, or why review did nothing.
+    note = review_note(after)
+    if note is not None:
+        result[REVIEW_KEY] = note
+    return result
 
 
 SET_TASK_STATUS = Tool(
@@ -6778,8 +6847,8 @@ SET_TASK_STATUS = Tool(
         " task changed after that read, the tool refuses, and you read the task"
         " again. Move the task to a done status when the work is finished. A"
         " move into a cancelled status stays a human step, so the tool refuses"
-        " it. A move to done does not close the subtasks. Returns the task id,"
-        " its status and its new version." + _UNTRUSTED_NOTE
+        " it. A move to done does not close the subtasks.[[REVIEW_DONE]] Returns"
+        " the task id, its status and its new version." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_SET_STATUS_INPUT,
@@ -6801,7 +6870,11 @@ SET_TASK_STATUS = Tool(
 CHECK_RESULT_ROUTE = "/projects/tasks/{task_id}/check-result"
 #: Why a pass did not close the task: copies of the codes of
 #: ``routes/projects/checks.py``, pinned by ``test_task_check_r8.py``.
-CHECK_NOT_CLOSED: tuple[str, ...] = ("already_closed", "no_done_status", "held_by_other")
+CHECK_NOT_CLOSED: tuple[str, ...] = (
+    "already_closed", "no_done_status", "held_by_other",
+    # SW-18a: the project needs a person to accept agent work.
+    "waiting_review",
+)
 #: The keys of the result of ``report_check``.
 REPORT_CHECK_KEYS: tuple[str, ...] = (
     "task_id", "result", "last_run_at", "closed", "not_closed", "status_id", "version",
@@ -6829,7 +6902,7 @@ _REPORT_CHECK_INPUT: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_REPORT_CHECK_OUTPUT: dict[str, Any] = _object({
+_REPORT_CHECK_OUTPUT: dict[str, Any] = _optional(_object({
     "task_id": {"type": "string"},
     "result": {"type": "string", "enum": list(CHECK_RESULTS)},
     "last_run_at": _NULLABLE_STRING,
@@ -6838,7 +6911,7 @@ _REPORT_CHECK_OUTPUT: dict[str, Any] = _object({
                              {"type": "null"}]},
     "status_id": _NULLABLE_STRING,
     "version": _NULLABLE_STRING,
-})
+}), REVIEW_KEY, _REVIEW_OUTPUT)
 
 
 async def _report_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -6859,7 +6932,7 @@ async def _report_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(row, dict) or _id(row.get("task_id")) is None:
         raise ToolError(TEXT_BUSY)
     result, not_closed = row.get("result"), row.get("not_closed")
-    return {
+    answer: dict[str, Any] = {
         "task_id": str(row["task_id"]),
         "result": result if result in CHECK_RESULTS else str(args["result"]),
         "last_run_at": _str_or_none(row.get("last_run_at")),
@@ -6868,6 +6941,11 @@ async def _report_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "status_id": _id(row.get("status_id")),
         "version": _str_or_none(row.get("version")),
     }
+    # SW-18a: say why a pass landed in review, or why review did nothing.
+    note = review_note(row)
+    if note is not None:
+        answer[REVIEW_KEY] = note
+    return answer
 
 
 REPORT_CHECK = Tool(
@@ -6883,7 +6961,8 @@ REPORT_CHECK = Tool(
         " expected_version. passed moves the task to done and adds the evidence as a"
         " comment, only when you may move the task: closed is then true. Otherwise"
         " not_closed says why: already_closed, no_done_status, or held_by_other when"
-        " another session holds the task. open and cannot_run never close the task."
+        " another session holds the task[[REVIEW_CHECK]]. open and cannot_run never"
+        " close the task."
         " Returns the new version." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
