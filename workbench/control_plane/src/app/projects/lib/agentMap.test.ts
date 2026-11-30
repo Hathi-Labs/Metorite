@@ -1091,8 +1091,10 @@ describe("AMR-20 and AMR-20d: the machine level of the Agents map (tasks 4374, 4
     expect(wholeTree(model, { person: "" }).byMachine).toBe(false);
     const grouped = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
     const machines = grouped.nodes.filter((n) => n.kind === "machine");
-    // The machine of the orchestrator and the unnamed group: the lane hangs from its orchestrator.
-    expect(machines.map((n) => (n.kind === "machine" ? n.label : ""))).toEqual(["Ingenuity", "Machine not named"]);
+    // AMR-20d: each agent stands under the machine of its own host. The lane of
+    // metorite-home leaves its orchestrator on Ingenuity, and keeps its line to it.
+    expect(machines.map((n) => (n.kind === "machine" ? n.label : ""))).toEqual(["Ingenuity", "metorite-home", "Machine not named"]);
+    expect(grouped.edges.some((e) => e.from === "s:o" && e.to === "s:l" && e.kind === "dispatch")).toBe(true);
   });
   it("hangs the lane of Ingenuity's orchestrator under the orchestrator, with its own machine on its chip", () => {
     const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });

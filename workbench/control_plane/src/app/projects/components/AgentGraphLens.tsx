@@ -112,7 +112,7 @@ import {
 } from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
-import { NO_MACHINE_HINT, agentRollupParts, isNeedsYou, machineUnnamed, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
+import { agentRollupParts, isNeedsYou, machineUnnamed, machinesTip, noMachineHint, rollupParts, rollupText } from "../lib/agentTree";
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
@@ -481,7 +481,8 @@ export function GraphCard({ data }: { data: NodeData }) {
     const source = hostSourceWord(node.place.source);
     const rollup = rollupText(node.sessions);
     // AMR-20d: "Machine not named" says how to fix it, in its tip and its spoken label.
-    const hint = machineUnnamed(node.place) ? NO_MACHINE_HINT : undefined;
+    const unnamed = machineUnnamed(node.place);
+    const hint = unnamed ? noMachineHint(node.sessions.length) : undefined;
     return (
       <div className="relative h-full">
         <div
@@ -498,7 +499,13 @@ export function GraphCard({ data }: { data: NodeData }) {
         >
           <span className="flex min-w-0 items-center gap-1.5 pr-6">
             <Icon name={hostKindIcon(node.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-            <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{node.label}</span>
+            {/* AMR-20d: "Machine not named" wraps to two lines on its taller node, so it reads whole at Fit. */}
+            <span
+              className={`min-w-0 ${unnamed ? "line-clamp-2 leading-tight" : "truncate"} font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}
+              data-agent-machine-name=""
+            >
+              {node.label}
+            </span>
           </span>
           {namesOnly ? (
             // Under 60 % zoom only a folded machine keeps its rollup: an open one shows what it holds.

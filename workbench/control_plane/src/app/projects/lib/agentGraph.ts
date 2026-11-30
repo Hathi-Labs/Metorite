@@ -36,6 +36,11 @@
  * node, which keeps its place. A frame is no node: it holds no line and counts
  * in no bound.
  *
+ * AMR-20d (task 4597): with the machine level, a team draws its frame only
+ * when all its members stand under one machine node (`unitFramed`), and a row
+ * or a ring starts in the agent column, so the lines between machines keep
+ * their gap.
+ *
  * The lines (decision G1: the wait stays a fact of the card, and the baton
  * line only points to who holds it):
  *  - `tree`  neutral: a node holds the node.
@@ -100,7 +105,9 @@ import {
   foldedOnMap,
   machineCount,
   machineLabel,
+  machineUnnamed,
   subsNodeId,
+  unitFramed,
   unitTeam,
   wholeTree,
 } from "./agentTree";
@@ -353,6 +360,8 @@ export const GRAPH_H = {
   orch: 96,
   context: 72,
   machine: 62,
+  /** AMR-20d: "Machine not named" wraps to two lines at Fit, so it reads whole with its rollup. */
+  machineUnnamed: 84,
   session: 82,
   row: 40,
   sub: 30,
@@ -973,15 +982,21 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
     };
     const layout = inFrame && team ? team.layout : "column";
     const inTeam = new Set([orch.id, ...lanes.map((s) => s.id)]);
+    /**
+     * AMR-20d: with the machine level, a row or a ring starts in the agent
+     * column. So it keeps the gap left of the agents free, where the lines
+     * between machines run, and no line crosses its cards.
+     */
+    const teamX = tree.byMachine ? X.session : X.orch;
     if (layout === "row") {
       // The head above, the lanes in rows of at most ROW_MAX under it, each with its rows under its card.
       const step = GRAPH_W.session + COLUMN_GAP;
       const perLine = Math.min(lanes.length, ROW_MAX);
-      const xs = lanes.map((_, k) => X.orch + (k % ROW_MAX) * step);
+      const xs = lanes.map((_, k) => teamX + (k % ROW_MAX) * step);
       const headX =
         team?.topology === "debate" && lanes.length > 0
           ? Math.round((xs[0] + xs[perLine - 1] + GRAPH_W.session) / 2 - GRAPH_W.orch / 2)
-          : X.orch;
+          : teamX;
       const top = y;
       putOrch(headX, top);
       // The head's own rows stand to its right, in the band of the head.
@@ -1011,7 +1026,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
       const minY = Math.min(...spots.map((p) => p.y));
       const maxY = Math.max(...spots.map((p) => p.y));
       const top = y;
-      const at = (i: number) => ({ x: X.orch + spots[i].x - minX, y: top + (spots[i].y - minY) * u });
+      const at = (i: number) => ({ x: teamX + spots[i].x - minX, y: top + (spots[i].y - minY) * u });
       putOrch(at(0).x, at(0).y);
       subRows(orch, at(0).y + tall + 6 * u, at(0).x);
       lanes.forEach((s, k) => cardAt(s, orch, inTeam, at(k + 1).x, at(k + 1).y, false));
@@ -1085,7 +1100,8 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
               continue;
             }
             const oid = sessionNodeId(unit.orch.id);
-            if (!team || folded(oid)) {
+            // AMR-20d: a team that spans machines draws no frame (`unitFramed`). Its lines and chips stay.
+            if (!team || folded(oid) || !unitFramed(unit)) {
               mKids.push(placeGroup(unit.orch, unit.lanes, holder, team, false));
               continue;
             }
@@ -1098,7 +1114,9 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
           kids.push(...mKids);
           continue;
         }
-        const tall = GRAPH_H.machine * u;
+        // AMR-20d: the node of "Machine not named" is taller, so its name wraps and reads whole.
+        const mH = machineUnnamed(m.place) ? GRAPH_H.machineUnnamed : GRAPH_H.machine;
+        const tall = mH * u;
         const top = centred(mKids, mTop, tall);
         const fade = miss(m.id, false);
         put(
@@ -1116,7 +1134,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
           },
           TREE_X_BY_MACHINE.machine,
           GRAPH_W.machine,
-          GRAPH_H.machine,
+          mH,
           top,
         );
         link(p.id, m.id, "tree");
@@ -1257,6 +1275,17 @@ function routeCards(graph: Graph, u: number): void {
     const n = nearBox(a, b);
     return blocks.filter((k) => k.x < n.x + n.w && k.x + k.w > n.x && k.y < n.y + n.h && k.y + k.h > n.y);
   };
+  /**
+   * AMR-20d: the blocks near a route. A route can leave the box of its two
+   * cards (a loop runs left of them), so it must see the cards out there too.
+   */
+  const routeBlocks = (a: Box, b: Box, points: readonly Pt[]) => {
+    const xs = points.map((p) => p.x);
+    const ys = points.map((p) => p.y);
+    const x0 = Math.min(...xs);
+    const y0 = Math.min(...ys);
+    return nearBlocks(a, { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 });
+  };
   const tops = (graph.frames ?? []).filter((f) => !f.nested);
   const within = (n: Box, f: Box) => n.x >= f.x && n.y >= f.y && n.x + n.w <= f.x + f.w && n.y + n.h <= f.y + f.h;
   const frameAt = (n: Box) => tops.find((f) => within(n, f));
@@ -1381,7 +1410,7 @@ function routeCards(graph: Graph, u: number): void {
   };
   const faultsOf = (l: Line, runs: readonly Run[]) => {
     const points = l.edge.route!.points;
-    const cards = nearBlocks(l.s, l.t)
+    const cards = routeBlocks(l.s, l.t, [...points, { x: l.t.x, y: l.t.y }, { x: l.t.x + l.t.w, y: l.t.y + l.t.h }])
       .filter((k) => k.card && !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y))
       .map((k, i) => ({ ...k, id: String(i) }));
     return closeRuns(points, runs, groupOf(l), LANE * u) + nearBoxes(points, cards, CLEAR * u).length;
@@ -1391,7 +1420,7 @@ function routeCards(graph: Graph, u: number): void {
     for (const l of lines) l.looped = wasLooped.has(l);
     const runs: Run[] = [];
     for (const l of ordered) {
-      const near = nearBlocks(l.s, l.t);
+      let near = nearBlocks(l.s, l.t);
       const group = groupOf(l);
       // A target at the left: under the cards. A line of one column that loops keeps to the gap.
       const opts = { below: l.to === "left" && l.from === "left" && !l.looped, unit: u, runs: runsNear(l, runs), group, quick: lines.length > RETRY_LINES };
@@ -1400,9 +1429,17 @@ function routeCards(graph: Graph, u: number): void {
       const e = l.end;
       const join: Pt = l.to === "left" ? { x: e.x - out, y: e.y } : l.to === "right" ? { x: e.x + out, y: e.y } : l.to === "top" ? { x: e.x, y: e.y - out } : { x: e.x, y: e.y + out };
       const ends = { source: l.s, target: l.t };
-      const points = l.joined
-        ? [...routeLine({ at: l.start, side: l.from }, { at: join, side: l.to }, ends, near, { ...opts, endRun: ROUTE.radius * u }), e]
-        : routeLine({ at: l.start, side: l.from }, { at: e, side: l.to }, ends, near, opts);
+      const route = (blocksNear: readonly Block[]) =>
+        l.joined
+          ? [...routeLine({ at: l.start, side: l.from }, { at: join, side: l.to }, ends, blocksNear, { ...opts, endRun: ROUTE.radius * u }), e]
+          : routeLine({ at: l.start, side: l.from }, { at: e, side: l.to }, ends, blocksNear, opts);
+      let points = route(near);
+      // AMR-20d: a route that runs out of the box of its two cards routes again, with the cards it passes.
+      const wide = routeBlocks(l.s, l.t, points);
+      if (wide.length > near.length) {
+        near = [...new Set([...near, ...wide])];
+        points = route(near);
+      }
       l.edge.route = { from: l.from, to: l.to, points };
       runs.push(...routeRuns(points, group));
       // A line of one column that crosses a card goes through the gap at the left.

@@ -12,11 +12,12 @@ import { mapOf, session, splitFleet } from "../lib/agentLensesFixtures";
 import { batonBoard } from "../lib/agentBaton";
 import { programStrip } from "../lib/agentProgram";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
-import { AgentDetails, machineSelection, selectionNodeId, selectionTitle } from "./AgentDetails";
+import { AgentDetails, machineNodeSelection, machineSelection, selectionNodeId, selectionTitle } from "./AgentDetails";
+import { AgentsOutline, laneOfWords } from "./AgentsOutline";
 import { MACHINE_CHIP_CLASS, MachineChip, WORK_LINE_CLASS, machineChipLabel } from "./AgentSessionCard";
 import { CHEVRON_TIP, GraphCard, NODE_MOVE, ROLLUP_FIT, Rollup, readingOrder } from "./AgentGraphLens";
 import { GRAPH_H, GRAPH_W, labelWidth } from "../lib/agentGraph";
-import { FOLDED_TREE, NO_MACHINE_HINT, NO_MACHINE_WORD, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
+import { FOLDED_TREE, NO_MACHINE_HINT, NO_MACHINE_WORD, noMachineHint, OPEN_TREE, foldsToLevel, subsNodeId, toggleFold, wholeTree } from "../lib/agentTree";
 import { DEFAULT_BY_MACHINE } from "../lib/agentMapLayout";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
@@ -290,19 +291,25 @@ describe("the host chip is the machine (AMR-20, task 4374)", () => {
   it("says how to fix 'Machine not named': the node tip and label, the chip tip and the machine card (AMR-20d)", () => {
     const byDefault = layoutGraph(m, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
     const node = (label: string) => byDefault.nodes.find((n) => n.kind === "machine" && n.label === label)!;
-    const none = renderToStaticMarkup(createElement(GraphCard, { data: data(node(NO_MACHINE_WORD)) }));
-    expect(none).toContain(`title="${NO_MACHINE_HINT}"`);
-    expect(none).toMatch(/aria-label="Machine Machine not named\.[^"]* These agents sent no machine name\./);
+    const unnamedNode = node(NO_MACHINE_WORD);
+    const none = renderToStaticMarkup(createElement(GraphCard, { data: data(unnamedNode) }));
+    const hint = noMachineHint(unnamedNode.kind === "machine" ? unnamedNode.sessions.length : 0);
+    expect(none).toContain(`title="${hint}"`);
+    expect(none).toMatch(/aria-label="Machine Machine not named\.[^"]* (These agents|This agent) sent no machine name\./);
+    // AMR-20d: the name wraps to two lines on its taller node, so it reads whole at Fit.
+    expect(none).toMatch(/class="min-w-0 line-clamp-2 leading-tight[^"]*"[^>]*data-agent-machine-name=""/);
     // A named machine gets no hint.
     expect(renderToStaticMarkup(createElement(GraphCard, { data: data(node("metorite-home")) }))).not.toContain(NO_MACHINE_HINT);
     // The host chip of a card with no host.
     const chip = renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(plain.id), { onMachine: () => {} }) }));
-    expect(chip).toContain(`title="${NO_MACHINE_WORD}. ${NO_MACHINE_HINT}"`);
+    // AMR-20d: the chip of one card speaks of one agent.
+    expect(chip).toContain(`title="${NO_MACHINE_WORD}. ${noMachineHint(1)}"`);
     expect(renderToStaticMarkup(createElement(GraphCard, { data: data(cardOf(named.id)) }))).not.toContain(NO_MACHINE_HINT);
     // The machine card in the dock shows it as text, so a phone reads it with no hover.
     const card = (selection: ReturnType<typeof machineSelection>) =>
       renderToStaticMarkup(createElement(AgentDetails, { model: m, selection, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW }));
-    expect(card(machineSelection(plain))).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</p>`);
+    const unnamedAll = m.sessions.filter((x) => !x.host).length;
+    expect(card(machineSelection(plain))).toContain(`data-agent-machine-hint="">${noMachineHint(unnamedAll)}</p>`);
     expect(card(machineSelection(named))).not.toContain(NO_MACHINE_HINT);
   });
   it("shows the host and the kind icon on the chip, and 'Machine not named' with no host", () => {
@@ -378,7 +385,7 @@ describe("the host chip shows its whole text when the row has room (AMR-20 revie
     const out = renderToStaticMarkup(createElement(MachineChip, { session: plain, onOpen: () => {} }));
     expect(out).toContain("max-w-[75%]");
     // AMR-20d: the tip keeps the whole name, then says how to fix it.
-    expect(out).toContain(`title="${NO_MACHINE_WORD}. ${NO_MACHINE_HINT}"`);
+    expect(out).toContain(`title="${NO_MACHINE_WORD}. ${noMachineHint(1)}"`);
     expect(out).toContain(`aria-label="${machineChipLabel(NO_MACHINE_WORD)}"`);
   });
 });
@@ -433,5 +440,80 @@ describe("a merged machine reads 'checked' only when every session is checked (A
     const out = read([on("a", "metorite-home", "checked"), on("b", "metorite-home", "checked")]);
     expect(out.nodes).toEqual(["Machine metorite-home, Server, checked"]);
     expect(out.card).toContain("Checked by a box token");
+  });
+});
+
+describe("AMR-20d: a machine node opens its machine card, and a lane apart says whose it is (task 4597)", () => {
+  const on = (host: string | null) => (host ? { host, host_kind: "server", host_source: "reported" } : {});
+  // An orchestrator on Ingenuity: one lane there, two on metorite-home, one with no host.
+  const m = buildLensModel(
+    mapOf(
+      [
+        session("o78", { name: "metorite-78", ...on("Ingenuity") }),
+        session("loc", on("Ingenuity")),
+        session("h1", on("metorite-home")),
+        session("h2", on("metorite-home")),
+        session("silent", on(null)),
+        session("b1", { person: "ben@x.test", ...on("metorite-home") }),
+      ],
+      [],
+      ["loc", "h1", "h2", "silent"].map((to) => ({ from: "o78", to })),
+    ),
+    new Map(),
+    { email: "ana@x.test" },
+  );
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  const g = layoutGraph(m, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
+  const machines = g.nodes.filter((n): n is Extract<GraphNode, { kind: "machine" }> => n.kind === "machine");
+  const t = wholeTree(m, { person: "", byMachine: true });
+  const card = (selection: NonNullable<ReturnType<typeof machineNodeSelection>>) =>
+    renderToStaticMarkup(
+      createElement(AgentDetails, { model: m, selection, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW, mapSessions: t.sessions }),
+    );
+
+  it("opens the machine card of the person of the node, with the count of the node, and lights the node", () => {
+    for (const n of machines) {
+      const selection = machineNodeSelection(n.person, n.sessions)!;
+      expect(selection).toMatchObject({ kind: "machine", key: n.machineKey, person: n.person });
+      const html = card(selection);
+      expect(html).toContain('data-agent-details="machine"');
+      // The truth check: the card counts the agents that the node holds.
+      expect(text(html)).toContain(`Agents ${n.sessions.length} ·`);
+      expect(selectionNodeId(selection)).toBe(n.id);
+      expect(selectionTitle(m, selection, (e) => e)).toBe(n.label);
+    }
+    // Ana and Ben both run on metorite-home: each node opens the card of its own person.
+    const home = machines.filter((n) => n.label === "metorite-home");
+    expect(home.map((n) => n.sessions.length).sort()).toEqual([1, 2]);
+    // The host chip still opens the card of every agent on the machine.
+    expect(text(card(machineSelection(m.byId.get("h1")!) as NonNullable<ReturnType<typeof machineNodeSelection>>))).toContain("Agents 3 ·");
+  });
+  it("says the hint of 'Machine not named' for one agent on its node and its card", () => {
+    const none = machines.find((n) => n.label === NO_MACHINE_WORD)!;
+    expect(none.sessions).toHaveLength(1);
+    const html = renderToStaticMarkup(createElement(GraphCard, { data: data(none) }));
+    expect(html).toContain(`title="${noMachineHint(1)}"`);
+    expect(noMachineHint(1)).toMatch(/^This agent sent no machine name\./);
+    expect(card(machineNodeSelection(none.person, none.sessions)!)).toContain(`data-agent-machine-hint="">${noMachineHint(1)}</p>`);
+  });
+  it("writes 'of <orchestrator>' on the row of a lane under another machine than its orchestrator", () => {
+    const html = renderToStaticMarkup(
+      createElement(AgentsOutline, {
+        tree: t,
+        folds: OPEN_TREE,
+        subs: new Map(),
+        find: "",
+        onFind: () => {},
+        onFold: () => {},
+        onCollapseAll: () => {},
+        onExpandAll: () => {},
+        onOpenSession: () => {},
+        nameOf: (e: string) => e,
+      }),
+    );
+    const row = (id: string) => html.slice(html.indexOf(`data-agent-outline-id="s:${id}"`), html.indexOf("</li>", html.indexOf(`data-agent-outline-id="s:${id}"`)));
+    for (const id of ["h1", "h2", "silent"]) expect(row(id)).toContain(`data-agent-outline-of="">${laneOfWords("metorite-78")}</span>`);
+    // A lane on the host of its orchestrator stands under it, and needs no words.
+    expect(row("loc")).not.toContain("data-agent-outline-of");
   });
 });

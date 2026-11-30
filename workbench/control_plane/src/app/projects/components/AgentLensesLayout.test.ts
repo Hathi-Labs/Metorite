@@ -264,11 +264,14 @@ describe("a person or a machine row on the desktop List (AMR-21)", () => {
     expect(list).toContain("selectedIds={selectionNodeIds(model, selection, machinesOpen, pickedMachine)}");
   });
 
-  it("gives the list the dock of the canvas for a person: a machine row opens its person", () => {
+  it("gives the list the dock of the canvas: a person row opens its person, a machine row its machine card (AMR-20d)", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     const row = source.slice(source.indexOf("const onOutlineRow = useCallback"), source.indexOf("/** AMR-20: the host chip"));
     expect(row).toContain('setSelection({ kind: "person", person: row.person })');
-    expect(row).toContain('setSelection({ kind: "person", person: row.sessions[0].person })');
+    expect(row).toContain("setSelection(machineNodeSelection(row.sessions[0].person, row.sessions))");
+    // The canvas does the same for a machine node.
+    const pick = source.slice(source.indexOf("const onPick = useCallback"), source.indexOf("const onOutlineFold"));
+    expect(pick).toContain("setSelection(machineNodeSelection(node.person, node.sessions))");
     const list = source.slice(source.indexOf(") : listOn && shape ? ("), source.indexOf("<AgentGraphLens"));
     expect(list).toContain("onOpenRow={onOutlineRow}");
     expect(list).toContain("selectedId={selectionNodeId(selection)}");

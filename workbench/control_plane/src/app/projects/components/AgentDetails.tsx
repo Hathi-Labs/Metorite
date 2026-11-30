@@ -64,13 +64,14 @@ import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentenc
 import { isActive } from "../lib/agentScale";
 import {
   type MachineRef,
-  NO_MACHINE_HINT,
   NO_MACHINE_WORD,
   UNNAMED_TIP_WORDS,
   machineChip,
   machinePlace,
+  machineNodeId,
   machineUnnamed,
   machineSessions,
+  noMachineHint,
   namedMachines,
   sessionsOfMachine,
 } from "../lib/agentTree";
@@ -102,12 +103,39 @@ export type LensSelection =
   /**
    * AMR-20: the machine of a host chip. `key` is the key of THE machine
    * grouping (`machineChip`), and `from` is the card whose chip opened it.
+   * AMR-20d: `person` is set when a machine node or a machine row opened it.
+   * The card then shows the agents of that person on that machine, as the node does.
    */
-  | { kind: "machine"; key: string; from: string };
+  | { kind: "machine"; key: string; from: string; person?: string };
 
 /** AMR-20: the selection that the host chip of a card opens: the machine of that card. */
 export function machineSelection(s: Pick<LensSession, "id" | "host" | "hostKind" | "hostSource">): LensSelection {
   return { kind: "machine", key: machineChip(s).key, from: s.id };
+}
+
+/**
+ * AMR-20d (task 4597). The selection that a machine node of the canvas, or a
+ * machine row of the desktop List, opens: the machine card of that person.
+ * `null` for a machine with no session.
+ */
+export function machineNodeSelection(person: string, sessions: readonly Pick<LensSession, "id" | "host" | "hostKind" | "hostSource">[]): LensSelection | null {
+  const first = sessions[0];
+  return first ? { kind: "machine", key: machineChip(first).key, from: first.id, person } : null;
+}
+
+/**
+ * AMR-20d. The sessions of the machine card. A card that a machine node opened
+ * reads the sessions of the map (`mapSessions`) of its person, so its count is
+ * the count of the node. A card that a host chip opened reads every session of
+ * the model on that machine.
+ */
+export function machineCardSessions(
+  model: LensModel,
+  selection: Extract<LensSelection, { kind: "machine" }>,
+  mapSessions?: readonly LensSession[] | null,
+): LensSession[] {
+  if (!selection.person) return machineSessions(model.sessions, selection.key);
+  return machineSessions((mapSessions ?? model.sessions).filter((s) => s.person === selection.person), selection.key);
 }
 
 /**
@@ -122,9 +150,10 @@ export function selectedSessionId(selection: LensSelection | null): string | nul
 export function selectionNodeId(selection: LensSelection | null): string | null {
   if (!selection) return null;
   if (selection.kind === "session") return `s:${selection.id}`;
-  // AMR-20 review P3: a machine has no node of its own, so this ring lights none.
+  // AMR-20 review P3: the machine of a host chip has no node of its own, so this ring lights none.
   // MCAP-3: `selectionNodeIds` lights the nodes of its agents, while the Machines panel shows it.
-  if (selection.kind === "machine") return null;
+  // AMR-20d: the machine card of a machine node lights that node.
+  if (selection.kind === "machine") return selection.person ? machineNodeId(selection.person, selection.key) : null;
   if (selection.kind === "context") return `c:${selection.id}`;
   if (selection.kind === "root") return ROOT_ID;
   return `p:${selection.person}`;
@@ -142,7 +171,7 @@ export function selectionNodeIds(
   panelShows: boolean,
   picked?: MachineRef | null,
 ): ReadonlySet<string> {
-  if (selection?.kind === "machine") {
+  if (selection?.kind === "machine" && (panelShows || !selection.person)) {
     if (!panelShows) return new Set();
     // `picked`: the row of the panel. It lights the agents of that member on that label (B6),
     // so a padded or upper-case host still lights. Without it, `machineSessions` finds them by key.
@@ -162,7 +191,7 @@ export function selectionTitle(
   if (selection.kind === "session") return model.byId.get(selection.id)?.name ?? null;
   if (selection.kind === "context") return model.contexts.find((c) => c.id === selection.id)?.name ?? null;
   if (selection.kind === "machine") {
-    const on = machineSessions(model.sessions, selection.key);
+    const on = machineCardSessions(model, selection);
     return on.length > 0 ? machineChip(on[0]).label : null;
   }
   if (selection.kind === "person") {
@@ -571,7 +600,7 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
       {machineUnnamed(sessions[0]) ? (
         // AMR-20d: "Machine not named" says how to fix it, as text, so a phone reads it with no hover.
         <p className="text-xs text-muted-foreground" data-agent-machine-hint="">
-          {NO_MACHINE_HINT}
+          {noMachineHint(sessions.length)}
         </p>
       ) : null}
       <dl className="flex flex-col gap-1.5">
@@ -595,7 +624,7 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
 export function AgentDetails(props: DetailsProps) {
   const { model, selection } = props;
   if (selection.kind === "machine") {
-    const on = machineSessions(model.sessions, selection.key);
+    const on = machineCardSessions(model, selection, props.mapSessions);
     return on.length > 0 ? <MachineDetails {...props} sessions={on} /> : null;
   }
   if (selection.kind === "context") {

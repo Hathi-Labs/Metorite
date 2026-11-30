@@ -144,7 +144,7 @@ import {
   stepStop,
 } from "../lib/agentScale";
 import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentSessionReads";
-import { AgentDetails, type LensSelection, machineSelection, selectedSessionId, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
+import { AgentDetails, type LensSelection, machineNodeSelection, machineSelection, selectedSessionId, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
 import { AgentsOutline, type ListScrolled, type ScrollMemory } from "./AgentsOutline";
@@ -718,8 +718,8 @@ export function AgentLenses({
     else if (node.kind === "person") setSelection({ kind: "person", person: node.person });
     else if (node.kind === "session" || node.kind === "orch") setSelection({ kind: "session", id: node.session.id });
     else if (node.kind === "context") setSelection({ kind: "context", id: node.context.id });
-    // AMR-7: a machine node (Group by machine) opens the details of its person.
-    else if (node.kind === "machine") setSelection({ kind: "person", person: node.person });
+    // AMR-20d: a machine node opens the machine card of its person in the dock. Its chevron folds.
+    else if (node.kind === "machine") setSelection(machineNodeSelection(node.person, node.sessions));
   }, []);
   /**
    * AMR-21: a chevron of the List. It is the fold of the canvas: a fold that
@@ -736,12 +736,12 @@ export function AgentLenses({
   );
   /**
    * AMR-21: on the desktop List, a person row and a machine row open the dock,
-   * as their nodes do on the canvas (§3.12.13 rule 4). A machine row opens the
-   * details of its person. The chevron still folds.
+   * as their nodes do on the canvas (§3.12.13 rule 4). AMR-20d: a machine row
+   * opens the machine card of its person. The chevron still folds.
    */
   const onOutlineRow = useCallback((row: OutlineRow) => {
     if (row.kind === "person") setSelection({ kind: "person", person: row.person });
-    else if (row.kind === "machine" && row.sessions[0]) setSelection({ kind: "person", person: row.sessions[0].person });
+    else if (row.kind === "machine" && row.sessions[0]) setSelection(machineNodeSelection(row.sessions[0].person, row.sessions));
   }, []);
   /** AMR-20: the host chip of a card opens the card of its machine in the dock. */
   const onMachine = useCallback((s: LensSession) => setSelection(machineSelection(s)), []);
