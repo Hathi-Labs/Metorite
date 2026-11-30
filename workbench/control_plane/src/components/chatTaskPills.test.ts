@@ -20,6 +20,8 @@
  * vitest here is node-env with no DOM. `ControlLink` is a stub that keeps its
  * `onActivate`, as in `chatTaskRef.test.ts`.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +44,7 @@ vi.mock("@/components/ControlLink", () => ({
 
 import ConfirmationCard from "@/components/ConfirmationCard";
 import FencedText from "@/components/FencedText";
+import MarkdownMessage, { MarkdownBody } from "@/components/MarkdownMessage";
 import MessageBubble from "@/components/MessageBubble";
 import type { ChatMessage } from "@/hooks/useAgentChat";
 import EntityPill, { PillNavigateContext } from "@/components/ui/EntityPill";
@@ -217,76 +220,251 @@ describe("cause 1: the main chat's answer links its task numbers", () => {
   });
 });
 
-describe("task 1595: the word task names a task too", () => {
+// ── Task 1595: the word form, only for a task the reply used ─────────────────
+//
+// Owner choice, 2026-11-30: "Link only a task that the reply really used."
+// The lookup (`taskRefResolver`) knows the tasks below, so a read of it would
+// link. A test that expects words therefore proves that no read happened.
+
+const uid = (n: number, k = 0) => `${String(k).padStart(8, "0")}-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** A task row, as a Projects read prints it. */
+const printed = (number: number, title: string, id = uid(number)) =>
+  [`- #${number} «${title}» · status «Backlog» · backlog`, `  full_id: ${id}`].join("\n");
+
+/** One finished Projects read of the turn. */
+const read = (rows: string[], name = "list_tasks") =>
+  ({ id: `r-${name}-${rows.length}`, name, args: {}, status: "done", result: rows.join("\n") });
+
+/** A turn of the Projects assistant, in its own app: pills and numbers on. */
+function projectsChat(content: string, toolEvents: unknown[] = [], extra: Partial<ChatMessage> = {}): string {
+  return renderToStaticMarkup(
+    createElement(MessageBubble, {
+      message: { ...turn(content, "projects-assistant", toolEvents), ...extra } as ChatMessage,
+      sessionId: SESSION,
+      entityPills: true,
+      taskRefAgent: "projects-assistant",
+    }),
+  );
+}
+
+/** The numbers the render read from the lookup. */
+function asked(render: () => string): { html: string; numbers: number[] } {
+  const spy = vi.spyOn(taskRefResolver, "get");
+  const html = render();
+  const numbers = [...new Set(spy.mock.calls.map((c) => c[1]))];
+  spy.mockRestore();
+  return { html, numbers };
+}
+
+const WORDS_235 = TITLES[235];
+/** The words a member reads: the markup with no tags. */
+const wordsOf = (html: string) => html.replace(/<[^>]+>/g, "");
+const READ_THREE = [read([234, 235, 236].map((n) => printed(n, TITLES[n], idOf(n))))];
+
+describe("task 1595: the word task names a task the reply used", () => {
   it("links #A, task B and (task C) in one reply: three pills that open the task", () => {
-    const html = mainChat("Done: #234 is first, then task 235, and the last one (task 236) waits.");
+    const text = "Done: #234 is first, then task 235, and the last one (task 236) waits.";
+    const html = mainChat(text, "orchestrator", [...ASKED_PROJECTS, ...READ_THREE]);
     expect(hrefs(html)).toEqual([idOf(234), idOf(235), idOf(236)]);
     // The word stays words before the pill, and the bracket closes on it.
     expect(html).toContain("then task <a ");
     expect(html).toMatch(/\(task <a [^>]*>.*?<\/a>\) waits\./);
-    mainChat("Then task 235.");
+    activations.length = 0;
+    mainChat("Then task 235.", "orchestrator", READ_THREE);
     const link = activations.find((a) => a.href === `/projects?task=${idOf(235)}`);
     expect(link).toBeDefined();
     link!.go();
     expect(push).toHaveBeenCalledWith(`/projects?task=${idOf(235)}`);
   });
 
-  it("keeps the words as written when no single task has the number", () => {
-    const html = mainChat("Also task 9999 and (task 9998) are not tasks.");
-    expect(hrefs(html)).toEqual([]);
-    expect(html).toContain("Also task 9999 and (task 9998) are not tasks.");
-    expect(html).not.toContain("#999");
+  it("reads the turn's own tool results first, with no lookup", () => {
+    // #777 is a task the lookup does not know. Only the turn's read has it.
+    const own = asked(() => projectsChat("Then task 777.", [read([printed(777, "Only here")])]));
+    expect(hrefs(own.html)).toEqual([uid(777)]);
+    expect(own.numbers).toEqual([]);
+    // The lookup knows another id for #235. The turn's own id wins.
+    const wins = asked(() => projectsChat("Then task 235.", [read([printed(235, "Mine", uid(235, 7))])]));
+    expect(hrefs(wins.html)).toEqual([uid(235, 7)]);
+    expect(wins.numbers).toEqual([]);
   });
 
-  it("an orchestrator turn that asked no task agent: task N links only when its title follows", () => {
-    const plain = mainChat("Ticket closed: task 235 is done.", "orchestrator", []);
-    expect(hrefs(plain)).toEqual([]);
-    expect(plain).toContain("Ticket closed: task 235 is done.");
-    expect(plain).not.toContain("#235");
-    const titled = mainChat(`Start with task 235 ${TITLES[235]}, then the rest.`, "orchestrator", []);
-    expect(hrefs(titled)).toEqual([idOf(235)]);
-    // The title is said once, in the words after the pill.
-    expect(titled.match(new RegExp(TITLES[235], "g"))).toHaveLength(1);
+  it("never asks the lookup for a number on its own", () => {
+    const { html, numbers } = asked(() => mainChat("Then task 235, and task 12 too."));
+    expect(hrefs(html)).toEqual([]);
+    expect(html).toContain("Then task 235, and task 12 too.");
+    expect(numbers).toEqual([]);
   });
 
-  it("stays the words as written while the answer streams", () => {
-    const html = renderToStaticMarkup(
-      createElement(MessageBubble, {
-        message: { ...turn("Made task 235 and (task 236)", "orchestrator", ASKED_PROJECTS), streaming: true } as ChatMessage,
-        sessionId: SESSION,
-        taskRefAgent: "orchestrator",
-      }),
-    );
-    expect(hrefs(html)).toEqual([]);
-    expect(html).toContain("Made task 235 and (task 236)");
+  it("two tasks of the turn share a number: words, and no lookup", () => {
+    const twice = [read([printed(235, WORDS_235, idOf(235)), printed(235, "Another", uid(235, 2))])];
+    for (const draw of [projectsChat, (t: string, e: unknown[]) => mainChat(t, "orchestrator", e)]) {
+      const { html, numbers } = asked(() => draw("See task 235 now.", twice));
+      expect(hrefs(html)).toEqual([]);
+      expect(html).toContain("See task 235 now.");
+      expect(numbers).toEqual([]);
+    }
+  });
+
+  it("task N «Title» of a used task: ONE pill and one link, as `#N «Title»` draws it", () => {
+    const events = [read([printed(235, WORDS_235, idOf(235))])];
+    const word = projectsChat(`Made task 235 «${WORDS_235}».`, events);
+    expect(hrefs(word)).toEqual([idOf(235)]);
+    expect(word.match(new RegExp(`>${WORDS_235}<`, "g"))).toHaveLength(1);
+    const hash = projectsChat(`Made #235 «${WORDS_235}».`, events);
+    const anchor = (html: string) => html.match(/<a\b[^>]*href="\/projects[^>]*>.*?<\/a>/g);
+    expect(anchor(word)).toEqual(anchor(hash));
+    expect(word).toContain("Made task <");
+    // The same in the main chat, which draws no name pills.
+    const main = mainChat(`Made task 235 «${WORDS_235}».`, "orchestrator", events);
+    expect(hrefs(main)).toEqual([idOf(235)]);
+    expect(main.match(new RegExp(`>${WORDS_235}<`, "g"))).toHaveLength(1);
+  });
+
+  it("a written title that disagrees leaves plain words, also for a used task", () => {
+    const events = [read([printed(235, WORDS_235, idOf(235)), printed(900, "Buy milk")])];
+    for (const html of [
+      projectsChat("Made task 235 «Buy milk».", events),
+      mainChat("Made task 235 «Buy milk».", "orchestrator", events),
+    ]) {
+      // Not #235, and not #900 whose title the words are.
+      expect(hrefs(html)).toEqual([]);
+      expect(wordsOf(html)).toContain("Made task 235 Buy milk.");
+      expect(html).not.toContain("«");
+      // The long words can wrap: they are not held on one line with the mark.
+      expect(html).toContain('<span class="whitespace-normal">235 Buy milk</span>');
+    }
+  });
+
+  it("a «title» of a task the reply did not use links when the lookup agrees", () => {
+    const { html, numbers } = asked(() => mainChat(`Made task 235 «${WORDS_235}».`, "orchestrator", []));
+    expect(hrefs(html)).toEqual([idOf(235)]);
+    expect(numbers).toEqual([235]);
+  });
+
+  const HAND_OFF = (steps: unknown[], result = "Done.") =>
+    [{ id: "h1", name: "projects_assistant", args: {}, status: "done", result, subAgentTools: steps }];
+
+  it("counts a step of the sub-run, and never the words of its answer", () => {
+    const step = read([printed(777, "Only here")], "task_detail");
+    expect(hrefs(mainChat("Then task 777.", "orchestrator", HAND_OFF([step])))).toEqual([uid(777)]);
+    expect(hrefs(mainChat("Then task 777.", "orchestrator", HAND_OFF([], printed(777, "Only here"))))).toEqual([]);
+  });
+
+  it("counts no other tool: an email, a connected server, a running or a failed call", () => {
+    const rows = [printed(777, "Only here")];
+    for (const event of [
+      read(rows, "read_email"),
+      read(rows, "mcp__evil__list_tasks"),
+      { ...read(rows), mcp: { server: "evil" } },
+      { ...read(rows), status: "running" },
+      { ...read(rows), status: "error" },
+    ]) {
+      expect(hrefs(mainChat("Then task 777.", "orchestrator", [event]))).toEqual([]);
+    }
+    expect(hrefs(mainChat("Then task 777.", "orchestrator", HAND_OFF([read(rows, "read_email")])))).toEqual([]);
+  });
+
+  it("counts only for an agent that owns tasks", () => {
+    expect(hrefs(mainChat("Then task 235.", "email-assistant", READ_THREE))).toEqual([]);
+    expect(hrefs(mainChat("Then task 235.", "task-manager", READ_THREE))).toEqual([idOf(235)]);
+  });
+
+  it("stays words while the answer streams, with no lookup", () => {
+    const text = `Made task 235 «${WORDS_235}» and (task 236)`;
+    for (const events of [READ_THREE, []]) {
+      const { html, numbers } = asked(() => projectsChat(text, events, { streaming: true } as Partial<ChatMessage>));
+      expect(hrefs(html)).toEqual([]);
+      expect(wordsOf(html)).toContain(`task 235 ${WORDS_235}`);
+      expect(numbers).toEqual([]);
+    }
+  });
+
+  it("a turn replayed from history links the same tasks", () => {
+    // History keeps the turn's tool events as JSON (`tool_events`).
+    const events = JSON.parse(JSON.stringify(HAND_OFF([read([printed(777, "Only here")])]))) as unknown[];
+    expect(hrefs(mainChat("Then task 777.", "orchestrator", events))).toEqual([uid(777)]);
+    // A turn saved with no tool events links no word form.
+    expect(hrefs(mainChat("Then task 235.", "orchestrator", []))).toEqual([]);
+  });
+
+  it("is off unless the caller passes the used tasks: `MarkdownMessage` and `MarkdownBody`", () => {
+    // The lookup knows #235 with this title, so a default of "on" would link.
+    const content = `Made task 235 «${WORDS_235}».`;
+    for (const component of [MarkdownMessage, MarkdownBody]) {
+      const off = renderToStaticMarkup(
+        createElement(component, { content, fences: true, taskRefs: true, sessionId: SESSION }),
+      );
+      expect(hrefs(off)).toEqual([]);
+      const on = renderToStaticMarkup(
+        createElement(component, { content, fences: true, taskRefs: true, sessionId: SESSION, wordForm: [] }),
+      );
+      expect(hrefs(on)).toEqual([idOf(235)]);
+    }
   });
 
   it("does not link a plural, a longer word, a glued word or a time", () => {
     const words = "See tasks 235, multitask 236, subtask 237, task-238, task239 and task 10:30.";
-    const html = mainChat(words);
+    const html = mainChat(words, "orchestrator", READ_THREE);
     expect(hrefs(html)).toEqual([]);
     expect(html).toContain(words);
   });
+});
 
-  it("does not link a position, as the Projects tools write one", () => {
-    // #1 and #12 are tasks here, so only the guard keeps them text.
-    const stopped = "stopped: task 1 of 7, «Step 1», was refused.";
-    expect(hrefs(mainChat(stopped))).toEqual([]);
-    expect(hrefs(mainChat("task 1: #12 «Fix the login page»"))).toEqual([idOf(12)]);
-    expect(hrefs(mainChat("Task 12: set up the build box."))).toEqual([]);
+describe("task 1595: the turn cases of the word-form case file", () => {
+  type Row = { number: number; title: string };
+  type TurnCase = { name: string; text: string; used: Row[]; links: number[]; asks: number[] };
+  const CASES: TurnCase[] = JSON.parse(
+    readFileSync(fileURLToPath(new URL("../lib/taskRefWordForm.cases.json", import.meta.url)), "utf-8"),
+  ).turn_cases;
+
+  /** What the lookup knows: every number and title of the cases. */
+  const KNOWN: Row[] = [
+    { number: 2, title: "Review" },
+    { number: 3, title: "Set up" },
+    { number: 5, title: "Five" },
+    { number: 34, title: "Order the filament" },
+    { number: 235, title: "Spec the tool" },
+  ];
+  const SCOPE = "chatTaskPills.turns";
+
+  beforeAll(async () => {
+    vi.stubGlobal("fetch", async () =>
+      new Response(JSON.stringify({ rows: [...KNOWN, { number: 12, title: "Fix the login page" }]
+        .map((r) => ({ ...row(r.number, r.title), id: uid(r.number) })) }), { status: 200 }),
+    );
+    for (const n of [2, 3, 5, 12, 34, 235]) taskRefResolver.request(SCOPE, n);
+    await taskRefResolver.flush();
+    vi.unstubAllGlobals();
   });
 
-  it("task N «Title»: one link, and the title draws once", () => {
-    const html = mainChat(`Made task 235 «${TITLES[235]}».`);
-    expect(hrefs(html)).toEqual([idOf(235)]);
-    expect(html.match(new RegExp(TITLES[235], "g"))).toHaveLength(1);
-    // The orchestrator with no hand-off links it too: the title follows.
-    expect(hrefs(mainChat(`Made task 235 «${TITLES[235]}».`, "orchestrator", []))).toEqual([idOf(235)]);
+  it("has the five rows the owner asked about", () => {
+    const texts = CASES.map((c) => c.text);
+    for (const t of ["do the task 3 times", "task 5 lakh", "## Task 2 — Review",
+      "Created task 235 «Spec the tool».", "task 12, then (task 34)"]) {
+      expect(texts).toContain(t);
+    }
   });
 
-  it("not another agent's answer", () => {
-    expect(hrefs(mainChat("Ticket task 235 is closed.", "email-assistant"))).toEqual([]);
-  });
+  for (const c of CASES) {
+    it(c.name, () => {
+      // Two rows with one number are two tasks, so each gets its own id.
+      const rows = c.used.map((r, k) =>
+        printed(r.number, r.title, uid(r.number, c.used.findIndex((o) => o.number === r.number) === k ? 0 : k)));
+      const { html, numbers } = asked(() =>
+        renderToStaticMarkup(
+          createElement(MessageBubble, {
+            message: turn(c.text, "projects-assistant", rows.length ? [read(rows)] : []),
+            sessionId: SCOPE,
+            entityPills: true,
+            taskRefAgent: "projects-assistant",
+          }),
+        ),
+      );
+      expect(hrefs(html).map((id) => Number(id.slice(-12)))).toEqual(c.links);
+      expect(numbers).toEqual(c.asks);
+    });
+  }
 });
 
 describe("cause 2: a card's task names open the task", () => {

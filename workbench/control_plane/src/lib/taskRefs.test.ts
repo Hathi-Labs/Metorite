@@ -20,7 +20,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 import { MarkdownBody } from "@/components/MarkdownMessage";
 import { forView, keepLineBreaks } from "@/app/projects/lib/inlineUploads";
 import { projectPillLabel } from "@/components/ProjectLinkPill";
-import { projectIdOfHref } from "@/lib/entityIndex";
+import { projectIdOfHref, type TaskEntity } from "@/lib/entityIndex";
 import {
   TaskPill,
   TaskRefPill,
@@ -117,11 +117,6 @@ describe("findTaskRefs with { wordForm: true }, the chat reply's finder (task 15
   it("finds the number after the word task, and keeps the word out of it", () => {
     expect(words("See task 3596, Task #12 and (task 7)")).toEqual(["3596", "#12", "7"]);
     expect(findTaskRefs("task 35", { wordForm: true })).toEqual([{ start: 5, end: 7, number: 35 }]);
-    expect(splitTaskRefs("(task 7)", { wordForm: true })).toEqual([
-      { kind: "text", text: "(task " },
-      { kind: "ref", ref: "7", number: 7 },
-      { kind: "text", text: ")" },
-    ]);
   });
 
   it("does not link a position, as the Projects tools write one", () => {
@@ -164,10 +159,16 @@ beforeAll(async () => {
   vi.unstubAllGlobals();
 });
 
+/** A task the reply used, with the id the lookup stubs give that number. */
+const usedTask = (n: number, title = `T${n}`): TaskEntity => ({
+  id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, number: `#${n}`, title,
+});
+
 /** The task links in one rendered answer, by the number they carry. With
- *  `wordForm`, the answer is the chat reply's (`MessageBubble`, task 1595).
- *  Without it the prop is absent, so the renderer's own default holds. */
-function linked(content: string, wordForm = false): string[] {
+ *  `wordForm`, the answer is the chat reply's (`MessageBubble`, task 1595):
+ *  the tasks the reply used. Without it the prop is absent, so the
+ *  renderer's own default holds. */
+function linked(content: string, wordForm?: TaskEntity[]): string[] {
   const html = renderToStaticMarkup(
     createElement(MarkdownBody, {
       content, entityPills: true, fences: true, sessionId: SCOPE, ...(wordForm ? { wordForm } : {}),
@@ -182,7 +183,8 @@ describe("bare references in Markdown", () => {
   });
 
   it("links the number after the word task in the chat reply, but not in code (task 1595)", () => {
-    expect(linked("Both task 171 and (task 87) are open, not `task 12`.", true)).toEqual(["#171", "#87"]);
+    const used = [usedTask(171), usedTask(87), usedTask(12)];
+    expect(linked("Both task 171 and (task 87) are open, not `task 12`.", used)).toEqual(["#171", "#87"]);
   });
 
   it("does not link the word form with no `wordForm`: a generative-UI card's text (task 1595)", () => {
@@ -331,10 +333,12 @@ describe("the word-form case file (src/lib/taskRefWordForm.cases.json)", () => {
     await every.flush();
   });
   // With no `wordForm` the prop is absent, so the renderer's default holds.
+  const all = Array.from({ length: 100 }, (_, k) => usedTask(k + 1));
   const pills = (text: string, wordForm: boolean) => {
     const html = renderToStaticMarkup(
       createElement(MarkdownBody, {
-        content: text, fences: true, taskRefs: true, taskRefResolver: every, ...(wordForm ? { wordForm } : {}),
+        content: text, fences: true, taskRefs: true, taskRefResolver: every,
+        ...(wordForm ? { wordForm: all } : {}),
       }),
     );
     return [...html.matchAll(/href="\/projects\?task=0+-0+-4000-8000-0*(\d+)"/g)].map((m) => Number(m[1]));
@@ -352,7 +356,8 @@ describe("the word-form case file (src/lib/taskRefWordForm.cases.json)", () => {
     for (const c of WORD_FORM.markdown_cases) {
       const html = renderToStaticMarkup(
         createElement(MarkdownBody, {
-          content: keepLineBreaks(forView(c.text)), plainEmails: true, taskRefs: true, wordForm: true,
+          content: keepLineBreaks(forView(c.text)), plainEmails: true, taskRefs: true,
+          wordForm: Array.from({ length: 100 }, (_, k) => usedTask(k + 1)),
           taskRefResolver: every, projectPills: true,
         }),
       );
@@ -392,8 +397,8 @@ describe("the source fence: only the chat reply passes `wordForm`", () => {
     );
     expect(setting.sort()).toEqual([
       "components/MarkdownMessage.tsx: wordForm={wordForm}",
-      "components/MessageBubble.tsx: wordForm",
-      "components/MessageBubble.tsx: wordForm",
+      "components/MessageBubble.tsx: wordForm={usedTasks}",
+      "components/MessageBubble.tsx: wordForm={usedTasks}",
     ]);
   });
 

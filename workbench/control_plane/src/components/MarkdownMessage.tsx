@@ -24,7 +24,7 @@ import type { Options as MarkdownOptions } from "react-markdown";
 import type { McpStamp } from "@/lib/chatStore";
 import remarkTextOnly from "@/lib/remarkTextOnly";
 import ChatEntityPill from "@/components/ChatEntityPill";
-import ChatTaskRef from "@/components/ChatTaskRef";
+import ChatTaskRef, { TaskWordRef } from "@/components/ChatTaskRef";
 import { FencedName } from "@/components/FencedText";
 import { ControlLink } from "@/components/ControlLink";
 import MarkdownImage from "@/components/MarkdownImage";
@@ -45,7 +45,12 @@ import { announceInAppLink, externalHost } from "@/lib/inAppLink";
 import { workspaceFileOfHref } from "@/lib/artifactKind";
 import ArtifactFileLink from "@/components/ArtifactLink";
 import { chipForHref, type LinkChipIndex } from "@/lib/linkChips";
-import { buildEntityIndex, projectIdOfHref, type EntityIndex } from "@/lib/entityIndex";
+import {
+  buildEntityIndex,
+  projectIdOfHref,
+  type EntityIndex,
+  type TaskEntity,
+} from "@/lib/entityIndex";
 import ProjectLinkPill from "@/components/ProjectLinkPill";
 import type { TaskRefMode } from "@/lib/projectsAgent";
 import type { TaskRefResolver } from "@/lib/taskRefs";
@@ -56,6 +61,8 @@ import remarkEntityPills, {
   PILL_TEXT_ATTR,
   TASK_REF_AFTER_ATTR,
   TASK_REF_ATTR,
+  TASK_WORD_ATTR,
+  TASK_WORD_TITLE_ATTR,
   spaceBeforeBold,
   typedBulletsToList,
 } from "@/lib/remarkEntityPills";
@@ -136,9 +143,9 @@ interface MarkdownMessageProps {
    *  see (owner report, 2026-10-13). Absent: on with `entityPills`.
    *  `"echo"`: only when the words after it are the task's title. */
   taskRefs?: TaskRefMode;
-  /** The chat reply only: `task 171` links too (task 1595). See
-   *  `MarkdownBody`. */
-  wordForm?: boolean;
+  /** The chat reply only: the word form `task 171` (task 1595). See
+   *  `MarkdownBody`. Absent: off. */
+  wordForm?: readonly TaskEntity[];
   /** A read's receipt for its step in the trail (`ThinkingContainer`,
    *  spec `projects_ai_chat.md` §24 rule 2). `MessageBubble` supplies it. */
   evidenceFor?: (event: ToolEvent) => React.ReactNode | null;
@@ -423,11 +430,13 @@ function LocalFileChip({ path }: { path: string }) {
 // (fence: `markdownChatGolden.test.ts`). `taskRefResolver` is the store the
 // pills read: the card passes its task's root store (`taskRefResolverFor`).
 //
-// `wordForm` (task 1595, owner answer 7dbf65d9, 2026-11-22) links the word
-// form `task 171` as well (`taskRefs.ts` rule 8). It is the chat reply's
-// own mode: only `MessageBubble` passes it, and only with `entityPills` or
-// `fences` does it change anything. The card, a generative-UI card and every
-// other caller leave it off (fence: `taskRefs.test.ts`).
+// `wordForm` (task 1595) reads the word form `task 171` as well (`taskRefs.ts`
+// rule 8). Its value is the tasks the reply used (`lib/turnTasks.ts`). A
+// `task 171` links only to one of those, or when a «title» after it fits
+// (`TaskWordRef`, owner choice 2026-11-30). It is the chat reply's own mode:
+// only `MessageBubble` passes it, and it needs `taskRefs` with `entityPills`
+// or `fences`. The card, a generative-UI card and every other caller leave it
+// off (fence: `taskRefs.test.ts`).
 //
 // `projectPills` (WS-57 TR-5) draws a link to `/projects?project=<id>` as the
 // project pill, which opens the project. It adds no link to the task.
@@ -457,7 +466,7 @@ export function MarkdownBody({
   entityIndex,
   fences = false,
   taskRefs,
-  wordForm = false,
+  wordForm,
   inline = false,
   caret = false,
   plainEmails = false,
@@ -476,9 +485,9 @@ export function MarkdownBody({
   /** Absent: the same as `entityPills`. `"echo"`: a bare `#171` links only
    *  when the words after it are the task's title (`taskRefModeForTurn`). */
   taskRefs?: TaskRefMode;
-  /** The chat reply only: a `task 171` links as a bare `#171` does (task
-   *  1595). Off for every other caller. */
-  wordForm?: boolean;
+  /** The chat reply only: the tasks it used, which turns on the word form
+   *  `task 171` (task 1595). Absent for every other caller. */
+  wordForm?: readonly TaskEntity[];
   inline?: boolean;
   /** Draw the streaming caret at the end of the last line of words
    *  (`lib/streamCaret.ts`). Never after the body: that is a line of its own. */
@@ -509,13 +518,14 @@ export function MarkdownBody({
   const mustEcho = taskRefs === "echo";
   // While the answer streams, a number may be half typed: no lookup yet.
   const live = !caret;
+  const words = wordForm !== undefined;
   return (
     <ReactMarkdown
       remarkPlugins={[
         ...(entityPills
-          ? [remarkGfm, [remarkEntityPills, { taskRefs: refs, wordForm }]]
+          ? [remarkGfm, [remarkEntityPills, { taskRefs: refs, wordForm: words }]]
           : fences
-            ? [remarkGfm, [remarkEntityPills, { emails: false, taskRefs: refs, wordForm }]]
+            ? [remarkGfm, [remarkEntityPills, { emails: false, taskRefs: refs, wordForm: words }]]
             : refsOnly
               ? [remarkGfm, [remarkEntityPills, { names: false, emails: false, taskRefs: true }]]
               : [remarkGfm]) as NonNullable<MarkdownOptions["remarkPlugins"]>,
@@ -539,6 +549,15 @@ export function MarkdownBody({
               <ChatTaskRef refText={attrs[TASK_REF_ATTR] as string}
                 after={String(attrs[TASK_REF_AFTER_ATTR] ?? "")} index={entityIndex}
                 scope={sessionId} live={live} resolver={taskRefResolver} mustEcho={mustEcho} />
+            );
+          }
+          if (refs && wordForm && typeof attrs[TASK_WORD_ATTR] === "string") {
+            const title = attrs[TASK_WORD_TITLE_ATTR];
+            return (
+              <TaskWordRef number={attrs[TASK_WORD_ATTR] as string}
+                title={typeof title === "string" ? title : undefined}
+                after={String(attrs[TASK_REF_AFTER_ATTR] ?? "")} used={wordForm}
+                scope={sessionId} live={live} resolver={taskRefResolver} />
             );
           }
           if ((entityPills || fences) && attrs[PILL_ATTR] !== undefined) {
@@ -756,7 +775,7 @@ export default function MarkdownMessage({
   entityIndex: givenIndex,
   fences = false,
   taskRefs,
-  wordForm = false,
+  wordForm,
   evidenceFor,
   linkChips,
 }: MarkdownMessageProps) {

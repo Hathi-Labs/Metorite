@@ -13,7 +13,7 @@
  * card's title, description and comments import it too (WS-57 TR-5, through
  * `taskRefResolverFor` and `TaskRefText`). Nothing chat-only lives here:
  * rule 8, the word form `task 3596`, is an option that is off by default, and
- * only the chat reply's caller turns it on (task 1595).
+ * only the chat reply reads it (task 1595).
  *
  * The gateway has ONE copy of rules 1 to 7, `find_task_refs` in
  * `gateway/routes/projects/text_links.py`, for the links it saves from the
@@ -63,10 +63,14 @@ import { statusAccent } from "@/lib/statusAccent";
 //    a rank (`#1 priority`, `#2 spot`) is no task (`RANKS`). Review round 1.
 //
 // Rule 8 is an OPTION, `{ wordForm: true }`, and it is off by default. Only
-// the chat reply turns it on (task 1595, owner answer 7dbf65d9, 2026-11-22).
+// the chat reply reads it (task 1595, owner answer 7dbf65d9, 2026-11-22).
 // The card, the title and the gateway's saved links keep rules 1 to 7. A
 // task number counts inside its root, so in the member's own words `task 3`
 // is often a count or a heading, and a saved link to it would stay wrong.
+//
+// Rule 8 finds a CANDIDATE only. It links when the reply used the task, or
+// when a «title» that follows it fits (owner choice, 2026-11-30). A word-form
+// number is never looked up on its own. `TaskWordRef` holds that rule.
 //
 // 8. The word `task` and a number: `task 3596`, `Task 12`, `(task 3596)`.
 //    The reference is the number alone, so `task ` stays words before it.
@@ -88,8 +92,8 @@ import { statusAccent } from "@/lib/statusAccent";
 //      too), or a colon after it with or without a gap, makes no reference.
 //      `task 10:30` is none for the same reason. The `#7` is still rule 1's.
 //    - A plan heading with no colon (`Task 1 — Set up`) and a count (`do the
-//      task 3 times`) cannot be told apart from a task number. They reach
-//      the lookup, which links only one visible task with that number.
+//      task 3 times`) cannot be told apart from a task number here. They are
+//      candidates, and they link only when the reply used that task.
 //
 // Code, inline code and a heading's own `#` marker are the CALLER's to skip:
 // a Markdown caller hands this function text nodes only (`remarkEntityPills`).
@@ -104,8 +108,8 @@ export interface TaskRefMatch {
 
 /** What the finder reads besides rules 1 to 7. */
 export interface TaskRefOptions {
-  /** Rule 8, the word form `task 3596`. Default false. Only the chat reply
-   *  turns it on (`MessageBubble`, task 1595). */
+  /** Rule 8, the word form `task 3596`. Default false. Only the chat reply's
+   *  Markdown plugin turns it on (`remarkEntityPills`, task 1595). */
   wordForm?: boolean;
 }
 
@@ -177,7 +181,8 @@ export function findTaskRefs(text: string, options?: TaskRefOptions): TaskRefMat
 }
 
 /** Rules 1 to 8: the chat reply's finder (task 1595). Rules 5 to 7 read
- *  from the number, so the word `task` before it is never part of a check. */
+ *  from the number, so the word `task` before it is never part of a check.
+ *  Rule 6 reads the word `task` too: it can be the end of a URL. */
 function findWithWordForm(text: string): TaskRefMatch[] {
   const out: TaskRefMatch[] = [];
   for (const m of text.matchAll(WORD_CANDIDATE)) {
@@ -185,7 +190,7 @@ function findWithWordForm(text: string): TaskRefMatch[] {
     const end = (m.index ?? 0) + m[0].length;
     const start = m[1] !== undefined ? (m.index ?? 0) : end - m[2].length;
     if (isColourAt(text.slice(start))) continue;
-    if (isInsideUrl(text, start)) continue;
+    if (isInsideUrl(text, start) || isInsideUrl(text, m.index ?? 0)) continue;
     if (isOtherKind(text, start, end)) continue;
     out.push({ start, end, number: Number(m[1] ?? m[2]) });
   }
@@ -197,10 +202,9 @@ export type TaskRefPart =
   | { kind: "text"; text: string }
   | { kind: "ref"; ref: string; number: number };
 
-/** Split one run of plain text into words and references. Pure. The options
- *  are `findTaskRefs`'s, and they are off by default. */
-export function splitTaskRefs(text: string, options?: TaskRefOptions): TaskRefPart[] {
-  const refs = findTaskRefs(text, options);
+/** Split one run of plain text into words and references. Pure. */
+export function splitTaskRefs(text: string): TaskRefPart[] {
+  const refs = findTaskRefs(text);
   if (refs.length === 0) return text ? [{ kind: "text", text }] : [];
   const out: TaskRefPart[] = [];
   let last = 0;

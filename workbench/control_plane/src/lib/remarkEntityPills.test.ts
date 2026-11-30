@@ -11,8 +11,9 @@ import remarkEntityPills, {
   PILL_NUMBER_ATTR,
   PILL_GROUP_CLASS,
   PILL_TEXT_ATTR,
-  TASK_REF_AFTER_ATTR,
   TASK_REF_ATTR,
+  TASK_WORD_ATTR,
+  TASK_WORD_TITLE_ATTR,
   spaceBeforeBold,
   splitCodeSpans,
   splitText,
@@ -85,18 +86,39 @@ describe("splitText", () => {
     expect(texts(splitText("an «unclosed name"))).toBe("an unclosed name");
   });
 
-  it("gives `task 235 «Title»` the name as the words after the number (task 1595)", () => {
-    const refOf = (nodes: MdNode[]) => flat(nodes).find((n) => n.type === "taskRef")?.data?.hProperties;
-    const word = refOf(splitText("Made task 235 «Spec the tool»", false, true, true));
-    expect(word?.[TASK_REF_ATTR]).toBe("235");
-    expect(word?.[TASK_REF_AFTER_ATTR]).toBe(" Spec the tool");
-    // A `#235` keeps the rule it had: the fence takes `#235 «X»` whole, and
-    // `#235«X»` with no gap reads only its own words after it.
-    const hash = refOf(splitText("Made #235«Spec the tool»", false, true, true));
-    expect(hash?.[TASK_REF_ATTR]).toBe("#235");
-    expect(hash?.[TASK_REF_AFTER_ATTR]).toBe("");
-    // With no `words`, the word form is no reference at all.
-    expect(refOf(splitText("Made task 235 «Spec the tool»", false, true))).toBeUndefined();
+  it("makes ONE node of `task 235 «Title»`, and no name pill (task 1595)", () => {
+    const nodes = flat(splitText("Made task 235 «Spec the tool» today", false, true, true));
+    const word = nodes.filter((n) => n.type === "taskRef");
+    expect(word).toHaveLength(1);
+    expect(word[0].data?.hProperties?.[TASK_WORD_ATTR]).toBe("235");
+    expect(word[0].data?.hProperties?.[TASK_WORD_TITLE_ATTR]).toBe("Spec the tool");
+    expect(nodes.some((n) => n.type === "entityPill")).toBe(false);
+    expect(texts(splitText("Made task 235 «Spec the tool» today", false, true, true))).toBe("Made task | today");
+    // A «name» that does not follow the number keeps its own pill.
+    const apart = flat(splitText("task 235 is in «Backlog»", false, true, true));
+    expect(apart.some((n) => n.type === "entityPill")).toBe(true);
+    // With no `words`, the word form is no reference, and the name is a pill.
+    const off = flat(splitText("Made task 235 «Spec the tool»", false, true));
+    expect(off.some((n) => n.type === "taskRef")).toBe(false);
+    expect(off.some((n) => n.type === "entityPill")).toBe(true);
+  });
+
+  it("reads each `#N` the same with the word form on (task 1595)", () => {
+    const hashes = (value: string, words: boolean) =>
+      flat(splitText(value, true, true, words))
+        .map((n) => n.data?.hProperties)
+        .filter((p) => p?.[TASK_REF_ATTR] !== undefined || p?.[PILL_NUMBER_ATTR] !== undefined);
+    for (const value of [
+      "#235 Review task 236 notes, then #237.",
+      "#235 «Spec the tool» and task 236 «Other»",
+      "task #235 «Spec the tool»",
+      "(#12) and task 5, #13«x» #14",
+      "task 1: #7 «Fix the extruder»",
+    ]) {
+      expect(hashes(value, true), value).toEqual(hashes(value, false));
+    }
+    const none = "#235 «Spec the tool», #236 and «Done».";
+    expect(splitText(none, true, true, true)).toEqual(splitText(none, true, true, false));
   });
 });
 
