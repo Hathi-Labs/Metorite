@@ -1071,6 +1071,7 @@ The owner also wants to see each team as a group, labelled with its topology (AM
 - **Two caps.** A run holds at most 20 open sub-agents and 20 open jobs. `_OPEN_CHILDREN_SQL` and the sub-agent counts of the map (`_MAP_CHILD_COUNTS_SQL`) read only `job_kind IS NULL`. The job counts read only `job_kind IS NOT NULL`.
 - **The write cap.** Each report is one write of the connection's write cap (`AGENT_WRITE_CAP` in `AGENT_WRITE_WINDOW_S`). A lane reports a job at each change of state, never on each poll.
 - **It grants nothing.** A job is display data (R7). No authorization check, visibility seam, run slot or merge gate reads it. The merge gate reads GitHub, never a job row.
+- **The review record (WS-SF SF-10).** A final report of a `review` job may carry `verdict`, `round` and `pr`. `software_factory.md` §5.3 owns the rules.
 
 **Who reports a job (SW-116 items 2 and 3).** The lane hooks call `report_job` at each step that they already run: `gh pr checks` through `scripts/gh_checks.sh` (`github_action`), `scripts/ci_local.sh` (`ci_local`), `scripts/hand_over.sh` (`merge_queue`), and the release watcher (`release`). A sub-agent of type `diff-reviewer` reads as a sub-agent, not a job. A server reader of the GitHub checks of each open run's pull request is a later slice. It needs a GitHub credential on the server, so it is OWNER-GATE, and it has no row yet.
 

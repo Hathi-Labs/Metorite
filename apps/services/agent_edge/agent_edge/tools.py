@@ -12796,14 +12796,34 @@ JOB_ID_MAX = SUBAGENT_ID_MAX
 JOB_ID_PATTERN = SUBAGENT_ID_PATTERN
 #: The longest link, as the CHECK of migration 267 holds it.
 JOB_LINK_MAX = 2048
+#: SF-10 (software_factory.md §5.3). The review record. Copies of
+#: ``agent_runs.REVIEW_VERDICTS``, ``REVIEW_ROUND_MAX`` and ``REVIEW_PR_MAX``,
+#: held equal by a pin test. The edge takes ``pr`` in any case, and the
+#: gateway stores it in lower case.
+REVIEW_VERDICTS: tuple[str, ...] = ("approve", "changes", "block")
+REVIEW_ROUND_MAX = 1000
+REVIEW_PR_MAX = 212
+REVIEW_PR_INPUT_PATTERN = (
+    r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$")
+_REVIEW_KEYS: tuple[str, ...] = ("verdict", "round", "pr")
 #: The body keys of the POST, and no other (agent edge rule 18).
-JOB_BODY_KEYS: tuple[str, ...] = ("job_id", "kind", "name", "state", "link")
+JOB_BODY_KEYS: tuple[str, ...] = (
+    "job_id", "kind", "name", "state", "link", *_REVIEW_KEYS)
 #: Copies of the gateway's fixed details, read to choose a text and never
 #: sent on. A pin test holds each copy equal.
 JOB_CAP_DETAIL = (
     "This run already has 20 open jobs. Report the end of one before you report another.")
 JOB_KEY_USED_DETAIL = "That job_id is the key of another run of yours."
 JOB_LINK_DETAIL = "link must be an https link with no user name and no password."
+#: SF-10. Copies of the four 422 details of a review record.
+REVIEW_FIELDS_DETAIL = (
+    "verdict, round and pr come together, only with kind review and a state of"
+    " passed or failed.")
+REVIEW_STATE_DETAIL = (
+    "approve goes with state passed. changes and block go with state failed.")
+REVIEW_PR_DETAIL = "pr must be owner/repo#N, such as acme/app#12."
+REVIEW_KIND_DETAIL = (
+    "That job_id is a job of another kind. Report a review under its own job_id.")
 #: The one text of every gateway 404 of the route, as for ``report_subagent``.
 TEXT_JOB_RUN_NOT_FOUND = (
     "No open run of this session holds a task with that run_id, or job reports"
@@ -12818,11 +12838,25 @@ TEXT_JOB_KEY_USED = (
     "That job_id is the key of another run of this member. Send the id of the job.")
 TEXT_JOB_LINK = (
     "The link must be an https link with no user name and no password.")
+TEXT_REVIEW_FIELDS = (
+    "Send verdict, round and pr together, only with kind review and state passed"
+    " or failed.")
+TEXT_REVIEW_STATE = (
+    "Send state passed with verdict approve, and state failed with verdict"
+    " changes or block.")
+TEXT_REVIEW_PR = "Send pr as owner/repo#N, such as acme/app#12."
+TEXT_REVIEW_KIND = (
+    "That job_id is a job of another kind. Send a new job_id for each review"
+    " verdict.")
 _JOB_DETAILS: Mapping[tuple[int, str], str] = {
     (403, CHILD_OTHER_CONNECTION_DETAIL): TEXT_JOB_OTHER_CONNECTION,
     (429, JOB_CAP_DETAIL): TEXT_JOB_CAP,
     (409, JOB_KEY_USED_DETAIL): TEXT_JOB_KEY_USED,
     (422, JOB_LINK_DETAIL): TEXT_JOB_LINK,
+    (422, REVIEW_FIELDS_DETAIL): TEXT_REVIEW_FIELDS,
+    (422, REVIEW_STATE_DETAIL): TEXT_REVIEW_STATE,
+    (422, REVIEW_PR_DETAIL): TEXT_REVIEW_PR,
+    (422, REVIEW_KIND_DETAIL): TEXT_REVIEW_KIND,
 }
 
 _JOB_INPUT: dict[str, Any] = {
@@ -12851,6 +12885,14 @@ _JOB_INPUT: dict[str, Any] = {
                  "description": (
                      "An https link to the job. Metorite drops the query and the"
                      " fragment. It is display data only.")},
+        "verdict": {"type": "string", "enum": list(REVIEW_VERDICTS), "description": (
+            "Review only. The verdict: approve with state passed, changes or"
+            " block with state failed. Send verdict, round and pr together.")},
+        "round": {"type": "integer", "minimum": 1, "maximum": REVIEW_ROUND_MAX,
+                  "description": "Review only. The review round, from 1."},
+        "pr": {"type": "string", "minLength": 1, "maxLength": REVIEW_PR_MAX,
+               "pattern": REVIEW_PR_INPUT_PATTERN,
+               "description": "Review only. The pull request, as owner/repo#N."},
     },
     "required": ["run_id", "job_id", "kind", "name", "state"],
     "additionalProperties": False,
@@ -12859,11 +12901,12 @@ _JOB_INPUT: dict[str, Any] = {
 #: One job, as the edge shows it. The id, the times, the status and the kind
 #: are plain. The name and the link are text that an agent wrote, so (U).
 JOB_ROW_KEYS: tuple[str, ...] = (
-    "id", "status", "kind", "name", "link", "started_at", "ended_at")
+    "id", "status", "kind", "name", "link", "started_at", "ended_at", *_REVIEW_KEYS)
 _JOB_ROW_SCHEMA = _object({
     "id": {"type": "string"}, "status": _NULLABLE_STRING, "kind": _NULLABLE_STRING,
     "name": _UNTRUSTED_OR_NULL, "link": _UNTRUSTED_OR_NULL,
     "started_at": _NULLABLE_STRING, "ended_at": _NULLABLE_STRING,
+    "verdict": _NULLABLE_STRING, "round": _NULLABLE_INTEGER, "pr": _UNTRUSTED_OR_NULL,
 })
 _JOB_OUTPUT: dict[str, Any] = _object({
     "job": {"anyOf": [_JOB_ROW_SCHEMA, {"type": "null"}]},
@@ -12876,11 +12919,15 @@ def job_row(raw: Any) -> dict[str, Any] | None:
     """The pinned keys of one job, or ``None``. The id leaves only in the
     shape of an id, the status only as a status of :data:`RUN_STATUSES`, and
     the kind only as one of :data:`JOB_KINDS`. The name and the link leave as
-    ``untrusted_text``."""
+    ``untrusted_text``. SF-10: the verdict leaves only as one of
+    :data:`REVIEW_VERDICTS`, the round only as an integer in its range, and
+    ``pr`` as ``untrusted_text``."""
     if not isinstance(raw, dict) or _id(raw.get("id")) is None:
         return None
     name, link = raw.get("agent_label"), raw.get("external_link")
     status, kind = raw.get("status"), raw.get("job_kind")
+    verdict, number = raw.get("review_verdict"), raw.get("review_round")
+    pr = raw.get("review_pr")
     return {
         "id": str(raw["id"]),
         "status": status if status in RUN_STATUSES else None,
@@ -12889,6 +12936,10 @@ def job_row(raw: Any) -> dict[str, Any] | None:
         "link": untrusted(link) if isinstance(link, str) else None,
         "started_at": _str_or_none(raw.get("started_at")),
         "ended_at": _str_or_none(raw.get("ended_at")),
+        "verdict": verdict if verdict in REVIEW_VERDICTS else None,
+        "round": number if type(number) is int and 1 <= number <= REVIEW_ROUND_MAX
+        else None,
+        "pr": untrusted(pr) if isinstance(pr, str) else None,
     }
 
 
@@ -12902,6 +12953,12 @@ async def _report_job(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                                "name": str(args["name"]), "state": str(args["state"])}
     if args.get("link") is not None:
         payload["link"] = str(args["link"])
+    if args.get("verdict") is not None:
+        payload["verdict"] = str(args["verdict"])
+    if args.get("round") is not None:
+        payload["round"] = int(args["round"])
+    if args.get("pr") is not None:
+        payload["pr"] = str(args["pr"])
     _, body = await _write(
         ctx, "POST", RUN_JOBS_ROUTE, TEXT_JOB_RUN_NOT_FOUND,
         path_params={"run_id": str(args["run_id"])}, json_body=payload,
@@ -12920,7 +12977,9 @@ REPORT_JOB = Tool(
         " Actions run, local CI, the merge queue, a release or a review."
         " People then see the job under your run. A lane hook usually calls"
         " it. Report each change of state, not each poll. A job moves only"
-        " forward. The run must be of this connection, and it must hold its"
+        " forward. For a review verdict, send verdict, round and pr with the"
+        " final state, under a new job_id for each verdict: an ended job never"
+        " changes. The run must be of this connection, and it must hold its"
         " task for the first report. A run holds at most 20 open jobs. A job"
         " holds no task and no claim, and no merge gate reads it. It works"
         " only where the agent map is on for the organization, and elsewhere"
@@ -12931,7 +12990,8 @@ REPORT_JOB = Tool(
     output_schema=_JOB_OUTPUT,
     route=RUN_JOBS_ROUTE,
     params={"run_id": "run_id", "job_id": "job_id", "kind": "kind", "name": "name",
-            "state": "state", "link": "link"},
+            "state": "state", "link": "link", "verdict": "verdict", "round": "round",
+            "pr": "pr"},
     not_found=TEXT_JOB_RUN_NOT_FOUND,
     run=_report_job,
     method="POST",
