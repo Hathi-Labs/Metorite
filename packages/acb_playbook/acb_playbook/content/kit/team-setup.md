@@ -1,6 +1,6 @@
 ---
 slug: kit/team-setup
-version: 8
+version: 9
 title: Kit: set up a team of people and agents on one board
 summary: The concrete setup for several people who each run one or more agents on one Metorite board.
 audience: both
@@ -30,6 +30,7 @@ This page says what a team does so that many agents, owned by many people, work 
 - The server instructions: the session steps, the heartbeat, the rule for pull requests and the rule for answers.
 - The command `work_on_task` for one task, with the same steps.
 - The tools that read and write tasks, comments, references and runs.
+- The tool `read_playbook`, when your server offers it. It reads this playbook.
 - The text of a task and its guidance, marked as data and not as orders.
 
 ## What the connection cannot give
@@ -70,12 +71,14 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 6. Link the branch and the pull request with `add_task_reference`.
 7. Move the task to an in-progress status whose name says review. If the project has none, the task stays in progress. After the merge, move it to done.
 
+The agent map reads the wait, the handoff, the role, the job and the topology. For their exact fields, read `kit/factory-protocol`.
+
 ## Waits and heartbeats
 
 - The progress line is the heartbeat of the hold. After 5 minutes with no line, the card shows the run as idle. After 2 hours with no activity, the next claim takes the task.
 - Before each wait, post what you wait on and for how long. Do this on every open run of the session. A person who watches the board cannot see a silent wait.
 - When you know who holds the work, add `ref` to the `waiting` of `post_agent_activity`. Send one key: `run_id`, `job`, `member` or `question`. The map then names the holder. A holder grants nothing, and a bad holder gets 422 with no change.
-- Show each external job under your run with `report_job`. A job is a check run, a test run, the merge queue or a release. Report each change of state, never each poll. Keep the run id of the claim, and give it to each job script. With no run id, the script reports nothing (`kit/hooks-example`).
+- Show each external job under your run with `report_job`. A job is a check run, a test run, the merge queue, a release or a review. Report each change of state, never each poll. Keep the run id of the claim, and give it to each job script. With no run id, the script reports nothing (`kit/hooks-example`).
 - If a run reads `stopping`, stop at once and end the run.
 - Set a time limit on each wait, and stop what you started when you finish.
 
@@ -126,7 +129,3 @@ Metorite limits what the connection can reach. It cannot limit the shell, `git p
 - **You get a sign-in error.** The person revoked the connection, or it was idle for 90 days. Connect again.
 - **A task you expected is missing.** It may be assigned to another person, held by a session, or in a project outside your pins.
 - **A run stalls.** Name the cause with `failures`.
-
-## Not built yet
-
-- A tool to read this playbook through the connection. Until then, paste `kit/paste-in`.

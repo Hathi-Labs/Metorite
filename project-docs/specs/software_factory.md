@@ -11,6 +11,11 @@ of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3).
 SF-12 (task 4321) is BUILT as a pure module with no caller (§6.2). The write
 half of SF-10 (task 4318) is BUILT (§5.3). Nothing else in §3 to §8 is built.
 
+**SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
+`kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
+conformance scenario `factory`. Both texts sit behind `PLAYBOOK_ORGS`. No live
+client run is done.
+
 **SF-3b (task 4384) is SPEC READY, not built (2026-11-30).** It stores the
 triage verdict in the shared findings store (§3.3b). Its build waits for PR
 3115 (SF-3) to merge.
@@ -924,6 +929,59 @@ our own scripts send today. A connected agent sends:
 So a customer's harness draws the same map as ours. The playbook holds no
 HathiLabs text (D186).
 
+**Gate.** AGENT-SAFE · STANDARD. No migration, no route, no tool schema and no
+flag changes.
+
+**What ships.**
+
+- The page states the fields, the values and the limits of the five facts. The
+  input schemas of the edge own them, and the page copies them.
+- The prompt only reads. It needs `projects:read` and carries the page.
+- The page and the prompt sit behind `PLAYBOOK_ORGS`, as the other topics and
+  prompts do. Production holds `*` (§1), so both are live at release.
+- The page is not in the kit zip. So `kit_version` does not change.
+- `kit/team-setup`, `patterns/topologies` and the index point to the page.
+- The scenario `factory` has one step for each fact: `sends_wait`,
+  `names_taker`, `states_role`, `reports_review` and `records_topology`. It
+  judges the tool arguments of the coordinator.
+
+**Not in this slice.** A live client run, the server instructions,
+`work_on_task`, and a change of a tool schema or of gateway code.
+
+**Done when.**
+
+- `read_playbook` serves `kit/factory-protocol`.
+- `prompts/list` holds `factory_protocol` for a token with `projects:read`, in
+  an organization on `PLAYBOOK_ORGS`.
+- A field, a value or a limit that differs from the tool schemas fails the
+  fence. This holds for a change of the page and for a change of a schema.
+- A full fixture passes the five steps of `factory`. A fixture with one fact
+  missing fails that step.
+- The page holds no HathiLabs term, no slice id and no script name.
+
+**Files.**
+
+- `packages/acb_playbook/acb_playbook/content/kit/factory-protocol.md` (new)
+- `apps/services/agent_edge/agent_edge/playbook_prompts.py`
+- `scripts/kit_conformance.py`
+- `tests/unit/test_playbook_factory_protocol.py` (new)
+- `tests/unit/test_kit_conformance.py` and `tests/unit/test_mcp_edge_prompts.py`
+- The topics `index`, `kit/team-setup`, `kit/hooks-example`,
+  `kit/reviewer-agent` and `patterns/topologies`
+
+**Fence.** `tests/unit/test_playbook_factory_protocol.py` and
+`tests/unit/test_kit_conformance.py`. A live run stays advisory (R7).
+
+**Verify.**
+
+```bash
+uv run pytest -q -p no:cacheprovider \
+  tests/unit/test_playbook_factory_protocol.py \
+  tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py \
+  tests/unit/test_playbook_content.py tests/unit/test_playbook_org_neutral.py \
+  tests/unit/test_playbook_topologies.py tests/unit/test_kit_version.py
+```
+
 ## 6. Rung F4: "set up my factory"
 
 ### 6.1 The team suggestion
@@ -1272,7 +1330,7 @@ the gaps as "not found", not "does not exist".
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share | STANDARD | 4386 |
 | SF-10c | F3 | A review record from a person | HIGH | 4387 |
-| SF-11 | F3 | The factory protocol in the kit | STANDARD | 4319 |
+| SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module, no caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |
 | SF-14 | F4 | "Set up my factory" in chat and over the MCP | STANDARD | 4323 |
@@ -1318,6 +1376,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The triage verdict: an exact key makes no model call, the rung-0 rule, a hidden task fails closed, the frame, no session during the call | `tests/unit/test_triage_verdict.py`, `tests/unit/test_triage_verdict_r8.py` | Binds now |
 | The duplicate answer is right in 80% of the cases or more | `evals/triage_verdict/` (`--scripted`) | Binds now |
 | The public reads show only public fields | A security test in SF-17 and SF-18 | Advisory until those slices build |
+| The factory protocol page states the fields, the values and the limits of the tool schemas, and the prompt carries the page | `tests/unit/test_playbook_factory_protocol.py` | Binds now |
+| The scenario `factory` scores each of the five facts, and its values equal the tool inputs | `tests/unit/test_kit_conformance.py` | Binds now. A live run is advisory |
 | SF-3b: two orgs never meet, a private verdict never reaches another member, an edit rewrites the row, a dismissal blocks a second call, flag off means no SQL | `tests/unit/test_alignment_findings_r8.py` | Binds at SF-3b |
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds at SF-3b |
 | SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds at SF-3b |
