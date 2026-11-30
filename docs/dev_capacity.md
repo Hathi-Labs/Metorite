@@ -57,6 +57,14 @@ you buy a machine.
    §3 lists the cost of each part.
 5. **Disk.** Each worktree takes disk, and so do Docker images.
 
+**An idle lane uses limits 4 and 5 and adds no throughput.** A lane that
+wrote FREE still holds its session, its worktrees, its dev stack and its
+scratch set. On 2026-11-30, four idle lanes held about 2 GB while the box had
+271 MB free. A lane must give back its resources when its work ends. A free
+lane must then take the next task with no person. `docs/home_box.md` §3.11
+(LANE-LIFE, task 4589) holds the design: the states, the release, the queue
+and the stop.
+
 ---
 
 ## 3. What each part costs
