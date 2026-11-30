@@ -123,15 +123,14 @@ END
 $$;
 
 -- 3. The owner joins it with SET and without INHERIT. Only a superuser or a
---    role with ADMIN on acb_definer may grant it, and the role that CREATED it
---    holds ADMIN. On a shared server (Cloud SQL: `postgres` and the stack
---    owner `acb`) another owner may have created it, so the file names the
---    GRANT that must run first, and stops.
+--    role with ADMIN on acb_definer may grant it (Cloud SQL also lets a
+--    cloudsqlsuperuser member grant a role that it made). On a server with
+--    two owners, another owner may have made it. Then the GRANT fails, and
+--    the file names the GRANT that its maker must run, and stops.
 DO $$
 DECLARE
     v_me     oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user);
     v_role   oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'acb_definer');
-    v_super  boolean := (SELECT rolsuper FROM pg_catalog.pg_roles WHERE oid = v_me);
     v_bypass boolean := (SELECT rolsuper OR rolbypassrls
                            FROM pg_catalog.pg_roles WHERE oid = v_me);
     v_admins text;
@@ -139,9 +138,12 @@ BEGIN
     IF pg_catalog.current_setting('server_version_num')::int >= 160000 THEN
         IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
                         WHERE m.roleid = v_role AND m.member = v_me AND m.set_option) THEN
-            IF NOT v_super AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_auth_members m
-                     WHERE m.roleid = v_role AND m.member = v_me AND m.admin_option) THEN
+            -- Try the grant. The catalog cannot say beforehand who may grant:
+            -- Cloud SQL lets a cloudsqlsuperuser member grant a role that it
+            -- made with no ADMIN row (measured on aroh-sql-test, task 4416).
+            BEGIN
+                EXECUTE 'GRANT acb_definer TO CURRENT_USER WITH INHERIT FALSE, SET TRUE';
+            EXCEPTION WHEN insufficient_privilege THEN
                 SELECT pg_catalog.string_agg(DISTINCT pg_catalog.pg_get_userbyid(m.member), ', ')
                   INTO v_admins
                   FROM pg_catalog.pg_auth_members m
@@ -149,10 +151,10 @@ BEGIN
                 RAISE EXCEPTION '550: % cannot join acb_definer, which another role made '
                                 '(ADMIN: %). As that role, run: GRANT acb_definer TO % '
                                 'WITH INHERIT FALSE, SET TRUE; then apply 550 again.',
-                                current_user, COALESCE(v_admins, 'a superuser'), current_user
+                                current_user, COALESCE(v_admins, 'its maker or a superuser'),
+                                current_user
                     USING ERRCODE = '42501';
-            END IF;
-            EXECUTE 'GRANT acb_definer TO CURRENT_USER WITH INHERIT FALSE, SET TRUE';
+            END;
         END IF;
     ELSIF NOT pg_catalog.pg_has_role(v_me, v_role, 'MEMBER') THEN
         -- Before PG16 a member inherits when its role has INHERIT. Only an
