@@ -50,6 +50,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from sqlalchemy import text
 
 from gateway import github_sync
@@ -87,10 +88,10 @@ REFUSED: frozenset[int] = frozenset({403, 404, 410, 422})
 MARKER_PAGES = 10
 
 #: The fixed words (§4.3.1 item 1).
-WORDS_DUPLICATE_OF = "Triaged in Metorite: a duplicate of #{number}."
-WORDS_DUPLICATE_KNOWN = "Triaged in Metorite: a duplicate of a known issue."
-WORDS_PLANNED = "Triaged in Metorite: planned."
-WORDS_IN_PROGRESS = "In progress in Metorite."
+WORDS_DUPLICATE_OF = branded("Triaged in Metorite: a duplicate of #{number}.")
+WORDS_DUPLICATE_KNOWN = branded("Triaged in Metorite: a duplicate of a known issue.")
+WORDS_PLANNED = branded("Triaged in Metorite: planned.")
+WORDS_IN_PROGRESS = branded("In progress in Metorite.")
 WORDS_LIVE = "Fixed. Live in the {time} UTC release of {date}."
 WORDS_LINK = "The fix: {url}"
 
