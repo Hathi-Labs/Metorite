@@ -62,7 +62,7 @@ from tests.unit._egress_mark_store import install_memory_mark_store
 REPO = Path(__file__).resolve().parents[2]
 GOLDEN = Path(__file__).parent / "golden" / "specialists_retired_off.json"
 #: The commit of main that the golden came from.
-GOLDEN_BASE = "b594938f9d"
+GOLDEN_BASE = "23cf489746"
 CONFIG = json.loads((REPO / "apps/agents/agent-orchestrator/config.json")
                     .read_text(encoding="utf-8"))
 EA, PA, CRM = "email-assistant", "projects-assistant", "crm-assistant"
@@ -511,13 +511,16 @@ def test_flag_on_no_stream_request_names_a_retired_owner(store, monkeypatch) -> 
 # ── 4. B9: an exit with None keeps every specialist ─────────────────────────
 
 
-@pytest.mark.parametrize("exit_", ["no_pack_no_loader", "nothing_to_offer", "persona_swap"])
+@pytest.mark.parametrize("exit_", ["no_tenant", "no_pack_no_loader", "built_nothing",
+                                   "nothing_to_offer", "persona_swap"])
 async def test_none_exit_keeps_the_specialist(store, monkeypatch, exit_: str) -> None:
     """B9. An exit of ``_apply_tool_packs`` with None builds no record, so the
     specialist stays with its persona line, its registry entry and its
     hand-off, also with the flag on. A turn in which an admin turned off every
-    family takes such an exit (``nothing_to_offer``). Mutation: change the
-    agent before the last exit with None -> red."""
+    family takes such an exit (``nothing_to_offer``). ``built_nothing`` is the
+    exit of a choice whose packs build no tool, with no loader offered.
+    ``no_tenant`` is the exit of a run with no bound tenant. Mutation: change
+    the agent before the last exit with None -> red."""
     from orchestrator.agents import PACK_DELEGATION_BULLETS
 
     _flag(monkeypatch, ORG)
@@ -525,6 +528,39 @@ async def test_none_exit_keeps_the_specialist(store, monkeypatch, exit_: str) ->
     agents = _agents()
     persona = agents[0].default_options["instructions"]
     tools = list(agents[0].default_options["tools"])
+    if exit_ == "no_tenant":
+        turn = _turn("show my tasks")
+        applied = await ti._apply_tool_packs(
+            agents, turn, _run_ctx(), allowed=KEEPS, agent_name="orchestrator",
+            tool_scope=list(CONFIG["tool_scope"]), agent_config=CONFIG,
+            bullets=PACK_DELEGATION_BULLETS, offer_loader=True)
+    elif exit_ == "built_nothing":
+        # The owner builds no tool, so the chosen core pack gives no build.
+        monkeypatch.setitem(ti._PACK_OWNER_MODULES, PA,
+                            types.SimpleNamespace(_agent_tools=lambda: []))
+        with _tenant():
+            turn = await tp.begin_turn(ORG, SESSION, MEMBER, KEEPS_WORDS)
+            assert tp.choose(turn, allowed=KEEPS, base_tools=0).slugs, "non-vacuity"
+            applied = await ti._apply_tool_packs(
+                agents, turn, _run_ctx(), allowed=KEEPS, agent_name="orchestrator",
+                tool_scope=list(CONFIG["tool_scope"]), agent_config=CONFIG,
+                bullets=PACK_DELEGATION_BULLETS, offer_loader=False)
+    else:
+        applied = await _exit_apply(agents, monkeypatch, exit_)
+    assert applied is None
+    assert agents[0].default_options["instructions"] == persona
+    assert agents[0].default_options["tools"] == tools
+    assert not hasattr(agents[0], ti.PACK_REFUSED_ATTR)
+    assert f"'{EA}'" in _registry(agents[0]) and f"'{PA}'" in _registry(agents[0])
+    with _tenant(), _bound(**_run_ctx()):
+        assert "ran" in await agent_tools.call_agent(EA, "x")
+    assert ran == [EA]
+
+
+async def _exit_apply(agents: list[Any], monkeypatch: Any, exit_: str) -> Any:
+    """The apply of the three exits that need a turn of the bound tenant."""
+    from orchestrator.agents import PACK_DELEGATION_BULLETS
+
     with _tenant():
         turn = await tp.begin_turn(ORG, SESSION, MEMBER, "hello there")
         if exit_ == "persona_swap":
@@ -538,14 +574,7 @@ async def test_none_exit_keeps_the_specialist(store, monkeypatch, exit_: str) ->
                 agents, turn, _run_ctx(), allowed=BOTH, agent_name="orchestrator",
                 tool_scope=list(CONFIG["tool_scope"]), agent_config=CONFIG,
                 bullets=PACK_DELEGATION_BULLETS, offer_loader=exit_ == "nothing_to_offer")
-    assert applied is None
-    assert agents[0].default_options["instructions"] == persona
-    assert agents[0].default_options["tools"] == tools
-    assert not hasattr(agents[0], ti.PACK_REFUSED_ATTR)
-    assert f"'{EA}'" in _registry(agents[0]) and f"'{PA}'" in _registry(agents[0])
-    with _tenant(), _bound(**_run_ctx()):
-        assert "ran" in await agent_tools.call_agent(EA, "x")
-    assert ran == [EA]
+    return applied
 
 
 # ── 5. B2a and B2b: a covered org and a read-only WhatsApp turn ─────────────
@@ -584,6 +613,39 @@ async def test_read_only_whatsapp_turn_keeps_both_specialists(store, monkeypatch
     assert "email_assistant" in names and "projects_assistant" in names
     record = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=(EA, PA))
     assert record.retired == frozenset() and record.refusal(EA) is None
+
+
+async def test_a_read_only_turn_equals_the_flag_off_turn(store, monkeypatch) -> None:
+    """B2b, fix round 1 (S1). With the flag on, a read-only turn passes no
+    retired owner to ``choose``, and its persona and each tool (name and
+    description) equal those of the same turn with the flag off. Mutation:
+    drop ``read_only or`` from ``_retired_owners`` -> ``choose`` gets both
+    owners and the run's copy of ``delegate_to_agent`` loses the Projects
+    line -> red."""
+    seen: list[frozenset[str]] = []
+    real = tp.choose
+
+    def spy(*a: Any, **k: Any) -> Any:
+        seen.append(frozenset(k.get("retired") or ()))
+        return real(*a, **k)
+
+    monkeypatch.setattr(tp, "choose", spy)
+
+    async def shape(flag: str) -> tuple[str, list[tuple[str, str]]]:
+        _flag(monkeypatch, flag)
+        agents = _agents()
+        applied = await _apply(agents, read_only=True)
+        assert applied is not None and applied.record.read_only, "non-vacuity: a pack loads"
+        return (agents[0].default_options["instructions"],
+                [(ti._tool_name(t), str(getattr(t, "description", "")))
+                 for t in agents[0].default_options["tools"]])
+
+    off = await shape("")
+    on = await shape(ORG)
+    assert on == off
+    assert seen and all(not r for r in seen), seen
+    assert ti._retired_owners(ORG, read_only=True) == frozenset()
+    assert ti._retired_owners(ORG, read_only=False) == {EA, PA}, "non-vacuity"
 
 
 # ── 6. B2c: where a refusal acts ────────────────────────────────────────────
@@ -760,6 +822,27 @@ async def test_made_room_drops_the_hand_off_suffix(store, monkeypatch) -> None:
     assert tp._completed_lines(found, held, (PA,)) == []
 
 
+def test_the_rules_keep_the_load_route_of_a_retired_owner() -> None:
+    """Fix round 1 (P2). With ``email`` held and ``email-setup`` not held, the
+    rules of a retired owner send the setup work to ``load_skill_tools``, as
+    for a via owner, and name no agent. With every pack held, the line that
+    says no agent exists stays. Mutation: skip the loader route for a
+    retired owner -> red."""
+    found = tp.PACKS["email"]
+    block = tp._rules_block(found, False, ("email",), retired=(EA,))
+    assert tp._EMAIL_SETUP_LOAD_LINE in block and tp._EMAIL_NO_AGENT_LINE not in block
+    assert not _NAMED.search(block) and "call_agent" not in block
+    whole = tp._rules_block(found, False, ("email", "email-setup"), retired=(EA,))
+    assert tp._EMAIL_NO_AGENT_LINE in whole and tp._EMAIL_SETUP_LOAD_LINE not in whole
+    core = tp._rules_block(tp.PACKS["projects"], False, ("projects",), retired=(PA,))
+    assert tp._PROJECTS_LOAD_LINE in core and not _NAMED.search(core)
+    bullet = "- hand mail to the agent\n"
+    persona = tp.persona_for("BASE PERSONA\n" + bullet, [("email", False)], {EA: bullet},
+                             retired=(EA,))
+    assert tp._EMAIL_SETUP_LOAD_LINE in persona and not _NAMED.search(persona)
+    assert "hand mail to the agent" not in persona
+
+
 def test_the_rules_of_a_retired_owner_name_no_agent() -> None:
     """The rules of each pack of a retired owner name no retired agent and
     no ``call_agent`` route to it, held alone or beside another pack of the
@@ -886,6 +969,43 @@ def test_each_retired_swap_text_stands_once() -> None:
     assert CRM not in tp.RETIRED_OWNERS, "CRM joins with RSA-2a"
 
 
+@pytest.mark.parametrize("shape", ["as_compiled", "cleandoc"])
+def test_the_delegate_swap_holds_for_each_indent(shape: str) -> None:
+    """Fix round 1 (P1). Python 3.13 strips the common indent of a docstring
+    when it compiles it (``inspect.cleandoc``), and 3.12 keeps it. MAF takes
+    ``__doc__`` as the description. So the swaps must hold for both shapes,
+    and a 3.12 run fences the 3.13 shape here. Each line of the result keeps
+    the indent of the text it swapped. Mutation: an exact match only -> the
+    ``cleandoc`` case raises -> red."""
+    from orchestrator import agents as orch_agents
+
+    doc = orch_agents.delegate_to_agent.__doc__
+    text = inspect.cleandoc(doc) if shape == "cleandoc" else doc
+    out = tp.swap_retired_text(text, (EA, PA), orch_agents.RETIRED_DELEGATE_SWAPS)
+    assert not _NAMED.search(out) and '"crm-assistant"' in out
+    assert inspect.cleandoc(out) == inspect.cleandoc(
+        tp.swap_retired_text(doc, (EA, PA), orch_agents.RETIRED_DELEGATE_SWAPS))
+    assert "When to delegate (examples):" in out and "Do NOT delegate:" in out
+    persona = _agents()[0].default_options["instructions"]
+    for body in (persona, "\n".join("  " + line for line in persona.split("\n"))):
+        swapped = tp.swap_retired_text(body, (EA, PA), orch_agents.RETIRED_PERSONA_SWAPS)
+        assert "(e.g. crm_assistant)." in swapped
+
+
+def test_a_swap_still_refuses_a_text_that_moved() -> None:
+    """The indent-free match still needs the words of each line, once. A
+    moved or a doubled line raises, so the apply keeps the shape of main.
+    Mutation: return the text when no match exists -> red."""
+    old = "    - one line\n      two line\n"
+    assert tp.swap_retired_text("x\n- one line\n  two line\ny", (PA,), {PA: ((old, ""),)}) \
+        == "x\ny"
+    with pytest.raises(RuntimeError):
+        tp.swap_retired_text("x\n- one line\n  other\ny", (PA,), {PA: ((old, ""),)})
+    with pytest.raises(RuntimeError):
+        tp.swap_retired_text("- one line\n two line\n- one line\n two line\n", (PA,),
+                             {PA: ((old, ""),)})
+
+
 @pytest.mark.parametrize("retired", [(), (EA, PA)], ids=["main", "retired"])
 def test_the_email_context_names_no_retired_agent(monkeypatch, retired: tuple) -> None:
     """The per-turn context of the orchestrator holds "The member's mailboxes"
@@ -980,6 +1100,23 @@ def test_plain_end_reads_each_failed_load_and_refused_hand_off() -> None:
     assert ck._plain_end(obs(refused, handoffs={EA: ["x"]}), None) is False
     assert ck._plain_end(obs(refused, arm="pack"), None) is None
     assert ck.handoff_refused(tp.LOAD_RETIRED_PLAIN)
+
+
+def test_a_live_check_row_prints_as_not_applicable() -> None:
+    """Fix round 1 (S3). On ``pack_retired``, a row that fails only a check
+    outside ``RETIRED_SCRIPTED_CHECKS`` prints ``n/a (live check)``, and a row
+    that fails one of them prints ``FAIL``. Every other arm prints as before.
+    Mutation: print ``FAIL`` for each row that did not pass -> red."""
+    from evals.one_assistant_measure import run as R
+
+    def row(arm: str, **checks: Any) -> dict[str, Any]:
+        return {"arm": arm, "passed": all(v is not False for v in checks.values()),
+                "checks": {"ran": True, **checks}}
+
+    assert R.scripted_state(row(R.RETIRED_ARM, rule_in=False)) == "n/a (live check)"
+    assert R.scripted_state(row(R.RETIRED_ARM, plain_end=False)) == "FAIL"
+    assert R.scripted_state(row("pack", rule_in=False)) == "FAIL"
+    assert R.scripted_state(row(R.RETIRED_ARM, rule_in=True)) == "pass"
 
 
 def test_the_retired_arm_passes_its_scripted_checks(monkeypatch) -> None:

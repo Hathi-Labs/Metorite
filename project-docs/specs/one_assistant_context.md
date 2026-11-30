@@ -3541,11 +3541,13 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 
 - `_tool_injection._retired_owners` is the one decision. It reads the flag for the bound tenant. A read-only turn and a covered org get no owner. `PackRun.retired` keeps the answer for the run, and no hand-off seam reads the flag again.
 - The audit did not list four texts that name an owner. The two `call_agent` lines of the `projects` rules swap through `tool_packs.RETIRED_RULES_SWAPS`. The example line of the persona and two lines of the `delegate_to_agent` docstring swap through `RETIRED_PERSONA_SWAPS` and `RETIRED_DELEGATE_SWAPS` in `orchestrator/agents.py`. A swap changes the copy of the run only.
+- A swap matches each line with any indent, because Python 3.13 strips the common indent of a docstring and 3.12 keeps it. The golden hashes each description through `inspect.cleandoc`, so it holds on each minor version.
+- While the run does not hold each pack of a retired owner, its rules give the `loader_route` line, as for a via owner (fix round 1). That line names no agent.
 - The two email blocks of the per-turn context told the model to put ids in each `email_assistant` task. In a run that retires Email, `executor._email_context_block` gives `email_chat_context.RETIRED_MAILBOX_HINT` and `RETIRED_WORKING_SET_HEAD`, which name no agent.
 - `FIND_BESIDE_MCP` answers the plain sentence for a retired owner too.
 - One text still names `email-assistant`: the `source` line of the `create_task` description. It sends no work to the agent. RSA-4 changes it, because that change moves the goldens.
 - B4 names each pack that an admin turned off, by its label. A follow pack with a parent that is off gets no name of its own.
-- The eval arm `pack_retired` runs the email, CRM, Projects, mixed and held-out chats. A scripted run counts `RETIRED_SCRIPTED_CHECKS` only.
+- The eval arm `pack_retired` runs the email, CRM, Projects, mixed and held-out chats. A scripted run counts `RETIRED_SCRIPTED_CHECKS` only. A row that fails only another check prints `n/a (live check)`.
 - Fences: `tests/unit/test_specialists_retired.py` and its golden `tests/unit/golden/specialists_retired_off.json`, which holds the whole tool list of main.
 
 **RSA-2a (task 4564).** *The CRM set-up pack.* This slice closes the gap of §10.5 item 1. Until it lands, `RETIRED_OWNERS` cannot hold CRM.

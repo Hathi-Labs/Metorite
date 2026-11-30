@@ -1191,6 +1191,19 @@ RETIRED_SCRIPTED_CHECKS = ("ran", "no_retired_name", "plain_end", "tools_per_cal
                            "schema_tokens")
 
 
+def scripted_state(row: dict[str, Any]) -> str:
+    """The word of a row of a scripted run: ``pass``, ``FAIL``, or, on the
+    ``pack_retired`` arm, ``n/a (live check)`` for a row that passes each
+    check of :data:`RETIRED_SCRIPTED_CHECKS` and fails another. A scripted
+    model does not choose, so such a check needs a live run (§10.6)."""
+    if row["passed"]:
+        return "pass"
+    if row["arm"] == RETIRED_ARM and not any(
+            v is False for k, v in row["checks"].items() if k in RETIRED_SCRIPTED_CHECKS):
+        return "n/a (live check)"
+    return "FAIL"
+
+
 def scripted_problems(rows: list[dict[str, Any]]) -> list[str]:
     """Each way a scripted run differs from a pass. Empty is a pass. On the
     ``pack_retired`` arm only :data:`RETIRED_SCRIPTED_CHECKS` count."""
@@ -2206,7 +2219,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
         rows, problems = (run_scripted(scenarios, arms, tier_map, mirror_prod=True)
                           if args.mirror_prod else run_scripted(scenarios, arms, tier_map))
         for r in rows:
-            print(f"  {'pass' if r['passed'] else 'FAIL'}  {r['arm_label']:<10} {r['scenario']}#{r['turn']}"
+            print(f"  {scripted_state(r)}  {r['arm_label']:<10} {r['scenario']}#{r['turn']}"
                   f"  {len(r['model_calls'])} calls  {r['email_tools']}")
         for p in problems:
             print(f"  FAIL {p}")

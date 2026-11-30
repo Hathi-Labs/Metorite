@@ -4414,14 +4414,25 @@ def _rules_block(
     owner. Raises ``RuntimeError`` when the rules do not hold the old line
     exactly once.
 
-    RSA-2: the rules of a pack of an owner in *retired* keep the line that
-    says that no such agent exists, which is true, because the run holds no
-    specialist of that owner. Each other line that sends work to the owner
-    takes its swap of :data:`RETIRED_RULES_SWAPS`."""
+    RSA-2: the rules of a pack of an owner in *retired* never route work to
+    the owner. While the run does not hold each pack of that owner, the
+    :attr:`Pack.loader_route` line takes the place of the line that says no
+    such agent exists, as for a via owner. Else that line stays, and it is
+    true. Each other line that sends work to the owner takes its swap of
+    :data:`RETIRED_RULES_SWAPS`."""
     block = found.rules.rstrip("\n")
     if found.owner in set(retired):
         block = swap_retired_text(block, (found.owner,),
                                   {found.owner: RETIRED_RULES_SWAPS.get(found.slug, ())})
+        # Fix round 1, P2: while the run does not hold each pack of the owner,
+        # the loader route takes the place of the line, as for a via owner. It
+        # names no agent. A load that cannot fit answers LOAD_RETIRED_PLAIN.
+        if (found.handoff_swap and found.loader_route
+                and not set(owner_packs(found.owner)) <= set(held_slugs)):
+            line = found.handoff_swap[0]
+            if block.count(line) != 1:
+                raise RuntimeError(f"pack {found.slug!r} rules have no single {line[:40]!r}")
+            block = block.replace(line, found.loader_route, 1)
     elif found.handoff_swap and not set(owner_packs(found.owner)) <= set(held_slugs):
         line, route = found.handoff_swap
         if found.loader_route and found.owner in set(via_loader):
