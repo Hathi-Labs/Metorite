@@ -667,3 +667,15 @@ def test_metorite_deploy_sets_no_brand():
         if p.is_file():
             assert not re.search(r"^\s*(export\s+)?BRAND=", _read(p), flags=re.M), p
     assert not re.search(r"\bBRAND=", _read(ROOT / "scripts" / "vps_apply.sh"))
+
+
+def test_the_app_env_sets_the_tenancy_switches_of_production():
+    """EXTERNAL_POSTGRES.md §3.1: both before the RLS policies. Production
+    sets both in scripts/dev_up/prod_flags.env, and the Aroh stack must too."""
+    prod = _names(_read(ROOT / "scripts" / "dev_up" / "prod_flags.env").replace("root:", ""), commented=False)
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    for name in ("IDENTITY_CUTOVER", "ACB_GRAPH_TENANT_BIND"):
+        assert prod.get(name) == "true", name
+        assert app.get(name) == "true", name
+    # The same section of the doc keeps these two off.
+    assert app["EMAIL_SYNC_ENABLED"] == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
