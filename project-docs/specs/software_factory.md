@@ -479,7 +479,7 @@ no job.
 9. `triage_verdict` takes `default_project_id`, None today. It serves only
    for `new`, when the model names no visible project, and only when the
    member can see it. SF-7a (task 4380) gives the read of the project that
-   links to the repository (§4.2.1). SF-3b passes it, and SF-3b is not built.
+   links to the repository (§4.2.1). The job of SF-3b passes it.
 10. The finder is `similar.find_similar_tasks` (§3.2). `default_finder` and
     `default_query_vector` import it lazily. With no `similar.py`, the verdict
     gets no candidate and no vector.
@@ -891,8 +891,8 @@ credential.
 
 **Status: BUILT (task 4314), backend only, dark.** The record is below the
 verify command. The repo list screen, the project picker, the Issues filter and
-the link write are SF-7a (§4.2.1). SF-7 has no verdict code. SF-3 built the
-pure core, and SF-3b is not built.
+the link write are SF-7a (§4.2.1). SF-7 has no verdict code. SF-3b queues the
+verdict job on capture. A GitHub item has no payer until task 4585.
 
 **Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
 `GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
@@ -1077,8 +1077,9 @@ show nothing new. No new flag and no new migration exist.
 
 **The default.** The linked project is the DEFAULT place of the verdict (SF-3).
 A person still accepts (D237.3). `github_issues.py` gives one read,
-`default_project_for_task`, for the caller of the verdict. SF-3b builds that
-caller and passes the value as `default_project_id`.
+`default_project_for_task`. The verdict job of SF-3b calls it for a GitHub item
+and passes the value as `default_project_id`. A GitHub item has no payer yet, so
+no verdict runs for it until task 4585.
 
 **The Issues filter.** The task list of a project takes one more filter. It
 keeps the tasks that came from the linked repo of that project. It is a filter

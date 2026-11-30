@@ -373,12 +373,23 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
     def open_session() -> AbstractAsyncContextManager[Any]:
         return tenant_session(org)
 
+    # SF-7a (task 4380): a GitHub item takes the project linked to its repo as
+    # the default place. The verdict drops it when the member cannot open it.
+    default_project_id = None
+    if item.source == "github":
+        from gateway import github_issues
+
+        async with tenant_session(org) as db:
+            default_project_id = await github_issues.default_project_for_task(
+                db, org, task_id)
+
     with job_member_scope(payer, app=MODULE_SLUG, agent=FEATURE):
         verdict = await v.triage_verdict(
             v.Item(text=item.words, task_id=item.task_id, source=item.source,
                    source_ref=item.source_ref),
             member=payer, payer=payer, finder=find, open_session=open_session,
-            ask=_capped_ask(org, cap), mode=mode_for)
+            ask=_capped_ask(org, cap), mode=mode_for,
+            default_project_id=default_project_id)
     if cap.over:
         await _requeue_tomorrow(org, claim, task_id, item.digest)
         _line(task_id, "daily_cap", calls=cap.calls)

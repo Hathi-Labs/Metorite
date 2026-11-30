@@ -7787,8 +7787,9 @@ async def set_my_overlay(
 #: ``owner/name``, as GitHub writes a repository.
 _REPOSITORY = re.compile(r"\A[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z")
 _LINK_LEAD = (
-    "Issues of this repository then default to this project. With no intake project, "
-    "its new issues arrive here. A link does not turn the issues on."
+    "Issues of this repository then default to this project. With its issues off and "
+    "no intake project, this project becomes its intake. A link does not turn the "
+    "issues on."
 )
 _UNLINK_LEAD = (
     "Each task stays, and the issues still arrive. This project stops being their default."

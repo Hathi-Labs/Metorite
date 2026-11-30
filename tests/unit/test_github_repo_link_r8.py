@@ -740,6 +740,53 @@ def test_c7_no_default_when_the_project_cannot_take_a_task(
     assert default_for(w, one) is None
 
 
+def test_c7_the_triage_job_passes_the_default_to_the_verdict(world, monkeypatch) -> None:
+    """The caller of the read (SF-3b). Everything around the read is a stub, and
+    the read itself runs on the real database. A GitHub item has no payer yet
+    (task 4585), so the stub gives one."""
+    from gateway.align import triage
+    from gateway.routes.projects import flags
+
+    w = world
+    _wanted, by_title, _plain = _board(w)
+    one = str(by_title["one"].id)
+    seen: dict[str, Any] = {}
+
+    class Item:
+        words, task_id, digest, created_by = "text", one, "d", ADMIN_A
+        source, source_ref = "github", "acme/widgets#1"
+
+    async def read_item(db: Any, org: str, task_id: str) -> Any:
+        return Item()
+
+    async def no(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    async def payer(org: str, created_by: Any) -> str:
+        return ADMIN_A
+
+    async def settle(org: str, claim: Any) -> None:
+        return None
+
+    async def verdict(item: Any, **kwargs: Any) -> None:
+        seen.update(kwargs)
+
+    monkeypatch.setattr(flags, "triage_verdict_allowed", lambda org: True)
+    monkeypatch.setattr(triage, "finder", lambda: object())
+    monkeypatch.setattr(triage, "read_item", read_item)
+    monkeypatch.setattr(triage, "blocked", no)
+    monkeypatch.setattr(triage, "active_payer", payer)
+    monkeypatch.setattr(triage, "_settle", settle)
+    monkeypatch.setattr(triage.v, "triage_verdict", verdict)
+
+    async def go() -> None:
+        async with tenant_engine_scope(g.app_dsn(w.p)):
+            await triage.run_job(w.p.org_a, {"task_id": one}, None)
+
+    asyncio.run(go())
+    assert seen["default_project_id"] == w.s.team["id"]
+
+
 # ── 8. Dark ─────────────────────────────────────────────────────────────────
 
 
