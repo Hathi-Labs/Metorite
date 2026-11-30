@@ -399,7 +399,7 @@ A bot cannot sit in a group that a person made. So a member forwards messages to
 3. A task parks for the member. The card says that it comes from a forwarded message.
 4. The reply goes to the member only.
 
-This flow is half A of CH-TEAM-4. WB-45 builds steps 2 and 4 first. Task 4468 builds step 3, as done-when 11 of CH-TEAM-4. M11 shows the part that exists.
+This flow is half A of CH-TEAM-4. WB-45 builds steps 2 and 4 first. Task 4468 builds step 3, as done-when 9 of CH-TEAM-4. M11 shows the part that exists.
 
 ### 9.6 A proactive template send
 
@@ -515,7 +515,7 @@ These are the acceptance of `front_office_apps.md` §2.9.
 | T9 | A token warning goes out 7 days before the expiry | WB-3 | `tests/unit/test_wa_number_setup.py` |
 | T10 | Each purpose has its own reply after hours | FO-72 | `tests/unit/test_wa_number_routes_r8.py` |
 | T11 | A support queue assigns by round robin and escalates on its SLA | WB-48 | `tests/unit/test_wa_ticket_queue_r8.py` |
-| T12 | A restricted field never shows to the team (`group:<slug>`) of a purpose that has no grant for it | FO-72 | the same file |
+| T12 | A restricted field never shows to the team (`group:<slug>`) of a purpose that has no grant for it | FO-72 | `tests/unit/test_wa_number_routes_r8.py` |
 | T13 | The spend of each purpose matches the billing of Meta | FO-72, with a fixture of Meta's cost data | `tests/unit/test_wa_purpose_cost.py` |
 | T14 | A disconnected number keeps its history and refuses a send, with a clear reason | WB-3 | `tests/unit/test_wa_number_setup.py` |
 | T15 | Two brands reply from the right number with the right display name | WB-3 | the same file |
@@ -553,7 +553,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
 | WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
-| O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | FO-31. The WhatsApp adapter needs WB-1 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
+| O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | FO-57, task 1439. The WhatsApp adapter needs WB-1 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
 | WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11 | AGENT-SAFE | 2653 |
 | WB-26 | 3 | The policy outside the model, the output scan and the red-team gate | WB-2 | AGENT-SAFE build. OWNER-GATE: its security review and an eval above USD 0.50 | 2693 |
 | O18 | 3 | The auto-reply rules | WB-46, WB-47, O9 | AGENT-SAFE | 2422 |
@@ -568,7 +568,6 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | FO-43 | 5 | The team channel policy | CH-TEAM-1 | AGENT-SAFE | 4448 |
 | FO-46 | 5 | Channel messages as events of the channel | FO-45, WB-46 | AGENT-SAFE | 4449 |
 | WB-16 | 5 | The owner's live check on a real number | WB-4, WB-12, FO-45 | OWNER-GATE | 2667 |
-
 | WB-48 | Later | The support purpose on a ticket queue: round robin and SLA | FO-72, the WS-TKT queue slices | AGENT-SAFE. STANDARD | 4570 |
 
 Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and the trial rows FO-70 and FO-71. Their owners hold their done-when. FO-49 (task 4452) extends the tag reader of FO-72, and it stays on FO Rung 9. Every HIGH row keeps the full review. `front_office_apps.md` §10 owns the done-when of each FO row. It is PROPOSED, so audit a row before its dispatch.
@@ -583,7 +582,7 @@ Rung 5 also holds CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 (tasks 2442, 2443, 4468) and t
 - One `is_forwarded` definition remains (M12).
 - Fence: `tests/unit/test_wa_forward_path.py` (planned).
 
-The task park of a forward is done-when 11 of CH-TEAM-4 (task 4468).
+The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468).
 
 **WB-1. The driver and the event pipeline.** Files: `transport/webhook.py`, `providers/`, the six readers of §6.2, a migration (expand).
 
@@ -636,7 +635,7 @@ The task park of a forward is done-when 11 of CH-TEAM-4 (task 4468).
 - The output scan blocks a reply with a restricted value, and the bot hands over.
 - Fences: `tests/unit/test_wa_injection_corpus.py`, `tests/unit/test_wa_tool_authorizer_r8.py` and `tests/unit/test_wa_output_scan.py` (planned).
 
-**O9. Sends to outside people.** Owner row: `ai_studio.md` O9. FO-31 builds its first part on FO Rung 5.
+**O9. Sends to outside people.** Owner row: `ai_studio.md` O9. FO-31 builds the first part on FO Rung 5. Task 1514 stays open until each line below passes.
 
 - A suppressed contact gets nothing. A send to a person who is not named asks.
 - A marketing send or a notice waits for the quiet hours of the contact's country, else of the org. Numbers are E.164 (E13).
@@ -769,7 +768,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 | Fact | Mark and date | Source |
 |---|---|---|
-| App Review approved `whatsapp_business_messaging`, `whatsapp_business_management` and `public_profile` on 2026-10-22, and the business is verified | [R] 2026-11-30 | `front_office_apps.md` §7 |
+| App Review approved three permissions on 2026-10-22, with `whatsapp_business_messaging` and `whatsapp_business_management` among them. The business is verified | [R] 2026-11-30 | `front_office_apps.md` §7 |
 | Groups: business-made, join by link, 8 people, 10,000 groups for each number, an Official Business Account and a Cloud API number | [V] 2026-11-09 | https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/ |
 | No endpoint joins a group that a person made | [GAP] inference from absent endpoints, 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
 | Does a group webhook carry every message, and how does a mention arrive | [GAP] 2026-11-09 | `whatsapp_assistant_channel.md` §19.2 |
@@ -794,4 +793,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 - 2026-11-30: written (WB-0, task 2651).
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
-- 2026-11-30: the verifier returned FAIL with 18 findings, and this text repairs them.
+- 2026-11-30: the verifier returned FAIL with 18 findings, and a second pass left two slips. This text repairs them.
