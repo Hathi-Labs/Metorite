@@ -679,3 +679,22 @@ def test_the_app_env_sets_the_tenancy_switches_of_production():
         assert app.get(name) == "true", name
     # The same section of the doc keeps these two off.
     assert app["EMAIL_SYNC_ENABLED"] == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
+
+
+def test_each_boot_makes_the_demo_email_an_admin_member_by_the_product_paths():
+    """AROH-2d (task 4239): aroh-demo-email can change after the first seed.
+
+    Each boot runs the seed's own `people` step as DEMO_EMAIL, then gives it
+    the role admin through the gateway's own route. No step writes SQL by
+    hand, and the token never reaches a command line.
+    """
+    deploy = _read(GCP / "deploy.sh")
+    step = deploy[deploy.index("# ── 8b. The demo member"):deploy.index("# ── 9. The evidence")]
+    assert "run_seed --only people" in step
+    assert '/admin/members/$DEMO_EMAIL/roles' in step and '"roles": ["admin"]' in step
+    assert "curl -sS -K -" in step and "Authorization: Bearer" in step
+    # An owner or admin is kept, so a later boot never demotes an owner.
+    assert "grep -qxE 'role=(owner|admin)'" in step
+    sql = step[step.index("<<'SQL'"):step.rindex("SQL\n")]
+    for verb in ("INSERT", "UPDATE", "DELETE", "ALTER", "GRANT", "CREATE", "DROP"):
+        assert not re.search(rf"\b{verb}\b", sql, flags=re.I), verb
