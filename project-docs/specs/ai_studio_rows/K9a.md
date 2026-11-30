@@ -14,4 +14,4 @@ The package declares no `skill`, and its `shell.search` is empty. It adds the "W
 
 The manifest passes the checks. Each object is `clinical`, and no hot field is restricted. Each role reads what §19.11.3 says, and a member in no mapped role reads nothing (R8).
 
-The third member of the demo is not the owner. No delegated write sets a prescription. Fence: `tests/unit/test_studio_clinic_record_r8.py`, with `test_no_delegated_write_reaches_a_prescription`. Start the R8 database first (`scripts/dev_db.sh`)
+No delegated write sets a prescription. Fence: `tests/unit/test_studio_clinic_record_r8.py`, with `test_no_delegated_write_reaches_a_prescription`. Start the R8 database first (`scripts/dev_db.sh`)

@@ -1955,7 +1955,7 @@ Each object below is a Studio object of the "Patient records" package. Each one 
 
 **Rules of the objects.**
 
-1. **Each object declares `clinical: true`.** FO-63 adds the key to the manifest grammar (`studio_manifest.py`) and reads it on each path of §19.11.8. A package with a `clinical` object must declare `access` (C9) and `roles` (C8b).
+1. **Each object declares `clinical: true`.** FO-63 adds the key to the manifest grammar (`studio_manifest.py`) and reads it on each path of §19.11.8. A package with a `clinical` object must declare `access` (C9) and `roles` (C8b). The owner of the package gets no pass on a `clinical` object (§19.11.3).
 2. **Hot fields carry no clinical value.** C9 refuses a hot restricted field. A list view filters by patient, booking, doctor and date only.
 3. **The outcome `result` is personal, not restricted.** A front desk card reads it for the refund rules of `front_office_apps.md` §2.1a. A person still decides each refund on a card (O10).
 4. **The prescription is text that a doctor writes.** A drug name may come from the lookup table of the clinic (C19). No delegated write sets it (§19.11.11, the fence of K9a).
@@ -1978,7 +1978,7 @@ The package names three roles: `doctor`, `doctor_own` and `front_desk`. The inst
 
 **Two roles give two reaches.** A clinic with one doctor maps that doctor to `doctor`. A clinic where each doctor sees only their own patients maps each doctor to `doctor_own`. The grammar of C8a holds both (`studio_access.py`). `history`, `media_set` and `addendum` have no `doctor` field, so `doctor_own` reads all of them. A write has no row rule in v1, so the door refuses a write that the role does not hold, and nothing more.
 
-**⚠️ The package owner reads every record.** The owner of a package passes every rule (`studio_access.py`, `scope_for`, a rule of C8a that the owner approved on 2026-11-11). So the member who installs the record package must be a doctor of the clinic. K9a installs it as the sample doctor, and its fence checks that the third member is not the owner. The install screen of FO-21 says this in one sentence. Whether a `clinical` object drops the owner pass is an open question on task 4465.
+**A `clinical` object drops the owner pass (owner decision, 2026-11-30, task 4465).** C8a lets the owner of a package pass every row rule (`studio_access.py`, `scope_for`). That rule stays for every other object. For a `clinical` object, the owner reads a record only through a mapped role. The owner still edits the package. So an admin or a front desk member who installs the package reads no patient note. FO-63 adds the rule to `scope_for`, beside the `clinical` key. K9a still installs the sample package as the sample doctor.
 
 **The door holds the roles.** The one reader and the one writer apply the rules (C8a). The door resolves the roles of the member at each call (C8b). No role comes from a request body. `routes/studio/files.py` builds a `Viewer` with no roles today, so C8b (FO-9) also passes the roles there.
 
@@ -2033,7 +2033,7 @@ C9 owns the table and its writer. This section adds no second audit store.
 
 #### 19.11.8 The hold-out (FO-63)
 
-Until a path binds the row rules, a `clinical` object gives no hit on that path (FO-63, task 4477). FO-63 also refuses a manifest that opens a `clinical` object to a path before its lift.
+Until a path binds the row rules, a `clinical` object gives no hit on that path (FO-63, task 4477). FO-63 also refuses a manifest that opens a `clinical` object to a path before its lift. It removes the owner pass on a `clinical` object too (§19.11.3).
 
 | Path | The code on `main` | Today | Lifted by |
 |---|---|---|---|
@@ -2095,7 +2095,7 @@ K9 itself stays the full template, and FO-21 (task 4438) lists it on Rung 4.
 | FO-10 | 2 | Restricted files, and the CHECK change of migration 523 | 4431 | FO-8, D13c |
 | FO-11 | 2 | The purge keeps the records and their files | 4432 | FO-2, FO-10 |
 | FO-12 | 2 | J10: the residency guard on each outbound path | 2408 | FO-8 |
-| FO-63 | 2 | The hold-out, and the `clinical` key | 4477 | FO-7 |
+| FO-63 | 2 | The hold-out, the `clinical` key, and no owner pass on a `clinical` object | 4477 | FO-7 |
 | **K9a** | 2 | The record package, the audit view and a sample seed | 4516 | FO-8, FO-9, FO-63, O5 (task 1510), FO-2 (the demo org) |
 | FO-13 | 3 | C17: the version lock | 4466 | C4a-1 |
 | FO-14 | 3 | The sign-off of a note | 4467 | FO-13 |
@@ -2107,7 +2107,7 @@ K9 itself stays the full template, and FO-21 (task 4438) lists it on Rung 4.
 | FO-65 | 5 | C8d: workflows bind the row rules | 4479 | FO-57, FO-9, FO-63 |
 | FO-21 | 4 | The apps in the App Store | 4438 | FO-7 to FO-16, FO-18 |
 
-**The demos (R10).** Rung 2 (task 4457): the doctor and one named staff member open the history and photos of a sample patient. A third member, who is not the owner, cannot. The third member finds nothing in search or in chat, and each read shows in the audit.
+**The demos (R10).** Rung 2 (task 4457): the doctor and one named staff member open the history and photos of a sample patient. A third member cannot. The third member finds nothing in search or in chat, and each read shows in the audit.
 
 Rung 3 (task 4458): the doctor signs a note, and a change shows as an addendum. The copy downloads as a PDF, the FHIR bundles and the original photos.
 
@@ -2125,11 +2125,12 @@ Each other row runs the command of its own row (`front_office_apps.md` §10a).
 
 | Rule | Fence |
 |---|---|
-| The record package passes the manifest checks. Each object is `clinical`, and no hot field is restricted. Each role reads what §19.11.3 says. The third member of the demo is not the owner | `tests/unit/test_studio_clinic_record_r8.py` (planned, K9a) |
+| The record package passes the manifest checks. Each object is `clinical`, and no hot field is restricted. Each role reads what §19.11.3 says | `tests/unit/test_studio_clinic_record_r8.py` (planned, K9a) |
 | No delegated write sets a prescription. A `studio_write` node, a run with no viewer (B6) and a chat action (D238.5) each get a refusal on a write to `consult_note.prescription`. A path that is not built yet adds its case when it lands | `test_no_delegated_write_reaches_a_prescription` in `tests/unit/test_studio_clinic_record_r8.py` (planned, K9a) |
 | A member in no mapped role reads no clinic record | `tests/unit/test_studio_row_rules_r8.py` with the C8b cases (FO-9) |
 | A restricted file is never stored in clear, and each serve writes an audit row | `tests/unit/test_restricted_record_files_r8.py` (planned, FO-10) |
 | A clinic object gives no hit on a path of §19.11.8 before its lift | `tests/unit/test_clinic_objects_held_out_r8.py` (planned, FO-63) |
+| The owner of a package reads no record of a `clinical` object through the owner pass. The owner reads it only through a mapped role | `test_the_owner_gets_no_pass_on_a_clinical_object` in `tests/unit/test_studio_row_rules_r8.py` (planned, FO-63) |
 | A signed note never changes, and an addendum links to it | `tests/unit/test_studio_signoff_r8.py`, `tests/unit/test_studio_addenda_r8.py` (planned, FO-14, FO-15) |
 | An export of a restricted value goes only through the copy path, with an audit row | `tests/unit/test_patient_copy_export_r8.py` (planned, FO-16) |
 | No app adds a byte store | Advisory. The reviewer of each slice checks it (`front_office_apps.md` §9) |
