@@ -26,6 +26,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from typing import Any
 
 REPO_URL_DEFAULT = "https://github.com/Hathi-Labs/Metorite.git"
@@ -40,6 +41,10 @@ TIER_LINE_RE = re.compile(r"^Tier: (LOW|STANDARD|HIGH)\b", re.MULTILINE)
 TIER_TITLE_RE = re.compile(r"\((HIGH|STANDARD|LOW)")
 HOUR = 3600
 SUBPROCESS_TIMEOUT = 120
+#: LBB-3a2 (task 4408): reads of `gh pr view N --json mergeable` for a PR that
+#: `gh pr list` gives as UNKNOWN, and the seconds between them.
+UNKNOWN_READS = 2
+UNKNOWN_WAIT_S = 5.0
 
 
 class RunEnd(Exception):
@@ -113,6 +118,11 @@ class Sweeper:
         self.required: list[str] | None = None
         self.frozen: bool | None = None
         self.pp_cache: dict[str, str | None] = {}
+        #: LBB-3a2 (task 4408): the wait between the two reads of a lazy UNKNOWN.
+        try:
+            self.unknown_wait_s = max(0.0, float(env.get("LANDING_SWEEPER_UNKNOWN_WAIT_S") or UNKNOWN_WAIT_S))
+        except ValueError:
+            self.unknown_wait_s = UNKNOWN_WAIT_S
 
     # -- process helpers (every failure is a (rc, out) pair, never a raise) --
 
@@ -128,6 +138,30 @@ class Sweeper:
 
     def gh_(self, *args: str) -> tuple[int, str]:
         return self._run([*self.gh, *args], self.src)
+
+    def mergeable_now(self, n: Any, listed: str) -> str:
+        """The mergeable state of PR *n*, read again while GitHub has not computed it.
+
+        ``gh pr list`` says UNKNOWN until GitHub computes the state for that PR
+        (LBB-3a2, task 4408: 25 of 40 PRs on the first dry run). So an UNKNOWN
+        from the list costs at most two reads of ``gh pr view N --json
+        mergeable``, *unknown_wait_s* apart. A failed read counts as UNKNOWN.
+        Only reads: a run makes no gh write.
+        """
+        state = listed or "UNKNOWN"
+        for i in range(UNKNOWN_READS):
+            if state != "UNKNOWN":
+                break
+            if i and self.unknown_wait_s:
+                time.sleep(self.unknown_wait_s)
+            rc, out = self.gh_("pr", "view", str(n), "--json", "mergeable")
+            if rc != 0:
+                continue
+            try:
+                state = json.loads(out).get("mergeable") or "UNKNOWN"
+            except (ValueError, AttributeError):
+                state = "UNKNOWN"
+        return state
 
     def git(self, *args: str) -> tuple[int, str]:
         return self._run(["git", *args], self.src)
@@ -267,7 +301,7 @@ class Sweeper:
             return "SKIP", "fork"
         if head in others_bases:
             return "SKIP", "head is the base of another open PR"
-        mergeable = pr.get("mergeable") or "UNKNOWN"
+        mergeable = self.mergeable_now(n, pr.get("mergeable") or "UNKNOWN")
         if mergeable == "UNKNOWN":
             return "SKIP", "mergeable is UNKNOWN"
         # Rule 1, the last commit age.
