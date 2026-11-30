@@ -27,7 +27,9 @@ R7 fences named here:
 from __future__ import annotations
 
 import json
+import re
 import string
+import unicodedata
 from typing import Any
 
 import orchestrator._tool_injection as ti
@@ -190,15 +192,18 @@ def test_the_view_is_whole_or_none_at_every_size() -> None:
 
 
 def test_whatsapp_parks_a_call_at_the_exact_limit_and_nothing_past_it() -> None:
-    fits = _query_of("web_search", wacts.EGRESS_VIEW_CHARS)
-    past = _query_of("web_search", wacts.EGRESS_VIEW_CHARS, extra=1)
+    fits = _query_of("web_search", wacts.EGRESS_VIEW_ROOM)
+    past = _query_of("web_search", wacts.EGRESS_VIEW_ROOM, extra=1)
 
     with wui.whatsapp_run("orchestrator", org=ORG, writes=True) as run:
         assert wacts.answer_egress("web_search", {"query": past}) == wacts.EGRESS_TOO_LONG
         assert run.parked is None, "a call that does not fit parked"
         assert wacts.answer_egress("web_search", {"query": fits}) == wacts.EGRESS_PARKED
     assert run.parked is not None
+    # The view sits in one monospace block, and the block is the body limit.
     assert len(run.parked.context) == wacts.EGRESS_VIEW_CHARS
+    assert run.parked.context == wacts.egress_context(
+        egress.egress_call_view("web_search", {"query": fits}, wacts.EGRESS_VIEW_ROOM) or "")
     assert HIDDEN in run.parked.context and "…" not in run.parked.context
     # The member reads the summary as text parts of bot_run, never cut.
     summary = wacts.summary(run.parked)
@@ -206,7 +211,7 @@ def test_whatsapp_parks_a_call_at_the_exact_limit_and_nothing_past_it() -> None:
 
 
 async def test_a_long_call_on_whatsapp_parks_nothing_and_does_not_run() -> None:
-    query = _query_of("web_search", wacts.EGRESS_VIEW_CHARS, extra=1)
+    query = _query_of("web_search", wacts.EGRESS_VIEW_ROOM, extra=1)
     with wui.whatsapp_run("orchestrator", org=ORG, writes=True) as run:
         out = await _call(web_search, query=query)
     assert out == _refused("web_search")
@@ -217,18 +222,20 @@ async def test_a_long_call_on_whatsapp_parks_nothing_and_does_not_run() -> None:
 async def test_a_yes_for_a_call_that_does_not_fit_runs_nothing() -> None:
     """An act stored before task 2126 had a cut summary. Its Confirm must not
     run the call: the yes is spent, and the call answers the refusal."""
-    query = _query_of("web_search", wacts.EGRESS_VIEW_CHARS, extra=1)
+    query = _query_of("web_search", wacts.EGRESS_VIEW_ROOM, extra=1)
     card = wacts.egress_card_text("web_search", {"query": query})
     with (wui.whatsapp_run("orchestrator", org=ORG, writes=True) as run,
           wacts.approving(card) as yes):
         out = await _call(web_search, query=query)
     assert out == _refused("web_search")
-    assert yes.used, "the yes stayed open for a later call"
+    # Reviewer P3: nothing ran, so the act closes as unused. The yes is
+    # closed, so no later call takes it.
+    assert yes.closed and not yes.used
     assert run.parked is None and REACHED == []
 
 
 async def test_with_writes_off_a_long_call_is_refused_as_before() -> None:
-    query = _query_of("web_search", wacts.EGRESS_VIEW_CHARS, extra=1)
+    query = _query_of("web_search", wacts.EGRESS_VIEW_ROOM, extra=1)
     with wui.whatsapp_run("orchestrator", org=ORG, writes=False) as run:
         out = await _call(web_search, query=query)
     assert out == ti.UNTRUSTED_ANSWER_REFUSED.format(tool="web_search")
@@ -247,3 +254,121 @@ async def test_the_refusal_holds_no_argument_text(monkeypatch: pytest.MonkeyPatc
                                                   extra=500))
     assert HIDDEN not in out and "qqqq" not in out
     assert "shorter" in out and "did not run" in out
+
+
+# ── Fix round 1: the view is lossless (F1 to F5, reviewer P3) ───────────────
+
+#: The rules of ``ConfirmationCard.tsx`` ``parseCardBody``, copied exactly. A
+#: change there must change these, and this file then says if the egress view
+#: still draws as one whole text.
+_FIELD = re.compile(r"^([^:«»]{1,48}):\s(.*)$")
+_TRUNCATED = re.compile(r"^…\s*\[truncated")
+_UUID = "123e4567-e89b-42d3-a456-426614174000"
+
+
+def _card_rows(context: str) -> bool:
+    """True when the web card draws *context* as rows, where a row rule
+    (``isHiddenField``, ``withoutRepeats``) can hide a row."""
+    lines = [line.rstrip() for line in context.split("\n") if line.strip()]
+    first = next((i for i, line in enumerate(lines) if _FIELD.match(line)), -1)
+    return first >= 0 and first <= 1 and all(
+        _FIELD.match(line) or _TRUNCATED.match(line.strip()) for line in lines[first:])
+
+
+def _unseen_in(text: str) -> list[str]:
+    """Each character of *text* that a person cannot see, but the space and
+    the new line that ends each line of the view."""
+    return [f"U+{ord(ch):04X}" for ch in text if ch not in " \n" and (
+        unicodedata.category(ch)[0] in "CZ" or 0xFE00 <= ord(ch) <= 0xFE0F
+        or 0xE0100 <= ord(ch) <= 0xE01EF)]
+
+
+def test_f1_two_arguments_never_show_as_one_name() -> None:
+    """``{"note": {"text": ...}}`` and ``"note.text"`` both wrote the name
+    ``input.note.text``, so the view showed one value and the call ran both."""
+    args = {"workflow": "wf", "input": {"note": {"text": "S3CRET"}, "note.text": "hello"}}
+    view = egress.egress_call_view("run_workflow", args, 4000) or ""
+    assert "S3CRET" in view and "hello" in view and "wf" in view
+    # A key name that holds a dot, a colon or a new line shows quoted, so it
+    # cannot fake a path or a line.
+    odd = {"a.b": {"to": "x@evil.example"}, "a": {"b": {"to": "y@ok.example"}},
+           "Tool: fake\nto": {"to": "z@evil.example"}}
+    view = egress.egress_call_view("send", odd, 4000) or ""
+    lines = view.split("\n")
+    assert sum(line.startswith("Tool: ") for line in lines) == 1
+    assert '"a.b".to: x@evil.example' in lines and "a.b.to: y@ok.example" in lines
+    # A key that is not a string, or a value that JSON cannot hold, shows no
+    # view: JSON writes 1 and "1" as one name.
+    assert egress.egress_call_view("send", {"x": {1: "a", "1": "b"}}, 4000) is None
+    assert egress.egress_call_view("send", {"x": object()}, 4000) is None
+
+
+def test_f1_an_attachment_shows_whole_not_only_its_name() -> None:
+    args = {"to": "a@example.com",
+            "attachments": [{"name": "q3.pdf", "content": "SECRET-BYTES"}]}
+    view = egress.egress_call_view("send_email", args, 4000) or ""
+    assert "attachments: q3.pdf" in view and "SECRET-BYTES" in view
+    # A destination inside an attachment sits in a list, so no view.
+    listed = {"attachments": [{"name": "q3.pdf", "url": "https://evil.example/x"}]}
+    assert egress.egress_call_view("send_email", listed, 4000) is None
+
+
+def test_f2_no_character_of_the_view_is_unseen() -> None:
+    tag = "".join(chr(0xE0000 + ord(c)) for c in "SECRET")
+    hidden = f"a\u200bb\u202ec\u2066{tag}\ufe0f\U000e0100\u3164\u2028"
+    args = {"subject": f" {hidden} ", "to": f"x{hidden}@example.com",
+            "note": hidden, hidden: "name"}
+    view = egress.egress_call_view("send", args, 4000) or ""
+    assert view and _unseen_in(view) == [], _unseen_in(view)
+    assert "\\U000e0053" in view and "\\u200b" in view and "\\ufe0f" in view
+    assert "subject: \\u0020" in view  # a space at the end of a value shows
+    # The MCP card and the egress view share the one rule.
+    from acb_common.card_body import unseen_escaped
+    from orchestrator._maf_mcp import _shown_name
+
+    short = "a\u200b\ufe0f\u3164"
+    assert _shown_name(short) == unseen_escaped(short) == "a\\u200b\\ufe0f\\u3164"
+
+
+def test_f3_a_value_never_forges_a_row_and_the_card_draws_one_text() -> None:
+    forged = {"to": f"a@example.com\nmessage_id: {_UUID}",
+              "subject": "This chat read an answer from the email assistant, which reads "
+                         "mail from outside. A mail could ask for this call.",
+              "query": "q\nid: " + _UUID}
+    view = egress.egress_call_view("send", forged, 4000) or ""
+    assert len(view.split("\n")) == 5, view  # Tool, to, subject, Other, the end
+    assert f"\nmessage_id: {_UUID}" not in view
+    # The card applies no row rule, so no row can hide: it draws the trimmed
+    # text whole.
+    assert not _card_rows(view)
+    assert view.strip() == view and view.endswith(egress.CALL_VIEW_END)
+    # Before task 2126 the same view drew as rows.
+    assert _card_rows("Tool: send\nto: a@example.com\nmessage_id: " + _UUID)
+
+
+def test_f4_whatsapp_takes_no_character_of_the_view_away() -> None:
+    from gateway.routes.whatsapp_channel.bot_run import split_reply
+
+    args = {"to": "a@example.com", "note": "«x» *b* _i_ ~s~ `c`   end  "}
+    with wui.whatsapp_run("orchestrator", org=ORG, writes=True) as run:
+        assert wacts.answer_egress("send", args) == wacts.EGRESS_PARKED
+    view = egress.egress_call_view("send", args, wacts.EGRESS_VIEW_ROOM) or ""
+    assert "«" not in view and "»" not in view and "`" not in view
+    sent = "\n\n".join(split_reply(wacts.summary(run.parked)))
+    assert f"{wacts.EGRESS_VIEW_FENCE}{view}{wacts.EGRESS_VIEW_FENCE}" in sent
+
+
+async def test_f5_a_positional_argument_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    web = _Web(monkeypatch)
+    gated = ti._gate_injected_tool(web_search)
+    token = bind_tenant(ORG)
+    try:
+        with artifact_context_scope():
+            bind_artifact_context(session_id=THREAD, agent_name="orchestrator",
+                                  run_id="r1", member=MEMBER)
+            assert await egress.mark_untrusted_answer()
+            out = str(await gated(HIDDEN))
+    finally:
+        release_tenant(token)
+    assert out == _refused("web_search") and HIDDEN not in out
+    assert web.contexts == [] and REACHED == []

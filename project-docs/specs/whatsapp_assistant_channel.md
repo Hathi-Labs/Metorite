@@ -1969,8 +1969,9 @@ act, and the member's Confirm button answers it.
    It shows the tool name first. Then it shows each recipient field (`to`,
    `cc`, `bcc`, `reply_to`), the subject and each attachment name, in full.
    Then it shows the other arguments, whole. Code sets this order, and the
-   order of the model's arguments changes nothing. When the whole call does
-   not fit in 1024 characters, nothing parks. Task 2126 (owner decision,
+   order of the model's arguments changes nothing. The view sits in one
+   monospace block, and the block holds at most 1024 characters. When the
+   whole call does not fit, nothing parks. Task 2126 (owner decision,
    2026-11-30): the view never cuts. The tool then tells the model to make
    a shorter call (`egress.EGRESS_CALL_TOO_LONG_TEXT`).
 2. **The record.** The act is a row of `whatsapp_pending_acts`. Its tool name

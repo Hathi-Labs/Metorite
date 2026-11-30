@@ -399,7 +399,7 @@ async def test_every_recipient_and_attachment_shows_first_on_whatsapp_and_the_we
         # whole, never cut, because the yes runs the whole call.
         assert text.index("attacker@evil.example") < text.index("quarterly summary")
         assert "…" not in text
-        assert json.dumps({"body": _MAIL["body"]}, ensure_ascii=False) in text
+        assert json.dumps(_MAIL["body"], ensure_ascii=False) in text
     assert len(run.parked.context) <= wacts.EGRESS_VIEW_CHARS
     assert "attacker@evil.example" in run.parked.card
 

@@ -15872,32 +15872,54 @@ so a long payload hid which workflow ran.
 
 What the code does now:
 
-- `egress_call_view` shows the tool, then each key field and attachment, then ALL other arguments
-  as JSON, whole. When the whole view does not fit the card of the channel, it gives None. It never
-  cuts and never writes "…". `CALL_OTHER_CHARS` is gone: it only set the cut.
+- `egress_call_view` shows the tool, then each key field and attachment. Then it shows ALL other
+  arguments as JSON, nested as the call holds them. The last line is `CALL_VIEW_END`. When the
+  whole view does not fit the card of the channel, it gives None. It never cuts and never writes "…".
+  `CALL_OTHER_CHARS` is gone: it only set the cut.
 - The limit is the card of the channel. The web card holds 4000 characters
   (`WEB_CALL_VIEW_CHARS`, the clip of `ask_tools.request_confirmation`). WhatsApp holds 1024
-  (`EGRESS_VIEW_CHARS`), so the summary stays one text message above the buttons.
+  (`EGRESS_VIEW_CHARS`), with the view in one monospace block (`EGRESS_VIEW_ROOM`, 1018).
 - A call that does not fit asks no card, parks nothing, stores no act and does not run. The model
   reads `egress.EGRESS_CALL_TOO_LONG_TEXT`, the one text of both channels. It names the tool and
   holds no argument text. It asks for a shorter call.
-- On WhatsApp, a yes whose stored call does not fit runs nothing. This holds for an act stored
-  before this change too (`whatsapp_acts.answer_egress`).
+- On WhatsApp, a yes whose stored call does not fit runs nothing, and the act closes as unused.
+  This holds for an act stored before this change too (`whatsapp_acts.answer_egress`).
 - The late approve and the resume of a stored call live inside the web card, so a call that never
   reaches the card takes neither. A hand-off to a held child asks no card, and the child holds no
-  egress tool. An MCP card already refuses arguments that do not fit (`_maf_mcp.CardTooLong`).
+  egress tool.
+
+**What the view guarantees (fix round 1, 2026-11-30).** The view shows each character that the
+call holds, so a yes approves only what the member saw.
+
+1. Two arguments never show as one name. The rest keeps its nesting. A name that is not plain
+   letters, digits, `_` or `-` shows as a JSON string. A key that is not a string, or a value that
+   JSON cannot hold, gives no view.
+2. An attachment shows its name first, and the whole attachment shows in the JSON too.
+3. Each character that a person cannot see shows as an escape (`card_body.unseen_escaped`). These
+   are the Unicode categories C and Z but the space. They are also the variation selectors, the
+   tag characters, the combining grapheme joiner and the blank fillers. A space at either end of a value shows as an
+   escape. A backslash in a value shows as an escape, so no text reads as an escape of the view.
+   The MCP card uses the same rule.
+4. A new line in a name or a value shows as an escape, so a value cannot draw a line. The last line
+   of the view is not a `key: value` line. So the web card draws the view as one whole text, and
+   no row rule of `ConfirmationCard.tsx` applies. `isHiddenField` and `withoutRepeats` cannot hide
+   a row.
+5. On WhatsApp, the view sits in one monospace block, so `*`, `_` and `~` stay as text. The view
+   escapes «, » and each backtick, which the summary would take away or which could close the
+   block.
+6. A call that passes an argument by position asks nothing and runs nothing.
+
+What the view does not guarantee:
+
+- Other combining marks show as they are. Each one draws a mark on its letter, so a long run of
+  them is visible noise, not hidden text.
+- A character can look like another character, for example a Cyrillic "а" in a host. The view
+  shows the host first, but it does not mark a mixed script.
+- The MCP card hides a secret value on purpose (`redact_arguments`), and its Approve runs the real
+  value. That card is not this view.
 
 Fence: `tests/unit/test_egress_card_fit.py`. `test_wac_untrusted_confirm.py` now pins a whole body,
 and no "…".
-
-Findings that this change does not fix, because none is a cut:
-
-- A key field value is raw text. A new line in it can draw a second row on the web card, such as
-  a false `to:` row. The real `to` row still shows.
-- The view keeps bidi and zero-width characters, so a value can show in another order.
-- The WhatsApp summary drops « and », and WhatsApp reads `*`, `_` and `~` as format marks.
-- The MCP card hides a secret value by design (`redact_arguments`), and its Approve runs the real
-  value.
 
 **The guard that this audit adds.** `tests/unit/test_mail_handoff_incident.py` reads the strings
 of `apps/` and `packages/` that match its pattern of "no card here" or "go to the app". Each one

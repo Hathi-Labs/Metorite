@@ -1227,7 +1227,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
-                held = await _untrusted_answer_hold(tool_name, kwargs)
+                held = await _untrusted_answer_hold(tool_name, kwargs, args)
                 if held is not None:
                     return held
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
@@ -1252,7 +1252,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             # A sync tool cannot wait for a card, so it is refused. A
             # WhatsApp run waits for no card (WS-47 WAC-P4): it parks the
             # call, or runs the call that the member confirmed.
-            held = _untrusted_answer_hold_sync(tool_name, kwargs)
+            held = _untrusted_answer_hold_sync(tool_name, kwargs, args)
             if held is not None:
                 return held
         return fn(*args, **kwargs)
@@ -1299,7 +1299,23 @@ def _too_long_for_web_card(tool_name: str, call_kwargs: dict[str, Any]) -> bool:
         return False
 
 
-async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
+def _positional_refusal(tool_name: str, positional: tuple[Any, ...]) -> str | None:
+    """The refusal of a call with positional arguments, or None (task 2126, F5).
+
+    The card and the WhatsApp Confirm show the named arguments only. A call
+    that also passes a value by position would run a part that no member saw,
+    so it asks nothing and runs nothing."""
+    if not positional:
+        return None
+    from acb_skills.egress import EGRESS_CALL_TOO_LONG_TEXT
+
+    _log.info("permission.untrusted_answer_refused", tool=tool_name,
+              outcome="positional_arguments")
+    return EGRESS_CALL_TOO_LONG_TEXT.format(tool=tool_name)
+
+
+async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any],
+                                 positional: tuple[Any, ...] = ()) -> str | None:
     """Why an egress call after an untrusted answer does not run, or None.
 
     WS-47 WAC-P4: a WhatsApp run asks with its Confirm buttons where the web
@@ -1309,7 +1325,11 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any]) ->
 
     Task 2126: a call that the card of its channel cannot show whole asks
     nothing and runs nothing. It answers
-    ``egress.EGRESS_CALL_TOO_LONG_TEXT``, which holds no argument text."""
+    ``egress.EGRESS_CALL_TOO_LONG_TEXT``, which holds no argument text. So
+    does a call with a positional argument (:func:`_positional_refusal`)."""
+    refused = _positional_refusal(tool_name, positional)
+    if refused is not None:
+        return refused
     verdict = _whatsapp_untrusted_answer(tool_name, call_kwargs)
     if verdict == _WA_APPROVED:
         return None
@@ -1327,9 +1347,13 @@ async def _untrusted_answer_hold(tool_name: str, call_kwargs: dict[str, Any]) ->
     return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
 
 
-def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any]) -> str | None:
+def _untrusted_answer_hold_sync(tool_name: str, call_kwargs: dict[str, Any],
+                                positional: tuple[Any, ...] = ()) -> str | None:
     """:func:`_untrusted_answer_hold` for a sync tool, which cannot wait for
     a card: only the WhatsApp answer can let it run."""
+    refused = _positional_refusal(tool_name, positional)
+    if refused is not None:
+        return refused
     verdict = _whatsapp_untrusted_answer(tool_name, call_kwargs)
     if verdict == _WA_APPROVED:
         return None

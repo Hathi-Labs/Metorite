@@ -432,6 +432,18 @@ EGRESS_DETAIL = ("This chat read an answer from the email assistant, which reads
 #: the title and the detail, it fits in ONE text message of ``bot_run``
 #: (4096 characters), so the member reads it whole above the buttons.
 EGRESS_VIEW_CHARS = BODY_MAX
+#: The fence of a monospace block on WhatsApp (task 2126, F4). Inside it the
+#: phone draws ``*``, ``_`` and ``~`` as text, never as a format mark that it
+#: takes away. The view escapes each backtick, so no value closes the block.
+EGRESS_VIEW_FENCE = "```"
+#: The room of the view itself: the body limit less the two fences.
+EGRESS_VIEW_ROOM = EGRESS_VIEW_CHARS - 2 * len(EGRESS_VIEW_FENCE)
+
+
+def egress_context(view: str) -> str:
+    """The context of a parked egress act: the whole view in one monospace
+    block, so the summary draws each character of the view as it is."""
+    return f"{EGRESS_VIEW_FENCE}{view}{EGRESS_VIEW_FENCE}"
 
 #: The tool name shape of ``whatsapp_pending_acts`` (migration 242).
 _ACT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -494,9 +506,12 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
     state = _APPROVING.get()
     if (state is not None and not state.used and not state.closed
             and stored is not None and egress_card_text(tool, stored) == state.card):
-        state.used = True
-        if egress_call_view(tool, stored, EGRESS_VIEW_CHARS) is None:
+        if egress_call_view(tool, stored, EGRESS_VIEW_ROOM) is None:
+            # Nothing runs, so the act closes as unused (``acts.finish``),
+            # and the closed yes approves no later call.
+            state.closed = True
             return EGRESS_TOO_LONG
+        state.used = True
         return EGRESS_APPROVED
     name = egress_act_name(str(tool or ""))
     if not run.writes or run.parked is not None or stored is None or name is None:
@@ -504,13 +519,13 @@ def answer_egress(tool: str, arguments: dict[str, Any] | None) -> str | None:
     # Review P1-1: the recipients, the subject and the attachments come
     # first and whole. A model's argument order never hides them. Task
     # 2126: the other arguments show whole too, or nothing parks.
-    view = egress_call_view(tool, stored, EGRESS_VIEW_CHARS)
+    view = egress_call_view(tool, stored, EGRESS_VIEW_ROOM)
     if view is None:
         return EGRESS_TOO_LONG
     run.parked = ParkedAct(tool=name, arguments=stored,
                            card=egress_card_text(tool, stored),
                            title=EGRESS_TITLE.format(tool=tool),
-                           detail=EGRESS_DETAIL, context=view)
+                           detail=EGRESS_DETAIL, context=egress_context(view))
     return EGRESS_PARKED
 
 
