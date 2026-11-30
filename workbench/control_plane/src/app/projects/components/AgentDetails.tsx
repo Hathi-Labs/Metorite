@@ -18,6 +18,11 @@
  *
  * AMR-11 (task 4229): the picked task shows its work path, from Claimed to
  * Live, under the task rows (`workPath`, `AgentWorkPath`).
+ *
+ * AMR-20 (task 4374): the host chip of a card opens the card of its machine:
+ * the host, its kind, its source and the sessions on it. The health of the
+ * machine waits for the heartbeat read of SW-77b (task 4289) and the machine
+ * card of SW-110 (task 3631), so it reads "Not reported".
  */
 import { useEffect, useState } from "react";
 
@@ -55,7 +60,9 @@ import {
   waitNow,
 } from "../lib/agentLenses";
 import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
-import { MODEL_ICON, NOT_REPORTED, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
+import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
+import { isActive } from "../lib/agentScale";
+import { machineChip, machineSessions } from "../lib/agentTree";
 import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
@@ -80,7 +87,17 @@ export type LensSelection =
    * AMR-5b: an orchestrator outside the project. It is no session, so the view
    * never reads `session=` for it (under `project_id`, that read is empty).
    */
-  | { kind: "context"; id: string };
+  | { kind: "context"; id: string }
+  /**
+   * AMR-20: the machine of a host chip. `key` is the key of THE machine
+   * grouping (`machineChip`), and `from` is the card whose chip opened it.
+   */
+  | { kind: "machine"; key: string; from: string };
+
+/** AMR-20: the selection that the host chip of a card opens: the machine of that card. */
+export function machineSelection(s: Pick<LensSession, "id" | "host" | "hostKind" | "hostSource">): LensSelection {
+  return { kind: "machine", key: machineChip(s).key, from: s.id };
+}
 
 /**
  * The session that a selection reads with `session=`, or `null`. Only a session
@@ -94,6 +111,8 @@ export function selectedSessionId(selection: LensSelection | null): string | nul
 export function selectionNodeId(selection: LensSelection | null): string | null {
   if (!selection) return null;
   if (selection.kind === "session") return `s:${selection.id}`;
+  // AMR-20 review P3: a machine has no node by default, so no node lights. The dock names the machine.
+  if (selection.kind === "machine") return null;
   if (selection.kind === "context") return `c:${selection.id}`;
   if (selection.kind === "root") return ROOT_ID;
   return `p:${selection.person}`;
@@ -107,6 +126,10 @@ export function selectionTitle(
 ): string | null {
   if (selection.kind === "session") return model.byId.get(selection.id)?.name ?? null;
   if (selection.kind === "context") return model.contexts.find((c) => c.id === selection.id)?.name ?? null;
+  if (selection.kind === "machine") {
+    const on = machineSessions(model.sessions, selection.key);
+    return on.length > 0 ? machineChip(on[0]).label : null;
+  }
   if (selection.kind === "person") {
     return model.people.some((p) => p.person === selection.person) ? nameOf(selection.person) : null;
   }
@@ -467,8 +490,50 @@ function ContextDetails({ context }: { context: LensContext }) {
   );
 }
 
+/** AMR-20: the words of the health of a machine until the heartbeat read reaches the map. */
+export const MACHINE_HEALTH_TERM = "Health";
+export const MACHINE_LIVE_LABEL = "Live sessions on this machine";
+export const NO_LIVE_SESSION = "No live session.";
+
+/**
+ * AMR-20 (task 4374). The card of one machine: what the map read gives. Its
+ * name, its kind, its source, and the sessions on it, of every person on the
+ * map. The heartbeat (memory, load, quota, disk, offline) is not in the read.
+ */
+function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: readonly LensSession[] }) {
+  const first = sessions[0];
+  const chip = machineChip(first);
+  const live = sessions.filter(isActive).sort(compareSessions);
+  return (
+    <div className="flex flex-col gap-3" data-agent-details="machine">
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon name={hostKindIcon(first.hostKind)} size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+        <span className="truncate text-sm font-semibold text-foreground">{chip.label}</span>
+      </div>
+      <dl className="flex flex-col gap-1.5">
+        <Fact term="Kind">{hostKindWord(first.hostKind)}</Fact>
+        <Fact term="Source">{hostSourceSentence(first.hostSource)}</Fact>
+        <Fact term="Agents">{`${sessions.length} · ${live.length} live`}</Fact>
+        <Fact term={MACHINE_HEALTH_TERM}>{NOT_REPORTED}</Fact>
+      </dl>
+      <section aria-label={MACHINE_LIVE_LABEL} className="flex flex-col gap-1">
+        <h4 className="text-[11px] font-medium text-muted-foreground">{MACHINE_LIVE_LABEL}</h4>
+        {live.length > 0 ? (
+          <SessionList sessions={live} nowMs={props.nowMs} onSelect={props.onSelect} />
+        ) : (
+          <p className="text-xs text-muted-foreground">{NO_LIVE_SESSION}</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export function AgentDetails(props: DetailsProps) {
   const { model, selection } = props;
+  if (selection.kind === "machine") {
+    const on = machineSessions(model.sessions, selection.key);
+    return on.length > 0 ? <MachineDetails {...props} sessions={on} /> : null;
+  }
   if (selection.kind === "context") {
     const context = model.contexts.find((c) => c.id === selection.id);
     return context ? <ContextDetails context={context} /> : null;

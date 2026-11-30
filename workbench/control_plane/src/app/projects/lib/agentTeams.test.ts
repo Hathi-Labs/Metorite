@@ -456,7 +456,8 @@ describe("the topology counts and filters (AMR-8)", () => {
     const rows = outlineRows(tree, OPEN_TREE);
     const o3 = rows.find((r) => r.id === "s:o3")!;
     expect(o3.kind === "orch" && o3.team?.topology).toBe("fan_out");
-    expect(o3.depth).toBe(2);
+    // AMR-20: with no machine row, the team stands right under its person.
+    expect(o3.depth).toBe(1);
     // The lanes follow the order of the frame: the merger last.
     const lanes = rows.filter((r) => r.kind === "agent" && ["x", "y", "m"].includes(r.session.id)).map((r) => (r.kind === "agent" ? r.session.id : ""));
     expect(lanes).toEqual(["x", "y", "m"]);
