@@ -12377,8 +12377,20 @@ def _remove_needle(raw: str, needle: str) -> str:
     """
     if len(needle) >= _FRAGMENT_MIN or not needle.isalpha():
         return raw.replace(needle, "\0")
-    word = re.escape(needle)
-    return re.sub(rf"(?<![^\W\d_]){word}|{word}(?![^\W\d_])", "\0", raw)
+    # ``str.isalpha`` and not a regex class: "\w" without digits also holds
+    # number signs such as "²" and "½", and those are no letters.
+    out: list[str] = []
+    done = 0
+    start = raw.find(needle)
+    while start != -1:
+        end = start + len(needle)
+        if raw[start - 1 : start].isalpha() and raw[end : end + 1].isalpha():
+            start = raw.find(needle, start + 1)
+            continue
+        out += [raw[done:start], "\0"]
+        done = end
+        start = raw.find(needle, end)
+    return "".join(out) + raw[done:]
 
 
 #: A run of base64 text, standard or URL-safe, with its padding.

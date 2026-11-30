@@ -252,6 +252,8 @@ class TestTheProviderTextHoldsNoKey:
             ("abcde", "xabcde"),
             ("abc12", "tabc12f"),
             ("ab-cd", "xab-cdx"),
+            ("abcde", "\u00b2abcde\u00b2"),
+            ("abcde", "\u00bdabcde\u00bd"),
         ],
     )
     def test_a_short_secret_glued_on_one_side_still_goes(self, secret, echo):
