@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The machine health reporter (MCAP-1, task 4489, agent_coordination.md
+  §3.12.19). A launchd user agent on macOS that runs each minute. It sends the
+  numbers of this machine to Metorite through the MCP tool report_box_health.
+
+  The script finds its own env file and reads the token from it, so this agent
+  names no token, no token file and no secret. The script refuses an env file
+  whose mode is wider than 600.
+
+  Install (MCAP-5, an owner act; MCAP-1 never runs it):
+    1. Copy scripts/machine_health_report.py to
+       ~/.local/lib/metorite/machine_health_report.py.
+    2. Write the env file that `python3 machine_health_report.py -h` names.
+       Set MACHINE_LABEL to the name of this machine on the Agents map, for
+       example "VJ MacBook". Then run chmod 600 on the file.
+    3. Copy this file to ~/Library/LaunchAgents/, then run
+       launchctl load ~/Library/LaunchAgents/com.metorite.machine-health.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.metorite.machine-health</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec /usr/bin/python3 "$HOME/.local/lib/metorite/machine_health_report.py"</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>

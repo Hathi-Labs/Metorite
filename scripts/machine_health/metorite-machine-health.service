@@ -1,0 +1,27 @@
+# The machine health reporter (MCAP-1, task 4489, agent_coordination.md
+# §3.12.19). A systemd user unit. metorite-machine-health.timer starts it each
+# minute. It sends the numbers of this machine to Metorite through the MCP
+# tool report_box_health.
+#
+# The script finds its own env file and reads the token from it, so this unit
+# names no token, no token file and no secret. The script refuses an env file
+# whose mode is wider than 600.
+#
+# Install (MCAP-5, an owner act; MCAP-1 never runs it):
+#   1. Copy scripts/machine_health_report.py to
+#      ~/.local/lib/metorite/machine_health_report.py.
+#   2. Write the env file that `python3 machine_health_report.py -h` names.
+#      Set MACHINE_LABEL to the name of this machine on the Agents map, for
+#      example "metorite-home". Then run chmod 600 on the file.
+#   3. Copy this unit and the timer to ~/.config/systemd/user/, then run
+#      systemctl --user daemon-reload and
+#      systemctl --user enable --now metorite-machine-health.timer
+# Logs: journalctl --user -u metorite-machine-health.service
+[Unit]
+Description=Metorite machine health report (MCAP-1)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/metorite/machine_health_report.py
+TimeoutStartSec=50
+NoNewPrivileges=yes
