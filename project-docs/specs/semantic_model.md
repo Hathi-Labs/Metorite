@@ -2015,12 +2015,14 @@ each outcome that saves no row too: `same`, `refused:model:*`, `stopped:*`,
 **`shape_hash`.** The figures stay out of `shape_hash`. `_Shape.reduced` keeps
 the key and the type of each field and nothing else, and SEM-18 does not
 change it. So new figures alone never start a new draft. The approved version
-keeps the figures of the run that wrote its draft. They are as old as its
-shape.
+keeps the figures of the run that wrote its draft. They are as old as that
+run.
 
-A known limit: "Read it again" with the same shape saves no draft, so
-it gives no new figures. SEM-13e (the trigger) or SEM-21 (certify, then keep)
-decides when the figures of an approved version refresh.
+"Read it again" with the same shape saves a draft only under the rule of
+`again` (§10.10): the run asks and gets an `ai` item. That draft holds the
+figures of its run. A known limit: else the run saves no draft, so it gives
+no new figures. SEM-21 (certify, then keep) decides when the figures of an
+approved version refresh with no new draft.
 
 **Approval.** The figures are part of the `code` items of the draft. The
 admin approves the draft as today (§10.4, D-SEM-4), and SEM-16 shows the
