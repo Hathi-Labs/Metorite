@@ -137,6 +137,8 @@ Each point keeps the seam that owns it today. Only the place where the seam read
 | `fields` | Fields on a host record (§8.3) | The field layer (PKG-13) | One owner for each field key |
 | `settings` | A section in Settings | `personalization.md` §12.6 | One owner for each section id |
 
+**The `channels` point (`whatsapp_bots.md` §7.2, planned with `ai_studio.md` O6) is named here and is not in the table above.** It holds a bound claim: an admin act writes it, so it is no manifest claim. A publish keeps it while the manifest still declares the purpose. `GET /shell/manifest` never returns it. The store refuses a second claim of one number and purpose under the org lock. The point joins the table and the CHECK in the slice that builds it.
+
 **The `nudges` and `insights` points (HX-0, task 3590) are named here and are not in the table above.** The table lists the points that the registry holds, and the CHECK of `package_contribution` (`package_contribution_point`, migration of PKG-4) holds the same 13. `tests/unit/test_package_registry_r8.py` keeps the two equal. The two new points join the table in the slice that builds their consumer, with a migration that widens the CHECK (expand only, R6). `proactive_loop.md` §6 owns the fields of a finding and of a kind.
 
 - `nudges` adds a kind of finding that asks the member to act. Its consumer seam is the provider registry of `routes/shell/feed.py` (`my_day_feed.md` §4.1), then Reach (`proactive_reach.md`). The conflict rule: one owner for each kind id.

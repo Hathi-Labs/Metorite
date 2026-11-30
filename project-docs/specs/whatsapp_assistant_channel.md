@@ -2438,6 +2438,8 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 - Done-when 7 (D241.11): the structural test lets the suggestion path of C21 read the events. It still fails for a writer of memory, Knowledge or a profile.
 - Done-when 8 (D241.11): a route reads the events only through the bound `group:<slug>`. The R8 test with a second org still reads zero rows.
 
+**Amended by WB-0 (2026-11-30).** Done-when 1 moves to WB-45 (`whatsapp_bots.md` §14, task 4559), which builds it first. This slice keeps done-when 6, the task park, and half B.
+
 **Fence.** `tests/unit/test_wac_group_tag.py` (planned), R8 for the group table and the link lookup.
 
 #### CH-TEAM-5. Metorite's own number and Mira's email address (task 2446)
