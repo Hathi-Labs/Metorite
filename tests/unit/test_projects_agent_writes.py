@@ -2645,6 +2645,9 @@ async def test_every_manifest_tool_is_now_built() -> None:
     # WS-MCP SW-23: an outside agent reports a run of a Check over MCP. The
     # chat moves a task through `update_task`.
     sw_23 = {"report_check"}
+    # WS-MCP SW-18a: a person approves agent work. The chat tool comes in the
+    # SW-18 follow-up. The setting is a key of the policy store (SW-94).
+    sw_18a = {"approve_agent_work"}
     # WS-MCP SW-32: an outside agent sets the plan of its own run. The chat
     # has no run of its own.
     sw_32 = {"set_run_plan"}
@@ -2670,7 +2673,8 @@ async def test_every_manifest_tool_is_now_built() -> None:
     t_6 = {"list_teams"}
     assert set(m.PLANNED) <= ({"my_areas"} | ea_12e | ea_6b | ea_6g | ea_13e
                               | mcp_g15 | ea_18a | ap_10 | mcp_g19a | mcp_g21 | sp_5
-                              | sw_23 | sw_32 | aga_11 | sw_45 | lbb_2 | t_6), m.PLANNED
+                              | sw_23 | sw_18a | sw_32 | aga_11 | sw_45 | lbb_2
+                              | t_6), m.PLANNED
     assert not {t for t in m.PLANNED if "reminder" in t}, m.PLANNED
     assert "change_agent_answer" in skill_projects.__all__
     assert not {"withdraw_agent_answer", "replace_agent_answer", "change_agent_answer"} & set(

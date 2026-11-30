@@ -346,6 +346,11 @@ NEVER_ON_THE_EDGE = (
     # WS-39 LP-1a (project_management_app.md §14.2a): the delete of a project
     # update stays a member's act in this slice.
     ("DELETE", "/projects/nodes/{project_id}/updates/{update_id}"),
+    # WS-MCP SW-18a (agent_coordination.md SW-18a): a person accepts agent
+    # work. An agent never reaches the approve, so it cannot approve its own
+    # work. The setting is a key of `POST /agent-policies`, which refuses a
+    # signed agent (SW-94).
+    ("POST", "/projects/tasks/{task_id}/agent-review"),
 )
 
 
