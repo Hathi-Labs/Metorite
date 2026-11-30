@@ -205,7 +205,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-LL | **Learning loop**: each week Metorite reviews the agent sessions and the plan, learns, and changes the harness | 🟢 active · M2 | `specs/orchestration_playbook.md` §6c, §7a | Metorite: epic 2624 (MCP & External Agents), LL-0 to LL-13 = tasks 2625 to 2639 · until LL-3 ships a person runs the review each Monday |
 | WS-KIT | **Agent kit**: one neutral core and a pack for each coding agent (Claude Code, Codex, Copilot, Gemini) | 🟢 active · M2 | `specs/orchestration_playbook.md` §6a, §6b | Metorite: epic 2547, KIT-0 to KIT-9 · next KIT-0 (task 2548) |
 | WS-RC | **Rich email composer**: formatting, tables, images, and a faithful send | 🟢 active · M1 | `specs/email_app_master_plan.md`, new section (RC-0, task 2641) | Metorite: epic 2640 (My Email), RC-0 to RC-8 = tasks 2641 to 2649 |
-| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md`, planned (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · owner gate: task 666 (Meta Tech Provider review) |
+| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md` (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · owner gate: task 666 (Meta Tech Provider review) |
 | WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | `specs/calendar_events_reminders.md` §13 (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), rows BK-1 to BK-8 in §13.10 · payments through task 1515 |
 | WS-KS | **Knowledge everywhere**: one shared read seam, a home article for each project, media, and MCP access with review | 🟢 active · M2 | `specs/knowledge_shared.md`, planned (KS-0, task 2714) | Metorite: epic 2713 (Knowledge), KS-0 to KS-16 = tasks 2714 to 2730 · D205.10 decided, D206.3 |
 | WS-CX | **CRM complete**: quotes, forecast, automation, AI on every part, the CRM through the MCP (D205.4) | 🟢 active · M2 | `specs/crm_complete.md`, planned (CRX-0, task 2733) · base `specs/crm_platform.md` | Metorite: epic 2732 (CRM), slices CRX-n · D205.5 and D205.7 decided, D206.4 · the Zoho cutover (tasks 806, 803) stays first |
@@ -4063,8 +4063,8 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > **Amended by D117 (2026-10-26) for conversational work.** Item 2 changes.
 > The one assistant loads each app's tools as a tool pack and does the work
 > itself. A dynamic sub-agent does the parallel work. A specialist agent stays
-> for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
-> stand.
+> for a scheduled job and an external agent (D223 removed "a workflow").
+> Items 1, 3 and 4 stand.
 
 > **Amended for CRM, Email and Projects (owner, 2026-11-30, RSA).** The
 > specialist assistants of these three apps retire, so item 2 no longer
@@ -4663,8 +4663,9 @@ even though we wanto to do majority of the work in a main agent
    spec §6. Their writes ask the member once, on one batch card.
 6. **The guards move with the tools.** The held-chat guard, the cards and
    the egress floor hold in the one assistant as they did in the specialist.
-7. **A specialist agent stays** for a scheduled job, a workflow and an
-   external agent.
+7. **A specialist agent stays** for a scheduled job and an external
+   agent. (D223 removed "a workflow" on 2026-11-14. A workflow offers one AI
+   step, Ask Mira.)
 8. **Measure before retirement.** OA-10 retires conversational delegation
    only after a measure of turns for other apps with the packs loaded, and
    of a fan-out to sub-agents.
@@ -6375,7 +6376,7 @@ The owner asked in chat on 2026-11-14 whether the workflow elements match the mo
 3. **A new node type, `ask_mira`,** takes a message and a list of packs. It is read only by default, it has a credit ceiling for each node, and it runs with no egress when nobody watches. It ships dark behind `WORKFLOW_ASK_MIRA_ORGS`.
    Item 3 is the plan for WFC-3, not a decision to build it. WFC-3 is HIGH, and it asks the owner on its own task before it builds.
 4. **The retirement of a legacy step at run time** is a separate step, and it needs the owner's OK (WFC-5).
-5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". `one_assistant_context.md` OA-10 item 4 and the catalog line of `ai_studio.md` follow when the owner confirms.
+5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". The owner confirmed D223 on 2026-11-14. So D117 item 7, `one_assistant_context.md` OA-10 and the catalog line of `ai_studio.md` §3 now say it (task 4373, 2026-11-30).
 
 **Answered by the owner on task 3256 (2026-11-14).** Q1 is this decision: yes. Q2 (a read only default), Q3 (which packs a node may use), Q4 (the credit ceiling) and Q7 (hide the integrations that have no action) take the recommendations that the task states.
 

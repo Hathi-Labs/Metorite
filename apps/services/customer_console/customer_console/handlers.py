@@ -232,6 +232,9 @@ class TranscribePayload:
     #: Log context only. The vendor never sees either.
     organization_id: str | None = None
     request_id: str | None = None
+    #: VLANG-2: the member's voice language hint (``voice_language``), or
+    #: None. A handler maps it to its own vendor parameters.
+    language: str | None = None
 
 
 @dataclass(frozen=True)
@@ -245,6 +248,9 @@ class TranscriptResult:
 
     text: str
     duration: Decimal | None = None
+    #: VLANG-3: the language code the vendor detected, or None. Sarvam gives
+    #: it. The door shape-checks it before it logs or answers it.
+    language: str | None = None
 
 
 #: The request one native call carries, by task.

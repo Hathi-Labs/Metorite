@@ -1043,6 +1043,17 @@ and the default is empty. Its one reader is
 `orchestrator.tool_turn_budget.tool_turn_budget_on`. A flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`TRIAGE_VERDICT_ORGS` turns on the stored triage verdict of each listed org
+(`software_factory.md` §3.3b, SF-3b). A capture of an intake item, and an
+edit of its text, enqueue one `align.triage` job. Then the job writes the
+verdict as one row in `pm_alignment_findings`. `*` lists every org, and the default is empty.
+
+Its one reader is
+`gateway.routes.projects.flags.triage_verdict_allowed`. A reload applies a
+change. The job also needs `JOB_QUEUE`, and the model mode comes from
+`projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
+job spends credits.
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The

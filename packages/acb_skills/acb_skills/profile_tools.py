@@ -1375,8 +1375,8 @@ def _drop_unordered_mark(prior: dict[str, Any], merged: dict[str, Any]) -> None:
 
 
 @_write_tool
-async def profile_set(key: Literal["address", "style", "celebrations"], value: dict[str, Any],
-                      sensitive: bool = False) -> str:
+async def profile_set(key: Literal["address", "style", "celebrations", "voice_language"],
+                      value: dict[str, Any], sensitive: bool = False) -> str:
     """Set how to address the member, or how to answer them.
 
     Call it when the member states a preference about themselves: the name
@@ -1397,16 +1397,26 @@ async def profile_set(key: Literal["address", "style", "celebrations"], value: d
     work_anniversary true or false. Never guess a festival, a religion or a
     community. It always asks the member first.
 
+    Key ``voice_language``: the language that the member speaks to the chat
+    microphone, as {"language": "hi-IN"}. The language is one of auto, en-IN,
+    hi-IN (Hindi in Devanagari), hinglish (Hindi in Roman letters), ta-IN,
+    te-IN, bn-IN, mr-IN, kn-IN, ml-IN, gu-IN or pa-IN. Use auto when the
+    member wants the app to detect it. It changes only how speech becomes
+    text, and never the language of your answers.
+
     Args:
-        key: address, style or celebrations.
+        key: address, style, celebrations or voice_language.
         value: The fields that change, for example {"length": "short"}.
         sensitive: True for a note about health, religion, caste, politics,
             sexuality or money. The member approves it first.
     """
-    if key not in ("address", "style", "celebrations"):
-        raise _Refused("The key is address, style or celebrations. Nothing saved.")
+    if key not in ("address", "style", "celebrations", "voice_language"):
+        raise _Refused(
+            "The key is address, style, celebrations or voice_language. Nothing saved.")
     if not isinstance(value, dict) or not value:
         raise _Refused("Give at least one field to change. Nothing saved.")
+    if key == "voice_language":
+        return await _set_voice_language(value)
     headers = await _write_gate()
     profile = await _profile(headers)
     prior = profile.get(key) if isinstance(profile.get(key), dict) else {}
@@ -1454,6 +1464,38 @@ async def profile_set(key: Literal["address", "style", "celebrations"], value: d
     shown = json.dumps(merged, ensure_ascii=False, sort_keys=True)
     return _changed({"op": "put", "key": key, "value": prior},
                     f"Set {key}: {clean(shown, SHOWN_CAP)}. {TO_UNDO}")
+
+
+async def _set_voice_language(value: dict[str, Any]) -> str:
+    """VLANG-1 (task 4553): store ``apps.chat.voice_language`` for the member.
+
+    The gateway checks the closed list again, and it lets a chat write set
+    only this one key of ``apps``. A code is not a word of the member, so no
+    grounding applies. The same gate, the same ``learning`` read and the same
+    card on WhatsApp apply as for the other keys of ``profile_set``."""
+    from acb_common.assistant_profile import VOICE_LANGUAGES
+
+    language = value.get("language")
+    if not isinstance(language, str) or language not in VOICE_LANGUAGES:
+        raise _Refused("The language is one of "
+                       f"{', '.join(VOICE_LANGUAGES)}. Nothing saved.", "invalid")
+    headers = await _write_gate()
+    profile = await _profile(headers)
+    apps = profile.get("apps") if isinstance(profile.get("apps"), dict) else {}
+    chat = apps.get("chat") if isinstance(apps.get("chat"), dict) else {}
+    if chat.get("voice_language", "auto") == language:
+        raise _Refused("Already set.", "duplicate")
+    if _confirming():
+        await _cards(f"voice_language: {language}", [], second=False)
+    status, data = await _send(headers, "PUT", "",
+                               {"key": "apps", "value": {"chat": {"voice_language": language}}})
+    if status >= 400:
+        raise _Refused(f"The profile refused that value: {_detail(data)}. Nothing saved.")
+    return "\n".join([
+        _status("saved"),
+        f"Set voice_language: {language}. The microphone uses it from the next clip. "
+        "The member changes it again in Settings, Assistant.",
+    ])
 
 
 def _alias_refusal(data: Any) -> _Refused:
