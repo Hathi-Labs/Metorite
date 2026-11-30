@@ -201,6 +201,7 @@ _READERS = {
     ),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
     "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
+    "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
@@ -436,6 +437,22 @@ def test_studio_chat_tools_orgs_reloads_and_its_reader_follows(env, monkeypatch)
     assert fr.reload_flags().applied == ("STUDIO_CHAT_TOOLS_ORGS",)
     assert chat_tools_allowed("acme")
     assert not chat_tools_allowed("globex")
+
+def test_studio_app_skills_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-STU F10b-1, ai_studio_rows/F10.md. The reload list holds the key,
+    and the one reader of the app skill switch sees a change with no
+    restart."""
+    from gateway.routes.studio.flags import app_skills_allowed
+
+    assert fr.reloadable("STUDIO_APP_SKILLS_ORGS")
+    monkeypatch.setenv("STUDIO_APP_SKILLS_ORGS", "")
+    get_settings.cache_clear()
+    assert not app_skills_allowed("acme")
+    env(**{**_START, "STUDIO_APP_SKILLS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("STUDIO_APP_SKILLS_ORGS",)
+    assert app_skills_allowed("acme")
+    assert not app_skills_allowed("globex")
+    assert not app_skills_allowed(None)
 
 def test_studio_skill_offer_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-TOF TOF-1d, ai_studio.md §14 TOF-1d. The reload list holds the key,

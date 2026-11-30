@@ -82,6 +82,9 @@ def _apply_migration(p) -> None:
         with c.connection.dbapi_connection.cursor() as cur:
             cur.execute(g.migration().read_text(encoding="utf-8"))
         c.connection.dbapi_connection.commit()
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    g.definer_mig.reapply(p.admin_engine)
 
 
 def _insert_ref_as_app(app_engine, org: str, task: str, via: str) -> None:  # noqa: F811

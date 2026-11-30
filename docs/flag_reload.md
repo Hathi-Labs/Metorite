@@ -164,6 +164,17 @@ The check is shadow only, and it never changes the answer (D-HRD-6).
 of each run, so a reload applies to the next run. A flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`CHAT_CONTINUE_ORGS` turns on "continue a held chat in a fresh chat"
+(`one_assistant_context.md` §9, WT-1, WT-1b and WT-2). For each listed org,
+`POST /chat/sessions/{id}/continue` answers, and a held turn offers the pill.
+The carry gets the stranger frame when it matches a stored mail of the member.
+
+`*` lists every org, and the default is empty. Empty means the route answers
+404 and no pill shows. Its one reader is
+`acb_common.chat_continue_flag.continue_allowed`, and it fails closed. The
+route and the tool layer ask it at each call, so a reload applies at once. The
+flip is WT-5, and it stays OWNER-GATE (`enforcement-flip`, owner-only).
+
 `CHAT_DRAFT_CHOICE_ORGS` turns on the draft choice of the chat (`email_app_master_plan.md`
 §18.13, tasks 3977 and 3978). For each listed org, a trash of a draft in the chat reads
 Drafts first. Each matching draft is a row on the card, and the member picks. The answer
@@ -849,6 +860,21 @@ needs `TASK_VECTORS_ORGS`.
 Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
+the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
+names the app loads the pack of its skill and the record tools that it needs.
+`*` lists every org, and the default is empty, so no turn reads an app skill.
+Its one reader is `gateway.routes.studio.flags.app_skills_allowed`, and each
+turn of a member with Studio asks it once. The read also needs `STUDIO_ORGS` and the tool pack
+switches. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
+The flip of `STUDIO_APP_SKILLS_ORGS` also needs `APP_REQUESTS_ORGS` and
+`AGENT_ACCESS_ENABLED`. With either off, `_drop_studio_writes_unless_requests`
+drops `studio_record_create`. Then each of the five create-only templates fails
+with `tool_absent` and gives no pack. They are `expense_claims`, `hiring`,
+`purchase_requests`, `spares` and `support_desk`.
 
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
