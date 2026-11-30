@@ -345,6 +345,7 @@ function Fact({ fact, station, onFilter }: { fact: ProgramFact; station: Station
     <span
       data-agent-program-fact={fact.key}
       data-agent-program-tone={fact.tone}
+      title={fact.title}
       className={`whitespace-nowrap ${fact.tone === "warn" ? "text-warning" : "text-foreground"}`}
     >
       {factText(fact)}

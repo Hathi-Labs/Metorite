@@ -31,6 +31,10 @@ import {
   sessionStateChip,
   sessionStateWord,
 } from "./agentMap";
+import { layoutGraph } from "./agentGraph";
+import { buildLensModel } from "./agentLenses";
+import { NEW_VIEW } from "./agentScale";
+import { OPEN_TREE, machineChip, wholeTree } from "./agentTree";
 
 const NOW = Date.parse("2026-11-21T12:00:00Z");
 
@@ -1095,5 +1099,44 @@ describe("AMR-18: the advice of the map read", () => {
       expect(adviceOf(bad)).toBeNull();
     }
     expect(parseAgentMap(body({ advice: good }))?.advice).toEqual({ ...good, numbers: { held: 5, total: 5, share: 1 } });
+  });
+});
+
+describe("AMR-20: the Agents map drops the machine level by default (task 4374)", () => {
+  const map = parseAgentMap({
+    sessions: [
+      { id: "o", person: "p", name: "orch", client: "C", state: "working", host: "Ingenuity", host_kind: "computer", host_source: "reported" },
+      { id: "l", person: "p", name: "lane", client: "C", state: "working", host: "metorite-home", host_kind: "server", host_source: "reported" },
+      { id: "n", person: "p", name: "lone", client: "C", state: "working" },
+    ],
+    runs: [],
+    lines: [{ from: "o", to: "l" }],
+    count: 0,
+    truncated: false,
+    viewer: "admin",
+  })!;
+  const model = buildLensModel(map, new Map(), { email: "p" });
+  const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
+  it("draws no machine node on the whole map by default, and today's machine level with Group by machine", () => {
+    const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
+    expect(plain.nodes.some((n) => n.kind === "machine")).toBe(false);
+    expect(wholeTree(model, { person: "" }).byMachine).toBe(false);
+    const grouped = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
+    const machines = grouped.nodes.filter((n) => n.kind === "machine");
+    // The machine of the orchestrator and the unnamed group: the lane hangs from its orchestrator.
+    expect(machines.map((n) => (n.kind === "machine" ? n.label : ""))).toEqual(["Ingenuity", "Machine not named"]);
+  });
+  it("hangs the lane of Ingenuity's orchestrator under the orchestrator, with its own machine on its chip", () => {
+    const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
+    expect(plain.edges.filter((e) => e.to === "s:l").map((e) => e.from)).toEqual(["s:o"]);
+    expect(plain.edges.some((e) => e.from === "p:p" && e.to === "s:o")).toBe(true);
+    expect(machineChip(model.byId.get("l")!).label).toBe("metorite-home");
+    expect(machineChip(model.byId.get("o")!).label).toBe("Ingenuity");
+    expect(machineChip(model.byId.get("n")!).label).toBe("Machine not named");
+    // The chip key is THE machine grouping key.
+    expect(machineChip(model.byId.get("l")!).key).toBe(machineKey({ host: "metorite-home", kind: "server", source: "reported" }));
+  });
+  it("keeps Group by machine of the old map off by default", () => {
+    expect(layoutAgentMap(map, NOW).nodes.some((n) => n.kind === "machine")).toBe(false);
   });
 });
