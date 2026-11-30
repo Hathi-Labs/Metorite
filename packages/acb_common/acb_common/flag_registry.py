@@ -781,6 +781,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_catalogue.py.
     crm_catalogue_orgs: str = ""
 
+    # `crm_core_filter_words_orgs` (WS-53 CRM-UI-1g, task 4622, 2026-11-30)
+    # lists the organization ids whose core CRM lists take the filter words
+    # `custom.<key>.has`, `.starts`, `.not`, `.empty`, `.from` and `.to`
+    # (`crm_platform.md` §21). The grammar is the one of `crm_orgs`. Default
+    # empty means NO organization (fail closed): a word is the 422 of before,
+    # every other filter builds the SQL of before, and a saved view leaves
+    # out each word. The one reader is
+    # `gateway.routes.crm.flags.core_filter_words_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
+    # tests/unit/test_crm_filter_words.py, tests/unit/test_crm_filter_ops_r8.py.
+    crm_core_filter_words_orgs: str = ""
+
     # `crm_cutover_orgs` (WS-53 CRM-Z10b, 2026-10-28) lists the organization
     # ids that may switch from the Zoho mirror to Native mode
     # (`crm_platform.md` §3.4), in the grammar of `crm_orgs`. Default empty
@@ -924,18 +936,6 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
-
-    # `crm_core_filter_words_orgs` (WS-53 CRM-UI-1g, task 4622, 2026-11-30)
-    # lists the organization ids whose core CRM lists take the filter words
-    # `custom.<key>.has`, `.starts`, `.not`, `.empty`, `.from` and `.to`
-    # (`crm_platform.md` §21). The grammar is the one of `crm_orgs`. Default
-    # empty means NO organization (fail closed): a word is the 422 of before,
-    # every other filter builds the SQL of before, and a saved view leaves
-    # out each word. The one reader is
-    # `gateway.routes.crm.flags.core_filter_words_allowed`. A name in the list
-    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fences:
-    # tests/unit/test_crm_filter_words.py, tests/unit/test_crm_filter_ops_r8.py.
-    crm_core_filter_words_orgs: str = ""
 
     # `crm_tax_id_term_orgs` (WS-SEM SEM-22, task 4247, 2026-11-29) lists the
     # organization ids whose CRM admin may certify one text field of the
