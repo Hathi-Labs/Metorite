@@ -90,7 +90,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 | `actions` | Its door ops, each with a class | Actions and the door | V `app_manifests/knowledge.py`, `crm.py` |
 | `views` | Its screens, as blocks | The Studio renderer | V (Studio blocks D2, D3) |
 | `workflows` | Its triggers and steps | The workflow engine | V engine, P Studio E3 |
-| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V |
+| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V for a skill that stands alone (F3). P for the skill of an app: on `main` the manifest `skill` reaches no chat turn (F10b, task 3762) |
 | `contributes.nav`, `jobs`, `search`, `needs`, `cards`, `agent` | Its place in the shell | The shell (D89) | V `app_manifests/shell/*.json` |
 | `contributes.fields`, `slots` | Fields and panels on another app's record | The package host | V `package_host/field_values.py` |
 | `consumes` (new point) | What it reads from Knowledge, with an audience and a staleness limit | Retrieval | P 2715 |
