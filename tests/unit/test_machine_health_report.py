@@ -529,7 +529,7 @@ class TestTheMissingPsutil:
         "word,command",
         [
             ("windows", "py -3 -m pip install --user psutil"),
-            ("macos", "python3 -m pip install --user psutil"),
+            ("macos", "/usr/bin/python3 -m pip install --user psutil"),
         ],
     )
     def test_one_warning_names_the_install(
@@ -1426,21 +1426,41 @@ class TestTheHelpers:
         assert text.index(dry) < text.index("Register-ScheduledTask -TaskName")
 
     def test_the_launchd_agent_runs_each_minute(self) -> None:
-        text = (_HELPERS / "com.metorite.machine-health.plist").read_text(encoding="utf-8")
         with (_HELPERS / "com.metorite.machine-health.plist").open("rb") as fh:
             plist = plistlib.load(fh)
         assert plist["StartInterval"] == 60
-        assert plist["ProgramArguments"][-1].endswith('machine_health_report.py"')
-        assert plist["ProgramArguments"][-1].startswith("umask 077; exec ")
-        log = "METORITE_HOME/Library/Logs/Metorite/machine-health.log"
-        assert plist["StandardOutPath"] == log and plist["StandardErrorPath"] == log
-        # Fix round 2: /usr/bin/python3 has no psutil, so a step installs it,
-        # and a dry run checks the three keys before launchd loads the agent.
-        assert "PIP_USER=1 python3 -m pip install psutil" in text
-        dry = "python3 ~/.local/lib/metorite/machine_health_report.py -n"
-        assert dry in text
+        command = plist["ProgramArguments"][-1]
+        assert command.startswith("umask 077; exec ")
+        # Fix round 3: the script writes its own log, which it cuts at 1 MB.
+        # launchd sends stdout and stderr to a crash file only.
+        assert command.endswith(
+            'machine_health_report.py" --log-file "$HOME/Library/Logs/Metorite/machine-health.log"'
+        )
+        crash = "METORITE_HOME/Library/Logs/Metorite/machine-health-crash.log"
+        assert plist["StandardOutPath"] == crash and plist["StandardErrorPath"] == crash
+        assert mhr.LOG_FILE_MAX_BYTES == 1_000_000
+
+    def test_each_macos_step_names_the_python_that_launchd_runs(self) -> None:
+        """Fix round 3: launchd runs the interpreter of ProgramArguments. The
+        install step, the dry-run step and the WARNING text name the same one.
+        A python3 first on PATH (python.org, Homebrew, pyenv, uv) is another
+        Python, so psutil would land in the wrong one."""
+        text = (_HELPERS / "com.metorite.machine-health.plist").read_text(encoding="utf-8")
+        with (_HELPERS / "com.metorite.machine-health.plist").open("rb") as fh:
+            plist = plistlib.load(fh)
+        match = re.match(r"umask 077; exec (\S+) ", plist["ProgramArguments"][-1])
+        assert match is not None
+        python = match.group(1)
+        assert python == "/usr/bin/python3"
+        install = f"PIP_USER=1 {python} -m pip install psutil"
+        dry = f'{python} "$HOME/.local/lib/metorite/machine_health_report.py" -n'
+        assert install in text and dry in text
+        assert mhr.PSUTIL_INSTALL["macos"] == f"{python} -m pip install --user psutil"
         assert "The output must hold mem_total_mb, cpu_pct and sessions." in text
-        assert text.index(dry) < text.index("launchctl load")
+        assert text.index(install) < text.index(dry) < text.index("launchctl load")
+        # No step names a bare python3 from PATH.
+        (comment,) = re.findall(r"<!--(.*?)-->", text, re.DOTALL)
+        assert re.findall(r"(?<!/usr/bin/)\bpython3\b", comment) == []
 
     @pytest.mark.parametrize(
         "name", ["metorite-machine-health.xml", "com.metorite.machine-health.plist"]

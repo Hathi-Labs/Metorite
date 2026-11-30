@@ -311,6 +311,11 @@ def test_the_label_check_holds_the_cc_and_cf_rule_of_agent_oauth() -> None:
     assert [len(v) for v in found.values()] == [1, 1], found
     (cls,) = set(found["host_label"]) | set(found["reporter_version"])
     assert cls.isascii()
+    # Fix round 3: Python reads exactly 2 hex digits after \\x, but Postgres
+    # reads up to 255. A third hex digit would mean another character in
+    # each reader, so the class holds none.
+    assert re.findall(r"\\x[0-9a-fA-F]{3}", cls) == []
+    assert re.findall(r"\\x[0-9a-fA-F]{2}", cls)
     refused = re.compile(f"[{cls}]")
     wrong = []
     for cp in range(1, 0x110000):

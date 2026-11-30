@@ -1412,7 +1412,8 @@ The install helpers:
 - The headers of the Windows task and the launchd plist install `psutil`. They then run the dry run once and check that `mem_total_mb`, `cpu_pct` and `sessions` show. An XML comment cannot hold two hyphens in a row, so those steps use `PIP_USER=1` and `-n`.
 - The Windows task has a time trigger that repeats each minute, and it is not hidden. Its principal holds the placeholder `METORITE_CURRENT_USER`, and the register step replaces it with the domain and the name of the user. The task passes `--log-file`.
 - The systemd unit sets `UMask=0077`. Its header makes the env file under `umask 077`, never with a write and then a chmod.
-- The launchd plist sends its lines to `~/Library/Logs/Metorite/machine-health.log`. launchd reads no tilde, so the install step replaces the placeholder `METORITE_HOME`.
+- The launchd plist passes `--log-file "$HOME/Library/Logs/Metorite/machine-health.log"`, so the script cuts its log at 1 MB. The agent sends stdout and stderr to `machine-health-crash.log`, which only a crash fills. A plist value cannot use a tilde, so the install step replaces the placeholder `METORITE_HOME`.
+- The launchd agent runs `/usr/bin/python3`. The install step, the dry-run step and the WARNING text of the reporter name that same Python. A `python3` first on PATH (python.org, Homebrew, pyenv or uv) is another Python, and psutil would go into it.
 
 **MCAP-2: the hover card on the host chip (task 4398, AMR-20b).**
 

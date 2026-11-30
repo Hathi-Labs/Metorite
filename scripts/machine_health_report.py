@@ -990,9 +990,12 @@ def main_disk(word: str, environ: Mapping[str, str] = os.environ) -> str:
 
 
 #: The install command of ``psutil`` for each OS that needs it.
+#: On macOS, launchd runs ``/usr/bin/python3`` (the plist), so the command
+#: names that Python. A ``python3`` from python.org, Homebrew, pyenv or uv can
+#: come first on PATH, and psutil would then go into another Python.
 PSUTIL_INSTALL: dict[str, str] = {
     "windows": "py -3 -m pip install --user psutil",
-    "macos": "python3 -m pip install --user psutil",
+    "macos": "/usr/bin/python3 -m pip install --user psutil",
 }
 
 
