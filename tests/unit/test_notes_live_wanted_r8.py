@@ -49,6 +49,7 @@ import httpx
 import psycopg
 from sqlalchemy import create_engine, text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
 
@@ -81,6 +82,7 @@ def _migration() -> Path:
     hits = [
         p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
         if "FUNCTION public.notes_meeting_org" in p.read_text(encoding="utf-8")
+        and not definer_mig.is_definer_migration(p)
     ]
     assert len(hits) == 1, f"expected one notes_meeting_org migration, found {hits}"
     return hits[0]
@@ -227,6 +229,9 @@ def test_r8_3a_a_role_with_no_grant_is_denied(world) -> None:
         with c.connection.dbapi_connection.cursor() as cur:
             cur.execute(_migration().read_text(encoding="utf-8"))
         c.connection.dbapi_connection.commit()
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(p.admin_engine)
     # The replay drops the suite grant only if it revokes from the app role,
     # which it must not do.
     with p.admin_engine.connect() as c:
