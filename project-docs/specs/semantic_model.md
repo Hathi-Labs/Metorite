@@ -2279,7 +2279,9 @@ SEM-13e-2: B6 and B7.
 - **B6.** The base holds an `ai` entity X, and a new unapproved tool shows.
   The draft holds the items of X, with their `text` built again, and no
   request for X. Mutation: copy the stored `text`, and `shape_only` refuses.
-- **B7.** With 12 reused entities, the decide step asks about entity 13.
+- **B7.** With 12 reused entities, and entity 13 new or changed, the decide
+  step asks about entity 13. Mutation: count the reused entities before the
+  cap.
 
 SEM-13e-3: B8 to B13.
 
