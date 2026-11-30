@@ -15,6 +15,9 @@ import { GATEWAY_URL, gatewayHeaders, gatewayFetch, requireIdentity } from "@/li
 
 export const dynamic = "force-dynamic";
 
+/** The only text that a failed read sends to the browser. */
+export const MACHINES_UNREADABLE = "The machines could not be read.";
+
 export async function GET() {
   const me = await requireIdentity();
   if (me instanceof NextResponse) return me;
@@ -30,7 +33,8 @@ export async function GET() {
       status: res.status,
       headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
     });
-  } catch (err) {
-    return NextResponse.json({ detail: `Machines gateway unreachable: ${String(err)}` }, { status: 502 });
+  } catch {
+    // A fixed line: the error text can hold the address of the gateway.
+    return NextResponse.json({ detail: MACHINES_UNREADABLE }, { status: 502 });
   }
 }

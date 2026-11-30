@@ -153,3 +153,17 @@ describe("a row click lights the agents of the machine (MCAP-3, rule 4)", () => 
   });
 });
 
+
+describe("a picked machine dims the other cards (MCAP-3)", () => {
+  it("dims every node but the lit agents, and nothing when no machine is picked", async () => {
+    const { isDimmed } = await import("./AgentGraphLens");
+    const lit = new Set(["s:a1", "s:a2"]);
+    expect(isDimmed("s:a3", null, lit)).toBe(true);
+    expect(isDimmed("p:ana", null, lit)).toBe(true);
+    expect(isDimmed("s:a1", null, lit)).toBe(false);
+    expect(isDimmed("s:a3", null, new Set())).toBe(false);
+    expect(isDimmed("s:a3", null, undefined)).toBe(false);
+    // The hover dim still works as before.
+    expect(isDimmed("s:a3", new Set(["s:a1"]), undefined)).toBe(true);
+  });
+});

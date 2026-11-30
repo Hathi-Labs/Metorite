@@ -19,6 +19,7 @@
 import Button from "@/components/ui/Button";
 import Badge from "@/components/ui/Badge";
 import Modal from "@/components/ui/Modal";
+import ProgressBar from "@/components/ui/ProgressBar";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 import {
@@ -34,13 +35,12 @@ import {
   ramUsedPct,
   roomWords,
   sortMachines,
-  toneAccent,
 } from "../lib/agentMachines";
 import { machineTone } from "../lib/agentTree";
 import type { MachinesRead } from "../lib/useAgentMachines";
 
-/** One thin bar. The fill takes the tone of its figure. A missing figure draws an empty track. */
-export function MachineBar({
+/** The bar of one figure: the shared `ProgressBar`, thin, in the tone rule of `machineTone`. */
+function MachineBar({
   label,
   pct,
   muted,
@@ -49,39 +49,26 @@ export function MachineBar({
   pct: number | null;
   muted?: boolean;
 }) {
-  const value =
-    pct === null ? null : Math.max(0, Math.min(100, Math.round(pct)));
-  const tone = machineTone(value);
-  // "ok" is a neutral fill. The accent of the member never stands for health, so a rose accent cannot read as critical.
-  const fill = toneAccent(tone)?.dot ?? "bg-muted-foreground";
-  const text = value === null ? MACHINE_NOT_REPORTED : `${value}%`;
+  const tone = machineTone(pct);
   return (
     <span
-      className="flex min-w-0 items-center gap-2 text-[10px] text-muted-foreground"
+      className={`block min-w-0 ${muted ? "opacity-50" : ""}`}
       data-machine-bar={label}
-      data-machine-tone={value === null ? "none" : tone}
+      data-machine-tone={pct === null ? "none" : tone}
     >
-      <span className="w-16 shrink-0 whitespace-nowrap">{label}</span>
-      <span
-        role="progressbar"
-        aria-label={`${label} ${text}`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={value ?? undefined}
-        className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
-      >
-        {value === null ? null : (
-          <span
-            className={`block h-full rounded-full ${fill} ${muted ? "opacity-50" : ""}`}
-            style={{ width: `${value}%` }}
-          />
-        )}
-      </span>
-      <span
-        className={`w-20 shrink-0 whitespace-nowrap text-right ${tone === "ok" || value === null ? "" : (toneAccent(tone)?.text ?? "")}`}
-      >
-        {text}
-      </span>
+      <ProgressBar
+        percent={pct}
+        label={label}
+        detail={label}
+        size="sm"
+        tone={
+          tone === "ok"
+            ? "neutral"
+            : tone === "warning"
+              ? "warning"
+              : "critical"
+        }
+      />
     </span>
   );
 }

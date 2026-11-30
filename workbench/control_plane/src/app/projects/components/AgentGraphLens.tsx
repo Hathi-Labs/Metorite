@@ -1352,6 +1352,16 @@ function useRootScale(): number {
   return scale;
 }
 
+/**
+ * Whether a node dims. A hover dims the nodes outside the hovered ones. MCAP-3:
+ * a picked machine (`selectedIds` not empty) dims every node but its own
+ * agents, by the same dim. No pick, no dim: closing the panel restores all.
+ */
+export function isDimmed(id: string, lit: ReadonlySet<string> | null, selectedIds?: ReadonlySet<string>): boolean {
+  if (lit !== null && !lit.has(id)) return true;
+  return selectedIds !== undefined && selectedIds.size > 0 && !selectedIds.has(id);
+}
+
 export interface AgentGraphLensProps {
   model: LensModel;
   /** What the map shows: the scope, the switch, the find and the folds. */
@@ -1465,7 +1475,7 @@ export function AgentGraphLens({
         data: {
           node,
           selected: selectedId === node.id || (selectedIds?.has(node.id) ?? false),
-          dim: lit !== null && !lit.has(node.id),
+          dim: isDimmed(node.id, lit, selectedIds),
           nowMs,
           nameOf: options.nameOf,
           onPick,
