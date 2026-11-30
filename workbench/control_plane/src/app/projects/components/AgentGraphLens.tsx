@@ -116,7 +116,7 @@ import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } fr
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, STATE_PILL, SessionCard, StatePill, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, StatePill, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -604,6 +604,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
                 {/* AMR-5c: with no wait to say, the foot says the state, so it is never empty. */}
                 {fact ? <CardFact session={s} nowMs={nowMs} inScope={data.reach} /> : <StatePill state={s.state} />}
+                <RoleChip role={s.role} />
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>

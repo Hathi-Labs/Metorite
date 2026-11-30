@@ -946,20 +946,42 @@ def test_agent_item_format_distinguishes_the_two_waiting_states():
 def test_title_similarity_flags_near_duplicate_asks_and_ignores_scaffolding():
     """The fuzzy matcher (Jaccard over significant tokens) should score a
     near-duplicate ask high and an unrelated one low — and stopwords/reply
-    scaffolding must not inflate the overlap."""
-    from gateway.routes.tasks.capture_email import _title_similarity
+    scaffolding must not inflate the overlap. SF-2b moved it into the one
+    read of similar tasks (``similar.title_overlap``)."""
+    from gateway.routes.projects.similar import MINE_TITLE_THRESHOLD, title_overlap
 
-    high = _title_similarity("Approve the vendor quote",
-                             "Review vendor quote")
-    assert high >= 0.5
-    low = _title_similarity("Approve the vendor quote",
-                            "Book flights to Delhi")
+    high = title_overlap("Approve the vendor quote",
+                         "Review vendor quote")
+    assert high >= MINE_TITLE_THRESHOLD == 0.5
+    low = title_overlap("Approve the vendor quote",
+                        "Book flights to Delhi")
     assert low < 0.5
     # 'Email from X:' scaffolding words are stopwords → don't manufacture a
     # match between two unrelated 'Email from …' titles.
-    scaffold = _title_similarity("Email from Sanjay: budget",
-                                 "Email from Rahul: hiring")
+    scaffold = title_overlap("Email from Sanjay: budget",
+                             "Email from Rahul: hiring")
     assert scaffold < 0.5
+
+
+def test_the_similar_list_has_one_owner_and_the_model_keys():
+    """SF-2b: ``similar.py`` owns the similar list of the email capture.
+    ``capture_email`` keeps no similarity check, and each row of the read
+    holds exactly the fields of ``SimilarTaskModel``. Mutation: put a title
+    score back in ``capture_email`` -> red."""
+    import inspect
+
+    from gateway.routes.projects import similar
+    from gateway.routes.tasks import capture_email as ce
+
+    assert tuple(ce.SimilarTaskModel.model_fields) == similar.MINE_KEYS
+    assert similar.MINE_REASONS == ("same-thread", "similar-title")
+    source = inspect.getsource(ce)
+    for name in ("_find_similar_tasks", "_title_similarity", "_title_tokens",
+                 "_SIMILAR_TITLE_THRESHOLD", "_SIMILAR_MAX", "title_overlap",
+                 "open_items("):
+        assert name not in source, name
+    for route in (ce.preview_capture_from_email, ce.detect_commitment_from_reply):
+        assert "similar_read.find_my_similar_tasks(" in inspect.getsource(route)
 
 
 def test_route_and_persist_is_the_shared_write_used_by_popup_create():
@@ -994,7 +1016,7 @@ def test_preview_uses_deterministic_default_not_the_llm():
     preview = inspect.getsource(ce.preview_capture_from_email)
     assert "draft_task_fallback" in preview
     assert "_draft_capture" not in preview      # no LLM on open
-    assert "_find_similar_tasks" in preview     # similar-task warnings
+    assert "find_my_similar_tasks" in preview   # similar-task warnings (SF-2b)
 
     enhance = inspect.getsource(ce.enhance_capture_from_email)
     assert "_draft_capture" in enhance          # AI enrich lives here (DEC-2b wrapper of _llm_capture)

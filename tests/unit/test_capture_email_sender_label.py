@@ -17,6 +17,7 @@ import types
 from typing import Any
 
 import pytest
+from gateway.routes.projects import similar
 from gateway.routes.tasks import capture_email as ce
 
 REAL = "mallory@evil.test"
@@ -81,13 +82,13 @@ async def test_the_preview_shows_the_real_address(
     async def none(*_a: Any) -> Any:
         return None
 
-    async def nothing(*_a: Any) -> list[Any]:
+    async def nothing(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(ce, "_tenant_session", session)
     monkeypatch.setattr(ce, "_load_email", load)
     monkeypatch.setattr(ce, "_find_existing_capture", none)
-    monkeypatch.setattr(ce, "_find_similar_tasks", nothing)
+    monkeypatch.setattr(similar, "find_my_similar_tasks", nothing)
     out = await ce.preview_capture_from_email(
         ce.CaptureFromEmailRequest(account_id="a1", email_id="e1"),
         user=types.SimpleNamespace(email="member@company.test"))
@@ -119,13 +120,13 @@ async def test_the_card_shows_the_real_address_once(
     async def none(*_a: Any) -> Any:
         return None
 
-    async def nothing(*_a: Any) -> list[Any]:
+    async def nothing(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(ce, "_tenant_session", session)
     monkeypatch.setattr(ce, "_load_email", load)
     monkeypatch.setattr(ce, "_find_existing_capture", none)
-    monkeypatch.setattr(ce, "_find_similar_tasks", nothing)
+    monkeypatch.setattr(similar, "find_my_similar_tasks", nothing)
     preview = await ce.preview_capture_from_email(
         ce.CaptureFromEmailRequest(account_id="a1", email_id="e1"),
         user=types.SimpleNamespace(email="member@company.test"))
