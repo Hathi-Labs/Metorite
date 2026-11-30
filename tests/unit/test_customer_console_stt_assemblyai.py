@@ -531,11 +531,44 @@ class TestAnOversizedVendorBody:
         _answer, resolved = asyncio.run(router_mod.walk_chain([step, whisper], _attempt))
         assert resolved.model == WHISPER
 
-    def test_a_declared_length_above_the_cap_fails_with_no_read(self):
-        handler = stt_assemblyai.AssemblyAIHandler(transport=httpx.MockTransport(lambda request: httpx.Response(
-            200, headers={"content-length": str(50 * 1024 * 1024)}, content=b"{}")))
+    def _replying(self, status: int, headers: dict[str, str], body: _Endless,
+                  seen: list[httpx.Request] | None = None) -> stt_assemblyai.AssemblyAIHandler:
+        def _reply(request: httpx.Request) -> httpx.Response:
+            if seen is not None:
+                seen.append(request)
+            return httpx.Response(status, headers=headers, stream=body)
+
+        return stt_assemblyai.AssemblyAIHandler(transport=httpx.MockTransport(_reply))
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {"content-length": str(50 * 1024 * 1024)},
+            {"content-encoding": "gzip"},
+            {"content-encoding": "gzip, gzip"},
+            {"content-encoding": "deflate"},
+        ],
+    )
+    def test_a_reply_it_cannot_cap_fails_with_no_read(self, headers):
+        body = _Endless()
+        with pytest.raises(NativeProviderError) as exc:
+            _run(self._replying(200, headers, body), _payload(make_wav(1)))
+        assert exc.value.status_code is None
+        assert not exc.value.terminal
+        assert body.sent == 0  # refused on the headers, before one byte
+
+    def test_the_request_asks_for_no_compression(self):
+        seen: list[httpx.Request] = []
         with pytest.raises(NativeProviderError):
-            _run(handler, _payload(make_wav(1)))
+            _run(self._replying(200, {}, _Endless(), seen), _payload(make_wav(1)))
+        assert seen[0].headers["accept-encoding"] == "identity"
+
+    def test_an_error_status_keeps_its_status_and_reads_no_body(self):
+        body = _Endless()
+        with pytest.raises(NativeProviderError) as exc:
+            _run(self._replying(429, {}, body), _payload(make_wav(1)))
+        assert exc.value.status_code == 429
+        assert body.sent == 0
 
     def test_a_body_under_the_cap_still_parses(self):
         assert _run(_AssemblyAI().handler(), _payload(make_wav(1))).text == SAID

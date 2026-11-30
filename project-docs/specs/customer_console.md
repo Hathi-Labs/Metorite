@@ -8679,7 +8679,7 @@ customer to shape it, and guessing produces the wrong ceiling.
 adds a native Sarvam call beside the litellm path, because litellm 1.103.0 has
 no Sarvam transcription. §31 owns both slices.
 
-**Vendor body cap (task 2452).** The native handlers read a vendor reply through `vendor_body.post_capped`. It stops at 1 MB. A larger reply fails as a retryable upstream error, so the chain moves on.
+**Vendor body cap (task 2452).** The two native STT handlers read a vendor reply through `vendor_body.post_capped`. It stops at 1 MB. It asks for `Accept-Encoding: identity` and refuses a compressed reply unread, because a compressed body has no safe size. Each refusal is a retryable upstream error, so the chain moves on. The native decide handlers do not use this cap yet.
 
 ✅ **BUILT on 2026-08-31, on branch `ws-31-h46-transcribe`.** The route is
 `main.py::audio_transcriptions`, and all ten clauses below hold.

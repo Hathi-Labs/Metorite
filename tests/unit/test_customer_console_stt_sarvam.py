@@ -516,11 +516,60 @@ class TestAnOversizedVendorBody:
         _answer, resolved = asyncio.run(router_mod.walk_chain([step, whisper], _attempt))
         assert resolved.model == WHISPER
 
-    def test_a_declared_length_above_the_cap_fails_with_no_read(self):
-        handler = stt_sarvam.SarvamHandler(transport=httpx.MockTransport(lambda request: httpx.Response(
-            200, headers={"content-length": str(50 * 1024 * 1024)}, content=b"{}")))
+    def _replying(self, status: int, headers: dict[str, str], body: _Endless,
+                  seen: list[httpx.Request] | None = None) -> stt_sarvam.SarvamHandler:
+        def _reply(request: httpx.Request) -> httpx.Response:
+            if seen is not None:
+                seen.append(request)
+            return httpx.Response(status, headers=headers, stream=body)
+
+        return stt_sarvam.SarvamHandler(transport=httpx.MockTransport(_reply))
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {"content-length": str(50 * 1024 * 1024)},
+            {"content-encoding": "gzip"},
+            {"content-encoding": "gzip, gzip"},
+            {"content-encoding": "deflate"},
+        ],
+    )
+    def test_a_reply_it_cannot_cap_fails_with_no_read(self, headers):
+        body = _Endless()
+        with pytest.raises(NativeProviderError) as exc:
+            _run(self._replying(200, headers, body), _payload(make_wav(1)))
+        assert exc.value.status_code is None
+        assert not exc.value.terminal
+        assert body.sent == 0  # refused on the headers, before one byte
+
+    def test_the_request_asks_for_no_compression(self):
+        seen: list[httpx.Request] = []
         with pytest.raises(NativeProviderError):
-            _run(handler, _payload(make_wav(1)))
+            _run(self._replying(200, {}, _Endless(), seen), _payload(make_wav(1)))
+        assert seen[0].headers["accept-encoding"] == "identity"
+
+    def test_an_error_status_keeps_its_status_and_reads_no_body(self):
+        body = _Endless()
+        with pytest.raises(NativeProviderError) as exc:
+            _run(self._replying(429, {}, body), _payload(make_wav(1)))
+        assert exc.value.status_code == 429
+        assert body.sent == 0
+
+    def test_an_oversized_second_part_logs_the_partial_failure(self, caplog):
+        calls: list[int] = []
+
+        def _reply(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            if len(calls) == 1:
+                return httpx.Response(200, json={"transcript": "one"})
+            return httpx.Response(200, stream=_Endless())
+
+        handler = stt_sarvam.SarvamHandler(transport=httpx.MockTransport(_reply))
+        with caplog.at_level("WARNING", logger="customer_console.stt_sarvam"), \
+                pytest.raises(NativeProviderError):
+            _run(handler, _payload(make_wav(40, rate=8_000)))
+        [line] = [r for r in caplog.records if r.getMessage() == "stt_sarvam.partial_failure"]
+        assert (line.parts_served, line.parts_total) == (1, 2)
 
     def test_a_body_under_the_cap_still_parses(self):
         assert _run(_Sarvam().handler(), _payload(make_wav(1))).text == "mera phone"
