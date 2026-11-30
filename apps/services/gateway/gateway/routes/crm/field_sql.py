@@ -1912,14 +1912,21 @@ def _filter_value(scope: FieldScope, ref: FieldRef, end: str | None, k: str, v: 
     # holds a JSON array, and the array arm matches one of its options.
     # WS-53 §18.16 part 6: in any case, and each stored variant in *also*.
     # The CASE keeps the array read off a value that is no array.
-    # Task 4282: both sides trim a no-break space, as `_folded` does.
-    wanted = sorted({_folded(x) for x in (value, *also) if _folded(x)})
+    # Task 4377: Postgres lowers and trims both sides. Each value is bound as
+    # it is, so a value that the answer states is counted. It is bound in its
+    # Python form too (`_folded`), because Python lowers the dotted capital I
+    # and a last capital sigma in another way and trims more spaces, and a
+    # field with no stated values matched by that form before.
+    wanted = sorted({form for x in (value, *also) if _folded(x)
+                     for form in (str(x), _folded(x))})
+    # `IN (SELECT ...)`, so Postgres hashes the values once for each statement.
+    side = (f"(SELECT lower(btrim(agf_w, {_TEXT_TRIM})) "
+            f"FROM unnest(CAST(:{v} AS text[])) AS agf_w)")
     return (
-        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) = ANY(CAST(:{v} AS text[])) OR "
+        f"(lower(btrim({column} ->> :{k}, {_TEXT_TRIM})) IN {side} OR "
         f"CASE WHEN jsonb_typeof({column} -> :{k}) = 'array' THEN EXISTS (SELECT 1 FROM "
         f"jsonb_array_elements_text({column} -> :{k}) agf_e "
-        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) = "
-        f"ANY(CAST(:{v} AS text[]))) ELSE false END)",
+        f"WHERE lower(btrim(agf_e, {_TEXT_TRIM})) IN {side}) ELSE false END)",
         wanted or [""],
     )
 
@@ -2922,9 +2929,9 @@ async def query_where(
     every = {**matches, **names}
     matched: dict[str, list[str]] = {}
     for i, found in every.items():
-        # Two leaves of one key (an `in`) join their values, each once.
-        matched[probe[i][0]] = list(dict.fromkeys([*matched.get(probe[i][0], []), *found])
-                                    ) if i in names else list(found)
+        # Two leaves of one key (an `in`) join their values, each once
+        # (task 4377: a text leaf replaced the values of the one before).
+        matched[probe[i][0]] = list(dict.fromkeys([*matched.get(probe[i][0], []), *found]))
     # The alias seed takes the text matches only: a record name is data, and
     # it is never kept as a fact of the org (semantic model §4).
     return QueryWhere(query_sql(scope, nodes, zone=zone, matches=every, ids=ids),

@@ -34,6 +34,7 @@ import type {
 } from "./cutover";
 import { STATE_WORDS, incompleteOf } from "./cutover";
 import { KEEP_RECORDS_SWITCH } from "./setup";
+import { productName } from "@/lib/brand";
 
 /** The one word the admin types. The gateway checks it, case and spaces too. */
 export const SWITCH_WORD = "SWITCH";
@@ -179,14 +180,14 @@ export function switchReducer(state: SwitchState, event: SwitchEvent): SwitchSta
  * changed". A second press finishes it, or says it is done.
  */
 export const SWITCH_FAILED =
-  "Metorite did not get an answer from the switch, so it may be done. Press the button again to finish it.";
+  `${productName()} did not get an answer from the switch, so it may be done. Press the button again to finish it.`;
 
 /**
  * The start got no answer, such as a lost 202 (review P3). The final sync may
  * run now, so these words never say that it did not start.
  */
 export const START_FAILED =
-  "Metorite did not get an answer. The final sync may run now. Wait a minute, then try again.";
+  `${productName()} did not get an answer. The final sync may run now. Wait a minute, then try again.`;
 
 /**
  * A status read that the browser dropped (an abort when the page loads its
@@ -194,7 +195,7 @@ export const START_FAILED =
  * and the next press waits for it.
  */
 export const STATUS_LOST =
-  "Metorite lost touch with the final sync. It may still run. Press the button again to wait for it.";
+  `${productName()} lost touch with the final sync. It may still run. Press the button again to wait for it.`;
 
 /** A dropped status read is tried this many times before the dialog gives up. */
 export const STATUS_TRIES = 3;
@@ -378,16 +379,16 @@ export async function runSwitch(
 
 /** What Zoho said, in a member's words (§3.4 phase 3). */
 const REVOKE_WORDS: Record<RevokeOutcome, string> = {
-  confirmed: "Zoho confirmed that Metorite has no access to it now.",
+  confirmed: `Zoho confirmed that ${productName()} has no access to it now.`,
   not_confirmed:
-    "Zoho did not confirm that Metorite has no access to it now. In Zoho, remove Metorite from the connected apps.",
+    `Zoho did not confirm that ${productName()} has no access to it now. In Zoho, remove ${productName()} from the connected apps.`,
   not_configured:
-    "Metorite could not ask Zoho to remove its access. In Zoho, remove Metorite from the connected apps.",
+    `${productName()} could not ask Zoho to remove its access. In Zoho, remove ${productName()} from the connected apps.`,
 };
 
 /** The lines of step 5. The first says the switch happened. */
 export function resultLines(result: SwitchResult): string[] {
-  const lines = ["Metorite is your CRM now. You can edit every record, and Zoho no longer syncs."];
+  const lines = [`${productName()} is your CRM now. You can edit every record, and Zoho no longer syncs.`];
   if (result.revoked) {
     lines.push(`Zoho is disconnected. ${REVOKE_WORDS[result.revoked]}`);
   } else if (result.zoho_connection === "disconnected" || result.zoho_connection === "none") {
@@ -445,9 +446,9 @@ export function closeSwitch(
 
 /** The one sentence of each step. */
 export const STEP_WORDS: Record<Exclude<SwitchStep, "progress" | "done">, string> = {
-  intro: "Stop using Zoho now. Metorite becomes your CRM and keeps every record from the last sync.",
+  intro: `Stop using Zoho now. ${productName()} becomes your CRM and keeps every record from the last sync.`,
   leave: "These modules are not complete. Tick each one to switch without its missing records.",
-  confirm: "You cannot undo this. Metorite runs one final sync, then never syncs with this Zoho again.",
+  confirm: `You cannot undo this. ${productName()} runs one final sync, then never syncs with this Zoho again.`,
 };
 
 export const STEP_TITLES: Record<Exclude<SwitchStep, "progress" | "done">, string> = {
@@ -458,5 +459,5 @@ export const STEP_TITLES: Record<Exclude<SwitchStep, "progress" | "done">, strin
 
 /** What step 4 says while it runs (§10: what the app does now). */
 export function progressWords(phase: SwitchState["phase"]): string {
-  return phase === "switch" ? "Switching to Metorite…" : "Running the final sync from Zoho…";
+  return phase === "switch" ? `Switching to ${productName()}…` : "Running the final sync from Zoho…";
 }
