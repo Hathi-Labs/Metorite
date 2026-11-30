@@ -1751,8 +1751,8 @@ key, as it does today.
 | `code.entities` | `sample` | integer. The profiler writes it only at 5 or more | The count of the distinct records of the entity that the run read. It marks each figure of the fields of that entity as a sample figure, and it keeps the size of the sample |
 | `code.fields` | `fill` | number from 0 to 1, rounded to 2 places | The share of the `sample` records in which the field is not null. The key exists in §10.4 today, and this slice gives it a value |
 | `code.fields` | `distinct` | integer from 5 to `sample` | The count of distinct values that are not null. The profiler writes it only at 5 or more |
-| `code.fields` | `len_min` | integer, 1 or more | The shortest length of a text value of a length word (below) |
-| `code.fields` | `len_max` | integer, at least `len_min` | The longest length of a text value of a length word |
+| `code.fields` | `len_min` | integer, 1 or more | The shortest length of a text value that gives a length (below) |
+| `code.fields` | `len_max` | integer, at least `len_min` | The longest length of a text value that gives a length |
 | `code.fields` | `patterns` | list of 1 to 3 objects | Each object has exactly the keys `word` (a word of `PATTERN_WORDS`) and `share` (a number from 0 to 1, rounded to 2 places). A `share` is the share of the values that are not null with that word |
 
 **The rounding.** Each share (`fill` and each `share` of `patterns`) is the
@@ -1795,7 +1795,8 @@ A length exists only for a text value whose pattern word is in
 length.
 
 **The digit rule.** A text value that holds a digit gives no length, unless
-its word is `email` or `web_link`. An amount can read as `code` (`12.5k`,
+its word is `email` or `web_link`. A digit is a match of the Python `re`
+pattern `\d` on a `str`, so any Unicode digit counts. An amount can read as `code` (`12.5k`,
 `1.2M`, `USD-5000`, `INR-50000`) or as `text` (`5 lakh`, `5,000 only`). Its
 length would tell the size of the amount, so the digit rule leaves it out.
 The value still counts for `fill`, `distinct` and `patterns`.
@@ -1807,14 +1808,19 @@ length and no `patterns`.
 
 `_key_problem` reads the names of the keys of a mapping only. So such a field
 key reaches the body. Without this rule, its figures would tell the length
-and the kind of characters of a secret. A field such as `website_url` gets
-`fill` only too. This is a choice of this design.
+and the kind of characters of a secret. The rule reads a word inside the
+key, as `_key_problem` does. So `website_url` and `hourly_rate` (which holds
+`url`) get `fill` only too. This is an accepted cost, and a choice of this
+design.
 
 **The closed pattern words.** `PATTERN_WORDS` holds ten words, in this order:
 `boolean`, `number`, `date`, `email`, `web_link`, `code`, `word`, `text`,
-`list` and `object`. `LENGTH_WORDS` holds `email`, `web_link`, `code`, `word`
-and `text`. One pure function, `profiler.pattern_word(value)`, maps a value
-that is not null to exactly one word. It reads a text after `str.strip()`.
+`list` and `object`. `LENGTH_WORDS` holds `email`, `web_link`, `word` and
+`text`. It holds no `code`, because a `code` value always holds a digit, and
+the digit rule leaves it out.
+
+One pure function, `profiler.pattern_word(value)`, maps a value that is not
+null to exactly one word. It reads a text after `str.strip()`.
 The first test that passes wins:
 
 | Order | The value | Word |
@@ -1915,6 +1921,13 @@ length or a closed word, and code computes it. This design checks these cases:
   `fill` only.
 - **A value such as `yes` and `no` in text.** `distinct` is 2, under 5, so no
   length exists.
+- **An accepted residual of `patterns`.** When `distinct` is not written,
+  the field holds fewer than 5 distinct values. Then the shares of
+  `patterns` can show how often each of those few values occurs, when each
+  value has its own word. For example, `true` and `false` both read as
+  `boolean`, but a field of `yes` and `N/A` gives `word` 0.6 and `text` 0.4.
+  The shares tell how often a kind of value occurs, never which record holds
+  it. This design accepts this residual.
 
 **Who reads the figures.** The admin of the SEM-16 panel reads them: a
 holder of `integrations:manage` (D-SEM-4). That admin is not always the
@@ -1953,18 +1966,23 @@ them.
 1. After the check of the approved hash, and before the decide step, it
    checks the code body with figures. When it fails `_fits` and the body
    without figures passes, the run goes on with the body without figures.
-2. The decide step runs on the code body of step 1.
-3. The code body of step 1 with the `ai` items can fail `_fits`. Then the
-   run drops the figures first, and keeps the `ai` items. When that body
-   passes, the run saves it.
+2. The decide step runs only when the code body of step 1 passes `_fits`,
+   as today. Else no decide step runs, and the writer refuses the body.
+   `test_a_code_body_over_the_cap_asks_nothing` and
+   `test_a_code_body_that_fails_shape_only_asks_nothing` stay green.
+3. This step applies only when the code body of step 1 holds figures. That
+   body with the `ai` items can fail `_fits`. Then the run drops the figures
+   first, and keeps the `ai` items. When that body passes, the run saves it.
 4. Else the run saves the code body of step 1 with an empty `ai` section.
    The reason is `ai_dropped`, as today. When that body fails too, the
    writer refuses it as today.
 
-Each drop of the figures logs one event,
-`connections.profiler.figures_dropped`, with counts only and a closed
-`cause`. The cause is `shape` when `shape_only` refuses the body with
-figures. Else it is `size`, when only the cap `BODY_BYTES_MAX` refuses it.
+The run logs the event `connections.profiler.figures_dropped` once, and
+only when the run computed figures and the saved body holds none. The event
+holds counts only and a closed `cause`. The cause names the check that
+refused the body with figures, at the step that dropped them. It is `shape`
+when `shape_only` refuses that body. Else it is `size`, when only the cap
+`BODY_BYTES_MAX` refuses it.
 
 `Profile` gets one field, `figures`: the count of field items that carry a
 figure in the saved body. It is 0 when the run dropped them. It is 0 for
@@ -2008,8 +2026,10 @@ a model can say aloud.
 
 **`shape_only`, the new rows.** `shape_only` reads the `sample` of each
 `code` entity first, as it reads the declared options. Then it checks each
-item. The value checks of an item run before the floor checks, so a `fill` of
-1.5 still gives `code.fields:fill`.
+item. The value checks of an item run first, then the check of a secret, then
+the floor checks. So a `fill` of 1.5 still gives `code.fields:fill`. A
+`patterns` on a field `api_token` of an entity with no `sample` gives
+`code.fields:secret`, not `floor`.
 
 | Case | `shape_only` |
 |---|---|
