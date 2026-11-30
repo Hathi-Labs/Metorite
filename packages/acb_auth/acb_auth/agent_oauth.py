@@ -834,6 +834,23 @@ BOX_NOTE_CONTROL = r"[\x00-\x1f\x7f-\x9f]"
 BOX_LEASE_KINDS_MAX = 16
 BOX_LEASE_KIND_PATTERN = r"[a-z][a-z0-9_]{0,31}"
 BOX_COUNT_MAX = 1_000_000
+#: MCAP-1 (``agent_coordination.md`` §3.12.19). The capacity fields. Memory
+#: and disk totals share :data:`BOX_MB_MAX`. Each field may be null, because a
+#: box sends null for a value that its OS cannot give.
+BOX_CPU_COUNT_MIN = 1
+BOX_CPU_COUNT_MAX = 1024
+#: ``cpu_pct``, ``cpu_pct_peak_15m`` and ``disk_busy_pct``, from 0 to this.
+BOX_PCT_MAX = 100
+#: The closed list of ``os``.
+BOX_OS_WORDS: tuple[str, ...] = ("linux", "windows", "macos")
+#: ``host_label`` and ``reporter_version``: 1 to this many characters, and no
+#: character of :data:`BOX_NOTE_CONTROL` (the control-character rule).
+BOX_HOST_LABEL_MAX = 60
+BOX_REPORTER_VERSION_MAX = 20
+#: The keys that MCAP-1 adds to the body and to the read.
+BOX_CAPACITY_KEYS: tuple[str, ...] = (
+    "mem_total_mb", "mem_free_min_15m_mb", "cpu_count", "cpu_pct", "cpu_pct_peak_15m",
+    "disk_total_mb", "disk_busy_pct", "os", "host_label", "reporter_version")
 
 #: SW-77b. The read of the machine record, for ``list_agent_machines``. A
 #: pair of :data:`MCP_ROUTES`, never of :data:`BOX_WRITE_ROUTES`, so a
