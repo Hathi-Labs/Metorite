@@ -242,14 +242,15 @@ def _allowed(workflows: bool) -> frozenset[str]:
     reason. ``calendar-connections`` (P-1c, task 3923, one tool, no surface, owner
     ``org-admin``) is out for the same reason. The dark ``chat-threads`` (PAR-11
     part a, task 4012, three tools, no surface, owner ``org-admin``) is out for the
-    same reason. The dark ``studio-approvals`` (STU-J2b-3a, task 3090, four tools,
+    same reason. So are the dark ``notes`` (task 3963) and ``chat-files`` (PAR-11c,
+    task 4014) of that owner. The dark ``studio-approvals`` (STU-J2b-3a, task 3090, four tools,
     no surface, not in FOLLOWS) is out for the same reason. The dark
     ``studio-views`` (STU-AF10b-3, task 3292, one tool, no surface, not in
     FOLLOWS) is out for the same reason."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           "people", "studio-apps", "calendar-connections",
-                                          "notes", "chat-threads", "studio-approvals",
-                                          "studio-views"}
+                                          "notes", "chat-threads", "chat-files",
+                                          "studio-approvals", "studio-views"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

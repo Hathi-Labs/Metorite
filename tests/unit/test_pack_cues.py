@@ -112,6 +112,10 @@ WHEN = {
     "chat-threads": (
         "Load to list, rename, archive, restore, delete or move a chat, make a topic, "
         "or see or change who is in a chat."),
+    # PAR-11c (task 4014): the dark chat-files pack of the same owner.
+    "chat-files": (
+        "Load to list the files of this chat, see the history of a file, or save, delete or "
+        "move a file."),
 }
 
 

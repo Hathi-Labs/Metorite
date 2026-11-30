@@ -153,6 +153,12 @@ DOOR_ROUTED_TOOLS = frozenset({"app_read", "app_write"})
 #: by its name here, and :func:`test_only_read_playbook_has_no_route` pins it.
 PLAYBOOK_TOOLS = frozenset({"read_playbook"})
 
+#: EA-3c-5 (spec §12.5a). ``open_session`` mints a signed handle with the
+#: signing key of the edge and makes no gateway request, so it has no route
+#: and holds no pair of ``MCP_ROUTES``. It leaves rules 3 and 4 by its name
+#: here, and :func:`test_open_session_has_no_route_and_no_pair` pins it.
+SESSION_TOOLS = frozenset({"open_session"})
+
 #: The pairs of ``MCP_WRITE_ROUTES`` that are class X in the manifest, each
 #: with its reason. The chat never reaches them. A new entry needs a spec
 #: amendment (§9.5).
@@ -540,7 +546,8 @@ def _tools() -> list:
 
     assert TOOLS, "an empty tool list would make rules 3 and 4 vacuous"
     return [t for t in TOOLS.values()
-            if t.name not in DOOR_ROUTED_TOOLS and t.name not in PLAYBOOK_TOOLS]
+            if t.name not in DOOR_ROUTED_TOOLS and t.name not in PLAYBOOK_TOOLS
+            and t.name not in SESSION_TOOLS]
 
 
 def test_only_the_two_door_tools_leave_rules_3_and_4():
@@ -569,7 +576,7 @@ def test_only_read_playbook_has_no_route():
 
     no_route = {name for name, tool in TOOLS.items()
                 if not tool.route and name not in DOOR_ROUTED_TOOLS}
-    assert no_route == PLAYBOOK_TOOLS
+    assert no_route == PLAYBOOK_TOOLS | SESSION_TOOLS
     for name in PLAYBOOK_TOOLS:
         tool = TOOLS[name]
         assert tool.playbook and not tool.door and not tool.app_scope, name
@@ -577,6 +584,25 @@ def test_only_read_playbook_has_no_route():
         assert tool.method == "GET" and not tool.routes and not tool.params, name
         assert dict(tool.annotations) == dict(READ_ANNOTATIONS), name
     assert {n for n, t in TOOLS.items() if t.playbook} == PLAYBOOK_TOOLS
+
+
+def test_open_session_has_no_route_and_no_pair():
+    """EA-3c-5. ``open_session`` is the one tool of :data:`SESSION_TOOLS`. It
+    is a read for any live token, with the hints of a read, no input, no
+    route and no pair. Mutation: give it a route, or drop its
+    ``session_handle`` flag, and this test fails."""
+    from agent_edge.tools import READ_ANNOTATIONS, TOOLS
+
+    assert {n for n, t in TOOLS.items() if t.session_handle} == SESSION_TOOLS
+    for name in SESSION_TOOLS:
+        tool = TOOLS[name]
+        assert tool.required_scope is None, name
+        assert tool.method == "GET" and not tool.route and not tool.routes, name
+        assert not tool.params and not tool.edge_inputs, name
+        assert not tool.input_schema["properties"], name
+        assert dict(tool.annotations) == dict(READ_ANNOTATIONS), name
+        assert not (tool.door or tool.playbook or tool.app_scope or tool.runs), name
+        assert not any(route == "" for _, route in MCP_ROUTES), name
 
 
 def _body_fields(dependant) -> set[str]:

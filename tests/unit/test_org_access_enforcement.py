@@ -139,9 +139,10 @@ GATED_ROUTERS: dict[str, set[str]] = {
     "gateway.routes.notes": {
         "/notes/meetings/{meeting_id}/live/segment",
         "/notes/stt/bot-live-token",
-        # The meeting-bot worker polls this to decide whether to keep paying for
-        # streaming ASR. Same bot-token auth as the two above — it runs in its
-        # own container and has no user session.
+        # Task 4126: the meeting-bot worker polls this to decide whether to
+        # keep paying for streaming ASR. Same bot-token auth as the two above.
+        # The route binds the tenant of the meeting through the SECURITY
+        # DEFINER `notes_meeting_org`, and the router exempts it too.
         "/notes/meetings/{meeting_id}/live/wanted",
     },
     "gateway.routes.tasks": set(),
@@ -554,11 +555,11 @@ def _wired_exemptions(module: str) -> set[str]:
     return set(next(iter(found)))
 
 
-#: Routers this fence covers. Only email so far: run over every router on
-#: 2026-10-02, it also found ``gateway.routes.notes`` declaring
-#: ``/notes/meetings/{meeting_id}/live/wanted`` exempt while its router does
-#: not exempt it. That is a notes finding for the board, not fixed here.
-_WIRED_CHECKED = ("gateway.routes.email",)
+#: Routers this fence covers. A run over every router on 2026-10-02 found
+#: ``gateway.routes.notes`` declaring ``/notes/meetings/{meeting_id}/live/wanted``
+#: exempt while its router did not exempt it. Task 4126 wired the exemption,
+#: so notes is checked too.
+_WIRED_CHECKED = ("gateway.routes.email", "gateway.routes.notes")
 
 
 @pytest.mark.parametrize("module", _WIRED_CHECKED)

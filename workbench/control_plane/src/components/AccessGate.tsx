@@ -19,6 +19,7 @@ import { useAccess } from "@/components/AccessProvider";
 import { canSeePath, isOrgless } from "@/lib/access";
 import OrgLinkGate from "@/components/OrgLinkGate";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
+import { productName } from "@/lib/brand";
 
 /**
  * An org-aware link (`?org=`) is settled FIRST, before the org-less arm and
@@ -78,13 +79,13 @@ function RouteGate({ children }: { children: React.ReactNode }) {
           <p className="mt-2 text-center text-sm text-muted-foreground">
             You&apos;re signed in as{" "}
             <span className="font-medium text-foreground">{access.email}</span>,
-            but that address isn&apos;t a member of any organization on Metorite
-            yet.
+            but that address isn&apos;t a member of any organization on{" "}
+            {productName()} yet.
           </p>
           <div className="mt-6 space-y-3">
             <div className="rounded-lg border border-border bg-secondary p-4">
               <p className="text-sm font-medium text-foreground">
-                My company already uses Metorite
+                My company already uses {productName()}
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
                 Don&apos;t create a duplicate — ask your organization&apos;s
@@ -102,7 +103,7 @@ function RouteGate({ children }: { children: React.ReactNode }) {
             </div>
             <div className="rounded-lg border border-border bg-secondary p-4">
               <p className="text-sm font-medium text-foreground">
-                Set up Metorite for my company
+                Set up {productName()} for my company
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
                 Creates a brand-new organization with you as its owner.
@@ -140,7 +141,7 @@ function RouteGate({ children }: { children: React.ReactNode }) {
         <p className="mt-2 text-sm text-muted-foreground">
           {suspended
             ? "Your membership is suspended or pending. An organization admin can reactivate it."
-            : "This part of Metorite isn't enabled for your account. An organization admin can grant access from Organisation → Members & roles."}
+            : `This part of ${productName()} isn't enabled for your account. An organization admin can grant access from Organisation → Members & roles.`}
         </p>
         <Link
           href="/chat"
