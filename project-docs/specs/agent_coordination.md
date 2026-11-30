@@ -2947,6 +2947,7 @@ They keep their own gates.
 - **Done when.** The four texts say the same five points.
 - **Fence.** Advisory (R7). The fence of `orchestration_playbook.md` §4 keeps HathiLabs rules out of the product text.
 - **Risk.** LOW. **Gate.** AGENT-SAFE. **Depends on.** SW-108.
+- **As built (task 4153), 2026-11-30.** The four texts say points 1, 2, 4 and 5: `kit/team-setup.md` (version 9), `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Point 3 (`dispatch_task`) is not in them. It waits for SW-108b, and SW-108b waits for the owner (Q23). The fence is `test_mcp_edge_prompts.py` `TestTheDispatchRule`.
 
 #### SW-115 · Kinds of lines, and the topology record
 
@@ -3498,3 +3499,4 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-21.** The agent-autoloop research for task 2506 (SW-0d). It adds §3.13, a hop limit in SW-95, retry in SW-78 and the row SW-38. It adds no code.
 - **2026-11-28, night.** SW-119 for task 4226. It adds the row "SW-119 · The system stages of SW-71, read (as built)" and one status line. It adds the read `work_stage.py`.
 - **2026-11-29.** SW-72 for task 4251, the first half. It rewrites the row SW-72: the box holds the key, the route only stores, and the read derives the stages. It folds the planned SW-119 row into the built names and repairs its verify row. It adds migration 538, the route `POST /releases`, the read `release_records` and the workflow job `release-record`.
+- **2026-11-30.** SW-108c for task 4153. It puts points 1, 2, 4 and 5 of the orchestrator rule in the kit, `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Point 3 waits for SW-108b.
