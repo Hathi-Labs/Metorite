@@ -328,8 +328,12 @@ _CHILD = re.compile(r"\bparent_run_id\b|\bkind\s*(?:=|<>|!=)\s*'(?:run|child)'")
 #: The statements of ``agent_summary.py`` that read a child run, sorted. Each
 #: reaches a child only through a run of the one ``seen`` text. AMR-7 (task
 #: 4208) adds ``_MAP_TREE_CHILDREN_SQL``, the sub-agent rows of ``detail=tree``.
+#: SF-10b (task 4386) adds ``_REVIEW_ROUNDS_SQL``, the review-round read. It
+#: also reads a record under a run that ``seen`` does not hold, so that the
+#: run makes its pull request incomplete. No column of that record leaves it
+#: (``test_agent_review_read_r8.py``).
 _CHILD_READS = ["_MAP_CHILDREN_SQL", "_MAP_CHILD_COUNTS_SQL", "_MAP_JOB_COUNTS_SQL",
-                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL"]
+                "_MAP_NODE_CHILDREN_SQL", "_MAP_TREE_CHILDREN_SQL", "_REVIEW_ROUNDS_SQL"]
 
 #: SW-116. The column of the kind of a job, as code reads it.
 _JOB = re.compile(r"\bjob_kind\b")
@@ -1182,8 +1186,9 @@ _REVIEW = re.compile(r"\breview_(?:verdict|round|pr)\b")
 class TestTheReviewRecordGrantsNothing:
     """WS-SF SF-10 (software_factory.md §5.3). The review record of a review
     job is display data. No visibility seam, run slot, claim gate or merge
-    gate reads it. The intended readers are the job code of ``agent_runs.py``
-    and the wire row of the edge."""
+    gate reads it. The intended readers are the job code of ``agent_runs.py``,
+    the wire row of the edge and, since SF-10b (task 4386), one statement of
+    ``agent_summary.py``: the review-round read."""
 
     def test_no_visibility_seam_reads_the_record(self) -> None:
         whole = [_GATEWAY / "authority.py", _ACB_COMMON / "db.py",
@@ -1224,7 +1229,26 @@ class TestTheReviewRecordGrantsNothing:
                     found.append(path.relative_to(_REPO).as_posix())
         assert found == [
             "apps/services/agent_edge/agent_edge/tools.py",
-            "apps/services/gateway/gateway/routes/projects/agent_runs.py"], found
+            "apps/services/gateway/gateway/routes/projects/agent_runs.py",
+            "apps/services/gateway/gateway/routes/projects/agent_summary.py"], found
+
+    def test_the_review_read_is_the_one_statement_that_names_the_record(self) -> None:
+        """SF-10b. In ``agent_summary.py``, only ``_REVIEW_ROUNDS_SQL`` names a
+        column of the record in a string. The reach rule and the ``seen`` text
+        never do, so a record grants no sight of a run. Mutation: add ``AND
+        r.review_pr IS NULL`` to ``_SEEN_RUNS_SQL``."""
+        namers = []
+        for node in ast.parse(_read(_GATEWAY / "agent_summary.py")).body:
+            joined = " ".join(sub.value for sub in ast.walk(node)
+                              if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
+            if not _REVIEW.search(joined):
+                continue
+            named = isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            namers.append(node.targets[0].id if named else f"<line {node.lineno}>")
+        assert namers == ["_REVIEW_ROUNDS_SQL"], namers
+        assert not _REVIEW.search(agent_summary._SEEN_RUNS_SQL)
+        for admin in (True, False):
+            assert not _REVIEW.search(agent_summary._reach_sql(admin)), admin
 
     def test_only_its_own_migration_names_the_record(self) -> None:
         """No later file indexes or reads a column of the record."""
