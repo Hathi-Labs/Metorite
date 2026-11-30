@@ -1428,7 +1428,8 @@ CARD_WRITE_KEY = "card_write"
 #: writes of the Field map (task 3953): ``crm_edit_field_rule``,
 #: ``crm_draft_mapping_plan`` and ``crm_restore_mapping_plan``. The answer and
 #: the dismissal of one setup question (task 3955): ``crm_answer_setup_question``
-#: and ``crm_dismiss_question``.
+#: and ``crm_dismiss_question``. One field and one section of a form of a
+#: Native CRM (task 3952): ``crm_edit_field`` and ``crm_edit_field_section``.
 #:
 #: **What is not here, on purpose** (:func:`is_held_off_write` holds them off).
 #: The class C Projects tools. Each is hard to undo or acts on many rows, so a
@@ -1447,7 +1448,10 @@ CARD_WRITE_KEY = "card_write"
 #: delete is class C (D169), as for ``crm_delete_status`` of task 3994.
 #: ``crm_change_setup_answer`` (P-3e) is a ``PUT`` that changes what each total
 #: of the whole org reads, and no owner decision keeps it. So a held chat drops
-#: all three. ``nudge_task`` tells another
+#: all three. Task 3952: ``crm_retire_field`` and
+#: ``crm_delete_field_section`` are class C, and ``crm_order_fields`` and
+#: ``crm_map_conversion_field`` act on a whole form or on the whole map of the
+#: org, so a held chat drops all four. ``nudge_task`` tells another
 #: person. ``add_report_recipient``, ``remove_report_recipient`` and
 #: ``set_report_schedule`` change who gets mail later, so they are paths out.
 #: ``attach_to_task`` moves a file of the chat onto a shared task. A store write
@@ -1605,6 +1609,16 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # answer in use (P-3e): two deletes (class C) and an org-wide PUT.
     "crm_answer_setup_question": _pin("question_id choice fields"),
     "crm_dismiss_question": _pin("question_id"),
+    # CRM-M2f (task 3952): one field or one section of a form of a Native CRM.
+    # Each card shows the row and each changed value before the write, and
+    # another change takes it back. The chat sends no type change, so no
+    # stored value of a record changes. The retire, the section delete, the
+    # order of a form and the lead conversion map are not here, so a held
+    # chat drops them.
+    "crm_edit_field": _pin(
+        "entity action label new_label field_type options required hidden "
+        "help_text section lookup_target"),
+    "crm_edit_field_section": _pin("entity action label new_label"),
 }
 
 #: The class C writes that a held chat keeps, each with its whole parameter
