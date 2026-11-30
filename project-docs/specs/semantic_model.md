@@ -29,7 +29,10 @@ names it. SEM-4 (task 3734) is built: a refused total names the most filled
 fields, and each refusal is counted. SEM-5 (task 3735) is built: the tool text
 says that a word is fine. SEM-3 (task 4279) is BUILT, dark: a lookup filter
 by name counts the one stored name that its words mean. SEM-8c (task 4349)
-is BUILT, dark: a saved question matches by the words of every script. Nothing else is
+is BUILT, dark: a saved question matches by the words of every script. SEM-22
+(task 4247) is BUILT, dark behind `CRM_TAX_ID_TERM_ORGS`: an admin certifies a
+text field of the companies as `tax_id`, and
+`routes/crm/questions.certified_tax_id_field` reads it. Nothing else is
 built.**
 
 The owner accepted D-SEM-1, 2, 4, 5, 6, 7, 9, 10 and 11 as recommended. The
@@ -656,7 +659,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4) | `gateway/connections/profiler_decide.py`, `crm_sync/terms.py` | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from the one list of `knowledge_graph.md` §3.1a, and a table that fits none stays unmapped | SEM-19 |
 | **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
 | **SEM-9b** (task 3781) | 3 | A member teaches the chat about a source. The lesson is the member's own at once. For the org it is a proposal that an admin accepts, on the one "Needs you" | `routes/crm/questions.py`, `gateway/connections/semantic_model.py`, `routes/shell/waiting.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `WAITING_ORGS` | `test_connection_teach_r8.py` (new): a lesson of member A does not reach member B until an admin accepts it | SEM-9, SEM-12 |
-| **SEM-22** (task 4247) | 3 | **Company intelligence rung 2 (KG-21).** An identifier term `tax_id` for a text field of CRM companies. An admin certifies it in the CRM term answers, the same store as the money terms (no second store). One read function gives the certified field key of an org, and KG-21's tax-id form reads it through that function. Found by KG-21: `crm_sync/terms.py` `candidates` and `routes/crm/questions.py` `write_term_answer` take money fields only | `crm_sync/terms.py`, `routes/crm/questions.py` | HIGH (fact writes) · AGENT-SAFE dark | `CRM_QUESTIONS_ORGS` | `test_crm_tax_id_term_r8.py` (new): an uncertified field gives no key, and org B reads no term of org A | SEM-9 |
+| **SEM-22** (task 4247) | 3 | **Company intelligence rung 2 (KG-21).** An identifier term `tax_id` for a text field of CRM companies. An admin certifies it in the CRM term answers, the same store as the money terms (no second store). One read function gives the certified field key of an org, and KG-21's tax-id form reads it through that function. Found by KG-21: `crm_sync/terms.py` `candidates` and `routes/crm/questions.py` `write_term_answer` take money fields only. **BUILT dark (2026-11-29).** No migration. The answer goes in `term_answers` of `zoho:questions`, under the one id `term:@company:tax-id`. So one org holds one certified field, and a second answer replaces the first. Only a text field of the companies (`crm_field_defs` entity `company`, not retired, not a system column) can be the answer. The words `gst`, `gstin`, `tax`, `vat`, `pan` and `tin` in a label or a key make a field a choice. Each other text field is an option, because the admin chooses. An admin answers through `/answer` or `/reply`, the routes and the guard of the money terms. A member's reply is a proposal only. "None of these" removes the answer. **The one read** is `routes/crm/questions.certified_tax_id_field(db, org)`. It gives the key, or None for no answer, a removed answer, a gone, retired or no longer text field, or the flag off. A new label on the same API key keeps the answer, because the answer stores the key and no label (a follow-up may store the label). **The flag** is `CRM_TAX_ID_TERM_ORGS` (default empty), with `CRM_QUESTIONS_ORGS` too, because production holds `CRM_QUESTIONS_ORGS` at `*` (§1). **Before the flip:** the CRM settings screen shows a `term` question with the copy of a money term. A UI slice must give the tax id question its own words | `crm_sync/terms.py`, `crm_sync/questions.py`, `routes/crm/questions.py`, `routes/crm/flags.py` | HIGH (fact writes) · AGENT-SAFE dark | `CRM_TAX_ID_TERM_ORGS` and `CRM_QUESTIONS_ORGS` | `test_crm_tax_id_term_r8.py` (new): an uncertified field gives no key, and org B reads no term of org A. `test_crm_tax_id_term.py` (new, no database): the candidates and the gates | SEM-9 |
 
 **Flags.** `SEMANTIC_MODEL_ORGS` (the CRM rungs) and `CONNECTION_MODEL_ORGS`
 (the connection rung). Both are `*_ORGS` flags, default empty, and both reload
@@ -1754,6 +1757,11 @@ bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_crm_questions_chat_r8.py tests/unit/test_waiting_seam_r8.py \
   tests/unit/test_crm_questions_r8.py tests/unit/test_crm_verified_queries_r8.py \
   tests/unit/test_crm_answer_first_r8.py -q
+
+# SEM-22 (hermetic first, then the R8 suite on a real database)
+uv run pytest tests/unit/test_crm_tax_id_term.py tests/unit/test_crm_questions.py \
+  tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py -q
+uv run pytest tests/unit/test_crm_tax_id_term_r8.py -p no:xdist -rs -q
 ```
 
 **The SEM-12 fences (R7).** Each test names the mutation that must turn it red.
