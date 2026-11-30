@@ -2217,6 +2217,15 @@ async def register_mcp_server(
     except mcp_registry.McpSwitchRefused as exc:
         # MCP-C2: both switches on, or the read-only key on an OAuth row.
         raise _mcp_switch_refusal(exc) from None
+    except mcp_registry.LinkRowConflict:
+        # LNK-1a (§3.8.7 rule a): a local connector holds this name, and a
+        # ``link`` row never takes a URL. The row stays as it was.
+        _log.info("mcp.register_link_conflict", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A local connector uses this name, and a local connector has no URL. "
+                   "Use a different name, or remove the connector first.",
+        ) from None
     except mcp_registry.OAuthUrlChange:
         # WS-54 IN-8a (review of #931): the token of an OAuth server is for
         # its URL. A new URL is another server, so the admin disconnects it

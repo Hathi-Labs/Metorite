@@ -55,6 +55,14 @@ and §7.3. The shape follows :mod:`gateway.connections.github`.
   and :data:`REFRESH_SLOTS` caps the steps of one process.
 * **No secret out.** No function here logs a header or puts one in an error.
   :class:`StoredServer` keeps the headers out of its ``repr``.
+* **A local connector row (WS-LNK, LNK-1a, §3.8.3, §3.8.7 rule a).** A row
+  with ``provider_meta.transport = "link"`` is a program on the customer's
+  machine. It has no URL and no header blob. Only :func:`save_link` writes
+  one. :func:`save` refuses the transport ``link``, and a URL register over a
+  ``link`` row raises :class:`LinkRowConflict`. :func:`save_link` over a URL
+  row raises :class:`LinkNameTaken`. Both writers take the name lock
+  (:data:`_NAME_LOCK_SQL`) before the row lock, so a name that holds no row
+  yet still gets one kind of row. Fence: ``test_connector_link_shape.py``.
 """
 
 from __future__ import annotations
@@ -92,6 +100,22 @@ MIGRATED_BY = "migrated-from-mcp-servers"
 #: The transports that may reach the registry. D85 refuses stdio.
 _HTTP_TRANSPORTS = frozenset({"http-sse", "http"})
 
+#: The transport of a local connector row (§3.8.3). Not in
+#: :data:`_HTTP_TRANSPORTS`, so :func:`save` and the register route refuse it.
+LINK_TRANSPORT = "link"
+
+#: The keys of ``provider_meta.connector`` of a ``link`` row (§3.8.3). Each is
+#: a display fact. :func:`save_link` refuses any other key.
+LINK_CONNECTOR_KEYS = frozenset({
+    "kind", "machine", "version", "domain", "notice_version", "notice_accepted_at",
+})
+
+#: The lock of one server name of one org, for the length of the transaction
+#: (LNK-1a). :func:`store.lock_row` cannot lock a row that does not exist yet,
+#: so without this lock a URL register and a pairing approval of a new name
+#: could each see no row, and the second upsert would replace the first row.
+_NAME_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
+
 # ``mcp_servers`` is exempt from RLS, so the ``organization_id`` predicate is
 # the boundary of each statement on it.
 #
@@ -123,6 +147,17 @@ _LEGACY_DELETE_SQL = (
 class OAuthUrlChange(ValueError):
     """A register tried to change the URL of an OAuth server. Disconnect it
     first, because its token is for the old URL (review of #931, P2 1)."""
+
+
+class LinkRowConflict(ValueError):
+    """A URL register named a server whose row is a local connector (§3.8.7
+    rule a). A ``link`` row never takes a URL, so the row stays as it was. The
+    register route answers 409."""
+
+
+class LinkNameTaken(Exception):
+    """A pairing approval named a server whose row is a URL server (§3.8.7
+    rule a). The URL row stays as it was. The approval route answers 409."""
 
 
 #: :class:`McpSwitchRefused` reasons (MCP-C2, item 32).
@@ -294,6 +329,18 @@ def _server(
 def _is_oauth(conn: store.Connection) -> bool:
     """True when the row holds OAuth tokens (WS-54 IN-8a)."""
     return (conn.provider_meta or {}).get("auth") == store.AUTH_OAUTH
+
+
+def _is_link(conn: store.Connection) -> bool:
+    """True when the row is a local connector (``transport = link``, §3.8.3).
+    The case and the spaces of the stored value do not matter."""
+    raw = (conn.provider_meta or {}).get("transport")
+    return str(raw or "").strip().lower() == LINK_TRANSPORT
+
+
+async def _lock_name(db: Any, org: str, name: str) -> None:
+    """Take the name lock of *name* in *org* until the transaction ends."""
+    await db.execute(text(_NAME_LOCK_SQL), {"key": f"mcp-name:{org}:{name}"})
 
 
 # ── The move of an old row (R6 expand) ──────────────────────────────────────
@@ -954,6 +1001,11 @@ async def save(
     An OAuth row (IN-8a) is not replaced. Its public keys merge in, and its
     tokens, ``auth`` and ``connected_by`` stay. A new *url* for it raises
     :class:`OAuthUrlChange`: the admin disconnects first (review of #931).
+
+    LNK-1a (§3.8.7 rule a): the transport ``link`` raises ``ValueError``, and
+    a row of that name that is a local connector raises
+    :class:`LinkRowConflict`. The check runs under the name lock and the row
+    lock, so the ``link`` row stays as it was.
     """
     if not NAME_RE.match(name or ""):
         raise ValueError("the MCP server name does not match the name rule")
@@ -961,7 +1013,10 @@ async def save(
         raise ValueError("an MCP server in the registry is http-sse with a url")
     org = _org(org)
     async with tenant_session(org) as db:
+        await _lock_name(db, org, name)
         locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
+        if locked is not None and _is_link(locked[0]):
+            raise LinkRowConflict(name)
         if always_confirm is None:
             # MCP-NC1 review (F7): keep the stored switch, under the row lock.
             always_confirm = locked is not None and _always_confirm(
@@ -989,6 +1044,61 @@ async def save(
     if conn is None:  # a replace always returns the row
         raise RuntimeError("the MCP server was not saved")
     return _server(conn, dict(headers or {}), with_headers=False)
+
+
+async def save_link(
+    db: Any,
+    org: str,
+    *,
+    name: str,
+    connected_by: str,
+    connector: Mapping[str, str],
+    label: str = "",
+) -> store.Connection:
+    """Write the ``link`` row of a local connector (§3.8.3, LNK-1a).
+
+    Only the pairing approval calls it. It uses the caller's session *db*,
+    which is ``tenant_session(org)``. It opens no session, and it does not
+    commit. It moves an old row of *org* first, takes the name lock, then the
+    row lock. A row of that name that is not a ``link`` row raises
+    :class:`LinkNameTaken`, and that row stays as it was. A ``link`` row of
+    that name is replaced in place, so its id stays.
+
+    The row has the transport ``link``, no ``url`` key and no blob. The
+    read-only key is on, "always confirm" is off, and the agent scope is
+    ``*``. ``connector`` holds the keys of :data:`LINK_CONNECTOR_KEYS` only. The
+    status is ``needs_reconnect`` until the program polls the link (§3.8.6).
+    """
+    if not NAME_RE.match(name or ""):
+        raise ValueError("the MCP server name does not match the name rule")
+    unknown = set(connector) - LINK_CONNECTOR_KEYS
+    if unknown:
+        raise ValueError("the connector holds a key that section 3.8.3 does not name")
+    org = _org(org)
+    await migrate_legacy(db, org)
+    await _lock_name(db, org, name)
+    locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
+    if locked is not None and not _is_link(locked[0]):
+        raise LinkNameTaken(name)
+    meta: dict[str, Any] = {
+        "label": label or name,
+        "transport": LINK_TRANSPORT,
+        "agent_scope": ["*"],
+        "always_confirm": False,
+        "read_only_key": True,
+        "connector": {str(k): str(v) for k, v in connector.items()},
+    }
+    # The upsert keeps the id of a row that exists, and sets the blob to NULL,
+    # so no header of an old row stays.
+    conn = await store.save_no_secret(
+        db, org, provider_for(name), OWNING_APP,
+        provider_meta=meta, connected_by=connected_by,
+    )
+    waiting = await store.set_status(db, org, conn.id, store.STATUS_NEEDS_RECONNECT, None)
+    if waiting is None:  # the row of this transaction always exists
+        raise RuntimeError("the local connector was not saved")
+    _log.info("mcp.link_saved", name=name)
+    return waiting
 
 
 async def set_always_confirm(org: str, name: str, value: bool) -> StoredServer | None:
