@@ -428,7 +428,7 @@ The owner accepted every default below in chat on 2026-10-10, with the words "go
 | D-EA-9 | Where members and admins manage connections | **Decided: owner, 2026-10-14, in chat.** Integrations opens to all members. Each member sees an AI agents view. `integrations:manage` sees all agent connections. The two stores stay apart. §5.4 | The owner suggested it on 2026-10-11. One place to see and revoke every connection |
 | D-EA-10 | Agent runs on a task, and the question an agent asks a member | **Decided: owner, 2026-10-14, in chat.** Take Plane's run, activity and signal model (§12.1). (1) Any member who can see the task may answer, and the pill names the run's member. (2) The waiting state is a marker beside the task status, not a new status. (3) The bell and a "Waiting on me" filter tell the member. Browser push waits for WS-51 S7. **Amended by D-EA-14 (decided 2026-11-06):** point (1) narrows to the task creator, the assignees, the run's member, and the roles owner, admin and manager | The owner asked that people and outside coding agents work together inside Metorite. The owner said "learn from Plane as much as possible" |
 | D-EA-11 | May a first-party client sign a member in again with no consent click | **Decided: owner, 2026-10-30 (Metorite task 1109).** Yes, for a client that an operator names in `agent_first_party_client_ids`, and only when the member already holds a live connection of that client whose scopes cover the request. A new approval of such a client replaces the member's older connection of it. The list is empty by default. §10.7 holds the rules and the threat analysis. Every other client keeps the consent page and its approve gate | The owner asked for a sign-in to Aroh with no hiccups. A member who already approved Aroh should not click Approve again on each device, and the list of connected agents should show one Aroh. The list is an operator setting and not the admin allow list of D-EA-8: it widens trust, so only the operator of the box sets it |
-| D-EA-14 | Who sees an agent question, and who may answer it | **Decided: owner, 2026-11-06, in Metorite (task 1788).** (1) "For me" lists an open question when the reader created the task, is an assignee, or is the run's member. (2) Those people, and a reader with the role owner, admin or manager, may answer. This amends D-EA-10 point (1). (3) The "Everyone" tab shows only to owner, admin and manager. (4) The task creator also gets the `agent_question` notification. (5) Each answer names who gave it. §12.8 holds the design | The owner asked for one surface for all the questions that wait on a person, with the project path. The owner asked that the task creator answer, and that a person higher up may answer too |
+| D-EA-14 | Who sees an agent question, and who may answer it | **Decided: owner, 2026-11-06, in Metorite (task 1788).** (1) "For me" lists an open question when the reader created the task, is an assignee, or is the run's member. (2) Those people, and a reader with the role owner, admin or manager, may answer. This amends D-EA-10 point (1). (3) The "Everyone" tab shows only to owner, admin and manager. (4) The task creator also gets the `agent_question` notification. (5) Each answer names who gave it. §12.8 holds the design. **Amended by D239 (owner, 2026-11-29, task 4346, answer `d44d9e1d`):** a fourth group may answer, the person that the agent names in `for` of `ask_on_task` (AP-16 of `waiting_on_me.md`). "For me" lists the question for that person with `why` `asked_you`, and that person gets the bell | The owner asked for one surface for all the questions that wait on a person, with the project path. The owner asked that the task creator answer, and that a person higher up may answer too |
 
 ### 6.1 The engineering decisions of the EA-3 audit (EA3-1 to EA3-8, 2026-10-11)
 
@@ -2025,7 +2025,7 @@ EA-6g adds two routes (EA3-40). `POST /projects/tasks/{task_id}/archive-request`
 |---|---|---|---|
 | `start_agent_run` | B | `task_id`, `external_link?`, `idempotency_key` | The run id and the status |
 | `post_agent_activity` | B | `run_id`, `type`, `body?`, `options?`, `allow_multiple?`, `action?`, `parameters?`, `idempotency_key` | The activity id and the new run status. `options` makes the `select` signal |
-| `ask_on_task` | B | `task_id`, `question`, `options?`, `allow_multiple?`, `idempotency_key` | A shortcut. It starts a run if the member has no open run on the task from this client, then writes the elicitation |
+| `ask_on_task` | B | `task_id`, `question`, `options?`, `allow_multiple?`, `idempotency_key`, `for?` | A shortcut. It starts a run if the member has no open run on the task from this client, then writes the elicitation. `for` names the person that the question is for (AP-16, D239) |
 | `get_agent_run` | A | `run_id`, `after?`, `wait_seconds?` (0 to 20) | The run, its derived state, and the activities after the cursor. The member's answer carries `selected` and the option labels |
 | `list_agent_runs` | A | `status?`, `needs_agent?`, `task_id?`, `cursor?` | The member's runs. A new session calls it with `needs_agent=true` first |
 | `finish_agent_run` | B | `run_id`, `summary?`, `idempotency_key` | The run with `completed` |
@@ -2665,6 +2665,12 @@ A clear also needs a change to the CHECK of `cleared_reason` and a second writer
 4. **The task creator also gets the `agent_question` notification**, once. The audience is the run's member, `task_audience()` and the creator. Two roles in one person give one notification.
 5. **Each answer names who gave it.** `pm_agent_run_activities.actor` already holds the member email of a `prompt` (`267_pm_agent_runs.sql`). The answer comment in the task timeline has the same author. The list and the run panel show "Answered by <name>". EA-18b adds that name to the answered state of the card. No migration is needed.
 
+**Amendment of D-EA-14 by D239 (owner, 2026-11-29, task 4346, answer `d44d9e1d`).** The owner said: "Circle, plus the owner, admins and managers. The named person may answer." An agent may name the person that a question is for, with `for` on `ask_on_task` (AP-16 of `waiting_on_me.md`). That person is a FOURTH group of points 1 and 2.
+
+"For me" lists the open question for the named person, and that person may answer it. `why` is `asked_you`, the first reason in the order, before `created`. With `AGENT_QUESTIONS_ORGS` on, the person also gets the `agent_question` bell (point 4). The person must be able to open the task. The person must also be in the circle of the task, or hold the role owner, admin or manager.
+
+`waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
+
 **Amendment of D-EA-10.** Point (1) of D-EA-10 read "Any member who can see the task may answer". D-EA-14 point 2 narrows it, and the §6 row says so. The typed archive approval (§12.1) stays narrower still: only the run's member answers it. D-EA-14 does not touch it.
 
 **The role mapping.** "Higher up" means an organization role, and not a permission. The role slugs are `owner`, `admin` and `manager`. `data:org:read` and `admin:members:read` are read permissions. The owner decided in Q5 that a read permission does not end the run of another member (H-409 item 2). The answer set keeps its role test.
@@ -2691,7 +2697,7 @@ So the list never offers a button that the route refuses. `person_may_end_sql` s
 
 Each address test compares with `lower()`, because `created_by` holds the actor as written. The role test stays in Python: `may_answer_run` reads `user.roles & {"owner", "admin", "manager"}`, and the list folds that one result into `can_answer`. The role test never goes into the SQL text.
 
-`why` takes the first true test in the order created, assigned, own agent.
+`why` takes the first true test in the order created, assigned, own agent. D239 puts `asked_you` before the three.
 
 `filters.agent_focus_clause("waiting")` holds an older copy of "the run's member or an assignee is me". With the flag on, it reads `person_may_answer_sql`, so "Waiting on me" and "For me" agree. With the flag off, it stays as it is.
 
@@ -3832,6 +3838,7 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
   2. `scripts/metorite_switch_org.sh` swaps the token in `box.env`, proves it with `whoami`, and logs the switch. It runs no `claude mcp` command.
   3. Fix round 1 (verifier and review, 2026-11-26). The checks of `box.env` run before a stop. The fix adds a `flock`, a signal trap, the address rule of `session-handoff.mjs` and no redirect. It also refuses a token that no org file holds, and it names the late sessions.
 - 2026-11-28 — MCP-2607 for task 4134. §5.3a pins the points of the 2026-07-28 revision, from the changelog, the transport page, the blog and SEP-2640. §12.5a replaces `Mcp-Session-Id` for that revision with a session header or a signed handle. The rows EA-3c-1 to EA-3c-6 (tasks 4155 to 4160) replace the one row EA-3c. No code.
+- 2026-11-29 — D239 amends D-EA-14 (task 4346, answer `d44d9e1d`). The person that an agent names in `for` of `ask_on_task` may answer, and "For me" lists the question for them with `why` `asked_you`. §6 and §12.8 say so. `waiting_on_me.md` AP-16 holds the build.
 
 ## 19. One manifest, two doors: every app over the MCP (MCP-P0, D136)
 
