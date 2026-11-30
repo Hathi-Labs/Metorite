@@ -178,6 +178,108 @@ class TestTheProviderTextHoldsNoKey:
         assert "ef1234" not in said
         assert "bad key" in said
 
+    def test_a_json_escaped_key_that_keeps_its_letters_is_removed(self):
+        """Task 2428: a JSON writer with ``ensure_ascii`` off keeps the "é"."""
+        from customer_console import main
+
+        secret = 'ab"cdéf1234567'
+        cred = router_mod.Credential(secret=secret, api_base=None, byok=False)
+        escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
+        said = main._try_provider_text(
+            self._failed('{"error": "bad key ' + escaped + '"}'), {"elevenlabs": cred}
+        )
+        assert escaped not in said
+        assert "cdé" not in said
+        assert "f1234567" not in said
+        assert "bad key [key]" in said
+
+    @pytest.mark.parametrize("form", ["quote_plus", "quote"])
+    def test_a_form_encoded_key_is_removed(self, form):
+        """Task 2428: a form body writes a space as "+", and a path keeps "/"."""
+        import urllib.parse
+
+        from customer_console import main
+
+        secret = "ab cd+ef/gh1234"
+        cred = router_mod.Credential(secret=secret, api_base=None, byok=False)
+        encoded = getattr(urllib.parse, form)(secret)
+        assert encoded != urllib.parse.quote(secret, safe="")
+        said = main._try_provider_text(
+            self._failed(f"body key={encoded} gave 401"), {"elevenlabs": cred}
+        )
+        assert encoded not in said
+        assert "gh1234" not in said
+        assert said == "body key=[key] gave 401"
+
+    @pytest.mark.parametrize("urlsafe", [False, True])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("plain", ["{}", ":{}", "{}:", "u:{}", "ops:{}", "admin1:{}"])
+    def test_a_base64_key_is_removed(self, plain, padded, urlsafe):
+        """Task 2428: a Basic header moves the key by the length of the user."""
+        import base64
+
+        from customer_console import main
+
+        secret = "sk?>key~value1234"  # Its base64 holds "+" and "/".
+        cred = router_mod.Credential(secret=secret, api_base=None, byok=False)
+        encode = base64.urlsafe_b64encode if urlsafe else base64.b64encode
+        enc = encode(plain.format(secret).encode()).decode()
+        enc = enc if padded else enc.rstrip("=")
+        said = main._try_provider_text(
+            self._failed(f"Authorization: Basic {enc} was refused"), {"elevenlabs": cred}
+        )
+        assert enc not in said
+        assert said == "Authorization: Basic [key] was refused"
+
+    def test_a_short_secret_leaves_unrelated_words_intact(self):
+        """Task 2428: a 5-letter key inside a longer word is not an echo."""
+        from customer_console import main
+
+        cred = router_mod.Credential(secret="abcde", api_base=None, byok=False)
+        said = main._try_provider_text(
+            self._failed("bad key abcde, tabcdef failed for model x (abcde)"),
+            {"elevenlabs": cred},
+        )
+        assert said == "bad key [key], tabcdef failed for model x ([key])"
+
+    @pytest.mark.parametrize(
+        "secret, echo",
+        [
+            ("abcde", "key=abcdex"),
+            ("abcde", "sk_abcde"),
+            ("abcde", "xabcde_"),
+            ("abcde", "abcde1"),
+            ("abcde", "xabcde"),
+            ("abc12", "tabc12f"),
+            ("ab-cd", "xab-cdx"),
+            ("abcde", "\u00b2abcde\u00b2"),
+            ("abcde", "\u00bdabcde\u00bd"),
+        ],
+    )
+    def test_a_short_secret_glued_on_one_side_still_goes(self, secret, echo):
+        """The task 2428 rule keeps a short key only when letters touch both ends."""
+        from customer_console import main
+
+        cred = router_mod.Credential(secret=secret, api_base=None, byok=False)
+        said = main._try_provider_text(self._failed(f"bad {echo} here"), {"elevenlabs": cred})
+        assert secret not in said
+        assert "[key]" in said
+
+    def test_a_short_secret_does_not_eat_the_marker(self):
+        """Task 2428: a key that is part of "[key]" leaves the marker whole."""
+        from customer_console import main
+
+        creds = {
+            "elevenlabs": router_mod.Credential(
+                secret="topsecretvalue1234567890", api_base=None, byok=False
+            ),
+            "sarvam": router_mod.Credential(secret="key", api_base=None, byok=False),
+        }
+        said = main._try_provider_text(
+            self._failed("bad topsecretvalue1234567890 here"), creds
+        )
+        assert said == "bad [key] here"
+
     def test_it_is_bounded(self):
         from customer_console import main
 

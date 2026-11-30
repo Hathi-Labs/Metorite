@@ -12,6 +12,21 @@ Send these five things from your session. The agent map then shows who works, wh
 
 For the whole session loop, read `kit/team-setup`.
 
+## What to send at each step
+
+A run is the record of your session on one task. `claim_task` gives its id as
+`agent_run_id`. Send that id as `run_id` in each later call.
+
+1. **You take a task.** Send your `role` with `claim_task`.
+2. **You lead a team.** Send `topology` with `set_run_plan`.
+3. **A check or a test run starts or ends.** Call `report_job`.
+4. **You will wait for more than 2 minutes.** Send `waiting` and name who holds the work.
+5. **A reviewer gives a verdict.** Send one review record with `report_job`.
+6. **The work enters the merge queue or a release.** Call `report_job` at each change.
+7. **You stop.** Send `handoff` and name who takes the work.
+
+The sections below give each field and its values.
+
 ## The wait
 
 Send `waiting` with `post_agent_activity` before a wait of more than 2 minutes. Only an activity of type `thought`, `action` or `response` takes `waiting`.
