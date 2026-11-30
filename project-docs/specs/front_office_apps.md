@@ -46,16 +46,18 @@
 13. "If you're setting up WhatsApp numbers, we should be able to use, say, the same WhatsApp number across different use cases (like sales, marketing, or customer support), or also have the option to have different phone numbers for those different actions. We need to be allowed to set those up accordingly."
 ```
 
-Quotes 6 to 13 came through metorite-78 on the same day. The comments of task 4414 hold quotes 6 to 10:
+Quotes 6 to 13 came through metorite-78 on the same day. The comments of task 4414 hold them:
 
 | Quote | Comment on task 4414 |
 |---|---|
-| 6, the ask for team bots | `964baf0e-94cc-4a71-893b-0b5c9e66df5d` |
+| 6, the ask for team bots | `964baf0e-907c-4dd5-a547-88e5fa49330e` |
 | 7, the answer to Q-group-1 and Q-group-2 (D241.5, D241.6) | `7fba47a6-34a5-45e9-9c1e-1d636555bc44` |
 | 8, the ask for media and storage (D241.7) | `a4da4f1d-98ea-4255-834f-a190a449fb2e` |
-| 9 and 10, the storage prices (D241.7) | `d2f9a2b0-b9dd-45bd-a805-b2f03911443f` |
-| 11 and 12, WhatsApp as the org's channel and the internal trial (D241.14, D241.15) | Chat at about 09:35 UTC, relayed by metorite-78 |
-| 13, the numbers and purposes of an org (D241.16) | Chat at about 09:40 UTC, relayed by metorite-78 |
+| 9, the storage prices (D241.7) | `d2f9a2b0-b9dd-45bd-a805-b2f03911443f` |
+| 10, the prices accepted (D241.7) | `3174ed1f-61b4-4111-b101-99c65ddb90cf` |
+| "all recommended", the answers to §8 (D241.8 to D241.13) | `e1ad21db-b705-411a-8782-a74c2565b56f` |
+| 11 and 12, WhatsApp as the org's channel and the internal trial (D241.14, D241.15) | `e6d3cb92-1f8e-422a-a926-6ed370646ba8` |
+| 13, the numbers and purposes of an org (D241.16) | Chat at about 09:40 UTC, relayed by metorite-78. No comment yet on 2026-11-30 |
 
 The two `...` marks of quote 6 are in the text as relayed. Quote 7 answers the questions Q-group-1 and Q-group-2 of this plan (§8.1). Quote 10 accepts the prices of §2.8.
 
@@ -127,8 +129,8 @@ These facts come from the use case of task 4414. They are the journey (UC §5), 
 | A change less than 24 hours before the slot | No refund. One free reschedule |
 | A no-show | One free reschedule |
 | The clinic cancels, or the call fails | A refund, or a new slot |
-| The consultation took place | No refund |
-| An in-person visit | The plan reads it as the same booking flow with no video link. The place comes from the settings |
+| A held consultation | No refund. The plan reads "held" as "the consultation took place" (not verified) |
+| An in-person visit | The plan reads it as the same booking flow with no video link, and the place from the settings (not verified) |
 
 The refund rows are the default values of the refund setting (FO-G7, D206.2). Each refund still asks on a card (O10).
 
@@ -152,7 +154,7 @@ The refund rows are the default values of the refund setting (FO-G7, D206.2). Ea
 | **Install settings** | The forms, the source tag of each link, the owner rule, the consent text version, the pipeline |
 | **Use-case sections** | UC §2 ("How patients arrive from the website"), §6.1 (read the typed message), §7 (the "fee shown" line), §15 (the typed message carries through) |
 
-**The amount never comes from a message.** A "fee shown" line in a typed WhatsApp message is a hint for staff only. The amount of a payment always comes from the catalog product (CRX-3a, D205.7) and the signed link (O4) that carries it. When the hint and the catalog differ, staff see both on the conversation, and the patient pays the catalog amount. Fence: `tests/unit/test_typed_message_parser.py` (planned, FO-49) holds a case where an edited fee line changes no amount.
+**The amount never comes from a message.** A "fee shown" line in a typed WhatsApp message is a hint for staff only. The amount of a payment always comes from the catalog product (CRX-3a, D205.7) and the signed link (O4) that carries it. When the hint and the catalog differ, staff see both on the conversation, and the patient pays the catalog amount. Fences: `tests/unit/test_payment_amount_source.py` (planned, FO-26, Rung 5) and `tests/unit/test_typed_message_parser.py` (planned, FO-49). Each holds a case where an edited fee line changes no amount.
 
 ### 2.4 (d) Meeting booking
 
@@ -168,7 +170,7 @@ The refund rows are the default values of the refund setting (FO-G7, D206.2). Ea
 | Part | Content |
 |---|---|
 | **What it does** | A member groups leads into a campaign, sends consented messages by mail or WhatsApp template, honours unsubscribe and sees the results of the campaign |
-| **Core blocks** | CRM campaigns (CRM-M8, task 1436), sends to outside people (O9, task 1514), mail merge (I3), the thank-you mail (CRM-M12, task 1440), consent and suppression (CRM-M11, task 1439), the purposes of O16 (task 2420) |
+| **Core blocks** | CRM campaigns (CRM-M8, task 4470), sends to outside people (O9, task 1514), mail merge (I3), the thank-you mail (CRM-M12, merged into task 1438), consent and suppression (CRM-M11, task 1439), the purposes of O16 (task 2420) |
 | **Install settings** | The sender (the org's own domain first, D174.5), the templates, the quiet hours, the consent purpose of each campaign |
 | **Use-case sections** | UC §4 puts marketing out of scope for the clinic. For a clinic, UC §6.1 and §13 add the medical advertising rule: no cure claim, no guarantee, no superlative, and the clinic approves each text |
 
@@ -197,7 +199,7 @@ The refund rows are the default values of the refund setting (FO-G7, D206.2). Ea
 |---|---|
 | **The seam** | The same bot seam as the customer bot: a bot is an install that acts as a `run_as` member, cut down to its allow list (D205.6). WS-WB is the product layer (D205.8). Group grants use the one grammar, `group:<slug>` (D12). WhatsApp is bots, and the inbox stays on hold (D205.3) |
 | **Shape 1: 1:1** | Each member chats with the bot alone. The member channel of `whatsapp_assistant_channel.md` exists today. Its status line holds its live state |
-| **Shape 2: a bot-owned group** | The bot makes the group, and people join by an invite link (`whatsapp_assistant_channel.md` §19.2 facts 1 to 3, read from Meta on 2026-11-09). A group holds 8 participants at most, and it needs an Official Business Account (OBA). The shared bot number makes the groups (Q-CHT-3, owner, 2026-11-08). D206.1 holds: a group bot runs only on a number whose business holds an OBA. The shared number needs the OBA of Hathi Labs, which owns it. An org's own API number needs the org's own OBA, later (D241.12) |
+| **Shape 2: a bot-owned group** | The bot makes the group, and people join by an invite link (`whatsapp_assistant_channel.md` §19.2 facts 1 to 3, read from Meta on 2026-11-09). A group holds 8 participants at most, and it needs an Official Business Account (OBA). The shared bot number makes the groups (Q-CHT-3, owner, 2026-11-08). D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. The shared number needs the OBA of Hathi Labs, which owns it. An org's own API number needs the org's own OBA, later (D241.12) |
 | **Shape 3: a larger team** | 1:1 fan-out on the bot, or a channel bot on Slack (CH-TEAM-6) or Microsoft Teams (new, FO-55, FO-56). Quote 7 decides Teams, and it supersedes the answer to Q-CHT-6. Google Chat is a non-goal (§10b) |
 | **An unofficial client** | Never for a customer. It breaks the WhatsApp terms and risks a ban (D122.2, D206.1). One bounded internal trial for the team of Hathi Labs is allowed (D241.15, below) |
 
@@ -238,7 +240,7 @@ FO-43 writes the change into `whatsapp_assistant_channel.md` §19.
 
 | # | Rule | Fence |
 |---|---|---|
-| TR1 | **Hathi Labs only.** The trial serves the own team of Hathi Labs. No customer gets it without a further owner decision | Advisory. The flag of T5 holds no org list for customers |
+| TR1 | **Hathi Labs only.** The trial serves the own team of Hathi Labs. No customer gets it without a further owner decision | Advisory. The flag of TR5 holds no org list for customers |
 | TR2 | **A dedicated company SIM.** The trial runs on a company number, never on the number of a person | Advisory. The owner provides the SIM (§7) |
 | TR3 | **A separate small service.** It shares no code path, token or secret with the Meta app (1026010120498250) or with its Tech Provider standing | `tests/unit/test_wa_trial_isolation.py` (planned, FO-70): the service holds no Meta credential, and imports no module of the Meta transport |
 | TR4 | **A transport only.** Its messages enter the same channel seam, the same policy (§2.7), the same audit and the same approvals as Rung 7. So a ban or a stop changes nothing else | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) |
@@ -247,7 +249,7 @@ FO-43 writes the change into `whatsapp_assistant_channel.md` §19.
 | TR7 | **A pinned notice** in each group says that a bot reads the group | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) |
 | TR8 | **Limits against a ban.** Age the number for 1 to 2 weeks first. Join only by the invite of a member. Answer only when a member tags or asks the bot. Send no broadcast. Keep a rate cap. Send plain text and images only, with no buttons and no lists | `tests/unit/test_wa_trial_transport.py` (planned, FO-71) for the tag rule, the rate cap and the message kinds. The age of the number is advisory |
 
-The trial amends the founder decision of July 2026 in `whatsapp_message_manager.md` ("official WhatsApp Business Platform only", "unofficial linked-device routes dropped"), for this trial only. It also amends D122.2 and the first sentence of D206.1 for this trial only.
+The trial amends the founder decision of July 2026 in `whatsapp_message_manager.md` ("official WhatsApp Business Platform only", "unofficial linked-device routes dropped"), for this trial only. It also amends D122.2 and D206.1 for this trial only. D206.1 reads "No unofficial driver for existing office groups. Group bots only for an organization with an Official Business Account." The OBA rule of D241.12 binds the Groups API, and the trial does not use that API.
 
 **Two numbers for a clinic.** A coexistence number cannot hold a group, because Meta offers groups only to API numbers with an OBA (§19.2 fact 1). So the clinic keeps its customer number on coexistence (Rung 6) and uses the shared bot number for its team (Rung 7).
 
@@ -278,6 +280,7 @@ The trial amends the founder decision of July 2026 in `whatsapp_message_manager.
 - **The cost check.** D108 storage costs $0.02 per GB, about $20 per TB a month. So a full pack keeps about a third of its price as margin.
 - **At 100%.** New uploads stop with a "buy more storage" step: a 413 with a reason and the next step (the Limit row of `seat_plans.md` §6). Nothing is deleted.
 - **The first live charge is an owner act** (§7, `CLAUDE.md` §3a rule 3).
+- **The owners of storage.** WS-PLN (epic 1273) owns PLN-15 and the packs. D108 owns the object store, and AROH-6 (task 4243) merged it with its setting off. Task 701 moves the bytes. D24a and D24d own the copies and the video cap, and C10a owns the org caps.
 
 ### 2.9 Org WhatsApp numbers, routes and purposes (D241.16, input to WB-0)
 
@@ -397,7 +400,7 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | External calendar read and write | `calendar_events_reminders.md` §8 | CE-10a, CE-11 | CE-10a built dark (`gateway/calendar_sync/`, `CALENDAR_SYNC_READ`). CE-13, the task blocks out, built dark (`calendar_sync/task_out.py`, `CALENDAR_SYNC_WRITE`). CE-11, an event out, specified | a, d |
 | Bookings block | `ai_studio.md` §20.5 item 11 | O11 | Specified | a |
 | Outside people | `ai_studio.md` O5 | Task 1510 | Specified | all |
-| Person match and merge | `ai_studio.md` O15 | Task 2419 | Specified | a, c |
+| Person match and merge | `ai_studio.md` O15 | Epic 2732 (task 2419 merged into it) | Specified | a, c |
 | Org number | `ai_studio.md` O6 | Task 1511 | Specified. A live number is an owner act | a, c |
 | Channel events and conversation runs | `ai_studio.md` O7 | O7 | Specified. After O6, H-328 and B6 | a, c, g |
 | Conversation steps | `ai_studio.md` O8 | O8 | Specified | a |
@@ -409,28 +412,28 @@ Each purpose has a bot with its allowed actions, a team (`group:<slug>`), hours 
 | Signed record links | `ai_studio.md` O4 | Task 1509 | Specified | a, d |
 | Automatic replies | `ai_studio.md` O18 | Task 2422 | Specified. Rule 4 is the fixed emergency reply | a |
 | Consent and suppression | `crm_conversational.md` CRM-M11 | Task 1439 | Specified. A lawyer reads the wording (D175.4) | all |
-| Consent for each purpose | `ai_studio.md` O16 | Task 2420 (board task not found 2026-11-30, see task 4414) | Specified | a, b, e |
+| Consent for each purpose | `ai_studio.md` O16 | Task 1439 (task 2420 merged into it) | Specified | a, b, e |
 | Field sensitivity | `ai_studio.md` C9 | Task 1417 | Specified | b |
 | Row rules | `ai_studio.md` C8a to C8e | C8a task 1416 | C8a built dark. C8b (the role map, after J2 task 1200) to C8e open. C8c binds search, C8d workflows (after B6), C8e the MCP door (after MCP-P2) | b |
-| Org caps and retention | `ai_studio.md` C10a, C10b, C25 | Tasks 3092, 3093, 2356 | C10a built dark. C10b waits on four owner decisions. C25 specified | b |
-| Suggest and confirm | `ai_studio.md` C21 | Task 2352 | Specified | b, f, g |
-| The consultation scribe | `ai_studio.md` B17 | Task 2341 | Specified. Later, outside the rungs | b |
+| Org caps and retention | `ai_studio.md` C10a, C10b, C25 | Tasks 3092, 3093. C25: no task, a line of epic 1138 (was 2356) | C10a built dark. C10b waits on four owner decisions. C25 specified | b |
+| Suggest and confirm | `ai_studio.md` C21 | No task, a line of epic 1138 (was 2352) | Specified | b, f, g |
+| The consultation scribe | `ai_studio.md` B17 | No task, a line of epic 1137 (was 2341) | Specified. Later, outside the rungs | b |
 | Lookup lists | `ai_studio.md` C19 | Task 2350 | Specified. The drug list of K9 | b |
 | Record history | `ai_studio.md` C4a-1, C4a-2, C4b | Tasks 3084, 3085, 3086 | Built dark | b |
-| Version lock and e-signatures | `ai_studio.md` C17, J8 | Tasks 2347, 2406 (board tasks not found 2026-11-30, see task 4414) | Specified. No row names an addendum | b |
+| Version lock and e-signatures | `ai_studio.md` C17, J8 | Tasks 4466 (C17, was 2347) and 4467 (the sign-off, was 2406). The board audit dropped J8 under D206.4 | Specified. No row names an addendum | b |
 | FHIR map | `ai_studio.md` I6 | Task 2403 | Built (`acb_common/studio_fhir.py`, fence `test_studio_fhir.py`). No caller yet | b |
 | Residency flag | `ai_studio.md` J10 | Task 2408 | Built (`acb_common/studio_residency.py`). No call site yet | b |
-| Clinic template | `ai_studio.md` K9 | Task 2412 (board task not found 2026-11-30, see task 4414) | Specified | a, b |
+| Clinic template | `ai_studio.md` K9 | Task 4465 (was 2412) | Specified | a, b |
 | Install consent screen | `ai_studio.md` J6 | J6a task 1426 | The model is built (`acb_common/studio_consent.py`). The screen is open | all |
 | Uninstall | `package_host.md` PKG-8e | Task 2222 (Done) | Built dark. It cascades away `package_field_value` and keeps no snapshot (`package_host.md` §5.3) | all |
 | Record files | `ai_studio.md` (migration 523) | none | Built: `studio_record_files.content` is BYTEA, with no encryption, a 10 MB cap and PDF, PNG and JPEG only. Task 701 (MT-1g) moves the bytes to the object store (§2.8) | b |
 | Photo re-encode | `ai_studio.md` D24a | Task 3343 | Built dark. A capture keeps 2048 px on its long side. D241.7 makes it the display copy beside the original (§2.8) | b |
-| Products and prices | `crm_complete.md` (planned), CRX-3a | Task 2736 | Specified. The catalog owns price (D205.7) | a |
-| Campaigns, forms, thank-you mail | `crm_conversational.md` CRM-M8, CRM-M10, CRM-M12 | Tasks 1436, 1438, 1440 (1436 and 1440: board tasks not found 2026-11-30, see task 4414) | Specified | c, e |
+| Products and prices | `crm_complete.md` (planned), CRX-3a | No task, a line of epic 2732 (was 2736) | Specified. The catalog owns price (D205.7) | a |
+| Campaigns, forms, thank-you mail | `crm_conversational.md` CRM-M8, CRM-M10, CRM-M12 | Tasks 4470 (CRM-M8, was 1436) and 1438 (CRM-M10, with the thank-you mail of CRM-M12 merged in, was 1440) | Specified | c, e |
 | Mail merge | `ai_studio.md` I3 | I3 | Specified | e |
 | Customer bots | `whatsapp_bots.md` (planned, WB-0) | Epic 2650, tasks 2651 to 2656, 2658, 2663, 2667, 2693, 2700 | Specified in the epic text | a, g |
 | Coexistence on a member number | `whatsapp_message_manager.md` §12 | WA-C2, WA-C3 | Built for a member number (migration 232). Not for an org number. D205.3 holds the inbox ingest on hold (FO-G8) | a |
-| Team channels | `whatsapp_assistant_channel.md` §19 | CH-TEAM-1 to CH-TEAM-6, tasks 2442 to 2447 (2445 and 2447: board tasks not found 2026-11-30, see task 4414) | Specified | g |
+| Team channels | `whatsapp_assistant_channel.md` §19 | CH-TEAM-1 to CH-TEAM-6, tasks 2442 to 2447. CH-TEAM-4 is now task 4468 (was 2445), and CH-TEAM-6 is task 4469 (was 2447) | Specified | g |
 | A run with no viewer | `ai_studio.md` B6 | B6a task 1413 | B6a reads built dark. Writes open | a, g |
 | App setup items | `personalization.md` §18 (D196) | Task 1341 | Specified | all |
 | The marketplace | `app_marketplace.md` (planned, MKT-0) | Epic 2818, task 2820 | Decided (D207). The spec is not written | all |
@@ -476,7 +479,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 | Form submit trigger | The Form trigger | Specified. The form trigger of E3 and the surfaces of O2. The record trigger E3-1 is built dark | E3, O2 | c |
 | Payment event trigger | A Stripe trigger, or a webhook | Specified. `payment.paid` and `payment.failed` (O10, O13) | O10, O13 | a |
 | Booking or calendar event trigger | Google Calendar and Cal.com triggers | Open. E12a is built dark, and it emits only `people.person.updated` (`gateway/core_events.py`, task 2379). No `calendar.*` event exists yet | E12 | a, d |
-| CRM change trigger | A HubSpot trigger | Specified. `crm.*` events (CRM-M14, task 1442) | CRM-M14 | c, e, f |
+| CRM change trigger | A HubSpot trigger | Specified. `crm.*` events (CRM-M14). Task 1442 was deleted on 2026-11-10, and its automation half is CRX-7 | CRM-M14 | c, e, f |
 | Wait until a time | The Wait node | Built. Up to 60 s inline, longer as a durable pause that survives a restart (`workflows_app.md` F3, §3.3a) | none | a, f |
 | Wait for an event, with a timeout | Wait "on webhook call" with a limit | In part. A human step waits for a task (E4, built dark). A one-time trigger has `expires_at` (OTW-1, task 3012). No node waits for event X with key K until time T and then takes a timeout branch | FO-W1 (new) | a (the slot hold, the unpaid reminder), g |
 | Branch on a condition | The IF node | Built. `BRANCHING_TYPES = {"condition"}` (`engine/graph.py:82`) | none | all |
@@ -495,7 +498,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 | Credentials for each org | The credential store | Built. `integration_connections` (V). A node never holds a secret (D4) | none | all |
 | Run log, replay and test mode | Executions, pinned data, retry | In part. Run history with the output of each node (F9) and a test run with a sample payload (F5) are built. The input of each node is U3 (open). No pinned sample data and no "run again from this input" | U3, FO-W4 (new) | all |
 | Versions and rollback | Workflow history | Built. Immutable versions and rollback (F6) | none | all |
-| A template gallery | Templates | Specified. E6 (§8.3a). The row cites task 1178, and a board search found no task | E6 | all |
+| A template gallery | Templates | Specified. E6 (§8.3a). Task 1178 is gone, and E6 is a line of epic 1140 | E6 | all |
 | Human approval | Wait for approval | Built. The approval node (F11). The human step (E4) is built dark | none | a, f, g |
 | Unattended runs as a named member | A credential owner | B6a reads built dark. B6 writes open. A task node is refused in an unattended run (`workflows_app.md` header). `WORKFLOW_UNATTENDED_ORGS` is owner-only | B6 | a, g |
 | Rate limits and credit caps | Concurrency settings | In part. 8 runs at once, 2 for each workflow (`service.py`). Credit caps and the kill switch are J3 (J3a built dark) | J3 | all |
@@ -504,7 +507,7 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 
 | Row | What | Tier | Build slice |
 |---|---|---|---|
-| FO-W1 | A wait node for one event that matches a key, with a deadline and a timeout branch. It reuses the match and the claim of OTW-1 | HIGH | FO-58 |
+| FO-W1 | A wait node for one event that matches a key, with a deadline and a timeout branch. OTW-1 (task 3012) has no code on `main`, so FO-58 depends on task 3012, or it builds the match and the claim itself | HIGH | FO-58 |
 | FO-W2 | A retry policy for each node: a count and a backoff, for a node that its catalog marks safe to repeat. Never for a write with no idempotency key | HIGH | FO-59 |
 | FO-W3 | A timeout for one node, below the ceiling of its type | STANDARD | FO-60 |
 | FO-W4 | Pinned sample data for each node, and "run again from the stored trigger input" in test mode | STANDARD | FO-61 |
@@ -530,6 +533,15 @@ Each gap gets one FO row in §10. The slice that builds it writes the row into t
 | **Rung 7 Internal team bots on WhatsApp** | An admin binds a bot-owned group of up to 8 people to a Metorite group and sets its policy. The bot answers a tagged request inside the policy, posts no restricted field, and parks each write for the asker. A test participant who maps to no member joins by a forwarded link, and the bot stops posting until the admin acts. On the trial transport, the bot answers a tag in an existing team group of Hathi Labs, inside the same policy | It reuses the bot seam of Rung 6 at once. The trial is only a transport into the same seam | FO-42 to FO-46, FO-70, FO-71 | 4462 |
 | **Rung 8 Team bots on Slack and Teams** | An admin installs the Slack app and the Teams app for a test org, binds one channel of each to a Metorite group, and the bot answers a mention inside the same policy. A mention from a guest gets no answer | Quote 7. It reuses the policy of Rung 7 for a team larger than 8 | FO-54 to FO-56 | 4463 |
 | **Rung 9 The growth pack** | A test org captures a lead from a form and from a WhatsApp click, books a sales meeting, sends a consented campaign with unsubscribe, and sees the inbound score and a follow-up draft | It needs the most new CRM rows, so it comes last. Lead capture is the first app that calls an outside host, so the host allow list rides here | FO-47 to FO-53, FO-62 | 4464 |
+
+**The other ladders.** The ladders that own these items place them later:
+
+- Booking: rung 5 of the Calendar ladder.
+- The marketplace: rung 6 of the Package Host ladder.
+- The outside-world apps: rung 9 of the Studio ladder.
+- The clinic pack: rung 8 of the WhatsApp ladder.
+
+WS-FO pulls the spec slices forward by the owner's answer to Q1 (D241.8, 2026-11-30). Each build slice stays a hand-off to its owning ladder (D204.10).
 
 **Storage packs ride on the WS-PLN ladder.** FO-69 (PLN-51) needs the catalog of PLN-1, the quota of PLN-15 and task 701. So it is a hand-off (D204.10) and not a WS-FO rung.
 
@@ -596,7 +608,7 @@ After task 666, each message template gets its approval, one for each text.
 
 ### 8.1 Decided on 2026-11-30
 
-The owner answered Q-group-1 and Q-group-2 with quote 7 (comment `7fba47a6-34a5-45e9-9c1e-1d636555bc44` on task 4414). At about 09:20 UTC, the owner answered the other questions in chat: "all recommended". metorite-78 relayed it in a comment on task 4414. D241 records each answer.
+The owner answered Q-group-1 and Q-group-2 with quote 7 (comment `7fba47a6-34a5-45e9-9c1e-1d636555bc44` on task 4414). At about 09:20 UTC, the owner answered the other questions in chat: "all recommended". metorite-78 relayed it in comment `e1ad21db-b705-411a-8782-a74c2565b56f` on task 4414. D241 records each answer.
 
 | # | Question | The owner's answer | What the plan does |
 |---|---|---|---|
@@ -607,7 +619,7 @@ The owner answered Q-group-1 and Q-group-2 with quote 7 (comment `7fba47a6-34a5-
 | **Q3** (D241.9) | Is lead generation inbound only? | "all recommended" | Yes. The non-goal on outbound sequences for cold outreach stays (§10b) |
 | **Q4** (D241.10) | Keep `http.request`, restrict it to an allow list of hosts for each org, or retire it? | "all recommended" | Restrict. An admin sets a list of hosts for each org, and `http.request` calls only a host on it, with no stored credential. An authenticated call goes through an API connection (D228). FO-62 builds it (FO-G18) |
 | **Q-group-3** (D241.11) | May the bot keep the messages of a bound group and act on them? CH-TEAM-4 item 5 keeps no group message, and it reads only on a tag | "all recommended" | Yes. The bot keeps them as channel events with the visibility of that channel, for a retention period that the admin sets. Each task or decision that it finds is a suggestion that a member accepts (C21). This amends CH-TEAM-4 item 5 (§2.7 rule 5, FO-46) |
-| **Q-group-4** (D241.12) | Which number runs the team bot? | "all recommended" | Metorite's shared bot number, for now (Q-CHT-3 stands). D206.1 holds: a group bot runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs, which owns it. An org's own API number, with the org's own OBA, can come later. The clinic keeps its customer number on coexistence, apart |
+| **Q-group-4** (D241.12) | Which number runs the team bot? | "all recommended" | Metorite's shared bot number, for now (Q-CHT-3 stands). D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs, which owns it. An org's own API number, with the org's own OBA, can come later. The clinic keeps its customer number on coexistence, apart |
 | **Q-group-5** (D241.13) | May the policy of a bound group show records to a participant who maps to no member? | "all recommended" | No. Such a join pauses the posts until an admin maps, approves or removes the participant, and a post holds no record while a guest is in the channel (§2.7 rule 7) |
 
 **Decided later on 2026-11-30.** At about 09:35 UTC, the owner decided two more points in chat (D241.14, D241.15). §1 item 12 and §2.7 hold them. At about 09:40 UTC, the owner gave the direction of D241.16 (§2.9).
@@ -644,6 +656,8 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | Rung 2 | The purge keeps clinical records and their files | `tests/unit/test_admin_member_purge.py` (V), widened by FO-11 |
 | Rung 2 | An outbound path of the record app calls the residency guard | `tests/unit/test_studio_residency.py` (V), widened by FO-12 |
 | Rung 2 | A clinic object gives no hit in search, chat retrieval, the MCP door or a workflow step, until C8c, C8d and C8e bind that path | `tests/unit/test_clinic_objects_held_out_r8.py` (planned, FO-63) |
+| Rung 3 | A locked record refuses an edit | `tests/unit/test_studio_version_lock_r8.py` (planned, FO-13) |
+| Rung 3 | A sign-off binds the signer, the time and the hash of the note | `tests/unit/test_studio_signoff_r8.py` (planned, FO-14) |
 | Rung 3 | A signed note never changes, and an addendum links to it | `tests/unit/test_studio_addenda_r8.py` (planned, FO-15) |
 | Rung 3 | An export of restricted values happens only through the copy path, with an audit row | `tests/unit/test_patient_copy_export_r8.py` (planned, FO-16) |
 | Rung 3 | The original stays at full resolution with no GPS, and the card shows the display copy | `tests/unit/test_media_originals.py` (planned, FO-67), beside `tests/unit/test_object_store.py` (V) |
@@ -681,7 +695,9 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 
 **Tier.** HIGH covers health data, money, identity, RLS and migrations (`next-ticket.md` step 1b). **Gate.** AGENT-SAFE means an agent builds and merges it. OWNER-GATE names the act that waits on the owner. A flag flip on a box is the `enforcement-flip` act, except `WORKFLOW_UNATTENDED_ORGS`, which only the owner flips.
 
-**Task.** A number alone is a task of epic 4425. "Hand-off (D204.10)" marks a task of another ladder, which that ladder owns. "Board task not found 2026-11-30, see task 4414" marks a cited task that a board search did not find. "Task: pending (4414)" means that metorite-78 makes the task.
+**Task.** A number alone is a task of epic 4425. "Hand-off (D204.10)" marks a task of another ladder, which that ladder owns. "Was n" names an old id that the board audit removed (task 3030, lookup in task 3378). "Task: pending (4414)" means that metorite-78 makes the task.
+
+**Tags.** The board tags each FO task `FO Rung n`. The tag `Rung n` belongs to the AI Studio ladder.
 
 | Id | Rung | Tier | What | Owning spec | Depends on | Gate | Done when | Task |
 |---|---|---|---|---|---|---|---|---|
@@ -692,21 +708,21 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | FO-4 | 1 | STANDARD | A tap on a booking opens the patient card. FO-4 writes its row into `one_record_card.md` | `one_record_card.md` | FO-2, FO-5 | AGENT-SAFE | A tap on a booking event opens the one record card of its contact, with four captures | 4428 |
 | FO-5 | 1 | STANDARD | Contacts read "Patients" in the clinic (PRN-1 to PRN-3) | `crm_platform.md` §3.4 | none | AGENT-SAFE | The done-when of PRN-1 to PRN-3 | 4358, 4359, 4360 (hand-off, D204.10) |
 | FO-6 | 1 | STANDARD | "Who is coming today?" gives booking cards in chat | `calendar_events_reminders.md` (CE-15) | FO-2 | AGENT-SAFE | The question gives one card for each booking of today, and no booking of another host | 4429 |
-| FO-7 | 2 | LOW | The K9 record section: the intake, note, photo set and outcome objects, linked to the contact, and the K9 row amended by D241 | `ai_studio.md` K9 | FO-0 | AGENT-SAFE | The section is merged, and K9 reads one gate in the index and in its row (§11 item 3) | 2412 (board task not found 2026-11-30, see task 4414). Task: pending (4414) |
+| FO-7 | 2 | LOW | The K9 record section: the intake, note, photo set and outcome objects, linked to the contact, and the K9 row amended by D241 | `ai_studio.md` K9 | FO-0 | AGENT-SAFE | The section is merged, and K9 reads one gate in the index and in its row (§11 item 3) | 4465 (was 2412) |
 | FO-8 | 2 | HIGH | C9: field sensitivity, encryption, the read audit and `[restricted]` in each tool result | `ai_studio.md` C9 | none | AGENT-SAFE | Each chat path over a restricted field holds `[restricted]`. Each read writes an audit row with no content | 1417 (hand-off, D204.10) |
-| FO-9 | 2 | HIGH | C8b: the role map at install, for the doctor and named staff | `ai_studio.md` C8b | J2 (task 1200) | AGENT-SAFE | The done-when of the C8b row: a member in no mapped subject reads nothing | 4430 |
+| FO-9 | 2 | HIGH | C8b: the role map at install, for the doctor and named staff | `ai_studio.md` C8b | J2 (task 1200) | AGENT-SAFE | The done-when of the C8b row: a member in no mapped subject reads nothing | 1416 (hand-off, D204.10). Task 4430 is a duplicate, and its delete waits on the owner |
 | FO-10 | 2 | HIGH | Restricted record files (FO-G1) | `ai_studio.md`, beside C9 | FO-8 | AGENT-SAFE | A restricted file is never stored in clear. Each read writes an audit row. No file reaches a model | 4431 |
 | FO-11 | 2 | HIGH | The purge keeps clinical records, their files and the booking store (FO-G4) | `ai_studio.md`, `package_host.md` | FO-2, FO-10 | AGENT-SAFE | A purge of a member leaves the clinical records, their files and the bookings | 4432 |
 | FO-12 | 2 | HIGH | J10: the residency guard on each outbound path of the record app | `ai_studio.md` J10 | FO-8 | AGENT-SAFE | Each outbound path of the record app calls the guard, and a refused region gets nothing | 2408 (hand-off, D204.10) |
 | FO-63 | 2 | HIGH | The hold-out: a clinic object gives no hit in `/shell/search`, `search_company` and chat retrieval, the MCP door or a workflow step. FO-64, FO-65 and FO-66 each lift it for one path | `ai_studio.md`, beside C8c | FO-7 | AGENT-SAFE | A third member finds nothing in search or in chat. An MCP agent and a workflow step read no clinic object | Task: pending (4414) |
-| FO-13 | 3 | HIGH | C17: the version lock | `ai_studio.md` C17 | C4a-1 | AGENT-SAFE | A locked record refuses an edit, and the refusal names the lock | 2347 (board task not found 2026-11-30, see task 4414). Task: pending (4414) |
-| FO-14 | 3 | HIGH | J8: e-signatures | `ai_studio.md` J8 | FO-13 | AGENT-SAFE | A signature binds the signer, the time and the hash of the record | 2406 (board task not found 2026-11-30, see task 4414). Task: pending (4414) |
+| FO-13 | 3 | HIGH | C17: the version lock | `ai_studio.md` C17 | C4a-1 | AGENT-SAFE | A locked record refuses an edit, and the refusal names the lock | 4466 (was 2347) |
+| FO-14 | 3 | HIGH | The sign-off of a note. The board audit dropped J8 under D206.4 (e-sign starts as an accept link), so the sign-off stays OPEN | `ai_studio.md` J8 | FO-13 | AGENT-SAFE | A sign-off binds the signer, the time and the hash of the note | 4467 (was 2406) |
 | FO-15 | 3 | HIGH | Addenda of a signed note, with a SHA-256 hash (FO-G2) | `ai_studio.md`, beside J8 | FO-14 | AGENT-SAFE | A signed note never changes. An addendum links to it, with its own author, time, signature and hash | 4433 |
 | FO-16 | 3 | HIGH | The patient copy in 72 hours: a request task, a PDF and a FHIR bundle, through the one audited export path (FO-G3) | `ai_studio.md` | FO-8, the Studio row D13a (the record layout of `render_pdf`, built dark), I6 | AGENT-SAFE | A request makes a task due in 72 hours. A named staff member approves the export. The PDF and the bundle download, and the audit holds the export | 4434 |
-| FO-67 | 3 | HIGH | Media originals (FO-G16, D241.7): the original in the object store, the D24a copy for display, GPS out with no loss. A restricted original stays encrypted (FO-10) | `artifact_management.md`, `ai_studio.md` D24a | Task 701 (MT-1g), FO-10 | AGENT-SAFE. `OBJECT_STORE_ENABLED` on a box is `enforcement-flip` | An upload keeps the original bytes at full resolution, with no GPS tag. The card shows the display copy. The patient copy holds the original | Task: pending (4414) |
+| FO-67 | 3 | HIGH | Media originals (FO-G16, D241.7): the original in the object store, the D24a copy for display, GPS out with no loss. A restricted original stays encrypted (FO-10) | `artifact_management.md`, `ai_studio.md` D24a | Task 701 (MT-1g, Backlog on 2026-11-30), FO-10. If task 701 has not landed when Rung 3 starts, FO-67 waits, and the Rung 3 demo leaves out its last sentence | AGENT-SAFE. `OBJECT_STORE_ENABLED` on a box is `enforcement-flip` | An upload keeps the original bytes at full resolution, with no GPS tag. The card shows the display copy. The patient copy holds the original | Task: pending (4414) |
 | FO-17 | 4 | LOW | MKT-0: `app_marketplace.md`, with D207 as its base | `app_marketplace.md` | FO-0 | AGENT-SAFE | The spec is merged and in `INDEX.md` | 2820 (hand-off, D204.10) |
 | FO-18 | 4 | HIGH | The store listing and the one-step install of a first-party app, with the setup wizard of its setup items (D196) | `app_marketplace.md`, `package_host.md` | FO-17, PKG-8b, task 1341 | AGENT-SAFE | A fresh org installs a listed app in one step, and the wizard asks for each setup item | 4435 |
-| FO-19 | 4 | STANDARD | J6b: the install consent screen | `ai_studio.md` J6 | PKG-8 | AGENT-SAFE | The screen lists each capability of the manifest before the install, with four captures | 4436 (J6a is task 1426) |
+| FO-19 | 4 | STANDARD | J6b: the install consent screen | `ai_studio.md` J6 | PKG-8 | AGENT-SAFE | The screen lists each capability of the manifest before the install, with four captures | 1426 (hand-off, D204.10). Task 4436 is a duplicate, and its delete waits on the owner |
 | FO-20 | 4 | HIGH | An uninstall keeps the data and offers an export: the snapshot of MKT-7 before `remove_install` | `package_host.md` PKG-8e, `app_marketplace.md` | FO-18 | AGENT-SAFE | An uninstall makes the snapshot first, keeps the Studio records and offers an export | 4437 (base: 2222, Done) |
 | FO-21 | 4 | STANDARD | "Online consultations" and "Patient records" as listed first-party apps | `ai_studio.md` K9 | FO-7 to FO-16, FO-18 | AGENT-SAFE | Both apps show in the store of a demo org and install in one step | 4438 |
 | FO-64 | 4 | HIGH | C8c: search binds the row rules. It lifts the hold-out of FO-63 for search and chat retrieval | `ai_studio.md` C8c | C5, FO-9, FO-63 | AGENT-SAFE | The done-when of the C8c row. A member finds only the records that the member can open | Task: pending (4414) |
@@ -719,11 +735,11 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | FO-27 | 5 | HIGH | O13: confirm on the signed provider event, exactly once | `ai_studio.md` O13 | `WORKFLOW_UNATTENDED_ORGS` (H-328 part (c) is built) | AGENT-SAFE build. OWNER-GATE: the flip of `WORKFLOW_UNATTENDED_ORGS` | A signed event confirms once. A replay and an unsigned event confirm nothing | 4441 |
 | FO-28 | 5 | HIGH | A hold across a payment, and a payment after the hold (FO-G5), on the wait node of FO-W1 | `calendar_events_reminders.md` (a BK row), `workflows_app.md` | FO-24, FO-26, FO-58 | AGENT-SAFE | A hold expires with its link. A late payment confirms only a slot that is still free. Else staff get a refund card | 4442 |
 | FO-29 | 5 | HIGH | Refund rules as data, and the refund card (FO-G7) | `calendar_events_reminders.md` (a BK row) | FO-26 | AGENT-SAFE | Each row of the refund table of §2.1a gives its outcome. Each refund is a card, and nothing refunds with no yes | 4443 |
-| FO-30 | 5 | HIGH | Prices for each currency and region on a catalog product (FO-G6) | `crm_complete.md` CRX-3a | none | AGENT-SAFE | A product holds a price for each of the five currencies, with a valid-from date. A link keeps the price of the moment that it was made | 4444 (extends 2736) |
+| FO-30 | 5 | HIGH | Prices for each currency and region on a catalog product (FO-G6) | `crm_complete.md` CRX-3a | none | AGENT-SAFE | A product holds a price for each of the five currencies, with a valid-from date. A link keeps the price of the moment that it was made | 4444 (CRX-3a is a line of epic 2732, was 2736) |
 | FO-31 | 5 | HIGH | O9: reminders and confirmations to the contact, in test only | `ai_studio.md` O9 | FO-57 | AGENT-SAFE in test. OWNER-GATE: the first live send to a real person | The two reminders of §2.1a reach a test contact. A suppressed contact gets none | 1514 (hand-off, D204.10) |
 | FO-32 | 5 | HIGH | Durable queued runs, so no booking is lost at a restart | `workflows_app.md` §8.4 | BO-20b, the owner flip of `INGESTION_CONSUMER` | AGENT-SAFE build. OWNER-GATE: the flip of `INGESTION_CONSUMER` | A run in flight survives a restart, and no booking is lost | 4405 (hand-off, D204.10) |
-| FO-57 | 5 | HIGH | B6: the writes of a run with no viewer, as the `run_as` member of the install, cut down to its `uses` | `ai_studio.md` B6 | B6a (built dark) | AGENT-SAFE build. OWNER-GATE: the flip of `WORKFLOW_UNATTENDED_ORGS` | A run with no viewer writes as its `run_as` member, inside its `uses`, and nothing more | 4445 (B6a was task 1413) |
-| FO-58 | 5 | HIGH | FO-W1: a wait for one event that matches a key, with a deadline and a timeout branch | `workflows_app.md` (FO-25) | FO-25, OTW-1 | AGENT-SAFE | The event takes the main branch once. At the deadline the run takes the timeout branch, and a late event does nothing | Task: pending (4414) |
+| FO-57 | 5 | HIGH | B6: the writes of a run with no viewer, as the `run_as` member of the install, cut down to its `uses` | `ai_studio.md` B6 | B6a (built dark) | AGENT-SAFE build. OWNER-GATE: the flip of `WORKFLOW_UNATTENDED_ORGS` | A run with no viewer writes as its `run_as` member, inside its `uses`, and nothing more | 1413 (hand-off, D204.10). Task 4445 is a duplicate, and its delete waits on the owner |
+| FO-58 | 5 | HIGH | FO-W1: a wait for one event that matches a key, with a deadline and a timeout branch | `workflows_app.md` (FO-25) | FO-25, task 3012 (OTW-1, no code on `main`), or its own match and claim | AGENT-SAFE | The event takes the main branch once. At the deadline the run takes the timeout branch, and a late event does nothing | Task: pending (4414) |
 | FO-59 | 5 | HIGH | FO-W2: a retry policy for each node | `workflows_app.md` (FO-25) | FO-25, task 4405 | AGENT-SAFE | A node that is safe to repeat retries with backoff, up to its count. A write with no idempotency key never retries | Task: pending (4414) |
 | FO-60 | 5 | STANDARD | FO-W3: a timeout for one node | `workflows_app.md` (FO-25) | FO-25 | AGENT-SAFE | A node stops at its own timeout. A setting above the ceiling of its type is refused | Task: pending (4414) |
 | FO-61 | 5 | STANDARD | FO-W4: pinned sample data, and a run again from the stored trigger input, in test mode. The clinic tests the whole flow in a sandbox before it goes live | `workflows_app.md` (FO-25) | FO-25 | AGENT-SAFE | A builder pins sample data on a node and runs again from the stored input. A test run sends nothing outside | Task: pending (4414) |
@@ -731,28 +747,28 @@ Each rule names its test file now. "(V)" means the file exists on `main`. "(plan
 | FO-33 | 6 | LOW | WB-0: `whatsapp_bots.md`, with coexistence on an org number and the bot pause | `whatsapp_bots.md` | FO-0 | AGENT-SAFE | The spec is merged and in `INDEX.md`. It holds FO-G8 with its echo rule | 2651 (hand-off, D204.10) |
 | FO-34 | 6 | HIGH | WB-1 to WB-5: the driver, the bot registry, the number setup, the customer bot runtime and the hand-over | `whatsapp_bots.md` | FO-33 | AGENT-SAFE build. OWNER-GATE: task 666 and a live number | The done-when of WB-1 to WB-5, on a test number | 2652, 2653, 2654, 2655, 2656 (hand-off, D204.10) |
 | FO-35 | 6 | HIGH | O6, O7 and O8: the org number, channel events and conversation steps | `ai_studio.md` | FO-57, `WORKFLOW_UNATTENDED_ORGS` | AGENT-SAFE build. OWNER-GATE: a live number | The done-when of the O6, O7 and O8 rows | 1511 (hand-off, D204.10). O7 and O8: task: pending (4414) |
-| FO-36 | 6 | HIGH | CRM-M11 and O16: consent and its purposes, before the intake | `crm_conversational.md`, `ai_studio.md` | FO-35 | AGENT-SAFE. A lawyer reads the wording (D175.4) | A test contact gives consent, with its time, before the intake. A send with no consent for its purpose is refused | 1439 (hand-off, D204.10). 2420 (board task not found 2026-11-30, see task 4414): task: pending (4414) |
+| FO-36 | 6 | HIGH | CRM-M11 and O16: consent and its purposes, before the intake | `crm_conversational.md`, `ai_studio.md` | FO-35 | AGENT-SAFE. A lawyer reads the wording (D175.4) | A test contact gives consent, with its time, before the intake. A send with no consent for its purpose is refused | 1439 (hand-off, D204.10), with task 2420 merged into it |
 | FO-37 | 6 | HIGH | Coexistence on an org number, and the bot pause on a staff echo (FO-G8) | `whatsapp_bots.md` | FO-34 | AGENT-SAFE build. OWNER-GATE: task 666 and a live coexistence number | An echo of a staff reply pauses the bot for that contact, and "Hand back" resumes it. No echo writes an inbox row | 4446 |
 | FO-38 | 6 | HIGH | Form-style intake: no model reads a restricted answer (FO-G9) | `ai_studio.md`, beside O8 | FO-8, FO-35 | AGENT-SAFE | Each intake answer lands in a restricted field, and no model reads it | 4447 |
 | FO-39 | 6 | HIGH | O18: automatic replies, the fixed emergency reply and no clinical answer | `ai_studio.md` O18 | FO-35 | AGENT-SAFE | The emergency word gets the fixed reply. A clinical question gets a staff draft, never an answer | 2422 (hand-off, D204.10) |
-| FO-40 | 6 | HIGH | Workflow logic nodes: switch, loop, merge, sub-workflow and the error path | `workflows_app.md` | FO-25 | AGENT-SAFE | The done-when of task 4404 | 4404 (hand-off, D204.10) |
-| FO-41 | 6 | HIGH | A workflow step that calls a connected MCP or connector tool, with the write gate | `workflows_app.md` | FO-25 | AGENT-SAFE | The done-when of task 4403. A write waits for the publish gate | 4403 (hand-off, D204.10) |
+| FO-40 | 6 | STANDARD | Workflow logic nodes: switch, loop, merge, sub-workflow and the error path | `workflows_app.md` | FO-25 | AGENT-SAFE | The done-when of task 4404 | 4404 (hand-off, D204.10) |
+| FO-41 | 6 | HIGH | A workflow step that calls a connected MCP or connector tool, with the write gate. HIGH, because it writes through connectors | `workflows_app.md` | FO-25 | AGENT-SAFE | The done-when of task 4403. A write waits for the publish gate | 4403 (hand-off, D204.10) |
 | FO-68 | 6 | HIGH | Video (FO-G16): a copy that a browser plays and a poster frame, served by range requests | `artifact_management.md` | FO-67 | AGENT-SAFE | A video upload gets a playable copy and a poster. The player seeks by range requests. A restricted video stays encrypted | Task: pending (4414) |
 | FO-72 | 6 | HIGH | Numbers, purposes and routes (D241.16, §2.9): any count of org numbers, the purposes of each number, the router and the consent per purpose | `whatsapp_bots.md` (WB-0) | FO-33, FO-34, QW-1 to QW-3 | AGENT-SAFE build. OWNER-GATE: task 666 and each live number | The tests T1 to T15 of §2.9 pass on test numbers | Task: pending (4414) |
 | FO-42 | 7 | HIGH | CH-TEAM-1: the team channel record and its check | `whatsapp_assistant_channel.md` §19 | none | AGENT-SAFE | The done-when of CH-TEAM-1, with done-when 2 unchanged | 2442 (hand-off, D204.10) |
 | FO-43 | 7 | HIGH | The channel policy with limits (a) to (e) of §2.7. It writes the change into §19 and brings §19.2 fact 6 up to date (FO-G13) | `whatsapp_assistant_channel.md` §19 | FO-42 | AGENT-SAFE | Each rule of §2.7 has its test file, and each one passes | 4448 |
 | FO-44 | 7 | HIGH | CH-TEAM-2: the post step | `whatsapp_assistant_channel.md` §19 | FO-42 | AGENT-SAFE build. OWNER-GATE: the first live send of each adapter | The done-when of CH-TEAM-2 | 2443 (hand-off, D204.10) |
-| FO-45 | 7 | HIGH | CH-TEAM-4: the forward path and the bot-owned group | `whatsapp_assistant_channel.md` §19 | FO-42, the OBA | AGENT-SAFE build. OWNER-GATE: the OBA and a live group | The done-when of CH-TEAM-4 | 2445 (board task not found 2026-11-30, see task 4414). Task: pending (4414) |
+| FO-45 | 7 | HIGH | CH-TEAM-4: the forward path and the bot-owned group | `whatsapp_assistant_channel.md` §19 | FO-42, the OBA | AGENT-SAFE build. OWNER-GATE: the OBA and a live group | The done-when of CH-TEAM-4 | 4468 (was 2445) |
 | FO-46 | 7 | HIGH | Channel ingestion as events with the channel's visibility (FO-G14, D241.11). It amends CH-TEAM-4 item 5 | `whatsapp_assistant_channel.md` §19 | FO-35, FO-45 | AGENT-SAFE | Group messages become channel events with the visibility of the channel. A job deletes them after the admin's period. A task from them waits as a suggestion | 4449 |
 | FO-70 | 7 | HIGH | The internal trial service (D241.15): a separate small service on whatsmeow, on a company SIM, with keys encrypted at rest and one flag, default off (§2.7 TR1 to TR6) | `whatsapp_assistant_channel.md` §19 | FO-42 | AGENT-SAFE build. OWNER-GATE: the company SIM, its pairing and the first flag flip | The service holds no Meta credential and shares no code path with the Meta transport. With the flag off it sends nothing | Task: pending (4414) |
 | FO-71 | 7 | HIGH | The trial as a transport into the channel seam: the policy of FO-43, the audit, the approvals, the pinned notice and the limits of §2.7 TR7 and TR8 | `whatsapp_assistant_channel.md` §19 | FO-70, FO-43 | AGENT-SAFE build. OWNER-GATE: the first group with real people | A tag in an existing team group gets an answer inside the policy. A message with no tag gets none. The rate cap holds, and no button or list goes out | Task: pending (4414) |
-| FO-54 | 8 | HIGH | CH-TEAM-6: the Slack app, installed for an org by OAuth, mentions in, posts out, and the channel policy | `whatsapp_assistant_channel.md` §19 | FO-43, FO-44 | AGENT-SAFE build. OWNER-GATE: the Slack app and its secrets | The done-when of CH-TEAM-6. A Slack Connect user in a channel pauses the posts | 2447 (board task not found 2026-11-30, see task 4414). Task: pending (4414) |
+| FO-54 | 8 | HIGH | CH-TEAM-6: the Slack app, installed for an org by OAuth, mentions in, posts out, and the channel policy | `whatsapp_assistant_channel.md` §19 | FO-43, FO-44 | AGENT-SAFE build. OWNER-GATE: the Slack app and its secrets | The done-when of CH-TEAM-6. A Slack Connect user in a channel pauses the posts | 4469 (was 2447) |
 | FO-55 | 8 | HIGH | The Teams app: the bot registration, and an install for an org with one admin consent, kept in `integration_connections` (FO-G15) | `whatsapp_assistant_channel.md` §19 | FO-43 | AGENT-SAFE build. OWNER-GATE: the Teams app registration and its secrets | An admin installs the app for a test tenant. `integration_connections` holds one row with the tenant id | 4450 |
 | FO-56 | 8 | HIGH | Teams: mentions in, posts out through `channel.post`, the channel policy, and the identity rules of FO-G15 | `whatsapp_assistant_channel.md` §19 | FO-55, FO-44 | AGENT-SAFE | A mapped member gets an answer inside the policy. An activity of another tenant is dropped. A guest gets no answer, and pauses the posts | 4451 |
-| FO-47 | 9 | HIGH | CRM-M8: campaigns | `crm_conversational.md` | none | AGENT-SAFE build. OWNER-GATE: the first live send to a real person | The done-when of CRM-M8 | 1436 (board task not found 2026-11-30, see task 4414). Task: pending (4414) |
+| FO-47 | 9 | HIGH | CRM-M8: campaigns | `crm_conversational.md` | none | AGENT-SAFE build. OWNER-GATE: the first live send to a real person | The done-when of CRM-M8 | 4470 (was 1436) |
 | FO-48 | 9 | HIGH | CRM-M10: forms with a source tag for each link | `crm_conversational.md` | FO-22, FO-47 | AGENT-SAFE | A form from a link makes or finds one contact, with its source tag | 1438 (hand-off, D204.10) |
 | FO-49 | 9 | STANDARD | The typed-message parser (FO-G10) | `crm_conversational.md` | FO-35 | AGENT-SAFE | The parser reads the page intent and the source tag. An edited fee line changes no amount | 4452 |
-| FO-50 | 9 | HIGH | CRM-M12: the thank-you mail | `crm_conversational.md` | FO-48, FO-36 | AGENT-SAFE build. OWNER-GATE: the first live send to a real person | The done-when of CRM-M12 | 1440 (board task not found 2026-11-30, see task 4414). Task: pending (4414) |
+| FO-50 | 9 | HIGH | CRM-M12: the thank-you mail | `crm_conversational.md` | FO-48, FO-36 | AGENT-SAFE build. OWNER-GATE: the first live send to a real person | The done-when of CRM-M12 | 1438 (hand-off, D204.10). The thank-you mail is an acceptance line of CRX-6, merged into 1438. Task 4471 is a duplicate, and its delete waits on the owner |
 | FO-51 | 9 | STANDARD | Meeting booking for sales, on the same engine, with the invite from the host's calendar (CE-11) | `calendar_events_reminders.md` (a BK row) | FO-24 | AGENT-SAFE. The CE-11 write flag on a box is `enforcement-flip` | A lead books a sales meeting from a link. The invite goes from the host's own calendar | 4453 |
 | FO-52 | 9 | STANDARD | The inbound lead score (FO-G12) | `crm_complete.md` | none | AGENT-SAFE | Each inbound lead gets a score with the reason of each point. A member gets no score | 4454 |
 | FO-53 | 9 | STANDARD | Follow-up drafts that a member approves, for inbound leads | `crm_complete.md` | FO-52, FO-31 | AGENT-SAFE | A draft waits for a member's yes, and nothing sends on its own | 4455 |
@@ -773,12 +789,12 @@ So a separate booking table needs BK-0 to amend the Time row of `building_blocks
 
 **Later, outside the rungs.**
 
-- B17, the scribe (task 2341).
+- B17, the scribe (no task, a line of epic 1137, was 2341).
 - C10b, retention (task 3093), after its four owner decisions.
-- C25, the legal hold (task 2356).
-- E6, the template gallery (task 1178, board task not found 2026-11-30, see task 4414).
+- C25, the legal hold (no task, a line of epic 1138, was 2356).
+- E6, the template gallery (no task, a line of epic 1140, was 1178).
 - O14, insights, such as the monthly view of UC §10.
-- O20, the team inbox (task 2424).
+- O20, the team inbox (task 2424 merged into task 2442).
 - Segments, A/B tests, and open and click tracking.
 
 ### 10a. Verification commands, Rungs 1 to 3
@@ -799,7 +815,8 @@ Run the R8 database first: `bash scripts/dev_db.sh`, then `eval "$(bash scripts/
 | FO-11 | `timeout 600 uv run pytest tests/unit/test_admin_member_purge.py tests/unit/test_booking_store_r8.py -q` |
 | FO-12 | `timeout 600 uv run pytest tests/unit/test_studio_residency.py -q` |
 | FO-63 | `timeout 600 uv run pytest tests/unit/test_clinic_objects_held_out_r8.py tests/unit/test_shell_search.py tests/unit/test_mcp_edge_app_door_r8.py -q` |
-| FO-13, FO-14 | The fence that the C17 row and the J8 row name when they are cut. Neither row names one today, so the slice names it first (R7) |
+| FO-13 | `timeout 600 uv run pytest tests/unit/test_studio_version_lock_r8.py -q` |
+| FO-14 | `timeout 600 uv run pytest tests/unit/test_studio_signoff_r8.py -q` |
 | FO-15 | `timeout 600 uv run pytest tests/unit/test_studio_addenda_r8.py -q` |
 | FO-16 | `timeout 600 uv run pytest tests/unit/test_patient_copy_export_r8.py tests/unit/test_studio_fhir.py -q` |
 | FO-67 | `timeout 600 uv run pytest tests/unit/test_media_originals.py tests/unit/test_object_store.py tests/unit/test_studio_capture_image.py -q` |
@@ -852,12 +869,16 @@ This PR fixes item 1 with D241 and the board text of item 9. It marks the ids of
 | 7 | The §2 row of WS-BK and `building_blocks.md` cite tasks 2677 to 2690, 2754, 2669, 2684, 2683 and 2682. Only task 2676 exists under epic 2675 | Board search on 2026-11-30 | BK-0 confirms or makes the slice tasks. This PR keeps the ids in the §2 row and the Clinic row, and marks them "not verified" |
 | 8 | The E4 index line reads "open", and its row says built dark on 2026-11-13 | `ai_studio.md` §14 Group E, `ai_studio_rows/E4.md` | Correct the index line |
 | 9 | Task 2852 reads Backlog, but D207 records the owner's approval of all its points. The §2 rows of WS-MKT and WS-OPS named the task as open decisions | `work_plan.md` §3 D207 | This PR corrects the two rows. Close the task |
-| 10 | Tasks 1178 (E6), 2412 (K9), 2347 (C17), 2406 (J8), 2420 (O16), 2445 (CH-TEAM-4), 2447 (CH-TEAM-6), 1436 (CRM-M8) and 1440 (CRM-M12) give no hit in a board search | Board search on 2026-11-30, task 4414 | The ids stay, marked "board task not found". The orchestrator confirms or makes them |
+| 10 | Tasks 1178 (E6), 2412 (K9), 2347 (C17), 2406 (J8), 2420 (O16), 2445 (CH-TEAM-4), 2447 (CH-TEAM-6), 1436 (CRM-M8) and 1440 (CRM-M12) give no hit in a board search | The board audit removed them (task 3030, lookup in task 3378) | §4.1 and §10 give each replacement or merge, with the old id as "was n" |
 | 11 | G17 is the save history of a draft app, not the history of a record | `ai_studio_rows/G17.md` | Cite C4a-1, C4a-2 and C4b for record history |
 | 12 | D24a keeps 2048 px on the long side of a capture, and a clinical photo needs its full resolution | `ai_studio_rows/D24a.md`, UC §6.2 | D241.7: FO-G16 keeps the original, and D24a makes the display copy (FO-67) |
 | 13 | `workflows_app.md` §1.4 still says that Metorite is an internal tool with no marketplace | `workflows_app.md` §1.4, D15, D207 | Refresh §1.4 in FO-25 |
 | 14 | Tasks 4403, 4404 and 4405 have no spec that names them | `workflows_app.md` | FO-25 |
 | 15 | `workflows_app.md` §13.4 refuses a `call_api` node, but `http.request` is built and calls any public host | `routes/workflows/tools.py` near lines 101 and 252 | D241.10: FO-62 restricts it to an allow list for each org |
+| 17 | Task 2442 and story 8 of epic 2650 keep the participant test for a post | The board, 2026-11-30 | D241.6 amends both, with limits (a) to (e) of §2.7. FO-43 brings the task text up to date |
+| 18 | Rule 7 of epic 2732 reads "It is not an EMR" | The board, 2026-11-30 | D241.1 amends it. The CRM keeps the contact, and K9 keeps the record |
+| 19 | D24a keeps 2048 px only, and D24d (task 3347) caps a video at 100 MiB | `ai_studio_rows/D24a.md`, `ai_studio_rows/D24d.md` | D241.7 amends both. The original stays at full resolution, and the re-encode is the display copy. The largest file follows the plan: 100 MB, 1 GB or 5 GB (`seat_plans.md` §3.1, PLN-14) |
+| 20 | The brief of 2026-11-02 on epic 477 asked for Apollo search, and CRX-10d restored enrichment | The board, 2026-11-30 | Under Q3 (D241.9), the enrichment of an INBOUND lead stays. A prospect SEARCH in Apollo for cold outreach is out. metorite-78 confirms this reading with the owner |
 | 16 | `whatsapp_assistant_channel.md` §19.2 fact 6 gives only "per-message pricing" for a group | Meta's group pricing page, read on 2026-11-30 | FO-43 brings fact 6 up to date (§2.7) |
 
 ---

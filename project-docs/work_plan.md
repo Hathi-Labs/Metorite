@@ -6654,13 +6654,14 @@ The later points come from the comments of task 4414, which hold the owner's wor
 
 | Points | The owner's words | Comment on task 4414 |
 |---|---|---|
-| The ask for team bots | `specs/front_office_apps.md` §0, quote 6 | `964baf0e-94cc-4a71-893b-0b5c9e66df5d` |
+| The ask for team bots | `specs/front_office_apps.md` §0, quote 6 | `964baf0e-907c-4dd5-a547-88e5fa49330e` |
 | D241.5, D241.6 | "1 plan Slack and Teams too, 2 admin policy decides" | `7fba47a6-34a5-45e9-9c1e-1d636555bc44` |
 | D241.7, the ask | "give better photo and video resolution. Orgs should be allowed to purchase storage plans with larger storage." | `a4da4f1d-98ea-4255-834f-a190a449fb2e` |
-| D241.7, the prices | "use industry standard prices for such storage products", then "this is fine" | `d2f9a2b0-b9dd-45bd-a805-b2f03911443f` |
-| D241.8 to D241.13 | "all recommended" (chat, about 09:20 UTC) | Relayed by metorite-78 on task 4414 |
-| D241.14, D241.15 | `specs/front_office_apps.md` §0, quotes 11 and 12 (chat, about 09:35 UTC) | Relayed by metorite-78 on task 4414 |
-| D241.16 | `specs/front_office_apps.md` §0, quote 13 (chat, about 09:40 UTC) | Relayed by metorite-78 on task 4414 |
+| D241.7, the prices | "use industry standard prices for such storage products" | `d2f9a2b0-b9dd-45bd-a805-b2f03911443f` |
+| D241.7, the prices accepted | "this is fine" | `3174ed1f-61b4-4111-b101-99c65ddb90cf` |
+| D241.8 to D241.13 | "all recommended" (chat, about 09:20 UTC) | `e1ad21db-b705-411a-8782-a74c2565b56f` |
+| D241.14, D241.15 | `specs/front_office_apps.md` §0, quotes 11 and 12 (chat, about 09:35 UTC) | `e6d3cb92-1f8e-422a-a926-6ed370646ba8` |
+| D241.16 | `specs/front_office_apps.md` §0, quote 13 (chat, about 09:40 UTC) | Relayed by metorite-78. No comment yet on 2026-11-30 |
 
 1. **D241.1: a clinic stores its medical records in Metorite.** The record is the patient record of K9 (D202.8). This amends the Clinic row of `specs/building_blocks.md` §4.2: "Not an EMR" goes.
 2. **D241.2: the legal clearances come after the build.** This orders the work. It lifts nothing. D174.6 holds, and real patient data waits on WS-37 and a lawyer (STU-Q11).
@@ -6677,6 +6678,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
    - CH-TEAM-1 done-when 2 ("A channel with an outsider shares no record at all") stays true.
 7. **D241.7: media at full resolution, and storage packs.**
    - The ORIGINAL photo and video stay at full resolution in the one object store (`acb_common/object_store.py`, `OBJECT_STORE_ENABLED`, D108). The D24a re-encode becomes the display copy. GPS comes out of the original with no loss. A video gets a copy that a browser plays and a poster frame, served by range requests. A restricted file is encrypted. Task 701 (MT-1g) comes first.
+   - The largest upload follows the plan of the seat: 100 MB, 1 GB or 5 GB (`specs/seat_plans.md` §3.1, PLN-14). This amends the 2048 px of D24a and the video cap of 100 MiB of D24d (task 3347).
    - Each tier keeps its storage allowance (PLN-15). An org may buy packs on top, through PLN-1 and the entitlement intersect. The prices are per org, plus GST:
      - 100 GB: $3 (₹249) a month, or $30 (₹2,490) a year.
      - 1 TB: $30 (₹2,499) a month, or $300 (₹24,990) a year.
@@ -6686,7 +6688,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
 9. **D241.9: lead generation is inbound only (Q3).** The non-goal on outbound sequences for cold outreach stays.
 10. **D241.10: `http.request` stays, restricted (Q4).** An admin sets an allow list of hosts for each org. The tool calls only a host on the list, with no stored credential. An authenticated call goes through an API connection (D228).
 11. **D241.11: a bot keeps the messages of a bound group (Q-group-3),** as channel events with the visibility of that channel. It keeps them for a retention period that the admin sets. Each task or decision that it finds is a suggestion that a member accepts (C21). This amends CH-TEAM-4 item 5.
-12. **D241.12: team groups run on the shared bot number of Metorite, for now (Q-group-4).** Q-CHT-3 stands. D206.1 holds: a group bot runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs. An org's own API number, with its own OBA, can come later.
+12. **D241.12: team groups run on the shared bot number of Metorite, for now (Q-group-4).** Q-CHT-3 stands. D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs. An org's own API number, with its own OBA, can come later.
 13. **D241.13: no record for a participant who maps to no member (Q-group-5).** The policy of a bound group never shows a record to such a participant. A join of that kind pauses the posts until an admin acts (D241.6 (d)).
 14. **D241.14: WhatsApp is the channel of the organization.** No "My WhatsApp" connects the WhatsApp of any person. D205.3 holds for a person, and the Message Manager inbox of a person stays on hold. WhatsApp in Metorite runs on org numbers, for sales, marketing, customer support, internal chats and coordination. The WS-FO apps and team bots are that channel.
 15. **D241.15: one bounded internal trial of an unofficial WhatsApp client (whatsmeow).** A team bot can then sit in existing WhatsApp groups of any size. The rules (`specs/front_office_apps.md` §2.7, TR1 to TR8):
@@ -6696,12 +6698,12 @@ The later points come from the comments of task 4414, which hold the owner's wor
     - It is only a transport into the channel seam, the policy, the audit and the approvals of Rung 7. So a ban or a stop changes nothing else.
     - One flag, default off, stops it. Its session keys are encrypted at rest. A pinned notice in each group says that a bot reads the group.
     - Limits against a ban. Age the number for 1 to 2 weeks first. Join only by a member's invite. Answer only a tag or a question. Send no broadcast. Keep a rate cap. Send plain text and images only.
-    - For the trial only, this amends the founder decision of July 2026 in `specs/whatsapp_message_manager.md`. That decision reads "official WhatsApp Business Platform only". It also amends D122.2 and the first sentence of D206.1 for the trial only.
+    - For the trial only, this amends the founder decision of July 2026 in `specs/whatsapp_message_manager.md`. That decision reads "official WhatsApp Business Platform only". It also amends D122.2 and both sentences of D206.1 for the trial only, because the trial uses no Groups API and no OBA.
 16. **D241.16: an org sets up its own WhatsApp numbers.** It may use one number for several purposes (sales, marketing, support and others), or a separate number for each. `specs/front_office_apps.md` §2.9 is the input to WB-0 (task 2651), which owns the design. QW-1 to QW-3 are open (§8.2 of that spec).
 
 **Proposed, not decided.** The designs of the record blocks (C9, C8b, restricted files) and of the tap that opens the patient card stay proposed until each owning spec lands.
 
-This decision flips no flag. It amends Q-CHT-6, CH-TEAM-4 item 5, D122.2 and D206.1 only where points 5, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
+This decision flips no flag. It amends Q-CHT-6, CH-TEAM-4 item 5, the D24a and D24d rows, D122.2 and D206.1 only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
 
 **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D238, the branch `ea18e-mt-fddfa15d` held D239 and the branch `ppl-spec-mt-8fb5c672` held D240.
 
