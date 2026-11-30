@@ -11938,6 +11938,10 @@ _ASK_INPUT: dict[str, Any] = {
         "external_link": _LINK_INPUT,
         "attachment_ids": _ATTACHMENT_IDS_INPUT,
         "idempotency_key": _KEY_INPUT,
+        "agent_label": _LABEL_INPUT,
+        "host": _HOST_INPUT,
+        "model": _MODEL_INPUT,
+        "host_kind": _HOST_KIND_INPUT,
         "for": {
             "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
             "description": (
@@ -12005,8 +12009,11 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
                                [str(i).lower() for i in args[IMAGES_INPUT]])
+    # Task 4594: the start carries the label and the place. Never ``role``.
+    place = {k: v for k, v in _place_body(args).items() if k != "role"}
     created, run = await _start(ctx, str(args["task_id"]), key,
-                                _str_or_none(args.get("external_link")))
+                                _str_or_none(args.get("external_link")),
+                                _str_or_none(args.get("agent_label")), place)
     run_id = _id(run.get("id"))
     if run_id is None:
         raise ToolError(TEXT_BUSY)
@@ -12054,6 +12061,7 @@ ASK_ON_TASK = Tool(
         " session, a later session must ask again, unless the run is yours."
         " The my_work text holds the rule."
         " Send external_link, an https link to your session, when you have one."
+        " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once. When the decision belongs to another"
         " person, such as the owner for a merge approval, a flip or money, or a"
@@ -12069,7 +12077,8 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for"},
+            ASK_FOR_INPUT: "for", "agent_label": "agent_label", "host": "host",
+            "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
     method="POST",

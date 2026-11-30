@@ -452,6 +452,18 @@ _DISPOSITION_RUNS_OFF = (
 
 
 #: CIV-14a. One sentence at the claim step, not in ``instructions()``.
+#: Task 4594 (MCP-HOST). The host rule of the server instructions. It goes right
+#: after :data:`LANE_RULE`, so it moves no safety or lane sentence. It holds no
+#: repo path, because the instructions go to each tenant. It agrees with
+#: :data:`_PLACE_HINT`. Owner, 2026-11-30: it names ``agent_label``, which
+#: the task-1803 decision kept out. Fence: ``test_mcp_edge_prompts.py``.
+HOST_RULE = (
+    " On each claim_task, start_agent_run and ask_on_task, send agent_label"
+    " (your session name), host (the name that your member chose for this"
+    " machine, else its host name), host_kind and model. A run with no host"
+    " shows \"Machine not named\" on the Agents map."
+)
+
 _LINK_HINT = (
     " When you have a link to your session, such as the Remote Control URL,"
     " pass it as external_link.")

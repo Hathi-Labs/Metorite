@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -225,6 +226,24 @@ class TestTheInstructionsSayWhatEachStageMeans:
                          "call record_outside_decision at once."):
             assert flat.index(sentence) + len(sentence) <= at, sentence
         assert flat.endswith(prompts.IMAGE_RULE)
+
+    @pytest.mark.parametrize("answer", [False, True])
+    def test_the_host_rule_follows_the_lane_rule_and_moves_no_kept_sentence(
+            self, monkeypatch, answer) -> None:
+        """Task 4594 (MCP-HOST). The host rule sits right after the lane rule.
+        Each safety sentence and the lane rule still end before the cut."""
+        monkeypatch.setattr(agent_oauth, "runs_enabled", lambda: True)
+        monkeypatch.setattr(agent_oauth, "answer_change_enabled", lambda: answer)
+        monkeypatch.setattr(mcp.prompts, "offered", lambda held: True)
+        flat = self._flat(mcp.instructions(("projects:read", "projects:write")))
+        lane = self._flat(prompts.LANE_RULE)
+        host = self._flat(prompts.HOST_RULE)
+        # One space joins the two rules. The host rule may pass the cut: only
+        # its start is in the first 4096 characters, and the lane rule is not.
+        assert flat.index(host) == flat.index(lane) + len(lane) + 1
+        assert flat.index(lane) + len(lane) < self.CUT
+        assert "agent_label" in host and "host_kind" in host and "Machine not named" in host
+        assert not re.search(r"[A-Za-z]:\\|/home/|\.claude|\.mjs", host)
 
     def test_with_runs_off_the_full_rule_follows_the_pr_rule_under_the_cut(
             self, monkeypatch) -> None:

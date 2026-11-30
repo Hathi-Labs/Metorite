@@ -1064,12 +1064,85 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
+#: Task 4594 (MCP-HOST). The newest other run of the same MCP session, the
+#: place and the label of it. Only a run with a host counts. The caller binds
+#: ``:sk`` (the session key) or ``:cid`` (the connection, for a call with no
+#: session key), and ``:since`` for the connection case. The index
+#: ``pm_agent_runs_member`` serves it. RLS keeps it in the bound tenant, and
+#: ``BOUND_ORG_SQL`` is defence in depth.
+_SESSION_PLACE_SQL = (
+    "SELECT r.agent_host, r.agent_host_kind, r.agent_label, r.agent_model"
+    "  FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.client_via = :via"
+    "   AND r.task_id IS NOT NULL AND r.parent_run_id IS NULL"
+    "   AND r.agent_host IS NOT NULL"
+    "   AND (CAST(:sk AS text) IS NULL OR r.session_key = CAST(:sk AS text))"
+    "   AND (CAST(:sk AS text) IS NOT NULL"
+    "        OR (r.connection_id = CAST(:cid AS uuid) AND r.created_at >= :since))"
+    "   AND (CAST(:skip AS uuid) IS NULL OR r.id <> CAST(:skip AS uuid))"
+    " ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+)
+
+#: Task 4594. A call with no session key reads a run of its connection only
+#: when that run is not older than this many hours.
+SESSION_PLACE_CONNECTION_HOURS = 12
+
+
+async def _session_place(db: Any, user: UserContext, place: AgentPlace,
+                         label: str | None, *, via: str, child: bool = False,
+                         skip_run: str | None = None) -> tuple[AgentPlace, str | None]:
+    """Task 4594 (MCP-HOST, owner 2026-11-30). A new run of an agent that sent
+    no host takes the host, the kind and the label of the newest OTHER run of
+    the same session (SW-7). A run with no session key falls back to the
+    connection, and only to a run that is at most
+    :data:`SESSION_PLACE_CONNECTION_HOURS` hours old.
+
+    The order of strength: the body, then the box name (:func:`_box_place`),
+    then this read. It fills only the fields that are ``None``: the host and
+    the kind together, then the label, then the model. With *child*, only the
+    host and the kind, never the label and never the model. A person's start
+    keeps its own rules, so it gets no read. It reads other runs only, so a
+    value that :func:`_clear_run_label` cleared on a run stays cleared.
+
+    Display data only: no gate, no holder rule and no session key reads it.
+    Fence: ``test_agent_run_place_model_r8.py``.
+    """
+    if getattr(user, "agent", None) is None:
+        return place, label
+    host_open = place.host is None and place.host_kind is None
+    if not host_open and (child or (label is not None and place.model is not None)):
+        return place, label
+    session = _agent_session(user)
+    connection = _agent_connection(user)
+    if session is None and connection is None:
+        return place, label
+    row = (await db.execute(text(_SESSION_PLACE_SQL), {
+        "me": _member(user), "via": via, "sk": session, "cid": connection,
+        "skip": skip_run,
+        "since": await _clock(db) - timedelta(hours=SESSION_PLACE_CONNECTION_HOURS),
+    })).fetchone()
+    if row is None:
+        return place, label
+    host, kind, model = place.host, place.host_kind, place.model
+    if host_open:
+        host, kind = row.agent_host, row.agent_host_kind
+    if not child:
+        if label is None:
+            label = row.agent_label
+        if model is None:
+            model = row.agent_model
+    return AgentPlace(host=host, model=model, host_kind=kind, role=place.role), label
+
+
 def agent_label_of(user: UserContext, value: str | None) -> str | None:
     """SW-7b. The cleaned ``agent_label`` of the body of a claim or a start.
 
     Only a signed agent names its own session. So a person's body that names
     a label is 422. The label comes only from that body, never from a header,
-    the token row or the connection.
+    the token row or the connection. Or, when the body names none, from the
+    newest run of the same session (owner, 2026-11-30, task 4594,
+    :func:`_session_place`).
     """
     if value is None:
         return None
@@ -3246,6 +3319,8 @@ async def start_agent_run(
         existing = await _gate_task(db, task_id, me, via=client_via,
                                     connection=own_connection, session=own_session)
         if existing is None:
+            # Task 4594: a new run of an agent session takes the place.
+            place, label = await _session_place(db, user, place, label, via=client_via)
             ts = await _clock(db)
             made = (await db.execute(text(_INSERT_RUN_SQL), {
                 "tid": task_id, "me": me, "cid": connection_id, "via": client_via,
@@ -3851,6 +3926,10 @@ async def start_child_run(
         if int(open_now or 0) >= MAX_OPEN_CHILDREN:
             raise HTTPException(status_code=429, detail=CHILD_CAP_REFUSED)
         place = await _box_place(db, user, place)
+        # Task 4594: a child takes the host and the kind of the session, never
+        # the label and never the model.
+        place, _ = await _session_place(db, user, place, label, via=parent.client_via,
+                                        child=True)
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
@@ -6148,6 +6227,7 @@ async def _agent_open_run(db: Any, user: UserContext, task_id: str, me: str,
         await _set_run_label(db, str(existing.id), label)
         await _set_run_place(db, str(existing.id), place)
         return str(existing.id), False
+    place, label = await _session_place(db, user, place or AgentPlace(), label, via=via)
     ts = await _clock(db)
     made = (await db.execute(text(_INSERT_RUN_SQL), {
         "tid": task_id, "me": me, "cid": str(user.agent.connection_id),  # type: ignore[union-attr]
