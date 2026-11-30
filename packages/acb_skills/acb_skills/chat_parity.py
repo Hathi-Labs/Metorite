@@ -205,7 +205,8 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     "P-7": ("Chat threads and the shell", ("chat", "shell"), (3115, 3903, 4012, 4013, 4014)),
     "P-8": ("Settings, Admin and Integrations", ("settings", "admin", "integrations"),
             (3102, 3925, 3107, 3935, 3936, 3108, 3109, 3932, 3990)),
-    "P-9": ("AI Studio", ("studio",), (3115,)),
+    # PAR-12 (task 4129): Keep, Restore, the version read and the tool gaps.
+    "P-9": ("AI Studio", ("studio",), (3115, 4129)),
 }
 
 #: The kinds of a request that is not a member's act. An exemption names one.
@@ -573,6 +574,15 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # that studio_delete_package sends, after its one card.
     "GET /api/studio/packages/{}/delete-preview": "studio_delete_package",
     "DELETE /api/studio/packages/{}": "studio_delete_package",
+    # PAR-12 (task 4129): the end-date bar of an app page sends Keep and Restore (PKG-10e-2).
+    # studio_delete_package with act keep or restore sends each, after the lifetime read.
+    "POST /api/studio/packages/{}/keep": "studio_delete_package",
+    "POST /api/studio/packages/{}/restore": "studio_delete_package",
+    # PAR-12: the Publish dialog reads one version (STU-G5). studio_package_get with a
+    # version sends it, and shows the outline only, as the dialog shows names only.
+    "GET /api/studio/packages/{}/versions/{}": "studio_package_get",
+    # PAR-12: the Tool gaps section of /studio (SBX-1b). studio_list_actions with gaps sends it.
+    "GET /api/studio/tool-gaps": "studio_list_actions",
     # STU-K1d (task 2967): the "Start from a ready app" section lists the templates and makes one.
     # studio_template_list sends the GET. studio_create_from_template sends the POST after its one card.
     "GET /api/studio/templates": "studio_template_list",
@@ -1166,14 +1176,6 @@ EXEMPT: dict[str, tuple[str, str]] = {
 
 #: An action -> the wave that gives the chat a tool for it.
 DEBT: dict[str, str] = {
-    # ── AI Studio ──
-    # PKG-10e-2 (task 2971): the end-date bar of an app page sends Keep and Restore. A later chat tool pays both.
-    "POST /api/studio/packages/{}/keep": "P-9",
-    "POST /api/studio/packages/{}/restore": "P-9",
-    # STU-G5: the Publish dialog reads the live version with its manifest. G1d (chat reads versions) pays it.
-    "GET /api/studio/packages/{}/versions/{}": "P-9",
-    # SBX-1b (task 3984): the Tool gaps section of /studio reads the gap view of the org. A later chat read tool pays it.
-    "GET /api/studio/tool-gaps": "P-9",
     # ── Tasks ──
     # The owner decides: retire the /tasks button, or build a tool with a card.
     "POST /api/tasks/ai/backfill-context": "P-1",
@@ -1438,7 +1440,7 @@ DEBT_CEILING: dict[str, int] = {
     "settings": 30,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. Paid by task 3108.
     "admin": 12,  # ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 4,  # MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932).
-    "studio": 4,  # J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). Paid by task 3115.
+    "studio": 0,  # J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
 }
 
 #: A UI file -> the most requests in it that the fence cannot read. A new
