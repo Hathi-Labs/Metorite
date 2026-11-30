@@ -108,7 +108,24 @@ APP_PREFERENCES: dict[str, dict[str, Any]] = {
     # removed the switch and the gate: the chat reads no preference now. The
     # key stays here, accepted and ignored, so an old client gets no 400
     # during a release (R6). A later release removes it.
-    "chat": {"summaries": True, "follow_up_suggestions": False},
+    "chat": {"summaries": True, "follow_up_suggestions": False, "voice_language": "auto"},
+}
+
+#: VLANG-1 (task 4553): the language the member speaks to the chat mic. The
+#: closed list of ``apps.chat.voice_language``. ``auto`` lets the speech
+#: service detect it. ``hi-IN`` is Hindi in Devanagari, and ``hinglish`` is
+#: Hindi in Roman letters. Every other code is a BCP 47 tag. The Console keeps
+#: its own copy of the table, because it imports no tenant package, and
+#: ``tests/unit/test_voice_language.py`` fails when the two differ.
+VOICE_LANGUAGES: tuple[str, ...] = (
+    "auto", "en-IN", "hi-IN", "hinglish", "ta-IN", "te-IN", "bn-IN", "mr-IN",
+    "kn-IN", "ml-IN", "gu-IN", "pa-IN",
+)
+
+#: The closed lists of the string preferences, by ``(app, key)``. A key that
+#: is not here and has a string default is a time (``HH:MM``).
+APP_PREF_CHOICES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("chat", "voice_language"): VOICE_LANGUAGES,
 }
 
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -119,11 +136,14 @@ def clock_time(value: Any) -> str | None:
     return value if isinstance(value, str) and _CLOCK.fullmatch(value) else None
 
 
-def _app_pref(value: Any, default: Any) -> Any:
+def _app_pref(value: Any, default: Any, choices: tuple[str, ...] | None = None) -> Any:
     """One stored preference, or its *default* when the shape is wrong. The
-    default sets the shape: a bool, or a ``HH:MM`` time."""
+    default sets the shape: a bool, a value of a closed list (*choices*), or
+    a ``HH:MM`` time."""
     if isinstance(default, bool):
         return value if isinstance(value, bool) else default
+    if choices is not None:
+        return value if isinstance(value, str) and value in choices else default
     return clock_time(value) or default
 
 
@@ -143,7 +163,10 @@ def _one_app(stored: Any, app: str) -> dict[str, Any]:
     declared = APP_PREFERENCES[app]
     stored = _as_dict(stored)
     stored = stored if isinstance(stored, dict) else {}
-    return {key: _app_pref(stored.get(key), default) for key, default in declared.items()}
+    return {
+        key: _app_pref(stored.get(key), default, APP_PREF_CHOICES.get((app, key)))
+        for key, default in declared.items()
+    }
 
 
 def all_app_prefs(raw: Any) -> dict[str, dict[str, Any]]:
@@ -175,6 +198,9 @@ def clean_app_prefs(value: Any) -> dict[str, Any]:
         if isinstance(declared[key], bool):
             if not isinstance(one, bool):
                 raise ValueError(f"{key} is true or false")
+        elif (app, key) in APP_PREF_CHOICES:
+            if not isinstance(one, str) or one not in APP_PREF_CHOICES[(app, key)]:
+                raise ValueError(f"{key} is one of {', '.join(APP_PREF_CHOICES[(app, key)])}")
         elif clock_time(one) is None:
             raise ValueError(f"{key} is a time from 00:00 to 23:59, as HH:MM")
         out[key] = one

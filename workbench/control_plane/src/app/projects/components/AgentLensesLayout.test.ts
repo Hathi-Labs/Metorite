@@ -229,6 +229,14 @@ describe("a person or a machine row on the desktop List (AMR-21)", () => {
     expect(count(out, 'aria-selected="true"')).toBe(1);
   });
 
+  it("selects the rows of the agents of a machine that the Machines panel picked (MCAP-3 on the List)", () => {
+    expect(rowPicked(person, null, new Set(["p:ana@x.test"]))).toBe(true);
+    expect(rowPicked(person, null, new Set(["s:other"]))).toBe(false);
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    const list = source.slice(source.indexOf(") : listOn && shape ? ("), source.lastIndexOf("<AgentGraphLens"));
+    expect(list).toContain("selectedIds={selectionNodeIds(model, selection, machinesOpen, pickedMachine)}");
+  });
+
   it("gives the list the dock of the canvas for a person: a machine row opens its person", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     const row = source.slice(source.indexOf("const onOutlineRow = useCallback"), source.indexOf("/** AMR-20: the host chip"));

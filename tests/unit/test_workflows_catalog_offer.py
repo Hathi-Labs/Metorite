@@ -1,7 +1,7 @@
 """WFC-2: a workflow offers ONE AI step, Ask Mira, and no specialist agent.
 
 Spec: ``project-docs/specs/ai_studio.md`` §14 row WFC-2 (task 3256). Decision:
-D223, PROPOSED in ``work_plan.md`` §3. Owner Q7 hides an integration row that
+D223 in ``work_plan.md`` §3 (the owner confirmed it on 2026-11-14). Owner Q7 hides an integration row that
 has no action.
 
 The OFFER shrinks, and the VALIDATION does not (R6 expand). So this file pins
@@ -29,14 +29,20 @@ R7 mutations (each one turns a test here red):
    tests fail.
 4. Make ``catalog._offered_integrations`` return every row:
    ``test_an_integration_with_no_action_is_hidden`` fails.
+5. Add a dynamic name to ``RETIRED_AGENT_NAMES`` of the workflows
+   ``types.ts``, or drop a name from it (WFC-2c):
+   ``test_the_inspector_list_of_retired_names_equals_the_registry_less_the_offer``
+   fails.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from itertools import pairwise
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -398,6 +404,29 @@ def test_the_retired_rule_keys_on_the_node_and_the_agent() -> None:
     assert codes(_graph(_agent_node("x", "made-up-agent"))) == []
     # With no stored graph, each retired node is new.
     assert copilot_mod.retired_agent_issues(stored, None, known)[0].code == "retired_agent"
+
+
+# ── 5b. The inspector's list of retired names (WFC-2c, task 4373) ───────────
+
+#: The copy of the retired names that the inspector reads.
+TYPES_TS = (
+    Path(__file__).resolve().parents[2]
+    / "workbench" / "control_plane" / "src" / "app" / "workflows" / "lib" / "types.ts"
+)
+
+
+def test_the_inspector_list_of_retired_names_equals_the_registry_less_the_offer() -> None:
+    """The inspector says "retired" only for a name of this list. Next.js
+    imports nothing outside its app, so the list is a copy. Mutation: add
+    ``lead-scorer-zq7`` to ``RETIRED_AGENT_NAMES``, or drop a name -> red."""
+    source = TYPES_TS.read_text(encoding="utf-8")
+    found = re.search(r"RETIRED_AGENT_NAMES[^=]*=\s*\[(.*?)\]", source, re.S)
+    assert found, "types.ts has no RETIRED_AGENT_NAMES list"
+    names = re.findall(r'"([^"]+)"', found.group(1))
+    registry = {str(a["name"]) for a in agent_mod._AGENT_REGISTRY}
+    assert sorted(names) == names, "keep RETIRED_AGENT_NAMES sorted"
+    assert set(names) == registry - catalog_mod.OFFERED_AGENTS
+    assert set(names) == set(LEGACY_NAMES)
 
 
 # ── 6. The validation does not change: an old graph still works ─────────────

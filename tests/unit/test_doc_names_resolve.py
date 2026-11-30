@@ -49,7 +49,6 @@ EXAMPLE_NAMES: frozenset[str] = frozenset(
         "SCRIPTS.md",
         "PLAYBOOK.md",
         # Specs that an epic writes in its first slice (INDEX.md section PLANNED, D205). Delete each name when its file lands.
-        "whatsapp_bots.md",
         "knowledge_shared.md",
         "crm_complete.md",
         "crm_connectors.md",

@@ -274,6 +274,12 @@ Each one is real at `ba6bbb7b6`. The last column names the slice that fixes it.
 The console links to the owning app for setup. It never repeats a connect flow
 that an app owns. This is the Email rule (D-EM-1) made general.
 
+**WhatsApp is the exception (D241.18, task 4535).** No page sends a member into
+the WhatsApp app. A number links to the API keys view of the console, and only its
+owner gets the link. That view disconnects the number. Another member sees the name
+of the owner and no link. The 409 of a disconnect follows the same rule. Fence:
+`tests/unit/test_integrations_connections_r8.py` and `connections.test.ts`.
+
 ### 3.2 One registry
 
 `integration_connections` holds every org-level and member-level connection

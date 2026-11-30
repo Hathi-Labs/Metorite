@@ -35,6 +35,25 @@ const full: Profile = {
   ],
 };
 
+describe("Voice input language (VLANG-1)", () => {
+  it("draws the row with Auto as the default, and no flag hides it", () => {
+    const html = draw({});
+    expect(html).toContain("Voice input language");
+    expect(html).toContain("Auto: detect it for me");
+  });
+
+  it("shows the saved language by its plain label", () => {
+    expect(draw({ voiceLanguage: "hi-IN" })).toContain("Hindi (हिंदी)");
+    expect(draw({ voiceLanguage: "hinglish" })).toContain("Hinglish (Hindi in English letters)");
+  });
+
+  it("saves through the handler of the view, with the code", () => {
+    const src = readFileSync(new URL("./AssistantPane.tsx", import.meta.url), "utf8");
+    expect(src).toContain("onVoiceLanguage");
+    expect(src).toContain("saveVoiceLanguage(value)");
+  });
+});
+
 describe("AssistantPaneView", () => {
   it("draws a skeleton while loading", () => {
     const html = draw({ status: "loading" });

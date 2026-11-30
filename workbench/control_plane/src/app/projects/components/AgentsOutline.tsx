@@ -109,6 +109,11 @@ export interface AgentsOutlineProps {
   /** AMR-21: the node id that the details show (`selectionNodeId`). Its row is selected. */
   selectedId?: string | null;
   /**
+   * MCAP-3 on the List: more node ids that the selection lights, the agents of
+   * the machine that the Machines panel picked (`selectionNodeIds`). Their rows are selected too.
+   */
+  selectedIds?: ReadonlySet<string>;
+  /**
    * AMR-21: the desktop List. A person row and a machine row open the details
    * through it, and only the chevron folds. Absent (the phone), a tap folds them.
    */
@@ -236,8 +241,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
 const SELECTABLE: ReadonlySet<OutlineRow["kind"]> = new Set(["person", "machine", "orch", "agent"]);
 
 /** AMR-21: true when the row is the node that the details show. */
-export function rowPicked(row: OutlineRow, selectedId: string | null): boolean {
-  return selectedId !== null && SELECTABLE.has(row.kind) && row.id === selectedId;
+export function rowPicked(row: OutlineRow, selectedId: string | null, selectedIds?: ReadonlySet<string>): boolean {
+  if (!SELECTABLE.has(row.kind)) return false;
+  return (selectedId !== null && row.id === selectedId) || (selectedIds?.has(row.id) ?? false);
 }
 
 /**
@@ -301,7 +307,7 @@ function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
 }
 
 export function AgentsOutline(props: AgentsOutlineProps) {
-  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, onOpenRow, focus = null, scrolled, bounded = false } = props;
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, selectedIds, onOpenRow, focus = null, scrolled, bounded = false } = props;
   const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
   // AMR-21: on the desktop List, a jump or a new Find scrolls its row into view, once each.
   const listRef = useRef<HTMLUListElement>(null);
@@ -361,7 +367,7 @@ export function AgentsOutline(props: AgentsOutlineProps) {
                   ? () => onOpenRow(row)
                   : () => onFold(foldId, false);
             // AMR-21: the row of the open node, as its node is selected on the canvas.
-            const picked = rowPicked(row, selectedId);
+            const picked = rowPicked(row, selectedId, selectedIds);
             return (
               <li
                 key={row.id}
