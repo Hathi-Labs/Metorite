@@ -3374,18 +3374,13 @@ export default function AgentChat({
               className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[16px] sm:text-sm text-foreground placeholder-muted-foreground focus:outline-none overflow-y-auto scrollbar-thin disabled:opacity-50 disabled:cursor-not-allowed glass:px-[18px] glass:pt-3.5"
               style={{ minHeight: "36px" }} />
             {/* Task 4419: the gray suggestion. It overlays the empty box, so the box
-                keeps its height. The line truncates. The chip does what Tab does,
-                for a phone that has no Tab key and for a mouse. */}
+                keeps its height. The line truncates. The chip of the bottom row does
+                what Tab does, for a phone that has no Tab key and for a mouse. */}
             {ghost && (
               <div data-chat-ghost="" className="pointer-events-none absolute inset-0 flex items-start gap-2">
-                <span aria-hidden="true" className="min-w-0 flex-1 truncate pl-3 pt-2.5 text-[16px] sm:text-sm text-muted-foreground glass:pl-[18px] glass:pt-3.5">
+                <span aria-hidden="true" className="min-w-0 flex-1 truncate pl-3 pr-3 pt-2.5 text-[16px] sm:text-sm text-muted-foreground glass:pl-[18px] glass:pr-[18px] glass:pt-3.5">
                   {ghost.text}
                 </span>
-                <Button type="button" variant="secondary" size="sm" icon="ArrowRightToLine" tabIndex={-1}
-                  aria-label="Tab: use the suggestion" onClick={acceptGhost}
-                  className="pointer-events-auto mr-1.5 shrink-0 self-center">
-                  Tab
-                </Button>
               </div>
             )}
             {ghost && <span id={ghostId} className="sr-only">{ghostDescription(ghost.text)}</span>}
@@ -3630,6 +3625,15 @@ export default function AgentChat({
                     ? { label: currentModelLabel, current: currentModel, groups: modelGroups, models: sortedModels, onPick: setCurrentModel }
                     : null}
                 />
+              )}
+              {/* Task 4419: the chip does what Tab does, for a phone that has no Tab
+                  key and for a mouse. It is one of this row's buttons, left of Send. */}
+              {ghost && (
+                <Button type="button" variant="ghost" size="sm" icon="ArrowRightToLine" tabIndex={-1}
+                  aria-label="Use the suggestion (Tab)" title="Use the suggestion (Tab)" onClick={acceptGhost}
+                  className={phoneChrome ? "h-11 shrink-0" : "h-8 w-8 shrink-0 !p-0"}>
+                  {phoneChrome ? "Tab" : null}
+                </Button>
               )}
               {/* While history loads, the button stays in place and is
                   disabled. It showed a second spinner, beside the one in the

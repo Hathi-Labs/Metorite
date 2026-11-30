@@ -163,9 +163,9 @@ const chatPosts = (page: Page) =>
 const feedGets = (page: Page) => page.evaluate(() => (window as unknown as { __feedGets: number }).__feedGets);
 const suggestionPosts = (page: Page) =>
   page.evaluate(() => (window as unknown as { __suggestionPosts: number }).__suggestionPosts);
-/** The gray suggestion in the box (task 4419), and the chip beside it. */
+/** The gray suggestion in the box (task 4419), and the chip in the bottom row. */
 const ghost = (page: Page) => panel(page).locator("[data-chat-ghost]");
-const chip = (page: Page) => ghost(page).getByRole("button", { name: /^Tab/ });
+const chip = (page: Page) => panel(page).getByRole("button", { name: "Use the suggestion (Tab)" });
 
 async function openHome(page: Page, width: number, height: number, opts: InstallOptions) {
   await page.setViewportSize({ width, height });
@@ -331,9 +331,20 @@ test.describe("the starter pills are action prompts from the member's feed (WS-6
     await openPanel(page);
     await askAndRead(page);
     await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    // The chip is in the bottom row, left of Send, at the same height.
+    const send = panel(page).getByRole("button", { name: "Send", exact: true });
+    const before = (await send.boundingBox())!;
+    const chipBox = (await chip(page).boundingBox())!;
+    expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(before.x + 1);
+    expect(Math.abs(chipBox.y + chipBox.height / 2 - (before.y + before.height / 2))).toBeLessThan(8);
     await composer(page).focus();
     await page.keyboard.press("Escape");
     await expect(ghost(page)).toHaveCount(0);
+    await expect(chip(page)).toHaveCount(0);
+    // Hiding the chip does not move Send.
+    const after = (await send.boundingBox())!;
+    expect(Math.abs(after.x - before.x)).toBeLessThan(1);
+    expect(Math.abs(after.y - before.y)).toBeLessThan(1);
     await expect(composer(page)).toHaveValue("");
     // No gray text: Tab leaves the box.
     await page.keyboard.press("Tab");

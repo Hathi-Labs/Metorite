@@ -134,8 +134,8 @@ describe("AgentChat wiring", () => {
     expect(src).toMatch(/onPaste=\{\(e\) => \{\s*if \(ghostBase\) setGhostHidden/);
     expect(src).toContain("aria-describedby={ghost ? ghostId : undefined}");
   });
-  it("draws a chip with the label Tab, not a swipe", () => {
-    expect(src).toMatch(/icon="ArrowRightToLine"[\s\S]{0,200}onClick=\{acceptGhost\}[\s\S]{0,200}Tab\s*<\/Button>/);
+  it("draws a chip in the bottom row that does what Tab does, not a swipe", () => {
+    expect(src).toMatch(/icon="ArrowRightToLine"[\s\S]{0,200}onClick=\{acceptGhost\}[\s\S]{0,200}"Tab" : null\}\s*<\/Button>/);
   });
 });
 
