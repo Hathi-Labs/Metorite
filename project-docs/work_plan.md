@@ -6704,7 +6704,7 @@ The later points come from the comments of task 4414, which hold the owner's wor
      - Each dollar amount has one rupee value. The 1 TB row is the accepted pair: $30 is ₹2,499, and $300 is ₹24,990.
    - At 100%, new uploads stop with a "buy more storage" step (413), and nothing is deleted. The first live charge is an owner act. `specs/seat_plans.md` PLN-51 holds the row.
 8. **D241.8: the order (Q1).** Write the owning-spec slices now. They are FO-1 (BK-0), FO-7 (the K9 record section), FO-17 (MKT-0), FO-25 (workflow parity) and FO-33 (WB-0). Build Rungs 1 to 3 on one lane after the software factory demo, task 4312.
-9. **D241.9: lead generation is inbound only (Q3).** The non-goal on outbound sequences for cold outreach stays. The owner confirmed the reading at about 09:55 UTC ("yes that's right"): the enrichment of an inbound lead stays (CRX-10d), and a prospect search in Apollo for cold outreach is out.
+9. **D241.9: lead generation is inbound only (Q3).** The non-goal on outbound sequences for cold outreach stays. The owner confirmed the reading at about 09:55 UTC ("yes that's right"). The enrichment of an inbound lead stays (CRX-10d). A prospect search in Apollo for cold outreach is out.
 10. **D241.10: `http.request` stays, restricted (Q4).** An admin sets an allow list of hosts for each org. The tool calls only a host on the list, with no stored credential. An authenticated call goes through an API connection (D228).
 11. **D241.11: a bot keeps the messages of a bound group (Q-group-3),** as channel events with the visibility of that channel. That visibility is the bound `group:<slug>` (D12). It keeps them for a retention period that the admin sets. Each task or decision that it finds is a suggestion that a member accepts (C21). This amends CH-TEAM-4 items 4 and 5 and its done-whens 5, 7 and 8.
 12. **D241.12: team groups run on the shared bot number of Metorite, for now (Q-group-4).** Q-CHT-3 stands. D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs. An org's own API number, with its own OBA, can come later.
@@ -6729,9 +6729,9 @@ The later points come from the comments of task 4414, which hold the owner's wor
     - QW-2: a purpose sees a summary and the open items of the history of another purpose with the same contact. The full history needs a grant.
     - QW-3: consent is per purpose. STOP stops marketing on all the numbers of the org, and service messages go on.
 
-**Proposed, not decided.** The designs of the record blocks (C9, C8b, restricted files) and of the tap that opens the patient card stay proposed until each owning spec lands.
+**Proposed, not decided.** The designs of the record blocks (C9, C8b, restricted files) and of the tap that opens the patient card stay proposed. Each one waits until its owning spec lands.
 
-This decision flips no flag, and it does not change the live "My WhatsApp" pane (QW-4 is open). It amends Q-CHT-6, CH-TEAM-4 items 4 and 5, the D24a and D24d rows, D122.2 and D206.1 only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
+This decision flips no flag, and it does not change the live "My WhatsApp" pane (QW-4 is open). It amends Q-CHT-6, CH-TEAM-4 items 4 and 5, the D24a and D24d rows, D122.2 and D206.1. Each amendment applies only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
 
 **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D239 (AP-16, task 4346), and the branch `ppl-spec-mt-8fb5c672` held D240.
 
