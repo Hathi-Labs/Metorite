@@ -2127,21 +2127,28 @@ The note stays until the session that holds the task reads it with `get_task_con
   3. Else no run.
 
   The SQL names `r.task_id = :tid AND r.task_id IS NOT NULL`. So it never finds a child run or an app run, and the fence `test_every_pm_agent_runs_query_names_its_subject` passes. The rule does not read `started_by`. A member who queues work for an agent (EA-12d) writes the member's email into `started_by`, and the agent then does the work on that run. A rule on `started_by LIKE 'mcp:%'` misses that run.
-- **The edge cases (G2).** The route reads the run state on the LOCKED run. The rows of the table are in order of precedence, and the first row that matches wins. So a dead connection wins over each status, and an open question wins over each status that is left.
+- **The edge cases (G2).** The route reads the run state on the LOCKED run. The rows of the table are in order of precedence, and the first row that matches wins. The status rows that never take a member prompt (`_MOVES["member_prompt"]` takes only `awaiting`, `in_progress` and `completed`) come before the question rows. So each state has an answer, and each 409 names a next step.
 
-  | The run that the rule finds | What the route does | `wake_skipped` |
-  |---|---|---|
-  | Any case, while `agent_runs_enabled` is off | It moves the task, and it reads and writes no run | `runs_off` |
-  | None: no run, or no run that an agent wrote on | It moves the task and wakes nothing | `no_run` |
-  | A run whose connection is revoked or expired (`filters.connection_gone_sql`), in any status | It moves the task and wakes nothing. The run does not change. No session can read the prompt: `_OPEN_RUN_SQL` skips such a run, `my_work` lists only runs of the caller's own live connection, and a dead connection makes no call. Resume refuses the same case (`RESUME_CONNECTION_GONE`) | `connection_gone` |
-  | A run with an open question, in any status: `_newest_open_question` finds an elicitation that no prompt answers | 409 `question_open`, and nothing changes. A member prompt answers the newest open question in each status (`_answer` sets `in_reply_to` with no status test). A `completed` or `in_progress` run can hold one, because `agent_finish` moves `awaiting` to `completed`. The comment never answers a question. The reviewer answers it first on the run, then asks for changes | — |
-  | `completed` | It wakes the run. The prompt opens the run again (`member_prompt`: `completed` to `in_progress`) | null |
-  | `in_progress`, also when it reads `working`, `waiting` or `stale` | It wakes the run. The run stays `in_progress`, and its wait clears | null |
-  | `stopping` | 409 `run_stopping`, and nothing changes. The status machine refuses a prompt | — |
-  | `created` | 409 `run_queued`, and nothing changes. The status machine refuses a prompt on a run that no agent picked up | — |
-  | `released`, `abandoned`, `failed` or `stopped` | It moves the task and wakes nothing. The status machine reopens only `completed` | `run_ended` |
+  The question rows follow `_answer` exactly. Call Q the newest elicitation of the run that no prompt answers (`_newest_open_question`).
+  - Q is a plain question. A member prompt sets `in_reply_to` to Q, in each of the three statuses, so the comment would answer it.
+  - Q is an archive request (`archive_request_of`), the run is `awaiting`, and the request has not expired (`_request_expired`). `_answer` itself refuses a member prompt with 409.
+  - Q is an archive request on a run that does not wait, or Q has expired. A member prompt answers nothing (`_answer` sets Q to none), so the wake is safe.
 
-  An `awaiting` run always holds an open question, so the row `question_open` takes it.
+  | State of the run of G1 | What the route does | `wake_skipped` or code | What the reviewer does next |
+  |---|---|---|---|
+  | Any state, while `agent_runs_enabled` is off | It moves the task. It reads and writes no run | `runs_off` | Nothing. The comment is on the task |
+  | No run, or no run that an agent wrote on | It moves the task and wakes nothing | `no_run` | Nothing. An agent that claims the task reads the comment |
+  | Any status, with a revoked or expired connection (`filters.connection_gone_sql`) | It moves the task and wakes nothing. The run does not change. `my_work` offers the run to no session: `_my_runs` keeps only runs of the caller's own live connection, and a dead connection makes no call. `get_agent_run` can still read it. Resume refuses the same case (`RESUME_CONNECTION_GONE`) | `connection_gone` | Nothing. A claim takes the run over, because `holder_free` holds |
+  | `created` | 409, and nothing changes. The status machine refuses a prompt on a run that no agent picked up | `run_queued` | Wait until the agent starts the run. Or a person that `may_end_run` allows releases it. Then ask again |
+  | `stopping` | 409, and nothing changes. The status machine refuses a prompt | `run_stopping` | Wait until the agent ends the run. Or a person that `may_end_run` allows releases it. Then ask again |
+  | `released`, `abandoned`, `failed` or `stopped` | It moves the task and wakes nothing. The status machine refuses a prompt on these statuses | `run_ended` | Nothing. An agent that claims the task reads the comment |
+  | `awaiting`, `in_progress` or `completed`, and Q is a plain question | 409, and nothing changes. The comment never answers a question | `question_open` | Answer Q on the run (`POST /projects/agent-runs/{id}/activities`). On an `awaiting` run, the rule of D-EA-14 (`may_answer_run`) can refuse the reviewer. Then a member that it names answers. Then ask again |
+  | `awaiting`, Q is an archive request, and it has not expired | 409, and nothing changes. `_answer` refuses a prompt here | `archive_pending` | Ask the member of the run to approve or decline the request, or wait until it expires. Then ask again |
+  | `completed`, and no row above matches | It wakes the run. The prompt opens the run again (`completed` to `in_progress`) | null | Nothing |
+  | `in_progress` (also `working`, `waiting` or `stale`), and no row above matches | It wakes the run. The run stays `in_progress`, and its wait clears | null | Nothing |
+  | `awaiting`, Q is an archive request that has expired | It wakes the run. The prompt answers nothing, and the run moves to `in_progress` | null | Nothing |
+
+  An `awaiting` run always holds an open elicitation, so one of the last rows matches it.
 
   A race: another run opens on the task after the read. `_write_activity` calls `_clear_for_reopen` (`agent_runs.py` line 2864) before the reopen. It finds the new run, and it raises 409 `task_held` while that run keeps its lease. A run whose lease ended, or whose connection is gone, it takes over, as a claim does. When two reopens pass that check at once, `_move_run` catches the unique index in a savepoint and raises 409 `task_held` too. Each 409 rolls back the whole transaction, and the wait stays.
 - **The writes, in one transaction.** The lock order of approve: the run first, then the task row.
@@ -2166,15 +2173,15 @@ The note stays until the session that holds the task reads it with `get_task_con
   - A review chain with more than one stage.
   - A change to the edge texts of `set_task_status` and `report_check`.
 - **Files.** `gateway/routes/projects/agent_review.py` (the body, the decision, `CHANGES_PROMPT`, `CHANGES_BODY` and the work lane). `gateway/routes/projects/agent_runs.py` (one read of the rule beside `lock_open_task_run`, and one wake function that calls `_write_activity`). `skill_projects/manifest.py` (`comment` in `FIELD_EXEMPT` for the route, with `_AGENT_REVIEW_REASON`, and the PLANNED and reason texts name SW-18c). This spec.
-- **Anchors** (read on 2026-11-30). `agent_review.py` `AgentReviewIn` (line 519), `_CLAIM_SQL` (531) and `decide_agent_review` (553). `agent_runs.py` `_MOVES["member_prompt"]` (785), `_newest_open_question` (1594), `_answer` (1625), `_clear_for_reopen` (2864), `_NEEDS_AGENT_REASON_SQL` (1198), `_gate_task` (2815), `_OPEN_RUN_SQL` (3098), `lock_open_task_run` (6051) and `resume_agent_run` (5347). `core.py` `apply_status_transition` (4134). `authority.py` `may_approve_agent_work` (562). `agent_edge/tools.py` `_this_session` (6488) and the waiting list of `my_work` (6715). `manifest.py` the route (262) and `FIELD_EXEMPT` (1852).
+- **Anchors** (read on 2026-11-30). `agent_review.py` `AgentReviewIn` (line 519), `_CLAIM_SQL` (531) and `decide_agent_review` (553). `agent_runs.py` `_MOVES["member_prompt"]` (785), `_newest_open_question` (1594), `_answer` (1625) and its archive test (1655). Also in `agent_runs.py`: `approve_task_archive` (6301), `_clear_for_reopen` (2864), `_NEEDS_AGENT_REASON_SQL` (1198), `_gate_task` (2815), `_OPEN_RUN_SQL` (3098), `lock_open_task_run` (6051) and `resume_agent_run` (5347). `core.py` `apply_status_transition` (4134). `authority.py` `may_approve_agent_work` (562). `agent_edge/tools.py` `_this_session` (6488) and the waiting list of `my_work` (6715). `manifest.py` the route (262) and `FIELD_EXEMPT` (1852).
 - **Fence (R7).**
-  - `tests/unit/test_pm_agent_review_r8.py` (R8, NOBYPASSRLS) gains one case for each row of G2. It also gains the 422 cases of G4, the 403 cases of G5 and `no_work_lane`. It gains a second request and an approve after a request (409 `not_waiting`), and a stale `If-Match` (412). One case proves that a new session of the connection claims the woken run with no 409. One case proves that the next done of the agent lands in review again. One case holds a `completed` run with an open question: the answer is 409 `question_open`, no prompt row exists, and the question stays open. One case holds a cross-project task in a done lane with a wait: the answer is 409 `task_closed`.
+  - `tests/unit/test_pm_agent_review_r8.py` (R8, NOBYPASSRLS) gains one case for each row of G2. It also gains the 422 cases of G4, the 403 cases of G5 and `no_work_lane`. It gains a second request and an approve after a request (409 `not_waiting`), and a stale `If-Match` (412). One case proves that a new session of the connection claims a woken `completed` run with no 409. One case proves that the next done of the agent lands in review again. One case holds a `completed` run with an open plain question: the answer is 409 `question_open`, no prompt row exists, and the question stays open. One case holds an `in_progress` run whose open elicitation is an archive request: the route wakes it, and the request stays unanswered. One case holds an `awaiting` run with a live archive request (409 `archive_pending`), and one with an expired request (a wake). One case holds a cross-project task in a done lane with a wait: the answer is 409 `task_closed`.
   - `tests/unit/test_mcp_edge_context.py` needs no new case. `test_a_closed_terminal_run_reopened_by_a_member_shows_to_a_sibling` already proves that a reopened run with no key lists as `run_answered` in a sibling session. The R8 case of the wake proves the gateway half: the woken run reads `needs_agent` `answered` with `session_key` null.
   - `tests/unit/test_mcp_edge_coverage.py` keeps the route off `MCP_ROUTES`. `tests/unit/test_projects_field_parity.py` holds the new field.
 - **Done when.**
-  1. With both review flags on, the reviewer's `request_changes` with a comment on a waiting task answers 200. The task is in the work lane of G3, and the wait is clear.
-  2. The run of G1 then reads `needs_agent` `answered`, and its newest prompt holds `CHANGES_PROMPT` and the comment.
-  3. A new session of the run's connection gets the run from `my_work` as `run_answered`. Its `claim_task` answers 200.
+  1. With both review flags and `agent_runs_enabled` on, the reviewer's `request_changes` with a comment on a waiting task answers 200. The task is in the work lane of G3, and the wait is clear.
+  2. With `agent_runs_enabled` on, a run that G2 wakes reads `needs_agent` `answered`. Its newest prompt holds `CHANGES_PROMPT` and the comment.
+  3. With `agent_runs_enabled` on, a woken run that was `completed` has no session key. A new session of its connection gets it from `my_work` as `run_answered`, and its `claim_task` answers 200. A woken `in_progress` run keeps its key, as the claim rules below say.
   4. The next done of the agent lands in the review lane, with a new wait.
   5. Each row of G2 gives its answer. Each 409 leaves the wait, the lane and the run as they were.
   6. A second request, or an approve after it, answers 409 `not_waiting`.
