@@ -798,6 +798,31 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-AP AP-10a: the two tools that ask a member about a task. The pack has
+    # its own slug, because the reminders pack is at its budget in its measured
+    # turns. It follows `projects` (tool_packs.FOLLOWS).
+    "projects-waiting": {
+        "label": "Projects waiting asks",
+        "summary": (
+            "Ask a member a question about a task, and withdraw the ask."
+        ),
+        "description": (
+            "A tool pack: the Projects Assistant's own tools to ask one "
+            "member a question about one task, and to withdraw an open ask, "
+            "for the main assistant to load when a turn says to wait for "
+            "someone or to ask a person. Each change asks the member first. "
+            "A run loads a pack only where tool packs are on, so until then "
+            "this switch has no effect."
+        ),
+        "tools": (
+            "ask_person",
+            "withdraw_ask",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # CAL-1a (task 1675): the day planner, for the main chat. The tools are
     # the My Tasks planner and calendar settings tools (skill_my_tasks.core). The Projects assistant
     # builds them in `_agent_tools()` only, so the specialist's own tool list and
@@ -868,6 +893,33 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "tools": (
             "my_tasks_capture_from_mail",
             "my_tasks_draft_from_mail",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CAL-6a (task 1680): the saved day and the roll-over log, for the main chat.
+    # Two My Tasks reads, built by the Projects assistant in `_agent_tools()` only.
+    # A pack of their own, so `calendar-day` keeps its size and no turn changes
+    # (owner, 2026-11-28). The pack follows `projects` (tool_packs.FOLLOWS).
+    "calendar-day-state": {
+        "label": "Calendar day state",
+        "summary": (
+            "Read the saved day (the One Thing and the seeded tasks) and the "
+            "roll-over log."
+        ),
+        "description": (
+            "A tool pack: two reads of the member's day, for the main assistant "
+            "to load when a turn says \"my day state\" or \"what did I roll "
+            "over\". One tool reads the One Thing and the seeded tasks that the "
+            "member saved for one day. One tool reads what the roll-over moved "
+            "and when. Both change nothing. A run loads a pack only where tool "
+            "packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "my_tasks_get_day_state",
+            "my_tasks_rollover_log",
         ),
         "owner": "projects-assistant",
         "core": False,

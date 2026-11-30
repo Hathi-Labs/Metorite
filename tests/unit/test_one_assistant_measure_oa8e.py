@@ -108,9 +108,13 @@ def test_every_pack_has_a_turn_that_needs_it() -> None:
               if c.kind == "right_pack"}
     # `calendar-day` (CAL-1a) shares the Projects owner but holds the day
     # planner, not Projects work. This work set has no turn for it. P-1b (task
-    # 3922): neither does `mail-tasks`, the task from a mail.
+    # 3922): neither does `mail-tasks`, the task from a mail. CAL-6a (task
+    # 1680): nor `calendar-day-state`, the two reads of the saved day. AP-10a
+    # (task 4371): nor does `projects-waiting`. Its two tools ask a person, and
+    # the fake work gateway has no route of a person ask. The measured turn is
+    # deferred, and it stays open on task 4383 (waiting_on_me.md, the AP-10a row).
     assert needed == (set(tool_packs.owner_packs(CRM)) | set(tool_packs.owner_packs(PROJECTS))) - {
-        "calendar-day", "mail-tasks"}
+        "calendar-day", "mail-tasks", "calendar-day-state", "projects-waiting"}
     kinds = {(s.mode, s.surface) for s in CRM_SCENARIOS}
     assert ("mirror", "crm") in kinds and ("native", "") in kinds
 
@@ -338,8 +342,8 @@ def test_the_pack_flag_turns_on_every_pack_of_each_owner() -> None:
     assert slugs == want and flag["tool_packs_orgs"] == run.ds.ORG
     assert {"crm-records", "projects", "projects-plan", "projects-structure",
             "projects-bulk", "projects-reminders", "projects-reports",
-            "projects-authority", "projects-cycles"} <= slugs
-    assert len(tool_packs.owner_packs(PROJECTS)) == 10  # PJP-2 + ALN-4: was 5, CAL-1a: calendar-day, SP-5a: cycles, P-1b: mail-tasks
+            "projects-authority", "projects-cycles", "projects-waiting"} <= slugs
+    assert len(tool_packs.owner_packs(PROJECTS)) == 12  # PJP-2 + ALN-4: was 5, CAL-1a: calendar-day, SP-5a: cycles, P-1b: mail-tasks, CAL-6a: calendar-day-state, AP-10a: projects-waiting
     # The email chats keep the email owner alone, as in OA-7h.
     assert set(run.pack_flag()["tool_packs"].split(",")) == set(tool_packs.owner_packs(EA))
     assert run.owners_of(scenario("read_invoice")) == (EA,)
