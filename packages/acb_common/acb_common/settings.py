@@ -1943,6 +1943,16 @@ class Settings(FlagRegistry):
     # `acb_auth.agent_oauth.task_checks_enabled` is the one reader. 🔴 A flip
     # on a box is gate `enforcement-flip`.
     agent_task_checks_enabled: bool = False
+    # SW-18a (spec agent_coordination.md SW-18a): a person accepts agent work
+    # before it is done. Default OFF. While it is false, the approve route
+    # (`POST /projects/tasks/{id}/agent-review`) answers 404, and an agent's
+    # move to done goes to done as before, whatever the policy
+    # `review_required` says. The setting is that key of the policy store,
+    # behind `AGENT_POLICY_ORGS` (SW-94, owner 2026-11-26). The edge reads it
+    # too, for the review sentences of two tool texts, so both units need the
+    # same value. `acb_auth.agent_oauth.agent_review_enabled` is the one
+    # reader. 🔴 A flip on a box is gate `enforcement-flip`.
+    agent_review_enabled: bool = False
     # SW-7 (spec §12.5): MCP sessions at the edge. Default OFF. While it is
     # false, `initialize` answers no `Mcp-Session-Id`, an id that a client
     # still sends is read as no session (never a 404), and no
