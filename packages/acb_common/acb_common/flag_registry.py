@@ -1037,6 +1037,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_github_webhook_r8.py.
     github_app_orgs: str = ""
 
+    # ── The write-back to GitHub issues (WS-SF SF-8a, software_factory.md §4.3) ─
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default (fail closed). The org must also pass
+    # `github_app.github_app_org_allowed`, and the repo must opt in. Off for
+    # an org: `github_writeback.enqueue_step` queues no job, and the handler
+    # of `github.writeback` sends nothing. The one reader is
+    # `gateway.github_writeback.writeback_org_listed`. A SIGHUP reload applies
+    # a change. On, Metorite posts comments on issues of a third party, so a
+    # flip is owner-only (CLAUDE.md §3a rule 3, `enforcement-flip`).
+    # Fence: tests/unit/test_github_writeback.py.
+    github_writeback_orgs: str = ""
+
     # WS-KG KG-20 (knowledge_graph.md §9). The organization ids whose Zoho
     # Books customers become graph nodes. A nightly job reads the customers
     # through `api_org_read.org_read` and writes `books_customer` edges of ids
@@ -1691,6 +1704,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_tool_turn_budget.py.
     tool_turn_budget_orgs: str = ""
 
+    # ── The stored triage verdict (WS-SF SF-3b, task 4384) ─────────────────
+    #
+    # TRIAGE_VERDICT_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. On, a capture of an intake item and an
+    # edit of its text enqueue one `align.triage` job. The job stores one
+    # verdict row in `pm_alignment_findings` (software_factory.md §3.3b). Off,
+    # no SQL, no job and no model call. The model mode comes from
+    # `projects_decide_orgs`. The one reader is
+    # `gateway.routes.projects.flags.triage_verdict_allowed`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). A flip is OWNER-ONLY,
+    # because the job spends credits. Fences:
+    # tests/unit/test_alignment_findings.py and
+    # tests/unit/test_alignment_findings_r8.py.
+    triage_verdict_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1767,6 +1795,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     github_app_orgs
+    github_writeback_orgs
     headless_turn_orgs
     held_class_c_orgs
     home_tools_orgs
@@ -1789,6 +1818,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     teams_orgs
     today_rule_orgs
     tool_search_orgs
+    triage_verdict_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     workflow_unattended_orgs

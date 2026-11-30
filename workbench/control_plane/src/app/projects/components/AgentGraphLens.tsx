@@ -1389,11 +1389,23 @@ function useRootScale(): number {
   return scale;
 }
 
+/**
+ * Whether a node dims. A hover dims the nodes outside the hovered ones. MCAP-3:
+ * a picked machine (`selectedIds` not empty) dims every node but its own
+ * agents, by the same dim. No pick, no dim: closing the panel restores all.
+ */
+export function isDimmed(id: string, lit: ReadonlySet<string> | null, selectedIds?: ReadonlySet<string>): boolean {
+  if (lit !== null && !lit.has(id)) return true;
+  return selectedIds !== undefined && selectedIds.size > 0 && !selectedIds.has(id);
+}
+
 export interface AgentGraphLensProps {
   model: LensModel;
   /** What the map shows: the scope, the switch, the find and the folds. */
   options: Omit<GraphOptions, "unit" | "subs">;
   selectedId: string | null;
+  /** MCAP-3: more nodes that the selection lights, the agents of a machine of the Machines panel. */
+  selectedIds?: ReadonlySet<string>;
   nowMs: number;
   /** The one session whose sub-agents show. */
   subs?: GraphOptions["subs"];
@@ -1408,6 +1420,7 @@ export function AgentGraphLens({
   model,
   options,
   selectedId,
+  selectedIds,
   nowMs,
   subs = null,
   actions,
@@ -1498,8 +1511,8 @@ export function AgentGraphLens({
         className: NODE_MOVE,
         data: {
           node,
-          selected: selectedId === node.id,
-          dim: lit !== null && !lit.has(node.id),
+          selected: selectedId === node.id || (selectedIds?.has(node.id) ?? false),
+          dim: isDimmed(node.id, lit, selectedIds),
           nowMs,
           nameOf: options.nameOf,
           onPick,
@@ -1524,7 +1537,7 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
+    [graph, selectedId, selectedIds, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
   );
   const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
   return (

@@ -423,6 +423,9 @@ UPDATE pm_task_refs SET organization_id = (SELECT id FROM organization WHERE slu
 UPDATE pm_release_events SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE pm_github_writeback SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE pm_task_personal SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
@@ -808,4 +811,7 @@ UPDATE agent_box_health SET organization_id = (SELECT id FROM organization WHERE
  WHERE organization_id IS NULL;
 
 UPDATE pm_task_vectors SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE pm_alignment_findings SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
