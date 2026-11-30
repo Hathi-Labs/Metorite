@@ -68,16 +68,16 @@ route takes ``request_changes`` with a comment. It clears the wait, moves the
 task to the work lane, and wakes the run of G1 with one member prompt. The
 cases below the SW-18b banner hold one case for each row of G2.
 
-* B1. ``G/agent_review.py``: ``_waiting_task`` skips
+* B1. ``G/agent_review.py``: ``decide_agent_review`` skips
   ``assert_may_approve_agent_work``. ``test_only_the_reviewer_or_a_lead_asks_for_changes``.
 * B2. ``G/agent_runs.py``: ``review_wake_skip`` drops the plain question
   row, so the comment answers it.
   ``test_the_comment_never_answers_an_open_question``.
-* B3. ``G/agent_review.py``: ``_request_changes`` skips the G2 rule and
+* B3. ``G/agent_review.py``: ``_request_changes_in`` skips the G2 rule and
   wakes no run. ``test_a_completed_run_wakes_and_reads_answered``.
 * B4. ``G/agent_review.py``: ``_work_lane_sql`` drops ``NOT`` of the review
   rule. ``test_the_work_lane_is_never_a_review_lane``.
-* B5. ``G/agent_review.py``: ``_request_changes`` skips ``_task_closed``.
+* B5. ``G/agent_review.py``: ``_request_changes_in`` skips ``_task_closed``.
   ``test_a_closed_task_with_a_wait_gets_409``.
 """
 from __future__ import annotations

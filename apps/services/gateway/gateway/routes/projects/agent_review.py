@@ -692,11 +692,10 @@ async def decide_agent_review(
     The order: the flag (404), the body (422, :class:`AgentReviewIn`), a
     person (403), the visibility (404, so a task of another tenant or a
     hidden task is a task that does not exist), an archived project (409,
-    ARC-2b), ``If-Match`` when sent (412), a wait (409 :data:`NOT_WAITING`),
-    the authority (403), then the decision. The approve clears the wait,
-    moves the task to done and closes the open agent run, in one
-    transaction. A second approve finds no wait: 409, and nothing changes.
-    :func:`_request_changes` holds the rest of a request for changes.
+    ARC-2b, because both decisions move the task), ``If-Match`` when sent
+    (412), a wait (409 :data:`NOT_WAITING`), the authority (403), then the
+    decision, in one transaction. :func:`_approve_in` and
+    :func:`_request_changes_in` hold the rest of each decision.
 
     Lock order: the run row first, then the task row. An agent write locks
     its run and then bumps the task, so this order adds no deadlock. A
@@ -705,77 +704,82 @@ async def decide_agent_review(
     _refuse_agent_or_absent_person(user)
     if _uuid_or_none(task_id) is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    if payload.decision == DECISION_REQUEST_CHANGES:
-        return await _request_changes(task_id, str(payload.comment), user, if_match)
     # Imported here: `agent_runs` imports `tasks`, and `tasks` imports this
     # module, so a module import would make a cycle.
-    from gateway.routes.projects.agent_runs import (
-        bump_cleared,
-        close_reviewed_run,
-        lock_open_task_run,
-    )
+    from gateway.routes.projects.agent_runs import bump_cleared
 
-    moved = None
     async with _tenant_session() as db:
-        _, seen = await _waiting_task(db, user, task_id, if_match)
-        run = await lock_open_task_run(db, task_id)
-        claimed = (await db.execute(text(_CLAIM_SQL), {"tid": task_id, "seen": seen})
-                   ).fetchone()
-        if claimed is None:
+        vis = await resolve_visibility(db, user)
+        before = await load_visible_task(db, vis, task_id)
+        # ARC-2b: both decisions move the task, so an archived project
+        # refuses them (409), as the PATCH and the Check report do.
+        await assert_task_project_open(db, before)
+        if isinstance(if_match, str):
+            require_precondition(before, if_match, row_to_dict(before, TaskModel))
+        # The wait before the authority: a decision clears the reviewer, so a
+        # replay of the reviewer reads 409, never 403. The caller sees the
+        # task, so the state is no secret.
+        seen = getattr(before, "agent_review_requested_at", None)
+        if seen is None:
             raise HTTPException(status_code=409, detail=NOT_WAITING)
-        status = await require_row(db, "pm_task_statuses", str(claimed.status_id), "Status")
-        if status.category not in CLOSING_CATEGORIES:
-            done = await _done_lane(db, claimed)
-            if done is None:
-                # Raised inside the transaction, so the wait stays.
-                raise HTTPException(status_code=409, detail=NO_DONE_STATUS)
-            moved = await apply_status_transition(
-                db, claimed, str(done.id), created_by=actor(user),
-            )
-        run_id, cleared = (await close_reviewed_run(db, run) if run is not None
-                           else (None, []))
-        await record_activity(
-            db, activity_type="system", created_by=actor(user), task_id=task_id,
-            body=APPROVED_BODY,
-            meta={"agent_review": "approved", "agent_run_id": run_id},
-        )
-        after = await require_row(db, "pm_tasks", task_id, "Task")
-        answer = {
-            "task_id": task_id,
-            "approved": True,
-            "status_id": str(after.status_id),
-            "closed_run_id": run_id,
-            "version": wire(after.updated_at),
-        }
+        await assert_may_approve_agent_work(db, user, before)
+        if payload.decision == DECISION_REQUEST_CHANGES:
+            answer, moved, cleared = await _request_changes_in(
+                db, user, before, seen, str(payload.comment))
+        else:
+            answer, moved, cleared = await _approve_in(db, user, task_id, seen)
 
-    # After the commit: the My Day of each member whose question the close of
+    # After the commit: the My Day of each member whose question the move of
     # an awaiting run marked read, as the other close paths do.
     await bump_cleared(user, cleared)
-    await _emit_after(task_id, moved)
+    await emit("pm.task.updated", {"task_id": task_id})
+    if moved is not None:
+        await emit("pm.task.status_changed", {
+            "task_id": task_id,
+            "from": moved["from"].name, "to": moved["to"].name,
+            "to_category": moved["to"].category,
+        })
     return answer
 
 
-async def _waiting_task(db: Any, user: UserContext, task_id: str,
-                        if_match: str | None) -> tuple[Any, Any]:
-    """``(task, seen)`` of a task that waits for review, for both decisions.
+async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
+                      ) -> tuple[dict, Any, list[str]]:
+    """The approve (SW-18a), in the route's transaction: clear the wait,
+    move the task to done and close the open agent run. A second approve
+    finds no wait: 409, and nothing changes. Returns the answer, the move
+    and the members whose question rows the close marked read."""
+    from gateway.routes.projects.agent_runs import close_reviewed_run, lock_open_task_run
 
-    The visibility (404), an archived project (409, ARC-2b, because both
-    decisions move the task), ``If-Match`` when sent (412), the wait (409
-    :data:`NOT_WAITING`) and the authority (403), in this order. *seen* is
-    the time of the wait, which :data:`_CLAIM_SQL` must still match."""
-    vis = await resolve_visibility(db, user)
-    before = await load_visible_task(db, vis, task_id)
-    await assert_task_project_open(db, before)
-    if isinstance(if_match, str):
-        require_precondition(before, if_match, row_to_dict(before, TaskModel))
-    # The wait before the authority: a decision clears the reviewer, so a
-    # replay of the reviewer reads 409, never 403. The caller sees the task,
-    # so the state is no secret.
-    seen = getattr(before, "agent_review_requested_at", None)
-    if seen is None:
+    moved = None
+    run = await lock_open_task_run(db, task_id)
+    claimed = (await db.execute(text(_CLAIM_SQL), {"tid": task_id, "seen": seen})
+               ).fetchone()
+    if claimed is None:
         raise HTTPException(status_code=409, detail=NOT_WAITING)
-    await assert_may_approve_agent_work(db, user, before)
-    return before, seen
+    status = await require_row(db, "pm_task_statuses", str(claimed.status_id), "Status")
+    if status.category not in CLOSING_CATEGORIES:
+        done = await _done_lane(db, claimed)
+        if done is None:
+            # Raised inside the transaction, so the wait stays.
+            raise HTTPException(status_code=409, detail=NO_DONE_STATUS)
+        moved = await apply_status_transition(
+            db, claimed, str(done.id), created_by=actor(user),
+        )
+    run_id, cleared = (await close_reviewed_run(db, run) if run is not None
+                       else (None, []))
+    await record_activity(
+        db, activity_type="system", created_by=actor(user), task_id=task_id,
+        body=APPROVED_BODY,
+        meta={"agent_review": "approved", "agent_run_id": run_id},
+    )
+    after = await require_row(db, "pm_tasks", task_id, "Task")
+    return {
+        "task_id": task_id,
+        "approved": True,
+        "status_id": str(after.status_id),
+        "closed_run_id": run_id,
+        "version": wire(after.updated_at),
+    }, moved, cleared
 
 
 #: The one predicate of a closed task (``filters.task_closed_sql``): the task
@@ -789,105 +793,84 @@ async def _task_closed(db: Any, task_id: str) -> bool:
     return bool((await db.execute(text(_TASK_CLOSED_SQL), {"tid": task_id})).scalar())
 
 
-async def _request_changes(task_id: str, comment: str, user: UserContext,
-                           if_match: str | None) -> dict:
+async def _request_changes_in(db: Any, user: UserContext, before: Any, seen: Any,
+                              comment: str) -> tuple[dict, Any, list[str]]:
     """A person asks for changes to the agent work that waits on a task
-    (SW-18b, ``agent_coordination.md`` SW-18b).
+    (SW-18b, ``agent_coordination.md`` SW-18b), in the route's transaction.
 
-    After the checks of :func:`_waiting_task`: a closed task (409
-    :data:`TASK_CLOSED`), the work lane (409 :data:`NO_WORK_LANE`), then the
-    run of G1 and its state (G2). Each 409 leaves the wait, the lane and the
-    run as they were. Then the writes, in one transaction: lock the run,
-    clear the wait (:data:`_CLAIM_SQL`, so a second request gets 409
-    :data:`NOT_WAITING`), move the task to the work lane, wake the run with
-    one member prompt, and write the system line. With no run to wake, the
-    comment is a task comment. No bell goes out, and no
-    ``pm.task.comment_added``: the comment is a note to the agent.
+    After the checks of the route: a closed task (409 :data:`TASK_CLOSED`),
+    the work lane (409 :data:`NO_WORK_LANE`), then the run of G1 and its
+    state (G2). Each 409 leaves the wait, the lane and the run as they were.
+    Then the writes: lock the run, clear the wait (:data:`_CLAIM_SQL`, so a
+    second request gets 409 :data:`NOT_WAITING`), move the task to the work
+    lane, wake the run with one member prompt, and write the system line.
+    With no run to wake, the comment is a task comment. No bell goes out, and
+    no ``pm.task.comment_added``: the comment is a note to the agent. Returns
+    the answer, the move and the members whose question rows the wake marked
+    read.
     """
-    # Imported here: `agent_runs` imports `tasks`, and `tasks` imports this
-    # module, so a module import would make a cycle.
     from gateway.routes.projects.agent_runs import (
         REVIEW_WAKE_REFUSALS,
-        bump_cleared,
         lock_review_run,
         review_wake_skip,
         wake_for_changes,
     )
 
+    task_id = str(before.id)
     moved = None
     cleared: list[str] = []
-    async with _tenant_session() as db:
-        before, seen = await _waiting_task(db, user, task_id, if_match)
-        if await _task_closed(db, task_id):
-            raise _changes_refused(TASK_CLOSED)
-        lane = await work_lane(db, before)
-        if lane is None:
-            raise _changes_refused(NO_WORK_LANE)
-        run: Any | None = None
-        skipped: str | None
-        if not agent_runs_enabled():
-            # G2 row 1: the run store is dark, so no run is read or written.
-            skipped = WAKE_RUNS_OFF
-        else:
-            run = await lock_review_run(db, task_id)
-            skipped = WAKE_NO_RUN if run is None else await review_wake_skip(db, run)
-            if skipped in REVIEW_WAKE_REFUSALS:
-                raise _changes_refused(str(skipped))
-        claimed = (await db.execute(text(_CLAIM_SQL), {"tid": task_id, "seen": seen})
-                   ).fetchone()
-        if claimed is None:
-            raise HTTPException(status_code=409, detail=NOT_WAITING)
-        # The claim holds the task row, so this read is exact. An archive
-        # that committed after the first check refuses here, and the claim
-        # rolls back with the transaction.
-        if await _task_closed(db, task_id):
-            raise _changes_refused(TASK_CLOSED)
-        if str(claimed.status_id) != str(lane.id):
-            # No closer: the task stays out of a closing category, so the
-            # move ends or opens no run.
-            moved = await apply_status_transition(
-                db, claimed, str(lane.id), created_by=actor(user),
-            )
-        woken = run is not None and skipped is None
-        if woken:
-            cleared = await wake_for_changes(
-                db, run, user, f"{CHANGES_PROMPT}\n\n{comment}")
-        else:
-            await record_activity(
-                db, activity_type="comment", created_by=actor(user), task_id=task_id,
-                body=comment,
-            )
-        run_id = str(run.id) if run is not None else None
-        await record_activity(
-            db, activity_type="system", created_by=actor(user), task_id=task_id,
-            body=CHANGES_BODY,
-            meta={"agent_review": "changes_requested", "agent_run_id": run_id,
-                  "woken": woken, "wake_skipped": skipped},
+    if await _task_closed(db, task_id):
+        raise _changes_refused(TASK_CLOSED)
+    lane = await work_lane(db, before)
+    if lane is None:
+        raise _changes_refused(NO_WORK_LANE)
+    run: Any | None = None
+    skipped: str | None
+    if not agent_runs_enabled():
+        # G2 row 1: the run store is dark, so no run is read or written.
+        skipped = WAKE_RUNS_OFF
+    else:
+        run = await lock_review_run(db, task_id)
+        skipped = WAKE_NO_RUN if run is None else await review_wake_skip(db, run)
+        if skipped in REVIEW_WAKE_REFUSALS:
+            raise _changes_refused(str(skipped))
+    claimed = (await db.execute(text(_CLAIM_SQL), {"tid": task_id, "seen": seen})
+               ).fetchone()
+    if claimed is None:
+        raise HTTPException(status_code=409, detail=NOT_WAITING)
+    # The claim holds the task row, so this read is exact. An archive that
+    # committed after the first check refuses here, and the claim rolls back
+    # with the transaction.
+    if await _task_closed(db, task_id):
+        raise _changes_refused(TASK_CLOSED)
+    if str(claimed.status_id) != str(lane.id):
+        # No closer: the task stays out of a closing category, so the move
+        # ends or opens no run.
+        moved = await apply_status_transition(
+            db, claimed, str(lane.id), created_by=actor(user),
         )
-        after = await require_row(db, "pm_tasks", task_id, "Task")
-        answer = {
-            "task_id": task_id,
-            "changes_requested": True,
-            "status_id": str(after.status_id),
-            "version": wire(after.updated_at),
-            "run_id": run_id,
-            "woken": woken,
-            "wake_skipped": skipped,
-        }
-
-    # After the commit: a wake of an `awaiting` run with an expired archive
-    # request leaves `awaiting`, so its question rows are read now.
-    await bump_cleared(user, cleared)
-    await _emit_after(task_id, moved)
-    return answer
-
-
-async def _emit_after(task_id: str, moved: Any) -> None:
-    """The events of a decision, after its commit."""
-    await emit("pm.task.updated", {"task_id": task_id})
-    if moved is not None:
-        await emit("pm.task.status_changed", {
-            "task_id": task_id,
-            "from": moved["from"].name, "to": moved["to"].name,
-            "to_category": moved["to"].category,
-        })
+    woken = run is not None and skipped is None
+    if woken:
+        cleared = await wake_for_changes(db, run, user, f"{CHANGES_PROMPT}\n\n{comment}")
+    else:
+        await record_activity(
+            db, activity_type="comment", created_by=actor(user), task_id=task_id,
+            body=comment,
+        )
+    run_id = str(run.id) if run is not None else None
+    await record_activity(
+        db, activity_type="system", created_by=actor(user), task_id=task_id,
+        body=CHANGES_BODY,
+        meta={"agent_review": "changes_requested", "agent_run_id": run_id,
+              "woken": woken, "wake_skipped": skipped},
+    )
+    after = await require_row(db, "pm_tasks", task_id, "Task")
+    return {
+        "task_id": task_id,
+        "changes_requested": True,
+        "status_id": str(after.status_id),
+        "version": wire(after.updated_at),
+        "run_id": run_id,
+        "woken": woken,
+        "wake_skipped": skipped,
+    }, moved, cleared
