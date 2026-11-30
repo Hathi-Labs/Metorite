@@ -861,6 +861,35 @@ def test_each_retired_swap_text_stands_once() -> None:
     assert CRM not in tp.RETIRED_OWNERS, "CRM joins with RSA-2a"
 
 
+@pytest.mark.parametrize("retired", [(), (EA, PA)], ids=["main", "retired"])
+def test_the_email_context_names_no_retired_agent(monkeypatch, retired: tuple) -> None:
+    """The per-turn context of the orchestrator holds "The member's mailboxes"
+    and "Email working set of this chat". Main tells the model to put ids in
+    each ``email_assistant`` task. In a run that retires Email, both blocks
+    name no agent. With no retired owner, each block keeps its text of
+    before. Mutation: drop the record read of ``_email_retired`` -> red."""
+    from acb_skills import email_chat_context as ecc
+
+    boxes = [{"id": "acct-1", "email_address": "a@acme.test", "label": "Work"},
+             {"id": "acct-2", "email_address": "b@acme.test", "label": "Home"}]
+    monkeypatch.setattr(ecc, "cached_mailboxes", lambda _org, _member: boxes)
+    monkeypatch.setattr(ecc, "cached_working_set", lambda *_a: {"email_id": "e-1"})
+    monkeypatch.setattr(ex, "_email_ctx_member", lambda: MEMBER)
+    monkeypatch.setattr(ex, "_current_run_org", lambda: ORG)
+    record = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], retired=retired)
+    with _tenant(), _bound(**{**_run_ctx(), tp.PACKS_KEY: record}):
+        block = ex._email_context_block("orchestrator")
+    assert "## The member's mailboxes" in block and "e-1" in block, "non-vacuity"
+    if retired:
+        assert not _NAMED.search(block), block
+        assert ecc.RETIRED_MAILBOX_HINT in block and ecc.RETIRED_WORKING_SET_HEAD in block
+    else:
+        assert block == "\n\n".join([ecc.mailboxes_block(boxes),
+                                     ecc.orchestrator_block({"email_id": "e-1"}, boxes)])
+        assert "email_assistant reads All inboxes" in block
+        assert "in each email_assistant task" in block
+
+
 # ── 11. The eval arm and its two checks (§10.6) ─────────────────────────────
 
 
