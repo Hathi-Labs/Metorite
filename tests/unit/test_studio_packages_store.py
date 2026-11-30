@@ -679,7 +679,8 @@ def test_rollback_refuses_a_bad_version_number_before_the_db(version: Any) -> No
 
 
 @pytest.mark.parametrize("name", [
-    "_VERSION_LIST_SQL", "_VERSION_GET_SQL", "_PUBLISH_POINT_SQL", "_ROLLBACK_POINT_SQL"])
+    "_VERSION_LIST_SQL", "_VERSION_GET_SQL", "_PUBLISH_POINT_SQL", "_ROLLBACK_POINT_SQL",
+    "_LIVE_FILES_SQL"])
 def test_each_version_statement_filters_on_org_format_and_member(name: str) -> None:
     sql = getattr(store, name)
     assert "current_setting('app.tenant_id', true)" in sql
